@@ -196,9 +196,10 @@ test("after a purchase: a run now, again after each wait while a sale is still b
   assert.equal(tries, AFTER_PURCHASE_RETRY_MS.length + 1);
   assert.deepEqual(w, [...AFTER_PURCHASE_RETRY_MS]);
 
-  // The live one: forced, through the same lock-respecting run.
+  // The live one: forced, through the same lock-respecting run - and one waiting per account per tab, at most.
   const live = src("../src/lib/holding/collect-live.ts");
   assert.match(live, /await afterPurchase\(\(\) => collectInBackground\(\{ force: true \}\)\);/);
+  assert.match(live, /if \(forcedWaiting\.has\(parent\)\) return \{ ran: false \};\s*forcedWaiting\.add\(parent\);\s*try \{[\s\S]*?\} finally \{\s*forcedWaiting\.delete\(parent\);/);
 });
 
 test("a forced run waits for the one going and runs after it; an ordinary one is still dropped meanwhile", async () => {
