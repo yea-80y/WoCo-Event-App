@@ -72,7 +72,8 @@ test("ClaimButton links only with a session key on the device, and asks for an e
   assert.match(claim, /const linked = \$derived\(auth\.isAuthenticated\)/);
   assert.match(claim, /linkAccount,\s*\n\s*\}\);/, "the Pay click passes its own decision");
   assert.match(claim, /authConnected=\{linked\}/);
-  assert.match(claim, /showEmailInput=\{!linked && !hasEmailField\}/);
+  // Hidden while the signed-out sign-in step is on screen; "Continue as guest" brings it back (slice 3c PR 3).
+  assert.match(claim, /showEmailInput=\{!linked && !hasEmailField && !signInStep\}/);
   const connectedUses = claim.split("\n").filter((l) => l.includes("auth.isConnected"));
   assert.ok(
     connectedUses.every((l) => l.includes("loginRequest.available")),

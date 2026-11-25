@@ -66,8 +66,10 @@ export interface MineHolding {
 }
 
 export type MineResult =
-  /** `complete` false: the server could not read every record, so the list may be short. */
-  | { kind: "ok"; holdings: MineHolding[]; complete: boolean }
+  /** `complete` false: the server could not read every record, so the list may be short.
+   *  `awaiting`: the account's sales sealed at checkout whose receipts are not signed yet
+   *  (being paid, or paid and not yet issued) - null when the server did not say. */
+  | { kind: "ok"; holdings: MineHolding[]; complete: boolean; awaiting: number | null }
   | { kind: "later" };
 
 /**
@@ -106,15 +108,16 @@ export async function mineHoldings(send: SignedPost = signedPost): Promise<MineR
       ...(row.box === undefined ? {} : { box: row.box as SealedBoxV2 }),
     });
   }
-  return { kind: "ok", holdings, complete };
+  const awaiting = typeof d.awaiting === "number" && Number.isInteger(d.awaiting) && d.awaiting >= 0 ? d.awaiting : null;
+  return { kind: "ok", holdings, complete, awaiting };
 }
 
-type SignedPost = (path: string) => Promise<{ ok: boolean; data?: { holdings?: unknown; complete?: unknown } }>;
+type SignedPost = (path: string) => Promise<{ ok: boolean; data?: { holdings?: unknown; complete?: unknown; awaiting?: unknown } }>;
 
 /** Session-signed, and never a new sign-in. Loaded on use: the Keep page's calls carry no session. */
 const signedPost: SignedPost = async (path) => {
   const { authPost } = await import("./client.js");
-  return authPost<{ holdings?: unknown; complete?: unknown }>(path, {}, undefined, { establish: false });
+  return authPost<{ holdings?: unknown; complete?: unknown; awaiting?: unknown }>(path, {}, undefined, { establish: false });
 };
 
 /** `authPost` has no timeout of its own: a stalled call must not hold a background job for ever. */

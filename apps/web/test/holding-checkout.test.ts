@@ -1,0 +1,285 @@
+/**
+ * The signed-in checkout (spec-receipt-note 5.1, slice 3c PR 3):
+ * - the order's secret is made here, sealed to the account's CURRENT order key and never
+ *   sent in the clear; what is sent is exactly what the server's own parser accepts, and
+ *   the account's collection opens it;
+ * - asking nothing: no key to hand, a half-done upgrade, a slow or failing key - no
+ *   request, and the sale goes on as before;
+ * - the key comes from the seed, or from the public record an unlock left - accepted
+ *   only while a fresh anchor read equals the ring it was confirmed under ("no ring" only
+ *   when the anchor also says none; Fable condition 4);
+ * - back from paying, the collection runs forced, waits its turn, and tries again while
+ *   the sale is still being issued;
+ * - the buying flow's words (owner, 2026-11-25), pinned on source.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { holdingPublicValues, holdingPickupId } from "@woco/shared/holding/derive";
+import { parseHoldingRequest } from "@woco/shared/holding/request";
+
+// --- minimal in-memory IndexedDB, as identity-seed.test.ts ----------------------
+function installFakeIndexedDB() {
+  const data = new Map<string, unknown>();
+  const stores = new Set<string>();
+  const fire = (req: Record<string, unknown>, result?: unknown) =>
+    queueMicrotask(() => {
+      req.result = result;
+      (req.onsuccess as ((e: unknown) => void) | undefined)?.({ target: req });
+    });
+  const objectStore = () => ({
+    get: (k: string) => { const req: Record<string, unknown> = {}; fire(req, data.has(k) ? data.get(k) : undefined); return req; },
+    put: (v: unknown, k: string) => { const req: Record<string, unknown> = {}; data.set(k, v); fire(req); return req; },
+    delete: (k: string) => { const req: Record<string, unknown> = {}; data.delete(k); fire(req); return req; },
+    clear: () => { const req: Record<string, unknown> = {}; data.clear(); fire(req); return req; },
+  });
+  const db = {
+    objectStoreNames: { contains: (n: string) => stores.has(n) },
+    createObjectStore: (n: string) => { stores.add(n); return {}; },
+    transaction: () => ({ objectStore }),
+    onclose: null,
+  };
+  (globalThis as { indexedDB?: unknown }).indexedDB = {
+    open: () => {
+      const req: Record<string, unknown> = {};
+      queueMicrotask(() => {
+        req.result = db;
+        (req.onupgradeneeded as ((e: unknown) => void) | undefined)?.({ target: req });
+        (req.onsuccess as ((e: unknown) => void) | undefined)?.({ target: req });
+      });
+      return req;
+    },
+  };
+}
+installFakeIndexedDB();
+
+const { writePublicKeys, readPublicOrderKey, readPublicFeedSignerAddress } = await import("../src/lib/auth/identity-seed.ts");
+const { publicOrderRecordOf, acceptOrderSealKey } = await import("../src/lib/holding/order-seal-key.ts");
+const { checkoutHoldingRequest, CHECKOUT_HOLDING_BOUND_MS } = await import("../src/lib/holding/checkout-holding.ts");
+const { holdingGenKeysOf } = await import("../src/lib/holding/account-copy.ts");
+const { openSaleSecret, afterPurchase, AFTER_PURCHASE_RETRY_MS } = await import("../src/lib/holding/collect.ts");
+const { ifLockFree, whenLockFree } = await import("../src/lib/utils/web-lock.ts");
+
+const S0 = `0x${"51".repeat(32)}`;
+const S1 = `0x${"52".repeat(32)}`;
+const RING_A = "aa".repeat(32);
+const RING_B = "bb".repeat(32);
+const SEED_ADDR = "0x1111111111111111111111111111111111111111";
+const PARENT = "0x2222222222222222222222222222222222222222";
+const src = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+// ── The key: the seed's, or the record an unlock left ────────────────────────
+
+test("an unlock's record is the current generation's order key, public half, stamped with its ring", async () => {
+  const rec = await publicOrderRecordOf(S1, RING_A);
+  const keys = await holdingGenKeysOf(S1);
+  assert.equal(rec.orderPub, Buffer.from(keys.orderPublicKey).toString("hex"));
+  assert.equal(rec.ringRef, RING_A);
+  assert.match(rec.orderKeyRef, /^[0-9a-f]{64}$/);
+  assert.notEqual((await publicOrderRecordOf(S0, RING_A)).orderPub, rec.orderPub, "another generation, another key");
+});
+
+test("a key is accepted only while a FRESH anchor equals its ring; 'no ring' only when the anchor also says none", async () => {
+  const ringed = await publicOrderRecordOf(S1, RING_A);
+  const unringed = await publicOrderRecordOf(S0, null);
+  assert.ok(await acceptOrderSealKey(ringed, RING_A));
+  assert.ok(await acceptOrderSealKey(unringed, null));
+  for (const [rec, anchor, why] of [
+    [ringed, RING_B, "the ring moved on"],
+    [ringed, null, "the ring is gone"],
+    [ringed, "error", "the chain did not answer"],
+    [unringed, RING_A, "a ring appeared since (stricter than the cached signer's rule)"],
+    [unringed, "error", "no answer is never 'none'"],
+  ] as const) {
+    assert.equal(await acceptOrderSealKey(rec, anchor), null, why);
+  }
+  // An email or Google account has no ring: no read, whatever the record says.
+  assert.ok(await acceptOrderSealKey(unringed, "none"));
+});
+
+test("a damaged record is never sealed to: its key must give its own content address", async () => {
+  const rec = await publicOrderRecordOf(S1, RING_A);
+  const other = await publicOrderRecordOf(S0, RING_A);
+  assert.equal(await acceptOrderSealKey({ ...rec, orderKeyRef: other.orderKeyRef }, RING_A), null);
+  assert.equal(await acceptOrderSealKey({ ...rec, orderPub: other.orderPub }, RING_A), null);
+  assert.equal(await acceptOrderSealKey({ ...rec, orderPub: rec.orderPub.slice(2) }, RING_A), null, "not a key at all");
+});
+
+test("the record on the device: read back only for the account that wrote it, and only when well formed", async () => {
+  const order = await publicOrderRecordOf(S1, RING_A);
+  await writePublicKeys(SEED_ADDR, { parent: PARENT, feedSignerAddress: "0x3333333333333333333333333333333333333333", order });
+  assert.deepEqual(await readPublicOrderKey(SEED_ADDR, PARENT), order);
+  assert.deepEqual(await readPublicOrderKey(SEED_ADDR.toUpperCase().replace("0X", "0x"), PARENT.toUpperCase().replace("0X", "0x")), order);
+  assert.equal(await readPublicOrderKey(SEED_ADDR, "0x4444444444444444444444444444444444444444"), null, "another account");
+  assert.equal(await readPublicFeedSignerAddress(SEED_ADDR, PARENT), "0x3333333333333333333333333333333333333333", "the feed signer as before");
+  // A record written without one (receipts off, or before this build) gives none.
+  await writePublicKeys(SEED_ADDR, { parent: PARENT, feedSignerAddress: "0x3333333333333333333333333333333333333333" });
+  assert.equal(await readPublicOrderKey(SEED_ADDR, PARENT), null);
+  for (const bad of [
+    { ...order, orderPub: order.orderPub.toUpperCase() },
+    { ...order, orderKeyRef: "zz" },
+    { ...order, ringRef: "aa" },
+    { ...order, ringRef: undefined },
+  ]) {
+    await writePublicKeys(SEED_ADDR, { parent: PARENT, feedSignerAddress: "0x3333333333333333333333333333333333333333", order: bad as never });
+    assert.equal(await readPublicOrderKey(SEED_ADDR, PARENT), null, JSON.stringify(Object.keys(bad)));
+  }
+});
+
+// ── The request ─────────────────────────────────────────────────────────────
+
+const keyOf = async (secretHex: string) => (await holdingGenKeysOf(secretHex)).orderPublicKey;
+
+test("the request: the server's parser accepts it, and the account's own collection opens its secret", async () => {
+  const pub = await keyOf(S1);
+  for (const n of [1, 3]) {
+    const q = await checkoutHoldingRequest(n, { sealKey: async () => pub, paused: () => false });
+    assert.ok(q, `an order of ${n}`);
+    assert.deepEqual(parseHoldingRequest(q, n), q, "exactly what the server keeps");
+    // Opened with the generation it was sealed to - and with that one only.
+    const r = await openSaleSecret({ pickupId: q.pickupId, sealedR: q.sealedR }, [await holdingGenKeysOf(S0), await holdingGenKeysOf(S1)]);
+    assert.ok(r);
+    assert.equal(holdingPickupId(r), q.pickupId);
+    const pv = holdingPublicValues(r, n);
+    assert.deepEqual([q.holders, q.answerKeys, q.nkCommit, q.pickupSigner], [pv.holders, pv.answerKeys, pv.nkCommit, pv.pickupSigner]);
+    assert.equal(await openSaleSecret({ pickupId: q.pickupId, sealedR: q.sealedR }, [await holdingGenKeysOf(S0)]), null);
+    // The secret itself is nowhere in what is sent.
+    assert.doesNotMatch(JSON.stringify(q), new RegExp(Buffer.from(r).toString("hex")));
+  }
+  const a = await checkoutHoldingRequest(1, { sealKey: async () => pub, paused: () => false });
+  const b = await checkoutHoldingRequest(1, { sealKey: async () => pub, paused: () => false });
+  assert.notEqual(a!.pickupId, b!.pickupId, "a fresh secret every time");
+});
+
+test("asking nothing: no key, a half-done upgrade, a failure or a slow key - no request, never a throw", async () => {
+  const pub = await keyOf(S1);
+  let asked = 0;
+  assert.equal(await checkoutHoldingRequest(1, { sealKey: async () => (asked++, pub), paused: () => true }), null);
+  assert.equal(asked, 0, "paused: the key is not even looked for");
+  let calls = 0;
+  assert.equal(await checkoutHoldingRequest(1, { sealKey: async () => pub, paused: () => calls++ > 0 }), null, "an upgrade begun while the key was found");
+  assert.equal(await checkoutHoldingRequest(1, { sealKey: async () => null, paused: () => false }), null);
+  assert.equal(await checkoutHoldingRequest(1, { sealKey: async () => { throw new Error("no"); }, paused: () => false }), null);
+  assert.equal(await checkoutHoldingRequest(1, { sealKey: async () => new Uint8Array(12), paused: () => false }), null, "not a key");
+  for (const n of [0, 101, 1.5]) {
+    assert.equal(await checkoutHoldingRequest(n, { sealKey: async () => pub, paused: () => false }), null, String(n));
+  }
+  const t0 = Date.now();
+  const slow = await checkoutHoldingRequest(1, { sealKey: () => new Promise((r) => setTimeout(() => r(pub), 2_000)), paused: () => false, boundMs: 50 });
+  assert.equal(slow, null);
+  assert.ok(Date.now() - t0 < 1_500, "Pay does not wait past the bound");
+  assert.ok(CHECKOUT_HOLDING_BOUND_MS <= 5_000);
+});
+
+// ── Back from paying ─────────────────────────────────────────────────────────
+
+type Report = { saved: number; erased: number; left: number; skipped: number; done: boolean; awaiting: number };
+const report = (awaiting: number): Report => ({ saved: 0, erased: 0, left: 0, skipped: 0, done: true, awaiting });
+
+test("after a purchase: a run now, again after each wait while a sale is still being issued, then the usual triggers", async () => {
+  let runs = 0;
+  const waits: number[] = [];
+  const seq = [report(2), report(1), report(0), report(0)];
+  await afterPurchase(async () => (runs++, seq.shift()!), async (ms) => void waits.push(ms));
+  assert.equal(runs, 3);
+  assert.deepEqual(waits, AFTER_PURCHASE_RETRY_MS.slice(0, 2));
+
+  // A run that does not happen (no keys here, no session) ends it.
+  let n = 0;
+  await afterPurchase(async () => (n++, null), async () => assert.fail("no wait"));
+  assert.equal(n, 1);
+
+  // Bounded: still being issued after every try - it stops and leaves it to the next trigger.
+  let tries = 0;
+  const w: number[] = [];
+  await afterPurchase(async () => (tries++, report(1)), async (ms) => void w.push(ms));
+  assert.equal(tries, AFTER_PURCHASE_RETRY_MS.length + 1);
+  assert.deepEqual(w, [...AFTER_PURCHASE_RETRY_MS]);
+
+  // The live one: forced, through the same lock-respecting run.
+  const live = src("../src/lib/holding/collect-live.ts");
+  assert.match(live, /await afterPurchase\(\(\) => collectInBackground\(\{ force: true \}\)\);/);
+});
+
+test("a forced run waits for the one going and runs after it; an ordinary one is still dropped meanwhile", async () => {
+  const order: string[] = [];
+  let release!: () => void;
+  const holder = ifLockFree("t:collect", () => new Promise<void>((r) => { order.push("first"); release = r; }), { locks: null });
+  await new Promise((r) => setTimeout(r, 0));
+  const queued = whenLockFree("t:collect", async () => void order.push("forced"), { locks: null, pollMs: 5 });
+  assert.deepEqual(await ifLockFree("t:collect", async () => order.push("dropped"), { locks: null }), { ran: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(order, ["first"], "the forced run waits");
+  release();
+  await holder;
+  await queued;
+  assert.deepEqual(order, ["first", "forced"]);
+  // And while the forced one holds it, an ordinary run is dropped.
+  let open!: () => void;
+  const forced = whenLockFree("t:collect", () => new Promise<void>((r) => (open = r)), { locks: null });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(await ifLockFree("t:collect", async () => 1, { locks: null }), { ran: false });
+  open();
+  await forced;
+});
+
+// ── The wiring and the words (source) ────────────────────────────────────────
+
+const CLAIM = src("../src/lib/attendee/events/ClaimButton.svelte");
+const PANEL = src("../src/lib/attendee/events/claim/StripePayPanel.svelte");
+const STORE = src("../src/lib/auth/auth-store.svelte.ts");
+const PURCHASED = src("../src/lib/attendee/events/EventPurchased.svelte");
+const LOGIN = src("../src/lib/components/auth/LoginModal.svelte");
+const LIVE = src("../src/lib/holding/checkout-holding.ts");
+
+test("checkout sends a request only for a signed-in buyer with receipts on, made beside the order's sealing", () => {
+  assert.match(CLAIM, /linkAccount && FEATURES\.holdingReceiptsAllowed\s*\? import\("\.\.\/\.\.\/holding\/checkout-holding\.js"\)\.then\(\(m\) => m\.liveCheckoutHolding\(quantity\), \(\) => null\)\s*: Promise\.resolve\(null\);/);
+  const pay = CLAIM.slice(CLAIM.indexOf("async function handleStripeCheckout()"));
+  assert.ok(pay.indexOf("const holdingPrep") < pay.indexOf("sealBoxJson("), "started before the order is sealed");
+  assert.ok(pay.indexOf("const holding = await holdingPrep;") < pay.indexOf("await createCheckoutSession({"));
+  assert.match(pay, /\.\.\.\(holding \? \{ holding \} : \{\}\),/);
+  assert.match(src("../src/lib/api/stripe.ts"), /\.\.\.\(params\.holding && params\.linkAccount \? \{ holding: params\.holding \} : \{\}\),/);
+  // The live wiring: the flag, a session already here, the account re-checked, the upgrade pause.
+  assert.match(LIVE, /if \(!FEATURES\.holdingReceiptsAllowed \|\| !auth\.isAuthenticated\) return null;/);
+  assert.match(LIVE, /paused: \(\) => auth\.parent\?\.toLowerCase\(\) !== parent \|\| receiptSavesPaused\(parent, auth\.kind\),/);
+  assert.match(LIVE, /sealKey: \(\) => auth\.orderSealKey\(\),/);
+});
+
+test("the store finds the key asking nothing, and writes the record only with receipts on", () => {
+  const key = STORE.slice(STORE.indexOf("async function _orderSealKeyIfPresent("), STORE.indexOf("\n}\n", STORE.indexOf("async function _orderSealKeyIfPresent(")));
+  assert.doesNotMatch(key, /ensureAccountSetup|ensureSession|ensureIdentitySeed|ensureOrganiserUnlock|loginRequest|prompt: true|_freshMainPasskey/, "never a prompt");
+  assert.match(key, /_getContentFeedSigner\(\{ silent: true \}\)/);
+  assert.match(key, /const anchor = await _readAnchor\(parent, \{ fresh: true \}\);/, "a FRESH anchor read");
+  assert.match(key, /acceptOrderSealKey\(await publicOrderRecordOf\(seed, null\), "none"\)/, "email/Google: no ring, no read");
+  const write = STORE.slice(STORE.indexOf("async function _writePublicRecord("), STORE.indexOf("\n}\n", STORE.indexOf("async function _writePublicRecord(")));
+  assert.match(write, /if \(!FEATURES\.holdingReceiptsAllowed\) \{\s*await writePublicKeys\(u\.seedAddress, \{ parent: u\.parent, feedSignerAddress \}\);\s*return;/, "off: as before");
+  assert.match(write, /if \(!current\(\)\) return;\s*await writePublicKeys\(u\.seedAddress, \{ parent: u\.parent, feedSignerAddress, order \}\);/);
+  assert.match(STORE, /void _writePublicRecord\(u, signer\.address, current\)/);
+  // Never pulled into the eager bundle, nor the sites' (the store is shared).
+  assert.doesNotMatch(STORE, /^import [^;]*holding\/(order-seal-key|checkout-holding)/m);
+});
+
+test("back from paying signed in, the collection is asked for, by the app's purchased page only", () => {
+  assert.match(PURCHASED, /if \(FEATURES\.holdingReceiptsAllowed && _stash\.linked\) auth\.collectReceiptsAfterPurchase\(\);/);
+  const after = STORE.slice(STORE.indexOf("function collectReceiptsAfterPurchase("));
+  assert.match(after, /if \(!_receiptCollector \|\| !FEATURES\.holdingReceiptsAllowed\) return;/);
+  assert.match(after, /m\.collectAfterPurchase\(\)/);
+});
+
+test("signed out in the app: 'Sign in' or 'Continue as guest' first, in the buyer's words only", () => {
+  assert.match(CLAIM, /const signInStep = \$derived\(FEATURES\.holdingReceiptsAllowed && loginRequest\.available && !linked && !guestChosen\);/);
+  assert.match(CLAIM, /await requireAccountForAction\(\{ context: "checkout" \}\);/);
+  const step = PANEL.slice(PANEL.indexOf("{#if signInStep}"), PANEL.indexOf("{:else}", PANEL.indexOf("{#if signInStep}")));
+  assert.match(step, />Sign in to save this ticket to your WoCo account</);
+  assert.match(step, /Continue as guest/);
+  assert.match(LOGIN, /loginRequest\.context === "checkout"\}\s*<!--[^>]*-->\s*<p class="context-sub">Sign in to save this ticket to your WoCo account\.<\/p>/);
+  // Never how the account keeps it (owner, 2026-11-25).
+  const words = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "");
+  for (const text of [words(step), words(LOGIN.slice(LOGIN.indexOf('context === "checkout"'), LOGIN.indexOf("</p>", LOGIN.indexOf('context === "checkout"'))))]) {
+    assert.doesNotMatch(text, /passkey|receipt|keys?\b|private|sealed/i);
+  }
+  // The email box waits for "Continue as guest"; the marketing choice stays where it was.
+  assert.match(CLAIM, /showEmailInput=\{!linked && !hasEmailField && !signInStep\}/);
+  // Wallet sign-in is off: no copy offers it.
+  assert.doesNotMatch(CLAIM, /sign in with a wallet/);
+});

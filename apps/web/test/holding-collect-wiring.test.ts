@@ -52,7 +52,10 @@ test("a run asks for nothing: flag, kind, a session already here, keys confirmed
   assert.match(run, /if \(!FEATURES\.holdingReceiptsAllowed\) return null;/);
   assert.match(run, /kind !== "passkey" && kind !== "web3auth"\) \|\| !auth\.hasSession\) return null;/);
   assert.match(run, /if \(receiptSavesPaused\(parent, kind\)\) return null;/);
-  assert.match(run, /ifLockFree\(`woco:holding:collect:\$\{parent\}`/);
+  assert.match(run, /const lock = `woco:holding:collect:\$\{parent\}`;/);
+  // One at a time: an ordinary run is dropped while one is going; a forced one (a purchase
+  // just made) waits its turn under the SAME lock (Fable 3c PR 2).
+  assert.match(run, /const ran = opts\.force \? await afterRunning\(parent, \(\) => whenLockFree\(lock, job\)\) : await ifLockFree\(lock, job\);/);
   // Sealing keys: the confirmed CURRENT generation, never the catch-up prompt.
   assert.match(run, /auth\.getAccountSecrets\(\{ toSeal: true, silent: true \}\)\.catch\(\(\) => null\)/);
   assert.doesNotMatch(run, /ensureAccountSetup|ensureSession|ensureIdentitySeed|loginRequest|toSeal: true \}\)/, "never a prompt or a sign-in");
@@ -80,7 +83,7 @@ test("the collection's saves never start a sign-in: the background I/O, for its 
 });
 
 test("the list call is signed and never starts a sign-in", () => {
-  assert.match(API, /authPost<\{ holdings\?: unknown; complete\?: unknown \}>\(path, \{\}, undefined, \{ establish: false \}\)/);
+  assert.match(API, /authPost<\{ holdings\?: unknown; complete\?: unknown; awaiting\?: unknown \}>\(path, \{\}, undefined, \{ establish: false \}\)/);
   // The Keep page's two calls still carry no session.
   for (const sig of ["export async function pickupHolding(", "export async function erasePickup("]) {
     assert.doesNotMatch(fn(API, sig), /authPost|client\.js/, sig);

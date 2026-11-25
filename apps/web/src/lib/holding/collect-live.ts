@@ -31,7 +31,7 @@
  */
 import { FEATURES } from "@woco/shared";
 import { auth } from "../auth/auth-store.svelte.js";
-import { ifLockFree } from "../utils/web-lock.js";
+import { ifLockFree, whenLockFree } from "../utils/web-lock.js";
 import type { CollectReport } from "./collect.js";
 import { bumpReceiptsChanged } from "./receipts-changed.svelte.js";
 import { receiptSavesPaused } from "./upgrade-pause.js";
@@ -86,7 +86,7 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
   const bound = () =>
     auth.parent?.toLowerCase() === parent && auth.seedAddress === seedAddress && auth.hasSession && !receiptSavesPaused(parent, auth.kind);
 
-  const ran = await ifLockFree(`woco:holding:collect:${parent}`, () =>
+  const job = () =>
     bounded(
       (async (): Promise<CollectReport | null> => {
         // Saving needs the CURRENT generation, confirmed - silently: an unconfirmed one throws, and nothing runs.
@@ -135,7 +135,33 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
           current.orderSecretKey.fill(0);
         }
       })(),
-    ),
-  );
+    );
+  const lock = `woco:holding:collect:${parent}`;
+  // A forced run (a purchase just made) waits its turn behind one already going rather
+  // than being dropped (Fable 3c PR 2) - one waiting per account per tab, at most.
+  const ran = opts.force ? await afterRunning(parent, () => whenLockFree(lock, job)) : await ifLockFree(lock, job);
   return ran.ran ? ran.value : null;
+}
+
+const forcedWaiting = new Set<string>();
+
+async function afterRunning<T>(parent: string, run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+  if (forcedWaiting.has(parent)) return { ran: false };
+  forcedWaiting.add(parent);
+  try {
+    return { ran: true, value: await run() };
+  } finally {
+    forcedWaiting.delete(parent);
+  }
+}
+
+/**
+ * Back from paying signed in: collect now rather than at the next unlock - forced past
+ * the interval, queued behind a run already going, and again while the sale is still
+ * being issued (`afterPurchase`). A locked passkey account runs nothing here (no keys):
+ * its next unlock collects.
+ */
+export async function collectAfterPurchase(): Promise<void> {
+  const { afterPurchase } = await import("./collect.js");
+  await afterPurchase(() => collectInBackground({ force: true }));
 }

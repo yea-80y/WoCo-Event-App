@@ -7,6 +7,7 @@ import { sendCheckout } from "./checkout-request.js";
 import { auth } from "../auth/auth-store.svelte.js";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { MarketingChoice } from "@woco/shared";
+import type { HoldingRequestV1 } from "@woco/shared/holding/request";
 
 export interface RequirementCategory {
   label: string;
@@ -180,6 +181,8 @@ export async function createCheckoutSession(params: {
   marketing?: MarketingChoice;
   /** Sign the request and bind the purchase to the account. */
   linkAccount: boolean;
+  /** A signed-in buyer's receipt request (`holding/checkout-holding.ts`); read only on a signed request. */
+  holding?: HoldingRequestV1;
 }): Promise<{ url: string }> {
   // Browsers strip the Referer path cross-origin (strict-origin-when-cross-origin),
   // so the server can't derive our full base. Pass it explicitly; server validates
@@ -211,6 +214,7 @@ export async function createCheckoutSession(params: {
     ...(params.encryptedOrder && params.encryptionKeyRef ? { encryptionKeyRef: params.encryptionKeyRef } : {}),
     ...(params.reservationId ? { reservationId: params.reservationId } : {}),
     ...(params.marketing ? { marketing: params.marketing } : {}),
+    ...(params.holding && params.linkAccount ? { holding: params.holding } : {}),
     ...(siteId ? { siteId } : {}),
     ...(returnUrl ? { returnUrl } : {}),
     ...(cancelUrl ? { cancelUrl } : {}),
