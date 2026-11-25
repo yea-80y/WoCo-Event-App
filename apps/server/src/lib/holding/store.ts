@@ -460,6 +460,35 @@ export function unstoredHoldings(): HoldingRecordV1[] {
 }
 
 /**
+ * A signed-in buyer's sales sealed at checkout with no receipt signed yet: being paid, or
+ * paid and not yet issued. An upgrade to a passkey waits for them (Fable 3c PR 2): they
+ * are on no list it could carry, and once issued their secret opens only under the seed
+ * the upgrade wipes. A request past its 48 h no longer counts, swept or not.
+ */
+export function awaitingHoldingsForAccount(account: string, now = Date.now()): number {
+  return holdingsForAccount(account).filter(
+    (r) => !r.issued && !r.erasedAt && !!r.sealedR && now - Date.parse(r.createdAt) <= HOLDING_REQUEST_TTL_MS,
+  ).length;
+}
+
+/**
+ * `checkout.session.expired`: that session can never be paid, so its request goes now
+ * rather than at 48 h - an abandoned checkout then holds an upgrade up only for the
+ * session's own life. A record with receipts is never touched. True when one went.
+ */
+export function dropExpiredHoldingRequest(sessionId: string): boolean {
+  try {
+    const r = getHolding(sessionId);
+    if (!r || r.issued) return false;
+    deleteHolding(sessionId);
+    return true;
+  } catch (err) {
+    health.lastError = `expired request not dropped (${errorClass(err)})`;
+    return false;
+  }
+}
+
+/**
  * Drop what is no longer owed: a request never paid after 48 h, and any record whose box
  * the attendee batch has erased (retention or a data-subject request). A record the
  * BUYER erased is not dropped here: its box is erased by construction, and its public
