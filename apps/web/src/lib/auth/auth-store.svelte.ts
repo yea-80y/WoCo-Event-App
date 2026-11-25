@@ -605,12 +605,25 @@ function _collectReceiptsSoon(): void {
 function collectReceiptsAfterPurchase(): void {
   if (!_receiptCollector || !FEATURES.holdingReceiptsAllowed) return;
   const load = _receiptCollector;
-  setTimeout(() => {
-    void load()
-      .then((m) => m.collectAfterPurchase())
-      .catch((e) => console.warn("[auth] receipt collection after the purchase not run (tried again at the next sign-in):", e));
-  }, RECEIPT_COLLECT_DELAY_MS);
+  const since = Date.now();
+  const go = (): void => {
+    // The page is a fresh load after Stripe's redirect: the sign-in it restores comes
+    // first, or the first run finds no session and the retries never start.
+    if (!_ready && Date.now() - since < AFTER_PURCHASE_READY_WAIT_MS) {
+      setTimeout(go, 250);
+      return;
+    }
+    setTimeout(() => {
+      void load()
+        .then((m) => m.collectAfterPurchase())
+        .catch((e) => console.warn("[auth] receipt collection after the purchase not run (tried again at the next sign-in):", e));
+    }, RECEIPT_COLLECT_DELAY_MS);
+  };
+  go();
 }
+
+/** How long the collection after a purchase waits for the sign-in to restore. */
+const AFTER_PURCHASE_READY_WAIT_MS = 30_000;
 
 /** The anchor, cached briefly for the silent paths that ask it often. */
 async function _readAnchor(account: string, opts: { fresh?: boolean } = {}): Promise<string | null | "error"> {

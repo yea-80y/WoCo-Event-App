@@ -417,7 +417,7 @@
       // sealed below, asking nothing and bounded. Null = this sale goes on as before.
       const holdingPrep: Promise<HoldingRequestV1 | null> =
         linkAccount && FEATURES.holdingReceiptsAllowed
-          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(quantity), () => null)
+          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(quantity)).catch(() => null)
           : Promise.resolve(null);
 
       // Pre-upload encrypted order to Swarm BEFORE the Stripe redirect. Fast

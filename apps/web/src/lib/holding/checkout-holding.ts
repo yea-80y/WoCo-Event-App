@@ -79,14 +79,21 @@ async function build(quantity: number, deps: CheckoutHoldingDeps): Promise<Holdi
   }
 }
 
-/** The live wiring: the signed-in account, receipts switched on. Null otherwise. */
+/** The live wiring: the signed-in account, receipts switched on. Null otherwise; never throws (Pay awaits it). */
 export async function liveCheckoutHolding(quantity: number): Promise<HoldingRequestV1 | null> {
-  const [{ auth }, { receiptSavesPaused }] = await Promise.all([import("../auth/auth-store.svelte.js"), import("./upgrade-pause.js")]);
-  if (!FEATURES.holdingReceiptsAllowed || !auth.isAuthenticated) return null;
-  const parent = auth.parent?.toLowerCase();
-  if (!parent) return null;
-  return checkoutHoldingRequest(quantity, {
-    sealKey: () => auth.orderSealKey(),
-    paused: () => auth.parent?.toLowerCase() !== parent || receiptSavesPaused(parent, auth.kind),
-  });
+  if (!FEATURES.holdingReceiptsAllowed) return null;
+  try {
+    const [{ auth }, { receiptSavesPaused }] = await Promise.all([import("../auth/auth-store.svelte.js"), import("./upgrade-pause.js")]);
+    if (!auth.isAuthenticated) return null;
+    const parent = auth.parent?.toLowerCase();
+    if (!parent) return null;
+    return await checkoutHoldingRequest(quantity, {
+      sealKey: () => auth.orderSealKey(),
+      // Also "paused" when another account is signed in by now: never seal to the wrong one.
+      paused: () => auth.parent?.toLowerCase() !== parent || receiptSavesPaused(parent, auth.kind),
+    });
+  } catch (e) {
+    console.warn("[receipts] this sale goes on without a receipt:", e);
+    return null;
+  }
 }

@@ -234,14 +234,18 @@ const LOGIN = src("../src/lib/components/auth/LoginModal.svelte");
 const LIVE = src("../src/lib/holding/checkout-holding.ts");
 
 test("checkout sends a request only for a signed-in buyer with receipts on, made beside the order's sealing", () => {
-  assert.match(CLAIM, /linkAccount && FEATURES\.holdingReceiptsAllowed\s*\? import\("\.\.\/\.\.\/holding\/checkout-holding\.js"\)\.then\(\(m\) => m\.liveCheckoutHolding\(quantity\), \(\) => null\)\s*: Promise\.resolve\(null\);/);
+  // Any failure on the way - the module, the store - is "no request", never a failed Pay.
+  assert.match(CLAIM, /linkAccount && FEATURES\.holdingReceiptsAllowed\s*\? import\("\.\.\/\.\.\/holding\/checkout-holding\.js"\)\.then\(\(m\) => m\.liveCheckoutHolding\(quantity\)\)\.catch\(\(\) => null\)\s*: Promise\.resolve\(null\);/);
+  const live = LIVE.slice(LIVE.indexOf("export async function liveCheckoutHolding("));
+  assert.match(live, /\} catch \(e\) \{\s*console\.warn\("\[receipts\] this sale goes on without a receipt:", e\);\s*return null;\s*\}/);
   const pay = CLAIM.slice(CLAIM.indexOf("async function handleStripeCheckout()"));
   assert.ok(pay.indexOf("const holdingPrep") < pay.indexOf("sealBoxJson("), "started before the order is sealed");
   assert.ok(pay.indexOf("const holding = await holdingPrep;") < pay.indexOf("await createCheckoutSession({"));
   assert.match(pay, /\.\.\.\(holding \? \{ holding \} : \{\}\),/);
   assert.match(src("../src/lib/api/stripe.ts"), /\.\.\.\(params\.holding && params\.linkAccount \? \{ holding: params\.holding \} : \{\}\),/);
   // The live wiring: the flag, a session already here, the account re-checked, the upgrade pause.
-  assert.match(LIVE, /if \(!FEATURES\.holdingReceiptsAllowed \|\| !auth\.isAuthenticated\) return null;/);
+  assert.match(live, /^export async function liveCheckoutHolding\(quantity: number\): Promise<HoldingRequestV1 \| null> \{\s*if \(!FEATURES\.holdingReceiptsAllowed\) return null;/);
+  assert.match(live, /if \(!auth\.isAuthenticated\) return null;/);
   assert.match(LIVE, /paused: \(\) => auth\.parent\?\.toLowerCase\(\) !== parent \|\| receiptSavesPaused\(parent, auth\.kind\),/);
   assert.match(LIVE, /sealKey: \(\) => auth\.orderSealKey\(\),/);
 });
@@ -265,6 +269,8 @@ test("back from paying signed in, the collection is asked for, by the app's purc
   const after = STORE.slice(STORE.indexOf("function collectReceiptsAfterPurchase("));
   assert.match(after, /if \(!_receiptCollector \|\| !FEATURES\.holdingReceiptsAllowed\) return;/);
   assert.match(after, /m\.collectAfterPurchase\(\)/);
+  // After the sign-in restored on the fresh page load (bounded), never before it.
+  assert.match(after, /if \(!_ready && Date\.now\(\) - since < AFTER_PURCHASE_READY_WAIT_MS\) \{\s*setTimeout\(go, 250\);\s*return;\s*\}/);
 });
 
 test("signed out in the app: 'Sign in' or 'Continue as guest' first, in the buyer's words only", () => {
