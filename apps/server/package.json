@@ -13,7 +13,7 @@
     "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-sesv2": "^3.1175.0",
+    "@aws-sdk/client-sesv2": "^3.1178.0",
     "@ethersphere/bee-js": "^11.2.0",
     "@hono/node-server": "^2.1.11",
     "@resvg/resvg-js": "^2.6.2",
@@ -25,15 +25,15 @@
     "@zerodev/sdk": "^5.5.12",
     "dotenv": "^18.0.10",
     "ethers": "^6.17.0",
-    "hono": "^4.13.19",
+    "hono": "^4.13.23",
     "qrcode": "^1.5.4",
-    "resend": "^6.39.0",
+    "resend": "^6.40.1",
     "stripe": "^23.2.0",
-    "viem": "^2.58.4"
+    "viem": "^2.58.8"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "@types/qrcode": "^1.5.5",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3"
