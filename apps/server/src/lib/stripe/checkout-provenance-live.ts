@@ -9,6 +9,7 @@ import { getStripe } from "./client.js";
 import type { ProvenanceReads } from "./checkout-provenance.js";
 import type { LatestCharge } from "./sale-refunds.js";
 import { idempotencyKeyFor, recordPendingRefund } from "./pending-refunds.js";
+import { noteFeeReturned } from "./first-sales.js";
 
 /** Stripe's answer for a fee that is not this platform's: missing, or not ours to read. */
 function isNotOurs(err: unknown): boolean {
@@ -89,6 +90,7 @@ export async function refundTamperedSession(input: {
       { payment_intent: input.paymentIntentId, refund_application_fee: true },
       { stripeAccount: input.account, idempotencyKey: idempotencyKeyFor(input.sessionId) },
     );
+    noteFeeReturned();
     console.error(
       `[checkout-provenance] REFUNDED tampered session ${input.sessionId} on ${input.account}: ${input.reason}`,
     );

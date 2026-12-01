@@ -5,6 +5,7 @@
 
 import { getStripe } from "./client.js";
 import { flagForRecheck } from "./payout-ledger.js";
+import { noteFeeReturned } from "./first-sales.js";
 import type { RefundGateway } from "./pending-refunds.js";
 
 export const liveRefundGateway: RefundGateway = {
@@ -37,5 +38,8 @@ export const liveRefundGateway: RefundGateway = {
 
   flagPayoutRecheck: (sessionId) => {
     flagForRecheck(sessionId);
+    // Called for every FULL refund that lands (created, found, or already
+    // refunded), and these always carry refund_application_fee: our fee is back.
+    noteFeeReturned();
   },
 };

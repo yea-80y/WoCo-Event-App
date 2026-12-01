@@ -5,6 +5,7 @@
 
 import { getStripe } from "./client.js";
 import { readLatestCharge } from "./checkout-provenance-live.js";
+import { noteFeeReturned } from "./first-sales.js";
 import { liveSaleRefundReads } from "./sale-refunds-live.js";
 import { reconcileChargeEvent } from "./sale-refunds.js";
 import { listSalesForEvent } from "./ticket-sales.js";
@@ -68,6 +69,7 @@ export const liveCancellationRefundDeps: CancellationRefundDeps = {
       },
       { stripeAccount: account, idempotencyKey },
     );
+    if (params.feeReturned) noteFeeReturned();
     return { id: refund.id, status: refund.status, pendingReason: refund.pending_reason ?? null };
   },
 
