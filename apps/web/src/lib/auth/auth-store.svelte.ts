@@ -78,7 +78,6 @@ import {
   readPublicOrderKey,
   hasLockedSeed,
   clearPublicKeys,
-  type PublicOrderKeyRecord,
 } from "./identity-seed.js";
 import { SEED_UNLOCK_POLICY, holderKeyReady, unlockExpiry } from "./seed-unlock-policy.js";
 import { HolderKeyLockedError } from "./holder-key-locked.js";
@@ -531,45 +530,24 @@ async function _writePublicRecord(u: NonNullable<typeof _unlocked>, feedSignerAd
 /**
  * The account's CURRENT order public key, for a signed-in checkout to seal the order's
  * secret to (spec-receipt-note 5.1) - asking NOTHING, or null and the sale goes on as
- * before. Email/Google: from the seed on the device (no ring, no read). Passkey: from the
- * unlocked seed when its generation is confirmed, else the public record the last
- * confirmed unlock here left; either way only while a FRESH anchor read equals the ring
- * it was confirmed under (`acceptOrderSealKey`). Never another account's: the account
- * is re-checked after every wait.
+ * before. The rule is `orderSealKeyFor` (tested there); this hands it the live state.
  */
 async function _orderSealKeyIfPresent(): Promise<Uint8Array | null> {
-  const kind = _kind;
-  const parent = _parent?.toLowerCase();
-  const seedAddr = _getSeedAddress()?.toLowerCase();
-  if (!parent || !seedAddr || (kind !== "passkey" && kind !== "web3auth")) return null;
-  const same = () => _kind === kind && _parent?.toLowerCase() === parent && _getSeedAddress()?.toLowerCase() === seedAddr;
-  const { publicOrderRecordOf, acceptOrderSealKey } = await import("../holding/order-seal-key.js");
-
-  if (kind === "web3auth") {
-    let seed = await _seedIfPresent();
-    // Right after a sign-in its seed may still be on the way: the same silent step the store takes itself.
-    if (!seed && same()) {
-      await _getContentFeedSigner({ silent: true }).catch(() => null);
-      seed = await _seedIfPresent();
-    }
-    if (!seed || !same()) return null;
-    const key = await acceptOrderSealKey(await publicOrderRecordOf(seed, null), "none");
-    return same() ? key : null;
-  }
-
-  _expireUnlockIfDue();
-  const u = _unlocked;
-  let record: PublicOrderKeyRecord | null = null;
-  if (u && u.seedAddress === seedAddr && u.parent === parent && (await _currentKeysConfirmed()) && _unlocked === u) {
-    record = await publicOrderRecordOf(currentSecretOf(u.seed, u.chain), u.chain?.ringRef ?? null);
-  } else {
-    record = await readPublicOrderKey(seedAddr, parent);
-  }
-  if (!record || !same()) return null;
-  const anchor = await _readAnchor(parent, { fresh: true });
-  if (!same()) return null;
-  const key = await acceptOrderSealKey(record, anchor);
-  return same() ? key : null;
+  const { orderSealKeyFor } = await import("../holding/order-seal-key.js");
+  return orderSealKeyFor({
+    account: () => ({ kind: _kind, parent: _parent, seedAddress: _getSeedAddress() }),
+    seedIfPresent: () => _seedIfPresent(),
+    // The same silent step the store takes itself: never a prompt.
+    bringSeed: () => _getContentFeedSigner({ silent: true }),
+    unlocked: () => {
+      _expireUnlockIfDue();
+      return _unlocked;
+    },
+    keysConfirmed: () => _currentKeysConfirmed(),
+    secretOf: (u) => ({ secretHex: currentSecretOf(u.seed, u.chain), ringRef: u.chain?.ringRef ?? null }),
+    readRecord: (seedAddress, parent) => readPublicOrderKey(seedAddress, parent),
+    readAnchor: (parent) => _readAnchor(parent, { fresh: true }),
+  });
 }
 
 /**

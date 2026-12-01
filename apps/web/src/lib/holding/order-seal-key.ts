@@ -55,3 +55,68 @@ export async function acceptOrderSealKey(record: PublicOrderKeyRecord, anchor: s
   }
   return pub;
 }
+
+/** What the store hands `orderSealKeyFor`: its live state, read at each call, never a copy. */
+export interface OrderSealKeyDeps<U extends { seedAddress: string; parent: string }> {
+  /** Who is signed in now. */
+  account(): { kind: string | null; parent: string | null; seedAddress: string | null };
+  /** Email/Google: the seed on the device, or null. */
+  seedIfPresent(): Promise<string | null>;
+  /** Email/Google: the store's own silent step that brings a just-signed-in seed. Asks nothing. */
+  bringSeed(): Promise<unknown>;
+  /** Passkey: the unlock now (a new object at every change), or null when locked. */
+  unlocked(): U | null;
+  /** Passkey: the unlock's generation is confirmed current. */
+  keysConfirmed(): Promise<boolean>;
+  /** The unlock's current-generation secret and the ring it was confirmed under. */
+  secretOf(u: U): { secretHex: string; ringRef: string | null };
+  /** The record the last confirmed unlock on this device left. */
+  readRecord(seedAddress: string, parent: string): Promise<PublicOrderKeyRecord | null>;
+  /** A FRESH read of the account's ring anchor, never a cached one. */
+  readAnchor(parent: string): Promise<string | null | "error">;
+}
+
+/**
+ * The account's CURRENT order public key for a signed-in checkout, asking NOTHING, or
+ * null and the sale goes on as before. Email/Google: from the seed on the device. Passkey:
+ * from the unlock when its generation is confirmed and it is still the same unlock after
+ * that wait, else the record; either way only through `acceptOrderSealKey` with a fresh
+ * anchor. Never another account's: the account is re-checked after every wait.
+ */
+export async function orderSealKeyFor<U extends { seedAddress: string; parent: string }>(d: OrderSealKeyDeps<U>): Promise<Uint8Array | null> {
+  const start = d.account();
+  const kind = start.kind;
+  const parent = start.parent?.toLowerCase();
+  const seedAddr = start.seedAddress?.toLowerCase();
+  if (!parent || !seedAddr || (kind !== "passkey" && kind !== "web3auth")) return null;
+  const same = (): boolean => {
+    const a = d.account();
+    return a.kind === kind && a.parent?.toLowerCase() === parent && a.seedAddress?.toLowerCase() === seedAddr;
+  };
+
+  if (kind === "web3auth") {
+    let seed = await d.seedIfPresent();
+    // Right after a sign-in its seed may still be on the way.
+    if (!seed && same()) {
+      await d.bringSeed().catch(() => null);
+      seed = await d.seedIfPresent();
+    }
+    if (!seed || !same()) return null;
+    const key = await acceptOrderSealKey(await publicOrderRecordOf(seed, null), "none");
+    return same() ? key : null;
+  }
+
+  const u = d.unlocked();
+  let record: PublicOrderKeyRecord | null;
+  if (u && u.seedAddress === seedAddr && u.parent === parent && (await d.keysConfirmed()) && d.unlocked() === u) {
+    const { secretHex, ringRef } = d.secretOf(u);
+    record = await publicOrderRecordOf(secretHex, ringRef);
+  } else {
+    record = await d.readRecord(seedAddr, parent);
+  }
+  if (!record || !same()) return null;
+  const anchor = await d.readAnchor(parent);
+  if (!same()) return null;
+  const key = await acceptOrderSealKey(record, anchor);
+  return same() ? key : null;
+}

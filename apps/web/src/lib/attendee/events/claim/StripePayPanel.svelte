@@ -122,7 +122,8 @@
       <button class="stripe-btn stripe-btn--primary" disabled={signingIn || soldOut} onclick={onSignIn}>
         {signingIn ? "Signing in..." : "Sign in"}
       </button>
-      <button class="pay-guest" disabled={signingIn || soldOut} onclick={onGuest}>Continue as guest</button>
+      <!-- Never held by a sign-in that stalls: the buyer can always pay as a guest. -->
+      <button class="pay-guest" disabled={soldOut} onclick={onGuest}>Continue as guest</button>
     </div>
   {:else}
   <button

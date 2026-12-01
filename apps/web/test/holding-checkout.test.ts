@@ -54,7 +54,8 @@ function installFakeIndexedDB() {
 installFakeIndexedDB();
 
 const { writePublicKeys, readPublicOrderKey, readPublicFeedSignerAddress } = await import("../src/lib/auth/identity-seed.ts");
-const { publicOrderRecordOf, acceptOrderSealKey } = await import("../src/lib/holding/order-seal-key.ts");
+const { publicOrderRecordOf, acceptOrderSealKey, orderSealKeyFor } = await import("../src/lib/holding/order-seal-key.ts");
+type PublicOrderKeyRecord = Awaited<ReturnType<typeof publicOrderRecordOf>>;
 const { checkoutHoldingRequest, CHECKOUT_HOLDING_BOUND_MS } = await import("../src/lib/holding/checkout-holding.ts");
 const { holdingGenKeysOf } = await import("../src/lib/holding/account-copy.ts");
 const { openSaleSecret, afterPurchase, AFTER_PURCHASE_RETRY_MS } = await import("../src/lib/holding/collect.ts");
@@ -127,6 +128,120 @@ test("the record on the device: read back only for the account that wrote it, an
 });
 
 // ── The request ─────────────────────────────────────────────────────────────
+
+// ── The key finder: the store's live state in, the rule applied (Fable 3c PR 3 condition 1) ──
+
+type Unlock = { seedAddress: string; parent: string; secretHex: string; ringRef: string | null };
+type Field = "kind" | "parent" | "seedAddress";
+const OTHER: Record<Field, string> = { kind: "web3", parent: "0x3333333333333333333333333333333333333333", seedAddress: "0x4444444444444444444444444444444444444444" };
+
+function finder(o: {
+  kind?: string;
+  unlock?: Unlock | null;
+  confirmed?: boolean;
+  afterConfirm?: "relock" | "reunlock";
+  record?: PublicOrderKeyRecord | null;
+  anchor?: string | null | "error";
+  seeds?: (string | null)[];
+  bringFails?: boolean;
+  flip?: { after: number; field: Field };
+}) {
+  const calls: string[] = [];
+  let accountCalls = 0;
+  let unlock = o.unlock ?? null;
+  const seeds = [...(o.seeds ?? [])];
+  const run = () =>
+    orderSealKeyFor<Unlock>({
+      account: () => {
+        accountCalls++;
+        const a: Record<Field, string> = { kind: o.kind ?? "passkey", parent: PARENT, seedAddress: SEED_ADDR };
+        if (o.flip && accountCalls > o.flip.after) a[o.flip.field] = OTHER[o.flip.field];
+        return a;
+      },
+      seedIfPresent: async () => (calls.push("seed"), seeds.length ? seeds.shift()! : null),
+      bringSeed: async () => {
+        calls.push("bring");
+        if (o.bringFails) throw new Error("no");
+      },
+      unlocked: () => unlock,
+      keysConfirmed: async () => {
+        calls.push("confirmed");
+        if (o.afterConfirm === "relock") unlock = null;
+        if (o.afterConfirm === "reunlock" && unlock) unlock = { ...unlock };
+        return o.confirmed ?? true;
+      },
+      secretOf: (u) => ({ secretHex: u.secretHex, ringRef: u.ringRef }),
+      readRecord: async (s, p) => (calls.push(`record ${s === SEED_ADDR && p === PARENT}`), o.record ?? null),
+      readAnchor: async (p) => (calls.push(`anchor ${p === PARENT}`), o.anchor === undefined ? RING_A : o.anchor),
+    });
+  return { run, calls };
+}
+const hex = (k: Uint8Array | null) => (k ? Buffer.from(k).toString("hex") : null);
+const unlockOf = (secretHex: string, ringRef: string | null): Unlock => ({ seedAddress: SEED_ADDR, parent: PARENT, secretHex, ringRef });
+
+test("passkey: the confirmed unlock's key, only while a fresh anchor equals its ring", async () => {
+  const s1 = await publicOrderRecordOf(S1, RING_A);
+  const f = finder({ unlock: unlockOf(S1, RING_A) });
+  assert.equal(hex(await f.run()), s1.orderPub);
+  assert.deepEqual(f.calls, ["confirmed", "anchor true"], "the unlock's own key: the record is not read");
+  for (const [anchor, why] of [[RING_B, "the ring moved"], ["error", "no answer"], [null, "the anchor says no ring"]] as const) {
+    assert.equal(await finder({ unlock: unlockOf(S1, RING_A), anchor }).run(), null, why);
+  }
+  const s0 = await publicOrderRecordOf(S0, null);
+  assert.equal(hex(await finder({ unlock: unlockOf(S0, null), anchor: null }).run()), s0.orderPub, "no ring, and the anchor agrees");
+  assert.equal(await finder({ unlock: unlockOf(S0, null), anchor: RING_A }).run(), null, "a ring has been made since");
+});
+
+test("passkey: unconfirmed, locked, relocked meanwhile or another account's unlock - the record, under the same rule", async () => {
+  const onDevice = await publicOrderRecordOf(S0, RING_A);
+  const cases: [string, Parameters<typeof finder>[0]][] = [
+    ["generation not confirmed", { unlock: unlockOf(S1, RING_A), confirmed: false }],
+    ["locked", { unlock: null }],
+    ["relocked while confirming", { unlock: unlockOf(S1, RING_A), afterConfirm: "relock" }],
+    ["unlocked again while confirming", { unlock: unlockOf(S1, RING_A), afterConfirm: "reunlock" }],
+    ["another seed's unlock", { unlock: { ...unlockOf(S1, RING_A), seedAddress: OTHER.seedAddress } }],
+    ["another account's unlock", { unlock: { ...unlockOf(S1, RING_A), parent: OTHER.parent } }],
+  ];
+  for (const [why, o] of cases) {
+    const f = finder({ ...o, record: onDevice });
+    assert.equal(hex(await f.run()), onDevice.orderPub, why);
+    assert.ok(f.calls.includes("record true") && f.calls.includes("anchor true"), why);
+    assert.equal(await finder({ ...o, record: onDevice, anchor: RING_B }).run(), null, `${why}: the ring moved`);
+    assert.equal(await finder({ ...o, record: onDevice, anchor: "error" }).run(), null, `${why}: no answer`);
+  }
+  assert.equal(await finder({ unlock: null, record: null }).run(), null, "no record on this device");
+});
+
+test("email/Google: the seed on the device, no ring and no anchor read; the silent step once if it is not there yet", async () => {
+  const s0 = await publicOrderRecordOf(S0, null);
+  const now = finder({ kind: "web3auth", seeds: [S0], anchor: RING_B });
+  assert.equal(hex(await now.run()), s0.orderPub);
+  assert.deepEqual(now.calls, ["seed"]);
+  const later = finder({ kind: "web3auth", seeds: [null, S0] });
+  assert.equal(hex(await later.run()), s0.orderPub);
+  assert.deepEqual(later.calls, ["seed", "bring", "seed"]);
+  assert.equal(await finder({ kind: "web3auth", seeds: [null, null] }).run(), null);
+  assert.equal(await finder({ kind: "web3auth", seeds: [null, null], bringFails: true }).run(), null, "a failed silent step: nothing, no throw");
+  for (const kind of ["web3", "coinbase", "none"]) assert.equal(await finder({ kind, seeds: [S0], unlock: unlockOf(S1, RING_A) }).run(), null, kind);
+});
+
+test("never another account's key: a switch at any wait gives nothing", async () => {
+  // How often each path reads the account: at the start, then after every wait.
+  const paths: [string, Parameters<typeof finder>[0], number][] = [
+    ["passkey unlock", { unlock: unlockOf(S1, RING_A) }, 4],
+    ["passkey record", { unlock: null, record: await publicOrderRecordOf(S0, RING_A) }, 4],
+    ["email/Google", { kind: "web3auth", seeds: [S0] }, 3],
+    ["email/Google after the silent step", { kind: "web3auth", seeds: [null, S0] }, 4],
+  ];
+  for (const [path, o, reads] of paths) {
+    for (const field of ["kind", "parent", "seedAddress"] as const) {
+      for (let after = 1; after < reads; after++) {
+        assert.equal(await finder({ ...o, flip: { after, field } }).run(), null, `${path}: ${field} changed after read ${after}`);
+      }
+      assert.ok(await finder({ ...o, flip: { after: reads, field } }).run(), `${path}: unchanged until it returned`);
+    }
+  }
+});
 
 const keyOf = async (secretHex: string) => (await holdingGenKeysOf(secretHex)).orderPublicKey;
 
@@ -253,9 +368,16 @@ test("checkout sends a request only for a signed-in buyer with receipts on, made
 test("the store finds the key asking nothing, and writes the record only with receipts on", () => {
   const key = STORE.slice(STORE.indexOf("async function _orderSealKeyIfPresent("), STORE.indexOf("\n}\n", STORE.indexOf("async function _orderSealKeyIfPresent(")));
   assert.doesNotMatch(key, /ensureAccountSetup|ensureSession|ensureIdentitySeed|ensureOrganiserUnlock|loginRequest|prompt: true|_freshMainPasskey/, "never a prompt");
-  assert.match(key, /_getContentFeedSigner\(\{ silent: true \}\)/);
-  assert.match(key, /const anchor = await _readAnchor\(parent, \{ fresh: true \}\);/, "a FRESH anchor read");
-  assert.match(key, /acceptOrderSealKey\(await publicOrderRecordOf\(seed, null\), "none"\)/, "email/Google: no ring, no read");
+  // The live state handed to `orderSealKeyFor` (behaviour tested above).
+  assert.match(key, /return orderSealKeyFor\(\{/);
+  assert.match(key, /account: \(\) => \(\{ kind: _kind, parent: _parent, seedAddress: _getSeedAddress\(\) \}\),/);
+  assert.match(key, /seedIfPresent: \(\) => _seedIfPresent\(\),/);
+  assert.match(key, /bringSeed: \(\) => _getContentFeedSigner\(\{ silent: true \}\),/);
+  assert.match(key, /unlocked: \(\) => \{\s*_expireUnlockIfDue\(\);\s*return _unlocked;\s*\},/);
+  assert.match(key, /keysConfirmed: \(\) => _currentKeysConfirmed\(\),/);
+  assert.match(key, /secretOf: \(u\) => \(\{ secretHex: currentSecretOf\(u\.seed, u\.chain\), ringRef: u\.chain\?\.ringRef \?\? null \}\),/);
+  assert.match(key, /readRecord: \(seedAddress, parent\) => readPublicOrderKey\(seedAddress, parent\),/);
+  assert.match(key, /readAnchor: \(parent\) => _readAnchor\(parent, \{ fresh: true \}\),/, "a FRESH anchor read");
   const write = STORE.slice(STORE.indexOf("async function _writePublicRecord("), STORE.indexOf("\n}\n", STORE.indexOf("async function _writePublicRecord(")));
   assert.match(write, /if \(!FEATURES\.holdingReceiptsAllowed\) \{\s*await writePublicKeys\(u\.seedAddress, \{ parent: u\.parent, feedSignerAddress \}\);\s*return;/, "off: as before");
   assert.match(write, /if \(!current\(\)\) return;\s*await writePublicKeys\(u\.seedAddress, \{ parent: u\.parent, feedSignerAddress, order \}\);/);
@@ -278,7 +400,7 @@ test("signed out in the app: 'Sign in' or 'Continue as guest' first, in the buye
   assert.match(CLAIM, /await requireAccountForAction\(\{ context: "checkout" \}\);/);
   const step = PANEL.slice(PANEL.indexOf("{#if signInStep}"), PANEL.indexOf("{:else}", PANEL.indexOf("{#if signInStep}")));
   assert.match(step, />Sign in to save this ticket to your WoCo account</);
-  assert.match(step, /Continue as guest/);
+  assert.match(step, /<button class="pay-guest" disabled=\{soldOut\} onclick=\{onGuest\}>Continue as guest<\/button>/, "a stalled sign-in never blocks paying as a guest");
   assert.match(LOGIN, /loginRequest\.context === "checkout"\}\s*<!--[^>]*-->\s*<p class="context-sub">Sign in to save this ticket to your WoCo account\.<\/p>/);
   // Never how the account keeps it (owner, 2026-11-25).
   const words = (s: string) => s.replace(/<!--[\s\S]*?-->/g, "");
