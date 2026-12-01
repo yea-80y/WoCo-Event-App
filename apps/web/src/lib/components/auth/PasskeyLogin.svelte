@@ -100,7 +100,10 @@
         offerCreate = true;
         showHelp = true;
         // No "above" or "below": Create sits above this line on a first visit and below it otherwise.
-        error = "No passkey was used. If you cancelled, try again - if you're new to WoCo, create an account instead.";
+        // Outside an organiser sheet an email or social account holder may have tapped sign-in too.
+        error = organiser
+          ? "No passkey was used. If you cancelled, try again - if you're new to WoCo, create an account instead."
+          : "No passkey was used. If you cancelled, try again. Signed up with email or social? Use that instead. New to WoCo? Create an account.";
         // Emphasis alone is invisible to a screen reader: take focus to the way forward.
         void tick().then(() => (sheet === "new" ? createChoice : createLink)?.focus());
       } else if (mode === "create" && res.error?.name === "PasskeyCeremonyCancelledError" && (apple = appleDevice())) {
@@ -152,7 +155,8 @@
            first). The risk that order carries is a returning user on a NEW phone taking
            Create and getting a second, empty account; "on any device" is there to tell
            them this button is still theirs. -->
-      <button bind:this={createChoice} class="passkey-btn choice" onclick={() => run("create")} disabled={auth.busy}>
+      <!-- Focus lands here after a sign-in found nothing, above the alert: the reason travels with it. -->
+      <button bind:this={createChoice} class="passkey-btn choice" aria-describedby={error && !otherDevice ? "passkey-error" : undefined} onclick={() => run("create")} disabled={auth.busy}>
         <svg class="passkey-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         </svg>
@@ -165,7 +169,8 @@
         {@render passkeyIcon()}
         <span class="choice-text">
           <span class="choice-label">{auth.busy ? "Authenticating..." : "I already have an account"}</span>
-          <span class="choice-sub">Sign in - on any device</span>
+          <!-- "Passkey" keeps an email or social account holder off this button: they have an account too. -->
+          <span class="choice-sub">Passkey sign in - on any device</span>
         </span>
       </button>
     {:else}
@@ -188,7 +193,7 @@
     <!-- Right under the button it is about, and still right above the email
          button that the refusal advice points to ("... below"). -->
     {#if error && !otherDevice}
-      <p class="error" role="alert">{error}</p>
+      <p class="error" id="passkey-error" role="alert">{error}</p>
     {/if}
 
     <!-- The two real choices sit together, so the second is seen without scrolling. -->
@@ -198,10 +203,11 @@
     <PasskeyReadyNotice invite={organiser} />
 
     <div class="more">
-      <!-- Always present, always secondary. `hasStoredPasskeyCredential` only
-           knows about THIS device, so it cannot tell a brand-new user from a
-           returning one on a new device — promoting create on its say-so is how a
-           returning user ends up with a second account. Let the user say which. -->
+      <!-- On a device that has signed in before: always present, always secondary.
+           `hasStoredPasskeyCredential` only knows about THIS device, so it cannot tell
+           a brand-new user from a returning one on a new device - promoting create on
+           its say-so is how a returning user ends up with a second account. (A first
+           visit shows Create in the pair above instead.) -->
       {#if sheet !== "new"}
         <button
           bind:this={createLink}

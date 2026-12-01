@@ -261,7 +261,7 @@
               : loginRequest.context === "receipt" ? "Keep your receipt"
               : organiserSignIn ? "Organiser sign in"
               : sheet === "known" ? "Welcome back"
-              : hint && sheet === "new" ? "Welcome to WoCo"
+              : hint && sheet === "new" && !offCanonicalHost && inAppBrowser === null ? "Welcome"
               : "Sign in"}
           </h2>
           {#if authing || view === "wallet"}
