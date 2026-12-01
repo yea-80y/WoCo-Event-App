@@ -12,12 +12,14 @@
  * ready notice above it, and the order test goes red; drop the `{:else if
  * checked}` branch and a browser without passkeys loses its only sign-in.
  *
- * The first-visit pair (owner + Fable 10-22, sign-in-hint.ts): with nothing known
- * about the device, Sign in and Create sit side by side ABOVE the email button -
- * a deliberate change to the 10-20 rule "email right under the passkey button",
- * which still holds for a device that has signed in before. MUTATION: give Create
- * the fill outside an invite, drop a sub-line, or show the small Create beside
- * the pair, and "the first-visit pair" goes red.
+ * The first-visit pair (sign-in-hint.ts): with nothing known about the device,
+ * both passkey choices sit ABOVE the email button - a deliberate change to the
+ * 10-20 rule "email right under the passkey button", which still holds for a
+ * device that has signed in before. Since 2026-12-01 (owner) Create leads, filled,
+ * with "I already have an account - on any device" outlined under it (Fable 10-22
+ * had Sign in first). MUTATION: swap the two, move the fill back to Sign in, drop a
+ * sub-line or "on any device", or show the small Create beside the pair, and "the
+ * first-visit pair" goes red.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -154,15 +156,17 @@ test("on a phone the choices come first: nothing tall sits between the passkey b
   assert.equal(shown, "{/if}", `only the error line may sit between them: ${shown}`);
 });
 
-test("the first-visit pair: Sign in filled over an equal outlined Create, each saying who it is for; an invite flips the fill", () => {
+test("the first-visit pair: Create filled over an equal outlined sign-in, each saying who it is for", () => {
   const { pair, single } = signInBlock(branches().full);
   const signin = pair.indexOf('onclick={() => run("signin")}');
   const create = pair.indexOf('onclick={() => run("create")}');
-  assert.ok(signin > 0 && create > signin, "Sign in above Create");
-  assert.match(pair, /<button class="passkey-btn choice" class:outlined=\{newAccountFirst\} onclick=\{\(\) => run\("signin"\)\}/);
-  assert.match(pair, /<button bind:this=\{createChoice\} class="passkey-btn choice" class:outlined=\{!newAccountFirst\} onclick=\{\(\) => run\("create"\)\}/);
+  assert.ok(create > 0 && signin > create, "Create above sign in");
+  assert.match(pair, /<button bind:this=\{createChoice\} class="passkey-btn choice" onclick=\{\(\) => run\("create"\)\}/, "Create takes the fill");
+  assert.match(pair, /<button class="passkey-btn choice outlined" onclick=\{\(\) => run\("signin"\)\}/, "sign in is outlined");
+  assert.equal(pair.split("outlined").length - 1, 1, "one outlined button");
+  assert.ok(!pair.includes("newAccountFirst"), "no invite-only flip: Create leads on every first visit");
   // The sub-lines are INSIDE the buttons: part of each one's accessible name.
-  for (const [label, sub] of [["Sign in with Passkey", "I already have a WoCo passkey"], ["Create an account", "New to WoCo"]]) {
+  for (const [label, sub] of [["Create an account", "New to WoCo"], ["I already have an account", "Sign in - on any device"]]) {
     const at = pair.indexOf(sub);
     assert.ok(pair.indexOf(label) > 0 && at > pair.indexOf(label) && pair.indexOf("</button>", at) > at, sub);
   }
@@ -179,7 +183,9 @@ test("a sign-in that found nothing moves focus to the create choice the sheet sh
   const src = read("../src/lib/components/auth/PasskeyLogin.svelte");
   const branch = src.slice(src.indexOf('} else if (res.noAssertion && mode === "signin") {'), src.indexOf("} else if (mode === \"create\""));
   assert.ok(branch.includes('void tick().then(() => (sheet === "new" ? createChoice : createLink)?.focus());'));
-  assert.ok(branch.includes("No passkey was used. If you cancelled, try again - if you're new to WoCo, create an account below."));
+  assert.ok(branch.includes("No passkey was used. If you cancelled, try again - if you're new to WoCo, create an account instead."));
+  // Create is above this line on a first visit and below it otherwise.
+  assert.doesNotMatch(branch.replace(/\/\/.*$/gm, ""), /\b(below|above)\b/);
   assert.ok(!branch.includes("—"));
 });
 
@@ -187,10 +193,14 @@ test("the modal: one hint per opening, its layout from sheetState, 'Welcome back
   assert.ok(modal.includes("const sheet = $derived(hint ? sheetState(hint, organiserSignIn) : \"new\");"));
   assert.ok(modal.includes("void readSignInHint().then((h) => {"));
   const heading = modal.slice(modal.indexOf('<h2 id="login-title">'), modal.indexOf("</h2>"));
-  const order = ['"Signing in"', '"Connect a wallet"', '"Create your account"', '"Add your ticket"', '"Organiser sign in"', 'sheet === "known" ? "Welcome back"', ': "Sign in"'].map((n) => heading.indexOf(n));
+  const order = ['"Signing in"', '"Connect a wallet"', '"Create your account"', '"Add your ticket"', '"Organiser sign in"', 'sheet === "known" ? "Welcome back"', 'hint && sheet === "new" ? "Welcome to WoCo"', ': "Sign in"'].map((n) => heading.indexOf(n));
   for (let i = 0; i < order.length; i++) assert.ok(order[i]! > 0 && (i === 0 || order[i]! > order[i - 1]!), `heading step ${i}`);
+  // `sheet` reads "new" until the hint answers: without `hint &&` a returning user's
+  // heading would flash "Welcome to WoCo" before "Welcome back".
+  assert.ok(!heading.includes(': sheet === "new" ? "Welcome to WoCo"'), "never before the hint");
   assert.ok(modal.includes('aria-labelledby="login-title"') && !modal.includes('aria-label="Login"'), "the dialog is named by what it says");
   assert.ok(modal.includes('<p class="context-sub">Organisers sign in with a passkey.</p>'), "'New here?' is the Create button now");
-  assert.match(modal, /<PasskeyLogin\s+organiser=\{organiserSignIn\}\s+\{sheet\}\s+newAccountFirst=\{loginRequest\.context === "invite"\}/);
+  assert.match(modal, /<PasskeyLogin\s+organiser=\{organiserSignIn\}\s+\{sheet\}\s+oncomplete=\{handleComplete\}/);
+  assert.ok(!modal.includes("newAccountFirst"));
   assert.match(email, /<span class="w3a-label">Continue with email or social\{#if lastUsed\}<span class="last-used">Last used<\/span>\{\/if\}<\/span>/);
 });

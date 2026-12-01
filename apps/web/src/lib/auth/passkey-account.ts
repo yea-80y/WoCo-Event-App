@@ -144,7 +144,8 @@ export class PasskeyCreatedWithoutSecretError extends Error {
   readonly cause?: unknown;
   constructor(cause?: unknown) {
     super(
-      "Your passkey was created, but the follow-up confirmation that gives WoCo its secret didn't complete. Tap Sign in with Passkey and choose it to finish.",
+      // Names no button: the sign-in button reads "I already have an account" on a first visit and "Sign in with Passkey" after.
+      "Your passkey was created, but the follow-up confirmation that gives WoCo its secret didn't complete. Sign in with that passkey to finish.",
     );
     this.name = "PasskeyCreatedWithoutSecretError";
     this.cause = cause;

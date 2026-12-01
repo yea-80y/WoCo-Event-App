@@ -19,7 +19,7 @@ export type WayIn = "passkey" | "email";
 /**
  * - `known`: a WoCo passkey was used here - sign in leads, tagged "Last used".
  * - `email`: email or social was used last - that button is tagged instead.
- * - `new`: nothing known - sign in and create side by side, each saying who it is for.
+ * - `new`: nothing known - create leads, sign in under it, each saying who it is for.
  */
 export type SheetState = "known" | "email" | "new";
 
