@@ -296,6 +296,7 @@ test("every refund path that returns our fee in full notes it, after Stripe has 
   after("fulfilment-live.ts", /if \(params\.refund_application_fee && params\.amount === undefined\) noteFeeReturned\(\);/);
   after("checkout-provenance-live.ts", /\n\s*noteFeeReturned\(\);/);
   after("cancellation-refunds-live.ts", /if \(params\.feeReturned\) noteFeeReturned\(\);/);
-  // The retry's full refunds all land through flagPayoutRecheck (created, found or already refunded).
-  assert.match(src("pending-refunds-live.ts"), /flagPayoutRecheck: \(sessionId\) => \{\s*flagForRecheck\(sessionId\);[^}]*noteFeeReturned\(\);/);
+  // The retry's full refunds all land through flagPayoutRecheck (created, found or already refunded),
+  // and the note comes before flagForRecheck, whose write can throw.
+  assert.match(src("pending-refunds-live.ts"), /flagPayoutRecheck: \(sessionId\) => \{(\s*\/\/[^\n]*)*\s*noteFeeReturned\(\);\s*flagForRecheck\(sessionId\);/);
 });

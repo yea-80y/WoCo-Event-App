@@ -37,9 +37,10 @@ export const liveRefundGateway: RefundGateway = {
   },
 
   flagPayoutRecheck: (sessionId) => {
-    flagForRecheck(sessionId);
     // Called for every FULL refund that lands (created, found, or already
     // refunded), and these always carry refund_application_fee: our fee is back.
+    // First: noteFeeReturned never throws, flagForRecheck's write can.
     noteFeeReturned();
+    flagForRecheck(sessionId);
   },
 };
