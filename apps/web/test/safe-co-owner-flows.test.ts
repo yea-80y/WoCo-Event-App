@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LAST_OWNER_MESSAGE } from "@woco/shared/safe/calls";
-import { appOwnerSigner, SafeAccountChangedError, SafeOpDeadError, SafeOpRefusedError, SafeOpUnknownError, type SafeAccountEnv } from "../src/lib/auth/safe-account.js";
+import { appOwnerAddress, appOwnerSigner, SafeAccountChangedError, SafeOpDeadError, SafeOpRefusedError, SafeOpUnknownError, type SafeAccountEnv } from "../src/lib/auth/safe-account.js";
 import {
   addCoOwnerWithRecord,
   moveOrganiserKey,
@@ -28,9 +28,9 @@ const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf
 const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 const K3 = hexToBytes("5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a");
 const ref = (n: number) => n.toString(16).padStart(64, "0");
-const A1 = appOwnerSigner(K1, PINS, () => 0).address;
-const A2 = appOwnerSigner(K2, PINS, () => 0).address;
-const A3 = appOwnerSigner(K3, PINS, () => 0).address;
+const A1 = appOwnerAddress(K1);
+const A2 = appOwnerAddress(K2);
+const A3 = appOwnerAddress(K3);
 const quiet = async <T>(f: () => Promise<T>): Promise<T> => {
   const w = console.warn;
   console.warn = () => {};
@@ -45,7 +45,7 @@ function host(c: FakeSafeChain, key = K1, env?: SafeAccountEnv): SafeCoOwnerHost
   const e = env ?? c.env();
   return {
     account: () => c.account,
-    signer: () => appOwnerSigner(key, PINS, () => c.sim.timestamp),
+    signer: () => appOwnerSigner(key, c.account, PINS, () => c.sim.timestamp),
     lockedMessage: () => "locked",
     env: async () => e,
   };
@@ -185,19 +185,63 @@ test("own passkey (rule 15): sponsor and sign, THEN revoke the record, THEN send
   assert.deepEqual(out?.state.owners, [A2, A3]);
 });
 
-test("own passkey: the retry is ONE - an account that stays changed throws on the second try", async () => {
-  const c = deployed([A2]); // this device's key is not on it
+test("own passkey: the retry is ONE - an account another device keeps changing throws on the second try", async () => {
+  const c = deployed([A2, A1]);
   const env = c.env();
-  const read = env.readState;
-  let reads = 0;
-  env.readState = async (a) => {
-    if (++reads > 5) throw new Error("looping");
-    return read(a);
+  const t = env.transport;
+  let sends = 0;
+  env.transport = {
+    ...t,
+    send: async (op, s) => {
+      if (++sends > 5) throw new Error("looping");
+      c.sim.nonce++; // another device's op takes the nonce first
+      return t.send(op, s);
+    },
   };
   let revokes = 0;
-  await assert.rejects(removeOwnPasskey(host(c, K1, env), async () => void revokes++), SafeAccountChangedError);
-  assert.equal(reads, 2);
-  assert.equal(revokes, 0, "nothing was signed, so the record stays");
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeAccountChangedError);
+  assert.equal(sends, 2);
+  assert.equal(revokes, 1, "the record goes once");
+  assert.ok(c.sim.owners.includes(A1));
+});
+
+test("own passkey: run again after it landed (the tab closed), with the removed key - null, nothing sent", async () => {
+  const c = deployed([A2, A1]);
+  let revokes = 0;
+  const first = await removeOwnPasskey(host(c), async () => void revokes++);
+  assert.ok(first && !first.state.owners.includes(A1));
+  const sent = c.log.filter((x) => x.kind === "send").length;
+  assert.equal(await removeOwnPasskey(host(c), async () => void revokes++), null);
+  assert.equal(c.log.filter((x) => x.kind === "send").length, sent);
+  assert.equal(revokes, 1);
+});
+
+test("add: a key that LANDED keeps its record when the ring moved before the read-back", async () => {
+  const c = deployed([A1], { ring: ref(1) });
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (a) => {
+    if (c.log.some((x) => x.kind === "send")) c.sim.ring = ref(3); // another device's ring move
+    return read(a);
+  };
+  let revoked = 0;
+  await assert.rejects(
+    quiet(() => addCoOwnerWithRecord(host(c, K1, env), A2, async () => "rec", { prev: ref(1), next: ref(2) }, async () => void revoked++)),
+    (e: unknown) => e instanceof SafeAccountChangedError && e.state !== undefined,
+  );
+  assert.ok(c.sim.owners.includes(A2));
+  assert.equal(revoked, 0, "a live owner's record stays");
+});
+
+test("add: a receipt the chain does not show is UNKNOWN - the record stays", async () => {
+  const c = deployed([A1]);
+  c.dropOnSend = true;
+  const env = c.env();
+  env.transport = { ...env.transport, receipt: async () => ({ success: true, block: c.sim.block }) };
+  let revoked = 0;
+  await assert.rejects(quiet(() => addCoOwnerWithRecord(host(c, K1, env), A2, async () => "rec", undefined, async () => void revoked++)), SafeOpUnknownError);
+  assert.equal(revoked, 0);
+  assert.deepEqual(c.sim.owners, [A1]);
 });
 
 test("organiser keys alone: one op on the pinned ledger; only a receipt proves it ran", async () => {
@@ -249,7 +293,7 @@ test("refresh after a change (rule 14): retried through 'behind', errors and thr
 test("upgrade (rule 12): the email key swaps for the passkey; landed is EXACT; refreshed under the passkey's session first", async () => {
   const email = new FakeSafeChain(A1); // undeployed: the swap deploys it with the email key first
   const refreshed: number[] = [];
-  const r = await swapToPasskey(email.env(), { parent: email.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, PINS, () => email.sim.timestamp), async (min) => {
+  const r = await swapToPasskey(email.env(), { parent: email.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, email.account, PINS, () => email.sim.timestamp), async (min) => {
     refreshed.push(min);
     return { block: email.sim.block, owners: [A2] };
   });
@@ -257,14 +301,20 @@ test("upgrade (rule 12): the email key swaps for the passkey; landed is EXACT; r
   assert.equal(refreshed[0], r.block);
   assert.equal(r.refreshed, true);
   assert.equal(await safeUpgradeLanded(email.env(), email.account, A2), true);
-  // A tab that closed on the landed swap: no second op.
-  const again = await swapToPasskey(email.env(), { parent: email.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K2, PINS, () => email.sim.timestamp), async () => ({ block: email.sim.block, owners: [A2] }));
+  // A tab that closed on the landed swap resumes with the EMAIL signer, no longer an owner: done,
+  // no second op, and the passkey-session refresh still runs.
+  let refreshedAgain = 0;
+  const again = await swapToPasskey(email.env(), { parent: email.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, email.account, PINS, () => email.sim.timestamp), async () => {
+    refreshedAgain++;
+    return { block: email.sim.block, owners: [A2] };
+  });
   assert.equal(email.sim.nonce, 1n);
   assert.equal(again.refreshed, true);
+  assert.equal(refreshedAgain, 1);
   // The server's first read still lists the email key: the refresh waits for one without it.
   const lag = new FakeSafeChain(A1);
   const answers: SafeRefreshAnswer[] = [];
-  const r2 = await swapToPasskey(lag.env(), { parent: lag.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, PINS, () => lag.sim.timestamp), async (min) => {
+  const r2 = await swapToPasskey(lag.env(), { parent: lag.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, lag.account, PINS, () => lag.sim.timestamp), async (min) => {
     const a: SafeRefreshAnswer = answers.length === 0 ? { block: min, owners: [A1] } : { block: min, owners: [A2] };
     answers.push(a);
     return a;
@@ -277,7 +327,7 @@ test("upgrade: a third owner is not landed, and the swap refuses from anything b
   const c = deployed([A2, A3]);
   assert.equal(await safeUpgradeLanded(c.env(), c.account, A2), false);
   const d = deployed([A1, A3]);
-  await assert.rejects(swapToPasskey(d.env(), { parent: d.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, PINS, () => d.sim.timestamp), async () => "error"), SafeOpRefusedError);
+  await assert.rejects(swapToPasskey(d.env(), { parent: d.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, d.account, PINS, () => d.sim.timestamp), async () => "error"), SafeOpRefusedError);
   const down = deployed([A2]);
   const env = down.env();
   env.readState = async () => {

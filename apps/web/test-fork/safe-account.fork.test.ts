@@ -14,7 +14,9 @@ import { holderTypedDataDigest, safeMessageDigest, signHolderStatement, wrapErc6
 import { encodeSafeOpSignature, signSafeOp, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { ENTRY_POINT_V07_ADDRESS, SAFE_4337_MODULE_ADDRESS } from "@woco/shared/safe/stack";
 import {
+  appOwnerAddress,
   prepareSafeOp,
+  SAFE_EXPIRY_MARGIN_SECS,
   SafeAccountChangedError,
   SafeOpDeadError,
   SafeOpRefusedError,
@@ -52,12 +54,12 @@ after(() => f?.stop());
 const VALIDATOR_6492 = "0x164af34fAF9879394370C7f09064127C043A35E9";
 const CFH = "0xfd0732dc9e303f09fcef3a7388ad10a83459ec99";
 const EIP1271_MAGIC = "0x1626ba7e";
-const addr = (k: Uint8Array) => forkSigner(k, { now: () => 0 } as SafeAccountEnv).address;
+const addr = (k: Uint8Array) => appOwnerAddress(k);
 const ref = () => bytesToHex(randomKey());
 const keys = (n: number) => Array.from({ length: n }, randomKey);
 
 async function prepare(env: SafeAccountEnv, account: string, key: Uint8Array, intent: SafeIntent): Promise<PreparedSafeOp> {
-  const p = await prepareSafeOp(env, account, forkSigner(key, env), intent);
+  const p = await prepareSafeOp(env, account, forkSigner(key, account, env), intent);
   assert.equal(p.kind, "op", "expected an op, got nothing to do");
   return p as PreparedSafeOp;
 }
@@ -124,7 +126,7 @@ t("2: a module as an owner validates a v=1 op with no signature at all - why the
   const [k1, att] = keys(2) as [Uint8Array, Uint8Array];
   const a = await account(env, k1);
   assert.ok(newOwnerRefusal(a, SAFE_4337_MODULE_ADDRESS, FORK_PINS), "the client refuses it");
-  await assert.rejects(prepareSafeOp(env, a, forkSigner(k1, env), { kind: "addOwner", key: SAFE_4337_MODULE_ADDRESS }), SafeOpRefusedError);
+  await assert.rejects(prepareSafeOp(env, a, forkSigner(k1, a, env), { kind: "addOwner", key: SAFE_4337_MODULE_ADDRESS }), SafeOpRefusedError);
   // Another wallet adds it anyway.
   await f.execTx(a, k1, a, encodeFunctionData({ abi: SAFE_ABI, functionName: "addOwnerWithThreshold", args: [SAFE_4337_MODULE_ADDRESS, 1n] }));
   const op = await rawOp(env, a, addCall(a, addr(att)));
@@ -242,10 +244,12 @@ t("7: same bundle (M-01) - a key's op behind the op removing it: recorded", asyn
   const r = await f.handleOps([{ op: remove.op, signature: remove.signature }, { op: behind, signature: signRaw(behind, k2) }]);
   assert.ok(r.ok, "both validate: the EntryPoint validates every op before executing any");
   assert.deepEqual(r.events.map((e) => e.success), [true, true], "and both execute");
-  assert.deepEqual((await read(env, a)).owners, [k3, k1].map(addr), "a removed key's op still landed - one op per sender per bundle (ERC-7562) is the bundler's rule that closes it (Phase 4)");
+  // Not a gap: the key signed `behind` while it was an owner, and anyone holding it could land
+  // it one transaction before the removal anyway. No bundler rule is needed to close this.
+  assert.deepEqual((await read(env, a)).owners, [k3, k1].map(addr), "an op the key signed while an owner lands behind its removal");
 });
 
-t("8: an undeployed account's 6492 signature through the registry path - accepted, and no code afterwards", async () => {
+t("8: an undeployed account's 6492 signature, called on the registry's validator at the registry's gas cap - accepted, no code afterwards", async () => {
   const k1 = randomKey();
   const a = safeAccountAddress(addr(k1));
   const pins: HolderPins = { registrar: `0x${"2".repeat(40)}`, registry: `0x${"3".repeat(40)}` };
@@ -271,7 +275,7 @@ t("9: the upgrade - lands exactly once, a third owner is not 'landed', the email
   const [email, pass, q] = keys(3) as [Uint8Array, Uint8Array, Uint8Array];
   const a = safeAccountAddress(addr(email));
   const refreshed: number[] = [];
-  const out = await swapToPasskey(env, { parent: a, emailKey: addr(email), passkey: addr(pass) }, forkSigner(email, env), async (min) => {
+  const out = await swapToPasskey(env, { parent: a, emailKey: addr(email), passkey: addr(pass) }, forkSigner(email, a, env), async (min) => {
     refreshed.push(min);
     return { block: min, owners: [addr(pass)] };
   });
@@ -296,7 +300,7 @@ t("9: the upgrade - lands exactly once, a third owner is not 'landed', the email
   await f.deployAccount(addr(email2));
   await assert.rejects(p.send(), SafeAccountChangedError);
   assert.match(f.sent.at(-1)?.reason ?? "", /AA10/);
-  await swapToPasskey(env2, { parent: a2, emailKey: addr(email2), passkey: addr(pass2) }, forkSigner(email2, env2), async (min) => ({ block: min, owners: [addr(pass2)] }));
+  await swapToPasskey(env2, { parent: a2, emailKey: addr(email2), passkey: addr(pass2) }, forkSigner(email2, a2, env2), async (min) => ({ block: min, owners: [addr(pass2)] }));
   assert.equal(await safeUpgradeLanded(env2, a2, addr(pass2)), true);
 });
 
@@ -309,13 +313,13 @@ t("10: the test paymaster - one byte changed after signing is AA24; unpinned pay
   const changed = { ...p.op, paymasterAndData: `${pmd.slice(0, -2)}${pmd.endsWith("00") ? "01" : "00"}` };
   const r = await f.handleOps([{ op: changed, signature: p.signature }]);
   assert.ok(!r.ok && /AA24/.test(r.reason), !r.ok ? r.reason : "landed");
-  await assert.rejects(prepareSafeOp(forkEnv(f, { paymasters: [] }), a, forkSigner(k1, env), { kind: "addOwner", key: addr(k2) }), SafeOpRefusedError);
-  await assert.rejects(prepareSafeOp(forkEnv(f, { maxOpCostWei: 1n }), a, forkSigner(k1, env), { kind: "addOwner", key: addr(k2) }), SafeOpRefusedError);
+  await assert.rejects(prepareSafeOp(forkEnv(f, { paymasters: [] }), a, forkSigner(k1, a, env), { kind: "addOwner", key: addr(k2) }), SafeOpRefusedError);
+  await assert.rejects(prepareSafeOp(forkEnv(f, { maxOpCostWei: 1n }), a, forkSigner(k1, a, env), { kind: "addOwner", key: addr(k2) }), SafeOpRefusedError);
   await p.send(); // the untouched op still lands
   assert.ok((await read(env, a)).owners.includes(addr(k2)));
 });
 
-t("11: expiry - lands AT validUntil, AA22 one second after; a lost op is DEAD only once a block passes validUntil", async () => {
+t("11: expiry - lands AT validUntil, AA22 one second after; a lost op is DEAD only once a block passes validUntil + a margin", async () => {
   const env = forkEnv(f);
   const [k1, k2, k3, k4] = keys(4) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const a = await account(env, k1);
@@ -340,8 +344,8 @@ t("11: expiry - lands AT validUntil, AA22 one second after; a lost op is DEAD on
     return s;
   };
   await assert.rejects(lost.send(), SafeOpDeadError);
-  assert.ok(seen.at(-1)! > lost.op.validUntil, "declared dead on a block past validUntil");
-  assert.ok(seen.slice(0, -1).every((ts) => ts <= lost.op.validUntil), "and not before");
+  assert.ok(seen.at(-1)! > lost.op.validUntil + SAFE_EXPIRY_MARGIN_SECS, "declared dead on a block past validUntil + margin");
+  assert.ok(seen.slice(0, -1).every((ts) => ts <= lost.op.validUntil + SAFE_EXPIRY_MARGIN_SECS), "and not before");
 });
 
 t("12: every shape - the module's getOperationHash, the EntryPoint's getUserOpHash and getMessageHashForSafe equal the local digests", async () => {
@@ -394,7 +398,7 @@ t("13: an extra module, a guard or another handler - add and upgrade refuse; a r
     const a = await account(env, k1, [k2]);
     await twist(a, k1);
     for (const intent of [{ kind: "addOwner", key: addr(k3) }, { kind: "swapOwner", oldKey: addr(k1), newKey: addr(k3) }] as SafeIntent[]) {
-      const e = await prepareSafeOp(env, a, forkSigner(k1, env), intent).catch((x) => x);
+      const e = await prepareSafeOp(env, a, forkSigner(k1, a, env), intent).catch((x) => x);
       assert.ok(e instanceof SafeOpRefusedError && String(e.detail).includes(issue), `${issue}: ${intent.kind} refused`);
     }
     const p = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k2)] });

@@ -14,7 +14,12 @@
  */
 
 import { KERNEL_CHAIN_ID } from "../kernel/chain.js";
-import { NO_RING } from "./ring.js";
+
+/**
+ * The anchor value of an account that has never had a ring. Here, not in `ring.ts`, so the
+ * account-op builders (`safe/calls.ts`) take no HPKE code with it; `ring.ts` re-exports it.
+ */
+export const NO_RING = `0x${"0".repeat(64)}`;
 
 export const KEY_RING_ANCHOR_ADDRESS = "0xf5dbe22c7c9f1a19ab39dc2770f246e0c4283aab" as const;
 export const KEY_RING_ANCHOR_CHAIN_ID = KERNEL_CHAIN_ID;

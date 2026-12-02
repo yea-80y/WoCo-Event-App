@@ -13,7 +13,7 @@
  */
 
 import {
-  isFinalOpFailure,
+  addRecordCanGo,
   prepareSafeOp,
   readAccount,
   SafeAccountChangedError,
@@ -41,11 +41,13 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
 
 /**
  * A new passkey: its device record FIRST, then the op that makes it an owner (rule 13). No undo
- * op: after the reset a record never admits anyone (the server checks the granter is an owner),
- * so a record whose key never landed is only clutter - taken back best-effort when the op is
- * provably DEAD (`revoke`), kept when the outcome is UNKNOWN (it may still land). A key already
- * on the list gets its record and no op. The op is signed before the record is written and sent
- * after, inside its few minutes.
+ * op: a Safe account is admitted by its owner list alone, never by a record (a Phase 5 gate: the
+ * server's grant path for Kernel accounts does admit by record), so a record whose key never
+ * landed is only clutter - taken back best-effort (`revoke`) only
+ * when the op is final AND a read after it shows the key off the list, kept otherwise (UNKNOWN
+ * may still land; a key that landed while the ring moved is a live owner, whose record must
+ * stay). A key already on the list gets its record and no op (or only the ring's). The op is
+ * signed before the record is written and sent after, inside its few minutes.
  */
 export async function addCoOwnerWithRecord<T>(
   h: SafeCoOwnerHost,
@@ -61,7 +63,7 @@ export async function addCoOwnerWithRecord<T>(
   try {
     await prepared.send();
   } catch (e) {
-    if (isFinalOpFailure(e) && revoke) {
+    if (revoke && addRecordCanGo(e, key)) {
       await revoke().catch((undo) => console.warn("[safe] a record for a passkey that never landed stays:", undo));
     }
     throw e;
@@ -99,6 +101,7 @@ export async function removeCoOwners(h: SafeCoOwnerHost, keys: readonly string[]
  * This device's OWN passkey off (rule 15): under a session-gated sponsor the sponsorship and
  * the signature come FIRST, then the device record goes (while the session still works), then
  * the op is sent. The one flow that may re-read and try once more (rule 11): it carries no ring.
+ * Run again after it landed (a tab that closed), it finds the key gone: null, nothing sent.
  */
 export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => Promise<void>): Promise<SafeOpResult | null> {
   const { env, account, signer } = await open(h);

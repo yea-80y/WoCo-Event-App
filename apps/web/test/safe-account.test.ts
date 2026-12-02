@@ -13,10 +13,14 @@ import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import { signSafeOp } from "@woco/shared/safe/safe-op";
 import { SAFE_4337_MODULE_ADDRESS } from "@woco/shared/safe/stack";
 import {
+  addRecordCanGo,
+  appOwnerAddress,
   appOwnerSigner,
   CLOCK_MESSAGE,
-  isFinalOpFailure,
+  liveSafeDeviceMarks,
+  NETWORK_BEHIND_MESSAGE,
   NOT_ON_LIST,
+  SAFE_EXPIRY_MARGIN_SECS,
   prepareSafeOp,
   readAccount,
   SafeAccountChangedError,
@@ -35,11 +39,11 @@ import { FakeSafeChain, memoryMarks, PINS, TEST_LEDGER } from "./fake-safe-chain
 const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 const K3 = hexToBytes("5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a");
-const now0 = () => 1_800_000_000;
-const signer = (key: Uint8Array, chain?: FakeSafeChain) => appOwnerSigner(key, PINS, chain ? () => chain.sim.timestamp : now0);
-const S1 = signer(K1);
-const S2 = signer(K2);
-const S3 = signer(K3);
+/** The app's signer for `key`, bound to `chain`'s account, its clock the chain's. */
+const signer = (key: Uint8Array, chain: FakeSafeChain) => appOwnerSigner(key, chain.account, PINS, () => chain.sim.timestamp);
+const S1 = { address: appOwnerAddress(K1) };
+const S2 = { address: appOwnerAddress(K2) };
+const S3 = { address: appOwnerAddress(K3) };
 const ref = (n: number) => n.toString(16).padStart(64, "0");
 const quiet = async <T>(f: () => Promise<T>): Promise<T> => {
   const w = console.warn;
@@ -178,9 +182,33 @@ test("clock (rule 7): validUntil = block + 180, validAfter 0; a device far behin
   assert.equal(p.op.validAfter, 0);
   assert.equal(p.op.validUntil, c.sim.timestamp + 180);
   await assert.rejects(prepareSafeOp(c.env({ now: () => c.sim.timestamp - 601 }), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }), { message: CLOCK_MESSAGE });
-  // A device ahead of the chain is fine: the chain's clock decides.
-  const ahead = await op(await prepareSafeOp(c.env({ now: () => c.sim.timestamp + 5_000 }), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  // A device ahead of the chain is fine within minutes: the chain's clock decides.
+  const ahead = await op(await prepareSafeOp(c.env({ now: () => c.sim.timestamp + 779 }), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
   assert.equal(ahead.op.validUntil, c.sim.timestamp + 180);
+  // A head 13 minutes old (a stalled sequencer, a lagging replica, a clock far ahead): the
+  // network is blamed, not the device, and nothing is asked of the sponsor.
+  const before = c.log.length;
+  await assert.rejects(prepareSafeOp(c.env({ now: () => c.sim.timestamp + 780 }), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }), { message: NETWORK_BEHIND_MESSAGE });
+  assert.equal(c.log.length, before);
+});
+
+test("the app's signer: one account, no start time, an end within minutes - the network blamed for an old one", async () => {
+  const c = chainWith();
+  const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  const t = c.sim.timestamp;
+  const at = (now: number) => appOwnerSigner(K1, c.account, PINS, () => now);
+  await assert.doesNotReject(at(t).signSafeOp(p.op));
+  // Bound to ONE account: the same key, the same bytes, another Safe it may also own - refused.
+  const other = new FakeSafeChain(S2.address, { deployed: true, owners: [S1.address] });
+  const theirs = await op(await prepareSafeOp(other.env(), other.account, appOwnerSigner(K1, other.account, PINS, () => other.sim.timestamp), { kind: "addOwner", key: S3.address }));
+  await assert.rejects(at(t).signSafeOp(theirs.op), SafeOpRefusedError, "an op for another account");
+  await assert.rejects(at(t).signSafeOp({ ...p.op, validAfter: 1 }), SafeOpRefusedError);
+  await assert.rejects(at(t).signSafeOp({ ...p.op, nonce: 1n << 64n }), SafeOpRefusedError);
+  await assert.rejects(at(p.op.validUntil - 601 - 180).signSafeOp(p.op), { message: CLOCK_MESSAGE }, "an end too far ahead of this clock");
+  await assert.rejects(at(p.op.validUntil + 600).signSafeOp(p.op), { message: NETWORK_BEHIND_MESSAGE }, "an end already past");
+  await assert.doesNotReject(at(p.op.validUntil + 599).signSafeOp(p.op));
+  await assert.rejects(at(t).signSafeOp({ ...p.op, callData: "0xdeadbeef" }), SafeOpRefusedError, "the allowlist, as the one refusal type");
+  assert.throws(() => appOwnerSigner(K1, "nope", PINS, () => t));
 });
 
 test("sponsorship (rule 10): pinned paymaster, >= 52 bytes, cost cap; the transport cannot steer the op", async () => {
@@ -285,9 +313,22 @@ test("outcome rule (rule 8): a send that failed but landed is found by its nonce
     d.advance(30);
   };
   const q = await op(await prepareSafeOp(env, d.account, signer(K1, d), { kind: "addOwner", key: S2.address }));
-  await assert.rejects(quiet(() => q.send()), SafeOpDeadError);
-  assert.ok(d.sim.timestamp > q.op.validUntil, "declared dead only once a block past validUntil showed the nonce unchanged");
-  assert.ok(times.every((t) => t <= q.op.validUntil), "never before");
+  const e = await quiet(() => q.send()).catch((x) => x);
+  assert.ok(e instanceof SafeOpDeadError);
+  assert.ok(d.sim.timestamp > q.op.validUntil + SAFE_EXPIRY_MARGIN_SECS, "declared dead only once a block past validUntil + margin showed the nonce unchanged");
+  assert.ok(times.every((t) => t <= q.op.validUntil + SAFE_EXPIRY_MARGIN_SECS), "never before");
+  assert.equal(addRecordCanGo(e, S2.address), true, "final, and the read shows the key off: its record may go");
+
+  // Inside the margin (a block a few seconds past validUntil): not dead yet - a reorg of Base's
+  // unsafe head could still include the op.
+  const m = chainWith();
+  m.dropOnSend = true;
+  const menv = m.env({ outcomeMaxWaitMs: 8_000 });
+  const mq = await op(await prepareSafeOp(menv, m.account, signer(K1, m), { kind: "addOwner", key: S2.address }));
+  menv.sleep = async () => {
+    m.sim.timestamp = mq.op.validUntil + SAFE_EXPIRY_MARGIN_SECS;
+  };
+  await assert.rejects(quiet(() => mq.send()), SafeOpUnknownError);
 });
 
 test("outcome rule: when no read answers, the op is UNKNOWN, never failed", async () => {
@@ -300,7 +341,47 @@ test("outcome rule: when no read answers, the op is UNKNOWN, never failed", asyn
   };
   const e = await quiet(() => p.send()).catch((x) => x);
   assert.ok(e instanceof SafeOpUnknownError);
-  assert.equal(isFinalOpFailure(e), false);
+  assert.equal(addRecordCanGo(e, S2.address), false);
+});
+
+test("the device floor rises only to a block a chain read reached: a transport's block cannot lock reads out", async () => {
+  const c = chainWith();
+  const env = c.env({ pollMs: 1 });
+  // The transport's receipt names a block far past the chain.
+  env.transport = { ...env.transport, receipt: async () => ({ success: true, block: c.sim.block + 1_000_000 }) };
+  const p = await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  await assert.rejects(quiet(() => p.send()), SafeOpUnknownError, "no read reaches that block");
+  assert.ok((env.marks.floor(c.account) ?? 0) <= c.sim.block, "the floor never took the transport's word");
+  await assert.doesNotReject(readAccount(env, c.account), "later reads still work");
+  // A true landing raises it to the receipt's block once a read reached it.
+  const g = chainWith();
+  const genv = g.env();
+  await (await op(await prepareSafeOp(genv, g.account, signer(K1, g), { kind: "addOwner", key: S2.address }))).send();
+  assert.equal(genv.marks.floor(g.account), g.sim.block);
+});
+
+test("live marks: Base's own slots, monotonic, a foreign value ignored", () => {
+  const mem = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage?: unknown };
+  const had = g.localStorage;
+  g.localStorage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  try {
+    const A = "0x00000000000000000000000000000000000000aa";
+    mem.set(`woco:recovery:landing-block:${A}`, "999999"); // the Kernel's (Arbitrum) slot: not read
+    const marks = liveSafeDeviceMarks();
+    assert.equal(marks.floor(A), null);
+    marks.raiseFloor(A, 50);
+    marks.raiseFloor(A.toUpperCase().replace("0X", "0x"), 40);
+    assert.equal(marks.floor(A), 50);
+    assert.equal(mem.get(`woco:safe:8453:landing-block:${A}`), "50");
+    mem.set(`woco:safe:8453:landing-block:${A}`, "junk");
+    assert.equal(marks.floor(A), 50, "the tab still remembers");
+    assert.equal(liveSafeDeviceMarks().floor(A), null, "a foreign value is no bound");
+    marks.markDeployed(A);
+    assert.equal(liveSafeDeviceMarks().seenDeployed(A), true);
+  } finally {
+    g.localStorage = had;
+  }
 });
 
 test("AA10: someone deploys the account first - the initCode op is final; a fresh prepare builds without initCode and lands", async () => {
@@ -377,12 +458,26 @@ test("a key no longer on the account cannot plan anything", async () => {
   await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address] }), SafeAccountChangedError);
 });
 
-test("noops: adding a listed key, a swap already landed", async () => {
+test("noops: adding a listed key; a swap or own removal already landed, resumed with the key it took off", async () => {
   const c = chainWith([S1.address, S2.address]);
   assert.equal((await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: S2.address })).kind, "noop");
+  // The upgrade resumes with the EMAIL signer (K1), no longer an owner.
   const u = chainWith([S2.address]);
-  assert.equal((await prepareSafeOp(u.env(), u.account, signer(K2, u), { kind: "swapOwner", oldKey: S1.address, newKey: S2.address })).kind, "noop");
+  assert.equal((await prepareSafeOp(u.env(), u.account, signer(K1, u), { kind: "swapOwner", oldKey: S1.address, newKey: S2.address })).kind, "noop");
+  // The own-passkey removal resumes with the removed key.
+  assert.equal((await prepareSafeOp(u.env(), u.account, signer(K1, u), { kind: "removeOwners", keys: [S1.address] })).kind, "noop");
+  // But a removal that also moves the ring still needs a signer on the list.
+  await assert.rejects(prepareSafeOp(u.env(), u.account, signer(K1, u), { kind: "removeOwners", keys: [S1.address], ring: { prev: null, next: ref(2) } }), SafeAccountChangedError);
   assert.equal(c.log.length + u.log.length, 0);
+});
+
+test("add with a ring, the key already listed: the ring still moves (as a removal's does)", async () => {
+  const c = chainWith([S1.address, S2.address], { ring: ref(1) });
+  const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: S2.address, ring: { prev: ref(1), next: ref(2) } }));
+  assert.deepEqual(p.calls.map((x) => x.fn), ["setRing"]);
+  const r = await p.send();
+  assert.equal(r.state.ring, ref(2));
+  assert.deepEqual([...r.state.owners].sort(), [S1.address, S2.address].sort());
 });
 
 test("organiser keys ride on the pinned ledger only", async () => {

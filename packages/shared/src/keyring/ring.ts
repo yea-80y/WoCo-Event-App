@@ -64,8 +64,7 @@ export const KEY_RING_ENTRY_INFO = "woco/keyring/entry/v1";
 /** HKDF info for the back blob's key, also the prefix of its AAD. FROZEN. */
 export const KEY_RING_BACK_INFO = "woco/keyring/back/v1";
 
-/** The anchor value of an account that has never had a ring. */
-export const NO_RING = `0x${"0".repeat(64)}`;
+export { NO_RING } from "./anchor.js";
 
 /** Ten entries with their keys and a back blob at MAX_KEY_RING_GEN fit inside this
  *  (measured: about 116 KB), and it is still one level of a `/bytes` tree. */

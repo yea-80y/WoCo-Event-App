@@ -34,8 +34,7 @@
  * the same bytes itself. Golden bytes against viem: `apps/web/test/safe-viem-parity.test.ts`.
  */
 
-import { ringRefToAnchor } from "../keyring/anchor.js";
-import { KEY_RING_ANCHOR_ADDRESS } from "../keyring/anchor.js";
+import { KEY_RING_ANCHOR_ADDRESS, ringRefToAnchor } from "../keyring/anchor.js";
 import { MULTICALL3_ADDRESS } from "../chain/multicall.js";
 import { isValidOrganiserKeyMove, ticketLedger2Address } from "../ticket/ledger2.js";
 import {

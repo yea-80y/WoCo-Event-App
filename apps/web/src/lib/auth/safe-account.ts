@@ -62,6 +62,8 @@ import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 export const SAFE_OP_WINDOW_SECS = 180;
 /** How far the chain's clock may run ahead of the device's before the client refuses (rule 7). */
 export const SAFE_CLOCK_SLACK_SECS = 600;
+/** An op is DEAD only once a block this far past `validUntil` shows its nonce unspent (Base's unsafe head can reorg). */
+export const SAFE_EXPIRY_MARGIN_SECS = 10;
 /** The most an op may cost at its own gas limits and fee (rule 10): the server's sponsorship default. */
 export const SAFE_MAX_OP_COST_WEI = 500_000_000_000_000n;
 /** Marker for "deployed, and this key is not an owner" - never an address (as the Kernel's). */
@@ -74,6 +76,7 @@ export const ACCOUNT_CHANGED_MESSAGE = "Your account changed on another device -
 export const OP_DEAD_MESSAGE = "That change didn't go through - nothing was changed. Try again.";
 export const OP_UNKNOWN_MESSAGE = "We couldn't confirm that change yet. Check again in a few minutes before trying anything else.";
 export const CLOCK_MESSAGE = "Your device's clock looks wrong - check it, then try again. Nothing was changed.";
+export const NETWORK_BEHIND_MESSAGE = "The network is running behind, or this device's clock is ahead - nothing was changed. Try again in a few minutes.";
 const THRESHOLD_MESSAGE = "This account needs more than one passkey to approve a change, which WoCo can't do. Nothing was changed.";
 const SHAPE_MESSAGE = "This account has settings WoCo didn't make, so WoCo won't change who controls it. Nothing was changed.";
 const NOT_OURS_MESSAGE = "This isn't an account WoCo can change. Nothing was changed.";
@@ -86,16 +89,19 @@ function refusedCall(e: unknown): never {
 }
 const NOT_OWNER_MESSAGE = "This passkey is no longer on the account. Nothing was changed.";
 
-/** The account is not as this device read it (another device, an earlier tab): re-read and decide again. */
+/**
+ * The account is not as this device read it (another device, an earlier tab): re-read and decide
+ * again. `state`: the read that showed it, when the op is final.
+ */
 export class SafeAccountChangedError extends Error {
-  constructor(message: string = ACCOUNT_CHANGED_MESSAGE, readonly detail?: string) {
+  constructor(message: string = ACCOUNT_CHANGED_MESSAGE, readonly detail?: string, readonly state?: SafeAccountState) {
     super(message);
     this.name = "SafeAccountChangedError";
   }
 }
-/** The op can never land: nothing was changed by it. */
+/** The op can never land: nothing was changed by it. `state`: the read past its expiry. */
 export class SafeOpDeadError extends Error {
-  constructor(readonly detail: string) {
+  constructor(readonly detail: string, readonly state?: SafeAccountState) {
     super(OP_DEAD_MESSAGE);
     this.name = "SafeOpDeadError";
   }
@@ -122,9 +128,14 @@ export class SafeReadError extends Error {
   }
 }
 
-/** Whether an op error means the op will never apply (a device record made for it can go). */
-export function isFinalOpFailure(e: unknown): boolean {
-  return e instanceof SafeOpDeadError || e instanceof SafeAccountChangedError;
+/**
+ * Whether the device record made for adding `key` can go: the op is final AND a read after it
+ * shows `key` off the list. A live owner's record never goes - the server answers an owner with
+ * no active record DEVICE_REMOVED - so "landed, then the ring moved" keeps it.
+ */
+export function addRecordCanGo(e: unknown, key: string): boolean {
+  if (!(e instanceof SafeOpDeadError || e instanceof SafeAccountChangedError) || !e.state) return false;
+  return !e.state.owners.includes(key.toLowerCase());
 }
 
 // ── What the reset wires in ─────────────────────────────────────────────────
@@ -190,9 +201,9 @@ export interface SafeAccountEnv {
 
 /**
  * The one read, refused when it comes from a replica older than a change this device saw land
- * (#510), or shows "no code" for an account this device saw deployed (rule 17).
+ * (#510) or than `minBlock`, or shows "no code" for an account this device saw deployed (rule 17).
  */
-export async function readAccount(env: SafeAccountEnv, account: string): Promise<SafeAccountState> {
+export async function readAccount(env: SafeAccountEnv, account: string, minBlock = 0): Promise<SafeAccountState> {
   const a = account.toLowerCase();
   let s: SafeAccountState;
   try {
@@ -201,8 +212,8 @@ export async function readAccount(env: SafeAccountEnv, account: string): Promise
     if (e instanceof SafeShapeError) throw new SafeOpRefusedError(NOT_OURS_MESSAGE, e.message);
     throw new SafeReadError(String(e));
   }
-  const floor = env.marks.floor(a);
-  if (floor !== null && s.block < floor) throw new SafeReadError(`read at ${s.block} is behind this device's ${floor}`);
+  const floor = Math.max(env.marks.floor(a) ?? 0, minBlock);
+  if (s.block < floor) throw new SafeReadError(`read at ${s.block} is behind ${floor}`);
   if (s.deployed) env.marks.markDeployed(a);
   else if (env.marks.seenDeployed(a)) throw new SafeReadError("no code for an account this device saw deployed");
   return s;
@@ -249,6 +260,10 @@ export type SafeIntent =
 function plan(s: SafeAccountState, account: string, signer: string, intent: SafeIntent, pins: SafeCallPins): SafeAccountCall[] | null {
   if (s.deployed) {
     if (s.threshold !== 1) throw new SafeOpRefusedError(THRESHOLD_MESSAGE);
+    // The two flows that take their own signer off are resumed with that signer: already done
+    // is "done", before the signer is asked to be an owner.
+    if (intent.kind === "swapOwner" && s.owners.length === 1 && s.owners[0] === intent.newKey.toLowerCase()) return null;
+    if (intent.kind === "removeOwners" && !intent.ring && !intent.move && intent.keys.every((k) => !s.owners.includes(k.toLowerCase()))) return null;
     if (!s.owners.includes(signer)) throw new SafeAccountChangedError(NOT_OWNER_MESSAGE);
   } else if (safeAccountAddress(signer) !== account) {
     // Only the key that created the account can deploy it in the op's initCode.
@@ -262,7 +277,9 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
   try {
     switch (intent.kind) {
       case "addOwner":
-        return owners.includes(intent.key.toLowerCase()) ? null : planAddOwner(owners, intent.key, intent.ring);
+        // Listed already: the ring still moves when asked (as a removal's does).
+        if (owners.includes(intent.key.toLowerCase())) return intent.ring ? planRing(intent.ring, undefined, pins) : null;
+        return planAddOwner(owners, intent.key, intent.ring);
       case "removeOwners": {
         const going = intent.keys.map((k) => k.toLowerCase()).filter((k) => owners.includes(k));
         if (going.length > 0) return planRemoveOwners(owners, going, { ring: intent.ring, move: intent.move, pins });
@@ -311,6 +328,9 @@ function validUntilFrom(blockTimestamp: number, deviceNow: number): number {
   // a bad replica cannot stretch an op's life, and a device far behind the chain is told so.
   const base = Math.min(blockTimestamp, deviceNow + SAFE_CLOCK_SLACK_SECS);
   if (base < blockTimestamp) throw new SafeOpRefusedError(CLOCK_MESSAGE);
+  // A head this old is a stalled sequencer or a lagging replica (or a clock ahead): the signer
+  // would refuse the op, so say so before anything is asked of the sponsor.
+  if (base + SAFE_OP_WINDOW_SECS <= deviceNow - SAFE_CLOCK_SLACK_SECS) throw new SafeOpRefusedError(NETWORK_BEHIND_MESSAGE);
   return base + SAFE_OP_WINDOW_SECS;
 }
 
@@ -463,22 +483,18 @@ async function settle(env: SafeAccountEnv, op: SafeOperation, signature: string,
     console.warn("[safe] send refused or failed:", e);
   }
   const receipt = accepted ? await env.transport.receipt(userOpHash, env.receiptTimeoutMs ?? 60_000) : null;
-  let outcome: Outcome;
-  if (receipt) {
-    env.marks.raiseFloor(a, receipt.block);
-    outcome = receipt;
-  } else {
-    outcome = await awaitNonce(env, op, userOpHash);
-  }
-  // Final either way (the nonce is spent): the read-back decides what the account is now. Rule
-  // 18: a reverted op is diagnosed by this read, never by its reason - a key another device
-  // already added is "done", a ring that moved is "changed".
+  const outcome: Outcome = receipt ?? (await awaitNonce(env, op, userOpHash));
+  // The read-back decides what the account is now. A transport's receipt is believed only when
+  // the chain shows the nonce spent at or above its block. Rule 18: a reverted op is diagnosed
+  // by this read, never by its reason - a key another device already added is "done", a ring
+  // that moved is "changed".
   const state = await readBack(env, a, outcome.block);
+  if (state.nonce <= op.nonce) throw new SafeOpUnknownError("a receipt the chain does not show yet");
   if (postCondition(state, intent, outcome.success === true)) return { block: outcome.block, state, shapeIssues: safeAccountShapeIssues(state) };
-  if (outcome.success === true) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "landed, then changed again");
-  if (outcome.success === false) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the op reverted");
+  if (outcome.success === true) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "landed, then changed again", state);
+  if (outcome.success === false) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the op reverted", state);
   if (intent.kind === "organiserKey") throw new SafeOpUnknownError("nonce used, no receipt for the move");
-  throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the nonce went to another change");
+  throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the nonce went to another change", state);
 }
 
 /** Where an op became final, and whether it ran (null: the nonce moved, no receipt found). */
@@ -501,27 +517,27 @@ async function awaitNonce(env: SafeAccountEnv, op: SafeOperation, userOpHash: st
     if (s) {
       if (s.nonce > op.nonce) {
         const late = await env.transport.receipt(userOpHash, 0).catch(() => null);
-        if (late) {
-          env.marks.raiseFloor(op.safe, late.block);
-          return late;
-        }
-        env.marks.raiseFloor(op.safe, s.block);
-        return { block: s.block, success: null };
+        return late ?? { block: s.block, success: null };
       }
-      if (op.initCode !== "0x" && s.deployed) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "deployed by someone else first");
-      if (s.timestamp > op.validUntil) throw new SafeOpDeadError("expired with the nonce unchanged");
+      if (op.initCode !== "0x" && s.deployed) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "deployed by someone else first", s);
+      if (s.timestamp > op.validUntil + SAFE_EXPIRY_MARGIN_SECS) throw new SafeOpDeadError("expired with the nonce unchanged", s);
     }
     await env.sleep(poll);
   }
   throw new SafeOpUnknownError("no outcome within the wait");
 }
 
-/** Read at or above `minBlock`, a few times: the floor makes an older replica's answer an error. */
+/**
+ * Read at or above `minBlock`, a few times. The device floor (#510) rises to `minBlock` only
+ * once a chain read has reached it: a transport's block alone could otherwise lock every later
+ * read out.
+ */
 async function readBack(env: SafeAccountEnv, account: string, minBlock: number): Promise<SafeAccountState> {
-  env.marks.raiseFloor(account, minBlock);
   for (let i = 0; ; i++) {
     try {
-      return await readAccount(env, account);
+      const s = await readAccount(env, account, minBlock);
+      env.marks.raiseFloor(account, minBlock);
+      return s;
     } catch (e) {
       if (i >= 4 || !(e instanceof SafeReadError)) throw e instanceof SafeReadError ? new SafeOpUnknownError(`read-back: ${e.detail}`) : e;
       await env.sleep(env.pollMs ?? 4_000);
@@ -535,26 +551,38 @@ function addressOf(privateKey: Uint8Array): string {
   return `0x${bytesToHex(keccak_256(secp256k1.getPublicKey(privateKey, false).slice(1)).slice(12))}`;
 }
 
+/** The address of an owner key held in the app. */
+export const appOwnerAddress = addressOf;
+
 /**
- * An owner key held in the app. It signs ONLY what the allowlist decodes, at nonce key 0, with
- * no start time and an end within minutes of now, for the account this key created or any other
- * account the op names without initCode - checked on the final bytes, here, not trusted from the
- * pipeline. Phase 7 puts the same checks in the window and drops this.
+ * An owner key held in the app, bound to ONE account (the host's bound parent - not derived from
+ * the key: after the upgrade the passkey did not create its account). It signs ONLY what the
+ * allowlist decodes, for that account, at nonce key 0, with no start time and an end within
+ * minutes of now, with initCode only when the account is this key's own counterfactual - checked
+ * on the final bytes, here, not trusted from the pipeline. Phase 7 puts the same checks in the
+ * window and drops this.
  */
-export function appOwnerSigner(privateKey: Uint8Array, pins: SafeCallPins, now: () => number): SafeOwnerSigner {
+export function appOwnerSigner(privateKey: Uint8Array, account: string, pins: SafeCallPins, now: () => number): SafeOwnerSigner {
+  if (!/^0x[0-9a-fA-F]{40}$/.test(account)) throw new Error("safe signer: not an account address");
   const address = addressOf(privateKey);
+  const bound = account.toLowerCase();
   return {
     address,
     async signSafeOp(op) {
-      if (op.initCode !== "0x" && (op.initCode.toLowerCase() !== safeInitCode(address) || op.safe.toLowerCase() !== safeAccountAddress(address))) {
+      if (op.safe.toLowerCase() !== bound) throw new SafeOpRefusedError(NOT_OURS_MESSAGE, "an op for another account than this key's");
+      if (op.initCode !== "0x" && (op.initCode.toLowerCase() !== safeInitCode(address) || bound !== safeAccountAddress(address))) {
         throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "initCode for an account this key did not create");
       }
-      decodeSafeAccountCall(op.safe, op.callData, pins);
-      if (op.nonce >> 64n !== 0n) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "nonce key other than 0");
-      const t = now();
-      if (op.validAfter !== 0 || op.validUntil <= t - SAFE_CLOCK_SLACK_SECS || op.validUntil > t + SAFE_CLOCK_SLACK_SECS + SAFE_OP_WINDOW_SECS) {
-        throw new SafeOpRefusedError(CLOCK_MESSAGE, "validity outside minutes of now");
+      try {
+        decodeSafeAccountCall(bound, op.callData, pins);
+      } catch (e) {
+        refusedCall(e);
       }
+      if (op.nonce >> 64n !== 0n) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "nonce key other than 0");
+      if (op.validAfter !== 0) throw new SafeOpRefusedError(REFUSED_MESSAGE, "a start time");
+      const t = now();
+      if (op.validUntil > t + SAFE_CLOCK_SLACK_SECS + SAFE_OP_WINDOW_SECS) throw new SafeOpRefusedError(CLOCK_MESSAGE, "an end too far ahead");
+      if (op.validUntil <= t - SAFE_CLOCK_SLACK_SECS) throw new SafeOpRefusedError(NETWORK_BEHIND_MESSAGE, "an end already past");
       return signSafeOp(op, SAFE_ACCOUNT_CHAIN_ID, privateKey);
     },
   };
@@ -586,37 +614,57 @@ export async function signAsHolder(
 
 // ── This device's marks, live ───────────────────────────────────────────────
 
-const SEEN_DEPLOYED_PREFIX = "woco:safe:seen-deployed:";
+// Base block numbers, never the Kernel's Arbitrum ones (`recovery-landing-block.ts` keys by
+// address alone), so the two floors cannot lend each other a bound.
+const FLOOR_PREFIX = `woco:safe:${SAFE_ACCOUNT_CHAIN_ID}:landing-block:`;
+const SEEN_DEPLOYED_PREFIX = `woco:safe:${SAFE_ACCOUNT_CHAIN_ID}:seen-deployed:`;
+
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function store(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* the tab still remembers */
+  }
+}
 
 /**
- * The live marks: the #510 floor is the same per-device memory the Kernel reads use
- * (`recovery-landing-block.ts`), and "seen deployed" sits beside it. A browser refusing storage
- * keeps both for the tab.
+ * The live marks: per device, never a secret, kept across sign-out (as #510's). A browser
+ * refusing storage keeps both for the tab.
  */
-export async function liveSafeDeviceMarks(): Promise<SafeDeviceMarks> {
-  const { rememberLandingBlock, rememberedLandingBlock } = await import("./recovery-landing-block.js");
+export function liveSafeDeviceMarks(): SafeDeviceMarks {
+  const floors = new Map<string, number>();
   const seen = new Set<string>();
+  const floor = (account: string): number | null => {
+    const a = account.toLowerCase();
+    const raw = stored(FLOOR_PREFIX + a);
+    // Anything but a plain block number is a foreign or corrupted write: no bound, not a throw.
+    const kept = raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : 0;
+    const best = Math.max(kept, floors.get(a) ?? 0);
+    return best > 0 ? best : null;
+  };
   return {
-    floor: (a) => {
-      const b = rememberedLandingBlock(a);
-      return b === null ? null : Number(b);
+    floor,
+    raiseFloor: (account, block) => {
+      const a = account.toLowerCase();
+      if (!Number.isSafeInteger(block) || block <= 0 || block <= (floor(a) ?? 0)) return;
+      floors.set(a, block);
+      store(FLOOR_PREFIX + a, String(block));
     },
-    raiseFloor: (a, block) => rememberLandingBlock(a, BigInt(block)),
-    seenDeployed: (a) => {
-      if (seen.has(a)) return true;
-      try {
-        return localStorage.getItem(SEEN_DEPLOYED_PREFIX + a) === "1";
-      } catch {
-        return false;
-      }
+    seenDeployed: (account) => {
+      const a = account.toLowerCase();
+      return seen.has(a) || stored(SEEN_DEPLOYED_PREFIX + a) === "1";
     },
-    markDeployed: (a) => {
+    markDeployed: (account) => {
+      const a = account.toLowerCase();
       seen.add(a);
-      try {
-        localStorage.setItem(SEEN_DEPLOYED_PREFIX + a, "1");
-      } catch {
-        /* the tab still remembers */
-      }
+      store(SEEN_DEPLOYED_PREFIX + a, "1");
     },
   };
 }

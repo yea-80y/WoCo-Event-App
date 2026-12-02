@@ -345,7 +345,7 @@ export function forkEnv(f: Fork, over: Partial<SafeAccountEnv> = {}): SafeAccoun
   return Object.assign(env, { extras, chainNow: () => chainNow });
 }
 
-/** The app's owner signer for `key`, its clock the env's. */
-export function forkSigner(key: Uint8Array, env: SafeAccountEnv): SafeOwnerSigner {
-  return appOwnerSigner(key, FORK_PINS, () => env.now());
+/** The app's owner signer for `key`, bound to `account`, its clock the env's. */
+export function forkSigner(key: Uint8Array, account: string, env: SafeAccountEnv): SafeOwnerSigner {
+  return appOwnerSigner(key, account, FORK_PINS, () => env.now());
 }
