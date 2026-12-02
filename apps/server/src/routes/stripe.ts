@@ -554,18 +554,18 @@ stripe.post("/prepare-order", async (c) => {
 /**
  * POST /api/stripe/create-checkout
  *
- * Body: { eventId, seriesId, claimerEmail? }
+ * Body: { eventId, seriesId, claimerEmail }
  *
  * Creates a Checkout Session as a direct charge on the organiser's
- * connected account. Two auth flows:
+ * connected account. Every order requires claimerEmail, signed in or not: the
+ * ticket's QR reaches the buyer only by email (owner, 2026-12-02). Two auth flows:
  *
  *   1. A buyer whose device already holds a session key — sends session
  *      delegation headers. Server verifies, sets metadata.claimerAddress from
  *      the VERIFIED parentAddress (body claimerAddress is ignored). The client
  *      never mints a session to pay by card, so a signed-in buyer without one
  *      arrives here as case 2.
- *   2. Anonymous email-only user — no auth headers. Requires claimerEmail
- *      in the body. metadata.claimerAddress is empty.
+ *   2. Anonymous user — no auth headers. metadata.claimerAddress is empty.
  *
  * Never trust claimerAddress from the body. A front-runner could submit an
  * arbitrary address and bind a charge to a wallet they don't control.
