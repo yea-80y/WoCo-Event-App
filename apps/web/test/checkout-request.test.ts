@@ -67,16 +67,17 @@ test("createCheckoutSession takes the decision from its caller, never from who i
   assert.match(fn, /sendCheckout\([^)]*params\.linkAccount/);
 });
 
-test("ClaimButton links only with a session key on the device, and asks for an email unless the account takes the order", () => {
+test("ClaimButton links only with a session key on the device, and asks every buyer for an email", () => {
   const claim = read("attendee/events/ClaimButton.svelte");
   assert.match(claim, /const linked = \$derived\(auth\.isAuthenticated\)/);
-  // The account takes one ticket of an order, so 2+ tickets need an email even signed in.
-  assert.match(claim, /const accountOnly = \$derived\(accountHoldsOrder\(linked, quantity\)\)/);
   assert.match(claim, /linkAccount,\s*\n\s*\}\);/, "the Pay click passes its own decision");
-  assert.match(claim, /canUseAccount=\{accountOnly\}/);
-  // Hidden while the signed-out sign-in step is on screen; "Continue as guest" brings it back (slice 3c PR 3).
-  assert.match(claim, /showEmailInput=\{!accountOnly && !hasEmailField && !signInStep\}/);
-  assert.match(claim, /if \(!email && !\(address && onlyAccount\)\)/, "Pay refuses 2+ tickets with no email");
+  // Signed in or not, the ticket's QR reaches the buyer only by email (owner, 2026-12-02).
+  assert.doesNotMatch(claim, /canUseAccount=/, "the order form is never told the account stands in");
+  assert.doesNotMatch(claim, /canUseAccount: (?!false)/);
+  // Hidden only while the signed-out sign-in step is on screen; "Continue as guest" brings it back (slice 3c PR 3).
+  assert.match(claim, /showEmailInput=\{!hasEmailField && !signInStep\}/);
+  assert.match(claim, /if \(!email\) \{\s*\/\/[^\n]*\n\s*error = "Please enter an email address to continue\.";\s*return;/, "Pay refuses any order with no email");
+  assert.match(claim, /return fieldsFilled && \(hasEmailField \|\| stripeEmail\.trim\(\)\.length > 0\);/);
   const connectedUses = claim.split("\n").filter((l) => l.includes("auth.isConnected"));
   assert.ok(
     connectedUses.every((l) => l.includes("loginRequest.available")),

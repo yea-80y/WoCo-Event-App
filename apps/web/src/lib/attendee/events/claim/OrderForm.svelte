@@ -18,8 +18,6 @@
     quantity: number;
     orderFields?: OrderField[];
     hasEmailField: boolean;
-    /** The account takes the order instead of an email (`accountHoldsOrder`). */
-    canUseAccount: boolean;
     stripeLoading: boolean;
     buyerFees: BuyerFees | null;
     priceLabel: string;
@@ -53,7 +51,6 @@
     quantity,
     orderFields,
     hasEmailField,
-    canUseAccount,
     stripeLoading,
     buyerFees,
     priceLabel,
@@ -95,7 +92,7 @@
       <label class="form-field">
         <span class="form-label">
           {field.label || field.placeholder || field.type}
-          {#if orderFieldRequired(field, { canUseAccount })}<span class="required">*</span>{/if}
+          {#if orderFieldRequired(field, { canUseAccount: false })}<span class="required">*</span>{/if}
         </span>
         {#if field.type === "textarea"}
           <textarea
@@ -132,13 +129,13 @@
       </label>
       {#if field.id === ORDER_EMAIL_FIELD_ID}
         <!-- Starred once filled, too: Pay then waits for it, optional field or not. -->
-        {@render confirmBox(orderFieldRequired(field, { canUseAccount }) || (formData[field.id] ?? "").trim().length > 0)}
+        {@render confirmBox(orderFieldRequired(field, { canUseAccount: false }) || (formData[field.id] ?? "").trim().length > 0)}
       {/if}
     {/each}
   {/if}
 
-  {#if !hasEmailField && !canUseAccount}
-    <!-- The ticket's only address when no account takes the order (guest, or 2+ tickets) -->
+  {#if !hasEmailField}
+    <!-- The ticket's only address, signed in or not: its QR reaches the buyer only by email -->
     <label class="form-field">
       <span class="form-label">Email <span class="required">*</span></span>
       <input

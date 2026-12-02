@@ -44,22 +44,13 @@ export function orderFormCollectsEmail(
 }
 
 /**
- * Can the buyer's account stand in for the ticket email? Fulfilment adds ONE
- * ticket of an order to the account (the first); every other ticket exists only
- * in the ticket email, and nothing else holds its QR. So only a signed-in buyer of
- * a single ticket may pay without an address. The checkout and create-checkout
- * both ask this, so an old client cannot get past it.
- */
-export function accountHoldsOrder(signedIn: boolean, quantity: number): boolean {
-  return signedIn && quantity === 1;
-}
-
-/**
  * Must the buyer fill this field before paying? The organiser's tick, plus one
  * rule both surfaces share (#639): the platform's email field is required
  * whenever the buyer has no account the ticket can go to instead, because the
- * field is then the only way the ticket can arrive. The embed never has one; the
- * main app has one for a signed-in buyer of one ticket (`accountHoldsOrder`).
+ * field is then the only way the ticket can arrive. Every CARD checkout (the app
+ * and the embed) passes `canUseAccount: false`: a ticket bound to an account
+ * carries no QR, so the email is always its way in (owner, 2026-12-02). A rail
+ * that delivers the QR to the account itself could pass true.
  */
 export function orderFieldRequired(field: OrderField, opts: { canUseAccount: boolean }): boolean {
   // A health answer is only explicit consent if giving it was optional - whatever

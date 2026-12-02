@@ -24,16 +24,16 @@ const form = markup(read("../src/lib/attendee/events/claim/OrderForm.svelte"));
 const panel = markup(read("../src/lib/attendee/events/claim/StripePayPanel.svelte"));
 
 test("the address to confirm is the box on screen, never a hidden one", () => {
-  assert.match(claim, /const inlineEmail = \(onlyAccount: boolean = accountOnly\): string =>\s*\(!onlyAccount && !hasEmailField \? stripeEmail\.trim\(\) : ""\);/);
+  assert.match(claim, /const inlineEmail = \(\): string => \(!hasEmailField \? stripeEmail\.trim\(\) : ""\);/);
   assert.match(claim, /const typedEmail = \$derived\(hasEmailField \? formData\[ORDER_EMAIL_FIELD_ID\] \?\? "" : inlineEmail\(\)\);/);
   assert.match(claim, /const emailConfirmed = \$derived\(buyerEmailConfirmed\(typedEmail, emailConfirm\)\);/);
 });
 
 test("our own box's value is sent only while it is on screen, so never unconfirmed", () => {
-  // Typed, then signed in: the box hides and the gate lets Pay through, so the
-  // value must not ride along as the ticket address or into the sealed order.
-  assert.match(claim, /const email = getEmailFromForm\(\) \|\| inlineEmail\(onlyAccount\) \|\| undefined;/);
-  assert.match(claim, /getEmailFromForm\(\) \?\? inlineEmail\(onlyAccount\),/);
+  // The box stays on screen signed in or not (owner, 2026-12-02), and gives way only
+  // to the form's own email field: the value never rides along from a hidden box.
+  assert.match(claim, /const email = getEmailFromForm\(\) \|\| inlineEmail\(\) \|\| undefined;/);
+  assert.match(claim, /getEmailFromForm\(\) \?\? inlineEmail\(\),\s*\n\s*link \?/);
   assert.match(claim, /getEmail: \(\) => getEmailFromForm\(\) \?\? inlineEmail\(\),/);
   assert.doesNotMatch(claim, /getEmailFromForm\(\) (\|\||\?\?) stripeEmail/);
 });
@@ -69,7 +69,19 @@ test("the order form shows Confirm email under its email field, and under the fa
   assert.match(form, /\{#if emailMismatch\}<span class="field-error" id=\{mismatchId\} role="alert">The emails don't match<\/span>\{\/if\}/);
   assert.match(form, /aria-describedby=\{emailMismatch \? mismatchId : undefined\}/);
   // A filled optional field is starred too: Pay waits for its confirm box.
-  assert.match(form, /confirmBox\(orderFieldRequired\(field, \{ canUseAccount \}\) \|\| \(formData\[field\.id\] \?\? ""\)\.trim\(\)\.length > 0\)/);
+  assert.match(form, /confirmBox\(orderFieldRequired\(field, \{ canUseAccount: false \}\) \|\| \(formData\[field\.id\] \?\? ""\)\.trim\(\)\.length > 0\)/);
+  // Our fallback box whenever the form has no email field, signed in or not.
+  assert.match(form, /\{#if !hasEmailField\}\s*<!--[^>]*-->\s*<label class="form-field">/);
+});
+
+test("the card checkout never lets the account stand in for the email (owner, 2026-12-02)", () => {
+  // The star, the confirm box and the Pay gate all ask the shared rule the same way.
+  for (const [name, src] of [["OrderForm", form], ["ClaimButton", claim]] as const) {
+    const calls = [...src.matchAll(/orderFieldRequired\([^)]*\)/g)].map((m) => m[0]);
+    assert.ok(calls.length > 0, name);
+    for (const call of calls) assert.match(call, /\{ canUseAccount: false \}/, `${name}: ${call}`);
+  }
+  assert.equal([...form.matchAll(/orderFieldRequired\(/g)].length, 2, "the star and the confirm box");
 });
 
 test("the pay panel shows Confirm email under its email box, and its Pay waits for it", () => {

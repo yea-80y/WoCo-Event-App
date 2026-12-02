@@ -84,7 +84,7 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { getReservation, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
-import { accountHoldsOrder, FEATURES } from "@woco/shared";
+import { FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
 import { dropExpiredHoldingRequest, recordHoldingRequest } from "../lib/holding/store.js";
 import { validateReturnUrl, getFrontendUrl } from "../lib/stripe/return-url.js";
@@ -554,18 +554,18 @@ stripe.post("/prepare-order", async (c) => {
 /**
  * POST /api/stripe/create-checkout
  *
- * Body: { eventId, seriesId, claimerEmail? }
+ * Body: { eventId, seriesId, claimerEmail }
  *
  * Creates a Checkout Session as a direct charge on the organiser's
- * connected account. Two auth flows:
+ * connected account. Every order requires claimerEmail, signed in or not: the
+ * ticket's QR reaches the buyer only by email (owner, 2026-12-02). Two auth flows:
  *
  *   1. A buyer whose device already holds a session key — sends session
  *      delegation headers. Server verifies, sets metadata.claimerAddress from
  *      the VERIFIED parentAddress (body claimerAddress is ignored). The client
  *      never mints a session to pay by card, so a signed-in buyer without one
  *      arrives here as case 2.
- *   2. Anonymous email-only user — no auth headers. Requires claimerEmail
- *      in the body. metadata.claimerAddress is empty.
+ *   2. Anonymous user — no auth headers. metadata.claimerAddress is empty.
  *
  * Never trust claimerAddress from the body. A front-runner could submit an
  * arbitrary address and bind a charge to a wallet they don't control.
@@ -699,13 +699,11 @@ stripe.post("/create-checkout", async (c) => {
 
   const emailRefusal = claimerEmailRefusal(claimerEmail);
   if (emailRefusal) return c.json({ ok: false, error: emailRefusal }, 400);
-  if (!claimerEmail && !verifiedAddress) {
-    return c.json({ ok: false, error: "claimerEmail or authenticated wallet session required" }, 400);
-  }
-  // Fulfilment adds one ticket of an order to the account; the rest exist only in
-  // the ticket email. With no address they would be paid for and delivered nowhere.
-  if (!claimerEmail && !accountHoldsOrder(!!verifiedAddress, quantity)) {
-    return c.json({ ok: false, error: "Please enter an email address - tickets after the first are sent there." }, 400);
+  // A card order always carries the buyer's email, signed in or not (owner, 2026-12-02):
+  // a ticket's QR exists only in its email and the organiser's held copy (#983), which is
+  // kept only with an address. A ticket bound to the account carries no QR.
+  if (!claimerEmail) {
+    return c.json({ ok: false, error: "Please enter an email address - your tickets are sent there." }, 400);
   }
 
   // Every order write goes to the attendee batch, the fulfilment fallback seal
