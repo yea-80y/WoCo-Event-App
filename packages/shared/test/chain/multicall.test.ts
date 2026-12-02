@@ -4,7 +4,7 @@ import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import {
   ARBSYS_ADDRESS, ARB_BLOCK_NUMBER, MULTICALL3_ADDRESS, RpcError, abiWord, boolAt, bytes32At, decodeAggregate3,
-  encodeAggregate3, ethCall, multicall, staticCall, uintAt,
+  decodeAggregate3Data, encodeAggregate3, ethCall, multicall, staticCall, uintAt,
 } from "../../src/chain/multicall.js";
 import { MULTICALL3_ADDRESS as FROM_TERMS } from "../../src/ticket/ledger2-terms.js";
 import { seatBatch, seatWordCount } from "../../src/seating/chain.js";
@@ -70,6 +70,31 @@ test("decode: answers in order, a failed call or a wrong length is null", () => 
   assert.throws(() => decodeAggregate3(hex, [32, 32]), /different number/);
   assert.throws(() => decodeAggregate3("0x1234", [32]));
   assert.throws(() => decodeAggregate3(hex.slice(0, 200), [32, 32, 32, 0]));
+});
+
+test("decode any length: each call's bytes as returned; a failed call or one running past the answer is null", () => {
+  const hex = answer([
+    { ok: true, data: w(42) },
+    { ok: false, data: w(1) },
+    { ok: true, data: w(1) + w(2) },
+    { ok: true, data: "" },
+  ]);
+  const out = decodeAggregate3Data(hex, 4);
+  assert.equal(uintAt(out[0]!, 0), 42n);
+  assert.equal(out[1], null, "success = false");
+  assert.equal(out[2]!.length, 64, "any length is returned");
+  assert.deepEqual(out[3], new Uint8Array(0));
+  assert.throws(() => decodeAggregate3Data(hex, 3), /different number/);
+  // A success word other than 1 is not success.
+  const two = hex.replace(`${w(1)}${w(0x40)}${w(32)}${w(42)}`, `${w(2)}${w(0x40)}${w(32)}${w(42)}`);
+  assert.notEqual(two, hex);
+  assert.equal(decodeAggregate3Data(two, 4)[0], null);
+  assert.equal(decodeAggregate3(two, [32, 32, 64, 0])[0], null);
+  // The last call says 32 bytes, but the answer ends at its length word.
+  const short = answer([{ ok: true, data: w(42) }, { ok: true, data: "" }]);
+  const overrun = `${short.slice(0, -64)}${w(32)}`;
+  assert.equal(decodeAggregate3Data(overrun, 2)[1], null);
+  assert.equal(decodeAggregate3(overrun, [32, 32])[1], null);
 });
 
 test("words as bool and bytes32", () => {
