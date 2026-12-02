@@ -198,10 +198,11 @@ test("the app's signer: one account, no start time, an end within minutes - the 
   const t = c.sim.timestamp;
   const at = (now: number) => appOwnerSigner(K1, c.account, PINS, () => now);
   await assert.doesNotReject(at(t).signSafeOp(p.op));
-  // Bound to ONE account: the same key, the same bytes, another Safe it may also own - refused.
-  const other = new FakeSafeChain(S2.address, { deployed: true, owners: [S1.address] });
-  const theirs = await op(await prepareSafeOp(other.env(), other.account, appOwnerSigner(K1, other.account, PINS, () => other.sim.timestamp), { kind: "addOwner", key: S3.address }));
-  await assert.rejects(at(t).signSafeOp(theirs.op), SafeOpRefusedError, "an op for another account");
+  // Bound to ONE account: another Safe this key also owns is refused. A ring move's callData
+  // names no account (it calls the key ring), so only the account check stops it.
+  const other = new FakeSafeChain(S2.address, { deployed: true, owners: [S1.address], ring: ref(1) });
+  const theirs = await op(await prepareSafeOp(other.env(), other.account, appOwnerSigner(K1, other.account, PINS, () => other.sim.timestamp), { kind: "ring", ring: { prev: ref(1), next: ref(2) } }));
+  await assert.rejects(at(other.sim.timestamp).signSafeOp(theirs.op), { message: /isn't an account WoCo can change/ }, "an op for another account");
   await assert.rejects(at(t).signSafeOp({ ...p.op, validAfter: 1 }), SafeOpRefusedError);
   await assert.rejects(at(t).signSafeOp({ ...p.op, nonce: 1n << 64n }), SafeOpRefusedError);
   await assert.rejects(at(p.op.validUntil - 601 - 180).signSafeOp(p.op), { message: CLOCK_MESSAGE }, "an end too far ahead of this clock");
