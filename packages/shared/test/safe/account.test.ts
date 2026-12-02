@@ -18,8 +18,8 @@ const selector = (sig: string) => keccak(bytesToHex(new TextEncoder().encode(sig
  * with `safeFactoryData(owner)` returned exactly these addresses. The first owner is Hardhat's
  * public test account #0, whose account with this exact setup is ALREADY DEPLOYED on Base (owner
  * 0xf39f…, threshold 1, SafeL2 1.4.1 singleton, fallback handler + enabled module = Safe4337Module):
- * someone else's standard setup landed where ours computes, so standard Safe tooling finds WoCo
- * accounts too. Change any of these and every account address moves.
+ * someone else's setup landed where ours computes, so the recipe in account.ts is the one other
+ * people use too. Change any of these and every account address moves.
  */
 const VECTORS: readonly [owner: string, account: string][] = [
   ["0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", "0xfd8a78ae7924a1097c048672da0c131dc5e68c01"],

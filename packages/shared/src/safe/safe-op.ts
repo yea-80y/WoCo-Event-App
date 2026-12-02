@@ -122,9 +122,20 @@ export function safeOpDigest(op: SafeOperation, chainId: number | bigint): strin
   return eip712DigestHex(s.domain, s.primaryType, s.fields, s.message);
 }
 
-/** An owner's signature over `op` on `chainId`: r ++ s ++ v (v = 27/28, low s). */
+/**
+ * An owner's signature over `op` on `chainId`: r ++ s ++ v (v = 27/28, low s).
+ *
+ * Refuses an op that never expires or whose window is empty: a signed op with `validUntil` 0
+ * can be held and landed whenever its nonce is unused, which under a fresh nonce key is always.
+ * Only the SIGNER refuses; the digest and recovery above stay faithful to the module for any op.
+ * How long a window may be is the caller's rule (the window and the paymaster policy).
+ */
 export function signSafeOp(op: SafeOperation, chainId: number | bigint, ownerPrivateKey: Uint8Array): string {
-  return signTypedStatement(safeOpStatement(op, chainId), ownerPrivateKey);
+  const statement = safeOpStatement(op, chainId);
+  if (op.validUntil === 0 || op.validAfter >= op.validUntil) {
+    throw new RangeError("safe op: refusing to sign an op without an expiry after its start");
+  }
+  return signTypedStatement(statement, ownerPrivateKey);
 }
 
 /** The lowercase owner address that signed `op` on `chainId`, or null for a non-canonical signature. */
@@ -132,33 +143,23 @@ export function recoverSafeOpSigner(op: SafeOperation, chainId: number | bigint,
   return recoverTypedStatementSigner(safeOpStatement(op, chainId), signature);
 }
 
-/** One owner's signature over a SafeOp. */
-export interface OwnerSignature {
-  owner: string;
-  signature: string;
-}
-
-const SIG_RE = /^0x[0-9a-fA-F]{130}$/;
-
 /**
  * `userOp.signature` for the module: uint48 validAfter ++ uint48 validUntil ++ the owners'
- * signatures, concatenated in ascending owner order (Safe's `checkNSignatures` rejects any
- * other order and any repeated owner). The times must be the op's own: they are inside the
- * signed digest. Only plain ECDSA owner signatures (v = 27/28) are accepted: v = 0/1
- * (contract or pre-approved hash) and v > 30 (eth_sign) are other rules inside Safe, never
- * one WoCo produces.
+ * signatures, concatenated in ascending signer order (Safe's `checkNSignatures` rejects any
+ * other order and any repeated owner). The times are the op's own: they are inside the signed
+ * digest. Each signer is RECOVERED from `op` here, never taken from a label, so a mismatch fails
+ * at once instead of at the bundler. Only canonical ECDSA signatures (v = 27/28, low s): v = 0/1
+ * (contract or pre-approved hash) and v > 30 (eth_sign) are other rules inside Safe, never one
+ * WoCo produces. Whether each signer is an OWNER is the chain's question, not this function's.
  */
-export function encodeSafeOpSignature(op: SafeOperation, signatures: readonly OwnerSignature[]): string {
-  checkTime(op.validAfter, "validAfter");
-  checkTime(op.validUntil, "validUntil");
+export function encodeSafeOpSignature(op: SafeOperation, chainId: number | bigint, signatures: readonly string[]): string {
   if (signatures.length === 0) throw new Error("safe op: at least one owner signature");
   const sorted = signatures
-    .map((s) => {
-      if (typeof s.owner !== "string" || !ADDRESS_RE.test(s.owner)) throw new Error("safe op: owner must be a 20-byte address");
-      if (typeof s.signature !== "string" || !SIG_RE.test(s.signature)) throw new Error("safe op: an owner signature is 65 bytes");
-      const v = parseInt(s.signature.slice(130), 16);
-      if (v !== 27 && v !== 28) throw new Error("safe op: owner signature v must be 27 or 28");
-      return { owner: BigInt(s.owner), sig: s.signature.slice(2).toLowerCase() };
+    .map((signature) => {
+      const sig = typeof signature === "string" ? signature.toLowerCase() : signature;
+      const signer = recoverSafeOpSigner(op, chainId, sig);
+      if (signer === null) throw new Error("safe op: a signature is not a canonical signature over this op");
+      return { owner: BigInt(signer), sig: (sig as string).slice(2) };
     })
     .sort((a, b) => (a.owner < b.owner ? -1 : a.owner > b.owner ? 1 : 0));
   for (let i = 1; i < sorted.length; i++) {

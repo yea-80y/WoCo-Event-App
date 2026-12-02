@@ -81,11 +81,22 @@ test("digests equal the module's getOperationHash on Base", () => {
 test("an owner's signature is the one the deployed Safe accepted", () => {
   const sig = signSafeOp(DEPLOYED_OP, 8453, HH0_KEY);
   assert.equal(sig, "0xf1d68e8236440b18dfd76f0c804242ec1417bca2f34084d18b0a2cef2e2359250d7f20a1ca03f5601cd09219e33127d88a06c70f2e33316231efe3af8598efbe1c");
-  assert.equal(
-    encodeSafeOpSignature(DEPLOYED_OP, [{ owner: HH0, signature: sig }]),
-    `0x0000692e2c00000070dbd880${sig.slice(2)}`,
-  );
+  assert.equal(encodeSafeOpSignature(DEPLOYED_OP, 8453, [sig]), `0x0000692e2c00000070dbd880${sig.slice(2)}`);
   assert.equal(recoverSafeOpSigner(DEPLOYED_OP, 8453, sig), HH0);
+});
+
+test("the signer refuses an op that never expires or whose window is empty", () => {
+  for (const times of [
+    { validAfter: 0, validUntil: 0 },
+    { validAfter: 1_764_633_600, validUntil: 0 },
+    { validAfter: 1_764_633_600, validUntil: 1_764_633_600 },
+    { validAfter: 1_764_633_601, validUntil: 1_764_633_600 },
+  ]) {
+    assert.throws(() => signSafeOp({ ...DEPLOYED_OP, ...times }, 8453, HH0_KEY), /expiry/, JSON.stringify(times));
+  }
+  assert.match(signSafeOp({ ...DEPLOYED_OP, validAfter: 0, validUntil: 1 }, 8453, HH0_KEY), /^0x[0-9a-f]{130}$/);
+  // The digest stays faithful to the module for any op, bounded or not (EDGE_OP is a chain vector).
+  assert.match(safeOpDigest({ ...DEPLOYED_OP, validAfter: 0, validUntil: 0 }, 8453), /^0x[0-9a-f]{64}$/);
 });
 
 test("every field is signed: changing any one changes the digest", () => {
@@ -149,18 +160,26 @@ test("refuses an op a v0.7 user operation cannot carry, before signing", () => {
   assert.throws(() => safeOpDigest(DEPLOYED_OP, 0), /chainId/);
 });
 
-test("owner signatures go in ascending owner order, one per owner, v 27/28 only", () => {
-  const a = { owner: "0x00000000000000000000000000000000000000Aa", signature: `0x${"aa".repeat(64)}1b` };
-  const b = { owner: "0x0000000000000000000000000000000000000Bb0", signature: `0x${"bb".repeat(64)}1c` };
+test("signatures go in ascending RECOVERED signer order, one per signer, canonical only", () => {
+  // Hardhat #1 (0x7099…) sorts before #0 (0xf39f…), whatever order they are given in.
+  const HH1_KEY = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+  const s0 = signSafeOp(DEPLOYED_OP, 8453, HH0_KEY);
+  const s1 = signSafeOp(DEPLOYED_OP, 8453, HH1_KEY);
+  assert.equal(recoverSafeOpSigner(DEPLOYED_OP, 8453, s1), "0x70997970c51812dc3a010c7d01b50e0d17dc79c8");
   const times = "0000692e2c00000070dbd880";
-  assert.equal(encodeSafeOpSignature(DEPLOYED_OP, [b, a]), `0x${times}${"aa".repeat(64)}1b${"bb".repeat(64)}1c`);
-  assert.equal(encodeSafeOpSignature(DEPLOYED_OP, [a, b]), `0x${times}${"aa".repeat(64)}1b${"bb".repeat(64)}1c`);
-  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, [a, { ...a, owner: a.owner.toLowerCase() }]), /one signature per owner/);
-  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, []), /at least one/);
+  assert.equal(encodeSafeOpSignature(DEPLOYED_OP, 8453, [s0, s1]), `0x${times}${s1.slice(2)}${s0.slice(2)}`);
+  assert.equal(encodeSafeOpSignature(DEPLOYED_OP, 8453, [s1, s0]), `0x${times}${s1.slice(2)}${s0.slice(2)}`);
+  assert.equal(encodeSafeOpSignature(DEPLOYED_OP, 8453, [s0.toUpperCase().replace("0X", "0x")]), `0x${times}${s0.slice(2)}`, "case-insensitive input, lowercase output");
+  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, 8453, [s0, s0]), /one signature per owner/);
+  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, 8453, []), /at least one/);
   for (const v of ["00", "01", "1d", "1f", "20"]) {
-    assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, [{ ...a, signature: `0x${"aa".repeat(64)}${v}` }]), /v must be 27 or 28/);
+    assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, 8453, [`${s0.slice(0, -2)}${v}`]), /canonical/, v);
   }
-  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, [{ ...a, signature: `0x${"aa".repeat(64)}` }]), /65 bytes/);
-  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, [{ ...a, owner: "0xaa" }]), /owner/);
-  assert.equal(encodeSafeOpSignature(EDGE_OP, [a]).slice(0, 26), `0x${"0".repeat(24)}`, "no bounds = zero times");
+  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, 8453, [s0.slice(0, -2)]), /canonical/, "short");
+  assert.throws(() => encodeSafeOpSignature(DEPLOYED_OP, 8453, [42 as unknown as string]), /canonical/, "not a string");
+  // A signature over another op recovers SOMEONE ELSE: it is encoded under that signer, and the
+  // chain, not this function, says whether that signer is an owner.
+  const other = signSafeOp({ ...DEPLOYED_OP, nonce: 1n }, 8453, HH0_KEY);
+  assert.notEqual(encodeSafeOpSignature(DEPLOYED_OP, 8453, [other]), `0x${times}${s0.slice(2)}`);
+  assert.equal(encodeSafeOpSignature(EDGE_OP, 8453, [signSafeOp({ ...EDGE_OP, validUntil: 1 }, 8453, HH0_KEY)]).slice(0, 26), `0x${"0".repeat(24)}`, "zero times encode as zeros");
 });
