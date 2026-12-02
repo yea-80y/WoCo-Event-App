@@ -86,7 +86,7 @@ import { getReservation, releaseForExpiredSession, reservationsPersisting, type 
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
-import { recordHoldingRequest } from "../lib/holding/store.js";
+import { dropExpiredHoldingRequest, recordHoldingRequest } from "../lib/holding/store.js";
 import { validateReturnUrl, getFrontendUrl } from "../lib/stripe/return-url.js";
 import { checkoutRedirectUrls } from "../lib/stripe/checkout-urls.js";
 import { checkoutStatusView, isCheckoutSessionId } from "../lib/stripe/checkout-status.js";
@@ -1646,6 +1646,10 @@ stripe.post("/webhook", async (c) => {
       const session = event.data.object as import("stripe").Stripe.Checkout.Session;
       if (releaseForExpiredSession(session.id)) {
         console.log(`[stripe-webhook] ${session.id} expired - its seat hold is released`);
+      }
+      // A signed-in buyer's receipt request for it: never payable now (spec-receipt-note 5.3).
+      if (FEATURES.holdingReceiptsAllowed && dropExpiredHoldingRequest(session.id)) {
+        console.log(`[stripe-webhook] ${session.id} expired - its receipt request is dropped`);
       }
       break;
     }

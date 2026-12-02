@@ -17,6 +17,7 @@
   import { FEATURES } from "@woco/shared";
   import { cacheGet, cacheKey } from "../../cache/cache.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
+  import { auth } from "../../auth/auth-store.svelte.js";
 
   interface Props {
     eventId: string;
@@ -82,6 +83,10 @@
         if (!seriesId) qty = status.quantity;
       });
     }
+
+    // Bought signed in: its receipt is collected now, not at the next unlock (Fable 3c
+    // PR 2). Asks nothing; the collector decides whether anything runs.
+    if (FEATURES.holdingReceiptsAllowed && _stash.linked) auth.collectReceiptsAfterPurchase();
 
     // Clean up the form stash now that we've used it. Keep `stripe-returning`
     // for a moment so a refresh of this page still shows the card — sessionStorage

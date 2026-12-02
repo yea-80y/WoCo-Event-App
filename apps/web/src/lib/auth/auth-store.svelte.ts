@@ -75,6 +75,7 @@ import {
   clearDeviceUnlock,
   writePublicKeys,
   readPublicFeedSignerAddress,
+  readPublicOrderKey,
   hasLockedSeed,
   clearPublicKeys,
 } from "./identity-seed.js";
@@ -498,7 +499,7 @@ function _commitSigner(): void {
   _feedSignerCache = { seedAddress: u.seedAddress, parent: u.parent, signer, ringRef: u.chain?.ringRef ?? null };
   const gen = _lockGen;
   const current = () => gen === _lockGen;
-  void writePublicKeys(u.seedAddress, { parent: u.parent, feedSignerAddress: signer.address }).catch((e) =>
+  void _writePublicRecord(u, signer.address, current).catch((e) =>
     console.warn("[auth] could not record the public keys (non-fatal):", e),
   );
   void storeFeedSignerCache(u.seedAddress, u.parent, signer, current, u.chain?.ringRef ?? null).catch((e) =>
@@ -509,12 +510,53 @@ function _commitSigner(): void {
 }
 
 /**
+ * The public record for this unlock. Receipts off: exactly as before. On: with the
+ * current generation's order key and the ring it was confirmed under, so a checkout can
+ * seal to the account while the seed is locked (spec-receipt-note 5.1). The record is
+ * written whole, so a write that lost the race to a newer unlock or a relock is dropped
+ * rather than land over the newer one.
+ */
+async function _writePublicRecord(u: NonNullable<typeof _unlocked>, feedSignerAddress: string, current: () => boolean): Promise<void> {
+  if (!FEATURES.holdingReceiptsAllowed) {
+    await writePublicKeys(u.seedAddress, { parent: u.parent, feedSignerAddress });
+    return;
+  }
+  const { publicOrderRecordOf } = await import("../holding/order-seal-key.js");
+  const order = await publicOrderRecordOf(currentSecretOf(u.seed, u.chain), u.chain?.ringRef ?? null);
+  if (!current()) return;
+  await writePublicKeys(u.seedAddress, { parent: u.parent, feedSignerAddress, order });
+}
+
+/**
+ * The account's CURRENT order public key, for a signed-in checkout to seal the order's
+ * secret to (spec-receipt-note 5.1) - asking NOTHING, or null and the sale goes on as
+ * before. The rule is `orderSealKeyFor` (tested there); this hands it the live state.
+ */
+async function _orderSealKeyIfPresent(): Promise<Uint8Array | null> {
+  const { orderSealKeyFor } = await import("../holding/order-seal-key.js");
+  return orderSealKeyFor({
+    account: () => ({ kind: _kind, parent: _parent, seedAddress: _getSeedAddress() }),
+    seedIfPresent: () => _seedIfPresent(),
+    // The same silent step the store takes itself: never a prompt.
+    bringSeed: () => _getContentFeedSigner({ silent: true }),
+    unlocked: () => {
+      _expireUnlockIfDue();
+      return _unlocked;
+    },
+    keysConfirmed: () => _currentKeysConfirmed(),
+    secretOf: (u) => ({ secretHex: currentSecretOf(u.seed, u.chain), ringRef: u.chain?.ringRef ?? null }),
+    readRecord: (seedAddress, parent) => readPublicOrderKey(seedAddress, parent),
+    readAnchor: (parent) => _readAnchor(parent, { fresh: true }),
+  });
+}
+
+/**
  * The automatic collection of signed-in receipts (spec-receipt-note 5.1), registered by
  * the main app (main.ts) - never imported here, so the deployed-site builds that share
  * this store do not carry it. It asks for nothing and decides for itself whether to run
  * (`holding/collect-live.ts`).
  */
-type ReceiptCollector = { collectInBackground(opts?: { force?: boolean }): Promise<unknown> };
+type ReceiptCollector = { collectInBackground(opts?: { force?: boolean }): Promise<unknown>; collectAfterPurchase(): Promise<void> };
 let _receiptCollector: (() => Promise<ReceiptCollector>) | null = null;
 function registerReceiptCollector(load: () => Promise<ReceiptCollector>): void {
   _receiptCollector = load;
@@ -532,6 +574,34 @@ function _collectReceiptsSoon(): void {
       .catch((e) => console.warn("[auth] receipt collection not run (tried again at the next sign-in):", e));
   }, RECEIPT_COLLECT_DELAY_MS);
 }
+
+/**
+ * Back from paying (the buyer may have been signed in): collect the new sale's receipt
+ * now, not at the next unlock (Fable 3c PR 2). The collector decides whether anything
+ * runs; on a deployed site none is registered, so this does nothing there.
+ */
+function collectReceiptsAfterPurchase(): void {
+  if (!_receiptCollector || !FEATURES.holdingReceiptsAllowed) return;
+  const load = _receiptCollector;
+  const since = Date.now();
+  const go = (): void => {
+    // The page is a fresh load after Stripe's redirect: the sign-in it restores comes
+    // first, or the first run finds no session and the retries never start.
+    if (!_ready && Date.now() - since < AFTER_PURCHASE_READY_WAIT_MS) {
+      setTimeout(go, 250);
+      return;
+    }
+    setTimeout(() => {
+      void load()
+        .then((m) => m.collectAfterPurchase())
+        .catch((e) => console.warn("[auth] receipt collection after the purchase not run (tried again at the next sign-in):", e));
+    }, RECEIPT_COLLECT_DELAY_MS);
+  };
+  go();
+}
+
+/** How long the collection after a purchase waits for the sign-in to restore. */
+const AFTER_PURCHASE_READY_WAIT_MS = 30_000;
 
 /** The anchor, cached briefly for the silent paths that ask it often. */
 async function _readAnchor(account: string, opts: { fresh?: boolean } = {}): Promise<string | null | "error"> {
@@ -5640,6 +5710,10 @@ export const auth = {
   getAccountSecrets: (opts: { toSeal?: boolean; silent?: boolean } = {}) => _accountSecretsIfPresent(opts),
   // Fresh anchor read, no prompt: is the ring this device seals under still the account's?
   keyRingStillCurrent: () => _keyRingStillCurrent(),
+  // The account's current order PUBLIC key for a signed-in checkout to seal to, asking
+  // nothing (spec-receipt-note 5.1); null = that sale goes on without a receipt.
+  orderSealKey: () => _orderSealKeyIfPresent(),
+  collectReceiptsAfterPurchase,
   // Why the account's keys need attention here, if they do (#186): "keyless" = this
   // passkey was left out of the account's latest keys; "changed" = another passkey moved
   // them on (a removal). Null = nothing to say.

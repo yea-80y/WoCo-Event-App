@@ -359,16 +359,47 @@ export async function clearDeviceUnlock(seedAddress: string): Promise<void> {
   await delKV(feedSignerCacheKey(seedAddress));
 }
 
-/** PUBLIC values from a seed, kept so own-profile reads work while it is locked.
- *  Read back only for the account that wrote them. */
+/**
+ * The account's CURRENT order key, public half, as the last confirmed unlock here saw
+ * it: what a signed-in checkout seals the order's secret to while the seed is locked
+ * (spec-receipt-note 5.1). Good only while a fresh read of the key ring's anchor still
+ * equals `ringRef` - the reader's rule (`holding/order-seal-key.ts`), never this file's.
+ */
+export interface PublicOrderKeyRecord {
+  /** X-Wing public key, hex, no 0x. */
+  orderPub: string;
+  /** Its content address, as the account's key ring states it. */
+  orderKeyRef: string;
+  /** The ring it was confirmed under; null = the account had none then. */
+  ringRef: string | null;
+}
+
+const ORDER_PUB_RE = /^[0-9a-f]{2432}$/;
+const REF64_RE = /^[0-9a-f]{64}$/;
+
+/** PUBLIC values from a seed, kept so own-profile reads work while it is locked, and a
+ *  checkout can seal to the account. Read back only for the account that wrote them. */
 export async function writePublicKeys(
   seedAddress: string,
-  record: { parent: string; feedSignerAddress: string },
+  record: { parent: string; feedSignerAddress: string; order?: PublicOrderKeyRecord },
 ): Promise<void> {
   await putKV(publicKeysKey(seedAddress), {
     parent: record.parent.toLowerCase(),
     feedSignerAddress: record.feedSignerAddress.toLowerCase(),
+    ...(record.order ? { order: record.order } : {}),
   });
+}
+
+/** The order key record for exactly this account, well formed, or null. */
+export async function readPublicOrderKey(seedAddress: string, parent: string): Promise<PublicOrderKeyRecord | null> {
+  const record = await getKV<{ parent?: unknown; order?: Partial<PublicOrderKeyRecord> }>(publicKeysKey(seedAddress));
+  if (!record || record.parent !== parent.toLowerCase()) return null;
+  const o = record.order;
+  if (!o || typeof o !== "object") return null;
+  if (typeof o.orderPub !== "string" || !ORDER_PUB_RE.test(o.orderPub)) return null;
+  if (typeof o.orderKeyRef !== "string" || !REF64_RE.test(o.orderKeyRef)) return null;
+  if (o.ringRef !== null && (typeof o.ringRef !== "string" || !REF64_RE.test(o.ringRef))) return null;
+  return { orderPub: o.orderPub, orderKeyRef: o.orderKeyRef, ringRef: o.ringRef };
 }
 
 export async function clearPublicKeys(seedAddress: string): Promise<void> {
