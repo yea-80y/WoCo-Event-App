@@ -4,7 +4,7 @@
  * The account is a Safe 1.4.1 proxy created by SafeProxyFactory.createProxyWithNonce with one
  * setup that never varies:
  *
- *   setup(owners = [owner], threshold = 1,
+ *   setup(owners = [firstOwner], threshold = 1,
  *         to = SafeModuleSetup, data = enableModules([Safe4337Module]),
  *         fallbackHandler = Safe4337Module,
  *         paymentToken = 0, payment = 0, paymentReceiver = 0)
@@ -12,7 +12,9 @@
  *
  * Nothing else goes in: no recovery module, no guardian, no second owner. Those are added by
  * the account itself later, so they never move the address. That keeps the address a pure
- * function of the first owner key, which anyone can recompute with standard Safe tooling.
+ * function of the first owner key: anyone can recompute it from the recipe above (these exact
+ * setup arguments, this singleton and factory, saltNonce 0). SDK defaults differ, so name the
+ * recipe, not a library, when telling someone how to find their account without WoCo.
  *
  * FROZEN once accounts exist: see `stack.ts`. Golden vectors from the factory on Base:
  * `test/safe/account.test.ts`; the same bytes against viem: `apps/web/test/safe-viem-parity.test.ts`.
@@ -70,9 +72,9 @@ function enableModulesData(): string {
   return ENABLE_MODULES_SELECTOR + word(0x20) + word(1) + addrWord(SAFE_4337_MODULE_ADDRESS);
 }
 
-/** The Safe `setup` calldata (0x-prefixed) for an account whose first owner is `owner`. */
-export function safeSetupCalldata(owner: string): string {
-  const o = ownerAddress(owner);
+/** The Safe `setup` calldata (0x-prefixed) for an account created with `firstOwner`. */
+export function safeSetupCalldata(firstOwner: string): string {
+  const o = ownerAddress(firstOwner);
   const ownersTail = word(1) + addrWord(o);
   const head = [
     word(8 * 32), // owners: offset past the 8-word head
@@ -91,23 +93,31 @@ export function safeSetupCalldata(owner: string): string {
  * `SafeProxyFactory.createProxyWithNonce(singleton, setup, 0)` calldata: the `factoryData` of
  * the account's first user operation (`factory` = {@link SAFE_PROXY_FACTORY_ADDRESS}).
  */
-export function safeFactoryData(owner: string): string {
-  const init = strip(safeSetupCalldata(owner));
+export function safeFactoryData(firstOwner: string): string {
+  const init = strip(safeSetupCalldata(firstOwner));
   return `0x${CREATE_PROXY_WITH_NONCE_SELECTOR}${addrWord(SAFE_L2_SINGLETON_ADDRESS)}${word(3 * 32)}${word(SAFE_SALT_NONCE)}${bytesTail(init)}`;
 }
 
-/** Packed EntryPoint v0.7 `initCode` for the account's first user operation: factory ++ factoryData. */
-export function safeInitCode(owner: string): string {
-  return `${SAFE_PROXY_FACTORY_ADDRESS}${strip(safeFactoryData(owner))}`;
+/**
+ * Packed EntryPoint v0.7 `initCode` for the account's first user operation: factory ++ factoryData.
+ * Only while the account has no code: anyone may deploy it first, and the EntryPoint refuses
+ * initCode for a deployed sender (AA10), so check the chain before building with it.
+ */
+export function safeInitCode(firstOwner: string): string {
+  return `${SAFE_PROXY_FACTORY_ADDRESS}${strip(safeFactoryData(firstOwner))}`;
 }
 
 /**
- * The account address for first owner `owner` (lowercase, 0x-prefixed), as SafeProxyFactory 1.4.1
- * computes it: CREATE2(factory, keccak256(keccak256(setup) ++ saltNonce),
+ * The address of the account CREATED with `firstOwner` (lowercase, 0x-prefixed), as
+ * SafeProxyFactory 1.4.1 computes it: CREATE2(factory, keccak256(keccak256(setup) ++ saltNonce),
  * keccak256(proxyCreationCode ++ uint256(singleton))).
+ *
+ * Creation only. Never proof that this key controls the account now, and never how a returning
+ * device finds its account: after an email-to-passkey swap, an added passkey or a recovery,
+ * `safeAccountAddress(currentOwner)` is a different, empty account. Read owners on Base.
  */
-export function safeAccountAddress(owner: string): string {
-  const initHash = keccak_256(hexToBytes(strip(safeSetupCalldata(owner))));
+export function safeAccountAddress(firstOwner: string): string {
+  const initHash = keccak_256(hexToBytes(strip(safeSetupCalldata(firstOwner))));
   const salt = keccak_256(concatBytes(initHash, hexToBytes(word(SAFE_SALT_NONCE))));
   const codeHash = keccak_256(
     concatBytes(hexToBytes(strip(SAFE_PROXY_CREATION_CODE)), hexToBytes(addrWord(SAFE_L2_SINGLETON_ADDRESS))),
