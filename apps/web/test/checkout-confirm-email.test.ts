@@ -74,6 +74,16 @@ test("the order form shows Confirm email under its email field, and under the fa
   assert.match(form, /\{#if !hasEmailField\}\s*<!--[^>]*-->\s*<label class="form-field">/);
 });
 
+test("the card checkout never lets the account stand in for the email (owner, 2026-12-02)", () => {
+  // The star, the confirm box and the Pay gate all ask the shared rule the same way.
+  for (const [name, src] of [["OrderForm", form], ["ClaimButton", claim]] as const) {
+    const calls = [...src.matchAll(/orderFieldRequired\([^)]*\)/g)].map((m) => m[0]);
+    assert.ok(calls.length > 0, name);
+    for (const call of calls) assert.match(call, /\{ canUseAccount: false \}/, `${name}: ${call}`);
+  }
+  assert.equal([...form.matchAll(/orderFieldRequired\(/g)].length, 2, "the star and the confirm box");
+});
+
 test("the pay panel shows Confirm email under its email box, and its Pay waits for it", () => {
   assert.match(panel, /disabled=\{stripeLoading \|\| soldOut \|\| \(showEmailInput && !emailConfirmed\)\}/);
   const box = panel.indexOf("{#if showEmailInput}");
