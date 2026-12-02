@@ -15,6 +15,8 @@
  * over the raw hash.
  */
 
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import type { EIP712TypeField } from "../auth/eip712-digest.js";
 import { eip712DigestHex } from "../auth/eip712-digest.js";
 import { recoverTypedStatementSigner, signTypedStatement, type TypedStatement } from "../crypto/digest-signature.js";
@@ -136,6 +138,29 @@ export function signSafeOp(op: SafeOperation, chainId: number | bigint, ownerPri
     throw new RangeError("safe op: refusing to sign an op without an expiry after its start");
   }
   return signTypedStatement(statement, ownerPrivateKey);
+}
+
+/**
+ * EntryPoint v0.7's `getUserOpHash` for `op` on `chainId` (0x-prefixed): the id its
+ * `UserOperationEvent` is logged under. Computed locally so an op whose send threw can still be
+ * looked for. Not what the owner signs (that is {@link safeOpDigest}).
+ */
+export function entryPointUserOpHash(op: SafeOperation, chainId: number | bigint): string {
+  checkOp(op);
+  const w = (n: bigint) => n.toString(16).padStart(64, "0");
+  const h = (hex: string) => bytesToHex(keccak_256(hexToBytes(hex.slice(2))));
+  const u128s = (hi: bigint, lo: bigint) => hi.toString(16).padStart(32, "0") + lo.toString(16).padStart(32, "0");
+  const packed =
+    op.safe.slice(2).toLowerCase().padStart(64, "0") +
+    w(op.nonce) +
+    h(op.initCode) +
+    h(op.callData) +
+    u128s(op.verificationGasLimit, op.callGasLimit) +
+    w(op.preVerificationGas) +
+    u128s(op.maxPriorityFeePerGas, op.maxFeePerGas) +
+    h(op.paymasterAndData);
+  const inner = bytesToHex(keccak_256(hexToBytes(packed)));
+  return `0x${bytesToHex(keccak_256(hexToBytes(inner + ENTRY_POINT_V07_ADDRESS.slice(2).toLowerCase().padStart(64, "0") + w(BigInt(chainId)))))}`;
 }
 
 /** The lowercase owner address that signed `op` on `chainId`, or null for a non-canonical signature. */
