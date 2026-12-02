@@ -17,7 +17,7 @@ import { loginRequest } from "./login-request.svelte.js";
 
 export interface RequireAccountOptions {
   /** Subtitle context for the login modal. */
-  context?: "attendee" | "creator";
+  context?: "attendee" | "creator" | "checkout";
 }
 
 // An `onChain` option used to pre-mint a scoped Kernel session key here, so the
