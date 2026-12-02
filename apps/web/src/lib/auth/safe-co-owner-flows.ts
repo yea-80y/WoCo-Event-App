@@ -1,0 +1,198 @@
+/**
+ * Passkeys on and off a Safe account, and the email-to-passkey upgrade (Base + Safe move,
+ * Phase 3). The Safe twin of `co-owner-flows.ts`: same names, so the reset swaps an import at
+ * each call site (`_addCoOwnerWithRecord`, `_removePasskeyConfirmed`, the rotation, the upgrade).
+ *
+ * WHY NOT THE KERNEL'S `CoOwnerChain`. That interface writes a WHOLE new list. Safe changes one
+ * key at a time, so a whole-list write would have to be diffed against a second read, and a key
+ * another device removed in between would be added back (the MUST-1 failure). These flows say
+ * what they mean - add k, remove ks - and the op is planned against the one read it is signed on
+ * (Fable rule 3), so a stale list reverts (GS205) instead of undoing anyone's change.
+ *
+ * DARK until the reset. Every flow takes its env from the host, loaded on the tap.
+ */
+
+import {
+  addRecordCanGo,
+  prepareSafeOp,
+  readAccount,
+  SafeAccountChangedError,
+  type SafeAccountEnv,
+  type SafeOpResult,
+  type SafeOwnerSigner,
+} from "./safe-account.js";
+import type { SafeOrganiserKeyMove, SafeRingMove } from "@woco/shared/safe/calls";
+
+export interface SafeCoOwnerHost {
+  /** The account (the bound parent). */
+  account(): string | null;
+  /** This device's owner key. */
+  signer(): SafeOwnerSigner | null;
+  lockedMessage(): string;
+  env(): Promise<SafeAccountEnv>;
+}
+
+async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account: string; signer: SafeOwnerSigner }> {
+  const account = h.account();
+  const signer = h.signer();
+  if (!account || !signer) throw new Error(h.lockedMessage());
+  return { env: await h.env(), account: account.toLowerCase(), signer };
+}
+
+/**
+ * A new passkey: its device record FIRST, then the op that makes it an owner (rule 13). No undo
+ * op: a Safe account is admitted by its owner list alone, never by a record (a Phase 5 gate: the
+ * server's grant path for Kernel accounts does admit by record), so a record whose key never
+ * landed is only clutter - taken back best-effort (`revoke`) only
+ * when the op is final AND a read after it shows the key off the list, kept otherwise (UNKNOWN
+ * may still land; a key that landed while the ring moved is a live owner, whose record must
+ * stay). A key already on the list gets its record and no op (or only the ring's). The op is
+ * signed before the record is written and sent after, inside its few minutes.
+ */
+export async function addCoOwnerWithRecord<T>(
+  h: SafeCoOwnerHost,
+  key: string,
+  record: () => Promise<T>,
+  ring?: SafeRingMove,
+  revoke?: () => Promise<void>,
+): Promise<T> {
+  const { env, account, signer } = await open(h);
+  const prepared = await prepareSafeOp(env, account, signer, { kind: "addOwner", key, ring });
+  const result = await record();
+  if (prepared.kind === "noop") return result;
+  try {
+    await prepared.send();
+  } catch (e) {
+    if (revoke && addRecordCanGo(e, key)) {
+      await revoke().catch((undo) => console.warn("[safe] a record for a passkey that never landed stays:", undo));
+    }
+    throw e;
+  }
+  void import("./new-passkey-alert.js").then((m) => m.rememberOwnPasskey(account, key)).catch(() => {});
+  return result;
+}
+
+/**
+ * A removal's FLIP (#186): the keys off and the key ring onto `ring` in ONE op, the events'
+ * organiser key moving in it when given. Keys another device already took off are dropped; with
+ * none left the ring (and move) still go. No retry (rule 11): a changed account throws
+ * {@link SafeAccountChangedError} and the rotation re-plans, since the ring must be rebuilt.
+ */
+export async function removeCoOwnersWithRing(
+  h: SafeCoOwnerHost,
+  keys: readonly string[],
+  ring: SafeRingMove,
+  move?: SafeOrganiserKeyMove,
+): Promise<SafeOpResult> {
+  const { env, account, signer } = await open(h);
+  const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys, ring, move });
+  if (prepared.kind === "noop") throw new Error("safe flows: a removal with a ring always moves the ring");
+  return prepared.send();
+}
+
+/** Keys off without a ring move. Keys not listed are ignored; never the last passkey. Null = nothing to do. */
+export async function removeCoOwners(h: SafeCoOwnerHost, keys: readonly string[]): Promise<SafeOpResult | null> {
+  const { env, account, signer } = await open(h);
+  const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys });
+  return prepared.kind === "noop" ? null : prepared.send();
+}
+
+/**
+ * This device's OWN passkey off (rule 15): under a session-gated sponsor the sponsorship and
+ * the signature come FIRST, then the device record goes (while the session still works), then
+ * the op is sent. The one flow that may re-read and try once more (rule 11): it carries no ring.
+ * Run again after it landed (a tab that closed), it finds the key gone: null, nothing sent.
+ */
+export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => Promise<void>): Promise<SafeOpResult | null> {
+  const { env, account, signer } = await open(h);
+  const self = signer.address.toLowerCase();
+  let revoked = false;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys: [self] });
+      if (prepared.kind === "noop") return null;
+      if (!revoked) {
+        await revokeRecord();
+        revoked = true;
+      }
+      return await prepared.send();
+    } catch (e) {
+      if (attempt === 0 && e instanceof SafeAccountChangedError) continue;
+      throw e;
+    }
+  }
+}
+
+/** Events a removal's own op could not carry, onto the organiser key: one op. */
+export async function moveOrganiserKey(h: SafeCoOwnerHost, move: SafeOrganiserKeyMove): Promise<SafeOpResult> {
+  const { env, account, signer } = await open(h);
+  const prepared = await prepareSafeOp(env, account, signer, { kind: "organiserKey", move });
+  if (prepared.kind === "noop") throw new Error("safe flows: an organiser-key move always sends");
+  return prepared.send();
+}
+
+// ── After a change: the server must see it (rule 14) ────────────────────────
+
+/** What the refresh route answers: the read it made, "behind" (below `minBlock`), or "error". */
+export type SafeRefreshAnswer = { block: number; owners: readonly string[] } | "behind" | "error";
+
+/**
+ * Ask the server to read the account at or above `minBlock` until it reports a read there
+ * without any of `gone` (rule 14, `refreshSafeAccount`'s `minBlock`). Only then may the caller
+ * remove device records and say "done". A throw from `refresh` (a 401 between sponsorship and
+ * landing, the network) is retried, never a sign-out. False when it never caught up.
+ */
+export async function refreshUntilSeen(
+  refresh: (minBlock: number) => Promise<SafeRefreshAnswer>,
+  minBlock: number,
+  gone: readonly string[],
+  opts: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<boolean> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const out = gone.map((k) => k.toLowerCase());
+  for (let i = 0; i < (opts.attempts ?? 8); i++) {
+    const answer = await refresh(minBlock).catch((e) => {
+      console.warn("[safe] refresh failed, retrying:", e);
+      return "error" as const;
+    });
+    if (typeof answer === "object" && answer.block >= minBlock && !answer.owners.some((o) => out.includes(o.toLowerCase()))) return true;
+    await sleep((opts.delayMs ?? 2_000) * Math.min(2 ** i, 8));
+  }
+  return false;
+}
+
+// ── The email-to-passkey upgrade (rule 12) ──────────────────────────────────
+
+/**
+ * Landed = the passkey is the ONLY owner at threshold 1. Exact: a third owner is not landed,
+ * whatever else is true. "unknown" when the chain did not answer - never "not landed", since
+ * Undo after a landed swap would strand the account.
+ */
+export async function safeUpgradeLanded(env: SafeAccountEnv, account: string, passkey: string): Promise<boolean | "unknown"> {
+  try {
+    const s = await readAccount(env, account);
+    return s.deployed && s.threshold === 1 && s.owners.length === 1 && s.owners[0] === passkey.toLowerCase();
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * The upgrade's one op, signed by the EMAIL key: `swapOwner(sentinel, emailKey, passkey)`, from
+ * exactly [emailKey] at threshold 1 on an account of WoCo's shape (refused otherwise). A
+ * counterfactual account deploys in it, so the address stays the email key's. Already [passkey]
+ * (a tab closed on a landed swap) = done, no op. Then the server is refreshed FIRST under the
+ * PASSKEY's session (`refreshAsPasskey`): the email session is expected to be refused from here.
+ */
+export async function swapToPasskey(
+  env: SafeAccountEnv,
+  marker: { parent: string; emailKey: string; passkey: string },
+  emailSigner: SafeOwnerSigner,
+  refreshAsPasskey: (minBlock: number) => Promise<SafeRefreshAnswer>,
+  opts: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<{ block: number; refreshed: boolean }> {
+  const prepared = await prepareSafeOp(env, marker.parent, emailSigner, { kind: "swapOwner", oldKey: marker.emailKey, newKey: marker.passkey });
+  const block = prepared.kind === "noop" ? prepared.state.block : (await prepared.send()).block;
+  const refreshed = await refreshUntilSeen(refreshAsPasskey, block, [marker.emailKey], opts);
+  return { block, refreshed };
+}

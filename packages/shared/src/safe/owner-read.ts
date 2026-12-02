@@ -86,8 +86,12 @@ export class SafeShapeError extends Error {
   }
 }
 
-/** `address[]` as Safe returns it: offset 0x20, a count, then one left-padded address per word. */
-function decodeOwners(data: Uint8Array): string[] {
+/**
+ * `address[]` as Safe returns it: offset 0x20, a count, then one left-padded address per word.
+ * In Safe's LIST order (an add inserts at the head), which a removal's `prev` needs; the set
+ * readers below sort a copy.
+ */
+export function decodeSafeOwnerList(data: Uint8Array): string[] {
   if (data.length < 64 || uintAt(data, 0) !== 32n) throw new SafeShapeError("safe owner read: owners are not an address array");
   const n = uintAt(data, 1);
   if (n < 1n || n > BigInt(SAFE_MAX_OWNERS)) throw new SafeShapeError("safe owner read: owner count out of range");
@@ -101,7 +105,7 @@ function decodeOwners(data: Uint8Array): string[] {
     owners.push(owner);
   }
   if (new Set(owners).size !== owners.length) throw new SafeShapeError("safe owner read: an owner is listed twice");
-  return owners.sort();
+  return owners;
 }
 
 /**
@@ -121,14 +125,14 @@ export function decodeSafeOwnersRead(hex: string): SafeOwnersRead {
   if (!ownersData || !thresholdData || thresholdData.length !== 32) {
     throw new SafeShapeError("safe owner read: account answered neither as a Safe nor as undeployed");
   }
-  const owners = decodeOwners(ownersData);
+  const owners = decodeSafeOwnerList(ownersData).sort();
   const threshold = uintAt(thresholdData, 0);
   if (threshold < 1n || threshold > BigInt(owners.length)) throw new SafeShapeError("safe owner read: threshold out of range");
   return { block: Number(block), deployed: true, owners, threshold: Number(threshold) };
 }
 
-/** `doFetch`, refusing an answer over {@link SAFE_OWNER_READ_MAX_BYTES} before it is parsed. */
-function cappedFetch(doFetch: typeof fetch, onOversize: () => void): typeof fetch {
+/** `doFetch`, refusing an answer over `maxBytes` before it is parsed. Shared with `account-state.ts`. */
+export function cappedFetch(doFetch: typeof fetch, onOversize: () => void, maxBytes: number = SAFE_OWNER_READ_MAX_BYTES): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const resp = await doFetch(input, init);
     // A failed status is an outage, never an answer: hand it back unread so ethCall reports it
@@ -142,7 +146,7 @@ function cappedFetch(doFetch: typeof fetch, onOversize: () => void): typeof fetc
       onOversize();
       return new RpcError("chain read answered more than an owner set");
     };
-    if (Number(resp.headers.get("content-length") ?? 0) > SAFE_OWNER_READ_MAX_BYTES) {
+    if (Number(resp.headers.get("content-length") ?? 0) > maxBytes) {
       await resp.body?.cancel().catch(() => {});
       throw tooMuch();
     }
@@ -154,7 +158,7 @@ function cappedFetch(doFetch: typeof fetch, onOversize: () => void): typeof fetc
       const { done, value } = await reader.read();
       if (done) break;
       total += value.byteLength;
-      if (total > SAFE_OWNER_READ_MAX_BYTES) {
+      if (total > maxBytes) {
         await reader.cancel().catch(() => {});
         throw tooMuch();
       }

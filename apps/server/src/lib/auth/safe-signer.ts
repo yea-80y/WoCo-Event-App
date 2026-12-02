@@ -255,7 +255,8 @@ async function fetchOwners(
   presenter: string | undefined,
   opts: SafeReadOptions,
   forced = false,
-): Promise<SafeFetchResult> {
+  minBlock?: number,
+): Promise<SafeFetchResult | "behind"> {
   // Joining a read in flight costs nothing; starting one draws the caller's budget.
   if ((forced || !_inFlight.has(account)) && opts.chainReadAllowed && !opts.chainReadAllowed()) {
     console.warn(`[safe-signer] owner read for ${account.slice(0, 10)}… refused: read budget exhausted`);
@@ -263,6 +264,10 @@ async function fetchOwners(
   }
   try {
     const read = await (forced ? chainRead(account) : sharedRead(account));
+    // Older than a change the caller saw land: it decides nothing, is not recorded and is not
+    // cached, so the expired answer keeps re-reading instead of a lagging replica confirming a
+    // key that change removed. `minBlock` can only make a read count for less.
+    if (minBlock !== undefined && read.block < minBlock) return "behind";
     // Ordered against the newest answer held, record or not (sign-off finding 2): with no
     // record yet, a late answer for a removed key would otherwise be accepted and recorded.
     const held = _cache.get(account);
@@ -333,7 +338,8 @@ export async function isSafeSigner(key: string, account: string, opts: SafeReadO
     return true;
   }
   // No cache, or a cached denial: a cache may confirm, never condemn (#273).
-  return decideFrom(await fetchOwners(a, k, opts), k, a);
+  const read = await fetchOwners(a, k, opts);
+  return decideFrom(read === "behind" ? "error" : read, k, a);
 }
 
 /**
@@ -343,15 +349,22 @@ export async function isSafeSigner(key: string, account: string, opts: SafeReadO
  * the caller's session delegation (recovered by verify-delegation), never the session key:
  * a session key is never on the set, so it could not create the record. Returns the read,
  * "error" or "not-safe".
+ *
+ * `minBlock` (Phase 3 consult rule 14): the block the caller's op landed in. A read below it
+ * answers "behind" and is used for nothing; the client retries until a read at or above it shows
+ * the change, and only then removes device records and says "done". Only an owner's session
+ * reaches this (the route), and the value can only refuse reads, never admit a key.
  */
 export async function refreshSafeAccount(
   account: string,
   presenter: string | undefined,
-  opts: SafeReadOptions = {},
-): Promise<SafeFetchResult> {
+  opts: SafeReadOptions & { minBlock?: number } = {},
+): Promise<SafeFetchResult | "behind"> {
   const a = account.toLowerCase();
+  const { minBlock } = opts;
+  if (minBlock !== undefined && (!Number.isSafeInteger(minBlock) || minBlock < 0)) return "error";
   expire(a);
-  return fetchOwners(a, presenter?.toLowerCase(), opts, true);
+  return fetchOwners(a, presenter?.toLowerCase(), opts, true, minBlock);
 }
 
 /**

@@ -356,6 +356,35 @@ test("rule 10: a refresh never joins a read already running, and binds a removal
   assert.equal(await allowed(NEW), false);
 });
 
+test("rule 14: a refresh with the landing block answers 'behind' for a lagging replica and uses it for nothing", async () => {
+  const { signer, store, setChain, allowed } = await setup(() => dep([FIRST, NEW], 100));
+  assert.equal(await allowed(NEW), true); // recorded {FIRST, NEW} @100, cached
+  // The client's removal of NEW landed at 200; the replica that answers is at 150.
+  setChain(() => dep([FIRST, NEW], 150));
+  assert.equal(await quiet(() => signer.refreshSafeAccount(ACCOUNT, FIRST, { minBlock: 200 })), "behind");
+  assert.equal(store.getSafeOwnerRecord(ACCOUNT)?.block, 100, "not recorded");
+  const before = reads;
+  setChain(() => dep([FIRST], 200));
+  assert.equal(await allowed(NEW), false, "the lagging answer was not cached: the next check re-reads");
+  assert.equal(reads, before + 1);
+  // The client retries; a read at the landing block settles it.
+  assert.deepEqual(await quiet(() => signer.refreshSafeAccount(ACCOUNT, FIRST, { minBlock: 200 })), dep([FIRST], 200));
+  assert.equal(store.safeKeyRemovedBlock(ACCOUNT, NEW), 200);
+});
+
+test("rule 14: minBlock creates nothing on a 'behind' read, and a malformed one reads nothing", async () => {
+  const { signer, store } = await setup(() => dep([FIRST, NEW], 150));
+  assert.equal(await quiet(() => signer.refreshSafeAccount(ACCOUNT, FIRST, { minBlock: 151 })), "behind");
+  assert.equal(store.getSafeOwnerRecord(ACCOUNT), undefined, "no record from a read older than the caller's change");
+  assert.equal(signer._safeCacheSizeForTests(), 0, "and no cache entry");
+  const before = reads;
+  for (const bad of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(await quiet(() => signer.refreshSafeAccount(ACCOUNT, FIRST, { minBlock: bad })), "error", String(bad));
+  }
+  assert.equal(reads, before, "no read for a malformed minBlock");
+  assert.deepEqual(await quiet(() => signer.refreshSafeAccount(ACCOUNT, FIRST, { minBlock: 150 })), dep([FIRST, NEW], 150), "at the block counts");
+});
+
 test("noteSafeOwnerRemoved floors only on evidence, only on a recorded account, never on error", async () => {
   const { signer, store, setChain, allowed } = await setup(() => dep([FIRST, NEW], 100));
   const note = (key: string, opts = {}) => quiet(() => signer.noteSafeOwnerRemoved(key, ACCOUNT, opts));
