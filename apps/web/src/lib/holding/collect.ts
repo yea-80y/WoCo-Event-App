@@ -57,6 +57,8 @@ export interface CollectReport {
   skipped: number;
   /** Everything listed was dealt with, and the server's list was whole. */
   done: boolean;
+  /** Sales bought signed in whose receipts the server has not signed yet (0 when it did not say): a later run collects them. */
+  awaiting: number;
 }
 
 /** The order's secret, opened with whichever generation's key it was sealed to; null when none here opens it. */
@@ -121,9 +123,10 @@ async function secretFromCopy(pickupId: string, deps: CollectDeps): Promise<Uint
 
 /** One run over the account's sales on the server. Throws only for a fault in this code; every I/O fault is "left". */
 export async function collectReceipts(deps: CollectDeps): Promise<CollectReport> {
-  const report: CollectReport = { saved: 0, erased: 0, left: 0, skipped: 0, done: false };
+  const report: CollectReport = { saved: 0, erased: 0, left: 0, skipped: 0, done: false, awaiting: 0 };
   const mine = await deps.mine();
   if (mine.kind !== "ok") return report;
+  report.awaiting = mine.awaiting ?? 0;
   const { keepInAccount } = await import("./keep.js");
   const stillCurrent = () => deps.stillCurrent().catch(() => false);
 
@@ -171,16 +174,40 @@ export async function collectReceipts(deps: CollectDeps): Promise<CollectReport>
   return report;
 }
 
+/** After a signed-in purchase: the waits between runs while its receipt is still being issued. */
+export const AFTER_PURCHASE_RETRY_MS: readonly number[] = [15_000, 45_000, 120_000, 300_000];
+
+/**
+ * Runs `run` (a forced collection) now, and again after each wait while the server says
+ * a sale is still being issued - the webhook and the mint take a moment. Stops at a run
+ * that did not happen (no keys, no session), at none awaiting, or after the last wait:
+ * the usual triggers take over from there. `wait`: a test seam.
+ */
+export async function afterPurchase(
+  run: () => Promise<CollectReport | null>,
+  wait: (ms: number) => Promise<void> = (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+): Promise<void> {
+  for (let i = 0; ; i++) {
+    const report = await run();
+    if (!report || report.awaiting === 0 || i >= AFTER_PURCHASE_RETRY_MS.length) return;
+    await wait(AFTER_PURCHASE_RETRY_MS[i]!);
+  }
+}
+
 /**
  * The sales `gens` open that the server still holds receipts for, each opened and checked
  * and made into the copy a save would write - for an upgrade to a passkey, which carries
  * them to the new seed with the rest (`carryReceipts`). Nothing is saved or erased here.
  * "unavailable" when any could not be read, or the server's list may be short: carrying
  * part would leave the rest sealed to a seed that is about to leave the device.
+ * "awaiting" while a sale sealed at checkout has no receipt yet (Fable 3c PR 2): it is
+ * not on the list, so nothing could carry it, and once issued its secret would open only
+ * under the seed the upgrade wipes. A server that does not say counts as "unavailable".
  */
-export async function pendingCopies(deps: Pick<CollectDeps, "mine" | "gens" | "fetchBox">): Promise<SavedHoldingCopies | "unavailable"> {
+export async function pendingCopies(deps: Pick<CollectDeps, "mine" | "gens" | "fetchBox">): Promise<SavedHoldingCopies | "unavailable" | "awaiting"> {
   const mine = await deps.mine();
-  if (mine.kind !== "ok" || !mine.complete) return "unavailable";
+  if (mine.kind !== "ok" || !mine.complete || mine.awaiting === null) return "unavailable";
+  if (mine.awaiting > 0) return "awaiting";
   const { holdingCopyOf, holdingIndexEntryOf } = await import("@woco/shared/holding/copy");
   const out: SavedHoldingCopies = [];
   for (const row of mine.holdings) {

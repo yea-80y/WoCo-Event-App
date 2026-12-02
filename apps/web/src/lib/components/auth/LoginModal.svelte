@@ -261,6 +261,7 @@
               : loginRequest.context === "receipt" ? "Keep your receipt"
               : organiserSignIn ? "Organiser sign in"
               : sheet === "known" ? "Welcome back"
+              : hint && sheet === "new" && !offCanonicalHost && inAppBrowser === null ? "Welcome"
               : "Sign in"}
           </h2>
           {#if authing || view === "wallet"}
@@ -273,6 +274,9 @@
             <p class="context-sub">Sign in, or create a free account. Your ticket goes straight into it.</p>
           {:else if loginRequest.context === "receipt"}
             <p class="context-sub">Sign in, or create a free account. Your private receipt is saved into it.</p>
+          {:else if loginRequest.context === "checkout"}
+            <!-- The buying flow's one line (owner, 2026-11-25): never passkey, receipt, keys or private. -->
+            <p class="context-sub">Sign in to save this ticket to your WoCo account.</p>
           {:else if organiserSignIn}
             <!-- "New here?" is the sheet's own Create button now. -->
             <p class="context-sub">Organisers sign in with a passkey.</p>
@@ -375,7 +379,6 @@
           <PasskeyLogin
             organiser={organiserSignIn}
             {sheet}
-            newAccountFirst={loginRequest.context === "invite"}
             oncomplete={handleComplete}
             onstart={(mode) => start("passkey", mode === "create")}
             onsettle={settle}

@@ -73,6 +73,8 @@ function harness(opts: {
   stillCurrent?: () => boolean;
   feeds?: ReturnType<typeof fakeFeeds>;
   mine?: MineResult;
+  /** The server's count of sales sealed at checkout and not yet issued (null = it did not say). */
+  awaiting?: number | null;
 }) {
   const feeds = opts.feeds ?? fakeFeeds();
   const log: string[] = [];
@@ -81,7 +83,10 @@ function harness(opts: {
   const fetched: string[] = [];
   let stillAsked = 0;
   const deps: CollectDeps = {
-    mine: async () => (log.push("mine"), opts.mine ?? { kind: "ok", holdings: opts.rows, complete: opts.complete ?? true }),
+    mine: async () => (
+      log.push("mine"),
+      opts.mine ?? { kind: "ok", holdings: opts.rows, complete: opts.complete ?? true, awaiting: opts.awaiting === undefined ? 0 : opts.awaiting }
+    ),
     gens: opts.gens,
     current: opts.current === undefined ? opts.gens.at(-1)! : opts.current,
     fetchBox: async (r, root): Promise<BoxSourceResult> => {
@@ -114,7 +119,7 @@ test("every listed sale: opened with the generation it was sealed to, saved unde
   const swarm = new Map([[rootOf(1), { r: R1, box: makeBox(R1, 2, 10) }], [rootOf(2), { r: R2, box: makeBox(R2, 1, 20) }]]);
   const h = harness({ rows, gens: [g0, g1], swarm });
   const report = await collectReceipts(h.deps);
-  assert.deepEqual(report, { saved: 2, erased: 2, left: 0, skipped: 0, done: true });
+  assert.deepEqual(report, { saved: 2, erased: 2, left: 0, skipped: 0, done: true, awaiting: 0 });
 
   const under1 = await readAllHoldingCopies([g1], h.feeds.io);
   assert.equal(under1.complete, true);
@@ -134,7 +139,7 @@ test("an account that stops being current mid-run (an upgrade begun, a sign-out)
   const rows = [await row(g, R1, 1, { inline: true }), await row(g, R2, 2, { inline: true }), await row(g, R3, 3, { inline: true })];
   let asked = 0;
   const h = harness({ rows, gens: [g], stillCurrent: () => ++asked === 1 });
-  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 2, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 2, skipped: 0, done: false, awaiting: 0 });
   assert.deepEqual(h.erased, [holdingPickupId(R1)]);
   assert.equal(h.log.filter((x) => x === "write").length, 2, "only the first order's copy and line");
 });
@@ -153,7 +158,7 @@ test("the box from the answer while the server still waits to store it; otherwis
   const h2 = harness({ rows: [bad], gens: [g] });
   const r2 = await collectReceipts(h2.deps);
   assert.deepEqual(h2.fetched, [rootOf(3)]);
-  assert.deepEqual(r2, { saved: 0, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(r2, { saved: 0, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
 });
 
 test("our copy is never erased unless the account's copy read back", async () => {
@@ -161,7 +166,7 @@ test("our copy is never erased unless the account's copy read back", async () =>
   const h = harness({ rows: [await row(g, R1, 1, { inline: true })], gens: [g] });
   h.feeds.unconfirmAfter = 0;
   const report = await collectReceipts(h.deps);
-  assert.deepEqual(report, { saved: 0, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(report, { saved: 0, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
   assert.deepEqual(h.erased, []);
   assert.ok(!h.log.some((x) => x.startsWith("erase:")));
 });
@@ -170,13 +175,13 @@ test("keys that moved on, or a generation not confirmed: nothing saved, nothing 
   const g = await holdingGenKeysOf(S0);
   const rows = [await row(g, R1, 1, { inline: true }), await row(g, R2, 2, { inline: true })];
   const moved = harness({ rows, gens: [g], stillCurrent: () => false });
-  assert.deepEqual(await collectReceipts(moved.deps), { saved: 0, erased: 0, left: 2, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(moved.deps), { saved: 0, erased: 0, left: 2, skipped: 0, done: false, awaiting: 0 });
   assert.equal(moved.feeds.writes.length, 0);
   assert.ok(!moved.log.some((x) => x.startsWith("erase:")));
   assert.equal(moved.stillAsked(), 2, "asked before each");
 
   const unconfirmed = harness({ rows, gens: [g], current: null });
-  assert.deepEqual(await collectReceipts(unconfirmed.deps), { saved: 0, erased: 0, left: 2, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(unconfirmed.deps), { saved: 0, erased: 0, left: 2, skipped: 0, done: false, awaiting: 0 });
   assert.equal(unconfirmed.feeds.writes.length, 0);
 });
 
@@ -188,7 +193,7 @@ test("a secret filed under another sale's id, or sealed to no key here, is never
   assert.equal(await openSaleSecret(misfiled, [g]), null);
   const foreign = await row(stranger, R3, 3, { inline: true });
   const h = harness({ rows: [misfiled, foreign], gens: [g] });
-  assert.deepEqual(await collectReceipts(h.deps), { saved: 0, erased: 0, left: 0, skipped: 2, done: true });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 0, erased: 0, left: 0, skipped: 2, done: true, awaiting: 0 });
   assert.equal(h.feeds.writes.length, 0);
   assert.ok(!h.log.some((x) => x.startsWith("erase:")));
 });
@@ -198,7 +203,7 @@ test("a box refused, naming an unknown ledger, or gone since the list: skipped, 
   const rows = [await row(g, R1, 1, { inline: true, box: foreignBox(R1) }), await row(g, R2, 2)];
   const h = harness({ rows, gens: [g] });
   h.deps.fetchBox = async (_r, root) => (root === rootOf(1) ? { kind: "refused", reason: "not-this-order" } : { kind: "not-found" });
-  assert.deepEqual(await collectReceipts(h.deps), { saved: 0, erased: 0, left: 0, skipped: 2, done: true });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 0, erased: 0, left: 0, skipped: 2, done: true, awaiting: 0 });
   assert.equal(h.feeds.writes.length, 0);
 });
 
@@ -211,36 +216,36 @@ test("a sale an upgrade already carried (no key here opens it): the secret its c
   const writes = feeds.writes.length;
   const carried = await row(oldSeed, R1, 1, { inline: true, box: makeBox(R1, 1) });
   const h = harness({ rows: [carried], gens: [g], feeds });
-  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true, awaiting: 0 });
   assert.deepEqual(h.erased, [holdingPickupId(R1)]);
   assert.equal(feeds.writes.length, writes, "already saved and listed: two reads, nothing written");
 
   // Its erase answered "later": counted as saved, and left for the next run.
   const busy = harness({ rows: [carried], gens: [g], feeds, erase: () => "later" });
-  assert.deepEqual(await collectReceipts(busy.deps), { saved: 1, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(busy.deps), { saved: 1, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
 
   // Not in the account: left alone - the erase would lose the only copy.
   const none = harness({ rows: [await row(oldSeed, R2, 2, { inline: true })], gens: [g] });
-  assert.deepEqual(await collectReceipts(none.deps), { saved: 0, erased: 0, left: 0, skipped: 1, done: true });
+  assert.deepEqual(await collectReceipts(none.deps), { saved: 0, erased: 0, left: 0, skipped: 1, done: true, awaiting: 0 });
   assert.ok(!none.log.some((x) => x.startsWith("erase:")));
 
   // Its copy unreadable now: tried again later, never erased blind.
   const unsure = harness({ rows: [carried], gens: [g], feeds });
   const { holdingCopyTopic } = await import("@woco/shared/holding/copy");
   feeds.failReads.add(holdingCopyTopic(g.salt, holdingPickupId(R1)));
-  assert.deepEqual(await collectReceipts(unsure.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(unsure.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
   assert.ok(!unsure.log.some((x) => x.startsWith("erase:")));
 
   // And never once the keys moved on.
   feeds.failReads.clear();
   const moved = harness({ rows: [carried], gens: [g], feeds, stillCurrent: () => false });
-  assert.deepEqual(await collectReceipts(moved.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(moved.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
   assert.ok(!moved.log.some((x) => x.startsWith("erase:")));
 
   // A box the server now holds that is not this order's: skipped, never erased on.
   const refused = harness({ rows: [{ ...carried, box: undefined }], gens: [g], feeds });
   refused.deps.fetchBox = async () => ({ kind: "refused", reason: "not-this-order" });
-  assert.deepEqual(await collectReceipts(refused.deps), { saved: 0, erased: 0, left: 0, skipped: 1, done: true });
+  assert.deepEqual(await collectReceipts(refused.deps), { saved: 0, erased: 0, left: 0, skipped: 1, done: true, awaiting: 0 });
   assert.ok(!refused.log.some((x) => x.startsWith("erase:")));
 });
 
@@ -253,7 +258,7 @@ test("a copy alone is never enough to erase on: one with no list line is listed 
   assert.equal(await writeHoldingCopy(g, holdingCopyOf(R1, makeBox(R1, 1)), feeds.io), "saved");
   assert.deepEqual((await listHeldOrders([g], feeds.io)).orders, []);
   const h = harness({ rows: [await row(oldSeed, R1, 1, { inline: true, box: makeBox(R1, 1) })], gens: [g], feeds });
-  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true, awaiting: 0 });
   const pid = holdingPickupId(R1);
   assert.ok(h.log.indexOf("write") >= 0 && h.log.indexOf("write") < h.log.indexOf(`erase:${pid}`), "the line before the erase");
   assert.deepEqual((await listHeldOrders([g], feeds.io)).orders.map((o) => o.pickupId), [pid], "findable once our copy is gone");
@@ -264,7 +269,7 @@ test("a copy alone is never enough to erase on: one with no list line is listed 
   await writeHoldingCopy(g2, holdingCopyOf(R2, makeBox(R2, 1)), f2.io);
   f2.unconfirmAfter = 0;
   const h2 = harness({ rows: [await row(oldSeed, R2, 2, { inline: true, box: makeBox(R2, 1) })], gens: [g2], feeds: f2 });
-  assert.deepEqual(await collectReceipts(h2.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(h2.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
   assert.ok(!h2.log.some((x) => x.startsWith("erase:")));
 });
 
@@ -275,7 +280,7 @@ test("a copy under an OLDER generation is saved and listed under the current one
   const feeds = fakeFeeds();
   await saveHoldingCopy(g0, R1, makeBox(R1, 1), feeds.io);
   const h = harness({ rows: [await row(oldSeed, R1, 1, { inline: true, box: makeBox(R1, 1) })], gens: [g0, g1], feeds });
-  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true, awaiting: 0 });
   const under1 = await readAllHoldingCopies([g1], feeds.io);
   assert.deepEqual(under1.copies.map((c) => c.entry.pickupId), [holdingPickupId(R1)]);
   const lastWrite = h.log.lastIndexOf("write");
@@ -289,11 +294,11 @@ test("an erase answered 'later' is finished by the next run, which writes nothin
   let answer: EraseResult = "later";
   const feeds = fakeFeeds();
   const first = harness({ rows, gens: [g], feeds, erase: () => answer });
-  assert.deepEqual(await collectReceipts(first.deps), { saved: 1, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(first.deps), { saved: 1, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
   const writes = feeds.writes.length;
   answer = "erased";
   const second = harness({ rows, gens: [g], feeds, erase: () => answer });
-  assert.deepEqual(await collectReceipts(second.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true });
+  assert.deepEqual(await collectReceipts(second.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true, awaiting: 0 });
   assert.equal(feeds.writes.length, writes, "the copy and its line were already there");
   // "gone" (already erased) counts as erased too.
   answer = "gone";
@@ -304,11 +309,11 @@ test("an erase answered 'later' is finished by the next run, which writes nothin
 test("an unanswered list, a box not fetched, or a short list: never 'done'", async () => {
   const g = await holdingGenKeysOf(S0);
   const later = harness({ rows: [], gens: [g], mine: { kind: "later" } });
-  assert.deepEqual(await collectReceipts(later.deps), { saved: 0, erased: 0, left: 0, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(later.deps), { saved: 0, erased: 0, left: 0, skipped: 0, done: false, awaiting: 0 });
   assert.equal(later.stillAsked(), 0);
 
   const unfetched = harness({ rows: [await row(g, R1, 1)], gens: [g] });
-  assert.deepEqual(await collectReceipts(unfetched.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false });
+  assert.deepEqual(await collectReceipts(unfetched.deps), { saved: 0, erased: 0, left: 1, skipped: 0, done: false, awaiting: 0 });
 
   const short = harness({ rows: [await row(g, R1, 1, { inline: true })], gens: [g], complete: false });
   const r = await collectReceipts(short.deps);
@@ -316,7 +321,7 @@ test("an unanswered list, a box not fetched, or a short list: never 'done'", asy
   assert.equal(r.done, false, "the server could not read every record");
 
   const empty = harness({ rows: [], gens: [g] });
-  assert.deepEqual(await collectReceipts(empty.deps), { saved: 0, erased: 0, left: 0, skipped: 0, done: true });
+  assert.deepEqual(await collectReceipts(empty.deps), { saved: 0, erased: 0, left: 0, skipped: 0, done: true, awaiting: 0 });
 });
 
 test("the upgrade's read opens and checks every sale the old seed opens, whatever its ledger, and saves or erases nothing", async () => {
@@ -347,23 +352,44 @@ test("the upgrade's read opens and checks every sale the old seed opens, whateve
   assert.equal(await pendingCopies(unfetched.deps), "unavailable");
 });
 
+test("the upgrade waits for a sale sealed at checkout and not yet issued; a server that does not say counts as unreadable (Fable 3c PR 2)", async () => {
+  const old = await holdingGenKeysOf(S0);
+  const rows = [await row(old, R1, 1, { inline: true })];
+  assert.equal(await pendingCopies(harness({ rows, gens: [old], awaiting: 1 }).deps), "awaiting");
+  assert.equal(await pendingCopies(harness({ rows: [], gens: [old], awaiting: 2 }).deps), "awaiting", "even with nothing listed yet");
+  assert.equal(await pendingCopies(harness({ rows, gens: [old], awaiting: null }).deps), "unavailable");
+  const none = await pendingCopies(harness({ rows, gens: [old], awaiting: 0 }).deps);
+  assert.ok(Array.isArray(none) && none.length === 1);
+  // The collection itself is not held up: it collects what is listed and reports the rest.
+  const h = harness({ rows, gens: [old], awaiting: 3 });
+  assert.deepEqual(await collectReceipts(h.deps), { saved: 1, erased: 1, left: 0, skipped: 0, done: true, awaiting: 3 });
+  const unsaid = harness({ rows: [], gens: [old], awaiting: null });
+  assert.equal((await collectReceipts(unsaid.deps)).awaiting, 0);
+});
+
 test("mine: signed, never a new sign-in; only well-formed rows; anything else is 'later'", async () => {
   const g = await holdingGenKeysOf(S0);
   const good = await row(g, R1, 1, { inline: true });
   const plain = await row(g, R2, 2);
   const sent: string[] = [];
   const reply = (body: unknown) => async (path: string) => (sent.push(path), body as { ok: boolean; data?: { holdings?: unknown; complete?: unknown } });
-  assert.deepEqual(await mineHoldings(reply({ ok: true, data: { holdings: [good, plain], complete: true } })), {
+  assert.deepEqual(await mineHoldings(reply({ ok: true, data: { holdings: [good, plain], complete: true, awaiting: 2 } })), {
     kind: "ok",
     holdings: [good, plain],
     complete: true,
+    awaiting: 2,
   });
   assert.deepEqual(sent, ["/api/holdings/mine"]);
   const extra = { ...plain, eventId: "e", seriesId: "s" };
-  assert.deepEqual((await mineHoldings(reply({ ok: true, data: { holdings: [extra], complete: true } }))), { kind: "ok", holdings: [plain], complete: true }, "only the fields it needs");
+  assert.deepEqual((await mineHoldings(reply({ ok: true, data: { holdings: [extra], complete: true, awaiting: 0 } }))), { kind: "ok", holdings: [plain], complete: true, awaiting: 0 }, "only the fields it needs");
 
   for (const bad of [{ ...plain, pickupId: "zz" }, { ...plain, boxRoot: "x" }, { ...plain, sealedR: { v: 1 } }, { ...plain, box: { v: 2 } }, null]) {
-    assert.deepEqual(await mineHoldings(reply({ ok: true, data: { holdings: [good, bad], complete: true } })), { kind: "ok", holdings: [good], complete: false });
+    assert.deepEqual(await mineHoldings(reply({ ok: true, data: { holdings: [good, bad], complete: true, awaiting: 0 } })), { kind: "ok", holdings: [good], complete: false, awaiting: 0 });
+  }
+  // A count that is missing or not a whole number of sales: the server did not say (null).
+  for (const awaiting of [undefined, -1, 1.5, "2", null, true]) {
+    const got = await mineHoldings(reply({ ok: true, data: { holdings: [], complete: true, awaiting } }));
+    assert.deepEqual(got, { kind: "ok", holdings: [], complete: true, awaiting: null }, String(awaiting));
   }
   for (const body of [{ ok: false }, { ok: true }, { ok: true, data: { holdings: "x", complete: true } }, { ok: true, data: { holdings: [] } }]) {
     assert.deepEqual(await mineHoldings(reply(body)), { kind: "later" });

@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { OrderField, PaymentConfig } from "@woco/shared";
   import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
-  import { CURRENCY_SYMBOLS, calculateBuyerFees } from "@woco/shared";
+  import { CURRENCY_SYMBOLS, FEATURES, calculateBuyerFees } from "@woco/shared";
+  import type { HoldingRequestV1 } from "@woco/shared/holding/request";
+  import { requireAccountForAction } from "../../auth/ensure-action.js";
   import { isSeatHoldLost, seatedHoldFees, type SeatedHold } from "@woco/shared/seating/reserve";
   import { loadOrderKey } from "./claim/order-key.js";
   import type { PreparedOrder } from "../../api/stripe.js";
@@ -116,6 +118,31 @@
   const linked = $derived(auth.isAuthenticated);
   /** The account can take this order instead of an email: signed in, one ticket. */
   const accountOnly = $derived(accountHoldsOrder(linked, quantity));
+
+  /**
+   * Signed out, in the app (a login modal is mounted): before paying, "Sign in" or
+   * "Continue as guest" (owner, 2026-11-25). Behind receipts, as the reason it is
+   * offered; never on a deployed site or the embed, which mount no modal. Signing in is
+   * never required: a guest pays exactly as before.
+   */
+  let guestChosen = $state(false);
+  let signingIn = $state(false);
+  const signInStep = $derived(FEATURES.holdingReceiptsAllowed && loginRequest.available && !linked && !guestChosen);
+  async function signInToBuy(): Promise<void> {
+    intentToCheckout = true;
+    signingIn = true;
+    try {
+      await requireAccountForAction({ context: "checkout" });
+    } catch (e) {
+      console.warn("[ClaimButton] sign-in at checkout did not finish:", e);
+    } finally {
+      signingIn = false;
+    }
+  }
+  function continueAsGuest(): void {
+    intentToCheckout = true;
+    guestChosen = true;
+  }
   const isPaid = $derived(!!payment && parseFloat(payment.price) > 0);
   const hasStripe = $derived(!!payment?.stripeEnabled);
   let stripeLoading = $state(false);
@@ -380,7 +407,7 @@
         // in is not asked to sign here. Ask only for what is reachable: signing
         // in stands in for an email for one ticket only.
         error = loginRequest.available && !auth.isConnected && quantity === 1
-          ? "Please enter an email address or sign in with a wallet."
+          ? "Please enter an email address or sign in."
           : "Please enter an email address to continue.";
         return;
       }
@@ -390,6 +417,13 @@
         error = "The emails don't match.";
         return;
       }
+
+      // A signed-in buyer's receipts (spec-receipt-note 5.1): made while the order is
+      // sealed below, asking nothing and bounded. Null = this sale goes on as before.
+      const holdingPrep: Promise<HoldingRequestV1 | null> =
+        linkAccount && FEATURES.holdingReceiptsAllowed
+          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(quantity)).catch(() => null)
+          : Promise.resolve(null);
 
       // Pre-upload encrypted order to Swarm BEFORE the Stripe redirect. Fast
       // path: the prefetch hook already did this while the user was typing and
@@ -455,10 +489,12 @@
         linked: linkAccount,
       }));
 
+      const holding = await holdingPrep;
       const { url } = await createCheckoutSession({
         eventId,
         seriesId,
         claimerEmail: email,
+        ...(holding ? { holding } : {}),
         quantity: quantity > 1 ? quantity : undefined,
         preparedOrder,
         encryptedOrder: !preparedOrder ? inlineEncryptedOrder : undefined,
@@ -578,7 +614,11 @@
       {stripeLoading}
       soldOut={status?.available === 0}
       {stripeEmail}
-      showEmailInput={!accountOnly && !hasEmailField}
+      showEmailInput={!accountOnly && !hasEmailField && !signInStep}
+      {signInStep}
+      {signingIn}
+      onSignIn={signInToBuy}
+      onGuest={continueAsGuest}
       onCheckout={handleStripeCheckout}
       onStripeEmailChange={(v) => { stripeEmail = v; }}
       {emailConfirm}

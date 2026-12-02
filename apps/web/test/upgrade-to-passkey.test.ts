@@ -30,6 +30,7 @@ import {
   HOSTS_SOMETHING_MESSAGE,
   LOCKED_DEPLOYED_MESSAGE,
   NO_PASSKEYS_MESSAGE,
+  PURCHASE_FINISHING_MESSAGE,
   READ_FAILED_MESSAGE,
   RETRACT_FAILED_MESSAGE,
   SWITCH_FAILED_MESSAGE,
@@ -757,7 +758,7 @@ test("run: a refused switch keeps the prepared state; the retry reuses the SAME 
 function receiptStore(over: Parameters<typeof store>[0] = {}) {
   const s = store(over);
   let saved: SavedHoldingCopies | null | "unavailable" = SAVED_RECEIPTS;
-  let pending: SavedHoldingCopies | "unavailable" = [];
+  let pending: SavedHoldingCopies | "unavailable" | "awaiting" = [];
   const written: unknown[] = [];
   s.f.deps.readReceipts = async () => (s.log.push("readReceipts"), saved);
   s.f.deps.readPending = async () => (s.log.push("readPending"), pending);
@@ -853,6 +854,25 @@ test("run: a sale not yet collected is something to carry - a tab without the pa
   unread.f.marker.write(prepared());
   await assert.rejects(runUpgrade(unread.host, unread.io), { message: READ_FAILED_MESSAGE });
   assert.ok(!unread.log.includes("requestIntent") && !unread.log.some((x) => x.startsWith("switch:")));
+});
+
+test("a sale bought signed in and not yet issued holds the upgrade back, before the passkey and before the switch (Fable 3c PR 2)", async () => {
+  // Prepare: nothing is made while one is still being issued.
+  const f = fakes({ readPending: async () => "awaiting" });
+  await assert.rejects(prepareUpgrade(f.deps), { message: PURCHASE_FINISHING_MESSAGE });
+  assert.ok(!f.names().includes("mintPasskey"));
+  // Every attempt: no switch while one is - with the passkey in the tab or not.
+  const waiting = receiptStore({ landed: () => false });
+  waiting.setPending("awaiting");
+  waiting.f.oldRetracted();
+  waiting.f.marker.write(prepared());
+  await assert.rejects(runUpgrade(waiting.host, waiting.io), { message: PURCHASE_FINISHING_MESSAGE });
+  assert.ok(!waiting.log.includes("requestIntent") && !waiting.log.some((x) => x.startsWith("switch:")));
+  // Once nothing is waiting (and here nothing is left to carry), the switch goes ahead.
+  waiting.setSaved(null);
+  waiting.setPending([]);
+  await runUpgrade(waiting.host, waiting.io);
+  assert.ok(waiting.log.some((x) => x.startsWith("switch:")));
 });
 
 test("run: the marker keeps a digest of what was carried; a tab without the passkey finishes only while it still matches (Fable 3c PR 1)", async () => {

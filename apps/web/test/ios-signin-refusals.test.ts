@@ -65,7 +65,9 @@ test("created, but the fallback assertion for its secret was refused: said as th
   await assert.rejects(createPasskeyAccount(), (e: unknown) => {
     assert.ok(e instanceof PasskeyCreatedWithoutSecretError);
     assert.match(e.message, /was created/);
-    assert.match(e.message, /Sign in with Passkey/, "the passkey they have is the way to finish");
+    assert.match(e.message, /Sign in with that passkey to finish/, "the passkey they have is the way to finish");
+    // The sign-in button's label differs by sheet (PasskeyLogin): the message must not name one.
+    assert.doesNotMatch(e.message, /Tap |Sign in with Passkey|I already have an account/);
     assert.ok(!(e instanceof PasskeyCeremonyCancelledError));
     return true;
   });
