@@ -245,7 +245,8 @@ export function safeKeyExcludedAnywhere(account: string, key: string): boolean {
 /**
  * The sponsorship webhook paid for an op from this account (Phase 4). Only that
  * authenticated caller may mark one: a forged mark costs the account only the outage
- * fallback (Fable, Phase 2 consult answer 5).
+ * fallback (Fable, Phase 2 consult answer 5). The webhook calls `noteSafeAccountSponsored`
+ * in safe-signer.ts, which also ends a cached "no code" confirmation; never this directly.
  */
 export function markSafeAccountSponsored(account: string): void {
   load();

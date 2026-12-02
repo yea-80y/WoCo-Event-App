@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { safeAccountAddress } from "@woco/shared/safe/account";
 import type { SafeOwnersRead } from "@woco/shared/safe/owner-read";
+import type { SafeFetchResult } from "../src/lib/auth/safe-signer.js";
 
 const cwd = process.cwd();
 const realNow = Date.now;
@@ -52,7 +53,7 @@ const quiet = <T>(f: () => Promise<T>): Promise<T> => {
 };
 
 let reads = 0;
-async function setup(chain: (account: string) => SafeOwnersRead | "error" | Promise<SafeOwnersRead | "error">) {
+async function setup(chain: (account: string) => SafeFetchResult | Promise<SafeFetchResult>) {
   const signer = await import("../src/lib/auth/safe-signer.js");
   const store = await import("../src/lib/auth/safe-accounts.js");
   signer._resetSafeSignerForTests();
@@ -428,4 +429,80 @@ test("'removed' only on evidence: a key behind a fresh add on a lagging replica 
   setChain(() => dep([FIRST], 100)); // NEW was just added; this replica has not seen it
   assert.equal(await allowed(NEW), false);
   assert.equal(signer.safeKeyRemovedAt(ACCOUNT, NEW), undefined, "no floor: the device must not be told it was removed");
+});
+
+// ── Phase 2 sign-off findings (Fable, 12-02): one test per case of its script ──
+
+test("finding 1: a floor orders reads across a restart - a replica from before the removal is stale", async () => {
+  // Recorded {FIRST} at 100. NEW was added and removed between our reads; the removal route
+  // floored it at 450. After a restart nothing newer is in memory, only the floor on disk.
+  const { signer, store, setChain, allowed } = await setup(() => dep([FIRST], 100));
+  assert.equal(await allowed(FIRST), true);
+  setChain(() => dep([FIRST], 450));
+  assert.equal(await quiet(() => signer.noteSafeOwnerRemoved(NEW, ACCOUNT, { presenter: FIRST, knownDevice: true })), true);
+  signer._resetSafeSignerForTests(); // a restart
+  setChain(() => dep([FIRST, NEW], 300));
+  assert.equal(await allowed(NEW), false);
+  assert.equal(store.safeKeyRemovedBlock(ACCOUNT, NEW), 450, "the floor survived the stale read");
+  assert.deepEqual(store.getSafeOwnerRecord(ACCOUNT), { owners: [FIRST], threshold: 1, block: 100 });
+  setChain(() => dep([FIRST, NEW], 450));
+  assert.equal(await allowed(NEW), false, "the floor's own block is stale too");
+  setChain(() => dep([FIRST, NEW], 600));
+  assert.equal(await allowed(NEW), true, "a genuine re-add, later than the floor");
+  assert.equal(store.safeKeyRemovedBlock(ACCOUNT, NEW), undefined, "and it clears the floor");
+});
+
+test("finding 2: with no record, a late older answer for a removed key is stale against the newer answer held", async () => {
+  // A third key's read cached {NEW}@200 (no record: OTHER is not on it). The removed first
+  // key's request then gets a lagging {FIRST}@100.
+  const { signer, store, setChain, allowed } = await setup(() => dep([NEW], 200));
+  assert.equal(await allowed(OTHER), false);
+  assert.equal(store.getSafeOwnerRecord(ACCOUNT), undefined);
+  setChain(() => dep([FIRST], 100));
+  assert.equal(await allowed(FIRST), false);
+  assert.equal(store.getSafeOwnerRecord(ACCOUNT), undefined, "and the late answer recorded nothing");
+  setChain(() => dep([FIRST], 200));
+  assert.equal(await allowed(FIRST), false, "another set at the SAME block is stale too: one block, one state");
+  assert.equal(store.getSafeOwnerRecord(ACCOUNT), undefined);
+  // A refresh that fails ends the confirmation but keeps the ordering.
+  setChain(() => "error");
+  assert.equal(await quiet(() => signer.refreshSafeAccount(ACCOUNT, undefined)), "error");
+  setChain(() => dep([FIRST], 100));
+  assert.equal(await allowed(FIRST), false, "still stale after a failed refresh");
+  setChain(() => nocode(150));
+  assert.equal(await allowed(FIRST), false, "no code from before a deployed answer is stale too");
+});
+
+test("finding 2: over budget, the first key gets no fallback while a deployed answer is held, record or not", async () => {
+  const { store, allowed } = await setup(() => dep([NEW], 200));
+  assert.equal(await allowed(OTHER), false);
+  assert.equal(store.isSafeAccountKnownDeployed(ACCOUNT), false, "nothing on disk");
+  now += 10 * MIN; // long past the TTL: the held answer still orders and still says deployed
+  assert.equal(await allowed(FIRST, ACCOUNT, { chainReadAllowed: () => false }), false);
+});
+
+test("finding 3: code that is not a Safe we accept refuses every key, the first one too; nothing cached or recorded", async () => {
+  const { signer, store, setChain, allowed } = await setup(() => "not-safe");
+  for (const key of [FIRST, NEW]) assert.equal(await allowed(key), false, key);
+  assert.equal(signer._safeCacheSizeForTests(), 0);
+  assert.equal(store.getSafeOwnerRecord(ACCOUNT), undefined);
+  assert.equal(await quiet(() => signer.refreshSafeAccount(ACCOUNT, FIRST)), "not-safe");
+  assert.equal(await quiet(() => signer.noteSafeOwnerRemoved(NEW, ACCOUNT, { presenter: FIRST, knownDevice: true })), false);
+  setChain(() => "error");
+  assert.equal(await allowed(FIRST), true, "an unreadable chain is still unknown: the counterfactual");
+});
+
+test("Phase 4 note: marking an account sponsored ends a cached no-code confirmation at once; deployed ones stay", async () => {
+  const { signer, store, setChain, allowed } = await setup(() => nocode(10));
+  assert.equal(await allowed(FIRST), true);
+  setChain(() => dep([NEW], 20)); // deployed and swapped, within the 5-minute answer
+  signer.noteSafeAccountSponsored(ACCOUNT);
+  assert.equal(store.isSafeAccountSponsored(ACCOUNT), true);
+  const before = reads;
+  assert.equal(await allowed(FIRST), false);
+  assert.equal(reads, before + 1, "the no-code answer no longer confirmed");
+  assert.equal(await allowed(NEW), true);
+  signer.noteSafeAccountSponsored(ACCOUNT);
+  assert.equal(await allowed(NEW), true);
+  assert.equal(reads, before + 1, "a deployed answer keeps confirming, before and after another mark");
 });

@@ -71,25 +71,44 @@ export function safeOwnersReadCall(account: string): ViewCall {
   return { target: MULTICALL3_ADDRESS, data: encodeAggregate3(calls) };
 }
 
+/**
+ * The chain answered and the address HAS CODE, but not as a Safe this reader accepts: not a
+ * Safe at all, more than {@link SAFE_MAX_OWNERS} owners, an owner list or threshold Safe itself
+ * would refuse, or an answer too large to be an owner set. Distinct from a failed read on
+ * purpose: a caller must treat it as deployed with no standing, never as "unknown", because
+ * the counterfactual fallback is sound only for an address with no code (Fable, Phase 2
+ * sign-off finding 3).
+ */
+export class SafeShapeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SafeShapeError";
+  }
+}
+
 /** `address[]` as Safe returns it: offset 0x20, a count, then one left-padded address per word. */
 function decodeOwners(data: Uint8Array): string[] {
-  if (data.length < 64 || uintAt(data, 0) !== 32n) throw new Error("safe owner read: owners are not an address array");
+  if (data.length < 64 || uintAt(data, 0) !== 32n) throw new SafeShapeError("safe owner read: owners are not an address array");
   const n = uintAt(data, 1);
-  if (n < 1n || n > BigInt(SAFE_MAX_OWNERS)) throw new Error("safe owner read: owner count out of range");
-  if (data.length !== 64 + 32 * Number(n)) throw new Error("safe owner read: owners are not an address array");
+  if (n < 1n || n > BigInt(SAFE_MAX_OWNERS)) throw new SafeShapeError("safe owner read: owner count out of range");
+  if (data.length !== 64 + 32 * Number(n)) throw new SafeShapeError("safe owner read: owners are not an address array");
   const owners: string[] = [];
   for (let i = 0; i < Number(n); i++) {
     const at = 64 + 32 * i;
-    for (let k = at; k < at + 12; k++) if (data[k] !== 0) throw new Error("safe owner read: an owner is not an address");
+    for (let k = at; k < at + 12; k++) if (data[k] !== 0) throw new SafeShapeError("safe owner read: an owner is not an address");
     const owner = `0x${bytesToHex(data.slice(at + 12, at + 32))}`;
-    if (owner === ZERO || owner === SENTINEL) throw new Error("safe owner read: an owner is the zero or sentinel address");
+    if (owner === ZERO || owner === SENTINEL) throw new SafeShapeError("safe owner read: an owner is the zero or sentinel address");
     owners.push(owner);
   }
-  if (new Set(owners).size !== owners.length) throw new Error("safe owner read: an owner is listed twice");
+  if (new Set(owners).size !== owners.length) throw new SafeShapeError("safe owner read: an owner is listed twice");
   return owners.sort();
 }
 
-/** Decode the answer to {@link safeOwnersReadCall}. Throws when it is neither a Safe's answer nor "no code". */
+/**
+ * Decode the answer to {@link safeOwnersReadCall}. Throws a plain Error when the answer is not
+ * a readable aggregate3 with a block (the read failed), and {@link SafeShapeError} when it is
+ * but the account answered neither as a Safe nor as "no code".
+ */
 export function decodeSafeOwnersRead(hex: string): SafeOwnersRead {
   const [blockData, ownersData, thresholdData] = decodeAggregate3Data(hex, 3);
   if (!blockData || blockData.length !== 32) throw new Error("safe owner read: no block");
@@ -100,19 +119,22 @@ export function decodeSafeOwnersRead(hex: string): SafeOwnersRead {
     return { block: Number(block), deployed: false, owners: [], threshold: 0 };
   }
   if (!ownersData || !thresholdData || thresholdData.length !== 32) {
-    throw new Error("safe owner read: account answered neither as a Safe nor as undeployed");
+    throw new SafeShapeError("safe owner read: account answered neither as a Safe nor as undeployed");
   }
   const owners = decodeOwners(ownersData);
   const threshold = uintAt(thresholdData, 0);
-  if (threshold < 1n || threshold > BigInt(owners.length)) throw new Error("safe owner read: threshold out of range");
+  if (threshold < 1n || threshold > BigInt(owners.length)) throw new SafeShapeError("safe owner read: threshold out of range");
   return { block: Number(block), deployed: true, owners, threshold: Number(threshold) };
 }
 
 /** `doFetch`, refusing an answer over {@link SAFE_OWNER_READ_MAX_BYTES} before it is parsed. */
-function cappedFetch(doFetch: typeof fetch): typeof fetch {
+function cappedFetch(doFetch: typeof fetch, onOversize: () => void): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const resp = await doFetch(input, init);
-    const tooMuch = () => new RpcError("chain read answered more than an owner set");
+    const tooMuch = () => {
+      onOversize();
+      return new RpcError("chain read answered more than an owner set");
+    };
     if (Number(resp.headers.get("content-length") ?? 0) > SAFE_OWNER_READ_MAX_BYTES) {
       await resp.body?.cancel().catch(() => {});
       throw tooMuch();
@@ -136,8 +158,9 @@ function cappedFetch(doFetch: typeof fetch): typeof fetch {
 }
 
 /**
- * Read `account`'s owner set at latest. Throws RpcError (including a timeout or an oversized
- * answer) or a decode error: the caller treats every throw as "unknown", never as an answer.
+ * Read `account`'s owner set at latest. Throws {@link SafeShapeError} when the account has code
+ * that is not a Safe this reader accepts (an oversized answer included: an owner set never is
+ * one); any other throw (RpcError, a timeout, an unreadable answer) means "unknown".
  */
 export async function readSafeOwners(
   rpcUrl: string,
@@ -148,6 +171,13 @@ export async function readSafeOwners(
 ): Promise<SafeOwnersRead> {
   const call = safeOwnersReadCall(account);
   const limit = AbortSignal.timeout(timeoutMs);
-  const hex = await ethCall(rpcUrl, call, cappedFetch(doFetch), signal ? AbortSignal.any([signal, limit]) : limit);
+  let oversized = false;
+  let hex: string;
+  try {
+    hex = await ethCall(rpcUrl, call, cappedFetch(doFetch, () => (oversized = true)), signal ? AbortSignal.any([signal, limit]) : limit);
+  } catch (err) {
+    if (oversized) throw new SafeShapeError("safe owner read: the answer is larger than any owner set");
+    throw err;
+  }
   return decodeSafeOwnersRead(hex);
 }

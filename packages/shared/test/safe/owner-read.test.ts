@@ -6,6 +6,7 @@ import { MULTICALL3_ADDRESS, RpcError } from "../../src/chain/multicall.js";
 import {
   decodeSafeOwnersRead,
   readSafeOwners,
+  SafeShapeError,
   safeOwnersReadCall,
   SAFE_MAX_OWNERS,
   SAFE_OWNER_READ_MAX_BYTES,
@@ -126,7 +127,16 @@ test("anything else is unreadable, never a default", () => {
     ["two calls", answer([block, { ok: true, data: ownersData([A]) }])],
     ["not hex", "0xzz"],
   ];
-  for (const [what, hex] of cases) assert.throws(() => decodeSafeOwnersRead(hex), undefined, what);
+  // The read itself failed (no usable aggregate3 or block): unknown. Everything else answered with
+  // code that is not an acceptable Safe: SafeShapeError, which a caller must never treat as unknown.
+  const readFailed = new Set(["no block", "block zero", "block past a safe integer", "a long block", "two calls", "not hex"]);
+  for (const [what, hex] of cases) {
+    assert.throws(
+      () => decodeSafeOwnersRead(hex),
+      (e: unknown) => e instanceof Error && (e instanceof SafeShapeError) === !readFailed.has(what),
+      what,
+    );
+  }
 });
 
 test("the call is one aggregate3 to Multicall3: block, getOwners, getThreshold on the account", () => {
@@ -157,19 +167,25 @@ test("readSafeOwners sends that call and decodes the answer", async () => {
   assert.equal(sent!.params[1], "latest");
 });
 
-test("an answer over the cap is refused, declared or streamed; one at the cap is read", async () => {
+test("an answer over the cap is refused as code that is not an owner set, declared or streamed; one at the cap is read", async () => {
   const account = "0xfd8a78ae7924a1097c048672da0c131dc5e68c01";
   const exact = rpcBody(DEPLOYED);
   const atCap = rpcBody(DEPLOYED, SAFE_OWNER_READ_MAX_BYTES - exact.length);
   assert.equal(atCap.length, SAFE_OWNER_READ_MAX_BYTES);
   const serve = (body: string, headers: Record<string, string> = {}) =>
     (async () => new Response(body, { status: 200, headers })) as unknown as typeof fetch;
+  const oversize = (e: unknown) => e instanceof SafeShapeError && /larger than any owner set/.test(e.message);
   assert.equal((await readSafeOwners("https://rpc.invalid", account, serve(atCap))).threshold, 1);
-  await assert.rejects(readSafeOwners("https://rpc.invalid", account, serve(`${atCap} `)), /more than an owner set/);
+  await assert.rejects(readSafeOwners("https://rpc.invalid", account, serve(`${atCap} `)), oversize);
   await assert.rejects(
     readSafeOwners("https://rpc.invalid", account, serve(exact, { "content-length": String(SAFE_OWNER_READ_MAX_BYTES + 1) })),
-    /more than an owner set/,
+    oversize,
   );
+  // A failed fetch is NOT that: it stays an RpcError (unknown).
+  const down = (async () => {
+    throw new Error("connection refused");
+  }) as unknown as typeof fetch;
+  await assert.rejects(readSafeOwners("https://rpc.invalid", account, down), (e: unknown) => e instanceof RpcError && !(e instanceof SafeShapeError));
   // Streamed in small pieces with no length declared: refused once the running total passes the cap.
   const chunk = new TextEncoder().encode(" ".repeat(1024));
   let pulled = 0;
@@ -183,7 +199,7 @@ test("an answer over the cap is refused, declared or streamed; one at the cap is
       }),
       { status: 200 },
     )) as unknown as typeof fetch;
-  await assert.rejects(readSafeOwners("https://rpc.invalid", account, endless), /more than an owner set/);
+  await assert.rejects(readSafeOwners("https://rpc.invalid", account, endless), oversize);
   assert.ok(pulled <= SAFE_OWNER_READ_MAX_BYTES / 1024 + 3, `stopped reading (pulled ${pulled})`);
 });
 
