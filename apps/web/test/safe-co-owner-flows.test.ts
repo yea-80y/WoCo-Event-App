@@ -185,6 +185,21 @@ test("own passkey (rule 15): sponsor and sign, THEN revoke the record, THEN send
   assert.deepEqual(out?.state.owners, [A2, A3]);
 });
 
+test("own passkey: the retry is ONE - an account that stays changed throws on the second try", async () => {
+  const c = deployed([A2]); // this device's key is not on it
+  const env = c.env();
+  const read = env.readState;
+  let reads = 0;
+  env.readState = async (a) => {
+    if (++reads > 5) throw new Error("looping");
+    return read(a);
+  };
+  let revokes = 0;
+  await assert.rejects(removeOwnPasskey(host(c, K1, env), async () => void revokes++), SafeAccountChangedError);
+  assert.equal(reads, 2);
+  assert.equal(revokes, 0, "nothing was signed, so the record stays");
+});
+
 test("organiser keys alone: one op on the pinned ledger; only a receipt proves it ran", async () => {
   const move = { ledger: TEST_LEDGER, ids: [`0x${ref(4)}`], key: "0x00000000000000000000000000000000000000ee" };
   const c = deployed([A1]);
@@ -246,6 +261,16 @@ test("upgrade (rule 12): the email key swaps for the passkey; landed is EXACT; r
   const again = await swapToPasskey(email.env(), { parent: email.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K2, PINS, () => email.sim.timestamp), async () => ({ block: email.sim.block, owners: [A2] }));
   assert.equal(email.sim.nonce, 1n);
   assert.equal(again.refreshed, true);
+  // The server's first read still lists the email key: the refresh waits for one without it.
+  const lag = new FakeSafeChain(A1);
+  const answers: SafeRefreshAnswer[] = [];
+  const r2 = await swapToPasskey(lag.env(), { parent: lag.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, PINS, () => lag.sim.timestamp), async (min) => {
+    const a: SafeRefreshAnswer = answers.length === 0 ? { block: min, owners: [A1] } : { block: min, owners: [A2] };
+    answers.push(a);
+    return a;
+  }, { sleep: async () => {} });
+  assert.equal(answers.length, 2);
+  assert.equal(r2.refreshed, true);
 });
 
 test("upgrade: a third owner is not landed, and the swap refuses from anything but [emailKey]", async () => {

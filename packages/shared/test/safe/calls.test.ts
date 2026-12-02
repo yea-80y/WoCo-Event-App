@@ -111,6 +111,8 @@ test("sequences outside the grammar are never built", () => {
   const bad: SafeAccountCall[][] = [
     [],
     [ring, add],
+    [ring, remove(SAFE_SENTINEL, K1)],
+    [ring, org, remove(SAFE_SENTINEL, K1)],
     [add, add],
     [add, remove(SAFE_SENTINEL, K1)],
     [swap, ring],
@@ -124,6 +126,7 @@ test("sequences outside the grammar are never built", () => {
     [{ fn: "changeThreshold", threshold: 2 } as unknown as SafeAccountCall],
   ];
   for (const s of bad) assert.throws(() => encodeSafeAccountCall(ACCOUNT, s, PINS), SafeCallRefused, s.map((c) => c.fn).join(","));
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [], PINS), /nothing to do/, "refused before the grammar is asked");
 });
 
 test("decoder refusals: everything outside the one encoding", () => {
@@ -134,6 +137,9 @@ test("decoder refusals: everything outside the one encoding", () => {
   refuse(`0xdeadbeef${ok.slice(10)}`, "another selector");
   refuse(exec(ACCOUNT, addData(K2), 0, 1), "value > 0 on the op");
   refuse(exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([rec(ACCOUNT, addData(K2), 1), rec(KEY_RING_ANCHOR_ADDRESS, ringData(0, 7))]), 1), "inner delegatecall");
+  // These two are also caught by re-encoding; each guard must refuse on its own too.
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([rec(ACCOUNT, addData(K2), 1), rec(KEY_RING_ANCHOR_ADDRESS, ringData(0, 7))]), 1), PINS), /must be a CALL/);
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([rec(ACCOUNT, addData(K2))]), 1), PINS), /two calls or more/);
   refuse(exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([rec(ACCOUNT, addData(K2), 0, 1), rec(KEY_RING_ANCHOR_ADDRESS, ringData(0, 7))]), 1), "inner value");
   refuse(exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([]), 1), "empty batch");
   refuse(exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([rec(ACCOUNT, addData(K2))]), 1), "one-record batch");
@@ -200,6 +206,20 @@ test("removals: no zero or sentinel owner, no zero prev, prev != owner", () => {
   }
 });
 
+test("swaps: no zero or sentinel old owner, no zero prev, prev != old, old != new", () => {
+  const s = (prev: string, oldOwner: string, newOwner: string): SafeAccountCall => ({ fn: "swapOwner", prev, oldOwner, newOwner });
+  for (const [c, why] of [
+    [s(SAFE_SENTINEL, a(0), K2), "old zero"],
+    [s(SAFE_SENTINEL, SAFE_SENTINEL, K2), "old sentinel"],
+    [s(a(0), K1, K2), "prev zero"],
+    [s(K1, K1, K2), "prev == old"],
+    [s(SAFE_SENTINEL, K1, K1), "old == new"],
+  ] as const) {
+    assert.throws(() => encodeSafeAccountCall(ACCOUNT, [c], PINS), /not a swap Safe could make/, why);
+  }
+  assert.doesNotThrow(() => encodeSafeAccountCall(ACCOUNT, [swap], PINS));
+});
+
 test("ring calls: never to zero, never to itself; organiser keys: a valid ledger2 move only", () => {
   assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ fn: "setRing", prev: b32(1), next: b32(0) }], PINS), SafeCallRefused);
   assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ fn: "setRing", prev: b32(1), next: b32(1) }], PINS), SafeCallRefused);
@@ -246,7 +266,8 @@ test("adds: not twice, not past the limit; swaps only the only owner", () => {
   assert.deepEqual(planAddOwner([K1], K2), [{ fn: "addOwner", owner: K2 }]);
   assert.deepEqual(planAddOwner([K1], K2, { prev: null, next: ref(1) }).map((c) => c.fn), ["addOwner", "setRing"]);
   assert.throws(() => planAddOwner([K1, K2], K2), SafeCallRefused);
-  const full = Array.from({ length: MAX_CO_OWNERS }, (_, i) => a(0x100 + i));
+  assert.equal(MAX_CO_OWNERS, 10, "WoCo's limit; the ring format caps members at the same number");
+  const full = Array.from({ length: 10 }, (_, i) => a(0x100 + i));
   assert.throws(() => planAddOwner(full, K1), SafeCallRefused);
   assert.doesNotThrow(() => planAddOwner(full.slice(1), K1));
   assert.deepEqual(planSwapOwner([K1], K1, K2), [swap]);

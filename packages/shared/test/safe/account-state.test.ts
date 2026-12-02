@@ -123,6 +123,7 @@ test("another chain, no anchor, a failed nonce or block: unknown, never an answe
   for (const [i, v, why] of [
     [10, ok(""), "no anchor code"],
     [10, { ok: false, data: "" }, "ring call failed"],
+    [10, ok(w(1) + w(2)), "a ring answer longer than one word"],
     [9, { ok: false, data: "" }, "nonce failed"],
     [1, ok(w(0)), "block 0"],
     [2, { ok: false, data: "" }, "no timestamp"],

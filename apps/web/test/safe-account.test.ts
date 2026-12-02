@@ -72,6 +72,7 @@ test("undeployed: the first op carries initCode for the key that created the acc
   // Another key cannot deploy someone else's counterfactual account.
   const other = new FakeSafeChain(S1.address);
   await assert.rejects(prepareSafeOp(other.env(), other.account, signer(K2, other), { kind: "addOwner", key: S3.address }), SafeOpRefusedError);
+  assert.equal(other.log.length, 0, "refused at planning, not left to the signer");
 });
 
 test("every op is planned against ONE read: owners in list order, the nonce, the ring", async () => {
@@ -116,7 +117,59 @@ test("shape (rule 6): an extra module, handler or guard refuses an add and an up
     const r = await p.send();
     assert.ok(r.shapeIssues.length > 0, "reported after the op too");
     assert.deepEqual(r.state.owners, [S1.address]);
+    // The upgrade from exactly [old], which would otherwise be planned: refused for the shape.
+    const u = chainWith([S1.address]);
+    Object.assign(u.sim, twist.modules ? { modules: [...u.sim.modules, ...twist.modules] } : twist);
+    const e = await prepareSafeOp(u.env(), u.account, signer(K1, u), { kind: "swapOwner", oldKey: S1.address, newKey: S3.address }).catch((x) => x);
+    assert.ok(e instanceof SafeOpRefusedError && /modules|handler|guard/.test(String(e.detail)), "the upgrade refuses for the shape");
   }
+});
+
+test("post-condition: a moved nonce with no receipt is 'done' only when the account is exactly as asked", async () => {
+  const other = (c: FakeSafeChain, change: () => void) => {
+    c.dropOnSend = true;
+    const env = c.env();
+    const read = env.readState;
+    let moved = false;
+    env.readState = async (a) => {
+      if (c.log.some((x) => x.kind === "send") && !moved) {
+        moved = true;
+        change();
+        c.sim.nonce++; // another device's op took the nonce
+      }
+      return read(a);
+    };
+    return env;
+  };
+  // The key went on, but the ring moved elsewhere.
+  const a = chainWith([S1.address], { ring: ref(1) });
+  const ea = other(a, () => {
+    a.sim.owners.unshift(S2.address);
+    a.sim.ring = ref(9);
+  });
+  const pa = await op(await prepareSafeOp(ea, a.account, signer(K1, a), { kind: "addOwner", key: S2.address, ring: { prev: ref(1), next: ref(2) } }));
+  await assert.rejects(quiet(() => pa.send()), SafeAccountChangedError);
+  // The passkey is on, but beside another owner: the upgrade is not landed (rule 12).
+  const b = chainWith([S1.address]);
+  const eb = other(b, () => (b.sim.owners = [S3.address, S2.address]));
+  const pb = await op(await prepareSafeOp(eb, b.account, signer(K1, b), { kind: "swapOwner", oldKey: S1.address, newKey: S2.address }));
+  await assert.rejects(quiet(() => pb.send()), SafeAccountChangedError);
+  // The key is on, at threshold 2.
+  const c = chainWith([S1.address]);
+  const ec = other(c, () => {
+    c.sim.owners.unshift(S2.address);
+    c.sim.threshold = 2;
+  });
+  const pc = await op(await prepareSafeOp(ec, c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  await assert.rejects(quiet(() => pc.send()), SafeAccountChangedError);
+});
+
+test("the cost cap counts the paymaster's gas, and allows exactly the cap", async () => {
+  // (300k + 200k + 60k + 50k paymaster verification + 0 postOp) * 1e6 wei
+  const cost = 610_000n * 1_000_000n;
+  const c = chainWith();
+  await assert.doesNotReject(prepareSafeOp(c.env({ maxOpCostWei: cost }), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  await assert.rejects(prepareSafeOp(c.env({ maxOpCostWei: cost - 1n }), c.account, signer(K1, c), { kind: "addOwner", key: S2.address }), SafeOpRefusedError);
 });
 
 test("clock (rule 7): validUntil = block + 180, validAfter 0; a device far behind the chain is told to check its clock", async () => {
@@ -366,6 +419,8 @@ test("holder signing (rule 16): refused before any read unless it is a registry 
   assert.equal(reads, 0, "refused before reading or prompting");
   assert.match(await signAsHolder(env, c.account, typed, K2, pins), /^0x[0-9a-f]{130}$/);
   await assert.rejects(signAsHolder(env, c.account, typed, K3, pins), SafeAccountChangedError);
+  const raised = chainWith([S1.address, S2.address], { threshold: 2 });
+  await assert.rejects(signAsHolder(raised.env(), raised.account, typed, K1, pins), SafeOpRefusedError, "one owner's signature is not the account's at threshold 2");
   const fresh = new FakeSafeChain(S1.address);
   assert.ok((await signAsHolder(fresh.env(), fresh.account, typed, K1, pins)).endsWith("6492".repeat(16)));
   await assert.rejects(signAsHolder(fresh.env(), fresh.account, typed, K2, pins), /only with the key that created it/);
