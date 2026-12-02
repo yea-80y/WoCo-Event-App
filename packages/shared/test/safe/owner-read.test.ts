@@ -167,6 +167,9 @@ test("readSafeOwners sends that call and decodes the answer", async () => {
   assert.equal(sent!.params[1], "latest");
 });
 
+const serveStatus = (status: number, body: string, headers: Record<string, string> = {}) =>
+  (async () => new Response(body, { status, headers })) as unknown as typeof fetch;
+
 test("an answer over the cap is refused as code that is not an owner set, declared or streamed; one at the cap is read", async () => {
   const account = "0xfd8a78ae7924a1097c048672da0c131dc5e68c01";
   const exact = rpcBody(DEPLOYED);
@@ -186,6 +189,18 @@ test("an answer over the cap is refused as code that is not an owner set, declar
     throw new Error("connection refused");
   }) as unknown as typeof fetch;
   await assert.rejects(readSafeOwners("https://rpc.invalid", account, down), (e: unknown) => e instanceof RpcError && !(e instanceof SafeShapeError));
+  // Nor is an outage with a large error page, declared or not: its status decides, unread.
+  const page = "x".repeat(20 * 1024);
+  for (const headers of [{}, { "content-length": String(page.length) }] as Record<string, string>[]) {
+    await assert.rejects(
+      readSafeOwners("https://rpc.invalid", account, serveStatus(502, page, headers)),
+      (e: unknown) => e instanceof RpcError && !(e instanceof SafeShapeError) && /HTTP 502/.test(e.message),
+    );
+    await assert.rejects(
+      readSafeOwners("https://rpc.invalid", account, serveStatus(429, page, headers)),
+      (e: unknown) => e instanceof RpcError && e.rateLimited && !(e instanceof SafeShapeError),
+    );
+  }
   // Streamed in small pieces with no length declared: refused once the running total passes the cap.
   const chunk = new TextEncoder().encode(" ".repeat(1024));
   let pulled = 0;

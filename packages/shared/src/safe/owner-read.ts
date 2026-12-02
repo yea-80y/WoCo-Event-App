@@ -131,6 +131,13 @@ export function decodeSafeOwnersRead(hex: string): SafeOwnersRead {
 function cappedFetch(doFetch: typeof fetch, onOversize: () => void): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const resp = await doFetch(input, init);
+    // A failed status is an outage, never an answer: hand it back unread so ethCall reports it
+    // as one (429 keeps its rateLimited flag). Capping it first turned a large gateway error
+    // page into "not a Safe" and refused every never-seen account (Fable, sign-off follow-up).
+    if (!resp.ok) {
+      await resp.body?.cancel().catch(() => {});
+      return new Response(null, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+    }
     const tooMuch = () => {
       onOversize();
       return new RpcError("chain read answered more than an owner set");
