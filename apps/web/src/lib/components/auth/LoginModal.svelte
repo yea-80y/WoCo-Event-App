@@ -261,6 +261,7 @@
               : loginRequest.context === "receipt" ? "Keep your receipt"
               : organiserSignIn ? "Organiser sign in"
               : sheet === "known" ? "Welcome back"
+              : hint && sheet === "new" && !offCanonicalHost && inAppBrowser === null ? "Welcome"
               : "Sign in"}
           </h2>
           {#if authing || view === "wallet"}
@@ -375,7 +376,6 @@
           <PasskeyLogin
             organiser={organiserSignIn}
             {sheet}
-            newAccountFirst={loginRequest.context === "invite"}
             oncomplete={handleComplete}
             onstart={(mode) => start("passkey", mode === "create")}
             onsettle={settle}
