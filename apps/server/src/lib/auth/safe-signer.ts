@@ -1,0 +1,355 @@
+/**
+ * May this key sign WoCo API sessions for this Safe account? (Base + Safe move, Phase 2.)
+ *
+ * DARK until the reset: nothing outside its tests calls this. The reset PR points
+ * verify-delegation and the device-grant owner check here and deletes the Kernel path.
+ * Ports kernel-owner.ts + kernel-owner-ordering.ts under the Phase 2 consult's ten rules;
+ * each rule below names the Kernel rule it carries.
+ *
+ * THE READ (rule 1) is the account's whole owner SET, its threshold and the L2 block, in one
+ * eth_call on Base (`@woco/shared/safe/owner-read`): size-capped, time-limited, and anything
+ * that is neither a Safe nor "no code" is unreadable.
+ *
+ * STANDING (rule 2): a key may sign iff it is on the set AND the threshold is 1. Every WoCo
+ * passkey is a full owner at threshold 1; an account someone raised above 1 chose
+ * multi-key control and gets no single-key API session (the Kernel's `weight >= threshold`).
+ *
+ * ORDERING (rule 3, kernel-owner-ordering.ts): reads arrive out of order from a
+ * load-balanced RPC, and a lagging replica still shows a set from before a swap. The
+ * record holds the set last accepted and the block it was first seen at; a read showing
+ * any OTHER set (or no code) from no later a block is stale and decides nothing. The same
+ * set is fresh at any block. Because the whole set is compared, a swap seen through the NEW
+ * key retires the OLD key against every later read, whoever presents it.
+ *
+ * THE DECISION (rule 4, `decideKernelOwnership`), pure and table-tested:
+ *   fresh deployed read  -> standing decides, both ways
+ *   undeployed read      -> refuse if recorded deployed here, or the key was seen moved off
+ *                           this account on any chain; else the counterfactual
+ *   unknown (RPC error, stale, over budget)
+ *                        -> the same refusals, plus refuse if an op from the account was
+ *                           sponsored; else the counterfactual
+ *
+ * RECORDS (rules 5-6, 8): only a confirmed read creates one (#210); a change floors every
+ * key that left (safe-accounts.ts).
+ *
+ * BOUNDS (rule 7, #163/#273): one cache entry per account, capped at 5,000; it may CONFIRM a
+ * key, never condemn one - a denial from cache re-reads the chain. Deployed reads confirm for
+ * 60 s, undeployed ones for 5 min (a forced refresh drops either). Failed and stale reads
+ * are never cached. Concurrent callers share one read per account; the caller's read budget
+ * is drawn only when a read STARTS. Two bounds stay rejected, as in kernel-owner.ts: no
+ * counterfactual short-circuit (a retired first key would never be read), no negative cache
+ * for failed reads (it defeats the client's one immediate retry).
+ */
+
+import { safeAccountAddress } from "@woco/shared/safe/account";
+import { readSafeOwners, type SafeOwnersRead } from "@woco/shared/safe/owner-read";
+import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
+import { getChainRpcUrl } from "../chain/event-contract.js";
+import {
+  getSafeOwnerRecord,
+  isSafeAccountKnownDeployed,
+  isSafeAccountSponsored,
+  recordSafeKeyRemoved,
+  recordSafeOwnerSet,
+  safeKeyExcludedAnywhere,
+  safeKeyRemovedBlock,
+} from "./safe-accounts.js";
+
+/** What a caller may pass down. `chainReadAllowed` is consulted only when a read would START;
+ *  false = no read, reported as unknown. Absent = unrestricted (internal callers, tests). */
+export interface SafeReadOptions {
+  chainReadAllowed?: () => boolean;
+}
+
+const CACHE_MAX = 5_000;
+const DEPLOYED_TTL_MS = 60 * 1000;
+const UNDEPLOYED_TTL_MS = 5 * 60 * 1000;
+
+// ── Pure rules ──────────────────────────────────────────────────────────────
+
+/** A read's set as one comparable value: sorted owners and threshold; null for no code. */
+export function safeOwnerState(read: Pick<SafeOwnersRead, "deployed" | "owners" | "threshold">): string | null {
+  return read.deployed ? `${[...read.owners].sort().join(",")}/${read.threshold}` : null;
+}
+
+/**
+ * Judge a read against the recorded set (rule 3, `judgeOwnerRead`).
+ *
+ *   no record                         -> fresh
+ *   same set as recorded              -> fresh, any block
+ *   anything else, block <= recorded  -> stale (equal blocks too: one block has one state, so
+ *                                        two different answers for it cannot both be honest)
+ *   no code, later block              -> fresh; the decision refuses a known-deployed account
+ *   another set, later block          -> change
+ */
+export function judgeSafeRead(
+  record: { state: string; block: number } | undefined,
+  read: { state: string | null; block: number },
+): "fresh" | "change" | "stale" {
+  if (!record) return "fresh";
+  if (read.state === record.state) return "fresh";
+  if (read.block <= record.block) return "stale";
+  return read.state === null ? "fresh" : "change";
+}
+
+/** Rule 2: on the set, and the set alone decides (threshold 1). */
+export function safeStanding(read: SafeOwnersRead, key: string): boolean {
+  return read.deployed && read.threshold === 1 && read.owners.includes(key.toLowerCase());
+}
+
+export type SafeReadOutcome = { kind: "deployed"; standing: boolean } | { kind: "undeployed" } | { kind: "unknown" };
+
+/** Rule 4: the decision over the facts it needs. Every row is a test. */
+export function decideSafeSigner(args: {
+  outcome: SafeReadOutcome;
+  /** The key's own counterfactual account is this one: it is the FIRST owner. */
+  counterfactualMatches: boolean;
+  /** Recorded with an owner set on this chain. */
+  knownDeployed: boolean;
+  /** Seen, on any chain, with a set leaving this key out, or seen this key leave. */
+  knownExcluded: boolean;
+  /** An op from this account was sponsored (Phase 4). */
+  sponsored: boolean;
+}): boolean {
+  const { outcome, counterfactualMatches, knownDeployed, knownExcluded, sponsored } = args;
+  if (outcome.kind === "deployed") return outcome.standing;
+  // "No code" from a replica serving older state looks exactly like an undeployed account,
+  // so neither remaining outcome may fall back for an account seen with owners, or for a key
+  // seen moved off it: the counterfactual says who CREATED it, not who controls it.
+  if (knownDeployed || knownExcluded) return false;
+  // Unknown is also caller-steerable (a spent read budget): an account we paid an op for is
+  // deployed or about to be, so its first key gets no fallback then.
+  if (outcome.kind === "unknown" && sponsored) return false;
+  return counterfactualMatches;
+}
+
+// ── State ───────────────────────────────────────────────────────────────────
+
+/** account -> the last read accepted, for CONFIRMING only (#273). */
+const _cache = new Map<string, { read: SafeOwnersRead; fetchedAt: number }>();
+/**
+ * account -> the HIGHEST block a read confirmed the recorded set at. The durable record keeps
+ * only the block the set was FIRST seen at (no disk write per read), and ordering against that
+ * alone accepts a different set from any later block - including a replica lagging into a
+ * window when a since-removed key was an owner, after we had already seen the set again at a
+ * later block. A different set from no later than this block is older than what we know.
+ * In memory and capped: a restart or an eviction falls back to the durable change-point.
+ */
+const _confirmedAt = new Map<string, number>();
+/** account -> the chain read in flight, shared by concurrent callers. */
+const _inFlight = new Map<string, Promise<SafeOwnersRead>>();
+
+let _fetchOverride: ((account: string) => Promise<SafeOwnersRead | "error">) | null = null;
+/** Test seam: replaces the chain read (RPC-free tests); null restores. */
+export function _setSafeOwnersFetchForTests(f: ((account: string) => Promise<SafeOwnersRead | "error">) | null): void {
+  _fetchOverride = f;
+}
+export function _resetSafeSignerForTests(): void {
+  _cache.clear();
+  _inFlight.clear();
+  _confirmedAt.clear();
+}
+export function _safeCacheSizeForTests(): number {
+  return _cache.size;
+}
+
+function capMap<K, V>(map: Map<K, V>, max: number): void {
+  while (map.size > max) map.delete(map.keys().next().value as K);
+}
+
+function freshCached(account: string): SafeOwnersRead | undefined {
+  const c = _cache.get(account);
+  if (!c) return undefined;
+  const ttl = c.read.deployed ? DEPLOYED_TTL_MS : UNDEPLOYED_TTL_MS;
+  return Date.now() - c.fetchedAt < ttl ? c.read : undefined;
+}
+
+// ── Reads ───────────────────────────────────────────────────────────────────
+
+function chainRead(account: string): Promise<SafeOwnersRead> {
+  return (async () => {
+    if (_fetchOverride) {
+      const r = await _fetchOverride(account);
+      if (r === "error") throw new Error("safe owners fetch override: error");
+      return r;
+    }
+    return readSafeOwners(getChainRpcUrl(SAFE_ACCOUNT_CHAIN_ID), account);
+  })();
+}
+
+/** One shared read per account; a forced refresh starts its own (it must postdate the call). */
+function sharedRead(account: string): Promise<SafeOwnersRead> {
+  const inFlight = _inFlight.get(account);
+  if (inFlight) return inFlight;
+  const p = chainRead(account);
+  _inFlight.set(account, p);
+  p.finally(() => _inFlight.delete(account)).catch(() => {});
+  return p;
+}
+
+/**
+ * Order a read against the record and update it (rules 3, 5, 6). `presenter` is the key whose
+ * request caused the read: it decides whether a record may be CREATED, never what is decided.
+ */
+function observe(account: string, read: SafeOwnersRead, presenter: string | undefined): "stale" | "ok" {
+  const rec = getSafeOwnerRecord(account);
+  const recState = rec ? safeOwnerState({ deployed: true, owners: rec.owners, threshold: rec.threshold }) : null;
+  const known = rec ? Math.max(rec.block, _confirmedAt.get(account) ?? -1) : -1;
+  const readState = safeOwnerState(read);
+  const verdict = judgeSafeRead(rec && recState !== null ? { state: recState, block: known } : undefined, {
+    state: readState,
+    block: read.block,
+  });
+  if (verdict === "stale") {
+    console.warn(`[safe-signer] stale owner read for ${account.slice(0, 10)}… discarded (block ${read.block}, known at ${known})`);
+    return "stale";
+  }
+  if (!read.deployed) return "ok";
+  if (rec) {
+    if (verdict === "change") {
+      const left = rec.owners.filter((k) => !read.owners.includes(k));
+      console.log(`[safe-signer] owner set changed for ${account.slice(0, 10)}… at block ${read.block} (${left.length} left)`);
+      recordSafeOwnerSet(account, read.owners, read.threshold, read.block, left);
+      confirmAt(account, read.block);
+    } else if (readState === recState) {
+      confirmAt(account, read.block);
+    }
+    return "ok";
+  }
+  if (presenter === undefined) return "ok";
+  if (read.owners.includes(presenter)) {
+    recordSafeOwnerSet(account, read.owners, read.threshold, read.block, []);
+  } else if (safeAccountAddress(presenter) === account) {
+    // The first owner, reading itself off the set: it was on it at creation, so this is a
+    // removal, and the only key whose counterfactual would readmit it is floored now.
+    recordSafeOwnerSet(account, read.owners, read.threshold, read.block, [presenter]);
+  }
+  return "ok";
+}
+
+/** Raise the highest block the recorded set is known at. Never lowers it: a new set always
+ *  arrives from a block above everything confirmed, or it would have been stale. */
+function confirmAt(account: string, block: number): void {
+  const held = _confirmedAt.get(account);
+  if (held !== undefined && held >= block) return;
+  _confirmedAt.delete(account);
+  _confirmedAt.set(account, block);
+  capMap(_confirmedAt, CACHE_MAX);
+}
+
+/** A read this caller may start or join, ordered and recorded. Never throws: "error" = unknown. */
+async function fetchOwners(
+  account: string,
+  presenter: string | undefined,
+  opts: SafeReadOptions,
+  forced = false,
+): Promise<SafeOwnersRead | "error"> {
+  // Joining a read in flight costs nothing; starting one draws the caller's budget.
+  if ((forced || !_inFlight.has(account)) && opts.chainReadAllowed && !opts.chainReadAllowed()) {
+    console.warn(`[safe-signer] owner read for ${account.slice(0, 10)}… refused: read budget exhausted`);
+    return "error";
+  }
+  try {
+    const read = await (forced ? chainRead(account) : sharedRead(account));
+    if (observe(account, read, presenter) === "stale") return "error";
+    const held = _cache.get(account);
+    if (!held || held.read.block <= read.block) {
+      _cache.delete(account);
+      _cache.set(account, { read, fetchedAt: Date.now() });
+      capMap(_cache, CACHE_MAX);
+    }
+    return read;
+  } catch {
+    return "error";
+  }
+}
+
+function decideFrom(read: SafeOwnersRead | "error", key: string, account: string): boolean {
+  if (read !== "error" && read.deployed) {
+    return decideSafeSigner({
+      outcome: { kind: "deployed", standing: safeStanding(read, key) },
+      counterfactualMatches: false,
+      knownDeployed: false,
+      knownExcluded: false,
+      sponsored: false,
+    });
+  }
+  const outcome: SafeReadOutcome = read === "error" ? { kind: "unknown" } : { kind: "undeployed" };
+  const knownDeployed = isSafeAccountKnownDeployed(account);
+  const knownExcluded = safeKeyExcludedAnywhere(account, key);
+  const sponsored = isSafeAccountSponsored(account);
+  if (knownDeployed || knownExcluded || (outcome.kind === "unknown" && sponsored)) {
+    console.warn(
+      `[safe-signer] owner read ${outcome.kind === "unknown" ? "failed" : "found no code"} for ` +
+        `${knownDeployed ? "known-deployed" : knownExcluded ? "key-moved-off" : "sponsored"} ${account.slice(0, 10)}… - refusing`,
+    );
+  }
+  return decideSafeSigner({
+    outcome,
+    counterfactualMatches: safeAccountAddress(key) === account,
+    knownDeployed,
+    knownExcluded,
+    sponsored,
+  });
+}
+
+// ── API ─────────────────────────────────────────────────────────────────────
+
+/** May `key` sign API sessions for the Safe account `account`? */
+export async function isSafeSigner(key: string, account: string, opts: SafeReadOptions = {}): Promise<boolean> {
+  const k = key.toLowerCase();
+  const a = account.toLowerCase();
+  const cached = freshCached(a);
+  if (cached && decideFrom(cached, k, a)) {
+    // A cache-hit confirmation is a confirmed read: the read that filled the cache may have
+    // been someone else's unconfirmed one, which created no record (#210).
+    if (cached.deployed && !getSafeOwnerRecord(a)) recordSafeOwnerSet(a, cached.owners, cached.threshold, cached.block, []);
+    return true;
+  }
+  // No cache, or a cached denial: a cache may confirm, never condemn (#273).
+  return decideFrom(await fetchOwners(a, k, opts), k, a);
+}
+
+/**
+ * Rule 10: after an owner-changing op (a passkey removed, the email-to-passkey swap, a
+ * recovery finished), read the account fresh - never a cached or already-running read -
+ * so the change binds at once rather than at a TTL. `presenter` is the verified session
+ * key of the caller (it may create the record). Returns the read, or "error".
+ */
+export async function refreshSafeAccount(
+  account: string,
+  presenter: string | undefined,
+  opts: SafeReadOptions = {},
+): Promise<SafeOwnersRead | "error"> {
+  const a = account.toLowerCase();
+  _cache.delete(a);
+  return fetchOwners(a, presenter?.toLowerCase(), opts, true);
+}
+
+/**
+ * A signer of the account asked to remove `removedKey` (the device-record removal route).
+ * Read fresh; if the key is off the set and there is EVIDENCE it was on it - a device
+ * record (`knownDevice`), our own record of it on the set (floored by the read itself), or
+ * it is the first owner - floor it durably. Returns whether the floor is in place. Only a
+ * recorded account takes a floor, so this cannot grow the store. Never admits anything.
+ */
+export async function noteSafeOwnerRemoved(
+  removedKey: string,
+  account: string,
+  opts: SafeReadOptions & { presenter?: string; knownDevice?: boolean } = {},
+): Promise<boolean> {
+  const k = removedKey.toLowerCase();
+  const a = account.toLowerCase();
+  const read = await refreshSafeAccount(a, opts.presenter, opts);
+  if (read === "error" || !read.deployed || read.owners.includes(k)) return false;
+  if (!getSafeOwnerRecord(a)) return false;
+  if (safeKeyRemovedBlock(a, k) !== undefined) return true;
+  if (opts.knownDevice !== true && safeAccountAddress(k) !== a) return false;
+  recordSafeKeyRemoved(a, k, read.block);
+  return true;
+}
+
+/** The latest block `key` was seen removed from `account`: evidence for DEVICE_REMOVED (rule 9). */
+export function safeKeyRemovedAt(account: string, key: string): number | undefined {
+  return safeKeyRemovedBlock(account.toLowerCase(), key.toLowerCase());
+}
