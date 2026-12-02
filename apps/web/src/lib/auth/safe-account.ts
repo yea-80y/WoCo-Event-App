@@ -77,6 +77,13 @@ export const CLOCK_MESSAGE = "Your device's clock looks wrong - check it, then t
 const THRESHOLD_MESSAGE = "This account needs more than one passkey to approve a change, which WoCo can't do. Nothing was changed.";
 const SHAPE_MESSAGE = "This account has settings WoCo didn't make, so WoCo won't change who controls it. Nothing was changed.";
 const NOT_OURS_MESSAGE = "This isn't an account WoCo can change. Nothing was changed.";
+const REFUSED_MESSAGE = "WoCo can't make that change. Nothing was changed.";
+
+/** A call the shared builders refuse, as the one error type the pipeline throws for "never signed". */
+function refusedCall(e: unknown): never {
+  if (e instanceof SafeCallRefused) throw new SafeOpRefusedError(e.message.startsWith("safe call:") ? REFUSED_MESSAGE : e.message, e.message);
+  throw e;
+}
 const NOT_OWNER_MESSAGE = "This passkey is no longer on the account. Nothing was changed.";
 
 /** The account is not as this device read it (another device, an earlier tab): re-read and decide again. */
@@ -272,8 +279,7 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
       }
     }
   } catch (e) {
-    if (e instanceof SafeCallRefused) throw new SafeOpRefusedError(e.message.startsWith("safe call:") ? NOT_OURS_MESSAGE : e.message, e.message);
-    throw e;
+    refusedCall(e);
   }
 }
 
@@ -377,8 +383,14 @@ export async function prepareSafeOp(
   const calls = plan(state, a, self, intent, env.pins);
   if (calls === null) return { kind: "noop", state };
   const shapeIssues = safeAccountShapeIssues(state);
-  const callData = encodeSafeAccountCall(a, calls, env.pins);
-  decodeSafeAccountCall(a, callData, env.pins);
+  let callData: string;
+  try {
+    // The encoder refuses a new owner WoCo never adds (a module, a pinned contract, the account).
+    callData = encodeSafeAccountCall(a, calls, env.pins);
+    decodeSafeAccountCall(a, callData, env.pins);
+  } catch (e) {
+    refusedCall(e);
+  }
 
   let op: SafeOperation = {
     safe: a,

@@ -11,6 +11,7 @@ import { decodeSafeAccountCall, encodeSafeAccountCall, SAFE_SENTINEL } from "@wo
 import type { HolderPins, HolderTypedData } from "@woco/shared/safe/message";
 import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import { signSafeOp } from "@woco/shared/safe/safe-op";
+import { SAFE_4337_MODULE_ADDRESS } from "@woco/shared/safe/stack";
 import {
   appOwnerSigner,
   CLOCK_MESSAGE,
@@ -305,6 +306,17 @@ test("who controls it (rule 17)", async () => {
   await assert.rejects(prepareSafeOp(wenv, weird.account, signer(K1, weird), { kind: "addOwner", key: S2.address }), SafeOpRefusedError);
   assert.deepEqual(await safeRingMembers(c.env(), c.account, S1.address), [S1.address, S2.address].sort());
   assert.deepEqual(await safeRingMembers(fresh.env(), fresh.account, S1.address), [S1.address]);
+});
+
+test("a new owner WoCo never adds (the module, a pinned contract, the account) is a SafeOpRefusedError, before any estimate", async () => {
+  for (const bad of [SAFE_4337_MODULE_ADDRESS, PINS.keyRing, TEST_LEDGER]) {
+    const c = chainWith();
+    const e = await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: bad }).catch((x) => x);
+    assert.ok(e instanceof SafeOpRefusedError, bad);
+    assert.equal(c.log.length, 0);
+  }
+  const c = chainWith();
+  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: c.account }), SafeOpRefusedError);
 });
 
 test("a key no longer on the account cannot plan anything", async () => {

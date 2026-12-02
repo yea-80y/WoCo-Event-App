@@ -12,6 +12,7 @@
     "build:multisite": "vite build --config vite.multisite.config.ts",
     "preview": "vite preview",
     "test": "node --import tsx --test test/*.test.ts",
+    "test:safe-fork": "node --import tsx --test --test-concurrency=1 test-fork/*.fork.test.ts",
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
     "build:scanner": "vite build --config vite.scanner.config.ts",
     "dev:scanner": "vite --config vite.scanner.config.ts",
