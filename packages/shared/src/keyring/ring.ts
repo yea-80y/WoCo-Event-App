@@ -47,7 +47,7 @@
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { MAX_CO_OWNERS } from "../kernel/co-owners.js";
+import { MAX_CO_OWNERS } from "../safe/stack.js";
 import { isOrderKeyRef, orderKeyRef } from "../event/order-key.js";
 import { openBox, sealBox, type SealContext } from "../crypto/sealed-box.js";
 import { isSealedBoxV2, type SealedBoxV2 } from "../crypto/sealed-box-shape.js";

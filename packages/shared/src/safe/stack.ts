@@ -45,6 +45,14 @@ export const MULTI_SEND_CALL_ONLY_ADDRESS = "0x9641d764fc13c8b624c04430c7356c1c7
  */
 export const SAFE_ACCOUNT_CHAIN_ID = 8453 as const;
 
+/**
+ * The most passkeys a WoCo account holds (WoCo's limit, not Safe's): the client refuses an ADD
+ * past it, and the key ring seals one box per member. Removals work at any count the owner read
+ * accepts (`SAFE_MAX_OWNERS`, 32), so an account someone pushed past it can still shrink (Fable,
+ * Phase 3 consult rule 9). Moved here from `kernel/co-owners.ts`, which re-exports it until the reset.
+ */
+export const MAX_CO_OWNERS = 10;
+
 /** keccak256 of each contract's runtime code on Base (8453), 2026-12-02. */
 export const SAFE_STACK_CODE_HASHES: Readonly<Record<string, string>> = Object.freeze({
   [SAFE_L2_SINGLETON_ADDRESS]: "0xb1f926978a0f44a2c0ec8fe822418ae969bd8c3f18d61e5103100339894f81ff",
