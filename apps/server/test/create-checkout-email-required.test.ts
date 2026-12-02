@@ -1,10 +1,12 @@
 /**
- * A signed-in buyer of 2+ tickets must give an email (accountHoldsOrder).
+ * Every card order carries the buyer's email, signed in or not (owner, 2026-12-02).
  *
- * Fulfilment adds ONE ticket of an order to the account; every other ticket
- * exists only in the ticket email. With no address, tickets 2..N were paid for,
- * minted, and delivered nowhere. create-checkout refuses that order before it
- * spends anything, so an old client cannot get past the rule.
+ * A ticket's QR exists only in its email and the organiser's held copy (#983),
+ * which is kept only with an address; a ticket bound to the account carries no
+ * QR. With no address, a signed-in buyer's tickets were paid for, minted and
+ * held nowhere (all of them past the first, and the first's QR too).
+ * create-checkout refuses that order before it spends anything, so an old
+ * client cannot get past the rule.
  *
  * The route runs end to end through Hono with a real signed session. Bee answers
  * every event read with no series, so a request this rule lets through stops at
@@ -95,7 +97,7 @@ async function checkout(opts: { signedIn: boolean; quantity: number; email?: str
     eventId: feedEventId,
     seriesId: "ser-1",
     quantity: opts.quantity,
-    ...(opts.email ? { claimerEmail: opts.email } : {}),
+    ...(opts.email !== undefined ? { claimerEmail: opts.email } : {}),
   });
   const res = await app.request(PATH, {
     method: "POST",
@@ -111,34 +113,33 @@ async function checkout(opts: { signedIn: boolean; quantity: number; email?: str
   return { status: res.status, error: json.error };
 }
 
-const MULTI = "Please enter an email address - tickets after the first are sent there.";
+const NO_EMAIL = "Please enter an email address - your tickets are sent there.";
 
-test("signed in, 2+ tickets, no email: refused before anything is read", async () => {
-  for (const quantity of [2, 10]) {
-    feedReads = 0;
-    const res = await checkout({ signedIn: true, quantity });
-    assert.equal(res.status, 400, `quantity ${quantity}`);
-    assert.equal(res.error, MULTI);
-    assert.equal(feedReads, 0, "a refused order spends nothing");
+test("no email: refused before anything is read, signed in or not, one ticket or more", async () => {
+  for (const signedIn of [true, false]) {
+    for (const quantity of [1, 2, 10]) {
+      feedReads = 0;
+      const res = await checkout({ signedIn, quantity });
+      assert.equal(res.status, 400, `signed in ${signedIn}, quantity ${quantity}`);
+      assert.equal(res.error, NO_EMAIL);
+      assert.equal(feedReads, 0, "a refused order spends nothing");
+    }
   }
 });
 
-test("signed in, one ticket, no email: the account takes it, so the rule lets it through", async () => {
-  feedReads = 0;
-  const res = await checkout({ signedIn: true, quantity: 1 });
-  assert.notEqual(res.error, MULTI);
-  assert.ok(feedReads > 0, "went on to read the event");
-});
-
-test("signed in, 2+ tickets, with an email: lets it through", async () => {
-  feedReads = 0;
-  const res = await checkout({ signedIn: true, quantity: 3, email: "buyer@example.com" });
-  assert.notEqual(res.error, MULTI);
-  assert.ok(feedReads > 0);
-});
-
-test("a guest with no email keeps its own refusal", async () => {
-  const res = await checkout({ signedIn: false, quantity: 2 });
+test("an empty email is no email", async () => {
+  const res = await checkout({ signedIn: true, quantity: 1, email: "" });
   assert.equal(res.status, 400);
-  assert.equal(res.error, "claimerEmail or authenticated wallet session required");
+  assert.equal(res.error, NO_EMAIL);
+});
+
+test("with an email: lets it through, signed in or not", async () => {
+  for (const signedIn of [true, false]) {
+    for (const quantity of [1, 3]) {
+      feedReads = 0;
+      const res = await checkout({ signedIn, quantity, email: "buyer@example.com" });
+      assert.notEqual(res.error, NO_EMAIL);
+      assert.ok(feedReads > 0, `signed in ${signedIn}, quantity ${quantity}: went on to read the event`);
+    }
+  }
 });

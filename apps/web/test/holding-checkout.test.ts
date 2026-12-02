@@ -408,7 +408,7 @@ test("signed out in the app: 'Sign in' or 'Continue as guest' first, in the buye
     assert.doesNotMatch(text, /passkey|receipt|keys?\b|private|sealed/i);
   }
   // The email box waits for "Continue as guest"; the marketing choice stays where it was.
-  assert.match(CLAIM, /showEmailInput=\{!accountOnly && !hasEmailField && !signInStep\}/);
+  assert.match(CLAIM, /showEmailInput=\{!hasEmailField && !signInStep\}/);
   // Wallet sign-in is off: no copy offers it.
   assert.doesNotMatch(CLAIM, /sign in with a wallet/);
 });
