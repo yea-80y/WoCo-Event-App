@@ -80,6 +80,15 @@ export type CallResult = Uint8Array | null;
  * answer for this many calls (the read as a whole failed).
  */
 export function decodeAggregate3(hex: string, expect: readonly number[]): CallResult[] {
+  return decodeAggregate3Data(hex, expect.length).map((data, i) => (data !== null && data.length === expect[i] ? data : null));
+}
+
+/**
+ * As {@link decodeAggregate3}, for answers whose length is not fixed (a dynamic array): each
+ * call's returned bytes whatever their length, or null when it failed or its bytes run past
+ * the answer. The caller checks the shape.
+ */
+export function decodeAggregate3Data(hex: string, count: number): CallResult[] {
   const h = strip(hex);
   if (!HEX_RE.test(h) || h.length % 64) throw new Error("not an aggregate3 answer");
   const b = hexToBytes(h);
@@ -93,15 +102,15 @@ export function decodeAggregate3(hex: string, expect: readonly number[]): CallRe
   };
   const arr = u(0);
   const n = u(arr);
-  if (n !== expect.length) throw new Error("aggregate3 answered a different number of calls");
+  if (n !== count) throw new Error("aggregate3 answered a different number of calls");
   const base = arr + 32;
-  return expect.map((want, i) => {
+  return Array.from({ length: count }, (_, i) => {
     const t = base + u(base + 32 * i);
     const success = u(t);
     if (success !== 1) return null;
     const at = t + u(t + 32);
     const len = u(at);
-    if (len !== want || at + 32 + len > b.length) return null;
+    if (at + 32 + len > b.length) return null;
     return b.slice(at + 32, at + 32 + len);
   });
 }
