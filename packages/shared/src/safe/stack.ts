@@ -37,6 +37,14 @@ export const SAFE_MODULE_SETUP_ADDRESS = "0x2dd68b007b46fbe91b9a7c3eda5a7a1063cb
 /** MultiSendCallOnly 1.4.1: the ONLY contract an account op may delegatecall (batches). */
 export const MULTI_SEND_CALL_ONLY_ADDRESS = "0x9641d764fc13c8b624c04430c7356c1c7c8102e2" as const;
 
+/**
+ * The ONE chain a WoCo account's owners are read on: Base. The same address exists on every
+ * chain these contracts are on, and its FIRST key controls it wherever it was never changed,
+ * so everything WoCo binds to an account (sessions, names, the key ring, roles) is decided
+ * here only (Fable, Phase 1 sign-off 2026-12-02).
+ */
+export const SAFE_ACCOUNT_CHAIN_ID = 8453 as const;
+
 /** keccak256 of each contract's runtime code on Base (8453), 2026-12-02. */
 export const SAFE_STACK_CODE_HASHES: Readonly<Record<string, string>> = Object.freeze({
   [SAFE_L2_SINGLETON_ADDRESS]: "0xb1f926978a0f44a2c0ec8fe822418ae969bd8c3f18d61e5103100339894f81ff",
