@@ -205,9 +205,9 @@
   const hasEmailField = $derived(orderFormCollectsEmail(orderFields, orderKey));
   const hasOrderForm = $derived(orderFormShown(orderFields, orderKey));
   /** Our own email box's address, while that box is the one on screen: never with a
-   *  form field to type into, never for a signed-in buyer - the box is hidden then,
-   *  and a value left in it from before sign-in was never confirmed (#982). */
-  const inlineEmail = (link: boolean = linked): string => (!link && !hasEmailField ? stripeEmail.trim() : "");
+   *  form field to type into. Every card order has one or the other, signed in or not:
+   *  a ticket's QR reaches the buyer only by email (owner, 2026-12-02). */
+  const inlineEmail = (): string => (!hasEmailField ? stripeEmail.trim() : "");
   /** The address the buyer typed for the ticket, as the confirm box must repeat it. */
   const typedEmail = $derived(hasEmailField ? formData[ORDER_EMAIL_FIELD_ID] ?? "" : inlineEmail());
   const emailConfirmed = $derived(buyerEmailConfirmed(typedEmail, emailConfirm));
@@ -227,11 +227,11 @@
     if (!emailConfirmed) return false;
     if (!orderFields?.length) return true;
     const fieldsFilled = orderFields.every((f) =>
-      !orderFieldRequired(f, { canUseAccount: linked }) || (formData[f.id] ?? "").trim().length > 0
+      !orderFieldRequired(f, { canUseAccount: false }) || (formData[f.id] ?? "").trim().length > 0
     );
-    // With no email field in the form and no account, OrderForm shows its own
-    // email box - the ticket's only address, so it gates Pay as well (#639).
-    return fieldsFilled && (hasEmailField || linked || stripeEmail.trim().length > 0);
+    // With no email field in the form, OrderForm shows its own email box - the
+    // ticket's only address, so it gates Pay as well (#639).
+    return fieldsFilled && (hasEmailField || stripeEmail.trim().length > 0);
   });
 
   const getEmailFromForm = (): string | null =>
@@ -312,7 +312,7 @@
   // The key is part of the snapshot: a box sealed to a key since replaced is stale (#186).
   const buildOrderSnapshot = (link: boolean = linked): string => buildOrderSnapshotPure(
     formData,
-    getEmailFromForm() ?? inlineEmail(link),
+    getEmailFromForm() ?? inlineEmail(),
     link ? auth.parent?.toLowerCase() ?? "" : "",
   ) + `|${orderKeyFor ?? ""}`;
 
@@ -395,15 +395,11 @@
     error = null;
     const linkAccount = linked;
     try {
-      const email = getEmailFromForm() || inlineEmail(linkAccount) || undefined;
+      const email = getEmailFromForm() || inlineEmail() || undefined;
       const address = linkAccount ? auth.parent?.toLowerCase() || undefined : undefined;
-      if (!email && !address) {
-        // Deployed builder sites mount no login modal, so "sign in" names an
-        // action that surface does not offer (#194), and a buyer already signed
-        // in is not asked to sign here. Ask only for what is reachable.
-        error = loginRequest.available && !auth.isConnected
-          ? "Please enter an email address or sign in."
-          : "Please enter an email address to continue.";
+      if (!email) {
+        // Signing in never stands in for the email: the ticket's QR is in it.
+        error = "Please enter an email address to continue.";
         return;
       }
       // The form is on screen by now (the early return above), so this is the
@@ -582,7 +578,6 @@
       {quantity}
       {orderFields}
       {hasEmailField}
-      authConnected={linked}
       {stripeLoading}
       {buyerFees}
       {priceLabel}
@@ -609,7 +604,7 @@
       {stripeLoading}
       soldOut={status?.available === 0}
       {stripeEmail}
-      showEmailInput={!linked && !hasEmailField && !signInStep}
+      showEmailInput={!hasEmailField && !signInStep}
       {signInStep}
       {signingIn}
       onSignIn={signInToBuy}
