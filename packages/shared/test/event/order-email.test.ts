@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  accountHoldsOrder,
   ORDER_EMAIL_FIELD_ID,
   orderFormShown,
   orderFormCollectsEmail,
@@ -114,4 +115,12 @@ test("#982: once the buyer leaves the confirm box, any mismatch shows", () => {
   assert.equal(buyerEmailMismatch("bob@gmail.comn", "bob@gmail.com", true), true);
   assert.equal(buyerEmailMismatch("bob@gmail.com", " BOB@gmail.com ", true), false, "a match is never a mismatch");
   assert.equal(buyerEmailMismatch("bob@gmail.com", "", true), false, "an empty box says nothing");
+});
+
+test("the account takes an order instead of an email only when signed in and for one ticket", () => {
+  assert.equal(accountHoldsOrder(true, 1), true);
+  for (const quantity of [2, 3, 10]) {
+    assert.equal(accountHoldsOrder(true, quantity), false, `signed in, ${quantity} tickets: the others need the email`);
+  }
+  for (const quantity of [1, 2]) assert.equal(accountHoldsOrder(false, quantity), false, "a guest always needs an email");
 });

@@ -24,7 +24,7 @@ const form = markup(read("../src/lib/attendee/events/claim/OrderForm.svelte"));
 const panel = markup(read("../src/lib/attendee/events/claim/StripePayPanel.svelte"));
 
 test("the address to confirm is the box on screen, never a hidden one", () => {
-  assert.match(claim, /const inlineEmail = \(link: boolean = linked\): string => \(!link && !hasEmailField \? stripeEmail\.trim\(\) : ""\);/);
+  assert.match(claim, /const inlineEmail = \(onlyAccount: boolean = accountOnly\): string =>\s*\(!onlyAccount && !hasEmailField \? stripeEmail\.trim\(\) : ""\);/);
   assert.match(claim, /const typedEmail = \$derived\(hasEmailField \? formData\[ORDER_EMAIL_FIELD_ID\] \?\? "" : inlineEmail\(\)\);/);
   assert.match(claim, /const emailConfirmed = \$derived\(buyerEmailConfirmed\(typedEmail, emailConfirm\)\);/);
 });
@@ -32,8 +32,8 @@ test("the address to confirm is the box on screen, never a hidden one", () => {
 test("our own box's value is sent only while it is on screen, so never unconfirmed", () => {
   // Typed, then signed in: the box hides and the gate lets Pay through, so the
   // value must not ride along as the ticket address or into the sealed order.
-  assert.match(claim, /const email = getEmailFromForm\(\) \|\| inlineEmail\(linkAccount\) \|\| undefined;/);
-  assert.match(claim, /getEmailFromForm\(\) \?\? inlineEmail\(link\),/);
+  assert.match(claim, /const email = getEmailFromForm\(\) \|\| inlineEmail\(onlyAccount\) \|\| undefined;/);
+  assert.match(claim, /getEmailFromForm\(\) \?\? inlineEmail\(onlyAccount\),/);
   assert.match(claim, /getEmail: \(\) => getEmailFromForm\(\) \?\? inlineEmail\(\),/);
   assert.doesNotMatch(claim, /getEmailFromForm\(\) (\|\||\?\?) stripeEmail/);
 });
@@ -69,7 +69,7 @@ test("the order form shows Confirm email under its email field, and under the fa
   assert.match(form, /\{#if emailMismatch\}<span class="field-error" id=\{mismatchId\} role="alert">The emails don't match<\/span>\{\/if\}/);
   assert.match(form, /aria-describedby=\{emailMismatch \? mismatchId : undefined\}/);
   // A filled optional field is starred too: Pay waits for its confirm box.
-  assert.match(form, /confirmBox\(orderFieldRequired\(field, \{ canUseAccount: authConnected \}\) \|\| \(formData\[field\.id\] \?\? ""\)\.trim\(\)\.length > 0\)/);
+  assert.match(form, /confirmBox\(orderFieldRequired\(field, \{ canUseAccount \}\) \|\| \(formData\[field\.id\] \?\? ""\)\.trim\(\)\.length > 0\)/);
 });
 
 test("the pay panel shows Confirm email under its email box, and its Pay waits for it", () => {

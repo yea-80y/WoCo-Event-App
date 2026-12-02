@@ -13,7 +13,7 @@
   import { CheckoutError, createCheckoutSession, OrderKeyStaleError } from "../../api/stripe.js";
   import type { MarketingMode, SeriesClaimStatus } from "@woco/shared";
   import { isMarketingChanged, listKeeps, MARKETING_CURRENT_VERSION, marketingChoice, marketingWording as buildMarketingWording, shownMarketingMode } from "@woco/shared";
-  import { buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
+  import { accountHoldsOrder, buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
   import { onMount } from "svelte";
   import { buildOrderSnapshot as buildOrderSnapshotPure } from "./claim/helpers.js";
@@ -116,6 +116,8 @@
    * Pay click, so the email field shown and the request sent always agree.
    */
   const linked = $derived(auth.isAuthenticated);
+  /** The account can take this order instead of an email: signed in, one ticket. */
+  const accountOnly = $derived(accountHoldsOrder(linked, quantity));
 
   /**
    * Signed out, in the app (a login modal is mounted): before paying, "Sign in" or
@@ -205,9 +207,10 @@
   const hasEmailField = $derived(orderFormCollectsEmail(orderFields, orderKey));
   const hasOrderForm = $derived(orderFormShown(orderFields, orderKey));
   /** Our own email box's address, while that box is the one on screen: never with a
-   *  form field to type into, never for a signed-in buyer - the box is hidden then,
-   *  and a value left in it from before sign-in was never confirmed (#982). */
-  const inlineEmail = (link: boolean = linked): string => (!link && !hasEmailField ? stripeEmail.trim() : "");
+   *  form field to type into, never when the account takes the order - the box is
+   *  hidden then, and a value left in it from before sign-in was never confirmed (#982). */
+  const inlineEmail = (onlyAccount: boolean = accountOnly): string =>
+    (!onlyAccount && !hasEmailField ? stripeEmail.trim() : "");
   /** The address the buyer typed for the ticket, as the confirm box must repeat it. */
   const typedEmail = $derived(hasEmailField ? formData[ORDER_EMAIL_FIELD_ID] ?? "" : inlineEmail());
   const emailConfirmed = $derived(buyerEmailConfirmed(typedEmail, emailConfirm));
@@ -227,11 +230,11 @@
     if (!emailConfirmed) return false;
     if (!orderFields?.length) return true;
     const fieldsFilled = orderFields.every((f) =>
-      !orderFieldRequired(f, { canUseAccount: linked }) || (formData[f.id] ?? "").trim().length > 0
+      !orderFieldRequired(f, { canUseAccount: accountOnly }) || (formData[f.id] ?? "").trim().length > 0
     );
-    // With no email field in the form and no account, OrderForm shows its own
-    // email box - the ticket's only address, so it gates Pay as well (#639).
-    return fieldsFilled && (hasEmailField || linked || stripeEmail.trim().length > 0);
+    // With no email field in the form and no account to take the order, OrderForm
+    // shows its own email box - the ticket's only address, so it gates Pay as well (#639).
+    return fieldsFilled && (hasEmailField || accountOnly || stripeEmail.trim().length > 0);
   });
 
   const getEmailFromForm = (): string | null =>
@@ -310,9 +313,9 @@
   // Pre-upload + reservation hooks
   // ──────────────────────────────────────────────────────────────
   // The key is part of the snapshot: a box sealed to a key since replaced is stale (#186).
-  const buildOrderSnapshot = (link: boolean = linked): string => buildOrderSnapshotPure(
+  const buildOrderSnapshot = (link: boolean = linked, onlyAccount: boolean = accountOnly): string => buildOrderSnapshotPure(
     formData,
-    getEmailFromForm() ?? inlineEmail(link),
+    getEmailFromForm() ?? inlineEmail(onlyAccount),
     link ? auth.parent?.toLowerCase() ?? "" : "",
   ) + `|${orderKeyFor ?? ""}`;
 
@@ -394,14 +397,16 @@
     stripeLoading = true;
     error = null;
     const linkAccount = linked;
+    const onlyAccount = accountHoldsOrder(linkAccount, quantity);
     try {
-      const email = getEmailFromForm() || inlineEmail(linkAccount) || undefined;
+      const email = getEmailFromForm() || inlineEmail(onlyAccount) || undefined;
       const address = linkAccount ? auth.parent?.toLowerCase() || undefined : undefined;
-      if (!email && !address) {
+      if (!email && !(address && onlyAccount)) {
         // Deployed builder sites mount no login modal, so "sign in" names an
         // action that surface does not offer (#194), and a buyer already signed
-        // in is not asked to sign here. Ask only for what is reachable.
-        error = loginRequest.available && !auth.isConnected
+        // in is not asked to sign here. Ask only for what is reachable: signing
+        // in stands in for an email for one ticket only.
+        error = loginRequest.available && !auth.isConnected && quantity === 1
           ? "Please enter an email address or sign in."
           : "Please enter an email address to continue.";
         return;
@@ -434,7 +439,7 @@
         // snapshot. Otherwise the user kept typing after the upload finished
         // and the ref now points at a stale box — fall back to inline
         // upload, which seals the current formData.
-        const liveSnapshot = buildOrderSnapshot(linkAccount);
+        const liveSnapshot = buildOrderSnapshot(linkAccount, onlyAccount);
         if (orderPrefetch.ref && orderPrefetch.refSnapshot === liveSnapshot) {
           preparedOrder = orderPrefetch.ref;
         } else if (orderPrefetch.inflight) {
@@ -582,7 +587,7 @@
       {quantity}
       {orderFields}
       {hasEmailField}
-      authConnected={linked}
+      canUseAccount={accountOnly}
       {stripeLoading}
       {buyerFees}
       {priceLabel}
@@ -609,7 +614,7 @@
       {stripeLoading}
       soldOut={status?.available === 0}
       {stripeEmail}
-      showEmailInput={!linked && !hasEmailField && !signInStep}
+      showEmailInput={!accountOnly && !hasEmailField && !signInStep}
       {signInStep}
       {signingIn}
       onSignIn={signInToBuy}

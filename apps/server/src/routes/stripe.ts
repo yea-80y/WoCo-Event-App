@@ -84,7 +84,7 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { getReservation, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
-import { FEATURES } from "@woco/shared";
+import { accountHoldsOrder, FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
 import { dropExpiredHoldingRequest, recordHoldingRequest } from "../lib/holding/store.js";
 import { validateReturnUrl, getFrontendUrl } from "../lib/stripe/return-url.js";
@@ -701,6 +701,11 @@ stripe.post("/create-checkout", async (c) => {
   if (emailRefusal) return c.json({ ok: false, error: emailRefusal }, 400);
   if (!claimerEmail && !verifiedAddress) {
     return c.json({ ok: false, error: "claimerEmail or authenticated wallet session required" }, 400);
+  }
+  // Fulfilment adds one ticket of an order to the account; the rest exist only in
+  // the ticket email. With no address they would be paid for and delivered nowhere.
+  if (!claimerEmail && !accountHoldsOrder(!!verifiedAddress, quantity)) {
+    return c.json({ ok: false, error: "Please enter an email address - tickets after the first are sent there." }, 400);
   }
 
   // Every order write goes to the attendee batch, the fulfilment fallback seal
