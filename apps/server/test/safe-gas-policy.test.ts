@@ -266,6 +266,9 @@ test("rule 10: a stale removal prev, ring prev, a listed add, or an 11th owner n
   await refused(h.policy.sponsor(body(planRemoveOwners([A2, A1], [A2])), h.caller), "stale", "removal prev");
   at(h, [A2, A1], { ring: ref(9) });
   await refused(h.policy.sponsor(body(SHAPES.R!()), h.caller), "stale", "ring prev");
+  // The ring is already the one the move goes to (an older read): the encoder refuses it, and that is stale too.
+  at(h, [A2, A1], { ring: ref(2) });
+  await refused(h.policy.sponsor(body(SHAPES.R!()), h.caller), "stale", "ring already moved");
   await refused(h.policy.sponsor(body(SHAPES.AR!()), h.caller), "stale", "add + ring prev");
   at(h, [A2, A1], { ring: null });
   await refused(h.policy.sponsor(body(SHAPES.R!()), h.caller), "stale", "a first ring planned as a move");
@@ -370,6 +373,28 @@ test("rule 15: one op counted once; a repeat in 30 s is the same answer with no 
   // The budget was charged once: five more distinct ops still fit this hour.
   for (let i = 10; i < 15; i++) await h.policy.sponsor(nthAdd(h, i), h.caller);
   await refused(h.policy.sponsor(nthAdd(h, 15), h.caller), "rate_limited");
+});
+
+test("rule 15: the cap of 3 lives 10 minutes; after that the same op is paid again and charged again", async () => {
+  const h = harness();
+  at(h, [A2, A1]);
+  const b = body(SHAPES.A!());
+  await h.policy.sponsor(b, h.caller);
+  for (let i = 0; i < 2; i++) {
+    h.clock.ms += 31_000;
+    await h.policy.sponsor({ ...b, validUntil: nowS(h) + 180 }, h.caller);
+  }
+  h.clock.ms += 31_000;
+  await refused(h.policy.sponsor({ ...b, validUntil: nowS(h) + 180 }, h.caller), "rate_limited");
+  h.clock.ms += 9 * 60_000;
+  await refused(h.policy.sponsor({ ...b, validUntil: nowS(h) + 180 }, h.caller), "rate_limited", "still inside 10 minutes");
+  h.clock.ms += 60_000;
+  at(h, [A2, A1]);
+  await h.policy.sponsor({ ...b, validUntil: nowS(h) + 180 }, h.caller);
+  assert.equal(h.bundler.sponsored.length, 4);
+  // Charged twice in the hour: four more distinct ops fit, not five.
+  for (let i = 10; i < 14; i++) await h.policy.sponsor(nthAdd(h, i), h.caller);
+  await refused(h.policy.sponsor(nthAdd(h, 14), h.caller), "rate_limited");
 });
 
 test("rule 15: an op already counted is signed again even with the budget full (it was charged once)", async () => {
@@ -642,6 +667,10 @@ test("the bundler's refusals: its simulation is 'not payable', anything else 'un
   await refused(h.policy.sponsor(body(SHAPES.A!()), h.caller), "not_payable");
   // AA25: an op of the account's own is still pending at the bundler; read again (Base, 12-03).
   h.bundler.sponsorError = new BundlerError("pm_sponsorUserOperation: UserOperation reverted with reason: AA25 invalid account nonce", "rejected");
+  h.clock.ms += 31_000;
+  await refused(h.policy.sponsor(body(SHAPES.A!(), { validUntil: nowS(h) + 180 }), h.caller), "stale");
+  // AA10: a first op whose account another op just deployed; read again (Fable 12-03).
+  h.bundler.sponsorError = new BundlerError("pm_sponsorUserOperation: UserOperation reverted with reason: AA10 sender already constructed", "rejected");
   h.clock.ms += 31_000;
   await refused(h.policy.sponsor(body(SHAPES.A!(), { validUntil: nowS(h) + 180 }), h.caller), "stale");
   // Only from the simulation: the same text in a network failure is still "unavailable".

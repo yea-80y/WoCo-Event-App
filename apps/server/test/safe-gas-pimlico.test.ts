@@ -7,6 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { BundlerError } from "../src/lib/safe-gas/bundler.js";
 import { jsonRpc, JsonRpcError } from "../src/lib/safe-gas/json-rpc.js";
 import { PimlicoBundler } from "../src/lib/safe-gas/pimlico.js";
@@ -19,13 +20,14 @@ interface Seen {
   method: string;
   params: unknown[];
   ua: string | null;
+  redirect: RequestRedirect | undefined;
 }
 
 function fakeFetch(answer: (method: string, params: unknown[]) => Response | Promise<Response>, seen: Seen[] = []): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const req = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
     const headers = new Headers(init?.headers);
-    seen.push({ url: String(input), method: req.method, params: req.params, ua: headers.get("user-agent") });
+    seen.push({ url: String(input), method: req.method, params: req.params, ua: headers.get("user-agent"), redirect: init?.redirect });
     return answer(req.method, req.params);
   }) as typeof fetch;
 }
@@ -65,6 +67,7 @@ test("the endpoint is Base's, the key only in its query, a user agent on every c
   assert.equal(seen[0]!.url, `https://api.pimlico.io/v2/8453/rpc?apikey=${KEY}`);
   assert.deepEqual(seen.map((s) => s.method), ["eth_chainId", "pimlico_getUserOperationGasPrice"]);
   assert.ok(seen.every((s) => s.ua && !/node|undici|python/i.test(s.ua)));
+  assert.ok(seen.every((s) => s.redirect === "error"), "a redirect is never followed with the key's URL");
   // The chain is checked once.
   await p.fees();
   assert.deepEqual(seen.map((s) => s.method), ["eth_chainId", "pimlico_getUserOperationGasPrice", "pimlico_getUserOperationGasPrice"]);
@@ -109,6 +112,10 @@ test("no error carries the key: an upstream that echoes the URL, in a status, an
     }) as typeof fetch,
   });
   await assert.rejects(p.fees(), (e: unknown) => e instanceof BundlerError && e.kind === "network" && !e.message.includes(KEY));
+  // Nor does the object itself, printed or serialised, or a policy holding it (Fable 12-03).
+  const held = { deps: { bundler: p } };
+  assert.ok(!inspect(held, { depth: 8, showHidden: true }).includes(KEY), "inspect");
+  assert.ok(!JSON.stringify(held).includes(KEY), "JSON");
 });
 
 test("refusal kinds: a dry balance, a rate limit, a simulation refusal", async () => {
@@ -240,10 +247,17 @@ test("jsonRpc: a timeout is a network error, said without the URL", async () => 
 });
 
 test("jsonRpc: its secret is scrubbed from every message it throws", async () => {
-  for (const answer of [() => new Response(`no ${KEY}`, { status: 401 }), () => rpcErr(-1, `bad ${KEY}`)]) {
+  // Also with the key across the cut (200 for an HTTP body, 300 for an RPC message): no part of it survives.
+  const across = (at: number) => `${"x".repeat(at)}${KEY}${"y".repeat(200)}`;
+  for (const answer of [
+    () => new Response(`no ${KEY}`, { status: 401 }),
+    () => rpcErr(-1, `bad ${KEY}`),
+    () => new Response(across(190), { status: 401 }),
+    () => rpcErr(-1, across(290)),
+  ]) {
     await assert.rejects(jsonRpc(`https://rpc.invalid/?apikey=${KEY}`, "m", [], { timeoutMs: 1_000, maxBytes: 1_000, secret: KEY, doFetch: fakeFetch(answer) }), (e: unknown) => {
       assert.ok(e instanceof JsonRpcError);
-      assert.ok(!e.message.includes(KEY), e.message);
+      assert.ok(!e.message.includes(KEY.slice(0, 8)), e.message);
       return true;
     });
   }

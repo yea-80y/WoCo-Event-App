@@ -70,6 +70,8 @@ export async function jsonRpc(url: string, method: string, params: unknown[], op
       headers: { "content-type": "application/json", "user-agent": opts.userAgent ?? "woco-server/1.0" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++nextId, method, params }),
       signal: AbortSignal.timeout(opts.timeoutMs),
+      // A redirect would carry the key's URL somewhere we did not choose (Fable 12-03).
+      redirect: "error",
     });
   } catch (err) {
     const name = (err as Error)?.name;
@@ -82,7 +84,8 @@ export async function jsonRpc(url: string, method: string, params: unknown[], op
     if (err instanceof JsonRpcError) throw new JsonRpcError(`${method}: ${err.message}`, err.kind);
     throw new JsonRpcError(`${method}: the answer broke off`, "network");
   }
-  if (!resp.ok) throw new JsonRpcError(`${method}: HTTP ${resp.status} ${scrub(text.slice(0, 200), opts.secret)}`, "http", resp.status);
+  // Scrub BEFORE cutting: a cut through the key would leave part of it (Fable 12-03).
+  if (!resp.ok) throw new JsonRpcError(`${method}: HTTP ${resp.status} ${scrub(text, opts.secret).slice(0, 200)}`, "http", resp.status);
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -93,7 +96,7 @@ export async function jsonRpc(url: string, method: string, params: unknown[], op
   if (r && typeof r === "object" && r.error) {
     const code = typeof r.error.code === "number" ? r.error.code : undefined;
     const msg = typeof r.error.message === "string" ? r.error.message : "error";
-    throw new JsonRpcError(`${method}: ${scrub(msg.slice(0, 300), opts.secret)}`, "rpc", code);
+    throw new JsonRpcError(`${method}: ${scrub(msg, opts.secret).slice(0, 300)}`, "rpc", code);
   }
   if (!r || typeof r !== "object" || !("result" in r)) throw new JsonRpcError(`${method}: no result`, "shape");
   return r.result;

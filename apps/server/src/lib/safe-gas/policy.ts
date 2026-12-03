@@ -76,6 +76,8 @@ export const SAFE_SPONSOR_LIMITS = Object.freeze({
   repeatWindowMs: 30_000,
   /** Rule 15: at most this many paymaster signatures for one op. */
   sponsorCallsPerOp: 3,
+  /** Rule 15: how long an op's signature count lives after its last signature. */
+  opKeyLifeMs: 10 * 60_000,
   /** Rule 7: the read's block time against the server clock. */
   headFreshnessSecs: 120,
   sendPerIpPerHour: 120,
@@ -140,13 +142,14 @@ function refuse(code: SafeSponsorRefusal, message: string): never {
 }
 
 /**
- * The bundler's refusal as ours. Its simulation reverting is "not payable", except AA25: the
- * account's nonce moved on past our read (an op of its own still pending at the bundler, seen on
- * Base 12-03), so the client reads again. Anything else is the bundler being unavailable.
+ * The bundler's refusal as ours. Its simulation reverting is "not payable", except where the
+ * account moved on past our read, so the client reads again: AA25, the nonce (an op of its own
+ * still pending at the bundler, seen on Base 12-03), and AA10, a first op whose account was just
+ * deployed by another (Fable 12-03). Anything else is the bundler being unavailable.
  */
 function bundlerRefusal(e: unknown): SafeSponsorRefusal {
   if (!(e instanceof BundlerError) || e.kind !== "rejected") return "unavailable";
-  return /\bAA25\b/.test(e.message) ? "stale" : "not_payable";
+  return /\bAA(?:10|25)\b/.test(e.message) ? "stale" : "not_payable";
 }
 
 // ── Requests ────────────────────────────────────────────────────────────────
@@ -443,12 +446,15 @@ export class SafeSponsorPolicy {
 
     // Rule 15: one op, counted once; a quick repeat gets the same answer, no new signature.
     const opKey = `${sender}:${req.nonce}:${keccakHex(req.callData)}`;
-    const seen = this.opKeys.get(opKey);
+    // An entry lives 10 min from its last signature, not until a sweep: A and S re-encode to the same key,
+    // so "start it again" cannot help, and after that the op is charged to the budget again (Fable 12-03).
+    const raw = this.opKeys.get(opKey);
+    const seen = raw && now - raw.atMs <= SAFE_SPONSOR_LIMITS.opKeyLifeMs ? raw : undefined;
     if (seen?.hash && now - seen.atMs < SAFE_SPONSOR_LIMITS.repeatWindowMs) {
       const rec = this.ops.get(seen.hash);
       if (rec && rec.owners.includes(signer) && rec.op.initCode === req.initCode) return rec.answer;
     }
-    if (seen && seen.calls >= SAFE_SPONSOR_LIMITS.sponsorCallsPerOp) refuse("rate_limited", "this change was sponsored enough times: start it again");
+    if (seen && seen.calls >= SAFE_SPONSOR_LIMITS.sponsorCallsPerOp) refuse("rate_limited", "this change was sponsored enough times: try again in a few minutes");
 
     // Rule 16: one sponsor per account at a time (the checks below are split by awaits).
     if (this.inFlight.has(sender)) refuse("in_flight", "a change for this account is already being prepared");
@@ -460,13 +466,14 @@ export class SafeSponsorPolicy {
       if (req.nonce !== state.nonce) refuse("stale", "the account moved on: read it again");
 
       // Rule 10.
-      let replanned: SafeAccountCall[];
+      // The encode too: a ring move to the ring the account already has is refused by the encoder (Fable 12-03).
+      let fits: boolean;
       try {
-        replanned = replanSafeCalls(calls, owners, state.ring, this.deps.pins);
+        fits = encodeSafeAccountCall(sender, replanSafeCalls(calls, owners, state.ring, this.deps.pins), this.deps.pins) === req.callData;
       } catch (e) {
         return refuse("stale", e instanceof Error ? e.message : "the change no longer fits the account");
       }
-      if (encodeSafeAccountCall(sender, replanned, this.deps.pins) !== req.callData) refuse("stale", "the change no longer fits the account");
+      if (!fits) refuse("stale", "the change no longer fits the account");
 
       // Owner 12-02: unlocked accounts only, but for the creator's one swap.
       let unlocked: boolean;
@@ -738,6 +745,9 @@ export class SafeSponsorPolicy {
     const signed = { ...rec!.op, validUntil: split.validUntil };
     const who = recoverSafeOpSigner(signed, SAFE_ACCOUNT_CHAIN_ID, split.ownerSignature);
     if (!who || !rec!.owners.includes(who)) refuse("not_your_account", "not signed by a key on the account");
+
+    // Past the paymaster's window it can only fail upstream (AA32): ask for a fresh one (Fable 12-03).
+    if (!rec!.sent && rec!.paymasterValidUntil <= nowSecs) refuse("stale", "the sponsorship expired: prepare the change again");
 
     // Rule 25: forwarded once; a repeat gets the first outcome with no upstream call.
     if (!rec!.sent) {

@@ -103,6 +103,16 @@ test("send (rule 25): forwarded once; repeats, concurrent or later, get the firs
   assert.equal(r.h.bundler.sent.length, 1);
 });
 
+test("send: past the paymaster's window it is 'stale' and nothing goes upstream", async () => {
+  const h = harness();
+  h.bundler.validity = 60;
+  const r = await sponsored(h);
+  const signature = ownerSignature(r.b, r.answer, K1).signature;
+  h.clock.ms += 60_000;
+  await refused(h.policy.send({ userOpHash: r.answer.userOpHash, signature }, IP), "stale");
+  assert.equal(h.bundler.sent.length, 0);
+});
+
 test("send: the nonce spent by another op (AA25) is 'stale', any other simulation refusal 'not payable'", async () => {
   const r = await sponsored();
   r.h.bundler.sendError = new BundlerError("eth_sendUserOperation: UserOperation reverted with reason: AA25 invalid account nonce", "rejected");

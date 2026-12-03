@@ -31,30 +31,33 @@ export interface PimlicoOptions {
 }
 
 export class PimlicoBundler implements SafeBundler {
-  private readonly url: string;
+  // True private fields (Fable 12-03): `private` is compile-time only, and inspect / JSON.stringify
+  // of the object (the policy holds it) would print a plain property.
+  readonly #apiKey: string;
+  readonly #url: string;
+  readonly #opts: PimlicoOptions;
   private chainChecked = false;
 
-  constructor(
-    private readonly apiKey: string,
-    private readonly opts: PimlicoOptions = {},
-  ) {
+  constructor(apiKey: string, opts: PimlicoOptions = {}) {
     // Never echo a bad key back: it may be a real key with a stray character.
     if (!KEY.test(apiKey)) throw new BundlerError("PIMLICO_API_KEY is not a key", "shape");
-    this.url = `https://api.pimlico.io/v2/${SAFE_ACCOUNT_CHAIN_ID}/rpc?apikey=${apiKey}`;
+    this.#apiKey = apiKey;
+    this.#opts = opts;
+    this.#url = `https://api.pimlico.io/v2/${SAFE_ACCOUNT_CHAIN_ID}/rpc?apikey=${apiKey}`;
   }
 
   private async call(method: string, params: unknown[]): Promise<unknown> {
     if (!METHODS.has(method)) throw new BundlerError(`${method} is not a method this server calls`, "shape");
     try {
-      return await jsonRpc(this.url, method, params, {
-        timeoutMs: this.opts.timeoutMs ?? 15_000,
-        maxBytes: this.opts.maxBytes ?? 64 * 1024,
-        secret: this.apiKey,
-        doFetch: this.opts.doFetch,
+      return await jsonRpc(this.#url, method, params, {
+        timeoutMs: this.#opts.timeoutMs ?? 15_000,
+        maxBytes: this.#opts.maxBytes ?? 64 * 1024,
+        secret: this.#apiKey,
+        doFetch: this.#opts.doFetch,
       });
     } catch (e) {
       if (!(e instanceof JsonRpcError)) throw new BundlerError(`${method}: failed`, "network");
-      const msg = e.message.split(this.apiKey).join("<key>");
+      const msg = e.message.split(this.#apiKey).join("<key>");
       if (e.kind === "http" && e.code === 429) throw new BundlerError(msg, "rate-limited");
       if (e.kind === "rpc" && /insufficient pimlico balance/i.test(msg)) throw new BundlerError(msg, "balance");
       if (e.kind === "rpc") throw new BundlerError(msg, "rejected");
