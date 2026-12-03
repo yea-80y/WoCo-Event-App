@@ -67,6 +67,7 @@ FEATURE FLAGS — READ BEFORE ASSUMING A RAIL IS LIVE
   webhooksAllowed       = false   # dashboard order webhook: its relay was our server's one plaintext attendee path
   seatedEventsAllowed   = false   # allocated seating (docs/SEATING.md): on only when every slice there has shipped
   holdingReceiptsAllowed = false  # private ticket receipts: on only with the app's Keep page, and email click tracking OFF
+  coasterCreditsAllowed = false   # coaster credits + lap diaries (profile Credits, /coaster, verify.html): rebuilt for the campaign
   (also off: agentCommerceAllowed, coinbaseLoginAllowed, organiserSendingDomains)
 
 Flags gate UI AND server validation in lockstep — an old client cannot reach a disabled

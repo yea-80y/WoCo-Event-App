@@ -6,8 +6,9 @@
  * quarantined for the out-of-launch-scope credits rail. A new use anywhere else
  * would quietly put fresh data back on a scheme a future quantum computer opens.
  *
- * The one other place allowed to NAME the old box is the social participant
- * registry, whose job is to REFUSE sealed payloads of either shape.
+ * The other places allowed to NAME the old box both REFUSE it: the social participant
+ * registry (sealed payloads of either shape) and the relay's coaster gate (a lap or
+ * private credit while FEATURES.coasterCreditsAllowed is off).
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -21,6 +22,7 @@ const ALLOWED = new Set([
   "apps/web/src/lib/credits/legacy-seal.ts",
   "apps/web/src/lib/credits/credits.ts",
   "apps/server/src/lib/social/participants.ts",
+  "apps/server/src/lib/swarm/soc-relay-limits.ts",
 ]);
 const LEGACY = /ephemeralPublicKey|\bsealJson\(|\bopenJson\(|\bsealJsonCompressed\b|\bopenJsonAuto\b|legacy-seal/;
 

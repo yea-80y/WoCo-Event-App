@@ -186,7 +186,7 @@ function matchRoute(pathWithQuery: string): Match {
   // Parameterised rather than hard-coded to the pilot coaster so a second
   // subject needs no redeploy; the page itself refuses any subject the shipped
   // catalogue does not name.
-  const coasterMatch = path.match(/^\/coaster\/(0x[0-9a-fA-F]{64})$/);
+  const coasterMatch = FEATURES.coasterCreditsAllowed ? path.match(/^\/coaster\/(0x[0-9a-fA-F]{64})$/) : null;
   if (coasterMatch) {
     return { route: "coaster", params: { subject: coasterMatch[1].toLowerCase() }, surface: "attendee" };
   }
