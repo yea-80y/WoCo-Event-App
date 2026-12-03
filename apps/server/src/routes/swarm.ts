@@ -7,7 +7,7 @@ import {
   type SignedSocInput,
 } from "../lib/swarm/soc-upload.js";
 import { routeSave } from "../lib/etherna/failover.js";
-import { organiserNoticeContentTopic } from "@woco/shared";
+import { FEATURES, organiserNoticeContentTopic } from "@woco/shared";
 import { noticeWritten } from "../lib/legal/notice-gate.js";
 import { readVerifiedSoc } from "../lib/swarm/soc-read.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
@@ -21,6 +21,7 @@ import {
   classifyRelayPayload,
   isSocialPayload,
   isPrivacyNoticePayload,
+  isCoasterPayload,
   seatStatePayloadSignal,
   SOC_RELAY_MAX_BODY_BYTES,
   BYTES_RELAY_MAX_BODY_BYTES,
@@ -76,6 +77,11 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
     kind: classifyRelayPayload(b.payload),
   });
   if (!gate.allowed) return c.json({ ok: false, error: gate.reason }, gate.status);
+
+  // Coaster credits are off (FEATURES.coasterCreditsAllowed): an old client's laps are refused here.
+  if (!FEATURES.coasterCreditsAllowed && isCoasterPayload(b.payload)) {
+    return c.json({ ok: false, error: "coaster_credits_off" }, 403);
+  }
 
   // Likes, follows and an organiser's privacy notice need the same unlock as a name or a profile (ticket,
   // Stripe, or a confirmed invite). Same refusal as routes/profiles.ts, which
