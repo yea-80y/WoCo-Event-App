@@ -143,14 +143,15 @@ export interface UserManifest {
 
 /**
  * Encrypt-to-self envelope stored as the manifest SOC payload. The plaintext is
- * the JSON `UserManifest`, sealed with XChaCha20-Poly1305 under a key HKDF-derived
- * from the user's feed-signer secret (client-only), with the account address bound
- * as additional-data so a copied envelope cannot be replayed under another
- * account. See `apps/web/src/lib/manifest/self-seal.ts`.
+ * the JSON `UserManifest`, sealed with XChaCha20-Poly1305, with the account address
+ * bound as additional-data so a copied envelope cannot be replayed under another
+ * account. The key: v1 from the feed-signer private key (read only, never written
+ * since v2), v2 from the account secret (`seal-key.ts`). See
+ * `apps/web/src/lib/manifest/self-seal.ts`.
  */
 export interface SelfSealedEnvelope {
-  /** Envelope-format version (implies the AEAD suite). */
-  v: 1;
+  /** Envelope-format version: which key, and which additional-data label. */
+  v: 1 | 2;
   /** XChaCha20-Poly1305 nonce (hex, 24 bytes). */
   nonce: string;
   /** Ciphertext (hex). */
@@ -166,24 +167,27 @@ export interface SelfSealedEnvelope {
  * reload, and offering to rebuild it would destroy the newer version's data with
  * an older schema. Deliberately structural (nonce + ct present, `v` numeric and
  * above ours) rather than a version allow-list, so it keeps working for any future
- * bump without this build knowing about it. The `1` is the ENVELOPE format
- * version `isSelfSealedEnvelope` pins, NOT `USER_MANIFEST_VERSION` — the sealed
- * body inside carries its own, and conflating them would misread a body bump as
- * an unreadable envelope.
+ * bump without this build knowing about it. `SELF_SEALED_ENVELOPE_LATEST` is the
+ * ENVELOPE format version, NOT `USER_MANIFEST_VERSION` — the sealed body inside
+ * carries its own, and conflating them would misread a body bump as an unreadable
+ * envelope.
  */
 export function looksLikeNewerSelfSealedEnvelope(x: unknown): boolean {
   if (typeof x !== "object" || x === null) return false;
   const o = x as Record<string, unknown>;
   return typeof o.nonce === "string" && typeof o.ct === "string" &&
-    typeof o.v === "number" && o.v > 1;
+    typeof o.v === "number" && o.v > SELF_SEALED_ENVELOPE_LATEST;
 }
+
+/** The newest envelope format this build reads, and the only one it writes. */
+export const SELF_SEALED_ENVELOPE_LATEST = 2;
 
 /** Narrow an unknown feed payload to a `SelfSealedEnvelope`. */
 export function isSelfSealedEnvelope(x: unknown): x is SelfSealedEnvelope {
   return (
     typeof x === "object" &&
     x !== null &&
-    (x as SelfSealedEnvelope).v === 1 &&
+    ((x as SelfSealedEnvelope).v === 1 || (x as SelfSealedEnvelope).v === 2) &&
     typeof (x as SelfSealedEnvelope).nonce === "string" &&
     typeof (x as SelfSealedEnvelope).ct === "string"
   );
