@@ -19,11 +19,11 @@ import { upsertFeedEntry, trashFeedEntryOnManifest } from "./inventory.js";
 /** Log (upsert) an active client-owned feed. Silent no-op without a feed signer. */
 export async function logFeedToManifest(entry: Omit<ManifestFeedEntry, "updatedAt">): Promise<void> {
   try {
-    const signer = await auth.getContentFeedSignerIfPresent();
+    const signer = await auth.getManifestSignerIfPresent();
     const parent = auth.parent?.toLowerCase();
     if (!signer || !parent) return;
     await upsertFeedEntry({
-      signer: { privKey: signer.privKey, address: signer.address },
+      signer,
       parentAddress: parent,
       entry: { ...entry, updatedAt: Date.now() },
     });
@@ -35,11 +35,11 @@ export async function logFeedToManifest(entry: Omit<ManifestFeedEntry, "updatedA
 /** Move a feed's manifest entry to trash (deletion-by-omission bookkeeping). */
 export async function trashFeedOnManifest(kind: ManifestFeedKind, topic: string): Promise<void> {
   try {
-    const signer = await auth.getContentFeedSignerIfPresent();
+    const signer = await auth.getManifestSignerIfPresent();
     const parent = auth.parent?.toLowerCase();
     if (!signer || !parent) return;
     await trashFeedEntryOnManifest({
-      signer: { privKey: signer.privKey, address: signer.address },
+      signer,
       parentAddress: parent,
       kind,
       topic,

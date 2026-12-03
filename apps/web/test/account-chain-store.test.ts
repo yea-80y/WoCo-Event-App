@@ -46,7 +46,12 @@ test("the signer is committed only on an \"ok\" verdict, and any failure is shor
   assert.match(load, /catch \(e\) \{[\s\S]*h\.setVerdict\("unknown"\);/);
   // The module failing to load is a failure too.
   assert.match(body("async function _loadAccountChain"), /catch \(e\) \{[\s\S]*_keysVerdict = "unknown";/);
-  assert.match(body("function _commitSigner"), /deriveFeedSignerKey\(currentSecretOf\(u\.seed, u\.chain\)\)/);
+  assert.match(body("function _commitSigner"), /_contentKeysOf\(currentSecretOf\(u\.seed, u\.chain\)\)/);
+  // The feed signer and the manifest key always come from the one secret, together.
+  assert.match(
+    body("function _contentKeysOf"),
+    /return \{ signer: deriveFeedSignerKey\(secretHex\), manifestKey: deriveManifestSealKey\(secretHex\) \};/,
+  );
 });
 
 test("an unreadable chain is unknown, never ok; a lagging \"none\" keeps the ring held", () => {
@@ -60,10 +65,13 @@ test("signing and sealing demand the confirmed generation; silent paths sign not
   const inner = body("async function _getContentFeedSignerInner");
   const req = inner.indexOf("await _requireCurrentKeys(");
   assert.ok(req > 0 && req < inner.indexOf("deriveFeedSignerKey("), "require before derive");
-  for (const sig of ["async function _feedSignerIfPresent", "async function _getContentFeedSignerAddress"]) {
+  for (const [sig, derive] of [
+    ["async function _contentKeysIfPresent", "_contentKeysOf("],
+    ["async function _getContentFeedSignerAddress", "deriveFeedSignerKey("],
+  ] as const) {
     const b = body(sig);
     const gate = b.indexOf("if (!(await _currentKeysConfirmed())) return null;");
-    assert.ok(gate > 0 && gate < b.indexOf("deriveFeedSignerKey("), `${sig}: gate before derive`);
+    assert.ok(gate > 0 && gate < b.indexOf(derive), `${sig}: gate before derive`);
   }
   // Sealing prompts the catch-up only for a caller that may ask; the audience sync seals in the
   // background (`silent`) and gets a refusal instead, never a sheet.
@@ -99,8 +107,10 @@ test("a device behind catches up only with the passkey, and enrols itself only o
 });
 
 test("a cached signer signs only for the ring it was committed under", () => {
-  const b = body("async function _feedSignerIfPresent");
+  const b = body("async function _contentKeysIfPresent");
   assert.match(b, /if \(anchor === "error" \|\| \(anchor !== null && anchor !== cached\.ringRef\)\) return null;/);
+  // ... and the manifest key it holds goes out only past that same check.
+  assert.ok(b.indexOf("anchor !== cached.ringRef") < b.indexOf("return { signer: cached.signer, manifestKey: cached.manifestKey };"));
 });
 
 test("a seed restored without the chain's window copy - while a locked chain exists - is relocked", () => {

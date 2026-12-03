@@ -26,6 +26,7 @@
  *     mechanics and the two limits it cannot fix.
  */
 
+import type { ManifestSigner } from "../manifest/inventory.js";
 import type { BuiltKernel } from "./kernel-account.js";
 import type { RecoveryRouteState } from "./kernel-account.js";
 import type { GuardianSetRead, RouteHookKind } from "./guardian-hook.js";
@@ -185,13 +186,13 @@ export async function removeAllAccountBackups(args: {
   /** The account's Kernel address (also the manifest's parent address). */
   kernelAddress: string;
   /**
-   * Content-feed signer that owns + seals the manifest, or null if it could not be
-   * obtained. NULL MEANS UNAVAILABLE, NOT ABSENT: for the only kinds that reach here
-   * (passkey / web3auth) `_getContentFeedSigner` returns a signer or THROWS — it
-   * never resolves null — so a null arriving here is a swallowed failure, and both
-   * bookkeeping flags must report that nothing was done.
+   * The keys that own + seal the manifest, or null if they could not be obtained.
+   * NULL MEANS UNAVAILABLE, NOT ABSENT: for the only kinds that reach here (passkey /
+   * web3auth) `_getContentFeedSigner` returns a signer or THROWS, and with the seed
+   * then here the manifest signer derives — so a null arriving here is a swallowed
+   * failure, and both bookkeeping flags must report that nothing was done.
    */
-  feedSigner: { privKey: string; address: string } | null;
+  manifestSigner: ManifestSigner | null;
   /**
    * Was the user being shown "you are protected" when they asked for this? If so,
    * a chain that reads back as undeployed is a CONTRADICTION, not a quiet success —
@@ -226,11 +227,11 @@ export async function removeAllAccountBackups(args: {
   // escrow restore never ran, i.e. exactly the user pressing this button after an
   // incident. Claiming a clean sweep at them is the failure this flag exists to stop.
   let manifestCleared = false;
-  if (args.feedSigner) {
+  if (args.manifestSigner) {
     try {
       const { retireBackupInventory } = await import("../manifest/inventory.js");
       const result = await retireBackupInventory({
-        signer: { privKey: args.feedSigner.privKey, address: args.feedSigner.address },
+        signer: args.manifestSigner,
         parentAddress: args.kernelAddress,
       });
       // "unavailable" means we could not read the manifest, so we deliberately did
@@ -277,7 +278,7 @@ export async function revokeAccountBackup(args: {
   kernel: BuiltKernel;
   kernelAddress: string;
   guardianAddress: string;
-  feedSigner: { privKey: string; address: string } | null;
+  manifestSigner: ManifestSigner | null;
 }): Promise<RevokeBackupOutcome> {
   const { revokeGuardianOnChain } = await import("./kernel-account.js");
   const chain = await revokeGuardianOnChain(args.kernel, args.guardianAddress);
@@ -285,11 +286,11 @@ export async function revokeAccountBackup(args: {
   // FALSE without a signer, for the reason `removeAllAccountBackups` spells out: a
   // null signer is a swallowed failure, not "no manifest".
   let manifestMarked = false;
-  if (args.feedSigner) {
+  if (args.manifestSigner) {
     try {
       const { retireOneBackup } = await import("../manifest/inventory.js");
       const result = await retireOneBackup({
-        signer: { privKey: args.feedSigner.privKey, address: args.feedSigner.address },
+        signer: args.manifestSigner,
         parentAddress: args.kernelAddress,
         guardianAddress: args.guardianAddress,
       });

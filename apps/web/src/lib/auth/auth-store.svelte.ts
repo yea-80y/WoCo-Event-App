@@ -4,6 +4,7 @@ import {
   StorageKeys,
   type SessionDelegation,
   deriveFeedSignerKey,
+  deriveManifestSealKey,
   FEATURES,
   KERNEL_CHAIN_ID,
   DEVICE_GRANT_DOMAIN,
@@ -181,7 +182,14 @@ let _removalDone = $state<import("../keyring/account-keys.js").RemovalDone | nul
 // The content-feed signer a passkey account posts with while its seed is locked
 // (#746), memoised from its cached copy. Survives a relock - that is the point - but
 // never an account switch, a heal or a sign-out.
-let _feedSignerCache: { seedAddress: string; parent: string; signer: ContentFeedSigner; ringRef: string | null } | null = null;
+// With it, the manifest key of the same secret (null: a copy from before manifest v2).
+let _feedSignerCache: {
+  seedAddress: string;
+  parent: string;
+  signer: ContentFeedSigner;
+  manifestKey: string | null;
+  ringRef: string | null;
+} | null = null;
 // Closes the unlock window on time in an open tab; `_expireUnlockIfDue` at every
 // entry point covers a timer the browser throttled.
 let _unlockTimer: ReturnType<typeof setTimeout> | null = null;
@@ -494,15 +502,15 @@ async function _loadAccountChain(seedAddr: string, parent: string, gen: number, 
 function _commitSigner(): void {
   const u = _unlocked;
   if (!u) return;
-  const signer = deriveFeedSignerKey(currentSecretOf(u.seed, u.chain));
+  const { signer, manifestKey } = _contentKeysOf(currentSecretOf(u.seed, u.chain));
   _feedSignerAddressMemo = { parent: u.parent, address: signer.address };
-  _feedSignerCache = { seedAddress: u.seedAddress, parent: u.parent, signer, ringRef: u.chain?.ringRef ?? null };
+  _feedSignerCache = { seedAddress: u.seedAddress, parent: u.parent, signer, manifestKey, ringRef: u.chain?.ringRef ?? null };
   const gen = _lockGen;
   const current = () => gen === _lockGen;
   void _writePublicRecord(u, signer.address, current).catch((e) =>
     console.warn("[auth] could not record the public keys (non-fatal):", e),
   );
-  void storeFeedSignerCache(u.seedAddress, u.parent, signer, current, u.chain?.ringRef ?? null).catch((e) =>
+  void storeFeedSignerCache(u.seedAddress, u.parent, { ...signer, manifestKey }, current, u.chain?.ringRef ?? null).catch((e) =>
     console.warn("[auth] could not keep the feed signer (non-fatal):", e),
   );
   // The account's keys are confirmed current here: its receipts can be collected.
@@ -791,38 +799,52 @@ async function _getContentFeedSignerInner(
   return signer;
 }
 
+/** The feed signer and the manifest key of one account secret: always derived together. */
+function _contentKeysOf(secretHex: string): { signer: ContentFeedSigner; manifestKey: string } {
+  return { signer: deriveFeedSignerKey(secretHex), manifestKey: deriveManifestSealKey(secretHex) };
+}
+
 /**
- * The content-feed signer WITHOUT asking anyone: derived from a seed already here,
- * else - a passkey account whose seed is locked (#746) - its cached copy, read for
- * exactly this account. Null = this device has neither.
+ * The content-feed signer and manifest key WITHOUT asking anyone: derived from a seed
+ * already here, else - a passkey account whose seed is locked (#746) - their cached
+ * copy, read for exactly this account. Null = this device has neither. `manifestKey`
+ * is null only for a cached copy from before manifest v2.
  */
-async function _feedSignerIfPresent(): Promise<ContentFeedSigner | null> {
+async function _contentKeysIfPresent(): Promise<{ signer: ContentFeedSigner; manifestKey: string | null } | null> {
   const seed = await _seedIfPresent();
   if (seed) {
     if (!(await _currentKeysConfirmed())) return null;
-    return deriveFeedSignerKey(_currentSecretFor(seed));
+    return _contentKeysOf(_currentSecretFor(seed));
   }
   if (_kind !== "passkey" || !_parent) return null;
   const seedAddr = _getSeedAddress()?.toLowerCase();
   const parent = _parent.toLowerCase();
   if (!seedAddr) return null;
-  let cached: { signer: ContentFeedSigner; ringRef: string | null } | null =
+  let cached: { signer: ContentFeedSigner; manifestKey: string | null; ringRef: string | null } | null =
     _feedSignerCache?.seedAddress === seedAddr && _feedSignerCache.parent === parent
-      ? { signer: _feedSignerCache.signer, ringRef: _feedSignerCache.ringRef }
+      ? { signer: _feedSignerCache.signer, manifestKey: _feedSignerCache.manifestKey, ringRef: _feedSignerCache.ringRef }
       : null;
   if (!cached) {
     const read = await readFeedSignerCache(seedAddr, parent);
     // The account may have changed while the device key was busy.
     if (!read || _kind !== "passkey" || _parent?.toLowerCase() !== parent) return null;
     if (_getSeedAddress()?.toLowerCase() !== seedAddr) return null;
-    cached = { signer: { privKey: read.privKey, address: read.address } as ContentFeedSigner, ringRef: read.ringRef };
+    cached = {
+      signer: { privKey: read.privKey, address: read.address } as ContentFeedSigner,
+      manifestKey: read.manifestKey,
+      ringRef: read.ringRef,
+    };
     _feedSignerCache = { seedAddress: seedAddr, parent, ...cached };
   }
   // A cached signer is good only for the ring it was committed under (#186): if the
   // account's keys moved on since, it signs nothing until the next unlock takes them.
   const anchor = await _readAnchor(parent);
   if (anchor === "error" || (anchor !== null && anchor !== cached.ringRef)) return null;
-  return cached.signer;
+  return { signer: cached.signer, manifestKey: cached.manifestKey };
+}
+
+async function _feedSignerIfPresent(): Promise<ContentFeedSigner | null> {
+  return (await _contentKeysIfPresent())?.signer ?? null;
 }
 
 /**
@@ -1040,13 +1062,15 @@ async function _getBackupHistory(): Promise<BackupInventoryRead> {
 
 /**
  * The prompt-free manifest signer, or null when this device has none (a fresh
- * device before the seed lands, or a recovered one whose escrow restore never
- * ran). Shared by the panel read and the #190 repair path so neither can reach
- * the manifest with different key material than the other.
+ * device before the seed lands, a recovered one whose escrow restore never ran, or
+ * a cached signer from before manifest v2, until the next unlock). Shared by every
+ * manifest read and write so none can reach the manifest with different key
+ * material than another.
  */
-async function _manifestSigner(): Promise<{ privKey: string; address: string } | null> {
-  const signer = await _feedSignerIfPresent();
-  return signer ? { privKey: signer.privKey, address: signer.address } : null;
+async function _manifestSigner(): Promise<import("../manifest/inventory.js").ManifestSigner | null> {
+  const keys = await _contentKeysIfPresent();
+  if (!keys?.manifestKey) return null;
+  return { privKey: keys.signer.privKey, address: keys.signer.address, sealKey: keys.manifestKey };
 }
 
 async function _readBackupInventoryUncached(parent: string): Promise<import("../manifest/backup-inventory.js").BackupHistoryRead> {
@@ -1055,12 +1079,11 @@ async function _readBackupInventoryUncached(parent: string): Promise<import("../
   // read, and "couldn't read" is not "no backups".
   const signer = await _manifestSigner();
   if (!signer) return { status: "unavailable", reason: "no feed signer on this device" };
-  const { privKey, address } = signer;
   try {
     // Read the FULL history — the memo backs both the live-backups view and the
     // retired-guardian warning, and one read serves both.
     const { readBackupHistoryResult } = await import("../manifest/backup-inventory.js");
-    return await readBackupHistoryResult({ signer: { privKey, address }, parentAddress: parent });
+    return await readBackupHistoryResult({ signer, parentAddress: parent });
   } catch (e) {
     return { status: "unavailable", reason: String(e) };
   }
@@ -4309,7 +4332,8 @@ async function setupAccountRecovery(
   // Still needed BELOW (the backup-inventory manifest is signed and sealed with
   // it), and cheap now: the seed above is already established, so this derives
   // rather than prompts.
-  const feedSigner = await _getContentFeedSigner();
+  await _getContentFeedSigner();
+  const manifestSigner = await _manifestSigner();
 
   // ONE guardian master (a wallet's signature, or a passkey's PRF output) derives
   // BOTH the HPKE escrow key and the SOC signer that OWNS the guardian recovery SOC
@@ -4412,7 +4436,7 @@ async function setupAccountRecovery(
     ({ txHash } = await addGuardianOnChain(_kernel, guardianAddress, { expectedGuardiansAfter }));
   } else {
     ({ txHash } = await setupRecovery(_kernel, guardianAddress, { expectedGuardiansAfter }));
-    if (plan.replacesLegacy && feedSigner) {
+    if (plan.replacesLegacy && manifestSigner) {
       // The ZeroDev hook's guardians are unreachable from now on (the route no
       // longer consults it). Retire their manifest rows so the panel stops listing
       // backups that can no longer restore this account; the new one is upserted
@@ -4420,7 +4444,7 @@ async function setupAccountRecovery(
       try {
         const { retireBackupInventory } = await import("../manifest/inventory.js");
         await retireBackupInventory({
-          signer: { privKey: feedSigner.privKey, address: feedSigner.address },
+          signer: manifestSigner,
           parentAddress: kernelAddress,
         });
       } catch (err) {
@@ -4477,11 +4501,11 @@ async function setupAccountRecovery(
   // escrow + on-chain install already succeeded; a manifest write failing must not
   // undo a completed protect. Skipped when the feed signer is unavailable (nothing
   // to own/seal the manifest with).
-  if (feedSigner) {
+  if (manifestSigner) {
     try {
       const { upsertBackupEntry } = await import("../manifest/inventory.js");
       await upsertBackupEntry({
-        signer: { privKey: feedSigner.privKey, address: feedSigner.address },
+        signer: manifestSigner,
         parentAddress: kernelAddress,
         entry: {
           method: backup.meta?.method ?? "wallet",
@@ -4526,13 +4550,13 @@ async function removeAccountBackups(
   // with no stored seed it falls through to establishing one (a biometric prompt).
   // Letting either reach the caller would block the on-chain revoke entirely — for
   // exactly the user most likely to need it — over a cosmetic manifest update.
-  const feedSigner = await _getContentFeedSigner().catch(() => null);
+  const manifestSigner = await _getContentFeedSigner().then(() => _manifestSigner()).catch(() => null);
 
   const { removeAllAccountBackups } = await import("./backup-management.js");
   const outcome = await removeAllAccountBackups({
     kernel: _kernel,
     kernelAddress: _kernel.address,
-    feedSigner,
+    manifestSigner,
     expectInstalled: opts.expectInstalled,
   });
   _backupInv.drop(); // the panel must not keep listing revoked backups
@@ -4555,13 +4579,13 @@ async function revokeAccountBackup(
   if (!_kernel) throw new Error("Account unavailable — please sign in again");
   // Best-effort, same reasoning as removeAccountBackups: never let a manifest
   // signer failure block the on-chain revoke.
-  const feedSigner = await _getContentFeedSigner().catch(() => null);
+  const manifestSigner = await _getContentFeedSigner().then(() => _manifestSigner()).catch(() => null);
   const { revokeAccountBackup: revoke } = await import("./backup-management.js");
   const outcome = await revoke({
     kernel: _kernel,
     kernelAddress: _kernel.address,
     guardianAddress,
-    feedSigner,
+    manifestSigner,
   });
   _backupInv.drop(); // the panel must not keep listing the revoked backup as live
   return outcome;
@@ -5731,6 +5755,8 @@ export const auth = {
   // The SIGNER, for a write made on the user's behalf at a moment they did not
   // ask to sign anything. Never prompts; null until this device holds the seed.
   getContentFeedSignerIfPresent: () => _getContentFeedSignerIfPresent(),
+  // The same, with the manifest key of the same secret: for manifest bookkeeping. Never prompts.
+  getManifestSignerIfPresent: () => _manifestSigner(),
   // Configured recovery backups from the encrypted-to-self manifest — prompt-free
   // read for the "Protect your account" panel (Increment 3a).
   getBackupInventory: () => getBackupInventory(),
