@@ -167,11 +167,19 @@ test("refusal kinds: a dry balance, a rate limit, a simulation refusal", async (
     ["policy refusal", () => rpcErr(-32602, "Sponsorship policy is not active"), "http"],
     ["internal error", () => rpcErr(-32603, "Internal error"), "http"],
     ["an AA lookalike inside a word", () => rpcErr(-32603, "BAA250 unknown"), "http"],
+    // Measured against Pimlico on Base 12-03 (Phase 5 gate 4a, free calls, nothing sent):
+    ["MEASURED: unknown sponsorship policy", () => rpcErr(-32602, "sponsorshipPolicy not found"), "http"],
+    ["MEASURED: no-code sender", () => rpcErr(-32500, "UserOperation reverted during simulation with reason: AA20 account not deployed"), "rejected"],
   ];
   for (const [what, answer, kind] of kinds) {
     const p = new PimlicoBundler(KEY, POLICY, { doFetch: fakeFetch(chainThen(answer)) });
     await assert.rejects(p.sponsor(OP), (e: unknown) => e instanceof BundlerError && e.kind === kind, what);
   }
+});
+
+test("MEASURED 12-03: a wrong key is HTTP 401 at the chain check - an outage ('http'), counted toward the alarm", async () => {
+  const p = new PimlicoBundler(KEY, POLICY, { doFetch: fakeFetch(() => new Response("", { status: 401 })) });
+  await assert.rejects(p.sponsor(OP), (e: unknown) => e instanceof BundlerError && e.kind === "http" && e.code === 401);
 });
 
 test("finding 8: the JSON-RPC code (or HTTP status) travels with the refusal, scrubbed of the key", async () => {
