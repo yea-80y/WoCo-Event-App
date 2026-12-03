@@ -69,6 +69,27 @@ function opFromRpc(o: Record<string, string>): { op: SafeOperation; signature: s
   return { op, signature: o.signature! };
 }
 
+/** Every call the fake did not expect (a wrong selector, argument or override): a test fails on any. */
+export const UNEXPECTED: string[] = [];
+
+/** `aggregate3((address,bool,bytes)[])` calldata, decoded: each call's target and data. */
+function decodeAggregate3Calls(data: string): { target: string; data: string }[] {
+  const h = data.slice(10);
+  const at = (byte: number) => Number(BigInt(`0x${h.slice(byte * 2, byte * 2 + 64)}`));
+  const arr = at(0);
+  const n = at(arr);
+  const base = arr + 32;
+  const calls: { target: string; data: string }[] = [];
+  for (let i = 0; i < n; i++) {
+    const tuple = base + at(base + 32 * i);
+    const target = `0x${h.slice(tuple * 2 + 24, tuple * 2 + 64)}`;
+    const bytesAt = tuple + at(tuple + 64);
+    const len = at(bytesAt);
+    calls.push({ target, data: `0x${h.slice((bytesAt + 32) * 2, (bytesAt + 32 + len) * 2)}` });
+  }
+  return calls;
+}
+
 function aggregate3Answer(words: bigint[]): string {
   const tuples = words.map((v) => w(1) + w(0x40) + w(32) + w(v));
   const offsets = words.map((_, i) => w(32 * words.length + i * 128));
@@ -85,6 +106,12 @@ export class SelfPayWorld {
   logsDown = false;
   /** Shift the funds read's block (a lagging replica). */
   fundsBlockShift = 0;
+  /** Seconds each `eth_getLogs` answer takes, on the one clock (a slow log endpoint). */
+  logsDelaySecs = 0;
+  /** The largest answer the client's RPC gave, in bytes. */
+  maxRpcAnswerBytes = 0;
+  /** Methods the client's RPC fails (503). */
+  readonly rpcDown = new Set<string>();
 
   constructor(readonly chain: FakeSafeChain) {
     this.bundlers.set(B1, fakeBundler());
@@ -108,24 +135,48 @@ export class SelfPayWorld {
     const url = String(input);
     this.fetched.push(url);
     const body = JSON.parse(String(init?.body)) as { id: number; method: string; params: unknown[] };
-    const answer = (result: unknown) => new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, result }), { status: 200 });
+    const answer = (result: unknown) => {
+      const text = JSON.stringify({ jsonrpc: "2.0", id: body.id, result });
+      if (url === RPC_URL) this.maxRpcAnswerBytes = Math.max(this.maxRpcAnswerBytes, text.length);
+      return new Response(text, { status: 200 });
+    };
     const error = (code: number, message: string) => new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code, message } }), { status: 200 });
     const c = this.chain;
     if (url === RPC_URL) {
       this.rpcCalls.push(body.method);
+      if (this.rpcDown.has(body.method)) return new Response("unavailable", { status: 503 });
       switch (body.method) {
-        case "eth_getBlockByNumber":
-          return answer({ number: q(c.sim.block), timestamp: q(c.sim.timestamp), baseFeePerGas: q(c.baseFee) });
+        case "eth_feeHistory": {
+          if (JSON.stringify(body.params) !== JSON.stringify(["0x1", "latest", []])) UNEXPECTED.push(`eth_feeHistory ${JSON.stringify(body.params)}`);
+          return answer({ oldestBlock: q(c.sim.block), baseFeePerGas: [q(c.baseFee), q(c.baseFee)], gasUsedRatio: [0.5] });
+        }
         case "eth_maxPriorityFeePerGas":
           return this.rpcTip === null ? error(-32601, "method not found") : answer(q(this.rpcTip));
         case "eth_call": {
-          const to = String((body.params[0] as { to: string }).to).toLowerCase();
-          if (to === MULTICALL3_ADDRESS) return answer(aggregate3Answer([BigInt(c.sim.block + this.fundsBlockShift), c.balanceWei, c.depositWei]));
-          if (to === EP) return answer(`0x${w(c.sim.nonce)}`);
-          return error(-32000, "execution reverted");
+          const call = body.params[0] as { to: string; data: string };
+          if (String(call.to).toLowerCase() !== MULTICALL3_ADDRESS || !call.data.startsWith("0x82ad56cb") || body.params[1] !== "latest") {
+            UNEXPECTED.push(`eth_call ${call.to} ${String(call.data).slice(0, 10)}`);
+            return error(-32000, "execution reverted");
+          }
+          const calls = decodeAggregate3Calls(call.data);
+          const funds = calls.some((x) => x.data.startsWith("0x4d2301cc"));
+          const acct = w(BigInt(c.account));
+          const words = calls.map(({ target, data }) => {
+            const t = target.toLowerCase();
+            const d = data.toLowerCase();
+            if (t === MULTICALL3_ADDRESS && d === "0x42cbb15c") return BigInt(c.sim.block + (funds ? this.fundsBlockShift : 0));
+            if (t === MULTICALL3_ADDRESS && d === "0x0f28c97d") return BigInt(c.sim.timestamp);
+            if (t === MULTICALL3_ADDRESS && d === `0x4d2301cc${acct}`) return c.balanceWei;
+            if (t === EP && d === `0x70a08231${acct}`) return c.depositWei;
+            if (t === EP && d === `0x35567e1a${acct}${w(0)}`) return c.sim.nonce;
+            UNEXPECTED.push(`multicall ${t} ${d.slice(0, 10)}`);
+            return 0n;
+          });
+          return answer(aggregate3Answer(words));
         }
         case "eth_getLogs": {
           if (this.logsDown) return new Response("rate limited", { status: 429 });
+          if (this.logsDelaySecs) c.advance(this.logsDelaySecs, 0);
           const f = body.params[0] as { topics: string[]; fromBlock: string; toBlock: string };
           const from = Number(f.fromBlock);
           const to = Number(f.toBlock);
@@ -157,6 +208,11 @@ export class SelfPayWorld {
         if (b.estimate === "refuse") return error(-32500, `AA23 reverted - send ETH to 0xbad at ${url}`);
         const o = body.params[0] as Record<string, string>;
         const overridden = body.params[2] !== undefined;
+        const ov = body.params[2] as Record<string, { balance?: string }> | undefined;
+        const keys = ov ? Object.keys(ov) : [];
+        if (!ov || keys.length !== 1 || keys[0] !== o.sender!.toLowerCase() || keys[0] !== c.account.toLowerCase() || !/^0x[0-9a-f]+$/.test(ov[keys[0]!]!.balance ?? "")) {
+          UNEXPECTED.push(`estimate override ${JSON.stringify(ov)}`);
+        }
         if (!overridden && c.balanceWei === 0n && c.depositWei === 0n) return error(-32500, "AA21 didn't pay prefund");
         const e = b.estimate;
         return answer({ preVerificationGas: q(e.pvg), verificationGasLimit: q(o.factory ? e.vglFirst : e.vgl), callGasLimit: q(e.cgl), ...(e.extra ?? {}) });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSelfPaidOp, SELF_PAY_CEILINGS, selfPayFromBalance, SelfPayRefused } from "../../src/safe/selfpay.js";
+import { accountPays, checkSelfPaidOp, SELF_PAY_CEILINGS, selfPayFromBalance, SelfPayRefused } from "../../src/safe/selfpay.js";
 import { SAFE_MAX_OP_COST_WEI, safeOpMaxCost } from "../../src/safe/sponsorship.js";
 import { SAFE_OP_STUB_OWNER_SIGNATURE, safeOpStubSignature } from "../../src/safe/safe-op.js";
 
@@ -74,6 +74,17 @@ test("the cap: at it passes, one wei over is 'cost'", () => {
   const atCap = SAFE_MAX_OP_COST_WEI / (C.verificationGasFirstOp + C.callGas + C.preVerificationGas);
   assert.ok(checkSelfPaidOp({ ...big, maxFeePerGas: atCap, maxPriorityFeePerGas: atCap / 3n }) <= SAFE_MAX_OP_COST_WEI);
   assert.throws(() => checkSelfPaidOp({ ...big, maxFeePerGas: atCap + 1n, maxPriorityFeePerGas: atCap / 3n }), (e: unknown) => (e as SelfPayRefused).reason === "cost");
+});
+
+test("who pays, from the bytes: the account for \"0x\", a zero paymaster, a short or malformed form; a named paymaster not", () => {
+  const limits = "0".repeat(31) + "1" + "0".repeat(31) + "1";
+  const named = `0x${"77".repeat(20)}${limits}`;
+  for (const pad of ["0x", "0X", `0x${"0".repeat(40)}${limits}`, `0x${"0".repeat(40)}${limits}abcd`, `0x${"0".repeat(40)}`, "0x1234", `${named.slice(0, -2)}`, `0x${"zz".repeat(52)}`, undefined, 7]) {
+    assert.equal(accountPays(pad), true, String(pad));
+  }
+  for (const pad of [named, named.toUpperCase().replace("0X", "0x"), `${named}00ff`, `0x${"0".repeat(39)}1${limits}`]) {
+    assert.equal(accountPays(pad), false, pad);
+  }
 });
 
 test("from the balance: the prefund less the deposit, never below 0", () => {

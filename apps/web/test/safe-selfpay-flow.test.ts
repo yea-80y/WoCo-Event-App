@@ -3,7 +3,7 @@
  * over a fake Base RPC + bundlers (fake-selfpay-world.ts) and the in-memory chain, which charges as
  * EntryPoint v0.7 does. The same money rules on the real contracts: test-fork/safe-selfpay.fork.test.ts.
  */
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { safeOpMaxCost } from "@woco/shared/safe/sponsorship";
@@ -24,7 +24,9 @@ import {
 } from "../src/lib/auth/safe-account.js";
 import { SELF_PAY_FEES_HIGH, SELF_PAY_SLOW, SELF_PAY_UNREACHABLE, selfPayShortMessage } from "../src/lib/auth/safe-selfpay-copy.js";
 import { FakeSafeChain, PINS } from "./fake-safe-chain.js";
-import { B1, B2, RPC_URL, SelfPayWorld } from "./fake-selfpay-world.js";
+import { B1, B2, RPC_URL, SelfPayWorld, UNEXPECTED } from "./fake-selfpay-world.js";
+
+afterEach(() => assert.deepEqual(UNEXPECTED.splice(0), [], "the fake was asked something no real RPC or bundler call looks like"));
 
 const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
@@ -379,5 +381,116 @@ test("a self-pay transport needs the funds read and the ask; the signer refuses 
     await assert.rejects(prepareSafeOp(env, c.account, signer, ADD), SafeOpRefusedError);
     assert.equal(env.asks.length, 0);
     assert.equal(signer.signs, 0);
+  }
+  // An env cap ABOVE the default cannot loosen anything: refused before the ask, as the signer would.
+  {
+    const { c, world } = fresh({ balance: 10n ** 18n });
+    c.baseFee = 1_000_000_000n;
+    const signer = counted(c);
+    const env = world.env({ maxOpCostWei: 10n ** 18n });
+    await assert.rejects(prepareSafeOp(env, c.account, signer, ADD), { message: SELF_PAY_FEES_HIGH });
+    assert.equal(env.asks.length, 0);
+    assert.equal(signer.signs, 0);
+  }
+});
+
+test("the signer: address zero as paymaster is the account paying (EntryPoint v0.7), so it is bounded - and refused", async () => {
+  const { c, world } = fresh({ balance: 10n ** 15n });
+  const p = await prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD));
+  const s = appOwnerSigner(K1, c.account, PINS, () => c.sim.timestamp);
+  const u128 = (n: bigint) => n.toString(16).padStart(32, "0");
+  const zeroPm = `0x${"0".repeat(40)}${u128(10n ** 9n)}${u128(10n ** 9n)}`;
+  await assert.rejects(s.signSafeOp({ ...p.op, paymasterAndData: zeroPm, maxPriorityFeePerGas: 10n ** 12n, maxFeePerGas: 10n ** 12n }), SafeOpRefusedError, "huge numbers under a zero paymaster");
+  await assert.rejects(s.signSafeOp({ ...p.op, paymasterAndData: zeroPm.toUpperCase().replace("0X", "0x") }), SafeOpRefusedError, "within the bounds too: only \"0x\" is a self-paid op");
+  await assert.rejects(s.signSafeOp({ ...p.op, paymasterAndData: `0x${"0".repeat(40)}` }), SafeOpRefusedError, "short of the two limits");
+  await assert.rejects(s.signSafeOp({ ...p.op, paymasterAndData: "0x1234" }), SafeOpRefusedError, "a short form");
+});
+
+test("the plan itself outlived the ask's time: refused BEFORE the question, never asked", async () => {
+  const { c, world } = fresh({ balance: 10n ** 15n });
+  const s = counted(c);
+  const env = world.env();
+  const read = env.readState;
+  let first = true;
+  env.readState = async (a) => {
+    const state = await read(a);
+    if (first) c.advance(121, 0);
+    first = false;
+    return state;
+  };
+  await assert.rejects(prepareSafeOp(env, c.account, s, ADD), { message: SELF_PAY_SLOW });
+  assert.equal(env.asks.length, 0);
+  assert.equal(s.signs, 0);
+});
+
+test("chain reads stay small: never a whole block; every answer of the client's RPC under 4 KB; a failed fee read is a READ failure", async () => {
+  {
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    const r = await (await prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD))).send();
+    assert.ok(r.state.owners.includes(A2.toLowerCase()));
+    assert.equal(sends(world, B2).length, 1, "the hand-over ran, so the receipt loop polled");
+    assert.ok(!world.rpcCalls.includes("eth_getBlockByNumber"));
+    assert.ok(world.maxRpcAnswerBytes > 0 && world.maxRpcAnswerBytes < 4096, `largest answer ${world.maxRpcAnswerBytes} bytes`);
+  }
+  {
+    const { c, world } = fresh({ balance: 10n ** 15n });
+    world.rpcDown.add("eth_feeHistory");
+    const err = await prepareSafeOp(world.env(), c.account, counted(c), ADD).then(() => assert.fail(), (e: unknown) => e);
+    assert.ok(err instanceof SafeReadError, "the client's own read, not 'couldn't reach a service'");
+  }
+});
+
+test("hand-over: never within 20 s of the op's end by the chain's time NOW - a slow log read counts", async () => {
+  for (const [delay, handed] of [[4, true], [5, false], [7, false]] as const) {
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    const env = world.env({}, undefined, { hedgeAfterMs: 0 });
+    const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+    const t = env.transport;
+    await t.send(p.op, p.signature);
+    c.advance(p.op.validUntil - 25 - c.sim.timestamp, 1);
+    world.logsDelaySecs = delay;
+    assert.equal(await t.receipt(p.userOpHash, 0, p.state.block), null);
+    assert.equal(sends(world, B2).length, handed ? 1 : 0, `the head read ${25} s before the end, a ${delay} s log read`);
+  }
+});
+
+test("receipt scan: across several chunks; and a hard stop 2,000 blocks past the plan block", async () => {
+  const event = (p: PreparedSafeOp, c: FakeSafeChain, block: number) => ({
+    hash: p.userOpHash.toLowerCase(),
+    sender: c.account,
+    paymaster: `0x${"0".repeat(40)}`,
+    nonce: p.op.nonce,
+    success: true,
+    actualGasCost: 9n,
+    block,
+  });
+  const logCalls = (w: SelfPayWorld) => w.rpcCalls.filter((m) => m === "eth_getLogs").length;
+  {
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    const env = world.env({}, undefined, { logChunk: 3 });
+    const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+    await env.transport.send(p.op, p.signature);
+    const s = p.state.block;
+    c.advance(20, 10);
+    c.events.push(event(p, c, s + 8));
+    const before = logCalls(world);
+    assert.deepEqual(await env.transport.receipt(p.userOpHash, 0, s), { success: true, block: s + 8, actualGasCost: 9n });
+    assert.equal(logCalls(world) - before, 3, "blocks +1..+3, +4..+6, +7..+9");
+  }
+  {
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    const env = world.env();
+    const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+    await env.transport.send(p.op, p.signature);
+    const s = p.state.block;
+    c.advance(20, 2_500);
+    c.events.push(event(p, c, s + 2_001));
+    const before = logCalls(world);
+    assert.equal(await env.transport.receipt(p.userOpHash, 600_000, s), null, "not looked for past 2,000 blocks, however long the wait");
+    assert.equal(logCalls(world) - before, 40);
   }
 });

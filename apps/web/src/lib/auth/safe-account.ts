@@ -66,7 +66,7 @@ import {
   safeOpMaxCost,
   SafeSponsorshipRefused,
 } from "@woco/shared/safe/sponsorship";
-import { checkSelfPaidOp, selfPayFromBalance, SelfPayRefused } from "@woco/shared/safe/selfpay";
+import { accountPays, checkSelfPaidOp, selfPayFromBalance, SelfPayRefused } from "@woco/shared/safe/selfpay";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 import { SELF_PAY_CANCELLED, SELF_PAY_FEES_HIGH, SELF_PAY_SLOW, selfPayShortMessage, type SelfPayAsk } from "./safe-selfpay-copy.js";
 
@@ -442,7 +442,8 @@ function selfPaidCost(op: SafeOperation, cap: bigint = SAFE_MAX_OP_COST_WEI): bi
  * expiry); the fork's and the fake chain's stand-in paymasters keep the bare 52-byte form.
  */
 function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): bigint {
-  if (env.transport.payer === "account") return selfPaidCost(op, env.maxOpCostWei);
+  // An env cap can only lower the signer's: above it, the ask would come before a sure refusal.
+  if (env.transport.payer === "account") return selfPaidCost(op, env.maxOpCostWei !== undefined && env.maxOpCostWei < SAFE_MAX_OP_COST_WEI ? env.maxOpCostWei : SAFE_MAX_OP_COST_WEI);
   const pad = op.paymasterAndData.toLowerCase();
   if (pad === "0x") throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "no paymaster");
   if (!/^0x[0-9a-f]*$/.test(pad) || pad.length < 2 + 52 * 2 || pad.length % 2) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "paymasterAndData is short");
@@ -482,11 +483,12 @@ async function askToPay(env: SafeAccountEnv, account: string, maxCostWei: bigint
   if (block < state.block) throw new SafeReadError(`funds read at ${block} is behind ${state.block}`);
   const fromBalanceWei = selfPayFromBalance(maxCostWei, depositWei);
   if (balanceWei < fromBalanceWei) throw new SafeOpShortOfFundsError(fromBalanceWei - balanceWei, fromBalanceWei, balanceWei);
+  const allowedSecs = op.validUntil - state.timestamp - SELF_PAY_ASK_MARGIN_SECS;
+  // Checked before the question too: a slow plan can use the time up, and no answer could then do.
+  if (env.now() - startedAt > allowedSecs) throw new SafeOpRefusedError(SELF_PAY_SLOW, "the plan outlived the op");
   const yes = await hooks.confirm({ maxCostWei, fromBalanceWei, balanceWei, depositWei });
   if (yes !== true) throw new SafeOpCancelledError();
-  if (env.now() - startedAt > op.validUntil - state.timestamp - SELF_PAY_ASK_MARGIN_SECS) {
-    throw new SafeOpRefusedError(SELF_PAY_SLOW, "the answer outlived the op");
-  }
+  if (env.now() - startedAt > allowedSecs) throw new SafeOpRefusedError(SELF_PAY_SLOW, "the answer outlived the op");
 }
 
 export interface SafeOpResult {
@@ -744,9 +746,9 @@ export function appOwnerSigner(privateKey: Uint8Array, account: string, pins: Sa
       const t = now();
       if (op.validUntil > t + SAFE_CLOCK_SLACK_SECS + SAFE_OP_WINDOW_SECS) throw new SafeOpRefusedError(CLOCK_MESSAGE, "an end too far ahead");
       if (op.validUntil <= t - SAFE_CLOCK_SLACK_SECS) throw new SafeOpRefusedError(NETWORK_BEHIND_MESSAGE, "an end already past");
-      // Who pays is read from the bytes, not from the pipeline: an op with no paymaster is paid by
-      // the account, so its numbers are bounded here too (Phase 4c rule 2).
-      if (typeof op.paymasterAndData !== "string" || op.paymasterAndData.toLowerCase() === "0x") selfPaidCost(op);
+      // Who pays is read from the bytes, not from the pipeline: an op the account pays for ("0x",
+      // or a zero paymaster) has its numbers bounded here too (Phase 4c rule 2), with the constants.
+      if (accountPays(op.paymasterAndData)) selfPaidCost(op);
       return signSafeOp(op, SAFE_ACCOUNT_CHAIN_ID, privateKey);
     },
   };

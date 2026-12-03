@@ -4,7 +4,7 @@
  * over a fake chain + bundlers: safe-selfpay-flow.test.ts. Design: woco-ops
  * phase4c-safe-selfpay-fable-20261203.md.
  */
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { SELF_PAY_CEILINGS } from "@woco/shared/safe/selfpay";
 import { safeInitCode } from "@woco/shared/safe/account";
@@ -26,7 +26,6 @@ import {
 import {
   matchUserOpLog,
   readEstimate,
-  SELF_PAY_RPC_MAX_BYTES,
   selfPayFees,
   selfPayFundsReader,
   selfPayRpc,
@@ -35,7 +34,9 @@ import {
   USER_OPERATION_EVENT_TOPIC,
 } from "../src/lib/auth/safe-selfpay-transport.js";
 import { FakeSafeChain } from "./fake-safe-chain.js";
-import { RPC_URL, SelfPayWorld } from "./fake-selfpay-world.js";
+import { RPC_URL, SelfPayWorld, UNEXPECTED } from "./fake-selfpay-world.js";
+
+afterEach(() => assert.deepEqual(UNEXPECTED.splice(0), [], "the fake was asked something no real RPC or bundler call looks like"));
 
 // ── Fees ────────────────────────────────────────────────────────────────────
 
@@ -237,7 +238,6 @@ test("rpc: every failure names who and what, never the URL or the service's own 
   const text = logged.map(String).join(" ");
   assert.ok(text.includes("AA21"), "the service's reason reaches the console");
   assert.ok(!text.includes("SECRET") && !text.includes("\u0007"), "cut clean of the URL and control characters");
-  assert.ok(SELF_PAY_RPC_MAX_BYTES >= 32 * 1024, "room for a real block or estimate");
 });
 
 // ── The funds read ──────────────────────────────────────────────────────────

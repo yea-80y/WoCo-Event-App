@@ -31,6 +31,7 @@ import { ENTRY_POINT_V07_ADDRESS, SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/saf
 import {
   SAFE_EXPIRY_MARGIN_SECS,
   SafeOpRefusedError,
+  SafeReadError,
   type SafeGas,
   type SafeReceipt,
   type SafeSelfPayFunds,
@@ -61,7 +62,7 @@ const OP_DEAD_MESSAGE = "That change didn't go through - nothing was changed. Tr
 export const USER_OPERATION_EVENT_TOPIC = "0x49628fd1471006c1482da88028e9ce4dbb080b815c9b0344d39e5a8e6ec1419f";
 const EP = ENTRY_POINT_V07_ADDRESS.toLowerCase();
 const ZERO_WORD = `0x${"0".repeat(64)}`;
-const SEL = { getBlockNumber: "42cbb15c", getEthBalance: "4d2301cc", balanceOf: "70a08231", getNonce: "35567e1a" } as const;
+const SEL = { getBlockNumber: "42cbb15c", getCurrentBlockTimestamp: "0f28c97d", getEthBalance: "4d2301cc", balanceOf: "70a08231", getNonce: "35567e1a" } as const;
 
 const QUANTITY = /^0x(?:0|[1-9a-f][0-9a-f]{0,31})$/;
 const HASH = /^0x[0-9a-f]{64}$/;
@@ -320,7 +321,7 @@ export function selfPayFundsReader(rpcUrl: string, opts: Partial<RpcOptions> = {
 export interface SelfPayTransportOptions {
   /** In the person's order; at most the list rule's 5. */
   bundlers: readonly SafeBundler[];
-  /** The client's own Base RPC: fees, logs and the hedge's nonce read. Never a bundler. */
+  /** The client's own Base RPC: fees, the head (block, time, nonce) and logs. Never a bundler. */
   rpcUrl: string;
   doFetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -390,14 +391,44 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
     }
   }
 
-  async function head(): Promise<{ number: number; timestamp: number; baseFee: bigint | null }> {
-    const b = (await chain("eth_getBlockByNumber", ["latest", false])) as Record<string, unknown> | null;
-    if (!b || typeof b !== "object") throw new SelfPayRpcError("chain", "eth_getBlockByNumber", "bad-answer");
-    const n = quantity(b.number, "chain", "block");
-    const t = quantity(b.timestamp, "chain", "timestamp");
-    if (n <= 0n || n > BigInt(Number.MAX_SAFE_INTEGER) || t <= 0n || t > BigInt(Number.MAX_SAFE_INTEGER)) throw new SelfPayRpcError("chain", "eth_getBlockByNumber", "bad-answer");
-    const baseFee = b.baseFeePerGas === undefined || b.baseFeePerGas === null ? null : quantity(b.baseFeePerGas, "chain", "baseFeePerGas");
-    return { number: Number(n), timestamp: Number(t), baseFee };
+  /**
+   * The latest block's base fee, from `eth_feeHistory`: a few bytes, never a whole block (a busy
+   * block's transaction hashes can pass the body cap). Not Multicall3's getBasefee: inside an
+   * eth_call with no gas price, geth reports a base fee of 0.
+   */
+  async function baseFee(): Promise<bigint> {
+    const r = (await chain("eth_feeHistory", ["0x1", "latest", []])) as { baseFeePerGas?: unknown } | null;
+    const fees = r && typeof r === "object" ? r.baseFeePerGas : undefined;
+    if (!Array.isArray(fees) || fees.length === 0) throw new SelfPayRpcError("chain", "eth_feeHistory", "bad-answer");
+    return quantity(fees[0], "chain", "baseFeePerGas");
+  }
+
+  interface Head {
+    number: number;
+    timestamp: number;
+    /** The op's EntryPoint nonce at that same block. */
+    nonce: bigint;
+    /** Device ms when the read was asked for. */
+    askedAtMs: number;
+  }
+
+  /** The receipt loop's view, in ONE Multicall3 call at one block: its number and time, and the account's nonce. */
+  async function head(sender: string): Promise<Head> {
+    const askedAtMs = nowMs();
+    const data = encodeAggregate3([
+      { target: MULTICALL3_ADDRESS, data: `0x${SEL.getBlockNumber}` },
+      { target: MULTICALL3_ADDRESS, data: `0x${SEL.getCurrentBlockTimestamp}` },
+      { target: EP, data: `0x${SEL.getNonce}${word(sender)}${"0".repeat(64)}` },
+    ]);
+    const hex = await chain("eth_call", [{ to: MULTICALL3_ADDRESS, data }, "latest"]);
+    if (typeof hex !== "string") throw new SelfPayRpcError("chain", "eth_call", "bad-answer");
+    const [b, t, n] = decodeAggregate3(hex, [32, 32, 32]);
+    if (!b || !t || !n) throw new SelfPayRpcError("chain", "eth_call", "bad-answer");
+    const number = uintAt(b, 0);
+    const timestamp = uintAt(t, 0);
+    const MAX = BigInt(Number.MAX_SAFE_INTEGER);
+    if (number <= 0n || number > MAX || timestamp <= 0n || timestamp > MAX) throw new SelfPayRpcError("chain", "eth_call", "bad-answer");
+    return { number: Number(number), timestamp: Number(timestamp), nonce: uintAt(n, 0), askedAtMs };
   }
 
   async function rpcTip(): Promise<bigint | null> {
@@ -406,12 +437,6 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
     } catch {
       return null;
     }
-  }
-
-  async function nonceOf(sender: string): Promise<bigint> {
-    const r = await chain("eth_call", [{ to: EP, data: `0x${SEL.getNonce}${word(sender)}${"0".repeat(64)}` }, "latest"]);
-    if (typeof r !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(r)) throw new SelfPayRpcError("chain", "getNonce", "bad-answer");
-    return BigInt(r);
   }
 
   let plan: { key: string; order: Endpoint[] } | null = null;
@@ -433,13 +458,19 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
     return false;
   }
 
-  /** Rule 12: 30 s after an accept the chain does not show, the same op to the next bundler. */
-  async function maybeHedge(rec: SentRecord, chainNow: number): Promise<void> {
+  /**
+   * Rule 12: 30 s after an accept the chain does not show, the same op to the next bundler - only
+   * while the nonce at the head's block shows it unspent, and never within 20 s of its end. The
+   * chain's time is the head's plus the device time since the head was asked for, so a slow log
+   * read in between cannot let an op go on with less life than that.
+   */
+  async function maybeHedge(rec: SentRecord, h: Head): Promise<void> {
     if (rec.lastAcceptMs === null || nowMs() - rec.lastAcceptMs < hedgeAfterMs) return;
-    if (chainNow >= rec.op.validUntil - SELF_PAY_HEDGE_STOP_SECS) return;
+    if (h.nonce !== rec.op.nonce) return;
     const next = rec.order.findIndex((_, i) => !rec.tried.has(i));
     if (next < 0) return;
-    if ((await nonceOf(rec.op.safe)) !== rec.op.nonce) return;
+    const chainNow = h.timestamp + (nowMs() - h.askedAtMs) / 1000;
+    if (chainNow >= rec.op.validUntil - SELF_PAY_HEDGE_STOP_SECS) return;
     await handTo(rec, next);
   }
 
@@ -450,15 +481,16 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
       const checks = await Promise.all(endpoints.map(onBase));
       const live = endpoints.filter((_, i) => checks[i]);
       if (live.length === 0) throw new SafeOpRefusedError(SELF_PAY_UNREACHABLE, "no service on Base answered");
-      let h: Awaited<ReturnType<typeof head>>;
+      let base: bigint;
       let tip: bigint | null;
       try {
-        [h, tip] = await Promise.all([head(), rpcTip()]);
+        [base, tip] = await Promise.all([baseFee(), rpcTip()]);
       } catch (err) {
-        throw new SafeOpRefusedError(SELF_PAY_UNREACHABLE, err instanceof SelfPayRpcError ? err.message : "chain read failed");
+        // The client's own chain read, not a service: the read-failed copy, not "couldn't reach a service".
+        throw new SafeReadError(err instanceof SelfPayRpcError ? err.message : "fee read failed");
       }
       const quotes = await Promise.all(live.map(quote));
-      const fees = selfPayFees(h.baseFee ?? 0n, tip, quotes);
+      const fees = selfPayFees(base, tip, quotes);
       const priced = live.filter((_, i) => fees.usable[i]);
       if (priced.length === 0) throw new SafeOpRefusedError(SELF_PAY_FEES_HIGH, "every service quotes above the ceiling");
 
@@ -513,9 +545,9 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
       let scannedTo = sinceBlock;
       for (;;) {
         // A failed read proves nothing: the pipeline's outcome rule reads the chain itself.
-        let h: Awaited<ReturnType<typeof head>> | null = null;
+        let h: Head | null = null;
         try {
-          h = await head();
+          h = await head(rec.op.safe);
         } catch {
           h = null;
         }
@@ -539,8 +571,8 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
           } catch {
             /* logs unread this round */
           }
-          // The hand-over does not wait on the logs: its own nonce read is what makes it safe.
-          await maybeHedge(rec, h.timestamp).catch(() => {});
+          // The hand-over does not wait on the logs: the head's nonce is what makes it safe.
+          await maybeHedge(rec, h).catch(() => {});
         }
         if (nowMs() + pollMs > until) return null;
         await sleep(pollMs);

@@ -75,6 +75,21 @@ export function checkSelfPaidOp(
   return cost;
 }
 
+/**
+ * Whether these `paymasterAndData` bytes leave the ACCOUNT paying, for a signer that must bound such
+ * an op whoever built it (Fable sign-off 12-03, change 1). EntryPoint v0.7 has the account pay for
+ * "0x" AND for 52+ bytes whose first 20 are zero (address zero = no paymaster; the two u128 limits
+ * after it still join the prefund). Under 52 non-empty bytes the EntryPoint refuses the op (AA93).
+ * Anything that is not plainly a named paymaster counts as the account paying, so its bounds apply
+ * and {@link checkSelfPaidOp} then refuses every form but "0x".
+ */
+export function accountPays(paymasterAndData: unknown): boolean {
+  if (typeof paymasterAndData !== "string") return true;
+  const p = paymasterAndData.toLowerCase();
+  if (!/^0x[0-9a-f]*$/.test(p) || p.length < 2 + 52 * 2) return true;
+  return p.startsWith(`0x${"0".repeat(40)}`);
+}
+
 /** What the Safe itself must pay at validation: the prefund less what its EntryPoint deposit already covers. */
 export function selfPayFromBalance(maxCostWei: bigint, depositWei: bigint): bigint {
   return maxCostWei > depositWei ? maxCostWei - depositWei : 0n;

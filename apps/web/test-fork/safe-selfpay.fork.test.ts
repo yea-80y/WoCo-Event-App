@@ -18,6 +18,7 @@ import {
   prepareSafeOp,
   SafeAccountChangedError,
   SafeOpDeadError,
+  SafeOpRefusedError,
   type PreparedSafeOp,
   type SafeAccountEnv,
   type SafeIntent,
@@ -189,6 +190,24 @@ t("(f) unused call gas: the EntryPoint keeps 10% of it", async () => {
   const high = await rawLand({ ...p2.op, callGasLimit: 400_000n }, two.key);
   assert.ok(low.success && high.success);
   assert.equal(high.actualGasUsed - low.actualGasUsed, 30_000n, "10% of the 300k more left unused");
+});
+
+t("(h) address zero as paymaster: the ACCOUNT pays, and the two paymaster limits join its prefund (why the signer bounds it)", async () => {
+  await steadyFees();
+  const { key, a } = await deployedWithDeposit(0n);
+  await setBalance(a, 10n ** 15n);
+  const env = await selfPayForkEnv(f);
+  const p = await prepare(env, a, key, { kind: "ring", ring: { prev: null, next: ref() } });
+  const u128 = (n: bigint) => n.toString(16).padStart(32, "0");
+  const zeroPm = { ...p.op, paymasterAndData: `0x${"0".repeat(40)}${u128(50_000n)}${u128(50_000n)}` };
+  await assert.rejects(forkSigner(key, a, env).signSafeOp(zeroPm), SafeOpRefusedError, "the app signer refuses it");
+  const e = await rawLand(zeroPm, key);
+  assert.equal(e.paymaster, ZERO);
+  assert.equal(e.success, true);
+  const prefund = safeOpMaxCost(zeroPm);
+  assert.equal(prefund, safeOpMaxCost(p.op) + 100_000n * p.op.maxFeePerGas);
+  assert.equal(10n ** 15n - (await balance(a)), prefund, "the Safe paid the larger prefund");
+  assert.equal(await deposit(a), prefund - e.actualGasCost);
 });
 
 t("(g) call gas too low: the change reverts, the fee is charged, the nonce is spent - reported as such", async () => {
