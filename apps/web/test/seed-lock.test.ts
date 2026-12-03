@@ -230,14 +230,19 @@ test("the cached feed signer opens only for its account, and is left for that ac
   assert.equal(data.has(CACHE_SLOT), true);
 });
 
-test("a cached signer from before manifest v2 still signs, and holds no manifest key", async () => {
+test("a cached signer without its manifest key is no cached signer at all", async () => {
   await fresh();
+  // From before manifest v2: the next post unlocks once and writes a whole copy, rather
+  // than signing while its manifest log is skipped.
   const { manifestKey: _drop, ...older } = SIGNER;
   await seedMod.storeFeedSignerCache(ADDR, PARENT, older as typeof SIGNER);
-  assert.deepEqual(await seedMod.readFeedSignerCache(ADDR, PARENT), { ...older, manifestKey: null, ringRef: null });
-  // A malformed one is no key either, never a key of the wrong length.
+  assert.equal(await seedMod.readFeedSignerCache(ADDR, PARENT), null);
+  // A malformed key, the same.
   await seedMod.storeFeedSignerCache(ADDR, PARENT, { ...SIGNER, manifestKey: "0x1234" });
-  assert.equal((await seedMod.readFeedSignerCache(ADDR, PARENT))?.manifestKey, null);
+  assert.equal(await seedMod.readFeedSignerCache(ADDR, PARENT), null);
+  // And a whole copy written over it reads again.
+  await seedMod.storeFeedSignerCache(ADDR, PARENT, SIGNER);
+  assert.deepEqual(await seedMod.readFeedSignerCache(ADDR, PARENT), { ...SIGNER, ringRef: null });
 });
 
 test("sign-out drops the window copy and the cached feed signer, keeps the locked copy", async () => {
@@ -295,6 +300,11 @@ test("store: a passkey account's seed is read without asking only from memory", 
     if (via) assert.match(b, via, `${fn} reads through the prompt-free path`);
     assert.doesNotMatch(b, /_ensureIdentitySeed|_ensurePasskeyKey|restoreIdentitySeed/, `${fn} must never unlock or read the device copy`);
   }
+  // The manifest seals with the manifest key, never the feed signer's: the one line this whole change is about.
+  assert.match(
+    body(STORE, "async function _manifestSigner"),
+    /if \(!keys\) return null;\s*return \{ privKey: keys\.signer\.privKey, address: keys\.signer\.address, sealKey: keys\.manifestKey \};/,
+  );
 });
 
 test("store: an everyday post signs with what is here before anything asks", () => {

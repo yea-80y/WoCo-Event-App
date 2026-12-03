@@ -25,7 +25,7 @@ import { sealToSelf, openFromSelf } from "../src/lib/manifest/self-seal.js";
 import { deriveManifestSealKey, type SelfSealedEnvelope, type UserManifest } from "@woco/shared";
 
 const feedA = new Wallet(`0x${"11".repeat(32)}`).privateKey;
-const sealA = deriveManifestSealKey(`0x${"33".repeat(32)}`);
+const sealA = deriveManifestSealKey(`0x${"33".repeat(32)}`); // SECRET_A below
 const sealB = deriveManifestSealKey(`0x${"44".repeat(32)}`);
 const acctA = "0xAAaaAAaaAAaaAAaaAAaaAAaaAAaaAAaaAAaaAAaa";
 const acctB = "0xBBbbBBbbBBbbBBbbBBbbBBbbBBbbBBbbBBbbBBbb";
@@ -55,6 +55,24 @@ function v1Envelope(feedPriv: string, acct: string, data: unknown): SelfSealedEn
   const ct = xchacha20poly1305(key, nonce, aad).encrypt(utf8ToBytes(JSON.stringify(data)));
   return { v: 1, nonce: bytesToHex(nonce), ct: bytesToHex(ct) };
 }
+
+/** The v2 construction from its spec (key from the account secret, label, AAD), not from the code under test. */
+const SECRET_A = `0x${"33".repeat(32)}`;
+function v2KeyFromSpec(secretHex: string): Uint8Array {
+  return hkdf(sha256, hexToBytes(secretHex.slice(2)), new Uint8Array(0), utf8ToBytes("woco/manifest/enc/v2"), 32);
+}
+const v2Aad = (acct: string) => utf8ToBytes(`woco/manifest/v2:${acct.toLowerCase()}`);
+
+test("v2 known answer: an envelope built from the spec opens, and what sealToSelf writes opens under the spec", () => {
+  assert.equal(sealA, `0x${bytesToHex(v2KeyFromSpec(SECRET_A))}`, "sealA is the spec key of SECRET_A");
+  const nonce = new Uint8Array(24).fill(5);
+  const ct = xchacha20poly1305(v2KeyFromSpec(SECRET_A), nonce, v2Aad(acctA)).encrypt(utf8ToBytes(JSON.stringify(sample)));
+  assert.deepEqual(open({ v: 2, nonce: bytesToHex(nonce), ct: bytesToHex(ct) }), sample);
+
+  const env = sealToSelf({ sealKey: sealA, parentAddress: acctA, data: sample });
+  const plain = xchacha20poly1305(v2KeyFromSpec(SECRET_A), hexToBytes(env.nonce), v2Aad(acctA)).decrypt(hexToBytes(env.ct));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(plain)), sample);
+});
 
 test("seals as v2 and round-trips the manifest body with the same key + account", () => {
   const env = sealToSelf({ sealKey: sealA, parentAddress: acctA, data: sample });

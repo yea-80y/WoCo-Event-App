@@ -5,8 +5,10 @@
  * surface logs identically, and the store/prompt plumbing stays out of the API
  * modules: the feed signer resolves PROMPT-FREE or not at all — accounts without
  * a client feed signer have nothing client-owned to log, and the hook is a silent
- * no-op. It runs right after a publish, which already unlocked the seed (#746 fix 1);
- * the prompting getter would have asked again if a relock fell in between.
+ * no-op. It runs right after a publish, which signed with the same keys: from the
+ * unlocked seed (events, sites; #746 fix 1) or, for everyday posts (profile,
+ * avatar), from the device's cached copy, which always carries the manifest key
+ * with the signer. The prompting getter would have asked again if a relock fell in between.
  *
  * ALWAYS best-effort: the manifest is a comfort layer (the batch-migration
  * keep-list), never a gate on the publish that triggered it.

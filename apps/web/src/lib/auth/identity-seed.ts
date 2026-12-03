@@ -335,7 +335,7 @@ export async function storeFeedSignerCache(
 export async function readFeedSignerCache(
   seedAddress: string,
   parent: string,
-): Promise<{ privKey: string; address: string; manifestKey: string | null; ringRef: string | null } | null> {
+): Promise<{ privKey: string; address: string; manifestKey: string; ringRef: string | null } | null> {
   const blob = await getKV<EncryptedBlob>(feedSignerCacheKey(seedAddress));
   if (!blob) return null;
   try {
@@ -349,9 +349,11 @@ export async function readFeedSignerCache(
     if (typeof address !== "string" || !/^0x[0-9a-f]{40}$/.test(address)) return null;
     // A copy from before key rings (#186) belongs to no ring: good only while there is none.
     if (ringRef !== undefined && ringRef !== null && (typeof ringRef !== "string" || !/^[0-9a-f]{64}$/.test(ringRef))) return null;
-    // A copy from before manifest v2 has none: the signer still signs, the manifest waits for the next unlock.
-    const mk = typeof manifestKey === "string" && /^0x[0-9a-f]{64}$/.test(manifestKey) ? manifestKey : null;
-    return { privKey, address, manifestKey: mk, ringRef: typeof ringRef === "string" ? ringRef : null };
+    // A copy from before manifest v2 has no manifest key: no copy, so the next post unlocks once and
+    // writes a whole one. Never a signer without its key: the post would sign, and its manifest log
+    // would be skipped without a word.
+    if (typeof manifestKey !== "string" || !/^0x[0-9a-f]{64}$/.test(manifestKey)) return null;
+    return { privKey, address, manifestKey, ringRef: typeof ringRef === "string" ? ringRef : null };
   } catch {
     return null;
   }

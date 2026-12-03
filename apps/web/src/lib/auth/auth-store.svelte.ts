@@ -182,12 +182,12 @@ let _removalDone = $state<import("../keyring/account-keys.js").RemovalDone | nul
 // The content-feed signer a passkey account posts with while its seed is locked
 // (#746), memoised from its cached copy. Survives a relock - that is the point - but
 // never an account switch, a heal or a sign-out.
-// With it, the manifest key of the same secret (null: a copy from before manifest v2).
+// With it, the manifest key of the same secret.
 let _feedSignerCache: {
   seedAddress: string;
   parent: string;
   signer: ContentFeedSigner;
-  manifestKey: string | null;
+  manifestKey: string;
   ringRef: string | null;
 } | null = null;
 // Closes the unlock window on time in an open tab; `_expireUnlockIfDue` at every
@@ -807,10 +807,9 @@ function _contentKeysOf(secretHex: string): { signer: ContentFeedSigner; manifes
 /**
  * The content-feed signer and manifest key WITHOUT asking anyone: derived from a seed
  * already here, else - a passkey account whose seed is locked (#746) - their cached
- * copy, read for exactly this account. Null = this device has neither. `manifestKey`
- * is null only for a cached copy from before manifest v2.
+ * copy, read for exactly this account. Null = this device has neither.
  */
-async function _contentKeysIfPresent(): Promise<{ signer: ContentFeedSigner; manifestKey: string | null } | null> {
+async function _contentKeysIfPresent(): Promise<{ signer: ContentFeedSigner; manifestKey: string } | null> {
   const seed = await _seedIfPresent();
   if (seed) {
     if (!(await _currentKeysConfirmed())) return null;
@@ -820,7 +819,7 @@ async function _contentKeysIfPresent(): Promise<{ signer: ContentFeedSigner; man
   const seedAddr = _getSeedAddress()?.toLowerCase();
   const parent = _parent.toLowerCase();
   if (!seedAddr) return null;
-  let cached: { signer: ContentFeedSigner; manifestKey: string | null; ringRef: string | null } | null =
+  let cached: { signer: ContentFeedSigner; manifestKey: string; ringRef: string | null } | null =
     _feedSignerCache?.seedAddress === seedAddr && _feedSignerCache.parent === parent
       ? { signer: _feedSignerCache.signer, manifestKey: _feedSignerCache.manifestKey, ringRef: _feedSignerCache.ringRef }
       : null;
@@ -1062,14 +1061,13 @@ async function _getBackupHistory(): Promise<BackupInventoryRead> {
 
 /**
  * The prompt-free manifest signer, or null when this device has none (a fresh
- * device before the seed lands, a recovered one whose escrow restore never ran, or
- * a cached signer from before manifest v2, until the next unlock). Shared by every
- * manifest read and write so none can reach the manifest with different key
- * material than another.
+ * device before the seed lands, or a recovered one whose escrow restore never
+ * ran). Shared by every manifest read and write so none can reach the manifest
+ * with different key material than another.
  */
 async function _manifestSigner(): Promise<import("../manifest/inventory.js").ManifestSigner | null> {
   const keys = await _contentKeysIfPresent();
-  if (!keys?.manifestKey) return null;
+  if (!keys) return null;
   return { privKey: keys.signer.privKey, address: keys.signer.address, sealKey: keys.manifestKey };
 }
 
