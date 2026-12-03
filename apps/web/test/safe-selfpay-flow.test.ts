@@ -371,4 +371,13 @@ test("a self-pay transport needs the funds read and the ask; the signer refuses 
   await assert.rejects(s.signSafeOp({ ...p.op, verificationGasLimit: SELF_PAY_CEILINGS.verificationGasFirstOp + 1n }), SafeOpRefusedError);
   await assert.rejects(s.signSafeOp({ ...p.op, callGasLimit: 0n }), SafeOpRefusedError);
   await assert.rejects(s.signSafeOp({ ...p.op, maxFeePerGas: 10n ** 12n }), { message: SELF_PAY_FEES_HIGH }, "over the cost cap");
+  // The env's own cap (lower than the signer's default) is the pipeline's to hold: refused before any ask.
+  {
+    const { c, world } = fresh({ balance: 10n ** 15n });
+    const signer = counted(c);
+    const env = world.env({ maxOpCostWei: safeOpMaxCost(p.op) - 1n });
+    await assert.rejects(prepareSafeOp(env, c.account, signer, ADD), SafeOpRefusedError);
+    assert.equal(env.asks.length, 0);
+    assert.equal(signer.signs, 0);
+  }
 });
