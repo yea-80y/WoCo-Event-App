@@ -469,7 +469,8 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
     if (h.nonce !== rec.op.nonce) return;
     const next = rec.order.findIndex((_, i) => !rec.tried.has(i));
     if (next < 0) return;
-    const chainNow = h.timestamp + (nowMs() - h.askedAtMs) / 1000;
+    // Never less than the head's own time: a device clock stepped back must not weaken the rule.
+    const chainNow = h.timestamp + Math.max(0, nowMs() - h.askedAtMs) / 1000;
     if (chainNow >= rec.op.validUntil - SELF_PAY_HEDGE_STOP_SECS) return;
     await handTo(rec, next);
   }
@@ -571,7 +572,8 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
           } catch {
             /* logs unread this round */
           }
-          // The hand-over does not wait on the logs: the head's nonce is what makes it safe.
+          // The hand-over does not wait on the logs. A second copy of a landed op is refused by the
+          // EntryPoint's nonce (AA25, nothing charged); the head's nonce only saves a pointless send.
           await maybeHedge(rec, h).catch(() => {});
         }
         if (nowMs() + pollMs > until) return null;

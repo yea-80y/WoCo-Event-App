@@ -454,6 +454,31 @@ test("hand-over: never within 20 s of the op's end by the chain's time NOW - a s
     assert.equal(await t.receipt(p.userOpHash, 0, p.state.block), null);
     assert.equal(sends(world, B2).length, handed ? 1 : 0, `the head read ${25} s before the end, a ${delay} s log read`);
   }
+  // The head read's own time counts too: a block read 25 s before the end whose answer took 5 s.
+  for (const [headDelay, handed] of [[4, true], [5, false]] as const) {
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    const env = world.env({}, undefined, { hedgeAfterMs: 0 });
+    const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+    await env.transport.send(p.op, p.signature);
+    c.advance(p.op.validUntil - 25 - c.sim.timestamp, 1);
+    world.headDelaySecs = headDelay;
+    assert.equal(await env.transport.receipt(p.userOpHash, 0, p.state.block), null);
+    assert.equal(sends(world, B2).length, handed ? 1 : 0, `a ${headDelay} s head read`);
+  }
+  // The device clock stepped back mid-round: the head's own time still stands (19 s left = no hand-over).
+  {
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    let skewMs = 0;
+    const env = world.env({}, undefined, { hedgeAfterMs: 0, nowMs: () => c.sim.timestamp * 1000 - skewMs });
+    const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+    await env.transport.send(p.op, p.signature);
+    c.advance(p.op.validUntil - 19 - c.sim.timestamp, 1);
+    world.onLogs = () => void (skewMs = 5_000);
+    assert.equal(await env.transport.receipt(p.userOpHash, 0, p.state.block), null);
+    assert.equal(sends(world, B2).length, 0);
+  }
 });
 
 test("receipt scan: across several chunks; and a hard stop 2,000 blocks past the plan block", async () => {
@@ -492,5 +517,17 @@ test("receipt scan: across several chunks; and a hard stop 2,000 blocks past the
     const before = logCalls(world);
     assert.equal(await env.transport.receipt(p.userOpHash, 600_000, s), null, "not looked for past 2,000 blocks, however long the wait");
     assert.equal(logCalls(world) - before, 40);
+  }
+  {
+    // ...and up to AND including +2,000.
+    const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+    world.bundler(B1).send = "hold";
+    const env = world.env();
+    const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+    await env.transport.send(p.op, p.signature);
+    const s = p.state.block;
+    c.advance(20, 2_500);
+    c.events.push(event(p, c, s + 2_000));
+    assert.deepEqual(await env.transport.receipt(p.userOpHash, 0, s), { success: true, block: s + 2_000, actualGasCost: 9n });
   }
 });

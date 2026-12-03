@@ -108,6 +108,10 @@ export class SelfPayWorld {
   fundsBlockShift = 0;
   /** Seconds each `eth_getLogs` answer takes, on the one clock (a slow log endpoint). */
   logsDelaySecs = 0;
+  /** Seconds the head read's answer takes to arrive AFTER its block was read (a slow RPC). */
+  headDelaySecs = 0;
+  /** Called at each `eth_getLogs` (a test's hook into the middle of a round). */
+  onLogs: (() => void) | null = null;
   /** The largest answer the client's RPC gave, in bytes. */
   maxRpcAnswerBytes = 0;
   /** Methods the client's RPC fails (503). */
@@ -148,7 +152,8 @@ export class SelfPayWorld {
       switch (body.method) {
         case "eth_feeHistory": {
           if (JSON.stringify(body.params) !== JSON.stringify(["0x1", "latest", []])) UNEXPECTED.push(`eth_feeHistory ${JSON.stringify(body.params)}`);
-          return answer({ oldestBlock: q(c.sim.block), baseFeePerGas: [q(c.baseFee), q(c.baseFee)], gasUsedRatio: [0.5] });
+          // The next block's base fee differs, so only the latest one ([0]) gives the expected fees.
+          return answer({ oldestBlock: q(c.sim.block), baseFeePerGas: [q(c.baseFee), q(c.baseFee * 3n)], gasUsedRatio: [0.5] });
         }
         case "eth_maxPriorityFeePerGas":
           return this.rpcTip === null ? error(-32601, "method not found") : answer(q(this.rpcTip));
@@ -172,12 +177,15 @@ export class SelfPayWorld {
             UNEXPECTED.push(`multicall ${t} ${d.slice(0, 10)}`);
             return 0n;
           });
+          if (calls.some((x) => x.data.startsWith("0x0f28c97d")) && this.headDelaySecs) c.advance(this.headDelaySecs, 0);
           return answer(aggregate3Answer(words));
         }
         case "eth_getLogs": {
           if (this.logsDown) return new Response("rate limited", { status: 429 });
           if (this.logsDelaySecs) c.advance(this.logsDelaySecs, 0);
-          const f = body.params[0] as { topics: string[]; fromBlock: string; toBlock: string };
+          this.onLogs?.();
+          const f = body.params[0] as { address?: string; topics: string[]; fromBlock: string; toBlock: string };
+          if (String(f.address).toLowerCase() !== EP || f.topics?.length !== 3 || f.topics[0] !== USER_OPERATION_EVENT_TOPIC) UNEXPECTED.push(`eth_getLogs filter ${JSON.stringify(f)}`);
           const from = Number(f.fromBlock);
           const to = Number(f.toBlock);
           const logs = c.events
@@ -192,6 +200,7 @@ export class SelfPayWorld {
           return answer(logs);
         }
       }
+      UNEXPECTED.push(`rpc ${body.method}`);
       return error(-32601, "method not found");
     }
     const b = this.bundlers.get(url);
@@ -207,6 +216,7 @@ export class SelfPayWorld {
         if (b.estimate === "down") throw new TypeError("fetch failed");
         if (b.estimate === "refuse") return error(-32500, `AA23 reverted - send ETH to 0xbad at ${url}`);
         const o = body.params[0] as Record<string, string>;
+        this.checkOp(o, body.params, 3);
         const overridden = body.params[2] !== undefined;
         const ov = body.params[2] as Record<string, { balance?: string }> | undefined;
         const keys = ov ? Object.keys(ov) : [];
@@ -219,6 +229,7 @@ export class SelfPayWorld {
       }
       case "eth_sendUserOperation": {
         const o = body.params[0] as Record<string, string>;
+        this.checkOp(o, body.params, 2);
         b.got.push(o);
         if (b.send === "down") throw new TypeError("fetch failed");
         if (b.send === "refuse") return error(-32500, "AA21 didn't pay prefund");
@@ -234,8 +245,16 @@ export class SelfPayWorld {
         return answer(hash);
       }
     }
+    UNEXPECTED.push(`bundler ${body.method}`);
     return error(-32601, "method not found");
   };
+
+  /** A bundler gets an unpacked v0.7 op with no paymaster field, then the EntryPoint, then (estimate) the override. */
+  private checkOp(o: Record<string, string>, params: unknown[], n: number): void {
+    const allowed = new Set(["sender", "nonce", "factory", "factoryData", "callData", "callGasLimit", "verificationGasLimit", "preVerificationGas", "maxFeePerGas", "maxPriorityFeePerGas", "signature"]);
+    const extra = Object.keys(o).filter((k) => !allowed.has(k));
+    if (extra.length || params.length !== n || String(params[1]).toLowerCase() !== EP) UNEXPECTED.push(`bundler op ${extra.join(",")} / ${params.length} params / ${String(params[1])}`);
+  }
 
   /** The real transport over this world (one clock: the chain's). */
   transport(over: Partial<SelfPayTransportOptions> = {}) {
