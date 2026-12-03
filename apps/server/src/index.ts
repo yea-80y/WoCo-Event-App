@@ -133,6 +133,7 @@ import {
 } from "./lib/email/drain-worker.js";
 import { logSponsorReadiness } from "./lib/chain/sponsor-wallet.js";
 import { assertEventContractConfig } from "./lib/chain/event-contract.js";
+import { assertAccountChainConfig } from "./lib/chain/account-chain.js";
 import { customDomainProxy } from "./middleware/custom-domain.js";
 import { attendeeBatchHealth } from "./lib/attendee-batch/health.js";
 import { refreshAttendeeBatch } from "./lib/attendee-batch/admin.js";
@@ -1165,6 +1166,7 @@ startDomainPoller();
 // logs-and-continues (correct for a flaky RPC, wrong for a typo), so this is
 // the only place a misconfiguration can still stop the process.
 assertEventContractConfig();
+assertAccountChainConfig();
 
 void logSponsorReadiness();
 // The directory. Now: one strict read of its pointer feed, which the display

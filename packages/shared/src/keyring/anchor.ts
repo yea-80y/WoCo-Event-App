@@ -13,7 +13,7 @@
  * identity seed's. The contract never lets an entry go back to zero.
  */
 
-import { KERNEL_CHAIN_ID } from "../kernel/chain.js";
+import { ACCOUNT_CHAIN_ID } from "../account/stack.js";
 
 /**
  * The anchor value of an account that has never had a ring. Here, not in `ring.ts`, so the
@@ -22,7 +22,7 @@ import { KERNEL_CHAIN_ID } from "../kernel/chain.js";
 export const NO_RING = `0x${"0".repeat(64)}`;
 
 export const KEY_RING_ANCHOR_ADDRESS = "0xf5dbe22c7c9f1a19ab39dc2770f246e0c4283aab" as const;
-export const KEY_RING_ANCHOR_CHAIN_ID = KERNEL_CHAIN_ID;
+export const KEY_RING_ANCHOR_CHAIN_ID = ACCOUNT_CHAIN_ID;
 
 /**
  * keccak256 of the anchor's runtime code (416 bytes): identical on Arbitrum One and Base (deployed
