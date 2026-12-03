@@ -46,6 +46,7 @@ const signer = await import("../src/lib/auth/safe-signer.js");
 const store = await import("../src/lib/auth/safe-accounts.js");
 const grants = await import("../src/lib/auth/device-grants.js");
 const { bindTicket } = await import("../src/lib/gate/store.js");
+const budget = await import("../src/lib/auth/owner-read-budget.js");
 const { safeRefreshRoutes } = await import("../src/routes/safe-refresh.js");
 const { deviceGrantRoutes } = await import("../src/routes/device-grants.js");
 const { accountKindOf, isAccountSession } = await import("../src/lib/auth/account-kind.js");
@@ -197,6 +198,33 @@ test("refresh: ten a minute per account, charged before the read; the eleventh i
   assert.equal(reads, 10);
 });
 
+test("refresh: thirty a minute per IP across accounts, charged before the read; another IP is not held back", async () => {
+  who = {};
+  for (let n = 0; n < 3; n++) {
+    PARENT = safeAccountAddress(lc(Wallet.createRandom()));
+    for (let i = 0; i < 10; i++) assert.equal((await refresh({})).status, 200, `account ${n} call ${i}`);
+  }
+  PARENT = safeAccountAddress(lc(Wallet.createRandom()));
+  const r = await refresh({});
+  assert.equal(r.status, 429);
+  assert.equal(r.json.code, "rate_limited");
+  assert.equal(r.retryAfter, "60");
+  assert.equal(reads, 30);
+  ip = `10.${randomBytes(3).join(".")}`;
+  assert.equal((await refresh({})).status, 200, "the same account from another IP");
+});
+
+test("refresh: the read draws the caller's owner-read budget; spent = 503 and no read", async () => {
+  who = {};
+  budget._resetOwnerReadBudgetForTests();
+  while (budget.takeOwnerReadBudget(ip));
+  const r = await refresh({});
+  assert.equal(r.status, 503);
+  assert.equal(r.json.code, "chain_unavailable");
+  assert.equal(reads, 0);
+  budget._resetOwnerReadBudgetForTests();
+});
+
 test("refresh: the presenter is the session's owner key, so a fresh account is recorded by its first read", async () => {
   who = { key: B };
   assert.equal((await refresh({})).status, 200);
@@ -241,6 +269,21 @@ test("device records (safe): removing the first passkey (no record) floors it th
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.data, null);
   assert.equal(signer.safeKeyRemovedAt(PARENT, lc(A)), 60);
+});
+
+test("device records (safe): a device's own removal (no owner check) with the account's record lost: the caller's owner key records it, so the floor holds", async () => {
+  unlock();
+  who = {};
+  assert.equal((await post("/api/auth/device-grants", await grantBody(A, B))).status, 200);
+  // The Safe record is gone (a lost file, a fresh server); the device record is not.
+  signer._resetSafeSignerForTests();
+  rmSync(join(dir, ".data", "safe-accounts.json"), { force: true });
+  store._resetSafeAccountsForTests();
+  assert.equal(store.getSafeOwnerRecord(PARENT), undefined);
+  chain = () => dep([A], 80);
+  const r = await post("/api/auth/device-grants/revoke", await revokeBody(B, B)); // signed by the device itself
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(signer.safeKeyRemovedAt(PARENT, lc(B)), 80);
 });
 
 test("device records (safe): removing a recorded device that is off the set floors it", async () => {

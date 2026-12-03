@@ -37,7 +37,9 @@ test("SUB_ENS_CHAIN_ID unset = the shared default = the accounts' chain: boots",
 });
 
 test("SUB_ENS_CHAIN_ID on another chain, or not a number, refuses to start", () => {
-  for (const v of ["421614", ACCOUNT_CHAIN_ID === 8453 ? "42161" : "8453", "", "base", "42161x"]) {
+  // The last three are the accounts' chain to `Number()`: only plain decimal digits are a chain id here.
+  const id = ACCOUNT_CHAIN_ID;
+  for (const v of ["421614", id === 8453 ? "42161" : "8453", "", "base", "42161x", `0x${id.toString(16)}`, `${id}.0`, `${id}e0`]) {
     process.env.SUB_ENS_CHAIN_ID = v;
     assert.throws(() => assertAccountChainConfig(), /SUB_ENS_CHAIN_ID/, `value ${JSON.stringify(v)}`);
   }

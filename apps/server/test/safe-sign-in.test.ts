@@ -210,6 +210,24 @@ test("2c leftAt: a session from before the key left stays dead after it is added
   assert.equal((await verify(B, { issuedAt: Date.now() + 1_000 })).valid, true, "a session delegated after it is fine");
 });
 
+test("the boundaries are AT: delegated exactly at notBefore or exactly at leftAt = refused; a millisecond later admits", async () => {
+  await addRecord(A, B);
+  await revokeRecord(A, B);
+  await addRecord(A, B);
+  const notBefore = (await grants.lookupDeviceGrant(PARENT, lc(B)))?.notBefore;
+  assert.equal(typeof notBefore, "number", "the re-added record carries the removal's notBefore");
+  refused(await verify(B, { issuedAt: notBefore! }));
+  assert.equal((await verify(B, { issuedAt: notBefore! + 1 })).valid, true);
+
+  await seen(dep([A], 60));
+  await seen(dep([A, B], 70));
+  const leftAt = signer.safeKeyLeftAt(PARENT, lc(B));
+  assert.equal(typeof leftAt, "number");
+  assert.ok(leftAt! > notBefore!, "the key left after the record's removal");
+  refused(await verify(B, { issuedAt: leftAt! }));
+  assert.equal((await verify(B, { issuedAt: leftAt! + 1 })).valid, true);
+});
+
 test("not an owner and nothing on record (an outage, a spent budget) = no code, nothing forgotten", async () => {
   refused(await verify(C));
   chain = () => "error";
