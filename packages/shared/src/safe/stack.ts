@@ -64,6 +64,14 @@ export const SAFE_STACK_CODE_HASHES: Readonly<Record<string, string>> = Object.f
 });
 
 /**
+ * keccak256 of a deployed SafeProxy 1.4.1's runtime code (171 bytes), read from a WoCo-shaped account
+ * on Base (2026-12-03). With `masterCopy()` (answered by the proxy itself, never by the singleton)
+ * equal to the L2 singleton, it is how the server tells an account it will pay for from code that
+ * only answers like a Safe (Fable Phase 4 rule 8).
+ */
+export const SAFE_PROXY_RUNTIME_HASH = "0xd7d408ebcd99b2b70be43e20253d6d92a8ea8fab29bd3be7f55b10032331fb4c" as const;
+
+/**
  * `SafeProxyFactory.proxyCreationCode()` (the SafeProxy 1.4.1 creation code, 486 bytes), read
  * from the factory on Base. Part of every account address: CREATE2 hashes it with the
  * singleton. Its keccak256 is pinned in the test.

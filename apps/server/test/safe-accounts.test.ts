@@ -161,6 +161,50 @@ test("a record stamped with another chain under this chain's key does not count"
   assert.equal(s.isSafeAccountKnownDeployed(ACCOUNT), false);
 });
 
+test("Phase 4 rule 23: a sponsored mark that did not reach disk says so, and is undone in memory", async () => {
+  const s = await store();
+  // A directory where the temp file goes: the atomic write cannot open it.
+  mkdirSync(join(dir, ".data", "safe-accounts.json.tmp"), { recursive: true });
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(s.markSafeAccountSponsored(ACCOUNT), false);
+    assert.equal(s.isSafeAccountSponsored(ACCOUNT), false, "undone in memory");
+    assert.equal(s.markSafeAccountSponsored(ACCOUNT), false, "a retry writes again, never reads 'already marked'");
+    // An account with a record keeps it when the mark fails.
+    rmSync(join(dir, ".data", "safe-accounts.json.tmp"), { recursive: true });
+    s.recordSafeOwnerSet(ACCOUNT, [A], 1, 100, []);
+    mkdirSync(join(dir, ".data", "safe-accounts.json.tmp"));
+    assert.equal(s.markSafeAccountSponsored(ACCOUNT), false);
+    assert.equal(s.getSafeOwnerRecord(ACCOUNT)?.block, 100);
+    assert.equal(s.isSafeAccountSponsored(ACCOUNT), false);
+  } finally {
+    console.error = orig;
+  }
+  rmSync(join(dir, ".data", "safe-accounts.json.tmp"), { recursive: true });
+  assert.equal(s.markSafeAccountSponsored(ACCOUNT), true);
+  assert.equal(s.markSafeAccountSponsored(ACCOUNT), true, "already marked = held");
+  s._resetSafeAccountsForTests();
+  assert.equal(s.isSafeAccountSponsored(ACCOUNT), true);
+});
+
+test("Phase 4 rule 23: no sponsorship is noted on a store that failed to load", async () => {
+  mkdirSync(join(dir, ".data"), { recursive: true });
+  writeFileSync(file(), "{ not json");
+  const s = await store();
+  const signer = await import("../src/lib/auth/safe-signer.js");
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(signer.noteSafeAccountSponsored(ACCOUNT), false);
+    assert.equal(s.isSafeAccountSponsored(ACCOUNT), false);
+  } finally {
+    console.error = orig;
+  }
+  s._resetSafeAccountsForTests();
+  assert.equal(signer.noteSafeAccountSponsored(ACCOUNT), true, "a store that loads (the bad file was quarantined) marks");
+});
+
 test("an unreadable store fails OPEN, says so, is quarantined and never overwritten", async () => {
   mkdirSync(join(dir, ".data"), { recursive: true });
   writeFileSync(file(), "{ not json");

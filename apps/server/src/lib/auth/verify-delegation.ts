@@ -166,6 +166,7 @@ export async function verifyDelegation(
     // Set by the branch that proved the signature; a success path that forgets to
     // classify leaves it unset, and every gate on it then refuses (Fable sign-off).
     let parentKind: VerifyDelegationResult["parentKind"];
+    let delegationSigner: string | undefined;
     if (parentSig.length === 132) {
       let recovered: string | null = null;
       try {
@@ -263,6 +264,7 @@ export async function verifyDelegation(
           };
         }
       }
+      if (validSig && recovered) delegationSigner = recovered;
     }
     if (!validSig) {
       // Feature gate first (#173): while CSW login is off, the 1271/6492 path
@@ -342,6 +344,7 @@ export async function verifyDelegation(
       sessionAddress: getAddress(message.session),
       rank,
       parentKind,
+      delegationSigner,
     };
   } catch {
     return { valid: false, error: "Verification failed" };

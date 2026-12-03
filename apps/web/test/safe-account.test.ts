@@ -12,6 +12,7 @@ import type { HolderPins, HolderTypedData } from "@woco/shared/safe/message";
 import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import { signSafeOp } from "@woco/shared/safe/safe-op";
 import { SAFE_4337_MODULE_ADDRESS } from "@woco/shared/safe/stack";
+import { SAFE_PAYMASTER_ADDRESS } from "@woco/shared/safe/sponsorship";
 import {
   addRecordCanGo,
   appOwnerAddress,
@@ -210,6 +211,25 @@ test("the app's signer: one account, no start time, an end within minutes - the 
   await assert.doesNotReject(at(p.op.validUntil + 599).signSafeOp(p.op));
   await assert.rejects(at(t).signSafeOp({ ...p.op, callData: "0xdeadbeef" }), SafeOpRefusedError, "the allowlist, as the one refusal type");
   assert.throws(() => appOwnerSigner(K1, "nope", PINS, () => t));
+});
+
+test("sponsorship (Phase 4 rule 21): Pimlico's paymaster only in its one exact shape", async () => {
+  const intent = { kind: "addOwner", key: S2.address } as const;
+  const t6 = (n: number) => n.toString(16).padStart(12, "0");
+  const pimlico = (o: { mode?: string; until?: number; extra?: string } = {}) =>
+    `${SAFE_PAYMASTER_ADDRESS}${(40_000).toString(16).padStart(32, "0")}${"1".padStart(32, "0")}${o.mode ?? "00"}${t6(o.until ?? 2_000_000_000)}${t6(0)}${"ab".repeat(64)}1b${o.extra ?? ""}`;
+  const withPad = (pad: string) => {
+    const c = chainWith();
+    const env = c.env({ paymasters: [SAFE_PAYMASTER_ADDRESS] });
+    env.transport = { ...env.transport, sponsor: async () => ({ paymasterAndData: pad }) };
+    return prepareSafeOp(env, c.account, signer(K1, c), intent);
+  };
+  const p = await op(await withPad(pimlico()));
+  assert.equal(p.op.paymasterAndData, pimlico());
+  await assert.rejects(withPad(pimlico().slice(0, 2 + 52 * 2)), SafeOpRefusedError, "the bare form is the fakes' only");
+  await assert.rejects(withPad(pimlico({ extra: "00" })), SafeOpRefusedError, "131 bytes");
+  await assert.rejects(withPad(pimlico({ mode: "02" })), SafeOpRefusedError, "ERC-20 mode");
+  await assert.rejects(withPad(pimlico({ until: 0 })), SafeOpRefusedError, "no expiry");
 });
 
 test("sponsorship (rule 10): pinned paymaster, >= 52 bytes, cost cap; the transport cannot steer the op", async () => {
