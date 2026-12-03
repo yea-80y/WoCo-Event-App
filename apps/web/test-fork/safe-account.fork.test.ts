@@ -84,7 +84,7 @@ async function account(env: SafeAccountEnv, first: Uint8Array, more: Uint8Array[
   return a;
 }
 /** An op built and signed outside the pipeline (what a key could do with its own tools). */
-async function rawOp(env: SafeAccountEnv, safe: string, callData: string, nonceKey = 0n): Promise<SafeOperation> {
+async function rawOp(env: ReturnType<typeof forkEnv>, safe: string, callData: string, nonceKey = 0n): Promise<SafeOperation> {
   const n = await f.ethCall(ENTRY_POINT_V07_ADDRESS, encodeFunctionData({ abi: EP_ABI, functionName: "getNonce", args: [safe as Hex, nonceKey] }));
   assert.ok(n.ok);
   const base: SafeOperation = {

@@ -32,7 +32,7 @@ import {
   type SafeRingMove,
 } from "@woco/shared/safe/calls";
 import { SafeShapeError } from "@woco/shared/safe/owner-read";
-import { entryPointUserOpHash, recoverSafeOpSigner, type SafeOperation } from "@woco/shared/safe/safe-op";
+import { entryPointUserOpHash, recoverSafeOpSigner, safeOpStubSignature, type SafeOperation } from "@woco/shared/safe/safe-op";
 import {
   packPaymasterAndData,
   parseSponsoredPaymasterAndData,
@@ -91,8 +91,6 @@ const RECORD_GRACE_MS = 20 * MINUTE;
 const FEES_CACHE_MS = 5_000;
 const SIGNER_CACHE_MS = 10 * MINUTE;
 const RECEIPT_RECHECK_MS = 2_000;
-/** Pimlico's stub for a one-owner Safe op (after the 12 bytes of times): a valid-length, recoverable-shaped signature. */
-const STUB_SIGNATURE = `${"f".repeat(31)}${"0".repeat(33)}7${"a".repeat(63)}1c`;
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 const HASH = /^0x[0-9a-f]{64}$/;
@@ -358,7 +356,6 @@ export interface SafeSponsorDeps {
 }
 
 const hexQ = (n: bigint) => `0x${n.toString(16)}`;
-const hex6 = (n: number) => n.toString(16).padStart(12, "0");
 const keccakHex = (hex: string) => bytesToHex(keccak_256(hexToBytes(hex.slice(2))));
 
 export class SafeSponsorPolicy {
@@ -523,7 +520,7 @@ export class SafeSponsorPolicy {
         preVerificationGas: "0x0",
         maxFeePerGas: hexQ(fees.maxFeePerGas),
         maxPriorityFeePerGas: hexQ(fees.maxPriorityFeePerGas),
-        signature: `0x${hex6(0)}${hex6(req.validUntil)}${STUB_SIGNATURE}`,
+        signature: safeOpStubSignature(req.validUntil),
       };
 
       const entry: OpKeyEntry = seen ?? { hash: null, atMs: now, calls: 0, counted: false };

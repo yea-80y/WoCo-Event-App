@@ -19,8 +19,10 @@ import { readSafeAccountState } from "@woco/shared/safe/account-state";
 import type { SafeCallPins } from "@woco/shared/safe/calls";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { ENTRY_POINT_V07_ADDRESS, SAFE_PROXY_FACTORY_ADDRESS } from "@woco/shared/safe/stack";
-import type { SafeAccountEnv, SafeGas, SafeOpTransport, SafeOwnerSigner } from "../src/lib/auth/safe-account.js";
+import type { SafeAccountEnv, SafeGas, SafeOpTransport, SafeOwnerSigner, SafeReceipt, SelfPaySafeOpTransport, SponsoredSafeOpTransport } from "../src/lib/auth/safe-account.js";
 import { appOwnerSigner } from "../src/lib/auth/safe-account.js";
+import type { SelfPayAsk } from "../src/lib/auth/safe-selfpay-copy.js";
+import { selfPayFees, selfPayFundsReader } from "../src/lib/auth/safe-selfpay-transport.js";
 import { memoryMarks } from "../test/fake-safe-chain.js";
 
 export const FORK_PAYMASTER = "0x00000000000000000000000000000000000ba7e5";
@@ -61,6 +63,16 @@ export const SAFE_ABI = parseAbi([
 ]);
 
 type RpcAnswer = { result?: unknown; error?: { code: number; message: string; data?: unknown } };
+
+/** One UserOperationEvent of a handleOps bundle. */
+export interface ForkOpEvent {
+  hash: string;
+  success: boolean;
+  paymaster: string;
+  actualGasCost: bigint;
+  actualGasUsed: bigint;
+  block: number;
+}
 
 export class Fork {
   private id = 0;
@@ -125,7 +137,7 @@ export class Fork {
   }
 
   /** handleOps for these ops in ONE bundle: simulated first, and a FailedOp's reason returned unsent. */
-  async handleOps(ops: { op: SafeOperation; signature: string }[]): Promise<{ ok: true; block: number; events: { hash: string; success: boolean }[] } | { ok: false; reason: string }> {
+  async handleOps(ops: { op: SafeOperation; signature: string }[]): Promise<{ ok: true; block: number; events: ForkOpEvent[] } | { ok: false; reason: string }> {
     const data = encodeFunctionData({ abi: EP_ABI, functionName: "handleOps", args: [ops.map((o) => packed(o.op, o.signature)), DEV] });
     const sim = await this.ethCall(ENTRY_POINT_V07_ADDRESS, data, { gas: 10_000_000 });
     if (!sim.ok) return { ok: false, reason: failedOpReason(sim.data, sim.message) };
@@ -135,7 +147,9 @@ export class Fork {
       if (l.address.toLowerCase() !== ENTRY_POINT_V07_ADDRESS.toLowerCase()) return [];
       try {
         const e = decodeEventLog({ abi: EP_ABI, data: l.data, topics: l.topics as [Hex, ...Hex[]] });
-        return e.eventName === "UserOperationEvent" ? [{ hash: e.args.userOpHash.toLowerCase(), success: e.args.success }] : [];
+        return e.eventName === "UserOperationEvent"
+          ? [{ hash: e.args.userOpHash.toLowerCase(), success: e.args.success, paymaster: e.args.paymaster.toLowerCase(), actualGasCost: e.args.actualGasCost, actualGasUsed: e.args.actualGasUsed, block: r.block }]
+          : [];
       } catch {
         return [];
       }
@@ -276,55 +290,43 @@ export interface ForkEnvExtras {
   skew: number;
 }
 
-/** A pipeline env over the fork: the real one-read, the EntryPoint through handleOps, the test paymaster. */
-export function forkEnv(f: Fork, over: Partial<SafeAccountEnv> = {}): SafeAccountEnv & { extras: ForkEnvExtras; chainNow(): number } {
-  const extras: ForkEnvExtras = { dropNext: false, skew: 0 };
-  let chainNow = Math.floor(Date.now() / 1000);
-  const transport: SafeOpTransport = {
-    async estimate(op): Promise<SafeGas> {
-      const b = await f.call<{ baseFeePerGas: string }>("eth_getBlockByNumber", ["latest", false]);
-      const base = BigInt(b.baseFeePerGas);
-      return {
-        verificationGasLimit: op.initCode === "0x" ? 300_000n : 1_000_000n,
-        callGasLimit: 400_000n,
-        preVerificationGas: 60_000n,
-        maxPriorityFeePerGas: 1_000_000n,
-        maxFeePerGas: base * 2n + 1_000_000n,
-      };
-    },
-    async sponsor() {
-      return { paymasterAndData: `${FORK_PAYMASTER}${(100_000).toString(16).padStart(32, "0")}${"0".repeat(32)}` };
-    },
-    async send(op, signature) {
-      if (extras.dropNext) {
-        extras.dropNext = false;
-        f.sent.push({ hash: entryPointUserOpHash(op, 8453), success: null, reason: "dropped" });
-        return;
-      }
-      const r = await f.handleOps([{ op, signature }]);
-      if (!r.ok) {
-        f.sent.push({ hash: entryPointUserOpHash(op, 8453), success: null, reason: r.reason });
-        throw new Error(r.reason);
-      }
-      for (const e of r.events) f.sent.push(e);
-    },
-    async receipt(hash) {
-      const logs = await f.call<{ topics: Hex[]; data: Hex; blockNumber: string }[]>("eth_getLogs", [
-        { address: ENTRY_POINT_V07_ADDRESS, topics: [null, hash], fromBlock: `0x${(f.startBlock + 1).toString(16)}`, toBlock: "latest" },
-      ]);
-      for (const l of logs) {
-        try {
-          const e = decodeEventLog({ abi: EP_ABI, data: l.data, topics: l.topics as [Hex, ...Hex[]] });
-          if (e.eventName === "UserOperationEvent") return { success: e.args.success, block: Number(l.blockNumber) };
-        } catch {
-          /* another event */
-        }
-      }
-      return null;
-    },
+/** handleOps for one op, as a bundler would hand it on; `extras.dropNext` loses it instead. */
+function forkSend(f: Fork, extras: ForkEnvExtras): SafeOpTransport["send"] {
+  return async (op, signature) => {
+    if (extras.dropNext) {
+      extras.dropNext = false;
+      f.sent.push({ hash: entryPointUserOpHash(op, 8453), success: null, reason: "dropped" });
+      return;
+    }
+    const r = await f.handleOps([{ op, signature }]);
+    if (!r.ok) {
+      f.sent.push({ hash: entryPointUserOpHash(op, 8453), success: null, reason: r.reason });
+      throw new Error(r.reason);
+    }
+    for (const e of r.events) f.sent.push(e);
   };
-  const env: SafeAccountEnv = {
-    readState: async (a) => {
+}
+
+/** The op's UserOperationEvent on the fork, with its fee. */
+async function forkReceipt(f: Fork, hash: string): Promise<SafeReceipt | null> {
+  const logs = await f.call<{ topics: Hex[]; data: Hex; blockNumber: string }[]>("eth_getLogs", [
+    { address: ENTRY_POINT_V07_ADDRESS, topics: [null, hash], fromBlock: `0x${(f.startBlock + 1).toString(16)}`, toBlock: "latest" },
+  ]);
+  for (const l of logs) {
+    try {
+      const e = decodeEventLog({ abi: EP_ABI, data: l.data, topics: l.topics as [Hex, ...Hex[]] });
+      if (e.eventName === "UserOperationEvent") return { success: e.args.success, block: Number(l.blockNumber), actualGasCost: e.args.actualGasCost };
+    } catch {
+      /* another event */
+    }
+  }
+  return null;
+}
+
+function forkBaseEnv<T extends SafeOpTransport>(f: Fork, transport: T, extras: ForkEnvExtras, over: Partial<SafeAccountEnv>, startNow = Math.floor(Date.now() / 1000)) {
+  let chainNow = startNow;
+  const env = {
+    readState: async (a: string) => {
       const s = await readSafeAccountState(f.rpc, a, KEY_RING_ANCHOR_ADDRESS, fetch);
       chainNow = s.timestamp;
       return s;
@@ -341,8 +343,76 @@ export function forkEnv(f: Fork, over: Partial<SafeAccountEnv> = {}): SafeAccoun
     pollMs: 4_000,
     outcomeMaxWaitMs: 4_000 * 20,
     ...over,
-  };
+  } as SafeAccountEnv & { transport: T };
   return Object.assign(env, { extras, chainNow: () => chainNow });
+}
+
+/** Gas for a self-paid op on the fork: within the self-pay ceilings, the fee from the fork's own head. */
+export const SELF_PAY_FORK_GAS = { firstOpVerification: 600_000n, verification: 150_000n, call: 200_000n, preVerification: 60_000n };
+
+/**
+ * A pipeline env over the fork that pays for itself (Phase 4c): no paymaster, the EntryPoint takes
+ * the prefund from the Safe as on Base, the funds read is the REAL one (Multicall3 on the fork), and
+ * every ask is recorded and answered yes unless `confirm` says otherwise. Its device clock starts at
+ * the fork's (mined blocks run the fork ahead of the wall clock, and the ask's deadline is timed
+ * on the device clock).
+ */
+export async function selfPayForkEnv(f: Fork, over: Partial<SafeAccountEnv> = {}, confirm: (a: SelfPayAsk) => Promise<boolean> = async () => true) {
+  const extras: ForkEnvExtras = { dropNext: false, skew: 0 };
+  const asks: SelfPayAsk[] = [];
+  const transport: SelfPaySafeOpTransport = {
+    payer: "account",
+    async estimate(op): Promise<SafeGas> {
+      const b = await f.call<{ baseFeePerGas: string }>("eth_getBlockByNumber", ["latest", false]);
+      const fees = selfPayFees(BigInt(b.baseFeePerGas), null, []);
+      return {
+        verificationGasLimit: op.initCode === "0x" ? SELF_PAY_FORK_GAS.verification : SELF_PAY_FORK_GAS.firstOpVerification,
+        callGasLimit: SELF_PAY_FORK_GAS.call,
+        preVerificationGas: SELF_PAY_FORK_GAS.preVerification,
+        maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
+        maxFeePerGas: fees.maxFeePerGas,
+      };
+    },
+    send: forkSend(f, extras),
+    receipt: (hash) => forkReceipt(f, hash),
+  };
+  const env = forkBaseEnv(f, transport, extras, {
+    paymasters: [],
+    selfPay: {
+      readFunds: selfPayFundsReader(f.rpc),
+      confirm: async (a) => {
+        asks.push(a);
+        return confirm(a);
+      },
+    },
+    ...over,
+  }, await f.timestamp());
+  return Object.assign(env, { asks });
+}
+
+/** A pipeline env over the fork: the real one-read, the EntryPoint through handleOps, the test paymaster. */
+export function forkEnv(f: Fork, over: Partial<SafeAccountEnv> = {}) {
+  const extras: ForkEnvExtras = { dropNext: false, skew: 0 };
+  const transport: SponsoredSafeOpTransport = {
+    payer: "sponsor",
+    async estimate(op): Promise<SafeGas> {
+      const b = await f.call<{ baseFeePerGas: string }>("eth_getBlockByNumber", ["latest", false]);
+      const base = BigInt(b.baseFeePerGas);
+      return {
+        verificationGasLimit: op.initCode === "0x" ? 300_000n : 1_000_000n,
+        callGasLimit: 400_000n,
+        preVerificationGas: 60_000n,
+        maxPriorityFeePerGas: 1_000_000n,
+        maxFeePerGas: base * 2n + 1_000_000n,
+      };
+    },
+    async sponsor() {
+      return { paymasterAndData: `${FORK_PAYMASTER}${(100_000).toString(16).padStart(32, "0")}${"0".repeat(32)}` };
+    },
+    send: forkSend(f, extras),
+    receipt: (hash) => forkReceipt(f, hash),
+  };
+  return forkBaseEnv(f, transport, extras, over);
 }
 
 /** The app's owner signer for `key`, bound to `account`, its clock the env's. */

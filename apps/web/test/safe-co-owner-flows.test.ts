@@ -237,11 +237,24 @@ test("add: a receipt the chain does not show is UNKNOWN - the record stays", asy
   const c = deployed([A1]);
   c.dropOnSend = true;
   const env = c.env();
-  env.transport = { ...env.transport, receipt: async () => ({ success: true, block: c.sim.block }) };
+  env.transport = { ...env.transport, receipt: async () => ({ success: true, block: c.sim.block + 1 }) };
   let revoked = 0;
   await assert.rejects(quiet(() => addCoOwnerWithRecord(host(c, K1, env), A2, async () => "rec", undefined, async () => void revoked++)), SafeOpUnknownError);
   assert.equal(revoked, 0);
   assert.deepEqual(c.sim.owners, [A1]);
+});
+
+test("add: a receipt at or before the block the op was planned at is no receipt - the chain decides (DEAD)", async () => {
+  for (const back of [0, 1]) {
+    const c = deployed([A1]);
+    c.dropOnSend = true;
+    const env = c.env();
+    const planned = c.sim.block;
+    env.transport = { ...env.transport, receipt: async () => ({ success: true, block: planned - back }) };
+    let revoked = 0;
+    await assert.rejects(quiet(() => addCoOwnerWithRecord(host(c, K1, env), A2, async () => "rec", undefined, async () => void revoked++)), SafeOpDeadError);
+    assert.equal(revoked, 1, "provably never landed: the record goes");
+  }
 });
 
 test("organiser keys alone: one op on the pinned ledger; only a receipt proves it ran", async () => {
@@ -259,8 +272,8 @@ test("organiser keys alone: one op on the pinned ledger; only a receipt proves i
   const e = deployed([A1]);
   const env = e.env();
   const t = e.transport();
-  env.transport = { ...t, receipt: async (h, ms) => {
-    const got = await t.receipt(h, ms);
+  env.transport = { ...t, receipt: async (h, ms, since) => {
+    const got = await t.receipt(h, ms, since);
     return got && { ...got, success: false };
   } };
   await assert.rejects(quiet(() => moveOrganiserKey(host(e, K1, env), move)), SafeAccountChangedError);

@@ -156,11 +156,11 @@ test("receipt: a block that is not a positive safe integer is no receipt; the re
     const { server } = setup();
     server.receiptAnswer = () => ({ ok: true, data: { success: true, block } });
     const t = serverSafeOpTransport(server, { sleep: async () => {}, pollMs: 0 });
-    assert.equal(await t.receipt(`0x${"ab".repeat(32)}`, 0), null, String(block));
+    assert.equal(await t.receipt(`0x${"ab".repeat(32)}`, 0, 0), null, String(block));
   }
   const { server } = setup();
   server.receiptAnswer = () => ({ ok: true, data: { success: "yes", block: 5 } });
-  assert.equal(await serverSafeOpTransport(server).receipt(`0x${"ab".repeat(32)}`, 0), null);
+  assert.equal(await serverSafeOpTransport(server).receipt(`0x${"ab".repeat(32)}`, 0, 0), null);
 });
 
 test("receipt: polls until found or out of time; a failed read is not an answer", async () => {
@@ -175,12 +175,12 @@ test("receipt: polls until found or out of time; a failed read is not an answer"
   };
   const slept: number[] = [];
   const t = serverSafeOpTransport(server, { sleep: async (ms) => void slept.push(ms), pollMs: 1 });
-  assert.deepEqual(await t.receipt("0x01", 60_000), { success: false, block: 7 });
+  assert.deepEqual(await t.receipt("0x01", 60_000, 0), { success: false, block: 7 });
   assert.equal(slept.length, 3);
   // Out of time after one read.
   const { server: s2 } = setup();
   s2.receiptAnswer = () => ({ ok: true, data: null });
-  assert.equal(await serverSafeOpTransport(s2, { sleep: async () => {}, pollMs: 10_000 }).receipt("0x01", 5_000), null);
+  assert.equal(await serverSafeOpTransport(s2, { sleep: async () => {}, pollMs: 10_000 }).receipt("0x01", 5_000, 0), null);
   assert.equal(s2.receiptCalls, 1);
 });
 

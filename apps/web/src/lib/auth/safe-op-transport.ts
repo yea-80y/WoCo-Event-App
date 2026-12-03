@@ -7,14 +7,14 @@
  * signing (pinned paymaster, its one shape, the cost cap), the op is signed here, and whether it
  * landed is decided by this device's own chain read. The server only decides whether WoCo pays,
  * and relays the op to the one bundler its paymaster accepts. Its receipt is a hint the read-back
- * confirms. Paying for your own op needs none of this: a self-pay transport is Phase 4c.
+ * confirms. Paying for your own op needs none of this: `safe-selfpay-transport.ts` (Phase 4c).
  */
 
 import type { ApiResponse } from "@woco/shared/types";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { SAFE_PAYMASTER_ADDRESS } from "@woco/shared/safe/sponsorship";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
-import type { SafeGas, SafeOpTransport } from "./safe-account.js";
+import type { SafeGas, SponsoredSafeOpTransport } from "./safe-account.js";
 
 /** `SafeAccountEnv.paymasters` for the live app: Pimlico's verifying paymaster only. */
 export const SAFE_LIVE_PAYMASTERS: readonly string[] = Object.freeze([SAFE_PAYMASTER_ADDRESS]);
@@ -68,10 +68,12 @@ export interface ServerTransportOptions {
   pollMs?: number;
 }
 
-export function serverSafeOpTransport(api: SafeOpApi, opts: ServerTransportOptions = {}): SafeOpTransport {
+export function serverSafeOpTransport(api: SafeOpApi, opts: ServerTransportOptions = {}): SponsoredSafeOpTransport {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pollMs = opts.pollMs ?? 2_000;
   return {
+    payer: "sponsor",
+
     // Rule 1: the server picks every gas number and the fee; nothing is estimated here.
     async estimate() {
       return { verificationGasLimit: 0n, callGasLimit: 0n, preVerificationGas: 0n, maxFeePerGas: 0n, maxPriorityFeePerGas: 0n };

@@ -193,3 +193,16 @@ export function encodeSafeOpSignature(op: SafeOperation, chainId: number | bigin
   const hex6 = (t: number) => t.toString(16).padStart(12, "0");
   return `0x${hex6(op.validAfter)}${hex6(op.validUntil)}${sorted.map((s) => s.sig).join("")}`;
 }
+
+/**
+ * A valid-length, recoverable-shaped owner signature (65 bytes, no 0x) that is nobody's: what a
+ * bundler simulates validation with before the real one exists (Pimlico's stub for one owner).
+ * Validation then FAILS without reverting, at about the gas a real one costs.
+ */
+export const SAFE_OP_STUB_OWNER_SIGNATURE = `${"f".repeat(31)}${"0".repeat(33)}7${"a".repeat(63)}1c`;
+
+/** The 77-byte `userOp.signature` an estimate is asked with: no start, the op's own end, the stub. */
+export function safeOpStubSignature(validUntil: number): string {
+  if (!Number.isSafeInteger(validUntil) || validUntil <= 0 || validUntil >= 2 ** 48) throw new Error("safe op: bad validUntil");
+  return `0x${"0".repeat(12)}${validUntil.toString(16).padStart(12, "0")}${SAFE_OP_STUB_OWNER_SIGNATURE}`;
+}
