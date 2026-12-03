@@ -156,9 +156,15 @@ export class FakeBundler implements SafeBundler {
   readonly sponsored: UnpackedUserOp[] = [];
   readonly sent: UnpackedUserOp[] = [];
 
+  chainError: BundlerError | null = null;
+  chainCalls = 0;
+
   constructor(private readonly now: () => number) {}
 
-  async checkChain(): Promise<void> {}
+  async checkChain(): Promise<void> {
+    this.chainCalls++;
+    if (this.chainError) throw this.chainError;
+  }
 
   async fees(): Promise<BundlerFees> {
     this.feeCalls++;

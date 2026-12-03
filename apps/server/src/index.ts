@@ -27,7 +27,16 @@ import { siteRoute } from "./routes/site.js";
 import { profiles } from "./routes/profiles.js";
 import { privacyNotice } from "./routes/privacy-notice.js";
 import { recovery } from "./routes/recovery.js";
-import { deviceGrants } from "./routes/device-grants.js";
+import { deviceGrantRoutes } from "./routes/device-grants.js";
+import { safeRefreshRoutes } from "./routes/safe-refresh.js";
+import { assertSafeSponsorConfig, createSafeSponsorPolicy, safeOpRoutes } from "./routes/safe-op.js";
+import { safeAccountsLoadFailed } from "./lib/auth/safe-accounts.js";
+import { accountHealthSections } from "./lib/health/account-sections.js";
+import { AccountChainProbe } from "./lib/health/account-chain.js";
+import { getChainRpcUrl } from "./lib/chain/event-contract.js";
+import { ACCOUNT_CHAIN_ID, ACCOUNT_STACK } from "@woco/shared/account/stack";
+import { SAFE_PAYMASTER_ADDRESS, SAFE_PAYMASTER_CODE_HASH } from "@woco/shared/safe/sponsorship";
+import { KEY_RING_ANCHOR_ADDRESS, KEY_RING_RUNTIME_HASH } from "@woco/shared/keyring/anchor";
 import { keyring } from "./routes/keyring.js";
 import { keyRingHealth } from "./lib/keyring/current-ring.js";
 import { upgradeIntent } from "./routes/upgrade-intent.js";
@@ -352,6 +361,10 @@ function healthReport() {
     // exactly what shipped — a distinction worth publishing, because a
     // half-truth on an endpoint an operator acts on is worse than no claim.
     build: buildInfo(),
+    // Which accounts this build runs (Phase 5): a compile-time selector, never env, so the
+    // build above decides it. The chain is derived from it.
+    accountStack: ACCOUNT_STACK,
+    accountChainId: ACCOUNT_CHAIN_ID,
     payoutSweep: payoutSweepHealth(),
     // The launch-rate clock (Organiser Terms §6): each account's first paid sale,
     // read from our Stripe fees. Red = no scan for a day, no full rebuild for 8
@@ -403,12 +416,30 @@ function healthReport() {
     // no longer matched what the buyer read, or the event was unreadable. That
     // buyer is never mailed. Since boot, with the last time; reported, never paged.
     marketingOptInsDropped: droppedOptInsHealth(),
-    // `false` is an alarm, not a statistic: the Kernel known-deployed record
-    // exists on disk but would not load, so the counterfactual fallback is live
-    // again for every account (#200). It fails open deliberately — refusing every
-    // deployed account over a parse error is worse — but that is exactly why the
-    // condition has to be visible rather than inferred from a log line.
-    kernelDeployedStore: { ok: !kernelDeployedLoadFailed() },
+    // The sections that follow the account stack (Phase 5, lib/health/account-sections.ts):
+    // a section exists only on the stack it watches.
+    // Kernel:
+    //  - kernelDeployedStore `false` is an alarm, not a statistic: the Kernel known-deployed
+    //    record exists on disk but would not load, so the counterfactual fallback is live
+    //    again for every account (#200). Fails open deliberately, hence visible.
+    //  - paymaster: the self-funded ZeroDev paymaster's EntryPoint deposit (#522). Empty means
+    //    every Kernel userOp fails with "temporarily unavailable", and the server never sees
+    //    those ops. The monthly policy caps are a SECOND ceiling this cannot see (see `note`).
+    //  - zerodevPolicy: ZeroDev asks the policy route before paying (#758). Red when the secret
+    //    or project id is unset - every sponsorship is then refused. Counts since boot.
+    // Safe:
+    //  - safeSponsor: the Pimlico sponsorship behind our policy (lib/safe-gas/policy.ts health()).
+    //  - safeAccountsStore `false`: safe-accounts.json is present but unreadable, so the
+    //    counterfactual fallback is live again for every Safe account.
+    //  - accountChain: the accounts' chain RPC, reachable and current - sign-in reads it.
+    ...accountHealthSections(ACCOUNT_STACK, {
+      kernelDeployedStore: () => ({ ok: !kernelDeployedLoadFailed() }),
+      paymaster: () => paymasterHealth(),
+      zerodevPolicy: () => zerodevPolicyHealth(),
+      safeSponsor: () => safeSponsor?.health() ?? { ok: null, configured: false },
+      safeAccountsStore: () => ({ ok: !safeAccountsLoadFailed() }),
+      accountChain: () => accountChainProbe?.health() ?? { ok: null },
+    }),
     // Evidence publishing (#312). The alarm shape is `dirty` climbing while
     // `lastPublishedAt` stands still: counts are still served, but nothing is
     // being written to Swarm any more, so the durability the plan claims is
@@ -472,13 +503,6 @@ function healthReport() {
     // question from stale state. `null` anywhere means the probe could not read,
     // which is deliberately NOT the same as healthy. Batch ids are truncated.
     postage: postageHealth(),
-    // The self-funded ZeroDev paymaster's EntryPoint deposit (#522). Empty means
-    // every Kernel userOp — recovery setup, backup changes, name discard, a
-    // guardian's recovery — fails with "temporarily unavailable", and the server
-    // never sees those ops, so this public on-chain read is the only warning
-    // available. Addresses and a balance only; the monthly policy caps are a
-    // SECOND ceiling this cannot see (see `note`).
-    paymaster: paymasterHealth(),
     // The self-hosted CCIP-Read gateway (#419). `signer` must equal
     // L1Resolver.signer() on L1 — if this address changes and the resolver is
     // not updated, every *.woco.eth name stops resolving.
@@ -559,11 +583,6 @@ function healthReport() {
     // Revoked sessions (#186). `ok: false`: the file is present but unreadable, so
     // revoked sessions are not refused and nothing can be revoked until it is restored.
     revocation: revocationHealth(),
-    // Sponsored userOps (#758): ZeroDev asks the policy route before paying. Red
-    // when the secret or project id is unset - every sponsorship is then refused,
-    // so recovery, backups and "make this device the main one" all fail. Counts
-    // since boot; `lastRefusal.reason` names the rule that refused.
-    zerodevPolicy: zerodevPolicyHealth(),
     // The attendee order batch (#546): red when checkout would refuse sales,
     // the batch is under the postage TTL floor or its fullest bucket over the
     // utilization ceiling, or a burn was left unfinished.
@@ -901,16 +920,30 @@ app.post("/api/auth/revoke-all", requireAuth, (c) => {
   return c.json({ ok: true, message: "All sessions revoked" });
 });
 
+// Safe sponsorship (Phases 4-5). Rule 30 (a Pimlico key needs our sponsorship policy id) is
+// checked on EITHER stack and refuses to start; the policy and the accounts' chain probe exist
+// only under the Safe stack.
+assertSafeSponsorConfig(ACCOUNT_STACK);
+const safeSponsor = ACCOUNT_STACK === "safe" ? createSafeSponsorPolicy() : null;
+const accountChainProbe =
+  ACCOUNT_STACK === "safe" ? new AccountChainProbe({ chainId: ACCOUNT_CHAIN_ID, rpcUrl: getChainRpcUrl(ACCOUNT_CHAIN_ID) }) : null;
+
 // An account's added passkeys (#746). revoke-all above also ends their sessions:
 // each signs out on its next request (SESSION_REVOKED) and, while its grant is
 // live, can sign in again.
-app.route("/api/auth/device-grants", deviceGrants);
+app.route("/api/auth/device-grants", deviceGrantRoutes(ACCOUNT_STACK));
 app.route("/api/keyring", keyring);
 // An email account about to upgrade to a passkey (#746): the per-network limit on
 // the one sponsored op a locked account may have.
 app.route("/api/auth/upgrade-intent", upgradeIntent);
-// ZeroDev's custom gas policy asks here before sponsoring a userOp (#758).
-app.route("/api/zerodev/policy", zerodevPolicy);
+// Each account stack mounts its own gas routes (Phase 5). Kernel: ZeroDev's custom gas
+// policy asks here before sponsoring a userOp (#758). Safe: our own sponsorship behind
+// Pimlico (lib/safe-gas/policy.ts), and the fresh owner read a client asks for after a change.
+if (ACCOUNT_STACK === "kernel") app.route("/api/zerodev/policy", zerodevPolicy);
+if (safeSponsor) {
+  app.route("/api/safe-op", safeOpRoutes(safeSponsor));
+  app.route("/api/auth/safe-refresh", safeRefreshRoutes());
+}
 // Linking another device (#746 step 4): a sealed mailbox, no session.
 app.route("/api/pairing", pairing);
 
@@ -1079,6 +1112,32 @@ setInterval(sweepOrderRetention, 24 * 60 * 60 * 1000).unref();
 const sweepHoldingDue = () => void runHoldingDueSweep();
 setTimeout(sweepHoldingDue, 8 * 60_000).unref();
 setInterval(sweepHoldingDue, 24 * 60 * 60 * 1000).unref();
+// Safe stack only (Phase 5; Fable 12-03 4c). Sponsorship timers only when mounted and configured:
+// the sweep always (memory only, one chain read per op that never landed), the bundler's chain
+// check and the code/deposit probe never on a dev server. A failed check is red health, never a
+// refusal. The accounts' chain probe likewise.
+if (safeSponsor && safeSponsor.health().configured) {
+  setInterval(() => void safeSponsor.sweep().catch(() => {}), 60_000).unref();
+  if (process.env.DIRECTORY_PUBLISH !== "off") {
+    const pins = {
+      paymaster: SAFE_PAYMASTER_ADDRESS,
+      paymasterCodeHash: SAFE_PAYMASTER_CODE_HASH,
+      keyRing: KEY_RING_ANCHOR_ADDRESS,
+      keyRingCodeHash: KEY_RING_RUNTIME_HASH,
+    };
+    const checkBundler = () => void safeSponsor.checkBundlerChain();
+    const probeCode = () => void safeSponsor.probe(pins).catch(() => {});
+    checkBundler();
+    probeCode();
+    setInterval(checkBundler, 10 * 60_000).unref();
+    setInterval(probeCode, 60 * 60_000).unref();
+  }
+}
+if (accountChainProbe && process.env.DIRECTORY_PUBLISH !== "off") {
+  const probeAccountChain = () => void accountChainProbe.probe();
+  probeAccountChain();
+  setInterval(probeAccountChain, 5 * 60_000).unref();
+}
 // #965: our gateway serves every stored attendee order and no erased one. Only a
 // server that owns an attendee batch edits the list: a dev server's key is blank.
 const tickGateway = () => {

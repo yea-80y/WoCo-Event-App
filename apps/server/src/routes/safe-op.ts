@@ -5,11 +5,12 @@
  *   POST /send               the owner's signature for an op this server sponsored; forwarded once
  *   GET  /receipt/:userOpHash where that op landed, from our own Base read
  *
- * DARK until the Phase 5 reset: nothing mounts this router yet, and without PIMLICO_API_KEY every
- * sponsor answers 503. Policy and rules: `lib/safe-gas/policy.ts`.
+ * Mounted only under the Safe stack (index.ts, `ACCOUNT_STACK`), so dark until the Phase 5 flip;
+ * without PIMLICO_API_KEY every sponsor answers 503. Policy and rules: `lib/safe-gas/policy.ts`.
  */
 
 import { Hono } from "hono";
+import type { AccountStack } from "@woco/shared/account/stack";
 import { SAFE_CALL_PINS } from "@woco/shared/safe/calls";
 import type { AppEnv } from "../types.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -32,6 +33,27 @@ function envMaxOpCost(): bigint | undefined {
 /** Rule 13: the gate switched off (`via: "disabled"`) is not an unlock; only a real one is. */
 export function gateUnlocks(g: GateStatus): boolean {
   return g.gated && g.via !== undefined && g.via !== "disabled";
+}
+
+/**
+ * Rule 30 at boot, on EITHER stack (Fable 12-03 4c): config validity does not depend on the mount,
+ * so a key without a valid sponsorship policy id refuses to start whichever accounts this build
+ * runs. A key on a Kernel-stack boot is a loud line, not a refusal: nothing can reach it, and a
+ * refusal mid-cutover would cost more than the rule buys. Never echoes either value.
+ */
+export function assertSafeSponsorConfig(stack: AccountStack): void {
+  const key = process.env.PIMLICO_API_KEY?.trim();
+  if (!key) return;
+  try {
+    new PimlicoBundler(key, process.env.PIMLICO_SPONSORSHIP_POLICY_ID?.trim() ?? "");
+  } catch (e) {
+    if (e instanceof BundlerError && /POLICY_ID/.test(e.message)) {
+      throw new Error("PIMLICO_API_KEY is set without a valid PIMLICO_SPONSORSHIP_POLICY_ID: refusing to start (rule 30)");
+    }
+    console.error("[safe-gas] PIMLICO_API_KEY is set but is not a key: sponsorship stays off");
+    return;
+  }
+  if (stack !== "safe") console.warn("[safe-gas] PIMLICO_API_KEY is set, but this build runs Kernel accounts: Safe sponsorship is not mounted");
 }
 
 /**

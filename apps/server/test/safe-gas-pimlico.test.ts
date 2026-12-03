@@ -11,7 +11,7 @@ import { inspect } from "node:util";
 import { BundlerError } from "../src/lib/safe-gas/bundler.js";
 import { jsonRpc, JsonRpcError } from "../src/lib/safe-gas/json-rpc.js";
 import { PimlicoBundler } from "../src/lib/safe-gas/pimlico.js";
-import { createSafeSponsorPolicy, gateUnlocks } from "../src/routes/safe-op.js";
+import { assertSafeSponsorConfig, createSafeSponsorPolicy, gateUnlocks } from "../src/routes/safe-op.js";
 
 const KEY = "pim_TestKey0123456789abcd";
 const POLICY = "sp_woco_base_test";
@@ -283,6 +283,37 @@ test("rule 30 at boot: a key without our sponsorship policy id refuses to start;
     delete process.env.PIMLICO_SPONSORSHIP_POLICY_ID;
     assert.equal(createSafeSponsorPolicy().health().configured, false);
   } finally {
+    if (before.key === undefined) delete process.env.PIMLICO_API_KEY;
+    else process.env.PIMLICO_API_KEY = before.key;
+    if (before.policy === undefined) delete process.env.PIMLICO_SPONSORSHIP_POLICY_ID;
+    else process.env.PIMLICO_SPONSORSHIP_POLICY_ID = before.policy;
+  }
+});
+
+test("rule 30 at boot on EITHER stack (Fable 12-03 4c): the config check refuses a key with no policy id, mounted or not", () => {
+  const before = { key: process.env.PIMLICO_API_KEY, policy: process.env.PIMLICO_SPONSORSHIP_POLICY_ID };
+  const warn = console.warn;
+  const err = console.error;
+  const lines: string[] = [];
+  console.warn = (...a: unknown[]) => void lines.push(a.join(" "));
+  console.error = (...a: unknown[]) => void lines.push(a.join(" "));
+  try {
+    for (const stack of ["kernel", "safe"] as const) {
+      delete process.env.PIMLICO_API_KEY;
+      delete process.env.PIMLICO_SPONSORSHIP_POLICY_ID;
+      assert.doesNotThrow(() => assertSafeSponsorConfig(stack), "no key: nothing to check");
+      process.env.PIMLICO_API_KEY = KEY;
+      assert.throws(() => assertSafeSponsorConfig(stack), /PIMLICO_SPONSORSHIP_POLICY_ID/, stack);
+      process.env.PIMLICO_SPONSORSHIP_POLICY_ID = POLICY;
+      lines.length = 0;
+      assert.doesNotThrow(() => assertSafeSponsorConfig(stack));
+      if (stack === "kernel") assert.ok(lines.some((l) => /not mounted/.test(l)), "a key on a Kernel-stack boot is a loud line");
+      else assert.deepEqual(lines, []);
+      assert.ok(lines.every((l) => !l.includes(KEY) && !l.includes(POLICY)));
+    }
+  } finally {
+    console.warn = warn;
+    console.error = err;
     if (before.key === undefined) delete process.env.PIMLICO_API_KEY;
     else process.env.PIMLICO_API_KEY = before.key;
     if (before.policy === undefined) delete process.env.PIMLICO_SPONSORSHIP_POLICY_ID;

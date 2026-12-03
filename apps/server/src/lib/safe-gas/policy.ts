@@ -15,6 +15,7 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { anchorToRingRef } from "@woco/shared/keyring/anchor";
+import type { SafeSponsorRefusal } from "@woco/shared/safe/op-codes";
 import { safeAccountAddress, safeInitCode } from "@woco/shared/safe/account";
 import { safeAccountShapeIssues, type SafeAccountState } from "@woco/shared/safe/account-state";
 import {
@@ -103,17 +104,8 @@ const HASH = /^0x[0-9a-f]{64}$/;
 const HEX = /^0x(?:[0-9a-f]{2})*$/;
 const DECIMAL_OR_HEX = /^(?:0x[0-9a-f]{1,64}|[0-9]{1,78})$/;
 
-export type SafeSponsorRefusal =
-  | "bad_request"
-  | "not_your_account"
-  | "locked"
-  | "not_payable"
-  | "stale"
-  | "in_flight"
-  | "rate_limited"
-  | "busy"
-  | "unknown_op"
-  | "unavailable";
+/** The list lives in shared (Fable 12-03 4e): the client builds on the same codes. */
+export type { SafeSponsorRefusal };
 
 export const REFUSAL_STATUS: Readonly<Record<SafeSponsorRefusal, 400 | 403 | 404 | 409 | 429 | 503>> = Object.freeze({
   bad_request: 400,
@@ -868,6 +860,20 @@ export class SafeSponsorPolicy {
       if (rec.keepUntilMs < now) this.ops.delete(hash);
     }
     for (const [k, e] of [...this.opKeys.map]) if (now - e.atMs > HOUR + RECORD_GRACE_MS) this.opKeys.delete(k);
+  }
+
+  /**
+   * At mount and on a timer (Fable 12-03 4c): the bundler serves our chain. NEVER a boot refusal,
+   * since card sales do not need Base sponsorship: a wrong chain is `lastError` "chain" (red), and
+   * an unreachable bundler counts like any other failure. Dark (no bundler): nothing to check.
+   */
+  async checkBundlerChain(): Promise<void> {
+    if (!this.deps.bundler) return;
+    try {
+      await this.deps.bundler.checkChain();
+    } catch (e) {
+      this.noteBundlerError(e);
+    }
   }
 
   /** Hourly while mounted: the paymaster's and the key ring's code against their pins, the paymaster's EntryPoint deposit. */

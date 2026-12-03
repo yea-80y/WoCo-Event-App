@@ -791,3 +791,21 @@ test("dark: no bundler = every sponsor unavailable, nothing read, health unknown
   assert.equal(hl.ok, null);
   assert.equal(hl.configured, false);
 });
+
+test("checkChain (Fable 12-03 4c): a wrong chain is red health, never a throw; an unreachable bundler alone is not red", async () => {
+  const h = harness();
+  h.bundler.chainError = new BundlerError("bundler serves chain 1, not 8453", "chain");
+  await h.policy.checkBundlerChain(); // never throws: card sales do not need Base sponsorship
+  assert.equal(h.bundler.chainCalls, 1);
+  assert.equal(h.policy.health().ok, false);
+  assert.equal((h.policy.health().lastError as { kind: string }).kind, "chain");
+  h.bundler.chainError = new BundlerError("timed out", "network");
+  await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().ok, true, "an unreachable bundler at boot is not red by itself");
+  h.bundler.chainError = null;
+  await h.policy.checkBundlerChain();
+  assert.equal(h.bundler.chainCalls, 3);
+  const dark = harness({ bundler: null });
+  await dark.policy.checkBundlerChain();
+  assert.equal(dark.policy.health().ok, null);
+});
