@@ -14,7 +14,7 @@
  * threshold, and the block that set was first seen at (the change-point every later read
  * is ordered against, safe-signer.ts); each key seen LEAVING the set and the latest block
  * it was seen gone (the evidence a session needs before it may tell a device "you were
- * removed"); and `sponsored`, set when the sponsorship webhook (Phase 4) paid for an op
+ * removed"), with the server time of that sighting (`leftAt`, kept after a re-add); and `sponsored`, set when the sponsorship webhook (Phase 4) paid for an op
  * from the account. Memory of chain facts, never authority: nothing here can admit a key,
  * only refuse one.
  *
@@ -57,6 +57,10 @@ interface SafeAccountRecord {
   setSeenAt?: string;
   /** Key (lowercase) → the latest block it was read OFF the set after being on it. */
   removed?: Record<string, number>;
+  /** Key (lowercase) → server ms when its floor was last set or raised. NEVER cleared, also not
+   *  when the key is added back: a session it delegated before that moment stays dead. A key with
+   *  a device record has `notBefore`; the first passkey never has one (Fable 12-03, 2c). */
+  leftAt?: Record<string, number>;
   /** The sponsorship webhook paid for an op from this account (Phase 4): it is deployed,
    *  or about to be. On an unreadable chain it is refused rather than given the fallback. */
   sponsored?: true;
@@ -175,11 +179,13 @@ export function recordSafeOwnerSet(
   const existing = current(account);
   const set = [...owners].map((o) => o.toLowerCase()).sort();
   const removed = { ...(existing?.removed ?? {}) };
+  const leftAt = { ...(existing?.leftAt ?? {}) };
   let floorMoved = false;
   for (const k of left) {
     const key = k.toLowerCase();
     if ((removed[key] ?? -1) < block) {
       removed[key] = block;
+      leftAt[key] = Date.now();
       floorMoved = true;
     }
   }
@@ -193,7 +199,7 @@ export function recordSafeOwnerSet(
   const sameSet = hasSet(existing) && existing.threshold === threshold && existing.owners.join() === set.join();
   if (sameSet && !floorMoved) return;
   const now = new Date().toISOString();
-  const { removed: _old, ...rest } = existing ?? ({} as Partial<SafeAccountRecord>);
+  const { removed: _old, leftAt: _oldLeft, ...rest } = existing ?? ({} as Partial<SafeAccountRecord>);
   state.accounts[recordKey(account)] = {
     ...rest,
     chainId: SAFE_ACCOUNT_CHAIN_ID,
@@ -203,6 +209,7 @@ export function recordSafeOwnerSet(
     block: sameSet ? existing!.block : block,
     setSeenAt: sameSet ? existing!.setSeenAt : now,
     ...(Object.keys(removed).length ? { removed } : {}),
+    ...(Object.keys(leftAt).length ? { leftAt } : {}),
   };
   reindex();
   persist();
@@ -219,7 +226,14 @@ export function recordSafeKeyRemoved(account: string, key: string, block: number
   const k = key.toLowerCase();
   if ((rec.removed?.[k] ?? -1) >= block) return;
   rec.removed = { ...(rec.removed ?? {}), [k]: block };
+  rec.leftAt = { ...(rec.leftAt ?? {}), [k]: Date.now() };
   persist();
+}
+
+/** Server ms when `key`'s floor on this account was last set or raised; kept after a re-add. */
+export function safeKeyLeftAtMs(account: string, key: string): number | undefined {
+  load();
+  return current(account)?.leftAt?.[key.toLowerCase()];
 }
 
 /** The latest block `key` was seen removed from this account on this chain: the evidence

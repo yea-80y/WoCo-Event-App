@@ -9,7 +9,9 @@ import {
   type VerifyDelegationResult,
   type SessionRank,
 } from "@woco/shared";
+import { ACCOUNT_STACK, type AccountStack } from "@woco/shared/account/stack";
 import { isSessionRevoked } from "./revocation.js";
+import { isSafeSigner, safeKeyLeftAt, safeKeyRemovedAt } from "./safe-signer.js";
 import { verifySmartWalletTypedData } from "./smart-wallet-client.js";
 import { accountSignerKind, cachedSignerIs, readKernelOwner, type OwnerReadOptions } from "./kernel-owner.js";
 import { coOwnerRemovedBlock, getKernelWeightedRecord, isKernelKnownDeployedOnAnyChain } from "./kernel-deployed.js";
@@ -88,8 +90,62 @@ const DEFAULT_DEPS: DelegationVerifyDeps = {
  *       (#173): while CSW login is off, this path is not offered at all.
  * 7. sessionProof was signed by the claimed session key
  * 8. Session not revoked
+ *
+ * Under the Safe stack (Phase 5) step 6 is the EOA check and {@link safeSignIn} only: b-d
+ * are not offered, and a signature that does not recover is refused with no chain read.
  */
 export async function verifyDelegation(
+  delegation: SessionDelegation,
+  claimedSession: string,
+  allowedHosts?: string[],
+  depsIn: Partial<DelegationVerifyDeps> = {},
+): Promise<VerifyDelegationResult> {
+  return verifyDelegationOn(ACCOUNT_STACK, delegation, claimedSession, allowedHosts, depsIn);
+}
+
+const DEVICE_REMOVED_RESULT: VerifyDelegationResult = {
+  valid: false,
+  error: "This device was removed from the account",
+  code: AuthErrorCode.DEVICE_REMOVED,
+};
+
+/**
+ * Who may sign in for a Safe account (Phase 5; Fable consult 12-03, answer 2). Every passkey is
+ * an owner, so the chain's owner set alone admits; a device record never does. "Removed"
+ * (DEVICE_REMOVED, on which the client forgets the device) is said only on EVIDENCE: a revoked
+ * record, or - for a key with NO record, like the first passkey - its removal on record. An
+ * ACTIVE record never earns it: written before an add lands, it says the key is coming back.
+ * Every other refusal carries no code, and the client mints a new delegation once.
+ */
+async function safeSignIn(
+  key: string,
+  parent: string,
+  issuedAt: number,
+  deps: DelegationVerifyDeps,
+  readOpts: OwnerReadOptions,
+): Promise<"admit" | VerifyDelegationResult> {
+  const record = await deps.lookupDeviceGrant(parent, key); // memory: a revoked device costs no read
+  if (record && !record.active) return DEVICE_REMOVED_RESULT;
+  if (!(await isSafeSigner(key, parent, readOpts))) {
+    if (!record && safeKeyRemovedAt(parent, key) !== undefined) return DEVICE_REMOVED_RESULT;
+    return { valid: false, error: "Not an owner of this account" };
+  }
+  // Device clock against server time, as for the Kernel's notBefore below.
+  if (record && issuedAt <= (record.notBefore ?? -Infinity)) {
+    return { valid: false, error: "This delegation predates the device's last removal" };
+  }
+  if (issuedAt <= (safeKeyLeftAt(parent, key) ?? -Infinity)) {
+    return { valid: false, error: "This delegation predates the key's last removal from the account" };
+  }
+  return "admit";
+}
+
+/**
+ * {@link verifyDelegation} with the stack as a parameter, so tests run both sides while one is
+ * dark. Only `verifyDelegation` binds it (a source test pins that): no request chooses a stack.
+ */
+export async function verifyDelegationOn(
+  stack: AccountStack,
   delegation: SessionDelegation,
   claimedSession: string,
   allowedHosts?: string[],
@@ -190,6 +246,11 @@ export async function verifyDelegation(
         }
         validSig = true;
         parentKind = "eoa";
+      } else if (recovered && stack === "safe") {
+        const decided = await safeSignIn(recovered, parent, issuedAt, deps, readOpts);
+        if (decided !== "admit") return decided;
+        validSig = true;
+        parentKind = "safe";
       } else if (recovered) {
         // Whichever check runs first must be a cached CONFIRMATION: a cached
         // denial is re-read from the chain (#273), so asking "does this device
@@ -265,6 +326,12 @@ export async function verifyDelegation(
         }
       }
       if (validSig && recovered) delegationSigner = recovered;
+    }
+    if (!validSig && stack === "safe") {
+      // Never offered for Safe accounts, whatever the coinbase flag says: a Safe's own 1271
+      // would skip the record and threshold rules, and an undeployed account is admitted by
+      // its first owner's CREATE2 match, never by simulating a deployment (6492).
+      return { valid: false, error: "Invalid signature" };
     }
     if (!validSig) {
       // Feature gate first (#173): while CSW login is off, the 1271/6492 path
