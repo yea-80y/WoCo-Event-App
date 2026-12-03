@@ -813,8 +813,9 @@ export class SafeSponsorPolicy {
   // ── health ────────────────────────────────────────────────────────────────
 
   /**
-   * `ok`: null while not configured (dark: never pages), else false on a balance or chain refusal
-   * in the last 15 min, a signer or mark failure in the last 24 hours, or a code-hash probe mismatch.
+   * `ok`: null while not configured (dark: never pages), else false on a balance, chain or
+   * Pimlico rate-limit refusal in the last 15 min (Fable 12-02 answer 10: Pimlico's own limit
+   * refusing pages), a signer or mark failure in the last 24 hours, or a code-hash probe mismatch.
    */
   health(): Record<string, unknown> {
     const now = this.now();
@@ -830,6 +831,7 @@ export class SafeSponsorPolicy {
     const red =
       recentError === "balance" ||
       recentError === "chain" ||
+      recentError === "rate-limited" ||
       s.signerFailures.count(now) > 0 ||
       s.markFailures.count(now) > 0 ||
       this.probes.paymasterCode === false ||

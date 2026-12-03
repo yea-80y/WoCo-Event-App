@@ -214,8 +214,11 @@ test("jsonRpc: an answer over the cap is refused before parsing, declared or str
     () =>
       new Response(
         new ReadableStream({
+          // Valid JSON, so only the cap can refuse it.
           start(c) {
+            c.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"result":"'));
             for (let i = 0; i < 10; i++) c.enqueue(new TextEncoder().encode("x".repeat(500)));
+            c.enqueue(new TextEncoder().encode('"}'));
             c.close();
           },
         }),

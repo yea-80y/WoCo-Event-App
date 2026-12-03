@@ -155,6 +155,10 @@ test("rule 4: the signed-in account only, and a key on it signed the session", a
   await refused(h.policy.sponsor(b, { ...h.caller, delegationSigner: A3 }), "not_your_account", "a key not on the account");
   await refused(h.policy.sponsor(b, { ...h.caller, delegationSigner: "nope" }), "not_your_account");
   assert.equal(h.bundler.sponsored.length, 0);
+  const noKey = harness();
+  at(noKey, [A2, A1]);
+  await refused(noKey.policy.sponsor(b, { ...noKey.caller, delegationSigner: undefined }), "not_your_account");
+  assert.equal(noKey.chain.counts.readState, 0, "a session with no key is refused before any read");
   // Case does not matter for who the parent is.
   await h.policy.sponsor(b, { ...h.caller, parentAddress: ACCOUNT.toUpperCase().replace("0X", "0x") });
 });
@@ -644,7 +648,7 @@ test("the bundler's refusals: its simulation is 'not payable', anything else 'un
   assert.equal(hl.ok, false, "a dry balance pages");
   h.clock.ms += 16 * 60_000;
   assert.equal(h.policy.health().ok, true, "and clears 15 min on");
-  // A bundler on another chain pages too; a rate limit does not.
+  // A bundler on another chain pages too, and so does Pimlico's own limit; a network blip does not.
   const c = harness();
   at(c, [A2, A1]);
   c.bundler.feeAnswer = new BundlerError("bundler serves chain 1", "chain");
@@ -654,7 +658,12 @@ test("the bundler's refusals: its simulation is 'not payable', anything else 'un
   at(r, [A2, A1]);
   r.bundler.feeAnswer = new BundlerError("slow down", "rate-limited");
   await refused(r.policy.sponsor(body(SHAPES.A!()), r.caller), "unavailable");
-  assert.equal(r.policy.health().ok, true);
+  assert.equal(r.policy.health().ok, false);
+  const n = harness();
+  at(n, [A2, A1]);
+  n.bundler.feeAnswer = new BundlerError("timed out", "network");
+  await refused(n.policy.sponsor(body(SHAPES.A!()), n.caller), "unavailable");
+  assert.equal(n.policy.health().ok, true);
 });
 
 test("server/client parity: the answer's hash is the EntryPoint's for the op the client will sign", async () => {
