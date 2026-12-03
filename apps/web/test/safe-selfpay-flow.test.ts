@@ -154,12 +154,39 @@ test("declined, or answered too late: nothing signed, nothing sent", async () =>
       assert.equal(sends(world, B1).length, 0);
     }
   }
+  // A slow read counts too: its block may be from the moment it was asked, so the op's life began then.
+  {
+    const { c, world } = fresh({ balance: 10n ** 15n });
+    const s = counted(c);
+    const env = world.env({}, async () => (c.advance(91, 0), true));
+    const read = env.readState;
+    let first = true;
+    env.readState = async (a) => {
+      const state = await read(a);
+      if (first) c.advance(30, 0);
+      first = false;
+      return state;
+    };
+    await assert.rejects(prepareSafeOp(env, c.account, s, ADD), { message: SELF_PAY_SLOW }, "30 s reading + 91 s answering leaves under a minute");
+    assert.equal(s.signs, 0);
+  }
 });
 
-test("a funds read behind the plan read is not believed", async () => {
-  const { c, world } = fresh({ balance: 10n ** 15n });
-  world.fundsBlockShift = -1;
-  await assert.rejects(prepareSafeOp(world.env(), c.account, counted(c), ADD), SafeReadError);
+test("funds: a read behind the plan read, or one that failed, is not believed - nothing asked, nothing signed", async () => {
+  {
+    const { c, world } = fresh({ balance: 10n ** 15n });
+    world.fundsBlockShift = -1;
+    await assert.rejects(prepareSafeOp(world.env(), c.account, counted(c), ADD), SafeReadError);
+  }
+  {
+    const { c, world } = fresh({ balance: 10n ** 15n });
+    const s = counted(c);
+    const env = world.env();
+    env.selfPay = { ...env.selfPay!, readFunds: async () => Promise.reject(new Error("rpc down")) };
+    await assert.rejects(prepareSafeOp(env, c.account, s, ADD), SafeReadError);
+    assert.equal(env.asks.length, 0);
+    assert.equal(s.signs, 0);
+  }
 });
 
 test("the next bundler: on a refusal, a wrong hash or a dead host the SAME signed op goes on; never to one that failed the plan", async () => {
@@ -169,6 +196,7 @@ test("the next bundler: on a refusal, a wrong hash or a dead host the SAME signe
     const r = await quiet(async () => (await prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD))).send());
     assert.ok(r.state.owners.includes(A2.toLowerCase()), mode);
     assert.deepEqual(world.bundler(B2).got, world.bundler(B1).got, `${mode}: the same op, the same signature`);
+    assert.equal(sends(world, B2)[0]!.at, sends(world, B1)[0]!.at, `${mode}: handed on at once, not by the 30 s hand-over`);
   }
   // A bundler on another chain, or whose estimate breaks a ceiling, never gets the op.
   for (const spoil of [(w: SelfPayWorld) => void (w.bundler(B1).chainId = 10), (w: SelfPayWorld) => void (w.bundler(B1).estimate = { vglFirst: 1n, vgl: SELF_PAY_CEILINGS.verificationGasDeployed + 1n, cgl: 1n, pvg: 1n })]) {
@@ -255,27 +283,52 @@ test("no hand-over once the op is near its end; every bundler holding = DEAD, no
     assert.equal(sends(world, B2).length, 0, "not within 20 s of the end");
   }
   {
+    // Every bundler holding, a long receipt wait: the log scan stops once the chain is past the op's end.
     const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
     for (const u of [B1, B2]) world.bundler(u).send = "hold";
-    await assert.rejects((await prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD))).send(), SafeOpDeadError);
+    const p = await prepared(prepareSafeOp(world.env({ receiptTimeoutMs: 600_000 }), c.account, counted(c), ADD));
+    await assert.rejects(p.send(), SafeOpDeadError);
     assert.equal(sends(world, B1).length + sends(world, B2).length, 2, "each bundler once");
     assert.equal(c.balanceWei, 10n ** 15n);
+    assert.ok(c.sim.timestamp < p.op.validUntil + 40, `given up ${c.sim.timestamp - p.op.validUntil} s past the end`);
   }
   {
     const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
     for (const u of [B1, B2]) world.bundler(u).send = "refuse";
     await quiet(() => assert.rejects(prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD)).then((p) => p.send()), SafeOpDeadError));
     assert.equal(c.balanceWei, 10n ** 15n);
+    assert.ok(!world.rpcCalls.includes("eth_getLogs"), "no bundler took it: no receipt is looked for");
   }
 });
 
-test("logs unreadable: the nonce read decides; the hand-over sees the nonce moved and does not happen", async () => {
+test("logs unreadable: the nonce read decides within the receipt wait; the hand-over sees the nonce moved and does not happen", async () => {
   const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
   world.logsDown = true;
+  const t0 = c.sim.timestamp;
   const r = await (await prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD))).send();
   assert.ok(r.state.owners.includes(A2.toLowerCase()));
   assert.equal(r.feeWei, undefined, "no fee is claimed without the log");
   assert.equal(sends(world, B2).length, 0);
+  assert.ok(c.sim.timestamp - t0 <= 90, `the 60 s receipt wait took ${c.sim.timestamp - t0} s`);
+});
+
+test("receipt: only for an op this transport sent, a sane plan block, and from the block AFTER it", async () => {
+  const { c, world } = fresh({ deployed: true, balance: 10n ** 15n });
+  for (const u of [B1, B2]) world.bundler(u).send = "hold";
+  const env = world.env();
+  const p = await prepared(prepareSafeOp(env, c.account, counted(c), ADD));
+  const t = env.transport;
+  assert.equal(await t.receipt(p.userOpHash, 0, p.state.block), null, "not sent yet");
+  await t.send(p.op, p.signature);
+  const n = world.fetched.length;
+  for (const since of [Number.NaN, -1, 1.5, 2 ** 53]) assert.equal(await t.receipt(p.userOpHash, 60_000, since), null, String(since));
+  assert.equal(world.fetched.length, n, "nothing read for a bad plan block");
+  c.advance(2);
+  const event = { hash: p.userOpHash.toLowerCase(), sender: c.account, paymaster: `0x${"0".repeat(40)}`, nonce: p.op.nonce, success: true, actualGasCost: 7n, block: p.state.block };
+  c.events.push(event);
+  assert.equal(await t.receipt(p.userOpHash, 0, p.state.block), null, "a log at the plan block is not this op's");
+  event.block = p.state.block + 1;
+  assert.deepEqual(await t.receipt(p.userOpHash, 0, p.state.block), { success: true, block: p.state.block + 1, actualGasCost: 7n });
 });
 
 test("a reverted self-paid op: final, diagnosed by the read, and its fee reported", async () => {

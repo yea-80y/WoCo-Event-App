@@ -79,6 +79,8 @@ export class SelfPayWorld {
   readonly bundlers = new Map<string, FakeBundler>();
   /** Every URL fetched, in order. */
   readonly fetched: string[] = [];
+  /** Every method asked of the client's own RPC, in order. */
+  readonly rpcCalls: string[] = [];
   rpcTip: bigint | null = 1_000_000n;
   logsDown = false;
   /** Shift the funds read's block (a lagging replica). */
@@ -110,6 +112,7 @@ export class SelfPayWorld {
     const error = (code: number, message: string) => new Response(JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code, message } }), { status: 200 });
     const c = this.chain;
     if (url === RPC_URL) {
+      this.rpcCalls.push(body.method);
       switch (body.method) {
         case "eth_getBlockByNumber":
           return answer({ number: q(c.sim.block), timestamp: q(c.sim.timestamp), baseFeePerGas: q(c.baseFee) });

@@ -441,11 +441,8 @@ function selfPaidCost(op: SafeOperation, cap: bigint = SAFE_MAX_OP_COST_WEI): bi
  * answer must also have its one exact shape (Phase 4 rule 21: 130 bytes, verifying mode, an
  * expiry); the fork's and the fake chain's stand-in paymasters keep the bare 52-byte form.
  */
-function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): void {
-  if (env.transport.payer === "account") {
-    selfPaidCost(op, env.maxOpCostWei);
-    return;
-  }
+function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): bigint {
+  if (env.transport.payer === "account") return selfPaidCost(op, env.maxOpCostWei);
   const pad = op.paymasterAndData.toLowerCase();
   if (pad === "0x") throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "no paymaster");
   if (!/^0x[0-9a-f]*$/.test(pad) || pad.length < 2 + 52 * 2 || pad.length % 2) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "paymasterAndData is short");
@@ -461,6 +458,7 @@ function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): void {
   if (op.maxPriorityFeePerGas > op.maxFeePerGas) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "priority fee above the max fee");
   const cost = safeOpMaxCost(op);
   if (cost > (env.maxOpCostWei ?? SAFE_MAX_OP_COST_WEI)) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, `op could cost ${cost} wei`);
+  return cost;
 }
 
 /**
@@ -469,9 +467,8 @@ function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): void {
  * the op under a minute of life is refused, measured on the device's clock from before the plan
  * read, so a device clock that is off cancels out.
  */
-async function askToPay(env: SafeAccountEnv, account: string, op: SafeOperation, state: SafeAccountState, startedAt: number): Promise<void> {
+async function askToPay(env: SafeAccountEnv, account: string, maxCostWei: bigint, state: SafeAccountState, op: SafeOperation, startedAt: number): Promise<void> {
   const hooks = env.selfPay!;
-  const maxCostWei = selfPaidCost(op, env.maxOpCostWei);
   let funds: SafeSelfPayFunds;
   try {
     funds = await hooks.readFunds(account);
@@ -588,8 +585,9 @@ export async function prepareSafeOp(
       paymasterAndData: typeof sponsored.paymasterAndData === "string" ? sponsored.paymasterAndData.toLowerCase() : "",
     };
   }
-  checkSponsorship(env, op);
-  if (env.transport.payer === "account") await askToPay(env, a, op, state, startedAt);
+  // The cost asked about is the checked op's: nothing changes the op between here and the signature.
+  const maxCostWei = checkSponsorship(env, op);
+  if (env.transport.payer === "account") await askToPay(env, a, maxCostWei, state, op, startedAt);
 
   const raw = await signer.signSafeOp(op);
   if (recoverSafeOpSigner(op, SAFE_ACCOUNT_CHAIN_ID, raw) !== self) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "the signature is not this key's");

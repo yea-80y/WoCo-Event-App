@@ -261,6 +261,15 @@ test("funds: balance, EntryPoint deposit and block from one multicall at latest"
     }).doFetch,
   });
   await assert.rejects(noBlock(c.account), SelfPayRpcError, "block 0 is not an answer");
+  const failedCall = selfPayFundsReader(RPC_URL, {
+    doFetch: respond((id) => {
+      const w = (n: number) => n.toString(16).padStart(64, "0");
+      const tup = (v: number) => w(1) + w(0x40) + w(32) + w(v);
+      const failed = w(0) + w(0x40) + w(0);
+      return JSON.stringify({ jsonrpc: "2.0", id, result: `0x${w(0x20)}${w(3)}${w(96)}${w(224)}${w(320)}${tup(5)}${failed}${tup(1)}` });
+    }).doFetch,
+  });
+  await assert.rejects(failedCall(c.account), SelfPayRpcError, "a failed balance call is not a zero balance");
 });
 
 // ── The bundler list ────────────────────────────────────────────────────────
@@ -295,6 +304,7 @@ test("bundler URL: https only, no userinfo or fragment, short, no control charac
     "api.example/rpc",
     "",
     `https://a.example/${"x".repeat(SAFE_BUNDLER_URL_MAX)}`,
+    `https://a.example/${"./".repeat(200)}x`, // over the cap as typed, though it normalises short
     42,
     null,
   ]) {

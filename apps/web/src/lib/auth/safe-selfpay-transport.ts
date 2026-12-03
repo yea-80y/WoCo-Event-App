@@ -191,14 +191,14 @@ export interface SelfPayFeeQuote {
 
 /**
  * The op's fees from the client's own read, and which bundlers' quotes allow them.
- * own tip = the RPC's tip, at most the base fee (missing or 0: base / 4); ceiling = min(2 x own,
- * base); tip = min(ceiling, max(own x 3/2, every quote's tip within the ceiling)); max fee =
+ * own tip = the RPC's tip (missing or 0: base / 4); ceiling = min(2 x own, base), so the tip is
+ * never above the base fee and 3 x tip <= max fee; tip = min(ceiling, max(own x 3/2, every quote's tip within the ceiling)); max fee =
  * 2 x base + tip. A quote with a max fee above ours, or a tip above the ceiling, rules its bundler
  * out for this op; a missing quote rules nothing out.
  */
 export function selfPayFees(baseFee: bigint, rpcTip: bigint | null, quotes: readonly (SelfPayFeeQuote | null)[]): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; usable: boolean[] } {
   if (typeof baseFee !== "bigint" || baseFee <= 0n) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "the chain gave no base fee");
-  const own = rpcTip === null || rpcTip <= 0n ? baseFee / 4n : rpcTip < baseFee ? rpcTip : baseFee;
+  const own = rpcTip === null || rpcTip <= 0n ? baseFee / 4n : rpcTip;
   const ceiling = 2n * own < baseFee ? 2n * own : baseFee;
   let tip = (own * 3n) / 2n;
   for (const q of quotes) if (q && q.maxPriorityFeePerGas <= ceiling && q.maxPriorityFeePerGas > tip) tip = q.maxPriorityFeePerGas;
