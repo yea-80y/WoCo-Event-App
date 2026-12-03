@@ -139,6 +139,16 @@ function refuse(code: SafeSponsorRefusal, message: string): never {
   throw new SafeSponsorError(code, message);
 }
 
+/**
+ * The bundler's refusal as ours. Its simulation reverting is "not payable", except AA25: the
+ * account's nonce moved on past our read (an op of its own still pending at the bundler, seen on
+ * Base 12-03), so the client reads again. Anything else is the bundler being unavailable.
+ */
+function bundlerRefusal(e: unknown): SafeSponsorRefusal {
+  if (!(e instanceof BundlerError) || e.kind !== "rejected") return "unavailable";
+  return /\bAA25\b/.test(e.message) ? "stale" : "not_payable";
+}
+
 // ── Requests ────────────────────────────────────────────────────────────────
 
 export interface SponsorRequest {
@@ -517,7 +527,7 @@ export class SafeSponsorPolicy {
         sp = await bundler!.sponsor(unpacked);
       } catch (e) {
         this.noteBundlerError(e);
-        return refuse(e instanceof BundlerError && e.kind === "rejected" ? "not_payable" : "unavailable", "the paymaster did not sponsor this change");
+        return refuse(bundlerRefusal(e), "the paymaster did not sponsor this change");
       }
 
       // Rules 20-22: Pimlico's answer, checked as the client will, then its signer.
@@ -744,7 +754,7 @@ export class SafeSponsorPolicy {
     try {
       await rec!.sent;
     } catch (e) {
-      return refuse(e instanceof BundlerError && e.kind === "rejected" ? "not_payable" : "unavailable", "the bundler did not take the op");
+      return refuse(bundlerRefusal(e), "the bundler did not take the op");
     }
     return { userOpHash: rec!.hash };
   }

@@ -640,9 +640,19 @@ test("the bundler's refusals: its simulation is 'not payable', anything else 'un
   at(h, [A2, A1]);
   h.bundler.sponsorError = new BundlerError("AA23 reverted", "rejected");
   await refused(h.policy.sponsor(body(SHAPES.A!()), h.caller), "not_payable");
+  // AA25: an op of the account's own is still pending at the bundler; read again (Base, 12-03).
+  h.bundler.sponsorError = new BundlerError("pm_sponsorUserOperation: UserOperation reverted with reason: AA25 invalid account nonce", "rejected");
+  h.clock.ms += 31_000;
+  await refused(h.policy.sponsor(body(SHAPES.A!(), { validUntil: nowS(h) + 180 }), h.caller), "stale");
+  // Only from the simulation: the same text in a network failure is still "unavailable".
+  h.bundler.sponsorError = new BundlerError("AA25 invalid account nonce", "network");
+  h.clock.ms += 31_000;
+  at(h, [A2, A1], { nonce: 6n });
+  await refused(h.policy.sponsor(body(SHAPES.D!(), { nonce: "6", validUntil: nowS(h) + 180 }), h.caller), "unavailable");
   h.bundler.sponsorError = new BundlerError("Insufficient Pimlico balance", "balance");
   h.clock.ms += 31_000;
-  await refused(h.policy.sponsor(body(SHAPES.A!(), { validUntil: NOW_S + 200 }), h.caller), "unavailable");
+  at(h, [A2, A1], { nonce: 7n });
+  await refused(h.policy.sponsor(body(SHAPES.R!(), { nonce: "7", validUntil: nowS(h) + 180 }), h.caller), "unavailable");
   const hl = h.policy.health();
   assert.equal((hl.lastError as { kind: string }).kind, "balance");
   assert.equal(hl.ok, false, "a dry balance pages");

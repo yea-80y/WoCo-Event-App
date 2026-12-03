@@ -95,12 +95,18 @@ test("send (rule 25): forwarded once; repeats, concurrent or later, get the firs
   assert.equal(h.bundler.sent.length, 1);
   // A refusal is remembered too.
   const r = await sponsored();
-  r.h.bundler.sendError = new BundlerError("AA25 invalid nonce", "rejected");
+  r.h.bundler.sendError = new BundlerError("AA23 reverted", "rejected");
   const s = ownerSignature(r.b, r.answer, K1).signature;
   await refused(r.h.policy.send({ userOpHash: r.answer.userOpHash, signature: s }, IP), "not_payable");
   r.h.bundler.sendError = null;
   await refused(r.h.policy.send({ userOpHash: r.answer.userOpHash, signature: s }, IP), "not_payable");
   assert.equal(r.h.bundler.sent.length, 1);
+});
+
+test("send: the nonce spent by another op (AA25) is 'stale', any other simulation refusal 'not payable'", async () => {
+  const r = await sponsored();
+  r.h.bundler.sendError = new BundlerError("eth_sendUserOperation: UserOperation reverted with reason: AA25 invalid account nonce", "rejected");
+  await refused(r.h.policy.send({ userOpHash: r.answer.userOpHash, signature: ownerSignature(r.b, r.answer, K1).signature }, IP), "stale");
 });
 
 test("send (rule 25): the bundler must name our hash", async () => {
