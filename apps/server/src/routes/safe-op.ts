@@ -18,6 +18,7 @@ import { clientIp } from "../lib/http/client-ip.js";
 import { checkAttendeeGate, type GateStatus } from "../lib/gate/check.js";
 import { noteSafeAccountSponsored } from "../lib/auth/safe-signer.js";
 import { baseChain } from "../lib/safe-gas/base-chain.js";
+import { BundlerError } from "../lib/safe-gas/bundler.js";
 import { PimlicoBundler } from "../lib/safe-gas/pimlico.js";
 import { SafeSponsorError, SafeSponsorPolicy } from "../lib/safe-gas/policy.js";
 
@@ -33,14 +34,23 @@ export function gateUnlocks(g: GateStatus): boolean {
   return g.gated && g.via !== undefined && g.via !== "disabled";
 }
 
-/** The live policy from env. No key = dark: health unknown, every sponsor 503. */
+/**
+ * The live policy from env. No key = dark: health unknown, every sponsor 503. A key without our
+ * sponsorship policy id THROWS, so boot refuses (rule 30): the key alone sponsors anything Pimlico
+ * will take, and only the named policy holds the chain allowlist and the per-op limit.
+ */
 export function createSafeSponsorPolicy(): SafeSponsorPolicy {
   const key = process.env.PIMLICO_API_KEY?.trim();
   let bundler: PimlicoBundler | null = null;
   if (key) {
+    const policyId = process.env.PIMLICO_SPONSORSHIP_POLICY_ID?.trim() ?? "";
     try {
-      bundler = new PimlicoBundler(key);
-    } catch {
+      bundler = new PimlicoBundler(key, policyId);
+    } catch (e) {
+      // Never echo either value: a bad key may be a real key with a stray character.
+      if (e instanceof BundlerError && /POLICY_ID/.test(e.message)) {
+        throw new Error("PIMLICO_API_KEY is set without a valid PIMLICO_SPONSORSHIP_POLICY_ID: refusing to start (rule 30)");
+      }
       console.error("[safe-gas] PIMLICO_API_KEY is set but is not a key: sponsorship stays off");
     }
   }

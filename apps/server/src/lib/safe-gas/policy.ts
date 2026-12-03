@@ -91,6 +91,12 @@ const RECORD_GRACE_MS = 20 * MINUTE;
 const FEES_CACHE_MS = 5_000;
 const SIGNER_CACHE_MS = 10 * MINUTE;
 const RECEIPT_RECHECK_MS = 2_000;
+/** Finding 6 (Fable 12-03): forwards of one op, counting retries after a failure that may not have arrived. */
+const MAX_FORWARDS = 3;
+/** Finding 7: this many in a row pages - bundler failures since the last sponsored op, or sponsors over the cap. */
+const IN_A_ROW_PAGES = 5;
+/** The failures a repeat may forward again: none of them says the bundler saw the op. */
+const RETRYABLE_SEND: ReadonlySet<BundlerErrorKind> = new Set(["network", "http", "rate-limited"]);
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 const HASH = /^0x[0-9a-f]{64}$/;
@@ -306,7 +312,13 @@ interface OpRecord {
   cost: bigint;
   answer: SponsorAnswer;
   keepUntilMs: number;
+  /** The forward in flight or settled. Cleared after a failure that may not have reached the
+   *  bundler (network, HTTP, rate limit), so a repeat forwards again (finding 6). */
   sent?: Promise<string>;
+  /** Forwards made, at most {@link MAX_FORWARDS}. */
+  forwards?: number;
+  /** The bundler took it. Only an accepted op can be "never landed" or await a receipt. */
+  accepted?: boolean;
   receipt?: { success: boolean; block: number };
   lastReceiptCheckMs?: number;
   swept?: boolean;
@@ -397,6 +409,7 @@ export class SafeSponsorPolicy {
     busyProtective: new RollingDayCount(),
     lockedRefusedByNetwork: new RollingDayCount(),
     signerFailures: new RollingDayCount(),
+    signerUnread: new RollingDayCount(),
     markFailures: new RollingDayCount(),
     answerRefused: new RollingDayCount(),
     overCap: new RollingDayCount(),
@@ -404,6 +417,10 @@ export class SafeSponsorPolicy {
   };
   private highestCostWei = 0n;
   private lastError: { kind: BundlerErrorKind; atMs: number } | null = null;
+  /** Bundler failures (any kind but a simulation refusal) since the last sponsored op or accepted send. */
+  private bundlerFailuresInARow = 0;
+  /** Sponsors refused over the cap since the last one under it. */
+  private overCapInARow = 0;
   private probes: { paymasterCode: boolean | null; keyRingCode: boolean | null; depositWei: string | null; atMs: number | null } = {
     paymasterCode: null,
     keyRingCode: null,
@@ -562,10 +579,18 @@ export class SafeSponsorPolicy {
       if (cost > this.highestCostWei) this.highestCostWei = cost;
       if (cost > this.maxOpCostWei) {
         this.stats.overCap.record(now);
+        this.overCapInARow++;
         refuse("unavailable", "gas is too expensive right now: try again later");
       }
+      this.overCapInARow = 0;
       const pmSigner = paymasterSignerOf(op, SAFE_ACCOUNT_CHAIN_ID);
-      if (!pmSigner || !(await this.isPaymasterSigner(pad.slice(0, 42), pmSigner))) {
+      const signerOk = pmSigner ? await this.isPaymasterSigner(pad.slice(0, 42), pmSigner) : false;
+      if (signerOk === "unread") {
+        // Finding 7a (Fable 12-03): our RPC, not the paymaster's key. Refused, never paged on.
+        this.stats.signerUnread.record(now);
+        refuse("unavailable", "the paymaster's signers could not be read: try again shortly");
+      }
+      if (!signerOk) {
         this.stats.signerFailures.record(now);
         refuse("unavailable", "the paymaster's signature did not check out");
       }
@@ -619,6 +644,10 @@ export class SafeSponsorPolicy {
         entry.counted = true;
       }
       this.stats.sponsored.record(now);
+      this.bundlerFailuresInARow = 0;
+      // Finding 9: the paymaster is shared by all of Pimlico's customers, so the chain cannot be
+      // filtered for our spend and the counts above die with the process: this line is the record.
+      console.log(`[safe-gas] sponsored ${hash} sender=${sender} class=${cls} maxCostWei=${cost}`);
       return answer;
     } finally {
       this.inFlight.delete(sender);
@@ -690,22 +719,23 @@ export class SafeSponsorPolicy {
       return refuse("unavailable", "gas prices could not be read");
     }
     if (fees.maxPriorityFeePerGas > fees.maxFeePerGas || fees.maxFeePerGas === 0n) {
-      this.lastError = { kind: "shape", atMs: now };
+      this.noteBundlerError(new BundlerError("fees out of order", "shape"));
       return refuse("unavailable", "gas prices could not be read");
     }
     this.feesCache = { at: now, fees };
     return fees;
   }
 
-  private async isPaymasterSigner(paymaster: string, signer: string): Promise<boolean> {
+  /** True only on a read that lists it; "unread" when `signers()` could not be read (never cached). */
+  private async isPaymasterSigner(paymaster: string, signer: string): Promise<boolean | "unread"> {
     const key = `${paymaster}:${signer}`;
     const at = this.signerSeen.get(key);
     if (at !== undefined && this.now() - at < SIGNER_CACHE_MS) return true;
-    let ok = false;
+    let ok: boolean;
     try {
       ok = await this.deps.chain.isPaymasterSigner(paymaster, signer);
     } catch {
-      ok = false;
+      return "unread";
     }
     if (ok) {
       if (this.signerSeen.size > 64) this.signerSeen.clear();
@@ -715,7 +745,11 @@ export class SafeSponsorPolicy {
   }
 
   private noteBundlerError(e: unknown): void {
-    this.lastError = { kind: e instanceof BundlerError ? e.kind : "network", atMs: this.now() };
+    const kind: BundlerErrorKind = e instanceof BundlerError ? e.kind : "network";
+    this.lastError = { kind, atMs: this.now() };
+    // Finding 7b: a revoked or mistyped key fails every call without any kind that pages alone.
+    // A simulation refusal is the op's own result: it neither counts nor clears.
+    if (kind !== "rejected") this.bundlerFailuresInARow++;
   }
 
   // ── send (rules 24-25) ────────────────────────────────────────────────────
@@ -746,16 +780,32 @@ export class SafeSponsorPolicy {
     // Past the paymaster's window it can only fail upstream (AA32): ask for a fresh one (Fable 12-03).
     if (!rec!.sent && rec!.paymasterValidUntil <= nowSecs) refuse("stale", "the sponsorship expired: prepare the change again");
 
-    // Rule 25: forwarded once; a repeat gets the first outcome with no upstream call.
+    // Rule 25: a repeat gets the forward's outcome with no upstream call - except after a failure
+    // that may never have reached the bundler, which a repeat forwards again, three forwards in
+    // all (finding 6, Fable 12-03). A re-forward of an op that did arrive is answered by the
+    // bundler itself (already known, or AA25 once it landed), never paid twice: one nonce. The
+    // third failure stays in `sent`, so later repeats get it with no upstream call.
     if (!rec!.sent) {
+      const r = rec!;
       const signature = (b.signature as string).toLowerCase();
-      rec!.sent = bundler!.send({ ...rec!.unpacked, signature }).then((h) => {
-        if (h !== rec!.hash) throw new BundlerError("the bundler named another op", "shape");
+      r.forwards = (r.forwards ?? 0) + 1;
+      const sent = bundler!.send({ ...r.unpacked, signature }).then((h) => {
+        if (h !== r.hash) throw new BundlerError("the bundler named another op", "shape");
         return h;
       });
-      rec!.sent.then(
-        () => this.stats.sent.record(this.now()),
-        (e) => this.noteBundlerError(e),
+      r.sent = sent;
+      // Attached before any caller awaits `sent`, so the state is settled when they resume.
+      sent.then(
+        () => {
+          r.accepted = true;
+          this.bundlerFailuresInARow = 0;
+          this.stats.sent.record(this.now());
+        },
+        (e) => {
+          this.noteBundlerError(e);
+          const retry = e instanceof BundlerError && RETRYABLE_SEND.has(e.kind) && (r.forwards ?? 0) < MAX_FORWARDS;
+          if (retry && r.sent === sent) r.sent = undefined;
+        },
       );
     }
     try {
@@ -793,6 +843,8 @@ export class SafeSponsorPolicy {
     rec.receipt = { success: found.success, block: found.block };
     (found.success ? this.stats.landed : this.stats.reverted).record(now);
     this.stats.spendWei.record(found.actualGasCost, now);
+    // Finding 9: with the sponsor line, the bill's only durable record.
+    console.log(`[safe-gas] landed ${rec.hash} block=${found.block} success=${found.success} actualGasCostWei=${found.actualGasCost}`);
     return rec.receipt;
   }
 
@@ -806,9 +858,11 @@ export class SafeSponsorPolicy {
     for (const [hash, rec] of [...this.ops.map]) {
       if (!rec.swept && rec.paymasterValidUntil < nowSecs) {
         rec.swept = true;
-        if (rec.sent && !rec.receipt) {
+        // Any op forwarded may have landed (an unanswered forward too), so look once; only one the
+        // bundler ACCEPTED and that is not there is "never landed" (finding 6: a refusal is not).
+        if ((rec.forwards ?? 0) > 0 && !rec.receipt) {
           const found = await this.lookUp(rec, now).catch(() => null);
-          if (!found) this.stats.neverLanded.record(now);
+          if (!found && rec.accepted) this.stats.neverLanded.record(now);
         }
       }
       if (rec.keepUntilMs < now) this.ops.delete(hash);
@@ -832,7 +886,10 @@ export class SafeSponsorPolicy {
   /**
    * `ok`: null while not configured (dark: never pages), else false on a balance, chain or
    * Pimlico rate-limit refusal in the last 15 min (Fable 12-02 answer 10: Pimlico's own limit
-   * refusing pages), a signer or mark failure in the last 24 hours, or a code-hash probe mismatch.
+   * refusing pages), a signer (recovered nobody, or not listed) or mark failure in the last 24
+   * hours, a code-hash probe mismatch, five bundler failures in a row since the last sponsored op
+   * (a dead key pages; finding 7b), or the last five sponsors all over the cap (a fee spike is an
+   * outage for everyone; 7c). An unread signer list does not page (7a).
    */
   health(): Record<string, unknown> {
     const now = this.now();
@@ -843,7 +900,7 @@ export class SafeSponsorPolicy {
     let awaiting = 0;
     for (const rec of this.ops.map.values()) {
       if (!rec.sent && rec.paymasterValidUntil * 1000 > now) pending++;
-      else if (rec.sent && !rec.receipt && !rec.swept) awaiting++;
+      else if (rec.accepted && !rec.receipt && !rec.swept) awaiting++;
     }
     const red =
       recentError === "balance" ||
@@ -852,7 +909,9 @@ export class SafeSponsorPolicy {
       s.signerFailures.count(now) > 0 ||
       s.markFailures.count(now) > 0 ||
       this.probes.paymasterCode === false ||
-      this.probes.keyRingCode === false;
+      this.probes.keyRingCode === false ||
+      this.bundlerFailuresInARow >= IN_A_ROW_PAGES ||
+      this.overCapInARow >= IN_A_ROW_PAGES;
     return {
       ok: configured ? !red : null,
       configured,
@@ -867,11 +926,14 @@ export class SafeSponsorPolicy {
       capWei: this.maxOpCostWei.toString(),
       highestCostPctOfCap: Number((this.highestCostWei * 1000n) / this.maxOpCostWei) / 10,
       overCap24h: s.overCap.count(now),
+      overCapInARow: this.overCapInARow,
+      bundlerFailuresInARow: this.bundlerFailuresInARow,
       inFlight: { preparing: this.inFlight.size, sponsoredNotSent: pending, sentAwaitingReceipt: awaiting },
       headStale24h: s.headStale.count(now),
       busy24h: { general: s.busyGeneral.count(now), protective: s.busyProtective.count(now) },
       lockedRefusedByNetwork24h: s.lockedRefusedByNetwork.count(now),
       signerFailures24h: s.signerFailures.count(now),
+      signerUnread24h: s.signerUnread.count(now),
       markFailures24h: s.markFailures.count(now),
       answersRefused24h: s.answerRefused.count(now),
       probes: {
