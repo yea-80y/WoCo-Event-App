@@ -11,8 +11,9 @@ import type { SafeAccountState } from "@woco/shared/safe/account-state";
 import { decodeSafeAccountCall, SAFE_SENTINEL, type SafeCallPins } from "@woco/shared/safe/calls";
 import { anchorToRingRef } from "@woco/shared/keyring/anchor";
 import { entryPointUserOpHash, recoverSafeOpSigner, type SafeOperation } from "@woco/shared/safe/safe-op";
+import { safeOpMaxCost } from "@woco/shared/safe/sponsorship";
 import { SAFE_4337_MODULE_ADDRESS, SAFE_L2_SINGLETON_ADDRESS } from "@woco/shared/safe/stack";
-import type { SafeAccountEnv, SafeDeviceMarks, SafeGas, SafeOpTransport } from "../src/lib/auth/safe-account.js";
+import type { SafeAccountEnv, SafeDeviceMarks, SafeGas, SafeOpTransport, SponsoredSafeOpTransport } from "../src/lib/auth/safe-account.js";
 
 export const TEST_PAYMASTER = "0x00000000000000000000000000000000000ba7e5";
 export const TEST_LEDGER = "0x00000000000000000000000000000000000ed9e2";
@@ -58,6 +59,17 @@ export class FakeSafeChain {
   /** What `sponsor` returns beyond the paymaster bytes (a transport trying to steer the op). */
   sponsorExtra: Record<string, unknown> = {};
   readonly refusals: string[] = [];
+  /**
+   * Self-pay (Phase 4c), as EntryPoint v0.7 counts it for an op with no paymaster: the Safe pays
+   * `prefund - deposit` at validation (AA21 when short), the fee is taken from the deposit at the
+   * price min(max fee, tip + base fee) - the whole max fee when they are equal - and the rest of the
+   * prefund stays as the deposit. A sponsored op touches none of these.
+   */
+  balanceWei = 0n;
+  depositWei = 0n;
+  baseFee = 5_000_000n;
+  /** Every landed op's UserOperationEvent. */
+  readonly events: { hash: string; sender: string; paymaster: string; nonce: bigint; success: boolean; actualGasCost: bigint; block: number }[] = [];
 
   constructor(readonly firstOwner: string, init: Partial<Sim> = {}) {
     this.account = safeAccountAddress(firstOwner);
@@ -130,6 +142,17 @@ export class FakeSafeChain {
         this.refusals.push(why);
         continue;
       }
+      const selfPaid = op.paymasterAndData === "0x";
+      const prefund = selfPaid ? safeOpMaxCost(op) : 0n;
+      if (selfPaid) {
+        const missing = prefund > this.depositWei ? prefund - this.depositWei : 0n;
+        if (this.balanceWei < missing) {
+          this.refusals.push("AA21 didn't pay prefund");
+          continue;
+        }
+        this.balanceWei -= missing;
+        this.depositWei += missing - prefund;
+      }
       if (op.initCode !== "0x") this.deploy([this.firstOwner]);
       this.sim.nonce++;
       const before = structuredClone({ ...this.sim, organiserKeys: [...this.sim.organiserKeys] });
@@ -142,7 +165,16 @@ export class FakeSafeChain {
         const { organiserKeys, ...rest } = before;
         Object.assign(this.sim, rest, { organiserKeys: new Map(organiserKeys), nonce: this.sim.nonce, block: this.sim.block, timestamp: this.sim.timestamp });
       }
+      let actualGasCost = 0n;
+      if (selfPaid) {
+        const price = op.maxFeePerGas === op.maxPriorityFeePerGas ? op.maxFeePerGas : op.maxPriorityFeePerGas + this.baseFee < op.maxFeePerGas ? op.maxPriorityFeePerGas + this.baseFee : op.maxFeePerGas;
+        // Half of each limit used, PVG in full, 10% of the unused call gas as the penalty.
+        const used = op.preVerificationGas + op.verificationGasLimit / 2n + op.callGasLimit / 2n + op.callGasLimit / 20n;
+        actualGasCost = used * price > prefund ? prefund : used * price;
+        this.depositWei += prefund - actualGasCost;
+      }
       this.receipts.set(hash, { success, block: this.sim.block });
+      this.events.push({ hash, sender: op.safe, paymaster: selfPaid ? `0x${"0".repeat(40)}` : op.paymasterAndData.slice(0, 42), nonce: op.nonce, success, actualGasCost, block: this.sim.block });
     }
   }
 
@@ -196,8 +228,9 @@ export class FakeSafeChain {
     }
   }
 
-  transport(): SafeOpTransport {
+  transport(): SponsoredSafeOpTransport {
     return {
+      payer: "sponsor",
       estimate: async (op) => {
         this.log.push({ kind: "estimate", nonce: op.nonce });
         return { ...this.gas };
@@ -217,8 +250,11 @@ export class FakeSafeChain {
     };
   }
 
-  /** A full env over this chain. */
-  env(over: Partial<SafeAccountEnv> = {}, marks: SafeDeviceMarks = memoryMarks()): SafeAccountEnv {
+  /** A full env over this chain; its transport is this chain's sponsored one unless `over` gives another. */
+  env<T extends SafeOpTransport = SponsoredSafeOpTransport>(
+    over: Partial<Omit<SafeAccountEnv, "transport">> & { transport?: T } = {},
+    marks: SafeDeviceMarks = memoryMarks(),
+  ): SafeAccountEnv & { transport: T } {
     return {
       readState: async () => {
         const next = this.readQueue.shift();
@@ -235,7 +271,7 @@ export class FakeSafeChain {
       pollMs: 4_000,
       outcomeMaxWaitMs: 15 * 60_000,
       ...over,
-    };
+    } as SafeAccountEnv & { transport: T };
   }
 }
 
