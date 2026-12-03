@@ -54,6 +54,13 @@ import {
   signSafeOp,
   type SafeOperation,
 } from "@woco/shared/safe/safe-op";
+import {
+  parseSponsoredPaymasterAndData,
+  SAFE_MAX_OP_COST_WEI,
+  SAFE_PAYMASTER_ADDRESS,
+  safeOpMaxCost,
+  SafeSponsorshipRefused,
+} from "@woco/shared/safe/sponsorship";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 
 // ── Rules as numbers ────────────────────────────────────────────────────────
@@ -64,8 +71,8 @@ export const SAFE_OP_WINDOW_SECS = 180;
 export const SAFE_CLOCK_SLACK_SECS = 600;
 /** An op is DEAD only once a block this far past `validUntil` shows its nonce unspent (Base's unsafe head can reorg). */
 export const SAFE_EXPIRY_MARGIN_SECS = 10;
-/** The most an op may cost at its own gas limits and fee (rule 10): the server's sponsorship default. */
-export const SAFE_MAX_OP_COST_WEI = 500_000_000_000_000n;
+/** The most an op may cost at its own gas limits and fee (rule 10): one constant with the server's cap. */
+export { SAFE_MAX_OP_COST_WEI };
 /** Marker for "deployed, and this key is not an owner" - never an address (as the Kernel's). */
 export const NOT_ON_LIST = "not-on-list" as const;
 
@@ -340,20 +347,29 @@ function gasField(v: unknown, what: string): bigint {
   return v;
 }
 
-/** Rule 10: a pinned paymaster (or none, on the fork), and a cost under the cap. */
+/**
+ * Rule 10: a pinned paymaster (or none, on the fork), and a cost under the cap. Pimlico's answer
+ * must also have its one exact shape (Phase 4 rule 21: 130 bytes, verifying mode, an expiry); the
+ * fork's and the fake chain's stand-in paymasters keep the bare 52-byte form.
+ */
 function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): void {
   const pad = op.paymasterAndData.toLowerCase();
-  let pmGas = 0n;
   if (pad === "0x") {
     if (!env.allowUnsponsored) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "no paymaster");
   } else {
     if (!/^0x[0-9a-f]*$/.test(pad) || pad.length < 2 + 52 * 2 || pad.length % 2) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "paymasterAndData is short");
     const paymaster = pad.slice(0, 42);
     if (!env.paymasters.map((p) => p.toLowerCase()).includes(paymaster)) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, `paymaster ${paymaster} is not pinned`);
-    pmGas = BigInt(`0x${pad.slice(42, 74)}`) + BigInt(`0x${pad.slice(74, 106)}`);
+    if (paymaster === SAFE_PAYMASTER_ADDRESS) {
+      try {
+        parseSponsoredPaymasterAndData(pad);
+      } catch (e) {
+        throw new SafeOpRefusedError(OP_DEAD_MESSAGE, e instanceof SafeSponsorshipRefused ? e.message : String(e));
+      }
+    }
   }
   if (op.maxPriorityFeePerGas > op.maxFeePerGas) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "priority fee above the max fee");
-  const cost = (op.verificationGasLimit + op.callGasLimit + op.preVerificationGas + pmGas) * op.maxFeePerGas;
+  const cost = safeOpMaxCost(op);
   if (cost > (env.maxOpCostWei ?? SAFE_MAX_OP_COST_WEI)) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, `op could cost ${cost} wei`);
 }
 

@@ -9,6 +9,8 @@ export type AppEnv = {
     sessionRank: SessionRank;
     /** What the parent is, as its delegation proved (#746 step 5); unset = unknown, never assumed. */
     parentKind: "eoa" | "kernel" | "smart-wallet" | undefined;
+    /** The key that signed the session's delegation, when one did (lowercase). */
+    delegationSigner: string | undefined;
     body: Record<string, unknown>;
   };
 };

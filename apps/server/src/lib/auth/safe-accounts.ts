@@ -128,11 +128,13 @@ function load(): void {
   }
 }
 
-function persist(): void {
+function persist(): boolean {
   // Atomic: a torn write would parse as nothing and fail open with nothing to notice it.
   if (!writeJsonAtomic(storeFile(), state, "safe-accounts")) {
     console.error("[safe-accounts] persist failed - the record will not survive a restart");
+    return false;
   }
+  return true;
 }
 
 /** True when the store existed but could not be read: for /api/health. */
@@ -243,23 +245,32 @@ export function safeKeyExcludedAnywhere(account: string, key: string): boolean {
 }
 
 /**
- * The sponsorship webhook paid for an op from this account (Phase 4). Only that
- * authenticated caller may mark one: a forged mark costs the account only the outage
- * fallback (Fable, Phase 2 consult answer 5). The webhook calls `noteSafeAccountSponsored`
- * in safe-signer.ts, which also ends a cached "no code" confirmation; never this directly.
+ * WoCo's paymaster signed for an op from this account (Phase 4). Only the sponsor policy
+ * (`lib/safe-gas/policy.ts`, behind a signed session) may mark one: a forged mark costs the
+ * account only the outage fallback (Fable, Phase 2 consult answer 5). It calls
+ * `noteSafeAccountSponsored` in safe-signer.ts, which also ends a cached "no code"
+ * confirmation; never this directly.
  */
-export function markSafeAccountSponsored(account: string): void {
+export function markSafeAccountSponsored(account: string): boolean {
   load();
   const existing = current(account);
-  if (existing?.sponsored) return;
-  state.accounts[recordKey(account)] = {
+  if (existing?.sponsored) return true;
+  const key = recordKey(account);
+  const before = state.accounts[key];
+  state.accounts[key] = {
     ...(existing ?? {}),
     chainId: SAFE_ACCOUNT_CHAIN_ID,
     firstSeen: existing?.firstSeen ?? new Date().toISOString(),
     sponsored: true,
   };
   reindex();
-  persist();
+  if (persist()) return true;
+  // Not on disk: undone in memory too, so the next attempt writes again instead of reading
+  // "already marked" (Phase 4 rule 23 refuses the op until the mark holds).
+  if (before === undefined) delete state.accounts[key];
+  else state.accounts[key] = before;
+  reindex();
+  return false;
 }
 
 /** Was an op from this account sponsored, on this chain? */

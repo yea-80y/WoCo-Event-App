@@ -278,6 +278,7 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   c.set("sessionAddress", result.sessionAddress!);
   c.set("sessionRank", result.rank ?? "owner");
   c.set("parentKind", result.parentKind);
+  c.set("delegationSigner", result.delegationSigner);
   c.set("body", body);
 
   await next();

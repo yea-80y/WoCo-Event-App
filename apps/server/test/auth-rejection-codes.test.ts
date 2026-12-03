@@ -45,7 +45,7 @@ const { requireAuth } = await import("../src/middleware/auth.js");
 
 const app = new Hono();
 app.post("/api/test", requireAuth, (c) =>
-  c.json({ ok: true, data: { parent: c.get("parentAddress") } }),
+  c.json({ ok: true, data: { parent: c.get("parentAddress"), signer: c.get("delegationSigner") ?? null } }),
 );
 
 const sha256Hex = (text: string) => createHash("sha256").update(text, "utf-8").digest("hex");
@@ -122,6 +122,8 @@ test("a correctly signed request passes and carries no error code", async () => 
     (json.data as { parent: string }).parent.toLowerCase(),
     d.parent.address.toLowerCase(),
   );
+  // And the key that signed the delegation (Safe gas rule 4 reads it): here the EOA itself.
+  assert.equal(String((json.data as { signer: string | null }).signer).toLowerCase(), d.parent.address.toLowerCase());
 });
 
 test("a body altered after signing is SESSION_INVALID — the challenge commits to the exact bytes", async () => {

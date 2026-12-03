@@ -101,7 +101,7 @@ import { KEY_RING_ANCHOR_ABI, KEY_RING_ANCHOR_ADDRESS } from "@woco/shared/keyri
 import { isValidOrganiserKeyMove, SET_ORGANISER_KEY_FN } from "@woco/shared/ticket/ledger2";
 import type { GateStatus } from "../gate/check.js";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
-import { RollingDayCount } from "./upgrade-intents.js";
+import { RollingDayCount } from "../http/rolling-day-count.js";
 
 export type SponsorShape =
   | "install-route"
