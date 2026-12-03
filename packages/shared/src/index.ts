@@ -26,6 +26,7 @@ export * from "./crypto/index.js";
 export * from "./recovery/types.js";
 export * from "./recovery/guardian-index.js";
 export * from "./manifest/types.js";
+export * from "./manifest/seal-key.js";
 export * from "./swarm/soc.js";
 export * from "./swarm/feed-routes.js";
 export * from "./swarm/feed-walk.js";
