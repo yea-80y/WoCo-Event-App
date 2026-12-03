@@ -13,7 +13,7 @@
  *   429 + Retry-After                  10/min per account, 30/min per IP, charged before the read
  *   503 chain_unavailable              the read is unknown: retry
  *
- * A read with no code is never an object: an empty owner list lists none of the removed keys,
+ * A read with no code is never answered with owners: an empty owner list lists none of the removed keys,
  * so the client would read it as "removal seen". Mounted only under the Safe stack.
  */
 
