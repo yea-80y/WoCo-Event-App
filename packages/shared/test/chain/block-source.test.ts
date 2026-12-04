@@ -71,18 +71,37 @@ test("ArbSys is not exported: a block read cannot skip the table", () => {
   for (const [name, v] of Object.entries(multicallModule)) assert.ok(!arbSys(v), `${name} carries ArbSys`);
 });
 
-// ── Source ratchet ──────────────────────────────────────────────────────────
-// ArbSys appears in exactly one place a block read can take it from: this table. The
-// Kernel owner read keeps its own until it is deleted with the Kernel stack (5e).
+// ── Source ratchet, both directions ─────────────────────────────────────────
+// A block call is taken from this table, never written out. ArbSys off Arbitrum fails
+// dead (every batch dropped); Multicall3's getBlockNumber on Arbitrum fails WRONG (the L1
+// block orders the reads). Allowed besides the table: the Kernel owner read (ArbSys,
+// deleted with the Kernel stack in 5e) and the Safe reads (Multicall3, Base only by
+// construction: SAFE_ACCOUNT_CHAIN_ID).
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SRC_ROOTS = ["packages/shared/src", "packages/seatmap/src", "packages/embed/src", "apps/web/src", "apps/server/src", "apps/server/scripts"];
-const ALLOWED = new Set([
-  "packages/shared/src/chain/multicall.ts",
-  "apps/server/src/lib/auth/kernel-owner.ts", // Kernel-only, deleted in 5e
-  "apps/server/src/lib/auth/kernel-owner-ordering.ts", // Kernel-only, deleted in 5e
-]);
-const ARBSYS_IN_SOURCE = [/0x0{38}64(?![0-9a-f])/i, /a3b1b31d/i, /arbBlockNumber/];
+const TABLE = "packages/shared/src/chain/multicall.ts";
+const RULES: { what: string; patterns: RegExp[]; allowed: Set<string> }[] = [
+  {
+    what: "ArbSys",
+    patterns: [/0x0{38}64(?![0-9a-f])/i, /a3b1b31d/i, /arbBlockNumber/],
+    allowed: new Set([
+      TABLE,
+      "apps/server/src/lib/auth/kernel-owner.ts", // Kernel-only, deleted in 5e
+      "apps/server/src/lib/auth/kernel-owner-ordering.ts", // Kernel-only, deleted in 5e
+    ]),
+  },
+  {
+    what: "Multicall3 getBlockNumber",
+    patterns: [/42cbb15c/i],
+    allowed: new Set([
+      TABLE,
+      "packages/shared/src/safe/owner-read.ts", // Base only
+      "packages/shared/src/safe/account-state.ts", // Base only
+      "apps/web/src/lib/auth/safe-selfpay-transport.ts", // Base only
+    ]),
+  },
+];
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -93,27 +112,31 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-function arbSysOffences(roots: readonly string[] = SRC_ROOTS): { files: number; offences: string[] } {
+function blockCallOffences(roots: readonly string[] = SRC_ROOTS): { files: number; offences: string[] } {
   const all = roots.flatMap((r) => walk(resolve(ROOT, r)));
   const offences: string[] = [];
   for (const full of all) {
     const rel = relative(ROOT, full).split("\\").join("/");
-    if (ALLOWED.has(rel)) continue;
     const text = readFileSync(full, "utf-8");
-    for (const re of ARBSYS_IN_SOURCE) if (re.test(text)) offences.push(`${rel}: ${re}`);
+    for (const { what, patterns, allowed } of RULES) {
+      if (allowed.has(rel)) continue;
+      for (const re of patterns) if (re.test(text)) offences.push(`${rel}: ${what} ${re}`);
+    }
   }
   return { files: all.length, offences };
 }
 
-test("no source names ArbSys outside the block-source table", () => {
-  const { files, offences } = arbSysOffences();
+test("no source writes out a block call outside the block-source table", () => {
+  const { files, offences } = blockCallOffences();
   assert.ok(files > 500, `the walk found only ${files} files`);
   assert.deepEqual(offences, []);
 });
 
-test("the ratchet sees what it forbids (its own allowed files would fail it)", () => {
-  for (const rel of ALLOWED) {
-    const text = readFileSync(resolve(ROOT, rel), "utf-8");
-    assert.ok(ARBSYS_IN_SOURCE.some((re) => re.test(text)), `${rel} no longer names ArbSys: drop it from ALLOWED`);
+test("the ratchet sees what it forbids (each allowed file would fail it)", () => {
+  for (const { what, patterns, allowed } of RULES) {
+    for (const rel of allowed) {
+      const text = readFileSync(resolve(ROOT, rel), "utf-8");
+      assert.ok(patterns.some((re) => re.test(text)), `${rel} no longer names ${what}: drop it from that rule's allowed list`);
+    }
   }
 });

@@ -174,10 +174,13 @@ test("chain unreachable: the plan still draws, nothing is on sale; our server do
 });
 
 test("a read from an older block never undoes a newer one", async () => {
-  const st = { block: 100n, taken: new Set([5]) };
+  const seen: string[][] = [];
+  const st = { block: 100n, taken: new Set([5]), seen };
   const r = await loadSeatMap(series, deps(chain(st)));
   assert.ok(r.ok);
   assert.equal(statesOf(r).codes[5], SEAT_TAKEN);
+  // On Arbitrum the block is ArbSys's: Multicall3's getBlockNumber is the L1 block there.
+  assert.ok(seen.length >= 1 && seen.every((s) => s[0] === "a3b1b31d" && !s.includes("42cbb15c")), "ArbSys first, never Multicall3's block");
   // A lagging replica: older block, the seat looks free there.
   st.block = 90n;
   st.taken = new Set();
