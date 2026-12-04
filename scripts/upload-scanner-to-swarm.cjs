@@ -203,6 +203,7 @@ if (require.main === module) (async () => {
     if (!ready) {
       sshTunnel.kill();
       console.error(`ERROR: SSH tunnel to ${SSH_HOST} failed to establish after 15s.`);
+      console.error('If an old tunnel holds the port: ss -ltnp | grep :3000');
       process.exit(1);
     }
     console.log('SSH tunnel established.\n');
@@ -377,7 +378,9 @@ if (require.main === module) (async () => {
   } catch (err) {
     console.error('Upload failed:', err?.message ?? err);
     if (err.response?.data) console.error('Response:', String(err.response.data).slice(0, 500));
-    process.exit(1);
+    // Not process.exit: it skips `finally`, leaving the tunnel holding localhost:3000,
+    // so the next deploy cannot open its own (2026-12-04).
+    process.exitCode = 1;
   } finally {
     if (sshTunnel) {
       sshTunnel.kill();
