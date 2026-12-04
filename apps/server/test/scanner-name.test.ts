@@ -614,7 +614,9 @@ test("the scanner upload whitelists every index it can read before writing, then
     "whitelist -> refuse -> walk -> write -> confirm -> save",
   );
   assert.match(src.slice(refused, walk), /if \(e\?\.status === 404\) return null;\s*throw e;/, "only a 404 is absent");
-  assert.match(src, /catch \(err\) \{\s*console\.error\('Upload failed:'[^]*?process\.exit\(1\);/);
+  // Non-zero through exitCode, not process.exit, so `finally` still closes the tunnel
+  // (apps/web/test/upload-tunnel-cleanup.test.ts).
+  assert.match(src, /catch \(err\) \{\s*console\.error\('Upload failed:'[^]*?process\.exitCode = 1;/);
   assert.ok(!src.includes("verify still cold"), "the old lookup-based verify that never failed is gone");
   // The window reaches the last index the walk can return, and the one after it that confirm reads.
   assert.ok(upload.FORWARD_WALK >= 2);
