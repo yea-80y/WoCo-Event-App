@@ -5,16 +5,24 @@
  * seats, and the L2 block and timestamp every batch ran at.
  *
  * Public RPCs balance across replicas, so two reads can come from different heights.
- * Every batch carries ArbSys `arbBlockNumber()`; a reader keeps, per value, the
- * highest block it has seen and drops anything older, so a sold seat never flickers
- * back to free. A seat's word and its nonce are read in ONE batch (state.ts: split,
- * a seat freed between the two reads would sell unconfirmed).
+ * Every batch carries the L2 block it ran at, read by the call the ledger's chain
+ * answers it with (`blockNumberCall`); a reader keeps, per value, the highest block it
+ * has seen and drops anything older, so a sold seat never flickers back to free. A
+ * seat's word and its nonce are read in ONE batch (state.ts: split, a seat freed
+ * between the two reads would sell unconfirmed).
  */
 
 import {
-  ARBSYS_ADDRESS, ARB_BLOCK_NUMBER, MULTICALL3_ADDRESS, boolAt, bytes32At, staticCall, uintAt,
+  MULTICALL3_ADDRESS, blockNumberCall, boolAt, bytes32At, staticCall, uintAt,
   type CallResult, type ViewCall,
 } from "../chain/multicall.js";
+
+/** A ledger2 deployment and the chain it is on: the chain decides how a batch reads its block. */
+export interface SeatLedger {
+  chainId: number;
+  /** 0x + 40 hex. */
+  address: string;
+}
 
 const SEL = {
   getEvent: "8c172fa2",
@@ -62,23 +70,24 @@ export interface SeatBatch {
 /**
  * One batch: the block, then (if `event`) the event views, then `words`, then for each
  * of `nonceSeats` its nonce. Pair a nonce seat's word with it in the same batch.
+ * Throws for a chain with no block source.
  */
-export function seatBatch(ledger: string, eventId: string, req: { event: boolean; words: readonly number[]; nonceSeats: readonly number[] }): SeatBatch {
-  const calls: ViewCall[] = [{ target: ARBSYS_ADDRESS, data: ARB_BLOCK_NUMBER }];
+export function seatBatch(ledger: SeatLedger, eventId: string, req: { event: boolean; words: readonly number[]; nonceSeats: readonly number[] }): SeatBatch {
+  const calls: ViewCall[] = [blockNumberCall(ledger.chainId)];
   const expect: number[] = [32];
   const at = (target: string, sel: string, len: number, ...args: (string | number)[]) => {
     calls.push({ target, data: staticCall(sel, ...args) });
     expect.push(len);
   };
   if (req.event) {
-    at(ledger, SEL.getEvent, 128, eventId);
-    at(ledger, SEL.isSeated, 32, eventId);
-    at(ledger, SEL.getEventStatus, 64, eventId);
-    at(ledger, SEL.remaining, 32, eventId);
+    at(ledger.address, SEL.getEvent, 128, eventId);
+    at(ledger.address, SEL.isSeated, 32, eventId);
+    at(ledger.address, SEL.getEventStatus, 64, eventId);
+    at(ledger.address, SEL.remaining, 32, eventId);
     at(MULTICALL3_ADDRESS, SEL.blockTimestamp, 32);
   }
-  for (const w of req.words) at(ledger, SEL.seatWord, 32, eventId, w);
-  for (const k of req.nonceSeats) at(ledger, SEL.seatNonces, 32, eventId, k);
+  for (const w of req.words) at(ledger.address, SEL.seatWord, 32, eventId, w);
+  for (const k of req.nonceSeats) at(ledger.address, SEL.seatNonces, 32, eventId, k);
 
   return {
     calls,
@@ -115,13 +124,13 @@ export const SLOT_SEATS_PER_BATCH = 512;
  * Where each of `slots` sits now (`seatOf`: a seat index, or `NO_SEAT` = 2^64-1), with
  * the block, and the event's `nextSlot` at that block: a slot at or past it is not
  * minted on the replica that answered, so it is left out rather than read as seatless.
- * The organiser's order rows and Seats tab (S6).
+ * The organiser's order rows and Seats tab (S6). Throws for a chain with no block source.
  */
-export function slotSeatsBatch(ledger: string, eventId: string, slots: readonly number[]) {
+export function slotSeatsBatch(ledger: SeatLedger, eventId: string, slots: readonly number[]) {
   const calls: ViewCall[] = [
-    { target: ARBSYS_ADDRESS, data: ARB_BLOCK_NUMBER },
-    { target: ledger, data: staticCall(SEL.getEvent, eventId) },
-    ...slots.map((s) => ({ target: ledger, data: staticCall(SEL.seatOf, eventId, s) })),
+    blockNumberCall(ledger.chainId),
+    { target: ledger.address, data: staticCall(SEL.getEvent, eventId) },
+    ...slots.map((s) => ({ target: ledger.address, data: staticCall(SEL.seatOf, eventId, s) })),
   ];
   const expect = [32, 128, ...slots.map(() => 32)];
   return {

@@ -108,7 +108,7 @@
       };
       const last = Math.max(0, ...orders.filter((o) => o.seriesId === s.seriesId).map((o) => o.edition));
       const [seats, moves] = await Promise.all([
-        data.readTicketSeats(call, ledger, s.onChainEventId, last),
+        data.readTicketSeats(call, { chainId: KERNEL_CHAIN_ID, address: ledger }, s.onChainEventId, last),
         deployment
           ? data.scanSeatMoves(await data.liveMoveLogIO(ledger, s.onChainEventId), deployment.deployBlock).catch(() => null)
           : Promise.resolve(null),

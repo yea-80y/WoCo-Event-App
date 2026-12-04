@@ -17,15 +17,39 @@ export const MULTICALL3_ADDRESS = "0xca11bde05977b3631167028862be2a173976ca11";
 /** `aggregate3((address,bool,bytes)[])`. */
 const AGGREGATE3 = "82ad56cb";
 
-/** Arbitrum's ArbSys precompile: `arbBlockNumber()` is the L2 block (Multicall3's `getBlockNumber` is L1's there). */
-export const ARBSYS_ADDRESS = "0x0000000000000000000000000000000000000064";
-export const ARB_BLOCK_NUMBER = "0xa3b1b31d";
-
 export interface ViewCall {
   /** 0x + 40 hex. */
   target: string;
   /** 0x + selector + arguments. */
   data: string;
+}
+
+/** Arbitrum's ArbSys precompile `arbBlockNumber()`: the L2 block (Multicall3's `getBlockNumber` is L1's there). */
+const ARBSYS_BLOCK: ViewCall = { target: "0x0000000000000000000000000000000000000064", data: "0xa3b1b31d" };
+/** Multicall3 `getBlockNumber()`: `block.number`, the L2 block on Base (ArbSys has no code there). */
+const MULTICALL3_BLOCK: ViewCall = { target: MULTICALL3_ADDRESS, data: "0x42cbb15c" };
+
+/**
+ * By chain, the call that answers the L2 block a batch ran at, which readers order values
+ * by. Each was checked by eth_call pinned at one block (test/chain/block-source.test.ts).
+ * A Map, not a record literal: only a number key that is in it can be found.
+ */
+const BLOCK_SOURCE = new Map<number, ViewCall>([
+  [42161, ARBSYS_BLOCK], // Arbitrum One
+  [421614, ARBSYS_BLOCK], // Arbitrum Sepolia
+  [8453, MULTICALL3_BLOCK], // Base
+  [84532, MULTICALL3_BLOCK], // Base Sepolia
+]);
+
+/**
+ * The call to put first in a batch for `chainId`'s block. Any other chain THROWS: ArbSys
+ * off Arbitrum answers nothing (every batch dropped), Multicall3 on Arbitrum answers the
+ * L1 block (reads ordered wrongly), so neither is a safe default.
+ */
+export function blockNumberCall(chainId: number): ViewCall {
+  const c = BLOCK_SOURCE.get(chainId);
+  if (!c) throw new Error(`no block source for chain ${String(chainId)}`);
+  return { ...c };
 }
 
 const strip = (h: string) => (h.startsWith("0x") || h.startsWith("0X") ? h.slice(2) : h).toLowerCase();

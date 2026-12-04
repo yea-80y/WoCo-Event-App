@@ -86,7 +86,7 @@
     if (!ledger || !rpcUrl || !s.seating || !s.onChainEventId || !s.swarmManifestRef) return Promise.resolve({ ok: false as const, problem: "not-seated" as const });
     return loadSeatMap(
       { eventId, seriesId, onChainEventId: s.onChainEventId, swarmManifestRef: s.swarmManifestRef, seating: s.seating },
-      { fetch: (i, init) => fetch(i, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl: location.origin, ledger },
+      { fetch: (i, init) => fetch(i, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl: location.origin, chainId: KERNEL_CHAIN_ID, ledger },
     );
   }
 </script>

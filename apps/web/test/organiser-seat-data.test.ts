@@ -10,8 +10,11 @@ import {
   movedFrom, readEmptiedSeats, readTicketSeats, scanSeatMoves, slotsBySeat, NO_SEAT, type MulticallFn,
 } from "../src/lib/creator/seating/organiser-seat-data.js";
 
-const LEDGER = `0x${"5c".repeat(20)}`;
+const LEDGER = { chainId: 42161, address: `0x${"5c".repeat(20)}` };
+const BASE_LEDGER = { chainId: 8453, address: LEDGER.address };
 const EVENT = `0x${"7e".repeat(32)}`;
+const ARBSYS = "0x0000000000000000000000000000000000000064";
+const MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11";
 const NO = (1n << 64n) - 1n;
 const word = (v: bigint) => {
   const out = new Uint8Array(32);
@@ -20,13 +23,21 @@ const word = (v: bigint) => {
 };
 const argOf = (c: ViewCall, i: number) => BigInt(`0x${c.data.slice(10 + 64 * i, 74 + 64 * i)}`);
 
-/** A ledger: seat per slot, taken bits, nonces; `fail` makes the call throw. */
-function chain(o: { seatOf?: Record<number, bigint>; minted?: number; taken?: Set<number>; nonces?: Record<number, bigint>; fail?: boolean }): MulticallFn {
+/**
+ * A ledger: seat per slot, taken bits, nonces; `fail` makes the call throw. On Arbitrum
+ * (default) unless `chainId` says otherwise: the block as the chains answer it (ArbSys only
+ * on Arbitrum, Multicall3's `getBlockNumber` the L1 block there and the L2 block on Base).
+ */
+function chain(o: { seatOf?: Record<number, bigint>; minted?: number; taken?: Set<number>; nonces?: Record<number, bigint>; fail?: boolean; chainId?: number; seen?: ViewCall[][] }): MulticallFn {
+  const arbitrum = (o.chainId ?? 42161) === 42161;
   return async (calls) => {
+    o.seen?.push([...calls]);
     if (o.fail) throw new Error("rpc down");
     return calls.map((c): CallResult => {
       const sel = c.data.slice(2, 10);
-      if (c.target.endsWith("064")) return word(10n);
+      if (c.target === ARBSYS) return arbitrum && sel === "a3b1b31d" ? word(10n) : null;
+      if (c.target === MULTICALL3 && sel === "42cbb15c") return word(arbitrum ? 1n : 10n);
+      if (c.target !== LEDGER.address) return null;
       if (sel === "8c172fa2") { const a = new Uint8Array(128); a.set(word(BigInt(o.minted ?? 1_000_000)), 32); return a; }
       if (sel === "4eb29918") return word(o.seatOf?.[Number(argOf(c, 1))] ?? NO);
       if (sel === "10173035") {
@@ -92,4 +103,29 @@ test("emptied and still off sale: bit clear, nonce above 0, not confirmed at tha
   };
   assert.equal(await readEmptiedSeats(oneMissing, LEDGER, EVENT, moves, new Map()), null, "one seat unread: the whole answer is unread");
   assert.deepEqual([...(await readEmptiedSeats(c, LEDGER, EVENT, [], new Map()))!], []);
+});
+
+// ── 5a2: the block comes from the ledger's chain ───────────────────────────────
+
+test("a Base ledger: ticket seats and emptied seats read, every batch's block from Multicall3", async () => {
+  const seen: ViewCall[][] = [];
+  const t = await readTicketSeats(chain({ chainId: 8453, seatOf: { 0: 4n, 2: 9n }, seen }), BASE_LEDGER, EVENT, 3);
+  assert.equal(t.complete, true, "a Base batch is read, not dropped for want of a block");
+  assert.deepEqual([...t.seats], [[0, 4], [1, NO_SEAT], [2, 9]]);
+  const moves = [{ slot: 0, from: 3, to: 4, block: 1 }];
+  const e = await readEmptiedSeats(chain({ chainId: 8453, taken: new Set([4]), nonces: { 3: 1n }, seen }), BASE_LEDGER, EVENT, moves, new Map());
+  assert.deepEqual([...e!], [[3, 1]]);
+  assert.equal(seen.length, 2);
+  for (const b of seen) {
+    assert.deepEqual(b[0], { target: MULTICALL3, data: "0x42cbb15c" });
+    assert.ok(!b.some((c) => c.target === ARBSYS));
+  }
+});
+
+test("a ledger on a chain with no block source: nothing is sent", async () => {
+  const seen: ViewCall[][] = [];
+  const other = { chainId: 1, address: LEDGER.address };
+  await assert.rejects(readTicketSeats(chain({ seen }), other, EVENT, 2), /no block source/);
+  await assert.rejects(readEmptiedSeats(chain({ seen }), other, EVENT, [{ slot: 0, from: 3, to: 4, block: 1 }], new Map()), /no block source/);
+  assert.equal(seen.length, 0);
 });

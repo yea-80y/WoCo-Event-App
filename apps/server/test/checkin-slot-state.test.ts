@@ -49,15 +49,24 @@ const getEventAnswer = (nextSlot: number) => {
   return out;
 };
 
+const ARBSYS = "0x0000000000000000000000000000000000000064";
+const MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11";
+
+/** A ledger as the chains really answer the block: ArbSys only on Arbitrum (no code on Base), Multicall3's L1 block there. */
 function chain(m: Model) {
   const batches: ViewCall[][] = [];
-  const call: MulticallFn = async (_chainId, calls) => {
+  const chains: number[] = [];
+  const call: MulticallFn = async (chainId, calls) => {
     batches.push([...calls]);
+    chains.push(chainId);
     if (m.down) throw new Error("rpc down");
+    const arbitrum = chainId === 42161 || chainId === 421614;
     return calls.map((c): CallResult => {
       const sel = c.data.slice(2, 10);
       const slot = c.data.length > 74 ? Number(BigInt(`0x${c.data.slice(74, 138)}`)) : -1;
-      if (c.target === "0x0000000000000000000000000000000000000064") return m.noBlock ? null : word(m.block);
+      if (c.target === ARBSYS) return !arbitrum || m.noBlock || sel !== "a3b1b31d" ? null : word(m.block);
+      if (c.target === MULTICALL3 && sel === "42cbb15c") return m.noBlock ? null : word(arbitrum ? m.block / 20n : m.block);
+      if (c.target !== LEDGER.address) return null;
       if (sel === "b2db691d") return m.seated === "revert" ? null : word(m.seated ? 1n : 0n);
       if (sel === "8c172fa2") return m.minted === "revert" ? null : getEventAnswer(m.minted ?? 1_000_000);
       if (m.failSlots?.has(slot)) return null;
@@ -67,7 +76,7 @@ function chain(m: Model) {
       return null;
     });
   };
-  return { call, batches };
+  return { call, batches, chains };
 }
 
 test("owner and seat per slot, NO_SEAT as -1, an unclaimed slot as no owner", async () => {
@@ -230,4 +239,67 @@ test("RPC down after a good read: the last state stands; never read: unread up t
   assert.deepEqual(r.seats, [5, null]);
   const noEvent = await readSlotStates(LEDGER, EVENT, null, { seats: true, supply: 3 }, c.call, () => t);
   assert.deepEqual(noEvent.owners, [A, null, null]);
+});
+
+// ── 5a2: the block comes from the ledger's chain ───────────────────────────────
+
+const BASE_LEDGER = { chainId: 8453, address: LEDGER.address };
+
+test("Arbitrum door batches are byte-for-byte what main 9eb07f27 sent", async () => {
+  // sha256 of each batch's aggregate3 calldata hex, captured from the tree before 5a2.
+  const { encodeAggregate3 } = await import("@woco/shared/chain/multicall");
+  const { createHash } = await import("node:crypto");
+  const sent: string[] = [];
+  await readSlotStates(LEDGER, EVENT, 2, { seats: true, supply: 2 }, async (_c, calls) => {
+    sent.push(createHash("sha256").update(encodeAggregate3(calls)).digest("hex"));
+    return calls.map(() => null);
+  }, () => 1_000);
+  assert.deepEqual(sent, [
+    "6c3f21cec110e8e34626a21014273c51ae3a52f5fa172cb9b7a0118c215fa433",
+    "8e777b2bfca74aaad580554e0a215885ca5b1b523a2a595d1b6a61f408e2dd60",
+  ]);
+});
+
+test("a Base ledger: the block from Multicall3, owners and seats read, isSeated remembered", async () => {
+  const c = chain({ block: 66_079_749n, owners: { 0: A, 1: B }, seats: { 0: 4n }, seated: true });
+  const r = await readSlotStates(BASE_LEDGER, EVENT, 2, { seats: true, supply: 2 }, c.call, () => 1_000);
+  assert.deepEqual(r.owners, [A, B]);
+  assert.deepEqual(r.seats, [4, NO_SEAT_INDEX]);
+  assert.equal(r.seated, true);
+  assert.deepEqual(c.chains, [8453]);
+  assert.deepEqual(c.batches[0][0], { target: MULTICALL3, data: "0x42cbb15c" });
+  assert.ok(!c.batches.flat().some((x) => x.target === ARBSYS), "ArbSys has no code on Base");
+});
+
+test("a Base ledger with nothing minted: isSeated is read alone, at a Base block", async () => {
+  const c = chain({ block: 66_079_749n, owners: {}, seats: {}, seated: true });
+  const r = await readSlotStates(BASE_LEDGER, EVENT, 0, { seats: false, supply: 0 }, c.call, () => 1_000);
+  assert.equal(r.seated, true, "the isSeated-only batch was read, not dropped for want of a block");
+  assert.equal(c.batches.length, 1);
+  assert.deepEqual(c.batches[0][0], { target: MULTICALL3, data: "0x42cbb15c" });
+});
+
+test("a Base read never undoes a newer one (the block orders reads there too)", async () => {
+  let t = 1_000;
+  const m: Model = { block: 500n, owners: { 0: B }, seats: { 0: 4n }, seated: true };
+  const c = chain(m);
+  await readSlotStates(BASE_LEDGER, EVENT, 1, { seats: true, supply: 1 }, c.call, () => t);
+  m.block = 499n;
+  m.owners = { 0: A };
+  t += OWNER_CACHE_MS;
+  assert.deepEqual((await readSlotStates(BASE_LEDGER, EVENT, 1, { seats: true, supply: 1 }, c.call, () => t)).owners, [B], "an older block is dropped");
+  m.block = 501n;
+  t += OWNER_CACHE_MS;
+  assert.deepEqual((await readSlotStates(BASE_LEDGER, EVENT, 1, { seats: true, supply: 1 }, c.call, () => t)).owners, [A]);
+});
+
+test("a ledger on a chain with no block source is refused before any read", async () => {
+  for (const chainId of [1, 10, 31337]) {
+    const c = chain({ block: 10n, owners: { 0: A }, seats: {}, seated: false });
+    await assert.rejects(
+      readSlotStates({ chainId, address: LEDGER.address }, EVENT, 1, { seats: false, supply: 1 }, c.call, () => 1_000),
+      /no block source for chain/,
+    );
+    assert.equal(c.batches.length, 0, String(chainId));
+  }
 });

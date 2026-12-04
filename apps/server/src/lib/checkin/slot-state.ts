@@ -1,10 +1,11 @@
 /**
  * Ledger2 slots for the door scanner's pack (docs/SEATING.md "Door + tickets"): one
  * Multicall3 batch reads a run of slots - `slotOwner` and, for a seated series,
- * `seatOf` - plus ArbSys `arbBlockNumber`, so a slot's owner and seat come from one
- * block and the cache (`slot-owners.ts`) can keep the highest. A batch with no block is
- * dropped whole. The batch also reads the event's `nextSlot` at that block; a slot at or
- * past it is left unread, so a replica behind a fresh mint cannot cache "no ticket".
+ * `seatOf` - plus the L2 block, by the call the ledger's chain answers it with
+ * (`blockNumberCall`), so a slot's owner and seat come from one block and the cache
+ * (`slot-owners.ts`) can keep the highest. A batch with no block is dropped whole. The
+ * batch also reads the event's `nextSlot` at that block; a slot at or past it is left
+ * unread, so a replica behind a fresh mint cannot cache "no ticket".
  *
  * `isSeated` is fixed at registration, so it is read until one read succeeds and then
  * remembered; a lagging replica that does not know the event yet fails the call
@@ -12,7 +13,7 @@
  */
 
 import {
-  ARBSYS_ADDRESS, ARB_BLOCK_NUMBER, boolAt, multicall, staticCall, uintAt, type CallResult, type ViewCall,
+  blockNumberCall, boolAt, multicall, staticCall, uintAt, type CallResult, type ViewCall,
 } from "@woco/shared/chain/multicall";
 import { NO_SEAT_INDEX } from "@woco/shared";
 import { LEDGER2_NO_SEAT } from "@woco/shared/ticket/ledger2-terms";
@@ -50,6 +51,7 @@ const seatedKnown = new Map<string, boolean>();
 
 /**
  * `nextSlot` null: the event could not be read - the cache answers, null up to `supply`.
+ * Throws, before any read, for a chain with no block source.
  */
 export async function readSlotStates(
   contract: Pick<EventContractTarget, "chainId" | "address">,
@@ -59,6 +61,7 @@ export async function readSlotStates(
   call: MulticallFn = liveCall,
   now: () => number = Date.now,
 ): Promise<SlotStates> {
+  const blockCall = blockNumberCall(contract.chainId);
   const ledger = contract.address.toLowerCase();
   const eventKey = `${contract.chainId}:${ledger}|${onChainEventId.toLowerCase()}`;
   const slots = await cachedSlots<SlotValue>(`${eventKey}|${opts.seats ? "seats" : "owners"}`, nextSlot, opts.supply, async (toRead) => {
@@ -69,14 +72,14 @@ export async function readSlotStates(
     const worker = async () => {
       while (next < chunks.length) {
         const i = next++;
-        await readBatch(call, contract.chainId, ledger, onChainEventId, chunks[i], opts.seats, i === 0 ? eventKey : null, out);
+        await readBatch(call, contract.chainId, blockCall, ledger, onChainEventId, chunks[i], opts.seats, i === 0 ? eventKey : null, out);
       }
     };
     await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, chunks.length) }, worker));
     return out;
   }, now);
   // Nothing to read this time and `isSeated` still unknown: ask for it alone.
-  if (!seatedKnown.has(eventKey)) await readBatch(call, contract.chainId, ledger, onChainEventId, [], false, eventKey, new Map());
+  if (!seatedKnown.has(eventKey)) await readBatch(call, contract.chainId, blockCall, ledger, onChainEventId, [], false, eventKey, new Map());
   return {
     owners: slots.map((s) => (s ? s.owner : null)),
     seats: opts.seats ? slots.map((s) => (s ? s.seat : null)) : [],
@@ -84,10 +87,11 @@ export async function readSlotStates(
   };
 }
 
-/** One batch into `out`; `seatedFor` set = also ask `isSeated` while it is unknown. */
+/** One batch into `out`; `seatedFor` set = also ask `isSeated` while it is unknown. `blockCall`: the chain's block call. */
 async function readBatch(
   call: MulticallFn,
   chainId: number,
+  blockCall: ViewCall,
   ledger: string,
   eventId: string,
   slots: readonly number[],
@@ -96,7 +100,7 @@ async function readBatch(
   out: Map<number, SlotRead<SlotValue>>,
 ): Promise<void> {
   const askSeated = seatedFor !== null && !seatedKnown.has(seatedFor);
-  const calls: ViewCall[] = [{ target: ARBSYS_ADDRESS, data: ARB_BLOCK_NUMBER }];
+  const calls: ViewCall[] = [blockCall];
   const expect: number[] = [32];
   const ask = (data: string, len = 32) => {
     calls.push({ target: ledger, data });

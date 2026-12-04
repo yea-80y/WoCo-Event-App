@@ -15,8 +15,8 @@
  * Then a refresh loop: every ~20 s while the page is visible, the words covering
  * what is on screen plus the picked seats (with their nonces, in the same batch),
  * the event's sale state and the live holds; a full re-read every ~2 minutes. Each
- * value keeps the highest L2 block it was read at, so a lagging RPC replica never
- * turns a sold seat back to free.
+ * value keeps the highest L2 block it was read at (read as the ledger's chain reports
+ * it, `deps.chainId`), so a lagging RPC replica never turns a sold seat back to free.
  */
 
 import { MULTICALL3_ADDRESS, RpcError, decodeAggregate3, encodeAggregate3, ethCall, type ViewCall } from "@woco/shared/chain/multicall";
@@ -50,7 +50,9 @@ export interface SeatMapDeps {
   gatewayUrl: string;
   rpcUrl: string;
   apiUrl: string;
-  /** The ledger2 deployment on the chain `rpcUrl` reaches. */
+  /** The chain `rpcUrl` reaches and `ledger` is on: it decides how a batch reads its block. */
+  chainId: number;
+  /** The ledger2 deployment on that chain. */
   ledger: string;
   /**
    * The organiser's held seats and confirmed nonces. Until the seat-state feed is
@@ -143,9 +145,10 @@ async function runBatches(deps: SeatMapDeps, batches: ReturnType<typeof seatBatc
 
 export async function loadSeatMap(series: SeatMapSeries, deps: SeatMapDeps): Promise<{ ok: true; map: LiveSeatMap } | { ok: false; problem: SeatMapProblem }> {
   const eventId = series.onChainEventId.toLowerCase();
-  const ledger = deps.ledger.toLowerCase();
+  const ledger = { chainId: deps.chainId, address: deps.ledger.toLowerCase() };
 
-  // The manifest and the chain's view of the event, together.
+  // The manifest and the chain's view of the event, together. `seatBatch` throws for a
+  // chain with no block source, so such a map fails before anything is fetched.
   const firstChain = runBatches(deps, [seatBatch(ledger, eventId, { event: true, words: [], nonceSeats: [] })]);
   const manifestBytes = await gatewayBytes(deps, series.swarmManifestRef, 4 * 1024 * 1024);
   if (typeof manifestBytes === "string") return { ok: false, problem: manifestBytes };

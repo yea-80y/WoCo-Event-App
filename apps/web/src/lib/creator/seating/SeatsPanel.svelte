@@ -10,6 +10,7 @@
   import { onDestroy, tick, untrack } from "svelte";
   import type { EventFeed, SeriesSummary } from "@woco/shared";
   import type { SeatHoldKind, SeatState } from "@woco/shared/seating/state";
+  import type { SeatLedger } from "@woco/shared/seating/chain";
   import type { LiveSeatMap, SeatMapSnapshot } from "@woco/seatmap/load";
   import type { Picker } from "@woco/seatmap/picker";
   import {
@@ -161,7 +162,7 @@
       const r = await loadSeatMap(
         { eventId: event.eventId, seriesId: s.seriesId, onChainEventId: s.onChainEventId, swarmManifestRef: s.swarmManifestRef, seating: s.seating },
         {
-          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl, ledger,
+          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl, chainId: KERNEL_CHAIN_ID, ledger,
           organiserState: async (bp) => {
             const raw = await seatState.readStoredSeatState(io, signer, event, s.seriesId);
             const v = raw ? await seatState.ownSeatState(raw.value, event.eventId, s.seriesId) : null;
@@ -199,7 +200,7 @@
       loading = false;
       await tick();
       mountPicker();
-      void readTickets(data, ledger, s.onChainEventId, await ownLedger2Deployment());
+      void readTickets(data, { chainId: KERNEL_CHAIN_ID, address: ledger }, s.onChainEventId, await ownLedger2Deployment());
     } catch (e) {
       if (destroyed) return;
       loading = false;
@@ -209,7 +210,7 @@
 
   async function readTickets(
     data: typeof import("./organiser-seat-data.js"),
-    ledger: string,
+    ledger: SeatLedger,
     onChainEventId: string,
     deployment: { deployBlock: number } | null,
   ): Promise<void> {
@@ -223,7 +224,7 @@
       if (!destroyed) slotOf = data.slotsBySeat(t.seats);
     }
     if (!deployment) return;
-    const scan = await data.scanSeatMoves(await data.liveMoveLogIO(ledger, onChainEventId), deployment.deployBlock).catch(() => ({ moves: [] as SeatMove[], complete: false }));
+    const scan = await data.scanSeatMoves(await data.liveMoveLogIO(ledger.address, onChainEventId), deployment.deployBlock).catch(() => ({ moves: [] as SeatMove[], complete: false }));
     const confirmed = new Map(own?.confirmed ?? []);
     const e = await data.readEmptiedSeats(call, ledger, onChainEventId, scan.moves, confirmed);
     if (destroyed) return;
@@ -361,7 +362,7 @@
         const left = signed.planned.emptied.map(Number);
         const asMoves = left.map((seat) => ({ slot: -1, from: seat, to: -1, block: 0 }));
         for (let i = 0; call && i < 6; i++) {
-          const e = await data.readEmptiedSeats(call, view.target.address, s.onChainEventId, asMoves, new Map(own?.confirmed ?? []));
+          const e = await data.readEmptiedSeats(call, view.target, s.onChainEventId, asMoves, new Map(own?.confirmed ?? []));
           if (e && left.every((k) => e.has(k))) {
             saver?.add(putBackDelta(left, { emptied: e }));
             putBack = ` ${left.map(label).join("; ")} is back on sale.`;
@@ -394,7 +395,7 @@
       moveTarget = null;
       picks = [];
       const deployment = await (await import("../../keyring/organiser-event-scan.js")).ownLedger2Deployment();
-      void readTickets(data, view.target.address, s.onChainEventId, deployment);
+      void readTickets(data, view.target, s.onChainEventId, deployment);
     } catch (e) {
       movePhase = { phase: "failed", text: e instanceof Error && e.message ? e.message : "Couldn't change the seat just now. Nothing was moved." };
     }
