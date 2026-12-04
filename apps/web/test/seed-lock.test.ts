@@ -378,7 +378,7 @@ test("store: a sign-out wins over an unlock's writes still in flight", () => {
 test("store: organiser actions confirm once per window; other kinds keep their own gate", () => {
   const b = body(STORE, "async function ensureOrganiserUnlock");
   assert.match(b, /if \(_kind !== "passkey"\) return;/);
-  assert.match(b, /if \(!\(await ensureAccountSetup\(\{ identity: true \}\)\) \|\| !_unlockedSeed\(\)\) \{\s*throw new Error\(_organiserLockedMessage\(\)\);/);
+  assert.match(b, /if \(!\(await ensureAccountSetup\(\{ identity: true \}\)\) \|\| !_unlockedSeed\(\)\) \{\s*throw new ShownError\(_organiserLockedMessage\(\)\);/);
   assert.match(STORE, /ensureContentSigner,\n[\s\S]*?ensureOrganiserUnlock,\n/);
 });
 

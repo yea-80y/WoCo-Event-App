@@ -1,7 +1,8 @@
-/** Live wiring for `organiser-changes.ts`: viem reads on the Kernel chain, the organiser key, the relay. */
+/** Live wiring for `organiser-changes.ts`: viem reads on the ledger's chain, the organiser key, the relay. */
 
 import type { Ledger2Action, Ledger2RelayRequest, Ledger2RelayResult, Ledger2Target } from "@woco/shared/ticket/ledger2-terms";
 import type { Ledger2ClientIO, SeriesRead } from "./organiser-changes.js";
+import { ShownError } from "../shown-error.js";
 
 const READ_ABI = [
   "function getEvent(bytes32 eventId) view returns (uint64 totalSupply, uint64 nextSlot, address organiser, bytes32 manifestRef)",
@@ -22,15 +23,17 @@ const READ_ABI = [
   "error EventNotFound()",
 ] as const;
 
+/** Reads on the chain `deployment()` names: the ledger's. */
 async function client() {
-  const [{ createPublicClient, http, fallback, parseAbi }, { ownerScanRpcUrls }, { KERNEL_CHAIN }] = await Promise.all([
+  const [{ createPublicClient, http, fallback, parseAbi }, { LEDGER_CHAIN_ID, organiserChainRpcs, viemChain }] = await Promise.all([
     import("viem"),
-    import("../auth/owned-accounts-scan.js"),
-    import("../auth/kernel-account.js"),
+    import("../chain/read-rpc.js"),
   ]);
-  const transports = ownerScanRpcUrls().map((url) => http(url, { timeout: 20_000 }));
+  const { call } = await organiserChainRpcs(LEDGER_CHAIN_ID);
+  if (call.length === 0) throw new ShownError("Your event's tickets can't be read on this network.");
+  const transports = call.map((url) => http(url, { timeout: 20_000 }));
   return {
-    pc: createPublicClient({ chain: KERNEL_CHAIN, transport: transports.length === 1 ? transports[0]! : fallback(transports) }),
+    pc: createPublicClient({ chain: await viemChain(LEDGER_CHAIN_ID), transport: transports.length === 1 ? transports[0]! : fallback(transports) }),
     abi: parseAbi(READ_ABI),
   };
 }
@@ -39,12 +42,12 @@ type Hex = `0x${string}`;
 
 export const liveLedger2ClientIO: Ledger2ClientIO = {
   async deployment(): Promise<Ledger2Target | null> {
-    const [{ ownLedger2Deployment }, { KERNEL_CHAIN_ID }] = await Promise.all([
+    const [{ ownLedger2Deployment }, { LEDGER_CHAIN_ID }] = await Promise.all([
       import("../keyring/organiser-event-scan.js"),
-      import("@woco/shared/kernel/chain"),
+      import("../chain/read-rpc.js"),
     ]);
     const d = await ownLedger2Deployment();
-    return d ? { chainId: KERNEL_CHAIN_ID, address: d.address.toLowerCase() } : null;
+    return d ? { chainId: LEDGER_CHAIN_ID, address: d.address.toLowerCase() } : null;
   },
 
   async readSeries(ledger, ids) {
@@ -63,7 +66,7 @@ export const liveLedger2ClientIO: Ledger2ClientIO = {
       const [ev, status, key, registered, nonce, seated] = res.slice(i * n, i * n + n);
       if (ev!.status === "failure" && notFound(ev!.error)) return null;
       for (const r of [ev, status, key, registered, nonce, seated]) {
-        if (r!.status !== "success") throw new Error("Couldn't read your event's tickets just now.");
+        if (r!.status !== "success") throw new ShownError("Couldn't read your event's tickets just now.");
       }
       const [totalSupply, nextSlot, organiser] = ev!.result as readonly [bigint, bigint, string, string];
       const [eventEndTs, cancelled] = status!.result as readonly [bigint, boolean];
@@ -141,7 +144,7 @@ export const liveLedger2ClientIO: Ledger2ClientIO = {
     const { auth } = await import("../auth/auth-store.svelte.js");
     await auth.ensureOrganiserUnlock();
     const secrets = await auth.getAccountSecrets({ toSeal: true });
-    if (!secrets) throw new Error("This device can't confirm changes to your events right now - sign in again and retry.");
+    if (!secrets) throw new ShownError("This device can't confirm changes to your events right now - sign in again and retry.");
     const { deriveOrganiserKey } = await import("@woco/shared/crypto/organiser-key");
     return deriveOrganiserKey(secrets.current);
   },

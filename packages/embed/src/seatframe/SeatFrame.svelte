@@ -10,8 +10,7 @@
   import { loadSeatMap } from "@woco/seatmap/load";
   import type { EventFeed, SeriesSummary } from "@woco/shared/event/types";
   import { WOCO_GATEWAY_URL } from "@woco/shared/swarm/feed-routes";
-  import { KERNEL_CHAIN_ID } from "@woco/shared/kernel/chain";
-  import { ticketLedger2Address } from "@woco/shared/ticket/ledger2";
+  import { seatFrameLedgerSource } from "./ledger-source.js";
   import { fromWidget, parseWidgetMessage, type FrameMessage } from "../seatmap-bridge.js";
 
   interface Props {
@@ -21,9 +20,6 @@
     host: string | null;
   }
   let { eventId, seriesId, host }: Props = $props();
-
-  // A public RPC for the chain the ledger is on. The frame's CSP allows exactly this origin.
-  const RPC: Record<number, string> = { 42161: "https://arb1.arbitrum.io/rpc", 421614: "https://sepolia-rollup.arbitrum.io/rpc" };
 
   let event = $state.raw<EventFeed | null>(null);
   let series = $state.raw<SeriesSummary | null>(null);
@@ -81,12 +77,11 @@
 
   function load() {
     const s = series!;
-    const ledger = ticketLedger2Address(KERNEL_CHAIN_ID);
-    const rpcUrl = RPC[KERNEL_CHAIN_ID];
-    if (!ledger || !rpcUrl || !s.seating || !s.onChainEventId || !s.swarmManifestRef) return Promise.resolve({ ok: false as const, problem: "not-seated" as const });
+    const src = seatFrameLedgerSource();
+    if (!src || !s.seating || !s.onChainEventId || !s.swarmManifestRef) return Promise.resolve({ ok: false as const, problem: "not-seated" as const });
     return loadSeatMap(
       { eventId, seriesId, onChainEventId: s.onChainEventId, swarmManifestRef: s.swarmManifestRef, seating: s.seating },
-      { fetch: (i, init) => fetch(i, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl: location.origin, chainId: KERNEL_CHAIN_ID, ledger },
+      { fetch: (i, init) => fetch(i, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl: src.rpcUrl, apiUrl: location.origin, chainId: src.chainId, ledger: src.ledger },
     );
   }
 </script>

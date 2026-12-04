@@ -18,6 +18,7 @@
     putBackDelta, releaseDelta, withDelta, type OrgFilter, type OrgInputs,
   } from "./organiser-seats.js";
   import { SeatStateSaver } from "./seat-state-saver.js";
+  import { ShownError, shownMessage } from "../../shown-error.js";
   import type { SeatMove } from "./organiser-seat-data.js";
   import { SEAT_HOLD_KINDS } from "@woco/shared/seating/state";
 
@@ -127,10 +128,8 @@
     const s = series;
     try {
       const [
-        { seatMapRpcUrl },
+        { seatLedgerSource },
         { loadSeatMap },
-        { ticketLedger2Address },
-        { KERNEL_CHAIN_ID },
         { WOCO_GATEWAY_URL },
         { auth },
         seatState,
@@ -141,8 +140,6 @@
       ] = await Promise.all([
         import("../../seating/seat-map-source.js"),
         import("@woco/seatmap/load"),
-        import("@woco/shared/ticket/ledger2"),
-        import("@woco/shared/kernel/chain"),
         import("../../swarm/gateways.js"),
         import("../../auth/auth-store.svelte.js"),
         import("./seat-state.js"),
@@ -151,18 +148,18 @@
         import("@woco/shared/seating/plan"),
         import("../../keyring/organiser-event-scan.js"),
       ]);
-      const ledger = ticketLedger2Address(KERNEL_CHAIN_ID);
-      const rpcUrl = seatMapRpcUrl();
-      if (!ledger || !rpcUrl) throw new Error("Seats can't be shown on this network.");
+      const src = seatLedgerSource();
+      if (!src) throw new ShownError("Seats can't be shown on this network.");
       const signer = await auth.getContentFeedSignerAddress();
-      if (!signer) throw new Error("Sign in again to see your seats.");
+      if (!signer) throw new ShownError("Sign in again to see your seats.");
       const io = await seatState.liveSeatStateIO();
 
       let stored: SeatState | null = null;
       const r = await loadSeatMap(
         { eventId: event.eventId, seriesId: s.seriesId, onChainEventId: s.onChainEventId, swarmManifestRef: s.swarmManifestRef, seating: s.seating },
         {
-          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl, chainId: KERNEL_CHAIN_ID, ledger,
+          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl: src.rpcUrl, apiUrl,
+          chainId: src.ledger.chainId, ledger: src.ledger.address,
           organiserState: async (bp) => {
             const raw = await seatState.readStoredSeatState(io, signer, event, s.seriesId);
             const v = raw ? await seatState.ownSeatState(raw.value, event.eventId, s.seriesId) : null;
@@ -175,7 +172,7 @@
         },
       );
       if (destroyed) return;
-      if (!r.ok) throw new Error(r.problem === "publishing" ? "Your seating plan is still being stored. Try again in a few minutes." : "Your seating plan couldn't be loaded just now.");
+      if (!r.ok) throw new ShownError(r.problem === "publishing" ? "Your seating plan is still being stored. Try again in a few minutes." : "Your seating plan couldn't be loaded just now.");
       const bp = r.map.plan;
       own = stored;
       planHolds = new Map([...initialHeldSeats(bp.plan)].map((k) => [k, PLAN_HOLD_KIND]));
@@ -200,11 +197,11 @@
       loading = false;
       await tick();
       mountPicker();
-      void readTickets(data, { chainId: KERNEL_CHAIN_ID, address: ledger }, s.onChainEventId, await ownLedger2Deployment());
+      void readTickets(data, src.ledger, s.onChainEventId, await ownLedger2Deployment()).catch((e) => console.warn("[seats] ticket seats unread:", e));
     } catch (e) {
       if (destroyed) return;
       loading = false;
-      problem = e instanceof Error && e.message ? e.message : "Your seats couldn't be loaded just now.";
+      problem = shownMessage(e, "Your seats couldn't be loaded just now.");
     }
   }
 
@@ -214,7 +211,7 @@
     onChainEventId: string,
     deployment: { deployBlock: number } | null,
   ): Promise<void> {
-    const call = await data.liveMulticall();
+    const call = await data.liveMulticall(ledger);
     if (!call) return;
     const { seatBatch } = await import("@woco/shared/seating/chain");
     const b = seatBatch(ledger, onChainEventId, { event: true, words: [], nonceSeats: [] });
@@ -224,7 +221,10 @@
       if (!destroyed) slotOf = data.slotsBySeat(t.seats);
     }
     if (!deployment) return;
-    const scan = await data.scanSeatMoves(await data.liveMoveLogIO(ledger.address, onChainEventId), deployment.deployBlock).catch(() => ({ moves: [] as SeatMove[], complete: false }));
+    const scan = await data
+      .liveMoveLogIO(ledger, onChainEventId)
+      .then((io) => data.scanSeatMoves(io, deployment.deployBlock))
+      .catch(() => ({ moves: [] as SeatMove[], complete: false }));
     const confirmed = new Map(own?.confirmed ?? []);
     const e = await data.readEmptiedSeats(call, ledger, onChainEventId, scan.moves, confirmed);
     if (destroyed) return;
@@ -340,9 +340,9 @@
         import("./organiser-seat-data.js"),
       ]);
       const parent = auth.parent?.toLowerCase();
-      if (!parent) throw new Error("Sign in again to change seats.");
+      if (!parent) throw new ShownError("Sign in again to change seats.");
       const view = await changes.readLedger2Event(event, parent, io);
-      if (!view) throw new Error("Couldn't read your tickets just now. Try again in a moment.");
+      if (!view) throw new ShownError("Couldn't read your tickets just now. Try again in a moment.");
       const signed = await moves.signSeatMoves(view, s.seriesId, req, io);
       const out = await moves.sendSeatMoves(event.eventId, view.target.address, signed, io, changes.messageFor);
       if (out.phase === "failed") {
@@ -358,7 +358,7 @@
       // move already shows, so a replica behind it cannot hand back the old one.
       let putBack = "";
       if (putBackOld && signed.planned.emptied.length) {
-        const call = await data.liveMulticall();
+        const call = await data.liveMulticall(view.target);
         const left = signed.planned.emptied.map(Number);
         const asMoves = left.map((seat) => ({ slot: -1, from: seat, to: -1, block: 0 }));
         for (let i = 0; call && i < 6; i++) {
@@ -395,9 +395,9 @@
       moveTarget = null;
       picks = [];
       const deployment = await (await import("../../keyring/organiser-event-scan.js")).ownLedger2Deployment();
-      void readTickets(data, view.target, s.onChainEventId, deployment);
+      void readTickets(data, view.target, s.onChainEventId, deployment).catch((e) => console.warn("[seats] ticket seats unread:", e));
     } catch (e) {
-      movePhase = { phase: "failed", text: e instanceof Error && e.message ? e.message : "Couldn't change the seat just now. Nothing was moved." };
+      movePhase = { phase: "failed", text: shownMessage(e, "Couldn't change the seat just now. Nothing was moved.") };
     }
   }
 

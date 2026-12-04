@@ -13,6 +13,11 @@
   import { navigate } from "../router/router.svelte.js";
   import WocoWordmark from "../components/brand/WocoWordmark.svelte";
   import ArrowRight from "lucide-svelte/icons/arrow-right";
+  import { ACCOUNT_CHAIN_ID } from "@woco/shared/account/stack";
+  import { chainName } from "@woco/shared/chain/public-rpc";
+
+  /** Where this build's accounts are: "Arbitrum One" or "Base", by the account stack. */
+  const accountChain = chainName(ACCOUNT_CHAIN_ID);
 
   const SECTIONS = [
     { id: "short", label: "The short version" },
@@ -150,7 +155,7 @@
           Removing a passkey moves your content and encryption keys to a new
           random secret. It is sealed to each passkey you keep, in a key ring
           your account names onchain. Passkey, email and social accounts are smart
-          accounts on Arbitrum One.
+          accounts on {accountChain}.
         </p>
       </section>
 
