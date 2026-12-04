@@ -32,7 +32,7 @@ import { safeRefreshRoutes } from "./routes/safe-refresh.js";
 import { assertSafeSponsorConfig, createSafeSponsorPolicy, safeOpRoutes } from "./routes/safe-op.js";
 import { safeAccountsLoadFailed } from "./lib/auth/safe-accounts.js";
 import { accountHealthSections } from "./lib/health/account-sections.js";
-import { AccountChainProbe } from "./lib/health/account-chain.js";
+import { AccountChainProbe, RETRY_AFTER_MS as ACCOUNT_CHAIN_RETRY_AFTER_MS } from "./lib/health/account-chain.js";
 import { getChainRpcUrl } from "./lib/chain/event-contract.js";
 import { ACCOUNT_CHAIN_ID, ACCOUNT_STACK } from "@woco/shared/account/stack";
 import { SAFE_PAYMASTER_ADDRESS, SAFE_PAYMASTER_CODE_HASH } from "@woco/shared/safe/sponsorship";
@@ -923,10 +923,18 @@ app.post("/api/auth/revoke-all", requireAuth, (c) => {
 // Safe sponsorship (Phases 4-5). Rule 30 (a Pimlico key needs our sponsorship policy id) is
 // checked on EITHER stack and refuses to start; the policy and the accounts' chain probe exist
 // only under the Safe stack.
+// A production server (not dev) with missing config is red, never unknown (Fable 5a sign-off 3).
 assertSafeSponsorConfig(ACCOUNT_STACK);
-const safeSponsor = ACCOUNT_STACK === "safe" ? createSafeSponsorPolicy() : null;
+const accountsProduction = process.env.DIRECTORY_PUBLISH !== "off";
+const safeSponsor = ACCOUNT_STACK === "safe" ? createSafeSponsorPolicy({ requireConfigured: accountsProduction }) : null;
 const accountChainProbe =
-  ACCOUNT_STACK === "safe" ? new AccountChainProbe({ chainId: ACCOUNT_CHAIN_ID, rpcUrl: getChainRpcUrl(ACCOUNT_CHAIN_ID) }) : null;
+  ACCOUNT_STACK === "safe"
+    ? new AccountChainProbe({
+        chainId: ACCOUNT_CHAIN_ID,
+        rpcUrl: getChainRpcUrl(ACCOUNT_CHAIN_ID),
+        defaultEndpoint: accountsProduction && !process.env[`RPC_URL_${ACCOUNT_CHAIN_ID}`]?.trim(),
+      })
+    : null;
 
 // An account's added passkeys (#746). revoke-all above also ends their sessions:
 // each signs out on its next request (SESSION_REVOKED) and, while its grant is
@@ -1133,8 +1141,12 @@ if (safeSponsor && safeSponsor.health().configured) {
     setInterval(probeCode, 60 * 60_000).unref();
   }
 }
-if (accountChainProbe && process.env.DIRECTORY_PUBLISH !== "off") {
-  const probeAccountChain = () => void accountChainProbe.probe();
+if (accountChainProbe && accountsProduction) {
+  // A first failed read is followed by another 30 s later; only two in a row page.
+  const probeAccountChain = (): void =>
+    void accountChainProbe.probe().then((again) => {
+      if (again) setTimeout(probeAccountChain, ACCOUNT_CHAIN_RETRY_AFTER_MS).unref();
+    });
   probeAccountChain();
   setInterval(probeAccountChain, 5 * 60_000).unref();
 }

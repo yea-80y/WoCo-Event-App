@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { AccountChainProbe, HEAD_MAX_AGE_S } = await import("../src/lib/health/account-chain.js");
+const { AccountChainProbe, HEAD_MAX_AGE_S, READ_FAILURES_PAGE } = await import("../src/lib/health/account-chain.js");
 
 const NOW = 1_800_000_000_000;
 function rpc(answer: (method: string) => unknown, calls: string[] = []): typeof fetch {
@@ -48,16 +48,58 @@ test(`a head older than ${HEAD_MAX_AGE_S} s is red`, async () => {
   assert.equal(q.health().ok, true, "at the limit is still ok");
 });
 
-test("an unreachable RPC or a malformed answer is red, and the URL (which may hold a key) is never in the reason", async () => {
+test("an unreachable RPC or a malformed answer, twice in a row, is red, and the URL (which may hold a key) is never in the reason", async () => {
+  assert.equal(READ_FAILURES_PAGE, 2);
   for (const answer of [new Error("boom"), null, { number: "nope", timestamp: "0x1" }, { number: "0x1" }]) {
     const p = new AccountChainProbe({ chainId: 8453, rpcUrl: "http://rpc.example/v2/SECRETKEY", now: () => NOW, doFetch: rpc(() => answer) });
-    await p.probe();
+    assert.equal(await p.probe(), true, "a first failure asks for another read");
+    assert.equal(await p.probe(), false, "the second decides: no third read");
     assert.equal(p.health().ok, false, JSON.stringify(answer));
+    assert.equal(p.health().readFailuresInARow, 2);
     assert.doesNotMatch(JSON.stringify(p.health()), /SECRETKEY/);
   }
 });
 
-test("a later good read clears it", async () => {
+test("Fable 5a sign-off 4: one failed read is a blip - the last state stands, and a good read clears the count", async () => {
+  let fail = false;
+  const p = new AccountChainProbe({ chainId: 8453, rpcUrl: "http://rpc", now: () => NOW, doFetch: rpc(() => (fail ? new Error("blip") : block(7, 2))) });
+  assert.equal(await p.probe(), false);
+  assert.equal(p.health().ok, true);
+  fail = true;
+  assert.equal(await p.probe(), true);
+  assert.equal(p.health().ok, true, "one failure does not page");
+  assert.equal(p.health().head, 7, "the last state stands");
+  fail = false;
+  assert.equal(await p.probe(), false);
+  assert.equal(p.health().readFailuresInARow, 0);
+  fail = true;
+  await p.probe();
+  assert.equal(p.health().ok, true, "a good read in between starts the count again");
+  // A head over the limit is an answer, red at once.
+  const q = new AccountChainProbe({ chainId: 8453, rpcUrl: "http://rpc", now: () => NOW, doFetch: rpc(() => block(9, HEAD_MAX_AGE_S + 1)) });
+  assert.equal(await q.probe(), false);
+  assert.equal(q.health().ok, false);
+});
+
+test("Fable 5a sign-off 3b: a production server on the public default endpoint is red, whatever it answers, never naming the URL", async () => {
+  const p = new AccountChainProbe({
+    chainId: 8453,
+    rpcUrl: "https://public.example/rpc",
+    defaultEndpoint: true,
+    now: () => NOW,
+    doFetch: rpc(() => block(3, 2)),
+  });
+  assert.equal(p.health().ok, false, "red before the first read");
+  await p.probe();
+  assert.equal(p.health().ok, false, "a good answer does not clear it");
+  assert.match(String(p.health().reason), /RPC_URL_8453 is not set/);
+  assert.doesNotMatch(JSON.stringify(p.health()), /public\.example/);
+  const keyed = new AccountChainProbe({ chainId: 8453, rpcUrl: "https://keyed.example/rpc", defaultEndpoint: false, now: () => NOW, doFetch: rpc(() => block(3, 2)) });
+  await keyed.probe();
+  assert.equal(keyed.health().ok, true);
+});
+
+test("a later good read clears a stale head", async () => {
   let age = 500;
   const p = new AccountChainProbe({ chainId: 8453, rpcUrl: "http://rpc", now: () => NOW, doFetch: rpc(() => block(5, age)) });
   await p.probe();

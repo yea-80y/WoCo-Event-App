@@ -58,8 +58,12 @@ export class BundlerError extends Error {
 }
 
 export interface SafeBundler {
-  /** Throws {@link BundlerError} kind "chain" unless the endpoint serves Base. */
-  checkChain(): Promise<void>;
+  /**
+   * Throws {@link BundlerError} kind "chain" unless the endpoint serves Base. Remembers a good
+   * answer for the per-op path; `force` (the timer's check) reaches the bundler every time, so a
+   * key revoked after boot is seen (Fable 5a sign-off, change 2).
+   */
+  checkChain(force?: boolean): Promise<void>;
   fees(): Promise<BundlerFees>;
   sponsor(op: UnpackedUserOp): Promise<BundlerSponsorship>;
   /** The bundler's userOpHash for the accepted op. */

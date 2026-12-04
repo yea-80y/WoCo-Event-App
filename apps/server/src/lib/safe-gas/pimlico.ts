@@ -75,8 +75,8 @@ export class PimlicoBundler implements SafeBundler {
     }
   }
 
-  async checkChain(): Promise<void> {
-    if (this.chainChecked) return;
+  async checkChain(force = false): Promise<void> {
+    if (this.chainChecked && !force) return;
     const id = quantity(await this.call("eth_chainId", []), "chain id");
     if (id !== BigInt(SAFE_ACCOUNT_CHAIN_ID)) throw new BundlerError(`bundler serves chain ${id}, not ${SAFE_ACCOUNT_CHAIN_ID}`, "chain");
     this.chainChecked = true;

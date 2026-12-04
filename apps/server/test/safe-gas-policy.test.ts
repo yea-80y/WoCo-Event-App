@@ -809,3 +809,47 @@ test("checkChain (Fable 12-03 4c): a wrong chain is red health, never a throw; a
   await dark.policy.checkBundlerChain();
   assert.equal(dark.policy.health().ok, null);
 });
+
+test("Fable 5a sign-off 2 (P1a): the timer's checks have their own streak - five page, a good check clears it, ops untouched", async () => {
+  const h = harness();
+  // A boot during a Pimlico outage: five failed checks (40 min) page...
+  h.bundler.chainError = new BundlerError("HTTP 503", "http");
+  for (let i = 0; i < 4; i++) await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().ok, true, "four is not yet");
+  await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().ok, false, "five in a row pages");
+  assert.equal(h.policy.health().chainCheckFailuresInARow, 5);
+  assert.equal(h.policy.health().bundlerFailuresInARow, 0, "the checks never move the ops streak");
+  // ...and the first good check clears it, with no user op sponsored.
+  h.bundler.chainError = null;
+  await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().chainCheckFailuresInARow, 0);
+  assert.equal(h.policy.health().ok, true, "a good check clears its own streak");
+
+  // A dead policy id fails only at pm_sponsorUserOperation: a good chain check must not hide it.
+  const p = harness();
+  at(p, [A2, A1]);
+  // (Four fee failures first: one op may be sponsored only so many times.)
+  p.bundler.feeAnswer = new BundlerError("HTTP 502", "http");
+  for (let i = 0; i < 4; i++) await refused(p.policy.sponsor(body(SHAPES.A!()), p.caller), "unavailable");
+  p.bundler.feeAnswer = { maxFeePerGas: 6_000_000n, maxPriorityFeePerGas: 1_000_000n };
+  p.bundler.sponsorError = new BundlerError("sponsorshipPolicy not active", "http");
+  await refused(p.policy.sponsor(body(SHAPES.A!()), p.caller), "unavailable");
+  assert.equal(p.policy.health().ok, false);
+  await p.policy.checkBundlerChain();
+  assert.equal(p.policy.health().bundlerFailuresInARow, 5, "a good eth_chainId leaves the ops streak alone");
+  assert.equal(p.policy.health().ok, false, "still red until an op is sponsored");
+});
+
+test("Fable 5a sign-off 2 (P1b): the timer's check reaches the bundler every time - a key revoked after boot is seen", async () => {
+  const h = harness();
+  at(h, [A2, A1]);
+  await h.policy.checkBundlerChain(); // boot: good
+  await h.policy.sponsor(body(SHAPES.A!()), h.caller); // the per-op path remembers the good answer
+  const before = h.bundler.chainCalls;
+  // The key is revoked: every later call is 401.
+  h.bundler.chainError = new BundlerError("HTTP 401", "http");
+  for (let i = 0; i < 5; i++) await h.policy.checkBundlerChain();
+  assert.equal(h.bundler.chainCalls, before + 5, "each timer check is a real call");
+  assert.equal(h.policy.health().ok, false, "five failed checks page without any user op");
+});

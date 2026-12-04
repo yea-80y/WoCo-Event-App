@@ -349,6 +349,11 @@ export interface SafeSponsorDeps {
   chain: SafeGasChain;
   /** Null = not configured (dark): every sponsor is refused "unavailable", health is unknown. */
   bundler: SafeBundler | null;
+  /**
+   * A mounted, non-dev server (Fable 5a sign-off, change 3a): no bundler there is an outage
+   * nobody is told about, so health is red, not unknown.
+   */
+  requireConfigured?: boolean;
   /** The unlock (`checkAttendeeGate`, `via: "disabled"` counted as locked). Throws = unknown. */
   isUnlocked(account: string): Promise<boolean>;
   /** `noteSafeAccountSponsored`: false = the mark did not hold (rule 23). */
@@ -411,6 +416,8 @@ export class SafeSponsorPolicy {
   private lastError: { kind: BundlerErrorKind; atMs: number } | null = null;
   /** Bundler failures (any kind but a simulation refusal) since the last sponsored op or accepted send. */
   private bundlerFailuresInARow = 0;
+  /** The timer's chain checks failed since the last good one (its own streak: a good check clears only this). */
+  private chainCheckFailuresInARow = 0;
   /** Sponsors refused over the cap since the last one under it. */
   private overCapInARow = 0;
   private probes: { paymasterCode: boolean | null; keyRingCode: boolean | null; depositWei: string | null; atMs: number | null } = {
@@ -736,12 +743,14 @@ export class SafeSponsorPolicy {
     return ok;
   }
 
-  private noteBundlerError(e: unknown): void {
+  private noteBundlerError(e: unknown, streak: "ops" | "chainCheck" = "ops"): void {
     const kind: BundlerErrorKind = e instanceof BundlerError ? e.kind : "network";
     this.lastError = { kind, atMs: this.now() };
     // Finding 7b: a revoked or mistyped key fails every call without any kind that pages alone.
     // A simulation refusal is the op's own result: it neither counts nor clears.
-    if (kind !== "rejected") this.bundlerFailuresInARow++;
+    if (kind === "rejected") return;
+    if (streak === "ops") this.bundlerFailuresInARow++;
+    else this.chainCheckFailuresInARow++;
   }
 
   // ── send (rules 24-25) ────────────────────────────────────────────────────
@@ -869,10 +878,14 @@ export class SafeSponsorPolicy {
    */
   async checkBundlerChain(): Promise<void> {
     if (!this.deps.bundler) return;
+    // Fable 5a sign-off, change 2: a real call every time, and a streak of its own that a good
+    // check clears. The ops streak is left alone both ways: a good eth_chainId says nothing of a
+    // dead policy id, which fails only at pm_sponsorUserOperation.
     try {
-      await this.deps.bundler.checkChain();
+      await this.deps.bundler.checkChain(true);
+      this.chainCheckFailuresInARow = 0;
     } catch (e) {
-      this.noteBundlerError(e);
+      this.noteBundlerError(e, "chainCheck");
     }
   }
 
@@ -890,10 +903,12 @@ export class SafeSponsorPolicy {
   // ── health ────────────────────────────────────────────────────────────────
 
   /**
-   * `ok`: null while not configured (dark: never pages), else false on a balance, chain or
+   * `ok`: null while not configured (dark: never pages) - false instead when `requireConfigured` -
+   * else false on a balance, chain or
    * Pimlico rate-limit refusal in the last 15 min (Fable 12-02 answer 10: Pimlico's own limit
    * refusing pages), a signer (recovered nobody, or not listed) or mark failure in the last 24
-   * hours, a code-hash probe mismatch, five bundler failures in a row since the last sponsored op
+   * hours, a code-hash probe mismatch, five timer chain checks failed in a row (cleared by a good
+   * one), five bundler failures in a row since the last sponsored op
    * (a dead key pages; finding 7b), or the last five sponsors all over the cap (a fee spike is an
    * outage for everyone; 7c). An unread signer list does not page (7a).
    */
@@ -917,9 +932,13 @@ export class SafeSponsorPolicy {
       this.probes.paymasterCode === false ||
       this.probes.keyRingCode === false ||
       this.bundlerFailuresInARow >= IN_A_ROW_PAGES ||
+      this.chainCheckFailuresInARow >= IN_A_ROW_PAGES ||
       this.overCapInARow >= IN_A_ROW_PAGES;
     return {
-      ok: configured ? !red : null,
+      ok: configured ? !red : this.deps.requireConfigured ? false : null,
+      ...(!configured && this.deps.requireConfigured
+        ? { reason: "no usable PIMLICO_API_KEY: every sponsored change is refused" }
+        : {}),
       configured,
       lastError: this.lastError ? { kind: this.lastError.kind, at: new Date(this.lastError.atMs).toISOString() } : null,
       sponsored24h: s.sponsored.count(now),
@@ -934,6 +953,7 @@ export class SafeSponsorPolicy {
       overCap24h: s.overCap.count(now),
       overCapInARow: this.overCapInARow,
       bundlerFailuresInARow: this.bundlerFailuresInARow,
+      chainCheckFailuresInARow: this.chainCheckFailuresInARow,
       inFlight: { preparing: this.inFlight.size, sponsoredNotSent: pending, sentAwaitingReceipt: awaiting },
       headStale24h: s.headStale.count(now),
       busy24h: { general: s.busyGeneral.count(now), protective: s.busyProtective.count(now) },

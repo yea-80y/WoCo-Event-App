@@ -157,22 +157,28 @@ export class FakeBundler implements SafeBundler {
   readonly sent: UnpackedUserOp[] = [];
 
   chainError: BundlerError | null = null;
+  /** Calls that reached the "bundler": like PimlicoBundler, a good answer is remembered unless forced. */
   chainCalls = 0;
+  private chainChecked = false;
 
   constructor(private readonly now: () => number) {}
 
-  async checkChain(): Promise<void> {
+  async checkChain(force = false): Promise<void> {
+    if (this.chainChecked && !force) return;
     this.chainCalls++;
     if (this.chainError) throw this.chainError;
+    this.chainChecked = true;
   }
 
   async fees(): Promise<BundlerFees> {
+    await this.checkChain();
     this.feeCalls++;
     if (this.feeAnswer instanceof Error) throw this.feeAnswer;
     return this.feeAnswer;
   }
 
   async sponsor(u: UnpackedUserOp): Promise<BundlerSponsorship> {
+    await this.checkChain();
     this.sponsored.push(u);
     if (this.sponsorError) throw this.sponsorError;
     const nowS = Math.floor(this.now() / 1000);
@@ -196,6 +202,7 @@ export class FakeBundler implements SafeBundler {
   }
 
   async send(u: UnpackedUserOp): Promise<string> {
+    await this.checkChain();
     this.sent.push(u);
     if (this.sendGate) await this.sendGate;
     if (this.sendError) throw this.sendError;

@@ -61,7 +61,7 @@ export function assertSafeSponsorConfig(stack: AccountStack): void {
  * sponsorship policy id THROWS, so boot refuses (rule 30): the key alone sponsors anything Pimlico
  * will take, and only the named policy holds the chain allowlist and the per-op limit.
  */
-export function createSafeSponsorPolicy(): SafeSponsorPolicy {
+export function createSafeSponsorPolicy(opts: { requireConfigured?: boolean } = {}): SafeSponsorPolicy {
   const key = process.env.PIMLICO_API_KEY?.trim();
   let bundler: PimlicoBundler | null = null;
   if (key) {
@@ -79,6 +79,7 @@ export function createSafeSponsorPolicy(): SafeSponsorPolicy {
   return new SafeSponsorPolicy({
     chain: baseChain(),
     bundler,
+    requireConfigured: opts.requireConfigured === true,
     isUnlocked: async (account) => gateUnlocks(await checkAttendeeGate(account)),
     noteSponsored: noteSafeAccountSponsored,
     pins: SAFE_CALL_PINS,

@@ -177,6 +177,22 @@ test("refusal kinds: a dry balance, a rate limit, a simulation refusal", async (
   }
 });
 
+test("Fable 5a sign-off 2: the chain check remembers a good answer for ops; a forced check reaches Pimlico every time", async () => {
+  const seen: Seen[] = [];
+  let revoked = false;
+  const p = new PimlicoBundler(KEY, POLICY, {
+    doFetch: fakeFetch((m) => (revoked ? new Response("", { status: 401 }) : m === "eth_chainId" ? ok("0x2105") : ok(SPONSOR_ANSWER)), seen),
+  });
+  await p.checkChain();
+  await p.checkChain();
+  await p.sponsor(OP);
+  assert.equal(seen.filter((s) => s.method === "eth_chainId").length, 1, "the per-op path asks once");
+  revoked = true;
+  await p.checkChain(); // remembered: says nothing new
+  await assert.rejects(p.checkChain(true), (e: unknown) => e instanceof BundlerError && e.kind === "http" && e.code === 401);
+  assert.equal(seen.filter((s) => s.method === "eth_chainId").length, 2, "the forced check made a real call");
+});
+
 test("MEASURED 12-03: a wrong key is HTTP 401 at the chain check - an outage ('http'), counted toward the alarm", async () => {
   const p = new PimlicoBundler(KEY, POLICY, { doFetch: fakeFetch(() => new Response("", { status: 401 })) });
   await assert.rejects(p.sponsor(OP), (e: unknown) => e instanceof BundlerError && e.kind === "http" && e.code === 401);
@@ -267,6 +283,36 @@ test("dark: without PIMLICO_API_KEY the live policy has no bundler and health ne
     process.env.PIMLICO_API_KEY = KEY;
     process.env.PIMLICO_SPONSORSHIP_POLICY_ID = POLICY;
     assert.equal(createSafeSponsorPolicy().health().ok, true);
+  } finally {
+    if (before === undefined) delete process.env.PIMLICO_API_KEY;
+    else process.env.PIMLICO_API_KEY = before;
+    delete process.env.PIMLICO_SPONSORSHIP_POLICY_ID;
+  }
+});
+
+test("Fable 5a sign-off 3a: on a production server, no usable Pimlico key is red with a reason, never naming the value", () => {
+  const before = process.env.PIMLICO_API_KEY;
+  try {
+    delete process.env.PIMLICO_API_KEY;
+    const none = createSafeSponsorPolicy({ requireConfigured: true }).health();
+    assert.equal(none.ok, false);
+    assert.match(String(none.reason), /no usable PIMLICO_API_KEY/);
+    process.env.PIMLICO_API_KEY = "not a key!";
+    const orig = console.error;
+    console.error = () => {};
+    let bad: Record<string, unknown>;
+    try {
+      bad = createSafeSponsorPolicy({ requireConfigured: true }).health();
+    } finally {
+      console.error = orig;
+    }
+    assert.equal(bad.ok, false, "a malformed key is red too");
+    assert.doesNotMatch(JSON.stringify(bad), /not a key!/);
+    process.env.PIMLICO_API_KEY = KEY;
+    process.env.PIMLICO_SPONSORSHIP_POLICY_ID = POLICY;
+    const good = createSafeSponsorPolicy({ requireConfigured: true }).health();
+    assert.equal(good.ok, true);
+    assert.equal(good.reason, undefined);
   } finally {
     if (before === undefined) delete process.env.PIMLICO_API_KEY;
     else process.env.PIMLICO_API_KEY = before;
