@@ -114,6 +114,8 @@ import { buildPayoutsResponse } from "../lib/stripe/payout-view.js";
 import { RateWindow } from "../lib/marketing/rate-window.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
+import { isAccountSession } from "../lib/auth/account-kind.js";
 
 const stripe = new Hono<AppEnv>();
 
@@ -173,7 +175,8 @@ const ORGANISER_PASSKEY_ONLY =
  * must not finish it either). Unset kind is refused, never assumed.
  */
 const requireSmartAccountOrganiser: MiddlewareHandler<AppEnv> = async (c, next) => {
-  if (c.get("parentKind") !== "kernel") {
+  // Exactly the stack's account kind (Phase 5): "kernel" today, "safe" after the reset.
+  if (!isAccountSession(ACCOUNT_STACK, c.get("parentKind"))) {
     return c.json({ ok: false, error: ORGANISER_PASSKEY_ONLY, code: "PASSKEY_ACCOUNT_REQUIRED" }, 403);
   }
   await next();

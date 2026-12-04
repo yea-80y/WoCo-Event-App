@@ -535,3 +535,62 @@ test("Phase 4 note: marking an account sponsored ends a cached no-code confirmat
   assert.equal(await allowed(NEW), true);
   assert.equal(reads, before + 1, "a deployed answer keeps confirming, before and after another mark");
 });
+
+// ── Phase 5 (Fable consult 12-03): leftAt, and the floor guard on a cached confirmation ──
+
+test("2c leftAt: the server time a key is read leaving the set; kept when it comes back; the latest removal wins", async () => {
+  const { signer, store, setChain, allowed } = await setup(() => dep([FIRST, NEW], 10));
+  assert.equal(await allowed(NEW), true);
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, NEW), undefined);
+  now += MIN + 1;
+  const firstLeft = now;
+  setChain(() => dep([FIRST], 20));
+  assert.equal(await allowed(FIRST), true);
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, NEW), firstLeft);
+  now += MIN + 1;
+  setChain(() => dep([FIRST, NEW], 30));
+  assert.equal(await allowed(NEW), true);
+  assert.equal(store.safeKeyRemovedBlock(ACCOUNT, NEW), undefined, "added back: the floor goes");
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, NEW), firstLeft, "added back: leftAt stays");
+  now += MIN + 1;
+  const secondLeft = now;
+  setChain(() => dep([FIRST], 40));
+  assert.equal(await allowed(FIRST), true);
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, NEW), secondLeft);
+  store._resetSafeAccountsForTests();
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, NEW), secondLeft, "on disk: a restart keeps it");
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, FIRST), undefined);
+});
+
+test("2c leftAt: a floor written by the removal route stamps it too; a floor that does not move does not", async () => {
+  const { signer, store, allowed } = await setup(() => dep([FIRST, NEW], 10));
+  assert.equal(await allowed(NEW), true);
+  now += 5;
+  store.recordSafeKeyRemoved(ACCOUNT, OTHER, 12);
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, OTHER), now);
+  const stamped = now;
+  now += 5;
+  store.recordSafeKeyRemoved(ACCOUNT, OTHER, 11);
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, OTHER), stamped, "an older block moves nothing");
+  store.recordSafeKeyRemoved(ACCOUNT, OTHER, 13);
+  assert.equal(signer.safeKeyLeftAt(ACCOUNT, OTHER), now, "a raised floor is a later sighting");
+  assert.equal(signer.safeKeyLeftAt("0x" + "ab".repeat(20), OTHER), undefined, "no record, no stamp");
+});
+
+test("2d: a cached set listing a key floored AT or after its block re-reads; a lower floor keeps confirming", async () => {
+  const { store, setChain, allowed } = await setup(() => dep([FIRST, NEW], 10));
+  assert.equal(await allowed(NEW), true);
+  // A floor writer that does not replace the cache (Phase 6 will add some): one at the cached block.
+  store.recordSafeKeyRemoved(ACCOUNT, NEW, 10);
+  setChain(() => dep([FIRST], 11));
+  const before = reads;
+  assert.equal(await allowed(NEW), false);
+  assert.equal(reads, before + 1, "the cached set was not a confirmation: read again");
+
+  const s = await setup(() => dep([FIRST, NEW], 30));
+  assert.equal(await s.allowed(NEW), true);
+  s.store.recordSafeKeyRemoved(ACCOUNT, NEW, 29);
+  const held = reads;
+  assert.equal(await s.allowed(NEW), true);
+  assert.equal(reads, held, "a floor below the cached block is older than the set that lists the key");
+});

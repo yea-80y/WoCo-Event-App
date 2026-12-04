@@ -103,6 +103,63 @@ test("send (rule 25): forwarded once; repeats, concurrent or later, get the firs
   assert.equal(r.h.bundler.sent.length, 1);
 });
 
+test("send (finding 6): a forward lost to the network, an HTTP status or a rate limit is forwarded again, three forwards in all", async () => {
+  for (const kind of ["network", "http", "rate-limited"] as const) {
+    const { h, b, answer } = await sponsored();
+    const send = () => h.policy.send({ userOpHash: answer.userOpHash, signature: ownerSignature(b, answer, K1).signature }, IP);
+    h.bundler.sendError = new BundlerError("eth_sendUserOperation: no answer", kind);
+    await refused(send(), "unavailable", `${kind} 1`);
+    await refused(send(), "unavailable", `${kind} 2`);
+    h.bundler.sendError = null;
+    assert.equal((await send()).userOpHash, answer.userOpHash, `${kind}: the third forward goes through`);
+    assert.equal(h.bundler.sent.length, 3, kind);
+    // Accepted: repeats get it with no upstream call.
+    await send();
+    assert.equal(h.bundler.sent.length, 3, kind);
+  }
+  // At most three forwards: the third failure is remembered.
+  const { h, b, answer } = await sponsored();
+  const send = () => h.policy.send({ userOpHash: answer.userOpHash, signature: ownerSignature(b, answer, K1).signature }, IP);
+  h.bundler.sendError = new BundlerError("HTTP 502", "http");
+  for (let i = 0; i < 3; i++) await refused(send(), "unavailable", `try ${i + 1}`);
+  h.bundler.sendError = null;
+  await refused(send(), "unavailable", "the fourth try is not forwarded");
+  assert.equal(h.bundler.sent.length, 3);
+  // A retry after the paymaster's window is stale, not forwarded.
+  const late = harness();
+  late.bundler.validity = 60;
+  const r = await sponsored(late);
+  late.bundler.sendError = new BundlerError("no answer", "network");
+  const s = ownerSignature(r.b, r.answer, K1).signature;
+  await refused(late.policy.send({ userOpHash: r.answer.userOpHash, signature: s }, IP), "unavailable");
+  late.bundler.sendError = null;
+  late.clock.ms += 60_000;
+  await refused(late.policy.send({ userOpHash: r.answer.userOpHash, signature: s }, IP), "stale");
+  assert.equal(late.bundler.sent.length, 1);
+});
+
+test("send (finding 6): a refused or unanswered send is neither awaiting a receipt nor 'never landed'", async () => {
+  // Refused by the bundler's simulation.
+  const r = await sponsored();
+  r.h.bundler.sendError = new BundlerError("AA23 reverted", "rejected");
+  await refused(r.h.policy.send({ userOpHash: r.answer.userOpHash, signature: ownerSignature(r.b, r.answer, K1).signature }, IP), "not_payable");
+  assert.equal(r.h.policy.health().sent24h, 0);
+  assert.equal((r.h.policy.health().inFlight as { sentAwaitingReceipt: number }).sentAwaitingReceipt, 0);
+  r.h.clock.ms += 601_000;
+  await r.h.policy.sweep();
+  assert.equal(r.h.policy.health().neverLanded24h, 0);
+  // Unanswered (the network): it may still have reached the bundler, so the sweep looks once, and
+  // still does not call it never-landed.
+  const n = await sponsored();
+  n.h.bundler.sendError = new BundlerError("no answer", "network");
+  await refused(n.h.policy.send({ userOpHash: n.answer.userOpHash, signature: ownerSignature(n.b, n.answer, K1).signature }, IP), "unavailable");
+  assert.equal((n.h.policy.health().inFlight as { sentAwaitingReceipt: number }).sentAwaitingReceipt, 0);
+  n.h.clock.ms += 601_000;
+  await n.h.policy.sweep();
+  assert.equal(n.h.chain.counts.logs, 1, "looked once");
+  assert.equal(n.h.policy.health().neverLanded24h, 0);
+});
+
 test("send: past the paymaster's window it is 'stale' and nothing goes upstream", async () => {
   const h = harness();
   h.bundler.validity = 60;
@@ -175,6 +232,35 @@ test("receipt (rule 27): the EntryPoint's event, from the sponsor-read block, on
   const hl = h.policy.health();
   assert.equal(hl.spendWei24h, "3400000000000");
   assert.equal(hl.landed24h, 1);
+});
+
+test("finding 9: one journald line at sponsor and one at the receipt (the bill's only record), no key material", async () => {
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  let r: Awaited<ReturnType<typeof sponsored>>;
+  try {
+    r = await sponsored();
+  } finally {
+    console.log = orig;
+  }
+  const { h, answer } = r;
+  const at = lines.filter((l) => l.includes(answer.userOpHash));
+  assert.equal(at.length, 1, lines.join("\n"));
+  assert.ok(at[0]!.includes(ACCOUNT) && at[0]!.includes("class=standard") && /maxCostWei=[1-9]\d*\b/.test(at[0]!), at[0]);
+  lines.length = 0;
+  h.chain.logs = [logFor(answer)];
+  console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+  try {
+    await h.policy.receipt(answer.userOpHash, IP);
+    h.clock.ms += 3_000;
+    await h.policy.receipt(answer.userOpHash, IP);
+  } finally {
+    console.log = orig;
+  }
+  assert.equal(lines.length, 1, `once, when found: ${lines.join("\n")}`);
+  const l = lines[0]!;
+  assert.ok(l.includes(answer.userOpHash) && /block=1001\b/.test(l) && l.includes("success=true") && /actualGasCostWei=3400000000000\b/.test(l), l);
 });
 
 test("receipt (rule 27): every field of the log is checked", async () => {

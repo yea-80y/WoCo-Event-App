@@ -63,7 +63,7 @@ const ownerMod = await import("../src/lib/auth/kernel-owner.js");
 const deployed = await import("../src/lib/auth/kernel-deployed.js");
 const { verifyDelegation } = await import("../src/lib/auth/verify-delegation.js");
 const { requireAuth } = await import("../src/middleware/auth.js");
-const { deviceGrants } = await import("../src/routes/device-grants.js");
+const { deviceGrantRoutes } = await import("../src/routes/device-grants.js");
 const { setStripeAccount } = await import("../src/lib/stripe/accounts.js");
 const { bindTicket } = await import("../src/lib/gate/store.js");
 
@@ -458,7 +458,7 @@ test("removing a key that was never granted consumes no nonce", async () => {
 // ── Through the middleware and routes ───────────────────────────────────────
 
 const app = new Hono();
-app.route("/api/auth/device-grants", deviceGrants);
+app.route("/api/auth/device-grants", deviceGrantRoutes("kernel"));
 app.post("/api/test", requireAuth, (c) =>
   c.json({ ok: true, data: { rank: c.get("sessionRank"), parentKind: c.get("parentKind") } }),
 );

@@ -17,6 +17,10 @@ const QUANTITY = /^0x(?:0|[1-9a-f][0-9a-f]{0,31})$/;
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 const HEX_BYTES = /^0x(?:[0-9a-f]{2})*$/;
 const KEY = /^[A-Za-z0-9_-]{8,128}$/;
+/** Pimlico's sponsorship policy ids (`sp_...`); only the charset is checked, never the vendor's naming. */
+const POLICY_ID = /^[A-Za-z0-9_-]{3,128}$/;
+/** A simulation result: the EntryPoint's `AAnn` code, or a revert. Anything else failed us, not the op. */
+const SIMULATION_REFUSAL = /\bAA\d\d\b|\breverted\b/i;
 
 function quantity(v: unknown, what: string): bigint {
   const s = typeof v === "string" ? v.toLowerCase() : "";
@@ -36,12 +40,16 @@ export class PimlicoBundler implements SafeBundler {
   readonly #apiKey: string;
   readonly #url: string;
   readonly #opts: PimlicoOptions;
+  /** Rule 30: the key alone sponsors anything; the policy (chain [8453], a per-op limit) applies only when named. */
+  readonly #policyId: string;
   private chainChecked = false;
 
-  constructor(apiKey: string, opts: PimlicoOptions = {}) {
+  constructor(apiKey: string, sponsorshipPolicyId: string, opts: PimlicoOptions = {}) {
     // Never echo a bad key back: it may be a real key with a stray character.
     if (!KEY.test(apiKey)) throw new BundlerError("PIMLICO_API_KEY is not a key", "shape");
+    if (!POLICY_ID.test(sponsorshipPolicyId)) throw new BundlerError("PIMLICO_SPONSORSHIP_POLICY_ID is not a policy id", "shape");
     this.#apiKey = apiKey;
+    this.#policyId = sponsorshipPolicyId;
     this.#opts = opts;
     this.#url = `https://api.pimlico.io/v2/${SAFE_ACCOUNT_CHAIN_ID}/rpc?apikey=${apiKey}`;
   }
@@ -58,15 +66,17 @@ export class PimlicoBundler implements SafeBundler {
     } catch (e) {
       if (!(e instanceof JsonRpcError)) throw new BundlerError(`${method}: failed`, "network");
       const msg = e.message.split(this.#apiKey).join("<key>");
-      if (e.kind === "http" && e.code === 429) throw new BundlerError(msg, "rate-limited");
-      if (e.kind === "rpc" && /insufficient pimlico balance/i.test(msg)) throw new BundlerError(msg, "balance");
-      if (e.kind === "rpc") throw new BundlerError(msg, "rejected");
-      throw new BundlerError(msg, e.kind === "shape" ? "shape" : e.kind === "http" ? "http" : "network");
+      if (e.kind === "http" && e.code === 429) throw new BundlerError(msg, "rate-limited", e.code);
+      if (e.kind === "rpc" && /insufficient pimlico balance/i.test(msg)) throw new BundlerError(msg, "balance", e.code);
+      // Finding 8 (Fable 12-03): only a simulation result is the op's fault ("not payable"); a bad
+      // key or a policy refusal answered as an RPC error is an outage, and must show as one.
+      if (e.kind === "rpc") throw new BundlerError(msg, SIMULATION_REFUSAL.test(msg) ? "rejected" : "http", e.code);
+      throw new BundlerError(msg, e.kind === "shape" ? "shape" : e.kind === "http" ? "http" : "network", e.code);
     }
   }
 
-  async checkChain(): Promise<void> {
-    if (this.chainChecked) return;
+  async checkChain(force = false): Promise<void> {
+    if (this.chainChecked && !force) return;
     const id = quantity(await this.call("eth_chainId", []), "chain id");
     if (id !== BigInt(SAFE_ACCOUNT_CHAIN_ID)) throw new BundlerError(`bundler serves chain ${id}, not ${SAFE_ACCOUNT_CHAIN_ID}`, "chain");
     this.chainChecked = true;
@@ -82,7 +92,10 @@ export class PimlicoBundler implements SafeBundler {
 
   async sponsor(op: UnpackedUserOp): Promise<BundlerSponsorship> {
     await this.checkChain();
-    const r = (await this.call("pm_sponsorUserOperation", [op, ENTRY_POINT_V07_ADDRESS])) as Record<string, unknown> | null;
+    const r = (await this.call("pm_sponsorUserOperation", [op, ENTRY_POINT_V07_ADDRESS, { sponsorshipPolicyId: this.#policyId }])) as Record<
+      string,
+      unknown
+    > | null;
     if (!r || typeof r !== "object") throw new BundlerError("bundler answered no sponsorship", "shape");
     const paymaster = typeof r.paymaster === "string" ? r.paymaster.toLowerCase() : "";
     const paymasterData = typeof r.paymasterData === "string" ? r.paymasterData.toLowerCase() : "";

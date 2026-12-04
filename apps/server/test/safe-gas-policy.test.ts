@@ -628,6 +628,71 @@ test("rule 22: the signer list could not be read = not a signer", async () => {
   };
   await refused(h.policy.sponsor(body(SHAPES.A!()), h.caller), "unavailable");
   assert.deepEqual(h.mark.calls, []);
+  // Finding 7a (Fable 12-03): an unread list is our RPC, not the paymaster's key: it refuses, never pages.
+  const hl = h.policy.health();
+  assert.equal(hl.signerFailures24h, 0);
+  assert.equal(hl.signerUnread24h, 1);
+  assert.equal(hl.ok, true);
+  // ...and the next attempt reads the list again (an unread is never cached).
+  h.chain.isPaymasterSigner = async () => true;
+  h.clock.ms += 31_000;
+  at(h, [A2, A1]);
+  await h.policy.sponsor(body(SHAPES.A!(), { validUntil: nowS(h) + 180 }), h.caller);
+});
+
+test("health (finding 7b): five bundler failures in a row since the last sponsored op page; a simulation refusal neither counts nor clears", async () => {
+  const h = harness();
+  at(h, [A2, A1]);
+  h.bundler.feeAnswer = new BundlerError("HTTP 401", "http");
+  for (let i = 0; i < 4; i++) await refused(h.policy.sponsor(body(SHAPES.A!()), h.caller), "unavailable");
+  assert.equal(h.policy.health().ok, true, "four is not yet");
+  assert.equal(h.policy.health().bundlerFailuresInARow, 4);
+  // A simulation refusal: the op's fault, so it says nothing about our key or policy.
+  h.bundler.feeAnswer = { maxFeePerGas: 6_000_000n, maxPriorityFeePerGas: 1_000_000n };
+  h.bundler.sponsorError = new BundlerError("AA23 reverted", "rejected");
+  await refused(h.policy.sponsor(body(SHAPES.A!()), h.caller), "not_payable");
+  assert.equal(h.policy.health().bundlerFailuresInARow, 4);
+  // A policy refusal answered as an RPC error (finding 8 calls it "http"): the fifth.
+  h.bundler.sponsorError = new BundlerError("Sponsorship policy is not active", "http");
+  await refused(h.policy.sponsor(body(SHAPES.A!()), h.caller), "unavailable");
+  assert.equal(h.policy.health().ok, false, "five in a row pages");
+  // A sponsored op clears it.
+  h.bundler.sponsorError = null;
+  at(h, [A2, A1], { nonce: 6n });
+  await h.policy.sponsor(body(SHAPES.D!(), { nonce: "6" }), h.caller);
+  assert.equal(h.policy.health().bundlerFailuresInARow, 0);
+  assert.equal(h.policy.health().ok, true);
+  // So does an accepted send; a failed one counts.
+  const s = harness();
+  at(s, [A2, A1]);
+  const b = body(SHAPES.A!());
+  const a = await s.policy.sponsor(b, s.caller);
+  s.bundler.feeAnswer = new BundlerError("timed out", "network");
+  s.clock.ms += 6_000; // past the 5 s fee cache
+  for (let i = 0; i < 4; i++) {
+    at(s, [A2, A1], { nonce: BigInt(6 + i) });
+    await refused(s.policy.sponsor(body(SHAPES.D!(), { nonce: String(6 + i), validUntil: nowS(s) + 180 }), s.caller), "unavailable");
+  }
+  assert.equal(s.policy.health().bundlerFailuresInARow, 4);
+  await s.policy.send({ userOpHash: a.userOpHash, signature: ownerSignature(b, a, K2).signature }, IP);
+  assert.equal(s.policy.health().bundlerFailuresInARow, 0, "an accepted send clears it");
+});
+
+test("health (finding 7c): the last five sponsor attempts all over the cap page; one under clears it", async () => {
+  const h = harness();
+  h.bundler.feeAnswer = { maxFeePerGas: 3_000_000_000n, maxPriorityFeePerGas: 1_000_000n };
+  for (let i = 0; i < 5; i++) {
+    at(h, [A2, A1], { nonce: BigInt(5 + i) });
+    await refused(h.policy.sponsor(body(SHAPES.D!(), { nonce: String(5 + i) }), h.caller), "unavailable", `over cap ${i + 1}`);
+    assert.equal(h.policy.health().ok, i < 4, `attempt ${i + 1}`);
+  }
+  assert.equal(h.policy.health().overCap24h, 5);
+  h.bundler.feeAnswer = { maxFeePerGas: 6_000_000n, maxPriorityFeePerGas: 1_000_000n };
+  h.clock.ms += 6_000;
+  at(h, [A2, A1], { nonce: 10n });
+  await h.policy.sponsor(body(SHAPES.D!(), { nonce: "10", validUntil: nowS(h) + 180 }), h.caller);
+  assert.equal(h.policy.health().ok, true);
+  assert.equal(h.policy.health().overCap24h, 5, "the count stays, the page clears");
 });
 
 test("health: the hourly probes page on a code change, not on an unread", async () => {
@@ -725,4 +790,66 @@ test("dark: no bundler = every sponsor unavailable, nothing read, health unknown
   const hl = h.policy.health();
   assert.equal(hl.ok, null);
   assert.equal(hl.configured, false);
+});
+
+test("checkChain (Fable 12-03 4c): a wrong chain is red health, never a throw; an unreachable bundler alone is not red", async () => {
+  const h = harness();
+  h.bundler.chainError = new BundlerError("bundler serves chain 1, not 8453", "chain");
+  await h.policy.checkBundlerChain(); // never throws: card sales do not need Base sponsorship
+  assert.equal(h.bundler.chainCalls, 1);
+  assert.equal(h.policy.health().ok, false);
+  assert.equal((h.policy.health().lastError as { kind: string }).kind, "chain");
+  h.bundler.chainError = new BundlerError("timed out", "network");
+  await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().ok, true, "an unreachable bundler at boot is not red by itself");
+  h.bundler.chainError = null;
+  await h.policy.checkBundlerChain();
+  assert.equal(h.bundler.chainCalls, 3);
+  const dark = harness({ bundler: null });
+  await dark.policy.checkBundlerChain();
+  assert.equal(dark.policy.health().ok, null);
+});
+
+test("Fable 5a sign-off 2 (P1a): the timer's checks have their own streak - five page, a good check clears it, ops untouched", async () => {
+  const h = harness();
+  // A boot during a Pimlico outage: five failed checks (40 min) page...
+  h.bundler.chainError = new BundlerError("HTTP 503", "http");
+  for (let i = 0; i < 4; i++) await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().ok, true, "four is not yet");
+  await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().ok, false, "five in a row pages");
+  assert.equal(h.policy.health().chainCheckFailuresInARow, 5);
+  assert.equal(h.policy.health().bundlerFailuresInARow, 0, "the checks never move the ops streak");
+  // ...and the first good check clears it, with no user op sponsored.
+  h.bundler.chainError = null;
+  await h.policy.checkBundlerChain();
+  assert.equal(h.policy.health().chainCheckFailuresInARow, 0);
+  assert.equal(h.policy.health().ok, true, "a good check clears its own streak");
+
+  // A dead policy id fails only at pm_sponsorUserOperation: a good chain check must not hide it.
+  const p = harness();
+  at(p, [A2, A1]);
+  // (Four fee failures first: one op may be sponsored only so many times.)
+  p.bundler.feeAnswer = new BundlerError("HTTP 502", "http");
+  for (let i = 0; i < 4; i++) await refused(p.policy.sponsor(body(SHAPES.A!()), p.caller), "unavailable");
+  p.bundler.feeAnswer = { maxFeePerGas: 6_000_000n, maxPriorityFeePerGas: 1_000_000n };
+  p.bundler.sponsorError = new BundlerError("sponsorshipPolicy not active", "http");
+  await refused(p.policy.sponsor(body(SHAPES.A!()), p.caller), "unavailable");
+  assert.equal(p.policy.health().ok, false);
+  await p.policy.checkBundlerChain();
+  assert.equal(p.policy.health().bundlerFailuresInARow, 5, "a good eth_chainId leaves the ops streak alone");
+  assert.equal(p.policy.health().ok, false, "still red until an op is sponsored");
+});
+
+test("Fable 5a sign-off 2 (P1b): the timer's check reaches the bundler every time - a key revoked after boot is seen", async () => {
+  const h = harness();
+  at(h, [A2, A1]);
+  await h.policy.checkBundlerChain(); // boot: good
+  await h.policy.sponsor(body(SHAPES.A!()), h.caller); // the per-op path remembers the good answer
+  const before = h.bundler.chainCalls;
+  // The key is revoked: every later call is 401.
+  h.bundler.chainError = new BundlerError("HTTP 401", "http");
+  for (let i = 0; i < 5; i++) await h.policy.checkBundlerChain();
+  assert.equal(h.bundler.chainCalls, before + 5, "each timer check is a real call");
+  assert.equal(h.policy.health().ok, false, "five failed checks page without any user op");
 });
