@@ -236,8 +236,64 @@ test("rpc: every failure names who and what, never the URL or the service's own 
     console.warn = w;
   }
   const text = logged.map(String).join(" ");
-  assert.ok(text.includes("AA21"), "the service's reason reaches the console");
+  assert.ok(text.includes("AA21"), "the EntryPoint's code reaches the console");
+  assert.ok(text.includes("-32500"), "and the JSON-RPC code");
   assert.ok(!text.includes("SECRET") && !text.includes("\u0007"), "cut clean of the URL and control characters");
+  assert.ok(!text.includes("0xbad") && !text.includes("send to"), "nothing else of the service's own text (4c note e)");
+});
+
+test("rpc: a service that echoes only its key (not the URL) still puts nothing of it on the console (4c note e)", async () => {
+  const logged: unknown[] = [];
+  const w = console.warn;
+  console.warn = (...a: unknown[]) => void logged.push(...a);
+  try {
+    for (const [code, message] of [
+      [-32001, "invalid apikey KEYPART-123 for project"],
+      [undefined, "AA2 not a code: KEYPART-123"],
+      ["-1", "AA25 invalid account nonce KEYPART-123 (AA251 no)"],
+    ] as const) {
+      const doFetch = respond((id) => JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })).doFetch;
+      await selfPayRpc("service 1", "https://svc.example/rpc/KEYPART-123", "eth_sendUserOperation", [], opts(doFetch)).catch(() => {});
+    }
+  } finally {
+    console.warn = w;
+  }
+  const text = logged.map(String).join(" | ");
+  assert.ok(!text.includes("KEYPART"), text);
+  assert.ok(!text.includes("invalid apikey") && !text.includes("not a code"), text);
+  assert.match(text, /service 1 eth_sendUserOperation refused: -32001/);
+  assert.match(text, /AA25/);
+  assert.doesNotMatch(text, /AA251/);
+});
+
+test("plans are kept per op: a second op estimated while the first waits at the ask leaves the first its services (4c note c)", async () => {
+  const c = new FakeSafeChain(`0x${"11".repeat(20)}`, { deployed: true, owners: [`0x${"11".repeat(20)}`] });
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const t = world.transport();
+  const op = (callData: string): SafeOperation => ({
+    safe: c.account,
+    nonce: 0n,
+    initCode: "0x",
+    callData,
+    verificationGasLimit: 0n,
+    callGasLimit: 0n,
+    preVerificationGas: 0n,
+    maxFeePerGas: 0n,
+    maxPriorityFeePerGas: 0n,
+    paymasterAndData: "0x",
+    validAfter: 0,
+    validUntil: c.sim.timestamp + 180,
+  });
+  const first = op("0x01");
+  const second = op("0x02");
+  const g1 = await t.estimate(first);
+  await t.estimate(second);
+  const sendFirst = t.send({ ...first, ...g1 }, "0x" + "00".repeat(77));
+  // The world's bundlers refuse nothing: the first op is handed to its first service, not dropped unsent.
+  await sendFirst.catch(() => {});
+  const sends = [...world.bundlers.values()].flatMap((b) => b.calls.filter((x) => x.method === "eth_sendUserOperation"));
+  assert.ok(sends.length >= 1, "the first op still had its send order");
 });
 
 // ── The funds read ──────────────────────────────────────────────────────────

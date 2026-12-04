@@ -14,7 +14,9 @@ import type { ApiResponse } from "@woco/shared/types";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { SAFE_PAYMASTER_ADDRESS } from "@woco/shared/safe/sponsorship";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
-import type { SafeGas, SponsoredSafeOpTransport } from "./safe-account.js";
+import { SafeSponsorRefusedError, type SafeGas, type SponsoredSafeOpTransport } from "./safe-account.js";
+
+export { SafeSponsorRefusedError };
 
 /** `SafeAccountEnv.paymasters` for the live app: Pimlico's verifying paymaster only. */
 export const SAFE_LIVE_PAYMASTERS: readonly string[] = Object.freeze([SAFE_PAYMASTER_ADDRESS]);
@@ -32,16 +34,15 @@ export interface SafeOpApi {
   receipt(userOpHash: string): Promise<ApiResponse<{ success: boolean; block: number } | null>>;
 }
 
-/** The server would not prepare, relay or look up the op. `code` is the server's (e.g. "locked"). */
-export class SafeSponsorRefusedError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-    this.name = "SafeSponsorRefusedError";
-  }
-}
+/**
+ * Sends of one signed op (5b2). The server forwards one op to the bundler at most three times
+ * (`MAX_FORWARDS`), so a fourth send could only be refused.
+ */
+export const SAFE_SEND_ATTEMPTS = 3;
+/** The wait before the next send, times the send's number. */
+export const SAFE_SEND_RETRY_MS = 2_000;
+/** No send once the op has this little life left (device clock): it could not land before `validUntil`. */
+export const SAFE_SEND_STOP_SECS = 20;
 
 const QUANTITY = /^0x(?:0|[1-9a-f][0-9a-f]{0,31})$/;
 const GAS_FIELDS: readonly (keyof SafeGas)[] = ["verificationGasLimit", "callGasLimit", "preVerificationGas", "maxFeePerGas", "maxPriorityFeePerGas"];
@@ -58,19 +59,40 @@ function gasFrom(raw: unknown): SafeGas {
   return out;
 }
 
+/** Not the server's answer: no reply at all, or a proxy's 5xx page. WoCo may be down. */
+function unanswered(r: ApiResponse<unknown>): boolean {
+  return !r.code && (r.status === undefined || r.status >= 500);
+}
+
+/** The code a refusal carries: the server's, else "unavailable" for no answer, else "refused". */
+function codeOf(r: ApiResponse<unknown>): string {
+  if (r.code) return r.code;
+  return unanswered(r) ? "unavailable" : "refused";
+}
+
 function refusedBy<T>(r: ApiResponse<T>): never {
-  throw new SafeSponsorRefusedError(r.error ?? "The server refused this change", r.code ?? "refused");
+  throw new SafeSponsorRefusedError(r.error ?? "The server refused this change", codeOf(r));
+}
+
+const NO_ANSWER: ApiResponse<never> = { ok: false, error: "Couldn't reach WoCo" };
+
+/** A send whose op may still be taken by a repeat of the same bytes: the server could not forward it, or never got it. */
+function sendAgain(r: ApiResponse<unknown>): boolean {
+  return r.code === "unavailable" || r.code === "busy" || unanswered(r);
 }
 
 export interface ServerTransportOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Between receipt reads while waiting. */
   pollMs?: number;
+  /** The device clock in seconds, for the send stop rule. */
+  nowSecs?: () => number;
 }
 
 export function serverSafeOpTransport(api: SafeOpApi, opts: ServerTransportOptions = {}): SponsoredSafeOpTransport {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const pollMs = opts.pollMs ?? 2_000;
+  const nowSecs = opts.nowSecs ?? (() => Math.floor(Date.now() / 1000));
   return {
     payer: "sponsor",
 
@@ -81,7 +103,9 @@ export function serverSafeOpTransport(api: SafeOpApi, opts: ServerTransportOptio
 
     async sponsor(op: SafeOperation) {
       // Rule 2: only these five; the server builds the rest of the op itself.
-      const r = await api.sponsor({ sender: op.safe, nonce: op.nonce.toString(), initCode: op.initCode, callData: op.callData, validUntil: op.validUntil });
+      const r = await api
+        .sponsor({ sender: op.safe, nonce: op.nonce.toString(), initCode: op.initCode, callData: op.callData, validUntil: op.validUntil })
+        .catch((): ApiResponse<SafeSponsorAnswer> => NO_ANSWER);
       if (!r.ok || !r.data) refusedBy(r);
       const d = r.data!;
       const gas = gasFrom(d.gas);
@@ -99,10 +123,18 @@ export function serverSafeOpTransport(api: SafeOpApi, opts: ServerTransportOptio
       return { paymasterAndData, gas };
     },
 
+    // The SAME signed bytes again, never a new op: a repeat of an op that did arrive is one op (the
+    // nonce), and the server dedupes its forwards. Whatever this ends with, the pipeline asks for the
+    // receipt next (an op can arrive and its answer be lost).
     async send(op: SafeOperation, signature: string) {
-      const userOpHash = entryPointUserOpHash(op, SAFE_ACCOUNT_CHAIN_ID);
-      const r = await api.send({ userOpHash, signature });
-      if (!r.ok) refusedBy(r);
+      const body = { userOpHash: entryPointUserOpHash(op, SAFE_ACCOUNT_CHAIN_ID), signature };
+      for (let i = 1; ; i++) {
+        const r = await api.send({ ...body }).catch((): ApiResponse<{ userOpHash: string }> => NO_ANSWER);
+        if (r.ok) return;
+        const wait = SAFE_SEND_RETRY_MS * i;
+        if (i >= SAFE_SEND_ATTEMPTS || !sendAgain(r) || op.validUntil - (nowSecs() + wait / 1000) <= SAFE_SEND_STOP_SECS) refusedBy(r);
+        await sleep(wait);
+      }
     },
 
     async receipt(userOpHash: string, timeoutMs: number) {

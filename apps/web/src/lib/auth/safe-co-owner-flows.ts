@@ -17,10 +17,14 @@ import {
   prepareSafeOp,
   readAccount,
   SafeAccountChangedError,
+  SafeOpDeadError,
+  type NoopSafeOp,
+  type PreparedSafeOp,
   type SafeAccountEnv,
   type SafeOpResult,
   type SafeOwnerSigner,
 } from "./safe-account.js";
+import { safeAccountShapeIssues } from "@woco/shared/safe/account-state";
 import type { SafeOrganiserKeyMove, SafeRingMove } from "@woco/shared/safe/calls";
 
 export interface SafeCoOwnerHost {
@@ -97,29 +101,52 @@ export async function removeCoOwners(h: SafeCoOwnerHost, keys: readonly string[]
   return prepared.kind === "noop" ? null : prepared.send();
 }
 
+export const OWN_REMOVAL_UNFINISHED_MESSAGE =
+  "This passkey can no longer sign in, but your account still lists it. Finish removing it from another passkey.";
+
+/**
+ * Own-passkey removal stopped after the record was revoked, with WoCo paying: a second try would
+ * need a sponsorship, and the session that asks for one went with the record (owner 12-04).
+ */
+export class SafeOwnRemovalUnfinishedError extends Error {
+  constructor(readonly reason: Error) {
+    super(OWN_REMOVAL_UNFINISHED_MESSAGE);
+    this.name = "SafeOwnRemovalUnfinishedError";
+  }
+}
+
 /**
  * This device's OWN passkey off (rule 15): under a session-gated sponsor the sponsorship and
  * the signature come FIRST, then the device record goes (while the session still works), then
  * the op is sent. The one flow that may re-read and try once more (rule 11): it carries no ring.
  * Run again after it landed (a tab that closed), it finds the key gone: null, nothing sent.
+ *
+ * After the revoke (owner 12-04) nothing may need a session: an op WoCo paid for that did not apply
+ * stops with {@link SafeOwnRemovalUnfinishedError}; one the account paid for is tried once more on
+ * the same env (self-paid, no sponsor). An UNKNOWN outcome is passed on as it is: it may still land.
  */
 export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => Promise<void>): Promise<SafeOpResult | null> {
   const { env, account, signer } = await open(h);
-  const self = signer.address.toLowerCase();
-  let revoked = false;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys: [self] });
-      if (prepared.kind === "noop") return null;
-      if (!revoked) {
-        await revokeRecord();
-        revoked = true;
-      }
-      return await prepared.send();
-    } catch (e) {
-      if (attempt === 0 && e instanceof SafeAccountChangedError) continue;
-      throw e;
-    }
+  const intent = { kind: "removeOwners", keys: [signer.address.toLowerCase()] } as const;
+  let prepared: PreparedSafeOp | NoopSafeOp;
+  try {
+    prepared = await prepareSafeOp(env, account, signer, intent);
+  } catch (e) {
+    // Before the revoke the session still works: a changed account is planned again, once.
+    if (!(e instanceof SafeAccountChangedError)) throw e;
+    prepared = await prepareSafeOp(env, account, signer, intent);
+  }
+  if (prepared.kind === "noop") return null;
+  await revokeRecord();
+  try {
+    return await prepared.send();
+  } catch (e) {
+    if (!(e instanceof SafeAccountChangedError) && !(e instanceof SafeOpDeadError)) throw e;
+    if (prepared.payer !== "account") throw new SafeOwnRemovalUnfinishedError(e);
+    // Rule 11 retries a changed account only; a dead self-paid op is the person's to try again.
+    if (!(e instanceof SafeAccountChangedError)) throw e;
+    const again = await prepareSafeOp(prepared.env, account, signer, intent);
+    return again.kind === "noop" ? null : again.send();
   }
 }
 
@@ -133,14 +160,18 @@ export async function moveOrganiserKey(h: SafeCoOwnerHost, move: SafeOrganiserKe
 
 // ── After a change: the server must see it (rule 14) ────────────────────────
 
-/** What the refresh route answers: the read it made, "behind" (below `minBlock`), or "error". */
-export type SafeRefreshAnswer = { block: number; owners: readonly string[] } | "behind" | "error";
+/**
+ * What the refresh route answers: the read it made, "behind" (below `minBlock`), "error" (worth
+ * asking again: the network, a limit, the chain) or "refused" (asking again cannot change it).
+ */
+export type SafeRefreshAnswer = { block: number; owners: readonly string[] } | "behind" | "error" | "refused";
 
 /**
  * Ask the server to read the account at or above `minBlock` until it reports a read there
  * without any of `gone` (rule 14, `refreshSafeAccount`'s `minBlock`). Only then may the caller
  * remove device records and say "done". A throw from `refresh` (a 401 between sponsorship and
- * landing, the network) is retried, never a sign-out. False when it never caught up.
+ * landing, the network) is retried, never a sign-out. "refused" ends it at once. False when it
+ * never caught up.
  */
 export async function refreshUntilSeen(
   refresh: (minBlock: number) => Promise<SafeRefreshAnswer>,
@@ -156,6 +187,7 @@ export async function refreshUntilSeen(
       return "error" as const;
     });
     if (typeof answer === "object" && answer.block >= minBlock && !answer.owners.some((o) => out.includes(o.toLowerCase()))) return true;
+    if (answer === "refused") return false;
     await sleep((opts.delayMs ?? 2_000) * Math.min(2 ** i, 8));
   }
   return false;
@@ -183,6 +215,8 @@ export async function safeUpgradeLanded(env: SafeAccountEnv, account: string, pa
  * counterfactual account deploys in it, so the address stays the email key's. Already [passkey]
  * (a tab closed on a landed swap) = done, no op. Then the server is refreshed FIRST under the
  * PASSKEY's session (`refreshAsPasskey`): the email session is expected to be refused from here.
+ * `shapeIssues` (Phase 3 delta): how the account differs from WoCo's shape, from the read-back or,
+ * for a resumed swap, the read that found it done - empty is the only clean upgrade.
  */
 export async function swapToPasskey(
   env: SafeAccountEnv,
@@ -190,9 +224,9 @@ export async function swapToPasskey(
   emailSigner: SafeOwnerSigner,
   refreshAsPasskey: (minBlock: number) => Promise<SafeRefreshAnswer>,
   opts: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> } = {},
-): Promise<{ block: number; refreshed: boolean }> {
+): Promise<{ block: number; refreshed: boolean; shapeIssues: string[] }> {
   const prepared = await prepareSafeOp(env, marker.parent, emailSigner, { kind: "swapOwner", oldKey: marker.emailKey, newKey: marker.passkey });
-  const block = prepared.kind === "noop" ? prepared.state.block : (await prepared.send()).block;
-  const refreshed = await refreshUntilSeen(refreshAsPasskey, block, [marker.emailKey], opts);
-  return { block, refreshed };
+  const done = prepared.kind === "noop" ? { block: prepared.state.block, shapeIssues: safeAccountShapeIssues(prepared.state) } : await prepared.send();
+  const refreshed = await refreshUntilSeen(refreshAsPasskey, done.block, [marker.emailKey], opts);
+  return { block: done.block, refreshed, shapeIssues: [...done.shapeIssues] };
 }
