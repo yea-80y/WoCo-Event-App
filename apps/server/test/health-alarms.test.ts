@@ -486,5 +486,7 @@ test("/api/health still serves both sections, and its top-level ok stays livenes
 
   assert.match(handler, /\n\s*ok: true,/, "top-level ok is liveness and must not become a roll-up");
   assert.match(handler, /\n\s*postage: postageHealth\(\),/);
-  assert.match(handler, /\n\s*paymaster: paymasterHealth\(\),/);
+  // Since Phase 5 the paymaster section is the Kernel stack's, served through the stack's
+  // section list (lib/health/account-sections.ts, tested in account-sections.test.ts).
+  assert.match(handler, /\.\.\.accountHealthSections\(ACCOUNT_STACK, \{[\s\S]{0,400}?\n\s*paymaster: \(\) => paymasterHealth\(\),/);
 });

@@ -179,12 +179,20 @@ function recoverSigner(
 }
 
 /** The grant naming `grantee` on `parent`, live or removed. Never throws; an
- *  unreadable file is never loaded, so it answers "no grant" (fail closed). */
+ *  unreadable file is never loaded, so it answers "no grant": closed where a grant
+ *  ADMITS (a Kernel device), but OPEN where a revoked one REFUSES (a Safe owner):
+ *  the Safe rule asks {@link deviceGrantsReadable} first (Fable 5a sign-off, change 5). */
 export function lookupDeviceGrant(parent: string, grantee: string): DeviceGrantState | undefined {
   ensureLoaded();
   const r = state.accounts[parent.toLowerCase()]?.grants[grantee.toLowerCase()];
   if (!r) return undefined;
   return { signer: r.signer, active: r.revokedAt === undefined, notBefore: r.notBefore };
+}
+
+/** False while the file is present but unreadable: a "no grant" answer then means "unknown". */
+export function deviceGrantsReadable(): boolean {
+  ensureLoaded();
+  return fileUnreadable === null;
 }
 
 export function listDeviceGrants(parent: string): DeviceGrantRecord[] | null {

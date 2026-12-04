@@ -68,6 +68,7 @@ import {
   recordSafeOwnerSet,
   safeKeyExcludedAnywhere,
   safeKeyRemovedBlock,
+  safeKeyLeftAtMs,
 } from "./safe-accounts.js";
 
 /** A read as the signer uses it: an answer, "error" (unknown), or "not-safe" (code that is
@@ -331,7 +332,12 @@ function decideFrom(read: SafeFetchResult, key: string, account: string): boolea
 export async function isSafeSigner(key: string, account: string, opts: SafeReadOptions = {}): Promise<boolean> {
   const k = key.toLowerCase();
   const a = account.toLowerCase();
-  const cached = freshCached(a);
+  const held = freshCached(a);
+  // A held set listing a key floored at or after its block predates that removal: a cache
+  // miss, never a refusal ("never condemns" holds). No writer today leaves such a cache, the
+  // floor writers replace or agree with it; Phase 6 adds writers (Fable 12-03, 2d).
+  const floor = safeKeyRemovedBlock(a, k);
+  const cached = held?.deployed && held.owners.includes(k) && floor !== undefined && floor >= held.block ? undefined : held;
   if (cached && decideFrom(cached, k, a)) {
     // A cache-hit confirmation is a confirmed read: the read that filled the cache may have
     // been someone else's unconfirmed one, which created no record (#210).
@@ -410,4 +416,10 @@ export function noteSafeAccountSponsored(account: string): boolean {
 /** The latest block `key` was seen removed from `account`: evidence for DEVICE_REMOVED (rule 9). */
 export function safeKeyRemovedAt(account: string, key: string): number | undefined {
   return safeKeyRemovedBlock(account.toLowerCase(), key.toLowerCase());
+}
+
+/** Server ms `key` was last seen leaving `account`'s set, kept after a re-add: a session it
+ *  delegated at or before then is refused, with no code (Fable 12-03, 2c). */
+export function safeKeyLeftAt(account: string, key: string): number | undefined {
+  return safeKeyLeftAtMs(account.toLowerCase(), key.toLowerCase());
 }
