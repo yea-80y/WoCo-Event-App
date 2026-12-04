@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 const { AccountChainProbe, HEAD_MAX_AGE_S, READ_FAILURES_PAGE } = await import("../src/lib/health/account-chain.js");
 
@@ -97,6 +98,15 @@ test("Fable 5a sign-off 3b: a production server on the public default endpoint i
   const keyed = new AccountChainProbe({ chainId: 8453, rpcUrl: "https://keyed.example/rpc", defaultEndpoint: false, now: () => NOW, doFetch: rpc(() => block(3, 2)) });
   await keyed.probe();
   assert.equal(keyed.health().ok, true);
+});
+
+test("index.ts wires the production rules (Fable 5a sign-off 3 + 4): red on missing config off dev, a retry after one failure", () => {
+  const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+  assert.match(src, /const accountsProduction = process\.env\.DIRECTORY_PUBLISH !== "off";/);
+  assert.match(src, /createSafeSponsorPolicy\(\{ requireConfigured: accountsProduction \}\)/);
+  assert.match(src, /defaultEndpoint: accountsProduction && !process\.env\[`RPC_URL_\$\{ACCOUNT_CHAIN_ID\}`\]\?\.trim\(\),/);
+  assert.match(src, /if \(again\) setTimeout\(probeAccountChain, ACCOUNT_CHAIN_RETRY_AFTER_MS\)\.unref\(\);/);
+  assert.match(src, /if \(accountChainProbe && accountsProduction\) \{/);
 });
 
 test("a later good read clears a stale head", async () => {
