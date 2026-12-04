@@ -8,13 +8,15 @@
  * itself moves onchain.
  */
 
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import type { AccountStack } from "@woco/shared/account/stack";
 import type { AppEnv } from "../types.js";
 import { requireAuth } from "../middleware/auth.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { isAccountSigner, noteCoOwnerRemoved } from "../lib/auth/kernel-owner.js";
+import { isSafeSigner, noteSafeOwnerRemoved } from "../lib/auth/safe-signer.js";
 import { takeOwnerReadBudget } from "../lib/auth/owner-read-budget.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import {
@@ -26,8 +28,6 @@ import {
   type OwnerCheck,
 } from "../lib/auth/device-grants.js";
 import { parseDeviceGrantRevoke } from "@woco/shared";
-
-export const deviceGrants = new Hono<AppEnv>();
 
 // Every write appends a nonce that is never pruned, so the per-account bound is
 // also the store's growth bound. Adding a few devices in a sitting is a handful.
@@ -66,9 +66,10 @@ function chargeAccount(account: string, result: DeviceGrantResult): void {
   if (result.ok && result.changed) WRITE_ACCOUNT.record(`a:${account}`);
 }
 
-function ownerCheck(c: { req: { header: (n: string) => string | undefined } }): OwnerCheck {
-  return (signer, parent) =>
-    isAccountSigner(signer, parent, { chainReadAllowed: () => takeOwnerReadBudget(clientIp(c)) });
+/** Who may sign a record: the account's owner set on the stack (Safe: every passkey an owner). */
+function ownerCheck(stack: AccountStack, c: { req: { header: (n: string) => string | undefined } }): OwnerCheck {
+  const opts = { chainReadAllowed: () => takeOwnerReadBudget(clientIp(c)) };
+  return stack === "safe" ? (signer, parent) => isSafeSigner(signer, parent, opts) : (signer, parent) => isAccountSigner(signer, parent, opts);
 }
 
 function answer(c: Context<AppEnv>, result: DeviceGrantResult) {
@@ -89,49 +90,61 @@ async function canAddDevices(parent: string, records: readonly unknown[]): Promi
   return records.length > 0 || (await checkAttendeeGate(parent)).gated;
 }
 
-deviceGrants.get("/", requireAuth, async (c) => {
-  const parent = c.get("parentAddress").toLowerCase();
-  const records = listDeviceGrants(parent);
-  if (!records) return c.json({ ok: false, error: REFUSALS["store-unavailable"].error }, 503);
-  return c.json({
-    ok: true,
-    data: { grants: records, sessionRank: c.get("sessionRank"), canAddDevices: await canAddDevices(parent, records) },
+/**
+ * The routes for `stack`, mounted ONCE in index.ts with the build's constant (a source test pins
+ * that). `auth` is `requireAuth` there; a test passes a stand-in to reach the Safe side while the
+ * selector is "kernel".
+ */
+export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<AppEnv> = requireAuth): Hono<AppEnv> {
+  const deviceGrants = new Hono<AppEnv>();
+
+  deviceGrants.get("/", auth, async (c) => {
+    const parent = c.get("parentAddress").toLowerCase();
+    const records = listDeviceGrants(parent);
+    if (!records) return c.json({ ok: false, error: REFUSALS["store-unavailable"].error }, 503);
+    return c.json({
+      ok: true,
+      data: { grants: records, sessionRank: c.get("sessionRank"), canAddDevices: await canAddDevices(parent, records) },
+    });
   });
-});
 
-deviceGrants.post("/", jsonBodyLimit(MAX_BODY_BYTES), requireAuth, async (c) => {
-  const account = c.get("parentAddress").toLowerCase();
-  if (writeLimited(c, account)) return c.json({ ok: false, error: "Rate limited" }, 429);
-  const records = listDeviceGrants(account);
-  if (!records) return answer(c, { ok: false, refusal: "store-unavailable" });
-  if (!(await canAddDevices(account, records))) {
-    return c.json({ ok: false, error: LOCKED, code: "ticket_required" }, 403);
-  }
-  const body = c.get("body") as { grant?: unknown; grantSig?: unknown };
-  const result = await submitDeviceGrant(account, body, ownerCheck(c));
-  chargeAccount(account, result);
-  return answer(c, result);
-});
+  deviceGrants.post("/", jsonBodyLimit(MAX_BODY_BYTES), auth, async (c) => {
+    const account = c.get("parentAddress").toLowerCase();
+    if (writeLimited(c, account)) return c.json({ ok: false, error: "Rate limited" }, 429);
+    const records = listDeviceGrants(account);
+    if (!records) return answer(c, { ok: false, refusal: "store-unavailable" });
+    if (!(await canAddDevices(account, records))) {
+      return c.json({ ok: false, error: LOCKED, code: "ticket_required" }, 403);
+    }
+    const body = c.get("body") as { grant?: unknown; grantSig?: unknown };
+    const result = await submitDeviceGrant(account, body, ownerCheck(stack, c));
+    chargeAccount(account, result);
+    return answer(c, result);
+  });
 
-deviceGrants.post("/revoke", jsonBodyLimit(MAX_BODY_BYTES), requireAuth, async (c) => {
-  const account = c.get("parentAddress").toLowerCase();
-  if (writeLimited(c, account)) return c.json({ ok: false, error: "Rate limited" }, 429);
-  const body = c.get("body") as { revoke?: unknown; revokeSig?: unknown };
-  const result = await submitDeviceGrantRevoke(account, body, ownerCheck(c));
-  chargeAccount(account, result);
-  // A co-owned account (#746): the removal is also kept as a durable floor on the
-  // chain answer, so no older read brings the key back - and for the first passkey,
-  // which has no device record, this is the whole removal. "not-found" is only
-  // returned after the statement's signature and signer were accepted.
-  if (result.ok || result.refusal === "not-found") {
-    const grantee = result.ok ? result.record.grant.grantee : parseDeviceGrantRevoke(body.revoke)?.grantee;
-    const floored = grantee
-      ? await noteCoOwnerRemoved(grantee, account, {
-          chainReadAllowed: () => takeOwnerReadBudget(clientIp(c)),
-          knownDevice: result.ok,
-        })
-      : false;
-    if (!result.ok && floored) return c.json({ ok: true, data: null });
-  }
-  return answer(c, result);
-});
+  deviceGrants.post("/revoke", jsonBodyLimit(MAX_BODY_BYTES), auth, async (c) => {
+    const account = c.get("parentAddress").toLowerCase();
+    if (writeLimited(c, account)) return c.json({ ok: false, error: "Rate limited" }, 429);
+    const body = c.get("body") as { revoke?: unknown; revokeSig?: unknown };
+    const result = await submitDeviceGrantRevoke(account, body, ownerCheck(stack, c));
+    chargeAccount(account, result);
+    // A co-owned account (#746), and every Safe account: the removal is also kept as a durable
+    // floor on the chain answer, so no older read brings the key back - and for the first
+    // passkey, which has no device record, this is the whole removal. "not-found" is only
+    // returned after the statement's signature and signer were accepted.
+    if (result.ok || result.refusal === "not-found") {
+      const grantee = result.ok ? result.record.grant.grantee : parseDeviceGrantRevoke(body.revoke)?.grantee;
+      const chainReadAllowed = () => takeOwnerReadBudget(clientIp(c));
+      const floored = !grantee
+        ? false
+        : stack === "safe"
+          ? // The caller's OWNER key presents the read, so it may create the account's record.
+            await noteSafeOwnerRemoved(grantee, account, { chainReadAllowed, knownDevice: result.ok, presenter: c.get("delegationSigner") })
+          : await noteCoOwnerRemoved(grantee, account, { chainReadAllowed, knownDevice: result.ok });
+      if (!result.ok && floored) return c.json({ ok: true, data: null });
+    }
+    return answer(c, result);
+  });
+
+  return deviceGrants;
+}

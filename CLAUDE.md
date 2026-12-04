@@ -67,6 +67,7 @@ FEATURE FLAGS — READ BEFORE ASSUMING A RAIL IS LIVE
   webhooksAllowed       = false   # dashboard order webhook: its relay was our server's one plaintext attendee path
   seatedEventsAllowed   = false   # allocated seating (docs/SEATING.md): on only when every slice there has shipped
   holdingReceiptsAllowed = false  # private ticket receipts: on only with the app's Keep page, and email click tracking OFF
+  coasterCreditsAllowed = false   # coaster credits + lap diaries (profile Credits, /coaster, verify.html): rebuilt for the campaign
   (also off: agentCommerceAllowed, coinbaseLoginAllowed, organiserSendingDomains)
 
 Flags gate UI AND server validation in lockstep — an old client cannot reach a disabled
@@ -122,6 +123,10 @@ DEV COMMANDS:
   Sponsorship (#758): `ZERODEV_POLICY_SECRET` + `ZERODEV_PROJECT_ID` — the ZeroDev custom gas policy
   webhook (`/api/zerodev/policy/:secret`); unset = every sponsored userOp refused, `zerodevPolicy` red.
   Optional `ZERODEV_POLICY_MAX_OP_COST_WEI` (per-op ceiling, default 5e14).
+  Safe accounts on Base (Phase 5, only when `ACCOUNT_STACK` in `@woco/shared/account/stack` is "safe"):
+  `PIMLICO_API_KEY` + `PIMLICO_SPONSORSHIP_POLICY_ID` (a key without a valid id refuses boot on either stack;
+  unset = sponsorship 503), optional `SAFE_SPONSOR_MAX_OP_COST_WEI` (lowers the shared 5e14 only), and a keyed
+  `RPC_URL_8453` (sign-in reads it; `accountChain` alarms). Health sections follow the stack.
   `STORED_ADDRESSES_SEAL_KEY`: the PUBLIC key (X-Wing, 2432 hex) the stored-address list is sealed to. Needed
   wherever `ETHERNA_PLATFORM_BATCH` is set: unset = nothing is listed and `storedAddresses` is red. The private
   half never goes in any server env.

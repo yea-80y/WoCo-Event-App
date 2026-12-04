@@ -39,7 +39,9 @@ export interface BundlerSponsorship {
 
 /**
  * Why the bundler said no, for health. "balance" = the prepaid balance ran dry (Pimlico refuses at
- * $0, measured 12-03); "rejected" = it would not take this op (its simulation failed).
+ * $0, measured 12-03); "rejected" = it would not take this op (its simulation failed: an `AAnn` code
+ * or "reverted"); "http" = it failed us (a status, or an RPC error that is no simulation result: a
+ * bad key, a policy refusal, an internal error).
  */
 export type BundlerErrorKind = "network" | "http" | "rate-limited" | "balance" | "rejected" | "shape" | "chain";
 
@@ -47,6 +49,8 @@ export class BundlerError extends Error {
   constructor(
     message: string,
     readonly kind: BundlerErrorKind,
+    /** The JSON-RPC error code, or the HTTP status; none for a network failure. */
+    readonly code?: number,
   ) {
     super(message);
     this.name = "BundlerError";
@@ -54,8 +58,12 @@ export class BundlerError extends Error {
 }
 
 export interface SafeBundler {
-  /** Throws {@link BundlerError} kind "chain" unless the endpoint serves Base. */
-  checkChain(): Promise<void>;
+  /**
+   * Throws {@link BundlerError} kind "chain" unless the endpoint serves Base. Remembers a good
+   * answer for the per-op path; `force` (the timer's check) reaches the bundler every time, so a
+   * key revoked after boot is seen (Fable 5a sign-off, change 2).
+   */
+  checkChain(force?: boolean): Promise<void>;
   fees(): Promise<BundlerFees>;
   sponsor(op: UnpackedUserOp): Promise<BundlerSponsorship>;
   /** The bundler's userOpHash for the accepted op. */

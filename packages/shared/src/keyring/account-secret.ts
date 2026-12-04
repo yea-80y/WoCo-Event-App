@@ -13,6 +13,7 @@
  *   door pass secret P    HKDF(S_g, "", "woco/door-pass/v2:{eventId}:{passId}")
  *     roster key            HKDF(P, "", "woco/door-pass/v2/roster-aead")   checkin/door-keys.ts
  *     door entries key      HKDF(P, "", "woco/door-pass/v2/entries-kem")   checkin/door-entries-key.ts
+ *   manifest key          HKDF(S_g, "", "woco/manifest/enc/v2")   manifest/seal-key.ts
  *
  * So at generation 0 nothing moves. What stays on the identity seed whatever the
  * generation: the issuing key (every use of it sits behind a session the removed
