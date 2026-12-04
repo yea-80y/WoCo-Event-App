@@ -199,8 +199,8 @@ seated ticket type's card (`apps/web/src/lib/components/seating/SeatedSeries.sve
   Chain unreadable: the plan draws, nothing can be picked. Our server down: holds unknown, the map still
   draws. Plans come from our gateway only.
 - **Chain reads**: a hand-written Multicall3 `aggregate3` (`shared/chain/multicall.ts`, byte-identical to
-  viem, tested in `apps/web/test`); every batch carries ArbSys `arbBlockNumber` and every value keeps the
-  highest block it was read at, so a lagging replica never un-sells a seat. A picked seat's `seatNonces`
+  viem, tested in `apps/web/test`); every batch carries the L2 block, read by the call the ledger's chain
+  answers it with (`blockNumberCall`), and every value keeps the highest block it was read at, so a lagging replica never un-sells a seat. A picked seat's `seatNonces`
   is read in the same batch as its word. Refresh: the words on screen + picks every ~20 s while visible,
   a full read every ~2 min, back-off on 429. Measured on the public RPC (2026-11-03): one 256-word batch
   in ~380 ms; 40 refreshes back to back from one address, none limited.
@@ -260,7 +260,7 @@ slot-state,pack-series}.ts`, `lib/seating/ticket-seats.ts`; scanner `scanner/ver
   always read, a failed slot keeps what it last read for up to 10 minutes after that read and is read
   again on every pack (an RPC blip does not stop the door; past the bound it is "couldn't confirm", so a
   long outage never admits on an owner or seat since moved), highest block wins. Ledger2 reads owner + seat per slot in one
-  Multicall3 batch (512 slots) with ArbSys `arbBlockNumber`; older contracts keep one call per slot.
+  Multicall3 batch (512 slots) with the L2 block (`blockNumberCall`); older contracts keep one call per slot.
 - **Seated or not at the door** = the registration record AND the ledger's `isSeated` (read once, fixed
   at registration). They disagree (an older build dropped the record's seating fields, or a record is
   missing): the series goes out seated with no seats, the scanner refuses its tickets as "list out of

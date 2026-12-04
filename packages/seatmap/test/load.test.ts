@@ -27,11 +27,20 @@ const series = {
 
 const w = (n: bigint | number) => BigInt(n).toString(16).padStart(64, "0");
 
-/** A fake Arbitrum: decodes the real aggregate3 calldata and answers each call by selector. */
+const ARBSYS = "0".repeat(38) + "64";
+const MULTICALL3 = "ca11bde05977b3631167028862be2a173976ca11";
+
+/**
+ * A fake chain (Arbitrum One unless `chainId` says otherwise): decodes the real aggregate3
+ * calldata and answers each call as the chain would. The block: ArbSys only on Arbitrum
+ * (a codeless address answers empty elsewhere); Multicall3's `getBlockNumber` is the L1
+ * block on Arbitrum and the L2 block on Base.
+ */
 function chain(state: {
   block: bigint; taken: Set<number>; nonces?: Map<number, bigint>; seated?: boolean; manifestRef?: string;
-  remaining?: bigint; missing?: boolean; status?: number; seen?: string[][];
+  remaining?: bigint; missing?: boolean; status?: number; seen?: string[][]; chainId?: number;
 }) {
+  const arbitrum = (state.chainId ?? 42161) === 42161;
   return (data: string): string | number => {
     if (state.status) return state.status;
     const b = Buffer.from(data.slice(10), "hex");
@@ -42,15 +51,17 @@ function chain(state: {
     const sels: string[] = [];
     for (let i = 0; i < n; i++) {
       const t = base + u(base + 32 * i);
+      const target = b.subarray(t + 12, t + 32).toString("hex");
       const dataAt = t + u(t + 64);
       const call = b.subarray(dataAt + 32, dataAt + 32 + u(dataAt)).toString("hex");
       const sel = call.slice(0, 8);
       sels.push(sel);
       const arg = (j: number) => BigInt(`0x${call.slice(8 + 64 * j, 8 + 64 * (j + 1))}`);
       const ok = (d: string) => answers.push({ ok: true, data: d });
-      if (state.missing && sel !== "a3b1b31d" && sel !== "0f28c97d") { answers.push({ ok: false, data: "" }); continue; }
+      if (target === ARBSYS) { ok(arbitrum && sel === "a3b1b31d" ? w(state.block) : ""); continue; }
+      if (target === MULTICALL3 && sel === "42cbb15c") { ok(w(arbitrum ? state.block / 20n : state.block)); continue; }
+      if (state.missing && sel !== "0f28c97d") { answers.push({ ok: false, data: "" }); continue; }
       switch (sel) {
-        case "a3b1b31d": ok(w(state.block)); break;
         case "8c172fa2": ok(w(plan.seats.length) + w(state.taken.size) + w(0) + (state.manifestRef ?? MANIFEST_REF_ON_CHAIN).slice(2)); break;
         case "b2db691d": ok(w(state.seated === false ? 0 : 1)); break;
         case "4b0ecb30": ok(w(2_000_000_000) + w(0)); break;
@@ -77,8 +88,9 @@ function chain(state: {
   };
 }
 
-function deps(rpc: ReturnType<typeof chain>, opts: { manifest?: unknown; plan?: Uint8Array | number; holds?: unknown } = {}): SeatMapDeps {
+function deps(rpc: ReturnType<typeof chain>, opts: { manifest?: unknown; plan?: Uint8Array | number; holds?: unknown; chainId?: number; fetched?: string[] } = {}): SeatMapDeps {
   const fakeFetch = (async (url: string, init?: RequestInit): Promise<Response> => {
+    opts.fetched?.push(url);
     if (url === "https://rpc") {
       const r = rpc(JSON.parse(String(init!.body)).params[0].data);
       if (typeof r === "number") return new Response("", { status: r });
@@ -97,7 +109,7 @@ function deps(rpc: ReturnType<typeof chain>, opts: { manifest?: unknown; plan?: 
     }
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
-  return { fetch: fakeFetch, gatewayUrl: "https://gw", rpcUrl: "https://rpc", apiUrl: "https://api", ledger: LEDGER, setTimeout: () => 0, clearTimeout: () => {} };
+  return { fetch: fakeFetch, gatewayUrl: "https://gw", rpcUrl: "https://rpc", apiUrl: "https://api", chainId: opts.chainId ?? 42161, ledger: LEDGER, setTimeout: () => 0, clearTimeout: () => {} };
 }
 
 const none = { held: new Set<number>(), holds: new Map(), confirmed: new Map<number, number>() };
@@ -162,10 +174,13 @@ test("chain unreachable: the plan still draws, nothing is on sale; our server do
 });
 
 test("a read from an older block never undoes a newer one", async () => {
-  const st = { block: 100n, taken: new Set([5]) };
+  const seen: string[][] = [];
+  const st = { block: 100n, taken: new Set([5]), seen };
   const r = await loadSeatMap(series, deps(chain(st)));
   assert.ok(r.ok);
   assert.equal(statesOf(r).codes[5], SEAT_TAKEN);
+  // On Arbitrum the block is ArbSys's: Multicall3's getBlockNumber is the L1 block there.
+  assert.ok(seen.length >= 1 && seen.every((s) => s[0] === "a3b1b31d" && !s.includes("42cbb15c")), "ArbSys first, never Multicall3's block");
   // A lagging replica: older block, the seat looks free there.
   st.block = 90n;
   st.taken = new Set();
@@ -176,6 +191,28 @@ test("a read from an older block never undoes a newer one", async () => {
   st.taken = new Set([5, 6]);
   await r.map.refresh(true);
   assert.equal(statesOf(r).codes[6], SEAT_TAKEN);
+});
+
+test("a Base ledger: every batch reads its block from Multicall3, sold seats show, an older block is dropped", async () => {
+  const seen: string[][] = [];
+  const st = { chainId: 8453, block: 66_079_749n, taken: new Set([0, 300]), seen };
+  const r = await loadSeatMap(series, deps(chain(st), { chainId: 8453 }));
+  assert.ok(r.ok);
+  await r.map.refresh(true);
+  assert.notEqual(r.map.snapshot().chain, null, "the chain answered with a block");
+  assert.equal(statesOf(r).codes[0], SEAT_TAKEN);
+  assert.equal(statesOf(r).codes[300], SEAT_TAKEN);
+  assert.ok(seen.length >= 2 && seen.every((s) => s[0] === "42cbb15c" && !s.includes("a3b1b31d")), "Multicall3 getBlockNumber first, never ArbSys");
+  st.block = 66_079_700n;
+  st.taken = new Set();
+  await r.map.refresh(true);
+  assert.equal(statesOf(r).codes[0], SEAT_TAKEN, "a lagging replica does not free a sold seat");
+});
+
+test("a ledger on a chain with no block source: refused before anything is fetched", async () => {
+  const fetched: string[] = [];
+  await assert.rejects(loadSeatMap(series, deps(chain({ block: 1n, taken: new Set() }), { chainId: 1, fetched })), /no block source for chain 1/);
+  assert.deepEqual(fetched, []);
 });
 
 test("picked seats get their nonce read beside their word; an unconfirmed freed seat is not offered", async () => {

@@ -57,7 +57,10 @@ export async function pinnedSeatPlan(
   }
 }
 
-/** One read of the ledger for these seats: event views, their words, their nonces. */
+/**
+ * One read of the ledger for these seats: event views, their words, their nonces, at the
+ * block the ledger's chain reports. Rejects, sending nothing, for a chain with no block source.
+ */
 export async function readSeatChain(
   contract: Pick<EventContractTarget, "address" | "chainId">,
   onChainEventId: string,
@@ -65,6 +68,6 @@ export async function readSeatChain(
   doFetch: typeof fetch = fetch,
 ): Promise<SeatBatchRead> {
   const words = [...new Set(seats.map((k) => k >> 8))];
-  const batch = seatBatch(contract.address, onChainEventId, { event: true, words, nonceSeats: seats });
+  const batch = seatBatch(contract, onChainEventId, { event: true, words, nonceSeats: seats });
   return batch.decode(await multicall(getChainRpcUrl(contract.chainId), batch.calls, batch.expect, doFetch));
 }

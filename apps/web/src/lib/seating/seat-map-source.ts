@@ -52,7 +52,7 @@ export function seatMapFor(eventId: string, series: SeriesSummary, apiUrl: strin
           eventId, seriesId: series.seriesId, onChainEventId: series.onChainEventId,
           swarmManifestRef: series.swarmManifestRef, seating: series.seating,
         },
-        { fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl, ledger },
+        { fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl, chainId: KERNEL_CHAIN_ID, ledger },
       );
     })();
     loads.set(key, p);

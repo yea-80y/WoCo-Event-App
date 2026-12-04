@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { slotSeatsBatch } from "../../src/seating/chain.js";
 
-const LEDGER = `0x${"5c".repeat(20)}`;
+const LEDGER = { chainId: 42161, address: `0x${"5c".repeat(20)}` };
 const EVENT = `0x${"7e".repeat(32)}`;
 const word = (v: bigint) => {
   const out = new Uint8Array(32);

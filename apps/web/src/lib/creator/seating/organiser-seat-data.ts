@@ -11,6 +11,7 @@
 
 import { LEDGER2_NO_SEAT } from "@woco/shared/ticket/ledger2-terms";
 import type { CallResult, ViewCall } from "@woco/shared/chain/multicall";
+import type { SeatLedger } from "@woco/shared/seating/chain";
 
 export type MulticallFn = (calls: readonly ViewCall[], expect: readonly number[]) => Promise<CallResult[]>;
 
@@ -19,11 +20,12 @@ export const NO_SEAT = -1;
 
 /**
  * Every minted ticket's seat now. `complete` false when a batch did not answer: the
- * missing tickets are absent from `seats`, never read as seatless.
+ * missing tickets are absent from `seats`, never read as seatless. `call` must reach
+ * `ledger.chainId`; a chain with no block source rejects before anything is sent.
  */
 export async function readTicketSeats(
   call: MulticallFn,
-  ledger: string,
+  ledger: SeatLedger,
   onChainEventId: string,
   nextSlot: number,
 ): Promise<{ seats: Map<number, number>; complete: boolean }> {
@@ -91,7 +93,7 @@ export async function scanSeatMoves(io: MoveLogIO, deployBlock: number): Promise
  */
 export async function readEmptiedSeats(
   call: MulticallFn,
-  ledger: string,
+  ledger: SeatLedger,
   onChainEventId: string,
   moves: readonly SeatMove[],
   confirmed: ReadonlyMap<number, number>,
