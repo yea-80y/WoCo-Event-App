@@ -106,6 +106,7 @@
   }
 
   onMount(async () => {
+    if (!FEATURES.coasterCreditsAllowed) return;
     try {
       const { readMyCredits } = await import("../../credits/credits.js");
       const res = await readMyCredits();
@@ -204,6 +205,7 @@
     {/if}
   </section>
 
+  {#if FEATURES.coasterCreditsAllowed}
   <section>
     <!-- VOCABULARY: a CREDIT is a coaster ridden once, ever; repeat rides are
          LAPS. Calling laps "credits" here would read as outsider copy to the
@@ -249,6 +251,7 @@
       <p class="more">Tap a coaster to add a lap or see your times.</p>
     {/if}
   </section>
+  {/if}
 
   <section>
     <h2 class="section-label">Stamps</h2>
