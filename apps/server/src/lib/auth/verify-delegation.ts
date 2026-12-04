@@ -16,7 +16,7 @@ import { verifySmartWalletTypedData } from "./smart-wallet-client.js";
 import { accountSignerKind, cachedSignerIs, readKernelOwner, type OwnerReadOptions } from "./kernel-owner.js";
 import { coOwnerRemovedBlock, getKernelWeightedRecord, isKernelKnownDeployedOnAnyChain } from "./kernel-deployed.js";
 import { decideSmartWalletPath } from "./smart-wallet-gate.js";
-import { lookupDeviceGrant, type DeviceGrantState } from "./device-grants.js";
+import { deviceGrantsReadable, lookupDeviceGrant, type DeviceGrantState } from "./device-grants.js";
 
 /**
  * Seam for the two authorities the smart-wallet gate consults (#209).
@@ -51,6 +51,8 @@ export interface DelegationVerifyDeps {
     parent: string,
     grantee: string,
   ) => DeviceGrantState | undefined | Promise<DeviceGrantState | undefined>;
+  /** False = the registry cannot be read, so its "no grant" means "unknown" (the Safe rule asks). */
+  deviceGrantsReadable: () => boolean;
 }
 
 const SESSION_LIFETIME_SLACK_MS = 60_000;
@@ -60,6 +62,7 @@ const DEFAULT_DEPS: DelegationVerifyDeps = {
   readKernelOwner,
   verifySmartWalletTypedData,
   lookupDeviceGrant,
+  deviceGrantsReadable,
 };
 
 /**
@@ -116,6 +119,11 @@ const DEVICE_REMOVED_RESULT: VerifyDelegationResult = {
  * record, or - for a key with NO record, like the first passkey - its removal on record. An
  * ACTIVE record never earns it: written before an add lands, it says the key is coming back.
  * Every other refusal carries no code, and the client mints a new delegation once.
+ *
+ * The record is read twice (Fable 5a sign-off, change 1): before the owner read, so a revoked
+ * device costs no read, and AFTER it, so a revoke that lands while the read is in flight is not
+ * missed. An unreadable registry (change 5) is "unknown", never "no record": the owner set alone
+ * decides admission (the chain is the authority; `deviceGrants` pages) and no code is said.
  */
 async function safeSignIn(
   key: string,
@@ -124,14 +132,19 @@ async function safeSignIn(
   deps: DelegationVerifyDeps,
   readOpts: OwnerReadOptions,
 ): Promise<"admit" | VerifyDelegationResult> {
-  const record = await deps.lookupDeviceGrant(parent, key); // memory: a revoked device costs no read
-  if (record && !record.active) return DEVICE_REMOVED_RESULT;
-  if (!(await isSafeSigner(key, parent, readOpts))) {
-    if (!record && safeKeyRemovedAt(parent, key) !== undefined) return DEVICE_REMOVED_RESULT;
+  const recordOf = async (): Promise<DeviceGrantState | undefined | "unknown"> =>
+    deps.deviceGrantsReadable() ? deps.lookupDeviceGrant(parent, key) : "unknown";
+  const early = await recordOf();
+  if (early !== "unknown" && early && !early.active) return DEVICE_REMOVED_RESULT;
+  const owner = await isSafeSigner(key, parent, readOpts);
+  const record = await recordOf();
+  if (record !== "unknown" && record && !record.active) return DEVICE_REMOVED_RESULT;
+  if (!owner) {
+    if (record === undefined && safeKeyRemovedAt(parent, key) !== undefined) return DEVICE_REMOVED_RESULT;
     return { valid: false, error: "Not an owner of this account" };
   }
   // Device clock against server time, as for the Kernel's notBefore below.
-  if (record && issuedAt <= (record.notBefore ?? -Infinity)) {
+  if (record !== "unknown" && record && issuedAt <= (record.notBefore ?? -Infinity)) {
     return { valid: false, error: "This delegation predates the device's last removal" };
   }
   if (issuedAt <= (safeKeyLeftAt(parent, key) ?? -Infinity)) {

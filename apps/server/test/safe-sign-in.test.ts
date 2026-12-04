@@ -19,7 +19,7 @@
 
 import { test, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -226,6 +226,53 @@ test("the boundaries are AT: delegated exactly at notBefore or exactly at leftAt
   assert.ok(leftAt! > notBefore!, "the key left after the record's removal");
   refused(await verify(B, { issuedAt: leftAt! }));
   assert.equal((await verify(B, { issuedAt: leftAt! + 1 })).valid, true);
+});
+
+test("Fable 5a sign-off 1: a revoke that lands while the owner read is in flight is seen - DEVICE_REMOVED", async () => {
+  await addRecord(A, B);
+  signer._resetSafeSignerForTests(); // a cold cache: this sign-in reads the chain
+  let entered!: () => void;
+  const inRead = new Promise<void>((r) => (entered = r));
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  signer._setSafeOwnersFetchForTests(async () => {
+    reads++;
+    entered();
+    await held;
+    return dep([A, B], 50);
+  });
+  const pending = verify(B);
+  await inRead;
+  // The revoke lands now (its owner check stubbed: a second read would join the held one).
+  const revoke = { parent: PARENT, grantee: lc(B), nonce: newNonce() };
+  const r = await grants.submitDeviceGrantRevoke(
+    PARENT,
+    { revoke, revokeSig: await A.signTypedData(DEVICE_GRANT_DOMAIN, types(DEVICE_GRANT_REVOKE_TYPES), revoke) },
+    async () => true,
+  );
+  assert.equal(r.ok, true, JSON.stringify(r));
+  release();
+  refused(await pending, AuthErrorCode.DEVICE_REMOVED);
+});
+
+test("Fable 5a sign-off 5: an unreadable grant store is 'unknown' - the owner set decides, and no code is said", async () => {
+  await addRecord(A, B);
+  await revokeRecord(A, B);
+  refused(await verify(B), AuthErrorCode.DEVICE_REMOVED);
+
+  // The file is present but unreadable (a restore gone wrong): the server cannot see the revoke.
+  grants.__resetDeviceGrantsForTest();
+  mkdirSync(join(dir, ".data"), { recursive: true });
+  writeFileSync(join(dir, ".data", "device-grants.json"), "{ not json");
+  assert.equal(grants.deviceGrantsReadable(), false);
+  // Stay open (the chain is the authority; `deviceGrants` pages): B is still on the set, so admitted.
+  assert.equal((await verify(B)).valid, true, "a key on the owner set is admitted while the registry is unreadable");
+  // Off the set with a floor on record: refused, but WITHOUT the code - the record cannot be known.
+  await seen(dep([A], 60));
+  assert.equal(signer.safeKeyRemovedAt(PARENT, lc(B)), 60);
+  refused(await verify(B));
+  grants.__resetDeviceGrantsForTest();
+  rmSync(join(dir, ".data", "device-grants.json"), { force: true });
 });
 
 test("not an owner and nothing on record (an outage, a spent budget) = no code, nothing forgotten", async () => {
