@@ -175,9 +175,14 @@ test("by stack (5b3): the record module names no format's topic or version itsel
   assert.match(mod, /if \(record\.v !== format\.version\) throw/);
   const link = readFileSync(fileURLToPath(new URL("../src/lib/auth/device-link.ts", import.meta.url)), "utf8");
   for (const [name, src] of [["auth-store", store], ["device-link", link]] as const) {
-    assert.doesNotMatch(src, /v: 1, kind: "added"/, `${name}: no hand-built v1 record`);
+    assert.doesNotMatch(src, /kind:\s*"(main|added)"/, `${name}: no hand-built record`);
     assert.doesNotMatch(src, /passkeyRecordCommit\(/, `${name}: commits go through makePasskeyRecord`);
   }
+  // The linked passkey's record names the account it joined, over its own credential id, in the stack's format.
+  assert.match(
+    link,
+    /const id = credentialIdBytes\(account\.credentialId\);\s*await writePasskeyRecord\(id, makePasskeyRecord\("added", secret\.parent, id\)\);/,
+  );
 });
 
 test("the pending record is written once a session exists", () => {

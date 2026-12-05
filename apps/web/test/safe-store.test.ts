@@ -396,6 +396,13 @@ test("6: the sign-in reader moves past a hung endpoint within its per-endpoint b
   assert.deepEqual(s.owners, [KEY]);
 });
 
+test("6b: the sign-in reader passes the caller's block floor on: a confirming read never takes an answer behind it", async () => {
+  const account = `0x${"6b".repeat(20)}`; // its own: the tab's device marks are shared across tests
+  const read = safeSignInReader({ readRpcs: ["https://only.example"], readStateAt: async () => state({ block: 100 }) });
+  assert.equal((await read(account)).block, 100);
+  await assert.rejects(read(account, 101), { name: "SafeReadError" });
+});
+
 test("23 (C9): the ring anchor comes from the same Base read; a failed read is 'error', never 'no ring'", async () => {
   const ref = "ab".repeat(32);
   assert.equal(await readSafeRingAnchor(async () => state({ ring: ref }), OWN), ref);

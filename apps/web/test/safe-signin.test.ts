@@ -521,13 +521,14 @@ test("29: same block twice, a stale timestamp, threshold 2, listed, undeployed -
   assert.equal(safeRemovalEvidence(removed(100), state({ block: 101, deployed: false, owners: [], threshold: 0 }), KEY, NOW), false, "no code");
 });
 
-function backgroundRig(answers: Array<SafeAccountState | Error>, over: { same?: () => boolean } = {}) {
+function backgroundRig(answers: Array<SafeAccountState | Error>, over: { same?: () => boolean; onRead?: (n: number) => void } = {}) {
   const asked: Array<number | undefined> = [];
   const removedCalls: string[] = [];
   let clock = 0;
   const check = new SafeBackgroundCheck({
     read: async (_account, minBlock) => {
       asked.push(minBlock);
+      over.onRead?.(asked.length);
       const a = answers.shift();
       if (!a || a instanceof Error) throw a ?? new Error("no answer");
       return a;
@@ -582,4 +583,10 @@ test("30: throttled per account; force runs at once; a sign-out or switch meanwh
   same = false;
   assert.equal(await p, "cancelled");
   assert.deepEqual(cancelled.removedCalls, []);
+
+  // A switch while the SECOND read is out: the last await before acting is checked too.
+  let stays = true;
+  const late = backgroundRig([removed(100), removed(101)], { same: () => stays, onRead: (n) => n === 2 && (stays = false) });
+  assert.equal(await late.check.run(CARRIED, KEY), "cancelled");
+  assert.deepEqual(late.removedCalls, []);
 });
