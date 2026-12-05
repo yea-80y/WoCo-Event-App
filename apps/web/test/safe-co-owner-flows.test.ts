@@ -314,6 +314,21 @@ test("own passkey, paying itself: after the revoke, a declined second ask, short
   }
 });
 
+test("own passkey, paying itself: the second try's UNKNOWN is passed on as it is - it may still land", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const env = world.env({ outcomeMaxWaitMs: 8_000 });
+  racedOnFirstSend(c, env);
+  const t = env.transport;
+  let n = 0;
+  env.transport = { ...t, send: async (op, s) => (++n === 1 ? t.send(op, s) : undefined) } as typeof t; // the second is taken, never mined
+  const read = env.readState;
+  env.readState = async (a) => (n >= 2 ? Promise.reject(new Error("rpc down")) : read(a)); // and the chain is lost for its outcome
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => {})), (e: unknown) => e instanceof SafeOpUnknownError);
+  assert.equal(n, 2);
+});
+
 test("own passkey, paying itself: an op that DIED is not tried again here - rule 11 retries a changed account only", async () => {
   const c = deployed([A2, A1]);
   c.balanceWei = 10n ** 16n;
