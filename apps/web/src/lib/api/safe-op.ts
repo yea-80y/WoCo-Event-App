@@ -8,10 +8,11 @@
  * revoked - its own passkey's removal - can still hand over the op it signed and watch it land.
  *
  * Every request answers with an envelope, never a throw: a request that never reached the server has
- * no `status` and no `code`, and the transport reads that as "unavailable" (WoCo may be down).
+ * no `status` and no `code`, and the transport reads that as "unavailable" (WoCo may be down). A
+ * session that could not be made is the one throw that is not that: it answers SESSION_INVALID.
  */
 
-import type { ApiResponse } from "@woco/shared/types";
+import { AuthErrorCode, type ApiResponse } from "@woco/shared/types";
 import { SAFE_REFRESH_REFUSALS, type SafeRefreshRefusal } from "@woco/shared/safe/op-codes";
 import type { RequestSigningOptions } from "../auth/request-session.js";
 import type { SafeRefreshAnswer } from "../auth/safe-co-owner-flows.js";
@@ -33,10 +34,18 @@ export interface SafeOpIo {
   get<T>(path: string, timeoutMs: number): Promise<ApiResponse<T>>;
 }
 
+/** What `client.ts` throws when no session could be made (the person dismissed the prompt): not a network failure. */
+export const NOT_AUTHENTICATED = "Not authenticated";
+
 async function envelope<T>(request: () => Promise<ApiResponse<T>>): Promise<ApiResponse<T>> {
   try {
     return await request();
-  } catch {
+  } catch (e) {
+    // Answered as client.ts answers it on its own retry: a refusal with the auth code, never "WoCo is down"
+    // (which would offer to pay, or keep a refresh asking).
+    if (e instanceof Error && e.message === NOT_AUTHENTICATED) {
+      return { ok: false, error: "Your session has expired. Please sign in again to continue.", code: AuthErrorCode.SESSION_INVALID, status: 403 };
+    }
     return { ok: false, error: UNREACHED };
   }
 }

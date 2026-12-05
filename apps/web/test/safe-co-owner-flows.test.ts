@@ -14,9 +14,12 @@ import {
   appOwnerSigner,
   SAFE_SPONSOR_ATTEMPTS,
   SafeAccountChangedError,
+  SafeOpCancelledError,
   SafeOpDeadError,
   SafeOpRefusedError,
+  SafeOpShortOfFundsError,
   SafeOpUnknownError,
+  SafeReadError,
   SafeSponsorRefusedError,
   type SafeAccountEnv,
   type SponsoredSafeOpTransport,
@@ -266,13 +269,52 @@ test("own passkey, paying itself: the retry is ONE - an account another device k
     },
   } as typeof t;
   let revokes = 0;
-  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeAccountChangedError);
+  await assert.rejects(
+    quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+    (e: unknown) => unfinished(e) && (e as SafeOwnRemovalUnfinishedError).reason instanceof SafeAccountChangedError,
+  );
   assert.equal(sends, 2);
   assert.equal(revokes, 1, "the record goes once");
   assert.ok(c.sim.owners.includes(A1));
 });
 
-test("own passkey, paying itself: an op that DIED is not tried again here - rule 11 retries a changed account only; the person may", async () => {
+/** The after-the-revoke stop: its own words, never "nothing was changed". */
+const unfinished = (e: unknown) => e instanceof SafeOwnRemovalUnfinishedError && e.message === OWN_REMOVAL_UNFINISHED_MESSAGE;
+
+test("own passkey, paying itself: after the revoke, a declined second ask, short funds or a failed read is 'finish it elsewhere' too (Fable 12-05)", async () => {
+  const expected = { declined: SafeOpCancelledError, short: SafeOpShortOfFundsError, read: SafeReadError } as const;
+  for (const how of ["declined", "short", "read"] as const) {
+    const c = deployed([A2, A1]);
+    c.balanceWei = 10n ** 16n;
+    const world = new SelfPayWorld(c);
+    let asked = 0;
+    const env = world.env({}, async () => ++asked === 1 || how !== "declined");
+    const race = racedOnFirstSend(c, env);
+    if (how === "short") {
+      const send = env.transport.send;
+      env.transport.send = async (op, s) => {
+        await send(op, s);
+        c.balanceWei = 0n; // the first try's race spent the rest elsewhere
+        c.depositWei = 0n;
+      };
+    }
+    if (how === "read") {
+      const read = env.readState;
+      let n = 0;
+      env.readState = async (a) => (++n <= 2 ? read(a) : Promise.reject(new Error("rpc down")));
+    }
+    let revokes = 0;
+    await assert.rejects(
+      quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+      (e: unknown) => unfinished(e) && (e as SafeOwnRemovalUnfinishedError).reason instanceof expected[how],
+      how,
+    );
+    assert.equal(race.sends(), 1, how);
+    assert.equal(revokes, 1, how);
+  }
+});
+
+test("own passkey, paying itself: an op that DIED is not tried again here - rule 11 retries a changed account only", async () => {
   const c = deployed([A2, A1]);
   c.balanceWei = 10n ** 16n;
   const world = new SelfPayWorld(c);
@@ -282,7 +324,10 @@ test("own passkey, paying itself: an op that DIED is not tried again here - rule
   env.transport = { ...t, send: async () => void sends++ } as typeof t; // taken, never mined
   env.sleep = async () => c.advance(60);
   let revokes = 0;
-  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeOpDeadError);
+  await assert.rejects(
+    quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+    (e: unknown) => unfinished(e) && (e as SafeOwnRemovalUnfinishedError).reason instanceof SafeOpDeadError,
+  );
   assert.equal(sends, 1);
   assert.equal(revokes, 1);
   assert.equal(env.asks.length, 1, "asked once: nothing was planned again");

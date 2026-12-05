@@ -6,7 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import type { ApiResponse } from "@woco/shared/types";
+import { AuthErrorCode, type ApiResponse } from "@woco/shared/types";
+import { NOT_AUTHENTICATED, safeOpApi } from "../src/lib/api/safe-op.js";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { SAFE_PAYMASTER_ADDRESS } from "@woco/shared/safe/sponsorship";
 import { SAFE_SPONSOR_REFUSALS } from "@woco/shared/safe/op-codes";
@@ -212,7 +213,7 @@ test("a consistent answer for the wrong paymaster is still refused by the accoun
 
 test("the transport passes the server's refusal on with its code; a refusal with none is read from its status", async () => {
   const { server, chain } = setup();
-  const t = serverSafeOpTransport(server);
+  const t = serverSafeOpTransport(server, { sleep: async () => {} });
   const op = { safe: chain.account, nonce: 0n, initCode: "0x", callData: "0x", validUntil: 1 } as SafeOperation;
   const cases: [ApiResponse<never>, string, string][] = [
     [{ ok: false, error: "Unlock your account first", code: "locked", status: 403 }, "locked", "Unlock your account first"],
@@ -236,7 +237,34 @@ test("the transport: a sponsor request that throws never reached the server - 'u
     throw new TypeError("fetch failed");
   };
   const op = { safe: chain.account, nonce: 0n, initCode: "0x", callData: "0x", validUntil: 1 } as SafeOperation;
-  await assert.rejects(serverSafeOpTransport(server).sponsor(op), (e: unknown) => e instanceof SafeSponsorRefusedError && e.code === "unavailable");
+  await assert.rejects(serverSafeOpTransport(server, { sleep: async () => {} }).sponsor(op), (e: unknown) => e instanceof SafeSponsorRefusedError && e.code === "unavailable");
+});
+
+test("the transport: a sponsor reply that was lost is asked for ONCE more, after a wait, before 'unavailable' (Fable 12-05)", async () => {
+  // Lost once, then answered: sponsored, no offer to pay.
+  const m = mapped({ offerSelfPay: async () => assert.fail("one lost reply became an offer to pay") });
+  const slept: number[] = [];
+  m.env.transport = serverSafeOpTransport(m.server, { sleep: async (ms) => void slept.push(ms), pollMs: 0, nowSecs: () => m.chain.sim.timestamp });
+  m.server.refuseQueue.push({ ok: false, error: "Couldn't reach WoCo" });
+  asOp(await m.prepare());
+  assert.equal(m.server.bodies.length, 2);
+  assert.deepEqual(slept, [SAFE_SPONSOR_RETRY_MS]);
+  // Lost twice: "unavailable", after exactly two asks.
+  for (const lost of [{ ok: false, error: "Couldn't reach WoCo" }, { ok: false, error: "HTTP 502", status: 502 }] as ApiResponse<never>[]) {
+    const { server, chain } = setup();
+    server.refuse = lost;
+    const op = { safe: chain.account, nonce: 0n, initCode: "0x", callData: "0x", validUntil: 1 } as SafeOperation;
+    await assert.rejects(serverSafeOpTransport(server, { sleep: async () => {} }).sponsor(op), (e: unknown) => e instanceof SafeSponsorRefusedError && e.code === "unavailable");
+    assert.equal(server.bodies.length, 2, JSON.stringify(lost));
+  }
+  // The server's own "unavailable" (it answered: WoCo cannot pay) and any coded refusal are not asked again.
+  for (const coded of [REFUSAL("unavailable", 503), REFUSAL("locked", 403), REFUSAL("SESSION_INVALID", 403)]) {
+    const { server, chain } = setup();
+    server.refuse = coded;
+    const op = { safe: chain.account, nonce: 0n, initCode: "0x", callData: "0x", validUntil: 1 } as SafeOperation;
+    await assert.rejects(serverSafeOpTransport(server, { sleep: async () => assert.fail("waited") }).sponsor(op), SafeSponsorRefusedError);
+    assert.equal(server.bodies.length, 1, String(coded.code));
+  }
 });
 
 test("send: with no clock given, the device clock in SECONDS decides the stop rule", async () => {
@@ -328,8 +356,8 @@ test("send: the SAME signed op is sent again on 'unavailable' while it is valid,
   assert.equal(chain.sim.owners.length, 2, "it landed once");
 });
 
-test("send: 'busy', a request that never reached the server and a proxy's 5xx page are sent again too", async () => {
-  const answers: ApiResponse<never>[] = [REFUSAL("busy", 429), { ok: false, error: "Couldn't reach WoCo" }, { ok: false, error: "HTTP 502", status: 502 }];
+test("send: a request that never reached the server and a proxy's 5xx page are sent again too", async () => {
+  const answers: ApiResponse<never>[] = [{ ok: false, error: "Couldn't reach WoCo" }, { ok: false, error: "HTTP 502", status: 502 }];
   for (const a of answers) {
     const { server, chain, prepare } = setup();
     const p = asOp(await prepare());
@@ -367,6 +395,7 @@ test("send: never sent again on a refusal a repeat cannot change", async () => {
     ["stale", 409],
     ["not_payable", 403],
     ["rate_limited", 429],
+    ["busy", 429], // a sponsor answer; the send route never gives it
     ["SESSION_INVALID", 403],
   ] as const) {
     const { server, chain, prepare } = setup();
@@ -594,6 +623,27 @@ test("the prepared op says who pays and which env it was planned on", async () =
   const p = asOp(await prepare());
   assert.equal(p.payer, "sponsor");
   assert.equal(p.env, env);
+});
+
+test("no session could be made (the prompt dismissed): refused with the auth words - never 'WoCo is down', never an offer to pay (Fable 12-05)", async () => {
+  const m = mapped({
+    offerSelfPay: async () => assert.fail("offered to pay for a missing session"),
+    unlock: async () => assert.fail("unlock sheet for a missing session"),
+  });
+  const api = safeOpApi({
+    authPost: async () => {
+      throw new Error(NOT_AUTHENTICATED);
+    },
+    post: async () => assert.fail("nothing is sent"),
+    get: async () => assert.fail("nothing is read"),
+  });
+  m.env.transport = serverSafeOpTransport(api, { sleep: async () => {}, pollMs: 0 });
+  await assert.rejects(
+    m.prepare(),
+    (e: unknown) => refusedAs(e, AuthErrorCode.SESSION_INVALID) && (e as Error).message === "Your session has expired. Please sign in again to continue.",
+  );
+  assert.equal(m.signer.signs, 0);
+  assert.deepEqual(m.slept, []);
 });
 
 test("estimate is zeros: every number is the server's", async () => {

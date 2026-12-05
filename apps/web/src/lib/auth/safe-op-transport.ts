@@ -14,7 +14,7 @@ import type { ApiResponse } from "@woco/shared/types";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { SAFE_PAYMASTER_ADDRESS } from "@woco/shared/safe/sponsorship";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
-import { SafeSponsorRefusedError, type SafeGas, type SponsoredSafeOpTransport } from "./safe-account.js";
+import { SAFE_SPONSOR_RETRY_MS, SafeSponsorRefusedError, type SafeGas, type SponsoredSafeOpTransport } from "./safe-account.js";
 
 export { SafeSponsorRefusedError };
 
@@ -76,9 +76,12 @@ function refusedBy<T>(r: ApiResponse<T>): never {
 
 const NO_ANSWER: ApiResponse<never> = { ok: false, error: "Couldn't reach WoCo" };
 
-/** A send whose op may still be taken by a repeat of the same bytes: the server could not forward it, or never got it. */
+/**
+ * A send whose op may still be taken by a repeat of the same bytes: the server could not forward it,
+ * or never got it. ("busy" is a sponsor answer; the send route never gives it.)
+ */
 function sendAgain(r: ApiResponse<unknown>): boolean {
-  return r.code === "unavailable" || r.code === "busy" || unanswered(r);
+  return r.code === "unavailable" || unanswered(r);
 }
 
 export interface ServerTransportOptions {
@@ -103,9 +106,17 @@ export function serverSafeOpTransport(api: SafeOpApi, opts: ServerTransportOptio
 
     async sponsor(op: SafeOperation) {
       // Rule 2: only these five; the server builds the rest of the op itself.
-      const r = await api
-        .sponsor({ sender: op.safe, nonce: op.nonce.toString(), initCode: op.initCode, callData: op.callData, validUntil: op.validUntil })
-        .catch((): ApiResponse<SafeSponsorAnswer> => NO_ANSWER);
+      const ask = () =>
+        api
+          .sponsor({ sender: op.safe, nonce: op.nonce.toString(), initCode: op.initCode, callData: op.callData, validUntil: op.validUntil })
+          .catch((): ApiResponse<SafeSponsorAnswer> => NO_ANSWER);
+      let r = await ask();
+      // One lost reply must not become an offer to pay (Fable 12-05): asked once more first. A
+      // sponsorship that was made is answered again within the server's repeat window, uncounted.
+      if (!r.ok && unanswered(r)) {
+        await sleep(SAFE_SPONSOR_RETRY_MS);
+        r = await ask();
+      }
       if (!r.ok || !r.data) refusedBy(r);
       const d = r.data!;
       const gas = gasFrom(d.gas);

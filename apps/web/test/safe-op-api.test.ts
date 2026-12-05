@@ -7,10 +7,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { ApiResponse } from "@woco/shared/types";
+import { AuthErrorCode, type ApiResponse } from "@woco/shared/types";
 import { SAFE_REFRESH_REFUSALS } from "@woco/shared/safe/op-codes";
 import { get } from "../src/lib/api/http.js";
-import { liveSafeOpIo, REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
+import { liveSafeOpIo, NOT_AUTHENTICATED, REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
 
 const HASH = `0x${"ab".repeat(32)}`;
 const A = `0x${"11".repeat(20)}`;
@@ -79,6 +79,26 @@ test("a request that never reached the server is an envelope with no code and no
     assert.equal(r.status, undefined);
     assert.ok(r.error && !r.error.includes("fetch failed"), "a fixed message");
   }
+});
+
+test("no session could be made: SESSION_INVALID 403 with client.ts's words, never a code-less 'unreached' (Fable 12-05)", async () => {
+  const x = io(() => {
+    throw new Error(NOT_AUTHENTICATED);
+  });
+  const r = await safeOpApi(x).sponsor({});
+  assert.deepEqual(r, { ok: false, error: "Your session has expired. Please sign in again to continue.", code: AuthErrorCode.SESSION_INVALID, status: 403 });
+  assert.equal(await safeRefresh(x, 10), "refused", "a refresh does not keep asking");
+  // Any other throw is still a request that never reached the server.
+  const net = await safeOpApi(io(() => Promise.reject(new TypeError("Failed to fetch")))).sponsor({});
+  assert.equal(net.code, undefined);
+  assert.equal(net.status, undefined);
+});
+
+test("client.ts still throws exactly NOT_AUTHENTICATED when no session can be made (the text the envelope keys on)", () => {
+  const src = readFileSync(new URL("../src/lib/api/client.ts", import.meta.url), "utf8");
+  assert.match(src, /if \(!signed\) throw new Error\("Not authenticated"\);/);
+  assert.match(src, /e\.message === "Not authenticated"/);
+  assert.equal(NOT_AUTHENTICATED, "Not authenticated");
 });
 
 test("a refusal is passed on as the server gave it", async () => {

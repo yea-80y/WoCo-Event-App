@@ -17,7 +17,7 @@ import {
   prepareSafeOp,
   readAccount,
   SafeAccountChangedError,
-  SafeOpDeadError,
+  SafeOpUnknownError,
   type SafeAccountEnv,
   type SafeOpResult,
   type SafeOwnerSigner,
@@ -103,11 +103,13 @@ export const OWN_REMOVAL_UNFINISHED_MESSAGE =
   "This passkey can no longer sign in, but your account still lists it. Finish removing it from another passkey.";
 
 /**
- * Own-passkey removal stopped after the record was revoked, with WoCo paying: a second try would
- * need a sponsorship, and the session that asks for one went with the record (owner 12-04).
+ * Own-passkey removal stopped after the record was revoked (owner 12-04). This device cannot try
+ * again: its session went with the record, and a sponsorship needs one. `reason` is what stopped it
+ * (a changed account, a dead op, the person declining to pay, a read that failed, ...); every one of
+ * those otherwise says "nothing was changed - try again", which is untrue here (Fable 12-05).
  */
 export class SafeOwnRemovalUnfinishedError extends Error {
-  constructor(readonly reason: Error) {
+  constructor(readonly reason: unknown) {
     super(OWN_REMOVAL_UNFINISHED_MESSAGE);
     this.name = "SafeOwnRemovalUnfinishedError";
   }
@@ -119,9 +121,10 @@ export class SafeOwnRemovalUnfinishedError extends Error {
  * the op is sent. The one flow that may re-read and try once more (rule 11): it carries no ring.
  * Run again after it landed (a tab that closed), it finds the key gone: null, nothing sent.
  *
- * After the revoke (owner 12-04) nothing may need a session: an op WoCo paid for that did not apply
- * stops with {@link SafeOwnRemovalUnfinishedError}; one the account paid for is tried once more on
- * the same env (self-paid, no sponsor). An UNKNOWN outcome is passed on as it is: it may still land.
+ * After the revoke (owner 12-04) nothing may need a session: a changed account the account paid for is
+ * planned once more on the same env (self-paid, no sponsor); every other stop, either payer, is a
+ * {@link SafeOwnRemovalUnfinishedError}. An UNKNOWN outcome is passed on as it is: it may still land,
+ * and a later run that finds the key gone needs no session.
  */
 export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => Promise<void>): Promise<SafeOpResult | null> {
   const { env, account, signer } = await open(h);
@@ -134,12 +137,16 @@ export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => P
   try {
     return await prepared.send();
   } catch (e) {
-    if (!(e instanceof SafeAccountChangedError) && !(e instanceof SafeOpDeadError)) throw e;
-    if (prepared.payer !== "account") throw new SafeOwnRemovalUnfinishedError(e);
-    // Rule 11 retries a changed account only; a dead self-paid op is the person's to try again.
-    if (!(e instanceof SafeAccountChangedError)) throw e;
+    if (e instanceof SafeOpUnknownError) throw e;
+    // Rule 11 retries a changed account only, and only where no session is needed.
+    if (prepared.payer !== "account" || !(e instanceof SafeAccountChangedError)) throw new SafeOwnRemovalUnfinishedError(e);
+  }
+  try {
     const again = await prepareSafeOp(prepared.env, account, signer, intent);
-    return again.kind === "noop" ? null : again.send();
+    return again.kind === "noop" ? null : await again.send();
+  } catch (e) {
+    if (e instanceof SafeOpUnknownError) throw e;
+    throw new SafeOwnRemovalUnfinishedError(e);
   }
 }
 
