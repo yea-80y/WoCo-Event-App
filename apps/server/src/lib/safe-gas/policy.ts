@@ -784,8 +784,9 @@ export class SafeSponsorPolicy {
     // Rule 25: a repeat gets the forward's outcome with no upstream call - except after a failure
     // that may never have reached the bundler, which a repeat forwards again, three forwards in
     // all (finding 6, Fable 12-03). A re-forward of an op that did arrive is answered by the
-    // bundler itself ("known" = still waiting, read as accepted; AA25 once it landed = "stale"), never paid twice: one nonce. The
-    // third failure stays in `sent`, so later repeats get it with no upstream call.
+    // bundler itself ("known" while it waits, read as accepted; AA25 once it landed, "stale"),
+    // never paid twice: one nonce. The third failure stays in `sent`, so later repeats get it
+    // with no upstream call.
     if (!rec!.sent) {
       const r = rec!;
       const signature = (b.signature as string).toLowerCase();
