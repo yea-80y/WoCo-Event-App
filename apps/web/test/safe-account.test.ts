@@ -32,6 +32,7 @@ import {
   safeRingMembers,
   safeSignerFor,
   signAsHolder,
+  tabSafeDeviceMarks,
   type PreparedSafeOp,
   type SafeOwnerSigner,
 } from "../src/lib/auth/safe-account.js";
@@ -350,6 +351,80 @@ test("outcome rule (rule 8): a send that failed but landed is found by its nonce
     m.sim.timestamp = mq.op.validUntil + SAFE_EXPIRY_MARGIN_SECS;
   };
   await assert.rejects(quiet(() => mq.send()), SafeOpUnknownError);
+});
+
+test("a failed send: the receipt is still asked for, with the env's wait, before the nonce is polled (5a sign-off Q6)", async () => {
+  // The op arrived and landed, but the answer to the send was lost.
+  const c = chainWith();
+  c.sendThrows = true;
+  const env = c.env({ receiptTimeoutMs: 12_345 });
+  const asked: number[] = [];
+  const t = env.transport;
+  env.transport = { ...t, receipt: (h, ms, since) => (asked.push(ms), t.receipt(h, ms, since)) };
+  let reads = 0;
+  const read = env.readState;
+  env.readState = (a) => (reads++, read(a));
+  const p = await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  const r = await quiet(() => p.send());
+  assert.deepEqual(asked, [12_345], "once, with the env's wait");
+  assert.equal(reads, 2, "the plan read and the read-back: the nonce was never polled");
+  assert.equal(r.block, c.receipts.get(p.userOpHash)!.block, "the block is the receipt's");
+  assert.ok(r.state.owners.includes(S2.address));
+});
+
+test("a receipt read that throws is no receipt: the nonce decides", async () => {
+  const c = chainWith();
+  const env = c.env();
+  env.transport = {
+    ...env.transport,
+    receipt: async () => {
+      throw new Error("indexer down");
+    },
+  };
+  const p = await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  const r = await quiet(() => p.send());
+  assert.ok(r.state.owners.includes(S2.address));
+});
+
+test("the transport is read once per op: estimate, sponsor, the checks, send and receipt all use that one (4c note d)", async () => {
+  const c = chainWith();
+  const env = c.env();
+  const t = env.transport;
+  const other = { ...t, sponsor: async () => assert.fail("a second transport was read"), send: async () => assert.fail("a second transport was read") };
+  let reads = 0;
+  Object.defineProperty(env, "transport", {
+    get: () => (reads++ === 0 ? t : other),
+    configurable: true,
+  });
+  const p = await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+  await p.send();
+  assert.equal(reads, 1);
+  assert.equal(p.payer, "sponsor");
+});
+
+test("tab marks: one per tab, so a browser that refuses storage keeps its floor across envs (Phase 3 delta)", () => {
+  const g = globalThis as unknown as { localStorage?: unknown };
+  const had = g.localStorage;
+  g.localStorage = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("denied");
+    },
+  };
+  try {
+    const A = "0x00000000000000000000000000000000000000ab";
+    assert.equal(tabSafeDeviceMarks(), tabSafeDeviceMarks());
+    tabSafeDeviceMarks().raiseFloor(A, 77);
+    tabSafeDeviceMarks().markDeployed(A);
+    assert.equal(tabSafeDeviceMarks().floor(A), 77);
+    assert.equal(tabSafeDeviceMarks().seenDeployed(A), true);
+    assert.notEqual(liveSafeDeviceMarks(), liveSafeDeviceMarks(), "the plain constructor still makes a fresh one (tests)");
+    assert.equal(liveSafeDeviceMarks().floor(A), null, "a fresh instance has no memory when storage is refused");
+  } finally {
+    g.localStorage = had;
+  }
 });
 
 test("outcome rule: when no read answers, the op is UNKNOWN, never failed", async () => {

@@ -9,20 +9,37 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LAST_OWNER_MESSAGE } from "@woco/shared/safe/calls";
-import { appOwnerAddress, appOwnerSigner, SafeAccountChangedError, SafeOpDeadError, SafeOpRefusedError, SafeOpUnknownError, type SafeAccountEnv } from "../src/lib/auth/safe-account.js";
+import {
+  appOwnerAddress,
+  appOwnerSigner,
+  SAFE_SPONSOR_ATTEMPTS,
+  SafeAccountChangedError,
+  SafeOpCancelledError,
+  SafeOpDeadError,
+  SafeOpRefusedError,
+  SafeOpShortOfFundsError,
+  SafeOpUnknownError,
+  SafeReadError,
+  SafeSponsorRefusedError,
+  type SafeAccountEnv,
+  type SponsoredSafeOpTransport,
+} from "../src/lib/auth/safe-account.js";
 import {
   addCoOwnerWithRecord,
   moveOrganiserKey,
+  OWN_REMOVAL_UNFINISHED_MESSAGE,
   refreshUntilSeen,
   removeCoOwners,
   removeCoOwnersWithRing,
   removeOwnPasskey,
+  SafeOwnRemovalUnfinishedError,
   safeUpgradeLanded,
   swapToPasskey,
   type SafeCoOwnerHost,
   type SafeRefreshAnswer,
 } from "../src/lib/auth/safe-co-owner-flows.js";
 import { FakeSafeChain, PINS, TEST_LEDGER } from "./fake-safe-chain.js";
+import { SelfPayWorld } from "./fake-selfpay-world.js";
 
 const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
@@ -153,7 +170,7 @@ test("never the last passkey; keys not on the list are ignored", async () => {
   assert.deepEqual(r?.state.owners, [A1]);
 });
 
-test("own passkey (rule 15): sponsor and sign, THEN revoke the record, THEN send; one retry on a changed account (rule 11)", async () => {
+test("own passkey (rule 15): sponsor and sign, THEN revoke the record, THEN send", async () => {
   const c = deployed([A2, A1]);
   const order: string[] = [];
   const t = c.transport();
@@ -162,32 +179,85 @@ test("own passkey (rule 15): sponsor and sign, THEN revoke the record, THEN send
   const r = await removeOwnPasskey(host(c, K1, env), async () => void order.push("revoke"));
   assert.deepEqual(order, ["sponsor", "revoke", "send"]);
   assert.deepEqual(r?.state.owners, [A2]);
-
-  // Another device adds a key outside the EntryPoint between our read and our send: A1's prev moves.
-  const raced = deployed([A2, A1]);
-  raced.autoMine = false;
-  let revokes = 0;
-  let sends = 0;
-  const rt = raced.transport();
-  const renv = raced.env();
-  renv.transport = {
-    ...rt,
-    send: async (op, s) => {
-      sends++;
-      if (sends === 1) raced.sim.owners.splice(1, 0, A3); // [A2, A3, A1]: A1's prev is A3 now
-      await rt.send(op, s);
-      raced.mine();
-    },
-  };
-  const out = await quiet(() => removeOwnPasskey(host(raced, K1, renv), async () => void revokes++));
-  assert.equal(sends, 2, "re-read and tried once more");
-  assert.equal(revokes, 1, "the record is revoked once");
-  assert.deepEqual(out?.state.owners, [A2, A3]);
 });
 
-test("own passkey: the retry is ONE - an account another device keeps changing throws on the second try", async () => {
+/** Another device adds a key outside the EntryPoint between our read and our FIRST send: A1's prev moves. */
+function racedOnFirstSend(c: FakeSafeChain, env: SafeAccountEnv): { sends: () => number } {
+  c.autoMine = false;
+  let sends = 0;
+  const t = env.transport;
+  env.transport = {
+    ...t,
+    send: async (op, s) => {
+      sends++;
+      if (sends === 1) c.sim.owners.splice(1, 0, A3); // [A2, A3, A1]: A1's prev is A3 now
+      await t.send(op, s);
+      c.mine();
+    },
+  } as typeof t;
+  return { sends: () => sends };
+}
+
+test("own passkey, WoCo paying: after the revoke a changed account STOPS - no second sponsor, which needs the revoked session (owner 12-04)", async () => {
   const c = deployed([A2, A1]);
   const env = c.env();
+  let sponsors = 0;
+  const t0 = env.transport as SponsoredSafeOpTransport;
+  env.transport = { ...t0, sponsor: async (op) => (sponsors++, t0.sponsor(op)) };
+  const race = racedOnFirstSend(c, env);
+  let revokes = 0;
+  await assert.rejects(
+    quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+    (e: unknown) => e instanceof SafeOwnRemovalUnfinishedError && e.message === OWN_REMOVAL_UNFINISHED_MESSAGE,
+  );
+  assert.equal(sponsors, 1, "never sponsored again after the revoke");
+  assert.equal(race.sends(), 1);
+  assert.equal(revokes, 1);
+  assert.ok(c.sim.owners.includes(A1), "still an owner: another passkey finishes it");
+});
+
+test("own passkey, WoCo paying: after the revoke an op that died STOPS the same way", async () => {
+  const c = deployed([A2, A1]);
+  c.dropOnSend = true;
+  const env = c.env();
+  env.sleep = async () => c.advance(60);
+  let revokes = 0;
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeOwnRemovalUnfinishedError);
+  assert.equal(revokes, 1);
+  assert.equal(c.log.filter((x) => x.kind === "sponsor").length, 1);
+});
+
+test("own passkey, WoCo paying: an UNKNOWN outcome after the revoke is passed on (it may still land), never 'finish elsewhere'", async () => {
+  const c = deployed([A2, A1]);
+  c.dropOnSend = true;
+  const env = c.env({ outcomeMaxWaitMs: 8_000 });
+  // Planned on a working read, then the chain is lost for the outcome.
+  const read = env.readState;
+  let n = 0;
+  env.readState = async (a) => (n++ === 0 ? read(a) : Promise.reject(new Error("rpc down")));
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => {})), SafeOpUnknownError);
+});
+
+test("own passkey, paying itself: after the revoke a changed account is read again and tried ONCE more, with no sponsor (no session)", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const env = world.env();
+  const race = racedOnFirstSend(c, env);
+  let revokes = 0;
+  const out = await quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++));
+  assert.equal(race.sends(), 2, "re-read and tried once more");
+  assert.equal(revokes, 1, "the record is revoked once");
+  assert.deepEqual(out?.state.owners, [A2, A3]);
+  assert.equal(c.log.filter((x) => x.kind === "sponsor").length, 0);
+  assert.equal(env.asks.length, 2, "each try asks what it costs");
+});
+
+test("own passkey, paying itself: the retry is ONE - an account another device keeps changing throws on the second try", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const env = world.env();
   const t = env.transport;
   let sends = 0;
   env.transport = {
@@ -197,11 +267,135 @@ test("own passkey: the retry is ONE - an account another device keeps changing t
       c.sim.nonce++; // another device's op takes the nonce first
       return t.send(op, s);
     },
+  } as typeof t;
+  let revokes = 0;
+  await assert.rejects(
+    quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+    (e: unknown) => unfinished(e) && (e as SafeOwnRemovalUnfinishedError).reason instanceof SafeAccountChangedError,
+  );
+  assert.equal(sends, 2);
+  assert.equal(revokes, 1, "the record goes once");
+  assert.ok(c.sim.owners.includes(A1));
+});
+
+/** The after-the-revoke stop: its own words, never "nothing was changed". */
+const unfinished = (e: unknown) => e instanceof SafeOwnRemovalUnfinishedError && e.message === OWN_REMOVAL_UNFINISHED_MESSAGE;
+
+test("own passkey, paying itself: after the revoke, a declined second ask, short funds or a failed read is 'finish it elsewhere' too (Fable 12-05)", async () => {
+  const expected = { declined: SafeOpCancelledError, short: SafeOpShortOfFundsError, read: SafeReadError } as const;
+  for (const how of ["declined", "short", "read"] as const) {
+    const c = deployed([A2, A1]);
+    c.balanceWei = 10n ** 16n;
+    const world = new SelfPayWorld(c);
+    let asked = 0;
+    const env = world.env({}, async () => ++asked === 1 || how !== "declined");
+    const race = racedOnFirstSend(c, env);
+    if (how === "short") {
+      const send = env.transport.send;
+      env.transport.send = async (op, s) => {
+        await send(op, s);
+        c.balanceWei = 0n; // the first try's race spent the rest elsewhere
+        c.depositWei = 0n;
+      };
+    }
+    if (how === "read") {
+      const read = env.readState;
+      let n = 0;
+      env.readState = async (a) => (++n <= 2 ? read(a) : Promise.reject(new Error("rpc down")));
+    }
+    let revokes = 0;
+    await assert.rejects(
+      quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+      (e: unknown) => unfinished(e) && (e as SafeOwnRemovalUnfinishedError).reason instanceof expected[how],
+      how,
+    );
+    assert.equal(race.sends(), 1, how);
+    assert.equal(revokes, 1, how);
+  }
+});
+
+test("own passkey, paying itself: the second try's UNKNOWN is passed on as it is - it may still land", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const env = world.env({ outcomeMaxWaitMs: 8_000 });
+  racedOnFirstSend(c, env);
+  const t = env.transport;
+  let n = 0;
+  env.transport = { ...t, send: async (op, s) => (++n === 1 ? t.send(op, s) : undefined) } as typeof t; // the second is taken, never mined
+  const read = env.readState;
+  env.readState = async (a) => (n >= 2 ? Promise.reject(new Error("rpc down")) : read(a)); // and the chain is lost for its outcome
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => {})), (e: unknown) => e instanceof SafeOpUnknownError);
+  assert.equal(n, 2);
+});
+
+test("own passkey, paying itself: an op that DIED is not tried again here - rule 11 retries a changed account only", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const env = world.env();
+  const t = env.transport;
+  let sends = 0;
+  env.transport = { ...t, send: async () => void sends++ } as typeof t; // taken, never mined
+  env.sleep = async () => c.advance(60);
+  let revokes = 0;
+  await assert.rejects(
+    quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)),
+    (e: unknown) => unfinished(e) && (e as SafeOwnRemovalUnfinishedError).reason instanceof SafeOpDeadError,
+  );
+  assert.equal(sends, 1);
+  assert.equal(revokes, 1);
+  assert.equal(env.asks.length, 1, "asked once: nothing was planned again");
+});
+
+test("own passkey: a changed account BEFORE the revoke is not planned again - the sponsor's 'stale' tries are the bound", async () => {
+  const c = deployed([A2, A1]);
+  const env = c.env();
+  let sponsors = 0;
+  env.transport = {
+    ...(env.transport as SponsoredSafeOpTransport),
+    sponsor: async () => {
+      sponsors++;
+      throw new SafeSponsorRefusedError("the account moved on", "stale");
+    },
   };
   let revokes = 0;
   await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeAccountChangedError);
-  assert.equal(sends, 2);
-  assert.equal(revokes, 1, "the record goes once");
+  assert.equal(sponsors, SAFE_SPONSOR_ATTEMPTS, "never past what the server signs for one op");
+  assert.equal(revokes, 0, "nothing revoked: the session is still there to try again with");
+});
+
+test("own passkey: WoCo would not pay, the person paid - the retry after the revoke pays too, never asks WoCo again", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const selfEnv = world.env();
+  const race = racedOnFirstSend(c, selfEnv);
+  const env = c.env();
+  let sponsors = 0;
+  env.transport = {
+    ...(env.transport as SponsoredSafeOpTransport),
+    sponsor: async () => {
+      sponsors++;
+      throw new SafeSponsorRefusedError("gas sponsorship is not switched on", "unavailable");
+    },
+  };
+  env.sponsorHooks = { offerSelfPay: async () => selfEnv };
+  const out = await quiet(() => removeOwnPasskey(host(c, K1, env), async () => {}));
+  assert.equal(sponsors, 1, "WoCo was asked once, before the revoke");
+  assert.equal(race.sends(), 2);
+  assert.deepEqual(out?.state.owners, [A2, A3]);
+});
+
+test("own passkey: a revoke that fails stops before anything is sent", async () => {
+  const c = deployed([A2, A1]);
+  await assert.rejects(
+    removeOwnPasskey(host(c), async () => {
+      throw new Error("revoke refused");
+    }),
+    /revoke refused/,
+  );
+  assert.equal(c.log.filter((x) => x.kind === "send").length, 0);
   assert.ok(c.sim.owners.includes(A1));
 });
 
@@ -303,6 +497,22 @@ test("refresh after a change (rule 14): retried through 'behind', errors and thr
   assert.equal(await refreshUntilSeen(async () => "behind", 100, [A2], { attempts: 3, sleep: async () => {} }), false);
 });
 
+test("refresh: a refusal a retry cannot fix ends the wait at once - never 'seen'", async () => {
+  let asked = 0;
+  let slept = 0;
+  const ok = await refreshUntilSeen(
+    async () => (asked++, "refused"),
+    100,
+    [A2],
+    {
+      sleep: async () => void slept++,
+    },
+  );
+  assert.equal(ok, false);
+  assert.equal(asked, 1);
+  assert.equal(slept, 0);
+});
+
 test("upgrade (rule 12): the email key swaps for the passkey; landed is EXACT; refreshed under the passkey's session first", async () => {
   const email = new FakeSafeChain(A1); // undeployed: the swap deploys it with the email key first
   const refreshed: number[] = [];
@@ -334,6 +544,18 @@ test("upgrade (rule 12): the email key swaps for the passkey; landed is EXACT; r
   }, { sleep: async () => {} });
   assert.equal(answers.length, 2);
   assert.equal(r2.refreshed, true);
+  assert.deepEqual(r.shapeIssues, [], "WoCo's own shape");
+  assert.deepEqual(again.shapeIssues, []);
+});
+
+test("upgrade: the shape is reported with the result - a resumed [passkey] account with a foreign module is NOT clean (Phase 3 delta)", async () => {
+  const c = deployed([A2]);
+  c.sim.modules.push("0x00000000000000000000000000000000000beef1");
+  let refreshes = 0;
+  const r = await swapToPasskey(c.env(), { parent: c.account, emailKey: A1, passkey: A2 }, appOwnerSigner(K1, c.account, PINS, () => c.sim.timestamp), async () => (refreshes++, { block: c.sim.block, owners: [A2] }));
+  assert.equal(c.sim.nonce, 0n, "already [passkey]: no op");
+  assert.ok(r.shapeIssues.includes("modules"), "the caller must not call this upgrade landed");
+  assert.equal(refreshes, 1);
 });
 
 test("upgrade: a third owner is not landed, and the swap refuses from anything but [emailKey]", async () => {
