@@ -400,10 +400,16 @@
       const deployment = await (await import("../../keyring/organiser-event-scan.js")).ownLedger2Deployment();
       void readTickets(data, view.target, s.onChainEventId, deployment).catch((e) => console.warn("[seats] ticket seats unread:", e));
     } catch (e) {
-      movePhase = {
-        phase: "failed",
-        text: sent ? "Moved. This screen couldn't be updated - reload the page to see it." : shownMessage(e, "Couldn't change the seat just now. Nothing was moved."),
-      };
+      if (sent) {
+        // The ledger took it: close the panel so its button cannot sign the move again (a second
+        // swap puts the tickets back), and keep a "Moved." already shown.
+        moving = null;
+        moveTarget = null;
+        picks = [];
+        if (movePhase.phase !== "done") movePhase = { phase: "done", text: "Moved. This screen couldn't be updated - reload the page to see it." };
+      } else {
+        movePhase = { phase: "failed", text: shownMessage(e, "Couldn't change the seat just now. Nothing was moved.") };
+      }
     }
   }
 

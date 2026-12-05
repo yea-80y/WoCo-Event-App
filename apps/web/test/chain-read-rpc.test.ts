@@ -46,6 +46,11 @@ test("parse: a typo that would ship refuses too", () => {
   ] as const) {
     assert.throws(() => parseChainRpcOverride(bad), why, bad);
   }
+  // No message carries the URL (it may carry a key into the build log): a colon for "=" names the entry's position.
+  for (const bad of ["8453:https://base.example/v2/SECRETKEY", "8453=https://a;script-src/SECRETKEY", "8543=https://base.example/SECRETKEY", "8453=https://u:SECRETKEY@base.example/x"]) {
+    assert.throws(() => parseChainRpcOverride(`84532=https://ok.example/, ${bad}`), (e: Error) => !e.message.includes("SECRETKEY") && !e.message.includes("base.example"), bad);
+  }
+  assert.throws(() => parseChainRpcOverride("84532=https://ok.example/,8453:https://x.example/k"), /entry 2 does not start with a chain id/);
   // A port and an upper-case host are fine (the host reads lower-case).
   assert.deepEqual(parseChainRpcOverride("8453=https://Base.Example:8443/v2/k"), new Map([[8453, "https://Base.Example:8443/v2/k"]]));
   assert.deepEqual(chainRpcOverrideOrigins("8453=https://Base.Example:8443/v2/k"), ["https://base.example:8443"]);

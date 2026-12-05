@@ -627,7 +627,7 @@ async function _requireCurrentKeys(opts: { prompt?: boolean } = {}): Promise<voi
   if (_kind !== "passkey") return;
   if (_chainLoad) await _chainLoad;
   if (_keysVerdict === "behind" && opts.prompt) await (await _keys()).catchUp(_keysHost());
-  // Shown as written: each sentence tells the person what to do, and a retry never helps.
+  // Shown as written: each sentence tells the person what to do, which a generic fallback would hide.
   if (_keysVerdict !== "ok") throw new ShownError((await _keys()).keysVerdictMessage(_keysVerdict));
 }
 

@@ -38,11 +38,12 @@ const MULTICALL3 = "ca11bde05977b3631167028862be2a173976ca11";
  */
 function chain(state: {
   block: bigint; taken: Set<number>; nonces?: Map<number, bigint>; seated?: boolean; manifestRef?: string;
-  remaining?: bigint; missing?: boolean; status?: number; seen?: string[][]; chainId?: number;
+  remaining?: bigint; missing?: boolean; status?: number; seen?: string[][]; chainId?: number; garbage?: boolean;
 }) {
   const arbitrum = (state.chainId ?? 42161) === 42161;
   return (data: string): string | number => {
     if (state.status) return state.status;
+    if (state.garbage) return "0x1234";
     const b = Buffer.from(data.slice(10), "hex");
     const u = (at: number) => Number(b.readBigUInt64BE(at + 24));
     const n = u(u(0));
@@ -257,6 +258,18 @@ test("after a fallback the next batches start from the endpoint that answered; e
   await slow.map.refresh(true);
   assert.equal(slow.map.snapshot().chain, null);
   assert.equal(slow.map.snapshot().slowedDown, true);
+});
+
+test("an endpoint that answers with something that does not decode: final for the batch, never asked of the next", async () => {
+  const fetched: string[] = [];
+  const st = { block: 10n, taken: new Set([5]) };
+  const r = await loadSeatMap(series, deps(chain({ ...st, garbage: true }), {
+    fetched, rpcUrls: ["https://rpc", "https://rpc-b"], endpoints: { "https://rpc-b": chain(st) },
+  }));
+  assert.ok(r.ok);
+  await r.map.refresh(true);
+  assert.equal(r.map.snapshot().chain, null, "nothing read");
+  assert.ok(rpcCalls(fetched).length > 0 && !rpcCalls(fetched).includes("https://rpc-b"));
 });
 
 test("no endpoint at all: refused before anything is fetched", async () => {

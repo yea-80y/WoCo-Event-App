@@ -10,8 +10,9 @@
  * `8453=https://base.example/v2/<key>`. The chain must be one the public table knows.
  *
  * The URL ships in every bundle that reads a chain: the app, AND the websites and event pages
- * that run on organisers' own domains. A key limited to our origins is refused there (the
- * loaders fall through to the public endpoints), and an origin limit only stops other
+ * that run on organisers' own domains. A key limited to our origins is refused there: the
+ * seat map falls through to the public endpoints, but name reads and the dashboard's order
+ * reads take the first endpoint only, so they fail off our origins. An origin limit only stops other
  * websites: anyone can copy the key and send our `Origin` from a script. Cap its spend and
  * its methods at the provider. A key cannot be taken back out of a published site.
  */
@@ -21,11 +22,12 @@ export const CHAIN_RPC_ENV_VAR = "VITE_CHAIN_RPC";
 
 export function parseChainRpcOverride(raw: string | undefined): Map<number, string> {
   const out = new Map<number, string>();
-  for (const entry of (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+  // Errors never print the entry: its URL may carry a key, and Vite prints the message.
+  for (const [i, entry] of (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean).entries()) {
     const eq = entry.indexOf("=");
     const id = eq > 0 ? entry.slice(0, eq).trim() : "";
     const url = eq > 0 ? entry.slice(eq + 1).trim() : "";
-    if (!/^[1-9][0-9]*$/.test(id)) throw new Error(`${CHAIN_RPC_ENV_VAR}: "${entry}" does not start with a chain id and "="`);
+    if (!/^[1-9][0-9]*$/.test(id)) throw new Error(`${CHAIN_RPC_ENV_VAR}: entry ${i + 1} does not start with a chain id and "="`);
     const chainId = Number(id);
     if (chainName(chainId) === null) throw new Error(`${CHAIN_RPC_ENV_VAR}: chain ${chainId} is not one this build reads`);
     let parsed: URL;

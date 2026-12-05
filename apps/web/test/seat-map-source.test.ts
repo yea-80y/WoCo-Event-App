@@ -48,7 +48,9 @@ test("the thumbnail never leaves a rejection behind", () => {
 test("the seat screens show copy, never a raw error, and read the ledger's own chain", () => {
   const s = SRC("../src/lib/creator/seating/SeatsPanel.svelte");
   assert.match(s, /problem = shownMessage\(e, "Your seats couldn't be loaded just now\."\);/);
-  assert.match(s, /text: sent \? "Moved\. This screen couldn't be updated - reload the page to see it\." : shownMessage\(e, "Couldn't change the seat just now\. Nothing was moved\."\),/);
+  // After the ledger took the move: the panel closes (its button would sign the move again) and a
+  // "Moved." already shown stays; before it: the screen's own copy or the fallback.
+  assert.match(s, /\} catch \(e\) \{\s*if \(sent\) \{[^}]*?moving = null;\s*moveTarget = null;\s*picks = \[\];\s*if \(movePhase\.phase !== "done"\) movePhase = \{ phase: "done", text: "Moved\. This screen couldn't be updated - reload the page to see it\." \};\s*\} else \{\s*movePhase = \{ phase: "failed", text: shownMessage\(e, "Couldn't change the seat just now\. Nothing was moved\."\) \};/);
   // "sent" is set once the ledger took the move, after both outcomes that did not move return.
   const run = s.slice(s.indexOf("async function runMove"), s.indexOf("function selectRow"));
   const declared = run.indexOf("let sent = false;");
