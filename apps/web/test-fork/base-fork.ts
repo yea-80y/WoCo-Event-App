@@ -308,7 +308,7 @@ function forkSend(f: Fork, extras: ForkEnvExtras): SafeOpTransport["send"] {
 }
 
 /** The op's UserOperationEvent on the fork, with its fee. */
-async function forkReceipt(f: Fork, hash: string): Promise<SafeReceipt | null> {
+export async function forkReceipt(f: Fork, hash: string): Promise<SafeReceipt | null> {
   const logs = await f.call<{ topics: Hex[]; data: Hex; blockNumber: string }[]>("eth_getLogs", [
     { address: ENTRY_POINT_V07_ADDRESS, topics: [null, hash], fromBlock: `0x${(f.startBlock + 1).toString(16)}`, toBlock: "latest" },
   ]);
