@@ -40,9 +40,9 @@ export async function safeJson<T>(resp: Response): Promise<ApiResponse<T>> {
   }
 }
 
-/** Unauthenticated GET request. */
-export async function get<T>(path: string, baseUrl?: string): Promise<ApiResponse<T>> {
-  const resp = await fetch(`${baseUrl ?? BASE}${path}`);
+/** Unauthenticated GET request. `timeoutMs`: give up (throw) after this long, body included. */
+export async function get<T>(path: string, baseUrl?: string, opts: { timeoutMs?: number } = {}): Promise<ApiResponse<T>> {
+  const resp = await fetch(`${baseUrl ?? BASE}${path}`, opts.timeoutMs !== undefined ? { signal: AbortSignal.timeout(opts.timeoutMs) } : undefined);
   return safeJson<T>(resp);
 }
 

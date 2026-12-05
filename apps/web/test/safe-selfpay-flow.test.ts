@@ -299,7 +299,8 @@ test("no hand-over once the op is near its end; every bundler holding = DEAD, no
     for (const u of [B1, B2]) world.bundler(u).send = "refuse";
     await quiet(() => assert.rejects(prepared(prepareSafeOp(world.env(), c.account, counted(c), ADD)).then((p) => p.send()), SafeOpDeadError));
     assert.equal(c.balanceWei, 10n ** 15n);
-    assert.ok(!world.rpcCalls.includes("eth_getLogs"), "no bundler took it: no receipt is looked for");
+    // A refusal and a lost answer look alike from here: the receipt is still looked for (5b2), and finds none.
+    assert.ok(world.rpcCalls.includes("eth_getLogs"), "the receipt is looked for after a failed send");
   }
 });
 

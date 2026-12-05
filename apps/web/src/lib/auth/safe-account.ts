@@ -27,7 +27,11 @@
  *
  * NO RETRIES HERE (rule 11): a change in the account throws {@link SafeAccountChangedError} and
  * the caller decides (a removal re-plans its key ring; only the ring-less own-passkey removal
- * re-reads and tries once more).
+ * re-reads and tries once more). The one exception is the SPONSOR's refusal before anything is
+ * signed (5b2): "stale", "in_flight" and "busy" read the account again and plan the same intent
+ * again - `plan` itself refuses an intent that no longer fits (a ring that moved) - a few times;
+ * "locked" and "not_payable"/"unavailable" go to the env's hooks (the unlock sheet, the offer to
+ * pay from the account's own ETH). See {@link SPONSOR_REFUSAL_ACTION}.
  */
 
 import { secp256k1 } from "@noble/curves/secp256k1.js";
@@ -67,7 +71,10 @@ import {
   SafeSponsorshipRefused,
 } from "@woco/shared/safe/sponsorship";
 import { accountPays, checkSelfPaidOp, selfPayFromBalance, SelfPayRefused } from "@woco/shared/safe/selfpay";
+import type { SafeSponsorRefusal } from "@woco/shared/safe/op-codes";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
+import { AuthErrorCode } from "@woco/shared/types";
+import { UNLOCK_RULE } from "../attendee/gate/unlock-copy.js";
 import { SELF_PAY_CANCELLED, SELF_PAY_FEES_HIGH, SELF_PAY_SLOW, selfPayShortMessage, type SelfPayAsk } from "./safe-selfpay-copy.js";
 
 // ── Rules as numbers ────────────────────────────────────────────────────────
@@ -84,6 +91,13 @@ export const SELF_PAY_ASK_MARGIN_SECS = 60;
 export { SAFE_MAX_OP_COST_WEI };
 /** Marker for "deployed, and this key is not an owner" - never an address (as the Kernel's). */
 export const NOT_ON_LIST = "not-on-list" as const;
+/**
+ * Sponsor calls for one change when the sponsor says read again or wait ("stale", "in_flight", "busy"):
+ * the server signs one op at most three times (`sponsorCallsPerOp`), so a fourth could only be refused.
+ */
+export const SAFE_SPONSOR_ATTEMPTS = 3;
+/** The wait before the next try, times the try's number: a pending op of our own lands in a block or two. */
+export const SAFE_SPONSOR_RETRY_MS = 2_000;
 
 // ── Words the person sees (spaced " - ", never an em dash) ──────────────────
 
@@ -97,6 +111,13 @@ const THRESHOLD_MESSAGE = "This account needs more than one passkey to approve a
 const SHAPE_MESSAGE = "This account has settings WoCo didn't make, so WoCo won't change who controls it. Nothing was changed.";
 const NOT_OURS_MESSAGE = "This isn't an account WoCo can change. Nothing was changed.";
 const REFUSED_MESSAGE = "WoCo can't make that change. Nothing was changed.";
+export const SPONSOR_LOCKED_MESSAGE = `WoCo pays for changes to your account ${UNLOCK_RULE}. Nothing was changed.`;
+export const SPONSOR_NOT_PAYABLE_MESSAGE = "WoCo can't pay for this change. Nothing was changed.";
+export const SPONSOR_UNAVAILABLE_MESSAGE = "WoCo can't pay for this change right now - nothing was changed. Try again later.";
+export const SPONSOR_IN_FLIGHT_MESSAGE = "Another change to your account is still being prepared - wait a moment, then try again. Nothing was changed.";
+export const SPONSOR_BUSY_MESSAGE = "WoCo is busy right now - try again in a minute. Nothing was changed.";
+export const SPONSOR_RATE_LIMITED_MESSAGE = "Too many changes in a short time - wait a few minutes, then try again. Nothing was changed.";
+export const SPONSOR_REFUSED_MESSAGE = "WoCo couldn't prepare this change - nothing was changed. Try again.";
 
 /** A call the shared builders refuse, as the one error type the pipeline throws for "never signed". */
 function refusedCall(e: unknown): never {
@@ -167,6 +188,66 @@ export class SafeReadError extends Error {
     this.name = "SafeReadError";
   }
 }
+
+/**
+ * The server would not prepare, relay or look up the op. `code` is the server's (`SafeSponsorRefusal`,
+ * or an auth code), or the client's own ("bad_answer", "hash_mismatch", "refused"). Thrown by a
+ * sponsored transport; `prepareSafeOp` maps it before it reaches a flow.
+ */
+export class SafeSponsorRefusedError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+    this.name = "SafeSponsorRefusedError";
+  }
+}
+/** "locked": WoCo pays once the account is unlocked, and the unlock sheet did not unlock it. Nothing was signed. */
+export class SafeOpLockedError extends SafeOpRefusedError {
+  constructor() {
+    super(SPONSOR_LOCKED_MESSAGE, "locked");
+    this.name = "SafeOpLockedError";
+  }
+}
+/** WoCo would not pay ("not_payable") or could not ("unavailable"), and nobody chose to pay instead. Nothing was signed. */
+export class SafeSponsorUnavailableError extends SafeOpRefusedError {
+  constructor(readonly why: SelfPayOfferReason) {
+    super(why === "not_payable" ? SPONSOR_NOT_PAYABLE_MESSAGE : SPONSOR_UNAVAILABLE_MESSAGE, why);
+    this.name = "SafeSponsorUnavailableError";
+  }
+}
+
+/** What the person can do about a sponsor's refusal. */
+export type SponsorRefusalAction = "retry" | "unlock" | "self_pay" | "wait" | "refused";
+/** Why WoCo is not paying, as the offer to pay from the account's own ETH is told. */
+export type SelfPayOfferReason = "not_payable" | "unavailable";
+
+/**
+ * Every code of the shared union (`@woco/shared/safe/op-codes`), so a code added there does not compile
+ * here until it has an action. "retry": read again and plan again (the server's view of the account
+ * is ahead of ours, or another of its sponsors is running). "unlock": the unlock sheet. "self_pay": the
+ * offer to pay from the account's own ETH (the server is down or will not pay). "wait": a limit.
+ */
+export const SPONSOR_REFUSAL_ACTION: Readonly<Record<SafeSponsorRefusal, SponsorRefusalAction>> = Object.freeze({
+  stale: "retry",
+  in_flight: "retry",
+  busy: "retry",
+  locked: "unlock",
+  not_payable: "self_pay",
+  unavailable: "self_pay",
+  rate_limited: "wait",
+  bad_request: "refused",
+  not_your_account: "refused",
+  unknown_op: "refused",
+});
+
+/** The action for any code; one outside the union (an auth code, the client's own) is "refused". */
+export function sponsorRefusalAction(code: string): SponsorRefusalAction {
+  return Object.prototype.hasOwnProperty.call(SPONSOR_REFUSAL_ACTION, code) ? SPONSOR_REFUSAL_ACTION[code as SafeSponsorRefusal] : "refused";
+}
+
+const AUTH_CODES: readonly string[] = Object.values(AuthErrorCode);
 
 /**
  * Whether the device record made for adding `key` can go: the op is final AND a read after it
@@ -261,6 +342,19 @@ export interface SafeDeviceMarks {
   markDeployed(account: string): void;
 }
 
+/**
+ * Where a sponsor's refusal goes (5b2), before anything is signed. Absent = the person is told why.
+ */
+export interface SafeSponsorHooks {
+  /** "locked": the unlock sheet. True once the account is unlocked: the change is planned again, once. */
+  unlock?(): Promise<boolean>;
+  /**
+   * "not_payable" / "unavailable": offer to pay from the account's own ETH. An env whose transport the
+   * account pays through (the change is planned again on it, and asks what it costs), or null.
+   */
+  offerSelfPay?(why: SelfPayOfferReason): Promise<SafeAccountEnv | null>;
+}
+
 export interface SafeAccountEnv {
   /** The one read; throws on failure ({@link SafeShapeError} for code that is not a Safe we accept). */
   readState(account: string): Promise<SafeAccountState>;
@@ -270,6 +364,8 @@ export interface SafeAccountEnv {
   paymasters: readonly string[];
   /** The funds read and the person's yes, for a self-pay transport. Refused without them. */
   selfPay?: SafeSelfPayHooks;
+  /** A sponsored transport's refusals that a person can act on. */
+  sponsorHooks?: SafeSponsorHooks;
   maxOpCostWei?: bigint;
   marks: SafeDeviceMarks;
   /** Device clock, unix seconds. */
@@ -441,9 +537,9 @@ function selfPaidCost(op: SafeOperation, cap: bigint = SAFE_MAX_OP_COST_WEI): bi
  * answer must also have its one exact shape (Phase 4 rule 21: 130 bytes, verifying mode, an
  * expiry); the fork's and the fake chain's stand-in paymasters keep the bare 52-byte form.
  */
-function checkSponsorship(env: SafeAccountEnv, op: SafeOperation): bigint {
+function checkSponsorship(env: SafeAccountEnv, payer: SafeOpTransport["payer"], op: SafeOperation): bigint {
   // An env cap can only lower the signer's: above it, the ask would come before a sure refusal.
-  if (env.transport.payer === "account") return selfPaidCost(op, env.maxOpCostWei !== undefined && env.maxOpCostWei < SAFE_MAX_OP_COST_WEI ? env.maxOpCostWei : SAFE_MAX_OP_COST_WEI);
+  if (payer === "account") return selfPaidCost(op, env.maxOpCostWei !== undefined && env.maxOpCostWei < SAFE_MAX_OP_COST_WEI ? env.maxOpCostWei : SAFE_MAX_OP_COST_WEI);
   const pad = op.paymasterAndData.toLowerCase();
   if (pad === "0x") throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "no paymaster");
   if (!/^0x[0-9a-f]*$/.test(pad) || pad.length < 2 + 52 * 2 || pad.length % 2) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "paymasterAndData is short");
@@ -504,6 +600,10 @@ export interface SafeOpResult {
 
 export interface PreparedSafeOp {
   readonly kind: "op";
+  /** Who pays: "account" also when a sponsor's refusal was answered by paying (`env` is then that env). */
+  readonly payer: SafeOpTransport["payer"];
+  /** The env the op was planned on, so a retry pays the same way (a self-paid retry needs no session). */
+  readonly env: SafeAccountEnv;
   readonly op: SafeOperation;
   /** `userOp.signature` (validity times ++ the owner signature). */
   readonly signature: string;
@@ -526,6 +626,10 @@ export interface NoopSafeOp {
  * Read, plan, check, sponsor and sign one op for `intent` (nothing is sent). The caller may do
  * one thing between this and `send()` (rule 13: the device record; rule 15: revoke the record
  * under a session-gated sponsor), within the op's minutes.
+ *
+ * A sponsor's refusal is acted on here, before anything is signed ({@link SPONSOR_REFUSAL_ACTION}):
+ * read again and plan again up to {@link SAFE_SPONSOR_ATTEMPTS} times; the unlock sheet once; the
+ * offer to pay, whose env the op is then planned on. Anything else is a {@link SafeOpRefusedError}.
  */
 export async function prepareSafeOp(
   env: SafeAccountEnv,
@@ -533,9 +637,53 @@ export async function prepareSafeOp(
   signer: SafeOwnerSigner,
   intent: SafeIntent,
 ): Promise<PreparedSafeOp | NoopSafeOp> {
+  let tries = 0;
+  let unlockShown = false;
+  for (;;) {
+    try {
+      return await prepareOnce(env, account, signer, intent);
+    } catch (e) {
+      if (!(e instanceof SafeSponsorRefusedError)) throw e;
+      switch (sponsorRefusalAction(e.code)) {
+        case "retry":
+          if (++tries >= SAFE_SPONSOR_ATTEMPTS) throw retriesSpent(e.code);
+          await env.sleep(SAFE_SPONSOR_RETRY_MS * tries);
+          continue;
+        case "unlock":
+          if (unlockShown || !env.sponsorHooks?.unlock) throw new SafeOpLockedError();
+          unlockShown = true;
+          if ((await env.sponsorHooks.unlock()) !== true) throw new SafeOpLockedError();
+          continue;
+        case "self_pay": {
+          const why: SelfPayOfferReason = e.code === "not_payable" ? "not_payable" : "unavailable";
+          const own = env.sponsorHooks?.offerSelfPay ? await env.sponsorHooks.offerSelfPay(why) : null;
+          if (!own) throw new SafeSponsorUnavailableError(why);
+          // Planned again on the account's own ETH: no sponsor there, so nothing to map.
+          if (own.transport.payer !== "account") throw new Error("safe op: the offer to pay must give a self-pay env");
+          return prepareOnce(own, account, signer, intent);
+        }
+        case "wait":
+          throw new SafeOpRefusedError(SPONSOR_RATE_LIMITED_MESSAGE, e.code);
+        case "refused":
+          // An auth refusal is already worded for the person (the session client acted on it).
+          throw new SafeOpRefusedError(AUTH_CODES.includes(e.code) ? e.message : SPONSOR_REFUSED_MESSAGE, e.code);
+      }
+    }
+  }
+}
+
+/** A "retry" code that kept coming: stale is the account moving on (the caller decides); the rest are waits. */
+function retriesSpent(code: string): Error {
+  if (code === "stale") return new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the server read the account ahead of this device");
+  return new SafeOpRefusedError(code === "in_flight" ? SPONSOR_IN_FLIGHT_MESSAGE : SPONSOR_BUSY_MESSAGE, code);
+}
+
+async function prepareOnce(env: SafeAccountEnv, account: string, signer: SafeOwnerSigner, intent: SafeIntent): Promise<PreparedSafeOp | NoopSafeOp> {
   const a = account.toLowerCase();
   const self = signer.address.toLowerCase();
-  if (env.transport.payer === "account" && !env.selfPay) throw new Error("safe op: a self-pay transport needs env.selfPay");
+  // Read ONCE per op (4c note d): who pays, the gas, the send and the receipt all come from this one.
+  const transport = env.transport;
+  if (transport.payer === "account" && !env.selfPay) throw new Error("safe op: a self-pay transport needs env.selfPay");
   const startedAt = env.now();
   const state = await readAccount(env, a);
   const calls = plan(state, a, self, intent, env.pins);
@@ -564,7 +712,7 @@ export async function prepareSafeOp(
     validAfter: 0,
     validUntil: validUntilFrom(state.timestamp, env.now()),
   };
-  const gas = await env.transport.estimate({ ...op });
+  const gas = await transport.estimate({ ...op });
   op = {
     ...op,
     verificationGasLimit: gasField(gas.verificationGasLimit, "verificationGasLimit"),
@@ -574,8 +722,8 @@ export async function prepareSafeOp(
     maxPriorityFeePerGas: gasField(gas.maxPriorityFeePerGas, "maxPriorityFeePerGas"),
   };
   // A self-paid op asks no sponsor: "0x" stays, and there is no second channel for gas numbers.
-  if (env.transport.payer === "sponsor") {
-    const sponsored = await env.transport.sponsor({ ...op });
+  if (transport.payer === "sponsor") {
+    const sponsored = await transport.sponsor({ ...op });
     const g = sponsored.gas ?? {};
     op = {
       ...op,
@@ -588,8 +736,8 @@ export async function prepareSafeOp(
     };
   }
   // The cost asked about is the checked op's: nothing changes the op between here and the signature.
-  const maxCostWei = checkSponsorship(env, op);
-  if (env.transport.payer === "account") await askToPay(env, a, maxCostWei, state, op, startedAt);
+  const maxCostWei = checkSponsorship(env, transport.payer, op);
+  if (transport.payer === "account") await askToPay(env, a, maxCostWei, state, op, startedAt);
 
   const raw = await signer.signSafeOp(op);
   if (recoverSafeOpSigner(op, SAFE_ACCOUNT_CHAIN_ID, raw) !== self) throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "the signature is not this key's");
@@ -599,6 +747,8 @@ export async function prepareSafeOp(
   let sent = false;
   return {
     kind: "op",
+    payer: transport.payer,
+    env,
     op: signed,
     signature,
     digest: safeOpDigest(signed, SAFE_ACCOUNT_CHAIN_ID),
@@ -609,7 +759,7 @@ export async function prepareSafeOp(
     send: async () => {
       if (sent) throw new Error("safe op: a prepared op is sent once");
       sent = true;
-      return settle(env, signed, signature, userOpHash, intent, state.block);
+      return settle(env, transport, signed, signature, userOpHash, intent, state.block);
     },
   };
 }
@@ -628,6 +778,7 @@ function receiptFor(r: SafeReceipt | null, sinceBlock: number): Outcome | null {
 /** Send, find the outcome (rule 8), read back at or above the landing block. */
 async function settle(
   env: SafeAccountEnv,
+  transport: SafeOpTransport,
   op: SafeOperation,
   signature: string,
   userOpHash: string,
@@ -635,16 +786,16 @@ async function settle(
   sinceBlock: number,
 ): Promise<SafeOpResult> {
   const a = op.safe;
-  let accepted = true;
   try {
-    await env.transport.send(op, signature);
+    await transport.send(op, signature);
   } catch (e) {
     // A refusal proves nothing about whether the op lands: the outcome rule below decides.
-    accepted = false;
     console.warn("[safe] send refused or failed:", e);
   }
-  const receipt = accepted ? receiptFor(await env.transport.receipt(userOpHash, env.receiptTimeoutMs ?? 60_000, sinceBlock), sinceBlock) : null;
-  const outcome: Outcome = receipt ?? (await awaitNonce(env, op, userOpHash, sinceBlock));
+  // The receipt is asked for whatever the send said: an op can arrive and its answer be lost (the
+  // 5a sign-off, Q6) - then the landing block comes from the receipt, not from a later nonce read.
+  const found = await transport.receipt(userOpHash, env.receiptTimeoutMs ?? 60_000, sinceBlock).catch(() => null);
+  const outcome: Outcome = receiptFor(found, sinceBlock) ?? (await awaitNonce(env, transport, op, userOpHash, sinceBlock));
   // The read-back decides what the account is now. A transport's receipt is believed only when
   // the chain shows the nonce spent at or above its block. Rule 18: a reverted op is diagnosed
   // by this read, never by its reason - a key another device already added is "done", a ring
@@ -667,7 +818,7 @@ type Outcome = { block: number; success: boolean | null; feeWei?: bigint };
  * Poll until the op is final: the nonce moved (the read-back then decides what happened), or it
  * provably never lands (throws). Unknown on timeout.
  */
-async function awaitNonce(env: SafeAccountEnv, op: SafeOperation, userOpHash: string, sinceBlock: number): Promise<Outcome> {
+async function awaitNonce(env: SafeAccountEnv, transport: SafeOpTransport, op: SafeOperation, userOpHash: string, sinceBlock: number): Promise<Outcome> {
   const poll = env.pollMs ?? 4_000;
   const rounds = Math.max(1, Math.ceil((env.outcomeMaxWaitMs ?? 15 * 60_000) / poll));
   for (let i = 0; i < rounds; i++) {
@@ -679,7 +830,7 @@ async function awaitNonce(env: SafeAccountEnv, op: SafeOperation, userOpHash: st
     }
     if (s) {
       if (s.nonce > op.nonce) {
-        const late = receiptFor(await env.transport.receipt(userOpHash, 0, sinceBlock).catch(() => null), sinceBlock);
+        const late = receiptFor(await transport.receipt(userOpHash, 0, sinceBlock).catch(() => null), sinceBlock);
         return late ?? { block: s.block, success: null };
       }
       if (op.initCode !== "0x" && s.deployed) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "deployed by someone else first", s);
@@ -800,9 +951,19 @@ function store(key: string, value: string): void {
   }
 }
 
+let tabMarks: SafeDeviceMarks | null = null;
+
+/**
+ * This tab's marks: ONE instance for every env (Phase 3 delta). The storage-refused fallback lives in
+ * the instance, so an env with its own would forget a floor another env raised.
+ */
+export function tabSafeDeviceMarks(): SafeDeviceMarks {
+  return (tabMarks ??= liveSafeDeviceMarks());
+}
+
 /**
  * The live marks: per device, never a secret, kept across sign-out (as #510's). A browser
- * refusing storage keeps both for the tab.
+ * refusing storage keeps both for the tab. The app takes {@link tabSafeDeviceMarks}.
  */
 export function liveSafeDeviceMarks(): SafeDeviceMarks {
   const floors = new Map<string, number>();
