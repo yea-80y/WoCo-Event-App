@@ -382,6 +382,11 @@ test("store: organiser actions confirm once per window; other kinds keep their o
   assert.match(STORE, /ensureContentSigner,\n[\s\S]*?ensureOrganiserUnlock,\n/);
 });
 
+test("store: a key verdict short of ok is shown as written (every seat move and sealed action reaches it)", () => {
+  const b = body(STORE, "async function _requireCurrentKeys");
+  assert.match(b, /if \(_keysVerdict !== "ok"\) throw new ShownError\(\(await _keys\(\)\)\.keysVerdictMessage\(_keysVerdict\)\);/);
+});
+
 test("store: a cancelled passkey sheet does not open a second one", () => {
   const b = body(STORE, "async function _ensurePasskeyKey");
   assert.match(b, /restorePasskeyAccount\(\{ retryDiscoverable: _offerPickerNext \}\)/);

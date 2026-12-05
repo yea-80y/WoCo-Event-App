@@ -7,8 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { SEATMAP_FRAME_CSP, FRAME_CSP, seatFrameRpcOrigin } from "../src/lib/http/security-headers.js";
-import { ACCOUNT_CHAIN_ID } from "@woco/shared/account/stack";
+import { SEATMAP_FRAME_CSP, FRAME_CSP, seatFrameRpcOrigins } from "../src/lib/http/security-headers.js";
+import { LEDGER_CHAIN_ID } from "@woco/shared/ticket/ledger2";
 import { publicCallRpcs } from "@woco/shared/chain/public-rpc";
 import { buildSeatmapPage, seatmapHostOrigin } from "../src/lib/embed/seatmap-page.js";
 
@@ -25,15 +25,15 @@ test("seat map CSP: framed by anyone, scripts from this origin only, exactly the
   assert.equal(directive(FRAME_CSP, "frame-src"), "frame-src 'self'");
 });
 
-test("seat map CSP: the ledger chain's first public endpoint, the one the frame reads", () => {
-  assert.equal(seatFrameRpcOrigin(42161), "https://arb1.arbitrum.io");
-  assert.equal(seatFrameRpcOrigin(8453), "https://mainnet.base.org");
-  assert.equal(seatFrameRpcOrigin(ACCOUNT_CHAIN_ID), new URL(publicCallRpcs(ACCOUNT_CHAIN_ID)[0]!).origin);
-  assert.throws(() => seatFrameRpcOrigin(1));
-  // By the stack's name, not today's value: the CSP follows the flip.
+test("seat map CSP: every public endpoint of the ledger's chain, the ones the frame falls through", () => {
+  assert.deepEqual(seatFrameRpcOrigins(42161), ["https://arb1.arbitrum.io"]);
+  assert.deepEqual(seatFrameRpcOrigins(8453), ["https://mainnet.base.org", "https://base-rpc.publicnode.com"]);
+  assert.deepEqual(seatFrameRpcOrigins(LEDGER_CHAIN_ID), publicCallRpcs(LEDGER_CHAIN_ID).map((u) => new URL(u).origin));
+  assert.throws(() => seatFrameRpcOrigins(1));
+  // By the ledger chain's name, not today's value: the CSP follows the flip.
   const src = readFileSync(new URL("../src/lib/http/security-headers.ts", import.meta.url), "utf-8");
-  assert.match(src, /export function seatFrameRpcOrigin\(chainId: number = ACCOUNT_CHAIN_ID\)/);
-  assert.match(src, /`connect-src 'self' https:\/\/gateway\.woco-net\.com \$\{seatFrameRpcOrigin\(\)\}`/);
+  assert.match(src, /export function seatFrameRpcOrigins\(chainId: number = LEDGER_CHAIN_ID\)/);
+  assert.match(src, /`connect-src 'self' https:\/\/gateway\.woco-net\.com \$\{seatFrameRpcOrigins\(\)\.join\(" "\)\}`/);
 });
 
 test("the page escapes what the address carries and keeps only an http(s) origin as host", () => {

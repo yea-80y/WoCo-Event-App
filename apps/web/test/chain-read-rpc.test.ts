@@ -12,7 +12,8 @@ import { CHAIN_RPC_ENV_VAR, chainRpcOverrideOrigins, parseChainRpcOverride } fro
 import { LEDGER_CHAIN_ID, chainLogRpcs, chainReadRpcUrls, organiserChainRpcs, viemChain } from "../src/lib/chain/read-rpc.js";
 import { ACCOUNT_CHAIN_ID } from "@woco/shared/account/stack";
 import { APP_POLICY, cspInject, withConnect } from "../vite-plugins/csp.ts";
-import { publicRpcOrigins } from "@woco/shared/chain/public-rpc";
+import { PUBLIC_RPCS, publicRpcOrigins } from "@woco/shared/chain/public-rpc";
+import { viemChainOf } from "../src/lib/chain/viem-chains.js";
 import { LOG_SCAN_WINDOW } from "@woco/shared/chain/log-windows";
 
 test("the variable's name", () => assert.equal(CHAIN_RPC_ENV_VAR, "VITE_CHAIN_RPC"));
@@ -30,6 +31,24 @@ test("parse: a malformed entry refuses (the build stops on it)", () => {
   for (const bad of ["8453", "=https://x.example", "base=https://x.example", "8453=http://x.example", "8453=not a url", "8453=https://a.example,8453=https://b.example", "0=https://x.example", "-1=https://x.example", "8453.5=https://x.example"]) {
     assert.throws(() => parseChainRpcOverride(bad), undefined, bad);
   }
+});
+
+test("parse: a typo that would ship refuses too", () => {
+  // Went into the CSP as written (a second directive, a wildcard source), or fetch refuses it.
+  for (const [bad, why] of [
+    ["8453=https://a;script-src/x", /not a plain host name/],
+    ["8453=https://*.example.com/x", /not a plain host name/],
+    ["8453=https://user:pw@base.example/x", /user name or password/],
+    ["8453=https://user@base.example/x", /user name or password/],
+    // 8543 for 8453: a chain no table row names, silently unused at run time.
+    ["8543=https://base.example/x", /chain 8543 is not one this build reads/],
+    ["1=https://x.example", /chain 1 is not one this build reads/],
+  ] as const) {
+    assert.throws(() => parseChainRpcOverride(bad), why, bad);
+  }
+  // A port and an upper-case host are fine (the host reads lower-case).
+  assert.deepEqual(parseChainRpcOverride("8453=https://Base.Example:8443/v2/k"), new Map([[8453, "https://Base.Example:8443/v2/k"]]));
+  assert.deepEqual(chainRpcOverrideOrigins("8453=https://Base.Example:8443/v2/k"), ["https://base.example:8443"]);
 });
 
 test("override origins, for the CSP", () => {
@@ -54,8 +73,9 @@ test("no override set (as under the test runner): the public table", () => {
 test("a chain with no endpoint: none, and no log source", () => {
   assert.deepEqual(chainReadRpcUrls(1), []);
   assert.equal(chainLogRpcs(1), null);
-  assert.deepEqual(chainReadRpcUrls(1, parseChainRpcOverride("1=https://x.example")), ["https://x.example"]);
-  assert.equal(chainLogRpcs(1, parseChainRpcOverride("1=https://x.example")), null);
+  const own = new Map([[1, "https://x.example"]]);
+  assert.deepEqual(chainReadRpcUrls(1, own), ["https://x.example"]);
+  assert.equal(chainLogRpcs(1, own), null);
 });
 
 test("the ledger is read on the accounts' chain", () => assert.equal(LEDGER_CHAIN_ID, ACCOUNT_CHAIN_ID));
@@ -81,14 +101,30 @@ test("organiser reads on Base: the table's, logs only where served, never the Ke
 
 const SRC = (p: string) => readFileSync(new URL(p, import.meta.url), "utf-8");
 
-test("the ledger chain is the accounts' chain by name, not by today's value", () => {
-  assert.match(SRC("../src/lib/chain/read-rpc.ts"), /export const LEDGER_CHAIN_ID: number = ACCOUNT_CHAIN_ID;/);
+test("the ledger chain is the accounts' chain by name, not by today's value, in one place", () => {
+  assert.match(SRC("../../../packages/shared/src/ticket/ledger2.ts"), /export const LEDGER_CHAIN_ID: number = ACCOUNT_CHAIN_ID;/);
+  assert.match(SRC("../src/lib/chain/read-rpc.ts"), /export \{ LEDGER_CHAIN_ID \} from "@woco\/shared\/ticket\/ledger2";/);
+});
+
+test("organiser reads on the Kernel's chain keep the Kernel RPC first, at every call site", () => {
+  // Under the test runner the Kernel list equals the table's row, so only the source tells
+  // "ZeroDev first" from "the public endpoint" on live Arbitrum.
+  assert.match(SRC("../src/lib/chain/read-rpc.ts"), /kernelUrls: \(\) => Promise<string\[\]> = async \(\) => \(await import\("\.\.\/auth\/owned-accounts-scan\.js"\)\)\.ownerScanRpcUrls\(\),/);
+  assert.match(SRC("../src/lib/keyring/organiser-event-scan.ts"), /const \{ logs \} = await organiserChainRpcs\(LEDGER_CHAIN_ID\);/);
+  assert.match(SRC("../src/lib/ledger2/organiser-changes-live.ts"), /const \{ call \} = await organiserChainRpcs\(LEDGER_CHAIN_ID\);/);
+  assert.match(SRC("../src/lib/creator/seating/organiser-seat-data.ts"), /const \{ logs \} = await \(rpcsOf \?\? readRpc\.organiserChainRpcs\)\(ledger\.chainId\);/);
 });
 
 test("the build hands the override's origins to the CSP", () => {
   const cfg = SRC("../vite.config.ts");
   assert.match(cfg, /const chainRpcOrigins = chainRpcOverrideOrigins\(env\[CHAIN_RPC_ENV_VAR\]\)/);
   assert.match(cfg, /cspInject\(\{ connect: chainRpcOrigins \}\)/);
+});
+
+test("the website and event-page builds parse the override too (they carry it)", () => {
+  for (const f of ["../vite.site.config.ts", "../vite.multisite.config.ts"]) {
+    assert.match(SRC(f), /export default defineConfig\(\(\{ mode \}\) => \{\s*parseChainRpcOverride\(loadEnv\(mode, process\.cwd\(\), ''\)\[CHAIN_RPC_ENV_VAR\]\)\s*return config\s*\}\)/, f);
+  }
 });
 
 test("viem chains: each table chain, with Multicall3; another chain refused", async () => {
@@ -98,6 +134,18 @@ test("viem chains: each table chain, with Multicall3; another chain refused", as
     assert.equal(c.contracts?.multicall3?.address.toLowerCase(), "0xca11bde05977b3631167028862be2a173976ca11");
   }
   await assert.rejects(viemChain(1));
+  // Every chain the public table reads has a viem chain, and only those.
+  for (const id of Object.keys(PUBLIC_RPCS).map(Number)) assert.equal(viemChainOf(id)?.id, id);
+  assert.equal(viemChainOf(1), null);
+});
+
+test("viem chains: one map, named imports, loaded lazily by the readers that need it", () => {
+  const map = SRC("../src/lib/chain/viem-chains.ts");
+  assert.match(map, /^import \{ arbitrum, arbitrumSepolia, base, baseSepolia \} from "viem\/chains";$/m);
+  for (const f of ["../src/lib/chain/read-rpc.ts", "../src/lib/creator/dashboard/browser-orders-live.ts"]) {
+    assert.doesNotMatch(SRC(f), /from "viem\/chains"|import\("viem\/chains"\)/, f);
+  }
+  assert.match(SRC("../src/lib/chain/read-rpc.ts"), /\(await import\("\.\/viem-chains\.js"\)\)\.viemChainOf\(chainId\)/);
 });
 
 test("the app's CSP allows every public endpoint", () => {

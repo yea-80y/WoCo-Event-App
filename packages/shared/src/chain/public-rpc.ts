@@ -3,21 +3,30 @@
  * One table for the app, the embed's seat frame and organisers' websites, so a chain is
  * added in one place. Every origin here must also be in the app's CSP `connect-src`
  * (`apps/web/vite-plugins/csp.ts`; a test holds them together). Organiser sites carry no
- * CSP; the seat frame's CSP names the one endpoint it uses (server `security-headers.ts`).
+ * CSP; the seat frame's CSP names each endpoint of its chain (server `security-headers.ts`).
  *
- * Measured 2026-12-04 (CORS preflight from woco.eth.limo, `eth_chainId`, and the widest
- * `eth_getLogs` range each endpoint serves):
- *   mainnet.base.org        calls only: "request limit reached" to every eth_getLogs, even one block
+ * Measured 2026-12-04/05 (CORS preflight from woco.eth.limo, `eth_chainId`, the widest
+ * `eth_getLogs` range each endpoint serves, and how far back it serves logs). Base makes a
+ * block every 0.2 s (100,000 blocks = 20,000 s by their timestamps):
+ *   mainnet.base.org        calls only: "request limit reached" to every eth_getLogs, even one
+ *                           block; 25 requests a second per IP (a burst of 40 got 15 x HTTP 429)
  *   sepolia.base.org        eth_getLogs up to 200 blocks
- *   *.publicnode.com (Base) eth_getLogs up to 50,000 blocks (~28 hours of Base)
+ *   *.publicnode.com (Base) eth_getLogs up to 50,000 blocks (~2.8 hours of Base), and only
+ *                           ~13.5M blocks back (~31 days): older ranges are refused ("Archive
+ *                           requests require a personal token"; Base Sepolia's "pruned history").
+ *                           A scan from a deploy block older than that can never complete here.
  *   others tried and left out: drpc (100 blocks free), 1rpc (50), tenderly (1,000),
  *   blastapi (10), llamarpc (525)
  * Arbitrum's endpoint serves the 10,000,000-block window every scan has always used.
  *
  * `logWindow` is the page a log scan uses on the chain; an endpoint is used for logs only
  * when its `logRange` covers it, so no page is sent where it would be refused.
+ *
+ * No imports: the web build's configs load this in Node at config time (through
+ * `apps/web/src/lib/chain/rpc-override.ts`), where a `.js` specifier does not reach a `.ts`
+ * file. Arbitrum's window is `LOG_SCAN_WINDOW` (`log-windows.ts`), written out; a test holds them equal.
  */
-import { LOG_SCAN_WINDOW } from "./log-windows.js";
+const ARBITRUM_LOG_WINDOW = 10_000_000;
 
 export interface PublicRpc {
   readonly url: string;
@@ -35,13 +44,13 @@ export interface PublicRpcChain {
 export const PUBLIC_RPCS: Readonly<Record<number, PublicRpcChain>> = {
   42161: {
     name: "Arbitrum One",
-    rpcs: [{ url: "https://arb1.arbitrum.io/rpc", logRange: LOG_SCAN_WINDOW }],
-    logWindow: LOG_SCAN_WINDOW,
+    rpcs: [{ url: "https://arb1.arbitrum.io/rpc", logRange: ARBITRUM_LOG_WINDOW }],
+    logWindow: ARBITRUM_LOG_WINDOW,
   },
   421614: {
     name: "Arbitrum Sepolia",
-    rpcs: [{ url: "https://sepolia-rollup.arbitrum.io/rpc", logRange: LOG_SCAN_WINDOW }],
-    logWindow: LOG_SCAN_WINDOW,
+    rpcs: [{ url: "https://sepolia-rollup.arbitrum.io/rpc", logRange: ARBITRUM_LOG_WINDOW }],
+    logWindow: ARBITRUM_LOG_WINDOW,
   },
   8453: {
     name: "Base",

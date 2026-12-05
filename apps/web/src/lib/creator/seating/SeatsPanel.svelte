@@ -158,7 +158,7 @@
       const r = await loadSeatMap(
         { eventId: event.eventId, seriesId: s.seriesId, onChainEventId: s.onChainEventId, swarmManifestRef: s.swarmManifestRef, seating: s.seating },
         {
-          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl: src.rpcUrl, apiUrl,
+          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
           chainId: src.ledger.chainId, ledger: src.ledger.address,
           organiserState: async (bp) => {
             const raw = await seatState.readStoredSeatState(io, signer, event, s.seriesId);
@@ -331,6 +331,8 @@
     movePhase = { phase: "moving" };
     const s = series;
     const req = m.kind === "swap" ? { kind: "swap" as const, a: m.a, b: m.b } : { kind: "move" as const, slot: m.slot, to: m.to };
+    // Once the ledger took the move, nothing below may say it did not (a retry would move it back).
+    let sent = false;
     try {
       const [{ auth }, changes, { liveLedger2ClientIO: io }, moves, data] = await Promise.all([
         import("../../auth/auth-store.svelte.js"),
@@ -353,6 +355,7 @@
         movePhase = { phase: "failed", text: "The change was sent but hasn't shown up yet. Check this ticket again in a few minutes before trying again." };
         return;
       }
+      sent = true;
       void map.refresh(true);
       // The seat left empty goes back on sale at the nonce the move gave it - read where the
       // move already shows, so a replica behind it cannot hand back the old one.
@@ -397,7 +400,10 @@
       const deployment = await (await import("../../keyring/organiser-event-scan.js")).ownLedger2Deployment();
       void readTickets(data, view.target, s.onChainEventId, deployment).catch((e) => console.warn("[seats] ticket seats unread:", e));
     } catch (e) {
-      movePhase = { phase: "failed", text: shownMessage(e, "Couldn't change the seat just now. Nothing was moved.") };
+      movePhase = {
+        phase: "failed",
+        text: sent ? "Moved. This screen couldn't be updated - reload the page to see it." : shownMessage(e, "Couldn't change the seat just now. Nothing was moved."),
+      };
     }
   }
 

@@ -8,8 +8,8 @@
  * for it, through that chain's endpoint (`lib/chain/read-rpc.ts`).
  */
 import type { Chain } from "viem";
-import { arbitrum, arbitrumSepolia, base, baseSepolia } from "viem/chains";
 import { chainReadRpcUrls } from "../../chain/read-rpc.js";
+import { viemChainOf } from "../../chain/viem-chains.js";
 import type { OrdersSeriesLedger, OrdersStatus } from "@woco/shared";
 import { startModuleWorker } from "@woco/shared/web/module-worker";
 import { authPost } from "../../api/client.js";
@@ -25,11 +25,9 @@ import type { OpenerPort } from "./order-opener.js";
 // The URL only: the worker's code (and the X-Wing code it loads) stays in its own bundle.
 import orderOpenerWorkerUrl from "./order-opener.worker.ts?worker&url";
 
-const VIEM_CHAINS: Record<number, Chain> = { 42161: arbitrum, 421614: arbitrumSepolia, 8453: base, 84532: baseSepolia };
-
 /** The ledger's chain and the endpoint it is read through; null when this build has either missing. */
 export function ledgerChain(chainId: number): { chain: Chain; rpc: string } | null {
-  const chain = Object.prototype.hasOwnProperty.call(VIEM_CHAINS, chainId) ? VIEM_CHAINS[chainId]! : null;
+  const chain = viemChainOf(chainId);
   const rpc = chainReadRpcUrls(chainId)[0];
   return chain && rpc ? { chain, rpc } : null;
 }

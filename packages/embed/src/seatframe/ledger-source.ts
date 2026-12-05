@@ -1,20 +1,20 @@
 /**
- * The ledger the seat frame reads and the one endpoint it reads it through, from ONE chain:
- * the accounts' chain, where the ledger is (it moves with them in 5c/5d). The endpoint is
- * that chain's first public one (`@woco/shared/chain/public-rpc`), and the frame's CSP
- * (server `SEATMAP_FRAME_CSP`) allows exactly that endpoint's origin (a test on each side).
+ * The ledger the seat frame reads and the endpoints it reads it through, from ONE chain:
+ * the ledger's chain (`LEDGER_CHAIN_ID`, which moves with the accounts in 5c/5d). The
+ * endpoints are that chain's public ones in order (`@woco/shared/chain/public-rpc`); the
+ * loader falls through them, and the frame's CSP (server `SEATMAP_FRAME_CSP`) names each
+ * one's origin (a test on each side).
  */
-import { ACCOUNT_CHAIN_ID } from "@woco/shared/account/stack";
 import { publicCallRpcs } from "@woco/shared/chain/public-rpc";
-import { ticketLedger2Address } from "@woco/shared/ticket/ledger2";
+import { LEDGER_CHAIN_ID, ticketLedger2Address } from "@woco/shared/ticket/ledger2";
 
-export function seatFrameLedgerSource(chainId: number = ACCOUNT_CHAIN_ID): { chainId: number; ledger: string; rpcUrl: string } | null {
+export function seatFrameLedgerSource(chainId: number = LEDGER_CHAIN_ID): { chainId: number; ledger: string; rpcUrls: string[] } | null {
   const ledger = ticketLedger2Address(chainId);
-  const rpcUrl = seatFrameRpcUrl(chainId);
-  return ledger && rpcUrl ? { chainId, ledger, rpcUrl } : null;
+  const rpcUrls = seatFrameRpcUrls(chainId);
+  return ledger && rpcUrls.length ? { chainId, ledger, rpcUrls } : null;
 }
 
-/** The one endpoint the frame reads `chainId` through, or null. */
-export function seatFrameRpcUrl(chainId: number = ACCOUNT_CHAIN_ID): string | null {
-  return publicCallRpcs(chainId)[0] ?? null;
+/** The endpoints the frame reads `chainId` through, in order; empty for a chain the table lacks. */
+export function seatFrameRpcUrls(chainId: number = LEDGER_CHAIN_ID): string[] {
+  return publicCallRpcs(chainId);
 }

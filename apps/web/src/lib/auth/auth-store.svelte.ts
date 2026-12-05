@@ -627,7 +627,8 @@ async function _requireCurrentKeys(opts: { prompt?: boolean } = {}): Promise<voi
   if (_kind !== "passkey") return;
   if (_chainLoad) await _chainLoad;
   if (_keysVerdict === "behind" && opts.prompt) await (await _keys()).catchUp(_keysHost());
-  if (_keysVerdict !== "ok") throw new Error((await _keys()).keysVerdictMessage(_keysVerdict));
+  // Shown as written: each sentence tells the person what to do, and a retry never helps.
+  if (_keysVerdict !== "ok") throw new ShownError((await _keys()).keysVerdictMessage(_keysVerdict));
 }
 
 /** As `_requireCurrentKeys`, for silent paths: true only when the current generation is confirmed. */

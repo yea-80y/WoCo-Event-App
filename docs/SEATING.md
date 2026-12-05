@@ -177,7 +177,7 @@ only if `isSeated` agrees; reserve reads words and nonces in one multicall.)
 
 Before the flag flips: scanner deploy, a site runtime release (organisers republish), a server deploy
 (embed `?v=25`), the `onchain-events.json` rollback note for the new fields. The app's CSP already
-allows the map's RPC (`arb1.arbitrum.io`). Done: the privacy wording (2026-11-09) - DATA_INVENTORY
+allows the map's RPCs (the ledger chain's public endpoints, `@woco/shared/chain/public-rpc`). Done: the privacy wording (2026-11-09) - DATA_INVENTORY
 (holds, sale records, seat-change email, relay claims, plan, seat state, Arbitrum row), the organiser
 notice, Privacy Policy 1.2 and DPA 1.1 (the seat sits beside the slot onchain, public and permanent);
 `checkout.session.expired` on the live connected-accounts webhook endpoint (2026-11-04; health

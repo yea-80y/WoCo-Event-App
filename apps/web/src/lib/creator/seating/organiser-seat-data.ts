@@ -155,7 +155,8 @@ type ChainRpcs = typeof import("../../chain/read-rpc.js").organiserChainRpcs;
 
 /**
  * `SlotReseated` pages from the ledger's chain's log endpoints, in turn, at the page size they
- * serve. A chain with none: every read refuses, so a scan reads incomplete, never empty.
+ * serve. A chain with none: every read refuses, so a scan rejects (both callers read that as
+ * incomplete), never empty.
  */
 export async function liveMoveLogIO(ledger: SeatLedger, onChainEventId: string, rpcsOf?: ChainRpcs): Promise<MoveLogIO> {
   const [{ createPublicClient, http, parseAbiItem }, readRpc] = await Promise.all([

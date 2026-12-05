@@ -14,7 +14,7 @@ import type { SeriesSummary } from "@woco/shared";
 test("Arbitrum (this build's ledger chain): today's ledger and endpoint", () => {
   assert.deepEqual(seatLedgerSource(), {
     ledger: { chainId: 42161, address: "0x5cd8394ef7a4e50403ff72d6addd4582332a6050" },
-    rpcUrl: "https://arb1.arbitrum.io/rpc",
+    rpcUrls: ["https://arb1.arbitrum.io/rpc"],
   });
 });
 
@@ -28,7 +28,11 @@ test("one chain for ledger and endpoint: a Base ledger is read through Base", ()
   const BASE_LEDGER = `0x${"ba".repeat(20)}`;
   const seen: number[] = [];
   const ledgerOf = (id: number) => (seen.push(id), id === 8453 ? BASE_LEDGER : null);
-  assert.deepEqual(seatLedgerSource(8453, ledgerOf), { ledger: { chainId: 8453, address: BASE_LEDGER }, rpcUrl: "https://mainnet.base.org" });
+  // Every endpoint, in order: the loader falls through them.
+  assert.deepEqual(seatLedgerSource(8453, ledgerOf), {
+    ledger: { chainId: 8453, address: BASE_LEDGER },
+    rpcUrls: ["https://mainnet.base.org", "https://base-rpc.publicnode.com"],
+  });
   assert.deepEqual(seen, [8453]);
   // A ledger on a chain with no endpoint: no source.
   assert.equal(seatLedgerSource(1, () => BASE_LEDGER), null);
@@ -44,7 +48,15 @@ test("the thumbnail never leaves a rejection behind", () => {
 test("the seat screens show copy, never a raw error, and read the ledger's own chain", () => {
   const s = SRC("../src/lib/creator/seating/SeatsPanel.svelte");
   assert.match(s, /problem = shownMessage\(e, "Your seats couldn't be loaded just now\."\);/);
-  assert.match(s, /movePhase = \{ phase: "failed", text: shownMessage\(e, "Couldn't change the seat just now\. Nothing was moved\."\) \};/);
+  assert.match(s, /text: sent \? "Moved\. This screen couldn't be updated - reload the page to see it\." : shownMessage\(e, "Couldn't change the seat just now\. Nothing was moved\."\),/);
+  // "sent" is set once the ledger took the move, after both outcomes that did not move return.
+  const run = s.slice(s.indexOf("async function runMove"), s.indexOf("function selectRow"));
+  const declared = run.indexOf("let sent = false;");
+  assert.ok(declared >= 0 && declared < run.indexOf("try {"));
+  const unconfirmed = run.indexOf('if (out.phase === "unconfirmed")');
+  const setAt = run.indexOf("sent = true;");
+  assert.ok(unconfirmed > 0 && setAt > run.indexOf("return;", unconfirmed) && setAt < run.indexOf("void map.refresh(true);"));
+  assert.match(s, /rpcUrls: src\.rpcUrls, apiUrl,/);
   assert.doesNotMatch(s, /e instanceof Error && e\.message \? e\.message/);
   assert.match(s, /data\.liveMulticall\(ledger\)/);
   assert.match(s, /data\.liveMulticall\(view\.target\)/);
@@ -57,6 +69,10 @@ const seated = {
   seriesId: "s1", name: "Stalls", totalSupply: 10, seating: { planRef: "p" },
   onChainEventId: `0x${"7e".repeat(32)}`, swarmManifestRef: "ab".repeat(32),
 } as unknown as SeriesSummary;
+
+test("the loader gets every endpoint of the chain (it falls through them)", () => {
+  assert.match(SRC("../src/lib/seating/seat-map-source.ts"), /gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src\.rpcUrls, apiUrl,/);
+});
 
 test("a load that throws reads as unavailable, and is tried again next time", async () => {
   let calls = 0;

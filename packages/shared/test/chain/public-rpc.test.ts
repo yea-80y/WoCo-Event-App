@@ -7,13 +7,27 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   PUBLIC_RPCS, chainName, publicCallRpcs, publicLogRpcs, publicRpcOrigins,
 } from "../../src/chain/public-rpc.js";
 import { LOG_SCAN_WINDOW } from "../../src/chain/log-windows.js";
 import { blockNumberCall } from "../../src/chain/multicall.js";
 import { ACCOUNT_CHAIN_IDS } from "../../src/account/stack.js";
-import { LEDGER2_DEPLOYMENTS } from "../../src/ticket/ledger2.js";
+import { LEDGER2_DEPLOYMENTS, LEDGER_CHAIN_ID } from "../../src/ticket/ledger2.js";
+import { SUB_ENS_DEPLOYMENTS } from "../../src/sub-ens/addresses.js";
+
+test("the ledger's chain is the accounts' chain, by name (it moves with them)", () => {
+  const src = readFileSync(new URL("../../src/ticket/ledger2.ts", import.meta.url), "utf8");
+  assert.match(src, /export const LEDGER_CHAIN_ID: number = ACCOUNT_CHAIN_ID;/);
+  assert.equal(publicCallRpcs(LEDGER_CHAIN_ID).length > 0, true);
+});
+
+test("the table imports nothing: the web build's configs load it in Node", () => {
+  const src = readFileSync(new URL("../../src/chain/public-rpc.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /^\s*import\b/m);
+  assert.doesNotMatch(src, /\bimport\(/);
+});
 
 test("Arbitrum: the one public endpoint, the window every scan used before", () => {
   assert.deepEqual(publicCallRpcs(42161), ["https://arb1.arbitrum.io/rpc"]);
@@ -52,6 +66,15 @@ test("both accounts' chains, every ledger2 chain and every chain with a block so
     assert.ok(publicCallRpcs(id).length > 0, String(id));
   }
   for (const id of Object.keys(PUBLIC_RPCS).map(Number)) assert.doesNotThrow(() => blockNumberCall(id), String(id));
+});
+
+test("every chain the names live on has an endpoint (the client's name reads throw otherwise)", () => {
+  for (const id of Object.keys(SUB_ENS_DEPLOYMENTS).map(Number)) assert.ok(publicCallRpcs(id).length > 0, String(id));
+});
+
+test("no two chains' ledgers share an address: a read filed under the wrong chain fails, never reads another ledger", () => {
+  const addresses = Object.values(LEDGER2_DEPLOYMENTS).map((d) => d.address.toLowerCase());
+  assert.equal(new Set(addresses).size, addresses.length);
 });
 
 test("names for copy", () => {

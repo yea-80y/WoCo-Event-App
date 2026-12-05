@@ -1,7 +1,7 @@
 /**
  * Where a buyer's seat map reads from, in the app and on organisers' websites
  * (docs/SEATING.md decision 6): our gateway for the manifest and plan (Etherna sends
- * no CORS), the ledger2 deployment on the ledger's chain through that chain's endpoint
+ * no CORS), the ledger2 deployment on the ledger's chain through that chain's endpoints
  * (`lib/chain/read-rpc.ts`), our API for live holds.
  *
  * One load per series per page: the ticket card's thumbnail and the picker share it.
@@ -15,18 +15,19 @@ import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
 
 export interface SeatLedgerSource {
   ledger: SeatLedger;
-  rpcUrl: string;
+  /** The chain's endpoints in order; the loader falls through them. */
+  rpcUrls: string[];
 }
 
 /**
- * The ledger a seat read goes to and the endpoint it goes through, chosen by ONE chain (the
+ * The ledger a seat read goes to and the endpoints it goes through, chosen by ONE chain (the
  * block source `seatBatch` puts first follows `ledger.chainId` too). Null when this build
  * has no ledger or no endpoint on that chain.
  */
 export function seatLedgerSource(chainId: number = LEDGER_CHAIN_ID, ledgerOf: (chainId: number) => string | null = ticketLedger2Address): SeatLedgerSource | null {
   const address = ledgerOf(chainId);
-  const rpcUrl = chainReadRpcUrls(chainId)[0];
-  return address && rpcUrl ? { ledger: { chainId, address }, rpcUrl } : null;
+  const rpcUrls = chainReadRpcUrls(chainId);
+  return address && rpcUrls.length ? { ledger: { chainId, address }, rpcUrls } : null;
 }
 
 /** The series the map can be drawn for: seated, registered, with its manifest named. */
@@ -58,7 +59,7 @@ export function seatMapFor(eventId: string, series: SeriesSummary, apiUrl: strin
             swarmManifestRef: series.swarmManifestRef, seating: series.seating,
           },
           {
-            fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl: src.rpcUrl, apiUrl,
+            fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
             chainId: src.ledger.chainId, ledger: src.ledger.address,
           },
         );
