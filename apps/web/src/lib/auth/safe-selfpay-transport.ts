@@ -93,9 +93,13 @@ interface RpcOptions {
 
 let rpcId = 0;
 
-/** A service's own text, for the console only: cut, control characters out, the URL out. */
-function consoleText(text: string, url: string): string {
-  return text.split(url).join("<url>").replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
+/**
+ * What of a service's refusal reaches the console (4c note e): its JSON-RPC code and an EntryPoint
+ * code (AAnn) if its text names one - never the text itself, which may echo a key in the URL.
+ */
+function consoleCodes(code: number | undefined, message: string): string {
+  const aa = /\bAA\d\d\b/.exec(message);
+  return [code === undefined ? "no code" : String(code), ...(aa ? [aa[0]] : [])].join(" ");
 }
 
 async function readCapped(resp: Response, maxBytes: number): Promise<string | null> {
@@ -167,7 +171,7 @@ export async function selfPayRpc(who: string, url: string, method: string, param
   if (r.error !== undefined && r.error !== null) {
     const code = typeof r.error === "object" && typeof r.error.code === "number" ? r.error.code : undefined;
     const msg = typeof r.error === "object" && typeof r.error.message === "string" ? r.error.message : "";
-    if (msg) console.warn(`[safe self-pay] ${who} ${method} refused:`, consoleText(msg, url));
+    console.warn(`[safe self-pay] ${who} ${method} refused: ${consoleCodes(code, msg)}`);
     throw new SelfPayRpcError(who, method, "rpc", code);
   }
   if (!("result" in r)) throw new SelfPayRpcError(who, method, "bad-answer");
@@ -349,6 +353,9 @@ interface SentRecord {
   lastAcceptMs: number | null;
 }
 
+/** Estimated ops whose service order is kept until they are sent. */
+export const SELF_PAY_PLANS_KEPT = 8;
+
 const planKey = (op: SafeOperation) => `${op.safe.toLowerCase()}:${op.nonce}:${op.initCode.toLowerCase()}:${op.callData.toLowerCase()}:${op.validUntil}`;
 
 export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySafeOpTransport {
@@ -439,7 +446,9 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
     }
   }
 
-  let plan: { key: string; order: Endpoint[] } | null = null;
+  // Per op (4c note c): a second op estimated while the first waits at the ask must not take the
+  // first one's services away. A few at most; the oldest goes first, and a send takes its own.
+  const plans = new Map<string, Endpoint[]>();
   const sent = new Map<string, SentRecord>();
 
   async function handTo(rec: SentRecord, i: number): Promise<boolean> {
@@ -518,7 +527,10 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
       }
       const max = (f: (e: Estimate) => bigint) => got.map(f).reduce((a, b) => (a > b ? a : b));
       const pvgRaw = (max((e) => e.pvg) * 11n) / 10n;
-      plan = { key: planKey(op), order };
+      const key = planKey(op);
+      plans.delete(key);
+      plans.set(key, order);
+      while (plans.size > SELF_PAY_PLANS_KEPT) plans.delete(plans.keys().next().value!);
       return {
         verificationGasLimit: max((e) => e.vgl),
         callGasLimit: max((e) => e.cgl),
@@ -530,7 +542,9 @@ export function selfPaySafeOpTransport(opts: SelfPayTransportOptions): SelfPaySa
 
     async send(op: SafeOperation, signature: string): Promise<void> {
       const hash = entryPointUserOpHash(op, SAFE_ACCOUNT_CHAIN_ID).toLowerCase();
-      const order = plan && plan.key === planKey(op) ? plan.order : [];
+      const key = planKey(op);
+      const order = plans.get(key) ?? [];
+      plans.delete(key);
       const rec: SentRecord = { op, signature, hash, order, tried: new Set(), lastAcceptMs: null };
       sent.set(hash, rec);
       for (let i = 0; i < order.length; i++) if (await handTo(rec, i)) return;
