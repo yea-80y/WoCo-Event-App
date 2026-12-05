@@ -219,6 +219,8 @@ test("the transport passes the server's refusal on with its code; a refusal with
     // Never reached the server (no status): WoCo may be down, so the offer to pay applies.
     [{ ok: false, error: "Couldn't reach WoCo" }, "unavailable", "Couldn't reach WoCo"],
     [{ ok: false, error: "HTTP 502: <html>", status: 502 }, "unavailable", "HTTP 502: <html>"],
+    [{ ok: false, error: "HTTP 500", status: 500 }, "unavailable", "HTTP 500"],
+    [{ ok: false, error: "HTTP 499", status: 499 }, "refused", "HTTP 499"],
     [{ ok: false, error: "HTTP 404", status: 404 }, "refused", "HTTP 404"],
     [{ ok: false, status: 400 }, "refused", "The server refused this change"],
   ];
@@ -226,6 +228,28 @@ test("the transport passes the server's refusal on with its code; a refusal with
     server.refuse = answer;
     await assert.rejects(t.sponsor(op), (e: unknown) => e instanceof SafeSponsorRefusedError && e.code === code && e.message === message, JSON.stringify(answer));
   }
+});
+
+test("the transport: a sponsor request that throws never reached the server - 'unavailable', so the offer to pay applies", async () => {
+  const { server, chain } = setup();
+  server.sponsor = async () => {
+    throw new TypeError("fetch failed");
+  };
+  const op = { safe: chain.account, nonce: 0n, initCode: "0x", callData: "0x", validUntil: 1 } as SafeOperation;
+  await assert.rejects(serverSafeOpTransport(server).sponsor(op), (e: unknown) => e instanceof SafeSponsorRefusedError && e.code === "unavailable");
+});
+
+test("send: with no clock given, the device clock in SECONDS decides the stop rule", async () => {
+  const { server, prepare } = setup();
+  const p = asOp(await prepare());
+  // An op valid for minutes by the wall clock: one lost answer is sent again.
+  const op = { ...p.op, validUntil: Math.floor(Date.now() / 1000) + 180 };
+  server.send = async (b) => {
+    server.sends.push(b);
+    return server.sends.length === 1 ? REFUSAL("unavailable", 503) : { ok: true, data: { userOpHash: String(b.userOpHash) } };
+  };
+  await serverSafeOpTransport(server, { sleep: async () => {} }).send(op, p.signature);
+  assert.equal(server.sends.length, 2);
 });
 
 test("receipt: a block that is not a positive safe integer is no receipt; the read-back decides", async () => {

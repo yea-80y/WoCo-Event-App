@@ -154,11 +154,36 @@ test("the funds read: in turn, the first answer at or above the plan read's bloc
   answers[R1] = new Error("down");
   answers[R2] = new Error("down too");
   await assert.rejects(env.selfPay!.readFunds(ACCOUNT), /down/);
+  // An answer exactly at the plan read's block is taken.
+  answers[R1] = { block: 11, balanceWei: 1n, depositWei: 0n };
+  asked.length = 0;
+  assert.equal((await env.selfPay!.readFunds(ACCOUNT)).block, 11);
+  assert.deepEqual(asked, [R1]);
   // Another account's plan read is not this one's floor.
   answers[R1] = { block: 3, balanceWei: 1n, depositWei: 0n };
   asked.length = 0;
   assert.equal((await env.selfPay!.readFunds(`0x${"bb".repeat(20)}`)).block, 3);
   assert.deepEqual(asked, [R1]);
+});
+
+test("the funds floor is the HIGHEST block the account was read at: a later read from an RPC behind does not lower it", async () => {
+  const blocks = [11, 8];
+  const asked: string[] = [];
+  const env = liveSafeAccountEnv(
+    opts({
+      payer: "account",
+      confirmSelfPay: async () => true,
+      readStateAt: async () => state(blocks.shift()!),
+      readFundsAt: async (url) => {
+        asked.push(url);
+        return { block: url === R1 ? 9 : 12, balanceWei: 1n, depositWei: 0n };
+      },
+    }),
+  );
+  await env.readState(ACCOUNT);
+  await env.readState(ACCOUNT);
+  assert.equal((await env.selfPay!.readFunds(ACCOUNT)).block, 12, "9 is behind the read at 11");
+  assert.deepEqual(asked, [R1, R2]);
 });
 
 test("hooks: the unlock sheet passes through; the offer to pay builds a self-pay env only on a yes", async () => {

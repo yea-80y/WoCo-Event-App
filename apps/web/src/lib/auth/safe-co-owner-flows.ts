@@ -18,8 +18,6 @@ import {
   readAccount,
   SafeAccountChangedError,
   SafeOpDeadError,
-  type NoopSafeOp,
-  type PreparedSafeOp,
   type SafeAccountEnv,
   type SafeOpResult,
   type SafeOwnerSigner,
@@ -128,14 +126,9 @@ export class SafeOwnRemovalUnfinishedError extends Error {
 export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => Promise<void>): Promise<SafeOpResult | null> {
   const { env, account, signer } = await open(h);
   const intent = { kind: "removeOwners", keys: [signer.address.toLowerCase()] } as const;
-  let prepared: PreparedSafeOp | NoopSafeOp;
-  try {
-    prepared = await prepareSafeOp(env, account, signer, intent);
-  } catch (e) {
-    // Before the revoke the session still works: a changed account is planned again, once.
-    if (!(e instanceof SafeAccountChangedError)) throw e;
-    prepared = await prepareSafeOp(env, account, signer, intent);
-  }
+  // No re-plan here: with no ring, planning reports a changed account only once the sponsor's
+  // "stale" has been tried SAFE_SPONSOR_ATTEMPTS times, and the server signs one op no more often.
+  const prepared = await prepareSafeOp(env, account, signer, intent);
   if (prepared.kind === "noop") return null;
   await revokeRecord();
   try {

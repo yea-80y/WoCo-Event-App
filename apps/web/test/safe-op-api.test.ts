@@ -9,11 +9,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { ApiResponse } from "@woco/shared/types";
 import { SAFE_REFRESH_REFUSALS } from "@woco/shared/safe/op-codes";
-import { REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
+import { get } from "../src/lib/api/http.js";
+import { liveSafeOpIo, REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
 
 const HASH = `0x${"ab".repeat(32)}`;
 const A = `0x${"11".repeat(20)}`;
 const B = `0x${"22".repeat(20)}`;
+/** Letters, so upper case differs from lower. */
+const C = `0x${"ab".repeat(20)}`;
 
 type Call = { via: "authPost" | "post" | "get"; path: string; body?: unknown; timeoutMs?: number; opts?: unknown };
 
@@ -99,7 +102,7 @@ test("refresh: session-signed, minBlock always sent, signing options passed thro
 
 test("refresh: a read is { block, owners } lower-cased; the threshold is not needed; a malformed read is 'error', never 'seen'", async () => {
   const read = (data: unknown) => safeRefresh(io(() => ({ ok: true, data })), 10);
-  assert.deepEqual(await read({ block: 12, owners: [A.toUpperCase().replace("0X", "0x"), B], threshold: 1 }), { block: 12, owners: [A, B] });
+  assert.deepEqual(await read({ block: 12, owners: [C.toUpperCase().replace("0X", "0x"), B], threshold: 1 }), { block: 12, owners: [C, B] });
   assert.deepEqual(await read({ block: 0, owners: [] }), { block: 0, owners: [] });
   for (const bad of [
     null,
@@ -123,8 +126,11 @@ test("refresh: 503 and 429 (and no answer) are 'error' - retry; a refusal that a
   const refresh = (r: ApiResponse<unknown> | (() => never)) => safeRefresh(io(() => (typeof r === "function" ? r() : r)), 10);
   assert.equal(await refresh({ ok: false, code: "chain_unavailable", status: 503 }), "error");
   assert.equal(await refresh({ ok: false, code: "rate_limited", status: 429 }), "error");
+  assert.equal(await refresh({ ok: false, error: "HTTP 500", status: 500 }), "error");
   assert.equal(await refresh({ ok: false, error: "HTTP 502", status: 502 }), "error");
   assert.equal(await refresh({ ok: false, error: "HTTP 504", status: 504 }), "error");
+  assert.equal(await refresh({ ok: false, error: "Too Many Requests", status: 429 }), "error", "a proxy's limit, no code");
+  assert.equal(await refresh({ ok: false, error: "HTTP 499", status: 499 }), "refused");
   assert.equal(await refresh({ ok: false, error: "Could not reach the server" }), "error");
   assert.equal(
     await refresh(() => {
@@ -163,4 +169,46 @@ test("live: only the sponsor and the refresh reach client.ts's authPost; send an
   const body = live.slice(0, live.indexOf("\n}\n"));
   assert.match(body, /authPost:[^\n]*import\("\.\/client\.js"\)/);
   assert.doesNotMatch(body.replace(/authPost:[^\n]*/, ""), /client\.js|authPost|authGet/, "send and receipt carry no session");
+});
+
+/** `fetch` replaced for one call: what it was asked with. */
+async function fetched(run: () => Promise<unknown>): Promise<{ url: string; init?: RequestInit }[]> {
+  const seen: { url: string; init?: RequestInit }[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    seen.push({ url: String(url), init });
+    return new Response(JSON.stringify({ ok: true, data: null }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = real;
+  }
+  return seen;
+}
+
+test("live: send and receipt give up after their timeouts (an AbortSignal on the request); a plain get has none", async () => {
+  const live = liveSafeOpIo();
+  const [send] = await fetched(() => live.post("/api/safe-op/send", { userOpHash: HASH }, SAFE_SEND_TIMEOUT_MS));
+  assert.ok(send!.url.endsWith("/api/safe-op/send"));
+  assert.ok(send!.init?.signal instanceof AbortSignal);
+  assert.equal(send!.init?.method, "POST");
+  const [receipt] = await fetched(() => live.get(`/api/safe-op/receipt/${HASH}`, SAFE_RECEIPT_TIMEOUT_MS));
+  assert.ok(receipt!.init?.signal instanceof AbortSignal);
+  const [plain] = await fetched(() => get("/api/x", "https://api.example"));
+  assert.equal(plain!.init?.signal, undefined, "no timeout asked, none set");
+  const [timed] = await fetched(() => get("/api/x", "https://api.example", { timeoutMs: 1_000 }));
+  assert.equal(timed!.url, "https://api.example/api/x");
+  assert.ok(timed!.init?.signal instanceof AbortSignal);
+});
+
+test("http get: the timeout aborts a request that hangs", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = ((_u: RequestInfo | URL, init?: RequestInit) =>
+    new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
+  try {
+    await assert.rejects(get("/api/x", "https://api.example", { timeoutMs: 20 }), (e: unknown) => (e as Error).name === "TimeoutError");
+  } finally {
+    globalThis.fetch = real;
+  }
 });

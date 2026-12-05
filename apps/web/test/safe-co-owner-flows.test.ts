@@ -12,6 +12,7 @@ import { LAST_OWNER_MESSAGE } from "@woco/shared/safe/calls";
 import {
   appOwnerAddress,
   appOwnerSigner,
+  SAFE_SPONSOR_ATTEMPTS,
   SafeAccountChangedError,
   SafeOpDeadError,
   SafeOpRefusedError,
@@ -269,6 +270,39 @@ test("own passkey, paying itself: the retry is ONE - an account another device k
   assert.equal(sends, 2);
   assert.equal(revokes, 1, "the record goes once");
   assert.ok(c.sim.owners.includes(A1));
+});
+
+test("own passkey, paying itself: an op that DIED is not tried again here - rule 11 retries a changed account only; the person may", async () => {
+  const c = deployed([A2, A1]);
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const env = world.env();
+  const t = env.transport;
+  let sends = 0;
+  env.transport = { ...t, send: async () => void sends++ } as typeof t; // taken, never mined
+  env.sleep = async () => c.advance(60);
+  let revokes = 0;
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeOpDeadError);
+  assert.equal(sends, 1);
+  assert.equal(revokes, 1);
+  assert.equal(env.asks.length, 1, "asked once: nothing was planned again");
+});
+
+test("own passkey: a changed account BEFORE the revoke is not planned again - the sponsor's 'stale' tries are the bound", async () => {
+  const c = deployed([A2, A1]);
+  const env = c.env();
+  let sponsors = 0;
+  env.transport = {
+    ...(env.transport as SponsoredSafeOpTransport),
+    sponsor: async () => {
+      sponsors++;
+      throw new SafeSponsorRefusedError("the account moved on", "stale");
+    },
+  };
+  let revokes = 0;
+  await assert.rejects(quiet(() => removeOwnPasskey(host(c, K1, env), async () => void revokes++)), SafeAccountChangedError);
+  assert.equal(sponsors, SAFE_SPONSOR_ATTEMPTS, "never past what the server signs for one op");
+  assert.equal(revokes, 0, "nothing revoked: the session is still there to try again with");
 });
 
 test("own passkey: WoCo would not pay, the person paid - the retry after the revoke pays too, never asks WoCo again", async () => {

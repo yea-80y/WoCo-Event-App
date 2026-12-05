@@ -31,6 +31,7 @@ import {
   selfPayRpc,
   SelfPayRpcError,
   selfPayRpcOp,
+  SELF_PAY_PLANS_KEPT,
   USER_OPERATION_EVENT_TOPIC,
 } from "../src/lib/auth/safe-selfpay-transport.js";
 import { FakeSafeChain } from "./fake-safe-chain.js";
@@ -294,6 +295,35 @@ test("plans are kept per op: a second op estimated while the first waits at the 
   await sendFirst.catch(() => {});
   const sends = [...world.bundlers.values()].flatMap((b) => b.calls.filter((x) => x.method === "eth_sendUserOperation"));
   assert.ok(sends.length >= 1, "the first op still had its send order");
+});
+
+test("plans: a few at most - past SELF_PAY_PLANS_KEPT the OLDEST goes, and its op then has no service to go to", async () => {
+  const c = new FakeSafeChain(`0x${"11".repeat(20)}`, { deployed: true, owners: [`0x${"11".repeat(20)}`] });
+  c.balanceWei = 10n ** 16n;
+  const world = new SelfPayWorld(c);
+  const t = world.transport();
+  const op = (i: number): SafeOperation => ({
+    safe: c.account,
+    nonce: 0n,
+    initCode: "0x",
+    callData: `0x${i.toString(16).padStart(2, "0")}`,
+    verificationGasLimit: 0n,
+    callGasLimit: 0n,
+    preVerificationGas: 0n,
+    maxFeePerGas: 0n,
+    maxPriorityFeePerGas: 0n,
+    paymasterAndData: "0x",
+    validAfter: 0,
+    validUntil: c.sim.timestamp + 180,
+  });
+  const ops = Array.from({ length: SELF_PAY_PLANS_KEPT + 1 }, (_, i) => op(i + 1));
+  const gas = [];
+  for (const o of ops) gas.push(await t.estimate(o));
+  const sendCount = () => [...world.bundlers.values()].flatMap((b) => b.calls.filter((x) => x.method === "eth_sendUserOperation")).length;
+  await assert.rejects(t.send({ ...ops[0]!, ...gas[0]! }, `0x${"00".repeat(77)}`), /no service took the op/);
+  assert.equal(sendCount(), 0, "the oldest plan was dropped");
+  await t.send({ ...ops.at(-1)!, ...gas.at(-1)! }, `0x${"00".repeat(77)}`).catch(() => {});
+  assert.ok(sendCount() >= 1, "the newest was kept");
 });
 
 // ── The funds read ──────────────────────────────────────────────────────────
