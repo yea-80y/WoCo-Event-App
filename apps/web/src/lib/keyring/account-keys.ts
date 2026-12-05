@@ -20,6 +20,7 @@ import {
   type AccountChain,
 } from "../auth/account-chain.js";
 import { SEED_UNLOCK_POLICY } from "../auth/seed-unlock-policy.js";
+import { stackKey } from "../auth/stack-key.js";
 import type { CoOwnerHost } from "../auth/co-owner-flows.js";
 import type { RotationProgress, RotationResult } from "./rotate.js";
 
@@ -345,10 +346,16 @@ async function enrolSelf(h: AccountKeysHost): Promise<void> {
   }
 }
 
+/**
+ * Where a passkey's enrolment mark is kept: by stack (5b3), because the same passkey key is a
+ * co-owner of a different account - with a different ring - on each stack.
+ */
+export const enrolledKey = (seedAddr: string) => stackKey(`woco:keyring:enrolled:${seedAddr}`);
+
 /** The ring this passkey last confirmed itself in, so an unlock does not re-check it every time. */
 function enrolledAt(seedAddr: string): string | null {
   try {
-    return globalThis.localStorage?.getItem(`woco:keyring:enrolled:${seedAddr}`) ?? null;
+    return globalThis.localStorage?.getItem(enrolledKey(seedAddr)) ?? null;
   } catch {
     return null;
   }
@@ -362,7 +369,7 @@ async function enrolSelfOnce(h: AccountKeysHost, seedAddr: string): Promise<void
     const { fetchKeyRing } = await import("./ring-read.js");
     const ring = await fetchKeyRing(ref);
     if (ring.entries.some((e) => e.statement.coOwner === seedAddr)) {
-      globalThis.localStorage?.setItem(`woco:keyring:enrolled:${seedAddr}`, ref);
+      globalThis.localStorage?.setItem(enrolledKey(seedAddr), ref);
     }
   } catch {
     /* checked again at the next unlock */
@@ -383,7 +390,7 @@ function organiserKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise<
 
 let movingKeys: Promise<void> | null = null;
 
-const organiserKeysMark = (seedAddr: string) => `woco:keyring:organiser-keys:${seedAddr}`;
+const organiserKeysMark = (seedAddr: string) => stackKey(`woco:keyring:organiser-keys:${seedAddr}`);
 
 async function moveKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise<void> {
   // This passkey's own enrolment, fired at the same unlock, may be moving the anchor:

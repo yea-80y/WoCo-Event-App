@@ -20,6 +20,7 @@ import {
 import type { PortabilitySecrets } from "./recovery-portability.js";
 import type { Web3AuthRoute } from "./web3auth-direct.js";
 import { getKV, putKV, delKV } from "./storage/indexeddb.js";
+import { stackKey } from "./stack-key.js";
 import { AUTH_NOTICE_KEY } from "./auth-notice.js";
 import {
   provenOrphanOwner,
@@ -1527,7 +1528,9 @@ async function _verifyPortabilityEnvelope(
  * in localStorage so a reload in between does not lose it; one slot, keyed by the
  * account, is enough because only creation sets it.
  */
-const PENDING_PASSKEY_RECORD_KEY = "woco:passkey-record-pending";
+// By stack (5b3): a Kernel build's unwritten record names a Kernel account, and a Safe build would
+// write it in its own format - pinning the passkey to the wrong account.
+const PENDING_PASSKEY_RECORD_KEY = stackKey("woco:passkey-record-pending");
 
 function _setPendingPasskeyRecord(pending: { credentialId: string; parent: string }): void {
   try {
@@ -1659,7 +1662,7 @@ async function _clearSeedEverywhere(eoa: string): Promise<void> {
   await clearChainWindow(eoa);
   await (await import("../keyring/pending-rotation.js")).clearPendingRotation(eoa);
   try {
-    globalThis.localStorage?.removeItem(`woco:keyring:enrolled:${eoa.toLowerCase()}`);
+    globalThis.localStorage?.removeItem(stackKey(`woco:keyring:enrolled:${eoa.toLowerCase()}`));
   } catch {
     /* nothing kept */
   }

@@ -193,6 +193,6 @@ export async function backfillSafePortability(args: {
   const read = await readSafePortability({ portability: args.portability, readFeed: args.readFeed });
   const decision = decideSafeBackfill(read, args);
   if (decision.action !== "write") return decision;
-  await writeSafePortability(args);
+  await writeSafePortability({ portability: args.portability, account: args.account, identitySeed: args.identitySeed, transport: args.transport });
   return { action: "wrote", reason: decision.reason };
 }

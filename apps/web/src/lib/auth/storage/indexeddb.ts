@@ -1,4 +1,11 @@
-import { IDB_NAME, IDB_STORE } from "@woco/shared";
+import { IDB_STORE } from "@woco/shared";
+import { authDbName } from "../stack-key.js";
+
+/**
+ * By account stack (5b3): a Safe build never opens the Kernel's database, so nothing a Kernel account
+ * left on this device (seed copies, session, pin) is read for a Safe account. Kernel: today's name.
+ */
+const AUTH_DB_NAME = authDbName();
 
 let dbCache: IDBDatabase | null = null;
 
@@ -6,7 +13,7 @@ function openDB(): Promise<IDBDatabase> {
   if (dbCache) return Promise.resolve(dbCache);
 
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(AUTH_DB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)) {
