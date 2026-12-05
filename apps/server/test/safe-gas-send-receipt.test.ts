@@ -138,6 +138,50 @@ test("send (finding 6): a forward lost to the network, an HTTP status or a rate 
   assert.equal(late.bundler.sent.length, 1);
 });
 
+/** Pimlico's answer, MEASURED on Base 12-05 (5b2 paid gate), to the same op sent again while it waits to be included. */
+const ALREADY_KNOWN = () => new BundlerError("eth_sendUserOperation: Already known", "known", -32602);
+
+test("send (5b2 gate 12-05): a re-forward answered 'Already known' is accepted - the op is in the mempool; not an outage", async () => {
+  const { h, b, answer } = await sponsored();
+  const send = () => h.policy.send({ userOpHash: answer.userOpHash, signature: ownerSignature(b, answer, K1).signature }, IP);
+  // The first forward arrived; its answer was lost.
+  h.bundler.sendError = new BundlerError("eth_sendUserOperation: failed", "network");
+  await refused(send(), "unavailable", "the lost answer");
+  assert.equal(h.policy.health().bundlerFailuresInARow, 1);
+  h.bundler.sendError = ALREADY_KNOWN();
+  assert.equal((await send()).userOpHash, answer.userOpHash, "the re-forward is accepted");
+  const health = h.policy.health();
+  assert.equal(health.bundlerFailuresInARow, 0, "Pimlico answered sensibly: the streak clears");
+  assert.equal(health.sent24h, 1, "counted as sent");
+  assert.equal((health.inFlight as { sentAwaitingReceipt: number }).sentAwaitingReceipt, 1, "awaiting its receipt");
+  // Accepted: repeats get it with no upstream call.
+  h.bundler.sendError = null;
+  await send();
+  assert.equal(h.bundler.sent.length, 2);
+});
+
+test("send: 'Already known' on a FIRST forward is accepted too (the same signed op reached the bundler another way)", async () => {
+  const { h, b, answer } = await sponsored();
+  h.bundler.sendError = ALREADY_KNOWN();
+  assert.equal((await h.policy.send({ userOpHash: answer.userOpHash, signature: ownerSignature(b, answer, K1).signature }, IP)).userOpHash, answer.userOpHash);
+  assert.equal(h.policy.health().bundlerFailuresInARow, 0);
+  assert.equal(h.policy.health().sent24h, 1);
+});
+
+test("send: only kind 'known' is an op taken - the same words or code under another kind are not", async () => {
+  const others = [
+    new BundlerError("eth_sendUserOperation: Already known", "http", -32602),
+    new BundlerError("eth_sendUserOperation: Already known", "rejected", -32500),
+    new BundlerError("eth_sendUserOperation: failed", "network"),
+  ];
+  for (const e of others) {
+    const { h, b, answer } = await sponsored();
+    h.bundler.sendError = e;
+    await assert.rejects(h.policy.send({ userOpHash: answer.userOpHash, signature: ownerSignature(b, answer, K1).signature }, IP), SafeSponsorError, e.message);
+    assert.equal(h.policy.health().sent24h, 0, e.message);
+  }
+});
+
 test("send (finding 6): a refused or unanswered send is neither awaiting a receipt nor 'never landed'", async () => {
   // Refused by the bundler's simulation.
   const r = await sponsored();

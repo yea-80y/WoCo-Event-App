@@ -784,16 +784,23 @@ export class SafeSponsorPolicy {
     // Rule 25: a repeat gets the forward's outcome with no upstream call - except after a failure
     // that may never have reached the bundler, which a repeat forwards again, three forwards in
     // all (finding 6, Fable 12-03). A re-forward of an op that did arrive is answered by the
-    // bundler itself (already known, or AA25 once it landed), never paid twice: one nonce. The
+    // bundler itself ("known" = still waiting, read as accepted; AA25 once it landed = "stale"), never paid twice: one nonce. The
     // third failure stays in `sent`, so later repeats get it with no upstream call.
     if (!rec!.sent) {
       const r = rec!;
       const signature = (b.signature as string).toLowerCase();
       r.forwards = (r.forwards ?? 0) + 1;
-      const sent = bundler!.send({ ...r.unpacked, signature }).then((h) => {
-        if (h !== r.hash) throw new BundlerError("the bundler named another op", "shape");
-        return h;
-      });
+      const sent = bundler!.send({ ...r.unpacked, signature }).then(
+        (h) => {
+          if (h !== r.hash) throw new BundlerError("the bundler named another op", "shape");
+          return h;
+        },
+        // It already holds the op (MEASURED 12-05: a repeat whose first answer was lost): taken.
+        (e) => {
+          if (e instanceof BundlerError && e.kind === "known") return r.hash;
+          throw e;
+        },
+      );
       r.sent = sent;
       // Attached before any caller awaits `sent`, so the state is settled when they resume.
       sent.then(
