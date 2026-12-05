@@ -24,7 +24,8 @@
  *
  * No imports: the web build's configs load this in Node at config time (through
  * `apps/web/src/lib/chain/rpc-override.ts`), where a `.js` specifier does not reach a `.ts`
- * file. Arbitrum's window is `LOG_SCAN_WINDOW` (`log-windows.ts`), written out; a test holds them equal.
+ * file. Node only strips types there, so nothing that needs compiling either (enum,
+ * namespace, parameter properties). Arbitrum's window is `LOG_SCAN_WINDOW` (`log-windows.ts`), written out; a test holds them equal.
  */
 const ARBITRUM_LOG_WINDOW = 10_000_000;
 

@@ -27,6 +27,9 @@ test("the table imports nothing: the web build's configs load it in Node", () =>
   const src = readFileSync(new URL("../../src/chain/public-rpc.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /^\s*import\b/m);
   assert.doesNotMatch(src, /\bimport\(/);
+  // Node strips types but runs nothing that needs compiling: no enum, namespace or parameter property.
+  assert.doesNotMatch(src, /^\s*(export\s+)?(const\s+)?(enum|namespace|module)\s+\w/m);
+  assert.doesNotMatch(src, /constructor\s*\([^)]*\b(public|private|protected|readonly)\s/);
 });
 
 test("Arbitrum: the one public endpoint, the window every scan used before", () => {

@@ -28,7 +28,7 @@ test("parse: <chainId>=<https url>, comma-separated, blanks ignored", () => {
 });
 
 test("parse: a malformed entry refuses (the build stops on it)", () => {
-  for (const bad of ["8453", "=https://x.example", "base=https://x.example", "8453=http://x.example", "8453=not a url", "8453=https://a.example,8453=https://b.example", "0=https://x.example", "-1=https://x.example", "8453.5=https://x.example"]) {
+  for (const bad of ["8453", "=https://x.example", "base=https://x.example", "8453=http://x.example", "8453=not a url", "8453=https://a.example,8453=https://b.example", "0=https://x.example", "-1=https://x.example", "8453.5=https://x.example", "08453=https://x.example"]) {
     assert.throws(() => parseChainRpcOverride(bad), undefined, bad);
   }
 });
