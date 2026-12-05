@@ -41,9 +41,10 @@ export interface BundlerSponsorship {
  * Why the bundler said no, for health. "balance" = the prepaid balance ran dry (Pimlico refuses at
  * $0, measured 12-03); "rejected" = it would not take this op (its simulation failed: an `AAnn` code
  * or "reverted"); "http" = it failed us (a status, or an RPC error that is no simulation result: a
- * bad key, a policy refusal, an internal error).
+ * bad key, a policy refusal, an internal error). "known" = a send of an op the bundler already holds,
+ * waiting to be included: the op TAKEN, which the policy reads as accepted (one nonce, never twice).
  */
-export type BundlerErrorKind = "network" | "http" | "rate-limited" | "balance" | "rejected" | "shape" | "chain";
+export type BundlerErrorKind = "network" | "http" | "rate-limited" | "balance" | "rejected" | "shape" | "chain" | "known";
 
 export class BundlerError extends Error {
   constructor(

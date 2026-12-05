@@ -21,6 +21,12 @@ const KEY = /^[A-Za-z0-9_-]{8,128}$/;
 const POLICY_ID = /^[A-Za-z0-9_-]{3,128}$/;
 /** A simulation result: the EntryPoint's `AAnn` code, or a revert. Anything else failed us, not the op. */
 const SIMULATION_REFUSAL = /\bAA\d\d\b|\breverted\b/i;
+/**
+ * Pimlico's whole answer (-32602) to a send of an op it already holds, waiting to be included:
+ * MEASURED on Base 12-05 (the 5b2 paid gate). The op TAKEN, not an outage: kind "known". The
+ * method is part of the match: the same words from another method are not an op taken.
+ */
+const ALREADY_KNOWN = /^eth_sendUserOperation: already known\.?$/i;
 
 function quantity(v: unknown, what: string): bigint {
   const s = typeof v === "string" ? v.toLowerCase() : "";
@@ -68,6 +74,9 @@ export class PimlicoBundler implements SafeBundler {
       const msg = e.message.split(this.#apiKey).join("<key>");
       if (e.kind === "http" && e.code === 429) throw new BundlerError(msg, "rate-limited", e.code);
       if (e.kind === "rpc" && /insufficient pimlico balance/i.test(msg)) throw new BundlerError(msg, "balance", e.code);
+      if (e.kind === "rpc" && e.code === -32602 && ALREADY_KNOWN.test(msg)) {
+        throw new BundlerError(msg, "known", e.code);
+      }
       // Finding 8 (Fable 12-03): only a simulation result is the op's fault ("not payable"); a bad
       // key or a policy refusal answered as an RPC error is an outage, and must show as one.
       if (e.kind === "rpc") throw new BundlerError(msg, SIMULATION_REFUSAL.test(msg) ? "rejected" : "http", e.code);
