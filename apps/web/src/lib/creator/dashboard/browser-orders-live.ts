@@ -4,11 +4,12 @@
  *
  * Sealed orders are fetched with `cache: "no-store"`: the gateway sends them with
  * no Cache-Control and an ETag, so a browser would otherwise keep a copy on disk
- * that outlives an erasure (#546). Any RPC origin added here must also be in the
- * CSP `connect-src` list (apps/web/vite-plugins/csp.ts).
+ * that outlives an erasure (#546). The ledger is read on the chain the server names
+ * for it, through that chain's endpoint (`lib/chain/read-rpc.ts`).
  */
 import type { Chain } from "viem";
-import { arbitrum, arbitrumSepolia } from "viem/chains";
+import { chainReadRpcUrls } from "../../chain/read-rpc.js";
+import { viemChainOf } from "../../chain/viem-chains.js";
 import type { OrdersSeriesLedger, OrdersStatus } from "@woco/shared";
 import { startModuleWorker } from "@woco/shared/web/module-worker";
 import { authPost } from "../../api/client.js";
@@ -24,14 +25,16 @@ import type { OpenerPort } from "./order-opener.js";
 // The URL only: the worker's code (and the X-Wing code it loads) stays in its own bundle.
 import orderOpenerWorkerUrl from "./order-opener.worker.ts?worker&url";
 
-const LEDGER_CHAINS: Record<number, { chain: Chain; rpc: string }> = {
-  42161: { chain: arbitrum, rpc: "https://arb1.arbitrum.io/rpc" },
-  421614: { chain: arbitrumSepolia, rpc: "https://sepolia-rollup.arbitrum.io/rpc" },
-};
+/** The ledger's chain and the endpoint it is read through; null when this build has either missing. */
+export function ledgerChain(chainId: number): { chain: Chain; rpc: string } | null {
+  const chain = viemChainOf(chainId);
+  const rpc = chainReadRpcUrls(chainId)[0];
+  return chain && rpc ? { chain, rpc } : null;
+}
 
 /** The ticket ledger (both versions share these reads), on a chain we have an RPC for. */
 export function canReadLedger(ledger: OrdersSeriesLedger): boolean {
-  return (ledger.version === "ledger" || ledger.version === "ledger2") && ledger.chainId in LEDGER_CHAINS;
+  return (ledger.version === "ledger" || ledger.version === "ledger2") && ledgerChain(ledger.chainId) !== null;
 }
 
 const LEDGER_ABI = [
@@ -74,7 +77,7 @@ const clients = new Map<number, Promise<import("viem").PublicClient>>();
 function clientFor(chainId: number): Promise<import("viem").PublicClient> {
   let c = clients.get(chainId);
   if (!c) {
-    const conf = LEDGER_CHAINS[chainId];
+    const conf = ledgerChain(chainId);
     if (!conf) throw new Error(`no RPC for chain ${chainId}`);
     c = import("viem").then(({ createPublicClient, http }) =>
       createPublicClient({ chain: conf.chain, transport: http(conf.rpc, { timeout: 20_000 }) }) as import("viem").PublicClient,

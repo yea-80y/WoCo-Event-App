@@ -76,7 +76,7 @@ test("signing and sealing demand the confirmed generation; silent paths sign not
   // Sealing prompts the catch-up only for a caller that may ask; the audience sync seals in the
   // background (`silent`) and gets a refusal instead, never a sheet.
   assert.match(body("async function _accountSecretsIfPresent"), /if \(opts\.toSeal\) await _requireCurrentKeys\(\{ prompt: !opts\.silent \}\);/);
-  assert.match(body("async function _requireCurrentKeys"), /if \(_keysVerdict !== "ok"\) throw new Error/);
+  assert.match(body("async function _requireCurrentKeys"), /if \(_keysVerdict !== "ok"\) throw new ShownError/);
 });
 
 test("the background seal's last check reads the key-ring anchor fresh, never a prompt (Fable sign-off 2026-10-14)", () => {

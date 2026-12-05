@@ -86,6 +86,56 @@ test("moves: every page, oldest first; a failed page marks the scan incomplete",
   assert.deepEqual([...movedFrom(r.moves)], [[1, 3]], "moved in from no seat has no 'from'");
 });
 
+test("moves: in the IO's own page size (its chain's), start to head", async () => {
+  const pages: Array<[number, number]> = [];
+  const r = await scanSeatMoves({
+    window: 50_000,
+    latestBlock: async () => 1_120_000,
+    moves: async (from, to) => {
+      pages.push([from, to]);
+      return [];
+    },
+  }, 1_000_000);
+  assert.deepEqual(pages, [[1_000_000, 1_049_999], [1_050_000, 1_099_999], [1_100_000, 1_120_000]]);
+  assert.equal(r.complete, true);
+});
+
+test("live move IO on a chain with no log endpoint: every read refuses, so the scan is incomplete, never empty", async () => {
+  const { liveMoveLogIO } = await import("../src/lib/creator/seating/organiser-seat-data.js");
+  const io = await liveMoveLogIO({ chainId: 84532, address: LEDGER.address }, EVENT, async () => ({ call: [], logs: null }));
+  const r = await scanSeatMoves(io, 0).catch(() => "refused" as const);
+  assert.equal(r, "refused");
+});
+
+test("live move IO: the ledger's own chain's endpoints, at that chain's window", async () => {
+  const { liveMoveLogIO } = await import("../src/lib/creator/seating/organiser-seat-data.js");
+  const asked: number[] = [];
+  const io = await liveMoveLogIO(BASE_LEDGER, EVENT, async (id) => (asked.push(id), { call: [], logs: { window: 50_000, urls: [] } }));
+  assert.equal(io.window, 50_000);
+  assert.deepEqual(asked, [8453]);
+});
+
+test("live multicall: the ledger's own chain's endpoint", async () => {
+  const { liveMulticall } = await import("../src/lib/creator/seating/organiser-seat-data.js");
+  const urls: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string) => {
+    urls.push(String(url));
+    throw new Error("offline");
+  }) as typeof fetch;
+  try {
+    for (const ledger of [BASE_LEDGER, LEDGER]) {
+      const call = await liveMulticall(ledger);
+      assert.ok(call);
+      await call([], []).catch(() => null);
+    }
+    assert.equal(await liveMulticall({ chainId: 1, address: LEDGER.address }), null);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(urls, ["https://mainnet.base.org", "https://arb1.arbitrum.io/rpc"]);
+});
+
 test("emptied and still off sale: bit clear, nonce above 0, not confirmed at that nonce", async () => {
   const moves = [
     { slot: 0, from: 3, to: 4, block: 1 }, // 3 emptied, nonce 1, unconfirmed -> off sale

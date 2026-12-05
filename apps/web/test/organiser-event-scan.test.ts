@@ -47,6 +47,20 @@ test("a page refused by the first endpoint is read from the next; the filter rid
   assert.equal(sent.to, 100n);
 });
 
+test("pages at the window given (the ledger's chain's), start to head", async () => {
+  const calls: Call[] = [];
+  const res = await scanOwnLedger2Events(ORG, { address: LEDGER, deployBlock: 1_000 }, [client({ head: 120_999n }, calls)], 50_000);
+  assert.equal(res.complete, true);
+  assert.deepEqual(
+    calls.filter((c) => c.event === "Registered").map((c) => [c.from, c.to]),
+    [[1_000n, 50_999n], [51_000n, 100_999n], [101_000n, 120_999n]],
+  );
+});
+
+test("no endpoint for the ledger's chain: incomplete, never thrown, never 'no events'", async () => {
+  assert.deepEqual(await scanOwnLedger2Events(ORG, { address: LEDGER, deployBlock: 0 }, []), { ids: [], complete: false });
+});
+
 test("every endpoint refusing: incomplete, never 'no events'", async () => {
   const calls: Call[] = [];
   const res = await scanOwnLedger2Events(ORG, { address: LEDGER, deployBlock: 0 }, [

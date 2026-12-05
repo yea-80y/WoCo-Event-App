@@ -25,6 +25,7 @@ import type {
   Ledger2Target,
   SeatSlotState,
 } from "@woco/shared/ticket/ledger2-terms";
+import { ShownError } from "../shown-error.js";
 
 /** One ticket type of the event, as its ledger2 registration reads now. */
 export interface Ledger2SeriesView {
@@ -82,7 +83,7 @@ export interface Ledger2ClientIO {
   sleep(ms: number): Promise<void>;
 }
 
-export class Ledger2ChangeError extends Error {
+export class Ledger2ChangeError extends ShownError {
   constructor(message: string, readonly code: string) {
     super(message);
     this.name = "Ledger2ChangeError";

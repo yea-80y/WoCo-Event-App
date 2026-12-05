@@ -378,8 +378,13 @@ test("store: a sign-out wins over an unlock's writes still in flight", () => {
 test("store: organiser actions confirm once per window; other kinds keep their own gate", () => {
   const b = body(STORE, "async function ensureOrganiserUnlock");
   assert.match(b, /if \(_kind !== "passkey"\) return;/);
-  assert.match(b, /if \(!\(await ensureAccountSetup\(\{ identity: true \}\)\) \|\| !_unlockedSeed\(\)\) \{\s*throw new Error\(_organiserLockedMessage\(\)\);/);
+  assert.match(b, /if \(!\(await ensureAccountSetup\(\{ identity: true \}\)\) \|\| !_unlockedSeed\(\)\) \{\s*throw new ShownError\(_organiserLockedMessage\(\)\);/);
   assert.match(STORE, /ensureContentSigner,\n[\s\S]*?ensureOrganiserUnlock,\n/);
+});
+
+test("store: a key verdict short of ok is shown as written (every seat move and sealed action reaches it)", () => {
+  const b = body(STORE, "async function _requireCurrentKeys");
+  assert.match(b, /if \(_keysVerdict !== "ok"\) throw new ShownError\(\(await _keys\(\)\)\.keysVerdictMessage\(_keysVerdict\)\);/);
 });
 
 test("store: a cancelled passkey sheet does not open a second one", () => {

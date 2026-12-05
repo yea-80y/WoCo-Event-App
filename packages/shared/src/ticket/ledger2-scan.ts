@@ -41,15 +41,19 @@ export interface OrganiserEventScan {
   complete: boolean;
 }
 
-/** Every event `organiser` has on the ledger, scanned from `fromBlock` to ONE `head` snapshot. */
+/**
+ * Every event `organiser` has on the ledger, scanned from `fromBlock` to ONE `head` snapshot,
+ * in pages of `window` blocks: the ledger's chain's (`publicLogRpcs`), Arbitrum's by default.
+ */
 export async function scanOrganiserEvents(
   io: OrganiserEventScanIO,
   organiser: string,
   fromBlock: number,
   head: number,
+  window?: number,
 ): Promise<OrganiserEventScan> {
   const o = organiser.toLowerCase();
-  const windows = logScanWindows(fromBlock, head);
+  const windows = logScanWindows(fromBlock, head, window);
   let complete = true;
 
   const registrants = new Set<string>([o]);
