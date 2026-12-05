@@ -22,7 +22,7 @@ import type { PasskeyAccountKeys } from "@woco/shared";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { chainLogRpcs, chainReadRpcUrls } from "../chain/read-rpc.js";
 import type { ContentFeedResult } from "../swarm/content-feed.js";
-import { appOwnerSigner, readAccount, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
+import { appOwnerSigner, readAccount, tabSafeDeviceMarks, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
 import { liveSafeAccountEnv } from "./safe-account-env.js";
 import { safeEnvPrompts } from "./safe-selfpay-hooks.js";
 import { backfillSafePortability, type SafePortabilityBackfill, type SafePortabilityRead } from "./safe-portability.js";
@@ -65,6 +65,8 @@ export interface SafeStoreHost {
   restoreReplacedPin(pin: PasskeyLogin["replacedPin"]): Promise<void>;
   /** Before a commit: the session and the unlock of the account signed in before go (`_clearStaleAuthForSwitch`). */
   switchTo(account: string): Promise<void>;
+  /** This device's read floor for `account` ({@link raiseSafeFloor}): no later read may come from before `block`. */
+  raiseFloor(account: string, block: number): void;
   /** The store's own refusals, with their notices and side effects (DeviceRemovedError; the upgraded email). */
   removedError(): Error;
   upgradedError(emailKey: string, account: string): Promise<Error>;
@@ -177,6 +179,9 @@ export async function runSafePasskeySignIn(h: SafeStoreHost, login: PasskeyLogin
     throw e;
   }
 
+  // A carried passkey the chain listed at this block: before the binding, so a replica from before the add
+  // can never read as its removal (Fable sign-off 2). An own key is listed from the deploy: nothing to do.
+  if (verdict.source !== "own" && verdict.ownerBlock !== null) h.raiseFloor(verdict.account, verdict.ownerBlock);
   const identitySeed = verdict.seed.from === "own" ? null : verdict.seed.identitySeed;
   if (verdict.storeLockedSeed && identitySeed) await h.storeLockedSeed(seedAddr, verdict.account, identitySeed, login.keys.seedKek);
   if (verdict.storeBinding) await putSafeBinding(h, seedAddr, verdict.account);
@@ -194,16 +199,21 @@ export async function runSafeCarriedSignIn(
 ): Promise<SafePasskeyCommit> {
   const seedAddr = lower(login.address);
   const account = lower(carried.account);
+  let listedAt: number;
   try {
     if (!ADDRESS_RE.test(account)) throw new Error("safe sign-in: not an account address");
-    const { standing } = await signInStanding(h.readState, account, seedAddr);
+    const { standing, state } = await signInStanding(h.readState, account, seedAddr);
     const d = safeStandingDecision("envelope", "passkey", standing);
     if (!d.commit) throw await safeRefusalError(h, d.refusal, { key: seedAddr, account });
+    // An envelope-named account commits only on "owner", which always comes with its read.
+    if (!state) throw new Error("safe sign-in: an owner answer without its read");
+    listedAt = state.block;
     await h.switchTo(account);
   } catch (e) {
     await putBack(h, login);
     throw e;
   }
+  h.raiseFloor(account, listedAt);
   await h.storeLockedSeed(seedAddr, account, carried.identitySeed, login.keys.seedKek);
   await putSafeBinding(h, seedAddr, account);
   return { account, source: "envelope", identitySeed: carried.identitySeed, checkSoon: false };
@@ -315,10 +325,11 @@ export function safeOpsEnv(): SafeAccountEnv {
   });
 }
 
-/**
- * The owner signer for one unlock: bound to the signed-in account (never derived from the key - a carried
- * passkey did not create its account), and dead once the keys relock (`stillUnlocked`).
- */
+/** This device's read floor for `account`, on the marks every Safe read of this tab honours. */
+export function raiseSafeFloor(account: string, block: number): void {
+  tabSafeDeviceMarks().raiseFloor(account, block);
+}
+
 /** The store holds owner keys as hex: the signer takes bytes, and nothing that is not a 32-byte key. */
 export function safeKeyBytes(hexKey: string): Uint8Array {
   const h = hexKey.startsWith("0x") ? hexKey.slice(2) : hexKey;
@@ -326,6 +337,10 @@ export function safeKeyBytes(hexKey: string): Uint8Array {
   return hexToBytes(h);
 }
 
+/**
+ * The owner signer for one unlock: bound to the signed-in account (never derived from the key - a carried
+ * passkey did not create its account), and dead once the keys relock (`stillUnlocked`).
+ */
 export function safeUnlockSigner(privateKey: Uint8Array, account: string, stillUnlocked: () => boolean): SafeOwnerSigner {
   const inner = appOwnerSigner(privateKey, account, SAFE_CALL_PINS, () => Math.floor(Date.now() / 1000));
   return {

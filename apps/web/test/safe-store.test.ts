@@ -141,6 +141,9 @@ function fake(o: {
     async switchTo(account) {
       log.push(`switch ${account}`);
     },
+    raiseFloor(account, block) {
+      log.push(`floor ${account} ${block}`);
+    },
     removedError: () => Object.assign(new Error("removed words"), { name: "DeviceRemovedError" }),
     async upgradedError(key, account) {
       log.push(`upgraded ${key} ${account}`);
@@ -163,22 +166,22 @@ test("create: no read of any kind, the own account, the own seed, the pin left a
   assert.deepEqual(f.log, [`switch ${OWN}`]);
 });
 
-test("8: an envelope-named account the chain lists the key on: switch first, then the locked seed and the binding", async () => {
+test("8: an envelope-named account the chain lists the key on: switch, then the floor at that block, then the locked seed and the binding", async () => {
   const f = fake({
     envelope: { status: "found", value: { account: CARRIED, identitySeed: SEED, chainId: SAFE_ACCOUNT_CHAIN_ID } },
-    states: { [CARRIED]: state() },
+    states: { [CARRIED]: state({ block: 4321 }) },
   });
   const c = await runSafePasskeySignIn(f.host, login({ handleKind: "added" }), "sign-in");
   assert.deepEqual(c, { account: CARRIED, source: "envelope", identitySeed: SEED, checkSoon: false });
-  assert.deepEqual(f.log, [`switch ${CARRIED}`, `lock ${CARRIED} SEED`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+  assert.deepEqual(f.log, [`switch ${CARRIED}`, `floor ${CARRIED} 4321`, `lock ${CARRIED} SEED`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
   assert.equal(await safeBindingFor(f.host, KEY), CARRIED);
 });
 
-test("a bound account opens its locked copy and writes nothing; bound + unread commits and asks for the check (12)", async () => {
+test("a bound account opens its locked copy, raises its floor to the listing and writes nothing else; bound + unread commits and asks for the check (12)", async () => {
   const f = fake({ kv: bindingOf(KEY, CARRIED), states: { [CARRIED]: state() }, locked: { [CARRIED]: LOCKED } });
   const c = await runSafePasskeySignIn(f.host, login({ handleKind: "added" }), "sign-in");
   assert.deepEqual(c, { account: CARRIED, source: "bound", identitySeed: LOCKED, checkSoon: false });
-  assert.deepEqual(f.log, [`switch ${CARRIED}`]);
+  assert.deepEqual(f.log, [`switch ${CARRIED}`, `floor ${CARRIED} 100`]);
   assert.ok(!f.reads.includes("envelope"), "the locked copy is enough");
 
   const g = fake({ kv: bindingOf(KEY, CARRIED), locked: { [CARRIED]: LOCKED } });
@@ -283,10 +286,10 @@ test("no pin to restore (none replaced) restores nothing", async () => {
 // ── Carried (5b4's link) ────────────────────────────────────────────────────
 
 test("a carried passkey: listed -> locked seed and binding; not listed or no code -> refused, nothing stored", async () => {
-  const ok = fake({ states: { [CARRIED]: state() } });
+  const ok = fake({ states: { [CARRIED]: state({ block: 4321 }) } });
   const c = await runSafeCarriedSignIn(ok.host, login(), { account: CARRIED, identitySeed: SEED });
   assert.deepEqual(c, { account: CARRIED, source: "envelope", identitySeed: SEED, checkSoon: false });
-  assert.deepEqual(ok.log, [`switch ${CARRIED}`, `lock ${CARRIED} SEED`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+  assert.deepEqual(ok.log, [`switch ${CARRIED}`, `floor ${CARRIED} 4321`, `lock ${CARRIED} SEED`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
 
   const gone = fake({ states: { [CARRIED]: rising({ owners: [ELSEWHERE] }) } });
   await assert.rejects(runSafeCarriedSignIn(gone.host, login(), { account: CARRIED, identitySeed: SEED }), (e: SafeSignInRefusedError) => e.reason === "removed-or-unfinished");

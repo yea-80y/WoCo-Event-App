@@ -45,6 +45,7 @@ const STACK_READS: Record<string, number> = {
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
+  "lib/auth/new-passkey-alert.ts": 1,
   "lib/components/auth/SessionEndedBanner.svelte": 1,
 };
 
@@ -223,6 +224,31 @@ test("C4: a session the server refused runs the Safe check at once, either kind"
   const b = body("function _safeCheckSoon(");
   // The removal acts only for the sign-in the check was started for.
   assert.match(b, /const now = _safeWho\(\);\n\s+return !!now && now\.account === account && now\.key === key;/);
+});
+
+test("sign-off 3: a sign-in committed without the chain's word runs the check at once, past a restore's throttle", () => {
+  for (const decl of ["async function _commitSafePasskey(", "async function _runSafeEmailSignIn("]) {
+    const b = body(decl);
+    assert.match(b, /if \(c\.checkSoon\) _safeCheckSoon\(\{ force: true \}\);/, decl);
+    assert.doesNotMatch(b, /_safeCheckSoon\(\);/, decl);
+  }
+});
+
+test("sign-off 4: a refused email sign-in under Safe ends the Web3Auth session before the refusal is shown", () => {
+  const b = body("async function _runSafeEmailSignIn(");
+  const refused = b.slice(b.indexOf('if ((e as Error | null)?.name === "SafeSignInRefusedError") {'));
+  before(refused, "await logoutWeb3Auth();", "throw e;", "the session ends before the refusal goes up");
+  before(b, ".runSafeEmailSignIn(", 'if ((e as Error | null)?.name === "SafeSignInRefusedError") {', "around the module's refusal");
+});
+
+test("sign-off 2: the store's host raises the tab's read floor, the one every Safe read honours", () => {
+  assert.match(body("async function _safeHost("), /raiseFloor: \(account, block\) => m\.raiseSafeFloor\(account, block\),/);
+  assert.match(read("lib/auth/safe-store.ts"), /export function raiseSafeFloor\(account: string, block: number\): void \{\n\s+tabSafeDeviceMarks\(\)\.raiseFloor\(account, block\);\n\}/);
+});
+
+test("sign-off 5: under Safe the new-passkey alert reads nothing and remembers nothing until 5b4 gives it the owners", () => {
+  const b = body("export async function passkeysAddedSinceLastLook(", read("lib/auth/new-passkey-alert.ts"));
+  before(b, 'if (ACCOUNT_STACK !== "kernel") return [];', 'await import("./kernel-account.js")', "before the Kernel read");
 });
 
 test("31: sign-out under Safe drops the person's payment services and keeps the binding and the locked seed", () => {

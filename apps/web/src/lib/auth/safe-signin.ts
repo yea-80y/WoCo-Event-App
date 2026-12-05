@@ -176,7 +176,7 @@ const MESSAGES: Readonly<Record<(typeof SAFE_SIGNIN_REFUSALS)[number], string>> 
   // An envelope-named account: a removal and an add that never landed look the same from here.
   "removed-or-unfinished":
     "This passkey isn't on your account - it was removed, or adding it didn't finish. Add it again from one of your other passkeys.",
-  threshold: "This account needs more than one passkey to approve a change, which WoCo can't do - so it can't be opened here.",
+  threshold: "This account needs more than one key to approve a change, which WoCo can't do - so it can't be opened here.",
   "not-ours": "This isn't an account WoCo can open.",
   "not-set-up": "This passkey wasn't fully set up. Add it again from one of your other passkeys.",
   "not-ready": "This passkey isn't ready on your account yet - try again in a moment.",
@@ -233,8 +233,8 @@ export function safeStandingDecision(source: SafeSignInSource, kind: "passkey" |
 /**
  * A v2 record read for one credential. With an account to compare, as the Kernel's guard reads it.
  * With NONE (an added passkey whose envelope this PRF cannot find), any valid record means the
- * credential belongs to some account this sign-in did not reach: "mismatch", the true explanation of
- * a wrong PRF answer by QR code.
+ * credential belongs to some account this sign-in did not reach: "mismatch". The sign-in takes that as
+ * the reason only where a wrong PRF answer is the likely one (an absent envelope, an answer over QR).
  */
 export function safeRecordReading(read: ContentFeedResult<unknown>, credentialId: string, account: string | null): PasskeyRecordReading {
   if (read.status === "absent") return "absent";
@@ -287,6 +287,8 @@ export type SafeSignInVerdict =
       storeBinding: boolean;
       /** Lock `seed` under the passkey for `account`: only on an "owner" answer. */
       storeLockedSeed: boolean;
+      /** The block the chain listed the key at ("owner" answers only): the device's read floor for a carried passkey. */
+      ownerBlock: number | null;
       checkSoon: boolean;
     }
   | {
@@ -308,6 +310,7 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
       account: safeAccountAddress(key),
       source: "own",
       standing: "counterfactual",
+      ownerBlock: null,
       seed: { from: "own" },
       storeBinding: false,
       storeLockedSeed: false,
@@ -343,9 +346,13 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
   const standing = source && account ? await deps.readStanding(account, key) : null;
   const reading = safeRecordReading(await recordRead, input.credentialId, account);
 
-  // A backup or a record naming another account explains the rest: it wins (C2).
+  // A backup or a record naming another account explains the rest: it wins (C2). With no account
+  // resolved, a record explains only a wrong PRF answer: an envelope this answer cannot find, given over
+  // QR. Otherwise the envelope's own state is the true reason (Fable sign-off 1).
   if (reading === "backup") return refuse("record-backup");
-  if (reading === "mismatch") return refuse("record-mismatch");
+  if (reading === "mismatch" && (account || (envelope?.status === "absent" && input.attachment === "cross-platform"))) {
+    return refuse("record-mismatch");
+  }
   if (!source || !account || !standing) return refuse(unresolved);
 
   const decision = safeStandingDecision(source, "passkey", standing.standing);
@@ -356,7 +363,14 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
   if (outcome === "unreadable") return refuse("record-unreadable");
 
   const owner = standing.standing === "owner";
-  const committed = { commit: true as const, account, source, standing: standing.standing, checkSoon: decision.checkSoon };
+  const committed = {
+    commit: true as const,
+    account,
+    source,
+    standing: standing.standing,
+    ownerBlock: owner ? (standing.state?.block ?? null) : null,
+    checkSoon: decision.checkSoon,
+  };
   if (source === "own") return { ...committed, seed: { from: "own" }, storeBinding: false, storeLockedSeed: false };
   if (source === "envelope" && envelope?.status === "found") {
     return { ...committed, seed: { from: "envelope", identitySeed: envelope.value.identitySeed }, storeBinding: owner, storeLockedSeed: owner };
@@ -459,6 +473,9 @@ export class SafeBackgroundCheck {
     try {
       first = await this.deps.read(a);
     } catch {
+      // A read that did not answer does not use the window: the next trigger runs it again.
+      if (prev === undefined) this.last.delete(a);
+      else this.last.set(a, prev);
       return this.deps.stillSame(a, key) ? "none" : "cancelled";
     }
     if (!this.deps.stillSame(a, key)) return "cancelled";

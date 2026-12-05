@@ -20,7 +20,7 @@ import { appOwnerAddress, prepareSafeOp, tabSafeDeviceMarks, type PreparedSafeOp
 import type { PasskeyLogin } from "../src/lib/auth/passkey-account.js";
 import type { SafePortabilityRead } from "../src/lib/auth/safe-portability.js";
 import { readSafeStanding, SafeBackgroundCheck, SafeSignInRefusedError, signInStanding, type SafeStandingReader } from "../src/lib/auth/safe-signin.js";
-import { readSafeRingAnchor, runSafeEmailSignIn, runSafePasskeySignIn, safeSignInReader, type SafeStoreHost } from "../src/lib/auth/safe-store.js";
+import { raiseSafeFloor, readSafeRingAnchor, runSafeEmailSignIn, runSafePasskeySignIn, safeSignInReader, type SafeStoreHost } from "../src/lib/auth/safe-store.js";
 import type { ContentFeedResult } from "../src/lib/swarm/content-feed.js";
 import { anvilAvailable, forkEnv, forkSigner, randomKey, SAFE_ABI, startBaseFork, type Fork } from "./base-fork.js";
 
@@ -106,6 +106,11 @@ function host(o: { read?: SafeStandingReader; binding?: Record<string, string>; 
     pendingRecord: () => null,
     restoreReplacedPin: async () => void log.push("pin"),
     switchTo: async (a) => void log.push(`switch ${a}`),
+    // The real tab marks: the app's reader (`reader()`) honours what this raises.
+    raiseFloor: (a, block) => {
+      log.push(`floor ${a} ${block}`);
+      raiseSafeFloor(a, block);
+    },
     removedError: () => new Removed("removed"),
     upgradedError: async () => new Upgraded("upgraded"),
   };
@@ -240,7 +245,9 @@ t("7: email -> passkey swap - the email key is off, the passkey owns THE EMAIL K
   const added = host({ read, envelope: { status: "found", value: { account: a, identitySeed: SEED, chainId: SAFE_ACCOUNT_CHAIN_ID } } });
   const viaEnvelope = await runSafePasskeySignIn(added.h, login(p1, { handleKind: "added" }), "sign-in");
   assert.deepEqual([viaEnvelope.account, viaEnvelope.source, viaEnvelope.identitySeed], [a, "envelope", SEED]);
-  assert.deepEqual(added.log, [`switch ${a}`, `lock ${a}`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+  assert.equal(added.log.length, 4);
+  assert.deepEqual([added.log[0], added.log[2], added.log[3]], [`switch ${a}`, `lock ${a}`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+  assert.match(added.log[1]!, new RegExp(`^floor ${a} \\d+$`), "the floor at the listing, before the binding");
   // C1's trap on real contracts: a MAIN handle with no binding resolves to its own, empty account.
   // Why 5b4's upgrade must mint an "added" handle (or bind before its swap lands).
   const trap = await runSafePasskeySignIn(host({ read }).h, login(p1), "sign-in");
@@ -279,6 +286,42 @@ t("8: removed then re-added - owner again past the device floor; one stale 'not 
   assert.equal(await bg.run(a, addr(k2), { force: true }), "none");
   assert.equal(removed, 0);
   assert.ok(calls >= 2, "a second read was made");
+});
+
+t("8b: added from another device, then a replica from before the add - no removal once this device saw the key listed", async () => {
+  const other = forkEnv(f); // another device: its own marks, so nothing it lands raises this tab's floor
+  const [k1, k2] = keys(2) as [Uint8Array, Uint8Array];
+  const a = await account(other, k1);
+  const before1 = await readSafeAccountState(f.rpc, a, KEY_RING_ANCHOR_ADDRESS);
+  await f.mine(2);
+  const before2 = await readSafeAccountState(f.rpc, a, KEY_RING_ANCHOR_ADDRESS);
+  assert.ok(before2.block > before1.block && !before2.owners.includes(addr(k2)));
+  const add = await land(other, a, k1, { kind: "addOwner", key: addr(k2) });
+  // A replica still before the add, advancing: "deployed, k2 not listed" at rising blocks.
+  let n = 0;
+  const replica = safeSignInReader({ readRpcs: ["behind://"], readStateAt: async () => (n++ === 0 ? before1 : before2) });
+  let removed = 0;
+  const chainNow = await f.timestamp();
+  const bg = () =>
+    new SafeBackgroundCheck({ read: replica, nowMs: Date.now, nowSecs: () => chainNow, stillSame: () => true, onRemoved: async () => void removed++, sleep: async () => {} });
+  // Control: with no floor for this account, that replica alone reads as k2's removal.
+  assert.equal(await bg().run(a, addr(k2), { force: true }), "removed", "control: the replica is evidence without a floor");
+  // k2 signs in on this device from the envelope; the chain lists it at or after the add.
+  const signIn = host({ read: reader(), envelope: { status: "found", value: { account: a, identitySeed: SEED, chainId: SAFE_ACCOUNT_CHAIN_ID } } });
+  const c = await runSafePasskeySignIn(signIn.h, login(k2, { handleKind: "added" }), "sign-in");
+  assert.deepEqual([c.account, c.source], [a, "envelope"]);
+  const floor = signIn.log.find((l) => l.startsWith(`floor ${a} `));
+  assert.ok(floor && Number(floor.split(" ")[2]) >= add.block, "the floor is the block the key was listed at");
+  assert.ok(signIn.log.indexOf(floor) < signIn.log.indexOf(`put ${StorageKeys.SAFE_ACCOUNT_BINDING}`), "the floor before the binding");
+  // The same replica now: below the floor, so neither the check nor the next sign-in reads it.
+  n = 0;
+  assert.equal(await bg().run(a, addr(k2), { force: true }), "none");
+  assert.equal(removed, 1, "only the control's");
+  n = 0;
+  const again = host({ read: replica, binding: { [addr(k2)]: a }, locked: LOCKED });
+  const d = await runSafePasskeySignIn(again.h, login(k2, { handleKind: "added" }), "sign-in");
+  assert.deepEqual([d.account, d.source, d.checkSoon], [a, "bound", true], "unread, not removed");
+  assert.ok(!again.log.some((l) => l.startsWith("put ")), "the binding stays");
 });
 
 t("9: the ring - set through an op, the unlock's anchor read returns it; none set reads null", async () => {

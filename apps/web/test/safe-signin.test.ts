@@ -264,7 +264,7 @@ const envelopeFor = (account: string, identitySeed = SEED): SafePortabilityRead 
 test("1: create commits its own counterfactual with no chain read and no record read", async () => {
   const { deps: d, calls } = deps();
   const v = await decideSafePasskeySignIn(signIn({ mode: "create" }), d);
-  assert.deepEqual(v, { commit: true, account: OWN, source: "own", standing: "counterfactual", seed: { from: "own" }, storeBinding: false, storeLockedSeed: false, checkSoon: false });
+  assert.deepEqual(v, { commit: true, account: OWN, source: "own", standing: "counterfactual", ownerBlock: null, seed: { from: "own" }, storeBinding: false, storeLockedSeed: false, checkSoon: false });
   assert.deepEqual(calls, { envelope: 0, standing: [], record: 0, locked: [], binding: 0 });
 });
 
@@ -317,20 +317,28 @@ test("7: an added passkey with no binding and no envelope is refused; unreadable
   }
 });
 
-test("8: envelope-named account: owner commits and only then writes the binding and the locked seed", async () => {
+test("8: envelope-named account: owner commits and only then writes the binding and the locked seed, naming the block it was listed at", async () => {
   const { deps: d, calls } = deps({ envelope: envelopeFor(CARRIED) });
+  const listed = d.readStanding;
+  d.readStanding = async (account, key) => ({ ...(await listed(account, key)), state: state({ block: 777 }) });
   const v = await decideSafePasskeySignIn(signIn({ handleKind: "added" }), d);
   assert.deepEqual(v, {
     commit: true,
     account: CARRIED,
     source: "envelope",
     standing: "owner",
+    ownerBlock: 777,
     seed: { from: "envelope", identitySeed: SEED },
     storeBinding: true,
     storeLockedSeed: true,
     checkSoon: false,
   });
   assert.deepEqual(calls.standing, [[CARRIED, KEY]]);
+  // Any other committed standing names no block: nothing was listed.
+  const unread = deps({ binding: CARRIED, standing: "unread" });
+  unread.deps.readStanding = async () => ({ standing: "unread", state: state({ block: 778 }) });
+  const u = await decideSafePasskeySignIn(signIn(), unread.deps);
+  assert.ok(u.commit && u.ownerBlock === null);
 });
 
 test("9: envelope-named account: undeployed, not an owner, or unread each refuse and store nothing", async () => {
@@ -397,16 +405,20 @@ test("a removed bound passkey is refused before its seed is looked at", async ()
 
 // ── Records under Safe (C2; tests 15-16) ───────────────────────────────────
 
-test("15: a record naming another account refuses, and wins over not-set-up, couldn't fetch and removed", async () => {
+test("15: a record naming another account refuses, and wins over removed; with no account only an absent envelope over QR is a mismatch", async () => {
   const mismatch = { commit: false, refusal: "record-mismatch", dropBinding: false };
+  const refused = (refusal: string) => ({ commit: false, refusal, dropBinding: false });
   // The QR-code PRF fault: a main handle resolves to a wrong key's own account; the record names the real one.
   assert.deepEqual(await decideSafePasskeySignIn(signIn(), deps({ record: v2record(CARRIED) }).deps), mismatch);
-  // An added passkey whose envelope cannot be found by this PRF: any record says it belongs somewhere.
-  assert.deepEqual(await decideSafePasskeySignIn(signIn({ handleKind: "added" }), deps({ record: v2record(CARRIED, "added") }).deps), mismatch);
-  assert.deepEqual(
-    await decideSafePasskeySignIn(signIn({ handleKind: "added" }), deps({ record: v2record(CARRIED, "added"), envelope: { status: "unreadable", reason: "x" } }).deps),
-    mismatch,
-  );
+  // An added passkey whose envelope this PRF answer cannot find, given over QR: the record says it belongs somewhere.
+  const qr = signIn({ handleKind: "added", attachment: "cross-platform" });
+  assert.deepEqual(await decideSafePasskeySignIn(qr, deps({ record: v2record(CARRIED, "added") }).deps), mismatch);
+  // On this device's own authenticator the PRF answer is right: absent = not set up, unreadable = try again.
+  const here = signIn({ handleKind: "added" });
+  assert.deepEqual(await decideSafePasskeySignIn(here, deps({ record: v2record(CARRIED, "added") }).deps), refused("not-set-up"));
+  const unreadable: SafePortabilityRead = { status: "unreadable", reason: "x" };
+  assert.deepEqual(await decideSafePasskeySignIn(here, deps({ record: v2record(CARRIED, "added"), envelope: unreadable }).deps), refused("couldnt-fetch"));
+  assert.deepEqual(await decideSafePasskeySignIn(qr, deps({ record: v2record(CARRIED, "added"), envelope: unreadable }).deps), refused("couldnt-fetch"));
   assert.deepEqual(await decideSafePasskeySignIn(signIn(), deps({ record: v2record(CARRIED), standing: "not-owner" }).deps), mismatch);
   // The record matching the resolved account changes nothing.
   assert.ok((await decideSafePasskeySignIn(signIn(), deps({ record: v2record(OWN) }).deps)).commit);
@@ -583,6 +595,17 @@ test("30: throttled per account; force runs at once; a sign-out or switch meanwh
   same = false;
   assert.equal(await p, "cancelled");
   assert.deepEqual(cancelled.removedCalls, []);
+
+  // A first read that does not answer leaves the window open: the next trigger runs at once.
+  const down = backgroundRig([new Error("down"), state(), new Error("down")]);
+  assert.equal(await down.check.run(CARRIED, KEY), "none");
+  assert.equal(await down.check.run(CARRIED, KEY), "none", "not throttled by the read that failed");
+  assert.equal(await down.check.run(CARRIED, KEY), "throttled", "an answered read uses the window");
+  assert.equal(down.asked.length, 2);
+  // ...and a window already used stays used after a later failure.
+  down.tick(SAFE_BACKGROUND_THROTTLE_MS);
+  assert.equal(await down.check.run(CARRIED, KEY), "none");
+  assert.equal(await down.check.run(CARRIED, KEY), "none", "the failed read put the window back where it was: past");
 
   // A switch while the SECOND read is out: the last await before acting is checked too.
   let stays = true;

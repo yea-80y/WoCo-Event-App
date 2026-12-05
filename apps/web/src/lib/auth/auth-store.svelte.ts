@@ -3533,8 +3533,8 @@ function _safeReader(): Promise<SafeStandingReader> {
 }
 
 async function _safeHost(): Promise<SafeStoreHost> {
-  const [{ parsePendingPasskeyRecord, readPasskeyRecord, credentialIdBytes }, { readSafePortability }, { PASSKEY_RECORD_V2 }] =
-    await Promise.all([import("./passkey-record.js"), import("./safe-portability.js"), import("@woco/shared/auth/passkey-record")]);
+  const [{ parsePendingPasskeyRecord, readPasskeyRecord, credentialIdBytes }, { readSafePortability }, { PASSKEY_RECORD_V2 }, m] =
+    await Promise.all([import("./passkey-record.js"), import("./safe-portability.js"), import("@woco/shared/auth/passkey-record"), _safe()]);
   return {
     getKV,
     putKV,
@@ -3547,6 +3547,7 @@ async function _safeHost(): Promise<SafeStoreHost> {
     pendingRecord: () => parsePendingPasskeyRecord(_pendingPasskeyRecordRaw()),
     restoreReplacedPin: (pin) => _restoreReplacedPin(pin),
     switchTo: (account) => _clearStaleAuthForSwitch(account),
+    raiseFloor: (account, block) => m.raiseSafeFloor(account, block),
     removedError: () => {
       _postAuthNotice(DEVICE_REMOVED_MESSAGE);
       return new DeviceRemovedError();
@@ -3580,7 +3581,8 @@ async function _commitSafePasskey(account: PasskeyLogin, c: SafePasskeyCommit, m
   // takes only one THIS key signed (`restoreSession`'s expected signer).
   await _restoreCachedAuth();
   if (!c.identitySeed) await _establishPasskeySeedEagerly();
-  if (c.checkSoon) _safeCheckSoon();
+  // Committed without the chain's word: the check runs now, past a restore's throttle.
+  if (c.checkSoon) _safeCheckSoon({ force: true });
   _cleanupAccountListener?.();
   _cleanupAccountListener = null;
 }
@@ -3594,7 +3596,22 @@ async function _runSafeEmailSignIn(address: string, privateKey: `0x${string}`, a
   if (keyChanged(known, address)) throw await _refuseChangedEmailKey(address, known!, who.identity);
 
   at("owner");
-  const c = await (await _safe()).runSafeEmailSignIn(await _safeHost(), address);
+  let c: { account: string; checkSoon: boolean };
+  try {
+    c = await (await _safe()).runSafeEmailSignIn(await _safeHost(), address);
+  } catch (e) {
+    // A lasting refusal of this email's own account (threshold, not ours; "upgraded" ends it itself): end
+    // the Web3Auth session, or the next tap re-adopts the same key and refuses again (Fable sign-off 4).
+    if ((e as Error | null)?.name === "SafeSignInRefusedError") {
+      try {
+        const { logoutWeb3Auth } = await import("./web3auth-account.js");
+        await logoutWeb3Auth();
+      } catch (le) {
+        console.warn("[auth] could not clear the Web3Auth session after a refused email sign-in:", le);
+      }
+    }
+    throw e;
+  }
 
   at("store");
   await putKV(StorageKeys.AUTH_KIND, "web3auth" as AuthKind);
@@ -3614,7 +3631,7 @@ async function _runSafeEmailSignIn(address: string, privateKey: `0x${string}`, a
   await _establishFeedSignerEagerly();
   // The reference stays unscoped by stack (Fable C8); its account field is only shown.
   writeIdentityRecord(who.tag, { eoa: address, kernel: c.account, identity: who.identity });
-  if (c.checkSoon) _safeCheckSoon();
+  if (c.checkSoon) _safeCheckSoon({ force: true });
   _cleanupAccountListener?.();
   _cleanupAccountListener = null;
 }
