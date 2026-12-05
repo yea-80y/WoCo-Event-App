@@ -17,8 +17,12 @@
   import { sessionHealth } from "../../api/session-health.svelte.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
+  import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 
   const visible = $derived(sessionHealth.ended && auth.isConnected);
+  // A passkey removed and added back is refused until its re-add is later than the removal, and the
+  // server reads this device's clock for that (5a D11): a clock behind by minutes looks exactly like this.
+  const clockHint = $derived(ACCOUNT_STACK === "safe" && auth.kind === "passkey");
 
   function signIn() {
     void loginRequest.request().then((ok) => {
@@ -33,6 +37,7 @@
       <span class="kicker kicker--hi">SESSION ENDED</span>
       <span class="text">
         Your session ended, so your data can't be shown right now — it is not lost.
+        {#if clockHint}If you just added this passkey back, check this device's date and time.{/if}
       </span>
       <button class="sign-in" onclick={signIn}>Sign in again</button>
     </div>

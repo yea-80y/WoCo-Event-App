@@ -121,8 +121,13 @@ test("a record is queued only from a creation, the moment the account is committ
   assert.ok(committed > 0 && queue > committed, "queued for the account just committed");
   assert.ok(restore > queue, "queued before anything can mint the account's first session");
   assert.equal(body.split("_setPendingPasskeyRecord(").length - 1, 1, "no other login path may queue a record");
-  // Creation, recovery and the email -> passkey upgrade (#746) are the only places a record is queued.
-  assert.equal(store.split("_setPendingPasskeyRecord({").length - 1, 3);
+  // Creation, recovery, the email -> passkey upgrade (#746) and a creation under Safe (5b3) are the
+  // only places a record is queued.
+  assert.equal(store.split("_setPendingPasskeyRecord({").length - 1, 4);
+  assert.match(
+    store.slice(store.indexOf("async function _commitSafePasskey(")),
+    /^[\s\S]*?if \(mode === "create"\) _setPendingPasskeyRecord\(\{ credentialId: account\.credentialId, parent: c\.account \}\);/,
+  );
 });
 
 test("the pending slot is read from the one key both the queue and the check use", () => {

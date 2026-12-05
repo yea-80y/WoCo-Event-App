@@ -47,6 +47,7 @@
  */
 
 import { FEATURES } from "@woco/shared";
+import { RECOVERY_RAIL } from "../auth/backup-prompt.js";
 import { restoreEscapedRoute } from "../browser/in-app-route.js";
 import { installWeb3AuthRedirectCapture } from "../auth/web3auth-redirect.js";
 import { holdKeepLink, stripKeepLink } from "../holding/keep-capture.js";
@@ -165,7 +166,8 @@ function matchRoute(pathWithQuery: string): Match {
     const gt = new URLSearchParams(query).get("gt");
     return { route: "signup", params: gt ? { gt } : {}, surface: "attendee" };
   }
-  if (path === "/protect") return { route: "protect", params: {}, surface: "attendee" };
+  // Recovery's two pages are the Kernel's (5b3 D12): off it, these are unknown paths.
+  if (path === "/protect" && RECOVERY_RAIL) return { route: "protect", params: {}, surface: "attendee" };
   // /passkeys was "Your passkeys" before Account & security; emails and screens may still link it.
   // ?add-device - Profile's "Add a device": a flag, never a code. The page takes it once.
   if (path === "/account" || path === "/passkeys") {
@@ -176,7 +178,7 @@ function matchRoute(pathWithQuery: string): Match {
   // A private ticket receipt (spec-receipt-note 5.2). Its link's secret never reaches
   // here: `update()` strips it first. Off, the path is an unknown one.
   if (path === "/keep" && FEATURES.holdingReceiptsAllowed) return { route: "keep", params: {}, surface: "attendee" };
-  if (path === "/recover") return { route: "recover", params: {}, surface: "attendee" };
+  if (path === "/recover" && RECOVERY_RAIL) return { route: "recover", params: {}, surface: "attendee" };
   if (path === "/profile") return { route: "profile", params: {}, surface: "attendee" };
   const soonMatch = path.match(/^\/soon\/(.+)$/);
   if (soonMatch) return { route: "soon", params: { feature: soonMatch[1] }, surface: "attendee" };

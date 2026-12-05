@@ -1,0 +1,261 @@
+/**
+ * Phase 5b3: how the auth store reaches the Safe stack. The store is a runes module the node tests
+ * cannot load, so its decisions live in `safe-store.ts` (runtime-tested in safe-store.test.ts) and
+ * this file pins the wiring: where each Safe branch sits, what it must run before, and what it must
+ * never touch. Numbers are the rows of the Fable reply (phase5b3-signin-fable-20261205.md).
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SRC = fileURLToPath(new URL("../src/", import.meta.url));
+const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
+const STORE = read("lib/auth/auth-store.svelte.ts");
+
+/** A top-level function's text, from its declaration to its closing brace at column 0. */
+function body(decl: string, src = STORE): string {
+  const i = src.indexOf(decl);
+  assert.ok(i >= 0, `not found: ${decl}`);
+  assert.equal(src.indexOf(decl, i + 1), -1, `declared twice: ${decl}`);
+  return src.slice(i, src.indexOf("\n}\n", i) + 2);
+}
+
+/** `a` appears in `text`, and before `b` (which must appear too). */
+function before(text: string, a: string, b: string, why: string): void {
+  const ia = text.indexOf(a);
+  const ib = text.indexOf(b);
+  assert.ok(ia >= 0, `${why}: missing ${a}`);
+  assert.ok(ib >= 0, `${why}: missing ${b}`);
+  assert.ok(ia < ib, `${why}: ${a} must come before ${b}`);
+}
+
+function walk(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const p = join(dir, name);
+    return statSync(p).isDirectory() ? walk(p) : /\.(ts|svelte)$/.test(name) ? [p] : [];
+  });
+}
+
+// ── 36: every read of the stack in this app, so a new one is added on purpose ──
+
+const STACK_READS: Record<string, number> = {
+  "lib/auth/auth-store.svelte.ts": 18,
+  "lib/auth/stack-key.ts": 2,
+  "lib/auth/passkey-record.ts": 1,
+  "lib/auth/backup-prompt.ts": 1,
+  "lib/components/auth/SessionEndedBanner.svelte": 1,
+};
+
+test("36: ACCOUNT_STACK is read only in the files listed, as many times as listed", () => {
+  const found: Record<string, number> = {};
+  for (const file of walk(SRC)) {
+    const src = readFileSync(file, "utf8");
+    // Reads, not the import line or a comment naming it.
+    const n = src
+      .split("\n")
+      .filter((l) => !/^\s*(import|\/\/|\*|\/\*\*)/.test(l))
+      .reduce((sum, l) => sum + (l.match(/\bACCOUNT_STACK\b/g)?.length ?? 0), 0);
+    if (n) found[file.slice(SRC.length)] = n;
+  }
+  assert.deepEqual(found, STACK_READS);
+});
+
+// ── C7: owner changes refused up front, the Kernel refused at its leaf ──
+
+test("C7: owner changes are the Kernel's until 5b4, one constant, refused with words for the person", () => {
+  assert.match(STORE, /\nconst OWNER_CHANGES = ACCOUNT_STACK === "kernel";\n/);
+  assert.match(body("function _refuseUntilOwnerChanges("), /if \(!OWNER_CHANGES\) throw new ShownError\(NOT_YET_MESSAGE\);/);
+});
+
+const OWNER_CHANGE_ENTRIES = [
+  "async function addPasskeyOnThisDevice(",
+  "async function removePasskey(grantee",
+  "async function removePasskeys(",
+  "async function approveDeviceLink(",
+  "async function linkThisDevice(",
+  "async function cancelPasskeyUpgrade(",
+  "async function setupAccountRecovery(",
+  "async function removeAccountBackups(",
+  "async function revokeAccountBackup(",
+  "async function recoverAndRekey(",
+];
+
+test("C7: each owner-change entry refuses as its first statement, before any ceremony, read or write", () => {
+  for (const decl of OWNER_CHANGE_ENTRIES) {
+    const b = body(decl);
+    // The first statement after the signature's opening brace (comments skipped).
+    const open = b.indexOf("{\n", b.search(/\)(: Promise<[^\n]*>)? \{\n/));
+    const first = b
+      .slice(open + 2)
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith("//"));
+    assert.equal(first, "_refuseUntilOwnerChanges();", decl);
+  }
+  // A plain function returning the flow's promise: rejected, never thrown synchronously at a caller.
+  assert.match(
+    body("function upgradeToPasskey("),
+    /\{\n  \/\/[^\n]*\n  if \(!OWNER_CHANGES\) return Promise\.reject\(new ShownError\(NOT_YET_MESSAGE\)\);\n  if \(!_upgradeInFlight\)/,
+  );
+});
+
+test("C7: no Kernel is built under Safe, whoever asks - and nothing prefetches or prebuilds one", () => {
+  for (const decl of ["async function _ensureKernel(", "async function _ensureKernelForWeb3Auth("]) {
+    assert.match(body(decl), /\{\n(  \/\/[^\n]*\n)*  if \(ACCOUNT_STACK !== "kernel"\) throw new ShownError\(NOT_YET_MESSAGE\);/, decl);
+  }
+  assert.match(body("function _scheduleKernelPrebuild("), /\{\n  if \(ACCOUNT_STACK !== "kernel"\) return;\n  setTimeout/);
+  assert.match(body("function prefetchPasskeySdk("), /const heavy = ACCOUNT_STACK !== "kernel" \|\| hasAnyCachedKernelAddress\(\)/);
+});
+
+// ── Sign-in: the Safe branch sits right after the key arrives, before anything of the Kernel's ──
+
+test("13, C12: a passkey sign-in under Safe leaves the Kernel path right after the ceremony; the module restores the pin", () => {
+  const b = body("async function loginPasskeyResult(");
+  before(b, '_loginStage = "finalizing";', 'if (ACCOUNT_STACK === "safe") {', "after the ceremony");
+  const branch = b.slice(b.indexOf('if (ACCOUNT_STACK === "safe") {'), b.indexOf("return { ok: true };") + 20);
+  assert.match(branch, /replacedPin = undefined;\n\s+await _loginPasskeySafe\(account, mode\);/);
+  for (const kernelStep of ["readOrphanTombstone", "buildKernelFromPrivateKey", "_guardPasskeyRecord", "_boundKernelFor", "_verifyPortabilityEnvelope", "_putRecoveryBinding"]) {
+    before(b, 'if (ACCOUNT_STACK === "safe") {', kernelStep, "before the Kernel's steps");
+  }
+  // The catch's pin restore cannot fire a second time for a Safe refusal.
+  assert.match(b, /if \(replacedPin !== undefined && RECORD_REFUSALS\.has\(err\.name\)\) await _restoreReplacedPin\(replacedPin\);/);
+});
+
+test("19: an email sign-in under Safe leaves before the tombstone; the #1051 guard runs first, every time", () => {
+  const b = body("async function _runWeb3AuthSignIn(");
+  before(b, 'if (ACCOUNT_STACK === "safe") {', 'step = "tombstone";', "before the Kernel's steps");
+  before(b, "if (isOrphanedCredentialError(e) || isWeb3AuthSignInError(e)) throw e;", 'if ((e as Error | null)?.name === "SafeSignInRefusedError") throw e;', "catch");
+  before(b, '"SafeSignInRefusedError") throw e;', "signInFailureCode(", "a refusal keeps its words");
+  const safe = body("async function _runSafeEmailSignIn(");
+  before(safe, "if (!who) throw", ".runSafeEmailSignIn(", "who signed in is known before any read");
+  before(safe, "if (keyChanged(known, address)) throw await _refuseChangedEmailKey(", ".runSafeEmailSignIn(", "#1051 before any read");
+  assert.doesNotMatch(safe, /fastOverride|writeCachedKernelAddress|buildKernel|_ensureKernel|_scheduleKernelPrebuild/);
+  // The reference stays unscoped (C8): written as before, naming the Safe account.
+  assert.match(safe, /writeIdentityRecord\(who\.tag, \{ eoa: address, kernel: c\.account, identity: who\.identity \}\);/);
+});
+
+test("20: an upgraded email key's refusal clears the Kernel's caches only on the Kernel", () => {
+  assert.match(
+    body("async function _refuseUpgradedEmailLogin("),
+    /if \(ACCOUNT_STACK === "kernel"\) \{\n\s+clearCachedKernelAddress\("web3auth", eoa\);\n\s+clearVerifiedBinding\("web3auth", eoa\);\n\s+\}/,
+  );
+});
+
+test("21, 33: the passkey commit names the account, no device role and no Kernel, and the session slot follows the key", () => {
+  const b = body("async function _commitSafePasskey(");
+  for (const line of ["_parent = c.account;", "_seedAddress = account.address;", "_kernel = null;", "_deviceRole = false;"]) {
+    assert.ok(b.includes(line), line);
+  }
+  // restoreSession keeps only a delegation THIS key signed: the key must be set before the restore.
+  before(b, "_seedAddress = account.address;", "await _restoreCachedAuth();", "33");
+  before(b, 'if (mode === "create") _setPendingPasskeyRecord(', "await _restoreCachedAuth();", "the record is queued before any session");
+  before(b, "if (c.identitySeed) _setUnlockedSeed(", "if (!c.identitySeed) await _establishPasskeySeedEagerly();", "a carried seed is never re-derived");
+  assert.doesNotMatch(b, /writeCachedKernelAddress|writeVerifiedBinding|_putRecoveryBinding|DEVICE_KERNEL_BINDING/);
+});
+
+test("the Safe helpers in the store reach no Kernel code", () => {
+  for (const decl of [
+    "async function _safeHost(",
+    "async function _loginPasskeySafe(",
+    "async function _commitSafePasskey(",
+    "async function _runSafeEmailSignIn(",
+    "function _safeCheckSoon(",
+    "async function _onSafeKeyRemoved(",
+    "async function _safeBackfillEnvelope(",
+    "async function _safeAccount(",
+  ]) {
+    assert.doesNotMatch(body(decl), /kernel-account|buildKernel|_ensureKernel|_kernel\b(?! = null)|recovery-finalize|envelope-reprobe/, decl);
+  }
+});
+
+// ── Restore (C11) ──
+
+test("C11: both restores keep a stored sign-in only if the module allows it, else clear everything", () => {
+  const b = body("async function init(");
+  assert.match(b, /if \(hasCredential && storedParent && storedSeedAddr && !\(await _safeRestoreOk\("passkey", storedParent, storedSeedAddr\)\)\) \{\n\s+await clearAllAuth\(\);/);
+  assert.match(
+    b,
+    /\(decision\.action === "adopt" \|\| decision\.action === "adopt-without-key"\) &&\n\s+!\(await _safeRestoreOk\("email", storedParent, storedSeedAddr\)\)\n\s+\) \{\n\s+await clearAllAuth\(\);/,
+  );
+  assert.match(body("async function _safeRestoreOk("), /if \(ACCOUNT_STACK !== "safe"\) return true;/);
+  // The background check is scheduled at every restore that keeps a sign-in (no read blocks the load).
+  assert.equal(b.match(/_safeCheckSoon\(\);/g)?.length, 3);
+});
+
+test("24: the Kernel's restore follow-ups run only on the Kernel; under Safe no passkey is a device", () => {
+  const b = body("async function _restoreCachedAuth(");
+  const kernelOnly = b.slice(b.indexOf('if (ACCOUNT_STACK === "kernel") {'), b.indexOf("} else {", b.indexOf('if (ACCOUNT_STACK === "kernel") {')));
+  for (const call of ["_boundKernelFor(", "_upgradeIfCoOwner(", "_retryLinkedEnvelope(", "_retryPendingRemovals(", "_resumeUpgrade("]) {
+    assert.ok(kernelOnly.includes(call), call);
+    assert.equal(b.split(call).length, 2, `${call} only there`);
+  }
+  assert.match(b, /\} else \{\n(\s+\/\/[^\n]*\n)*\s+_deviceRole = false;\n\s+\}/);
+});
+
+// ── Session mint, seeds (C6), removal (C5), the session refused (C4), sign-out ──
+
+test("26: after a session mint under Safe, the Safe envelope back-fill and the record - no upgrade resume", () => {
+  const b = body("async function ensureSession(");
+  const safe = b.slice(b.indexOf('if (_kind === "passkey" && ACCOUNT_STACK === "safe") {'), b.indexOf("} else if (_kind === \"passkey\") {"));
+  assert.match(safe, /void _safeBackfillEnvelope\(\);\n\s+void _maybeWritePasskeyRecord\(\);/);
+  assert.doesNotMatch(safe, /_maybeBackfillPortabilityEnvelope|_resumeUpgrade/);
+  const fill = body("async function _safeBackfillEnvelope(");
+  before(fill, "if (_kind !== \"passkey\" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return;", "backfillSafeEnvelope(", "only with the keys unlocked");
+});
+
+test("C6: under Safe a passkey's own seed is derived only for the account that key made", () => {
+  const b = body("async function _unlockPasskeySeed(");
+  assert.match(b, /ACCOUNT_STACK === "safe"\n\s+\? !\(await import\("\.\/safe-signin\.js"\)\)\.maySafeDerivePasskeySeed\(seedAddr, parent\)\n\s+: !!\(await _boundKernelAddress\(seedAddr\)\);/);
+  before(b, "if (carried) {", "establishPasskeyIdentitySeed(", "refused before the derivation");
+});
+
+test("C5: a removed key under Safe goes through one handler, for either kind", () => {
+  assert.match(body("async function onDeviceRemoved("), /\{\n(\s+\/\/[^\n]*\n)*\s+if \(ACCOUNT_STACK === "safe"\) return _onSafeKeyRemoved\(\);/);
+  const b = body("async function _onSafeKeyRemoved(");
+  assert.match(b, /if \(_forgettingDevice \|\| !who\) return;/);
+  assert.match(b, /if \(_kind === "passkey"\) \{\n\s+await \(await _safe\(\)\)\.forgetSafePasskey\(await _safeHost\(\), who\.key\);\n\s+_postAuthNotice\(DEVICE_REMOVED_MESSAGE\);\n\s+\} else \{\n\s+_postAuthNotice\(UPGRADED_TO_PASSKEY_MESSAGE\);\n\s+\}\n\s+await logout\(\{ force: true \}\);/);
+});
+
+test("C4: a session the server refused runs the Safe check at once, either kind", () => {
+  assert.match(body("function onSessionRejected("), /\{\n(\s+\/\/[^\n]*\n)*\s+if \(ACCOUNT_STACK === "safe"\) return _safeCheckSoon\(\{ force: true \}\);/);
+  const b = body("function _safeCheckSoon(");
+  // The removal acts only for the sign-in the check was started for.
+  assert.match(b, /const now = _safeWho\(\);\n\s+return !!now && now\.account === account && now\.key === key;/);
+});
+
+test("31: sign-out under Safe drops the person's payment services and keeps the binding and the locked seed", () => {
+  const b = body("async function logout(");
+  assert.match(b, /if \(ACCOUNT_STACK === "safe"\) \{\n\s+try \{\n\s+await \(await import\("\.\/safe-selfpay-hooks\.js"\)\)\.onSafeSignOut\(\);/);
+  assert.doesNotMatch(b, /SAFE_ACCOUNT_BINDING|clearSafeBinding|forgetSafePasskey|_clearSeedEverywhere/);
+});
+
+test("C9: the key ring's anchor is read by stack, and owner changes gate the unlock's own writes", () => {
+  assert.match(body("function _keysHost("), /readRingAnchor: \(account\) => _readRingAnchorByStack\(account\),\n\s+ownerChanges: \(\) => OWNER_CHANGES,/);
+  assert.match(
+    body("async function _readRingAnchorByStack("),
+    /if \(ACCOUNT_STACK === "safe"\) return \(await _safe\(\)\)\.readSafeRingAnchor\(await _safeReader\(\), account\);\n\s+return \(await import\("\.\/kernel-account\.js"\)\)\.readRingAnchor\(account\);/,
+  );
+});
+
+test("D9: the Safe account handle never starts a ceremony and its signer dies with the unlock or the account", () => {
+  const b = body("async function _safeAccount(");
+  assert.match(b, /if \(!hexKey \|\| _parent\?\.toLowerCase\(\) !== account\) return null;/);
+  assert.match(b, /\(\) => gen === _lockGen && _parent\?\.toLowerCase\(\) === account\)/);
+  assert.doesNotMatch(b, /ensure|authenticatePasskey|ensureOrganiserUnlock|_freshMainPasskey/);
+});
+
+test("the Safe modules stay out of the store's eager graph: type imports and dynamic imports only", () => {
+  const statics = [...STORE.matchAll(/^import (?!type )[^;]*?from "\.\/(safe-[^"]+)";/gm)].map((m) => m[1]);
+  assert.deepEqual(statics, []);
+  assert.match(STORE, /\nconst _safe = \(\) => import\("\.\/safe-store\.js"\);\n/);
+});
+
+// ── 40: the session-ended banner's one extra sentence ──
+
+test("40: the clock sentence shows only under Safe, only for a passkey", () => {
+  const banner = read("lib/components/auth/SessionEndedBanner.svelte");
+  assert.match(banner, /const clockHint = \$derived\(ACCOUNT_STACK === "safe" && auth\.kind === "passkey"\);/);
+  assert.match(banner, /\{#if clockHint\}If you just added this passkey back, check this device's date and time\.\{\/if\}/);
+});

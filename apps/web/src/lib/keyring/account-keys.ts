@@ -78,6 +78,13 @@ export interface AccountKeysHost {
   /** The account (Kernel) signed in, whether or not its keys are open. */
   parent(): string | null;
   seedLockedMessage(): string;
+  /**
+   * The account's ring anchor, on the account's own chain (5b3, Fable C9): the Kernel's reader on
+   * Arbitrum, the Safe state read on Base. "error" = nobody answered usably - nothing signs then.
+   */
+  readRingAnchor(account: string): Promise<string | null | "error">;
+  /** Whether this stack's owner changes are wired (false under Safe until 5b4): the unlock's own writes wait on it. */
+  ownerChanges(): boolean;
 }
 
 export function keysVerdictMessage(v: KeysVerdict): string {
@@ -98,8 +105,7 @@ export async function readAnchor(h: AccountKeysHost, account: string, opts: { fr
   const now = Date.now();
   const memo = h.anchorMemo();
   if (!opts.fresh && memo?.account === account && now - memo.at < 30_000) return memo.ref;
-  const { readRingAnchor } = await import("../auth/kernel-account.js");
-  const ref = await readRingAnchor(account);
+  const ref = await h.readRingAnchor(account);
   if (ref !== "error") h.setAnchorMemo({ account, ref, at: now });
   return ref;
 }
@@ -150,9 +156,12 @@ export async function loadAccountChain(
     h.setVerdict(verdict);
     if (verdict === "ok") {
       h.commitSigner();
-      // A co-owned account's passkey with no ring entry yet adds itself, once.
-      if (keys && h.unlocked()?.chain?.ringRef !== enrolledAt(seedAddr)) void enrolSelfOnce(h, seedAddr);
-      if (keys) void removalLeftHere(h, seedAddr).then(() => organiserKeysLeftBehind(h, seedAddr));
+      // Both write to the account: not before this stack's owner changes are wired (5b4).
+      if (keys && h.ownerChanges()) {
+        // A co-owned account's passkey with no ring entry yet adds itself, once.
+        if (h.unlocked()?.chain?.ringRef !== enrolledAt(seedAddr)) void enrolSelfOnce(h, seedAddr);
+        void removalLeftHere(h, seedAddr).then(() => organiserKeysLeftBehind(h, seedAddr));
+      }
     }
   } catch (e) {
     console.warn("[auth] account keys could not be checked:", e);
@@ -194,10 +203,9 @@ async function syncKeyRing(h: AccountKeysHost, keys: PasskeyAccountKeys): Promis
   const coOwner = h.self();
   if (!h.isPasskey() || !u || !coOwner) return "unknown";
   const gen = h.lockGen();
-  const [{ adoptKeyRing }, { fetchKeyRing }, { readRingAnchor }, { passkeyBoxKeypairFromSeed }] = await Promise.all([
+  const [{ adoptKeyRing }, { fetchKeyRing }, { passkeyBoxKeypairFromSeed }] = await Promise.all([
     import("./adopt.js"),
     import("./ring-read.js"),
-    import("../auth/kernel-account.js"),
     import("@woco/shared/keyring/account-secret"),
   ]);
   const box = passkeyBoxKeypairFromSeed(keys.boxSeed);
@@ -208,7 +216,7 @@ async function syncKeyRing(h: AccountKeysHost, keys: PasskeyAccountKeys): Promis
       boxSecretKey: box.secretKey,
       seed: u.seed,
       held: u.chain,
-      readAnchor: readRingAnchor,
+      readAnchor: (account) => h.readRingAnchor(account),
       fetchRing: fetchKeyRing,
     });
     const now = h.unlocked();
