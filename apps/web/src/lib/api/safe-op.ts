@@ -18,6 +18,7 @@ import type { RequestSigningOptions } from "../auth/request-session.js";
 import type { SafeRefreshAnswer } from "../auth/safe-co-owner-flows.js";
 import type { SafeOpApi, SafeSponsorAnswer } from "../auth/safe-op-transport.js";
 import { get, post } from "./http.js";
+import { NotAuthenticatedError } from "./not-authenticated.js";
 
 /** The server waits on the bundler for a send; past this the op's outcome is read from the chain instead. */
 export const SAFE_SEND_TIMEOUT_MS = 30_000;
@@ -34,16 +35,13 @@ export interface SafeOpIo {
   get<T>(path: string, timeoutMs: number): Promise<ApiResponse<T>>;
 }
 
-/** What `client.ts` throws when no session could be made (the person dismissed the prompt): not a network failure. */
-export const NOT_AUTHENTICATED = "Not authenticated";
-
 async function envelope<T>(request: () => Promise<ApiResponse<T>>): Promise<ApiResponse<T>> {
   try {
     return await request();
   } catch (e) {
-    // Answered as client.ts answers it on its own retry: a refusal with the auth code, never "WoCo is down"
-    // (which would offer to pay, or keep a refresh asking).
-    if (e instanceof Error && e.message === NOT_AUTHENTICATED) {
+    // No session could be made (client.ts), answered as client.ts answers it on its own retry: a refusal
+    // with the auth code, never "WoCo is down" (which would offer to pay, or keep a refresh asking).
+    if (e instanceof NotAuthenticatedError) {
       return { ok: false, error: "Your session has expired. Please sign in again to continue.", code: AuthErrorCode.SESSION_INVALID, status: 403 };
     }
     return { ok: false, error: UNREACHED };
