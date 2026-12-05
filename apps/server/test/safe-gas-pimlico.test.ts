@@ -177,6 +177,27 @@ test("refusal kinds: a dry balance, a rate limit, a simulation refusal", async (
   }
 });
 
+test("MEASURED 12-05 (5b2 paid gate): a send of an op Pimlico already holds is -32602 'Already known' - kind 'known'", async () => {
+  const send = async (answer: () => Response) => {
+    const p = new PimlicoBundler(KEY, POLICY, { doFetch: fakeFetch(chainThen(answer)) });
+    return p.send(OP).then(
+      () => assert.fail("sent"),
+      (e: unknown) => (assert.ok(e instanceof BundlerError, String(e)), e),
+    );
+  };
+  const known = await send(() => rpcErr(-32602, "Already known"));
+  assert.equal(known.kind, "known");
+  assert.equal(known.code, -32602);
+  // Not it: another -32602, its words under another code or inside more words.
+  assert.equal((await send(() => rpcErr(-32602, "Invalid apikey"))).kind, "http");
+  assert.equal((await send(() => rpcErr(-32603, "Already known"))).kind, "http");
+  assert.equal((await send(() => rpcErr(-32602, "not already known"))).kind, "http");
+  assert.equal((await send(() => rpcErr(-32602, "Already known nonce for another op"))).kind, "http");
+  // Only a send: the same words from the paymaster are not an op taken.
+  const p = new PimlicoBundler(KEY, POLICY, { doFetch: fakeFetch(chainThen(() => rpcErr(-32602, "Already known"))) });
+  await assert.rejects(p.sponsor(OP), (e: unknown) => e instanceof BundlerError && e.kind === "http");
+});
+
 test("Fable 5a sign-off 2: the chain check remembers a good answer for ops; a forced check reaches Pimlico every time", async () => {
   const seen: Seen[] = [];
   let revoked = false;
