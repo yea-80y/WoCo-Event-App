@@ -503,7 +503,13 @@ test("locked: the unlock sheet; unlocked = planned again once, still locked or c
   assert.deepEqual(yes.slept, [], "no wait: the person just unlocked");
 
   asked = 0;
-  const still = mapped({ unlock: async () => (asked++, true) });
+  // Fails fast if the sheet is ever shown again (a loop would otherwise hang the suite).
+  const still = mapped({
+    unlock: async () => {
+      if (++asked > 1) throw new Error("the unlock sheet was shown twice for one change");
+      return true;
+    },
+  });
   still.server.refuse = REFUSAL("locked", 403);
   await assert.rejects(still.prepare(), SafeOpLockedError);
   assert.equal(asked, 1, "the sheet is shown once per change");
