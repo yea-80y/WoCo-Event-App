@@ -8,6 +8,15 @@
  * deploy: fill it in the same change that sets the server's ledger2 env, or the
  * server's override and this disagree (the server refuses to boot when they do).
  */
+import { ACCOUNT_CHAIN_ID } from "../account/stack.js";
+
+/**
+ * The chain a reader with nothing else to go on (a public page: a series names no chain)
+ * reads the ledger on: the accounts' chain. The ledger moves with the accounts (contracts to
+ * Base in 5c, the flip in 5d), and the server refuses to boot when its ledger is elsewhere.
+ * A read that names its ledger's chain (an order's series ledger) reads that chain instead.
+ */
+export const LEDGER_CHAIN_ID: number = ACCOUNT_CHAIN_ID;
 
 export interface Ledger2Deployment {
   /** Lowercase. */

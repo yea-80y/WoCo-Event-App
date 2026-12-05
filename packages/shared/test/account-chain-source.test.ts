@@ -53,17 +53,13 @@ const ALLOWED = new Set([
   "apps/web/src/lib/auth/guardian-address.ts",
   "apps/web/src/lib/auth/kernel-account.ts",
   "apps/web/src/lib/auth/owned-accounts-scan.ts",
-  "apps/web/src/lib/creator/dashboard/Dashboard.svelte",
-  "apps/web/src/lib/creator/seating/SeatsPanel.svelte",
-  "apps/web/src/lib/keyring/organiser-event-scan.ts",
-  "apps/web/src/lib/ledger2/organiser-changes-live.ts",
-  "apps/web/src/lib/seating/seat-map-source.ts",
+  // the organiser's reads on the Kernel's chain keep the Kernel RPC first (5e removes it)
+  "apps/web/src/lib/chain/read-rpc.ts",
   "apps/web/src/lib/sub-ens/discard-availability.ts",
   "apps/web/src/lib/sub-ens/release-rails.ts",
   "apps/web/test/guardian-address.test.ts",
   "apps/web/test/sub-ens-release-rails.test.ts",
   "apps/web/test/sub-ens-release-typed-data.test.ts",
-  "packages/embed/src/seatframe/SeatFrame.svelte",
 ]);
 
 function* walk(dir: string): Generator<string> {

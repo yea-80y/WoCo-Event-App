@@ -84,16 +84,14 @@
     const ev = event;
     const orders = ordersResponse?.orders ?? [];
     if (!ev || !hasSeats || orders.length === 0) return;
-    const [{ seatMapFor }, data, { seatLabel, formatSeatLabel }, { ticketLedger2Address }, { KERNEL_CHAIN_ID }, { ownLedger2Deployment }] = await Promise.all([
+    const [{ seatMapFor, seatLedgerSource }, data, { seatLabel, formatSeatLabel }, { ownLedger2Deployment }] = await Promise.all([
       import("../../seating/seat-map-source.js"),
       import("../seating/organiser-seat-data.js"),
       import("@woco/shared/seating/plan"),
-      import("@woco/shared/ticket/ledger2"),
-      import("@woco/shared/kernel/chain"),
       import("../../keyring/organiser-event-scan.js"),
     ]);
-    const ledger = ticketLedger2Address(KERNEL_CHAIN_ID);
-    const call = await data.liveMulticall();
+    const ledger = seatLedgerSource()?.ledger;
+    const call = ledger ? await data.liveMulticall(ledger) : null;
     if (!ledger || !call) return;
     const deployment = await ownLedger2Deployment();
     const out = new Map<string, { seat: string; from?: string }>();
@@ -108,9 +106,9 @@
       };
       const last = Math.max(0, ...orders.filter((o) => o.seriesId === s.seriesId).map((o) => o.edition));
       const [seats, moves] = await Promise.all([
-        data.readTicketSeats(call, { chainId: KERNEL_CHAIN_ID, address: ledger }, s.onChainEventId, last),
+        data.readTicketSeats(call, ledger, s.onChainEventId, last),
         deployment
-          ? data.scanSeatMoves(await data.liveMoveLogIO(ledger, s.onChainEventId), deployment.deployBlock).catch(() => null)
+          ? data.liveMoveLogIO(ledger, s.onChainEventId).then((io) => data.scanSeatMoves(io, deployment.deployBlock)).catch(() => null)
           : Promise.resolve(null),
       ]);
       const from = moves ? data.movedFrom(moves.moves) : new Map<number, number>();

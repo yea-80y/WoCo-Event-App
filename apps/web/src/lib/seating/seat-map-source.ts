@@ -1,28 +1,33 @@
 /**
  * Where a buyer's seat map reads from, in the app and on organisers' websites
  * (docs/SEATING.md decision 6): our gateway for the manifest and plan (Etherna sends
- * no CORS), the ledger2 deployment on the Kernel chain through a public RPC, our API
- * for live holds. An RPC origin here must also be in the app's CSP `connect-src`
- * (vite-plugins/csp.ts); organiser sites carry no CSP.
+ * no CORS), the ledger2 deployment on the ledger's chain through that chain's endpoints
+ * (`lib/chain/read-rpc.ts`), our API for live holds.
  *
  * One load per series per page: the ticket card's thumbnail and the picker share it.
  */
 
-import { KERNEL_CHAIN_ID } from "@woco/shared/kernel/chain";
 import { ticketLedger2Address } from "@woco/shared/ticket/ledger2";
+import type { SeatLedger } from "@woco/shared/seating/chain";
 import type { SeriesSummary } from "@woco/shared";
-import { buildEnv } from "../build-env.js";
+import { LEDGER_CHAIN_ID, chainReadRpcUrls } from "../chain/read-rpc.js";
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
 
-const PUBLIC_RPC: Record<number, string> = {
-  42161: "https://arb1.arbitrum.io/rpc",
-  421614: "https://sepolia-rollup.arbitrum.io/rpc",
-};
+export interface SeatLedgerSource {
+  ledger: SeatLedger;
+  /** The chain's endpoints in order; the loader falls through them. */
+  rpcUrls: string[];
+}
 
-/** The RPC the map reads the ledger through: a build override (a read cache), else the chain's public RPC. */
-export function seatMapRpcUrl(): string | null {
-  const override = buildEnv(() => import.meta.env.VITE_SEATMAP_RPC as string | undefined)?.trim();
-  return override || PUBLIC_RPC[KERNEL_CHAIN_ID] || null;
+/**
+ * The ledger a seat read goes to and the endpoints it goes through, chosen by ONE chain (the
+ * block source `seatBatch` puts first follows `ledger.chainId` too). Null when this build
+ * has no ledger or no endpoint on that chain.
+ */
+export function seatLedgerSource(chainId: number = LEDGER_CHAIN_ID, ledgerOf: (chainId: number) => string | null = ticketLedger2Address): SeatLedgerSource | null {
+  const address = ledgerOf(chainId);
+  const rpcUrls = chainReadRpcUrls(chainId);
+  return address && rpcUrls.length ? { ledger: { chainId, address }, rpcUrls } : null;
 }
 
 /** The series the map can be drawn for: seated, registered, with its manifest named. */
@@ -35,28 +40,36 @@ const loads = new Map<string, Promise<Loaded>>();
 
 /**
  * The seat map for a series, loaded once per page (the renderer and loader are a
- * lazily loaded chunk: a general-admission page never downloads them). A failed or
- * refused load is forgotten, so opening the map again tries again.
+ * lazily loaded chunk: a general-admission page never downloads them). Never rejects:
+ * a load that threw reads as "unavailable". A failed or refused load is forgotten, so
+ * opening the map again tries again.
  */
-export function seatMapFor(eventId: string, series: SeriesSummary, apiUrl: string): Promise<Loaded> {
+export function seatMapFor(eventId: string, series: SeriesSummary, apiUrl: string, source: () => SeatLedgerSource | null = () => seatLedgerSource()): Promise<Loaded> {
   const key = `${eventId}\u0000${series.seriesId}`;
   let p = loads.get(key);
   if (!p) {
     p = (async (): Promise<Loaded> => {
-      const ledger = ticketLedger2Address(KERNEL_CHAIN_ID);
-      const rpcUrl = seatMapRpcUrl();
-      if (!ledger || !rpcUrl || !seatedSeriesReady(series)) return { ok: false, problem: "not-seated" };
-      const { loadSeatMap } = await import("@woco/seatmap/load");
-      return loadSeatMap(
-        {
-          eventId, seriesId: series.seriesId, onChainEventId: series.onChainEventId,
-          swarmManifestRef: series.swarmManifestRef, seating: series.seating,
-        },
-        { fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrl, apiUrl, chainId: KERNEL_CHAIN_ID, ledger },
-      );
+      try {
+        const src = source();
+        if (!src || !seatedSeriesReady(series)) return { ok: false, problem: "not-seated" };
+        const { loadSeatMap } = await import("@woco/seatmap/load");
+        return await loadSeatMap(
+          {
+            eventId, seriesId: series.seriesId, onChainEventId: series.onChainEventId,
+            swarmManifestRef: series.swarmManifestRef, seating: series.seating,
+          },
+          {
+            fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
+            chainId: src.ledger.chainId, ledger: src.ledger.address,
+          },
+        );
+      } catch (e) {
+        console.warn("[seats] the seat map could not be loaded:", e);
+        return { ok: false, problem: "unavailable" };
+      }
     })();
     loads.set(key, p);
-    p.then((r) => { if (!r.ok) loads.delete(key); }, () => loads.delete(key));
+    void p.then((r) => { if (!r.ok) loads.delete(key); });
   }
   return p;
 }

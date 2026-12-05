@@ -14,6 +14,7 @@ import {
 } from "@woco/shared";
 import { getKV, putKV, delKV } from "./storage/indexeddb.js";
 import { PASSKEY_WINDOW, PasskeyWindowErrorReply, passkeyWindow, windowRefusal } from "./passkey-window.js";
+import { ShownError } from "../shown-error.js";
 
 /**
  * The app's passkey accounts. Every ceremony runs in the passkey sign-in window
@@ -274,7 +275,7 @@ export class PasskeyBrowserRefusedError extends Error {
   }
 }
 
-export class PasskeyCeremonyCancelledError extends Error {
+export class PasskeyCeremonyCancelledError extends ShownError {
   readonly cause?: unknown;
   /** No sheet was shown: the browser refused to start the ceremony (`isQuickRefusal`). */
   readonly noSheet: boolean;

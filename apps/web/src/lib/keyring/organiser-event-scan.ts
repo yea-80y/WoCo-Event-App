@@ -1,9 +1,9 @@
 /**
  * The account's ledger v2 events, from the chain (`@woco/shared/ticket/ledger2-scan`):
- * the browser's wiring of that scan to the same RPCs the owner scan trusts
- * (`ownerScanRpcUrls`: the ZeroDev RPC every Kernel read uses, then the public one).
- * A page is tried on each endpoint in turn; one that fails on all of them marks the
- * scan incomplete, never empty. Loaded on the removal path only.
+ * the browser's wiring of that scan to the ledger's chain's log endpoints
+ * (`organiserChainRpcs`: on the Kernel's chain the owner scan's, the ZeroDev RPC first),
+ * in the page size they serve. A page is tried on each endpoint in turn; one that fails
+ * on all of them marks the scan incomplete, never empty. Loaded on the removal path only.
  */
 import type { OrganiserEventScan, OrganiserEventScanIO } from "@woco/shared/ticket/ledger2-scan";
 import type { Ledger2Deployment, OrganiserKeyEventState } from "@woco/shared/ticket/ledger2";
@@ -86,7 +86,7 @@ export async function organiserEventScanIO(ledger: string, clients: readonly Sca
  * by a scan that reads as complete. A lagging endpoint is skipped per page instead.
  */
 async function headOf(clients: readonly ScanClient[]): Promise<number> {
-  let lastErr: unknown;
+  let lastErr: unknown = new Error("no endpoint for the ledger's chain");
   for (const c of clients) {
     try {
       return Number(await c.getBlockNumber());
@@ -98,19 +98,21 @@ async function headOf(clients: readonly ScanClient[]): Promise<number> {
 }
 
 /**
- * Every event `organiser` has on `deployment`. Incomplete (never thrown) when the chain
- * cannot be read at all, so a caller that may proceed on a partial list can.
+ * Every event `organiser` has on `deployment` (on the ledger's chain), in pages of `window`
+ * blocks. Incomplete (never thrown) when the chain cannot be read at all, so a caller that
+ * may proceed on a partial list can. `clients` + `window` replace the chain's own endpoints.
  */
 export async function scanOwnLedger2Events(
   organiser: string,
   deployment: Ledger2Deployment,
   clients?: readonly ScanClient[],
+  window?: number,
 ): Promise<OrganiserEventScan> {
   const { scanOrganiserEvents } = await import("@woco/shared/ticket/ledger2-scan");
-  const cs = clients ?? (await defaultClients());
   try {
-    const head = await headOf(cs);
-    return await scanOrganiserEvents(await organiserEventScanIO(deployment.address, cs), organiser, deployment.deployBlock, head);
+    const src = clients ? { clients, window } : await defaultClients();
+    const head = await headOf(src.clients);
+    return await scanOrganiserEvents(await organiserEventScanIO(deployment.address, src.clients), organiser, deployment.deployBlock, head, src.window);
   } catch (e) {
     console.warn("[keyring] could not read your events onchain:", e);
     return { ids: [], complete: false };
@@ -123,12 +125,12 @@ export async function scanOwnLedger2Events(
  * `address:deployBlock` in VITE_WOCO_LEDGER2_ADDRESS (`parseLedger2Override`).
  */
 export async function ownLedger2Deployment(): Promise<Ledger2Deployment | null> {
-  const [{ ticketLedger2Deployment, parseLedger2Override }, { KERNEL_CHAIN_ID }] = await Promise.all([
+  const [{ ticketLedger2Deployment, parseLedger2Override }, { LEDGER_CHAIN_ID }] = await Promise.all([
     import("@woco/shared/ticket/ledger2"),
-    import("@woco/shared/kernel/chain"),
+    import("../chain/read-rpc.js"),
   ]);
   return (
-    ticketLedger2Deployment(KERNEL_CHAIN_ID) ??
+    ticketLedger2Deployment(LEDGER_CHAIN_ID) ??
     parseLedger2Override(import.meta.env.VITE_WOCO_LEDGER2_ADDRESS as string | undefined)
   );
 }
@@ -174,13 +176,17 @@ export async function organiserKeysDue(
   return { ledger: deployment.address, ids: planOrganiserKeyMoves(states, parent, key, Date.now() / 1000) };
 }
 
-async function defaultClients(): Promise<ScanClient[]> {
-  const [{ createPublicClient, http }, { ownerScanRpcUrls }, { KERNEL_CHAIN }] = await Promise.all([
+/** The ledger's chain's log endpoints and the page size they serve (none: the scan reads incomplete). */
+async function defaultClients(): Promise<{ clients: ScanClient[]; window: number | undefined }> {
+  const [{ createPublicClient, http }, { LEDGER_CHAIN_ID, organiserChainRpcs, viemChain }] = await Promise.all([
     import("viem"),
-    import("../auth/owned-accounts-scan.js"),
-    import("../auth/kernel-account.js"),
+    import("../chain/read-rpc.js"),
   ]);
-  return ownerScanRpcUrls().map(
-    (url) => createPublicClient({ chain: KERNEL_CHAIN, transport: http(url, { timeout: 60_000 }) }) as unknown as ScanClient,
-  );
+  const { logs } = await organiserChainRpcs(LEDGER_CHAIN_ID);
+  if (!logs || logs.urls.length === 0) return { clients: [], window: undefined };
+  const chain = await viemChain(LEDGER_CHAIN_ID);
+  return {
+    clients: logs.urls.map((url) => createPublicClient({ chain, transport: http(url, { timeout: 60_000 }) }) as unknown as ScanClient),
+    window: logs.window,
+  };
 }

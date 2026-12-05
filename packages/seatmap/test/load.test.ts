@@ -38,11 +38,12 @@ const MULTICALL3 = "ca11bde05977b3631167028862be2a173976ca11";
  */
 function chain(state: {
   block: bigint; taken: Set<number>; nonces?: Map<number, bigint>; seated?: boolean; manifestRef?: string;
-  remaining?: bigint; missing?: boolean; status?: number; seen?: string[][]; chainId?: number;
+  remaining?: bigint; missing?: boolean; status?: number; seen?: string[][]; chainId?: number; garbage?: boolean;
 }) {
   const arbitrum = (state.chainId ?? 42161) === 42161;
   return (data: string): string | number => {
     if (state.status) return state.status;
+    if (state.garbage) return "0x1234";
     const b = Buffer.from(data.slice(10), "hex");
     const u = (at: number) => Number(b.readBigUInt64BE(at + 24));
     const n = u(u(0));
@@ -88,11 +89,13 @@ function chain(state: {
   };
 }
 
-function deps(rpc: ReturnType<typeof chain>, opts: { manifest?: unknown; plan?: Uint8Array | number; holds?: unknown; chainId?: number; fetched?: string[] } = {}): SeatMapDeps {
+function deps(rpc: ReturnType<typeof chain>, opts: { manifest?: unknown; plan?: Uint8Array | number; holds?: unknown; chainId?: number; fetched?: string[]; rpcUrls?: string[]; endpoints?: Record<string, ReturnType<typeof chain> | "down"> } = {}): SeatMapDeps {
   const fakeFetch = (async (url: string, init?: RequestInit): Promise<Response> => {
     opts.fetched?.push(url);
-    if (url === "https://rpc") {
-      const r = rpc(JSON.parse(String(init!.body)).params[0].data);
+    const endpoint = url === "https://rpc" ? rpc : opts.endpoints?.[url];
+    if (endpoint === "down") throw new TypeError("Failed to fetch");
+    if (endpoint) {
+      const r = endpoint(JSON.parse(String(init!.body)).params[0].data);
       if (typeof r === "number") return new Response("", { status: r });
       return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: r }));
     }
@@ -109,7 +112,7 @@ function deps(rpc: ReturnType<typeof chain>, opts: { manifest?: unknown; plan?: 
     }
     return new Response("", { status: 404 });
   }) as unknown as typeof fetch;
-  return { fetch: fakeFetch, gatewayUrl: "https://gw", rpcUrl: "https://rpc", apiUrl: "https://api", chainId: opts.chainId ?? 42161, ledger: LEDGER, setTimeout: () => 0, clearTimeout: () => {} };
+  return { fetch: fakeFetch, gatewayUrl: "https://gw", rpcUrls: opts.rpcUrls ?? ["https://rpc"], apiUrl: "https://api", chainId: opts.chainId ?? 42161, ledger: LEDGER, setTimeout: () => 0, clearTimeout: () => {} };
 }
 
 const none = { held: new Set<number>(), holds: new Map(), confirmed: new Map<number, number>() };
@@ -212,6 +215,66 @@ test("a Base ledger: every batch reads its block from Multicall3, sold seats sho
 test("a ledger on a chain with no block source: refused before anything is fetched", async () => {
   const fetched: string[] = [];
   await assert.rejects(loadSeatMap(series, deps(chain({ block: 1n, taken: new Set() }), { chainId: 1, fetched })), /no block source for chain 1/);
+  assert.deepEqual(fetched, []);
+});
+
+const rpcCalls = (fetched: string[]) => fetched.filter((u) => u.startsWith("https://rpc"));
+
+test("an endpoint that refuses or is unreachable: the batch is asked of the next, sold seats still show", async () => {
+  const fetched: string[] = [];
+  const st = { chainId: 8453, block: 66_079_749n, taken: new Set([0, 300]) };
+  const r = await loadSeatMap(series, deps(chain({ ...st, status: 429 }), {
+    chainId: 8453, fetched, rpcUrls: ["https://rpc", "https://rpc-b"], endpoints: { "https://rpc-b": chain(st) },
+  }));
+  assert.ok(r.ok);
+  await r.map.refresh(true);
+  assert.notEqual(r.map.snapshot().chain, null, "the second endpoint answered");
+  assert.equal(r.map.snapshot().slowedDown, false, "one answered: not slowed down");
+  assert.equal(statesOf(r).codes[300], SEAT_TAKEN);
+  const down = await loadSeatMap(series, deps(chain(st), {
+    chainId: 8453, rpcUrls: ["https://rpc-down", "https://rpc"], endpoints: { "https://rpc-down": "down" },
+  }));
+  assert.ok(down.ok);
+  await down.map.refresh(true);
+  assert.equal(statesOf(down).codes[0], SEAT_TAKEN, "an unreachable first endpoint falls through too");
+});
+
+test("after a fallback the next batches start from the endpoint that answered; every endpoint slow: slowed down", async () => {
+  const fetched: string[] = [];
+  const st = { block: 10n, taken: new Set<number>() };
+  const r = await loadSeatMap(series, deps(chain({ ...st, status: 503 }), {
+    fetched, rpcUrls: ["https://rpc", "https://rpc-b"], endpoints: { "https://rpc-b": chain(st) },
+  }));
+  assert.ok(r.ok);
+  assert.deepEqual(rpcCalls(fetched).slice(0, 2), ["https://rpc", "https://rpc-b"]);
+  const before = rpcCalls(fetched).length;
+  await r.map.refresh(true);
+  assert.ok(rpcCalls(fetched).length > before);
+  assert.ok(rpcCalls(fetched).slice(before).every((u) => u === "https://rpc-b"), "the refused endpoint is not asked first again");
+  const slow = await loadSeatMap(series, deps(chain({ ...st, status: 429 }), {
+    rpcUrls: ["https://rpc", "https://rpc-b"], endpoints: { "https://rpc-b": chain({ ...st, status: 429 }) },
+  }));
+  assert.ok(slow.ok);
+  await slow.map.refresh(true);
+  assert.equal(slow.map.snapshot().chain, null);
+  assert.equal(slow.map.snapshot().slowedDown, true);
+});
+
+test("an endpoint that answers with something that does not decode: final for the batch, never asked of the next", async () => {
+  const fetched: string[] = [];
+  const st = { block: 10n, taken: new Set([5]) };
+  const r = await loadSeatMap(series, deps(chain({ ...st, garbage: true }), {
+    fetched, rpcUrls: ["https://rpc", "https://rpc-b"], endpoints: { "https://rpc-b": chain(st) },
+  }));
+  assert.ok(r.ok);
+  await r.map.refresh(true);
+  assert.equal(r.map.snapshot().chain, null, "nothing read");
+  assert.ok(rpcCalls(fetched).length > 0 && !rpcCalls(fetched).includes("https://rpc-b"));
+});
+
+test("no endpoint at all: refused before anything is fetched", async () => {
+  const fetched: string[] = [];
+  await assert.rejects(loadSeatMap(series, deps(chain({ block: 1n, taken: new Set() }), { fetched, rpcUrls: [] })), /no endpoint for chain 42161/);
   assert.deepEqual(fetched, []);
 });
 

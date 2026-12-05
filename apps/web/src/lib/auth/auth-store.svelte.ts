@@ -122,6 +122,7 @@ import {
 } from "./account-setup-plan.js";
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
+import { ShownError } from "../shown-error.js";
 
 // ---------------------------------------------------------------------------
 // State (Svelte 5 runes)
@@ -626,7 +627,8 @@ async function _requireCurrentKeys(opts: { prompt?: boolean } = {}): Promise<voi
   if (_kind !== "passkey") return;
   if (_chainLoad) await _chainLoad;
   if (_keysVerdict === "behind" && opts.prompt) await (await _keys()).catchUp(_keysHost());
-  if (_keysVerdict !== "ok") throw new Error((await _keys()).keysVerdictMessage(_keysVerdict));
+  // Shown as written: each sentence tells the person what to do, which a generic fallback would hide.
+  if (_keysVerdict !== "ok") throw new ShownError((await _keys()).keysVerdictMessage(_keysVerdict));
 }
 
 /** As `_requireCurrentKeys`, for silent paths: true only when the current generation is confirmed. */
@@ -4136,12 +4138,12 @@ async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promis
     } catch (e) {
       // Declined: an open seed still lets the action run, and the name waits for its button.
       if (_unlockedSeed()) return;
-      throw e instanceof PasskeyCeremonyCancelledError && !e.noSheet ? new Error(_organiserLockedMessage()) : e;
+      throw e instanceof PasskeyCeremonyCancelledError && !e.noSheet ? new ShownError(_organiserLockedMessage()) : e;
     }
   }
   if (_unlockedSeed()) return;
   if (!(await ensureAccountSetup({ identity: true })) || !_unlockedSeed()) {
-    throw new Error(_organiserLockedMessage());
+    throw new ShownError(_organiserLockedMessage());
   }
 }
 
