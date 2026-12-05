@@ -58,6 +58,11 @@ export const StorageKeys = {
   // recovered paths' owner checks would refuse it as an orphan. Like it: the
   // Kernel override, and never a seed derived from this passkey.
   DEVICE_KERNEL_BINDING: "woco:auth:device-kernel",
+  // Safe accounts (Base + Safe move, 5b3): a MAP `{ [passkeyKeyLower]: account }`, "the chain listed this
+  // passkey's key as an owner of that account, on this device" - written only on that answer, and only for
+  // a passkey carried to an account (its own needs none). It never admits alone: every sign-in still reads
+  // the chain. Never the device map above, whose "device" role the Safe paths do not have.
+  SAFE_ACCOUNT_BINDING: "woco:auth:safe-account",
   PASSKEY_CREDENTIAL: "woco:auth:passkey-credential",
   // A private ticket receipt kept on this device (spec-receipt-note 5.2): one entry per
   // order at `${HOLDING_DEVICE}:{pickupId}`, the order's secret and its checked box under

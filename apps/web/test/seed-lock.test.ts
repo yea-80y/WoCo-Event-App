@@ -495,7 +495,7 @@ test("store: a real ceremony inside the window restarts it, for the same account
 
 test("store: a recovered account with no copy here is told so, not that it declined", () => {
   const unlock = body(STORE, "async function _unlockPasskeySeed");
-  assert.match(unlock, /if \(await _boundKernelAddress\(seedAddr\)\) \{[\s\S]*?_seedUnavailable = "recovered-no-copy";\s*return false;/);
+  assert.match(unlock, /: !!\(await _boundKernelAddress\(seedAddr\)\);\n\s+if \(carried\) \{[\s\S]*?_seedUnavailable = "recovered-no-copy";\s*return false;/);
   assert.match(body(STORE, "function _setUnlockedSeed"), /_seedUnavailable = null;/);
   assert.match(body(STORE, "async function clearAllAuth"), /_seedUnavailable = null;/);
   assert.match(STORE, /get seedUnavailable\(\) \{ return _seedUnavailable; \}/);

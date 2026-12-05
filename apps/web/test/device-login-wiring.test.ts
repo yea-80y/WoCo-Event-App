@@ -89,7 +89,8 @@ test("a removal reported on any request signs the passkey device out, once - a c
 });
 
 test("the never-derive rule and the Kernel override hold for either binding", () => {
-  assert.match(body(STORE, "async function _unlockPasskeySeed("), /if \(await _boundKernelAddress\(seedAddr\)\)/);
+  // On the Kernel either binding marks a carried seed (under Safe: C6, stack-entry-points.test.ts).
+  assert.match(body(STORE, "async function _unlockPasskeySeed("), /: !!\(await _boundKernelAddress\(seedAddr\)\);\n\s+if \(carried\) \{/);
   assert.match(body(STORE, "async function _ensureKernel("), /const override = await _boundKernelAddress\(_seedAddress\);/);
   assert.match(STORE, /recoveryKernelFor: _boundKernelAddress,/);
   const bound = body(STORE, "async function _boundKernelFor(");

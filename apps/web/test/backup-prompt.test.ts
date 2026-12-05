@@ -90,5 +90,45 @@ test("Protect offers a passkey account no method, and every 'add' opens Your pas
 
 test("the post-publish nudge never sends a passkey account to Protect", () => {
   const nudge = src("../src/lib/components/recovery/BackupNudge.svelte");
-  assert.match(nudge, /const canProtect = \$derived\(auth\.kind === "web3auth" && FEATURES\.accountBackupsAllowed\);/);
+  assert.match(nudge, /const canProtect = \$derived\(auth\.kind === "web3auth" && canProtectAccount\(auth\.kind\)\);/);
+});
+
+// ── 5b3 D12: off the Kernel, recovery is dark - never "no backup yet" ──
+
+test("D12: off the recovery rail no account can be protected or prompted, whatever its inventory says", () => withBackups(true, () => {
+  for (const kind of ["passkey", "web3auth", "web3", null]) {
+    assert.equal(canProtectAccount(kind, false), false, String(kind));
+    assert.equal(needsBackupPrompt(kind, EMPTY, false), false, String(kind));
+  }
+  assert.equal(needsBackupPrompt("web3auth", EMPTY, true), true, "the rail on: as before");
+}));
+
+test("D12: the rail is the Kernel stack, and /protect and /recover are routes only on it", () => {
+  assert.match(src("../src/lib/auth/backup-prompt.ts"), /export const RECOVERY_RAIL = ACCOUNT_STACK === "kernel";/);
+  const router = src("../src/lib/router/router.svelte.ts");
+  assert.match(router, /if \(path === "\/protect" && RECOVERY_RAIL\) return \{ route: "protect"/);
+  assert.match(router, /if \(path === "\/recover" && RECOVERY_RAIL\) return \{ route: "recover"/);
+  assert.equal(router.match(/route: "(protect|recover)"/g)?.length, 2, "no other way into either page");
+});
+
+test("D12: the store's backup reads say 'could not say' off the rail, and its recovery writes refuse first", () => {
+  const store = src("../src/lib/auth/auth-store.svelte.ts");
+  const body = (name: string) => {
+    const i = store.indexOf(name);
+    assert.ok(i > 0, name);
+    return store.slice(i, store.indexOf("\n}\n", i));
+  };
+  assert.match(store, /const NO_BACKUPS_YET: BackupInventoryRead = \{ status: "unavailable"/);
+  for (const fn of ["async function getBackupInventory(", "async function getRetiredBackups("]) {
+    assert.match(body(fn), /^[^\n]*\n  if \(!OWNER_CHANGES\) return NO_BACKUPS_YET;/, fn);
+  }
+  for (const fn of ["async function setupAccountRecovery(", "async function removeAccountBackups(", "async function revokeAccountBackup(", "async function recoverAndRekey("]) {
+    const b = body(fn);
+    const refuse = b.indexOf("_refuseUntilOwnerChanges();");
+    assert.ok(refuse > 0, fn);
+    for (const later of ["_ensureKernel", "await ", "_kind"]) {
+      const at = b.indexOf(later, b.indexOf("{\n", b.indexOf("): Promise")));
+      assert.ok(at < 0 || refuse < at, `${fn}: refused before ${later}`);
+    }
+  }
 });

@@ -60,33 +60,53 @@ export interface LiveSafeEnvOptions {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/**
+ * What every env built from one call shares, the offered self-pay env included: which RPC answered
+ * last, and the highest block each account was read at (a funds read below it is from a replica
+ * behind the plan, so the offered env must see the sponsor env's plan read).
+ */
+interface ReadMemory {
+  first: number;
+  readAt: Map<string, number>;
+}
+
 export function liveSafeAccountEnv(o: LiveSafeEnvOptions): SafeAccountEnv {
+  return buildEnv(o, { first: 0, readAt: new Map() });
+}
+
+function buildEnv(o: LiveSafeEnvOptions, mem: ReadMemory): SafeAccountEnv {
   if (o.readRpcs.length === 0) throw new Error("safe env: no Base RPC to read the account from");
   const paysItself = o.payer === "account";
   if (paysItself && o.logRpcs.length === 0) throw new Error("safe env: paying from the account needs an RPC that serves logs");
   if (paysItself && !o.confirmSelfPay) throw new Error("safe env: paying from the account needs the person's ask");
   const doFetch = o.doFetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const readStateAt = o.readStateAt ?? ((url: string, account: string) => readSafeAccountState(url, account, SAFE_CALL_PINS.keyRing, doFetch));
+  const readAt = mem.readAt;
 
-  // The highest block each account was read at: a funds read below it is from a replica behind the plan.
-  const readAt = new Map<string, number>();
-  let first = 0;
-  const readState = async (account: string): Promise<SafeAccountState> => {
+  // An RPC that ANSWERS below the floor is a replica behind, not an outage: ask the next one, and
+  // never make it the one asked first. None at the floor -> the highest answer, which `readAccount`
+  // refuses as behind.
+  const readState = async (account: string, floor = 0): Promise<SafeAccountState> => {
     let last: unknown = new Error("safe env: no read");
+    let best: SafeAccountState | null = null;
     for (let k = 0; k < o.readRpcs.length; k++) {
-      const i = (first + k) % o.readRpcs.length;
+      const i = (mem.first + k) % o.readRpcs.length;
       try {
         const s = await readStateAt(o.readRpcs[i]!, account);
-        first = i;
         const a = account.toLowerCase();
         readAt.set(a, Math.max(readAt.get(a) ?? 0, s.block));
-        return s;
+        if (s.block >= floor) {
+          mem.first = i;
+          return s;
+        }
+        if (!best || s.block > best.block) best = s;
       } catch (e) {
         // An answer about the account, not an outage: another RPC would only be asked to say it again.
         if (e instanceof SafeShapeError) throw e;
         last = e;
       }
     }
+    if (best) return best;
     throw last;
   };
 
@@ -134,7 +154,7 @@ export function liveSafeAccountEnv(o: LiveSafeEnvOptions): SafeAccountEnv {
   const confirm = o.confirmSelfPay;
   // Offered only where it could be done: an ask to put to the person and an RPC that serves logs.
   if (offer && confirm && o.logRpcs.length > 0) {
-    hooks.offerSelfPay = async (why) => ((await offer(why)) ? liveSafeAccountEnv({ ...o, payer: "account" }) : null);
+    hooks.offerSelfPay = async (why) => ((await offer(why)) ? buildEnv({ ...o, payer: "account" }, mem) : null);
   }
   if (hooks.unlock || hooks.offerSelfPay) env.sponsorHooks = hooks;
   return env;

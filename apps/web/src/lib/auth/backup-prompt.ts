@@ -9,8 +9,16 @@
  */
 
 import { FEATURES } from "@woco/shared";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 
-export function canProtectAccount(kind: string | null | undefined): boolean {
+/**
+ * Account recovery as it is today (guardians, Protect, /recover) is the Kernel's. A Safe account gets
+ * its own in Phase 6; until then every surface of it is dark there (5b3 D12), never "no backup yet".
+ */
+export const RECOVERY_RAIL = ACCOUNT_STACK === "kernel";
+
+export function canProtectAccount(kind: string | null | undefined, rail: boolean = RECOVERY_RAIL): boolean {
+  if (!rail) return false;
   if (kind === "web3auth") return FEATURES.accountBackupsAllowed;
   return kind === "passkey";
 }
@@ -18,12 +26,13 @@ export function canProtectAccount(kind: string | null | undefined): boolean {
 export function needsBackupPrompt(
   kind: string | null | undefined,
   read: { status: "known"; backups: readonly unknown[] } | { status: "unavailable" } | null,
+  rail: boolean = RECOVERY_RAIL,
 ): boolean {
   // A passkey account adds no backup on Protect (#746 step 5): its way back is the
   // devices it links, which Your passkeys will report once it can say whether one
   // of them can recover the account. Until then it is not asked.
   if (kind === "passkey") return false;
-  return canProtectAccount(kind) && read?.status === "known" && read.backups.length === 0;
+  return canProtectAccount(kind, rail) && read?.status === "known" && read.backups.length === 0;
 }
 
 /**

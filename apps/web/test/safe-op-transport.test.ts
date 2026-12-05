@@ -7,7 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { AuthErrorCode, type ApiResponse } from "@woco/shared/types";
-import { NOT_AUTHENTICATED, safeOpApi } from "../src/lib/api/safe-op.js";
+import { NotAuthenticatedError } from "../src/lib/api/not-authenticated.js";
+import { safeOpApi } from "../src/lib/api/safe-op.js";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { SAFE_PAYMASTER_ADDRESS } from "@woco/shared/safe/sponsorship";
 import { SAFE_SPONSOR_REFUSALS } from "@woco/shared/safe/op-codes";
@@ -632,7 +633,7 @@ test("no session could be made (the prompt dismissed): refused with the auth wor
   });
   const api = safeOpApi({
     authPost: async () => {
-      throw new Error(NOT_AUTHENTICATED);
+      throw new NotAuthenticatedError();
     },
     post: async () => assert.fail("nothing is sent"),
     get: async () => assert.fail("nothing is read"),

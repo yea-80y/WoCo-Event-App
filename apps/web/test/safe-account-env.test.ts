@@ -126,6 +126,80 @@ test("the account read tries each RPC in turn, stays with the one that answered,
   assert.deepEqual(shape, [R1], "an answer, not an outage: never shopped around");
 });
 
+test("a floor: an answer below it moves on to the next RPC and is never the one asked first next time (5b2 Fable item)", async () => {
+  const blocks: Record<string, number> = { [R1]: 9, [R2]: 12 };
+  const asked: string[] = [];
+  const env = liveSafeAccountEnv(
+    opts({
+      readStateAt: async (url) => {
+        asked.push(url);
+        return state(blocks[url]!);
+      },
+    }),
+  );
+  assert.equal((await env.readState(ACCOUNT, 10)).block, 12, "R1 answered but was behind the floor");
+  assert.deepEqual(asked, [R1, R2]);
+  asked.length = 0;
+  await env.readState(ACCOUNT, 10);
+  assert.deepEqual(asked, [R2], "the one that reached the floor is asked first");
+  // R2 falls behind too: none reaches the floor -> the highest, which readAccount refuses as behind.
+  blocks[R2] = 8;
+  asked.length = 0;
+  assert.equal((await env.readState(ACCOUNT, 10)).block, 9, "the highest of the answers below it");
+  assert.deepEqual(asked, [R2, R1]);
+  asked.length = 0;
+  await env.readState(ACCOUNT, 10);
+  assert.deepEqual(asked, [R2, R1], "an answer below the floor never becomes the sticky first");
+  // No floor (0 or absent) takes the first answer, as before.
+  asked.length = 0;
+  assert.equal((await env.readState(ACCOUNT)).block, 8);
+  assert.deepEqual(asked, [R2]);
+});
+
+test("a floor: a shape answer still stops at once, and an outage below the floor keeps the best answer", async () => {
+  const asked: string[] = [];
+  const env = liveSafeAccountEnv(
+    opts({
+      readStateAt: async (url) => {
+        asked.push(url);
+        if (url === R1) return state(5);
+        throw new Error("R2 down");
+      },
+    }),
+  );
+  assert.equal((await env.readState(ACCOUNT, 10)).block, 5, "below the floor, but the only answer");
+  assert.deepEqual(asked, [R1, R2]);
+  const shape: string[] = [];
+  const env2 = liveSafeAccountEnv(
+    opts({
+      readStateAt: async (url) => {
+        shape.push(url);
+        if (url === R1) return state(5);
+        throw new SafeShapeError("not a Safe");
+      },
+    }),
+  );
+  await assert.rejects(env2.readState(ACCOUNT, 10), SafeShapeError);
+  assert.deepEqual(shape, [R1, R2]);
+});
+
+test("readAccount hands the env its floor: the device's landing block or minBlock, whichever is higher", async () => {
+  const { readAccount } = await import("../src/lib/auth/safe-account.js");
+  const floors: Array<number | undefined> = [];
+  const env = liveSafeAccountEnv(
+    opts({
+      readStateAt: async () => state(50),
+    }),
+  );
+  const seen = { ...env, readState: async (a: string, floor?: number) => (floors.push(floor), env.readState(a, floor)) };
+  const account = `0x${"cd".repeat(20)}`;
+  env.marks.raiseFloor(account, 30);
+  await readAccount(seen, account, 40);
+  await readAccount(seen, account, 20);
+  await readAccount(seen, account);
+  assert.deepEqual(floors, [40, 30, 30]);
+});
+
 test("the funds read: in turn, the first answer at or above the plan read's block; else the highest (the pipeline refuses it)", async () => {
   const answers: Record<string, SafeSelfPayFunds | Error> = {
     [R1]: { block: 9, balanceWei: 1n, depositWei: 0n },
@@ -205,6 +279,21 @@ test("hooks: the unlock sheet passes through; the offer to pay builds a self-pay
   answer = false;
   assert.equal(await env.sponsorHooks!.offerSelfPay!("not_payable"), null);
   assert.deepEqual(whys, ["unavailable", "not_payable"]);
+
+  // The offered env reads funds against the plan read the SPONSOR env made (5b3, Fable Q10): one read state.
+  const funds: string[] = [];
+  const shared = liveSafeAccountEnv(
+    opts({
+      offerSelfPay: async () => true,
+      confirmSelfPay: async () => true,
+      readStateAt: async () => state(11),
+      readFundsAt: async (url) => (funds.push(url), { block: url === R1 ? 9 : 12, balanceWei: 1n, depositWei: 0n }),
+    }),
+  );
+  await shared.readState(ACCOUNT);
+  const offered = await shared.sponsorHooks!.offerSelfPay!("unavailable");
+  assert.equal((await offered!.selfPay!.readFunds(ACCOUNT)).block, 12, "R1 at 9 is behind the sponsor env's read at 11");
+  assert.deepEqual(funds, [R1, R2]);
 
   // Without the ask, or without an RPC that serves logs, nothing can be self-paid: no offer at all.
   const noAsk = liveSafeAccountEnv(opts({ offerSelfPay: async () => true }));

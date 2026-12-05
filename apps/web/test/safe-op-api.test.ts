@@ -10,7 +10,8 @@ import { readFileSync } from "node:fs";
 import { AuthErrorCode, type ApiResponse } from "@woco/shared/types";
 import { SAFE_REFRESH_REFUSALS } from "@woco/shared/safe/op-codes";
 import { get } from "../src/lib/api/http.js";
-import { liveSafeOpIo, NOT_AUTHENTICATED, REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
+import { NotAuthenticatedError } from "../src/lib/api/not-authenticated.js";
+import { liveSafeOpIo, REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
 
 const HASH = `0x${"ab".repeat(32)}`;
 const A = `0x${"11".repeat(20)}`;
@@ -83,7 +84,7 @@ test("a request that never reached the server is an envelope with no code and no
 
 test("no session could be made: SESSION_INVALID 403 with client.ts's words, never a code-less 'unreached' (Fable 12-05)", async () => {
   const x = io(() => {
-    throw new Error(NOT_AUTHENTICATED);
+    throw new NotAuthenticatedError();
   });
   const r = await safeOpApi(x).sponsor({});
   assert.deepEqual(r, { ok: false, error: "Your session has expired. Please sign in again to continue.", code: AuthErrorCode.SESSION_INVALID, status: 403 });
@@ -94,11 +95,16 @@ test("no session could be made: SESSION_INVALID 403 with client.ts's words, neve
   assert.equal(net.status, undefined);
 });
 
-test("client.ts still throws exactly NOT_AUTHENTICATED when no session can be made (the text the envelope keys on)", () => {
+test("no session is told apart by TYPE: client.ts throws NotAuthenticatedError, and an Error with the same words is a network failure (5b2 Fable delta)", async () => {
   const src = readFileSync(new URL("../src/lib/api/client.ts", import.meta.url), "utf8");
-  assert.match(src, /if \(!signed\) throw new Error\("Not authenticated"\);/);
-  assert.match(src, /e\.message === "Not authenticated"/);
-  assert.equal(NOT_AUTHENTICATED, "Not authenticated");
+  assert.match(src, /if \(!signed\) throw new NotAuthenticatedError\(\);/);
+  assert.match(src, /e instanceof NotAuthenticatedError/);
+  assert.doesNotMatch(src, /message === "Not authenticated"/);
+  // Older callers still match on the words; they stay.
+  assert.equal(new NotAuthenticatedError().message, "Not authenticated");
+  assert.ok(new NotAuthenticatedError() instanceof Error);
+  const lookalike = await safeOpApi(io(() => Promise.reject(new Error("Not authenticated")))).sponsor({});
+  assert.equal(lookalike.code, undefined, "words alone are not a missing session");
 });
 
 test("a refusal is passed on as the server gave it", async () => {

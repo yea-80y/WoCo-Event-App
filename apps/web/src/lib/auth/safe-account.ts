@@ -356,8 +356,11 @@ export interface SafeSponsorHooks {
 }
 
 export interface SafeAccountEnv {
-  /** The one read; throws on failure ({@link SafeShapeError} for code that is not a Safe we accept). */
-  readState(account: string): Promise<SafeAccountState>;
+  /**
+   * The one read; throws on failure ({@link SafeShapeError} for code that is not a Safe we accept).
+   * `floor`: an RPC whose answer is below it is passed over for the next; with none at it, the highest.
+   */
+  readState(account: string, floor?: number): Promise<SafeAccountState>;
   transport: SafeOpTransport;
   pins: SafeCallPins;
   /** Paymasters a sponsored op may name. Empty = nothing is signed for sponsorship. */
@@ -385,14 +388,14 @@ export interface SafeAccountEnv {
  */
 export async function readAccount(env: SafeAccountEnv, account: string, minBlock = 0): Promise<SafeAccountState> {
   const a = account.toLowerCase();
+  const floor = Math.max(env.marks.floor(a) ?? 0, minBlock);
   let s: SafeAccountState;
   try {
-    s = await env.readState(a);
+    s = await env.readState(a, floor);
   } catch (e) {
     if (e instanceof SafeShapeError) throw new SafeOpRefusedError(NOT_OURS_MESSAGE, e.message);
     throw new SafeReadError(String(e));
   }
-  const floor = Math.max(env.marks.floor(a) ?? 0, minBlock);
   if (s.block < floor) throw new SafeReadError(`read at ${s.block} is behind ${floor}`);
   if (s.deployed) env.marks.markDeployed(a);
   else if (env.marks.seenDeployed(a)) throw new SafeReadError("no code for an account this device saw deployed");

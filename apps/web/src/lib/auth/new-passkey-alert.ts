@@ -7,6 +7,8 @@
  * additions are remembered as they land. Per-device memory only (localStorage).
  */
 
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
+
 const key = (parent: string) => `woco:passkeys:seen:${parent.toLowerCase()}`;
 
 function readSeen(parent: string): string[] | null {
@@ -44,6 +46,9 @@ export function newSince(seen: readonly string[], now: readonly string[], self: 
  * look (remembered silently) or when the list could not be read.
  */
 export async function passkeysAddedSinceLastLook(parent: string, self: string): Promise<string[]> {
+  // A Safe account's list is its owners, read from 5b4: never the Kernel's chain for it, and nothing
+  // remembered meanwhile, or every passkey already on it would then read as new (Fable 5b3 sign-off 5).
+  if (ACCOUNT_STACK !== "kernel") return [];
   const { readCoOwners } = await import("./kernel-account.js");
   const list = await readCoOwners(parent);
   if (list === "error") return [];

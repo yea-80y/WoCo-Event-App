@@ -156,7 +156,8 @@ test("a linked device stores the handed-over secrets BEFORE it signs in, then ad
 
 test("an unfinished removal: past the flip it finishes by itself, before it the person decides", () => {
   const load = kbody("export async function loadAccountChain");
-  assert.match(load, /if \(verdict === "ok"\) \{[\s\S]*if \(keys\) void removalLeftHere\(h, seedAddr\)\.then\(\(\) => organiserKeysLeftBehind\(h, seedAddr\)\);/, "only on a confirmed unlock");
+  // ...and only on a stack with owner changes (5b3 C9: under Safe they arrive in 5b4).
+  assert.match(load, /if \(verdict === "ok"\) \{[\s\S]*if \(keys && h\.ownerChanges\(\)\) \{[\s\S]*void removalLeftHere\(h, seedAddr\)\.then\(\(\) => organiserKeysLeftBehind\(h, seedAddr\)\);/, "only on a confirmed unlock");
   const left = kbody("async function removalLeftHere");
   assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true \}\);\s*else h\.setPendingRemoval\(\{ going: p\.going \}\);/);
   assert.match(left, /if \(!p \|\| p\.parent !== u\.parent\) return;/);
