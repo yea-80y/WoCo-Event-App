@@ -156,11 +156,23 @@ test("the record is read and written at the same address: topic, version 0, one 
   const mod = readFileSync(fileURLToPath(new URL("../src/lib/auth/passkey-record.ts", import.meta.url)), "utf8");
   assert.match(
     mod,
-    /readContentFeedAtVersion\(address, PASSKEY_RECORD_TOPIC, 0, \{\s*route: await routeFor\(\),\s*thorough: opts\.thorough === true,\s*\}\)/,
+    /const \{ owner, topic \} = passkeyRecordAddress\(credentialId, format\);[\s\S]{0,120}readContentFeedAtVersion\(owner, topic, 0, \{\s*route: await routeFor\(\),\s*thorough: opts\.thorough === true,\s*\}\)/,
   );
-  assert.match(mod, /topic: PASSKEY_RECORD_TOPIC,\s*data: record,\s*route: await routeFor\(\),\s*knownVersion: 0,/);
+  assert.match(mod, /passkeyRecordOwnerKey\(credentialId, format\);[\s\S]{0,200}topic: format\.topic,\s*data: record,\s*route: await routeFor\(\),\s*knownVersion: 0,/);
   assert.match(mod, /return FEED_ROUTES\.recoveryPortability;/);
   assert.equal(mod.split("await routeFor()").length - 1, 2, "both sides resolve the route the same way");
+});
+
+test("by stack (5b3): the record module names no format's topic or version itself; every record writer builds through makePasskeyRecord", () => {
+  const mod = readFileSync(fileURLToPath(new URL("../src/lib/auth/passkey-record.ts", import.meta.url)), "utf8");
+  assert.doesNotMatch(mod, /PASSKEY_RECORD_(TOPIC|VERSION|V1|V2)\b/, "the format comes from the stack, never a literal one");
+  assert.match(mod, /export const PASSKEY_RECORD_FORMAT: PasskeyRecordFormat = passkeyRecordFormat\(ACCOUNT_STACK\);/);
+  assert.match(mod, /if \(record\.v !== format\.version\) throw/);
+  const link = readFileSync(fileURLToPath(new URL("../src/lib/auth/device-link.ts", import.meta.url)), "utf8");
+  for (const [name, src] of [["auth-store", store], ["device-link", link]] as const) {
+    assert.doesNotMatch(src, /v: 1, kind: "added"/, `${name}: no hand-built v1 record`);
+    assert.doesNotMatch(src, /passkeyRecordCommit\(/, `${name}: commits go through makePasskeyRecord`);
+  }
 });
 
 test("the pending record is written once a session exists", () => {

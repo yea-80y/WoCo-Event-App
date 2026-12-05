@@ -234,10 +234,9 @@ async function settleLinkedPasskey(account: LinkingPasskey, secret: LinkSecret, 
     }
   }
   try {
-    const { writePasskeyRecord } = await import("./passkey-record.js");
-    const { passkeyRecordCommit } = await import("@woco/shared/auth/passkey-record");
+    const { makePasskeyRecord, writePasskeyRecord } = await import("./passkey-record.js");
     const id = credentialIdBytes(account.credentialId);
-    await writePasskeyRecord(id, { v: 1, kind: "added", commit: passkeyRecordCommit(secret.parent, id) });
+    await writePasskeyRecord(id, makePasskeyRecord("added", secret.parent, id));
   } catch (e) {
     console.warn("[auth] linked passkey's record not written (non-fatal):", e);
   }

@@ -39,6 +39,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
 import { deriveSecpFromSeed } from "../crypto/secp-hkdf.js";
+import type { AccountStack } from "../account/stack.js";
 
 /** Current record format. Anything else reads as no record (never as a refusal). */
 export const PASSKEY_RECORD_VERSION = 1 as const;
@@ -52,12 +53,42 @@ export const PASSKEY_RECORD_SOC_OWNER_INFO = "woco/passkey-record/v1/soc-owner";
 /** Domain label of the commitment. FROZEN. */
 export const PASSKEY_RECORD_COMMIT_LABEL = "woco/passkey-record/v1/commit";
 
+/** Format 1: the Kernel accounts' records. */
+export const PASSKEY_RECORD_V1 = Object.freeze({
+  version: PASSKEY_RECORD_VERSION,
+  topic: PASSKEY_RECORD_TOPIC,
+  socOwnerInfo: PASSKEY_RECORD_SOC_OWNER_INFO,
+  commitLabel: PASSKEY_RECORD_COMMIT_LABEL,
+});
 
-/** Kinds a record can name. Only "main" is written today. */
+/**
+ * Format 2: the Safe accounts' records (Base + Safe move, 5b3). A v1 record commits a Kernel
+ * address and can never be rewritten (version 0 only), so under Safe every one would read as
+ * "mismatch": a new topic, and every label new so no v1 chunk or commitment can stand in for one.
+ * The construction is v1's - the commitment is over the ACCOUNT, not the key: a right key resolved
+ * to the wrong account must read "mismatch" (Fable 5b3 C2). EVERY LABEL HERE IS FROZEN.
+ */
+export const PASSKEY_RECORD_V2 = Object.freeze({
+  version: 2 as const,
+  topic: "woco/passkey-record/v2",
+  socOwnerInfo: "woco/passkey-record/v2/soc-owner",
+  commitLabel: "woco/passkey-record/v2/commit",
+});
+
+export type PasskeyRecordFormat = typeof PASSKEY_RECORD_V1 | typeof PASSKEY_RECORD_V2;
+
+/** The record format of an account stack (a type-only import: this module stays dependency-light). */
+export function passkeyRecordFormat(stack: AccountStack): PasskeyRecordFormat {
+  if (stack === "kernel") return PASSKEY_RECORD_V1;
+  if (stack === "safe") return PASSKEY_RECORD_V2;
+  throw new Error(`passkey record: ${String(stack)} is not an account stack`);
+}
+
+/** Kinds a record can name. */
 export type PasskeyRecordKind = "main" | "added" | "backup";
 
 export interface PasskeyRecord {
-  v: typeof PASSKEY_RECORD_VERSION;
+  v: PasskeyRecordFormat["version"];
   kind: PasskeyRecordKind;
   commit: string;
 }
@@ -71,18 +102,25 @@ function credentialBytes(credentialId: Uint8Array): Uint8Array {
   return credentialId;
 }
 
-/** The key that owns a credential's record chunk. */
-export function passkeyRecordOwnerKey(credentialId: Uint8Array): { privKey: string; address: string } {
+/** The key that owns a credential's record chunk (format 1 unless told). */
+export function passkeyRecordOwnerKey(
+  credentialId: Uint8Array,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_V1,
+): { privKey: string; address: string } {
   const seedHex = bytesToHex(sha256(credentialBytes(credentialId)));
-  const { privateKey, address } = deriveSecpFromSeed(seedHex, PASSKEY_RECORD_SOC_OWNER_INFO, "credential id digest");
+  const { privateKey, address } = deriveSecpFromSeed(seedHex, format.socOwnerInfo, "credential id digest");
   return { privKey: `0x${bytesToHex(privateKey)}`, address: address.toLowerCase() };
 }
 
-/** The commitment a credential's record holds for the account it belongs to. */
-export function passkeyRecordCommit(parent: string, credentialId: Uint8Array): string {
+/** The commitment a credential's record holds for the account it belongs to (format 1 unless told). */
+export function passkeyRecordCommit(
+  parent: string,
+  credentialId: Uint8Array,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_V1,
+): string {
   const p = parent.toLowerCase();
   if (!ADDRESS_RE.test(p)) throw new Error("passkey record: parent must be a 20-byte address");
-  const label = utf8ToBytes(PASSKEY_RECORD_COMMIT_LABEL);
+  const label = utf8ToBytes(format.commitLabel);
   const id = credentialBytes(credentialId);
   const input = new Uint8Array(label.length + 20 + id.length);
   input.set(label, 0);
@@ -91,13 +129,13 @@ export function passkeyRecordCommit(parent: string, credentialId: Uint8Array): s
   return `0x${bytesToHex(keccak_256(input))}`;
 }
 
-/** A record from untrusted JSON, or null. Exact fields; an unknown version is null. */
-export function parsePasskeyRecord(x: unknown): PasskeyRecord | null {
+/** A record of `format` from untrusted JSON, or null. Exact fields; any other version is null. */
+export function parsePasskeyRecord(x: unknown, format: PasskeyRecordFormat = PASSKEY_RECORD_V1): PasskeyRecord | null {
   if (typeof x !== "object" || x === null || Array.isArray(x)) return null;
   const o = x as Record<string, unknown>;
   if (Object.keys(o).sort().join(",") !== "commit,kind,v") return null;
-  if (o.v !== PASSKEY_RECORD_VERSION) return null;
+  if (o.v !== format.version) return null;
   if (typeof o.kind !== "string" || !KINDS.includes(o.kind)) return null;
   if (typeof o.commit !== "string" || !COMMIT_RE.test(o.commit)) return null;
-  return { v: PASSKEY_RECORD_VERSION, kind: o.kind as PasskeyRecordKind, commit: o.commit };
+  return { v: format.version, kind: o.kind as PasskeyRecordKind, commit: o.commit };
 }

@@ -3091,7 +3091,7 @@ async function addPasskeyOnThisDevice(
   }
 
   onStep?.("linking");
-  const { credentialIdBytes, writePasskeyRecord } = await import("./passkey-record.js");
+  const { credentialIdBytes, makePasskeyRecord, writePasskeyRecord } = await import("./passkey-record.js");
   const credentialId = credentialIdBytes(added.credentialId);
   // Both passkeys are on this device: the new one goes into the account's key ring in
   // the same op that puts it on the list (#186).
@@ -3108,8 +3108,7 @@ async function addPasskeyOnThisDevice(
   // the sign-in guard simply has nothing to check; without the label the list
   // shows a generic one.
   try {
-    const { passkeyRecordCommit } = await import("@woco/shared/auth/passkey-record");
-    await writePasskeyRecord(credentialId, { v: 1, kind: "added", commit: passkeyRecordCommit(parent, credentialId) });
+    await writePasskeyRecord(credentialId, makePasskeyRecord("added", parent, credentialId));
   } catch (e) {
     console.warn("[auth] added passkey's record not written (non-fatal):", e);
   }

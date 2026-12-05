@@ -22,15 +22,42 @@
  */
 
 import {
-  PASSKEY_RECORD_TOPIC,
-  PASSKEY_RECORD_VERSION,
   parsePasskeyRecord,
   passkeyRecordCommit,
+  passkeyRecordFormat,
   passkeyRecordOwnerKey,
   type PasskeyRecord,
+  type PasskeyRecordFormat,
+  type PasskeyRecordKind,
 } from "@woco/shared/auth/passkey-record";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import type { ContentFeedResult } from "../swarm/content-feed.js";
 import type { PasskeyAttachment } from "./passkey-account.js";
+
+/**
+ * The format this build reads and writes: its account stack's (5b3). A Kernel build reads v1 only and
+ * a Safe build v2 only - never both, so a Kernel account's record can never confirm a Safe sign-in.
+ * Every function below takes the format as a parameter (default: this one) so both are testable.
+ */
+export const PASSKEY_RECORD_FORMAT: PasskeyRecordFormat = passkeyRecordFormat(ACCOUNT_STACK);
+
+/** Where a credential's record of `format` lives: the chunk owner and topic. */
+export function passkeyRecordAddress(
+  credentialId: Uint8Array,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
+): { owner: string; topic: string } {
+  return { owner: passkeyRecordOwnerKey(credentialId, format).address, topic: format.topic };
+}
+
+/** One record of `format`: `kind` is "main" for a passkey made with its account, "added" for one carried to it. */
+export function makePasskeyRecord(
+  kind: Exclude<PasskeyRecordKind, "backup">,
+  parent: string,
+  credentialId: Uint8Array,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
+): PasskeyRecord {
+  return { v: format.version, kind, commit: passkeyRecordCommit(parent, credentialId, format) };
+}
 
 export type PasskeyRecordVerdict = "proceed" | "mismatch" | "backup";
 
@@ -76,13 +103,14 @@ export function classifyPasskeyRecord(
   read: ContentFeedResult<unknown>,
   credentialId: Uint8Array,
   parent: string,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
 ): PasskeyRecordReading {
   if (read.status === "absent") return "absent";
   if (read.status !== "found") return "unreadable";
-  const record = parsePasskeyRecord(read.value);
+  const record = parsePasskeyRecord(read.value, format);
   if (!record) return "unknown-format";
   if (record.kind === "backup") return "backup";
-  return record.commit === passkeyRecordCommit(parent, credentialId) ? "match" : "mismatch";
+  return record.commit === passkeyRecordCommit(parent, credentialId, format) ? "match" : "mismatch";
 }
 
 /**
@@ -94,8 +122,9 @@ export function passkeyRecordVerdict(
   read: ContentFeedResult<unknown>,
   credentialId: Uint8Array,
   parent: string,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
 ): PasskeyRecordVerdict {
-  const reading = classifyPasskeyRecord(read, credentialId, parent);
+  const reading = classifyPasskeyRecord(read, credentialId, parent, format);
   return reading === "backup" || reading === "mismatch" ? reading : "proceed";
 }
 
@@ -140,9 +169,14 @@ export function signInRecordOutcome(
   return reading === "unreadable" ? "unreadable" : "other-device";
 }
 
+export interface PasskeyRecordReadOptions {
+  thorough?: boolean;
+  format?: PasskeyRecordFormat;
+}
+
 export interface PasskeyRecordDeps {
-  read: (credentialId: Uint8Array, opts?: { thorough?: boolean }) => Promise<ContentFeedResult<unknown>>;
-  write: (credentialId: Uint8Array, record: PasskeyRecord) => Promise<void>;
+  read: (credentialId: Uint8Array, opts?: PasskeyRecordReadOptions) => Promise<ContentFeedResult<unknown>>;
+  write: (credentialId: Uint8Array, record: PasskeyRecord, format: PasskeyRecordFormat) => Promise<void>;
 }
 
 async function routeFor() {
@@ -162,23 +196,32 @@ async function routeFor() {
  */
 export async function readPasskeyRecord(
   credentialId: Uint8Array,
-  opts: { thorough?: boolean } = {},
+  opts: PasskeyRecordReadOptions = {},
 ): Promise<ContentFeedResult<unknown>> {
-  const { address } = passkeyRecordOwnerKey(credentialId);
+  const format = opts.format ?? PASSKEY_RECORD_FORMAT;
+  const { owner, topic } = passkeyRecordAddress(credentialId, format);
   const { readContentFeedAtVersion } = await import("../swarm/content-feed.js");
-  return readContentFeedAtVersion(address, PASSKEY_RECORD_TOPIC, 0, {
+  return readContentFeedAtVersion(owner, topic, 0, {
     route: await routeFor(),
     thorough: opts.thorough === true,
   });
 }
 
-/** Write version 0. If it already exists the chunk is a silent no-op: first write wins. */
-export async function writePasskeyRecord(credentialId: Uint8Array, record: PasskeyRecord): Promise<void> {
-  const { privKey } = passkeyRecordOwnerKey(credentialId);
+/**
+ * Write version 0. If it already exists the chunk is a silent no-op: first write wins. A record is
+ * written only at its own format's address: one of another format is refused, never stored there.
+ */
+export async function writePasskeyRecord(
+  credentialId: Uint8Array,
+  record: PasskeyRecord,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
+): Promise<void> {
+  if (record.v !== format.version) throw new Error("passkey record: a record of another format");
+  const { privKey } = passkeyRecordOwnerKey(credentialId, format);
   const { writeContentFeed } = await import("../swarm/content-feed.js");
   await writeContentFeed({
     signerPrivKey: privKey,
-    topic: PASSKEY_RECORD_TOPIC,
+    topic: format.topic,
     data: record,
     route: await routeFor(),
     knownVersion: 0,
@@ -196,21 +239,22 @@ export async function guardPasskeyRecord(
   credentialId: string,
   parent: string,
   attachment: PasskeyAttachment,
-  deps: { read?: PasskeyRecordDeps["read"]; pending?: PendingPasskeyRecord | null } = {},
+  deps: { read?: PasskeyRecordDeps["read"]; pending?: PendingPasskeyRecord | null; format?: PasskeyRecordFormat } = {},
 ): Promise<void> {
   const strict = attachment === "cross-platform";
   const id = credentialIdBytes(credentialId);
   const read = deps.read ?? DEFAULT_DEPS.read;
+  const format = deps.format ?? PASSKEY_RECORD_FORMAT;
   let result: ContentFeedResult<unknown>;
   try {
-    result = strict ? await read(id, { thorough: true }) : await read(id);
+    result = strict ? await read(id, { thorough: true, format }) : await read(id, { format });
   } catch (e) {
     // A network exception from the reader is an unreadable record, not an absent one.
     console.warn("[auth] passkey record read failed:", e);
     result = { status: "unavailable", reason: String(e) };
   }
   const outcome = signInRecordOutcome(
-    classifyPasskeyRecord(result, id, parent),
+    classifyPasskeyRecord(result, id, parent, format),
     attachment,
     pendingRecordMatches(deps.pending, credentialId, parent),
   );
@@ -222,23 +266,21 @@ export async function guardPasskeyRecord(
 }
 
 /**
- * Write a new account's record unless one is already there. `unavailable` means
- * try again later; every other outcome is final.
+ * Write a passkey's record unless one is already there: "main" at account creation, "added" for a
+ * passkey carried to an existing account. `unavailable` means try again later; every other outcome
+ * is final.
  */
 export async function ensurePasskeyRecord(
-  args: { credentialId: string; parent: string },
+  args: { credentialId: string; parent: string; kind?: "main" | "added" },
   deps: PasskeyRecordDeps = DEFAULT_DEPS,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
 ): Promise<"written" | "present" | "conflict" | "unavailable"> {
   const id = credentialIdBytes(args.credentialId);
-  const read = await deps.read(id);
+  const read = await deps.read(id, { format });
   if (read.status === "unavailable") return "unavailable";
   if (read.status === "found") {
-    return passkeyRecordVerdict(read, id, args.parent) === "proceed" ? "present" : "conflict";
+    return passkeyRecordVerdict(read, id, args.parent, format) === "proceed" ? "present" : "conflict";
   }
-  await deps.write(id, {
-    v: PASSKEY_RECORD_VERSION,
-    kind: "main",
-    commit: passkeyRecordCommit(args.parent, id),
-  });
+  await deps.write(id, makePasskeyRecord(args.kind ?? "main", args.parent, id, format), format);
   return "written";
 }
