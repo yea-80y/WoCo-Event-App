@@ -111,6 +111,18 @@ export interface RotationSteps {
   organiserKeyMove(keys: NewKeys): Promise<RotationKeyMove | null>;
   /** The flip: one op taking `going` off the list, moving the anchor and, with `move`, the events' key. */
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
+  /**
+   * Under Safe (5b4b-1b): wait until a head that cannot be reorged away holds the flip (`safeFlipHeld`). `gen` is
+   * the new ring's; `block` where the flip landed, null when this device lost it; `going` the passkeys it took off,
+   * none of which may be on the account there. Absent on the Kernel.
+   */
+  confirmFlip?(flip: {
+    prev: string | null;
+    next: string;
+    gen: number;
+    block: number | null;
+    going: readonly string[];
+  }): Promise<"held" | "reorged" | "unconfirmed" | "still-listed">;
   adopt(chain: AccountChain): Promise<void>;
   /** `ring`: the new ring the flip put on the anchor; `flipBlock`: where it landed, 0 when not known. */
   after: Record<AfterStep, (keys: NewKeys, ctx: { going: string[]; ring: string; flipBlock: number }) => Promise<void>>;
@@ -122,6 +134,45 @@ export class RotationRefusedError extends Error {
     super(message);
     this.name = "RotationRefusedError";
   }
+}
+
+/** The flip did not land, or a reorg took it away: nothing else changed, and the removal can be finished. */
+const NOT_LANDED_MESSAGE = "Your account's new keys didn't land - nothing else was changed. Try again.";
+
+export const FLIP_UNCONFIRMED_MESSAGE =
+  "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
+
+/** The safe head has the new keys but the passkey is still an owner: only another removal takes it off (5b4b-1b). */
+export const STILL_LISTED_MESSAGE = "That passkey is still on your account - it wasn't removed. Remove it from another passkey.";
+
+/**
+ * The flip landed but no safe head showed it in time (5b4b-1b). Not "didn't finish": the passkey is off at the head,
+ * and the next open resumes into the same wait.
+ */
+export class FlipUnconfirmedError extends Error {
+  constructor() {
+    super(FLIP_UNCONFIRMED_MESSAGE);
+    this.name = "FlipUnconfirmedError";
+  }
+}
+
+/**
+ * Under Safe, the flip counts only once Base's `safe` head holds it (audit 1290 I-7). This device never steps back a
+ * generation once it adopts the new keys, so the wait comes before "flipped" and the adopt. Reorged out: the block is
+ * dropped and the removal stays "copying" with its secret - nothing else changed, so "Finish removing" plans the flip
+ * again. Unconfirmed: everything is kept for the next open. Still listed: left as it was - the box's "didn't finish"
+ * is then true, and only another passkey can take it off.
+ */
+async function heldAtSafe(s: RotationSteps, p: PendingRotation): Promise<void> {
+  if (!s.confirmFlip) return;
+  s.progress({ step: "onchain" });
+  const verdict = await s.confirmFlip({ prev: p.prevRing, next: p.nextRing!, gen: p.gen, block: p.flipBlock ?? null, going: p.going });
+  if (verdict === "held") return;
+  if (verdict === "unconfirmed") throw new FlipUnconfirmedError();
+  if (verdict === "still-listed") throw new Error(STILL_LISTED_MESSAGE);
+  const { flipBlock: _gone, ...unlanded } = p;
+  await s.savePending(unlanded);
+  throw new Error(NOT_LANDED_MESSAGE);
 }
 
 export interface RotationResult {
@@ -162,8 +213,9 @@ export async function rotateOnRemoval(
   const anchor = await s.readAnchor();
   if (anchor === "error") throw new RotationRefusedError("Couldn't read your account's keys - nothing was changed. Try again.");
 
-  // An interrupted flip that landed: only what comes after is left.
+  // An interrupted flip that landed: only what comes after is left - once the safe head holds it.
   if (pending?.phase === "copying" && pending.nextRing && anchor === pending.nextRing) {
+    await heldAtSafe(s, pending);
     pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS] };
     await s.savePending(pending);
   }
@@ -230,14 +282,22 @@ export async function rotateOnRemoval(
 
     s.progress({ step: "onchain" });
     const nextRing = await s.storeRing({ gen, secret: pending!.secret, prevRing: anchor, members });
-    pending = { ...pending!, nextRing };
+    // An earlier flip's block (one never confirmed) is not this flip's.
+    const { flipBlock: _earlier, ...unflipped } = pending!;
+    pending = { ...unflipped, nextRing };
     await s.savePending(pending);
     // Read last, so the fewest events can be registered between this read and the flip;
     // the "organiser" step after it catches any that were.
     const move = await s.organiserKeyMove(keys);
     const flipped = await s.flip(pending.going, { prev: anchor, next: nextRing }, move);
-    if (!flipped.confirmed) throw new Error("Your account's new keys didn't land - nothing else was changed. Try again.");
-    pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS], ...(flipped.block ? { flipBlock: flipped.block } : {}) };
+    if (!flipped.confirmed) throw new Error(NOT_LANDED_MESSAGE);
+    if (flipped.block) pending = { ...pending, flipBlock: flipped.block };
+    if (s.confirmFlip) {
+      // Still "copying": a reload inside the wait resumes into it (the landed-flip branch above).
+      await s.savePending(pending);
+      await heldAtSafe(s, pending);
+    }
+    pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS] };
     await s.savePending(pending);
   }
 

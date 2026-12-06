@@ -8,7 +8,7 @@
  * device marks per tab, whichever env or payer (`tabSafeDeviceMarks`).
  */
 
-import { readSafeAccountState, type SafeAccountState } from "@woco/shared/safe/account-state";
+import { readSafeAccountState, type SafeAccountState, type SafeBlockTag } from "@woco/shared/safe/account-state";
 import { SAFE_CALL_PINS, type SafeCallPins } from "@woco/shared/safe/calls";
 import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import {
@@ -54,7 +54,7 @@ export interface LiveSafeEnvOptions {
   api?: SafeOpApi;
   bundlers?: readonly SafeBundler[];
   doFetch?: typeof fetch;
-  readStateAt?: (rpcUrl: string, account: string) => Promise<SafeAccountState>;
+  readStateAt?: (rpcUrl: string, account: string, tag: SafeBlockTag) => Promise<SafeAccountState>;
   readFundsAt?: (rpcUrl: string, account: string) => Promise<SafeSelfPayFunds>;
   /** Default the live pins. The account read follows them: with a ledger pinned, its account key is in the same call. */
   pins?: SafeCallPins;
@@ -84,19 +84,20 @@ function buildEnv(o: LiveSafeEnvOptions, mem: ReadMemory): SafeAccountEnv {
   const doFetch = o.doFetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const pins = o.pins ?? SAFE_CALL_PINS;
   const readStateAt =
-    o.readStateAt ?? ((url: string, account: string) => readSafeAccountState(url, account, pins.keyRing, doFetch, undefined, undefined, pins.ledger2));
+    o.readStateAt ??
+    ((url: string, account: string, tag: SafeBlockTag) => readSafeAccountState(url, account, pins.keyRing, doFetch, undefined, undefined, pins.ledger2, tag));
   const readAt = mem.readAt;
 
   // An RPC that ANSWERS below the floor is a replica behind, not an outage: ask the next one, and
   // never make it the one asked first. None at the floor -> the highest answer, which `readAccount`
   // refuses as behind.
-  const readState = async (account: string, floor = 0): Promise<SafeAccountState> => {
+  const readState = async (account: string, floor = 0, tag: SafeBlockTag = "latest"): Promise<SafeAccountState> => {
     let last: unknown = new Error("safe env: no read");
     let best: SafeAccountState | null = null;
     for (let k = 0; k < o.readRpcs.length; k++) {
       const i = (mem.first + k) % o.readRpcs.length;
       try {
-        const s = await readStateAt(o.readRpcs[i]!, account);
+        const s = await readStateAt(o.readRpcs[i]!, account, tag);
         const a = account.toLowerCase();
         readAt.set(a, Math.max(readAt.get(a) ?? 0, s.block));
         if (s.block >= floor) {

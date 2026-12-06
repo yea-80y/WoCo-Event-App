@@ -15,7 +15,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { decodeErrorResult, decodeEventLog, encodeFunctionData, parseAbi, type Hex } from "viem";
 import { KEY_RING_ANCHOR_ADDRESS } from "@woco/shared/keyring/anchor";
 import { safeAccountAddress, safeFactoryData } from "@woco/shared/safe/account";
-import { readSafeAccountState } from "@woco/shared/safe/account-state";
+import { readSafeAccountState, type SafeBlockTag } from "@woco/shared/safe/account-state";
 import type { SafeCallPins } from "@woco/shared/safe/calls";
 import { entryPointUserOpHash, type SafeOperation } from "@woco/shared/safe/safe-op";
 import { ENTRY_POINT_V07_ADDRESS, SAFE_PROXY_FACTORY_ADDRESS } from "@woco/shared/safe/stack";
@@ -327,10 +327,11 @@ export async function forkReceipt(f: Fork, hash: string): Promise<SafeReceipt | 
 function forkBaseEnv<T extends SafeOpTransport>(f: Fork, transport: T, extras: ForkEnvExtras, over: Partial<SafeAccountEnv>, startNow = Math.floor(Date.now() / 1000)) {
   let chainNow = startNow;
   const env = {
-    readState: async (a: string) => {
-      // As the live env: the pinned ledger's account key in the same call.
-      const s = await readSafeAccountState(f.rpc, a, FORK_PINS.keyRing, fetch, undefined, undefined, FORK_PINS.ledger2);
-      chainNow = s.timestamp;
+    readState: async (a: string, _floor?: number, tag: SafeBlockTag = "latest") => {
+      // As the live env: the pinned ledger's account key in the same call. anvil's `safe` is latest less
+      // `--slots-in-an-epoch` (32): a removal's wait (5b4b-1b) reads it; the device clock follows the head only.
+      const s = await readSafeAccountState(f.rpc, a, FORK_PINS.keyRing, fetch, undefined, undefined, FORK_PINS.ledger2, tag);
+      if (tag === "latest") chainNow = s.timestamp;
       return s;
     },
     transport,

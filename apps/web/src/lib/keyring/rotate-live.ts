@@ -39,6 +39,8 @@ export interface RotationHost {
   oldSecrets: string[];
   /** The flip: `going` off the list and the anchor onto `ring`, in one op - with `move`, the events' key too. */
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
+  /** Under Safe: the wait for Base's safe head to hold the flip (5b4b-1b). */
+  confirmFlip?: RotationSteps["confirmFlip"];
   /** Under Safe; absent = the Kernel's readers and per-event moves. */
   safe?: SafeRotationHost;
   /** Events onto the account's organiser key, in one op of their own. */
@@ -374,7 +376,14 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       return { ledger: due.ledger, ids: due.ids.slice(0, ORGANISER_KEY_IDS_WITH_FLIP), key: keys.organiserKey };
     },
 
-    flip: (going, ring, move) => h.flip(going, ring, move),
+    flip: async (going, ring, move) => {
+      const r = await h.flip(going, ring, move);
+      // Only a read, so it starts at the receipt (Fable 5b4b-1 Q7): the records still wait for it and for the safe
+      // head, and the removed passkey's sessions do not outlast the wait. The after steps reuse this one answer.
+      if (safe && r.block) void safeServerSaw(r.block, going).catch(() => {});
+      return r;
+    },
+    confirmFlip: h.confirmFlip ? (f) => h.confirmFlip!(f) : undefined,
     adopt: (chain) => h.adopt(chain),
 
     after: {

@@ -199,3 +199,15 @@ test("eth_call: the result, or an RpcError that says whether to back off", async
   assert.equal(uintAt(out[0]!, 0), 9n);
   assert.equal(sent!.to, MULTICALL3_ADDRESS);
 });
+
+test("5b4b-1b: eth_call reads at the head unless asked for the safe head; a multicall always reads at the head", async () => {
+  const tags: unknown[] = [];
+  const capture = (async (_u: string, init: RequestInit) => {
+    tags.push(JSON.parse(String(init.body)).params[1]);
+    return new Response(JSON.stringify({ result: answer([{ ok: true, data: w(9) }]) }));
+  }) as unknown as typeof fetch;
+  await ethCall("https://rpc", { target: MULTICALL3_ADDRESS, data: "0x" }, capture);
+  await ethCall("https://rpc", { target: MULTICALL3_ADDRESS, data: "0x" }, capture, undefined, "safe");
+  await multicall("https://rpc", [blockNumberCall(42161)], [32], capture);
+  assert.deepEqual(tags, ["latest", "safe", "latest"]);
+});

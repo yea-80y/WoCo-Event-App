@@ -200,8 +200,9 @@ let _anchorMemo: { account: string; ref: string | null; at: number } | null = nu
 // is not this device's. Null = nothing to say.
 let _keyRingNotice = $state<null | KeyRingNotice>(null);
 // A removal this device began and did not finish before its flip (#186): it waits for
-// the person to press "Finish removing". One past the flip finishes by itself.
-let _pendingRemoval = $state<null | { going: string[] }>(null);
+// the person to press "Finish removing". One past the flip finishes by itself - and one
+// whose flip no safe head showed in time (5b4b-1b) is `confirming`, finished at the next open.
+let _pendingRemoval = $state<null | import("../keyring/account-keys.js").PendingRemoval>(null);
 // The last removal that finished here, for its done screen (#186).
 let _removalDone = $state<import("../keyring/account-keys.js").RemovalDone | null>(null);
 // The content-feed signer a passkey account posts with while its seed is locked

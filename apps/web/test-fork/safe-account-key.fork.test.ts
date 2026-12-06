@@ -19,7 +19,7 @@ import { SELF_PAY_CEILINGS } from "@woco/shared/safe/selfpay";
 import { ENTRY_POINT_V07_ADDRESS } from "@woco/shared/safe/stack";
 import { appOwnerAddress, prepareSafeOp, SafeAccountChangedError, type PreparedSafeOp, type SafeAccountEnv, type SafeIntent } from "../src/lib/auth/safe-account.js";
 import type { SafeCoOwnerHost } from "../src/lib/auth/safe-co-owner-flows.js";
-import { safeAccountKeyAtUnlock, safeAccountKeyMove, safeFlip } from "../src/lib/keyring/safe-keys.js";
+import { SAFE_FLIP_HOLD_WAIT_MS, safeAccountKeyAtUnlock, safeAccountKeyMove, safeFlip, safeFlipHeld, safeFlipHoldIo } from "../src/lib/keyring/safe-keys.js";
 import { anvilAvailable, DEV, FORK_LEDGER, FORK_PINS, forkEnv, forkSigner, randomKey, startBaseFork, type Fork } from "./base-fork.js";
 
 const ARTIFACT = process.env.SAFE_FORK_LEDGER_ARTIFACT ?? "";
@@ -171,6 +171,94 @@ t("5b4b-1: the rotation's own entry (safeFlip) on a real Safe - key with the rin
   const after = await env.readState(b);
   assert.deepEqual(after.owners.slice().sort(), [addr(j1), addr(j2)].sort());
   assert.equal(after.ring, rb);
+});
+
+t("5b4b-1b: a flip counts once the safe head holds it - held; reorged and re-included later, held; reorged for good, the passkey is back", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, k4, o0, o1, o2, o3] = keys(8) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  // The safe head past the stand-ins' install (anvil_setCode is not in the blocks before it): as on Base, where
+  // the key ring and the ledger were there long before.
+  await f.call("anvil_mine", ["0x28"]);
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3, k4], r0);
+  const host: SafeCoOwnerHost = { account: () => a, signer: () => forkSigner(k1, a, env), lockedMessage: () => "locked", env: async () => env };
+  // The wait's clock is a count; each look mines 4 blocks (anvil's safe head = latest less 32).
+  let clock = 0;
+  const io = safeFlipHoldIo(host, async () => assert.fail("only this removal's rings here"), {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      await f.call("anvil_mine", ["0x4"]);
+    },
+  });
+  const head = async () => Number(await f.call<string>("eth_blockNumber"));
+  const safeHead = async () => Number((await f.call<{ number: string }>("eth_getBlockByNumber", ["safe", false])).number);
+
+  // 1. Held: right after the receipt the safe head is below the flip, on the old ring; the wait ends once it passes.
+  await f.call("anvil_mine", ["0x28"]);
+  const r1 = ref();
+  const one = await safeFlip(host, [addr(k4)], { prev: r0, next: r1 }, safeAccountKeyMove(FORK_LEDGER, addr(o1), addr(o0)));
+  const before = await env.readState(a, 0, "safe");
+  assert.equal(before.block, await safeHead(), "one call gives the safe head's own block");
+  assert.ok(before.block < one.block, `safe ${before.block} below the flip ${one.block}`);
+  assert.equal(before.ring, r0, "the old ring at the safe head");
+  assert.equal(await safeFlipHeld(io, { prev: r0, next: r1, gen: 2, block: one.block, going: [addr(k4)] }), "held");
+  const held = await env.readState(a, 0, "safe");
+  assert.ok(held.block >= one.block && held.ring === r1 && !held.owners.includes(addr(k4)));
+
+  // 2. Reorged, then the same op included again in a later block (a dropped block's transaction can be sent again,
+  //    by a node or the bundler): held, never "didn't finish". The safe head passes the old block on the old ring
+  //    first, and the head's later block becomes the one waited for.
+  //    (anvil_reorg cannot stage this: measured 12-06 on anvil 1.5.1, a storage slot first written in a dropped block
+  //    survives it - a call at the block BEFORE the flip, clean until the reorg, then reverts KeyAlreadyUsed for the
+  //    key the flip marked used, so the op can never land again. A snapshot taken before the flip has no such leak.)
+  const r2 = ref();
+  const snap = await f.call<string>("evm_snapshot");
+  const two = await safeFlip(host, [addr(k3)], { prev: r1, next: r2 }, safeAccountKeyMove(FORK_LEDGER, addr(o2), addr(o1)));
+  const b2 = await f.call<{ transactions: { from: string; to: string | null; input: string; gas: string }[] }>("eth_getBlockByNumber", [`0x${two.block.toString(16)}`, true]);
+  const tx2 = b2.transactions.find((x) => x.to?.toLowerCase() === ENTRY_POINT_V07_ADDRESS.toLowerCase());
+  assert.ok(tx2, "the flip's handleOps");
+  await f.call("anvil_mine", ["0x8"]);
+  assert.equal(await f.call("evm_revert", [snap]), true);
+  const dropped = await env.readState(a);
+  assert.equal(dropped.ring, r1, "reorged out at the head");
+  assert.ok(dropped.owners.includes(addr(k3)));
+  await f.call("anvil_mine", ["0x18"]);
+  const again = await f.send(tx2.from, tx2.to!, tx2.input as Hex, { gas: Number(tx2.gas) });
+  assert.ok(again.status && again.block > two.block + 20, `the same handleOps, later: ${again.block} after ${two.block}`);
+  assert.equal((await env.readState(a)).ring, r2, "the head has the flip again");
+  const reads: string[] = [];
+  const watched: typeof io = { ...io, read: (tag, floor) => (reads.push(`${tag}@${floor}`), io.read(tag, floor)) };
+  assert.equal(await safeFlipHeld(watched, { prev: r1, next: r2, gen: 3, block: two.block, going: [addr(k3)] }), "held");
+  assert.ok(reads.includes(`latest@${two.block}`), `the safe head passed the old block on the old ring, and the head was asked: ${reads.join(" ")}`);
+  const later = await env.readState(a, 0, "safe");
+  assert.equal(later.ring, r2);
+  assert.ok(later.block >= again.block, "held at the block it was put back in");
+
+  // 3. Reorged for good: the head is back on the old ring and the removed passkey is an owner again - the state a
+  //    device that had adopted the new keys could never remove it from (I-7). The wait says so instead of "removed".
+  const r3 = ref();
+  const three = await safeFlip(host, [addr(k2)], { prev: r2, next: r3 }, safeAccountKeyMove(FORK_LEDGER, addr(o3), addr(o2)));
+  await f.call("anvil_mine", ["0x2"]);
+  await f.call("anvil_reorg", [(await head()) - three.block + 1, []]);
+  const gone = await env.readState(a);
+  assert.equal(gone.ring, r2);
+  assert.ok(gone.owners.includes(addr(k2)), "the removed passkey is an owner again");
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n }, "and the events' key is the one it can derive");
+  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: three.block, going: [addr(k2)] }), "reorged");
+  assert.ok((await safeHead()) >= three.block, "judged only once the safe head was past the flip");
+
+  // 4. An owner again can anchor our new ring itself (its reference was public at the head) and stay: the ring says
+  //    "removed", the owner list at the same safe block does not - "still-listed", never held.
+  const at = await f.execTx(a, k2, FORK_PINS.keyRing, encodeFunctionData({ abi: parseAbi(["function setRing(bytes32 prev, bytes32 next)"]), functionName: "setRing", args: [`0x${r2}`, `0x${r3}`] }));
+  const anchored = await env.readState(a);
+  assert.equal(anchored.ring, r3);
+  assert.ok(anchored.owners.includes(addr(k2)));
+  const started = clock;
+  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: at, going: [addr(k2)] }), "still-listed");
+  assert.ok(clock - started < SAFE_FLIP_HOLD_WAIT_MS / 2, `said once the safe head showed it, not at the cap: ${clock - started} ms`);
+  const s4 = await env.readState(a, 0, "safe");
+  assert.ok(s4.block >= at && s4.ring === r3 && s4.owners.includes(addr(k2)), "the safe head had both, and it was read");
 });
 
 t("a key moved away from never returns: the whole op reverts - the owner stays, the ring stays, the key stays", async () => {

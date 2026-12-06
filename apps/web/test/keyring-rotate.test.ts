@@ -9,7 +9,16 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { newAccountSecret } from "@woco/shared/keyring/account-secret";
 import { buildKeyRing, NO_RING, type KeyRing } from "@woco/shared/keyring/ring";
 import { memberOf } from "../src/lib/keyring/members.ts";
-import { rotateOnRemoval, AFTER_STEPS, RotationRefusedError, type PendingRotation, type RotationSteps } from "../src/lib/keyring/rotate.ts";
+import {
+  rotateOnRemoval,
+  AFTER_STEPS,
+  FLIP_UNCONFIRMED_MESSAGE,
+  STILL_LISTED_MESSAGE,
+  FlipUnconfirmedError,
+  RotationRefusedError,
+  type PendingRotation,
+  type RotationSteps,
+} from "../src/lib/keyring/rotate.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
 function passkey(n: number) {
@@ -62,7 +71,7 @@ function harness(over: Partial<RotationSteps> = {}) {
     loadPending: async () => pending,
     savePending: async (p) => {
       pending = p;
-      calls.push(`save:${p.phase}${p.nextRing ? "+ring" : ""}`);
+      calls.push(`save:${p.phase}${p.nextRing ? "+ring" : ""}${p.flipBlock ? `@${p.flipBlock}` : ""}`);
     },
     clearPending: async () => {
       pending = null;
@@ -297,4 +306,144 @@ test("a flipped removal whose anchor reads no ring is retried later, never dropp
   await assert.rejects(rotateOnRemoval(h.steps, [], { resume: true }), RotationRefusedError);
   assert.equal(h.pending?.phase, "flipped", "kept for the next open");
   assert.ok(!h.calls.includes("clear"));
+});
+
+// ── 5b4b-1b: under Safe the flip counts only once Base's safe head holds it (audit 1290 I-7, Fable 5b4b-1 Q7) ──
+
+type Hold = NonNullable<RotationSteps["confirmFlip"]>;
+const NEXT_RING = "b1".repeat(32);
+const S1 = "0x" + "5e".repeat(32);
+
+/** A Safe-like harness: the flip lands at `block`; the wait answers `verdicts` in turn and records what it saw. */
+function safeHarness(verdicts: Awaited<ReturnType<Hold>>[], block = 4_321, over: Partial<RotationSteps> = {}) {
+  const asked: Parameters<Hold>[0][] = [];
+  const seenPending: (PendingRotation | null)[] = [];
+  const h = harness({
+    flip: async (going, ring) => {
+      h.calls.push(`flip:${going.join(",")}:${ring.prev}->${ring.next}`);
+      h.setAnchor(ring.next);
+      return { confirmed: true, block };
+    },
+    confirmFlip: async (f) => {
+      asked.push(f);
+      seenPending.push(h.pending);
+      h.calls.push(`hold:${f.block ?? "none"}`);
+      return verdicts.shift() ?? "held";
+    },
+    ...over,
+  });
+  return { h, asked, seenPending };
+}
+
+test("5b4b-1b: the flip is saved 'copying' with its block, THEN waited for; only once held is it 'flipped' and adopted", async () => {
+  const { h, asked, seenPending } = safeHarness(["held"]);
+  await rotateOnRemoval(h.steps, [R.address]);
+  const at = (c: string) => {
+    const i = h.calls.indexOf(c);
+    assert.ok(i >= 0, `${c} happened: ${JSON.stringify(h.calls)}`);
+    return i;
+  };
+  const flip = h.calls.findIndex((c) => c.startsWith("flip:"));
+  assert.ok(flip >= 0);
+  assert.deepEqual(h.calls.slice(flip + 1, flip + 5), ["save:copying+ring@4321", "hold:4321", "save:flipped+ring@4321", `adopt:gen1:${S1}`]);
+  assert.ok(at("hold:4321") < at(`adopt:gen1:${S1}`) && at("hold:4321") < at("after:server"), "nothing adopted or told before the safe head");
+  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
+  // A reload inside the wait finds this on disk: still copying, the new ring named, the block kept.
+  assert.equal(seenPending[0]?.phase, "copying");
+  assert.equal(seenPending[0]?.flipBlock, 4_321);
+  assert.equal(seenPending[0]?.nextRing, NEXT_RING);
+});
+
+test("5b4b-1b: reorged out - nothing adopted or done, the block dropped, the same secret and ring kept for 'Finish removing'", async () => {
+  const { h } = safeHarness(["reorged"]);
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => !(e instanceof RotationRefusedError) && !(e instanceof FlipUnconfirmedError) && /didn't land/.test(e.message));
+  assert.ok(!h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h.calls));
+  assert.equal(h.pending?.phase, "copying");
+  assert.equal(h.pending?.flipBlock, undefined, "dropped: a later flip is judged from its own block");
+  assert.equal(h.pending?.secret, S1);
+  assert.equal(h.pending?.nextRing, NEXT_RING, "kept: if the op comes back in a later block, the next open finds it landed");
+
+  // "Finish removing": the chain is back on the old ring - the same secret, a new flip, its own block.
+  h.setAnchor(RING0);
+  const again = safeHarness(["held"], 5_555, { newSecret: () => assert.fail("must reuse the pending secret") });
+  again.h.setPending(h.pending);
+  await rotateOnRemoval(again.h.steps, [], { resume: true });
+  assert.deepEqual(again.asked.map((a) => a.block), [5_555]);
+  assert.ok(again.h.calls.includes(`adopt:gen1:${S1}`));
+});
+
+test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEPT, nothing adopted; the next open waits again", async () => {
+  const { h } = safeHarness(["unconfirmed"]);
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => e instanceof FlipUnconfirmedError && e.message === FLIP_UNCONFIRMED_MESSAGE);
+  assert.equal(FLIP_UNCONFIRMED_MESSAGE, "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.");
+  assert.ok(!h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")));
+  assert.equal(h.pending?.phase, "copying");
+  assert.equal(h.pending?.flipBlock, 4_321);
+
+  // The next open: the anchor names the new ring, so the landed-flip branch resumes - into the same wait.
+  const next = safeHarness(["held"], 0, { flip: async () => assert.fail("no second flip") });
+  next.h.setPending(h.pending);
+  next.h.setAnchor(NEXT_RING);
+  await rotateOnRemoval(next.h.steps, [], { resume: true });
+  assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
+  const at = (c: string) => {
+    const i = next.h.calls.indexOf(c);
+    assert.ok(i >= 0, `${c} happened: ${JSON.stringify(next.h.calls)}`);
+    return i;
+  };
+  assert.ok(at("hold:4321") < at("save:flipped+ring@4321") && at("save:flipped+ring@4321") < at(`adopt:gen1:${S1}`), JSON.stringify(next.h.calls));
+});
+
+test("5b4b-1b: our ring at the safe head with the passkey still on the account - said at once, nothing adopted, the removal left as it was", async () => {
+  // Fable 5b4b-1b sign-off Q3: waiting cannot change it (only another removal can), and "off the account" would be false.
+  const { h } = safeHarness(["still-listed"]);
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => !(e instanceof FlipUnconfirmedError) && e.message === STILL_LISTED_MESSAGE);
+  assert.equal(STILL_LISTED_MESSAGE, "That passkey is still on your account - it wasn't removed. Remove it from another passkey.");
+  assert.ok(!h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h.calls));
+  assert.equal(h.pending?.phase, "copying");
+  assert.equal(h.pending?.flipBlock, 4_321, "kept as it was");
+  assert.equal(h.pending?.nextRing, NEXT_RING);
+  const saves = h.calls.filter((c) => c.startsWith("save:"));
+  assert.equal(saves.at(-1), "save:copying+ring@4321", "nothing saved after the wait");
+});
+
+test("5b4b-1b: a landed flip found at the next open is waited for too - the stored block or none; reorged there keeps it 'copying'", async () => {
+  const lost: PendingRotation = { v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S1, prevRing: RING0, nextRing: NEXT_RING, phase: "copying" };
+  const progress: string[] = [];
+  const { h, asked } = safeHarness(["held"], 0, { progress: (p) => void progress.push(p.step) });
+  h.setPending(lost);
+  h.setAnchor(NEXT_RING);
+  await rotateOnRemoval(h.steps, [], { resume: true });
+  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: null, going: [R.address.toLowerCase()] }], "the tab closed before the receipt: no block");
+  assert.equal(progress[0], "onchain", "the sheet shows the wait on a resume too");
+
+  const r = safeHarness(["reorged"], 0);
+  r.h.setPending({ ...lost, flipBlock: 77 });
+  r.h.setAnchor(NEXT_RING);
+  await assert.rejects(rotateOnRemoval(r.h.steps, [], { resume: true }), /didn't land/);
+  assert.equal(r.h.pending?.phase, "copying");
+  assert.equal(r.h.pending?.flipBlock, undefined);
+  assert.ok(!r.h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")));
+});
+
+test("5b4b-1b: a new flip after an unconfirmed one is judged from its OWN block - the earlier one is dropped with the new ring", async () => {
+  const { h, asked } = safeHarness(["held"], 999, { newSecret: () => assert.fail("must reuse the pending secret") });
+  // An earlier flip at 111 never reached the head we read now: the account is on the old ring.
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S1, prevRing: RING0, nextRing: "b9".repeat(32), phase: "copying", flipBlock: 111 });
+  await rotateOnRemoval(h.steps, [], { resume: true });
+  assert.ok(h.calls.includes("save:copying+ring"), `the new ring saved without the old block: ${JSON.stringify(h.calls)}`);
+  assert.deepEqual(asked.map((a) => a.block), [999]);
+});
+
+test("5b4b-1b: the Kernel has no wait - flip, then flipped and adopted as before", async () => {
+  const h = harness({
+    flip: async () => {
+      h.calls.push("flip:");
+      return { confirmed: true, block: 12 };
+    },
+  });
+  assert.equal(h.steps.confirmFlip, undefined);
+  await rotateOnRemoval(h.steps, [R.address]);
+  const flip = h.calls.findIndex((c) => c.startsWith("flip:"));
+  assert.deepEqual(h.calls.slice(flip + 1, flip + 3), ["save:flipped+ring@12", `adopt:gen1:${S1}`]);
 });
