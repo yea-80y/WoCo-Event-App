@@ -224,6 +224,23 @@ test("the fetch reads the ledger when given one", async () => {
   assert.ok(asked.toLowerCase().includes("f5b46825"));
 });
 
+test("5b4b-1b: the block tag goes in the call - latest unless asked, `safe` for a removal's wait (one call: that head's block, ring and key)", async () => {
+  const tags: unknown[] = [];
+  const good = async (_u: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { method: string; params: unknown[] };
+    assert.equal(body.method, "eth_call");
+    tags.push(body.params[1]);
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: withLedger(deployed({ block: 777 }), keyAnswer(KEY, 2)) }), { status: 200 });
+  };
+  await readSafeAccountState("http://rpc", ACCOUNT, KEY_RING_ANCHOR_ADDRESS, good as typeof fetch, undefined, undefined, LEDGER);
+  const s = await readSafeAccountState("http://rpc", ACCOUNT, KEY_RING_ANCHOR_ADDRESS, good as typeof fetch, undefined, undefined, LEDGER, "safe");
+  assert.deepEqual(tags, ["latest", "safe"]);
+  // The block is the one the call ran at (Multicall3's own getBlockNumber), with the ring and key from the same state.
+  assert.equal(s.block, 777);
+  assert.equal(s.ring, w(0xabc));
+  assert.deepEqual(s.accountKey, { key: KEY, epoch: 2n });
+});
+
 test("the fetch: an oversized answer is not a Safe, a failed status is unknown", async () => {
   const big = async () => new Response("x".repeat(20 * 1024), { status: 200 });
   await assert.rejects(readSafeAccountState("http://rpc", ACCOUNT, KEY_RING_ANCHOR_ADDRESS, big as typeof fetch), SafeShapeError);

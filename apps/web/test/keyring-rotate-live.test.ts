@@ -89,6 +89,20 @@ test("5b4b-1 under Safe: the account key rides the flip, the organiser step find
   assert.match(LIVE, /readCoOwners: safe\n\s+\? \(\) => safe\.readCoOwners\(\)/);
 });
 
+test("5b4b-1b: the server's read of the removal starts at the flip's receipt, and the safe-head wait is the host's (absent on the Kernel)", () => {
+  const between = (a: string, b: string) => {
+    const i = LIVE.indexOf(a);
+    assert.ok(i >= 0, a);
+    return LIVE.slice(i, LIVE.indexOf(b, i));
+  };
+  // Fable 5b4b-1 Q7: a read only - the records still wait for it AND for the safe head - so the removed passkey's
+  // sessions do not last the wait longer. Started with the flip's own block, the one the after steps reuse.
+  const flip = between("flip: async (going, ring, move) => {", "adopt: (chain)");
+  assert.match(flip, /const r = await h\.flip\(going, ring, move\);\n(\s+\/\/[^\n]*\n)*\s+if \(safe && r\.block\) void safeServerSaw\(r\.block, going\)\.catch\(\(\) => \{\}\);\n\s+return r;/);
+  // The wait is passed through as given; a Kernel host has none, so the sequencer skips it.
+  assert.match(LIVE, /confirmFlip: h\.confirmFlip \? \(f\) => h\.confirmFlip!\(f\) : undefined,/);
+});
+
 test("events left on an old key are moved from ANY passkey at its unlock, once per ring, never on a partial read", () => {
   const KEYS = readFileSync(new URL("../src/lib/keyring/account-keys.ts", import.meta.url), "utf8");
   // On the Kernel. Under Safe (5b4b-1) the account key replaced the catch-up: the unlock only reads it.

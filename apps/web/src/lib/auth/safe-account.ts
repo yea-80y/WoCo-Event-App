@@ -38,7 +38,7 @@ import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { safeAccountAddress, safeInitCode } from "@woco/shared/safe/account";
-import { safeAccountShapeIssues, type SafeAccountState } from "@woco/shared/safe/account-state";
+import { safeAccountShapeIssues, type SafeAccountState, type SafeBlockTag } from "@woco/shared/safe/account-state";
 import {
   decodeSafeAccountCall,
   encodeSafeAccountCall,
@@ -358,8 +358,9 @@ export interface SafeAccountEnv {
   /**
    * The one read; throws on failure ({@link SafeShapeError} for code that is not a Safe we accept).
    * `floor`: an RPC whose answer is below it is passed over for the next; with none at it, the highest.
+   * `tag`: latest unless asked; `safe` only for a removal's wait (5b4b-1b), never through {@link readAccount}.
    */
-  readState(account: string, floor?: number): Promise<SafeAccountState>;
+  readState(account: string, floor?: number, tag?: SafeBlockTag): Promise<SafeAccountState>;
   transport: SafeOpTransport;
   pins: SafeCallPins;
   /** Paymasters a sponsored op may name. Empty = nothing is signed for sponsorship. */

@@ -45,6 +45,13 @@ export interface RemovalDone {
   hadEvents: boolean;
 }
 
+/** A removal this device began and did not finish, for its box. */
+export interface PendingRemoval {
+  going: string[];
+  /** Its flip landed but no safe head showed it in time (5b4b-1b): being confirmed, not "didn't finish". */
+  confirming?: boolean;
+}
+
 export interface UnlockedSeed {
   seedAddress: string;
   parent: string;
@@ -82,7 +89,7 @@ export interface AccountKeysHost {
   removeRecordAfterList(parent: string, key: string): Promise<void>;
   signTypedDataAsHolder(typed: unknown): Promise<string>;
   setRemovalProgress(p: RotationProgress | null): void;
-  setPendingRemoval(p: { going: string[] } | null): void;
+  setPendingRemoval(p: PendingRemoval | null): void;
   setRemovalDone(d: RemovalDone): void;
   /** The account (Kernel) signed in, whether or not its keys are open. */
   parent(): string | null;
@@ -651,7 +658,10 @@ export async function rotateOnRemovalFor(
   const ownerKey = h.ownerKey();
   const self = h.self();
   if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
-  const [{ rotateOnRemoval, RotationRefusedError }, { liveRotationSteps }] = await Promise.all([import("./rotate.js"), import("./rotate-live.js")]);
+  const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError }, { liveRotationSteps }] = await Promise.all([
+    import("./rotate.js"),
+    import("./rotate-live.js"),
+  ]);
   const safe = h.safe();
   const flip = safe ? await safeRotation(h, safe, u, !!opts.quiet) : await kernelRotation(h);
   let events = 0;
@@ -678,15 +688,16 @@ export async function rotateOnRemovalFor(
     return res;
   } catch (e) {
     // Refused = nothing began. Anything else may have left a removal half-done here:
-    // say so, so the person can finish it (the passkey works until then).
-    if (!(e instanceof RotationRefusedError)) await notePendingRemoval(h, u.seedAddress, u.parent, keys);
+    // say so, so the person can finish it (the passkey works until then) - or, when the
+    // flip landed but no safe head showed it in time, that it is still being confirmed.
+    if (!(e instanceof RotationRefusedError)) await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
     throw e;
   } finally {
     h.setRemovalProgress(null);
   }
 }
 
-type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe">;
+type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip">;
 
 /** The Kernel's flip and ledger2 per-event moves (#186). */
 async function kernelRotation(h: AccountKeysHost): Promise<RotationStackSteps> {
@@ -705,9 +716,10 @@ async function kernelRotation(h: AccountKeysHost): Promise<RotationStackSteps> {
 export const SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE = "Passkeys can't be removed from this account yet - nothing was changed.";
 
 /**
- * Under Safe (5b4b): the flip with ledger v3's account key, the anchor and owners read on Base, and the server's
- * read of the removal before any device record goes (rule 14). `quiet`: nobody tapped for this run. Exported for its
- * runtime test only (`rotate-live.ts` cannot load in node, so the whole rotation cannot run there).
+ * Under Safe (5b4b): the flip with ledger v3's account key, the wait for Base's safe head to hold it (5b4b-1b), the
+ * anchor and owners read on Base, and the server's read of the removal before any device record goes (rule 14).
+ * `quiet`: nobody tapped for this run. Exported for its runtime test only (`rotate-live.ts` cannot load in node, so
+ * the whole rotation cannot run there).
  */
 export async function safeRotation(
   h: AccountKeysHost,
@@ -715,11 +727,12 @@ export async function safeRotation(
   u: UnlockedSeed,
   quiet: boolean,
 ): Promise<RotationStackSteps> {
-  const [sk, { refreshUntilSeen }, { safeRefresh, liveSafeOpIo }, { deriveOrganiserKey }] = await Promise.all([
+  const [sk, { refreshUntilSeen }, { safeRefresh, liveSafeOpIo }, { deriveOrganiserKey }, { fetchKeyRing }] = await Promise.all([
     import("./safe-keys.js"),
     import("../auth/safe-co-owner-flows.js"),
     import("../api/safe-op.js"),
     import("@woco/shared/crypto/organiser-key"),
+    import("./ring-read.js"),
   ]);
   const host = await safe.coOwnerHost();
   const opHost = quiet ? sk.quietSafeHost(host) : host;
@@ -738,6 +751,7 @@ export async function safeRotation(
       if (r.accountKeyIssue) h.setNotice("attention");
       return { confirmed: true, block: r.block };
     },
+    confirmFlip: (f) => sk.safeFlipHeld(sk.safeFlipHoldIo(host, async (ref) => (await fetchKeyRing(ref)).gen), f),
     moveOrganiserKey: async () => {
       throw new Error("safe rotation: every event follows the account key - nothing moves alone");
     },
@@ -756,11 +770,11 @@ export async function safeRotation(
   };
 }
 
-async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: string, keys: PasskeyAccountKeys): Promise<void> {
+async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: string, keys: PasskeyAccountKeys, confirming: boolean): Promise<void> {
   try {
     const { openPendingRotation } = await import("./pending-rotation.js");
     const p = (await openPendingRotation(seedAddr, parent, keys.seedKek)) as import("./rotate.js").PendingRotation | null;
-    if (p && p.parent === parent && p.phase === "copying") h.setPendingRemoval({ going: p.going });
+    if (p && p.parent === parent && p.phase === "copying") h.setPendingRemoval({ going: p.going, confirming });
   } catch {
     /* found again at the next unlock */
   }

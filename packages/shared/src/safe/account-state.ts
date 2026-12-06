@@ -24,10 +24,12 @@
  */
 
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { decodeAggregate3Data, encodeAggregate3, ethCall, MULTICALL3_ADDRESS, staticCall, uintAt, type ViewCall } from "../chain/multicall.js";
+import { decodeAggregate3Data, encodeAggregate3, ethCall, MULTICALL3_ADDRESS, staticCall, uintAt, type BlockTag, type ViewCall } from "../chain/multicall.js";
 import { anchorToRingRef } from "../keyring/anchor.js";
 import { cappedFetch, decodeSafeOwnerList, SafeShapeError, SAFE_OWNER_READ_MAX_BYTES, SAFE_OWNER_READ_TIMEOUT_MS } from "./owner-read.js";
 import { ENTRY_POINT_V07_ADDRESS, SAFE_4337_MODULE_ADDRESS, SAFE_ACCOUNT_CHAIN_ID, SAFE_L2_SINGLETON_ADDRESS } from "./stack.js";
+
+export type { BlockTag as SafeBlockTag } from "../chain/multicall.js";
 
 /** keccak256("fallback_manager.handler.address"): Safe 1.4.1's fallback-handler slot. */
 export const SAFE_FALLBACK_HANDLER_SLOT = "0x6c9a6c4a39284e37ed1cf53d337577d14212a4870fb976a4366c693b939918d5";
@@ -214,9 +216,10 @@ export function safeAccountShapeIssues(s: SafeAccountState): string[] {
 }
 
 /**
- * Read `account`'s state at latest. Throws {@link SafeShapeError} for code that is not a Safe this
+ * Read `account`'s state at latest, or at `blockTag`. Throws {@link SafeShapeError} for code that is not a Safe this
  * reader accepts; any other throw means "unknown". Size-capped and time-limited like the owner read.
- * `ledger`: also read ledger v3's account key there, in the same call.
+ * `ledger`: also read ledger v3's account key there, in the same call. `safe` (5b4b-1b): `block` is then the safe
+ * head's own number, from the same call as the ring and key - so a removal's wait needs no second request.
  */
 export async function readSafeAccountState(
   rpcUrl: string,
@@ -226,13 +229,14 @@ export async function readSafeAccountState(
   signal?: AbortSignal,
   timeoutMs: number = SAFE_OWNER_READ_TIMEOUT_MS,
   ledger: string | null = null,
+  blockTag: BlockTag = "latest",
 ): Promise<SafeAccountState> {
   const call = safeAccountStateCall(account, keyRing, ledger);
   const limit = AbortSignal.timeout(timeoutMs);
   let oversized = false;
   let hex: string;
   try {
-    hex = await ethCall(rpcUrl, call, cappedFetch(doFetch, () => (oversized = true), SAFE_OWNER_READ_MAX_BYTES), signal ? AbortSignal.any([signal, limit]) : limit);
+    hex = await ethCall(rpcUrl, call, cappedFetch(doFetch, () => (oversized = true), SAFE_OWNER_READ_MAX_BYTES), signal ? AbortSignal.any([signal, limit]) : limit, blockTag);
   } catch (err) {
     if (oversized) throw new SafeShapeError("safe account read: the answer is larger than any account state");
     throw err;

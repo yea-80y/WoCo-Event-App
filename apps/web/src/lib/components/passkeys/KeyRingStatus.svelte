@@ -1,5 +1,6 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
+  import { FLIP_UNCONFIRMED_MESSAGE } from "../../keyring/rotate.js";
 
   /**
    * Where the account's keys stand on this device (#186), wherever the person is: a
@@ -78,8 +79,12 @@
   </div>
 {:else if auth.pendingRemoval}
   <div class="box warn" role="alert">
-    <p class="title">Removal didn't finish.</p>
-    <p class="body">The passkey still works until it does - nothing else changed.</p>
+    {#if auth.pendingRemoval.confirming}
+      <p class="body">{FLIP_UNCONFIRMED_MESSAGE}</p>
+    {:else}
+      <p class="title">Removal didn't finish.</p>
+      <p class="body">The passkey still works until it does - nothing else changed.</p>
+    {/if}
     <div class="pair">
       <button class="btn btn--primary" onclick={finish} disabled={finishing}>{finishing ? "Finishing…" : "Finish removing"}</button>
     </div>

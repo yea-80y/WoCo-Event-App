@@ -72,6 +72,31 @@ test("5b4b: the account read follows the env's pins - a pinned ledger's account 
   assert.equal(bodies[1]!.includes("f5b46825"), SAFE_CALL_PINS.ledger2 !== null, "no ledger pinned (until 5c): eleven calls");
 });
 
+test("5b4b-1b: the account read is at latest unless asked; `safe` reaches the RPC, through a custom reader too, floor and turn order unchanged", async () => {
+  const tags: unknown[] = [];
+  const doFetch = (async (_u: unknown, init?: RequestInit) => {
+    tags.push((JSON.parse(String(init?.body)) as { params: unknown[] }).params[1]);
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "down" } }), { status: 200 });
+  }) as typeof fetch;
+  const env = liveSafeAccountEnv(opts({ readRpcs: [R1], doFetch }));
+  await assert.rejects(env.readState(ACCOUNT));
+  await assert.rejects(env.readState(ACCOUNT, 0, "safe"));
+  assert.deepEqual(tags, ["latest", "safe"]);
+
+  const asked: [string, unknown][] = [];
+  const custom = liveSafeAccountEnv(
+    opts({
+      readStateAt: async (url, _a, tag) => {
+        asked.push([url, tag]);
+        return state(url === R1 ? 5 : 9);
+      },
+    }),
+  );
+  assert.equal((await custom.readState(ACCOUNT, 8, "safe")).block, 9, "R1's safe head below the floor: the next is asked");
+  assert.equal((await custom.readState(ACCOUNT)).block, 9);
+  assert.deepEqual(asked, [[R1, "safe"], [R2, "safe"], [R2, "latest"]]);
+});
+
 test("the tab's marks are shared by every env, of either payer (Phase 3 delta)", () => {
   const confirmSelfPay = async () => true;
   const a = liveSafeAccountEnv(opts());

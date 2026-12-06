@@ -165,14 +165,17 @@ export class RpcError extends Error {
 
 let rpcId = 0;
 
-/** `eth_call` at latest, returning the result hex. */
-export async function ethCall(rpcUrl: string, call: ViewCall, doFetch: typeof fetch = fetch, signal?: AbortSignal): Promise<string> {
+/** Where a read runs: the head, or the newest block derived from data already on L1 (an OP-stack chain's `safe`). */
+export type BlockTag = "latest" | "safe";
+
+/** `eth_call` at `blockTag` (latest unless asked), returning the result hex. */
+export async function ethCall(rpcUrl: string, call: ViewCall, doFetch: typeof fetch = fetch, signal?: AbortSignal, blockTag: BlockTag = "latest"): Promise<string> {
   let resp: Response;
   try {
     resp = await doFetch(rpcUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "eth_call", params: [{ to: call.target, data: call.data }, "latest"] }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "eth_call", params: [{ to: call.target, data: call.data }, blockTag] }),
       signal,
     });
   } catch (err) {
