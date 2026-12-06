@@ -104,6 +104,8 @@ async function isValidSignature(safe: string, digest: string, sig: string) {
   return f.ethCall(safe, encodeFunctionData({ abi: SAFE_ABI, functionName: "isValidSignature", args: [digest as Hex, sig as Hex] }));
 }
 const digest32 = () => `0x${ref()}`;
+/** A rotation's organiser key on the stand-in ledger (FORK_PINS names one, so a removal with a ring carries it). */
+const keyMove = () => ({ ledger: FORK_LEDGER, key: addr(randomKey()) });
 
 t("1: prev comes from list order, not sorted order - head, middle, tail and two adjacent", async () => {
   const env = forkEnv(f);
@@ -174,7 +176,7 @@ t("5: nonce binding, and changes made outside the EntryPoint (head = GS205, non-
   assert.equal(s.ring, r3);
 
   // Head: A removes k4 (prev = sentinel); B removes it first by execTransaction (EntryPoint nonce unchanged).
-  const H = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k4)], ring: { prev: r3, next: ref() } });
+  const H = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k4)], ring: { prev: r3, next: ref() }, move: keyMove() });
   assert.equal(H.calls[0]?.fn === "removeOwner" && H.calls[0].prev, SAFE_SENTINEL);
   await f.execTx(a, k2, a, encodeFunctionData({ abi: SAFE_ABI, functionName: "removeOwner", args: [SAFE_SENTINEL, addr(k4) as Hex, 1n] }));
   await assert.rejects(H.send(), SafeAccountChangedError);
@@ -184,7 +186,7 @@ t("5: nonce binding, and changes made outside the EntryPoint (head = GS205, non-
   assert.equal(s.ring, r3);
 
   // Non-head with a ring: A removes k1 (prev k2); B adds k7 and moves the ring by execTransaction.
-  const N = await prepare(env, a, k2, { kind: "removeOwners", keys: [addr(k1)], ring: { prev: r3, next: ref() } });
+  const N = await prepare(env, a, k2, { kind: "removeOwners", keys: [addr(k1)], ring: { prev: r3, next: ref() }, move: keyMove() });
   const r7 = ref();
   await f.execTx(a, k2, a, encodeFunctionData({ abi: SAFE_ABI, functionName: "addOwnerWithThreshold", args: [addr(k7) as Hex, 1n] }));
   await f.execTx(a, k2, FORK_PINS.keyRing, encodeFunctionData({ abi: SAFE_ABI, functionName: "setRing", args: [`0x${r3}`, `0x${r7}`] }));
@@ -353,17 +355,18 @@ t("12: every shape - the module's getOperationHash, the EntryPoint's getUserOpHa
   const [k1, k2, k3, k4, e1, pk] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const r1 = ref();
   const a = await account(env, k1, [k2, k3], r1);
-  const move = { ledger: FORK_LEDGER, ids: [digest32(), digest32()], key: addr(k4) };
+  const move = { ledger: FORK_LEDGER, key: addr(k4) };
+  const first = { ...move, recordFirst: addr(randomKey()) };
   const shapes: [string, string, Uint8Array, SafeIntent][] = [
     ["A", a, k1, { kind: "addOwner", key: addr(k4) }],
     ["AR", a, k1, { kind: "addOwner", key: addr(k4), ring: { prev: r1, next: ref() } }],
     ["D", a, k1, { kind: "removeOwners", keys: [addr(k2)] }],
     ["DD", a, k1, { kind: "removeOwners", keys: [addr(k2), addr(k3)] }],
-    ["DR", a, k1, { kind: "removeOwners", keys: [addr(k2)], ring: { prev: r1, next: ref() } }],
     ["DOR", a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r1, next: ref() }, move }],
+    ["DOOR", a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r1, next: ref() }, move: first }],
     ["OR", a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move }],
+    ["OOR", a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move: first }],
     ["R", a, k1, { kind: "ring", ring: { prev: r1, next: ref() } }],
-    ["O", a, k1, { kind: "organiserKey", move }],
     ["A undeployed", safeAccountAddress(addr(pk)), pk, { kind: "addOwner", key: addr(k4) }],
   ];
   await f.deployAccount(addr(e1));

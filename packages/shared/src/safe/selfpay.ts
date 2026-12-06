@@ -19,12 +19,17 @@ import type { SafeOperation } from "./safe-op.js";
  * The most a self-paid op may ask for per field (Fable 12-03, from 16 estimates on both public
  * bundlers and the Phase 4 landings: first-op VGL max 486,757; deployed 111,024; CGL 82,407; PVG
  * 57,116). Unused VGL costs nothing; CGL costs 10% of the unused part; PVG is charged in full.
- * CGL is the one a real op can outgrow (ledger v3's `setOrganiserKey`): re-measure at Phase 5.
+ * CGL grows with the removals in one op (5b4a, Base fork, ledger v3, execution only): one removal
+ * with the ring 61,904; with the organiser key 117,458, both keys of a first rotation 147,410;
+ * WoCo's largest (9 removals, both keys, the ring's first write) 264,570; an account Safe let grow
+ * to 32 shrunk to one 535,893. 1,000,000 keeps every removal and its rotation in ONE op (a split
+ * would leave the removed passkeys holding the current secret between the two) with room for a
+ * bundler's buffer; the cost cap still bounds the whole op.
  */
 export const SELF_PAY_CEILINGS = Object.freeze({
   verificationGasFirstOp: 800_000n,
   verificationGasDeployed: 300_000n,
-  callGas: 500_000n,
+  callGas: 1_000_000n,
   preVerificationGas: 150_000n,
 });
 
