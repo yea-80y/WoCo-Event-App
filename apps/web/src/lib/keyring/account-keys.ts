@@ -701,6 +701,9 @@ async function kernelRotation(h: AccountKeysHost): Promise<RotationStackSteps> {
   };
 }
 
+/** A removal under Safe before a ledger is pinned (a dark build): refused before anything begins. */
+export const SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE = "Passkeys can't be removed from this account yet - nothing was changed.";
+
 /**
  * Under Safe (5b4b): the flip with ledger v3's account key, the anchor and owners read on Base, and the server's
  * read of the removal before any device record goes (rule 14). `quiet`: nobody tapped for this run.
@@ -720,6 +723,9 @@ async function safeRotation(
   const host = await safe.coOwnerHost();
   const opHost = quiet ? sk.quietSafeHost(host) : host;
   const ledger = (await host.env()).pins.ledger2;
+  // Under Safe the events follow a removal only through ledger v3's account key. With no ledger pinned (Base before
+  // 5c) nothing could move them, so nothing begins: 5c-before-the-flip is enforced here, not left to the runbook.
+  if (!ledger) throw new Error(SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE);
   // The generation being left: its organiser key is what the first rotation records on the ledger (when it reads zero).
   const derived = deriveOrganiserKey(currentSecretOf(u.seed, u.chain));
   const outgoing = derived.address.toLowerCase();

@@ -46,10 +46,11 @@ export function safeAccountKeyMove(ledger: string | null, key: string, outgoing:
 }
 
 /**
- * The removal's flip: `going` off, the anchor onto `ring` and, with a ledger pinned, the account key with them - one
- * op. A ring move without the key is refused here (Fable 13, 16): the allowlist cannot tell it from giving keys, and
- * it would leave every event on a key the removed passkey derives. `accountKeyIssue`: the op landed, the key read
- * back is not the planned one (reported, never repaired).
+ * The removal's flip: `going` off, the anchor onto `ring` and the account key with them - one op. A ring move without
+ * the key is refused here (Fable 13, 16): the allowlist cannot tell it from giving keys, and it would leave every
+ * event on a key the removed passkey derives. With no ledger pinned (Base before 5c) there is nowhere for that key to
+ * go, so the flip is refused too: never a removal that looks done with the events left behind. `accountKeyIssue`:
+ * the op landed, the key read back is not the planned one (reported, never repaired).
  */
 export async function safeFlip(
   h: SafeCoOwnerHost,
@@ -58,10 +59,11 @@ export async function safeFlip(
   move: SafeAccountKeyMove | null,
 ): Promise<{ confirmed: true; block: number; accountKeyIssue?: string }> {
   const ledger = (await h.env()).pins.ledger2;
-  if (ledger && move?.ledger.toLowerCase() !== ledger.toLowerCase()) {
+  if (!ledger) throw new Error("safe rotation: no ledger pinned - the events' key would have nowhere to go");
+  if (move?.ledger.toLowerCase() !== ledger.toLowerCase()) {
     throw new Error("safe rotation: with a ledger pinned the flip must carry the account key");
   }
-  const r = await removeCoOwnersWithRing(h, going, ring, move ?? undefined);
+  const r = await removeCoOwnersWithRing(h, going, ring, move);
   return { confirmed: true, block: r.block, ...(r.accountKeyIssue ? { accountKeyIssue: r.accountKeyIssue } : {}) };
 }
 

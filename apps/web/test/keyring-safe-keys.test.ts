@@ -96,12 +96,25 @@ test("Fable 13/16: with a ledger pinned the flip never goes without the account 
   assert.equal(c.sim.ring, ref(2));
   assert.deepEqual(c.sim.usedAccountKeys, [OUT, NEW], "from zero: the outgoing key recorded first");
 
-  // No ledger pinned (Base before 5c): the flip is owners + ring.
+  // No ledger pinned (Base before 5c): refused, nothing sent - the events' key would have nowhere to go, and a removal
+  // that leaves events on a key the removed passkey derives must never look done (commit review 12-06).
   const d = deployed([A1, A2], { ring: ref(1) });
   d.pins = { ...PINS, ledger2: null };
-  await safeFlip(host(d), [A2], { prev: ref(1), next: ref(2) }, null);
-  assert.equal(d.sim.ring, ref(2));
-  assert.equal(d.sim.accountKey, null);
+  await assert.rejects(safeFlip(host(d), [A2], { prev: ref(1), next: ref(2) }, null), /no ledger/);
+  assert.equal(d.sim.ring, ref(1));
+  assert.deepEqual(d.sim.owners, [A1, A2]);
+  assert.equal(sends(d), 0);
+});
+
+test("a Safe rotation with no ledger pinned is refused before anything begins - no copies, no ring stored (source)", () => {
+  const src = readFileSync(new URL("../src/lib/keyring/account-keys.ts", import.meta.url), "utf8");
+  const rot = src.slice(src.indexOf("async function safeRotation("), src.indexOf("\n}\n", src.indexOf("async function safeRotation(")));
+  const refuse = rot.indexOf("if (!ledger) throw new Error(SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE);");
+  assert.ok(refuse > 0 && refuse < rot.indexOf("return {"), "refused before the steps exist");
+  // rotateOnRemovalFor builds the stack's flip BEFORE liveRotationSteps and rotateOnRemoval: nothing has begun.
+  const entry = src.slice(src.indexOf("export async function rotateOnRemovalFor("));
+  assert.ok(entry.indexOf("await safeRotation(") < entry.indexOf("liveRotationSteps({"));
+  assert.ok(entry.indexOf("await safeRotation(") < entry.indexOf("await rotateOnRemoval(steps"));
 });
 
 test("Fable 14 through the flip: a read-back off the plan comes back with the result, the flip still confirmed", async () => {
