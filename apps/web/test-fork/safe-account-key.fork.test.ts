@@ -150,6 +150,32 @@ t("the first rotation records the outgoing key: it can never be set again, and t
   assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
 });
 
+t("a key set outside WoCo: the next removal sends one key and lands over it", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, foreign, o1] = keys(5) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3], r0);
+  await f.execTx(a, k1, FORK_LEDGER, encodeFunctionData({ abi: LEDGER_ABI, functionName: "setAccountKey", args: [addr(foreign) as Hex] }));
+  assert.deepEqual(await accountKeyOf(a), { key: addr(foreign), epoch: 1n });
+  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1) } });
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n });
+});
+
+t("a stale ring reverts the key call with it", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, o0, o1] = keys(5) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3], r0);
+  const p = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1), recordFirst: addr(o0) } });
+  const moved = ref();
+  await f.execTx(a, k2, FORK_PINS.keyRing, encodeFunctionData({ abi: parseAbi(["function setRing(bytes32 prev, bytes32 next)"]), functionName: "setRing", args: [`0x${r0}`, `0x${moved}`] }));
+  await assert.rejects(p.send(), SafeAccountChangedError);
+  assert.deepEqual(await accountKeyOf(a), { key: "0x0000000000000000000000000000000000000000", epoch: 0n }, "neither key call ran");
+  const s = await env.readState(a);
+  assert.equal(s.ring, moved);
+  assert.ok(s.owners.includes(addr(k3)), "the removal reverted too");
+});
+
 t("gas: a rotation's key calls inside a removal, against the self-pay call-gas ceiling", async (c) => {
   const env = forkEnv(f);
   const noLedger = { ...FORK_PINS, ledger2: null };
