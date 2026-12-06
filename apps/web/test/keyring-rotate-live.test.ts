@@ -66,15 +66,20 @@ test("5b4b-1 under Safe: the account key rides the flip, the organiser step find
   const LIVE = readFileSync(new URL("../src/lib/keyring/rotate-live.ts", import.meta.url), "utf8");
   const between = (a: string, b: string) => LIVE.slice(LIVE.indexOf(a), LIVE.indexOf(b, LIVE.indexOf(a)));
   // Fable Q3 a: no event scan on Base - the account key, from the host (null only with no ledger pinned).
+  // (Each order check needs both lines present: a deleted line's -1 would read as "before" - the 5b4b-1 mutation run.)
+  const before = (s: string, a: string, b: string, why: string) => {
+    assert.ok(s.includes(a), `${why}: ${a}`);
+    assert.ok(s.indexOf(a) < s.indexOf(b), why);
+  };
   const move = between("organiserKeyMove: async (keys) => {", "flip: (going, ring, move)");
-  assert.ok(move.indexOf("if (safe) return safe.accountKeyMove(keys.organiserKey);") < move.indexOf("organiserKeyDue("), "before any scan");
+  before(move, "if (safe) return safe.accountKeyMove(keys.organiserKey);", "organiserKeyDue(", "before any scan");
   // ...so the organiser step has nothing to move, and never reaches the Kernel-era scan (gate G4).
   const org = between("organiser: async (keys: NewKeys) => {", "organiserKeyDue(");
   assert.match(org, /if \(safe\) return;/);
   // Rule 14: the server step and the records step both wait for the server's read of the removal, at the flip's block.
   assert.match(between("server: async (_keys: NewKeys, ctx", "sites: async"), /\{\n\s+await safeServerSaw\(ctx\.flipBlock, ctx\.going\);/);
   const records = between("records: async (_keys: NewKeys, { going, flipBlock }) => {", "organiser: async");
-  assert.ok(records.indexOf("await safeServerSaw(flipBlock, going);") < records.indexOf("await h.removeRecord(key)"), "seen before any record goes");
+  before(records, "await safeServerSaw(flipBlock, going);", "await h.removeRecord(key)", "seen before any record goes");
   // One answer per run, a failure included, and "not seen" is a failure (retried at the next open), never a pass.
   const saw = between("function safeServerSaw(", "\n  return {");
   assert.match(saw, /if \(!safe\) return Promise\.resolve\(\);/);

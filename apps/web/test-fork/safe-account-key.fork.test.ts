@@ -18,6 +18,8 @@ import { encodeSafeAccountCall, planRemoveOwners } from "@woco/shared/safe/calls
 import { SELF_PAY_CEILINGS } from "@woco/shared/safe/selfpay";
 import { ENTRY_POINT_V07_ADDRESS } from "@woco/shared/safe/stack";
 import { appOwnerAddress, prepareSafeOp, SafeAccountChangedError, type PreparedSafeOp, type SafeAccountEnv, type SafeIntent } from "../src/lib/auth/safe-account.js";
+import type { SafeCoOwnerHost } from "../src/lib/auth/safe-co-owner-flows.js";
+import { safeAccountKeyAtUnlock, safeAccountKeyMove, safeFlip } from "../src/lib/keyring/safe-keys.js";
 import { anvilAvailable, DEV, FORK_LEDGER, FORK_PINS, forkEnv, forkSigner, randomKey, startBaseFork, type Fork } from "./base-fork.js";
 
 const ARTIFACT = process.env.SAFE_FORK_LEDGER_ARTIFACT ?? "";
@@ -133,6 +135,41 @@ t("5b4b: the plan reads the real ledger - zero records the outgoing key first (e
   assert.deepEqual(keyCalls(p2), [addr(o2)]);
   assert.equal((await p2.send()).accountKeyIssue, undefined);
   assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
+});
+
+t("5b4b-1: the rotation's own entry (safeFlip) on a real Safe - key with the ring; the unlock check reads it back", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, o0, o1, o2] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3], r0);
+  const host: SafeCoOwnerHost = { account: () => a, signer: () => forkSigner(k1, a, env), lockedMessage: () => "locked", env: async () => env };
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0)), "quiet", "never set: nothing to say");
+
+  const r1 = ref();
+  const first = await safeFlip(host, [addr(k3)], { prev: r0, next: r1 }, safeAccountKeyMove(FORK_LEDGER, addr(o1), addr(o0)));
+  assert.equal(first.accountKeyIssue, undefined);
+  assert.ok(first.block > 0, "the block it landed in, for the server's read (rule 14)");
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n }, "the outgoing key recorded first, then the new one");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o1)), "quiet", "this device's key");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0)), "attention", "a device still on the old key is told, never moved");
+
+  const r2 = ref();
+  await safeFlip(host, [addr(k2)], { prev: r1, next: r2 }, safeAccountKeyMove(FORK_LEDGER, addr(o2), addr(o1)));
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
+  const s = await env.readState(a);
+  assert.deepEqual(s.owners, [addr(k1)]);
+  assert.equal(s.ring, r2);
+
+  // No ledger pinned: refused before anything is signed - the chain is untouched.
+  const bare = forkEnv(f, { pins: { ...FORK_PINS, ledger2: null } });
+  const [j1, j2] = keys(2) as [Uint8Array, Uint8Array];
+  const rb = ref();
+  const b = await account(env, j1, [j2], rb);
+  const bareHost: SafeCoOwnerHost = { ...host, account: () => b, signer: () => forkSigner(j1, b, bare), env: async () => bare };
+  await assert.rejects(safeFlip(bareHost, [addr(j2)], { prev: rb, next: ref() }, null), /no ledger/);
+  const after = await env.readState(b);
+  assert.deepEqual(after.owners.slice().sort(), [addr(j1), addr(j2)].sort());
+  assert.equal(after.ring, rb);
 });
 
 t("a key moved away from never returns: the whole op reverts - the owner stays, the ring stays, the key stays", async () => {

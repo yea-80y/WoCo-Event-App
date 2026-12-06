@@ -180,7 +180,8 @@ test("with a ledger the read is twelve calls, the twelfth accountKey(account) on
   const d = call.data.toLowerCase();
   assert.ok(d.includes(`f5b46825${aw(ACCOUNT)}`), "accountKey(account)");
   assert.ok(d.includes(LEDGER.slice(2)), "on the ledger");
-  assert.equal(d.indexOf(`8075257a${aw(ACCOUNT)}`) < d.indexOf(`f5b46825${aw(ACCOUNT)}`), true, "after the ring");
+  const ringAt = d.indexOf(`8075257a${aw(ACCOUNT)}`);
+  assert.ok(ringAt >= 0 && ringAt < d.indexOf(`f5b46825${aw(ACCOUNT)}`), "after the ring");
   assert.equal(safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS).data, safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS, null).data);
   assert.ok(!safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS).data.toLowerCase().includes("f5b46825"));
   assert.throws(() => safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS, "nope"));

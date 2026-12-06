@@ -48,10 +48,8 @@ test("5b4b: the diff runs on whatever list the stack reads - first look silent, 
 test("5b4b: under Safe the list is the account's owners on Base, never the Kernel's chain", () => {
   const src = readFileSync(new URL("../src/lib/auth/new-passkey-alert.ts", import.meta.url), "utf8");
   const reader = src.slice(src.indexOf("const chainPasskeys"), src.indexOf("\n};\n", src.indexOf("const chainPasskeys")));
-  assert.ok(
-    reader.indexOf('if (ACCOUNT_STACK === "safe") {') < reader.indexOf('import("./kernel-account.js")'),
-    "the Safe branch returns before the Kernel read",
-  );
+  const branch = reader.indexOf('if (ACCOUNT_STACK === "safe") {');
+  assert.ok(branch >= 0 && branch < reader.indexOf('import("./kernel-account.js")'), "the Safe branch returns before the Kernel read");
   assert.match(reader, /return m\.readSafePasskeyList\(m\.safeSignInReader\(\), parent, self\);/);
 });
 

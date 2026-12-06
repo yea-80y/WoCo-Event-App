@@ -706,9 +706,10 @@ export const SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE = "Passkeys can't be removed from
 
 /**
  * Under Safe (5b4b): the flip with ledger v3's account key, the anchor and owners read on Base, and the server's
- * read of the removal before any device record goes (rule 14). `quiet`: nobody tapped for this run.
+ * read of the removal before any device record goes (rule 14). `quiet`: nobody tapped for this run. Exported for its
+ * runtime test only (`rotate-live.ts` cannot load in node, so the whole rotation cannot run there).
  */
-async function safeRotation(
+export async function safeRotation(
   h: AccountKeysHost,
   safe: NonNullable<ReturnType<AccountKeysHost["safe"]>>,
   u: UnlockedSeed,

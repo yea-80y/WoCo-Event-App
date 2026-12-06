@@ -94,7 +94,7 @@ const THIS_DEVICE = (() => {
 })();
 const FOREIGN = "0x00000000000000000000000000000000000000fa";
 
-async function unlockUnderSafe(init: object) {
+async function unlockUnderSafe(init: object, adoptedDuringConfirm?: UnlockedSeed["chain"]) {
   const store = new Map<string, string>([[enrolledKey(SEED_ADDR), RING]]); // already enrolled: the check alone runs
   (globalThis as { localStorage?: unknown }).localStorage = {
     getItem: (k: string) => store.get(k) ?? null,
@@ -112,9 +112,15 @@ async function unlockUnderSafe(init: object) {
   };
   const t = host({ anchor: RING, chain: chainAt(RING) });
   const notices: unknown[] = [];
+  let now = t.h.unlocked()!;
   Object.assign(t.h, {
     safe: () => ({ coOwnerHost: async () => sh }),
-    currentKeysConfirmed: async () => true,
+    unlocked: () => now,
+    // The confirm may adopt a newer generation (another passkey removed one): the check must use that one.
+    currentKeysConfirmed: async () => {
+      if (adoptedDuringConfirm) now = { ...now, chain: adoptedDuringConfirm };
+      return true;
+    },
     setNotice: (n: unknown) => void notices.push(n),
   });
   await loadAccountChain(t.h, SEED_ADDR, PARENT, 1, "unlock");
@@ -128,6 +134,20 @@ async function unlockUnderSafe(init: object) {
 
 test("24: under Safe a confirmed unlock reads the ledger's account key - another key is said, never moved", async () => {
   assert.deepEqual(await unlockUnderSafe({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }), ["attention"]);
+});
+
+test("24: the key compared is the one the CONFIRMED chain derives - a generation adopted during the confirm counts", async () => {
+  const RING2 = "cd".repeat(32);
+  const next = { ringRef: RING2, gen: 2, secrets: [`0x${"11".repeat(32)}`, `0x${"22".repeat(32)}`] };
+  const k = deriveOrganiserKey(currentSecretOf(SEED, next));
+  k.privateKey.fill(0);
+  const adopted = k.address.toLowerCase();
+  assert.notEqual(adopted, THIS_DEVICE);
+  // The ledger already holds the adopted generation's key: quiet. Judged on the chain read before the confirm, it
+  // would read as foreign and say "attention" to the person who just caught up.
+  assert.deepEqual(await unlockUnderSafe({ accountKey: adopted, accountKeyEpoch: 3, usedAccountKeys: [THIS_DEVICE, adopted] }, next), []);
+  // And the generation left behind is now the foreign one.
+  assert.deepEqual(await unlockUnderSafe({ accountKey: THIS_DEVICE, accountKeyEpoch: 2, usedAccountKeys: [THIS_DEVICE] }, next), ["attention"]);
 });
 
 test("24: under Safe this device's account key, or none set yet, is quiet", async () => {

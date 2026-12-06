@@ -688,6 +688,19 @@ test("Fable 14: the read-back is the new key at the planned epoch; another key o
   const r2 = await (await op(await prepareSafeOp(envD, d.account, signer(K1, d), { kind: "ring", ring: { prev: ref(1), next: ref(2) }, move: keyMove }))).send();
   assert.match(r2.accountKeyIssue ?? "", /key/);
 
+  // The read after the op came back without the ledger's answer: unverified is reported, never taken as fine.
+  const g = chainWith([S1.address, S2.address], { ring: ref(1) });
+  const envG = g.env();
+  const readG = envG.readState;
+  let readsG = 0;
+  envG.readState = async (a, f) => {
+    const s = await readG(a, f);
+    return ++readsG > 1 ? { ...s, accountKey: null } : s;
+  };
+  const rG = await (await op(await prepareSafeOp(envG, g.account, signer(K1, g), { kind: "ring", ring: { prev: ref(1), next: ref(2) }, move: keyMove }))).send();
+  assert.equal(rG.state.ring, ref(2));
+  assert.equal(rG.accountKeyIssue, "the account key was not read back");
+
   // No key in the op: nothing to report.
   const e = chainWith([S1.address, S2.address], { ring: ref(1) });
   const r3 = await (await op(await prepareSafeOp(e.env(), e.account, signer(K1, e), { kind: "ring", ring: { prev: ref(1), next: ref(2) } }))).send();

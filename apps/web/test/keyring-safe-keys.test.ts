@@ -20,6 +20,9 @@ import {
   safeSetRing,
 } from "../src/lib/keyring/safe-keys.js";
 import { FakeSafeChain, PINS, TEST_LEDGER } from "./fake-safe-chain.js";
+import { deriveOrganiserKey } from "@woco/shared/crypto/organiser-key";
+import { currentSecretOf } from "../src/lib/auth/account-chain.js";
+import { SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE, safeRotation, type AccountKeysHost, type UnlockedSeed } from "../src/lib/keyring/account-keys.js";
 
 const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
@@ -113,8 +116,9 @@ test("a Safe rotation with no ledger pinned is refused before anything begins - 
   assert.ok(refuse > 0 && refuse < rot.indexOf("return {"), "refused before the steps exist");
   // rotateOnRemovalFor builds the stack's flip BEFORE liveRotationSteps and rotateOnRemoval: nothing has begun.
   const entry = src.slice(src.indexOf("export async function rotateOnRemovalFor("));
-  assert.ok(entry.indexOf("await safeRotation(") < entry.indexOf("liveRotationSteps({"));
-  assert.ok(entry.indexOf("await safeRotation(") < entry.indexOf("await rotateOnRemoval(steps"));
+  const built = entry.indexOf("await safeRotation(");
+  assert.ok(built >= 0 && built < entry.indexOf("liveRotationSteps({"));
+  assert.ok(built < entry.indexOf("await rotateOnRemoval(steps"));
 });
 
 test("Fable 14 through the flip: a read-back off the plan comes back with the result, the flip still confirmed", async () => {
@@ -180,13 +184,13 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
     assert.match(b, /listedOnChain\(h, /, decl);
   }
   const give = fn("export async function giveKeysTo(");
-  assert.ok(give.indexOf("if (safe) {") < give.indexOf('import("../auth/kernel-account.js")'), "giving keys: Safe first");
+  assert.ok(give.includes("if (safe) {") && give.indexOf("if (safe) {") < give.indexOf('import("../auth/kernel-account.js")'), "giving keys: Safe first");
   // Giving keys is the person's tap: the env as built, with its prompts.
   assert.match(give, /await safeSetRing\(await safe\.coOwnerHost\(\), \{ prev: ring\.prev, next: ring\.next \}\);/);
   // Enrolment runs from the unlock, nobody tapped: quiet, and never on another account than the one it began for.
   const enrol = fn("async function enrolSelf(");
   assert.match(enrol, /if \(!parent \|\| gen !== h\.lockGen\(\) \|\| h\.unlocked\(\)\?\.parent !== parent\) return;\n\s+const \{ quietSafeHost, safeSetRing \} = await import\("\.\/safe-keys\.js"\);\n\s+const res = await safeSetRing\(quietSafeHost\(sh\), /);
-  assert.ok(enrol.indexOf("if (safe) {") < enrol.indexOf("await h.ensureKernel();"), "no Kernel built under Safe");
+  assert.ok(enrol.includes("if (safe) {") && enrol.indexOf("if (safe) {") < enrol.indexOf("await h.ensureKernel();"), "no Kernel built under Safe");
   // The removal: quiet only when the unlock resumes it.
   const rot = fn("async function safeRotation(");
   assert.match(rot, /const opHost = quiet \? sk\.quietSafeHost\(host\) : host;/);
@@ -194,6 +198,38 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
   assert.match(rot, /moveOrganiserKey: async \(\) => \{\n\s+throw new Error\(/);
   // The outgoing key is the generation being left, derived and zeroed; only its address is kept.
   assert.match(rot, /const derived = deriveOrganiserKey\(currentSecretOf\(u\.seed, u\.chain\)\);\n\s+const outgoing = derived\.address\.toLowerCase\(\);\n\s+derived\.privateKey\.fill\(0\);/);
+});
+
+test("the rotation's Safe steps at runtime: the outgoing key is the generation left, the flip lands with its block", async () => {
+  const SEED = `0x${"5e".repeat(32)}`;
+  const chain = { ringRef: ref(1), gen: 1, secrets: [`0x${"11".repeat(32)}`] };
+  const left = deriveOrganiserKey(currentSecretOf(SEED, chain));
+  left.privateKey.fill(0);
+  const outgoing = left.address.toLowerCase();
+  const c = deployed([A1, A2], { ring: ref(1) });
+  const notices: unknown[] = [];
+  const h = {
+    setNotice: (n: unknown) => void notices.push(n),
+    readRingAnchor: async () => ref(1),
+  } as unknown as AccountKeysHost;
+  const u = { seedAddress: A1, parent: c.account, seed: SEED, expiresAt: null, chain } as UnlockedSeed;
+  const steps = await safeRotation(h, { coOwnerHost: async () => host(c) }, u, false);
+
+  const move = steps.safe!.accountKeyMove(NEW);
+  assert.deepEqual(move, { ledger: TEST_LEDGER, key: NEW, outgoing }, "the key being left, not the new one");
+  const r = await steps.flip([A2], { prev: ref(1), next: ref(2) }, move);
+  assert.ok(r.confirmed);
+  assert.equal(r.block, c.sim.block, "the block it landed in: rule 14's floor for the server's read");
+  assert.ok(r.block! > 0);
+  assert.equal(c.sim.accountKey, NEW);
+  assert.deepEqual(c.sim.owners, [A1]);
+  assert.deepEqual(notices, [], "landed as planned: nothing to say");
+  await assert.rejects(steps.moveOrganiserKey!({} as never), /nothing moves alone/);
+
+  // No ledger pinned: refused before any step exists.
+  const bare = deployed([A1, A2], { ring: ref(1) });
+  bare.pins = { ...PINS, ledger2: null };
+  await assert.rejects(safeRotation(h, { coOwnerHost: async () => host(bare) }, u, false), { message: SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE });
 });
 
 test("Fable 16 (source): the client never builds a key call itself - only the shared planner does, and only with a ring", () => {
