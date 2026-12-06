@@ -15,7 +15,6 @@ import {
   LAST_OWNER_MESSAGE,
   newOwnerRefusal,
   planAddOwner,
-  planOrganiserKey,
   planRemoveOwners,
   planRing,
   planSwapOwner,
@@ -55,7 +54,10 @@ const ORG_KEY = a(0x44);
 const add: SafeAccountCall = { fn: "addOwner", owner: K2 };
 const remove = (prev: string, owner: string): SafeAccountCall => ({ fn: "removeOwner", prev, owner });
 const ring: SafeAccountCall = { fn: "setRing", prev: b32(0), next: b32(7) };
-const org: SafeAccountCall = { fn: "setOrganiserKey", eventIds: [b32(1), b32(2)], key: ORG_KEY };
+const ORG_KEY2 = a(0x45);
+const org: SafeAccountCall = { fn: "setAccountKey", key: ORG_KEY };
+const org2: SafeAccountCall = { fn: "setAccountKey", key: ORG_KEY2 };
+const accountKeyData = (k: string) => `${sel("setAccountKey(address)")}${aw(k)}`;
 const swap: SafeAccountCall = { fn: "swapOwner", prev: SAFE_SENTINEL, oldOwner: K1, newOwner: K2 };
 
 function tail(hex: string): string {
@@ -71,15 +73,63 @@ const ringData = (p: number, n: number) => `${sel("setRing(bytes32,bytes32)")}${
 test("selectors are the ones the contracts declare", () => {
   assert.equal(EXECUTE_USER_OP_SELECTOR, `0x${sel("executeUserOp(address,uint256,bytes,uint8)")}`);
   // The decoder's switch: each inner function must round-trip through its own selector.
-  for (const c of [add, remove(SAFE_SENTINEL, K1), swap, ring, org]) {
+  for (const c of [add, remove(SAFE_SENTINEL, K1), swap, ring]) {
     const bytes = encodeSafeAccountCall(ACCOUNT, [c], PINS);
     assert.deepEqual(decodeSafeAccountCall(ACCOUNT, bytes, PINS), [c]);
   }
+  // The key rides only with the ring.
+  assert.deepEqual(decodeSafeAccountCall(ACCOUNT, encodeSafeAccountCall(ACCOUNT, [org, ring], PINS), PINS), [org, ring]);
 });
 
 test("one call is a plain CALL to its fixed target", () => {
   assert.equal(encodeSafeAccountCall(ACCOUNT, [add], PINS), exec(ACCOUNT, addData(K2), 0));
   assert.equal(encodeSafeAccountCall(ACCOUNT, [ring], PINS), exec(KEY_RING_ANCHOR_ADDRESS, ringData(0, 7), 0));
+});
+
+/** [key call with `data`, ring] as the one batch the encoder writes, `to` the key call's target. */
+const keyBatch = (data: string, to = LEDGER) => exec(MULTI_SEND_CALL_ONLY_ADDRESS, batch([rec(to, data), rec(KEY_RING_ANCHOR_ADDRESS, ringData(0, 7))]), 1);
+
+test("ledger v3's account key: setAccountKey(address) to the ledger pin, one fixed-size call, never v2's per-event move", () => {
+  // The v3 selector (contracts PR #56) and v2's, which a Base account must never send.
+  assert.equal(sel("setAccountKey(address)"), "ad7d8c21");
+  assert.equal(sel("setOrganiserKey(bytes32[],address)"), "92c9fb44");
+  assert.equal(encodeSafeAccountCall(ACCOUNT, [org, ring], PINS), keyBatch(accountKeyData(ORG_KEY)));
+  const v2 = `${sel("setOrganiserKey(bytes32[],address)")}${w(0x40)}${aw(ORG_KEY)}${w(1)}${ref(1)}`;
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, keyBatch(v2), PINS), SafeCallRefused, "v2's per-event move");
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, exec(LEDGER, v2, 0), PINS), SafeCallRefused, "v2 alone");
+  // Exactly 4 + 32 bytes: a trailing word (a list smuggled after the key) re-encodes differently.
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, keyBatch(`${accountKeyData(ORG_KEY)}${w(1)}`), PINS), SafeCallRefused, "trailing bytes");
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, keyBatch(accountKeyData(ORG_KEY).slice(0, -2)), PINS), SafeCallRefused, "short");
+  // To the ledger pin only.
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, keyBatch(accountKeyData(ORG_KEY), KEY_RING_ANCHOR_ADDRESS), PINS), SafeCallRefused, "to the ring");
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, keyBatch(accountKeyData(ORG_KEY), ACCOUNT), PINS), SafeCallRefused, "to the account");
+  // Never alone: the ring's compare-and-swap is what keeps a key change from landing on a stale view.
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [org], PINS), SafeCallRefused, "alone");
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, exec(LEDGER, accountKeyData(ORG_KEY), 0), PINS), SafeCallRefused, "alone, decoded");
+});
+
+test("with a ledger pinned, a removal that moves the ring must move the key; without one it moves the ring alone", () => {
+  const rotation: SafeAccountCall[] = [remove(SAFE_SENTINEL, K1), ring];
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, rotation, PINS), /must move the organiser key/);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [remove(SAFE_SENTINEL, K1), remove(SAFE_SENTINEL, K2), ring], PINS), /must move the organiser key/);
+  const noLedger = { ...PINS, ledger2: null };
+  const bytes = encodeSafeAccountCall(ACCOUNT, rotation, noLedger);
+  assert.deepEqual(decodeSafeAccountCall(ACCOUNT, bytes, noLedger), rotation);
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, bytes, PINS), SafeCallRefused, "the same bytes once a ledger is pinned");
+  // Removals alone, and ring moves with no removal, are not rotations of this op.
+  assert.doesNotThrow(() => encodeSafeAccountCall(ACCOUNT, [remove(SAFE_SENTINEL, K1)], PINS));
+  assert.doesNotThrow(() => encodeSafeAccountCall(ACCOUNT, [ring], PINS));
+  assert.doesNotThrow(() => encodeSafeAccountCall(ACCOUNT, [add, ring], PINS));
+});
+
+test("two key calls only to record the outgoing key first: never the same key twice, never a removed owner", () => {
+  assert.deepEqual(decodeSafeAccountCall(ACCOUNT, encodeSafeAccountCall(ACCOUNT, [org, org2, ring], PINS), PINS), [org, org2, ring]);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [org, org, ring], PINS), /same organiser key twice/);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [remove(SAFE_SENTINEL, K1), org, org, ring], PINS), /same organiser key twice/);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [org, org2, { ...org, key: a(0x46) }, ring], PINS), SafeCallRefused, "three");
+  const removedKey: SafeAccountCall = { fn: "setAccountKey", key: K1 };
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [remove(SAFE_SENTINEL, K1), removedKey, ring], PINS), /the op removes as an owner/);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [remove(SAFE_SENTINEL, K1), org, removedKey, ring], PINS), /the op removes as an owner/);
 });
 
 test("two or more are ONE delegatecall to MultiSendCallOnly, every record a value-0 CALL", () => {
@@ -94,11 +144,11 @@ test("every shape WoCo builds round-trips byte for byte", () => {
     [swap],
     [remove(SAFE_SENTINEL, K1)],
     [remove(SAFE_SENTINEL, K1), remove(SAFE_SENTINEL, K2)],
-    [remove(K1, K2), ring],
     [remove(K1, K2), org, ring],
+    [remove(K1, K2), remove(SAFE_SENTINEL, K3), org, org2, ring],
     [ring],
     [org, ring],
-    [org],
+    [org, org2, ring],
   ];
   for (const s of shapes) {
     const bytes = encodeSafeAccountCall(ACCOUNT, s, PINS);
@@ -118,9 +168,14 @@ test("sequences outside the grammar are never built", () => {
     [swap, ring],
     [ring, ring],
     [ring, org],
-    [org, org],
+    [org],
+    [org, org2],
+    [org, org2, { ...org, key: a(0x46) } as SafeAccountCall, ring],
     [remove(SAFE_SENTINEL, K1), org],
     [org, remove(SAFE_SENTINEL, K1)],
+    [org, remove(SAFE_SENTINEL, K1), ring],
+    [add, org, ring],
+    [swap, org, ring],
     [remove(SAFE_SENTINEL, K1), ring, remove(SAFE_SENTINEL, K2)],
     [remove(SAFE_SENTINEL, K1), remove(SAFE_SENTINEL, K1)],
     [{ fn: "changeThreshold", threshold: 2 } as unknown as SafeAccountCall],
@@ -168,7 +223,7 @@ test("decoder refusals: everything outside the one encoding", () => {
   refuse("not hex", "not hex");
   refuse("0x0", "odd length");
   // ledger2 absent: no organiser call at all.
-  assert.throws(() => decodeSafeAccountCall(ACCOUNT, encodeSafeAccountCall(ACCOUNT, [org], PINS), { ...PINS, ledger2: null }), SafeCallRefused);
+  assert.throws(() => decodeSafeAccountCall(ACCOUNT, encodeSafeAccountCall(ACCOUNT, [org, ring], PINS), { ...PINS, ledger2: null }), SafeCallRefused);
   // Another account's bytes do not decode as this account's.
   assert.throws(() => decodeSafeAccountCall(a(0xacc02), ok, PINS), SafeCallRefused);
 });
@@ -220,15 +275,18 @@ test("swaps: no zero or sentinel old owner, no zero prev, prev != old, old != ne
   assert.doesNotThrow(() => encodeSafeAccountCall(ACCOUNT, [swap], PINS));
 });
 
-test("ring calls: never to zero, never to itself; organiser keys: a valid ledger2 move only", () => {
+test("ring calls: never to zero, never to itself; account keys: a plain key on the pinned ledger only", () => {
   assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ fn: "setRing", prev: b32(1), next: b32(0) }], PINS), SafeCallRefused);
   assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ fn: "setRing", prev: b32(1), next: b32(1) }], PINS), SafeCallRefused);
-  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, eventIds: [] } as SafeAccountCall], PINS), SafeCallRefused);
-  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, eventIds: [b32(0)] } as SafeAccountCall], PINS), SafeCallRefused);
-  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, eventIds: [b32(1), b32(1)] } as SafeAccountCall], PINS), SafeCallRefused);
-  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, key: a(0) } as SafeAccountCall], PINS), SafeCallRefused);
-  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, key: ACCOUNT } as SafeAccountCall], PINS), SafeCallRefused);
-  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [org], { ...PINS, ledger2: null }), SafeCallRefused);
+  // The ledger refuses zero (an account never falls back to old registration keys); the account
+  // itself, the sentinel and every pinned contract are never an organiser key WoCo sets.
+  for (const key of [a(0), ACCOUNT, SAFE_SENTINEL, LEDGER, KEY_RING_ANCHOR_ADDRESS, SAFE_4337_MODULE_ADDRESS, MULTICALL3_ADDRESS]) {
+    assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, key } as SafeAccountCall, ring], PINS), /not an organiser key/, key);
+    assert.throws(() => decodeSafeAccountCall(ACCOUNT, keyBatch(accountKeyData(key)), PINS), SafeCallRefused, `decode ${key}`);
+  }
+  assert.doesNotThrow(() => decodeSafeAccountCall(ACCOUNT, keyBatch(accountKeyData(ORG_KEY)), PINS), "the batch builder itself is right");
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, key: "0x1234" } as SafeAccountCall, ring], PINS), /not an address/);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, [org, ring], { ...PINS, ledger2: null }), /no ledger on this chain/);
   // The live pins name no ledger on Base yet: every organiser call refuses until the reset adds one.
   assert.equal(SAFE_CALL_PINS.ledger2, null);
   assert.equal(SAFE_CALL_PINS.keyRing, KEY_RING_ANCHOR_ADDRESS);
@@ -251,15 +309,37 @@ test("prev comes from LIST order, simulated through the batch (rule 1)", () => {
 
 test("planned removals carry the move then the ring, last", () => {
   const ringMove = { prev: ref(5), next: ref(6) };
-  const move = { ledger: LEDGER, ids: [b32(1)], key: ORG_KEY };
+  const move = { ledger: LEDGER, key: ORG_KEY.toUpperCase().replace("0X", "0x") };
   const calls = planRemoveOwners([K1, K2], [K2], { ring: ringMove, move, pins: PINS });
-  assert.deepEqual(calls.map((c) => c.fn), ["removeOwner", "setOrganiserKey", "setRing"]);
+  assert.deepEqual(calls.map((c) => c.fn), ["removeOwner", "setAccountKey", "setRing"]);
+  assert.deepEqual(calls[1], { fn: "setAccountKey", key: ORG_KEY }, "the key, lowercased");
   assert.deepEqual(calls[2], { fn: "setRing", prev: b32(5), next: b32(6) });
   assert.throws(() => planRemoveOwners([K1, K2], [K2], { move, pins: PINS }), SafeCallRefused, "a move rides only with the ring");
   assert.throws(() => planRemoveOwners([K1, K2], [K2], { ring: ringMove, move: { ...move, ledger: a(0xbad) }, pins: PINS }), SafeCallRefused);
   assert.deepEqual(planRing({ prev: null, next: ref(6) }), [{ fn: "setRing", prev: b32(0), next: b32(6) }], "first ring: prev zero");
-  assert.deepEqual(planRing(ringMove, move, PINS).map((c) => c.fn), ["setOrganiserKey", "setRing"]);
-  assert.deepEqual(planOrganiserKey(move, PINS).map((c) => c.fn), ["setOrganiserKey"]);
+  assert.deepEqual(planRing(ringMove, move, PINS, [K1]).map((c) => c.fn), ["setAccountKey", "setRing"]);
+  assert.throws(() => planRing(ringMove, move, PINS), /against the owner list/, "a key needs the owner list");
+  assert.throws(() => planRing(ringMove, { ...move, ledger: a(0xbad) }, PINS, [K1]), SafeCallRefused, "another ledger");
+  assert.throws(() => planRing(ringMove, move, { ...PINS, ledger2: null }, [K1]), SafeCallRefused, "no ledger on the chain");
+  assert.throws(() => planRemoveOwners([K1, K2], [K2], { ring: ringMove, move, pins: { ...PINS, ledger2: null } }), SafeCallRefused);
+});
+
+test("the first rotation records the outgoing key, then sets the new one; a key is never a passkey on the account", () => {
+  const ringMove = { prev: ref(5), next: ref(6) };
+  const move = { ledger: LEDGER, key: ORG_KEY, recordFirst: ORG_KEY2.toUpperCase().replace("0X", "0x") };
+  const calls = planRemoveOwners([K1, K2], [K2], { ring: ringMove, move, pins: PINS });
+  assert.deepEqual(calls.slice(1), [{ fn: "setAccountKey", key: ORG_KEY2 }, { fn: "setAccountKey", key: ORG_KEY }, { fn: "setRing", prev: b32(5), next: b32(6) }]);
+  assert.deepEqual(decodeSafeAccountCall(ACCOUNT, encodeSafeAccountCall(ACCOUNT, calls, PINS), PINS), calls);
+  assert.deepEqual(planRing(ringMove, move, PINS, [K1]).map((c) => c.fn), ["setAccountKey", "setAccountKey", "setRing"]);
+  // A current owner (staying or going) is never the key, in either position.
+  for (const key of [K1, K2]) {
+    assert.throws(() => planRemoveOwners([K1, K2], [K2], { ring: ringMove, move: { ledger: LEDGER, key }, pins: PINS }), /a passkey on the account/, key);
+    assert.throws(() => planRemoveOwners([K1, K2], [K2], { ring: ringMove, move: { ...move, recordFirst: key }, pins: PINS }), /a passkey on the account/, `first ${key}`);
+    assert.throws(() => planRing(ringMove, { ledger: LEDGER, key }, PINS, [K1, K2]), /a passkey on the account/, `ring ${key}`);
+  }
+  // The same key twice is the encoder's refusal.
+  const same = planRing(ringMove, { ledger: LEDGER, key: ORG_KEY, recordFirst: ORG_KEY }, PINS, [K1]);
+  assert.throws(() => encodeSafeAccountCall(ACCOUNT, same, PINS), /same organiser key twice/);
 });
 
 test("adds: not twice, not past the limit; swaps only the only owner", () => {

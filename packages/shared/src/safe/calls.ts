@@ -8,15 +8,21 @@
  *   - on the account itself: `addOwnerWithThreshold(k, 1)`, `removeOwner(prev, k, 1)`,
  *     `swapOwner(prev, old, new)` - the threshold argument is the literal 1;
  *   - on the pinned key-ring anchor: `setRing(prev, next)`;
- *   - on the pinned ledger2: `setOrganiserKey(ids, key)`.
+ *   - on the pinned ledger (ledger2 v3): `setAccountKey(key)`, the organiser key of every event
+ *     naming the account, past and future, in one fixed-size call.
  * One call goes as a plain CALL. Two or more go as ONE delegatecall to the pinned
  * MultiSendCallOnly, every inner record a CALL with value 0. Nothing else: no threshold, module,
  * handler, guard or singleton change, no execTransaction, no value, no other target.
  *
  * WHICH SEQUENCES. Only the shapes the client builds:
- *   [add] | [add, ring] | [swap] | [remove+] | [remove+, ring] | [remove+, organiser, ring]
- *   | [ring] | [organiser, ring] | [organiser]
- * The ring rides LAST, so a stale ring (another device moved it) reverts the whole batch.
+ *   [add] | [add, ring] | [swap] | [remove+] | [remove+, key{1,2}, ring] | [key{0,2}, ring]
+ *   | [remove+, ring] (no ledger pinned only)
+ * The ring rides LAST, so a stale ring (another device moved it) reverts the whole batch, and the
+ * organiser key never travels without it: the ring's compare-and-swap is the key's freshness
+ * check (Fable 5b4 Q3). A ring move with removals is a rotation (a new account secret, so a new
+ * organiser key): once a ledger is pinned it must carry the key, or the removed passkey could
+ * still derive the key every event follows. Two key calls = the first rotation recording the
+ * outgoing key before the new one, so it can never be set again (ledger v3 `KeyAlreadyUsed`).
  *
  * THE DECODER IS THE ALLOWLIST. It parses the bytes, re-encodes what it found with the same
  * builder, and refuses unless the result is byte-identical (`encode(decode(b)) == b`). Every
@@ -28,7 +34,9 @@
  * NEW OWNERS (rule 5): never a pinned stack address (the 4337 module above all: it is the
  * `msg.sender` of `checkSignatures` in `validateUserOp` and ERC-1271, so as an owner it would pass
  * Safe's v=1 "the caller is an owner" rule for ANY signature), the account itself, the key-ring
- * anchor, ledger2, zero or Safe's sentinel.
+ * anchor, ledger2, zero or Safe's sentinel. An ORGANISER KEY obeys the same list, and is never an
+ * owner the same op removes, nor the same key twice in one op (the planners also refuse any
+ * current owner, which they can see).
  *
  * Pure and dependency-free (no viem), like the rest of `safe/`: the sign-in window will compute
  * the same bytes itself. Golden bytes against viem: `apps/web/test/safe-viem-parity.test.ts`.
@@ -36,7 +44,7 @@
 
 import { KEY_RING_ANCHOR_ADDRESS, ringRefToAnchor } from "../keyring/anchor.js";
 import { MULTICALL3_ADDRESS } from "../chain/multicall.js";
-import { isValidOrganiserKeyMove, ticketLedger2Address } from "../ticket/ledger2.js";
+import { ticketLedger2Address } from "../ticket/ledger2.js";
 import {
   ENTRY_POINT_V07_ADDRESS,
   MAX_CO_OWNERS,
@@ -65,14 +73,17 @@ const SEL = {
   removeOwner: "f8dc5dd9",
   swapOwner: "e318b52b",
   setRing: "a860c73a",
-  setOrganiserKey: "92c9fb44",
+  setAccountKey: "ad7d8c21",
 } as const;
 
 /** The contracts an inner call may target besides the account. */
 export interface SafeCallPins {
   /** WoCoKeyRing on Base. */
   readonly keyRing: string;
-  /** ledger2 on Base; null while there is none (every organiser-key move is then refused). */
+  /**
+   * The ticket ledger on Base (ledger2 v3, one organiser key per account); null while there is
+   * none: every key call is then refused and a rotation moves the ring alone.
+   */
   readonly ledger2: string | null;
 }
 
@@ -88,7 +99,7 @@ export type SafeAccountCall =
   | { fn: "removeOwner"; prev: string; owner: string }
   | { fn: "swapOwner"; prev: string; oldOwner: string; newOwner: string }
   | { fn: "setRing"; prev: string; next: string }
-  | { fn: "setOrganiserKey"; eventIds: readonly string[]; key: string };
+  | { fn: "setAccountKey"; key: string };
 
 /** Bytes WoCo would never build, or a call it would never make. */
 export class SafeCallRefused extends Error {
@@ -148,12 +159,14 @@ function bytesTail(hexNo0x: string): string {
 }
 
 /** The sequence grammar in the header, as one regular expression over the calls' letters. */
-const SEQUENCE_RE = /^(?:AR?|S|D+(?:O?R)?|O?R|O)$/;
+const SEQUENCE_RE = /^(?:AR?|S|D+(?:O{0,2}R)?|O{0,2}R)$/;
+/** With a ledger pinned, removals that move the ring are a rotation and must move the key too. */
+const ROTATION_WITHOUT_KEY_RE = /^D+R$/;
 const LETTER = new Map<unknown, string>([
   ["addOwner", "A"],
   ["swapOwner", "S"],
   ["removeOwner", "D"],
-  ["setOrganiserKey", "O"],
+  ["setAccountKey", "O"],
   ["setRing", "R"],
 ]);
 
@@ -196,19 +209,13 @@ function innerCall(account: string, call: SafeAccountCall, pins: SafeCallPins): 
       if (next === ZERO_WORD || next === prev) throw new SafeCallRefused("safe call: not a ring move");
       return { to: address(pins.keyRing, "the key-ring pin"), data: SEL.setRing + strip(prev) + strip(next), call: { fn: "setRing", prev, next } };
     }
-    case "setOrganiserKey": {
-      if (pins.ledger2 === null) throw new SafeCallRefused("safe call: no ledger on this chain to move events on");
+    case "setAccountKey": {
+      if (pins.ledger2 === null) throw new SafeCallRefused("safe call: no ledger on this chain to set an organiser key on");
       const ledger = address(pins.ledger2, "the ledger pin");
-      if (!Array.isArray(call.eventIds)) throw new SafeCallRefused("safe call: the event ids are not a list");
-      const eventIds = call.eventIds.map((id) => bytes32(id, "an event id"));
       const key = address(call.key, "the organiser key");
-      if (!isValidOrganiserKeyMove(ledger, eventIds, key)) throw new SafeCallRefused("safe call: not an organiser-key move ledger2 takes");
-      if (key === account || newOwnerRefusal(account, key, pins) !== null) throw new SafeCallRefused("safe call: not an organiser key");
-      return {
-        to: ledger,
-        data: SEL.setOrganiserKey + word(0x40) + addrWord(key) + word(eventIds.length) + eventIds.map(strip).join(""),
-        call: { fn: "setOrganiserKey", eventIds, key },
-      };
+      // The ledger refuses zero and itself; the rest are never a key WoCo derives.
+      if (newOwnerRefusal(account, key, pins) !== null) throw new SafeCallRefused("safe call: not an organiser key");
+      return { to: ledger, data: SEL.setAccountKey + addrWord(key), call: { fn: "setAccountKey", key } };
     }
     default:
       throw new SafeCallRefused("safe call: not a call WoCo makes");
@@ -230,9 +237,15 @@ export function encodeSafeAccountCall(account: string, calls: readonly SafeAccou
   if (!SEQUENCE_RE.test(letters)) {
     throw new SafeCallRefused("safe call: not a sequence WoCo builds");
   }
+  if (pins.ledger2 !== null && ROTATION_WITHOUT_KEY_RE.test(letters)) {
+    throw new SafeCallRefused("safe call: a removal that moves the ring must move the organiser key too");
+  }
   const inner = calls.map((c) => innerCall(a, c, pins));
   const removed = inner.filter((c) => c.call.fn === "removeOwner").map((c) => (c.call as { owner: string }).owner);
   if (new Set(removed).size !== removed.length) throw new SafeCallRefused("safe call: one removal per owner");
+  const keys = inner.filter((c) => c.call.fn === "setAccountKey").map((c) => (c.call as { key: string }).key);
+  if (new Set(keys).size !== keys.length) throw new SafeCallRefused("safe call: the same organiser key twice");
+  if (keys.some((k) => removed.includes(k))) throw new SafeCallRefused("safe call: an organiser key the op removes as an owner");
   if (inner.length === 1) return executeUserOp(inner[0]!.to, inner[0]!.data, 0);
   const packed = inner.map((c) => `00${strip(c.to)}${word(0)}${word(c.data.length / 2)}${c.data}`).join("");
   return executeUserOp(MULTI_SEND_CALL_ONLY_ADDRESS, `${SEL.multiSend}${word(0x20)}${bytesTail(packed)}`, 1);
@@ -286,14 +299,10 @@ function decodeInner(account: string, to: string, data: string, pins: SafeCallPi
       call = { fn: "setRing", prev: `0x${r.bytes(4, 32)}`, next: `0x${r.bytes(36, 32)}` };
       target = pins.keyRing.toLowerCase();
       break;
-    case SEL.setOrganiserKey: {
-      const at = 4 + r.small(4);
-      const n = r.small(at);
-      if (n > 1000) throw new SafeCallRefused("safe call: too many event ids");
-      call = { fn: "setOrganiserKey", key: r.addr(36), eventIds: Array.from({ length: n }, (_, i) => `0x${r.bytes(at + 32 + 32 * i, 32)}`) };
+    case SEL.setAccountKey:
+      call = { fn: "setAccountKey", key: r.addr(4) };
       target = pins.ledger2?.toLowerCase() ?? null;
       break;
-    }
     default:
       throw new SafeCallRefused("safe call: not a call WoCo makes");
   }
@@ -359,11 +368,20 @@ export interface SafeRingMove {
   next: string;
 }
 
-/** Events moved onto the account's organiser key (ledger2). */
+/**
+ * The account's organiser key set on the ledger (v3 `setAccountKey`): every event naming the
+ * account follows it at once. Rides only with the ring move of a rotation.
+ */
 export interface SafeOrganiserKeyMove {
   ledger: string;
-  ids: readonly string[];
+  /** The new generation's organiser key. */
   key: string;
+  /**
+   * The outgoing generation's key, set FIRST when the ledger reads no account key yet: a key
+   * once set can never be set again, and until then the ledger has no record of it (its events
+   * name it only as their registration key). Omit when the ledger already holds a key.
+   */
+  recordFirst?: string;
 }
 
 export const LAST_OWNER_MESSAGE = "This is the only passkey on the account. Add another before removing it.";
@@ -373,11 +391,17 @@ function ringCall(ring: SafeRingMove): SafeAccountCall {
   return { fn: "setRing", prev: ring.prev === null ? ZERO_WORD : ringRefToAnchor(ring.prev), next: ringRefToAnchor(ring.next) };
 }
 
-function organiserCall(move: SafeOrganiserKeyMove, pins: SafeCallPins): SafeAccountCall {
+/** The key calls for `move`: the recorded outgoing key first, if any, then the new one. Never a current owner. */
+function organiserCalls(move: SafeOrganiserKeyMove, pins: SafeCallPins, owners: readonly string[]): SafeAccountCall[] {
   if (pins.ledger2 === null || move.ledger.toLowerCase() !== pins.ledger2.toLowerCase()) {
-    throw new SafeCallRefused("safe call: those events are not on the account's ledger");
+    throw new SafeCallRefused("safe call: not the account's ledger");
   }
-  return { fn: "setOrganiserKey", eventIds: move.ids.map((i) => i.toLowerCase()), key: move.key.toLowerCase() };
+  const keys = move.recordFirst === undefined ? [move.key] : [move.recordFirst, move.key];
+  return keys.map((k) => {
+    const key = address(k, "the organiser key");
+    if (owners.includes(key)) throw new SafeCallRefused("safe call: an organiser key that is a passkey on the account");
+    return { fn: "setAccountKey", key };
+  });
 }
 
 function listOf(owners: readonly string[]): string[] {
@@ -396,7 +420,7 @@ export function planAddOwner(owners: readonly string[], key: string, ring?: Safe
 }
 
 /**
- * Remove `keys` (each must be listed), then the organiser-key move, then the ring. Each `prev` is
+ * Remove `keys` (each must be listed), then the organiser key, then the ring. Each `prev` is
  * the key's predecessor in the list AS EACH EARLIER REMOVAL LEAVES IT (Safe's list order: an add
  * inserts at the head, so it is not sorted), the head's prev the sentinel (rule 1). Against a list
  * that moved since, `removeOwner` reverts GS205 and the whole op with it: fail closed.
@@ -410,6 +434,7 @@ export function planRemoveOwners(
   const going = keys.map((k) => address(k, "a removed owner"));
   if (going.length === 0) throw new SafeCallRefused("safe call: nothing to remove");
   if (new Set(going).size !== going.length) throw new SafeCallRefused("safe call: one removal per owner");
+  const before = [...list];
   const calls: SafeAccountCall[] = [];
   for (const k of going) {
     const i = list.indexOf(k);
@@ -419,21 +444,26 @@ export function planRemoveOwners(
     list.splice(i, 1);
   }
   if (opts.move) {
-    if (!opts.ring) throw new SafeCallRefused("safe call: events move only with the ring");
-    calls.push(organiserCall(opts.move, opts.pins ?? SAFE_CALL_PINS));
+    if (!opts.ring) throw new SafeCallRefused("safe call: the organiser key moves only with the ring");
+    calls.push(...organiserCalls(opts.move, opts.pins ?? SAFE_CALL_PINS, before));
   }
   if (opts.ring) calls.push(ringCall(opts.ring));
   return calls;
 }
 
-/** The ring alone (keys already off, or a ring-only change), with the organiser-key move before it. */
-export function planRing(ring: SafeRingMove, move?: SafeOrganiserKeyMove, pins: SafeCallPins = SAFE_CALL_PINS): SafeAccountCall[] {
-  return move ? [organiserCall(move, pins), ringCall(ring)] : [ringCall(ring)];
-}
-
-/** Events onto the organiser key alone. */
-export function planOrganiserKey(move: SafeOrganiserKeyMove, pins: SafeCallPins = SAFE_CALL_PINS): SafeAccountCall[] {
-  return [organiserCall(move, pins)];
+/**
+ * The ring alone (keys already off, or a ring-only change), with the organiser key before it.
+ * `owners` (the account's list) is required with a key: a key is never one of them.
+ */
+export function planRing(
+  ring: SafeRingMove,
+  move?: SafeOrganiserKeyMove,
+  pins: SafeCallPins = SAFE_CALL_PINS,
+  owners?: readonly string[],
+): SafeAccountCall[] {
+  if (!move) return [ringCall(ring)];
+  if (!owners) throw new SafeCallRefused("safe call: an organiser key is planned against the owner list");
+  return [...organiserCalls(move, pins, listOf(owners)), ringCall(ring)];
 }
 
 /** The email-to-passkey upgrade: the email key's place taken by the passkey. Only from exactly [oldKey]. */

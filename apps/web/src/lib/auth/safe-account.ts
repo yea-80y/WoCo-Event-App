@@ -43,7 +43,6 @@ import {
   decodeSafeAccountCall,
   encodeSafeAccountCall,
   planAddOwner,
-  planOrganiserKey,
   planRemoveOwners,
   planRing,
   planSwapOwner,
@@ -432,10 +431,12 @@ export async function safeRingMembers(env: SafeAccountEnv, account: string, self
 
 export type SafeIntent =
   | { kind: "addOwner"; key: string; ring?: SafeRingMove }
-  /** Keys not on the list are dropped; with none left, the ring (and move) still go when given. */
+  /**
+   * Keys not on the list are dropped; with none left, the ring (and the organiser key) still go
+   * when given. The key rides only with the ring: the ring's read-back is its proof of landing.
+   */
   | { kind: "removeOwners"; keys: readonly string[]; ring?: SafeRingMove; move?: SafeOrganiserKeyMove }
   | { kind: "ring"; ring: SafeRingMove; move?: SafeOrganiserKeyMove }
-  | { kind: "organiserKey"; move: SafeOrganiserKeyMove }
   /** The email-to-passkey upgrade (rule 12): only from exactly [oldKey]. */
   | { kind: "swapOwner"; oldKey: string; newKey: string };
 
@@ -466,12 +467,12 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
       case "removeOwners": {
         const going = intent.keys.map((k) => k.toLowerCase()).filter((k) => owners.includes(k));
         if (going.length > 0) return planRemoveOwners(owners, going, { ring: intent.ring, move: intent.move, pins });
-        return intent.ring ? planRing(intent.ring, intent.move, pins) : null;
+        if (intent.ring) return planRing(intent.ring, intent.move, pins, owners);
+        if (intent.move) throw new SafeCallRefused("safe call: the organiser key moves only with the ring");
+        return null;
       }
       case "ring":
-        return planRing(intent.ring, intent.move, pins);
-      case "organiserKey":
-        return planOrganiserKey(intent.move, pins);
+        return planRing(intent.ring, intent.move, pins, owners);
       case "swapOwner": {
         const n = intent.newKey.toLowerCase();
         if (owners.length === 1 && owners[0] === n) return null;
@@ -484,10 +485,10 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
 }
 
 /**
- * What must hold after `intent`, read at or above its block. `executed` = a receipt says this op
- * ran: the only proof for an organiser-key move alone, since the ledger is not in the read.
+ * What must hold after `intent`, read at or above its block. The ledger is not in the read: an
+ * organiser key is proved by the ring it rides with (one batch, all or nothing).
  */
-function postCondition(s: SafeAccountState, intent: SafeIntent, executed: boolean): boolean {
+function postCondition(s: SafeAccountState, intent: SafeIntent): boolean {
   if (!s.deployed || s.threshold !== 1) return false;
   const ringOk = (r?: SafeRingMove) => !r || s.ring === r.next;
   switch (intent.kind) {
@@ -497,8 +498,6 @@ function postCondition(s: SafeAccountState, intent: SafeIntent, executed: boolea
       return intent.keys.every((k) => !s.owners.includes(k.toLowerCase())) && ringOk(intent.ring);
     case "ring":
       return ringOk(intent.ring);
-    case "organiserKey":
-      return executed;
     case "swapOwner":
       return s.owners.length === 1 && s.owners[0] === intent.newKey.toLowerCase();
   }
@@ -805,12 +804,11 @@ async function settle(
   // that moved is "changed".
   const state = await readBack(env, a, outcome.block);
   if (state.nonce <= op.nonce) throw new SafeOpUnknownError("a receipt the chain does not show yet");
-  if (postCondition(state, intent, outcome.success === true)) {
+  if (postCondition(state, intent)) {
     return { block: outcome.block, state, shapeIssues: safeAccountShapeIssues(state), ...(outcome.feeWei === undefined ? {} : { feeWei: outcome.feeWei }) };
   }
   if (outcome.success === true) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "landed, then changed again", state, outcome.feeWei);
   if (outcome.success === false) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the op reverted", state, outcome.feeWei);
-  if (intent.kind === "organiserKey") throw new SafeOpUnknownError("nonce used, no receipt for the move");
   throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the nonce went to another change", state);
 }
 

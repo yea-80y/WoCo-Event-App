@@ -105,7 +105,7 @@ const OP_ABI = parseAbi([
   "function removeOwner(address prevOwner, address owner, uint256 _threshold)",
   "function swapOwner(address prevOwner, address oldOwner, address newOwner)",
   "function setRing(bytes32 expectedPrev, bytes32 ring)",
-  "function setOrganiserKey(bytes32[] eventIds, address key)",
+  "function setAccountKey(address key)",
 ]);
 const PARITY_PINS: SafeCallPins = { keyRing: "0xf5dbe22c7c9f1a19ab39dc2770f246e0c4283aab", ledger2: "0x00000000000000000000000000000000000ed9e2" };
 
@@ -120,27 +120,33 @@ function viemInner(account: `0x${string}`, c: SafeAccountCall): { to: `0x${strin
       return { to: account, data: encodeFunctionData({ abi: OP_ABI, functionName: "swapOwner", args: [a(c.prev), a(c.oldOwner), a(c.newOwner)] }) };
     case "setRing":
       return { to: a(PARITY_PINS.keyRing), data: encodeFunctionData({ abi: OP_ABI, functionName: "setRing", args: [a(c.prev), a(c.next)] }) };
-    case "setOrganiserKey":
-      return { to: a(PARITY_PINS.ledger2!), data: encodeFunctionData({ abi: OP_ABI, functionName: "setOrganiserKey", args: [c.eventIds.map(a), a(c.key)] }) };
+    case "setAccountKey":
+      return { to: a(PARITY_PINS.ledger2!), data: encodeFunctionData({ abi: OP_ABI, functionName: "setAccountKey", args: [a(c.key)] }) };
   }
 }
 
 test("account op calls are byte-identical to viem's executeUserOp / multiSend for 300 sequences", () => {
-  // Every shape the sequence grammar admits: A, AR, S, D+, D+R, D+OR, OR, R, O.
-  const shapes = ["A", "AR", "S", "D", "DD", "DDD", "DR", "DDR", "DOR", "DDOR", "OR", "R", "O"];
+  // Every shape the sequence grammar admits: A, AR, S, D+, D+O{1,2}R, O{0,2}R with a ledger
+  // pinned; D+R only without one (a rotation must move the organiser key once there is a ledger).
+  const noLedger: SafeCallPins = { ...PARITY_PINS, ledger2: null };
+  const shapes: [string, SafeCallPins][] = [
+    ...["A", "AR", "S", "D", "DD", "DDD", "DOR", "DDOR", "DOOR", "OR", "OOR", "R"].map((x): [string, SafeCallPins] => [x, PARITY_PINS]),
+    ["DR", noLedger],
+    ["DDR", noLedger],
+  ];
   for (let i = 0; i < 300; i++) {
     const s = `calls:${i}`;
     const account = rand(`${s}:acct`, 20);
     const addr = (k: string) => rand(`${s}:${k}`, 20);
     const ref = (k: string) => (randBig(`${s}:${k}:zero`, 8) % 7n === 0n ? pad("0x00") : rand(`${s}:${k}`, 32));
-    const calls: SafeAccountCall[] = [...shapes[i % shapes.length]!].map((l, j): SafeAccountCall => {
+    const [shape, pins] = shapes[i % shapes.length]!;
+    const calls: SafeAccountCall[] = [...shape].map((l, j): SafeAccountCall => {
       const k = `${l}${j}`;
       if (l === "A") return { fn: "addOwner", owner: addr(k) };
       if (l === "S") return { fn: "swapOwner", prev: SAFE_SENTINEL, oldOwner: addr(`${k}o`), newOwner: addr(`${k}n`) };
       if (l === "D") return { fn: "removeOwner", prev: j === 0 && i % 2 ? SAFE_SENTINEL : addr(`${k}p`), owner: addr(k) };
       if (l === "R") return { fn: "setRing", prev: ref(`${k}p`), next: rand(`${s}:${k}n`, 32) };
-      const n = Number(randBig(`${s}:${k}:n`, 8) % 6n) + 1;
-      return { fn: "setOrganiserKey", eventIds: Array.from({ length: n }, (_, e) => rand(`${s}:${k}:${e}`, 32)), key: addr(`${k}k`) };
+      return { fn: "setAccountKey", key: addr(`${k}k`) };
     });
     const inner = calls.map((c) => viemInner(account, c));
     const theirs =
@@ -160,7 +166,7 @@ test("account op calls are byte-identical to viem's executeUserOp / multiSend fo
               1,
             ],
           });
-    assert.equal(encodeSafeAccountCall(account, calls, PARITY_PINS), theirs, s);
+    assert.equal(encodeSafeAccountCall(account, calls, pins), theirs, `${s} ${shape}`);
   }
 });
 

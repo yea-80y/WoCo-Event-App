@@ -22,7 +22,6 @@ import {
   decodeSafeAccountCall,
   encodeSafeAccountCall,
   planAddOwner,
-  planOrganiserKey,
   planRemoveOwners,
   planRing,
   planSwapOwner,
@@ -210,14 +209,19 @@ function ringRefOf(next: string): string {
 /**
  * The calls WoCo's planners make for what `calls` ask, against `owners` (Safe's list order) and
  * the account's current `ring`. Only the CHOICES come from `calls` (which keys, which ring next,
- * which events); every `prev` comes from the read, so the encodings match only when the op still
- * fits the account (a stale removal `prev` or ring `prev` would revert on our gas).
+ * which organiser keys); every `prev` comes from the read, so the encodings match only when the op
+ * still fits the account (a stale removal `prev` or ring `prev` would revert on our gas), and an
+ * organiser key that is one of the read's owners is refused.
  */
 export function replanSafeCalls(calls: readonly SafeAccountCall[], owners: readonly string[], ring: string | null, pins: SafeCallPins): SafeAccountCall[] {
   const r = calls.find((c) => c.fn === "setRing") as Extract<SafeAccountCall, { fn: "setRing" }> | undefined;
-  const o = calls.find((c) => c.fn === "setOrganiserKey") as Extract<SafeAccountCall, { fn: "setOrganiserKey" }> | undefined;
+  const accountKeys = calls.filter((c): c is Extract<SafeAccountCall, { fn: "setAccountKey" }> => c.fn === "setAccountKey").map((c) => c.key);
   const ringMove: SafeRingMove | undefined = r ? { prev: ring, next: ringRefOf(r.next) } : undefined;
-  const move: SafeOrganiserKeyMove | undefined = o ? { ledger: pins.ledger2 ?? "", ids: o.eventIds, key: o.key } : undefined;
+  // One key call = the new key; two = the outgoing key recorded first (the grammar allows no more).
+  const move: SafeOrganiserKeyMove | undefined =
+    accountKeys.length === 0
+      ? undefined
+      : { ledger: pins.ledger2 ?? "", key: accountKeys[accountKeys.length - 1]!, ...(accountKeys.length === 2 ? { recordFirst: accountKeys[0]! } : {}) };
   const first = calls[0];
   switch (first?.fn) {
     case "addOwner":
@@ -228,8 +232,9 @@ export function replanSafeCalls(calls: readonly SafeAccountCall[], owners: reado
       const keys = calls.filter((c): c is Extract<SafeAccountCall, { fn: "removeOwner" }> => c.fn === "removeOwner").map((c) => c.owner);
       return planRemoveOwners(owners, keys, { ring: ringMove, move, pins });
     }
-    case "setOrganiserKey":
-      return ringMove ? planRing(ringMove, move, pins) : planOrganiserKey(move!, pins);
+    case "setAccountKey":
+      if (!ringMove) throw new SafeCallRefused("safe call: the organiser key moves only with the ring");
+      return planRing(ringMove, move, pins, owners);
     case "setRing":
       return planRing(ringMove!, undefined, pins);
     default:

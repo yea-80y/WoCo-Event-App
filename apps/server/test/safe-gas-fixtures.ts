@@ -244,12 +244,12 @@ export function harness(over: Partial<SafeSponsorDeps> = {}): Harness {
 }
 
 /** A sponsor body for `calls` against the harness account. */
-export function body(calls: readonly SafeAccountCall[], over: Record<string, unknown> = {}, account = ACCOUNT): Record<string, unknown> {
+export function body(calls: readonly SafeAccountCall[], over: Record<string, unknown> = {}, account = ACCOUNT, pins: SafeCallPins = PINS): Record<string, unknown> {
   return {
     sender: account,
     nonce: "5",
     initCode: "0x",
-    callData: encodeSafeAccountCall(account, calls, PINS),
+    callData: encodeSafeAccountCall(account, calls, pins),
     validUntil: NOW_S + 180,
     ...over,
   };

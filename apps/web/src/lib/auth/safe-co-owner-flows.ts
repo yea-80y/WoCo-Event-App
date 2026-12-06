@@ -150,14 +150,6 @@ export async function removeOwnPasskey(h: SafeCoOwnerHost, revokeRecord: () => P
   }
 }
 
-/** Events a removal's own op could not carry, onto the organiser key: one op. */
-export async function moveOrganiserKey(h: SafeCoOwnerHost, move: SafeOrganiserKeyMove): Promise<SafeOpResult> {
-  const { env, account, signer } = await open(h);
-  const prepared = await prepareSafeOp(env, account, signer, { kind: "organiserKey", move });
-  if (prepared.kind === "noop") throw new Error("safe flows: an organiser-key move always sends");
-  return prepared.send();
-}
-
 // ── After a change: the server must see it (rule 14) ────────────────────────
 
 /**

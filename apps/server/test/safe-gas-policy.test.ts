@@ -12,7 +12,6 @@ import assert from "node:assert/strict";
 import { safeAccountAddress, safeInitCode } from "@woco/shared/safe/account";
 import {
   planAddOwner,
-  planOrganiserKey,
   planRemoveOwners,
   planRing,
   planSwapOwner,
@@ -58,18 +57,19 @@ async function refused(p: Promise<unknown>, code: SafeSponsorRefusal, what?: str
 }
 
 const ring = (prev: number | null, next: number) => ({ prev: prev === null ? null : ref(prev), next: ref(next) });
-const move = { ledger: TEST_LEDGER, ids: [b32(1)], key: ORG_KEY };
+const move = { ledger: TEST_LEDGER, key: ORG_KEY };
+const firstMove = { ...move, recordFirst: "0x00000000000000000000000000000000000000f1" };
 
-/** Each sequence of the grammar, against [A2, A1] (A1 signs), ring ref(1). */
+/** Each sequence of the grammar with a ledger pinned, against [A2, A1] (A1 signs), ring ref(1). */
 const SHAPES: Record<string, () => SafeAccountCall[]> = {
   A: () => planAddOwner([A2, A1], A3),
   AR: () => planAddOwner([A2, A1], A3, ring(1, 2)),
   D: () => planRemoveOwners([A2, A1], [A2]),
   DD: () => planRemoveOwners([A3, A2, A1], [A3, A2]),
-  DR: () => planRemoveOwners([A2, A1], [A2], { ring: ring(1, 2) }),
   DOR: () => planRemoveOwners([A2, A1], [A2], { ring: ring(1, 2), move, pins: PINS }),
-  OR: () => planRing(ring(1, 2), move, PINS),
-  O: () => planOrganiserKey(move, PINS),
+  DOOR: () => planRemoveOwners([A2, A1], [A2], { ring: ring(1, 2), move: firstMove, pins: PINS }),
+  OR: () => planRing(ring(1, 2), move, PINS, [A2, A1]),
+  OOR: () => planRing(ring(1, 2), firstMove, PINS, [A2, A1]),
   R: () => planRing(ring(1, 2)),
 };
 const ownersFor = (shape: string) => (shape === "DD" ? [A3, A2, A1] : [A2, A1]);
@@ -218,7 +218,7 @@ test("rule 8: pinned code only, for EVERY class, removals included", async () =>
     ["threshold 2", (h) => at(h, [A2, A1], { threshold: 2 })],
   ];
   for (const [what, set] of cases) {
-    for (const shape of ["A", "D", "DR"]) {
+    for (const shape of ["A", "D", "DOR"]) {
       const h = harness();
       at(h, [A2, A1]);
       set(h);
@@ -248,7 +248,7 @@ test("rule 9: an extra module or a guard leaves only removals paid", async () =>
     ["guard", { guard: `0x${"0".repeat(62)}aa` }],
   ];
   for (const [what, over] of extras) {
-    for (const [shape, paid] of [["D", true], ["DD", true], ["DR", true], ["A", false], ["R", false], ["DOR", false], ["AR", false]] as const) {
+    for (const [shape, paid] of [["D", true], ["DD", true], ["DOR", true], ["DOOR", true], ["A", false], ["R", false], ["OR", false], ["OOR", false], ["AR", false]] as const) {
       const h = harness();
       at(h, ownersFor(shape), over);
       if (paid) await h.policy.sponsor(body(SHAPES[shape]!()), h.caller);
@@ -289,10 +289,48 @@ test("rule 10: a first ring (prev none) is paid when the account has none", asyn
   await h.policy.sponsor(body(planRing(ring(null, 1))), h.caller);
 });
 
+test("ledger v3: with a ledger pinned, a rotation without the organiser key is not paid; with none pinned it is", async () => {
+  const noLedger = { ...PINS, ledger2: null };
+  const dr = planRemoveOwners([A2, A1], [A2], { ring: ring(1, 2) });
+  const h = harness();
+  at(h, [A2, A1]);
+  await refused(h.policy.sponsor(body(dr, {}, ACCOUNT, noLedger), h.caller), "not_payable", "D+R with a ledger pinned");
+  assert.equal(h.chain.counts.readState, 0, "refused before any read");
+  const n = harness({ pins: noLedger });
+  at(n, [A2, A1]);
+  const a = await n.policy.sponsor(body(dr, {}, ACCOUNT, noLedger), n.caller);
+  assert.match(a.userOpHash, /^0x[0-9a-f]{64}$/, "no ledger on the chain yet: the ring moves alone");
+  assert.deepEqual(n.policy.health().busy24h, { general: 0, protective: 0 });
+});
+
+test("ledger v3: the re-plan keeps both key calls in order, and refuses a key that is an owner on the server's read", async () => {
+  const h = harness();
+  at(h, [A2, A1]);
+  const door = SHAPES.DOOR!();
+  assert.deepEqual(door.filter((c) => c.fn === "setAccountKey").map((c) => (c as { key: string }).key), [firstMove.recordFirst, ORG_KEY]);
+  await h.policy.sponsor(body(door), h.caller);
+  // A key the client planned against a list without A3; the account now lists A3 (one more passkey).
+  const k = harness();
+  at(k, [A2, A3, A1]);
+  const calls: SafeAccountCall[] = [{ fn: "removeOwner", prev: SAFE_SENTINEL, owner: A2 }, { fn: "setAccountKey", key: A3 }, ...planRing(ring(1, 2))];
+  await refused(k.policy.sponsor(body(calls), k.caller), "stale", "a key that is a passkey on the account");
+  // The same through a rotation with no removal (key + ring).
+  const o = harness();
+  at(o, [A2, A1]);
+  await refused(o.policy.sponsor(body([{ fn: "setAccountKey", key: A2 }, ...planRing(ring(1, 2))]), o.caller), "stale", "key + ring, the key a passkey");
+  assert.equal(k.bundler.sponsored.length + o.bundler.sponsored.length, 0);
+});
+
 test("not a change WoCo builds: refused before any read", async () => {
   const h = harness();
   await refused(h.policy.sponsor(body(SHAPES.A!(), { callData: "0xdeadbeef" }), h.caller), "not_payable");
   await refused(h.policy.sponsor(body(SHAPES.A!(), { callData: `${(body(SHAPES.A!()).callData as string)}00` }), h.caller), "not_payable");
+  // Ledger v2's per-event move (`setOrganiserKey(bytes32[],address)`), well formed, to the pinned ledger: not a Base call.
+  const w = (n: number | string) => (typeof n === "number" ? n.toString(16) : n.replace(/^0x/, "")).padStart(64, "0");
+  const v2 = `92c9fb44${w(0x40)}${w(ORG_KEY)}${w(1)}${w(b32(1))}`;
+  const v2Op = `0x7bb37428${w(TEST_LEDGER)}${w(0)}${w(0x80)}${w(0)}${w(v2.length / 2)}${v2.padEnd(Math.ceil(v2.length / 64) * 64, "0")}`;
+  assert.equal((body(SHAPES.OR!()).callData as string).slice(0, 10), "0x7bb37428", "the same executeUserOp wrapper as a real op");
+  await refused(h.policy.sponsor(body(SHAPES.OR!(), { callData: v2Op }), h.caller), "not_payable", "v2's per-event move");
   assert.equal(h.chain.counts.readState, 0);
 });
 
