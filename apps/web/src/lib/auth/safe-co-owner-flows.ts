@@ -19,11 +19,12 @@ import {
   SafeAccountChangedError,
   SafeOpUnknownError,
   type SafeAccountEnv,
+  type SafeAccountKeyMove,
   type SafeOpResult,
   type SafeOwnerSigner,
 } from "./safe-account.js";
 import { safeAccountShapeIssues } from "@woco/shared/safe/account-state";
-import type { SafeOrganiserKeyMove, SafeRingMove } from "@woco/shared/safe/calls";
+import type { SafeRingMove } from "@woco/shared/safe/calls";
 
 export interface SafeCoOwnerHost {
   /** The account (the bound parent). */
@@ -84,7 +85,7 @@ export async function removeCoOwnersWithRing(
   h: SafeCoOwnerHost,
   keys: readonly string[],
   ring: SafeRingMove,
-  move?: SafeOrganiserKeyMove,
+  move?: SafeAccountKeyMove,
 ): Promise<SafeOpResult> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys, ring, move });

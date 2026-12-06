@@ -132,7 +132,7 @@ test("add: a DEAD op takes its record back; an UNKNOWN one keeps it", async () =
 
 test("the removal flip: keys off and the ring moved in one op; keys already off move the ring alone", async () => {
   const c = deployed([A3, A1, A2], { ring: ref(1) });
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const r = await removeCoOwnersWithRing(host(c), [A2, A3], { prev: ref(1), next: ref(2) }, move);
   assert.deepEqual(r.state.owners, [A1]);
   assert.equal(c.sim.ring, ref(2));
@@ -155,7 +155,7 @@ test("the removal flip does not retry (rule 11): a changed account throws once, 
       return t.send(op, s);
     },
   };
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   await assert.rejects(quiet(() => removeCoOwnersWithRing(host(c, K1, env), [A2], { prev: ref(1), next: ref(2) }, move)), SafeAccountChangedError);
   assert.equal(prepares, 1);
   assert.deepEqual(c.sim.owners, [A1, A2], "StaleRing reverted the whole batch");
@@ -459,12 +459,12 @@ test("add: a receipt at or before the block the op was planned at is no receipt 
 });
 
 test("the organiser key rides with the ring: keys already gone, the rotation is key + ring, proved by the ring with no receipt", async () => {
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", recordFirst: "0x00000000000000000000000000000000000000dd" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const c = deployed([A1], { ring: ref(1) });
   c.hideReceipts = true;
   const r = await removeCoOwnersWithRing(host(c), [A2], { prev: ref(1), next: ref(2) }, move);
   assert.equal(r.state.ring, ref(2));
-  assert.deepEqual(c.sim.usedAccountKeys, [move.recordFirst, move.key], "the outgoing key recorded first");
+  assert.deepEqual(c.sim.usedAccountKeys, [move.outgoing, move.key], "the ledger read zero: the outgoing key recorded first");
   assert.equal(c.sim.accountKey, move.key);
   assert.equal(c.sim.accountKeyEpoch, 2);
 });

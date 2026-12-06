@@ -51,7 +51,18 @@ const SEL = {
   getStorageAt: "0x5624b25b",
   getNonce: "0x35567e1a",
   ringOf: "0x8075257a",
+  accountKey: "0xf5b46825",
 } as const;
+
+/**
+ * Ledger v3's `accountKey(account)`: the organiser key every event naming the account follows (zero = never set),
+ * and its epoch (each move kills every organiser signature made before it).
+ */
+export interface SafeAccountKeyState {
+  /** Lowercase; zero when the account never set one. */
+  key: string;
+  epoch: bigint;
+}
 
 /** What the one read saw. Slot values are whole words (0x + 64 hex), so planted junk never reads as an address. */
 export interface SafeAccountState {
@@ -73,11 +84,21 @@ export interface SafeAccountState {
   nonce: bigint;
   /** The account's current ring reference (64 hex), or null for none yet. */
   ring: string | null;
+  /**
+   * The ledger's account key, when the read was asked to include the ledger (5b4b): a rotation decides from it,
+   * at this block, whether the outgoing key is recorded first. Absent or null = not read, never "zero".
+   */
+  accountKey?: SafeAccountKeyState | null;
 }
 
-/** The single `eth_call` (to Multicall3) for `account`, with the key ring at `keyRing`. */
-export function safeAccountStateCall(account: string, keyRing: string): ViewCall {
-  if (!ADDRESS_RE.test(account) || !ADDRESS_RE.test(keyRing)) throw new Error("safe account read: addresses only");
+/**
+ * The single `eth_call` (to Multicall3) for `account`, with the key ring at `keyRing` and, when given, ledger
+ * v3's `accountKey(account)` at `ledger` as a twelfth call.
+ */
+export function safeAccountStateCall(account: string, keyRing: string, ledger: string | null = null): ViewCall {
+  if (!ADDRESS_RE.test(account) || !ADDRESS_RE.test(keyRing) || (ledger !== null && !ADDRESS_RE.test(ledger))) {
+    throw new Error("safe account read: addresses only");
+  }
   const a = account.toLowerCase();
   const calls: ViewCall[] = [
     { target: MULTICALL3_ADDRESS, data: SEL.getChainId },
@@ -92,7 +113,20 @@ export function safeAccountStateCall(account: string, keyRing: string): ViewCall
     { target: ENTRY_POINT_V07_ADDRESS.toLowerCase(), data: staticCall(SEL.getNonce, a, 0) },
     { target: keyRing.toLowerCase(), data: staticCall(SEL.ringOf, a) },
   ];
+  if (ledger !== null) calls.push({ target: ledger.toLowerCase(), data: staticCall(SEL.accountKey, a) });
   return { target: MULTICALL3_ADDRESS, data: encodeAggregate3(calls) };
+}
+
+/**
+ * `accountKey`'s `(address key, uint64 epoch)`, exactly. Anything else - a pin with no code answers an empty
+ * success - fails the whole read: unknown, so nothing is signed against a ledger that is not there.
+ */
+function accountKeyAnswer(d: Answer): SafeAccountKeyState {
+  if (!d || d.length !== 64) throw new Error("safe account read: the ledger did not answer accountKey (no ledger at the pin?)");
+  for (let k = 0; k < 12; k++) if (d[k] !== 0) throw new Error("safe account read: the ledger's account key is not an address");
+  const epoch = uintAt(d, 1);
+  if (epoch >= 1n << 64n) throw new Error("safe account read: the ledger's epoch is out of range");
+  return { key: `0x${bytesToHex(d.slice(12, 32))}`, epoch };
 }
 
 const wordHex = (d: Uint8Array, i: number) => `0x${bytesToHex(d.slice(i * 32, i * 32 + 32))}`;
@@ -128,9 +162,9 @@ function modulesPage(d: Answer): { modules: string[]; next: string } {
   return { modules: Array.from({ length: Number(n) }, (_, i) => asAddress(3 + i)), next: asAddress(1) };
 }
 
-/** Decode the answer to {@link safeAccountStateCall}. */
-export function decodeSafeAccountState(hex: string): SafeAccountState {
-  const [chain, blk, time, owners, threshold, modules, handler, guard, singleton, nonceD, ringD] = decodeAggregate3Data(hex, 11);
+/** Decode the answer to {@link safeAccountStateCall}; `withLedger` when it was asked with a ledger (twelve calls). */
+export function decodeSafeAccountState(hex: string, withLedger = false): SafeAccountState {
+  const [chain, blk, time, owners, threshold, modules, handler, guard, singleton, nonceD, ringD, keyD] = decodeAggregate3Data(hex, withLedger ? 12 : 11);
   const chainId = smallUint(chain, "chain id");
   if (chainId !== SAFE_ACCOUNT_CHAIN_ID) throw new Error(`safe account read: the RPC answered for chain ${chainId}, not Base`);
   const block = smallUint(blk, "block");
@@ -139,6 +173,7 @@ export function decodeSafeAccountState(hex: string): SafeAccountState {
   const nonce = uintWord(nonceD, "nonce");
   if (!ringD || ringD.length !== 32) throw new Error("safe account read: the key ring did not answer (no anchor on this chain?)");
   const ring = anchorToRingRef(wordHex(ringD, 0));
+  const accountKey = { accountKey: withLedger ? accountKeyAnswer(keyD) : null };
 
   const accountAnswers = [owners, threshold, modules, handler, guard, singleton];
   if (accountAnswers.every((d) => d !== null && d.length === 0)) {
@@ -147,7 +182,7 @@ export function decodeSafeAccountState(hex: string): SafeAccountState {
     if (nonce !== 0n) throw new Error("safe account read: no code but a used nonce");
     return {
       chainId, block, timestamp, deployed: false, owners: [], threshold: 0, modules: [], moduleNext: ZERO,
-      fallbackHandler: ZERO_WORD, guard: ZERO_WORD, singleton: ZERO_WORD, nonce, ring,
+      fallbackHandler: ZERO_WORD, guard: ZERO_WORD, singleton: ZERO_WORD, nonce, ring, ...accountKey,
     };
   }
   if (!owners || !threshold || threshold.length !== 32) throw new SafeShapeError("safe account read: answered neither as a Safe nor as undeployed");
@@ -157,7 +192,7 @@ export function decodeSafeAccountState(hex: string): SafeAccountState {
   const page = modulesPage(modules);
   return {
     chainId, block, timestamp, deployed: true, owners: list, threshold: Number(t), modules: page.modules, moduleNext: page.next,
-    fallbackHandler: storageWord(handler), guard: storageWord(guard), singleton: storageWord(singleton), nonce, ring,
+    fallbackHandler: storageWord(handler), guard: storageWord(guard), singleton: storageWord(singleton), nonce, ring, ...accountKey,
   };
 }
 
@@ -181,6 +216,7 @@ export function safeAccountShapeIssues(s: SafeAccountState): string[] {
 /**
  * Read `account`'s state at latest. Throws {@link SafeShapeError} for code that is not a Safe this
  * reader accepts; any other throw means "unknown". Size-capped and time-limited like the owner read.
+ * `ledger`: also read ledger v3's account key there, in the same call.
  */
 export async function readSafeAccountState(
   rpcUrl: string,
@@ -189,8 +225,9 @@ export async function readSafeAccountState(
   doFetch: typeof fetch = fetch,
   signal?: AbortSignal,
   timeoutMs: number = SAFE_OWNER_READ_TIMEOUT_MS,
+  ledger: string | null = null,
 ): Promise<SafeAccountState> {
-  const call = safeAccountStateCall(account, keyRing);
+  const call = safeAccountStateCall(account, keyRing, ledger);
   const limit = AbortSignal.timeout(timeoutMs);
   let oversized = false;
   let hex: string;
@@ -200,5 +237,5 @@ export async function readSafeAccountState(
     if (oversized) throw new SafeShapeError("safe account read: the answer is larger than any account state");
     throw err;
   }
-  return decodeSafeAccountState(hex);
+  return decodeSafeAccountState(hex, ledger !== null);
 }

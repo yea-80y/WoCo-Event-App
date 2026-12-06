@@ -128,6 +128,8 @@ export class FakeSafeChain {
       singleton: s.singleton,
       nonce: s.nonce,
       ring: s.ring,
+      // The ledger is read in the same call, as the live env does with a ledger pinned (5b4b).
+      accountKey: { key: s.accountKey ?? `0x${"0".repeat(40)}`, epoch: BigInt(s.accountKeyEpoch) },
     };
   }
 

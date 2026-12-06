@@ -163,6 +163,66 @@ test("shape issues: every way the account differs from the one we create (rule 6
   assert.deepEqual(issues({ modules: [A], handler: aw(A), guard: aw(B), singleton: aw(C) }), ["modules", "fallback handler", "guard", "singleton"]);
 });
 
+// ── Ledger v3's account key in the same read (5b4b; Fable 5b4 consult Q3 b: "at the block the plan's owner
+//    read was made, best the same call") ──
+
+const LEDGER = "0x00000000000000000000000000000000000ed9e2";
+const KEY = "0x00000000000000000000000000000000000000ee";
+const keyAnswer = (key: string, epoch: bigint | number) => ok(aw(key) + w(epoch));
+function withLedger(base: string, extra: { ok: boolean; data: string }): string {
+  // Re-build the answer from its parts with a twelfth result.
+  const parts = decodeAggregate3Data(base, 11).map((d) => ({ ok: d !== null, data: d === null ? "" : Buffer.from(d).toString("hex") }));
+  return answer([...parts, extra]);
+}
+
+test("with a ledger the read is twelve calls, the twelfth accountKey(account) on that ledger; without one, eleven", () => {
+  const call = safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS, LEDGER);
+  const d = call.data.toLowerCase();
+  assert.ok(d.includes(`f5b46825${aw(ACCOUNT)}`), "accountKey(account)");
+  assert.ok(d.includes(LEDGER.slice(2)), "on the ledger");
+  assert.equal(d.indexOf(`8075257a${aw(ACCOUNT)}`) < d.indexOf(`f5b46825${aw(ACCOUNT)}`), true, "after the ring");
+  assert.equal(safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS).data, safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS, null).data);
+  assert.ok(!safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS).data.toLowerCase().includes("f5b46825"));
+  assert.throws(() => safeAccountStateCall(ACCOUNT, KEY_RING_ANCHOR_ADDRESS, "nope"));
+});
+
+test("the account key decodes as key + epoch, deployed or not; no ledger read is null, never zero", () => {
+  const s = decodeSafeAccountState(withLedger(deployed(), keyAnswer(KEY, 2)), true);
+  assert.deepEqual(s.accountKey, { key: KEY, epoch: 2n });
+  assert.deepEqual(s.owners, [C, A, B], "the rest is the same read");
+  const never = decodeSafeAccountState(withLedger(undeployed(), keyAnswer(`0x${"0".repeat(40)}`, 0)), true);
+  assert.deepEqual(never.accountKey, { key: `0x${"0".repeat(40)}`, epoch: 0n });
+  assert.equal(never.deployed, false);
+  assert.equal(decodeSafeAccountState(deployed()).accountKey, null, "not asked: not known");
+  // Asked for twelve, answered eleven (or the reverse): not this read.
+  assert.throws(() => decodeSafeAccountState(deployed(), true));
+  assert.throws(() => decodeSafeAccountState(withLedger(deployed(), keyAnswer(KEY, 1))));
+});
+
+test("a ledger that does not answer one key and one epoch fails the read (a pin with no code fails closed)", () => {
+  for (const [bad, why] of [
+    [ok(""), "no code at the pin: an empty success"],
+    [{ ok: false, data: "" }, "the call failed"],
+    [ok(aw(KEY)), "one word"],
+    [ok(aw(KEY) + w(1) + w(0)), "three words"],
+    [ok(`ff${aw(KEY).slice(2)}` + w(1)), "junk above the address"],
+    [ok(aw(KEY) + w(1n << 64n)), "an epoch past uint64"],
+  ] as const) {
+    assert.throws(() => decodeSafeAccountState(withLedger(deployed(), bad), true), (e: Error) => !(e instanceof SafeShapeError), why);
+  }
+});
+
+test("the fetch reads the ledger when given one", async () => {
+  let asked = "";
+  const good = async (_u: unknown, init?: RequestInit) => {
+    asked = String(init?.body ?? "");
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: withLedger(deployed(), keyAnswer(KEY, 1)) }), { status: 200 });
+  };
+  const s = await readSafeAccountState("http://rpc", ACCOUNT, KEY_RING_ANCHOR_ADDRESS, good as typeof fetch, undefined, undefined, LEDGER);
+  assert.deepEqual(s.accountKey, { key: KEY, epoch: 1n });
+  assert.ok(asked.toLowerCase().includes("f5b46825"));
+});
+
 test("the fetch: an oversized answer is not a Safe, a failed status is unknown", async () => {
   const big = async () => new Response("x".repeat(20 * 1024), { status: 200 });
   await assert.rejects(readSafeAccountState("http://rpc", ACCOUNT, KEY_RING_ANCHOR_ADDRESS, big as typeof fetch), SafeShapeError);

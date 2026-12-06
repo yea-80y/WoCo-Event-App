@@ -82,8 +82,8 @@ test("undeployed: the first op carries initCode for the key that created the acc
 });
 
 test("every op is planned against ONE read: owners in list order, the nonce, the ring", async () => {
-  const c = chainWith([S3.address, S1.address, S2.address], { ring: ref(5), nonce: 7n });
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const c = chainWith([S3.address, S1.address, S2.address], { ring: ref(5), nonce: 7n, accountKey: "0x00000000000000000000000000000000000000dd", accountKeyEpoch: 1 });
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S1.address], ring: { prev: ref(5), next: ref(6) }, move }));
   assert.equal(p.op.nonce, 7n);
   assert.deepEqual(decodeSafeAccountCall(c.account, p.op.callData, PINS), [
@@ -300,7 +300,7 @@ test("rule 18: a success = false op is final and diagnosed by re-reading - done 
   await assert.rejects(p.send(), /sent once/);
 
   const d = chainWith([S1.address, S2.address], { ring: ref(1) });
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const q = await op(await prepareSafeOp(d.env(), d.account, signer(K1, d), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move }));
   d.sim.ring = ref(7); // the ring moved: StaleRing reverts the whole batch
   await assert.rejects(quiet(() => q.send()), SafeAccountChangedError);
@@ -581,21 +581,21 @@ test("add with a ring, the key already listed: the ring still moves (as a remova
 
 test("the account key rides on the pinned ledger only, in the removal's own op", async () => {
   const c = chainWith([S1.address, S2.address], { ring: ref(1) });
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const r = await (await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move }))).send();
   assert.equal(c.sim.accountKey, move.key);
-  assert.equal(c.sim.accountKeyEpoch, 1);
+  assert.equal(c.sim.accountKeyEpoch, 2, "from zero: the outgoing key recorded, then the new one");
   assert.equal(c.sim.ring, ref(2));
   assert.deepEqual(r.state.owners, [S1.address]);
-  const elsewhere = { ledger: "0x" + "9".repeat(40), key: "0x00000000000000000000000000000000000000ef" };
+  const elsewhere = { ledger: "0x" + "9".repeat(40), key: "0x00000000000000000000000000000000000000ef", outgoing: move.key };
   await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: elsewhere }), SafeOpRefusedError);
   // A rotation with no removal: the key is planned against the account as read, never one of its passkeys.
-  const owner = { ledger: TEST_LEDGER, key: S1.address };
+  const owner = { ledger: TEST_LEDGER, key: S1.address, outgoing: move.key };
   await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: owner }), SafeOpRefusedError);
-  const next = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ef" };
+  const next = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ef", outgoing: move.key };
   await (await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: next }))).send();
   assert.equal(c.sim.accountKey, next.key);
-  assert.equal(c.sim.accountKeyEpoch, 2);
+  assert.equal(c.sim.accountKeyEpoch, 3);
   assert.equal(c.sim.ring, ref(3));
   // Keys already off and no ring: the key is refused, never dropped in silence (Fable 5b4a sign-off 1).
   await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], move: next }), SafeOpRefusedError);
@@ -603,7 +603,7 @@ test("the account key rides on the pinned ledger only, in the removal's own op",
 
 test("a returning account key reverts the whole removal: owners, ring and key as they were", async () => {
   const c = chainWith([S1.address, S2.address], { ring: ref(1), accountKey: "0x00000000000000000000000000000000000000ee", accountKeyEpoch: 2, usedAccountKeys: ["0x00000000000000000000000000000000000000dd", "0x00000000000000000000000000000000000000ee"] });
-  const back = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000dd" };
+  const back = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000dd", outgoing: "0x00000000000000000000000000000000000000ee" };
   const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move: back }));
   await assert.rejects(quiet(() => p.send()), SafeAccountChangedError);
   assert.ok(c.refusals.includes("KeyAlreadyUsed"));
@@ -611,6 +611,87 @@ test("a returning account key reverts the whole removal: owners, ring and key as
   assert.equal(c.sim.ring, ref(1));
   assert.equal(c.sim.accountKey, "0x00000000000000000000000000000000000000ee");
   assert.equal(c.sim.accountKeyEpoch, 2);
+});
+
+// ── 5b4b: the outgoing key recorded first is decided from the plan's OWN read, never by the caller ──
+
+const ZERO = `0x${"0".repeat(40)}`;
+const OUT = "0x00000000000000000000000000000000000000dd";
+const NEW = "0x00000000000000000000000000000000000000ee";
+const FOREIGN = "0x00000000000000000000000000000000000000fa";
+const keyMove = { ledger: TEST_LEDGER, key: NEW, outgoing: OUT };
+
+test("Fable 13: a rotation with the pin set never flips without the key call; key zero sends two, anything else one", async () => {
+  const cases: { read: Partial<Parameters<typeof chainWith>[1]>; keys: string[]; epoch: number }[] = [
+    { read: {}, keys: [OUT, NEW], epoch: 2 },
+    { read: { accountKey: OUT, accountKeyEpoch: 1, usedAccountKeys: [OUT] }, keys: [NEW], epoch: 2 },
+    { read: { accountKey: FOREIGN, accountKeyEpoch: 4, usedAccountKeys: [FOREIGN] }, keys: [NEW], epoch: 5 },
+  ];
+  for (const { read, keys, epoch } of cases) {
+    for (const intent of [
+      { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move: keyMove },
+      { kind: "ring", ring: { prev: ref(1), next: ref(2) }, move: keyMove },
+    ] as const) {
+      const c = chainWith([S1.address, S2.address], { ring: ref(1), ...read, usedAccountKeys: [...(read.usedAccountKeys ?? [])] });
+      const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), intent));
+      const sent = p.calls.filter((x) => x.fn === "setAccountKey").map((x) => (x as { key: string }).key);
+      assert.deepEqual(sent, keys, `${intent.kind}, key ${read.accountKey ?? "zero"}`);
+      assert.equal(p.calls.at(-1)?.fn, "setRing", "the key never travels without the ring, and before it");
+      const r = await p.send();
+      assert.equal(c.sim.accountKey, NEW);
+      assert.equal(c.sim.accountKeyEpoch, epoch);
+      assert.equal(r.accountKeyIssue, undefined, "read back as planned");
+    }
+  }
+});
+
+test("a move planned on a read that did not include the ledger is refused: nothing signed, nothing asked", async () => {
+  const c = chainWith([S1.address, S2.address], { ring: ref(1) });
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (a, f) => ({ ...(await read(a, f)), accountKey: null });
+  await assert.rejects(
+    prepareSafeOp(env, c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move: keyMove }),
+    SafeOpRefusedError,
+  );
+  assert.equal(c.log.length, 0);
+  // Without a move the ledger is not needed.
+  await (await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(1), next: ref(2) } }))).send();
+});
+
+test("Fable 14: the read-back is the new key at the planned epoch; another key or delta is reported, not repaired", async () => {
+  // Someone set the key outside the EntryPoint while the op was in flight: ours still lands, the epoch is off by one.
+  const c = chainWith([S1.address, S2.address], { ring: ref(1), accountKey: OUT, accountKeyEpoch: 1, usedAccountKeys: [OUT] });
+  const env = c.env();
+  const t = env.transport;
+  env.transport = {
+    ...t,
+    send: async (o, s) => {
+      Object.assign(c.sim, { accountKey: FOREIGN, accountKeyEpoch: c.sim.accountKeyEpoch + 1, usedAccountKeys: [...c.sim.usedAccountKeys, FOREIGN] });
+      return t.send(o, s);
+    },
+  } as typeof t;
+  const r = await (await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(1), next: ref(2) }, move: keyMove }))).send();
+  assert.equal(r.state.ring, ref(2), "the op landed and resolves");
+  assert.match(r.accountKeyIssue ?? "", /epoch/);
+  assert.equal(c.log.filter((e) => e.kind === "send").length, 1, "nothing sent to repair it");
+
+  // Changed again after it landed: the key itself is not ours.
+  const d = chainWith([S1.address, S2.address], { ring: ref(1) });
+  const envD = d.env();
+  const read = envD.readState;
+  let reads = 0;
+  envD.readState = async (a, f) => {
+    const s = await read(a, f);
+    return ++reads > 1 && s.accountKey ? { ...s, accountKey: { key: FOREIGN, epoch: s.accountKey.epoch + 1n } } : s;
+  };
+  const r2 = await (await op(await prepareSafeOp(envD, d.account, signer(K1, d), { kind: "ring", ring: { prev: ref(1), next: ref(2) }, move: keyMove }))).send();
+  assert.match(r2.accountKeyIssue ?? "", /key/);
+
+  // No key in the op: nothing to report.
+  const e = chainWith([S1.address, S2.address], { ring: ref(1) });
+  const r3 = await (await op(await prepareSafeOp(e.env(), e.account, signer(K1, e), { kind: "ring", ring: { prev: ref(1), next: ref(2) } }))).send();
+  assert.equal("accountKeyIssue" in r3, false);
 });
 
 test("removing the last passkey is refused in words", async () => {
