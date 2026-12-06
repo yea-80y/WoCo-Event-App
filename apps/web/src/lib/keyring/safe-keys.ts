@@ -5,6 +5,7 @@
  *
  * Lazy, with `account-keys.ts`; the store lends its Safe account through a `SafeCoOwnerHost`.
  */
+import { anchorToRingRef } from "@woco/shared/keyring/anchor";
 import type { SafeBlockTag } from "@woco/shared/safe/account-state";
 import type { SafeRingMove } from "@woco/shared/safe/calls";
 import { prepareSafeOp, readAccount, safeRingMembers, type SafeAccountKeyMove } from "../auth/safe-account.js";
@@ -74,28 +75,50 @@ export const SAFE_FLIP_HOLD_POLL_MS = 4_000;
 
 export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed";
 
-/** What the wait reads: the account's ring at a head and that head's block, and a stored ring's generation. */
+/** What the wait reads: the account's ring at a head and that head's block, and a stored ring's own record. */
 export interface SafeFlipHoldIo {
   /** `floor` as the env's: an RPC whose head is below it is passed over for the next. */
   read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number }>;
-  ringGen(ref: string): Promise<number>;
+  /** A stored ring's generation and the ring it replaced (null: none before it). */
+  ring(ref: string): Promise<{ gen: number; prev: string | null }>;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
 
 const sameRing = (a: string | null, b: string | null) => (a?.toLowerCase() ?? null) === (b?.toLowerCase() ?? null);
 
+/** Rings followed back from a head before the history counts as unread (a loop, or far more than minutes make). */
+const SAFE_FLIP_HOLD_MAX_LINKS = 16;
+
+/**
+ * Is `ring` the flip's new ring, or built on it? Each stored ring names the ring it replaced: a passkey given keys
+ * (same generation) or another removal (the next) after ours leads back to ours. Stops at the old ring and below our
+ * generation: another flip from the same old ring - only one of the two can land - or a later ring on that one never
+ * holds ours, whatever its generation, as the passkey may still be on the account.
+ */
+async function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: string | null; next: string; gen: number }): Promise<boolean> {
+  let r = ring;
+  for (let links = 0; links < SAFE_FLIP_HOLD_MAX_LINKS; links++) {
+    if (r === null || sameRing(r, flip.prev)) return false;
+    if (sameRing(r, flip.next)) return true;
+    const stored = await io.ring(r);
+    if (stored.gen < flip.gen) return false;
+    r = stored.prev;
+  }
+  throw new Error("the account's key ring history is longer than the removal's wait can follow");
+}
+
 /**
  * Does Base's `safe` head hold the removal's flip (audit 1290 I-7; Fable 5b4b-1 sign-off Q7)? A block above it can
  * still be reorged away, and this device cannot step back a generation once it adopts the new keys - so the flip
  * counts only from here. The RING decides (it moves only in that op; the account key is the unlock check's):
- * - "held": the new ring at the safe head - or, past the flip's block, a ring of its generation or later (another
- *   passkey moved on from ours; this device only ever goes forward from there).
- * - "reorged": past the flip's block with an earlier generation, and the head does not have the flip again either.
- *   A head that has it again means the op went into a later block: that block is waited for instead.
+ * - "held": the new ring at the safe head - or, past the flip's block, a ring built on it (another passkey moved on
+ *   from ours; this device only ever goes forward from there).
+ * - "reorged": past the flip's block with a ring not built on ours, and the head has no ring built on ours either.
+ *   A head that has one means the op went into a later block: that block is waited for instead.
  * - "unconfirmed": no answer either way within {@link SAFE_FLIP_HOLD_WAIT_MS}.
- * `block`: where the flip landed; null or 0 (a resume that lost it) = the first head read that shows the flip, and
- * until one does, never "reorged". A failed read is tried again, never an answer.
+ * `block`: where the flip landed; null or 0 (a resume that lost it) = the first head read that shows a ring built on
+ * the flip, and until one does, never "reorged". A failed read (a stored ring too) is tried again, never an answer.
  */
 export async function safeFlipHeld(
   io: SafeFlipHoldIo,
@@ -112,15 +135,14 @@ export async function safeFlipHeld(
     try {
       if (target === null) {
         const head = await io.read("latest", 0);
-        if (sameRing(head.ring, flip.next)) target = head.block;
+        if (await builtOnFlip(io, head.ring, flip)) target = head.block;
       }
       const safe = await io.read("safe", target ?? 0);
       if (sameRing(safe.ring, flip.next)) return "held";
       if (target === null || safe.block < target) continue;
-      const gen = sameRing(safe.ring, flip.prev) ? flip.gen - 1 : safe.ring === null ? 0 : await io.ringGen(safe.ring);
-      if (gen >= flip.gen) return "held";
+      if (await builtOnFlip(io, safe.ring, flip)) return "held";
       const head = await io.read("latest", target);
-      if (!sameRing(head.ring, flip.next)) return "reorged";
+      if (!(await builtOnFlip(io, head.ring, flip))) return "reorged";
       target = Math.max(target, head.block);
     } catch (e) {
       if (!warned) console.warn("[keyring] the removal's safe-head read failed (tried again until the wait ends):", e);
@@ -131,11 +153,12 @@ export async function safeFlipHeld(
 
 /**
  * The live reads for {@link safeFlipHeld}: straight to the env with the tag - not through `readAccount`, whose device
- * floor (the flip's own block) would refuse every safe head below it. Reads only: no signer needed.
+ * floor (the flip's own block) would refuse every safe head below it. Reads only: no signer needed. `fetchRing`: a
+ * stored ring by reference, whose `prev` is the anchor value it replaced.
  */
 export function safeFlipHoldIo(
   h: SafeCoOwnerHost,
-  ringGen: (ref: string) => Promise<number>,
+  fetchRing: (ref: string) => Promise<{ gen: number; prev: string }>,
   clock: Pick<SafeFlipHoldIo, "now" | "sleep"> = { now: () => Date.now(), sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)) },
 ): SafeFlipHoldIo {
   return {
@@ -145,7 +168,10 @@ export function safeFlipHoldIo(
       const s = await (await h.env()).readState(account.toLowerCase(), floor, tag);
       return { ring: s.ring, block: s.block };
     },
-    ringGen,
+    ring: async (ref) => {
+      const r = await fetchRing(ref);
+      return { gen: r.gen, prev: anchorToRingRef(r.prev) };
+    },
     ...clock,
   };
 }

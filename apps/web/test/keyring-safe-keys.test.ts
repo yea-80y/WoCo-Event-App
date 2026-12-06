@@ -26,6 +26,7 @@ import {
 } from "../src/lib/keyring/safe-keys.js";
 import { FakeSafeChain, PINS, TEST_LEDGER } from "./fake-safe-chain.js";
 import { deriveOrganiserKey } from "@woco/shared/crypto/organiser-key";
+import { NO_RING } from "@woco/shared/keyring/anchor";
 import { currentSecretOf } from "../src/lib/auth/account-chain.js";
 import { SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE, safeRotation, type AccountKeysHost, type UnlockedSeed } from "../src/lib/keyring/account-keys.js";
 
@@ -211,8 +212,8 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
   // The outgoing key is the generation being left, derived and zeroed; only its address is kept.
   assert.match(rot, /const derived = deriveOrganiserKey\(currentSecretOf\(u\.seed, u\.chain\)\);\n\s+const outgoing = derived\.address\.toLowerCase\(\);\n\s+derived\.privateKey\.fill\(0\);/);
   // 5b4b-1b: the wait reads through the person's own handle (reads only, so never the quiet one's concern), and a
-  // ring it does not know is judged by its generation from the stored ring.
-  assert.match(rot, /confirmFlip: \(f\) => sk\.safeFlipHeld\(sk\.safeFlipHoldIo\(host, async \(ref\) => \(await fetchKeyRing\(ref\)\)\.gen\), f\),/);
+  // ring it does not know is followed back through the stored rings.
+  assert.match(rot, /confirmFlip: \(f\) => sk\.safeFlipHeld\(sk\.safeFlipHoldIo\(host, fetchKeyRing\), f\),/);
   // A wait that ran out is not "didn't finish": the box says it is still being confirmed, nothing more.
   const run = fn("export async function rotateOnRemovalFor(");
   assert.match(run, /if \(!\(e instanceof RotationRefusedError\)\) await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);/);
@@ -267,7 +268,7 @@ test("the rotation's Safe steps at runtime: the outgoing key is the generation l
 
 type Head = { ring: string | null; block: number };
 /** Base over time: `at(t)` gives each head at `t` ms (an Error = that read fails). Sleeping moves the clock. */
-function holdIo(at: (t: number) => { safe: Head | Error; latest: Head | Error }, gens: Record<string, number> = {}) {
+function holdIo(at: (t: number) => { safe: Head | Error; latest: Head | Error }, rings: Record<string, { gen: number; prev: string | null }> = {}) {
   let t = 0;
   const reads: string[] = [];
   const io: SafeFlipHoldIo = {
@@ -277,9 +278,10 @@ function holdIo(at: (t: number) => { safe: Head | Error; latest: Head | Error },
       if (h instanceof Error) throw h;
       return h;
     },
-    ringGen: async (r) => {
-      if (!(r in gens)) throw new Error(`ring ${r} unreadable`);
-      return gens[r]!;
+    ring: async (r) => {
+      reads.push(`ring ${Number.parseInt(r, 16)}`);
+      if (!(r in rings)) throw new Error(`ring ${r} unreadable`);
+      return rings[r]!;
     },
     now: () => t,
     sleep: async (ms) => {
@@ -337,20 +339,54 @@ test("5b4b-1b: re-included later (the head has the flip again): the block moves 
   assert.ok(gone.elapsed() >= 20_000, "not at the first look");
 });
 
-test("5b4b-1b: another ring at the safe head past the block - its generation decides: ours or later is held, earlier is reorged", async () => {
-  const LATER = ref(3);
-  const SIBLING = ref(4);
-  // Another passkey gave keys (same generation) or removed again (later) after our flip, inside the wait.
-  for (const gen of [2, 3]) {
-    const b = holdIo(() => ({ safe: head(LATER, 1_100), latest: new Error("not asked") }), { [LATER]: gen });
-    assert.equal(await safeFlipHeld(b.io, FLIP), "held", `generation ${gen}`);
+test("5b4b-1b: another ring at the safe head past the block - held only when it was built on ours, followed back ring by ring", async () => {
+  const RESEAL = ref(3); // a passkey given keys after our flip: our generation, built on ours
+  const LATER = ref(4); // another removal after ours
+  const LATER2 = ref(5);
+  const RIVAL = ref(6); // another flip from the same old ring: only one of the two can land
+  const ON_RIVAL = ref(7);
+  const OLD_RESEAL = ref(8); // the old ring given to a passkey again: below our generation
+  const rings = {
+    [RESEAL]: { gen: 2, prev: NEXT },
+    [LATER]: { gen: 3, prev: RESEAL },
+    [LATER2]: { gen: 4, prev: LATER },
+    [RIVAL]: { gen: 2, prev: PREV },
+    [ON_RIVAL]: { gen: 3, prev: RIVAL },
+    [OLD_RESEAL]: { gen: 1, prev: PREV },
+  };
+  for (const r of [RESEAL, LATER, LATER2]) {
+    const b = holdIo(() => ({ safe: head(r, 1_100), latest: new Error("not asked") }), rings);
+    assert.equal(await safeFlipHeld(b.io, FLIP), "held", `ring ${Number.parseInt(r, 16)}`);
   }
-  // A ring of the old generation in its place: ours is not in the safe chain.
-  const b = holdIo(() => ({ safe: head(SIBLING, 1_100), latest: head(SIBLING, 1_200) }), { [SIBLING]: 1 });
-  assert.equal(await safeFlipHeld(b.io, FLIP), "reorged");
+  // Never by generation alone: a rival at ours, or a later ring on the rival, does not hold our flip - the passkey may
+  // still be on the account. Walked back to the old ring (never fetched) and stopped there.
+  for (const r of [RIVAL, ON_RIVAL, OLD_RESEAL]) {
+    const b = holdIo(() => ({ safe: head(r, 1_100), latest: head(r, 1_200) }), rings);
+    assert.equal(await safeFlipHeld(b.io, FLIP), "reorged", `ring ${Number.parseInt(r, 16)}`);
+    assert.ok(!b.reads.includes("ring 1"), "the old ring is a stop, not a fetch");
+  }
+  // A first ring (none before): a rival whose stored prev is "no ring" ends the walk too.
+  const first = holdIo(() => ({ safe: head(RIVAL, 1_100), latest: head(RIVAL, 1_200) }), { [RIVAL]: { gen: 1, prev: null } });
+  assert.equal(await safeFlipHeld(first.io, { ...FLIP, prev: null, gen: 1 }), "reorged");
   // A ring that cannot be fetched decides nothing: tried again, then the cap.
   const u = holdIo(() => ({ safe: head(LATER, 1_100), latest: head(LATER, 1_200) }));
   assert.equal(await safeFlipHeld(u.io, FLIP), "unconfirmed");
+  // Nor does a history too long to follow (or one that loops): never a guess either way.
+  const loop = holdIo(() => ({ safe: head(LATER, 1_100), latest: head(LATER, 1_200) }), { [LATER]: { gen: 3, prev: LATER } });
+  assert.equal(await safeFlipHeld(loop.io, FLIP), "unconfirmed");
+});
+
+test("5b4b-1b: the head is judged the same way - a later ring built on ours there is our flip landed again, not a reorg", async () => {
+  const LATER = ref(4);
+  const rings = { [LATER]: { gen: 3, prev: NEXT } };
+  // The flip's block dropped, the op landed again later and another removal went on top of it: wait for that block.
+  const b = holdIo((t) => ({ safe: t < 20_000 ? head(PREV, 1_005) : head(LATER, 1_300), latest: head(LATER, 1_250) }), rings);
+  assert.equal(await safeFlipHeld(b.io, FLIP), "held");
+  assert.ok(b.reads.includes("safe@1250"), b.reads.join(" "));
+  // A resume that lost its block takes the head's block once the head shows a ring built on ours.
+  const lost = holdIo(() => ({ safe: head(PREV, 1_260), latest: head(LATER, 1_250) }), rings);
+  assert.equal(await safeFlipHeld(lost.io, { ...FLIP, block: null }), "unconfirmed");
+  assert.deepEqual(lost.reads.slice(0, 3), ["latest@0", "ring 4", "safe@1250"]);
 });
 
 test("5b4b-1b: no safe head at the block within the cap (about 5 minutes): unconfirmed - never held, never reorged", async () => {
@@ -399,17 +435,25 @@ test("5b4b-1b: the live reads go straight to the env with the tag and floor - a 
     asked.push([a, floor, tag]);
     return read(a, floor, tag);
   };
-  const gens: string[] = [];
-  const io = safeFlipHoldIo(host(c, env), async (r) => (gens.push(r), 7));
+  const fetched: string[] = [];
+  const stored: Record<string, { gen: number; prev: string }> = { [ref(5)]: { gen: 7, prev: `0x${ref(4)}` }, [ref(4)]: { gen: 1, prev: NO_RING } };
+  const io = safeFlipHoldIo(host(c, env), async (r) => (fetched.push(r), stored[r]!));
   assert.deepEqual(await io.read("safe", 1_000), { ring: ref(2), block: c.sim.block });
   assert.deepEqual(asked, [[c.account, 1_000, "safe"]]);
-  assert.equal(await io.ringGen(ref(5)), 7);
-  assert.deepEqual(gens, [ref(5)]);
+  // The stored ring's prev is an anchor value: as a reference, and "no ring" as none.
+  assert.deepEqual(await io.ring(ref(5)), { gen: 7, prev: ref(4) });
+  assert.deepEqual(await io.ring(ref(4)), { gen: 1, prev: null });
+  assert.deepEqual(fetched, [ref(5), ref(4)]);
   assert.equal(typeof io.now(), "number");
+  // The account as the env keys it (lowercase), whatever case the host gives.
+  const mixed = safeFlipHoldIo({ ...host(c, env), account: () => `0x${c.account.slice(2).toUpperCase()}` }, async () => assert.fail("no ring"));
+  asked.length = 0;
+  await mixed.read("latest", 0);
+  assert.deepEqual(asked, [[c.account, 0, "latest"]]);
   // The account read is the host's account; locked (no signer) still reads - nothing is signed here.
-  const locked = safeFlipHoldIo({ ...host(c, env), signer: () => null }, async () => 0);
+  const locked = safeFlipHoldIo({ ...host(c, env), signer: () => null }, async () => assert.fail("no ring"));
   assert.equal((await locked.read("latest", 0)).ring, ref(2));
-  const gone = safeFlipHoldIo({ ...host(c, env), account: () => null }, async () => 0);
+  const gone = safeFlipHoldIo({ ...host(c, env), account: () => null }, async () => assert.fail("no ring"));
   await assert.rejects(gone.read("safe", 0), /locked/);
 });
 

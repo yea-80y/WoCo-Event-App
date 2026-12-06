@@ -751,7 +751,7 @@ export async function safeRotation(
       if (r.accountKeyIssue) h.setNotice("attention");
       return { confirmed: true, block: r.block };
     },
-    confirmFlip: (f) => sk.safeFlipHeld(sk.safeFlipHoldIo(host, async (ref) => (await fetchKeyRing(ref)).gen), f),
+    confirmFlip: (f) => sk.safeFlipHeld(sk.safeFlipHoldIo(host, fetchKeyRing), f),
     moveOrganiserKey: async () => {
       throw new Error("safe rotation: every event follows the account key - nothing moves alone");
     },
