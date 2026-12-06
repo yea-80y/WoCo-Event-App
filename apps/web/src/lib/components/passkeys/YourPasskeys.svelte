@@ -172,6 +172,12 @@
           : e instanceof Error
             ? e.message
             : "Couldn't remove it - try again.";
+      // Off the account, still being confirmed (5b4b-1b): the list shows it gone, the words stay below it.
+      if (e instanceof Error && e.name === "FlipUnconfirmedError") {
+        confirming = null;
+        loaded = false;
+        if (auth.isConnected) await load();
+      }
     } finally {
       removing = null;
     }

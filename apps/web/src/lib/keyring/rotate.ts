@@ -122,7 +122,7 @@ export interface RotationSteps {
     gen: number;
     block: number | null;
     going: readonly string[];
-  }): Promise<"held" | "reorged" | "unconfirmed">;
+  }): Promise<"held" | "reorged" | "unconfirmed" | "still-listed">;
   adopt(chain: AccountChain): Promise<void>;
   /** `ring`: the new ring the flip put on the anchor; `flipBlock`: where it landed, 0 when not known. */
   after: Record<AfterStep, (keys: NewKeys, ctx: { going: string[]; ring: string; flipBlock: number }) => Promise<void>>;
@@ -140,7 +140,10 @@ export class RotationRefusedError extends Error {
 const NOT_LANDED_MESSAGE = "Your account's new keys didn't land - nothing else was changed. Try again.";
 
 export const FLIP_UNCONFIRMED_MESSAGE =
-  "Your passkey is off the account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
+  "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
+
+/** The safe head has the new keys but the passkey is still an owner: only another removal takes it off (5b4b-1b). */
+export const STILL_LISTED_MESSAGE = "That passkey is still on your account - it wasn't removed. Remove it from another passkey.";
 
 /**
  * The flip landed but no safe head showed it in time (5b4b-1b). Not "didn't finish": the passkey is off at the head,
@@ -157,7 +160,8 @@ export class FlipUnconfirmedError extends Error {
  * Under Safe, the flip counts only once Base's `safe` head holds it (audit 1290 I-7). This device never steps back a
  * generation once it adopts the new keys, so the wait comes before "flipped" and the adopt. Reorged out: the block is
  * dropped and the removal stays "copying" with its secret - nothing else changed, so "Finish removing" plans the flip
- * again. Unconfirmed: everything is kept for the next open.
+ * again. Unconfirmed: everything is kept for the next open. Still listed: left as it was - the box's "didn't finish"
+ * is then true, and only another passkey can take it off.
  */
 async function heldAtSafe(s: RotationSteps, p: PendingRotation): Promise<void> {
   if (!s.confirmFlip) return;
@@ -165,6 +169,7 @@ async function heldAtSafe(s: RotationSteps, p: PendingRotation): Promise<void> {
   const verdict = await s.confirmFlip({ prev: p.prevRing, next: p.nextRing!, gen: p.gen, block: p.flipBlock ?? null, going: p.going });
   if (verdict === "held") return;
   if (verdict === "unconfirmed") throw new FlipUnconfirmedError();
+  if (verdict === "still-listed") throw new Error(STILL_LISTED_MESSAGE);
   const { flipBlock: _gone, ...unlanded } = p;
   await s.savePending(unlanded);
   throw new Error(NOT_LANDED_MESSAGE);

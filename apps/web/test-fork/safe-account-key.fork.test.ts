@@ -249,13 +249,13 @@ t("5b4b-1b: a flip counts once the safe head holds it - held; reorged and re-inc
   assert.ok((await safeHead()) >= three.block, "judged only once the safe head was past the flip");
 
   // 4. An owner again can anchor our new ring itself (its reference was public at the head) and stay: the ring says
-  //    "removed", the owner list at the same safe block does not - never held.
+  //    "removed", the owner list at the same safe block does not - "still-listed", never held.
   await f.execTx(a, k2, FORK_PINS.keyRing, encodeFunctionData({ abi: parseAbi(["function setRing(bytes32 prev, bytes32 next)"]), functionName: "setRing", args: [`0x${r2}`, `0x${r3}`] }));
   const anchored = await env.readState(a);
   assert.equal(anchored.ring, r3);
   assert.ok(anchored.owners.includes(addr(k2)));
   const at = (await head()) + 1;
-  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: at, going: [addr(k2)] }), "unconfirmed");
+  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: at, going: [addr(k2)] }), "still-listed");
   const s4 = await env.readState(a, 0, "safe");
   assert.ok(s4.block >= at && s4.ring === r3 && s4.owners.includes(addr(k2)), "the safe head had both, and it was read");
 });

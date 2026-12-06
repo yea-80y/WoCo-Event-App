@@ -13,6 +13,7 @@ import {
   rotateOnRemoval,
   AFTER_STEPS,
   FLIP_UNCONFIRMED_MESSAGE,
+  STILL_LISTED_MESSAGE,
   FlipUnconfirmedError,
   RotationRefusedError,
   type PendingRotation,
@@ -370,7 +371,7 @@ test("5b4b-1b: reorged out - nothing adopted or done, the block dropped, the sam
 test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEPT, nothing adopted; the next open waits again", async () => {
   const { h } = safeHarness(["unconfirmed"]);
   await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => e instanceof FlipUnconfirmedError && e.message === FLIP_UNCONFIRMED_MESSAGE);
-  assert.equal(FLIP_UNCONFIRMED_MESSAGE, "Your passkey is off the account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.");
+  assert.equal(FLIP_UNCONFIRMED_MESSAGE, "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.");
   assert.ok(!h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")));
   assert.equal(h.pending?.phase, "copying");
   assert.equal(h.pending?.flipBlock, 4_321);
@@ -383,6 +384,19 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
   assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
   const at = (c: string) => next.h.calls.indexOf(c);
   assert.ok(at("hold:4321") < at("save:flipped+ring@4321") && at("save:flipped+ring@4321") < at(`adopt:gen1:${S1}`), JSON.stringify(next.h.calls));
+});
+
+test("5b4b-1b: our ring at the safe head with the passkey still on the account - said at once, nothing adopted, the removal left as it was", async () => {
+  // Fable 5b4b-1b sign-off Q3: waiting cannot change it (only another removal can), and "off the account" would be false.
+  const { h } = safeHarness(["still-listed"]);
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => !(e instanceof FlipUnconfirmedError) && e.message === STILL_LISTED_MESSAGE);
+  assert.equal(STILL_LISTED_MESSAGE, "That passkey is still on your account - it wasn't removed. Remove it from another passkey.");
+  assert.ok(!h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h.calls));
+  assert.equal(h.pending?.phase, "copying");
+  assert.equal(h.pending?.flipBlock, 4_321, "kept as it was");
+  assert.equal(h.pending?.nextRing, NEXT_RING);
+  const saves = h.calls.filter((c) => c.startsWith("save:"));
+  assert.equal(saves.at(-1), "save:copying+ring@4321", "nothing saved after the wait");
 });
 
 test("5b4b-1b: a landed flip found at the next open is waited for too - the stored block or none; reorged there keeps it 'copying'", async () => {

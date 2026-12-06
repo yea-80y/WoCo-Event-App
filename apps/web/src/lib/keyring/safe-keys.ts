@@ -73,7 +73,7 @@ export async function safeFlip(
 export const SAFE_FLIP_HOLD_WAIT_MS = 5 * 60_000;
 export const SAFE_FLIP_HOLD_POLL_MS = 4_000;
 
-export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed";
+export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed" | "still-listed";
 
 /** What the wait reads: the account's ring and owners at a head and that head's block, and a stored ring's record. */
 export interface SafeFlipHoldIo {
@@ -119,8 +119,11 @@ async function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev
  *   from ours; this device only ever goes forward from there) - AND no going passkey on the account there. The flip
  *   takes both at once, so the list never changes an honest verdict; but a dropped flip makes the passkey an owner
  *   again, and an owner can anchor any ring - ours, or one whose stored record names ours as its prev.
+ * - "still-listed": that ring with a going passkey still on the list. Said at once: waiting cannot change it, only
+ *   another removal can (Fable 5b4b-1b sign-off Q3).
  * - "reorged": past the flip's block with a ring not built on ours, and the head has no ring built on ours either.
- *   A head that has one means the op went into a later block: that block is waited for instead.
+ *   A head that has one means the op went into a later block: that block is waited for instead. A head read below
+ *   the block (every RPC behind: the env gives its best) is no answer.
  * - "unconfirmed": no answer either way within {@link SAFE_FLIP_HOLD_WAIT_MS}.
  * `block`: where the flip landed; null or 0 (a resume that lost it) = the first head read that shows a ring built on
  * the flip, and until one does, never "reorged". A failed read (a stored ring too) is tried again, never an answer.
@@ -143,11 +146,12 @@ export async function safeFlipHeld(
         if (await builtOnFlip(io, head.ring, flip)) target = head.block;
       }
       const safe = await io.read("safe", target ?? 0);
-      const off = noneListed(safe.owners, flip.going);
-      if (off && sameRing(safe.ring, flip.next)) return "held";
+      const held = () => (noneListed(safe.owners, flip.going) ? "held" : "still-listed");
+      if (sameRing(safe.ring, flip.next)) return held();
       if (target === null || safe.block < target) continue;
-      if (off && (await builtOnFlip(io, safe.ring, flip))) return "held";
+      if (await builtOnFlip(io, safe.ring, flip)) return held();
       const head = await io.read("latest", target);
+      if (head.block < target) continue;
       if (!(await builtOnFlip(io, head.ring, flip))) return "reorged";
       target = Math.max(target, head.block);
     } catch (e) {

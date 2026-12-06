@@ -43,6 +43,15 @@ test("5b4b-1b: a removal still being confirmed (no safe head in time) never says
   assert.match(box, /onclick=\{finish\}/, "finishing now is still offered");
 });
 
+test("5b4b-1b: Your passkeys reloads after a removal still being confirmed - the removed row never stays beside the words", () => {
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  const rm = screen.slice(screen.indexOf("async function remove("), screen.indexOf("</script>"));
+  // The words sit below the list (not in the row), so they outlive the reload.
+  assert.match(rm, /if \(e instanceof Error && e\.name === "FlipUnconfirmedError"\) \{\s*confirming = null;\s*loaded = false;\s*if \(auth\.isConnected\) await load\(\);\s*\}/);
+  assert.ok(rm.indexOf("removeError =") < rm.indexOf('e.name === "FlipUnconfirmedError"'), "the words are set before the reload");
+  assert.match(screen, /<\/ul>\s*\{#if removeError\}<p class="err" role="alert">\{removeError\}<\/p>\{\/if\}/);
+});
+
 test("an unfinished removal is finished on the person's press; the confirm names what moves", () => {
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   assert.match(status, /onclick=\{finish\}[^>]*>\{finishing \? "Finishing…" : "Finish removing"\}/);
