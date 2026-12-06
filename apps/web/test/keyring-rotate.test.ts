@@ -338,7 +338,11 @@ function safeHarness(verdicts: Awaited<ReturnType<Hold>>[], block = 4_321, over:
 test("5b4b-1b: the flip is saved 'copying' with its block, THEN waited for; only once held is it 'flipped' and adopted", async () => {
   const { h, asked, seenPending } = safeHarness(["held"]);
   await rotateOnRemoval(h.steps, [R.address]);
-  const at = (c: string) => h.calls.indexOf(c);
+  const at = (c: string) => {
+    const i = h.calls.indexOf(c);
+    assert.ok(i >= 0, `${c} happened: ${JSON.stringify(h.calls)}`);
+    return i;
+  };
   const flip = h.calls.findIndex((c) => c.startsWith("flip:"));
   assert.ok(flip >= 0);
   assert.deepEqual(h.calls.slice(flip + 1, flip + 5), ["save:copying+ring@4321", "hold:4321", "save:flipped+ring@4321", `adopt:gen1:${S1}`]);
@@ -382,7 +386,11 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
   next.h.setAnchor(NEXT_RING);
   await rotateOnRemoval(next.h.steps, [], { resume: true });
   assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
-  const at = (c: string) => next.h.calls.indexOf(c);
+  const at = (c: string) => {
+    const i = next.h.calls.indexOf(c);
+    assert.ok(i >= 0, `${c} happened: ${JSON.stringify(next.h.calls)}`);
+    return i;
+  };
   assert.ok(at("hold:4321") < at("save:flipped+ring@4321") && at("save:flipped+ring@4321") < at(`adopt:gen1:${S1}`), JSON.stringify(next.h.calls));
 });
 

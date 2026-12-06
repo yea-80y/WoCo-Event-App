@@ -48,7 +48,8 @@ test("5b4b-1b: Your passkeys reloads after a removal still being confirmed - the
   const rm = screen.slice(screen.indexOf("async function remove("), screen.indexOf("</script>"));
   // The words sit below the list (not in the row), so they outlive the reload.
   assert.match(rm, /if \(e instanceof Error && e\.name === "FlipUnconfirmedError"\) \{\s*confirming = null;\s*loaded = false;\s*if \(auth\.isConnected\) await load\(\);\s*\}/);
-  assert.ok(rm.indexOf("removeError =") < rm.indexOf('e.name === "FlipUnconfirmedError"'), "the words are set before the reload");
+  const words = rm.indexOf("removeError =");
+  assert.ok(words >= 0 && words < rm.indexOf('e.name === "FlipUnconfirmedError"'), "the words are set before the reload");
   assert.match(screen, /<\/ul>\s*\{#if removeError\}<p class="err" role="alert">\{removeError\}<\/p>\{\/if\}/);
 });
 
