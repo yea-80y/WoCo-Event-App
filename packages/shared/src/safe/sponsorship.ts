@@ -210,9 +210,10 @@ export function splitSafeOpSignature(signature: unknown): { validAfter: number; 
 /**
  * - `upgrade`: the email-to-passkey swap. The one thing a LOCKED account is paid for, and only
  *   from its creator key (the server checks that against its read).
- * - `protective`: removals, alone or with their ring move. Never paid for a locked account (owner
- *   12-02), but for an unlocked one they have their own budget and their own lane, so a flood of
- *   other ops (a thief's ring moves) cannot hold a revoke up.
+ * - `protective`: removals, alone or with their rotation (ring move, and the fixed-size organiser
+ *   key the rotation carries, ledger v3). Never paid for a locked account (owner 12-02), but for an
+ *   unlocked one they have their own budget and their own lane, so a flood of other ops (a thief's
+ *   ring moves) cannot hold a revoke up. A rotation with no removal stays standard.
  * - `standard`: everything else.
  */
 export type SafeOpClass = "upgrade" | "protective" | "standard";
@@ -221,7 +222,7 @@ const LETTER: Record<SafeAccountCall["fn"], string> = {
   addOwner: "A",
   swapOwner: "S",
   removeOwner: "D",
-  setOrganiserKey: "O",
+  setAccountKey: "O",
   setRing: "R",
 };
 
@@ -233,6 +234,6 @@ export function safeOpSequence(calls: readonly SafeAccountCall[]): string {
 export function safeOpClass(calls: readonly SafeAccountCall[]): SafeOpClass {
   const seq = safeOpSequence(calls);
   if (seq === "S") return "upgrade";
-  if (/^D+R?$/.test(seq)) return "protective";
+  if (/^D+(?:O{0,2}R)?$/.test(seq)) return "protective";
   return "standard";
 }

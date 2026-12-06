@@ -260,13 +260,16 @@ const A: SafeAccountCall = { fn: "addOwner", owner: "0x1111111111111111111111111
 const S: SafeAccountCall = { fn: "swapOwner", prev: "0x0000000000000000000000000000000000000001", oldOwner: "0x2222222222222222222222222222222222222222", newOwner: "0x3333333333333333333333333333333333333333" };
 const D: SafeAccountCall = { fn: "removeOwner", prev: "0x0000000000000000000000000000000000000001", owner: "0x2222222222222222222222222222222222222222" };
 const R: SafeAccountCall = { fn: "setRing", prev: `0x${"0".repeat(64)}`, next: `0x${"1".repeat(64)}` };
-const O: SafeAccountCall = { fn: "setOrganiserKey", eventIds: [`0x${"2".repeat(64)}`], key: "0x4444444444444444444444444444444444444444" };
+const O: SafeAccountCall = { fn: "setAccountKey", key: "0x4444444444444444444444444444444444444444" };
 
-test("classes: S is the upgrade; removals (with a ring move) are protective; the rest standard", () => {
+test("classes: S is the upgrade; removals (with their rotation: key + ring) are protective; the rest standard", () => {
   assert.equal(safeOpSequence([D, D, O, R]), "DDOR");
   assert.equal(safeOpClass([S]), "upgrade");
-  for (const calls of [[D], [D, D], [D, R], [D, D, D, R]]) assert.equal(safeOpClass(calls), "protective", safeOpSequence(calls));
-  for (const calls of [[A], [A, R], [R], [O, R], [O], [D, O, R], [S, R], [D, A]]) {
+  for (const calls of [[D], [D, D], [D, R], [D, D, D, R], [D, O, R], [D, O, O, R], [D, D, O, O, R]]) {
+    assert.equal(safeOpClass(calls), "protective", safeOpSequence(calls));
+  }
+  // A rotation with no removal, and anything with an add, stays in the general lane.
+  for (const calls of [[A], [A, R], [R], [O, R], [O, O, R], [O], [D, O], [D, O, O, O, R], [S, R], [D, A]]) {
     assert.equal(safeOpClass(calls), "standard", safeOpSequence(calls));
   }
 });
