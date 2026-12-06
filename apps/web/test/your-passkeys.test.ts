@@ -92,6 +92,37 @@ test("an added passkey finds the owner through its own live grant", async () => 
   assert.equal(ownerFromOwnGrant([await record(owner, me, {}, 1)], me), null, "a removed grant names no owner");
 });
 
+test("5b4b: a passkey still listed whose record went is a removal that did not finish - shown, flagged; one added again is not", async () => {
+  const { buildPasskeyRows } = await import("../src/lib/auth/your-passkeys-data.ts");
+  const me = owner.address.toLowerCase();
+  const half = Wallet.createRandom().address.toLowerCase();
+  const added = Wallet.createRandom().address.toLowerCase();
+  const back = Wallet.createRandom().address.toLowerCase();
+  const gone = Wallet.createRandom().address.toLowerCase();
+  const keys = [me, half, added, back];
+  const records = verifyDeviceGrantList(
+    [
+      await record(owner, half, {}, 1790900000000),
+      await record(owner, added),
+      await record(owner, back, {}, 1790900000000),
+      await record(owner, back, { issuedAt: 1790900001, nonce: "0x" + "cd".repeat(32) }),
+      await record(owner, gone, {}, 1790900000000),
+    ],
+    { parent: PARENT, signers: keys },
+  );
+  const out = buildPasskeyRows({ keys, coOwned: true, records, meta: {}, pinned: undefined, self: me, canAdd: true });
+  const by = new Map(out.rows.map((r) => [r.key, r]));
+  assert.equal(by.get(half)?.removalUnfinished, true);
+  assert.equal(by.get(half)?.linkedBefore, false);
+  assert.equal(by.get(added)?.removalUnfinished, false);
+  assert.equal(by.get(back)?.removalUnfinished, false, "added again since: its live record counts");
+  assert.equal(by.get(back)?.addedAt, 1790900001 * 1000);
+  assert.equal(by.get(me)?.removalUnfinished, false, "the first passkey has no record at all");
+  assert.equal(by.has(gone), false, "off the list with its record gone: a finished removal, not shown");
+  assert.equal(out.rows[0]?.key, me, "the passkey in use first");
+  assert.deepEqual({ coOwned: out.coOwned, canAdd: out.canAdd }, { coOwned: true, canAdd: true });
+});
+
 test("labels stay on this device, per account", async () => {
   data.clear();
   await writePasskeyMeta(PARENT, "0x" + "cd".repeat(32), { provider: "samsung-pass", addedAt: 1, credentialId: "AQID" });
@@ -140,7 +171,9 @@ test("removing: a legacy device only itself, a co-owner any - confirmed fresh, o
   // #186: another passkey leaves through the removal's rotation - off the list in the flip,
   // its device record only after it (rotate.ts runs the after steps past the flip).
   const rot = read("../src/lib/keyring/rotate.ts");
-  assert.ok(rot.indexOf("await s.flip(pending.going") < rot.indexOf("await s.after[step](keys, { going: p.going, ring: p.nextRing! });"), "off the list first");
+  // 5b4b: the after steps get the flip's block too (rule 14 waits for the server to read at or past it).
+  const after = rot.indexOf("await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0 });");
+  assert.ok(after > 0 && rot.indexOf("await s.flip(pending.going") < after, "off the list first");
   assert.ok(read("../src/lib/keyring/rotate.ts").includes('"records"'));
   const keys = read("../src/lib/keyring/account-keys.ts");
   assert.match(keys, /removeRecord: \(key\) => h\.removeRecordAfterList\(u\.parent, key\),/);

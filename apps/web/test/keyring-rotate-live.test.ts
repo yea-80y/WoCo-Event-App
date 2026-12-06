@@ -62,9 +62,32 @@ test("the events' key move: found from the chain, never the platform index; neve
   assert.match(LIVE, /due\.ids\.slice\(0, ORGANISER_KEY_IDS_WITH_FLIP\)/);
 });
 
+test("5b4b-1 under Safe: the account key rides the flip, the organiser step finds nothing, and the server reads the removal first", () => {
+  const LIVE = readFileSync(new URL("../src/lib/keyring/rotate-live.ts", import.meta.url), "utf8");
+  const between = (a: string, b: string) => LIVE.slice(LIVE.indexOf(a), LIVE.indexOf(b, LIVE.indexOf(a)));
+  // Fable Q3 a: no event scan on Base - the account key, from the host (null only with no ledger pinned).
+  const move = between("organiserKeyMove: async (keys) => {", "flip: (going, ring, move)");
+  assert.ok(move.indexOf("if (safe) return safe.accountKeyMove(keys.organiserKey);") < move.indexOf("organiserKeyDue("), "before any scan");
+  // ...so the organiser step has nothing to move, and never reaches the Kernel-era scan (gate G4).
+  const org = between("organiser: async (keys: NewKeys) => {", "organiserKeyDue(");
+  assert.match(org, /if \(safe\) return;/);
+  // Rule 14: the server step and the records step both wait for the server's read of the removal, at the flip's block.
+  assert.match(between("server: async (_keys: NewKeys, ctx", "sites: async"), /\{\n\s+await safeServerSaw\(ctx\.flipBlock, ctx\.going\);/);
+  const records = between("records: async (_keys: NewKeys, { going, flipBlock }) => {", "organiser: async");
+  assert.ok(records.indexOf("await safeServerSaw(flipBlock, going);") < records.indexOf("await h.removeRecord(key)"), "seen before any record goes");
+  // One answer per run, a failure included, and "not seen" is a failure (retried at the next open), never a pass.
+  const saw = between("function safeServerSaw(", "\n  return {");
+  assert.match(saw, /if \(!safe\) return Promise\.resolve\(\);/);
+  assert.match(saw, /return \(serverSaw \?\?= safe\.serverSaw\(minBlock, going\)\.then\(\(saw\) => \{\n\s+if \(!saw\) throw new Error\(/);
+  // The readers follow the stack: never a Kernel reader under Safe.
+  assert.match(LIVE, /readAnchor: safe \? \(\) => safe\.readAnchor\(\) : async \(\) =>/);
+  assert.match(LIVE, /readCoOwners: safe\n\s+\? \(\) => safe\.readCoOwners\(\)/);
+});
+
 test("events left on an old key are moved from ANY passkey at its unlock, once per ring, never on a partial read", () => {
   const KEYS = readFileSync(new URL("../src/lib/keyring/account-keys.ts", import.meta.url), "utf8");
-  assert.match(KEYS, /void removalLeftHere\(h, seedAddr\)\.then\(\(\) => organiserKeysLeftBehind\(h, seedAddr\)\)/);
+  // On the Kernel. Under Safe (5b4b-1) the account key replaced the catch-up: the unlock only reads it.
+  assert.match(KEYS, /void removalLeftHere\(h, seedAddr\)\.then\(\(\) => \(h\.safe\(\) \? accountKeyAtUnlock\(h\) : organiserKeysLeftBehind\(h, seedAddr\)\)\)/);
   const start = KEYS.indexOf("async function moveKeysLeftBehind(");
   const fn = KEYS.slice(start, KEYS.indexOf("\n}\n", start));
   assert.match(fn, /\(u\.chain\?\.gen \?\? 0\) < 1\) return/, "generation 0 never moved");

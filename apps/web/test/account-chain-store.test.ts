@@ -94,7 +94,7 @@ test("a device behind catches up only with the passkey, and enrols itself only o
   assert.match(kbody("async function enrolSelf("), /if \(!h\.isPasskey\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
   // A link's sign-in starts it twice at once: one ring, one sponsored op.
   assert.match(kbody("export function enrolSelfInKeyRing"), /return \(enrolling \?\?= enrolSelf\(h\)\.finally\(\(\) => \(enrolling = null\)\)\);/);
-  assert.match(kbody("export async function rotateOnRemovalFor"), /^[^\n]*\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/);
+  assert.match(kbody("export async function rotateOnRemovalFor"), /\): Promise<RotationResult> \{\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/);
   // The confirm's own unlock may start an enrolment from the same anchor: it lands first,
   // and the removal then reads the chain it left (Fable sign-off, PR #881).
   const rot = kbody("export async function rotateOnRemovalFor");
@@ -143,7 +143,15 @@ test("adding or linking: the ring includes this device, is built from the CONFIR
   assert.match(r, /const selfMember = inRing\.has\(self\) \? \[\] : \[await members\.memberOf\(/);
   // A first link: the linked device's member is not here, but this device still goes in -
   // else the newcomer's own enrolment makes a ring without it.
-  assert.match(r, /if \(add\.length === 0 && root !== "weighted" && !opts\.coOwnerAdded\) return null;/);
+  assert.match(r, /if \(add\.length === 0 && !coOwned && !opts\.coOwnerAdded\) return null;/);
+  // 5b4b-1: "co-owned" by stack - on the Kernel exactly the weighted root, as before; under Safe a ring already,
+  // or more than one owner. The list is read through the host's Safe handle, never a Kernel reader.
+  const listed = kbody("async function listedOnChain(");
+  assert.match(listed, /return \{ listed, coOwned: root === "weighted" \};/);
+  assert.match(listed, /return \{ listed, coOwned: hasRing \|\| listed\.length > 1 \};/);
+  const safeAt = listed.indexOf("if (safe) {");
+  assert.ok(safeAt > 0 && safeAt < listed.indexOf('await import("../auth/kernel-account.js")'), "Safe first");
+  assert.match(r, /const onChain = await listedOnChain\(h, u\.parent, self, current !== null\);\n\s+if \(onChain === "error"\) throw new Error\(keysVerdictMessage\("unknown"\)\);/);
 });
 
 test("a linked device stores the handed-over secrets BEFORE it signs in, then adds itself", () => {
@@ -156,10 +164,18 @@ test("a linked device stores the handed-over secrets BEFORE it signs in, then ad
 
 test("an unfinished removal: past the flip it finishes by itself, before it the person decides", () => {
   const load = kbody("export async function loadAccountChain");
-  // ...and only on a stack with owner changes (5b3 C9: under Safe they arrive in 5b4).
-  assert.match(load, /if \(verdict === "ok"\) \{[\s\S]*if \(keys && h\.ownerChanges\(\)\) \{[\s\S]*void removalLeftHere\(h, seedAddr\)\.then\(\(\) => organiserKeysLeftBehind\(h, seedAddr\)\);/, "only on a confirmed unlock");
+  // ...on both stacks since 5b4b-1; under Safe nothing is moved after it, the account key is only read (Fable Q3 test 15).
+  assert.match(
+    load,
+    /if \(verdict === "ok"\) \{[\s\S]*if \(keys\) \{[\s\S]*void removalLeftHere\(h, seedAddr\)\.then\(\(\) => \(h\.safe\(\) \? accountKeyAtUnlock\(h\) : organiserKeysLeftBehind\(h, seedAddr\)\)\);/,
+    "only on a confirmed unlock",
+  );
+  assert.doesNotMatch(load, /ownerChanges/);
   const left = kbody("async function removalLeftHere");
-  assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true \}\);\s*else h\.setPendingRemoval\(\{ going: p\.going \}\);/);
+  // Nobody tapped for the unlock's own finish: quiet (5b5). "Finish removing" is a tap and passes no `quiet`.
+  assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true, quiet: true \}\);\s*else h\.setPendingRemoval\(\{ going: p\.going \}\);/);
+  assert.match(STORE, /finishRemoval: async \(\) => \{\n\s+await _freshMainPasskey\(\);\n\s+return _rotateOnRemoval\(\[\], \{ resume: true \}\);/);
+  assert.match(kbody("export async function rotateOnRemovalFor"), /const flip = safe \? await safeRotation\(h, safe, u, !!opts\.quiet\) : await kernelRotation\(h\);/);
   assert.match(left, /if \(!p \|\| p\.parent !== u\.parent\) return;/);
 });
 

@@ -81,7 +81,14 @@ test("an added passkey without its envelope never falls through to an account of
 
 test("a removal reported on any request signs the passkey device out, once - a co-owner too", () => {
   const client = read("../src/lib/api/client.ts");
-  assert.equal(client.match(/AuthErrorCode\.DEVICE_REMOVED\) \{\s*(\/\/[^\n]*\n\s*)*void auth\.onDeviceRemoved\(\);/g)?.length, 2, "authFetch and authStream");
+  // 5b4b: only for the session the request was sent with - a late answer for a passkey that was removed and
+  // replaced by another sign-in must not forget the new one (under Safe the handler forgets whoever is signed in).
+  assert.equal(
+    client.match(/AuthErrorCode\.DEVICE_REMOVED\) \{\s*(\/\/[^\n]*\n\s*)*if \(stillSessionAtSend\(sessionAtSend\)\) void auth\.onDeviceRemoved\(\);/g)?.length,
+    2,
+    "authFetch and authStream",
+  );
+  assert.doesNotMatch(client, /\n\s+void auth\.onDeviceRemoved\(\);/, "never unguarded");
   const hook = body(STORE, "async function onDeviceRemoved(");
   // Since #746 every added passkey is a co-owner holding the account through its recovery binding.
   assert.match(hook, /if \(_forgettingDevice \|\| _kind !== "passkey" \|\| !seedAddr\) return;/);

@@ -10,8 +10,23 @@ import { FEATURES, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
 import type { ContentFeedSigner } from "../swarm/content-feed.js";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { PasskeyKeys } from "./members.js";
-import type { NewKeys, PendingRotation, RotationProgress, RotationSteps } from "./rotate.js";
+import type { NewKeys, PendingRotation, RotationKeyMove, RotationProgress, RotationSteps } from "./rotate.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
+import type { SafeAccountKeyMove } from "../auth/safe-account.js";
+
+/**
+ * A removal on a Safe account (5b4b): the account's own chain on Base for its anchor and owners, ledger v3's
+ * account key in the flip (every event at once, so nothing is left for the "organiser" step to find), and the
+ * server's read of the removal before any device record goes (rule 14).
+ */
+export interface SafeRotationHost {
+  readAnchor(): Promise<string | null | "error">;
+  readCoOwners(): Promise<string[] | "error">;
+  /** The new generation's account key: null only when no ledger is pinned. */
+  accountKeyMove(newOrganiserKey: string): SafeAccountKeyMove | null;
+  /** True once the server reports a read at or past `minBlock` without any of `gone`; false when it never did. */
+  serverSaw(minBlock: number, gone: readonly string[]): Promise<boolean>;
+}
 
 /** What the auth store lends a removal: its state, and the steps only it can take. */
 export interface RotationHost {
@@ -23,7 +38,9 @@ export interface RotationHost {
   oldSigner: ContentFeedSigner;
   oldSecrets: string[];
   /** The flip: `going` off the list and the anchor onto `ring`, in one op - with `move`, the events' key too. */
-  flip(going: string[], ring: { prev: string | null; next: string }, move: OrganiserKeyMove | null): Promise<{ confirmed: boolean }>;
+  flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
+  /** Under Safe; absent = the Kernel's readers and per-event moves. */
+  safe?: SafeRotationHost;
   /** Events onto the account's organiser key, in one op of their own. */
   moveOrganiserKey(move: OrganiserKeyMove): Promise<void>;
   adopt(chain: AccountChain): Promise<void>;
@@ -185,16 +202,29 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     return site;
   }
 
+  const safe = h.safe;
+  // Rule 14 under Safe: the device records go only once the server has read the removal. One answer per run:
+  // the records step reuses the server step's, a failure included (both are retried at the next open).
+  let serverSaw: Promise<void> | null = null;
+  function safeServerSaw(minBlock: number, going: readonly string[]): Promise<void> {
+    if (!safe) return Promise.resolve();
+    return (serverSaw ??= safe.serverSaw(minBlock, going).then((saw) => {
+      if (!saw) throw new Error("the server has not seen the removal yet");
+    }));
+  }
+
   return {
     parent,
     self,
     seed: h.seed,
     chain: h.chain,
-    readAnchor: async () => (await import("../auth/kernel-account.js")).readRingAnchor(parent),
-    readCoOwners: async () => {
-      const r = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
-      return r === "error" || r === null ? "error" : r;
-    },
+    readAnchor: safe ? () => safe.readAnchor() : async () => (await import("../auth/kernel-account.js")).readRingAnchor(parent),
+    readCoOwners: safe
+      ? () => safe.readCoOwners()
+      : async () => {
+          const r = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
+          return r === "error" || r === null ? "error" : r;
+        },
     fetchRing: async (ref) => (await import("./ring-read.js")).fetchKeyRing(ref),
     selfMember: async () => (await import("./members.js")).memberOf(parent, h.self),
     newSecret: () => {
@@ -336,6 +366,8 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     },
 
     organiserKeyMove: async (keys) => {
+      // Ledger v3: the account key, always when a ledger is pinned - nothing to find or list (Fable 5b4 Q3 a).
+      if (safe) return safe.accountKeyMove(keys.organiserKey);
       const due = await organiserKeyDue(keys.organiserKey, { ownFeedSigners: [h.oldSigner.address], strict: false });
       if (!due || due.ids.length === 0) return null;
       const { ORGANISER_KEY_IDS_WITH_FLIP } = await import("@woco/shared/ticket/ledger2");
@@ -346,7 +378,8 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     adopt: (chain) => h.adopt(chain),
 
     after: {
-      server: async (_keys: NewKeys, ctx: { ring: string }) => {
+      server: async (_keys: NewKeys, ctx: { ring: string; going: string[]; flipBlock: number }) => {
+        await safeServerSaw(ctx.flipBlock, ctx.going);
         const { authPost } = await import("../api/client.js");
         const res = await authPost<{ ref: string; gen: number } | null>("/api/keyring/refresh", {});
         if (!res.ok) throw new Error(res.error ?? "refresh failed");
@@ -430,13 +463,17 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       },
       // The removed passkeys' device records, off the list first (#746 order) - the
       // flip already did that.
-      records: async (_keys: NewKeys, { going }) => {
+      records: async (_keys: NewKeys, { going, flipBlock }) => {
+        await safeServerSaw(flipBlock, going);
         for (const key of going) await h.removeRecord(key);
       },
       // What the flip could not carry: past one op's worth, registered between its read
       // and its landing, or missed by a chain read that failed then. Chain only, read
       // afresh each time, and never cleared on a partial read (`strict`).
       organiser: async (keys: NewKeys) => {
+        // The flip set the account key: every event follows it, registered before or after. The unlock's read
+        // reports a key that is not this device's (account-keys.ts); nothing is moved from here.
+        if (safe) return;
         const due = await organiserKeyDue(keys.organiserKey, { ownFeedSigners: [], strict: true });
         if (!due) return;
         const { MAX_ORGANISER_KEY_IDS } = await import("@woco/shared/ticket/ledger2");

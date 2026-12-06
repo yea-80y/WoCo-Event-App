@@ -11,7 +11,16 @@ import { AuthErrorCode, type ApiResponse } from "@woco/shared/types";
 import { SAFE_REFRESH_REFUSALS } from "@woco/shared/safe/op-codes";
 import { get } from "../src/lib/api/http.js";
 import { NotAuthenticatedError } from "../src/lib/api/not-authenticated.js";
-import { liveSafeOpIo, REFRESH_REFUSAL_ANSWER, safeOpApi, safeRefresh, SAFE_RECEIPT_TIMEOUT_MS, SAFE_SEND_TIMEOUT_MS, type SafeOpIo } from "../src/lib/api/safe-op.js";
+import {
+  liveSafeOpIo,
+  REFRESH_REFUSAL_ANSWER,
+  safeOpApi,
+  safeRefresh,
+  SAFE_RECEIPT_TIMEOUT_MS,
+  SAFE_SEND_TIMEOUT_MS,
+  SAFE_SPONSOR_TIMEOUT_MS,
+  type SafeOpIo,
+} from "../src/lib/api/safe-op.js";
 
 const HASH = `0x${"ab".repeat(32)}`;
 const A = `0x${"11".repeat(20)}`;
@@ -54,6 +63,17 @@ test("sponsor is session-signed; send and receipt go unauthenticated, each to it
   assert.deepEqual(x.calls[1]!.body, { userOpHash: HASH, signature: "0x01" });
   assert.equal(x.calls[1]!.timeoutMs, SAFE_SEND_TIMEOUT_MS);
   assert.equal(x.calls[2]!.timeoutMs, SAFE_RECEIPT_TIMEOUT_MS);
+  // 5b2 carried: a hung sponsor ask gives up inside the server's 30 s repeat window, so the transport's next ask
+  // gets the stored answer, never a second signature after the op's minutes have run down.
+  assert.deepEqual(x.calls[0]!.opts, { timeoutMs: SAFE_SPONSOR_TIMEOUT_MS });
+  assert.ok(SAFE_SPONSOR_TIMEOUT_MS > 0 && SAFE_SPONSOR_TIMEOUT_MS <= 20_000);
+});
+
+test("5b2 carried: a sponsor ask that times out is 'unreached', as a dropped connection is", async () => {
+  const r = await safeOpApi(io(() => Promise.reject(new DOMException("The operation timed out.", "TimeoutError")))).sponsor({});
+  assert.equal(r.ok, false);
+  assert.equal(r.status, undefined);
+  assert.equal(r.code, undefined);
 });
 
 test("receipt: anything but a 32-byte hash is refused before a request (no path of our choosing)", async () => {
@@ -195,6 +215,16 @@ test("live: only the sponsor and the refresh reach client.ts's authPost; send an
   const body = live.slice(0, live.indexOf("\n}\n"));
   assert.match(body, /authPost:[^\n]*import\("\.\/client\.js"\)/);
   assert.doesNotMatch(body.replace(/authPost:[^\n]*/, ""), /client\.js|authPost|authGet/, "send and receipt carry no session");
+});
+
+test("live: an authenticated request's time limit reaches its fetch - the re-signed retry gets a fresh one", () => {
+  const client = readFileSync(new URL("../src/lib/api/client.ts", import.meta.url), "utf8");
+  const start = client.indexOf("async function authFetch<T>(");
+  const send = client.slice(start, client.indexOf("\n  };\n", start));
+  assert.match(send, /opts: AuthRequestOptions = \{\}/);
+  assert.match(send, /const send = async \(\): Promise<ApiResponse<T>> => \{/);
+  assert.match(send, /\.\.\.\(opts\.timeoutMs === undefined \? \{\} : \{ signal: AbortSignal\.timeout\(opts\.timeoutMs\) \}\),/);
+  assert.match(client, /export async function authPost<T>\([^)]*opts: AuthRequestOptions = \{\},/);
 });
 
 /** `fetch` replaced for one call: what it was asked with. */

@@ -41,11 +41,14 @@ function walk(dir: string): string[] {
 // ── 36: every read of the stack in this app, so a new one is added on purpose ──
 
 const STACK_READS: Record<string, number> = {
-  "lib/auth/auth-store.svelte.ts": 18,
+  // 5b4b-1: +3 - the key ring's Safe handle, and the own-passkey branch of each removal entry.
+  "lib/auth/auth-store.svelte.ts": 21,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
   "lib/auth/new-passkey-alert.ts": 1,
+  // 5b4b-1: Your passkeys reads the Safe owner list.
+  "lib/auth/your-passkeys-data.ts": 1,
   "lib/components/auth/SessionEndedBanner.svelte": 1,
 };
 
@@ -70,10 +73,9 @@ test("C7: owner changes are the Kernel's until 5b4, one constant, refused with w
   assert.match(body("function _refuseUntilOwnerChanges("), /if \(!OWNER_CHANGES\) throw new ShownError\(NOT_YET_MESSAGE\);/);
 });
 
+// 5b4b-1 took the two removal entries out on purpose (pinned below); the rest are 5b4b-2's and 5b4b-3's.
 const OWNER_CHANGE_ENTRIES = [
   "async function addPasskeyOnThisDevice(",
-  "async function removePasskey(grantee",
-  "async function removePasskeys(",
   "async function approveDeviceLink(",
   "async function linkThisDevice(",
   "async function cancelPasskeyUpgrade(",
@@ -100,6 +102,36 @@ test("C7: each owner-change entry refuses as its first statement, before any cer
     body("function upgradeToPasskey("),
     /\{\n  \/\/[^\n]*\n  if \(!OWNER_CHANGES\) return Promise\.reject\(new ShownError\(NOT_YET_MESSAGE\)\);\n  if \(!_upgradeInFlight\)/,
   );
+});
+
+// ── 5b4b-1: removal under Safe ──
+
+test("5b4b-1: the removal entries run under Safe - another passkey through the rotation, this device's own through rule 15", () => {
+  for (const decl of ["async function removePasskey(grantee", "async function removePasskeys("]) {
+    assert.doesNotMatch(body(decl), /_refuseUntilOwnerChanges|OWNER_CHANGES/, decl);
+  }
+  const one = body("async function _removePasskeyConfirmed(");
+  // The Safe branch sits before the Kernel's own-removal branch, which stays as it was.
+  before(one, '} else if (target === self && ACCOUNT_STACK === "safe") {\n    await _removeOwnPasskeySafe(parent, self);\n    return;', "} else if (target === self) {", "Safe first");
+  assert.match(one, /await _rotateOnRemoval\(\[target\]\);/);
+  const many = body("async function removePasskeys(");
+  before(many, "if (others.length > 0) await _rotateOnRemoval(others);", 'if (ACCOUNT_STACK === "safe") return _removeOwnPasskeySafe(parent, self);', "the others first");
+  before(many, 'if (ACCOUNT_STACK === "safe") return _removeOwnPasskeySafe(parent, self);', 'await import("./co-owner-flows.js")', "never the Kernel's flows");
+});
+
+test("5b4b-1: the own removal under Safe - stopped before the record = nothing changed; past it = forgotten and signed out, saying why", () => {
+  const b = body("async function _removeOwnPasskeySafe(");
+  // The record's revoke stops the removal only when the server certainly kept it (5b2 carried).
+  assert.match(b, /if \(res && flows\.ownRecordRevokeVerdict\(res\) === "stands"\) throw new Error\(_grantRefusalMessage\(res\)\);\n\s+pastRecord = true;/);
+  assert.match(b, /\.catch\(\(e: unknown\) => \{\n[^\n]*\n\s+return null;/, "an unanswered revoke goes on");
+  // A DEVICE_REMOVED meanwhile waits: the self-pay retry re-signs with the owner key (5b2 carried).
+  before(b, "_ownRemovalInFlight = true;", "await flows.removeOwnPasskey(", "set before the flow");
+  assert.match(b, /\} finally \{\n\s+_ownRemovalInFlight = false;\n\s+\}/);
+  assert.match(b, /if \(stopped && !pastRecord\) \{\n(\s+\/\/[^\n]*\n)*\s+if \(removedMeanwhile\) void _onSafeKeyRemoved\(\);\n\s+throw stopped\.e;/);
+  before(b, "await m.forgetSafePasskey(await _safeHost(), self);", "await logout({ force: true });", "forgotten, then signed out");
+  before(b, "if (message) _postAuthNotice(message);", "await logout({ force: true });", "the words survive the sign-out");
+  assert.match(b, /if \(message\) throw new ShownError\(message\);\n\}$/);
+  assert.match(body("async function _onSafeKeyRemoved("), /\{\n\s+if \(_ownRemovalInFlight\) \{\n\s+_removedDuringOwnRemoval = true;\n\s+return;\n\s+\}/);
 });
 
 test("C7: no Kernel is built under Safe, whoever asks - and nothing prefetches or prebuilds one", () => {
@@ -166,6 +198,8 @@ test("the Safe helpers in the store reach no Kernel code", () => {
     "async function _onSafeKeyRemoved(",
     "async function _safeBackfillEnvelope(",
     "async function _safeAccount(",
+    "async function _safeCoOwnerHost(",
+    "async function _removeOwnPasskeySafe(",
   ]) {
     assert.doesNotMatch(body(decl), /kernel-account|buildKernel|_ensureKernel|_kernel\b(?! = null)|recovery-finalize|envelope-reprobe/, decl);
   }
@@ -246,9 +280,13 @@ test("sign-off 2: the store's host raises the tab's read floor, the one every Sa
   assert.match(read("lib/auth/safe-store.ts"), /export function raiseSafeFloor\(account: string, block: number\): void \{\n\s+tabSafeDeviceMarks\(\)\.raiseFloor\(account, block\);\n\}/);
 });
 
-test("sign-off 5: under Safe the new-passkey alert reads nothing and remembers nothing until 5b4 gives it the owners", () => {
-  const b = body("export async function passkeysAddedSinceLastLook(", read("lib/auth/new-passkey-alert.ts"));
-  before(b, 'if (ACCOUNT_STACK !== "kernel") return [];', 'await import("./kernel-account.js")', "before the Kernel read");
+test("sign-off 5, 5b4b-1: under Safe the new-passkey alert diffs the account's owners, never the Kernel's chain", () => {
+  const src = read("lib/auth/new-passkey-alert.ts");
+  const reader = src.slice(src.indexOf("const chainPasskeys"), src.indexOf("\n};\n", src.indexOf("const chainPasskeys")));
+  before(reader, 'if (ACCOUNT_STACK === "safe") {', 'await import("./kernel-account.js")', "the Safe branch returns before the Kernel read");
+  assert.match(body("export async function passkeysAddedSinceLastLook(", src), /readList: PasskeyListReader = chainPasskeys/);
+  const rows = read("lib/auth/your-passkeys-data.ts");
+  before(rows, 'if (ACCOUNT_STACK === "safe") {', 'await import("./kernel-account.js")', "Your passkeys too");
 });
 
 test("31: sign-out under Safe drops the person's payment services and keeps the binding and the locked seed", () => {
@@ -257,8 +295,17 @@ test("31: sign-out under Safe drops the person's payment services and keeps the 
   assert.doesNotMatch(b, /SAFE_ACCOUNT_BINDING|clearSafeBinding|forgetSafePasskey|_clearSeedEverywhere/);
 });
 
-test("C9: the key ring's anchor is read by stack, and owner changes gate the unlock's own writes", () => {
-  assert.match(body("function _keysHost("), /readRingAnchor: \(account\) => _readRingAnchorByStack\(account\),\n\s+ownerChanges: \(\) => OWNER_CHANGES,/);
+test("C9, 5b4b-1: the key ring's anchor is read by stack, and under Safe the ring flows get the Safe handle", () => {
+  assert.match(
+    body("function _keysHost("),
+    /readRingAnchor: \(account\) => _readRingAnchorByStack\(account\),\n(\s+\/\/[^\n]*\n)*\s+safe: \(\) => \(ACCOUNT_STACK === "safe" \? \{ coOwnerHost: _safeCoOwnerHost \} : null\),/,
+  );
+  assert.doesNotMatch(body("function _keysHost("), /ownerChanges|OWNER_CHANGES/);
+  // The handle is the D9 one: the account and its signer taken together, "locked" without the key, never a ceremony.
+  const h = body("async function _safeCoOwnerHost(");
+  assert.match(h, /const a = await _safeAccount\(\);/);
+  assert.match(h, /if \(!a\) throw new Error\(_seedLockedMessage\(\)\);/);
+  assert.doesNotMatch(h, /ensure|authenticatePasskey|_freshMainPasskey/);
   assert.match(
     body("async function _readRingAnchorByStack("),
     /if \(ACCOUNT_STACK === "safe"\) return \(await _safe\(\)\)\.readSafeRingAnchor\(await _safeReader\(\), account\);\n\s+return \(await import\("\.\/kernel-account\.js"\)\)\.readRingAnchor\(account\);/,

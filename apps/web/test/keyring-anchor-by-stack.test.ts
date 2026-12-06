@@ -1,21 +1,29 @@
 /**
  * Phase 5b3, Fable C9 (tests 23-24): the unlock's key-ring check reads the anchor through the store's
- * host - the Safe state read on Base under Safe - and the unlock's own writes (enrolment, the removal
- * left here, organiser keys left behind) wait for this stack's owner changes (5b4).
+ * host - the Safe state read on Base under Safe. 5b4b-1: the unlock's own writes run on both stacks; under
+ * Safe they go through the host's Safe handle, and in place of the v2 catch-up the ledger's account key is
+ * only READ (Fable 5b4 consult Q3 test 15): a key that is not this device's is said, nothing is sent.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { loadAccountChain, type AccountKeysHost, type KeysVerdict, type UnlockedSeed } from "../src/lib/keyring/account-keys.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
+import { deriveOrganiserKey } from "@woco/shared/crypto/organiser-key";
+import { currentSecretOf } from "../src/lib/auth/account-chain.js";
+import { appOwnerAddress, appOwnerSigner } from "../src/lib/auth/safe-account.js";
+import type { SafeCoOwnerHost } from "../src/lib/auth/safe-co-owner-flows.js";
+import { enrolledKey, loadAccountChain, type AccountKeysHost, type KeysVerdict, type UnlockedSeed } from "../src/lib/keyring/account-keys.js";
+import { FakeSafeChain } from "./fake-safe-chain.js";
 
 const SEED_ADDR = `0x${"a1".repeat(20)}`;
 const PARENT = `0x${"c2".repeat(20)}`;
 const RING = "ab".repeat(32);
+const SEED = `0x${"5e".repeat(32)}`;
 
-function host(o: { anchor: string | null | "error"; chain: UnlockedSeed["chain"]; ownerChanges?: boolean }) {
+function host(o: { anchor: string | null | "error"; chain: UnlockedSeed["chain"] }) {
   const calls: string[] = [];
   let verdict: KeysVerdict = "pending";
-  const unlocked: UnlockedSeed = { seedAddress: SEED_ADDR, parent: PARENT, seed: `0x${"5e".repeat(32)}`, expiresAt: null, chain: o.chain };
+  const unlocked: UnlockedSeed = { seedAddress: SEED_ADDR, parent: PARENT, seed: SEED, expiresAt: null, chain: o.chain };
   const touch = (name: string) => () => {
     calls.push(name);
     throw new Error(`${name} must not run here`);
@@ -54,7 +62,7 @@ function host(o: { anchor: string | null | "error"; chain: UnlockedSeed["chain"]
       calls.push(`anchor ${account}`);
       return o.anchor;
     },
-    ownerChanges: () => o.ownerChanges ?? false,
+    safe: () => null,
   } as unknown as AccountKeysHost;
   return { h, calls, verdict: () => verdict };
 }
@@ -65,7 +73,7 @@ test("23: the unlock asks the host for the anchor; the ring it holds is current 
   const t = host({ anchor: RING, chain: chainAt(RING) });
   await loadAccountChain(t.h, SEED_ADDR, PARENT, 1, "unlock");
   assert.equal(t.verdict(), "ok");
-  assert.deepEqual(t.calls, [`anchor ${PARENT}`, "commitSigner"]);
+  assert.deepEqual(t.calls.slice(0, 2), [`anchor ${PARENT}`, "commitSigner"]);
 });
 
 test("23: no answer from the anchor read -> nothing signs (verdict unknown, no signer)", async () => {
@@ -75,11 +83,56 @@ test("23: no answer from the anchor read -> nothing signs (verdict unknown, no s
   assert.ok(!t.calls.includes("commitSigner"));
 });
 
-test("24: under Safe (no owner changes yet) the unlock's own writes do not run", async () => {
-  const t = host({ anchor: RING, chain: chainAt(RING), ownerChanges: false });
+// ── 24 (5b4b-1): under Safe the unlock reads the account key and sends nothing ──
+
+const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
+const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
+const THIS_DEVICE = (() => {
+  const k = deriveOrganiserKey(currentSecretOf(SEED, chainAt(RING)));
+  k.privateKey.fill(0);
+  return k.address.toLowerCase();
+})();
+const FOREIGN = "0x00000000000000000000000000000000000000fa";
+
+async function unlockUnderSafe(init: object) {
+  const store = new Map<string, string>([[enrolledKey(SEED_ADDR), RING]]); // already enrolled: the check alone runs
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const c = new FakeSafeChain(appOwnerAddress(K1), { deployed: true, owners: [appOwnerAddress(K1), appOwnerAddress(K2)], ring: RING, ...init });
+  const e = c.env();
+  let reads = 0;
+  const sh: SafeCoOwnerHost = {
+    account: () => c.account,
+    signer: () => appOwnerSigner(K1, c.account, e.pins, () => c.sim.timestamp),
+    lockedMessage: () => "locked",
+    env: async () => (reads++, e),
+  };
+  const t = host({ anchor: RING, chain: chainAt(RING) });
+  const notices: unknown[] = [];
+  Object.assign(t.h, {
+    safe: () => ({ coOwnerHost: async () => sh }),
+    currentKeysConfirmed: async () => true,
+    setNotice: (n: unknown) => void notices.push(n),
+  });
   await loadAccountChain(t.h, SEED_ADDR, PARENT, 1, "unlock");
+  for (let i = 0; i < 100 && reads === 0; i++) await new Promise((r) => setTimeout(r, 10));
   await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(t.calls, [`anchor ${PARENT}`, "commitSigner"], "no enrolment, no removal resume, no organiser-key scan");
+  assert.ok(reads > 0, "the account key was read");
+  assert.equal(c.log.filter((x) => x.kind === "send").length, 0, "nothing sent");
+  for (const kernel of ["coOwnerHost", "ensureKernel", "kernel"]) assert.ok(!t.calls.includes(kernel), `no Kernel: ${kernel}`);
+  return notices;
+}
+
+test("24: under Safe a confirmed unlock reads the ledger's account key - another key is said, never moved", async () => {
+  assert.deepEqual(await unlockUnderSafe({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }), ["attention"]);
+});
+
+test("24: under Safe this device's account key, or none set yet, is quiet", async () => {
+  assert.deepEqual(await unlockUnderSafe({ accountKey: THIS_DEVICE, accountKeyEpoch: 2, usedAccountKeys: ["0x00000000000000000000000000000000000000cc", THIS_DEVICE] }), []);
+  assert.deepEqual(await unlockUnderSafe({}), []);
 });
 
 test("the anchor is read only through the host: the unlock path imports no Kernel reader", () => {
@@ -89,10 +142,14 @@ test("the anchor is read only through the host: the unlock path imports no Kerne
     const j = src.indexOf("\n}\n", i);
     return src.slice(i, j);
   };
-  for (const fn of ["export async function readAnchor", "export async function loadAccountChain", "export async function verifyCurrentKeys", "async function syncKeyRing"]) {
+  for (const fn of ["export async function readAnchor", "export async function loadAccountChain", "export async function verifyCurrentKeys", "async function syncKeyRing", "async function accountKeyAtUnlock"]) {
     assert.doesNotMatch(body(fn), /kernel-account/, fn);
   }
   assert.match(body("export async function readAnchor"), /await h\.readRingAnchor\(account\)/);
   assert.match(body("async function syncKeyRing"), /readAnchor: \(account\) => h\.readRingAnchor\(account\)/);
-  assert.match(body("export async function loadAccountChain"), /if \(keys && h\.ownerChanges\(\)\) \{[\s\S]*enrolSelfOnce[\s\S]*removalLeftHere/);
+  assert.match(body("export async function loadAccountChain"), /if \(keys\) \{[\s\S]*enrolSelfOnce[\s\S]*removalLeftHere/);
+  // The check never writes: it only reads, then at most says so.
+  const check = body("async function accountKeyAtUnlock");
+  assert.doesNotMatch(check, /safeFlip|safeSetRing|prepareSafeOp|removeCoOwners|moveOrganiserKey/);
+  assert.match(check, /if \(!\(await h\.currentKeysConfirmed\(\)\)\) return;/);
 });

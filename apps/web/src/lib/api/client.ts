@@ -1,6 +1,6 @@
 import { AuthErrorCode, type ApiResponse, type SessionDelegation } from "@woco/shared";
 import { auth } from "../auth/auth-store.svelte.js";
-import type { RequestSigningOptions } from "../auth/request-session.js";
+import type { AuthRequestOptions, RequestSigningOptions } from "../auth/request-session.js";
 import { sessionHealth } from "./session-health.svelte.js";
 import { BASE, safeJson } from "./http.js";
 import { NotAuthenticatedError } from "./not-authenticated.js";
@@ -127,7 +127,7 @@ async function authFetch<T>(
   path: string,
   bodyText: string | null,
   baseUrl?: string,
-  opts: RequestSigningOptions = {},
+  opts: AuthRequestOptions = {},
 ): Promise<ApiResponse<T>> {
   const send = async (): Promise<ApiResponse<T>> => {
     const authHeaders = await buildAuthHeaders(method, path, bodyText ?? "", opts);
@@ -138,6 +138,7 @@ async function authFetch<T>(
           ? authHeaders
           : { "Content-Type": "application/json", ...authHeaders },
       ...(bodyText === null ? {} : { body: bodyText }),
+      ...(opts.timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(opts.timeoutMs) }),
     });
     return safeJson<T>(resp);
   };
@@ -154,8 +155,9 @@ async function authFetch<T>(
   }
   if (result.code === AuthErrorCode.DEVICE_REMOVED) {
     // This added passkey was removed from the account (#746): no re-sign can fix
-    // it. The store forgets what this device held and signs out, once.
-    void auth.onDeviceRemoved();
+    // it. The store forgets what this device held and signs out, once - only for
+    // the session this was sent with, never a sign-in that replaced it since.
+    if (stillSessionAtSend(sessionAtSend)) void auth.onDeviceRemoved();
     return result;
   }
   if (result.code === AuthErrorCode.SESSION_REVOKED) {
@@ -236,7 +238,7 @@ export async function authPost<T>(
   path: string,
   body: Record<string, unknown>,
   baseUrl?: string,
-  opts: RequestSigningOptions = {},
+  opts: AuthRequestOptions = {},
 ): Promise<ApiResponse<T>> {
   return authFetch<T>("POST", path, JSON.stringify(body), baseUrl, opts);
 }
@@ -278,9 +280,9 @@ export async function authDelete<T>(path: string, baseUrl?: string): Promise<Api
 }
 
 /**
- * A late SESSION_REVOKED for a session the user has since replaced must not sign
- * out the new one. No session before the send means the request minted its own,
- * so the answer is about the current one.
+ * A late SESSION_REVOKED or DEVICE_REMOVED for a session the user has since replaced
+ * must not sign out (or forget) the new one. No session before the send means the
+ * request minted its own, so the answer is about the current one.
  */
 function stillSessionAtSend(sessionAtSend: string | null): boolean {
   return sessionAtSend === null || auth.sessionAddress === sessionAtSend;
@@ -339,7 +341,7 @@ export async function authStream(
     .json()
     .catch(() => null) as { code?: string } | null;
   if (body?.code === AuthErrorCode.DEVICE_REMOVED) {
-    void auth.onDeviceRemoved();
+    if (stillSessionAtSend(sessionAtSend)) void auth.onDeviceRemoved();
     return resp;
   }
   if (body?.code === AuthErrorCode.SESSION_REVOKED) {

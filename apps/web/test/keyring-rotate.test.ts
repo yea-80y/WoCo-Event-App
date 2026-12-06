@@ -171,6 +171,62 @@ test("a removal interrupted before the flip reuses its secret", async () => {
   assert.ok(h.calls.includes(`adopt:gen1:0x${"88".repeat(32)}`));
 });
 
+test("5b4b rule 14: the flip's block reaches every after step and is kept for the next open", async () => {
+  const seen: Record<string, number> = {};
+  const h = harness({
+    flip: async () => ({ confirmed: true, block: 4_321 }),
+    after: Object.fromEntries(
+      AFTER_STEPS.map((st) => [
+        st,
+        async (_k: unknown, ctx: { flipBlock: number }) => {
+          seen[st] = ctx.flipBlock;
+          if (st === "records") throw new Error("the server has not seen the removal yet");
+        },
+      ]),
+    ) as RotationSteps["after"],
+  });
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(new Set(Object.values(seen)), new Set([4_321]));
+  assert.deepEqual(res.unfinished, ["records"]);
+  assert.equal(h.pending?.flipBlock, 4_321, "kept with what is left");
+
+  // The next open: no flip, the same block.
+  const again: number[] = [];
+  const r = harness({
+    flip: async () => {
+      throw new Error("no second flip");
+    },
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { flipBlock: number }) => void again.push(ctx.flipBlock)])) as RotationSteps["after"],
+  });
+  r.setPending(h.pending);
+  r.setAnchor(h.pending!.nextRing!);
+  await rotateOnRemoval(r.steps, [], { resume: true });
+  assert.deepEqual(again, [4_321]);
+});
+
+test("5b4b: a flip with no block (the Kernel, or a pending record from before) runs its after steps at block 0", async () => {
+  const seen: number[] = [];
+  const h = harness({
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { flipBlock: number }) => void seen.push(ctx.flipBlock)])) as RotationSteps["after"],
+  });
+  await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(new Set(seen), new Set([0]));
+});
+
+test("5b4b: a Safe account-key move rides in the flip as given - the sequencer never looks inside it", async () => {
+  const move = { ledger: LEDGER, key: ORGANISER_KEY, outgoing: "0x" + "dd".repeat(20) };
+  let got: unknown = null;
+  const h = harness({
+    organiserKeyMove: async () => move,
+    flip: async (_g, _r, m) => {
+      got = m;
+      return { confirmed: true, block: 9 };
+    },
+  });
+  await rotateOnRemoval(h.steps, [R.address]);
+  assert.equal(got, move);
+});
+
 test("an after step that fails is kept for the next open; the removal itself is done", async () => {
   const h = harness({
     after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])) as RotationSteps["after"],

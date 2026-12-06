@@ -92,6 +92,12 @@
     {#if auth.removalDone.hadEvents}
       <p class="body">Door passes made before now have stopped working - make new ones from the event's Check-in tab.</p>
     {/if}
+    {#if auth.removalDone.unfinished.some((s) => s === "server" || s === "records")}
+      <p class="body">
+        One last step didn't finish: until it does, the removed passkey may still be able to sign in. WoCo tries again the
+        next time you open it.
+      </p>
+    {/if}
     <div class="pair">
       <button class="btn btn--ghost" onclick={auth.dismissRemovalDone}>Done</button>
     </div>
@@ -100,6 +106,16 @@
   <div class="box warn" role="alert">
     <p class="body">
       Your account's keys were changed from another of your passkeys. If that wasn't you, remove any passkey you don't recognise.
+    </p>
+    <div class="pair">
+      <button class="btn btn--ghost" onclick={auth.dismissKeyRingNotice}>OK</button>
+    </div>
+  </div>
+{:else if auth.keyRingNotice === "attention"}
+  <div class="box warn" role="alert">
+    <p class="body">
+      Your account's key for managing your events isn't the one this device expects. If you didn't change it, remove any
+      passkey you don't recognise.
     </p>
     <div class="pair">
       <button class="btn btn--ghost" onclick={auth.dismissKeyRingNotice}>OK</button>

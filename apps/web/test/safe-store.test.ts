@@ -21,6 +21,7 @@ import {
   backfillSafeEnvelope,
   forgetSafePasskey,
   putSafeBinding,
+  readSafePasskeyList,
   readSafeRingAnchor,
   runSafeCarriedSignIn,
   runSafeEmailSignIn,
@@ -416,6 +417,22 @@ test("23 (C9): the ring anchor comes from the same Base read; a failed read is '
     }, OWN),
     "error",
   );
+});
+
+test("5b4b: the account's passkeys are its owners once deployed; undeployed, this device's key alone; unread is 'error'", async () => {
+  const other = `0x${"b2".repeat(20)}`;
+  assert.deepEqual(await readSafePasskeyList(async () => state({ owners: [other, KEY] }), OWN, KEY), [other, KEY]);
+  assert.deepEqual(await readSafePasskeyList(async () => state({ deployed: false, owners: [] }), OWN, KEY.toUpperCase().replace("0X", "0x")), [KEY]);
+  assert.equal(
+    await readSafePasskeyList(async () => {
+      throw new Error("down");
+    }, OWN, KEY),
+    "error",
+  );
+  // The read is for the account, in lower case, like every Safe read.
+  let asked = "";
+  await readSafePasskeyList(async (a) => ((asked = a), state()), OWN.toUpperCase().replace("0X", "0x"), KEY);
+  assert.equal(asked, OWN);
 });
 
 test("the owner signer dies with the unlock: after a relock it refuses before signing", async () => {

@@ -103,6 +103,15 @@ export async function removeCoOwners(h: SafeCoOwnerHost, keys: readonly string[]
 export const OWN_REMOVAL_UNFINISHED_MESSAGE =
   "This passkey can no longer sign in, but your account still lists it. Finish removing it from another passkey.";
 
+/** An own removal past its record whose op may still land (no answer yet): signed out here, and what to check. */
+export const OWN_REMOVAL_UNKNOWN_MESSAGE =
+  "This passkey can no longer sign in. If your account still lists it in a few minutes, remove it from another passkey.";
+
+/** What the person is told when their own removal stopped after its record went (the device signs out either way). */
+export function ownRemovalStoppedMessage(e: unknown): string {
+  return e instanceof SafeOwnRemovalUnfinishedError ? OWN_REMOVAL_UNFINISHED_MESSAGE : OWN_REMOVAL_UNKNOWN_MESSAGE;
+}
+
 /**
  * Own-passkey removal stopped after the record was revoked (owner 12-04). This device cannot try
  * again: its session went with the record, and a sponsorship needs one. `reason` is what stopped it
@@ -114,6 +123,21 @@ export class SafeOwnRemovalUnfinishedError extends Error {
     super(OWN_REMOVAL_UNFINISHED_MESSAGE);
     this.name = "SafeOwnRemovalUnfinishedError";
   }
+}
+
+/**
+ * What the revoke of this passkey's own device record answered, as {@link removeOwnPasskey}'s caller acts on it (5b2
+ * carried, Fable): STOP ("nothing was changed - try again") only when the record certainly still stands - a refusal
+ * the server gave. An answer that never came back (the network, a proxy's page, a timeout) may have revoked the record
+ * and this session with it: stopping then offers a "try again" that cannot work, so it goes on to send. "gone": done,
+ * or nothing to revoke (the first passkey has no record), or this very statement already taken, or already removed.
+ */
+export function ownRecordRevokeVerdict(answer: { ok: boolean; code?: string; status?: number } | null): "gone" | "stands" | "unknown" {
+  if (!answer) return "unknown";
+  if (answer.ok || answer.code === "not-found" || answer.code === "nonce-used" || answer.code === "DEVICE_REMOVED") return "gone";
+  if (answer.status === undefined) return "unknown";
+  if (answer.code === "store-unavailable") return "stands";
+  return answer.status >= 500 ? "unknown" : "stands";
 }
 
 /**

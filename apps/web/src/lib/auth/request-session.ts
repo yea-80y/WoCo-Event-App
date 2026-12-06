@@ -14,6 +14,12 @@ export interface RequestSigningOptions {
   establish?: boolean;
 }
 
+/** An authenticated request's options: how it may get a session, and how long it may take. */
+export interface AuthRequestOptions extends RequestSigningOptions {
+  /** Give up (throw) after this long, body included - each send, the re-signed retry too. */
+  timeoutMs?: number;
+}
+
 /** Before signing: a session in memory, or (when allowed) one established now. */
 export async function sessionForRequest(
   deps: { hasSession: () => boolean; ensureSession: () => Promise<boolean> },

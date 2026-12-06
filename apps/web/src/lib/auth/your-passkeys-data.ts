@@ -1,14 +1,16 @@
 /**
  * What "Your passkeys" shows (#746, every passkey a co-owner): one row per passkey
  * on the account. The CHAIN says which passkeys those are (the co-owner list, or
- * this passkey alone while the account has one); the device records the server
- * keeps add when each was added; and only THIS device knows which password manager
- * holds a passkey it made (passkey-meta.ts - never sent anywhere). Loaded with the
- * screen, never at page load.
+ * this passkey alone while the account has one; under Safe the account's owners);
+ * the device records the server keeps add when each was added; and only THIS device
+ * knows which password manager holds a passkey it made (passkey-meta.ts - never sent
+ * anywhere). Loaded with the screen, never at page load.
  */
 import { StorageKeys, credentialTagOf, PASSKEY_PROVIDERS, type PasskeyProviderId } from "@woco/shared";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import { getKV } from "./storage/indexeddb.js";
 import { credentialIdBytes } from "./passkey-record.js";
+import type { VerifiedPasskey } from "./device-grant-verify.js";
 
 export interface PasskeyRow {
   /** The passkey's signing key (its address on the account's list). */
@@ -23,6 +25,8 @@ export interface PasskeyRow {
   signedInWith: boolean;
   /** Linked by a device record before co-owners: signs in, holds no onchain right. */
   linkedBefore: boolean;
+  /** Still on the list, its device record removed: a removal that stopped part-way (5b4b). Removing it finishes it. */
+  removalUnfinished: boolean;
 }
 
 export interface PasskeyRows {
@@ -32,6 +36,8 @@ export interface PasskeyRows {
   /** The server's answer: adding needs an unlocked account. */
   canAdd: boolean;
 }
+
+const READ_FAILED = "Couldn't read your passkeys - check your connection and try again.";
 
 export function providerName(id: PasskeyProviderId | null | undefined): string | null {
   if (!id || id === "other" || id === "unknown") return null;
@@ -43,60 +49,86 @@ export function providerWorksOn(id: PasskeyProviderId | null | undefined): strin
   return PASSKEY_PROVIDERS[id].worksOn;
 }
 
+/** The passkeys the chain lists for the account, by stack. Throws when it could not be read. */
+async function readPasskeyList(parent: string, me: string): Promise<{ keys: string[]; coOwned: boolean }> {
+  if (ACCOUNT_STACK === "safe") {
+    // A Safe account is opened by its owner list alone (5b4b).
+    const m = await import("./safe-store.js");
+    const list = await m.readSafePasskeyList(m.safeSignInReader(), parent, me);
+    if (list === "error") throw new Error(READ_FAILED);
+    return { keys: list, coOwned: true };
+  }
+  const { readCoOwners, readKernelSignerFor } = await import("./kernel-account.js");
+  const list = await readCoOwners(parent);
+  if (list === "error") throw new Error(READ_FAILED);
+  if (list !== null) return { keys: list, coOwned: true };
+  // One passkey: the account's ECDSA owner (on a device linked before co-owners that is
+  // NOT this key, so it is read, not assumed).
+  const owner = await readKernelSignerFor(parent, me);
+  if (owner === "error") throw new Error(READ_FAILED);
+  return { keys: typeof owner === "string" && owner.startsWith("0x") ? [owner] : [me], coOwned: false };
+}
+
 export async function loadPasskeyRows(parent: string, self: string): Promise<PasskeyRows> {
   const me = self.toLowerCase();
-  const [{ readCoOwners, readKernelSignerFor }, { listDeviceGrants }, { verifyDeviceGrantList }, { readPasskeyMeta }] = await Promise.all([
-    import("./kernel-account.js"),
+  const [{ listDeviceGrants }, { verifyDeviceGrantList }, { readPasskeyMeta }] = await Promise.all([
     import("../api/device-grants.js"),
     import("./device-grant-verify.js"),
     import("./passkey-meta.js"),
   ]);
   const [list, res, meta, pinned] = await Promise.all([
-    readCoOwners(parent),
+    readPasskeyList(parent, me),
     listDeviceGrants(),
     readPasskeyMeta(parent),
     getKV<{ credentialId?: string; provider?: PasskeyProviderId }>(StorageKeys.PASSKEY_CREDENTIAL),
   ]);
-  if (list === "error") throw new Error("Couldn't read your passkeys - check your connection and try again.");
   if (!res.ok || !res.data) throw new Error(res.error ?? "Couldn't read your passkeys - try again.");
-  // One passkey: the account's ECDSA owner (on a device linked before co-owners that is
-  // NOT this key, so it is read, not assumed).
-  let keys: string[];
-  if (list !== null) keys = list;
-  else {
-    const owner = await readKernelSignerFor(parent, me);
-    if (owner === "error") throw new Error("Couldn't read your passkeys - check your connection and try again.");
-    keys = typeof owner === "string" && owner.startsWith("0x") ? [owner] : [me];
-  }
-  const records = verifyDeviceGrantList(res.data.grants, { parent, signers: keys }).filter((r) => r.removedAt === null);
-  const byKey = new Map(records.map((r) => [r.grantee.toLowerCase(), r]));
-  const pinnedTag = pinned?.credentialId ? credentialTagOf(credentialIdBytes(pinned.credentialId)).toLowerCase() : null;
+  const records = verifyDeviceGrantList(res.data.grants, { parent, signers: list.keys });
+  return buildPasskeyRows({ ...list, records, meta, pinned, self: me, canAdd: res.data.canAddDevices === true });
+}
+
+/** The rows, from what was read: pure. `records` are the verified device records, removed ones included. */
+export function buildPasskeyRows(a: {
+  keys: readonly string[];
+  coOwned: boolean;
+  records: readonly VerifiedPasskey[];
+  meta: Readonly<Record<string, { provider?: PasskeyProviderId } | undefined>>;
+  pinned: { credentialId?: string; provider?: PasskeyProviderId } | null | undefined;
+  self: string;
+  canAdd: boolean;
+}): PasskeyRows {
+  const me = a.self.toLowerCase();
+  const keys = a.keys.map((k) => k.toLowerCase());
+  const live = a.records.filter((r) => r.removedAt === null);
+  const byKey = new Map(live.map((r) => [r.grantee.toLowerCase(), r]));
+  const removed = new Set(a.records.filter((r) => r.removedAt !== null).map((r) => r.grantee.toLowerCase()));
+  const pinnedTag = a.pinned?.credentialId ? credentialTagOf(credentialIdBytes(a.pinned.credentialId)).toLowerCase() : null;
   // Devices linked by a record before co-owners: not on the list, still sign in - shown,
   // and removable, so nothing that opens the account is invisible (Fable sign-off SHOULD-4).
-  const linkedBefore = records.map((r) => r.grantee.toLowerCase()).filter((g) => !keys.includes(g));
+  const linkedBefore = live.map((r) => r.grantee.toLowerCase()).filter((g) => !keys.includes(g));
 
-  const rows = [...keys, ...linkedBefore].map((key): PasskeyRow => {
-    const k = key.toLowerCase();
+  const rows = [...keys, ...linkedBefore].map((k): PasskeyRow => {
     const record = byKey.get(k);
     const tag = record?.credentialTag.toLowerCase() ?? null;
-    const local = tag ? meta[tag] : undefined;
+    const local = tag ? a.meta[tag] : undefined;
     const signedInWith = k === me;
     return {
       key: k,
       addedAt: record ? record.issuedAt * 1000 : null,
-      provider: local?.provider ?? (signedInWith ? (pinned?.provider ?? null) : null),
+      provider: local?.provider ?? (signedInWith ? (a.pinned?.provider ?? null) : null),
       onThisDevice: signedInWith || local !== undefined || (tag !== null && tag === pinnedTag),
       signedInWith,
       linkedBefore: !keys.includes(k),
+      removalUnfinished: keys.includes(k) && !record && removed.has(k),
     };
   });
   // The passkey you are using first, then this device's others, then the rest, newest last.
-  rows.sort((a, b) =>
-    a.signedInWith !== b.signedInWith
-      ? (a.signedInWith ? -1 : 1)
-      : a.onThisDevice !== b.onThisDevice
-        ? (a.onThisDevice ? -1 : 1)
-        : (a.addedAt ?? 0) - (b.addedAt ?? 0),
+  rows.sort((x, y) =>
+    x.signedInWith !== y.signedInWith
+      ? (x.signedInWith ? -1 : 1)
+      : x.onThisDevice !== y.onThisDevice
+        ? (x.onThisDevice ? -1 : 1)
+        : (x.addedAt ?? 0) - (y.addedAt ?? 0),
   );
-  return { rows, coOwned: list !== null, canAdd: res.data.canAddDevices === true };
+  return { rows, coOwned: a.coOwned, canAdd: a.canAdd };
 }

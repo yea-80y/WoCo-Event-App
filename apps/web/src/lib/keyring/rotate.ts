@@ -32,6 +32,13 @@
 import type { KeyRing, KeyRingMember } from "@woco/shared/keyring/ring";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
+import type { SafeAccountKeyMove } from "../auth/safe-account.js";
+
+/**
+ * What the flip moves besides the ring: the Kernel's ledger2 events (by id), or under Safe ledger v3's account
+ * key - every event of the account at once (5b4b).
+ */
+export type RotationKeyMove = OrganiserKeyMove | SafeAccountKeyMove;
 
 export interface PendingRotation {
   v: 1;
@@ -49,6 +56,8 @@ export interface PendingRotation {
   phase: "copying" | "flipped";
   /** Post-flip steps still to do. */
   after?: AfterStep[];
+  /** The block the flip landed in, when the flip said (Safe): the server must read at or past it (rule 14). */
+  flipBlock?: number;
 }
 
 export type AfterStep = "server" | "sites" | "pages" | "list" | "receipts" | "records" | "organiser" | "social";
@@ -99,12 +108,12 @@ export interface RotationSteps {
    * The account's ledger2 events not yet on `keys.organiserKey`, as many as one op carries;
    * null when it has none. Read from chain; throws when unreadable.
    */
-  organiserKeyMove(keys: NewKeys): Promise<OrganiserKeyMove | null>;
+  organiserKeyMove(keys: NewKeys): Promise<RotationKeyMove | null>;
   /** The flip: one op taking `going` off the list, moving the anchor and, with `move`, the events' key. */
-  flip(going: string[], ring: { prev: string | null; next: string }, move: OrganiserKeyMove | null): Promise<{ confirmed: boolean }>;
+  flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
   adopt(chain: AccountChain): Promise<void>;
-  /** `ring`: the new ring the flip put on the anchor. */
-  after: Record<AfterStep, (keys: NewKeys, ctx: { going: string[]; ring: string }) => Promise<void>>;
+  /** `ring`: the new ring the flip put on the anchor; `flipBlock`: where it landed, 0 when not known. */
+  after: Record<AfterStep, (keys: NewKeys, ctx: { going: string[]; ring: string; flipBlock: number }) => Promise<void>>;
   progress(p: RotationProgress): void;
 }
 
@@ -228,7 +237,7 @@ export async function rotateOnRemoval(
     const move = await s.organiserKeyMove(keys);
     const flipped = await s.flip(pending.going, { prev: anchor, next: nextRing }, move);
     if (!flipped.confirmed) throw new Error("Your account's new keys didn't land - nothing else was changed. Try again.");
-    pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS] };
+    pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS], ...(flipped.block ? { flipBlock: flipped.block } : {}) };
     await s.savePending(pending);
   }
 
@@ -243,7 +252,7 @@ export async function rotateOnRemoval(
   const left: AfterStep[] = [];
   for (const step of p.after ?? AFTER_STEPS) {
     try {
-      await s.after[step](keys, { going: p.going, ring: p.nextRing! });
+      await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0 });
     } catch (e) {
       console.warn(`[keyring] removal step "${step}" not finished (retried on the next open):`, e);
       left.push(step);

@@ -27,6 +27,9 @@ import {
 import {
   addCoOwnerWithRecord,
   OWN_REMOVAL_UNFINISHED_MESSAGE,
+  OWN_REMOVAL_UNKNOWN_MESSAGE,
+  ownRecordRevokeVerdict,
+  ownRemovalStoppedMessage,
   refreshUntilSeen,
   removeCoOwners,
   removeCoOwnersWithRing,
@@ -404,6 +407,46 @@ test("own passkey: a revoke that fails stops before anything is sent", async () 
   );
   assert.equal(c.log.filter((x) => x.kind === "send").length, 0);
   assert.ok(c.sim.owners.includes(A1));
+});
+
+test("5b2 carried: the own record's revoke stops the removal only when the server certainly refused it", () => {
+  const gone = [
+    { ok: true },
+    { ok: true, data: null, status: 200 }, // the first passkey's removal, floored on the server
+    { ok: false, code: "not-found", status: 404 }, // the first passkey has no record
+    { ok: false, code: "nonce-used", status: 409 }, // this very statement was taken: an answer lost on the way back
+    { ok: false, code: "DEVICE_REMOVED", status: 401 }, // another passkey already removed this one
+  ];
+  for (const a of gone) assert.equal(ownRecordRevokeVerdict(a), "gone", JSON.stringify(a));
+  const unknown = [
+    null, // the request threw: it may have reached the server
+    { ok: false, error: "Couldn't reach WoCo" }, // no status: no answer from the server
+    { ok: false, error: "HTTP 502", status: 502 },
+    { ok: false, error: "HTTP 503", status: 503 }, // a proxy's page, not the route's refusal
+    { ok: false, error: "HTTP 504", status: 504 },
+    { ok: false, error: "boom", status: 500 },
+  ];
+  for (const a of unknown) assert.equal(ownRecordRevokeVerdict(a), "unknown", JSON.stringify(a));
+  const stands = [
+    { ok: false, code: "malformed", status: 400 },
+    { ok: false, code: "bad-signature", status: 400 },
+    { ok: false, code: "wrong-account", status: 403 },
+    { ok: false, code: "not-allowed", status: 403 },
+    { ok: false, code: "store-unavailable", status: 503 }, // the route's own: nothing written
+    { ok: false, error: "Rate limited", status: 429 },
+    { ok: false, code: "SESSION_INVALID", status: 403 },
+    { ok: false, code: "SESSION_REVOKED", status: 401 },
+    { ok: false, code: "SESSION_CLOCK_SKEW", status: 401 },
+    { ok: false, error: "HTTP 404", status: 404 }, // no route: nothing done
+  ];
+  for (const a of stands) assert.equal(ownRecordRevokeVerdict(a), "stands", JSON.stringify(a));
+});
+
+test("own passkey stopped past its record: 'finish it elsewhere' when it certainly stopped, 'check in a few minutes' when it may land", () => {
+  assert.equal(ownRemovalStoppedMessage(new SafeOwnRemovalUnfinishedError(new Error("dead"))), OWN_REMOVAL_UNFINISHED_MESSAGE);
+  assert.equal(ownRemovalStoppedMessage(new SafeOpUnknownError("no receipt")), OWN_REMOVAL_UNKNOWN_MESSAGE);
+  assert.equal(ownRemovalStoppedMessage(new Error("anything else")), OWN_REMOVAL_UNKNOWN_MESSAGE, "never 'nothing was changed'");
+  assert.notEqual(OWN_REMOVAL_UNKNOWN_MESSAGE, OWN_REMOVAL_UNFINISHED_MESSAGE);
 });
 
 test("own passkey: run again after it landed (the tab closed), with the removed key - null, nothing sent", async () => {
