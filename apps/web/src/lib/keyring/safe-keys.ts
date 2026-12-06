@@ -70,13 +70,21 @@ export async function safeFlip(
 /**
  * At unlock: the ledger's account key against this device's current organiser key. Zero (never set) or this
  * device's: quiet. Anything else: attention - shown, never moved (the repair is a deliberate rotation). "none": no
- * ledger pinned; "unknown": not read (checked again at the next unlock). Sends nothing.
+ * ledger pinned; "unknown": not read, or the read's ring is not `heldRing` (checked again at the next unlock). Sends
+ * nothing. The ring comes from the same read as the key: another passkey's rotation landing after this device's
+ * confirm moves both, and is not a foreign key (Fable 5b4b-1 sign-off, change 2).
  */
-export async function safeAccountKeyAtUnlock(h: SafeCoOwnerHost, current: string): Promise<"none" | "quiet" | "attention" | "unknown"> {
+export async function safeAccountKeyAtUnlock(
+  h: SafeCoOwnerHost,
+  current: string,
+  heldRing: string | null,
+): Promise<"none" | "quiet" | "attention" | "unknown"> {
   try {
     const { env, account } = await opened(h);
     if (!env.pins.ledger2) return "none";
-    const key = (await readAccount(env, account)).accountKey?.key;
+    const s = await readAccount(env, account);
+    if (heldRing === null || s.ring?.toLowerCase() !== heldRing.toLowerCase()) return "unknown";
+    const key = s.accountKey?.key;
     if (!key) return "unknown";
     return key === ZERO_ADDRESS || key === current.toLowerCase() ? "quiet" : "attention";
   } catch (e) {

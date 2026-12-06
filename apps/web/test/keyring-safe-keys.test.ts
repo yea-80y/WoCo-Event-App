@@ -138,9 +138,9 @@ test("Fable 14 through the flip: a read-back off the plan comes back with the re
 });
 
 test("Fable 15: at unlock zero or this device's key is quiet; any other key is attention; nothing is ever sent", async () => {
-  const at = async (init: object, current = OUT, env?: (c: FakeSafeChain) => SafeAccountEnv) => {
+  const at = async (init: object, current = OUT, env?: (c: FakeSafeChain) => SafeAccountEnv, held: string | null = ref(1)) => {
     const c = deployed([A1, A2], { ring: ref(1), ...init });
-    const v = await safeAccountKeyAtUnlock(host(c, env?.(c)), current);
+    const v = await safeAccountKeyAtUnlock(host(c, env?.(c)), current, held);
     assert.equal(c.log.filter((e) => e.kind !== "mine").length, 0, "a read only");
     return v;
   };
@@ -148,6 +148,11 @@ test("Fable 15: at unlock zero or this device's key is quiet; any other key is a
   assert.equal(await at({ accountKey: OUT, accountKeyEpoch: 2, usedAccountKeys: ["0x00000000000000000000000000000000000000cc", OUT] }), "quiet", "this device's");
   assert.equal(await at({ accountKey: OUT, accountKeyEpoch: 2 }, OUT.toUpperCase().replace("0X", "0x")), "quiet", "case does not matter");
   assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }), "attention");
+  // Fable 5b4b-1 sign-off, change 2: judged only when the same read shows the ring this device holds. Another
+  // passkey's rotation landing between the confirm and this read moves both: not foreign, just not this device's yet.
+  assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, ref(2)), "unknown", "ring moved on");
+  assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, null), "unknown", "no ring held");
+  assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, ref(1).toUpperCase()), "attention", "case does not matter");
   assert.equal(await at({}, OUT, (c) => c.env({ pins: { ...PINS, ledger2: null } })), "none", "no ledger pinned: nothing to check");
   assert.equal(
     await at({}, OUT, (c) => {

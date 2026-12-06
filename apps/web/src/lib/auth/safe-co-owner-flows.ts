@@ -100,12 +100,14 @@ export async function removeCoOwners(h: SafeCoOwnerHost, keys: readonly string[]
   return prepared.kind === "noop" ? null : prepared.send();
 }
 
+// Never "can no longer sign in" (Fable 5b4b-1 sign-off): a first passkey has no record to revoke, and a revoke may
+// never have arrived - while the account lists the key, it still opens the account.
 export const OWN_REMOVAL_UNFINISHED_MESSAGE =
-  "This passkey can no longer sign in, but your account still lists it. Finish removing it from another passkey.";
+  "You're signed out on this device, but your account still lists this passkey - it may still open your account. Remove it from another passkey.";
 
 /** An own removal past its record whose op may still land (no answer yet): signed out here, and what to check. */
 export const OWN_REMOVAL_UNKNOWN_MESSAGE =
-  "This passkey can no longer sign in. If your account still lists it in a few minutes, remove it from another passkey.";
+  "You're signed out on this device. If your account still lists this passkey in a few minutes, remove it from another passkey - until then it may still open your account.";
 
 /** What the person is told when their own removal stopped after its record went (the device signs out either way). */
 export function ownRemovalStoppedMessage(e: unknown): string {

@@ -447,6 +447,9 @@ test("own passkey stopped past its record: 'finish it elsewhere' when it certain
   assert.equal(ownRemovalStoppedMessage(new SafeOpUnknownError("no receipt")), OWN_REMOVAL_UNKNOWN_MESSAGE);
   assert.equal(ownRemovalStoppedMessage(new Error("anything else")), OWN_REMOVAL_UNKNOWN_MESSAGE, "never 'nothing was changed'");
   assert.notEqual(OWN_REMOVAL_UNKNOWN_MESSAGE, OWN_REMOVAL_UNFINISHED_MESSAGE);
+  // Fable 5b4b-1 sign-off, required change 1: a first passkey has no record, and a revoke may never have arrived -
+  // either way, while the account lists the key it still opens the account. Never say it cannot.
+  for (const m of [OWN_REMOVAL_UNFINISHED_MESSAGE, OWN_REMOVAL_UNKNOWN_MESSAGE]) assert.doesNotMatch(m, /can no longer sign in/, "a first passkey has no record: it still can");
 });
 
 test("own passkey: run again after it landed (the tab closed), with the removed key - null, nothing sent", async () => {

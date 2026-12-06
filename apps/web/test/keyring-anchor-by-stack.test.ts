@@ -145,9 +145,14 @@ test("24: the key compared is the one the CONFIRMED chain derives - a generation
   assert.notEqual(adopted, THIS_DEVICE);
   // The ledger already holds the adopted generation's key: quiet. Judged on the chain read before the confirm, it
   // would read as foreign and say "attention" to the person who just caught up.
-  assert.deepEqual(await unlockUnderSafe({ accountKey: adopted, accountKeyEpoch: 3, usedAccountKeys: [THIS_DEVICE, adopted] }, next), []);
+  assert.deepEqual(await unlockUnderSafe({ ring: RING2, accountKey: adopted, accountKeyEpoch: 3, usedAccountKeys: [THIS_DEVICE, adopted] }, next), []);
   // And the generation left behind is now the foreign one.
-  assert.deepEqual(await unlockUnderSafe({ accountKey: THIS_DEVICE, accountKeyEpoch: 2, usedAccountKeys: [THIS_DEVICE] }, next), ["attention"]);
+  assert.deepEqual(await unlockUnderSafe({ ring: RING2, accountKey: THIS_DEVICE, accountKeyEpoch: 2, usedAccountKeys: [THIS_DEVICE] }, next), ["attention"]);
+});
+
+test("24 (Fable 5b4b-1 sign-off, change 2): a rotation landing after the confirm is not foreign - the held ring is compared first", async () => {
+  // The confirm saw RING; by the key read another passkey's removal moved the ring and the key together.
+  assert.deepEqual(await unlockUnderSafe({ ring: "ef".repeat(32), accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }), []);
 });
 
 test("24: under Safe this device's account key, or none set yet, is quiet", async () => {

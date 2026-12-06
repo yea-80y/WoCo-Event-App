@@ -143,15 +143,16 @@ t("5b4b-1: the rotation's own entry (safeFlip) on a real Safe - key with the rin
   const r0 = ref();
   const a = await account(env, k1, [k2, k3], r0);
   const host: SafeCoOwnerHost = { account: () => a, signer: () => forkSigner(k1, a, env), lockedMessage: () => "locked", env: async () => env };
-  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0)), "quiet", "never set: nothing to say");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0), r0), "quiet", "never set: nothing to say");
 
   const r1 = ref();
   const first = await safeFlip(host, [addr(k3)], { prev: r0, next: r1 }, safeAccountKeyMove(FORK_LEDGER, addr(o1), addr(o0)));
   assert.equal(first.accountKeyIssue, undefined);
   assert.ok(first.block > 0, "the block it landed in, for the server's read (rule 14)");
   assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n }, "the outgoing key recorded first, then the new one");
-  assert.equal(await safeAccountKeyAtUnlock(host, addr(o1)), "quiet", "this device's key");
-  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0)), "attention", "a device still on the old key is told, never moved");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o1), r1), "quiet", "this device's key");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0), r1), "attention", "on the current ring, another key than its own: told, never moved");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0), r0), "unknown", "a device still on the old ring: not judged until it catches up");
 
   const r2 = ref();
   await safeFlip(host, [addr(k2)], { prev: r1, next: r2 }, safeAccountKeyMove(FORK_LEDGER, addr(o2), addr(o1)));

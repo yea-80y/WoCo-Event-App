@@ -512,7 +512,7 @@ async function accountKeyAtUnlock(h: AccountKeysHost): Promise<void> {
     const derived = deriveOrganiserKey(currentSecretOf(now.seed, now.chain));
     const current = derived.address.toLowerCase();
     derived.privateKey.fill(0);
-    const verdict = await safeAccountKeyAtUnlock(await safe.coOwnerHost(), current);
+    const verdict = await safeAccountKeyAtUnlock(await safe.coOwnerHost(), current, now.chain?.ringRef ?? null);
     if (verdict === "attention" && gen === h.lockGen() && h.unlocked()?.parent === u.parent) h.setNotice("attention");
   } catch (e) {
     console.warn("[auth] the account's organiser key was not checked (again at the next unlock):", e);
