@@ -27,6 +27,9 @@ import {
 import {
   addCoOwnerWithRecord,
   OWN_REMOVAL_UNFINISHED_MESSAGE,
+  OWN_REMOVAL_UNKNOWN_MESSAGE,
+  ownRecordRevokeVerdict,
+  ownRemovalStoppedMessage,
   refreshUntilSeen,
   removeCoOwners,
   removeCoOwnersWithRing,
@@ -132,7 +135,7 @@ test("add: a DEAD op takes its record back; an UNKNOWN one keeps it", async () =
 
 test("the removal flip: keys off and the ring moved in one op; keys already off move the ring alone", async () => {
   const c = deployed([A3, A1, A2], { ring: ref(1) });
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const r = await removeCoOwnersWithRing(host(c), [A2, A3], { prev: ref(1), next: ref(2) }, move);
   assert.deepEqual(r.state.owners, [A1]);
   assert.equal(c.sim.ring, ref(2));
@@ -155,7 +158,7 @@ test("the removal flip does not retry (rule 11): a changed account throws once, 
       return t.send(op, s);
     },
   };
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   await assert.rejects(quiet(() => removeCoOwnersWithRing(host(c, K1, env), [A2], { prev: ref(1), next: ref(2) }, move)), SafeAccountChangedError);
   assert.equal(prepares, 1);
   assert.deepEqual(c.sim.owners, [A1, A2], "StaleRing reverted the whole batch");
@@ -406,6 +409,49 @@ test("own passkey: a revoke that fails stops before anything is sent", async () 
   assert.ok(c.sim.owners.includes(A1));
 });
 
+test("5b2 carried: the own record's revoke stops the removal only when the server certainly refused it", () => {
+  const gone = [
+    { ok: true },
+    { ok: true, data: null, status: 200 }, // the first passkey's removal, floored on the server
+    { ok: false, code: "not-found", status: 404 }, // the first passkey has no record
+    { ok: false, code: "nonce-used", status: 409 }, // this very statement was taken: an answer lost on the way back
+    { ok: false, code: "DEVICE_REMOVED", status: 401 }, // another passkey already removed this one
+  ];
+  for (const a of gone) assert.equal(ownRecordRevokeVerdict(a), "gone", JSON.stringify(a));
+  const unknown = [
+    null, // the request threw: it may have reached the server
+    { ok: false, error: "Couldn't reach WoCo" }, // no status: no answer from the server
+    { ok: false, error: "HTTP 502", status: 502 },
+    { ok: false, error: "HTTP 503", status: 503 }, // a proxy's page, not the route's refusal
+    { ok: false, error: "HTTP 504", status: 504 },
+    { ok: false, error: "boom", status: 500 },
+  ];
+  for (const a of unknown) assert.equal(ownRecordRevokeVerdict(a), "unknown", JSON.stringify(a));
+  const stands = [
+    { ok: false, code: "malformed", status: 400 },
+    { ok: false, code: "bad-signature", status: 400 },
+    { ok: false, code: "wrong-account", status: 403 },
+    { ok: false, code: "not-allowed", status: 403 },
+    { ok: false, code: "store-unavailable", status: 503 }, // the route's own: nothing written
+    { ok: false, error: "Rate limited", status: 429 },
+    { ok: false, code: "SESSION_INVALID", status: 403 },
+    { ok: false, code: "SESSION_REVOKED", status: 401 },
+    { ok: false, code: "SESSION_CLOCK_SKEW", status: 401 },
+    { ok: false, error: "HTTP 404", status: 404 }, // no route: nothing done
+  ];
+  for (const a of stands) assert.equal(ownRecordRevokeVerdict(a), "stands", JSON.stringify(a));
+});
+
+test("own passkey stopped past its record: 'finish it elsewhere' when it certainly stopped, 'check in a few minutes' when it may land", () => {
+  assert.equal(ownRemovalStoppedMessage(new SafeOwnRemovalUnfinishedError(new Error("dead"))), OWN_REMOVAL_UNFINISHED_MESSAGE);
+  assert.equal(ownRemovalStoppedMessage(new SafeOpUnknownError("no receipt")), OWN_REMOVAL_UNKNOWN_MESSAGE);
+  assert.equal(ownRemovalStoppedMessage(new Error("anything else")), OWN_REMOVAL_UNKNOWN_MESSAGE, "never 'nothing was changed'");
+  assert.notEqual(OWN_REMOVAL_UNKNOWN_MESSAGE, OWN_REMOVAL_UNFINISHED_MESSAGE);
+  // Fable 5b4b-1 sign-off, required change 1: a first passkey has no record, and a revoke may never have arrived -
+  // either way, while the account lists the key it still opens the account. Never say it cannot.
+  for (const m of [OWN_REMOVAL_UNFINISHED_MESSAGE, OWN_REMOVAL_UNKNOWN_MESSAGE]) assert.doesNotMatch(m, /can no longer sign in/, "a first passkey has no record: it still can");
+});
+
 test("own passkey: run again after it landed (the tab closed), with the removed key - null, nothing sent", async () => {
   const c = deployed([A2, A1]);
   let revokes = 0;
@@ -459,12 +505,12 @@ test("add: a receipt at or before the block the op was planned at is no receipt 
 });
 
 test("the organiser key rides with the ring: keys already gone, the rotation is key + ring, proved by the ring with no receipt", async () => {
-  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", recordFirst: "0x00000000000000000000000000000000000000dd" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", outgoing: "0x00000000000000000000000000000000000000dd" };
   const c = deployed([A1], { ring: ref(1) });
   c.hideReceipts = true;
   const r = await removeCoOwnersWithRing(host(c), [A2], { prev: ref(1), next: ref(2) }, move);
   assert.equal(r.state.ring, ref(2));
-  assert.deepEqual(c.sim.usedAccountKeys, [move.recordFirst, move.key], "the outgoing key recorded first");
+  assert.deepEqual(c.sim.usedAccountKeys, [move.outgoing, move.key], "the ledger read zero: the outgoing key recorded first");
   assert.equal(c.sim.accountKey, move.key);
   assert.equal(c.sim.accountKeyEpoch, 2);
 });

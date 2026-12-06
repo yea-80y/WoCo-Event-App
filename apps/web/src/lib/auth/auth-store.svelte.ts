@@ -84,7 +84,7 @@ import {
 import { SEED_UNLOCK_POLICY, holderKeyReady, unlockExpiry } from "./seed-unlock-policy.js";
 import { HolderKeyLockedError } from "./holder-key-locked.js";
 import { allSecretsOf, clearChainWindow, clearLockedChain, currentSecretOf, storeLockedChain, type AccountChain } from "./account-chain.js";
-import type { AccountKeysHost, KeysVerdict } from "../keyring/account-keys.js";
+import type { AccountKeysHost, KeyRingNotice, KeysVerdict } from "../keyring/account-keys.js";
 import { linkedEnvelopePendingKey } from "./make-main-key.js";
 import { wayInOf } from "./sign-in-hint.js";
 import { requestChallenge, sha256Hex } from "./request-challenge.js";
@@ -196,8 +196,9 @@ let _chainLoad: Promise<void> | null = null;
 let _keysVerdict: KeysVerdict = "pending";
 let _anchorMemo: { account: string; ref: string | null; at: number } | null = null;
 // What the last ring check found worth saying (#186): this passkey was left out of the
-// account's keys, or the keys moved on from another passkey. Null = nothing to say.
-let _keyRingNotice = $state<null | "keyless" | "changed">(null);
+// account's keys, the keys moved on from another passkey, or (Safe) the ledger's account key
+// is not this device's. Null = nothing to say.
+let _keyRingNotice = $state<null | KeyRingNotice>(null);
 // A removal this device began and did not finish before its flip (#186): it waits for
 // the person to press "Finish removing". One past the flip finishes by itself.
 let _pendingRemoval = $state<null | { going: string[] }>(null);
@@ -502,7 +503,8 @@ function _keysHost(): AccountKeysHost {
     parent: () => _parent,
     seedLockedMessage: () => _seedLockedMessage(),
     readRingAnchor: (account) => _readRingAnchorByStack(account),
-    ownerChanges: () => OWNER_CHANGES,
+    // Under Safe the ring flows read and change the account through its Safe handle (5b4b), never a Kernel.
+    safe: () => (ACCOUNT_STACK === "safe" ? { coOwnerHost: _safeCoOwnerHost } : null),
   };
 }
 
@@ -3189,7 +3191,6 @@ async function addPasskeyOnThisDevice(
  * device's own passkey forgets what it held and signs out.
  */
 async function removePasskey(grantee: string): Promise<void> {
-  _refuseUntilOwnerChanges();
   if (_kind !== "passkey" || !_parent || !_seedAddress) throw new MainPasskeyRequiredError();
   // Removing a passkey changes who controls the account: a co-owner confirms fresh (#746).
   if (!_deviceRole) await _freshMainPasskey();
@@ -3211,6 +3212,9 @@ async function _removePasskeyConfirmed(grantee: string): Promise<void> {
     const { revokeDeviceGrant } = await import("../api/device-grants.js");
     const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig);
     if (!res.ok) throw new Error(_grantRefusalMessage(res));
+  } else if (target === self && ACCOUNT_STACK === "safe") {
+    await _removeOwnPasskeySafe(parent, self);
+    return;
   } else if (target === self) {
     // The passkey this device is signed in with: its record goes FIRST, while this
     // session still verifies - once off the list the server admits it no more (Fable
@@ -3243,7 +3247,6 @@ async function _removePasskeyConfirmed(grantee: string): Promise<void> {
  * confirm, one list change, then each record (Fable sign-off NIT-2).
  */
 async function removePasskeys(grantees: string[]): Promise<void> {
-  _refuseUntilOwnerChanges();
   const parent = _parent?.toLowerCase();
   const self = _seedAddress?.toLowerCase();
   if (_kind !== "passkey" || !parent || !self || _deviceRole) throw new MainPasskeyRequiredError();
@@ -3255,6 +3258,7 @@ async function removePasskeys(grantees: string[]): Promise<void> {
   const others = targets.filter((t) => t !== self);
   if (others.length > 0) await _rotateOnRemoval(others);
   if (targets.includes(self)) {
+    if (ACCOUNT_STACK === "safe") return _removeOwnPasskeySafe(parent, self);
     await (await import("./co-owner-flows.js")).removeCoOwners(_coOwnerHost(), [self]);
     await _removeRecordAfterList(parent, self).catch((e) => console.warn("[auth] own record not removed:", e));
     await _forgetThisPasskey(self);
@@ -3270,6 +3274,58 @@ async function _rotateOnRemoval(
   opts: { resume?: boolean } = {},
 ): Promise<import("../keyring/rotate.js").RotationResult> {
   return (await _keys()).rotateOnRemovalFor(_keysHost(), going, opts);
+}
+
+// A Safe own removal under way: a DEVICE_REMOVED meanwhile waits for it - the self-pay retry re-signs with the
+// owner key, which the handler's sign-out would zero (5b2 carried, Fable). The flow forgets the passkey itself.
+let _ownRemovalInFlight = false;
+let _removedDuringOwnRemoval = false;
+
+/**
+ * This device's own passkey off, under Safe (rule 15, `removeOwnPasskey`): sponsored and signed, then its record,
+ * then the op. A record the server certainly kept stops it with nothing changed. Past the record the session went
+ * with it, so the passkey is forgotten here and signed out whatever the op did, saying so when it may not be done.
+ */
+async function _removeOwnPasskeySafe(parent: string, self: string): Promise<void> {
+  const [m, flows] = await Promise.all([_safe(), import("./safe-co-owner-flows.js")]);
+  const host = await _safeCoOwnerHost();
+  let pastRecord = false;
+  let stopped: { e: unknown } | null = null;
+  _ownRemovalInFlight = true;
+  try {
+    await flows.removeOwnPasskey(host, async () => {
+      const signed = await _signRecordRemoval(parent, self);
+      const { revokeDeviceGrant } = await import("../api/device-grants.js");
+      const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig).catch((e: unknown) => {
+        console.warn("[auth] own record's revoke went unanswered - the removal goes on:", e);
+        return null;
+      });
+      if (res && flows.ownRecordRevokeVerdict(res) === "stands") throw new Error(_grantRefusalMessage(res));
+      pastRecord = true;
+    });
+  } catch (e) {
+    stopped = { e };
+  } finally {
+    _ownRemovalInFlight = false;
+  }
+  const removedMeanwhile = _removedDuringOwnRemoval;
+  _removedDuringOwnRemoval = false;
+  if (stopped && !pastRecord) {
+    // Nothing changed: the person may try again. A removal another passkey made meanwhile is acted on now.
+    if (removedMeanwhile) void _onSafeKeyRemoved();
+    throw stopped.e;
+  }
+  // Done, already off the list, or stopped past the record.
+  const message = stopped ? flows.ownRemovalStoppedMessage(stopped.e) : null;
+  _forgettingDevice = true;
+  try {
+    await m.forgetSafePasskey(await _safeHost(), self);
+    if (message) _postAuthNotice(message);
+    await logout({ force: true });
+  } finally {
+    _forgettingDevice = false;
+  }
+  if (message) throw new ShownError(message);
 }
 
 /** This device's own passkey left the account: forget it here and sign out. */
@@ -3686,6 +3742,10 @@ function _safeCheckSoon(opts: { force?: boolean } = {}): void {
  * upgraded. Either way the person is told and signed out once.
  */
 async function _onSafeKeyRemoved(): Promise<void> {
+  if (_ownRemovalInFlight) {
+    _removedDuringOwnRemoval = true;
+    return;
+  }
   const who = _safeWho();
   if (_forgettingDevice || !who) return;
   _forgettingDevice = true;
@@ -3710,7 +3770,7 @@ let _safeEnvMemo: { account: string; env: SafeAccountEnv } | null = null;
  * change, and bound to the signed-in account, never derived from the key. Null when the key is not in
  * memory: never a ceremony from here.
  */
-async function _safeAccount(): Promise<{ env: SafeAccountEnv; signer: SafeOwnerSigner } | null> {
+async function _safeAccount(): Promise<{ account: string; env: SafeAccountEnv; signer: SafeOwnerSigner } | null> {
   if (ACCOUNT_STACK !== "safe" || !_parent) return null;
   const account = _parent.toLowerCase();
   const m = await _safe();
@@ -3719,7 +3779,24 @@ async function _safeAccount(): Promise<{ env: SafeAccountEnv; signer: SafeOwnerS
   if (_safeEnvMemo?.account !== account) _safeEnvMemo = { account, env: m.safeOpsEnv() };
   const gen = _lockGen;
   const signer = m.safeUnlockSigner(m.safeKeyBytes(hexKey), account, () => gen === _lockGen && _parent?.toLowerCase() === account);
-  return { env: _safeEnvMemo.env, signer };
+  return { account, env: _safeEnvMemo.env, signer };
+}
+
+/**
+ * What the Safe flows borrow (`safe-co-owner-flows.ts`, `keyring/safe-keys.ts`): the handle above, taken once - the
+ * account and the signer bound to it together. With the key not in memory it answers "locked", never a ceremony.
+ */
+async function _safeCoOwnerHost(): Promise<import("./safe-co-owner-flows.js").SafeCoOwnerHost> {
+  const a = await _safeAccount();
+  return {
+    account: () => a?.account ?? null,
+    signer: () => a?.signer ?? null,
+    lockedMessage: _seedLockedMessage,
+    env: async () => {
+      if (!a) throw new Error(_seedLockedMessage());
+      return a.env;
+    },
+  };
 }
 
 /** The key ring's anchor on the account's own chain (Fable C9): the Safe state read on Base, else the Kernel's. */

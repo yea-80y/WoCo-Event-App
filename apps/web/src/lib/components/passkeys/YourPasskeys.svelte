@@ -220,6 +220,9 @@
                       : "Linked the old way - it signs in, but can't change passkeys or names."}
                   </span>
                 {/if}
+                {#if r.removalUnfinished}
+                  <span class="where">Removing it didn't finish - it's still on your account. Remove it to finish.</span>
+                {/if}
                 <span class="meta">
                   {#if r.addedAt !== null}<span>Added {day(r.addedAt)}</span>{/if}
                   {#if r.signedInWith}<span class="tag">Signed in here</span>

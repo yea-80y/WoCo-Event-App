@@ -18,6 +18,8 @@ import { encodeSafeAccountCall, planRemoveOwners } from "@woco/shared/safe/calls
 import { SELF_PAY_CEILINGS } from "@woco/shared/safe/selfpay";
 import { ENTRY_POINT_V07_ADDRESS } from "@woco/shared/safe/stack";
 import { appOwnerAddress, prepareSafeOp, SafeAccountChangedError, type PreparedSafeOp, type SafeAccountEnv, type SafeIntent } from "../src/lib/auth/safe-account.js";
+import type { SafeCoOwnerHost } from "../src/lib/auth/safe-co-owner-flows.js";
+import { safeAccountKeyAtUnlock, safeAccountKeyMove, safeFlip } from "../src/lib/keyring/safe-keys.js";
 import { anvilAvailable, DEV, FORK_LEDGER, FORK_PINS, forkEnv, forkSigner, randomKey, startBaseFork, type Fork } from "./base-fork.js";
 
 const ARTIFACT = process.env.SAFE_FORK_LEDGER_ARTIFACT ?? "";
@@ -94,69 +96,152 @@ async function callGas(account: string, callData: string): Promise<bigint> {
   return g - 21_000n - calldata;
 }
 
-t("the removal's flip sets the account key with the ring, and the next one moves it (epoch 1, then 2)", async () => {
+const ZERO = `0x${"0".repeat(40)}`;
+const keyCalls = (p: PreparedSafeOp) => p.calls.filter((c) => c.fn === "setAccountKey").map((c) => (c as { key: string }).key);
+/** The env, its NEXT read only answered as a replica that has not seen the ledger's key (`zero`). */
+function staleOnce(env: SafeAccountEnv): SafeAccountEnv {
+  let stale = true;
+  return {
+    ...env,
+    readState: async (a, floor) => {
+      const s = await env.readState(a, floor);
+      if (!stale) return s;
+      stale = false;
+      return { ...s, accountKey: { key: ZERO, epoch: 0n } };
+    },
+  };
+}
+
+t("5b4b: the plan reads the real ledger - zero records the outgoing key first (epoch 2), a set key is one call (epoch 3)", async () => {
   const env = forkEnv(f);
-  const [k1, k2, k3, o1, o2] = keys(5) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const [k1, k2, k3, o0, o1, o2] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const r0 = ref();
   const a = await account(env, k1, [k2, k3], r0);
-  assert.deepEqual(await accountKeyOf(a), { key: `0x${"0".repeat(40)}`, epoch: 0n }, "never set");
+  assert.deepEqual(await accountKeyOf(a), { key: ZERO, epoch: 0n }, "never set");
+  assert.deepEqual((await env.readState(a)).accountKey, { key: ZERO, epoch: 0n }, "the account read carries the ledger's answer");
 
   const r1 = ref();
-  const first = await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1) } });
+  const p1 = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1), outgoing: addr(o0) } });
+  assert.deepEqual(keyCalls(p1), [addr(o0), addr(o1)]);
+  const first = await p1.send();
   assert.equal(first.state.ring, r1);
   assert.ok(!first.state.owners.includes(addr(k3)));
-  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 1n });
+  assert.equal(first.accountKeyIssue, undefined, "read back at the planned epoch");
+  assert.deepEqual(first.state.accountKey, { key: addr(o1), epoch: 2n });
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n });
 
   const r2 = ref();
-  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k2)], ring: { prev: r1, next: r2 }, move: { ledger: FORK_LEDGER, key: addr(o2) } });
-  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 2n });
+  const p2 = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k2)], ring: { prev: r1, next: r2 }, move: { ledger: FORK_LEDGER, key: addr(o2), outgoing: addr(o1) } });
+  assert.deepEqual(keyCalls(p2), [addr(o2)]);
+  assert.equal((await p2.send()).accountKeyIssue, undefined);
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
+});
+
+t("5b4b-1: the rotation's own entry (safeFlip) on a real Safe - key with the ring; the unlock check reads it back", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, o0, o1, o2] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3], r0);
+  const host: SafeCoOwnerHost = { account: () => a, signer: () => forkSigner(k1, a, env), lockedMessage: () => "locked", env: async () => env };
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0), r0), "quiet", "never set: nothing to say");
+
+  const r1 = ref();
+  const first = await safeFlip(host, [addr(k3)], { prev: r0, next: r1 }, safeAccountKeyMove(FORK_LEDGER, addr(o1), addr(o0)));
+  assert.equal(first.accountKeyIssue, undefined);
+  assert.ok(first.block > 0, "the block it landed in, for the server's read (rule 14)");
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n }, "the outgoing key recorded first, then the new one");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o1), r1), "quiet", "this device's key");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0), r1), "attention", "on the current ring, another key than its own: told, never moved");
+  assert.equal(await safeAccountKeyAtUnlock(host, addr(o0), r0), "unknown", "a device still on the old ring: not judged until it catches up");
+
+  const r2 = ref();
+  await safeFlip(host, [addr(k2)], { prev: r1, next: r2 }, safeAccountKeyMove(FORK_LEDGER, addr(o2), addr(o1)));
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
+  const s = await env.readState(a);
+  assert.deepEqual(s.owners, [addr(k1)]);
+  assert.equal(s.ring, r2);
+
+  // No ledger pinned: refused before anything is signed - the chain is untouched.
+  const bare = forkEnv(f, { pins: { ...FORK_PINS, ledger2: null } });
+  const [j1, j2] = keys(2) as [Uint8Array, Uint8Array];
+  const rb = ref();
+  const b = await account(env, j1, [j2], rb);
+  const bareHost: SafeCoOwnerHost = { ...host, account: () => b, signer: () => forkSigner(j1, b, bare), env: async () => bare };
+  await assert.rejects(safeFlip(bareHost, [addr(j2)], { prev: rb, next: ref() }, null), /no ledger/);
+  const after = await env.readState(b);
+  assert.deepEqual(after.owners.slice().sort(), [addr(j1), addr(j2)].sort());
+  assert.equal(after.ring, rb);
 });
 
 t("a key moved away from never returns: the whole op reverts - the owner stays, the ring stays, the key stays", async () => {
-  const env = forkEnv(f);
-  const [k1, k2, k3, o1, o2] = keys(5) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
-  const r0 = ref();
-  const a = await account(env, k1, [k2, k3], r0);
-  const r1 = ref();
-  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1) } });
-  const r2 = ref();
-  await land(env, a, k1, { kind: "ring", ring: { prev: r1, next: r2 }, move: { ledger: FORK_LEDGER, key: addr(o2) } });
-
-  const back = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k2)], ring: { prev: r2, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1) } });
-  await assert.rejects(back.send(), SafeAccountChangedError);
-  const s = await env.readState(a);
-  assert.ok(s.owners.includes(addr(k2)), "the removal went with it");
-  assert.equal(s.ring, r2, "the ring went with it");
-  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 2n });
-});
-
-t("the first rotation records the outgoing key: it can never be set again, and the next rotation needs one call", async () => {
   const env = forkEnv(f);
   const [k1, k2, k3, o0, o1, o2] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const r0 = ref();
   const a = await account(env, k1, [k2, k3], r0);
   const r1 = ref();
-  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1), recordFirst: addr(o0) } });
-  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n }, "both calls ran, in order");
-  const back = await prepare(env, a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o0) } });
-  await assert.rejects(back.send(), SafeAccountChangedError, "the recorded outgoing key reverts");
-  // A first call naming an older key reverts the whole op too: the app sends two calls only on a zero read.
-  const again = await prepare(env, a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o2), recordFirst: addr(o0) } });
-  await assert.rejects(again.send(), SafeAccountChangedError);
-  assert.equal((await env.readState(a)).ring, r1);
-  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n });
-  await land(env, a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o2) } });
+  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1), outgoing: addr(o0) } });
+  const r2 = ref();
+  await land(env, a, k1, { kind: "ring", ring: { prev: r1, next: r2 }, move: { ledger: FORK_LEDGER, key: addr(o2), outgoing: addr(o1) } });
+
+  for (const old of [o1, o0]) {
+    const back = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k2)], ring: { prev: r2, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(old), outgoing: addr(o2) } });
+    await assert.rejects(back.send(), SafeAccountChangedError, "a key used before, the recorded outgoing one included");
+  }
+  const s = await env.readState(a);
+  assert.ok(s.owners.includes(addr(k2)), "the removal went with it");
+  assert.equal(s.ring, r2, "the ring went with it");
   assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
+});
+
+t("5b4b: a replica that reads zero after a key was set - outgoing = the current key is a no-op and lands, reported; an older one reverts whole", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, o0, o1, o2, o3] = keys(7) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3], r0);
+  const r1 = ref();
+  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1), outgoing: addr(o0) } });
+
+  // The device's outgoing key IS the ledger's (the usual case): setAccountKey(current) changes nothing, the new key lands.
+  const r2 = ref();
+  const same = await prepare(staleOnce(env), a, k1, { kind: "ring", ring: { prev: r1, next: r2 }, move: { ledger: FORK_LEDGER, key: addr(o2), outgoing: addr(o1) } });
+  assert.deepEqual(keyCalls(same), [addr(o1), addr(o2)], "two calls, planned from the stale zero");
+  const r = await same.send();
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n }, "the same key is a no-op: no epoch for it");
+  assert.match(r.accountKeyIssue ?? "", /epoch/, "planned 2, read 3: reported, never repaired");
+
+  // An older outgoing key: KeyAlreadyUsed reverts the whole op.
+  const old = await prepare(staleOnce(env), a, k1, { kind: "ring", ring: { prev: r2, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o3), outgoing: addr(o0) } });
+  await assert.rejects(old.send(), SafeAccountChangedError);
+  assert.equal((await env.readState(a)).ring, r2);
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n });
+});
+
+t("5b4b (Fable 14): a key set between plan and send - ours still lands; the read-back's epoch is off and REPORTED, nothing sent to repair it", async () => {
+  const env = forkEnv(f);
+  const [k1, k2, k3, o0, o1, foreign] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const r0 = ref();
+  const a = await account(env, k1, [k2, k3], r0);
+  const r1 = ref();
+  const p = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: r1 }, move: { ledger: FORK_LEDGER, key: addr(o1), outgoing: addr(o0) } });
+  await f.execTx(a, k2, FORK_LEDGER, encodeFunctionData({ abi: LEDGER_ABI, functionName: "setAccountKey", args: [addr(foreign) as Hex] }));
+  const before = f.sent.length;
+  const r = await p.send();
+  assert.equal(r.state.ring, r1, "the op landed");
+  assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 3n });
+  assert.match(r.accountKeyIssue ?? "", /epoch reads 3, not 2/);
+  assert.equal(f.sent.length - before, 1, "one op, no repair");
 });
 
 t("a key set outside WoCo: the next removal sends one key and lands over it", async () => {
   const env = forkEnv(f);
-  const [k1, k2, k3, foreign, o1] = keys(5) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+  const [k1, k2, k3, foreign, o0, o1] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const r0 = ref();
   const a = await account(env, k1, [k2, k3], r0);
   await f.execTx(a, k1, FORK_LEDGER, encodeFunctionData({ abi: LEDGER_ABI, functionName: "setAccountKey", args: [addr(foreign) as Hex] }));
   assert.deepEqual(await accountKeyOf(a), { key: addr(foreign), epoch: 1n });
-  await land(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1) } });
+  const p = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1), outgoing: addr(o0) } });
+  assert.deepEqual(keyCalls(p), [addr(o1)], "the foreign key is not zero: one call, the outgoing key never sent");
+  assert.equal((await p.send()).accountKeyIssue, undefined);
   assert.deepEqual(await accountKeyOf(a), { key: addr(o1), epoch: 2n });
 });
 
@@ -165,7 +250,8 @@ t("a stale ring reverts the key call with it", async () => {
   const [k1, k2, k3, o0, o1] = keys(5) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const r0 = ref();
   const a = await account(env, k1, [k2, k3], r0);
-  const p = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1), recordFirst: addr(o0) } });
+  const p = await prepare(env, a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r0, next: ref() }, move: { ledger: FORK_LEDGER, key: addr(o1), outgoing: addr(o0) } });
+  assert.deepEqual(keyCalls(p), [addr(o0), addr(o1)]);
   const moved = ref();
   await f.execTx(a, k2, FORK_PINS.keyRing, encodeFunctionData({ abi: parseAbi(["function setRing(bytes32 prev, bytes32 next)"]), functionName: "setRing", args: [`0x${r0}`, `0x${moved}`] }));
   await assert.rejects(p.send(), SafeAccountChangedError);

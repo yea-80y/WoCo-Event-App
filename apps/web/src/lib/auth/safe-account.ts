@@ -429,16 +429,42 @@ export async function safeRingMembers(env: SafeAccountEnv, account: string, self
 
 // ── Planning ────────────────────────────────────────────────────────────────
 
+/**
+ * The account's organiser key moving with a rotation (ledger v3, 5b4b): `key` is the new generation's, `outgoing`
+ * the key this device derives from the generation being left. Whether `outgoing` is recorded first is NOT the
+ * caller's: the planner decides it from the ledger's `accountKey` in the plan's own read - zero (never set) records
+ * it, so it can never be set again; anything else sends `key` alone (Fable 5b4 consult Q3 b; the ledger lane: from a
+ * fresh read at plan time, never cached state).
+ */
+export interface SafeAccountKeyMove {
+  ledger: string;
+  key: string;
+  outgoing: string;
+}
+
 export type SafeIntent =
   | { kind: "addOwner"; key: string; ring?: SafeRingMove }
   /**
    * Keys not on the list are dropped; with none left, the ring (and the organiser key) still go
    * when given. The key rides only with the ring: the ring's read-back is its proof of landing.
    */
-  | { kind: "removeOwners"; keys: readonly string[]; ring?: SafeRingMove; move?: SafeOrganiserKeyMove }
-  | { kind: "ring"; ring: SafeRingMove; move?: SafeOrganiserKeyMove }
+  | { kind: "removeOwners"; keys: readonly string[]; ring?: SafeRingMove; move?: SafeAccountKeyMove }
+  | { kind: "ring"; ring: SafeRingMove; move?: SafeAccountKeyMove }
   /** The email-to-passkey upgrade (rule 12): only from exactly [oldKey]. */
   | { kind: "swapOwner"; oldKey: string; newKey: string };
+
+const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
+
+/**
+ * The key calls a rotation's move makes, decided from `s` - the read the op is signed against: the outgoing key
+ * first only when the ledger has no account key yet. A read without the ledger cannot decide: refused.
+ */
+function keyCalls(s: SafeAccountState, move: SafeAccountKeyMove | undefined): SafeOrganiserKeyMove | undefined {
+  if (!move) return undefined;
+  if (!s.accountKey) throw new SafeOpRefusedError(REFUSED_MESSAGE, "the ledger's account key was not in the read");
+  const first = s.accountKey.key === ZERO_ADDRESS ? { recordFirst: move.outgoing } : {};
+  return { ledger: move.ledger, key: move.key, ...first };
+}
 
 /** The calls for `intent` against `s`, or null when there is nothing to do (already so). */
 function plan(s: SafeAccountState, account: string, signer: string, intent: SafeIntent, pins: SafeCallPins): SafeAccountCall[] | null {
@@ -458,6 +484,7 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
   if (ring && (ring.prev ?? null) !== s.ring) throw new SafeAccountChangedError(ACCOUNT_CHANGED_MESSAGE, "the key ring moved");
   const shapeRefuses = intent.kind === "addOwner" || intent.kind === "swapOwner";
   if (shapeRefuses && safeAccountShapeIssues(s).length > 0) throw new SafeOpRefusedError(SHAPE_MESSAGE, safeAccountShapeIssues(s).join(", "));
+  const move = "move" in intent ? keyCalls(s, intent.move) : undefined;
   try {
     switch (intent.kind) {
       case "addOwner":
@@ -466,13 +493,13 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
         return planAddOwner(owners, intent.key, intent.ring);
       case "removeOwners": {
         const going = intent.keys.map((k) => k.toLowerCase()).filter((k) => owners.includes(k));
-        if (going.length > 0) return planRemoveOwners(owners, going, { ring: intent.ring, move: intent.move, pins });
-        if (intent.ring) return planRing(intent.ring, intent.move, pins, owners);
-        if (intent.move) throw new SafeCallRefused("safe call: the organiser key moves only with the ring");
+        if (going.length > 0) return planRemoveOwners(owners, going, { ring: intent.ring, move, pins });
+        if (intent.ring) return planRing(intent.ring, move, pins, owners);
+        if (move) throw new SafeCallRefused("safe call: the organiser key moves only with the ring");
         return null;
       }
       case "ring":
-        return planRing(intent.ring, intent.move, pins, owners);
+        return planRing(intent.ring, move, pins, owners);
       case "swapOwner": {
         const n = intent.newKey.toLowerCase();
         if (owners.length === 1 && owners[0] === n) return null;
@@ -598,6 +625,24 @@ export interface SafeOpResult {
   shapeIssues: string[];
   /** What the op paid, when its receipt said (a self-paid op's "this change cost"). */
   feeWei?: bigint;
+  /**
+   * Set only for an op that moved the account key, when the read-back is not the new key at the planned epoch
+   * (Fable 5b4 consult test 14; 5b4a sign-off Q2): someone else set a key in between, or the ledger is not the
+   * one planned against. Reported, never repaired: the op itself landed.
+   */
+  accountKeyIssue?: string;
+}
+
+/** The read-back of an op's key calls against the read it was planned on: undefined when as planned. */
+function accountKeyIssue(planned: SafeAccountState, calls: readonly SafeAccountCall[], after: SafeAccountState): string | undefined {
+  const keys = calls.flatMap((c) => (c.fn === "setAccountKey" ? [c.key] : []));
+  if (keys.length === 0) return undefined;
+  const want = { key: keys.at(-1)!.toLowerCase(), epoch: (planned.accountKey?.epoch ?? 0n) + BigInt(keys.length) };
+  const got = after.accountKey;
+  if (!got) return "the account key was not read back";
+  if (got.key !== want.key) return `the account key reads ${got.key}, not ${want.key}`;
+  if (got.epoch !== want.epoch) return `the account key's epoch reads ${got.epoch}, not ${want.epoch}`;
+  return undefined;
 }
 
 export interface PreparedSafeOp {
@@ -761,7 +806,10 @@ async function prepareOnce(env: SafeAccountEnv, account: string, signer: SafeOwn
     send: async () => {
       if (sent) throw new Error("safe op: a prepared op is sent once");
       sent = true;
-      return settle(env, transport, signed, signature, userOpHash, intent, state.block);
+      const done = await settle(env, transport, signed, signature, userOpHash, intent, state.block);
+      const issue = accountKeyIssue(state, calls, done.state);
+      if (issue) console.error(`[safe] the account key after this change is not as planned: ${issue}`);
+      return issue ? { ...done, accountKeyIssue: issue } : done;
     },
   };
 }

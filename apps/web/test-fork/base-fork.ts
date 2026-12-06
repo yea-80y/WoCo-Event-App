@@ -276,7 +276,8 @@ async function install(f: Fork): Promise<void> {
   const ringCode = ((await arb.json()) as { result: string }).result;
   if (!ringCode || ringCode.length < 100) throw new Error("could not read WoCoKeyRing's runtime from Arbitrum");
   await f.call("anvil_setCode", [KEY_RING_ANCHOR_ADDRESS, ringCode]);
-  await f.call("anvil_setCode", [FORK_LEDGER, "0x335f5500"]); // CALLER PUSH0 SSTORE STOP
+  // CALLER PUSH0 SSTORE, then RETURN 64 zero bytes: stores who called, and answers accountKey as (0, 0).
+  await f.call("anvil_setCode", [FORK_LEDGER, "0x335f5560405ff3"]);
   await f.call("anvil_setCode", [FORK_PAYMASTER, "0x604060005260606000f3"]); // returns (context "", validationData 0)
   await f.call("anvil_setCode", [FORK_GUARD, "0x600160005260206000f3"]); // returns true to anything
   const dep = await f.send(DEV, ENTRY_POINT_V07_ADDRESS, encodeFunctionData({ abi: EP_ABI, functionName: "depositTo", args: [FORK_PAYMASTER] }), { value: 10n ** 18n });
@@ -327,7 +328,8 @@ function forkBaseEnv<T extends SafeOpTransport>(f: Fork, transport: T, extras: F
   let chainNow = startNow;
   const env = {
     readState: async (a: string) => {
-      const s = await readSafeAccountState(f.rpc, a, KEY_RING_ANCHOR_ADDRESS, fetch);
+      // As the live env: the pinned ledger's account key in the same call.
+      const s = await readSafeAccountState(f.rpc, a, FORK_PINS.keyRing, fetch, undefined, undefined, FORK_PINS.ledger2);
       chainNow = s.timestamp;
       return s;
     },

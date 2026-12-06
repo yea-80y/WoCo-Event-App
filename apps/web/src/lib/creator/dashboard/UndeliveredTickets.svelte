@@ -81,7 +81,7 @@
         // is another account altogether.
         error =
           r.code === "CANNOT_OPEN"
-            ? auth.keyRingNotice
+            ? auth.keyRingNotice === "keyless" || auth.keyRingNotice === "changed"
               ? "This device doesn't have your account's keys from when these tickets were sold. Resend from the device you used then, or reload to fetch your keys."
               : "This device can't open these tickets. Sign in with the account that made the event."
             : (r.error ?? "Couldn't resend the tickets.");

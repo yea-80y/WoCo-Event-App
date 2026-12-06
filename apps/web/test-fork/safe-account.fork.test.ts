@@ -105,7 +105,7 @@ async function isValidSignature(safe: string, digest: string, sig: string) {
 }
 const digest32 = () => `0x${ref()}`;
 /** A rotation's organiser key on the stand-in ledger (FORK_PINS names one, so a removal with a ring carries it). */
-const keyMove = () => ({ ledger: FORK_LEDGER, key: addr(randomKey()) });
+const keyMove = () => ({ ledger: FORK_LEDGER, key: addr(randomKey()), outgoing: addr(randomKey()) });
 
 t("1: prev comes from list order, not sorted order - head, middle, tail and two adjacent", async () => {
   const env = forkEnv(f);
@@ -355,24 +355,31 @@ t("12: every shape - the module's getOperationHash, the EntryPoint's getUserOpHa
   const [k1, k2, k3, k4, e1, pk] = keys(6) as [Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array];
   const r1 = ref();
   const a = await account(env, k1, [k2, k3], r1);
-  const move = { ledger: FORK_LEDGER, key: addr(k4) };
-  const first = { ...move, recordFirst: addr(randomKey()) };
-  const shapes: [string, string, Uint8Array, SafeIntent][] = [
+  // The stand-in ledger reads (0, 0): the planner sends the outgoing key first (DOOR, OOR). A read that says a key
+  // is set gives one key call (DOR, OR) - the digests do not depend on the ledger's state.
+  const move = { ledger: FORK_LEDGER, key: addr(k4), outgoing: addr(randomKey()) };
+  const keySet: SafeAccountEnv = {
+    ...env,
+    readState: async (x, floor) => ({ ...(await env.readState(x, floor)), accountKey: { key: move.outgoing, epoch: 1n } }),
+  };
+  const shapes: [string, string, Uint8Array, SafeIntent, SafeAccountEnv?][] = [
     ["A", a, k1, { kind: "addOwner", key: addr(k4) }],
     ["AR", a, k1, { kind: "addOwner", key: addr(k4), ring: { prev: r1, next: ref() } }],
     ["D", a, k1, { kind: "removeOwners", keys: [addr(k2)] }],
     ["DD", a, k1, { kind: "removeOwners", keys: [addr(k2), addr(k3)] }],
-    ["DOR", a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r1, next: ref() }, move }],
-    ["DOOR", a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r1, next: ref() }, move: first }],
-    ["OR", a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move }],
-    ["OOR", a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move: first }],
+    ["DOR", a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r1, next: ref() }, move }, keySet],
+    ["DOOR", a, k1, { kind: "removeOwners", keys: [addr(k3)], ring: { prev: r1, next: ref() }, move }],
+    ["OR", a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move }, keySet],
+    ["OOR", a, k1, { kind: "ring", ring: { prev: r1, next: ref() }, move }],
     ["R", a, k1, { kind: "ring", ring: { prev: r1, next: ref() } }],
     ["A undeployed", safeAccountAddress(addr(pk)), pk, { kind: "addOwner", key: addr(k4) }],
   ];
   await f.deployAccount(addr(e1));
   shapes.push(["S", safeAccountAddress(addr(e1)), e1, { kind: "swapOwner", oldKey: addr(e1), newKey: addr(pk) }]);
-  for (const [name, acct, key, intent] of shapes) {
-    const p = await prepare(env, acct, key, intent);
+  for (const [name, acct, key, intent, over] of shapes) {
+    const p = await prepare(over ?? env, acct, key, intent);
+    const keyCalls = p.calls.filter((c) => c.fn === "setAccountKey").length;
+    assert.equal(keyCalls, name.split("O").length - 1, `${name}: key calls as planned from the read`);
     const op = packed(p.op, p.signature);
     const mod = await f.ethCall(SAFE_4337_MODULE_ADDRESS, encodeFunctionData({ abi: SAFE_ABI, functionName: "getOperationHash", args: [op] }));
     assert.ok(mod.ok && mod.data === p.digest, `${name}: module digest`);

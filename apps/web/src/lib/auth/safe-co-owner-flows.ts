@@ -19,11 +19,12 @@ import {
   SafeAccountChangedError,
   SafeOpUnknownError,
   type SafeAccountEnv,
+  type SafeAccountKeyMove,
   type SafeOpResult,
   type SafeOwnerSigner,
 } from "./safe-account.js";
 import { safeAccountShapeIssues } from "@woco/shared/safe/account-state";
-import type { SafeOrganiserKeyMove, SafeRingMove } from "@woco/shared/safe/calls";
+import type { SafeRingMove } from "@woco/shared/safe/calls";
 
 export interface SafeCoOwnerHost {
   /** The account (the bound parent). */
@@ -84,7 +85,7 @@ export async function removeCoOwnersWithRing(
   h: SafeCoOwnerHost,
   keys: readonly string[],
   ring: SafeRingMove,
-  move?: SafeOrganiserKeyMove,
+  move?: SafeAccountKeyMove,
 ): Promise<SafeOpResult> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys, ring, move });
@@ -99,8 +100,19 @@ export async function removeCoOwners(h: SafeCoOwnerHost, keys: readonly string[]
   return prepared.kind === "noop" ? null : prepared.send();
 }
 
+// Never "can no longer sign in" (Fable 5b4b-1 sign-off): a first passkey has no record to revoke, and a revoke may
+// never have arrived - while the account lists the key, it still opens the account.
 export const OWN_REMOVAL_UNFINISHED_MESSAGE =
-  "This passkey can no longer sign in, but your account still lists it. Finish removing it from another passkey.";
+  "You're signed out on this device, but your account still lists this passkey - it may still open your account. Remove it from another passkey.";
+
+/** An own removal past its record whose op may still land (no answer yet): signed out here, and what to check. */
+export const OWN_REMOVAL_UNKNOWN_MESSAGE =
+  "You're signed out on this device. If your account still lists this passkey in a few minutes, remove it from another passkey - until then it may still open your account.";
+
+/** What the person is told when their own removal stopped after its record went (the device signs out either way). */
+export function ownRemovalStoppedMessage(e: unknown): string {
+  return e instanceof SafeOwnRemovalUnfinishedError ? OWN_REMOVAL_UNFINISHED_MESSAGE : OWN_REMOVAL_UNKNOWN_MESSAGE;
+}
 
 /**
  * Own-passkey removal stopped after the record was revoked (owner 12-04). This device cannot try
@@ -113,6 +125,21 @@ export class SafeOwnRemovalUnfinishedError extends Error {
     super(OWN_REMOVAL_UNFINISHED_MESSAGE);
     this.name = "SafeOwnRemovalUnfinishedError";
   }
+}
+
+/**
+ * What the revoke of this passkey's own device record answered, as {@link removeOwnPasskey}'s caller acts on it (5b2
+ * carried, Fable): STOP ("nothing was changed - try again") only when the record certainly still stands - a refusal
+ * the server gave. An answer that never came back (the network, a proxy's page, a timeout) may have revoked the record
+ * and this session with it: stopping then offers a "try again" that cannot work, so it goes on to send. "gone": done,
+ * or nothing to revoke (the first passkey has no record), or this very statement already taken, or already removed.
+ */
+export function ownRecordRevokeVerdict(answer: { ok: boolean; code?: string; status?: number } | null): "gone" | "stands" | "unknown" {
+  if (!answer) return "unknown";
+  if (answer.ok || answer.code === "not-found" || answer.code === "nonce-used" || answer.code === "DEVICE_REMOVED") return "gone";
+  if (answer.status === undefined) return "unknown";
+  if (answer.code === "store-unavailable") return "stands";
+  return answer.status >= 500 ? "unknown" : "stands";
 }
 
 /**

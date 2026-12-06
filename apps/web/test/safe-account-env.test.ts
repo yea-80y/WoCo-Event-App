@@ -56,6 +56,22 @@ test("WoCo paying: pinned paymaster, the live pins, the tab's marks, a receipt w
   assert.ok(Math.abs(env.now() - Date.now() / 1000) < 2 && Number.isInteger(env.now()));
 });
 
+test("5b4b: the account read follows the env's pins - a pinned ledger's account key rides in the same call", async () => {
+  const LEDGER = `0x${"ed".repeat(20)}`;
+  const bodies: string[] = [];
+  const doFetch = (async (_u: unknown, init?: RequestInit) => {
+    bodies.push(String(init?.body ?? "").toLowerCase());
+    return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "down" } }), { status: 200 });
+  }) as typeof fetch;
+  const pinned = liveSafeAccountEnv(opts({ readRpcs: [R1], doFetch, pins: { ...SAFE_CALL_PINS, ledger2: LEDGER } }));
+  assert.equal(pinned.pins.ledger2, LEDGER, "the planner and the read share one set of pins");
+  await assert.rejects(pinned.readState(ACCOUNT));
+  assert.ok(bodies[0]!.includes("f5b46825") && bodies[0]!.includes("ed".repeat(20)), "accountKey(account) on the pinned ledger");
+  const live = liveSafeAccountEnv(opts({ readRpcs: [R1], doFetch }));
+  await assert.rejects(live.readState(ACCOUNT));
+  assert.equal(bodies[1]!.includes("f5b46825"), SAFE_CALL_PINS.ledger2 !== null, "no ledger pinned (until 5c): eleven calls");
+});
+
 test("the tab's marks are shared by every env, of either payer (Phase 3 delta)", () => {
   const confirmSelfPay = async () => true;
   const a = liveSafeAccountEnv(opts());

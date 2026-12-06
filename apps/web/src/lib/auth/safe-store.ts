@@ -315,6 +315,20 @@ export async function readSafeRingAnchor(read: SafeStandingReader, account: stri
   }
 }
 
+/**
+ * The account's passkeys on Base (5b4b: Your passkeys, the new-passkey alert): every owner once deployed; undeployed,
+ * the key that made it - which is this device's, the only key a sign-in admits on an account not yet deployed.
+ * "error" when nothing answered usably, never an empty list.
+ */
+export async function readSafePasskeyList(read: SafeStandingReader, account: string, self: string): Promise<string[] | "error"> {
+  try {
+    const s = await read(lower(account));
+    return s.deployed ? s.owners.map(lower) : [lower(self)];
+  } catch {
+    return "error";
+  }
+}
+
 /** The env a change to the account is made with (5b4), with the person's prompts (5b5). One per signed-in account. */
 export function safeOpsEnv(): SafeAccountEnv {
   return liveSafeAccountEnv({

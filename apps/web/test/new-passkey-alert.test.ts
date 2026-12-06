@@ -21,6 +21,38 @@ test("a first look is remembered silently; additions wait for an answer; own add
   assert.match(flows, /if \(added && parent\) \{[\s\S]{0,200}rememberOwnPasskey\(parent, key\)/);
 });
 
+test("5b4b: the diff runs on whatever list the stack reads - first look silent, an addition waits, an unread list is never news", async () => {
+  const store = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+  };
+  const { passkeysAddedSinceLastLook } = await import("../src/lib/auth/new-passkey-alert.js");
+  const parent = a(7);
+  let list: readonly string[] | "error" = "error";
+  const read = async () => list;
+  assert.deepEqual(await passkeysAddedSinceLastLook(parent, a(1), read), []);
+  assert.equal(store.size, 0, "an unread list is not remembered either");
+  list = [a(1), a(2)];
+  assert.deepEqual(await passkeysAddedSinceLastLook(parent, a(1), read), [], "first look: remembered silently");
+  list = [a(1), a(2), a(3)];
+  assert.deepEqual(await passkeysAddedSinceLastLook(parent, a(1), read), [a(3)]);
+  assert.deepEqual(await passkeysAddedSinceLastLook(parent, a(1), read), [a(3)], "still news until answered");
+  list = "error";
+  assert.deepEqual(await passkeysAddedSinceLastLook(parent, a(1), read), []);
+  list = [a(1), a(3)];
+  assert.deepEqual(await passkeysAddedSinceLastLook(parent, a(1), read), [a(3)], "a removal meanwhile does not clear the news");
+});
+
+test("5b4b: under Safe the list is the account's owners on Base, never the Kernel's chain", () => {
+  const src = readFileSync(new URL("../src/lib/auth/new-passkey-alert.ts", import.meta.url), "utf8");
+  const reader = src.slice(src.indexOf("const chainPasskeys"), src.indexOf("\n};\n", src.indexOf("const chainPasskeys")));
+  const branch = reader.indexOf('if (ACCOUNT_STACK === "safe") {');
+  assert.ok(branch >= 0 && branch < reader.indexOf('import("./kernel-account.js")'), "the Safe branch returns before the Kernel read");
+  assert.match(reader, /return m\.readSafePasskeyList\(m\.safeSignInReader\(\), parent, self\);/);
+});
+
 test("mounted in both shells, only for a passkey account with a session, loaded lazily", () => {
   for (const shell of ["../src/lib/layouts/AttendeeShell.svelte", "../src/lib/layouts/CreatorShell.svelte"]) {
     const src = readFileSync(new URL(shell, import.meta.url), "utf8");

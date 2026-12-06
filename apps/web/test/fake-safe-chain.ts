@@ -73,6 +73,8 @@ export class FakeSafeChain {
   baseFee = 5_000_000n;
   /** Every landed op's UserOperationEvent. */
   readonly events: { hash: string; sender: string; paymaster: string; nonce: bigint; success: boolean; actualGasCost: bigint; block: number }[] = [];
+  /** What this chain's calls decode against, and its env's pins: `ledger2: null` = Base before 5c. */
+  pins: SafeCallPins = PINS;
 
   constructor(readonly firstOwner: string, init: Partial<Sim> = {}) {
     this.account = safeAccountAddress(firstOwner);
@@ -128,6 +130,8 @@ export class FakeSafeChain {
       singleton: s.singleton,
       nonce: s.nonce,
       ring: s.ring,
+      // The ledger is read in the same call, as the live env does with a ledger pinned (5b4b).
+      accountKey: this.pins.ledger2 ? { key: s.accountKey ?? `0x${"0".repeat(40)}`, epoch: BigInt(s.accountKeyEpoch) } : null,
     };
   }
 
@@ -195,7 +199,7 @@ export class FakeSafeChain {
   }
 
   private execute(op: SafeOperation): void {
-    const calls = decodeSafeAccountCall(op.safe, op.callData, PINS);
+    const calls = decodeSafeAccountCall(op.safe, op.callData, this.pins);
     const s = this.sim;
     for (const c of calls) {
       switch (c.fn) {
@@ -271,7 +275,7 @@ export class FakeSafeChain {
         return next ?? this.state();
       },
       transport: this.transport(),
-      pins: PINS,
+      pins: this.pins,
       paymasters: [TEST_PAYMASTER],
       marks,
       now: () => this.sim.timestamp,

@@ -41,18 +41,28 @@ export function newSince(seen: readonly string[], now: readonly string[], self: 
   return now.map((k) => k.toLowerCase()).filter((k) => !before.has(k) && k !== self.toLowerCase());
 }
 
+/** The account's passkeys as the chain lists them, by stack; "error" when unread. */
+export type PasskeyListReader = (parent: string, self: string) => Promise<readonly string[] | "error">;
+
+/** Under Safe the account's owners on Base (5b4b), never the Kernel's chain; on the Kernel its co-owners. */
+const chainPasskeys: PasskeyListReader = async (parent, self) => {
+  if (ACCOUNT_STACK === "safe") {
+    const m = await import("./safe-store.js");
+    return m.readSafePasskeyList(m.safeSignInReader(), parent, self);
+  }
+  const { readCoOwners } = await import("./kernel-account.js");
+  const list = await readCoOwners(parent);
+  if (list === "error") return "error";
+  return list ?? [self.toLowerCase()];
+};
+
 /**
  * Passkeys added since this device last looked; [] when none, when this is the first
  * look (remembered silently) or when the list could not be read.
  */
-export async function passkeysAddedSinceLastLook(parent: string, self: string): Promise<string[]> {
-  // A Safe account's list is its owners, read from 5b4: never the Kernel's chain for it, and nothing
-  // remembered meanwhile, or every passkey already on it would then read as new (Fable 5b3 sign-off 5).
-  if (ACCOUNT_STACK !== "kernel") return [];
-  const { readCoOwners } = await import("./kernel-account.js");
-  const list = await readCoOwners(parent);
-  if (list === "error") return [];
-  const now = list ?? [self.toLowerCase()];
+export async function passkeysAddedSinceLastLook(parent: string, self: string, readList: PasskeyListReader = chainPasskeys): Promise<string[]> {
+  const now = await readList(parent, self);
+  if (now === "error") return [];
   const seen = readSeen(parent);
   if (seen === null) {
     writeSeen(parent, now);

@@ -19,6 +19,21 @@ test("the status loads lazily, in both shells, only when there is something to s
   }
 });
 
+test("5b4b-1: what the status says - a removal whose server step did not finish, and an account key this device does not expect", () => {
+  const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
+  const done = status.slice(status.indexOf("{:else if auth.removalDone}"), status.indexOf('{:else if auth.keyRingNotice === "changed"}'));
+  assert.match(done, /\{#if auth\.removalDone\.unfinished\.some\(\(s\) => s === "server" \|\| s === "records"\)\}\s*<p class="body">\s*One last step didn't finish: until it does, the removed passkey may still be able to sign in\./);
+  // Its own notice, shown and dismissed - never a move, never read as "this device lacks keys".
+  const attention = status.slice(status.indexOf('{:else if auth.keyRingNotice === "attention"}'), status.indexOf('{:else if auth.keyRingNotice === "keyless"}'));
+  assert.match(attention, /<div class="box warn" role="alert">\s*<p class="body">\s*Your account's key for managing your events isn't the one this device expects\./);
+  assert.match(attention, /onclick=\{auth\.dismissKeyRingNotice\}>OK</);
+  const undelivered = read("../src/lib/creator/dashboard/UndeliveredTickets.svelte");
+  assert.match(undelivered, /r\.code === "CANNOT_OPEN"\s*\?\s*auth\.keyRingNotice === "keyless" \|\| auth\.keyRingNotice === "changed"\s*\?/);
+  // A Your-passkeys row whose removal stopped half-way says so, and its Remove finishes it.
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  assert.match(screen, /\{#if r\.removalUnfinished\}[\s\S]{0,200}Removing it didn't finish - it's still on your account\. Remove it to finish\./);
+});
+
 test("an unfinished removal is finished on the person's press; the confirm names what moves", () => {
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   assert.match(status, /onclick=\{finish\}[^>]*>\{finishing \? "Finishing…" : "Finish removing"\}/);

@@ -9,7 +9,7 @@
  */
 
 import { readSafeAccountState, type SafeAccountState } from "@woco/shared/safe/account-state";
-import { SAFE_CALL_PINS } from "@woco/shared/safe/calls";
+import { SAFE_CALL_PINS, type SafeCallPins } from "@woco/shared/safe/calls";
 import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import {
   SAFE_EXPIRY_MARGIN_SECS,
@@ -56,6 +56,8 @@ export interface LiveSafeEnvOptions {
   doFetch?: typeof fetch;
   readStateAt?: (rpcUrl: string, account: string) => Promise<SafeAccountState>;
   readFundsAt?: (rpcUrl: string, account: string) => Promise<SafeSelfPayFunds>;
+  /** Default the live pins. The account read follows them: with a ledger pinned, its account key is in the same call. */
+  pins?: SafeCallPins;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -80,7 +82,9 @@ function buildEnv(o: LiveSafeEnvOptions, mem: ReadMemory): SafeAccountEnv {
   if (paysItself && o.logRpcs.length === 0) throw new Error("safe env: paying from the account needs an RPC that serves logs");
   if (paysItself && !o.confirmSelfPay) throw new Error("safe env: paying from the account needs the person's ask");
   const doFetch = o.doFetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
-  const readStateAt = o.readStateAt ?? ((url: string, account: string) => readSafeAccountState(url, account, SAFE_CALL_PINS.keyRing, doFetch));
+  const pins = o.pins ?? SAFE_CALL_PINS;
+  const readStateAt =
+    o.readStateAt ?? ((url: string, account: string) => readSafeAccountState(url, account, pins.keyRing, doFetch, undefined, undefined, pins.ledger2));
   const readAt = mem.readAt;
 
   // An RPC that ANSWERS below the floor is a replica behind, not an outage: ask the next one, and
@@ -115,7 +119,7 @@ function buildEnv(o: LiveSafeEnvOptions, mem: ReadMemory): SafeAccountEnv {
     transport: paysItself
       ? selfPaySafeOpTransport({ bundlers: o.bundlers ?? loadSafeBundlers(), rpcUrl: o.logRpcs[0]!, doFetch })
       : serverSafeOpTransport(o.api ?? safeOpApi(liveSafeOpIo())),
-    pins: SAFE_CALL_PINS,
+    pins,
     paymasters: SAFE_LIVE_PAYMASTERS,
     marks: tabSafeDeviceMarks(),
     now: () => Math.floor(Date.now() / 1000),

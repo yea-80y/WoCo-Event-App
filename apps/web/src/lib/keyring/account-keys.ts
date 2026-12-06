@@ -22,9 +22,18 @@ import {
 import { SEED_UNLOCK_POLICY } from "../auth/seed-unlock-policy.js";
 import { stackKey } from "../auth/stack-key.js";
 import type { CoOwnerHost } from "../auth/co-owner-flows.js";
+import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
+import type { SafeAccountKeyMove } from "../auth/safe-account.js";
+import type { SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
 import type { RotationProgress, RotationResult } from "./rotate.js";
 
 export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | "unknown";
+
+/**
+ * What the key-ring box says. "attention" (5b4b, Safe): ledger v3's account key for this account is not the one
+ * this device holds - set elsewhere, or read back off after this device's own removal. Shown, never moved.
+ */
+export type KeyRingNotice = "keyless" | "changed" | "attention";
 
 /** A removal that finished, for its done screen. */
 export interface RemovalDone {
@@ -59,7 +68,7 @@ export interface AccountKeysHost {
   self(): string | null;
   relock(): void;
   setVerdict(v: KeysVerdict): void;
-  setNotice(n: "keyless" | "changed" | null): void;
+  setNotice(n: KeyRingNotice | null): void;
   commitSigner(): void;
   /** The store's gates: the verdict, waited for (and caught up once with `prompt`). */
   requireCurrentKeys(opts: { prompt?: boolean }): Promise<void>;
@@ -83,8 +92,36 @@ export interface AccountKeysHost {
    * Arbitrum, the Safe state read on Base. "error" = nobody answered usably - nothing signs then.
    */
   readRingAnchor(account: string): Promise<string | null | "error">;
-  /** Whether this stack's owner changes are wired (false under Safe until 5b4): the unlock's own writes wait on it. */
-  ownerChanges(): boolean;
+  /**
+   * The signed-in Safe account's handle (5b4b), null under the Kernel: every list read and owner op below goes
+   * through it on Base, never through a Kernel reader. A write nobody tapped for wraps it in `quietSafeHost`.
+   */
+  safe(): { coOwnerHost(): Promise<SafeCoOwnerHost> } | null;
+}
+
+/** The passkeys on the account's own chain, and whether it keeps a ring (more than one, or one already). */
+async function listedOnChain(
+  h: AccountKeysHost,
+  parent: string,
+  self: string,
+  hasRing: boolean,
+): Promise<{ listed: string[]; coOwned: boolean } | "error"> {
+  const safe = h.safe();
+  if (safe) {
+    try {
+      const listed = await (await import("./safe-keys.js")).safeRingListed(await safe.coOwnerHost());
+      return { listed, coOwned: hasRing || listed.length > 1 };
+    } catch (e) {
+      console.warn("[auth] the account's passkeys could not be read:", e);
+      return "error";
+    }
+  }
+  const kernel = await import("../auth/kernel-account.js");
+  const root = await kernel.readKernelRoot(parent);
+  if (root === "error") return "error";
+  const listed = root === "weighted" ? await kernel.readCoOwners(parent) : [self];
+  if (listed === "error" || listed === null) return "error";
+  return { listed, coOwned: root === "weighted" };
 }
 
 export function keysVerdictMessage(v: KeysVerdict): string {
@@ -156,11 +193,12 @@ export async function loadAccountChain(
     h.setVerdict(verdict);
     if (verdict === "ok") {
       h.commitSigner();
-      // Both write to the account: not before this stack's owner changes are wired (5b4).
-      if (keys && h.ownerChanges()) {
+      // Nobody tapped for these: under Safe they never open the unlock sheet (`quietSafeHost`).
+      if (keys) {
         // A co-owned account's passkey with no ring entry yet adds itself, once.
         if (h.unlocked()?.chain?.ringRef !== enrolledAt(seedAddr)) void enrolSelfOnce(h, seedAddr);
-        void removalLeftHere(h, seedAddr).then(() => organiserKeysLeftBehind(h, seedAddr));
+        // Under Safe nothing is moved after a removal: the flip set the account key; the unlock only reads it.
+        void removalLeftHere(h, seedAddr).then(() => (h.safe() ? accountKeyAtUnlock(h) : organiserKeysLeftBehind(h, seedAddr)));
       }
     }
   } catch (e) {
@@ -277,22 +315,17 @@ export async function ringForChange(
   const ownerKey = h.ownerKey();
   const keys = h.passkeyKeys();
   if (!u || !self || !ownerKey || !keys) throw new Error(h.seedLockedMessage());
-  const [members, { fetchKeyRing }, kernel] = await Promise.all([
-    import("./members.js"),
-    import("./ring-read.js"),
-    import("../auth/kernel-account.js"),
-  ]);
+  const [members, { fetchKeyRing }] = await Promise.all([import("./members.js"), import("./ring-read.js")]);
   const ref = await readAnchor(h, u.parent, { fresh: true });
   const held = u.chain?.ringRef ?? null;
   if (ref === "error" || (ref === null && held !== null)) throw new Error(keysVerdictMessage("unknown"));
   if (ref !== held) throw new Error(keysVerdictMessage("behind"));
   const current = ref ? { ref, ring: await fetchKeyRing(ref) } : null;
-  const root = await kernel.readKernelRoot(u.parent);
-  if (root === "error") throw new Error(keysVerdictMessage("unknown"));
-  const listed = root === "weighted" ? await kernel.readCoOwners(u.parent) : [self];
-  if (listed === "error" || listed === null) throw new Error(keysVerdictMessage("unknown"));
+  const onChain = await listedOnChain(h, u.parent, self, current !== null);
+  if (onChain === "error") throw new Error(keysVerdictMessage("unknown"));
+  const { listed, coOwned } = onChain;
   // One passkey and nothing added: no ring is needed until the account has a second.
-  if (add.length === 0 && root !== "weighted" && !opts.coOwnerAdded) return null;
+  if (add.length === 0 && !coOwned && !opts.coOwnerAdded) return null;
   const inRing = new Set(current?.ring.entries.map((e) => e.statement.coOwner) ?? []);
   const selfMember = inRing.has(self) ? [] : [await members.memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek })];
   if (add.length === 0 && selfMember.length === 0) return null;
@@ -343,6 +376,15 @@ async function enrolSelf(h: AccountKeysHost): Promise<void> {
     if (!h.isPasskey() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
     const ring = await ringForChange(h, []);
     if (!ring) return;
+    const safe = h.safe();
+    if (safe) {
+      const sh = await safe.coOwnerHost();
+      if (!parent || gen !== h.lockGen() || h.unlocked()?.parent !== parent) return;
+      const { quietSafeHost, safeSetRing } = await import("./safe-keys.js");
+      const res = await safeSetRing(quietSafeHost(sh), { prev: ring.prev, next: ring.next });
+      if (res.confirmed) await adoptOwnRing(h, ring.chain);
+      return;
+    }
     await h.ensureKernel();
     const kernel = h.kernel();
     if (!kernel || !parent || gen !== h.lockGen() || h.unlocked()?.parent !== parent) return;
@@ -445,6 +487,38 @@ async function moveKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise
   }
 }
 
+/**
+ * Under Safe, what replaces the catch-up above (Fable 5b4 consult Q3 c): ledger v3's account key, read. Zero or
+ * this device's current organiser key: nothing to say. Any other: "attention" - never an automatic move, since a
+ * move from here is exactly how an out-of-date device would hand events back to an older key. The repair is a
+ * deliberate rotation (removing a passkey). Sends nothing.
+ */
+async function accountKeyAtUnlock(h: AccountKeysHost): Promise<void> {
+  // This passkey's enrolment, started by the same unlock, reads first.
+  if (enrolling) await enrolling.catch(() => {});
+  const safe = h.safe();
+  const gen = h.lockGen();
+  const u = h.unlocked();
+  if (!safe || !u || !h.isPasskey() || h.deviceRole()) return;
+  try {
+    if (!(await h.currentKeysConfirmed())) return;
+    // The chain as confirmed: an adoption during that check may have replaced the one read above.
+    const now = h.unlocked();
+    if (!now || now.parent !== u.parent || gen !== h.lockGen()) return;
+    const [{ deriveOrganiserKey }, { safeAccountKeyAtUnlock }] = await Promise.all([
+      import("@woco/shared/crypto/organiser-key"),
+      import("./safe-keys.js"),
+    ]);
+    const derived = deriveOrganiserKey(currentSecretOf(now.seed, now.chain));
+    const current = derived.address.toLowerCase();
+    derived.privateKey.fill(0);
+    const verdict = await safeAccountKeyAtUnlock(await safe.coOwnerHost(), current, now.chain?.ringRef ?? null);
+    if (verdict === "attention" && gen === h.lockGen() && h.unlocked()?.parent === u.parent) h.setNotice("attention");
+  } catch (e) {
+    console.warn("[auth] the account's organiser key was not checked (again at the next unlock):", e);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // A passkey left out of the keys: one asks, another gives
 // ---------------------------------------------------------------------------
@@ -458,21 +532,33 @@ export async function giveKeysTo(h: AccountKeysHost, wire: unknown): Promise<voi
   const parent = h.parent()?.toLowerCase();
   const self = h.self();
   if (!h.isPasskey() || !parent || !self) throw new Error(h.seedLockedMessage());
-  const [{ memberFromWire }, { readCoOwners, setKeyRingAlone }] = await Promise.all([
-    import("./members.js"),
-    import("../auth/kernel-account.js"),
-  ]);
+  const { memberFromWire } = await import("./members.js");
   const member = await memberFromWire(wire, parent);
   if (!member) throw new Error("That code isn't from one of your passkeys.");
   const who = member.statement.coOwner;
   if (who === self) throw new Error("That code is from this device. Scan the one on the other device.");
-  const list = await readCoOwners(parent);
+  const safe = h.safe();
+  let list: string[] | null | "error";
+  if (safe) {
+    const onChain = await listedOnChain(h, parent, self, true);
+    list = onChain === "error" ? "error" : onChain.listed;
+  } else {
+    list = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
+  }
   if (list === "error" || list === null) throw new Error(keysVerdictMessage("unknown"));
   if (!list.map((a) => a.toLowerCase()).includes(who)) {
     throw new Error("That passkey isn't on your account. To add a device, use Add a device in Account & security.");
   }
   const ring = await ringForChange(h, [member]);
   if (!ring) throw new Error(keysVerdictMessage("unknown"));
+  if (safe) {
+    const { safeSetRing } = await import("./safe-keys.js");
+    const res = await safeSetRing(await safe.coOwnerHost(), { prev: ring.prev, next: ring.next });
+    if (!res.confirmed) throw new Error("Couldn't save the keys - nothing changed. Try again.");
+    await adoptOwnRing(h, ring.chain);
+    return;
+  }
+  const { setKeyRingAlone } = await import("../auth/kernel-account.js");
   await h.ensureKernel();
   const kernel = h.kernel();
   if (!kernel) throw new Error(h.seedLockedMessage());
@@ -537,7 +623,7 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     const p = (await openPendingRotation(seedAddr, u.parent, keys.seedKek)) as import("./rotate.js").PendingRotation | null;
     if (!p || p.parent !== u.parent) return;
     const flipped = p.phase === "flipped" || (!!p.nextRing && (await readAnchor(h, u.parent, { fresh: true })) === p.nextRing);
-    if (flipped) await rotateOnRemovalFor(h, [], { resume: true });
+    if (flipped) await rotateOnRemovalFor(h, [], { resume: true, quiet: true });
     else h.setPendingRemoval({ going: p.going });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
@@ -549,7 +635,11 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
  * started (`resume`). Needs the CURRENT generation confirmed and this passkey's keys in
  * hand - the caller has asked for a fresh confirm.
  */
-export async function rotateOnRemovalFor(h: AccountKeysHost, going: string[], opts: { resume?: boolean } = {}): Promise<RotationResult> {
+export async function rotateOnRemovalFor(
+  h: AccountKeysHost,
+  going: string[],
+  opts: { resume?: boolean; quiet?: boolean } = {},
+): Promise<RotationResult> {
   await h.requireCurrentKeys({ prompt: true });
   // The confirm before this re-unlocks, which may start this passkey's enrolment: both
   // move the anchor from the same ring, so the slower would revert. Let it land first.
@@ -561,11 +651,9 @@ export async function rotateOnRemovalFor(h: AccountKeysHost, going: string[], op
   const ownerKey = h.ownerKey();
   const self = h.self();
   if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
-  const [{ rotateOnRemoval, RotationRefusedError }, { liveRotationSteps }, flows] = await Promise.all([
-    import("./rotate.js"),
-    import("./rotate-live.js"),
-    import("../auth/co-owner-flows.js"),
-  ]);
+  const [{ rotateOnRemoval, RotationRefusedError }, { liveRotationSteps }] = await Promise.all([import("./rotate.js"), import("./rotate-live.js")]);
+  const safe = h.safe();
+  const flip = safe ? await safeRotation(h, safe, u, !!opts.quiet) : await kernelRotation(h);
   let events = 0;
   const steps = liveRotationSteps({
     parent: u.parent,
@@ -574,11 +662,7 @@ export async function rotateOnRemovalFor(h: AccountKeysHost, going: string[], op
     chain: u.chain,
     oldSigner: deriveFeedSignerKey(currentSecretOf(u.seed, u.chain)),
     oldSecrets: allSecretsOf(u.seed, u.chain),
-    flip: async (g, ring, move) => {
-      await flows.removeCoOwnersWithRing(h.coOwnerHost(), g, ring, move ?? undefined);
-      return { confirmed: true };
-    },
-    moveOrganiserKey: (move) => flows.moveOrganiserKey(h.coOwnerHost(), move),
+    ...flip,
     adopt: (chain) => adoptOwnRing(h, chain),
     signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
     removeRecord: (key) => h.removeRecordAfterList(u.parent, key),
@@ -600,6 +684,76 @@ export async function rotateOnRemovalFor(h: AccountKeysHost, going: string[], op
   } finally {
     h.setRemovalProgress(null);
   }
+}
+
+type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe">;
+
+/** The Kernel's flip and ledger2 per-event moves (#186). */
+async function kernelRotation(h: AccountKeysHost): Promise<RotationStackSteps> {
+  const flows = await import("../auth/co-owner-flows.js");
+  return {
+    flip: async (g, ring, move) => {
+      if (move && !("ids" in move)) throw new Error("kernel rotation: not a ledger2 events move");
+      await flows.removeCoOwnersWithRing(h.coOwnerHost(), g, ring, (move as OrganiserKeyMove | null) ?? undefined);
+      return { confirmed: true };
+    },
+    moveOrganiserKey: (move) => flows.moveOrganiserKey(h.coOwnerHost(), move),
+  };
+}
+
+/** A removal under Safe before a ledger is pinned (a dark build): refused before anything begins. */
+export const SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE = "Passkeys can't be removed from this account yet - nothing was changed.";
+
+/**
+ * Under Safe (5b4b): the flip with ledger v3's account key, the anchor and owners read on Base, and the server's
+ * read of the removal before any device record goes (rule 14). `quiet`: nobody tapped for this run. Exported for its
+ * runtime test only (`rotate-live.ts` cannot load in node, so the whole rotation cannot run there).
+ */
+export async function safeRotation(
+  h: AccountKeysHost,
+  safe: NonNullable<ReturnType<AccountKeysHost["safe"]>>,
+  u: UnlockedSeed,
+  quiet: boolean,
+): Promise<RotationStackSteps> {
+  const [sk, { refreshUntilSeen }, { safeRefresh, liveSafeOpIo }, { deriveOrganiserKey }] = await Promise.all([
+    import("./safe-keys.js"),
+    import("../auth/safe-co-owner-flows.js"),
+    import("../api/safe-op.js"),
+    import("@woco/shared/crypto/organiser-key"),
+  ]);
+  const host = await safe.coOwnerHost();
+  const opHost = quiet ? sk.quietSafeHost(host) : host;
+  const ledger = (await host.env()).pins.ledger2;
+  // Under Safe the events follow a removal only through ledger v3's account key. With no ledger pinned (Base before
+  // 5c) nothing could move them, so nothing begins: 5c-before-the-flip is enforced here, not left to the runbook.
+  if (!ledger) throw new Error(SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE);
+  // The generation being left: its organiser key is what the first rotation records on the ledger (when it reads zero).
+  const derived = deriveOrganiserKey(currentSecretOf(u.seed, u.chain));
+  const outgoing = derived.address.toLowerCase();
+  derived.privateKey.fill(0);
+  return {
+    flip: async (going, ring, move) => {
+      if (move && !("outgoing" in move)) throw new Error("safe rotation: not an account key move");
+      const r = await sk.safeFlip(opHost, going, ring, move as SafeAccountKeyMove | null);
+      if (r.accountKeyIssue) h.setNotice("attention");
+      return { confirmed: true, block: r.block };
+    },
+    moveOrganiserKey: async () => {
+      throw new Error("safe rotation: every event follows the account key - nothing moves alone");
+    },
+    safe: {
+      readAnchor: () => h.readRingAnchor(u.parent),
+      readCoOwners: async () => {
+        try {
+          return await sk.safeRingListed(host);
+        } catch {
+          return "error";
+        }
+      },
+      accountKeyMove: (key) => sk.safeAccountKeyMove(ledger, key, outgoing),
+      serverSaw: (minBlock, gone) => refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), minBlock, gone),
+    },
+  };
 }
 
 async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: string, keys: PasskeyAccountKeys): Promise<void> {
@@ -626,8 +780,10 @@ export async function passkeysWithoutKeys(h: AccountKeysHost, opts: { withRing?:
     if (!h.isPasskey() || !parent || !self) return [];
     const ref = await readAnchor(h, parent);
     if (ref === "error" || (ref === null && opts.withRing)) return [];
-    const [{ fetchKeyRing }, { readCoOwners }] = await Promise.all([import("./ring-read.js"), import("../auth/kernel-account.js")]);
-    const list = await readCoOwners(parent);
+    const { fetchKeyRing } = await import("./ring-read.js");
+    const safe = h.safe();
+    const onChain = safe ? await listedOnChain(h, parent, self, true) : null;
+    const list = safe ? (onChain === "error" ? "error" : onChain!.listed) : await (await import("../auth/kernel-account.js")).readCoOwners(parent);
     if (list === "error" || list === null) return [];
     const ring = ref ? await fetchKeyRing(ref) : null;
     const have = new Set(ring?.entries.map((e) => e.statement.coOwner) ?? []);
