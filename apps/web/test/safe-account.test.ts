@@ -589,7 +589,14 @@ test("the account key rides on the pinned ledger only, in the removal's own op",
   assert.deepEqual(r.state.owners, [S1.address]);
   const elsewhere = { ledger: "0x" + "9".repeat(40), key: "0x00000000000000000000000000000000000000ef" };
   await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: elsewhere }), SafeOpRefusedError);
-  assert.equal(c.sim.ring, ref(2), "nothing sent");
+  // A rotation with no removal: the key is planned against the account as read, never one of its passkeys.
+  const owner = { ledger: TEST_LEDGER, key: S1.address };
+  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: owner }), SafeOpRefusedError);
+  const next = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ef" };
+  await (await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: next }))).send();
+  assert.equal(c.sim.accountKey, next.key);
+  assert.equal(c.sim.accountKeyEpoch, 2);
+  assert.equal(c.sim.ring, ref(3));
 });
 
 test("a returning account key reverts the whole removal: owners, ring and key as they were", async () => {
