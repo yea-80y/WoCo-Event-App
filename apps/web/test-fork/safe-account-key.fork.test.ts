@@ -202,7 +202,7 @@ t("5b4b-1b: a flip counts once the safe head holds it - held; reorged and re-inc
   assert.equal(before.block, await safeHead(), "one call gives the safe head's own block");
   assert.ok(before.block < one.block, `safe ${before.block} below the flip ${one.block}`);
   assert.equal(before.ring, r0, "the old ring at the safe head");
-  assert.equal(await safeFlipHeld(io, { prev: r0, next: r1, gen: 2, block: one.block }), "held");
+  assert.equal(await safeFlipHeld(io, { prev: r0, next: r1, gen: 2, block: one.block, going: [addr(k4)] }), "held");
   const held = await env.readState(a, 0, "safe");
   assert.ok(held.block >= one.block && held.ring === r1 && !held.owners.includes(addr(k4)));
 
@@ -229,7 +229,7 @@ t("5b4b-1b: a flip counts once the safe head holds it - held; reorged and re-inc
   assert.equal((await env.readState(a)).ring, r2, "the head has the flip again");
   const reads: string[] = [];
   const watched: typeof io = { ...io, read: (tag, floor) => (reads.push(`${tag}@${floor}`), io.read(tag, floor)) };
-  assert.equal(await safeFlipHeld(watched, { prev: r1, next: r2, gen: 3, block: two.block }), "held");
+  assert.equal(await safeFlipHeld(watched, { prev: r1, next: r2, gen: 3, block: two.block, going: [addr(k3)] }), "held");
   assert.ok(reads.includes(`latest@${two.block}`), `the safe head passed the old block on the old ring, and the head was asked: ${reads.join(" ")}`);
   const later = await env.readState(a, 0, "safe");
   assert.equal(later.ring, r2);
@@ -245,8 +245,19 @@ t("5b4b-1b: a flip counts once the safe head holds it - held; reorged and re-inc
   assert.equal(gone.ring, r2);
   assert.ok(gone.owners.includes(addr(k2)), "the removed passkey is an owner again");
   assert.deepEqual(await accountKeyOf(a), { key: addr(o2), epoch: 3n }, "and the events' key is the one it can derive");
-  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: three.block }), "reorged");
+  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: three.block, going: [addr(k2)] }), "reorged");
   assert.ok((await safeHead()) >= three.block, "judged only once the safe head was past the flip");
+
+  // 4. An owner again can anchor our new ring itself (its reference was public at the head) and stay: the ring says
+  //    "removed", the owner list at the same safe block does not - never held.
+  await f.execTx(a, k2, FORK_PINS.keyRing, encodeFunctionData({ abi: parseAbi(["function setRing(bytes32 prev, bytes32 next)"]), functionName: "setRing", args: [`0x${r2}`, `0x${r3}`] }));
+  const anchored = await env.readState(a);
+  assert.equal(anchored.ring, r3);
+  assert.ok(anchored.owners.includes(addr(k2)));
+  const at = (await head()) + 1;
+  assert.equal(await safeFlipHeld(io, { prev: r2, next: r3, gen: 4, block: at, going: [addr(k2)] }), "unconfirmed");
+  const s4 = await env.readState(a, 0, "safe");
+  assert.ok(s4.block >= at && s4.ring === r3 && s4.owners.includes(addr(k2)), "the safe head had both, and it was read");
 });
 
 t("a key moved away from never returns: the whole op reverts - the owner stays, the ring stays, the key stays", async () => {

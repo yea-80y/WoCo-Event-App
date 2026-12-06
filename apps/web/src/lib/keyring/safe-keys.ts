@@ -75,10 +75,10 @@ export const SAFE_FLIP_HOLD_POLL_MS = 4_000;
 
 export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed";
 
-/** What the wait reads: the account's ring at a head and that head's block, and a stored ring's own record. */
+/** What the wait reads: the account's ring and owners at a head and that head's block, and a stored ring's record. */
 export interface SafeFlipHoldIo {
   /** `floor` as the env's: an RPC whose head is below it is passed over for the next. */
-  read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number }>;
+  read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number; owners: readonly string[] }>;
   /** A stored ring's generation and the ring it replaced (null: none before it). */
   ring(ref: string): Promise<{ gen: number; prev: string | null }>;
   now(): number;
@@ -86,6 +86,8 @@ export interface SafeFlipHoldIo {
 }
 
 const sameRing = (a: string | null, b: string | null) => (a?.toLowerCase() ?? null) === (b?.toLowerCase() ?? null);
+const noneListed = (owners: readonly string[], going: readonly string[]) =>
+  !going.some((g) => owners.some((o) => o.toLowerCase() === g.toLowerCase()));
 
 /** Rings followed back from a head before the history counts as unread (a loop, or far more than minutes make). */
 const SAFE_FLIP_HOLD_MAX_LINKS = 16;
@@ -111,9 +113,12 @@ async function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev
 /**
  * Does Base's `safe` head hold the removal's flip (audit 1290 I-7; Fable 5b4b-1 sign-off Q7)? A block above it can
  * still be reorged away, and this device cannot step back a generation once it adopts the new keys - so the flip
- * counts only from here. The RING decides (it moves only in that op; the account key is the unlock check's):
+ * counts only from here. The RING decides (it moves only in that op; the account key is the unlock check's), with
+ * the owner list from the same read:
  * - "held": the new ring at the safe head - or, past the flip's block, a ring built on it (another passkey moved on
- *   from ours; this device only ever goes forward from there).
+ *   from ours; this device only ever goes forward from there) - AND no going passkey on the account there. The flip
+ *   takes both at once, so the list never changes an honest verdict; but a dropped flip makes the passkey an owner
+ *   again, and an owner can anchor any ring - ours, or one whose stored record names ours as its prev.
  * - "reorged": past the flip's block with a ring not built on ours, and the head has no ring built on ours either.
  *   A head that has one means the op went into a later block: that block is waited for instead.
  * - "unconfirmed": no answer either way within {@link SAFE_FLIP_HOLD_WAIT_MS}.
@@ -122,7 +127,7 @@ async function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev
  */
 export async function safeFlipHeld(
   io: SafeFlipHoldIo,
-  flip: { prev: string | null; next: string; gen: number; block: number | null },
+  flip: { prev: string | null; next: string; gen: number; block: number | null; going: readonly string[] },
 ): Promise<SafeFlipVerdict> {
   const end = io.now() + SAFE_FLIP_HOLD_WAIT_MS;
   let target = flip.block && flip.block > 0 ? flip.block : null;
@@ -138,9 +143,10 @@ export async function safeFlipHeld(
         if (await builtOnFlip(io, head.ring, flip)) target = head.block;
       }
       const safe = await io.read("safe", target ?? 0);
-      if (sameRing(safe.ring, flip.next)) return "held";
+      const off = noneListed(safe.owners, flip.going);
+      if (off && sameRing(safe.ring, flip.next)) return "held";
       if (target === null || safe.block < target) continue;
-      if (await builtOnFlip(io, safe.ring, flip)) return "held";
+      if (off && (await builtOnFlip(io, safe.ring, flip))) return "held";
       const head = await io.read("latest", target);
       if (!(await builtOnFlip(io, head.ring, flip))) return "reorged";
       target = Math.max(target, head.block);
@@ -166,7 +172,7 @@ export function safeFlipHoldIo(
       const account = h.account();
       if (!account) throw new Error(h.lockedMessage());
       const s = await (await h.env()).readState(account.toLowerCase(), floor, tag);
-      return { ring: s.ring, block: s.block };
+      return { ring: s.ring, block: s.block, owners: s.owners.map((o) => o.toLowerCase()) };
     },
     ring: async (ref) => {
       const r = await fetchRing(ref);

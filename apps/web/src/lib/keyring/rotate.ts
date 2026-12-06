@@ -113,9 +113,16 @@ export interface RotationSteps {
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
   /**
    * Under Safe (5b4b-1b): wait until a head that cannot be reorged away holds the flip (`safeFlipHeld`). `gen` is
-   * the new ring's; `block` where the flip landed, null when this device lost it. Absent on the Kernel.
+   * the new ring's; `block` where the flip landed, null when this device lost it; `going` the passkeys it took off,
+   * none of which may be on the account there. Absent on the Kernel.
    */
-  confirmFlip?(flip: { prev: string | null; next: string; gen: number; block: number | null }): Promise<"held" | "reorged" | "unconfirmed">;
+  confirmFlip?(flip: {
+    prev: string | null;
+    next: string;
+    gen: number;
+    block: number | null;
+    going: readonly string[];
+  }): Promise<"held" | "reorged" | "unconfirmed">;
   adopt(chain: AccountChain): Promise<void>;
   /** `ring`: the new ring the flip put on the anchor; `flipBlock`: where it landed, 0 when not known. */
   after: Record<AfterStep, (keys: NewKeys, ctx: { going: string[]; ring: string; flipBlock: number }) => Promise<void>>;
@@ -155,7 +162,7 @@ export class FlipUnconfirmedError extends Error {
 async function heldAtSafe(s: RotationSteps, p: PendingRotation): Promise<void> {
   if (!s.confirmFlip) return;
   s.progress({ step: "onchain" });
-  const verdict = await s.confirmFlip({ prev: p.prevRing, next: p.nextRing!, gen: p.gen, block: p.flipBlock ?? null });
+  const verdict = await s.confirmFlip({ prev: p.prevRing, next: p.nextRing!, gen: p.gen, block: p.flipBlock ?? null, going: p.going });
   if (verdict === "held") return;
   if (verdict === "unconfirmed") throw new FlipUnconfirmedError();
   const { flipBlock: _gone, ...unlanded } = p;
