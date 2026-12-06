@@ -151,7 +151,9 @@ test("Fable 15: at unlock zero or this device's key is quiet; any other key is a
   // Fable 5b4b-1 sign-off, change 2: judged only when the same read shows the ring this device holds. Another
   // passkey's rotation landing between the confirm and this read moves both: not foreign, just not this device's yet.
   assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, ref(2)), "unknown", "ring moved on");
-  assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, null), "unknown", "no ring held");
+  assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, null), "unknown", "the chain has a ring this device does not hold");
+  // Delta check: one passkey, no ring anywhere - device and chain agree, and a foreign key there is the only signal.
+  assert.equal(await at({ ring: null, accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, null), "attention", "no ring on either side: still judged");
   assert.equal(await at({ accountKey: FOREIGN, accountKeyEpoch: 1, usedAccountKeys: [FOREIGN] }, OUT, undefined, ref(1).toUpperCase()), "attention", "case does not matter");
   assert.equal(await at({}, OUT, (c) => c.env({ pins: { ...PINS, ledger2: null } })), "none", "no ledger pinned: nothing to check");
   assert.equal(

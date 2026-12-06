@@ -83,7 +83,8 @@ export async function safeAccountKeyAtUnlock(
     const { env, account } = await opened(h);
     if (!env.pins.ledger2) return "none";
     const s = await readAccount(env, account);
-    if (heldRing === null || s.ring?.toLowerCase() !== heldRing.toLowerCase()) return "unknown";
+    // No ring on either side (one passkey) agrees too: a foreign key there is still said (Fable delta check).
+    if ((s.ring?.toLowerCase() ?? null) !== (heldRing?.toLowerCase() ?? null)) return "unknown";
     const key = s.accountKey?.key;
     if (!key) return "unknown";
     return key === ZERO_ADDRESS || key === current.toLowerCase() ? "quiet" : "attention";
