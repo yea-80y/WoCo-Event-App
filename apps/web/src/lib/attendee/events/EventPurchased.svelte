@@ -27,24 +27,29 @@
   // Hydrate sync from sessionStorage so the page renders correct content on
   // first paint. The keys are set in ClaimButton.handleStripeCheckout()
   // immediately before window.location.replace(url).
-  function readStash(): { email: string | null; qty: number; seriesId: string | null; linked: boolean } {
-    if (typeof window === "undefined") return { email: null, qty: 1, seriesId: null, linked: false };
+  type Stash = { email: string | null; qty: number; seriesId: string | null; linked: boolean; receiptInEmail: boolean };
+  const NO_STASH: Stash = { email: null, qty: 1, seriesId: null, linked: false, receiptInEmail: true };
+  function readStash(): Stash {
+    if (typeof window === "undefined") return NO_STASH;
     try {
       const seriesId = sessionStorage.getItem(`woco:stripe-returning:${eventId}`);
-      if (!seriesId) return { email: null, qty: 1, seriesId: null, linked: false };
+      if (!seriesId) return NO_STASH;
       const formRaw = sessionStorage.getItem(`woco:stripe-form:${eventId}:${seriesId}`);
       let email: string | null = null;
       let qty = 1;
       let linked = false;
+      let receiptInEmail = true;
       if (formRaw) {
-        const parsed = JSON.parse(formRaw) as { claimerEmail?: string; quantity?: number; linked?: boolean };
+        const parsed = JSON.parse(formRaw) as { claimerEmail?: string; quantity?: number; linked?: boolean; receiptInEmail?: boolean };
         email = parsed.claimerEmail ?? null;
         if (parsed.quantity && Number.isInteger(parsed.quantity)) qty = parsed.quantity;
         linked = parsed.linked === true;
+        // No sealed secret went with the checkout: fulfilment emails the receipt. An older stash: guests only.
+        receiptInEmail = typeof parsed.receiptInEmail === "boolean" ? parsed.receiptInEmail : !linked;
       }
-      return { email, qty, seriesId, linked };
+      return { email, qty, seriesId, linked, receiptInEmail };
     } catch {
-      return { email: null, qty: 1, seriesId: null, linked: false };
+      return NO_STASH;
     }
   }
 
@@ -166,10 +171,11 @@
           : "Tap Add to WoCo in the email to keep it in your passport."}</li>
       {/if}
       <li><span class="bullet"></span>Show the QR code in the email at the door.</li>
-      <!-- Private receipts (spec-receipt-note 5.2): a guest's is made at fulfilment and
-           its Keep link goes in the ticket email. Never the secret here. A linked
-           checkout's comes to the account instead (slice 3c). -->
-      {#if FEATURES.holdingReceiptsAllowed && !_stash.linked}
+      <!-- Private receipts (spec-receipt-note 5.2): with no sealed secret sent (a guest, an
+           email/Google account, a passkey whose key was not to hand) fulfilment makes it and
+           its Keep link goes in the ticket email. Never the secret here. A passkey checkout
+           that sealed one gets it in the account instead (slice 3c). -->
+      {#if FEATURES.holdingReceiptsAllowed && _stash.receiptInEmail}
         <li><span class="bullet"></span>Your private receipt is in your ticket email.</li>
       {/if}
     </ul>

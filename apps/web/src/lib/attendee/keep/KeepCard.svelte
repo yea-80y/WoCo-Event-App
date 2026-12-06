@@ -33,6 +33,8 @@
   const tickets = $derived(kept.box ? kept.box.receipts.map((e) => e.edition).sort((a, b) => a - b) : []);
   const savedHere = $derived(!!kept.savedTo && kept.savedTo === auth.parent?.toLowerCase());
   const eventId = $derived(kept.box?.receipts[0]?.wocoEventId ?? null);
+  // An email/Google account's keys come from a signature: receipts are never saved under them (holding/order-seal-key.ts).
+  const passkeyOnly = $derived(auth.isConnected && auth.kind !== "passkey");
 
   function short(addr: string): string {
     return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
@@ -44,6 +46,8 @@
     "Couldn't save your receipt just now - try again in a moment. Nothing is lost: our copy stays until your account's copy is confirmed.";
   const NOT_READY = "Your account isn't ready on this device yet - try again.";
   const SAVE_REFUSED = "This receipt didn't check out, so it can't be saved. Open the link in your ticket email again.";
+  const PASSKEY_ONLY =
+    "Receipts are saved to WoCo accounts that sign in with a passkey. Yours stays in your ticket email and on this device.";
 
   /** LOCAL ONLY: a box this device keeps, checked again - never a fetch. */
   async function recheck() {
@@ -147,6 +151,10 @@
     eraseNote = null;
     unconfirmed = false;
     if (!auth.isConnected && !(await loginRequest.request({ context: "receipt" }))) return;
+    if (auth.kind !== "passkey") {
+      problem = PASSKEY_ONLY;
+      return;
+    }
     busy = "save";
     let orderSecretKey: Uint8Array | null = null;
     try {
@@ -263,6 +271,9 @@
   {#if eraseNote && !(kept.serverErased && (eraseNote === "erased" || eraseNote === "gone"))}
     <p class="status">{ERASE_NOTE[eraseNote]}</p>
   {/if}
+  {#if checked && !savedHere && passkeyOnly && !problem}
+    <p class="status">{PASSKEY_ONLY}</p>
+  {/if}
   {#if problem}
     <p class="problem" role="alert">{problem}</p>
   {/if}
@@ -273,7 +284,7 @@
         {busy === "show" ? "Opening…" : "Show my receipt"}
       </button>
     {/if}
-    {#if checked && !savedHere}
+    {#if checked && !savedHere && !passkeyOnly}
       <button class="btn btn--primary" disabled={busy !== null} onclick={save}>
         {busy === "save" ? "Saving…" : "Save to your WoCo account"}
       </button>

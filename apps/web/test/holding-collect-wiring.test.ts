@@ -50,7 +50,8 @@ test("a run is asked for when the keys are confirmed, when an email account's se
 test("a run asks for nothing: flag, kind, a session already here, keys confirmed silently, no upgrade half done, one at a time", () => {
   const run = fn(LIVE, "export async function collectInBackground(");
   assert.match(run, /if \(!FEATURES\.holdingReceiptsAllowed\) return null;/);
-  assert.match(run, /kind !== "passkey" && kind !== "web3auth"\) \|\| !auth\.hasSession\) return null;/);
+  // Passkey accounts only: an email/Google account's keys come from a signature, so nothing is saved under them.
+  assert.match(run, /if \(!parent \|\| kind !== "passkey" \|\| !auth\.hasSession\) return null;/);
   assert.match(run, /if \(receiptSavesPaused\(parent, kind\)\) return null;/);
   assert.match(run, /const lock = `woco:holding:collect:\$\{parent\}`;/);
   // One at a time: an ordinary run is dropped while one is going; a forced one (a purchase

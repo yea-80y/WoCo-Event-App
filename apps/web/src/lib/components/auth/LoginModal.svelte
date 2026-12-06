@@ -273,7 +273,8 @@
           {:else if loginRequest.context === "ticket"}
             <p class="context-sub">Sign in, or create a free account. Your ticket goes straight into it.</p>
           {:else if loginRequest.context === "receipt"}
-            <p class="context-sub">Sign in, or create a free account. Your private receipt is saved into it.</p>
+            <!-- Receipts are saved to passkey accounts only (KeepCard, holding/order-seal-key.ts): said before the choice. -->
+            <p class="context-sub">Sign in with a passkey, or create a free account with one. Your private receipt is saved into it.</p>
           {:else if loginRequest.context === "checkout"}
             <!-- The buying flow's one line (owner, 2026-11-25): never passkey, receipt, keys or private. -->
             <p class="context-sub">Sign in to save this ticket to your WoCo account.</p>

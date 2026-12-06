@@ -4,9 +4,10 @@
  * deployed-site builds share the store, and their files are baked into every site.
  *
  * The store asks for a run when the account's keys become usable here - a passkey
- * account's confirmed unlock, an email or Google account's sign-in - and when a session
- * first appears. A run happens only when ALL of these hold, and asks for nothing:
- *  - receipts are switched on, and the account is a passkey or email/Google one;
+ * account's confirmed unlock, any sign-in - and when a session first appears. A run
+ * happens only when ALL of these hold, and asks for nothing:
+ *  - receipts are switched on, and the account is a passkey one (an email or Google
+ *    account's keys come from a signature: nothing is saved under them);
  *  - a session is already on this device (`/mine` is signed; none is ever started);
  *  - the CURRENT key generation is confirmed without a prompt (`silent`), and this
  *    device holds the keys - a locked passkey account waits for its next unlock;
@@ -77,7 +78,8 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
   if (!FEATURES.holdingReceiptsAllowed) return null;
   const parent = auth.parent?.toLowerCase();
   const kind = auth.kind;
-  if (!parent || (kind !== "passkey" && kind !== "web3auth") || !auth.hasSession) return null;
+  // Passkey accounts only: an email/Google account's keys come from a signature (order-seal-key.ts).
+  if (!parent || kind !== "passkey" || !auth.hasSession) return null;
   if (!opts.force && ranRecently(parent, Date.now())) return null;
   if (receiptSavesPaused(parent, kind)) return null;
 
