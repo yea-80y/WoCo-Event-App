@@ -367,6 +367,12 @@ test("5b4b-1b: another ring at the safe head past the block - held only when it 
     assert.equal(await safeFlipHeld(b.io, FLIP), "reorged", `ring ${Number.parseInt(r, 16)}`);
     assert.ok(!b.reads.includes("ring 1"), "the old ring is a stop, not a fetch");
   }
+  // Below our generation the walk stops at once: the old ring was a re-seal of an earlier one, and a deeper reorg left
+  // that earlier one at the safe head - judged without reading further back (older history need not be readable).
+  const EARLIER = ref(10);
+  const deep = holdIo(() => ({ safe: head(EARLIER, 1_100), latest: head(EARLIER, 1_200) }), { [EARLIER]: { gen: 1, prev: ref(11) } });
+  assert.equal(await safeFlipHeld(deep.io, FLIP), "reorged");
+  assert.ok(!deep.reads.includes("ring 17"), "nothing older than our generation fetched");
   // A first ring (none before): a rival whose stored prev is "no ring" ends the walk too.
   const first = holdIo(() => ({ safe: head(RIVAL, 1_100), latest: head(RIVAL, 1_200) }), { [RIVAL]: { gen: 1, prev: null } });
   assert.equal(await safeFlipHeld(first.io, { ...FLIP, prev: null, gen: 1 }), "reorged");
