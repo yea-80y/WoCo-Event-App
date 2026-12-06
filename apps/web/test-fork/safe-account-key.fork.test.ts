@@ -82,7 +82,6 @@ async function account(env: SafeAccountEnv, first: Uint8Array, more: Uint8Array[
   for (const [i, k] of more.entries()) await land(env, a, first, { kind: "addOwner", key: addr(k), ...(i === 0 ? { ring: { prev: null, next: ring } } : {}) });
   return a;
 }
-/** What a bundler sizes callGasLimit from: the EntryPoint calling the account with the op's callData. */
 /**
  * What an op's callGasLimit must cover: the EntryPoint calling the account with the op's callData,
  * estimated as a transaction LESS the transaction's own 21,000 and its calldata gas (4 per zero

@@ -215,11 +215,13 @@ function ringRefOf(next: string): string {
  */
 export function replanSafeCalls(calls: readonly SafeAccountCall[], owners: readonly string[], ring: string | null, pins: SafeCallPins): SafeAccountCall[] {
   const r = calls.find((c) => c.fn === "setRing") as Extract<SafeAccountCall, { fn: "setRing" }> | undefined;
-  const keys = calls.filter((c): c is Extract<SafeAccountCall, { fn: "setAccountKey" }> => c.fn === "setAccountKey").map((c) => c.key);
+  const accountKeys = calls.filter((c): c is Extract<SafeAccountCall, { fn: "setAccountKey" }> => c.fn === "setAccountKey").map((c) => c.key);
   const ringMove: SafeRingMove | undefined = r ? { prev: ring, next: ringRefOf(r.next) } : undefined;
   // One key call = the new key; two = the outgoing key recorded first (the grammar allows no more).
   const move: SafeOrganiserKeyMove | undefined =
-    keys.length === 0 ? undefined : { ledger: pins.ledger2 ?? "", key: keys[keys.length - 1]!, ...(keys.length === 2 ? { recordFirst: keys[0]! } : {}) };
+    accountKeys.length === 0
+      ? undefined
+      : { ledger: pins.ledger2 ?? "", key: accountKeys[accountKeys.length - 1]!, ...(accountKeys.length === 2 ? { recordFirst: accountKeys[0]! } : {}) };
   const first = calls[0];
   switch (first?.fn) {
     case "addOwner":

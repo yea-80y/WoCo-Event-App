@@ -467,7 +467,9 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
       case "removeOwners": {
         const going = intent.keys.map((k) => k.toLowerCase()).filter((k) => owners.includes(k));
         if (going.length > 0) return planRemoveOwners(owners, going, { ring: intent.ring, move: intent.move, pins });
-        return intent.ring ? planRing(intent.ring, intent.move, pins, owners) : null;
+        if (intent.ring) return planRing(intent.ring, intent.move, pins, owners);
+        if (intent.move) throw new SafeCallRefused("safe call: the organiser key moves only with the ring");
+        return null;
       }
       case "ring":
         return planRing(intent.ring, intent.move, pins, owners);

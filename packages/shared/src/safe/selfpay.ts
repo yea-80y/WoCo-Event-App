@@ -22,9 +22,11 @@ import type { SafeOperation } from "./safe-op.js";
  * CGL grows with the removals in one op (5b4a, Base fork, ledger v3, execution only): one removal
  * with the ring 61,904; with the organiser key 117,458, both keys of a first rotation 147,410;
  * WoCo's largest (9 removals, both keys, the ring's first write) 264,570; an account Safe let grow
- * to 32 shrunk to one 535,893. 1,000,000 keeps every removal and its rotation in ONE op (a split
- * would leave the removed passkeys holding the current secret between the two) with room for a
- * bundler's buffer; the cost cap still bounds the whole op.
+ * to 32 shrunk to one 535,893. 1,000,000 keeps every removal and its rotation in ONE op as far as
+ * call gas goes (a split would leave the removed passkeys holding the current secret between the
+ * two), with room for a bundler's buffer. preVerificationGas has its own ceiling, which that op's
+ * 6.4 KB of calldata comes nearest to and this measurement does not cover; the cost cap still
+ * bounds the whole op.
  */
 export const SELF_PAY_CEILINGS = Object.freeze({
   verificationGasFirstOp: 800_000n,

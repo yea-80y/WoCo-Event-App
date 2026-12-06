@@ -16,6 +16,7 @@
  *
  * WHICH SEQUENCES. Only the shapes the client builds:
  *   [add] | [add, ring] | [swap] | [remove+] | [remove+, key{1,2}, ring] | [key{0,2}, ring]
+ *   | [remove+, ring] (no ledger pinned only)
  * The ring rides LAST, so a stale ring (another device moved it) reverts the whole batch, and the
  * organiser key never travels without it: the ring's compare-and-swap is the key's freshness
  * check (Fable 5b4 Q3). A ring move with removals is a rotation (a new account secret, so a new

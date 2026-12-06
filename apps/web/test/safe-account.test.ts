@@ -597,6 +597,8 @@ test("the account key rides on the pinned ledger only, in the removal's own op",
   assert.equal(c.sim.accountKey, next.key);
   assert.equal(c.sim.accountKeyEpoch, 2);
   assert.equal(c.sim.ring, ref(3));
+  // Keys already off and no ring: the key is refused, never dropped in silence (Fable 5b4a sign-off 1).
+  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], move: next }), SafeOpRefusedError);
 });
 
 test("a returning account key reverts the whole removal: owners, ring and key as they were", async () => {
