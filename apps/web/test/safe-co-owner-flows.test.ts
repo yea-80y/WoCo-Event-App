@@ -26,7 +26,6 @@ import {
 } from "../src/lib/auth/safe-account.js";
 import {
   addCoOwnerWithRecord,
-  moveOrganiserKey,
   OWN_REMOVAL_UNFINISHED_MESSAGE,
   refreshUntilSeen,
   removeCoOwners,
@@ -133,12 +132,12 @@ test("add: a DEAD op takes its record back; an UNKNOWN one keeps it", async () =
 
 test("the removal flip: keys off and the ring moved in one op; keys already off move the ring alone", async () => {
   const c = deployed([A3, A1, A2], { ring: ref(1) });
-  const move = { ledger: TEST_LEDGER, ids: [`0x${ref(9)}`], key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
   const r = await removeCoOwnersWithRing(host(c), [A2, A3], { prev: ref(1), next: ref(2) }, move);
   assert.deepEqual(r.state.owners, [A1]);
   assert.equal(c.sim.ring, ref(2));
   assert.equal(c.sim.nonce, 1n, "one op");
-  assert.equal(c.sim.organiserKeys.get(`0x${ref(9)}`), move.key);
+  assert.equal(c.sim.accountKey, move.key);
   await removeCoOwnersWithRing(host(c), [A2], { prev: ref(2), next: ref(3) });
   assert.equal(c.sim.ring, ref(3), "keys already gone: the ring still moves");
 });
@@ -156,9 +155,17 @@ test("the removal flip does not retry (rule 11): a changed account throws once, 
       return t.send(op, s);
     },
   };
-  await assert.rejects(quiet(() => removeCoOwnersWithRing(host(c, K1, env), [A2], { prev: ref(1), next: ref(2) })), SafeAccountChangedError);
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  await assert.rejects(quiet(() => removeCoOwnersWithRing(host(c, K1, env), [A2], { prev: ref(1), next: ref(2) }, move)), SafeAccountChangedError);
   assert.equal(prepares, 1);
   assert.deepEqual(c.sim.owners, [A1, A2], "StaleRing reverted the whole batch");
+  assert.equal(c.sim.accountKey, null, "the organiser key with it");
+});
+
+test("with a ledger pinned, a rotation that removes keys and leaves the organiser key behind is never signed", async () => {
+  const c = deployed([A1, A2], { ring: ref(1) });
+  await assert.rejects(removeCoOwnersWithRing(host(c), [A2], { prev: ref(1), next: ref(2) }), SafeOpRefusedError);
+  assert.equal(c.sim.nonce, 0n, "nothing sent");
 });
 
 test("never the last passkey; keys not on the list are ignored", async () => {
@@ -451,26 +458,15 @@ test("add: a receipt at or before the block the op was planned at is no receipt 
   }
 });
 
-test("organiser keys alone: one op on the pinned ledger; only a receipt proves it ran", async () => {
-  const move = { ledger: TEST_LEDGER, ids: [`0x${ref(4)}`], key: "0x00000000000000000000000000000000000000ee" };
-  const c = deployed([A1]);
-  const r = await moveOrganiserKey(host(c), move);
-  assert.equal(c.sim.organiserKeys.get(`0x${ref(4)}`), move.key);
-  assert.equal(r.state.nonce, 1n);
-  // The nonce moved and no receipt was found: the read cannot see the ledger, so not "done".
-  const d = deployed([A1]);
-  d.hideReceipts = true;
-  await assert.rejects(quiet(() => moveOrganiserKey(host(d), move)), SafeOpUnknownError);
-  assert.equal(d.sim.organiserKeys.get(`0x${ref(4)}`), move.key, "it did land");
-  // A reverted move is not done, whatever the read shows.
-  const e = deployed([A1]);
-  const env = e.env();
-  const t = e.transport();
-  env.transport = { ...t, receipt: async (h, ms, since) => {
-    const got = await t.receipt(h, ms, since);
-    return got && { ...got, success: false };
-  } };
-  await assert.rejects(quiet(() => moveOrganiserKey(host(e, K1, env), move)), SafeAccountChangedError);
+test("the organiser key rides with the ring: keys already gone, the rotation is key + ring, proved by the ring with no receipt", async () => {
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee", recordFirst: "0x00000000000000000000000000000000000000dd" };
+  const c = deployed([A1], { ring: ref(1) });
+  c.hideReceipts = true;
+  const r = await removeCoOwnersWithRing(host(c), [A2], { prev: ref(1), next: ref(2) }, move);
+  assert.equal(r.state.ring, ref(2));
+  assert.deepEqual(c.sim.usedAccountKeys, [move.recordFirst, move.key], "the outgoing key recorded first");
+  assert.equal(c.sim.accountKey, move.key);
+  assert.equal(c.sim.accountKeyEpoch, 2);
 });
 
 test("refresh after a change (rule 14): retried through 'behind', errors and throws until a read at the block without the key", async () => {

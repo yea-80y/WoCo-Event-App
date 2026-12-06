@@ -83,13 +83,15 @@ test("undeployed: the first op carries initCode for the key that created the acc
 
 test("every op is planned against ONE read: owners in list order, the nonce, the ring", async () => {
   const c = chainWith([S3.address, S1.address, S2.address], { ring: ref(5), nonce: 7n });
-  const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S1.address], ring: { prev: ref(5), next: ref(6) } }));
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S1.address], ring: { prev: ref(5), next: ref(6) }, move }));
   assert.equal(p.op.nonce, 7n);
   assert.deepEqual(decodeSafeAccountCall(c.account, p.op.callData, PINS), [
     { fn: "removeOwner", prev: S3.address, owner: S1.address },
+    { fn: "setAccountKey", key: move.key },
     { fn: "setRing", prev: `0x${ref(5)}`, next: `0x${ref(6)}` },
   ]);
-  assert.deepEqual(p.calls.map((x) => x.fn), ["removeOwner", "setRing"]);
+  assert.deepEqual(p.calls.map((x) => x.fn), ["removeOwner", "setAccountKey", "setRing"]);
 });
 
 test("a ring that moved since the caller read it: account changed, nothing signed", async () => {
@@ -298,7 +300,8 @@ test("rule 18: a success = false op is final and diagnosed by re-reading - done 
   await assert.rejects(p.send(), /sent once/);
 
   const d = chainWith([S1.address, S2.address], { ring: ref(1) });
-  const q = await op(await prepareSafeOp(d.env(), d.account, signer(K1, d), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) } }));
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
+  const q = await op(await prepareSafeOp(d.env(), d.account, signer(K1, d), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move }));
   d.sim.ring = ref(7); // the ring moved: StaleRing reverts the whole batch
   await assert.rejects(quiet(() => q.send()), SafeAccountChangedError);
   assert.deepEqual(d.sim.owners, [S1.address, S2.address]);
@@ -576,13 +579,29 @@ test("add with a ring, the key already listed: the ring still moves (as a remova
   assert.deepEqual([...r.state.owners].sort(), [S1.address, S2.address].sort());
 });
 
-test("organiser keys ride on the pinned ledger only", async () => {
+test("the account key rides on the pinned ledger only, in the removal's own op", async () => {
   const c = chainWith([S1.address, S2.address], { ring: ref(1) });
-  const move = { ledger: TEST_LEDGER, ids: [`0x${ref(7)}`], key: "0x00000000000000000000000000000000000000ee" };
+  const move = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000ee" };
   const r = await (await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move }))).send();
-  assert.equal(c.sim.organiserKeys.get(`0x${ref(7)}`), move.key);
+  assert.equal(c.sim.accountKey, move.key);
+  assert.equal(c.sim.accountKeyEpoch, 1);
+  assert.equal(c.sim.ring, ref(2));
   assert.deepEqual(r.state.owners, [S1.address]);
-  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "organiserKey", move: { ...move, ledger: "0x" + "9".repeat(40) } }), SafeOpRefusedError);
+  const elsewhere = { ledger: "0x" + "9".repeat(40), key: "0x00000000000000000000000000000000000000ef" };
+  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "ring", ring: { prev: ref(2), next: ref(3) }, move: elsewhere }), SafeOpRefusedError);
+  assert.equal(c.sim.ring, ref(2), "nothing sent");
+});
+
+test("a returning account key reverts the whole removal: owners, ring and key as they were", async () => {
+  const c = chainWith([S1.address, S2.address], { ring: ref(1), accountKey: "0x00000000000000000000000000000000000000ee", accountKeyEpoch: 2, usedAccountKeys: ["0x00000000000000000000000000000000000000dd", "0x00000000000000000000000000000000000000ee"] });
+  const back = { ledger: TEST_LEDGER, key: "0x00000000000000000000000000000000000000dd" };
+  const p = await op(await prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S2.address], ring: { prev: ref(1), next: ref(2) }, move: back }));
+  await assert.rejects(quiet(() => p.send()), SafeAccountChangedError);
+  assert.ok(c.refusals.includes("KeyAlreadyUsed"));
+  assert.deepEqual(c.sim.owners, [S1.address, S2.address]);
+  assert.equal(c.sim.ring, ref(1));
+  assert.equal(c.sim.accountKey, "0x00000000000000000000000000000000000000ee");
+  assert.equal(c.sim.accountKeyEpoch, 2);
 });
 
 test("removing the last passkey is refused in words", async () => {

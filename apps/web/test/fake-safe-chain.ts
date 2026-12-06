@@ -34,7 +34,10 @@ export interface Sim {
   fallbackHandler: string;
   guard: string;
   singleton: string;
-  organiserKeys: Map<string, string>;
+  /** Ledger v3's account key for this account (zero = never set), its epoch, and every key it ever set. */
+  accountKey: string | null;
+  accountKeyEpoch: number;
+  usedAccountKeys: string[];
 }
 
 export type OpEvent = { kind: "estimate" | "sponsor" | "send" | "mine"; nonce?: bigint };
@@ -85,7 +88,9 @@ export class FakeSafeChain {
       fallbackHandler: word("0x"),
       guard: word("0x"),
       singleton: word("0x"),
-      organiserKeys: new Map(),
+      accountKey: null,
+      accountKeyEpoch: 0,
+      usedAccountKeys: [],
       ...init,
     };
     if (init.deployed) {
@@ -155,15 +160,14 @@ export class FakeSafeChain {
       }
       if (op.initCode !== "0x") this.deploy([this.firstOwner]);
       this.sim.nonce++;
-      const before = structuredClone({ ...this.sim, organiserKeys: [...this.sim.organiserKeys] });
+      const before = structuredClone(this.sim);
       let success = true;
       try {
         this.execute(op);
       } catch (e) {
         success = false;
         this.refusals.push((e as Error).message);
-        const { organiserKeys, ...rest } = before;
-        Object.assign(this.sim, rest, { organiserKeys: new Map(organiserKeys), nonce: this.sim.nonce, block: this.sim.block, timestamp: this.sim.timestamp });
+        Object.assign(this.sim, before, { nonce: this.sim.nonce, block: this.sim.block, timestamp: this.sim.timestamp });
       }
       let actualGasCost = 0n;
       if (selfPaid) {
@@ -221,8 +225,13 @@ export class FakeSafeChain {
           s.ring = anchorToRingRef(c.next);
           break;
         }
-        case "setOrganiserKey":
-          for (const id of c.eventIds) s.organiserKeys.set(id, c.key);
+        case "setAccountKey":
+          // Ledger v3: the same key is a no-op; a key ever set before reverts (the account's own exempt).
+          if (c.key === s.accountKey) break;
+          if (c.key !== this.account && s.usedAccountKeys.includes(c.key)) throw new Error("KeyAlreadyUsed");
+          if (c.key !== this.account) s.usedAccountKeys.push(c.key);
+          s.accountKey = c.key;
+          s.accountKeyEpoch++;
           break;
       }
     }
