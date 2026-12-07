@@ -83,7 +83,7 @@ test("KeepCard save: keys from the CURRENT, confirmed generation; key material z
   assert.match(save, /finally \{\s*orderSecretKey\?\.fill\(0\);/);
 });
 
-test("KeepCard: receipts are saved to passkey accounts only - an email/Google account keeps it in the email and on this device", () => {
+test("KeepCard: receipts are saved to passkey accounts only - an email/Google account keeps it in the ticket email", () => {
   const card = read("lib/attendee/keep/KeepCard.svelte");
   const save = fnBody(scriptOf(card), "save");
   // Checked right after any sign-in, before a key is asked for or derived.
@@ -91,7 +91,11 @@ test("KeepCard: receipts are saved to passkey accounts only - an email/Google ac
   const check = save.indexOf('if (auth.kind !== "passkey") {');
   assert.ok(signIn >= 0 && check > signIn && check < save.indexOf("auth.ensureAccountSetup("), "after the sign-in, before any key");
   assert.match(save, /if \(auth\.kind !== "passkey"\) \{\s*problem = PASSKEY_ONLY;\s*return;\s*\}/);
-  assert.match(card, /const PASSKEY_ONLY =\s*"Receipts are saved to WoCo accounts that sign in with a passkey\. Yours stays in your ticket email and on this device\.";/);
+  assert.match(card, /const PASSKEY_ONLY =\s*"Your receipt is in your ticket email - keep that email\. WoCo accounts with a passkey can also keep receipts in the account\.";/);
+  // Every device copy goes at sign-out (device-store.ts): the device is never named as where it stays.
+  const passkeyOnlyWords = card.match(/const PASSKEY_ONLY =\s*"([^"]*)";/)?.[1];
+  assert.ok(passkeyOnlyWords);
+  assert.doesNotMatch(passkeyOnlyWords, /device/);
   // Signed in with one already: no Save button, the same words instead.
   assert.match(card, /const passkeyOnly = \$derived\(auth\.isConnected && auth\.kind !== "passkey"\);/);
   assert.match(card, /\{#if checked && !savedHere && !passkeyOnly\}\s*<button class="btn btn--primary"/);
@@ -100,6 +104,15 @@ test("KeepCard: receipts are saved to passkey accounts only - an email/Google ac
   // The sign-in it opens says so before the choice, not after.
   const modal = read("lib/components/auth/LoginModal.svelte");
   assert.match(modal, /\{:else if loginRequest\.context === "receipt"\}[\s\S]{0,200}<p class="context-sub">Sign in with a passkey, or create a free account with one\. Your private receipt is saved into it\.<\/p>/);
+  // The email button stays (passkey refusals point "below" to it) but is never promoted there,
+  // and the line under it says where an email account's receipt is.
+  assert.match(modal, /const receiptSignIn = \$derived\(loginRequest\.context === "receipt"\);/);
+  assert.match(modal, /<Web3AuthLogin oncomplete=\{handleComplete\}[^\n]*lastUsed=\{sheet === "email" && !receiptSignIn\}/);
+  assert.match(modal, /lastUsed=\{sheet === "email" && !receiptSignIn\}[^\n]*\/>\s*\{#if receiptSignIn\}\s*<p class="receipt-note">With email or social sign-in, your receipt stays in your ticket email\.<\/p>/);
+  // In an app's built-in browser no passkey can be made, so no email fallback is offered for a receipt.
+  assert.match(modal, /\{#if receiptSignIn\}\s*<p class="in-app-invite">Receipts are kept in accounts with a passkey, which this browser can't create\. Open WoCo in your browser to continue\.<\/p>\s*\{:else if !organiserSignIn\}\s*<div class="group-label"><span>Or try here anyway<\/span><\/div>/);
+  // No wallet door on the receipt sheet: a wallet account's keys come from a signature too.
+  assert.match(modal, /\{#if !organiserSignIn && !receiptSignIn\}\s*\{#if FEATURES\.walletLoginAllowed\}/);
 });
 
 test("KeepCard wording: the order's keys, never 'valid'; no 'never' claims", () => {

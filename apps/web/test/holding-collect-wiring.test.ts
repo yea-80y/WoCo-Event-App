@@ -150,6 +150,9 @@ test("saves pause only for an email account with a PREPARED upgrade marker on th
 
 test("the per-ticket mark: read without a prompt, only with the account's keys here, every generation, never written", () => {
   const read = fn(MARKS, "export async function readReceiptMarks(");
+  // Only a passkey account's receipts are in it: any other kind reads nothing and derives no key.
+  const kindGate = read.indexOf('if (auth.kind !== "passkey") return null;');
+  assert.ok(kindGate >= 0 && kindGate < read.indexOf("auth.getAccountSecrets("), "before any secret is asked for");
   assert.match(read, /auth\.getAccountSecrets\(\)\.catch\(\(\) => null\)/, "no toSeal: opening needs no confirm, and asks for nothing");
   assert.doesNotMatch(read, /ensure|toSeal|loginRequest|write/i);
   assert.match(read, /held\.all\.map\(\(s\) => holdingGenKeysOf\(s\)\)/);

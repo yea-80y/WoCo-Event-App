@@ -46,8 +46,9 @@
     "Couldn't save your receipt just now - try again in a moment. Nothing is lost: our copy stays until your account's copy is confirmed.";
   const NOT_READY = "Your account isn't ready on this device yet - try again.";
   const SAVE_REFUSED = "This receipt didn't check out, so it can't be saved. Open the link in your ticket email again.";
+  // Never "on this device": every device copy goes at sign-out (device-store.ts).
   const PASSKEY_ONLY =
-    "Receipts are saved to WoCo accounts that sign in with a passkey. Yours stays in your ticket email and on this device.";
+    "Your receipt is in your ticket email - keep that email. WoCo accounts with a passkey can also keep receipts in the account.";
 
   /** LOCAL ONLY: a box this device keeps, checked again - never a fetch. */
   async function recheck() {

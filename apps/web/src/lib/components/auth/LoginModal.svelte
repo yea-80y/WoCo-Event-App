@@ -50,6 +50,9 @@
   // portal's Sign in, and every organiser screen's own button. Attendees keep
   // email as well. Gated by where the request came from - one modal, not two.
   const organiserSignIn = $derived(isOrganiserSignIn(loginRequest.context, router.surface));
+  // Receipts are saved to passkey accounts only (holding/order-seal-key.ts): the receipt
+  // sheet never promotes another way in, and says where an email account's receipt is.
+  const receiptSignIn = $derived(loginRequest.context === "receipt");
 
   // THE choke point for every sign-in CTA in this app: they all end at
   // loginRequest.request(), which only this modal can answer. Off the canonical
@@ -364,7 +367,9 @@
             {#await import("./InAppBrowserNotice.svelte") then { default: InAppBrowserNotice }}
               <InAppBrowserNotice found={inAppBrowser} />
             {/await}
-            {#if !organiserSignIn}
+            {#if receiptSignIn}
+              <p class="in-app-invite">Receipts are kept in accounts with a passkey, which this browser can't create. Open WoCo in your browser to continue.</p>
+            {:else if !organiserSignIn}
               <div class="group-label"><span>Or try here anyway</span></div>
               <Web3AuthLogin
                 oncomplete={handleComplete}
@@ -389,12 +394,16 @@
             {#snippet alternative()}
               <!-- Organising needs a passkey account (#746 step 5): an organiser sign-in offers no other way in. -->
               {#if !organiserSignIn}
-                <Web3AuthLogin oncomplete={handleComplete} onstart={() => start("email")} onsettle={settle} inApp={null} lastUsed={sheet === "email"} onexpand={() => (view = "email")} />
+                <!-- Kept on the receipt sheet (every passkey refusal points "below" to it), never promoted there. -->
+                <Web3AuthLogin oncomplete={handleComplete} onstart={() => start("email")} onsettle={settle} inApp={null} lastUsed={sheet === "email" && !receiptSignIn} onexpand={() => (view = "email")} />
+                {#if receiptSignIn}
+                  <p class="receipt-note">With email or social sign-in, your receipt stays in your ticket email.</p>
+                {/if}
               {/if}
             {/snippet}
           </PasskeyLogin>
 
-          {#if !organiserSignIn}
+          {#if !organiserSignIn && !receiptSignIn}
             {#if FEATURES.walletLoginAllowed}
               <div class="wallet-door">
                 <span>Already use a crypto wallet?</span>
@@ -746,6 +755,14 @@
     font-size: 0.8125rem;
     color: var(--text-secondary);
     text-align: center;
+  }
+
+  .receipt-note {
+    margin: 0.75rem 0 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    text-align: center;
+    line-height: 1.4;
   }
 
   .group-label {
