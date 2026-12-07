@@ -82,7 +82,8 @@ export type RotationProgress =
   | { step: "sites" }
   | { step: "profile" }
   | { step: "onchain" }
-  | { step: "after" };
+  /** Past the flip: which step, and how far through it (0 of 0 until the step knows its count). */
+  | { step: "after"; part: AfterStep; done: number; total: number };
 
 export interface AfterContext {
   going: string[];
@@ -148,7 +149,7 @@ export interface RotationSteps {
    * `ring`: the new ring the flip put on the anchor; `prevRing` the one it replaced and `gen` its generation (a step
    * asking whether a later anchor is built on ours); `flipBlock`: where it landed, 0 when not known.
    */
-  after: Record<AfterStep, (keys: NewKeys, ctx: AfterContext) => Promise<void>>;
+  after: Record<AfterStep, (keys: NewKeys, ctx: AfterContext, progress: (done: number, total: number) => void) => Promise<void>>;
   progress(p: RotationProgress): void;
 }
 
@@ -459,10 +460,11 @@ export async function rotateOnRemoval(
   if ((s.chain?.gen ?? 0) < p.gen || (s.chain?.gen === p.gen && s.chain.secrets.at(-1) !== p.secret)) {
     await s.adopt(chainAfter(s.chain, p.gen, p.nextRing!, p.secret));
   }
-  s.progress({ step: "after" });
   const keys = await s.keysOf(p.secret);
   const left: AfterStep[] = [];
   for (const step of p.after ?? AFTER_STEPS) {
+    s.progress({ step: "after", part: step, done: 0, total: 0 });
+    const progress = (done: number, total: number) => s.progress({ step: "after", part: step, done, total });
     try {
       await s.after[step](keys, {
         going: p.going,
@@ -471,7 +473,7 @@ export async function rotateOnRemoval(
         prevRing: p.prevRing,
         gen: p.gen,
         ...(p.grantNonces ? { grantNonces: p.grantNonces } : {}),
-      });
+      }, progress);
     } catch (e) {
       console.warn(`[keyring] removal step "${step}" not finished (retried on the next open):`, e);
       left.push(step);

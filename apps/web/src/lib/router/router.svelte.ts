@@ -39,6 +39,7 @@
  *     /creator/payouts                  payouts
  *     /creator/privacy-notice           privacy-notice-editor
  *     /creator/profile/:addr            profile (creator surface)
+ *     /creator/account                  account (creator surface; ?add-device as on /account)
  *     /dashboard, /dashboard/:id        dashboard-index / dashboard (legacy)
  *     /event/:id/dashboard              dashboard (legacy)
  *     /event/:id/embed                  embed-setup (legacy)
@@ -127,6 +128,11 @@ function matchRoute(pathWithQuery: string): Match {
     return { route: "audience", params: announce ? { announce } : {}, surface: "creator" };
   }
   if (path === "/creator/profile") return { route: "profile", params: {}, surface: "creator" };
+  // Account & security from the organiser side stays on it (owner test 12-07: /account flipped the toggle).
+  if (path === "/creator/account") {
+    const addDevice = new URLSearchParams(query).has("add-device");
+    return { route: "account", params: addDevice ? { addDevice: "1" } : {}, surface: "creator" };
+  }
 
   // Shop rail is flagged off for launch (#124). Unresolved rather than
   // redirected: falling through to the splitter fallback below is what an
@@ -298,6 +304,11 @@ if (typeof window !== "undefined") {
   );
   window.addEventListener("hashchange", update);
   update();
+}
+
+/** Account & security on the surface the person is on, so the top-right toggle stays where it was. */
+export function accountPath(opts: { addDevice?: boolean } = {}): string {
+  return `${_surface === "creator" ? "/creator/account" : "/account"}${opts.addDevice ? "?add-device" : ""}`;
 }
 
 export function navigate(path: string) {

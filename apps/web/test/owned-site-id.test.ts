@@ -81,8 +81,9 @@ test("the builder decides live from the card's content and this device's copies,
 
 test("removing a passkey passes over a site nobody can save any more, and moves the rest", () => {
   const src = source("../src/lib/keyring/rotate-live.ts");
-  const loop = src.slice(src.indexOf("sites: async (keys: NewKeys) => {"));
-  const skip = loop.indexOf('if (!pub.ok && pub.code === "SITE_ID_RETIRED") continue;');
+  const loop = src.slice(src.indexOf("sites: async (keys: NewKeys, "));
+  const skip = loop.indexOf('if (!pub.ok && pub.code === "SITE_ID_RETIRED") {');
+  assert.match(loop.slice(skip), /^if \(!pub\.ok && pub\.code === "SITE_ID_RETIRED"\) \{\s*progress\(\+\+done, sites\.length\);\s*continue;\s*\}/, "counted, then passed over");
   const fail = loop.indexOf("if (!pub.ok) throw new Error(");
   assert.ok(skip > 0, "a retired id is passed over");
   assert.ok(fail > skip, "before any other refusal stops the move");

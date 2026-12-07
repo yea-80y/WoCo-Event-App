@@ -611,7 +611,7 @@
                 <ShieldCheck size={16} strokeWidth={2.25} />
                 Account safety
               </span>
-              <button class="link-quiet" onclick={() => navigate("/account")}>Account & security →</button>
+              <button class="link-quiet" onclick={() => navigate("/creator/account")}>Account & security →</button>
             </div>
             <div class="panel-empty">
               <span>Only one passkey? Add a backup in another password manager, so a lost phone never locks you out.</span>

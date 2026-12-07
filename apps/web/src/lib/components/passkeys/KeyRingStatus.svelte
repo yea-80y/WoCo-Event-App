@@ -1,6 +1,8 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
+  import { router } from "../../router/router.svelte.js";
   import { FLIP_UNCONFIRMED_MESSAGE, relistedMessage } from "../../keyring/rotate.js";
+  import RemovalSteps from "./RemovalSteps.svelte";
 
   /**
    * Where the account's keys stand on this device (#186), wherever the person is: a
@@ -9,17 +11,10 @@
    * when there is something to say.
    */
 
-  const STEPS = [
-    { step: "keys", label: "Making new keys" },
-    { step: "events", label: "Moving your events" },
-    { step: "sites", label: "Moving your websites" },
-    { step: "profile", label: "Updating your profile" },
-    { step: "onchain", label: "Saving onchain" },
-  ] as const;
-  const ORDER = ["keys", "events", "sites", "profile", "onchain", "after"];
-
   const progress = $derived(auth.removalProgress);
-  const at = $derived(progress ? ORDER.indexOf(progress.step) : -1);
+  // Account & security shows the steps beside the passkey being removed (owner test 12-07: up here, the
+  // confirm below kept saying "Removing..." and it looked stuck).
+  const shownBelow = $derived(router.route === "account");
 
   let finishing = $state(false);
   let error = $state<string | null>(null);
@@ -66,17 +61,13 @@
 </script>
 
 {#if progress}
-  <div class="box" role="status" aria-live="polite">
-    <p class="title">Securing your account</p>
-    <ol class="steps">
-      {#each STEPS as s, i (s.step)}
-        <li class:done={i < at} class:now={i === at}>
-          {s.label}{#if s.step === "events" && progress.step === "events" && progress.total > 0}&nbsp;({progress.done} of {progress.total}){/if}
-        </li>
-      {/each}
-    </ol>
-    <p class="body">Keep this page open.</p>
-  </div>
+  {#if !shownBelow}
+    <div class="box" role="status" aria-live="polite">
+      <p class="title">Securing your account</p>
+      <RemovalSteps />
+      <p class="body">Keep this page open.</p>
+    </div>
+  {/if}
 {:else if auth.pendingRemoval}
   <div class="box warn" role="alert">
     {#if auth.pendingRemoval.confirming}
@@ -170,24 +161,6 @@
     margin: 0;
     color: var(--text-secondary);
     font-size: 0.925rem;
-  }
-  .steps {
-    margin: 0;
-    padding-left: 1.25rem;
-    display: grid;
-    gap: 0.25rem;
-    color: var(--text-muted);
-    font-size: 0.925rem;
-  }
-  .steps .now {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .steps .done {
-    color: var(--text-secondary);
-  }
-  .steps .done::marker {
-    content: "✓ ";
   }
   .pair {
     display: flex;
