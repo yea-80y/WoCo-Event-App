@@ -7,7 +7,7 @@
  * gates that read it, and lends both here through `AccountKeysHost` - the same
  * "the store lends state, not flows" shape as `co-owner-flows.ts`.
  */
-import { deriveFeedSignerKey, type PasskeyAccountKeys } from "@woco/shared";
+import { deriveFeedSignerKey, parseDeviceGrant, type PasskeyAccountKeys } from "@woco/shared";
 import type { KeyRingMember } from "@woco/shared/keyring/ring";
 import {
   allSecretsOf,
@@ -41,6 +41,8 @@ export interface RemovalDone {
   unfinished: string[];
   /** Passkeys left without the new keys. */
   keyless: string[];
+  /** Removed passkeys on the account again at the end (Safe) - `relistedMessage` in rotate.ts. */
+  relisted: string[];
   /** The account had events moved - so any door pass made before now stopped working. */
   hadEvents: boolean;
 }
@@ -86,7 +88,7 @@ export interface AccountKeysHost {
   ensureKernel(): Promise<void>;
   kernel(): import("../auth/kernel-account.js").BuiltKernel | null;
   coOwnerHost(): CoOwnerHost;
-  removeRecordAfterList(parent: string, key: string): Promise<void>;
+  removeRecordAfterList(parent: string, key: string, bind?: { grantNonce: string | null }): Promise<void>;
   signTypedDataAsHolder(typed: unknown): Promise<string>;
   setRemovalProgress(p: RotationProgress | null): void;
   setPendingRemoval(p: PendingRemoval | null): void;
@@ -129,6 +131,15 @@ async function listedOnChain(
   const listed = root === "weighted" ? await kernel.readCoOwners(parent) : [self];
   if (listed === "error" || listed === null) return "error";
   return { listed, coOwned: root === "weighted" };
+}
+
+/** The passkeys on the signed-in account's own chain now, lower case, by stack; "error" when unread. */
+export async function listedPasskeys(h: AccountKeysHost): Promise<string[] | "error"> {
+  const parent = h.parent()?.toLowerCase();
+  const self = h.self();
+  if (!parent || !self) return "error";
+  const onChain = await listedOnChain(h, parent, self, true);
+  return onChain === "error" ? "error" : onChain.listed.map((a) => a.toLowerCase());
 }
 
 export function keysVerdictMessage(v: KeysVerdict): string {
@@ -629,11 +640,37 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     if (!u || !keys) return;
     const p = (await openPendingRotation(seedAddr, u.parent, keys.seedKek)) as import("./rotate.js").PendingRotation | null;
     if (!p || p.parent !== u.parent) return;
-    const flipped = p.phase === "flipped" || (!!p.nextRing && (await readAnchor(h, u.parent, { fresh: true })) === p.nextRing);
+    const flipped = p.phase === "flipped" || (!!p.nextRing && (await flipAnchored(h, u.parent, p)));
     if (flipped) await rotateOnRemovalFor(h, [], { resume: true, quiet: true });
     else h.setPendingRemoval({ going: p.going });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
+  }
+}
+
+/**
+ * The pending removal's new ring at the anchor, or a ring built on it (a passkey given keys, a device that added
+ * itself, a later removal): either way its flip landed and only the steps after it are left. Unread = not yet.
+ */
+async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rotate.js").PendingRotation): Promise<boolean> {
+  const anchor = await readAnchor(h, parent, { fresh: true });
+  if (anchor === "error" || anchor === null) return false;
+  const [{ builtOnFlip, ringLinkReader }, { fetchKeyRing }, { attemptRings }] = await Promise.all([
+    import("./ring-lineage.js"),
+    import("./ring-read.js"),
+    import("./rotate.js"),
+  ]);
+  // Any attempt's ring: a retry's op and an earlier one's can land in either order.
+  const rings = attemptRings(p);
+  if (rings.includes(anchor)) return true;
+  const read = ringLinkReader(fetchKeyRing);
+  try {
+    for (const next of rings) if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return true;
+    return false;
+  } catch (e) {
+    // Not landed for this open: the "Finish removing" box is shown, and its press asks again.
+    console.warn("[auth] the account's key ring history could not be read:", e);
+    return false;
   }
 }
 
@@ -675,7 +712,7 @@ export async function rotateOnRemovalFor(
     ...flip,
     adopt: (chain) => adoptOwnRing(h, chain),
     signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
-    removeRecord: (key) => h.removeRecordAfterList(u.parent, key),
+    removeRecord: (key, bind) => h.removeRecordAfterList(u.parent, key, bind),
     progress: (p) => {
       if (p.step === "events") events = Math.max(events, p.total);
       h.setRemovalProgress(p);
@@ -766,8 +803,42 @@ export async function safeRotation(
       },
       accountKeyMove: (key) => sk.safeAccountKeyMove(ledger, key, outgoing),
       serverSaw: (minBlock, gone) => refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), minBlock, gone),
+      listedAt: async (minBlock) => {
+        try {
+          return await sk.safeListedAt(host, minBlock);
+        } catch {
+          return "error";
+        }
+      },
+      grantNonces: (going) => activeGrantNonces(u.parent, going),
     },
   };
+}
+
+/**
+ * Each of `going`'s device record on the server now: its grant's nonce (active only), null for none - what a Safe
+ * removal's revoke names (Fable 5b4b-2 consult Q4). The server's own answer: a server lying here could revoke any
+ * record anyway. "error" when unread.
+ */
+export async function activeGrantNonces(parent: string, going: readonly string[]): Promise<Record<string, string | null> | "error"> {
+  const { listDeviceGrants } = await import("../api/device-grants.js");
+  const res = await listDeviceGrants().catch(() => null);
+  if (!res?.ok || !Array.isArray(res.data?.grants)) return "error";
+  return grantNoncesFrom(res.data.grants, parent, going);
+}
+
+/** {@link activeGrantNonces} over the server's records: a malformed, foreign or removed record counts as none. */
+export function grantNoncesFrom(
+  grants: readonly { grant: unknown; revokedAt?: unknown }[],
+  parent: string,
+  going: readonly string[],
+): Record<string, string | null> {
+  const active = new Map<string, string>();
+  for (const r of grants) {
+    const g = parseDeviceGrant(r.grant);
+    if (g && g.parent === parent.toLowerCase() && typeof r.revokedAt !== "number") active.set(g.grantee, g.nonce);
+  }
+  return Object.fromEntries(going.map((k) => [k.toLowerCase(), active.get(k.toLowerCase()) ?? null]));
 }
 
 async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: string, keys: PasskeyAccountKeys, confirming: boolean): Promise<void> {

@@ -14,6 +14,11 @@ export function registerDeviceGrant(grant: DeviceGrantMessage, grantSig: string)
   return authPost("/api/auth/device-grants", { grant, grantSig });
 }
 
-export function revokeDeviceGrant(revoke: DeviceGrantRevokeMessage, revokeSig: string): Promise<ApiResponse<unknown>> {
-  return authPost("/api/auth/device-grants/revoke", { revoke, revokeSig });
+/** `bind` (Safe removals): the record the revoke was planned against; another there answers `record-changed`. */
+export function revokeDeviceGrant(
+  revoke: DeviceGrantRevokeMessage,
+  revokeSig: string,
+  bind?: { grantNonce: string | null },
+): Promise<ApiResponse<unknown>> {
+  return authPost("/api/auth/device-grants/revoke", bind ? { revoke, revokeSig, grantNonce: bind.grantNonce } : { revoke, revokeSig });
 }

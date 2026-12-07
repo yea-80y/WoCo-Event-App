@@ -45,8 +45,9 @@ test("each copied event's seated ticket types carry their seat state to the new 
   assert.match(c, /await signEventFeedSoc\(next[^\n]*\n[\s\S]*?if \(seatIO\) await seats\.copySeatStates\(seatIO, feed, h\.oldSigner\.address, keys\.feedSigner\.privKey\);/);
 });
 
-test("the server is counted as told only when it names the ring just set", () => {
-  assert.match(LIVE, /if \(res\.data\?\.ref !== ctx\.ring\) throw new Error/);
+test("the server is counted as told only when it names the ring just set, or one built on it", () => {
+  const s = body("server: async");
+  assert.match(s, /const told = ref === ctx\.ring \|\| \(await builtOnFlip\(ringLinkReader\(fetchKeyRing\), ref, \{ prev: ctx\.prevRing, next: ctx\.ring, gen: ctx\.gen \}\)\);\s*if \(!told\) throw new Error/);
 });
 
 test("the events' key move: found from the chain, never the platform index; never blocks the flip, never clears unread", () => {
@@ -78,15 +79,25 @@ test("5b4b-1 under Safe: the account key rides the flip, the organiser step find
   assert.match(org, /if \(safe\) return;/);
   // Rule 14: the server step and the records step both wait for the server's read of the removal, at the flip's block.
   assert.match(between("server: async (_keys: NewKeys, ctx", "sites: async"), /\{\n\s+await safeServerSaw\(ctx\.flipBlock, ctx\.going\);/);
-  const records = between("records: async (_keys: NewKeys, { going, flipBlock }) => {", "organiser: async");
-  before(records, "await safeServerSaw(flipBlock, going);", "await h.removeRecord(key)", "seen before any record goes");
+  const records = between("records: async (_keys: NewKeys, { going, flipBlock, grantNonces }) => {", "organiser: async");
+  before(records, "await safeServerSaw(flipBlock, going);", "await removeRecordsOffList(going, listed, (key) =>", "seen before any record goes");
+  // Fable 5b4b-2 consult Q4: under Safe the list is read at or above the flip's block, and each revoke names its record.
+  assert.match(records, /const listed = safe \? \(\) => safe\.listedAt\(flipBlock\) : readCoOwners;/);
+  assert.match(records, /h\.removeRecord\(key, grantNonces \? \{ grantNonce: grantNonces\[key\.toLowerCase\(\)\] \?\? null \} : undefined\)/);
   // One answer per run, a failure included, and "not seen" is a failure (retried at the next open), never a pass.
   const saw = between("function safeServerSaw(", "\n  return {");
   assert.match(saw, /if \(!safe\) return Promise\.resolve\(\);/);
-  assert.match(saw, /return \(serverSaw \?\?= safe\.serverSaw\(minBlock, going\)\.then\(\(saw\) => \{\n\s+if \(!saw\) throw new Error\(/);
+  // Asked only about the passkeys still off at or above the flip's block (Q4): one added back is never seen gone.
+  assert.match(
+    saw,
+    /return \(serverSaw \?\?= \(async \(\) => \{\s*const listed = await safe\.listedAt\(minBlock\);\s*if \(listed === "error"\) throw new Error\([^)]*\);\s*const off = going\.filter\(\(g\) => !listed\.includes\(g\.toLowerCase\(\)\)\);\s*if \(off\.length === 0\) return;\s*if \(!\(await safe\.serverSaw\(minBlock, off\)\)\) throw new Error\(/,
+  );
+  // The end's read and the planning's record read: Safe only.
+  assert.match(LIVE, /listedAfterFlip: safe \? \(minBlock\) => safe\.listedAt\(minBlock\) : undefined,/);
+  assert.match(LIVE, /grantNoncesOf: safe \? \(going\) => safe\.grantNonces\(going\) : undefined,/);
   // The readers follow the stack: never a Kernel reader under Safe.
   assert.match(LIVE, /readAnchor: safe \? \(\) => safe\.readAnchor\(\) : async \(\) =>/);
-  assert.match(LIVE, /readCoOwners: safe\n\s+\? \(\) => safe\.readCoOwners\(\)/);
+  assert.match(LIVE, /const readCoOwners: RotationSteps\["readCoOwners"\] = safe\n\s+\? \(\) => safe\.readCoOwners\(\)/);
 });
 
 test("5b4b-1b: the server's read of the removal starts at the flip's receipt, and the safe-head wait is the host's (absent on the Kernel)", () => {

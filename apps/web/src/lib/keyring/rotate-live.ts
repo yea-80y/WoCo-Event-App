@@ -10,7 +10,7 @@ import { FEATURES, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
 import type { ContentFeedSigner } from "../swarm/content-feed.js";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { PasskeyKeys } from "./members.js";
-import type { NewKeys, PendingRotation, RotationKeyMove, RotationProgress, RotationSteps } from "./rotate.js";
+import type { AfterContext, NewKeys, PendingRotation, RotationKeyMove, RotationProgress, RotationSteps } from "./rotate.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
 import type { SafeAccountKeyMove } from "../auth/safe-account.js";
 
@@ -26,6 +26,10 @@ export interface SafeRotationHost {
   accountKeyMove(newOrganiserKey: string): SafeAccountKeyMove | null;
   /** True once the server reports a read at or past `minBlock` without any of `gone`; false when it never did. */
   serverSaw(minBlock: number, gone: readonly string[]): Promise<boolean>;
+  /** The account's passkeys from a read at or above `minBlock`, lower case; "error" when unread (or every RPC behind). */
+  listedAt(minBlock: number): Promise<string[] | "error">;
+  /** Each of `going`'s device record now: its grant's nonce, null for none, keyed lower case. "error" when unread. */
+  grantNonces(going: readonly string[]): Promise<Record<string, string | null> | "error">;
 }
 
 /** What the auth store lends a removal: its state, and the steps only it can take. */
@@ -47,7 +51,8 @@ export interface RotationHost {
   moveOrganiserKey(move: OrganiserKeyMove): Promise<void>;
   adopt(chain: AccountChain): Promise<void>;
   signTypedDataAsHolder(typed: unknown): Promise<string>;
-  removeRecord(key: string): Promise<void>;
+  /** `bind` (Safe): the record it was planned against - a record written since is left alone, and that is done. */
+  removeRecord(key: string, bind?: { grantNonce: string | null }): Promise<void>;
   progress(p: RotationProgress): void;
 }
 
@@ -206,14 +211,27 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
 
   const safe = h.safe;
   // Rule 14 under Safe: the device records go only once the server has read the removal. One answer per run:
-  // the records step reuses the server step's, a failure included (both are retried at the next open).
+  // the records step reuses the server step's, a failure included (both are retried at the next open). Asked only
+  // about the passkeys still off at or above the flip's block: one added back since is on every later read, so the
+  // server would never be seen without it (Fable 5b4b-2 consult Q4).
   let serverSaw: Promise<void> | null = null;
   function safeServerSaw(minBlock: number, going: readonly string[]): Promise<void> {
     if (!safe) return Promise.resolve();
-    return (serverSaw ??= safe.serverSaw(minBlock, going).then((saw) => {
-      if (!saw) throw new Error("the server has not seen the removal yet");
-    }));
+    return (serverSaw ??= (async () => {
+      const listed = await safe.listedAt(minBlock);
+      if (listed === "error") throw new Error("the account's passkeys could not be read");
+      const off = going.filter((g) => !listed.includes(g.toLowerCase()));
+      if (off.length === 0) return;
+      if (!(await safe.serverSaw(minBlock, off))) throw new Error("the server has not seen the removal yet");
+    })());
   }
+
+  const readCoOwners: RotationSteps["readCoOwners"] = safe
+    ? () => safe.readCoOwners()
+    : async () => {
+        const r = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
+        return r === "error" || r === null ? "error" : r;
+      };
 
   return {
     parent,
@@ -221,12 +239,7 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     seed: h.seed,
     chain: h.chain,
     readAnchor: safe ? () => safe.readAnchor() : async () => (await import("../auth/kernel-account.js")).readRingAnchor(parent),
-    readCoOwners: safe
-      ? () => safe.readCoOwners()
-      : async () => {
-          const r = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
-          return r === "error" || r === null ? "error" : r;
-        },
+    readCoOwners,
     fetchRing: async (ref) => (await import("./ring-read.js")).fetchKeyRing(ref),
     selfMember: async () => (await import("./members.js")).memberOf(parent, h.self),
     newSecret: () => {
@@ -384,16 +397,25 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       return r;
     },
     confirmFlip: h.confirmFlip ? (f) => h.confirmFlip!(f) : undefined,
+    listedAfterFlip: safe ? (minBlock) => safe.listedAt(minBlock) : undefined,
+    grantNoncesOf: safe ? (going) => safe.grantNonces(going) : undefined,
     adopt: (chain) => h.adopt(chain),
 
     after: {
-      server: async (_keys: NewKeys, ctx: { ring: string; going: string[]; flipBlock: number }) => {
+      server: async (_keys: NewKeys, ctx: AfterContext) => {
         await safeServerSaw(ctx.flipBlock, ctx.going);
-        const { authPost } = await import("../api/client.js");
+        const [{ authPost }, { builtOnFlip, ringLinkReader }, { fetchKeyRing }] = await Promise.all([
+          import("../api/client.js"),
+          import("./ring-lineage.js"),
+          import("./ring-read.js"),
+        ]);
         const res = await authPost<{ ref: string; gen: number } | null>("/api/keyring/refresh", {});
         if (!res.ok) throw new Error(res.error ?? "refresh failed");
-        // Told only when it names the ring just set - else it is retried at the next open.
-        if (res.data?.ref !== ctx.ring) throw new Error("the server has not seen the new keys yet");
+        // Told once it names the ring just set, or one built on it (a passkey given keys, a device that added
+        // itself): the same generation's keys, or a later removal's. Else it is retried at the next open.
+        const ref = res.data?.ref ?? null;
+        const told = ref === ctx.ring || (await builtOnFlip(ringLinkReader(fetchKeyRing), ref, { prev: ctx.prevRing, next: ctx.ring, gen: ctx.gen }));
+        if (!told) throw new Error("the server has not seen the new keys yet");
       },
       sites: async (keys: NewKeys) => {
         const [{ getSiteEvents, publishSite, deploySite }, { ETHERNA_GATEWAY_URL }] = await Promise.all([
@@ -472,9 +494,15 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       },
       // The removed passkeys' device records, off the list first (#746 order) - the
       // flip already did that.
-      records: async (_keys: NewKeys, { going, flipBlock }) => {
+      records: async (_keys: NewKeys, { going, flipBlock, grantNonces }) => {
         await safeServerSaw(flipBlock, going);
-        for (const key of going) await h.removeRecord(key);
+        // Only those still off the account (a passkey added back since keeps its record) - under Safe from a read at or
+        // above the flip's block, each revoke naming the record it was planned against.
+        const { removeRecordsOffList } = await import("./rotate.js");
+        const listed = safe ? () => safe.listedAt(flipBlock) : readCoOwners;
+        await removeRecordsOffList(going, listed, (key) =>
+          h.removeRecord(key, grantNonces ? { grantNonce: grantNonces[key.toLowerCase()] ?? null } : undefined),
+        );
       },
       // What the flip could not carry: past one op's worth, registered between its read
       // and its landing, or missed by a chain read that failed then. Chain only, read

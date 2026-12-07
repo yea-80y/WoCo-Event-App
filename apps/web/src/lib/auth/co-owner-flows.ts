@@ -154,7 +154,7 @@ export async function addCoOwnerWithRecord<T>(
   record: () => Promise<T>,
   /** The account's key ring moving in the same op (#186). */
   ring?: { prev: string | null; next: string },
-): Promise<T> {
+): Promise<{ value: T; sent: boolean }> {
   const added = await addCoOwner(h, key, ring);
   try {
     const result = await record();
@@ -163,7 +163,8 @@ export async function addCoOwnerWithRecord<T>(
     if (added && parent) {
       void import("./new-passkey-alert.js").then((m) => m.rememberOwnPasskey(parent, key)).catch(() => {});
     }
-    return result;
+    // `sent` false: the key was on the list already and no op went - nor did `ring`, so it is not the account's.
+    return { value: result, sent: added };
   } catch (e) {
     if (added) {
       try {

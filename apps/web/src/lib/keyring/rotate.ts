@@ -53,11 +53,21 @@ export interface PendingRotation {
   prevRing: string | null;
   /** The new ring, once stored. */
   nextRing?: string;
+  /**
+   * Rings an earlier attempt of this same removal stored (same secret, same old ring) before a retry stored
+   * `nextRing`: that attempt's op may still land after the retry, and its ring is then ours too.
+   */
+  earlierRings?: string[];
   phase: "copying" | "flipped";
   /** Post-flip steps still to do. */
   after?: AfterStep[];
   /** The block the flip landed in, when the flip said (Safe): the server must read at or past it (rule 14). */
   flipBlock?: number;
+  /**
+   * Under Safe: each going passkey's device record when the removal was planned - its grant's nonce, null for none.
+   * Its revoke names it, so a record written since (the passkey added back) is never the one revoked.
+   */
+  grantNonces?: Record<string, string | null>;
 }
 
 export type AfterStep = "server" | "sites" | "pages" | "list" | "receipts" | "records" | "organiser" | "social";
@@ -73,6 +83,16 @@ export type RotationProgress =
   | { step: "profile" }
   | { step: "onchain" }
   | { step: "after" };
+
+export interface AfterContext {
+  going: string[];
+  ring: string;
+  prevRing: string | null;
+  gen: number;
+  flipBlock: number;
+  /** As {@link PendingRotation.grantNonces}: absent on the Kernel. */
+  grantNonces?: Record<string, string | null>;
+}
 
 export interface NewKeys {
   secret: string;
@@ -113,19 +133,22 @@ export interface RotationSteps {
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
   /**
    * Under Safe (5b4b-1b): wait until a head that cannot be reorged away holds the flip (`safeFlipHeld`). `gen` is
-   * the new ring's; `block` where the flip landed, null when this device lost it; `going` the passkeys it took off,
-   * none of which may be on the account there. Absent on the Kernel.
+   * the new ring's; `block` where the flip landed, null when this device lost it. Absent on the Kernel.
    */
-  confirmFlip?(flip: {
-    prev: string | null;
-    next: string;
-    gen: number;
-    block: number | null;
-    going: readonly string[];
-  }): Promise<"held" | "reorged" | "unconfirmed" | "still-listed">;
+  confirmFlip?(flip: { prev: string | null; next: string; gen: number; block: number | null }): Promise<"held" | "reorged" | "unconfirmed">;
+  /**
+   * Under Safe: the account's passkeys from a read at or above `minBlock` (the flip's), lower case - for what the
+   * removal says at the end. Absent on the Kernel.
+   */
+  listedAfterFlip?(minBlock: number): Promise<string[] | "error">;
+  /** Under Safe: each going passkey's device record now ({@link PendingRotation.grantNonces}). Absent on the Kernel. */
+  grantNoncesOf?(going: readonly string[]): Promise<Record<string, string | null> | "error">;
   adopt(chain: AccountChain): Promise<void>;
-  /** `ring`: the new ring the flip put on the anchor; `flipBlock`: where it landed, 0 when not known. */
-  after: Record<AfterStep, (keys: NewKeys, ctx: { going: string[]; ring: string; flipBlock: number }) => Promise<void>>;
+  /**
+   * `ring`: the new ring the flip put on the anchor; `prevRing` the one it replaced and `gen` its generation (a step
+   * asking whether a later anchor is built on ours); `flipBlock`: where it landed, 0 when not known.
+   */
+  after: Record<AfterStep, (keys: NewKeys, ctx: AfterContext) => Promise<void>>;
   progress(p: RotationProgress): void;
 }
 
@@ -142,8 +165,18 @@ const NOT_LANDED_MESSAGE = "Your account's new keys didn't land - nothing else w
 export const FLIP_UNCONFIRMED_MESSAGE =
   "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
 
-/** The safe head has the new keys but the passkey is still an owner: only another removal takes it off (5b4b-1b). */
-export const STILL_LISTED_MESSAGE = "That passkey is still on your account - it wasn't removed. Remove it from another passkey.";
+/**
+ * A passkey the removal took off is on the account at its end (Fable 5b4b-2 consult Q4): added back since, or the
+ * flip dropped and the passkey anchored our ring itself. The removal finished for the others; this device can start a
+ * clean removal of it now.
+ */
+export function relistedMessage(relisted: number): string {
+  if (relisted <= 0) return "";
+  if (relisted === 1) {
+    return "A passkey you removed is on your account again - it was added back, or removing it didn't finish. If you didn't add it back, remove it.";
+  }
+  return "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. If you didn't add them back, remove them.";
+}
 
 /**
  * The flip landed but no safe head showed it in time (5b4b-1b). Not "didn't finish": the passkey is off at the head,
@@ -160,16 +193,14 @@ export class FlipUnconfirmedError extends Error {
  * Under Safe, the flip counts only once Base's `safe` head holds it (audit 1290 I-7). This device never steps back a
  * generation once it adopts the new keys, so the wait comes before "flipped" and the adopt. Reorged out: the block is
  * dropped and the removal stays "copying" with its secret - nothing else changed, so "Finish removing" plans the flip
- * again. Unconfirmed: everything is kept for the next open. Still listed: left as it was - the box's "didn't finish"
- * is then true, and only another passkey can take it off.
+ * again. Unconfirmed: everything is kept for the next open.
  */
 async function heldAtSafe(s: RotationSteps, p: PendingRotation): Promise<void> {
   if (!s.confirmFlip) return;
   s.progress({ step: "onchain" });
-  const verdict = await s.confirmFlip({ prev: p.prevRing, next: p.nextRing!, gen: p.gen, block: p.flipBlock ?? null, going: p.going });
+  const verdict = await s.confirmFlip({ prev: p.prevRing, next: p.nextRing!, gen: p.gen, block: p.flipBlock ?? null });
   if (verdict === "held") return;
   if (verdict === "unconfirmed") throw new FlipUnconfirmedError();
-  if (verdict === "still-listed") throw new Error(STILL_LISTED_MESSAGE);
   const { flipBlock: _gone, ...unlanded } = p;
   await s.savePending(unlanded);
   throw new Error(NOT_LANDED_MESSAGE);
@@ -180,7 +211,101 @@ export interface RotationResult {
   unfinished: AfterStep[];
   /** Passkeys left without the new keys (no ring entry to seal to): they must be set up again. */
   keyless: string[];
+  /** Under Safe: removed passkeys on the account again at the end ({@link relistedMessage}). */
+  relisted: string[];
 }
+
+/**
+ * The removed passkeys' device records - for those still off the account. One on the list again (added back since,
+ * or a removal some other path undid) keeps its record: a listed co-owner whose record is revoked is signed out
+ * (DEVICE_REMOVED) and forgets the account. An unread list is not done: retried at the next open.
+ */
+export async function removeRecordsOffList(
+  going: readonly string[],
+  readCoOwners: () => Promise<string[] | "error">,
+  removeRecord: (key: string) => Promise<void>,
+): Promise<void> {
+  const list = await readCoOwners();
+  if (list === "error") throw new Error("the account's passkeys could not be read");
+  const listed = new Set(list.map((a) => a.toLowerCase()));
+  for (const key of going) if (!listed.has(key.toLowerCase())) await removeRecord(key);
+}
+
+/** Every ring an attempt of this removal stored, the latest first. */
+export function attemptRings(p: Pick<PendingRotation, "nextRing" | "earlierRings">): string[] {
+  return [...(p.nextRing ? [p.nextRing] : []), ...[...(p.earlierRings ?? [])].reverse()];
+}
+
+/** Rings kept from earlier attempts: one per retry that stored a ring, the oldest dropped past this. */
+export const MAX_EARLIER_RINGS = 8;
+
+/**
+ * The attempt ring the anchor is, or is built on - null when none. An unreadable stored ring refuses (nothing
+ * changed).
+ */
+async function landedRing(s: RotationSteps, anchor: string | null, p: PendingRotation): Promise<string | null> {
+  if (anchor === null) return null;
+  const rings = attemptRings(p);
+  const exact = rings.find((r) => r === anchor);
+  if (exact) return exact;
+  const { builtOnFlip, ringLinkReader } = await import("./ring-lineage.js");
+  const read = ringLinkReader(s.fetchRing);
+  try {
+    for (const next of rings) {
+      if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return next;
+    }
+    return null;
+  } catch (e) {
+    console.warn("[keyring] the account's key ring history could not be read:", e);
+    throw new RotationRefusedError("Couldn't read your account's keys - try again in a moment.");
+  }
+}
+
+/**
+ * This device's keys against the ring the rotation replaces: its current secret must give the ring's keys, the
+ * ring's generation 0 must be its seed, and every earlier secret it holds must be the ring's - the new ring seals
+ * them for the passkeys that stay. Refused before anything is written.
+ */
+async function heldKeysAreTheRings(s: RotationSteps, parent: string, ring: KeyRing): Promise<void> {
+  const [{ verifyCarriedSecrets, KeyRingOpenError }, { hexToBytes }] = await Promise.all([
+    import("@woco/shared/keyring/ring"),
+    import("@noble/hashes/utils.js"),
+  ]);
+  const bytesOf = (h: string) => hexToBytes(h.replace(/^0x/i, "").toLowerCase());
+  const gen = s.chain?.gen ?? 0;
+  const current = bytesOf(gen > 0 ? s.chain!.secrets[gen - 1]! : s.seed);
+  const seed = bytesOf(s.seed);
+  let opened;
+  try {
+    opened = await verifyCarriedSecrets(ring, { expectedParent: parent, secret: current, seed });
+  } catch (e) {
+    if (e instanceof KeyRingOpenError) throw new RotationRefusedError(KEYS_NOT_THE_RINGS_MESSAGE);
+    throw e;
+  } finally {
+    current.fill(0);
+    seed.fill(0);
+  }
+  try {
+    if (opened.gen !== gen) throw new RotationRefusedError(KEYS_NOT_THE_RINGS_MESSAGE);
+    for (let g = 1; g < gen; g++) {
+      const held = s.chain!.secrets[g - 1];
+      const theirs = opened.prior[g];
+      if (held && theirs && held.toLowerCase() !== `0x${bytesToHexLower(theirs)}`) throw new RotationRefusedError(KEYS_NOT_THE_RINGS_MESSAGE);
+    }
+  } finally {
+    opened.secret.fill(0);
+    for (const p of opened.prior) p?.fill(0);
+  }
+}
+
+function bytesToHexLower(b: Uint8Array): string {
+  let s = "";
+  for (const x of b) s += x.toString(16).padStart(2, "0");
+  return s;
+}
+
+export const KEYS_NOT_THE_RINGS_MESSAGE =
+  "This device's keys don't match your account's - nothing was changed. Remove the passkey from another of your devices.";
 
 /** The chain this device holds once S' is current. */
 function chainAfter(held: AccountChain | null, gen: number, ring: string, secret: string): AccountChain {
@@ -213,8 +338,18 @@ export async function rotateOnRemoval(
   const anchor = await s.readAnchor();
   if (anchor === "error") throw new RotationRefusedError("Couldn't read your account's keys - nothing was changed. Try again.");
 
-  // An interrupted flip that landed: only what comes after is left - once the safe head holds it.
-  if (pending?.phase === "copying" && pending.nextRing && anchor === pending.nextRing) {
+  // An interrupted flip that landed: only what comes after is left - once the safe head holds it. The anchor may
+  // already be past our ring (a passkey given keys, a device that added itself): built on ours is landed too, and
+  // is asked before the "changed on another device" refusal below, which would otherwise start a second rotation.
+  // Any attempt's ring counts: the one that landed becomes the flip's (its block, if any, was another attempt's).
+  const landed = pending?.phase === "copying" ? await landedRing(s, anchor, pending) : null;
+  if (pending?.phase === "copying" && landed) {
+    if (landed !== pending.nextRing) {
+      // The other attempts stay known (oldest first), should this one be reorged out and one of them come back.
+      const { flipBlock: _other, earlierRings: _all, ...rest } = pending;
+      const others = attemptRings(pending).filter((r) => r !== landed).reverse();
+      pending = { ...rest, nextRing: landed, ...(others.length ? { earlierRings: others } : {}) };
+    }
     await heldAtSafe(s, pending);
     pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS] };
     await s.savePending(pending);
@@ -234,12 +369,12 @@ export async function rotateOnRemoval(
       console.warn("[keyring] a pending removal the account has moved past - dropped");
       await s.clearPending();
       pending = null;
-      if (opts.resume) return { unfinished: [], keyless: [] };
+      if (opts.resume) return { unfinished: [], keyless: [], relisted: [] };
     } else if (!opts.resume && requested.join() !== [...pending.going].sort().join()) {
       throw new RotationRefusedError("A removal is still finishing on this device. Let it finish, then try again.");
     }
   }
-  if (opts.resume && !pending) return { unfinished: [], keyless: [] };
+  if (opts.resume && !pending) return { unfinished: [], keyless: [], relisted: [] };
 
   let keyless: string[] = [];
   if (!pending || pending.phase === "copying") {
@@ -255,12 +390,26 @@ export async function rotateOnRemoval(
     const remaining = list.map((a) => a.toLowerCase()).filter((a) => !goingNow.includes(a));
     if (remaining.length === 0) throw new RotationRefusedError("This is the only passkey on the account. Add another before removing it.");
     if (!remaining.includes(self)) throw new RotationRefusedError("This device isn't one of the account's passkeys any more.");
+    // The ring being replaced, and this device's keys checked against it before any of them is sealed onwards.
+    let ring: KeyRing | null = null;
+    if (anchor) {
+      try {
+        ring = await s.fetchRing(anchor);
+      } catch (e) {
+        console.warn("[keyring] the account's key ring could not be read:", e);
+        throw new RotationRefusedError("Couldn't read your account's keys - nothing was changed. Try again.");
+      }
+      await heldKeysAreTheRings(s, parent, ring);
+    }
 
     const gen = (s.chain?.gen ?? 0) + 1;
     // The SAME S' only for the same removal against the same ring: a ring sealed with an
     // earlier attempt's secret may already be stored, and its flip may even land.
     if (!samePending || pending!.prevRing !== anchor || pending!.gen !== gen) {
-      pending = { v: 1, parent, going: goingNow, gen, secret: s.newSecret(), prevRing: anchor, phase: "copying" };
+      // Under Safe each going passkey's record now, so its revoke can never hit one written since (Q4).
+      const grantNonces = s.grantNoncesOf ? await s.grantNoncesOf(goingNow) : undefined;
+      if (grantNonces === "error") throw new RotationRefusedError("Couldn't read your passkeys - nothing was changed. Try again.");
+      pending = { v: 1, parent, going: goingNow, gen, secret: s.newSecret(), prevRing: anchor, phase: "copying", ...(grantNonces ? { grantNonces } : {}) };
       await s.savePending(pending);
     }
     s.progress({ step: "keys" });
@@ -274,7 +423,6 @@ export async function rotateOnRemoval(
     await s.copyProfile(keys);
 
     // Members: everyone remaining who has an entry in the current ring, and this device.
-    const ring = anchor ? await s.fetchRing(anchor) : null;
     const { keyRingMembers } = await import("@woco/shared/keyring/ring");
     const members: KeyRingMember[] = ring ? keyRingMembers(ring).filter((m) => remaining.includes(m.statement.coOwner)) : [];
     if (!members.some((m) => m.statement.coOwner === self)) members.push(await s.selfMember());
@@ -282,9 +430,13 @@ export async function rotateOnRemoval(
 
     s.progress({ step: "onchain" });
     const nextRing = await s.storeRing({ gen, secret: pending!.secret, prevRing: anchor, members });
-    // An earlier flip's block (one never confirmed) is not this flip's.
+    // An earlier flip's block (one never confirmed) is not this flip's. Its ring stays known: its op may still land.
     const { flipBlock: _earlier, ...unflipped } = pending!;
-    pending = { ...unflipped, nextRing };
+    const earlierRings =
+      unflipped.nextRing && unflipped.nextRing !== nextRing
+        ? [...(unflipped.earlierRings ?? []), unflipped.nextRing].slice(-MAX_EARLIER_RINGS)
+        : unflipped.earlierRings;
+    pending = { ...unflipped, nextRing, ...(earlierRings?.length ? { earlierRings } : {}) };
     await s.savePending(pending);
     // Read last, so the fewest events can be registered between this read and the flip;
     // the "organiser" step after it catches any that were.
@@ -312,7 +464,14 @@ export async function rotateOnRemoval(
   const left: AfterStep[] = [];
   for (const step of p.after ?? AFTER_STEPS) {
     try {
-      await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0 });
+      await s.after[step](keys, {
+        going: p.going,
+        ring: p.nextRing!,
+        flipBlock: p.flipBlock ?? 0,
+        prevRing: p.prevRing,
+        gen: p.gen,
+        ...(p.grantNonces ? { grantNonces: p.grantNonces } : {}),
+      });
     } catch (e) {
       console.warn(`[keyring] removal step "${step}" not finished (retried on the next open):`, e);
       left.push(step);
@@ -320,5 +479,14 @@ export async function rotateOnRemoval(
   }
   if (left.length === 0) await s.clearPending();
   else await s.savePending({ ...p, after: left });
-  return { unfinished: left, keyless };
+  // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
+  let relisted: string[] = [];
+  if (s.listedAfterFlip) {
+    const list = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
+    if (list !== "error") {
+      const on = new Set(list.map((a) => a.toLowerCase()));
+      relisted = p.going.filter((g) => on.has(g.toLowerCase()));
+    }
+  }
+  return { unfinished: left, keyless, relisted };
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { FLIP_UNCONFIRMED_MESSAGE } from "../../keyring/rotate.js";
+  import { FLIP_UNCONFIRMED_MESSAGE, relistedMessage } from "../../keyring/rotate.js";
 
   /**
    * Where the account's keys stand on this device (#186), wherever the person is: a
@@ -91,7 +91,8 @@
     {#if error}<p class="err">{error}</p>{/if}
   </div>
 {:else if auth.removalDone}
-  <div class="box" role="status">
+  {@const relisted = auth.removalDone.relisted.length > 0}
+  <div class="box" class:warn={relisted} role={relisted ? "alert" : "status"}>
     <p class="title">Passkey removed.</p>
     <p class="body">Your account now uses new keys.</p>
     {#if auth.removalDone.hadEvents}
@@ -102,6 +103,9 @@
         One last step didn't finish: until it does, the removed passkey may still be able to sign in. WoCo tries again the
         next time you open it.
       </p>
+    {/if}
+    {#if auth.removalDone.relisted.length > 0}
+      <p class="body">{relistedMessage(auth.removalDone.relisted.length)}</p>
     {/if}
     <div class="pair">
       <button class="btn btn--ghost" onclick={auth.dismissRemovalDone}>Done</button>

@@ -487,7 +487,7 @@ function _keysHost(): AccountKeysHost {
     ensureKernel: () => _ensureKernel(),
     kernel: () => _kernel,
     coOwnerHost: () => _coOwnerHost(),
-    removeRecordAfterList: (parent, key) => _removeRecordAfterList(parent, key),
+    removeRecordAfterList: (parent, key, bind) => _removeRecordAfterList(parent, key, bind),
     // A removal re-points names only with the owner key in hand - after its fresh confirm,
     // or the unlock that resumes it - so it never asks again: a key that lapsed mid-way
     // leaves that step for the next unlock (`HolderKeyLockedError`).
@@ -3030,12 +3030,15 @@ function _coOwnerHost(): import("./co-owner-flows.js").CoOwnerHost {
   };
 }
 
-/** A new passkey on the list, then its device record - or off the list again (#746). */
+/**
+ * A new passkey on the list, then its device record - or off the list again (#746). `sent` false: it was listed
+ * already, no op went, and the ring planned for it is not the account's - never adopt it then.
+ */
 async function _addCoOwnerWithRecord<T>(
   key: string,
   record: () => Promise<T>,
   ring?: { prev: string | null; next: string },
-): Promise<T> {
+): Promise<{ value: T; sent: boolean }> {
   return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
 }
 
@@ -3159,12 +3162,12 @@ async function addPasskeyOnThisDevice(
   // the same op that puts it on the list (#186).
   const { memberOf } = await import("../keyring/members.js");
   const ring = await _ringForChange([await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek })]);
-  const grant = await _addCoOwnerWithRecord(
+  const { value: grant, sent } = await _addCoOwnerWithRecord(
     added.address,
     () => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId)),
     ring ?? undefined,
   );
-  if (ring) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+  if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
 
   // Best-effort past this point: the passkey already works. Without its record
   // the sign-in guard simply has nothing to check; without the label the list
@@ -3348,7 +3351,7 @@ async function _signRecordRemoval(parent: string, grantee: string): Promise<{ re
 }
 
 const pendingRemovalKey = (parent: string) => `woco:pending-record-removal:${parent.toLowerCase()}`;
-type PendingRemoval = { revoke: DeviceGrantRevokeMessage; revokeSig: string };
+type PendingRemoval = { revoke: DeviceGrantRevokeMessage; revokeSig: string; bind?: { grantNonce: string | null } };
 
 function _readPendingRemovals(parent: string): PendingRemoval[] {
   try {
@@ -3376,16 +3379,25 @@ const RECORD_NOT_YET_REMOVED_MESSAGE =
  * a few times; if it still fails, the signed removal is kept and retried at the next
  * open, and the person is told the passkey may still have access until then.
  */
-async function _removeRecordAfterList(parent: string, grantee: string): Promise<void> {
+async function _removeRecordAfterList(parent: string, grantee: string, bind?: { grantNonce: string | null }): Promise<void> {
   const signed = await _signRecordRemoval(parent, grantee);
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
   for (const waitMs of [0, 1500, 4000]) {
     if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
-    const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig).catch(() => ({ ok: false as const, status: 0 }));
-    if (res.ok) return;
+    const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig, bind).catch(() => ({ ok: false as const, status: 0, code: undefined }));
+    if (res.ok || _recordRemovalDone(res)) return;
   }
-  _writePendingRemovals(parent, [..._readPendingRemovals(parent), signed]);
+  _writePendingRemovals(parent, [..._readPendingRemovals(parent), bind ? { ...signed, bind } : signed]);
   throw new Error(RECORD_NOT_YET_REMOVED_MESSAGE);
+}
+
+/**
+ * Under Safe a refused revoke can still mean done (Fable 5b4b-2 consult): `not-found` - the key is off the list and
+ * had no record (Q5; the server says DEVICE_REMOVED only on its own evidence) - and `record-changed`, the record there
+ * now not the one the removal planned against: the passkey was added back, and its new record stays (Q4).
+ */
+function _recordRemovalDone(res: { ok: boolean; code?: string }): boolean {
+  return ACCOUNT_STACK === "safe" && !res.ok && (res.code === "not-found" || res.code === "record-changed");
 }
 
 /** Retry record removals a list change left behind (at sign-in restore, with a session). */
@@ -3394,11 +3406,16 @@ async function _retryPendingRemovals(): Promise<void> {
   if (!parent || !_sessionAddress) return;
   const pending = _readPendingRemovals(parent);
   if (pending.length === 0) return;
+  // A passkey on the account again (added back since) keeps its record: a listed co-owner whose record is revoked
+  // is signed out. The list unread: everything kept for the next try.
+  const listed = await (await _keys()).listedPasskeys(_keysHost());
+  if (listed === "error") return;
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
   const left: PendingRemoval[] = [];
   for (const p of pending) {
-    const res = await revokeDeviceGrant(p.revoke, p.revokeSig).catch(() => ({ ok: false as const }));
-    if (!res.ok) left.push(p);
+    if (listed.includes(p.revoke.grantee.toLowerCase())) continue;
+    const res = await revokeDeviceGrant(p.revoke, p.revokeSig, p.bind).catch(() => ({ ok: false as const, code: undefined }));
+    if (!res.ok && !_recordRemovalDone(res)) left.push(p);
   }
   _writePendingRemovals(parent, left);
 }
@@ -3534,12 +3551,12 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
     seed,
     chain: () => _unlocked?.chain ?? null,
     grant: async (grantee, credentialTag) => {
-      const grant = await _addCoOwnerWithRecord(
+      const { value: grant, sent } = await _addCoOwnerWithRecord(
         grantee,
         () => _grantDevice(ownerKey, parent, grantee, credentialTag),
         ring ?? undefined,
       );
-      if (ring) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+      if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
       return grant;
     },
     revoke: (grantee) => _removePasskeyConfirmed(grantee),
