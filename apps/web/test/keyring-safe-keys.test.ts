@@ -20,6 +20,7 @@ import {
   safeFlip,
   safeFlipHeld,
   safeFlipHoldIo,
+  safeListedAt,
   safeRingListed,
   safeSetRing,
   type SafeFlipHoldIo,
@@ -28,7 +29,7 @@ import { FakeSafeChain, PINS, TEST_LEDGER } from "./fake-safe-chain.js";
 import { deriveOrganiserKey } from "@woco/shared/crypto/organiser-key";
 import { NO_RING } from "@woco/shared/keyring/anchor";
 import { currentSecretOf } from "../src/lib/auth/account-chain.js";
-import { SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE, safeRotation, type AccountKeysHost, type UnlockedSeed } from "../src/lib/keyring/account-keys.js";
+import { grantNoncesFrom, SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE, safeRotation, type AccountKeysHost, type UnlockedSeed } from "../src/lib/keyring/account-keys.js";
 
 const K1 = hexToBytes("ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80");
 const K2 = hexToBytes("59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
@@ -384,30 +385,29 @@ test("5b4b-1b: another ring at the safe head past the block - held only when it 
   assert.equal(await safeFlipHeld(loop.io, FLIP), "unconfirmed");
 });
 
-test("5b4b-1b: 'held' also needs the going passkey off the account at the safe head - still listed is said at once", async () => {
-  // A dropped flip puts the passkey back as an owner, and an owner can anchor any ring: ours (its reference was public
-  // at the head) or one whose stored record claims ours as its prev. Neither takes the passkey off, and waiting cannot
-  // change that (Fable 5b4b-1b sign-off Q3): its own verdict, at the first look that shows it.
+test("5b4b-2: the RING alone decides 'held' - a going passkey on the account there does not stop it (Fable 5b4b-2 consult Q4)", async () => {
+  // Added back after the flip, or an owner still that anchored our ring: the same answer either way - the removal
+  // finishes for the passkeys that are off, and the later steps read the list themselves.
   const CLAIMS = ref(4);
   const rings = { [CLAIMS]: { gen: 3, prev: NEXT } };
   const still = [A1.toLowerCase(), GOING];
   for (const r of [NEXT, CLAIMS]) {
     const b = holdIo(() => ({ safe: head(r, 1_100, still), latest: head(r, 1_200, still) }), rings);
-    assert.equal(await safeFlipHeld(b.io, FLIP), "still-listed", `ring ${Number.parseInt(r, 16)}`);
+    assert.equal(await safeFlipHeld(b.io, FLIP), "held", `ring ${Number.parseInt(r, 16)}`);
     assert.equal(b.elapsed(), 0, "at the first look");
     assert.ok(!b.reads.some((x) => x.startsWith("latest")), "the head is not asked");
   }
   // Our own ring settles it below the flip's block too (it is there); a ring built on ours only past the block.
   const early = holdIo(() => ({ safe: head(NEXT, 900, still), latest: new Error("not asked") }));
-  assert.equal(await safeFlipHeld(early.io, FLIP), "still-listed");
-  // Any case, and any one of several going.
-  const mixed = holdIo(() => ({ safe: head(NEXT, 1_100, [A1.toLowerCase(), GOING.toUpperCase().replace("0X", "0x")]), latest: head(NEXT, 1_200) }));
-  assert.equal(await safeFlipHeld(mixed.io, { ...FLIP, going: [ref(9).slice(24), A2] }), "still-listed");
-  // Off the account at the safe head: held, below the block and past it alike.
+  assert.equal(await safeFlipHeld(early.io, FLIP), "held");
+  const builtEarly = holdIo(() => ({ safe: head(CLAIMS, 900, still), latest: head(CLAIMS, 1_200, still) }), rings);
+  assert.notEqual(await safeFlipHeld(builtEarly.io, FLIP), "held", "below the block, a ring built on ours is no answer yet");
+  // Off the account at the safe head: held, as before.
   const off = holdIo(() => ({ safe: head(NEXT, 900), latest: head(NEXT, 1_200) }));
   assert.equal(await safeFlipHeld(off.io, FLIP), "held");
-  const later = holdIo(() => ({ safe: head(CLAIMS, 1_100), latest: head(CLAIMS, 1_200) }), rings);
-  assert.equal(await safeFlipHeld(later.io, FLIP), "held");
+  // A ring not ours with the passkey listed: still the dropped-flip verdicts, never "held".
+  const other = holdIo(() => ({ safe: head(ref(7), 1_100, still), latest: head(ref(7), 1_200, still) }), { [ref(7)]: { gen: 1, prev: PREV } });
+  assert.equal(await safeFlipHeld(other.io, FLIP), "reorged");
 });
 
 test("5b4b-1b: a head read below the flip's block (an RPC behind, the env's best answer) is unread - never 'reorged' from it", async () => {
@@ -513,4 +513,34 @@ test("Fable 16 (source): the client never builds a key call itself - only the sh
   walk(root);
   const builders = files.filter((f) => /fn:\s*"setAccountKey"|ad7d8c21|setAccountKey\(/.test(readFileSync(f, "utf8")));
   assert.deepEqual(builders, [], "no client file encodes setAccountKey");
+});
+
+test("5b4b-2: the owners from a read at or above a block - no signer needed; every RPC behind = unread (Q4)", async () => {
+  const c = deployed([A2, A1]);
+  const noSigner: SafeCoOwnerHost = { ...host(c), signer: () => null };
+  assert.deepEqual((await safeListedAt(noSigner, 0)).sort(), [A1, A2].map((a) => a.toLowerCase()).sort());
+  await assert.rejects(safeListedAt(noSigner, 1_000_000), "a read behind the flip's block is no answer");
+  const noAccount: SafeCoOwnerHost = { ...host(c), account: () => null };
+  await assert.rejects(safeListedAt(noAccount, 0), { message: "locked" });
+});
+
+test("5b4b-2: each going passkey's record for its revoke - the active grant's nonce, else none (Q4)", () => {
+  const PARENT = "0x" + "11".repeat(20);
+  const grant = (grantee: string, nonce: string, parent = PARENT) => ({
+    grant: { parent, grantee, credentialTag: "0x" + "cc".repeat(32), issuedAt: 1_700_000_000, nonce },
+  });
+  const N1 = "0x" + "a1".repeat(32);
+  const N2 = "0x" + "a2".repeat(32);
+  const records = [
+    grant(A1.toLowerCase(), N1),
+    { ...grant(A2.toLowerCase(), N2), revokedAt: 5 },
+    grant(OUT, "0x" + "a3".repeat(32), "0x" + "22".repeat(20)),
+    { grant: { nonsense: true } },
+  ];
+  assert.deepEqual(grantNoncesFrom(records, PARENT.toUpperCase().replace("0X", "0x"), [A1, A2, OUT, NEW]), {
+    [A1.toLowerCase()]: N1,
+    [A2.toLowerCase()]: null,
+    [OUT]: null,
+    [NEW]: null,
+  });
 });

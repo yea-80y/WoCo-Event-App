@@ -7,7 +7,7 @@
  * gates that read it, and lends both here through `AccountKeysHost` - the same
  * "the store lends state, not flows" shape as `co-owner-flows.ts`.
  */
-import { deriveFeedSignerKey, type PasskeyAccountKeys } from "@woco/shared";
+import { deriveFeedSignerKey, parseDeviceGrant, type PasskeyAccountKeys } from "@woco/shared";
 import type { KeyRingMember } from "@woco/shared/keyring/ring";
 import {
   allSecretsOf,
@@ -41,6 +41,8 @@ export interface RemovalDone {
   unfinished: string[];
   /** Passkeys left without the new keys. */
   keyless: string[];
+  /** Removed passkeys on the account again at the end (Safe) - `relistedMessage` in rotate.ts. */
+  relisted: string[];
   /** The account had events moved - so any door pass made before now stopped working. */
   hadEvents: boolean;
 }
@@ -86,7 +88,7 @@ export interface AccountKeysHost {
   ensureKernel(): Promise<void>;
   kernel(): import("../auth/kernel-account.js").BuiltKernel | null;
   coOwnerHost(): CoOwnerHost;
-  removeRecordAfterList(parent: string, key: string): Promise<void>;
+  removeRecordAfterList(parent: string, key: string, bind?: { grantNonce: string | null }): Promise<void>;
   signTypedDataAsHolder(typed: unknown): Promise<string>;
   setRemovalProgress(p: RotationProgress | null): void;
   setPendingRemoval(p: PendingRemoval | null): void;
@@ -710,7 +712,7 @@ export async function rotateOnRemovalFor(
     ...flip,
     adopt: (chain) => adoptOwnRing(h, chain),
     signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
-    removeRecord: (key) => h.removeRecordAfterList(u.parent, key),
+    removeRecord: (key, bind) => h.removeRecordAfterList(u.parent, key, bind),
     progress: (p) => {
       if (p.step === "events") events = Math.max(events, p.total);
       h.setRemovalProgress(p);
@@ -801,8 +803,42 @@ export async function safeRotation(
       },
       accountKeyMove: (key) => sk.safeAccountKeyMove(ledger, key, outgoing),
       serverSaw: (minBlock, gone) => refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), minBlock, gone),
+      listedAt: async (minBlock) => {
+        try {
+          return await sk.safeListedAt(host, minBlock);
+        } catch {
+          return "error";
+        }
+      },
+      grantNonces: (going) => activeGrantNonces(u.parent, going),
     },
   };
+}
+
+/**
+ * Each of `going`'s device record on the server now: its grant's nonce (active only), null for none - what a Safe
+ * removal's revoke names (Fable 5b4b-2 consult Q4). The server's own answer: a server lying here could revoke any
+ * record anyway. "error" when unread.
+ */
+export async function activeGrantNonces(parent: string, going: readonly string[]): Promise<Record<string, string | null> | "error"> {
+  const { listDeviceGrants } = await import("../api/device-grants.js");
+  const res = await listDeviceGrants().catch(() => null);
+  if (!res?.ok || !res.data) return "error";
+  return grantNoncesFrom(res.data.grants, parent, going);
+}
+
+/** {@link activeGrantNonces} over the server's records: a malformed, foreign or removed record counts as none. */
+export function grantNoncesFrom(
+  grants: readonly { grant: unknown; revokedAt?: unknown }[],
+  parent: string,
+  going: readonly string[],
+): Record<string, string | null> {
+  const active = new Map<string, string>();
+  for (const r of grants) {
+    const g = parseDeviceGrant(r.grant);
+    if (g && g.parent === parent.toLowerCase() && typeof r.revokedAt !== "number") active.set(g.grantee, g.nonce);
+  }
+  return Object.fromEntries(going.map((k) => [k.toLowerCase(), active.get(k.toLowerCase()) ?? null]));
 }
 
 async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: string, keys: PasskeyAccountKeys, confirming: boolean): Promise<void> {

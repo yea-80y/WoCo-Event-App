@@ -28,7 +28,7 @@ test("the store lends its real state and gates to the lazy flows", () => {
     /requireCurrentKeys: \(o\) => _requireCurrentKeys\(o\),/,
     /currentKeysConfirmed: \(\) => _currentKeysConfirmed\(\),/,
     /relock: \(\) => _relockPasskey\(\),/,
-    /removeRecordAfterList: \(parent, key\) => _removeRecordAfterList\(parent, key\),/,
+    /removeRecordAfterList: \(parent, key, bind\) => _removeRecordAfterList\(parent, key, bind\),/,
   ]) {
     assert.match(host, wire);
   }
