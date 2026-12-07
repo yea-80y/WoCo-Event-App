@@ -22,7 +22,17 @@ import type { PasskeyAccountKeys } from "@woco/shared";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { chainLogRpcs, chainReadRpcUrls } from "../chain/read-rpc.js";
 import type { ContentFeedResult } from "../swarm/content-feed.js";
-import { appOwnerSigner, readAccount, tabSafeDeviceMarks, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
+import { HolderSigningRefused, SAFE_HOLDER_PINS, holderTypedDataDigest, type HolderTypedData } from "@woco/shared/safe/message";
+import {
+  appOwnerSigner,
+  readAccount,
+  SafeAccountChangedError,
+  SafeOpRefusedError,
+  signAsHolder,
+  tabSafeDeviceMarks,
+  type SafeAccountEnv,
+  type SafeOwnerSigner,
+} from "./safe-account.js";
 import { liveSafeAccountEnv } from "./safe-account-env.js";
 import { safeEnvPrompts } from "./safe-selfpay-hooks.js";
 import { backfillSafePortability, type SafePortabilityBackfill, type SafePortabilityRead } from "./safe-portability.js";
@@ -43,7 +53,7 @@ import {
 } from "./safe-signin.js";
 import { PasskeyRecordMismatchError, PasskeyRecordUnreadableError, type PendingPasskeyRecord } from "./passkey-record.js";
 import { PasskeyFromAnotherDeviceError, PasskeyIsBackupError, type PasskeyLogin } from "./passkey-account.js";
-import { HolderKeyLockedError } from "./holder-key-locked.js";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "./holder-key-locked.js";
 
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
 const lower = (a: string) => a.toLowerCase();
@@ -364,6 +374,58 @@ export function safeUnlockSigner(privateKey: Uint8Array, account: string, stillU
       return inner.signSafeOp(op);
     },
   };
+}
+
+/** What a person sees for typed data the account never signs as a name's holder. */
+export const HOLDER_STATEMENT_REFUSED = "This account can't sign that for a name. Nothing was signed.";
+
+/**
+ * Refuses anything but the registry's two statements on Base (rule 16), before any passkey sheet: a Safe signs
+ * whatever it is handed as the account, so the check comes first, as the Kernel's chain check did.
+ */
+export function checkSafeHolderStatement(typed: HolderTypedData): void {
+  try {
+    holderTypedDataDigest(typed, SAFE_HOLDER_PINS);
+  } catch (e) {
+    if (!(e instanceof HolderSigningRefused)) throw e;
+    console.warn("[auth] holder statement refused:", e.message);
+    throw new HolderSigningDeclinedError(HOLDER_STATEMENT_REFUSED);
+  }
+}
+
+/** A key the account does not list (or, undeployed, did not create it with) signing for its names. */
+export const HOLDER_KEY_NOT_ON_ACCOUNT = "This key isn't on the account, so it can't sign for its names. Nothing was signed.";
+
+/**
+ * The account's signature over a name statement for one unlock: the key the app holds, for the signed-in account
+ * (never derived from the key), refused once the keys relock - checked before the account read and again before
+ * the signature is handed back, as a relock can land while the read waits on the network.
+ */
+export async function signSafeHolder(
+  env: SafeAccountEnv,
+  privateKey: Uint8Array,
+  account: string,
+  typed: HolderTypedData,
+  stillUnlocked: () => boolean,
+): Promise<string> {
+  checkSafeHolderStatement(typed);
+  if (!stillUnlocked()) throw new HolderKeyLockedError();
+  let signature: string;
+  try {
+    signature = await signAsHolder(env, account, typed, privateKey, SAFE_HOLDER_PINS);
+  } catch (e) {
+    // What the account itself refuses is final; a read that failed (SafeReadError) is not, and passes through.
+    // Not an owner, or not the key an undeployed account was made with: one sentence for every login kind
+    // (the op flows' own words say "passkey" and "changed").
+    if (e instanceof HolderSigningRefused || e instanceof SafeAccountChangedError) {
+      console.warn("[auth] holder signature refused:", e.message);
+      throw new HolderSigningDeclinedError(HOLDER_KEY_NOT_ON_ACCOUNT);
+    }
+    if (e instanceof SafeOpRefusedError) throw new HolderSigningDeclinedError(e.message);
+    throw e;
+  }
+  if (!stillUnlocked()) throw new HolderKeyLockedError();
+  return signature;
 }
 
 // ── Background ──────────────────────────────────────────────────────────────

@@ -116,9 +116,9 @@ const pointersInFlight = new Set<string>();
  *  proxies, which the holder cannot cleanly cancel.
  *
  *  Measured against the CHAIN's clock (`getSubEnsChainTime`), which is the one
- *  the contracts check, not ours: Arbitrum's may run up to a day behind or an
- *  hour ahead of real time (audit 950 Low 13). The client derives its
- *  expiration from the same clock. */
+ *  the contracts check, not ours: it need not be real time (Arbitrum's may run
+ *  up to a day behind or an hour ahead, audit 950 Low 13). The client derives
+ *  its expiration from the same clock. */
 const RELAY_EXPIRY_MIN_SECS = 60;
 const RELAY_EXPIRY_MAX_SECS = 15 * 60;
 

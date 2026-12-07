@@ -43,7 +43,8 @@ function walk(dir: string): string[] {
 const STACK_READS: Record<string, number> = {
   // 5b4b-1: +3 - the key ring's Safe handle, and the own-passkey branch of each removal entry.
   // 5b4b-2: +1 - a record revoke's "no record" / "another record" is done only under Safe.
-  "lib/auth/auth-store.svelte.ts": 22,
+  // 5b4b-2 names: +1 - holder signing by stack.
+  "lib/auth/auth-store.svelte.ts": 23,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
@@ -316,8 +317,25 @@ test("C9, 5b4b-1: the key ring's anchor is read by stack, and under Safe the rin
 test("D9: the Safe account handle never starts a ceremony and its signer dies with the unlock or the account", () => {
   const b = body("async function _safeAccount(");
   assert.match(b, /if \(!hexKey \|\| _parent\?\.toLowerCase\(\) !== account\) return null;/);
-  assert.match(b, /\(\) => gen === _lockGen && _parent\?\.toLowerCase\(\) === account\)/);
+  assert.match(b, /const alive = \(\) => gen === _lockGen && _parent\?\.toLowerCase\(\) === account;/);
+  // 5b4b-2 names: the op signer and the name signer die with the same unlock.
+  assert.match(b, /m\.safeUnlockSigner\(key, account, alive\)/);
+  assert.match(b, /signHolder: \(typed\) => m\.signSafeHolder\(env, key, account, typed, alive\)/);
   assert.doesNotMatch(b, /ensure|authenticatePasskey|ensureOrganiserUnlock|_freshMainPasskey/);
+});
+
+test("5b4b-2 names: a Safe signs as the holder through its own branch, the statement checked before any sheet", () => {
+  const b = body("async function signTypedDataAsHolder(");
+  // The Safe branch comes before the Kernel's chain check and build: no Kernel module on the Safe stack.
+  before(b, 'ACCOUNT_STACK === "safe") return _signAsHolderSafe(typed, opts);', "if (typed.domain.chainId !== ", "Safe first");
+  before(b, 'ACCOUNT_STACK === "safe") return _signAsHolderSafe(typed, opts);', "_ensureKernelForKind(opts)", "never the Kernel's build");
+  const s = body("async function _signAsHolderSafe(");
+  before(s, "m.checkSafeHolderStatement(typed);", "await _ensurePasskeyKey();", "refused before the passkey sheet");
+  // Silent never opens a sheet: the same test the Kernel build makes.
+  before(s, "if (opts.silent && !(_passkeyPrivateKey && _passkeyKeys && _seedAddress)) throw new HolderKeyLockedError();", "await _ensurePasskeyKey();", "silent first");
+  // The key that signs is the signed-in account's, re-checked after the sheet.
+  before(s, "await _ensurePasskeyKey();", "_parent?.toLowerCase() !== parent", "account re-checked after the sheet");
+  assert.match(s, /if \(!a \|\| a\.account !== parent\) throw new Error\(_seedLockedMessage\(\)\);\n  return a\.signHolder\(typed\);/);
 });
 
 test("the Safe modules stay out of the store's eager graph: type imports and dynamic imports only", () => {

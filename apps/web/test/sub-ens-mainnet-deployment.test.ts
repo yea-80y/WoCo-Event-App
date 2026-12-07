@@ -22,6 +22,7 @@ import { TypedDataEncoder, namehash } from "ethers";
 import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
 import { buildPointerTypedData, swarmContenthash } from "../src/lib/sub-ens/pointer-digest.js";
 import { buildReleaseTypedData } from "../src/lib/sub-ens/release-digest.js";
+import { SAFE_HOLDER_PINS, holderTypedDataDigest } from "@woco/shared/safe/message";
 
 const MAINNET = SUB_ENS_DEPLOYMENTS[42161];
 const BASE_NODE = namehash("woco.eth") as `0x${string}`;
@@ -61,4 +62,59 @@ test("Release from the map hashes to the live registry's digest", () => {
     TypedDataEncoder.hash(domain, types, message),
     "0xd4dab5e5d05b8dce489853e2a56252b7fb352a19343548990c9e83ce35831db0",
   );
+});
+
+// ── Base (8453): the pair a Safe build signs against (5c deploy, 2026-12-07) ──
+// Digests READ FROM THE LIVE BASE CONTRACTS on 2026-12-07 with the inputs above
+// (woco.eth's base node, pointerNonce 0, recordVersion 1, same expiration and hash).
+const BASE = SUB_ENS_DEPLOYMENTS[8453];
+
+test("Base: SetContenthash from the map hashes to the live registrar's digest", () => {
+  const { domain, types, message } = buildPointerTypedData({
+    registrar: BASE.registrar,
+    chainId: 8453,
+    name: "woco.eth",
+    node: BASE_NODE,
+    contenthash: swarmContenthash("d66c6ff7650a468c2fd98439c8f04547b5b8a4b933d349ff16db1d0b00c23adc"),
+    nonce: 0n,
+    expiration: EXPIRATION,
+  });
+  assert.equal(
+    TypedDataEncoder.hash(domain, types, message),
+    "0xf3690fca12c6b3c01ffd74287f39333658de22d4e0a74e79c8a411718f35fbb1",
+  );
+});
+
+test("Base: Release from the map hashes to the live registry's digest", () => {
+  const { domain, types, message } = buildReleaseTypedData({
+    registry: BASE.registry,
+    chainId: 8453,
+    name: "woco.eth",
+    node: BASE_NODE,
+    recordVersion: 1n,
+    expiration: EXPIRATION,
+  });
+  assert.equal(
+    TypedDataEncoder.hash(domain, types, message),
+    "0x503a573ed055b8001c6de14b12ee33f9637ac8a933ee200989af23c145dc33f0",
+  );
+});
+
+test("Base: the browser's typed data is what the Safe holder check accepts on the live pins", () => {
+  // The builders and the Safe's own refusal list (rule 16) must agree field for field, or every
+  // Safe holder's pointer and release is refused before the sheet with nothing to say why.
+  const pointer = buildPointerTypedData({
+    registrar: BASE.registrar,
+    chainId: 8453,
+    name: "alice.woco.eth",
+    node: BASE_NODE,
+    contenthash: swarmContenthash("d66c6ff7650a468c2fd98439c8f04547b5b8a4b933d349ff16db1d0b00c23adc"),
+    nonce: 3n,
+    expiration: EXPIRATION,
+  });
+  const release = buildReleaseTypedData({ registry: BASE.registry, chainId: 8453, name: "alice.woco.eth", node: BASE_NODE, recordVersion: 2n, expiration: EXPIRATION });
+  for (const typed of [pointer, release]) {
+    const primaryType = Object.keys(typed.types)[0]!;
+    assert.equal(holderTypedDataDigest(typed, SAFE_HOLDER_PINS), TypedDataEncoder.hash(typed.domain, typed.types, typed.message), primaryType);
+  }
 });

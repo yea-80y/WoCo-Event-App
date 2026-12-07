@@ -16,6 +16,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { releaseRails } from "../src/lib/sub-ens/release-rails.js";
 
 const NAME_CHAIN = 42161;      // SUB_ENS_DEFAULT_CHAIN_ID
@@ -80,4 +81,15 @@ test("signed-out and unimplemented kinds are refused with a reason, never a cras
   const zupass = releaseRails("zupass", NAME_CHAIN, NAME_CHAIN);
   assert.equal(zupass.available, false);
   assert.deepEqual(zupass.rails, []);
+});
+
+test("the wired plan compares the account stack's chain with the names' chain, never the Kernel's (5b4b-2)", async () => {
+  // Both follow the stack, so a Safe account on Base gets its discard button as the Kernel did on Arbitrum.
+  const { discardPlanFor } = await import("../src/lib/sub-ens/discard-availability.js");
+  for (const kind of AA_KINDS) assert.equal(discardPlanFor(kind).available, true, kind);
+  assert.equal(releaseRails("passkey", 8453, 8453).available, true);
+  assert.equal(releaseRails("passkey", 8453, 42161).available, false, "a Safe on Base cannot answer for Arbitrum's names");
+  const src = readFileSync(new URL("../src/lib/sub-ens/discard-availability.ts", import.meta.url), "utf8");
+  assert.match(src, /releaseRails\(kind, ACCOUNT_CHAIN_ID, SUB_ENS_DEFAULT_CHAIN_ID\)/);
+  assert.doesNotMatch(src, /kernel-account/, "the discard gate loads no Kernel module");
 });
