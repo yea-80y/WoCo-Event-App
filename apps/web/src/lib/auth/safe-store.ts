@@ -22,7 +22,9 @@ import type { PasskeyAccountKeys } from "@woco/shared";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { chainLogRpcs, chainReadRpcUrls } from "../chain/read-rpc.js";
 import type { ContentFeedResult } from "../swarm/content-feed.js";
-import { appOwnerSigner, readAccount, tabSafeDeviceMarks, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
+import { HolderSigningRefused, SAFE_HOLDER_PINS, holderTypedDataDigest, type HolderTypedData } from "@woco/shared/safe/message";
+import { appOwnerSigner, readAccount, signAsHolder, tabSafeDeviceMarks, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
+import { ShownError } from "../shown-error.js";
 import { liveSafeAccountEnv } from "./safe-account-env.js";
 import { safeEnvPrompts } from "./safe-selfpay-hooks.js";
 import { backfillSafePortability, type SafePortabilityBackfill, type SafePortabilityRead } from "./safe-portability.js";
@@ -364,6 +366,42 @@ export function safeUnlockSigner(privateKey: Uint8Array, account: string, stillU
       return inner.signSafeOp(op);
     },
   };
+}
+
+/** What a person sees for typed data the account never signs as a name's holder. */
+export const HOLDER_STATEMENT_REFUSED = "This account can't sign that for a name. Nothing was signed.";
+
+/**
+ * Refuses anything but the registry's two statements on Base (rule 16), before any passkey sheet: a Safe signs
+ * whatever it is handed as the account, so the check comes first, as the Kernel's chain check did.
+ */
+export function checkSafeHolderStatement(typed: HolderTypedData): void {
+  try {
+    holderTypedDataDigest(typed, SAFE_HOLDER_PINS);
+  } catch (e) {
+    if (!(e instanceof HolderSigningRefused)) throw e;
+    console.warn("[auth] holder statement refused:", e.message);
+    throw new ShownError(HOLDER_STATEMENT_REFUSED);
+  }
+}
+
+/**
+ * The account's signature over a name statement for one unlock: the key the app holds, for the signed-in account
+ * (never derived from the key), refused once the keys relock - checked before the account read and again before
+ * the signature is handed back, as a relock can land while the read waits on the network.
+ */
+export async function signSafeHolder(
+  env: SafeAccountEnv,
+  privateKey: Uint8Array,
+  account: string,
+  typed: HolderTypedData,
+  stillUnlocked: () => boolean,
+): Promise<string> {
+  checkSafeHolderStatement(typed);
+  if (!stillUnlocked()) throw new HolderKeyLockedError();
+  const signature = await signAsHolder(env, account, typed, privateKey, SAFE_HOLDER_PINS);
+  if (!stillUnlocked()) throw new HolderKeyLockedError();
+  return signature;
 }
 
 // ── Background ──────────────────────────────────────────────────────────────

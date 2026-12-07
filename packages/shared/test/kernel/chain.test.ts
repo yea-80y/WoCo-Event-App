@@ -16,23 +16,43 @@
  *
  * So this is not a tidiness assertion. It is the precondition the release rail
  * is built on, and a chain move that broke it would break that rail silently.
+ * The same holds for the Safe on Base (5b4b-2): the names chain is DERIVED from
+ * the account stack, so the stack flip moves the names with the accounts.
  */
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { KERNEL_CHAIN_ID } from "../../src/kernel/chain.js";
+import { SAFE_ACCOUNT_CHAIN_ID } from "../../src/safe/stack.js";
+import { ACCOUNT_CHAIN_ID, ACCOUNT_CHAIN_IDS } from "../../src/account/stack.js";
 import { SUB_ENS_DEFAULT_CHAIN_ID, SUB_ENS_DEPLOYMENTS } from "../../src/sub-ens/addresses.js";
 
-test("the Kernel runs on the chain the names live on", () => {
+test("the accounts run on the chain the names live on", () => {
   assert.equal(
-    KERNEL_CHAIN_ID,
     SUB_ENS_DEFAULT_CHAIN_ID,
-    "a Kernel holder cannot answer ERC-1271 on a chain its account is not deployed to",
+    ACCOUNT_CHAIN_ID,
+    "a smart-account holder cannot answer ERC-1271 on a chain its account is not deployed to",
   );
+  assert.equal(ACCOUNT_CHAIN_IDS.kernel, KERNEL_CHAIN_ID);
+  assert.equal(ACCOUNT_CHAIN_IDS.safe, SAFE_ACCOUNT_CHAIN_ID);
 });
 
-test("that chain is a real sub-ENS deployment, not just a matching number", () => {
-  const d = SUB_ENS_DEPLOYMENTS[KERNEL_CHAIN_ID];
-  assert.ok(d?.registrar, "no registrar deployed on the Kernel chain");
-  assert.ok(d?.registry, "no registry deployed on the Kernel chain");
+test("each stack's chain is a real sub-ENS deployment, not just a matching number", () => {
+  for (const chainId of [KERNEL_CHAIN_ID, SAFE_ACCOUNT_CHAIN_ID]) {
+    const d = SUB_ENS_DEPLOYMENTS[chainId];
+    assert.ok(d?.registrar, `no registrar deployed on chain ${chainId}`);
+    assert.ok(d?.registry, `no registry deployed on chain ${chainId}`);
+    assert.ok(d.deployBlock > 0, `no deploy block for chain ${chainId}`);
+  }
+});
+
+test("the Base row is the 5c deploy (contracts deployments/8453-subens.json, read back live 12-07)", () => {
+  assert.deepEqual(SUB_ENS_DEPLOYMENTS[8453], {
+    registry: "0x89E32DcBA48be8dAfe3bC4578d3B8314B91F5e7e",
+    registrar: "0x339B55Ce212e2052683B473376Ed0757B7F6daDc",
+    deployBlock: 67_088_977,
+  });
+  // A registry or registrar shared between two chains is a copy-paste, not a deploy.
+  const all = Object.values(SUB_ENS_DEPLOYMENTS).flatMap((d) => [d.registry.toLowerCase(), d.registrar.toLowerCase()]);
+  assert.equal(new Set(all).size, all.length);
 });

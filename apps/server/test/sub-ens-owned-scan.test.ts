@@ -18,6 +18,7 @@ import {
   getOwnedLabels,
   logScanWindows,
   registryScanStartBlock,
+  registryScanWindow,
 } from "../src/lib/chain/sub-ens-contract.js";
 
 const MAINNET = SUB_ENS_DEPLOYMENTS[42161];
@@ -60,6 +61,77 @@ test("the scan starts at the registry's deploy block, and at genesis for a regis
   } finally {
     if (saved === undefined) delete process.env.SUB_ENS_REGISTRY_ADDRESS;
     else process.env.SUB_ENS_REGISTRY_ADDRESS = saved;
+  }
+});
+
+test("the page is the chain's measured log window: Arbitrum unchanged, Base 50,000 (5b4b-2)", () => {
+  assert.equal(registryScanWindow(42161), LOG_SCAN_WINDOW);
+  // Measured 12-07: CDP serves 100,000, publicnode 50,000, mainnet.base.org none.
+  assert.equal(registryScanWindow(8453), 50_000);
+  assert.equal(registryScanWindow(1), LOG_SCAN_WINDOW, "a chain not in the table keeps the old page");
+});
+
+/** A fake JSON-RPC that answers getLogs only within `cap` blocks, recording each range asked. */
+async function cappedRpc(chainIdHex: string, latest: number, cap: number) {
+  const ranges: Array<[number, number]> = [];
+  const answer = (req: { id: unknown; method: string; params?: unknown[] }) => {
+    switch (req.method) {
+      case "eth_chainId": return { jsonrpc: "2.0", id: req.id, result: chainIdHex };
+      case "eth_blockNumber": return { jsonrpc: "2.0", id: req.id, result: "0x" + latest.toString(16) };
+      case "eth_getLogs": {
+        const f = req.params![0] as { fromBlock: string; toBlock: string };
+        const from = Number(f.fromBlock), to = Number(f.toBlock);
+        if (to - from + 1 > cap) return { jsonrpc: "2.0", id: req.id, error: { code: -32614, message: `query exceeds max block range ${cap}` } };
+        ranges.push([from, to]);
+        return { jsonrpc: "2.0", id: req.id, result: [] };
+      }
+      default: return { jsonrpc: "2.0", id: req.id, error: { code: -32601, message: `unexpected ${req.method}` } };
+    }
+  };
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      const parsed = JSON.parse(body);
+      const out = Array.isArray(parsed) ? parsed.map(answer) : answer(parsed);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(out));
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return {
+    ranges,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise<void>((r) => server.close(() => r()));
+    },
+  };
+}
+
+test("on Base the listing pages 50,000 blocks from the Base registry's deploy block, so a 50,000-block endpoint serves it", async () => {
+  const BASE = SUB_ENS_DEPLOYMENTS[8453];
+  const latest = BASE.deployBlock + 3 * 50_000 + 17;
+  const rpc = await cappedRpc("0x2105", latest, 50_000);
+  const saved = { rpc: process.env.RPC_URL_8453, chain: process.env.SUB_ENS_CHAIN_ID, reg: process.env.SUB_ENS_REGISTRY_ADDRESS };
+  process.env.RPC_URL_8453 = rpc.url;
+  process.env.SUB_ENS_CHAIN_ID = "8453";
+  delete process.env.SUB_ENS_REGISTRY_ADDRESS;
+  try {
+    assert.deepEqual(await getOwnedLabels("0x00000000000000000000000000000000000000bb"), []);
+    assert.equal(rpc.ranges[0]![0], BASE.deployBlock);
+    assert.equal(rpc.ranges.at(-1)![1], latest);
+    assert.equal(rpc.ranges.length, 4);
+    for (const [i, [from, to]] of rpc.ranges.entries()) {
+      assert.ok(to - from + 1 <= 50_000, `page ${i}`);
+      if (i > 0) assert.equal(from, rpc.ranges[i - 1]![1] + 1, `page ${i} leaves no gap`);
+    }
+  } finally {
+    for (const [k, v] of [["RPC_URL_8453", saved.rpc], ["SUB_ENS_CHAIN_ID", saved.chain], ["SUB_ENS_REGISTRY_ADDRESS", saved.reg]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await rpc.close();
   }
 });
 

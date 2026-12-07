@@ -3772,10 +3772,16 @@ let _safeEnvMemo: { account: string; env: SafeAccountEnv } | null = null;
 /**
  * The Safe account handle for owner changes and paid ops (D9; its callers arrive in 5b4): the env once per
  * signed-in account (it holds the read floors), the signer per unlock - dead at the next relock or account
- * change, and bound to the signed-in account, never derived from the key. Null when the key is not in
- * memory: never a ceremony from here.
+ * change, and bound to the signed-in account, never derived from the key. `signHolder` is the same key's
+ * name signature under the same rule (5b4b-2 names). Null when the key is not in memory: never a ceremony
+ * from here.
  */
-async function _safeAccount(): Promise<{ account: string; env: SafeAccountEnv; signer: SafeOwnerSigner } | null> {
+async function _safeAccount(): Promise<{
+  account: string;
+  env: SafeAccountEnv;
+  signer: SafeOwnerSigner;
+  signHolder: (typed: import("@woco/shared/safe/message").HolderTypedData) => Promise<string>;
+} | null> {
   if (ACCOUNT_STACK !== "safe" || !_parent) return null;
   const account = _parent.toLowerCase();
   const m = await _safe();
@@ -3783,8 +3789,11 @@ async function _safeAccount(): Promise<{ account: string; env: SafeAccountEnv; s
   if (!hexKey || _parent?.toLowerCase() !== account) return null;
   if (_safeEnvMemo?.account !== account) _safeEnvMemo = { account, env: m.safeOpsEnv() };
   const gen = _lockGen;
-  const signer = m.safeUnlockSigner(m.safeKeyBytes(hexKey), account, () => gen === _lockGen && _parent?.toLowerCase() === account);
-  return { account, env: _safeEnvMemo.env, signer };
+  const alive = () => gen === _lockGen && _parent?.toLowerCase() === account;
+  const key = m.safeKeyBytes(hexKey);
+  const env = _safeEnvMemo.env;
+  const signer = m.safeUnlockSigner(key, account, alive);
+  return { account, env, signer, signHolder: (typed) => m.signSafeHolder(env, key, account, typed, alive) };
 }
 
 /**
@@ -4568,6 +4577,8 @@ async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promis
  *                       asks (`HolderKeyLockedError` instead): the caller's
  *                       gesture was an earlier confirm that put the key in memory
  *                       (`ensureOrganiserUnlock({ holderKey })`).
+ *                       On the Safe stack: the Safe's ERC-1271 answer over a
+ *                       SafeMessage (`_signAsHolderSafe`), the same gesture rules.
  *   coinbase          → refused. A Coinbase Smart Wallet signs for Base whatever
  *                       the domain says, so no signature of its can verify on
  *                       the names' chain; its holder acts by its own
@@ -4596,6 +4607,7 @@ async function signTypedDataAsHolder(
     const signer = new JsonRpcSigner(await getEthersProvider(), parent);
     return signer.signTypedData(typed.domain, typed.types, typed.message);
   }
+  if ((_kind === "passkey" || _kind === "web3auth") && ACCOUNT_STACK === "safe") return _signAsHolderSafe(typed, opts);
   if (_kind === "passkey" || _kind === "web3auth") {
     // A Kernel's ERC-1271 answer is bound to the chain it lives on. Asked to sign
     // for another chain, it would produce a signature that chain's contract can
@@ -4614,6 +4626,31 @@ async function signTypedDataAsHolder(
     return createKernelTypedDataSigner(_kernel.account)(typed.domain, typed.types, typed.message);
   }
   throw new Error("Signing for a domain isn't available for this sign-in method yet. Nothing was signed.");
+}
+
+/**
+ * The Safe's name signature (5b4b-2, Phase 3 rule 16): the registry's two statements on Base only, checked
+ * before any sheet; then the owner key, as the Kernel's build gets it - a passkey asks for its sheet unless
+ * `silent` (then `HolderKeyLockedError`, never a sheet nobody tapped for), web3auth needs its key in memory.
+ * Every passkey on a Safe is an owner, so no device role is refused here: the account read refuses a key
+ * that is no longer listed.
+ */
+async function _signAsHolderSafe(typed: Parameters<typeof signTypedDataAsHolder>[0], opts: { silent?: boolean }): Promise<string> {
+  const parent = _parent?.toLowerCase();
+  const m = await _safe();
+  m.checkSafeHolderStatement(typed);
+  if (_kind === "passkey") {
+    _expireUnlockIfDue();
+    if (opts.silent && !(_passkeyPrivateKey && _passkeyKeys && _seedAddress)) throw new HolderKeyLockedError();
+    await _ensurePasskeyKey();
+  } else if (!_web3authPrivateKey) {
+    throw _web3authKeyMissing();
+  }
+  // The account may have changed while the sheet was open: its key is not this account's.
+  if (!parent || _parent?.toLowerCase() !== parent) throw new Error("Sign in again first. Nothing was signed.");
+  const a = await _safeAccount();
+  if (!a || a.account !== parent) throw new Error(_seedLockedMessage());
+  return a.signHolder(typed);
 }
 
 // ---------------------------------------------------------------------------

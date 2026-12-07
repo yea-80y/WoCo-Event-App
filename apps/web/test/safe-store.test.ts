@@ -31,9 +31,16 @@ import {
   safeKeyBytes,
   safeSignInReader,
   safeUnlockSigner,
+  checkSafeHolderStatement,
+  signSafeHolder,
+  HOLDER_STATEMENT_REFUSED,
   type SafeStoreHost,
 } from "../src/lib/auth/safe-store.js";
 import { HolderKeyLockedError } from "../src/lib/auth/holder-key-locked.js";
+import { SAFE_HOLDER_PINS, type HolderTypedData } from "@woco/shared/safe/message";
+import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import { ShownError } from "../src/lib/shown-error.js";
+import { FakeSafeChain } from "./fake-safe-chain.js";
 
 const KEY = `0x${"a1".repeat(20)}`;
 const OWN = safeAccountAddress(KEY);
@@ -451,6 +458,77 @@ test("D9: the store's hex owner key reaches the signer as the same 32 bytes, and
   for (const bad of ["", "0x", `0x${"07".repeat(31)}`, `0x${"07".repeat(33)}`, `0x${"zz".repeat(32)}`, KEY]) {
     assert.throws(() => safeKeyBytes(bad), /not a private key/, bad);
   }
+});
+
+// ── 5b4b-2 names: the account's signature over a name statement ──
+
+const NAMES_K1 = new Uint8Array(32).fill(7);
+const NAMES_K2 = new Uint8Array(32).fill(9);
+const NAMES_S1 = safeUnlockSigner(NAMES_K1, CARRIED, () => true).address;
+const NAMES_S2 = safeUnlockSigner(NAMES_K2, CARRIED, () => true).address;
+const NAMES_NODE = `0x${"11".repeat(32)}`;
+const release = (over: Partial<HolderTypedData["domain"]> = {}): HolderTypedData => ({
+  domain: { name: "WoCo Names", version: "2", chainId: 8453, verifyingContract: SAFE_HOLDER_PINS.registry, ...over },
+  types: { Release: [{ name: "name", type: "string" }, { name: "node", type: "bytes32" }, { name: "recordVersion", type: "uint64" }, { name: "expiration", type: "uint256" }] },
+  message: { name: "alice.woco.eth", node: NAMES_NODE, recordVersion: 1n, expiration: 1 },
+});
+
+test("names: the live holder pins are the Base row of the sub-ENS map, and nothing else signs", () => {
+  assert.equal(SAFE_HOLDER_PINS.registry, SUB_ENS_DEPLOYMENTS[8453].registry);
+  assert.equal(SAFE_HOLDER_PINS.registrar, SUB_ENS_DEPLOYMENTS[8453].registrar);
+  assert.equal(SAFE_ACCOUNT_CHAIN_ID, 8453);
+  checkSafeHolderStatement(release());
+  // Arbitrum's registry, Arbitrum's chain: what a Kernel build signs, refused on a Safe, in words.
+  for (const bad of [release({ verifyingContract: SUB_ENS_DEPLOYMENTS[42161].registry }), release({ chainId: 42161 })]) {
+    const w = console.warn;
+    console.warn = () => {};
+    try {
+      assert.throws(() => checkSafeHolderStatement(bad), (e: unknown) => e instanceof ShownError && e.message === HOLDER_STATEMENT_REFUSED);
+    } finally {
+      console.warn = w;
+    }
+  }
+});
+
+test("names: a holder signature is refused before the account read when it is not a name statement, or the keys relocked", async () => {
+  const c = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1, NAMES_S2] });
+  let reads = 0;
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (a) => {
+    reads++;
+    return read(a);
+  };
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release({ chainId: 42161 }), () => true), ShownError);
+  } finally {
+    console.warn = w;
+  }
+  await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release(), () => false), HolderKeyLockedError);
+  assert.equal(reads, 0, "neither reached the chain");
+  assert.match(await signSafeHolder(env, NAMES_K2, c.account, release(), () => true), /^0x[0-9a-f]{130}$/);
+  assert.equal(reads, 1);
+});
+
+test("names: a relock while the account read waits drops the signature", async () => {
+  const c = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
+  let unlocked = true;
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (a) => {
+    unlocked = false;
+    return read(a);
+  };
+  await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release(), () => unlocked), HolderKeyLockedError);
+});
+
+test("names: undeployed, only the key that creates the account signs, ERC-6492-wrapped", async () => {
+  const fresh = new FakeSafeChain(NAMES_S1);
+  assert.equal(fresh.account, safeAccountAddress(NAMES_S1));
+  assert.ok((await signSafeHolder(fresh.env(), NAMES_K1, fresh.account, release(), () => true)).endsWith("6492".repeat(16)));
+  await assert.rejects(signSafeHolder(fresh.env(), NAMES_K2, fresh.account, release(), () => true), /only with the key that created it/);
 });
 
 test("25: the Safe store module never reaches the Kernel or the Kernel's recovery envelope", () => {
