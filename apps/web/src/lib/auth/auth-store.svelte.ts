@@ -3459,7 +3459,8 @@ async function linkThisDevice(opts: import("./device-link.js").LinkThisDeviceOpt
   const { runLinkThisDevice } = await import("./device-link.js");
   await runLinkThisDevice(opts, {
     apiBase,
-    // The server's verdict decides, as for any added passkey; nothing is kept before it.
+    // The server's verdict decides, as for any added passkey. Before it, only the checked chain is kept,
+    // locked under this passkey (the sign-in's unlock opens it).
     signIn: async (account, secret) => {
       _busy = true;
       try {

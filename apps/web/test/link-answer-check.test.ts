@@ -134,6 +134,40 @@ test("the named ring never shows, but one of the same generation checks out: kep
   assert.equal(f.calls.sleeps, 5, "the whole budget was spent waiting for the named ring");
 });
 
+test("a ring fetch or anchor read that never answers is given up after one attempt's time and asked again (Fable link sign-off C3)", async () => {
+  const seed = newAccountSecret();
+  const ring = await ringOf(0, seed, []);
+  const never = new Promise<never>(() => {});
+  let fetches = 0;
+  let reads = 0;
+  const f = io([REF(1)], { [REF(1)]: ring });
+  const chain = await checkLinkAnswer(
+    { parent: PARENT, seed: hex(seed), chain: { ringRef: REF(1), gen: 0, secrets: [] } },
+    {
+      ...f,
+      readAnchor: () => (reads++ === 0 ? never : f.readAnchor()),
+      fetchRing: (ref) => (fetches++ === 0 ? never : f.fetchRing(ref)),
+    },
+    { attemptMs: 30 },
+  );
+  assert.equal(chain.ringRef, REF(1));
+  assert.equal(reads, 3);
+  assert.equal(fetches, 2);
+});
+
+test("a same-generation ring kept for later, then a newer generation: 'moved' - the earlier one is not kept (Fable link sign-off C4)", async () => {
+  const [s0, s1] = [newAccountSecret(), newAccountSecret()];
+  const sameGenOther = await ringOf(0, s0, []);
+  const newer = await ringOf(1, s1, [s0]);
+  await assert.rejects(
+    checkLinkAnswer(
+      { parent: PARENT, seed: hex(s0), chain: { ringRef: REF(9), gen: 0, secrets: [] } },
+      io([REF(1), REF(2)], { [REF(1)]: sameGenOther, [REF(2)]: newer }),
+    ),
+    refused("moved", LINK_KEYS_MOVED_MESSAGE),
+  );
+});
+
 test("a newer generation at the anchor: the keys moved while linking - refused, not kept", async () => {
   const [s0, s1] = [newAccountSecret(), newAccountSecret()];
   const newer = await ringOf(1, s1, [s0]);

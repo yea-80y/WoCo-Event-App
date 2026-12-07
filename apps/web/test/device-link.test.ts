@@ -189,7 +189,8 @@ test("link: the new device signs in with exactly what the main sealed for it, af
   const run = linkBothSides(m);
   await run.newDevice;
   await run.main();
-  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: SEED }]);
+  // The seed in the one form every reader compares against (`0x`, lower case: `openLinkSecret`).
+  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: `0x${SEED}` }]);
   assert.deepEqual(m.log, ["post:offer", `grant:${laptop.address.toLowerCase()}`, "post:answer"]);
   assert.deepEqual(run.calls, ["code-shown", `offer:${laptop.address.toLowerCase()}`, "signed-in", "settled"]);
 });
@@ -321,7 +322,7 @@ test("two phones, one code: the first answer is the one the new device opens; th
       settle: async () => {},
     },
   );
-  assert.deepEqual(signedIn, [{ parent: OTHER_PARENT, seed: OTHER_SEED }]);
+  assert.deepEqual(signedIn, [{ parent: OTHER_PARENT, seed: `0x${OTHER_SEED}` }]);
   await assert.rejects(second, { message: LINK_ANSWERED_ELSEWHERE });
   const g = laptop.address.toLowerCase();
   assert.deepEqual(m.log, [

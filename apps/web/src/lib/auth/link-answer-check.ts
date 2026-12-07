@@ -23,6 +23,18 @@ export const LINK_UNCHECKED_MESSAGE = "Couldn't check your account just now. Sta
 /** One budget for the whole check: the link's secret is gone once the sign-in fails, so a retry is a new code. */
 export const LINK_CHECK_BUDGET_MS = 30_000;
 export const LINK_CHECK_POLL_MS = 1_000;
+/** One read or ring fetch: the budget is looked at only between attempts, and a sign-in is held meanwhile. */
+export const LINK_CHECK_ATTEMPT_MS = 8_000;
+
+function within<T>(ms: number, p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`link check: no answer in ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 export type LinkAnswerRefusal = "not-yours" | "moved" | "unchecked";
 
@@ -62,8 +74,9 @@ function secretBytes(hex: string): Uint8Array {
 export async function checkLinkAnswer(
   secret: LinkSecret,
   io: LinkAnswerCheckIo,
-  opts: { budgetMs?: number; pollMs?: number } = {},
+  opts: { budgetMs?: number; pollMs?: number; attemptMs?: number } = {},
 ): Promise<AccountChain> {
+  const attemptMs = opts.attemptMs ?? LINK_CHECK_ATTEMPT_MS;
   const { verifyCarriedSecrets, KeyRingOpenError } = await import("@woco/shared/keyring/ring");
   const now = io.now ?? Date.now;
   const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -103,9 +116,9 @@ export async function checkLinkAnswer(
   let fallback: AccountChain | null = null;
   for (;;) {
     try {
-      const anchor = await io.readAnchor();
+      const anchor = await within(attemptMs, io.readAnchor());
       if (anchor !== "error" && anchor !== null) {
-        const ring = await io.fetchRing(anchor);
+        const ring = await within(attemptMs, io.fetchRing(anchor));
         // A newer generation: a removal landed after the answer was sealed.
         if (ring.gen > told) throw new LinkAnswerRefusedError("moved");
         // An older one is a read behind the approver's: asked again.

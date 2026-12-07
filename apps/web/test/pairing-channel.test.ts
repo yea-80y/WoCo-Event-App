@@ -86,7 +86,7 @@ test("link secret: opens only with the one-pairing key, for its grantee and mail
   const secret = { parent: "0x" + "cd".repeat(20), seed: "11".repeat(32) };
   const recipient = newPairingRecipient();
   const box = await sealLinkSecret(recipient.publicKeyHex, secret, { id, grantee });
-  assert.deepEqual(await openLinkSecret(recipient, box, { id, grantee: grantee.toUpperCase().replace("0X", "0x") }), secret);
+  assert.deepEqual(await openLinkSecret(recipient, box, { id, grantee: grantee.toUpperCase().replace("0X", "0x") }), { ...secret, seed: "0x" + secret.seed });
   await assert.rejects(openLinkSecret(recipient, box, { id, grantee: "0x" + "ef".repeat(20) }));
   await assert.rejects(openLinkSecret(recipient, box, { id: "0".repeat(64), grantee }));
 
@@ -98,6 +98,17 @@ test("link secret: opens only with the one-pairing key, for its grantee and mail
   recipient.forget();
   assert.ok(recipient.secretKey.every((b) => b === 0));
   await assert.rejects(openLinkSecret(recipient, box, { id, grantee }));
+});
+
+test("link secret: the seed comes out in one form - 0x, lower case - however it was sent (Fable link sign-off C2)", async () => {
+  const id = pairingChannel(code).id;
+  const grantee = "0x" + "ab".repeat(20);
+  const recipient = newPairingRecipient();
+  for (const sent of ["Ab".repeat(32), "0xAB" + "cd".repeat(31), "0x" + "ab".repeat(32)]) {
+    const box = await sealLinkSecret(recipient.publicKeyHex, { parent: "0x" + "cd".repeat(20), seed: sent }, { id, grantee });
+    const opened = await openLinkSecret(recipient, box, { id, grantee });
+    assert.equal(opened.seed, "0x" + sent.replace(/^0x/i, "").toLowerCase(), sent);
+  }
 });
 
 test("link secret: a well-sealed box with the wrong shape is refused", async () => {
