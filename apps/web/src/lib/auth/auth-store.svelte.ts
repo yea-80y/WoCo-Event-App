@@ -3030,12 +3030,15 @@ function _coOwnerHost(): import("./co-owner-flows.js").CoOwnerHost {
   };
 }
 
-/** A new passkey on the list, then its device record - or off the list again (#746). */
+/**
+ * A new passkey on the list, then its device record - or off the list again (#746). `sent` false: it was listed
+ * already, no op went, and the ring planned for it is not the account's - never adopt it then.
+ */
 async function _addCoOwnerWithRecord<T>(
   key: string,
   record: () => Promise<T>,
   ring?: { prev: string | null; next: string },
-): Promise<T> {
+): Promise<{ value: T; sent: boolean }> {
   return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
 }
 
@@ -3159,12 +3162,12 @@ async function addPasskeyOnThisDevice(
   // the same op that puts it on the list (#186).
   const { memberOf } = await import("../keyring/members.js");
   const ring = await _ringForChange([await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek })]);
-  const grant = await _addCoOwnerWithRecord(
+  const { value: grant, sent } = await _addCoOwnerWithRecord(
     added.address,
     () => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId)),
     ring ?? undefined,
   );
-  if (ring) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+  if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
 
   // Best-effort past this point: the passkey already works. Without its record
   // the sign-in guard simply has nothing to check; without the label the list
@@ -3394,9 +3397,14 @@ async function _retryPendingRemovals(): Promise<void> {
   if (!parent || !_sessionAddress) return;
   const pending = _readPendingRemovals(parent);
   if (pending.length === 0) return;
+  // A passkey on the account again (added back since) keeps its record: a listed co-owner whose record is revoked
+  // is signed out. The list unread: everything kept for the next try.
+  const listed = await (await _keys()).listedPasskeys(_keysHost());
+  if (listed === "error") return;
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
   const left: PendingRemoval[] = [];
   for (const p of pending) {
+    if (listed.includes(p.revoke.grantee.toLowerCase())) continue;
     const res = await revokeDeviceGrant(p.revoke, p.revokeSig).catch(() => ({ ok: false as const }));
     if (!res.ok) left.push(p);
   }
@@ -3534,12 +3542,12 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
     seed,
     chain: () => _unlocked?.chain ?? null,
     grant: async (grantee, credentialTag) => {
-      const grant = await _addCoOwnerWithRecord(
+      const { value: grant, sent } = await _addCoOwnerWithRecord(
         grantee,
         () => _grantDevice(ownerKey, parent, grantee, credentialTag),
         ring ?? undefined,
       );
-      if (ring) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+      if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
       return grant;
     },
     revoke: (grantee) => _removePasskeyConfirmed(grantee),

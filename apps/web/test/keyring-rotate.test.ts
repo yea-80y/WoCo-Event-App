@@ -4,6 +4,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Wallet, keccak256 } from "ethers";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { newAccountSecret } from "@woco/shared/keyring/account-secret";
@@ -15,6 +17,10 @@ import {
   FLIP_UNCONFIRMED_MESSAGE,
   STILL_LISTED_MESSAGE,
   FlipUnconfirmedError,
+  KEYS_NOT_THE_RINGS_MESSAGE,
+  MAX_EARLIER_RINGS,
+  attemptRings,
+  removeRecordsOffList,
   RotationRefusedError,
   type PendingRotation,
   type RotationSteps,
@@ -171,6 +177,202 @@ test("a removal interrupted after the flip resumes with only what comes after - 
   await rotateOnRemoval(h.steps, [], { resume: true });
   assert.ok(!h.calls.includes("events") && !h.calls.some((c) => c.startsWith("flip")));
   assert.ok(h.calls.includes(`adopt:gen1:0x${"77".repeat(32)}`));
+});
+
+// Rule 5 (Fable 5b4b-2 consult): an anchor already past our flip - built on it by a passkey given keys or a device
+// that added itself - means the flip landed. Before this it read as "changed on another device", and the next
+// "Finish removing" started a SECOND rotation one generation up for the same passkeys.
+const FLIP_NEXT = "b2".repeat(32);
+const BUILT_ON = "b5".repeat(32);
+const OTHER_FLIP = "b6".repeat(32);
+const S_FLIP = "0x" + "77".repeat(32);
+const lineage = (ref: string) =>
+  ref === BUILT_ON
+    ? ({ gen: 1, prev: `0x${FLIP_NEXT}` } as unknown as KeyRing)
+    : ref === OTHER_FLIP
+      ? ({ gen: 1, prev: `0x${RING0}` } as unknown as KeyRing)
+      : null;
+const landedPending = (): PendingRotation => ({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "copying" });
+
+test("resume: the anchor built on our flip's ring - landed: no new secret, the flip's generation, the steps after it once (rule 5)", async () => {
+  for (const finish of [{ args: [] as string[], opts: { resume: true } }, { args: [R.address], opts: {} }]) {
+    let made = 0;
+    const ctxs: { prevRing: string | null; gen: number; ring: string }[] = [];
+    const h = harness({
+      fetchRing: async (ref) => lineage(ref) ?? ring0(),
+      newSecret: () => (made++, "0x" + "5e".repeat(32)),
+      flip: async () => {
+        throw new Error("no second flip");
+      },
+      after: Object.fromEntries(
+        AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { prevRing: string | null; gen: number; ring: string }) => void ctxs.push(ctx)]),
+      ) as RotationSteps["after"],
+    });
+    h.setPending(landedPending());
+    h.setAnchor(BUILT_ON);
+    const res = await rotateOnRemoval(h.steps, finish.args, finish.opts);
+    assert.equal(made, 0, "no new secret");
+    assert.deepEqual(h.calls, ["save:flipped+ring", `adopt:gen1:${S_FLIP}`, "clear"]);
+    assert.equal(ctxs.length, AFTER_STEPS.length, "each step after the flip once");
+    // The steps that ask "is the account still on our ring" get what to walk back to.
+    assert.deepEqual(ctxs[0], { going: [R.address], ring: FLIP_NEXT, flipBlock: 0, prevRing: RING0, gen: 1 });
+    assert.deepEqual(res, { unfinished: [], keyless: [] });
+  }
+});
+
+test("resume: a device that already took the ring built on ours is not stepped back to the flip's own ring", async () => {
+  const h = harness({ fetchRing: async (ref) => lineage(ref) ?? ring0(), chain: { ringRef: BUILT_ON, gen: 1, secrets: [S_FLIP] } });
+  h.setPending(landedPending());
+  h.setAnchor(BUILT_ON);
+  await rotateOnRemoval(h.steps, [R.address]);
+  assert.ok(!h.calls.some((c) => c.startsWith("adopt:")), JSON.stringify(h.calls));
+  assert.deepEqual(h.calls.at(-1), "clear");
+});
+
+test("resume: another flip from the same old ring is NOT ours - still refused, the pending removal and its secret kept", async () => {
+  const h = harness({ fetchRing: async (ref) => lineage(ref) ?? ring0() });
+  h.setPending(landedPending());
+  h.setAnchor(OTHER_FLIP);
+  await assert.rejects(rotateOnRemoval(h.steps, [], { resume: true }), /changed on another device/);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.pending?.secret, S_FLIP);
+  assert.equal(h.pending?.phase, "copying");
+});
+
+test("resume: the ring history unreadable - refused, nothing changed, the pending removal kept for the next try", async () => {
+  const h = harness({
+    fetchRing: async () => {
+      throw new Error("gateway 503");
+    },
+  });
+  h.setPending(landedPending());
+  h.setAnchor(BUILT_ON);
+  await assert.rejects(rotateOnRemoval(h.steps, [], { resume: true }), (e: unknown) => e instanceof RotationRefusedError && /try again in a moment/.test((e as Error).message));
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.pending, landedPending());
+});
+
+// F4 (Fable 2a sign-off): a retry stores a new ring for the same removal; the first attempt's op may still land.
+const FIRST_TRY = "b7".repeat(32);
+
+test("retry: the earlier attempt's ring is kept beside the new one, and a late landing of it is our flip - not a second rotation (F4)", async () => {
+  // A first attempt stored FIRST_TRY and its op never confirmed; the retry stores b1...
+  const h = harness({
+    flip: async () => {
+      return { confirmed: false };
+    },
+  });
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FIRST_TRY, flipBlock: 9, phase: "copying" });
+  await assert.rejects(rotateOnRemoval(h.steps, [], { resume: true }), /didn't land/);
+  assert.equal(h.pending?.nextRing, "b1".repeat(32));
+  assert.deepEqual(h.pending?.earlierRings, [FIRST_TRY]);
+  assert.equal(h.pending?.flipBlock, undefined);
+  assert.equal(h.pending?.secret, S_FLIP, "the same secret: both rings carry it");
+
+  // ... then the FIRST attempt's op lands after all.
+  const done: string[] = [];
+  const next = harness({
+    fetchRing: async (ref) => (ref === BUILT_ON ? ({ gen: 1, prev: `0x${FIRST_TRY}` } as unknown as KeyRing) : ring0()),
+    newSecret: () => assert.fail("no new secret"),
+    flip: async () => assert.fail("no second flip"),
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { ring: string }) => void done.push(ctx.ring)])) as RotationSteps["after"],
+  });
+  for (const anchor of [FIRST_TRY, BUILT_ON]) {
+    done.length = 0;
+    next.calls.length = 0;
+    next.setPending(h.pending);
+    next.setAnchor(anchor);
+    await rotateOnRemoval(next.steps, [], { resume: true });
+    assert.deepEqual(next.calls, ["save:flipped+ring", `adopt:gen1:${S_FLIP}`, "clear"], anchor);
+    assert.ok(done.length === AFTER_STEPS.length && done.every((r) => r === FIRST_TRY), "the steps after it name the ring that landed");
+  }
+});
+
+test("retry: the attempt rings - latest first, the switch to an earlier one keeps the rest, at most the cap kept", () => {
+  assert.deepEqual(attemptRings({ nextRing: "c3", earlierRings: ["c1", "c2"] }), ["c3", "c2", "c1"]);
+  assert.deepEqual(attemptRings({}), []);
+  const src = readFileSync(fileURLToPath(new URL("../src/lib/keyring/rotate.ts", import.meta.url)), "utf8");
+  assert.match(src, /\[\.\.\.\(unflipped\.earlierRings \?\? \[\]\), unflipped\.nextRing\]\.slice\(-MAX_EARLIER_RINGS\)/);
+  assert.match(src, /const others = attemptRings\(pending\)\.filter\(\(r\) => r !== landed\)\.reverse\(\);/);
+  assert.equal(MAX_EARLIER_RINGS, 8);
+});
+
+test("records: a passkey on the account again keeps its record; an unread list removes none (Fable 2a sign-off R1)", async () => {
+  const removed: string[] = [];
+  const C = passkey(4);
+  await removeRecordsOffList([R.address, C.address], async () => [A.address, C.address.toUpperCase().replace("0X", "0x")], async (k) => void removed.push(k));
+  assert.deepEqual(removed, [R.address], "C was added back: its record stays");
+
+  const none: string[] = [];
+  await assert.rejects(removeRecordsOffList([R.address], async () => "error", async (k) => void none.push(k)), /could not be read/);
+  assert.deepEqual(none, []);
+});
+
+test("records: wired - the live step asks the list itself, after the server saw the removal; so does the retry of kept removals", () => {
+  const live = readFileSync(fileURLToPath(new URL("../src/lib/keyring/rotate-live.ts", import.meta.url)), "utf8");
+  const rec = live.slice(live.indexOf("records: async"), live.indexOf("},", live.indexOf("records: async")));
+  assert.ok(rec.indexOf("await safeServerSaw(flipBlock, going);") < rec.indexOf("await removeRecordsOffList(going, readCoOwners, (key) => h.removeRecord(key));"));
+  assert.doesNotMatch(rec, /for \(const key of going\) await h\.removeRecord/);
+  const store = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
+  const retry = store.slice(store.indexOf("async function _retryPendingRemovals("), store.indexOf("\n}\n", store.indexOf("async function _retryPendingRemovals(")));
+  assert.match(retry, /const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\s*if \(listed === "error"\) return;/);
+  const skip = retry.indexOf("if (listed.includes(p.revoke.grantee.toLowerCase())) continue;");
+  assert.ok(skip > 0 && skip < retry.indexOf("await revokeDeviceGrant("), "a key on the list again is skipped before any revoke");
+});
+
+// F3 (Fable link sign-off): the rotation seals this device's secrets for the passkeys that stay, so they are checked
+// against the ring being replaced first - its keys, its generation 0, its earlier secrets.
+const bytesOf = (h: string) => Uint8Array.from(Buffer.from(h.replace(/^0x/, ""), "hex"));
+async function ringAt(gen: number, secret: string, prior: (string | null)[]): Promise<KeyRing> {
+  return buildKeyRing({
+    parent: PARENT,
+    gen,
+    prev: `0x${RING0}`,
+    secret: bytesOf(secret),
+    prior: prior.map((p) => (p ? bytesOf(p) : null)),
+    members: [await memberOf(PARENT, A), await memberOf(PARENT, B), await memberOf(PARENT, R)],
+  });
+}
+
+test("F3: a held seed or current secret the ring does not name - refused before anything is written", async () => {
+  const other = hex(newAccountSecret());
+  const seedWrong = harness({ seed: other });
+  await assert.rejects(rotateOnRemoval(seedWrong.steps, [R.address]), { message: KEYS_NOT_THE_RINGS_MESSAGE });
+  assert.deepEqual(seedWrong.calls, [], "no pending saved, nothing copied");
+
+  const S1 = hex(newAccountSecret());
+  const R1 = "c1".repeat(32);
+  const g1 = await ringAt(1, S1, [SEED]);
+  const wrongCurrent = harness({ fetchRing: async () => g1, chain: { ringRef: R1, gen: 1, secrets: [other] } });
+  wrongCurrent.setAnchor(R1);
+  await assert.rejects(rotateOnRemoval(wrongCurrent.steps, [R.address]), { message: KEYS_NOT_THE_RINGS_MESSAGE });
+  assert.deepEqual(wrongCurrent.calls, []);
+
+  // The right ones: the rotation runs, one generation up, from that ring.
+  const right = harness({ fetchRing: async () => g1, chain: { ringRef: R1, gen: 1, secrets: [S1] } });
+  right.setAnchor(R1);
+  await rotateOnRemoval(right.steps, [R.address]);
+  assert.ok(right.calls.some((c) => c.startsWith("store:gen2:")), JSON.stringify(right.calls));
+});
+
+test("F3: an earlier secret held that is not the ring's - refused; a hole held is fine (the ring has it)", async () => {
+  const [S1, S2] = [hex(newAccountSecret()), hex(newAccountSecret())];
+  const R2 = "c2".repeat(32);
+  const g2 = await ringAt(2, S2, [SEED, S1]);
+  const wrongEarlier = harness({ fetchRing: async () => g2, chain: { ringRef: R2, gen: 2, secrets: [hex(newAccountSecret()), S2] } });
+  wrongEarlier.setAnchor(R2);
+  await assert.rejects(rotateOnRemoval(wrongEarlier.steps, [R.address]), { message: KEYS_NOT_THE_RINGS_MESSAGE });
+  assert.deepEqual(wrongEarlier.calls, []);
+
+  const hole = harness({ fetchRing: async () => g2, chain: { ringRef: R2, gen: 2, secrets: ["", S2] } });
+  hole.setAnchor(R2);
+  await rotateOnRemoval(hole.steps, [R.address]);
+  assert.ok(hole.calls.some((c) => c.startsWith("store:gen3:")));
+
+  // A held chain that calls itself another generation than the ring at that ref: refused too.
+  const mislabelled = harness({ fetchRing: async () => g2, chain: { ringRef: R2, gen: 1, secrets: [S2] } });
+  mislabelled.setAnchor(R2);
+  await assert.rejects(rotateOnRemoval(mislabelled.steps, [R.address]), { message: KEYS_NOT_THE_RINGS_MESSAGE });
 });
 
 test("a removal interrupted before the flip reuses its secret", async () => {
