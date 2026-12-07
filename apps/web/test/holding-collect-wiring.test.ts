@@ -35,13 +35,15 @@ test("the store never imports the collection: the main app registers it, so site
   }
 });
 
-test("a run is asked for when the keys are confirmed, when an email account's seed is in, and when a session appears", () => {
+test("a run is asked for when the keys are confirmed and when a session appears - never for an email account's seed", () => {
   const soon = fn(STORE, "function _collectReceiptsSoon(");
   assert.match(soon, /if \(!_receiptCollector \|\| !FEATURES\.holdingReceiptsAllowed\) return;/, "dark while the flag is off");
   assert.match(soon, /setTimeout\(/);
   assert.match(fn(STORE, "function _commitSigner("), /_collectReceiptsSoon\(\);$/, "last, after the confirmed signer is committed");
   const eager = fn(STORE, "async function _establishFeedSignerEagerly(");
-  assert.ok(eager.indexOf("await _getContentFeedSigner({ silent: true });") < eager.indexOf("_collectReceiptsSoon();"), "only once the seed is in");
+  // Receipts are collected into passkey accounts only: the email seed's arrival asks for no run.
+  assert.match(eager, /await _getContentFeedSigner\(\{ silent: true \}\);/);
+  assert.doesNotMatch(eager, /_collectReceiptsSoon\(\)/);
   const session = fn(STORE, "async function ensureSession(");
   assert.ok(session.indexOf("_sessionAddress = sessionAddress;") < session.indexOf("_collectReceiptsSoon();"));
   assert.match(STORE, /registerReceiptCollector,/);
@@ -50,7 +52,8 @@ test("a run is asked for when the keys are confirmed, when an email account's se
 test("a run asks for nothing: flag, kind, a session already here, keys confirmed silently, no upgrade half done, one at a time", () => {
   const run = fn(LIVE, "export async function collectInBackground(");
   assert.match(run, /if \(!FEATURES\.holdingReceiptsAllowed\) return null;/);
-  assert.match(run, /kind !== "passkey" && kind !== "web3auth"\) \|\| !auth\.hasSession\) return null;/);
+  // Passkey accounts only: an email/Google account's keys come from a signature, so nothing is saved under them.
+  assert.match(run, /if \(!parent \|\| kind !== "passkey" \|\| !auth\.hasSession\) return null;/);
   assert.match(run, /if \(receiptSavesPaused\(parent, kind\)\) return null;/);
   assert.match(run, /const lock = `woco:holding:collect:\$\{parent\}`;/);
   // One at a time: an ordinary run is dropped while one is going; a forced one (a purchase
@@ -149,6 +152,9 @@ test("saves pause only for an email account with a PREPARED upgrade marker on th
 
 test("the per-ticket mark: read without a prompt, only with the account's keys here, every generation, never written", () => {
   const read = fn(MARKS, "export async function readReceiptMarks(");
+  // Only a passkey account's receipts are in it: any other kind reads nothing and derives no key.
+  const kindGate = read.indexOf('if (auth.kind !== "passkey") return null;');
+  assert.ok(kindGate >= 0 && kindGate < read.indexOf("auth.getAccountSecrets("), "before any secret is asked for");
   assert.match(read, /auth\.getAccountSecrets\(\)\.catch\(\(\) => null\)/, "no toSeal: opening needs no confirm, and asks for nothing");
   assert.doesNotMatch(read, /ensure|toSeal|loginRequest|write/i);
   assert.match(read, /held\.all\.map\(\(s\) => holdingGenKeysOf\(s\)\)/);

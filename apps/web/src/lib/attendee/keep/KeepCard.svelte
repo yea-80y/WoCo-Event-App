@@ -33,6 +33,8 @@
   const tickets = $derived(kept.box ? kept.box.receipts.map((e) => e.edition).sort((a, b) => a - b) : []);
   const savedHere = $derived(!!kept.savedTo && kept.savedTo === auth.parent?.toLowerCase());
   const eventId = $derived(kept.box?.receipts[0]?.wocoEventId ?? null);
+  // An email/Google account's keys come from a signature: receipts are never saved under them (holding/order-seal-key.ts).
+  const passkeyOnly = $derived(auth.isConnected && auth.kind !== "passkey");
 
   function short(addr: string): string {
     return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
@@ -44,6 +46,9 @@
     "Couldn't save your receipt just now - try again in a moment. Nothing is lost: our copy stays until your account's copy is confirmed.";
   const NOT_READY = "Your account isn't ready on this device yet - try again.";
   const SAVE_REFUSED = "This receipt didn't check out, so it can't be saved. Open the link in your ticket email again.";
+  // Never "on this device": every device copy goes at sign-out (device-store.ts).
+  const PASSKEY_ONLY =
+    "Your receipt is in your ticket email - keep that email. WoCo accounts with a passkey can also keep receipts in the account.";
 
   /** LOCAL ONLY: a box this device keeps, checked again - never a fetch. */
   async function recheck() {
@@ -147,6 +152,8 @@
     eraseNote = null;
     unconfirmed = false;
     if (!auth.isConnected && !(await loginRequest.request({ context: "receipt" }))) return;
+    // Not an error: the status line says where the receipt is (`passkeyOnly`).
+    if (auth.kind !== "passkey") return;
     busy = "save";
     let orderSecretKey: Uint8Array | null = null;
     try {
@@ -173,7 +180,8 @@
         return;
       }
       const account = auth.parent?.toLowerCase();
-      if (!secrets || !account) {
+      // The kind read again after the waits, as `orderSealKeyFor` does.
+      if (!secrets || !account || auth.kind !== "passkey") {
         problem = "Your account's keys aren't on this device - sign in again and retry.";
         return;
       }
@@ -263,6 +271,9 @@
   {#if eraseNote && !(kept.serverErased && (eraseNote === "erased" || eraseNote === "gone"))}
     <p class="status">{ERASE_NOTE[eraseNote]}</p>
   {/if}
+  {#if checked && !savedHere && passkeyOnly && !problem}
+    <p class="status">{PASSKEY_ONLY}</p>
+  {/if}
   {#if problem}
     <p class="problem" role="alert">{problem}</p>
   {/if}
@@ -273,7 +284,7 @@
         {busy === "show" ? "Opening…" : "Show my receipt"}
       </button>
     {/if}
-    {#if checked && !savedHere}
+    {#if checked && !savedHere && !passkeyOnly}
       <button class="btn btn--primary" disabled={busy !== null} onclick={save}>
         {busy === "save" ? "Saving…" : "Save to your WoCo account"}
       </button>

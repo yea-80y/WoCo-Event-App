@@ -142,14 +142,11 @@ function finder(o: {
   afterConfirm?: "relock" | "reunlock";
   record?: PublicOrderKeyRecord | null;
   anchor?: string | null | "error";
-  seeds?: (string | null)[];
-  bringFails?: boolean;
   flip?: { after: number; field: Field };
 }) {
   const calls: string[] = [];
   let accountCalls = 0;
   let unlock = o.unlock ?? null;
-  const seeds = [...(o.seeds ?? [])];
   const run = () =>
     orderSealKeyFor<Unlock>({
       account: () => {
@@ -157,11 +154,6 @@ function finder(o: {
         const a: Record<Field, string> = { kind: o.kind ?? "passkey", parent: PARENT, seedAddress: SEED_ADDR };
         if (o.flip && accountCalls > o.flip.after) a[o.flip.field] = OTHER[o.flip.field];
         return a;
-      },
-      seedIfPresent: async () => (calls.push("seed"), seeds.length ? seeds.shift()! : null),
-      bringSeed: async () => {
-        calls.push("bring");
-        if (o.bringFails) throw new Error("no");
       },
       unlocked: () => unlock,
       keysConfirmed: async () => {
@@ -212,17 +204,15 @@ test("passkey: unconfirmed, locked, relocked meanwhile or another account's unlo
   assert.equal(await finder({ unlock: null, record: null }).run(), null, "no record on this device");
 });
 
-test("email/Google: the seed on the device, no ring and no anchor read; the silent step once if it is not there yet", async () => {
-  const s0 = await publicOrderRecordOf(S0, null);
-  const now = finder({ kind: "web3auth", seeds: [S0], anchor: RING_B });
-  assert.equal(hex(await now.run()), s0.orderPub);
-  assert.deepEqual(now.calls, ["seed"]);
-  const later = finder({ kind: "web3auth", seeds: [null, S0] });
-  assert.equal(hex(await later.run()), s0.orderPub);
-  assert.deepEqual(later.calls, ["seed", "bring", "seed"]);
-  assert.equal(await finder({ kind: "web3auth", seeds: [null, null] }).run(), null);
-  assert.equal(await finder({ kind: "web3auth", seeds: [null, null], bringFails: true }).run(), null, "a failed silent step: nothing, no throw");
-  for (const kind of ["web3", "coinbase", "none"]) assert.equal(await finder({ kind, seeds: [S0], unlock: unlockOf(S1, RING_A) }).run(), null, kind);
+test("passkey accounts only: an email/Google account's key comes from a signature, so it is never sealed to - nothing read", async () => {
+  // Its seed is keccak256 of one deterministic signature, whose public key every session shows: a secret sealed to it
+  // could be opened by anyone who can break that key, for as long as the box is stored. Such a buyer gets the emailed
+  // receipt instead (the server's guest plan: a random secret in the email link).
+  for (const kind of ["web3auth", "web3", "coinbase", "zupass", "none"]) {
+    const f = finder({ kind, unlock: unlockOf(S1, RING_A), record: await publicOrderRecordOf(S0, RING_A) });
+    assert.equal(await f.run(), null, kind);
+    assert.deepEqual(f.calls, [], `${kind}: no key check, record or anchor read`);
+  }
 });
 
 test("never another account's key: a switch at any wait gives nothing", async () => {
@@ -230,8 +220,6 @@ test("never another account's key: a switch at any wait gives nothing", async ()
   const paths: [string, Parameters<typeof finder>[0], number][] = [
     ["passkey unlock", { unlock: unlockOf(S1, RING_A) }, 4],
     ["passkey record", { unlock: null, record: await publicOrderRecordOf(S0, RING_A) }, 4],
-    ["email/Google", { kind: "web3auth", seeds: [S0] }, 3],
-    ["email/Google after the silent step", { kind: "web3auth", seeds: [null, S0] }, 4],
   ];
   for (const [path, o, reads] of paths) {
     for (const field of ["kind", "parent", "seedAddress"] as const) {
@@ -371,8 +359,7 @@ test("the store finds the key asking nothing, and writes the record only with re
   // The live state handed to `orderSealKeyFor` (behaviour tested above).
   assert.match(key, /return orderSealKeyFor\(\{/);
   assert.match(key, /account: \(\) => \(\{ kind: _kind, parent: _parent, seedAddress: _getSeedAddress\(\) \}\),/);
-  assert.match(key, /seedIfPresent: \(\) => _seedIfPresent\(\),/);
-  assert.match(key, /bringSeed: \(\) => _getContentFeedSigner\(\{ silent: true \}\),/);
+  assert.doesNotMatch(key, /seedIfPresent|bringSeed|_seedIfPresent/, "no email/Google seed: passkey accounts only");
   assert.match(key, /unlocked: \(\) => \{\s*_expireUnlockIfDue\(\);\s*return _unlocked;\s*\},/);
   assert.match(key, /keysConfirmed: \(\) => _currentKeysConfirmed\(\),/);
   assert.match(key, /secretOf: \(u\) => \(\{ secretHex: currentSecretOf\(u\.seed, u\.chain\), ringRef: u\.chain\?\.ringRef \?\? null \}\),/);

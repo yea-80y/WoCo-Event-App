@@ -83,6 +83,45 @@ test("KeepCard save: keys from the CURRENT, confirmed generation; key material z
   assert.match(save, /finally \{\s*orderSecretKey\?\.fill\(0\);/);
 });
 
+test("KeepCard: receipts are saved to passkey accounts only - an email/Google account keeps it in the ticket email", () => {
+  const card = read("lib/attendee/keep/KeepCard.svelte");
+  const save = fnBody(scriptOf(card), "save");
+  // Checked right after any sign-in, before a key is asked for or derived.
+  const signIn = save.indexOf('loginRequest.request({ context: "receipt" })');
+  const check = save.indexOf('if (auth.kind !== "passkey") return;');
+  assert.ok(signIn >= 0 && check > signIn && check < save.indexOf("auth.ensureAccountSetup("), "after the sign-in, before any key");
+  // Not an error after an email sign-in: no red line, the status line below says it.
+  assert.doesNotMatch(save, /problem = PASSKEY_ONLY/);
+  // Read again after the waits, before anything is opened or saved.
+  const recheck = save.indexOf('if (!secrets || !account || auth.kind !== "passkey") {');
+  assert.ok(recheck > save.indexOf("auth.getAccountSecrets(") && recheck < save.indexOf('import("../../holding/account-copy.js")'), "after the secrets wait, before any copy");
+  // The page's own lede never tells an email account to save to it.
+  assert.match(read("lib/attendee/keep/KeepPage.svelte"), /Save it to a WoCo account with a passkey to keep it\./);
+  assert.doesNotMatch(read("lib/attendee/keep/KeepPage.svelte"), /free WoCo account/);
+  assert.match(card, /const PASSKEY_ONLY =\s*"Your receipt is in your ticket email - keep that email\. WoCo accounts with a passkey can also keep receipts in the account\.";/);
+  // Every device copy goes at sign-out (device-store.ts): the device is never named as where it stays.
+  const passkeyOnlyWords = card.match(/const PASSKEY_ONLY =\s*"([^"]*)";/)?.[1];
+  assert.ok(passkeyOnlyWords);
+  assert.doesNotMatch(passkeyOnlyWords, /device/);
+  // Signed in with one already: no Save button, the same words instead.
+  assert.match(card, /const passkeyOnly = \$derived\(auth\.isConnected && auth\.kind !== "passkey"\);/);
+  assert.match(card, /\{#if checked && !savedHere && !passkeyOnly\}\s*<button class="btn btn--primary"/);
+  assert.match(card, /\{#if checked && !savedHere && passkeyOnly && !problem\}\s*<p class="status">\{PASSKEY_ONLY\}<\/p>/);
+  assert.doesNotMatch(card, /quantum|insecure|not secure|less secure/i, "the passkey is described by what it does");
+  // The sign-in it opens says so before the choice, not after.
+  const modal = read("lib/components/auth/LoginModal.svelte");
+  assert.match(modal, /\{:else if loginRequest\.context === "receipt"\}[\s\S]{0,200}<p class="context-sub">Sign in with a passkey, or create a free account with one\. Your private receipt is saved into it\.<\/p>/);
+  // The email button stays (passkey refusals point "below" to it) but is never promoted there,
+  // and the line under it says where an email account's receipt is.
+  assert.match(modal, /const receiptSignIn = \$derived\(loginRequest\.context === "receipt"\);/);
+  assert.match(modal, /<Web3AuthLogin oncomplete=\{handleComplete\}[^\n]*lastUsed=\{sheet === "email" && !receiptSignIn\}/);
+  assert.match(modal, /lastUsed=\{sheet === "email" && !receiptSignIn\}[^\n]*\/>\s*\{#if receiptSignIn\}\s*<p class="receipt-note">With email or social sign-in, your receipt stays in your ticket email\.<\/p>/);
+  // In an app's built-in browser no passkey can be made, so no email fallback is offered for a receipt.
+  assert.match(modal, /\{#if receiptSignIn\}\s*<p class="in-app-invite">Receipts are kept in accounts with a passkey, which this browser can't create\. Open the Keep my receipt link from your ticket email in your browser\.<\/p>\s*\{:else if !organiserSignIn\}\s*<div class="group-label"><span>Or try here anyway<\/span><\/div>/);
+  // No wallet door on the receipt sheet: a wallet account's keys come from a signature too.
+  assert.match(modal, /\{#if !organiserSignIn && !receiptSignIn\}\s*\{#if FEATURES\.walletLoginAllowed\}/);
+});
+
 test("KeepCard wording: the order's keys, never 'valid'; no 'never' claims", () => {
   const card = read("lib/attendee/keep/KeepCard.svelte");
   const markup = card.slice(card.indexOf("</script>"), card.indexOf("<style>"));
@@ -159,9 +198,19 @@ test("KeepCard: only messages written for people reach the screen (Fable 3b cond
   assert.match(read("lib/attendee/keep/KeepPage.svelte"), /A private record of your order, that only your link opens\./);
 });
 
-test("payment page: the receipt line for guests only, behind the flag, and no secret on the page", () => {
+test("payment page: the receipt line whenever no sealed secret went with the checkout, behind the flag, and no secret on the page", () => {
   const page = read("lib/attendee/events/EventPurchased.svelte");
-  assert.match(page, /\{#if FEATURES\.holdingReceiptsAllowed && !_stash\.linked\}\s*<li><span class="bullet"><\/span>Your private receipt is in your ticket email\.<\/li>/);
+  // A guest, an email/Google account (never sealed to) and a passkey account whose key was not to hand all get the
+  // emailed receipt (fulfilment's guest plan) - the line follows what was SENT, not who was signed in.
+  assert.match(page, /\{#if FEATURES\.holdingReceiptsAllowed && _stash\.receiptInEmail\}\s*<li><span class="bullet"><\/span>Your private receipt is in your ticket email\.<\/li>/);
+  // A stash from before the field: a guest's checkout only, as before.
+  assert.match(page, /receiptInEmail = typeof parsed\.receiptInEmail === "boolean" \? parsed\.receiptInEmail : !linked;/);
+  const claim = read("lib/attendee/events/ClaimButton.svelte");
+  const pay = claim.slice(claim.indexOf("async function handleStripeCheckout()"));
+  const known = pay.indexOf("const holding = await holdingPrep;");
+  const stash = pay.indexOf("sessionStorage.setItem(STRIPE_FORM_KEY");
+  assert.ok(known >= 0 && stash > known && stash < pay.indexOf("await createCheckoutSession({"), "written once the request is known, before the redirect");
+  assert.match(pay, /linked: linkAccount,\s*receiptInEmail: !holding,/);
   assert.match(page, /FEATURES\.holdingReceiptsAllowed && !_stash\.linked\}\s*<button class="btn-secondary" onclick=\{\(\) => void loginRequest\.request\(\)\}>Create your free WoCo profile<\/button>/);
   assert.doesNotMatch(page, /#\/keep|keep-capture|holding\/derive|holdingKeepFragment/);
 });

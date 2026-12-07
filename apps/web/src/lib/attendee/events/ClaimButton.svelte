@@ -470,17 +470,19 @@
         }
       }
 
+      const holding = await holdingPrep;
+
       // Persist email + quantity so the success card can render after the
       // Stripe redirect even before the webhook has confirmed the claim.
       // `linked` tells the return screen whether the ticket goes into the
-      // passport by itself, or from the email.
+      // passport by itself, or from the email; `receiptInEmail`, whether the
+      // receipt does (no sealed secret sent: fulfilment emails a Keep link).
       sessionStorage.setItem(STRIPE_FORM_KEY, JSON.stringify({
         claimerEmail: email,
         quantity,
         linked: linkAccount,
+        receiptInEmail: !holding,
       }));
-
-      const holding = await holdingPrep;
       const { url } = await createCheckoutSession({
         eventId,
         seriesId,

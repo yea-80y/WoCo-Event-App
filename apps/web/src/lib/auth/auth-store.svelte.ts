@@ -565,17 +565,14 @@ async function _writePublicRecord(u: NonNullable<typeof _unlocked>, feedSignerAd
 }
 
 /**
- * The account's CURRENT order public key, for a signed-in checkout to seal the order's
- * secret to (spec-receipt-note 5.1) - asking NOTHING, or null and the sale goes on as
- * before. The rule is `orderSealKeyFor` (tested there); this hands it the live state.
+ * A passkey account's CURRENT order public key, for a signed-in checkout to seal the order's
+ * secret to (spec-receipt-note 5.1) - asking NOTHING, or null and the sale goes on with the
+ * emailed receipt. The rule is `orderSealKeyFor` (tested there); this hands it the live state.
  */
 async function _orderSealKeyIfPresent(): Promise<Uint8Array | null> {
   const { orderSealKeyFor } = await import("../holding/order-seal-key.js");
   return orderSealKeyFor({
     account: () => ({ kind: _kind, parent: _parent, seedAddress: _getSeedAddress() }),
-    seedIfPresent: () => _seedIfPresent(),
-    // The same silent step the store takes itself: never a prompt.
-    bringSeed: () => _getContentFeedSigner({ silent: true }),
     unlocked: () => {
       _expireUnlockIfDue();
       return _unlocked;
@@ -926,8 +923,7 @@ async function _establishFeedSignerEagerly(): Promise<void> {
   if (_kind !== "web3auth") return;
   try {
     await _getContentFeedSigner({ silent: true });
-    // The seed is on the device: the account's receipts can be collected.
-    _collectReceiptsSoon();
+    // No receipt collection here: receipts are collected into passkey accounts only (holding/collect-live.ts).
   } catch (e) {
     console.warn("[auth] eager feed-signer establishment failed (non-fatal):", e);
   }
