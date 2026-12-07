@@ -13,13 +13,13 @@
     "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-sesv2": "^3.1181.0",
+    "@aws-sdk/client-sesv2": "^3.1184.0",
     "@ethersphere/bee-js": "^11.2.0",
     "@hono/node-server": "^2.1.11",
     "@resvg/resvg-js": "^2.6.2",
     "@woco/shared": "*",
-    "@x402/core": "^2.32.0",
-    "@x402/hono": "^2.32.0",
+    "@x402/core": "^2.33.0",
+    "@x402/hono": "^2.33.0",
     "@zerodev/ecdsa-validator": "^5.4.9",
     "@zerodev/permissions": "^5.6.5",
     "@zerodev/sdk": "^5.5.12",
