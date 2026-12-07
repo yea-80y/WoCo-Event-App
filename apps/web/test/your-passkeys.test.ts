@@ -144,9 +144,11 @@ test("adding: envelope first, then on the list with its record, then the passkey
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(b, /if \(_kind !== "passkey" \|\| _deviceRole\) throw new MainPasskeyRequiredError\(\);/);
   const envelope = b.indexOf("await writePortabilityEnvelope(");
+  // Under Safe (5b4b-2 PR 3b): the Safe envelope, at the same place.
+  const safeEnvelope = b.indexOf("await writeSafePortability(");
   const register = b.indexOf("await _addCoOwnerWithRecord(\n    added.address,");
   const recordWrite = b.indexOf("await writePasskeyRecord(");
-  assert.ok(envelope > 0 && register > envelope && recordWrite > register);
+  assert.ok(envelope > 0 && safeEnvelope > 0 && register > envelope && register > safeEnvelope && recordWrite > register);
   const grant = body(STORE, "async function _grantDevice(");
   assert.match(grant, /await registerDeviceGrant\(grant, grantSig\);\s*if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);/);
 });
@@ -154,8 +156,10 @@ test("adding: envelope first, then on the list with its record, then the passkey
 test("the provider never leaves the device: not in the grant, the envelope or the record", () => {
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.doesNotMatch(body(STORE, "async function _grantDevice("), /provider/);
-  const envelope = b.slice(b.indexOf("await writePortabilityEnvelope("), b.indexOf(");", b.indexOf("await writePortabilityEnvelope(")));
-  assert.doesNotMatch(envelope, /provider/);
+  for (const call of ["await writePortabilityEnvelope(", "await writeSafePortability("]) {
+    assert.ok(b.indexOf(call) > 0, call);
+    assert.doesNotMatch(b.slice(b.indexOf(call), b.indexOf(");", b.indexOf(call))), /provider/, call);
+  }
   const rec = b.slice(b.indexOf("await writePasskeyRecord("), b.indexOf(");", b.indexOf("await writePasskeyRecord(")));
   assert.doesNotMatch(rec, /provider/);
   assert.doesNotMatch(read("../src/lib/api/device-grants.ts"), /provider/i);

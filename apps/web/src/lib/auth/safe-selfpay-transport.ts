@@ -6,6 +6,10 @@
  *
  * DARK: nothing builds a live account env with it until the Phase 5 reset.
  *
+ * GATE before it is switched on (Fable 5b4b-2 consult Q6): device records re-synced after a self-paid owner change,
+ * for owners with no active record (base-safe-move-plan, self-pay list). Until then every owner change is sponsored and
+ * writes its record before its op, so no WoCo path leaves the record store behind the chain.
+ *
  * A bundler is untrusted. Before signing it only returns numbers, and those are bounded:
  * - the fee comes from the client's OWN chain read (`rpcUrl`): max fee = 2 x base fee + tip, the tip
  *   at most min(2 x the RPC's tip, the base fee); a bundler's quote may only RAISE the tip within

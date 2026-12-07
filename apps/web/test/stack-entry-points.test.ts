@@ -46,7 +46,8 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-2 names: +1 - holder signing by stack.
   // 5b4b-2 PR 3a: +6 - the add's flow, the link's sign-in, the approval's undelivered cleanup, the link's unfinished
   // mark, the retries after a passkey unlock, and "Try again".
-  "lib/auth/auth-store.svelte.ts": 29,
+  // 5b4b-2 PR 3b: +1 - the added passkey's envelope by stack.
+  "lib/auth/auth-store.svelte.ts": 30,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
@@ -78,9 +79,8 @@ test("C7: owner changes are the Kernel's until 5b4, one constant, refused with w
 });
 
 // 5b4b-1 took the two removal entries out on purpose (pinned below), 5b4b-2 PR 3a the link's two (pinned in
-// "5b4b-2 PR 3a" below); the rest are 5b4b-2 PR 3b's, 5b4b-3's and Phase 6's.
+// "5b4b-2 PR 3a" below), PR 3b the add on this device (pinned below); the rest are 5b4b-3's and Phase 6's.
 const OWNER_CHANGE_ENTRIES = [
-  "async function addPasskeyOnThisDevice(",
   "async function cancelPasskeyUpgrade(",
   "async function setupAccountRecovery(",
   "async function removeAccountBackups(",
@@ -135,6 +135,22 @@ test("5b4b-1: the own removal under Safe - stopped before the record = nothing c
   before(b, "if (message) _postAuthNotice(message);", "await logout({ force: true });", "the words survive the sign-out");
   assert.match(b, /if \(message\) throw new ShownError\(message\);\n\}$/);
   assert.match(body("async function _onSafeKeyRemoved("), /\{\n\s+if \(_ownRemovalInFlight\) \{\n\s+_removedDuringOwnRemoval = true;\n\s+return;\n\s+\}/);
+});
+
+// ── 5b4b-2 PR 3b: adding a passkey on this device under Safe ──
+
+test("5b4b-2 PR 3b: adding a passkey on this device runs under Safe - the new passkey's Safe envelope before it is an owner", () => {
+  const add = body("async function addPasskeyOnThisDevice(");
+  assert.doesNotMatch(add, /_refuseUntilOwnerChanges|OWNER_CHANGES/);
+  const at = add.indexOf('if (ACCOUNT_STACK === "safe") {');
+  assert.ok(at > 0, "the Safe envelope branch");
+  const safe = add.slice(at, add.indexOf("} else {", at));
+  // The NEW passkey's keys, naming this account and seed: never the signed-in passkey's (`_safeBackfillEnvelope`).
+  assert.match(safe, /await writeSafePortability\(\{ portability: added\.keys, account: parent, identitySeed: seed \}\);/);
+  assert.doesNotMatch(safe, /recovery-portability|writePortabilityEnvelope|kernel|_safeBackfillEnvelope|_passkeyKeys/);
+  // Both passkeys are here: written before the record and the op, so no owner is ever without one.
+  before(add, "await writeSafePortability(", "await _addCoOwnerWithRecord(", "the envelope before the key is an owner");
+  before(add, "await _freshMainPasskey();", "await createAddedPasskey(", "confirmed fresh before the new passkey is made");
 });
 
 test("C7: no Kernel is built under Safe, whoever asks - and nothing prefetches or prebuilds one", () => {

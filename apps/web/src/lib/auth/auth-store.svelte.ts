@@ -3150,11 +3150,14 @@ async function _signGrant(
  * the owner key (the tap and the passkey sheet were the consent); its record; the
  * local label. A failure before the grant leaves an unused passkey in the manager,
  * which its added handle refuses honestly at sign-in.
+ *
+ * Under Safe (5b4b-2 PR 3b) the same order, with the Safe envelope: both passkeys are on this device, so the new one's
+ * envelope is written before it is an owner and none is ever an owner without one (a link writes its own after the
+ * sign-in instead, `safe-link-settle.ts`). The record goes before the op (`safe-co-owner-flows.ts`).
  */
 async function addPasskeyOnThisDevice(
   onStep?: (step: "creating" | "saving" | "linking") => void,
 ): Promise<{ provider: PasskeyProviderId; grantee: string }> {
-  _refuseUntilOwnerChanges();
   if (_kind !== "passkey" || _deviceRole) throw new MainPasskeyRequiredError();
   if (!(await ensureAccountSetup({ identity: true }))) throw new Error(_seedLockedMessage());
   // Adding a passkey changes who controls the account: it always asks fresh (#746).
@@ -3182,9 +3185,15 @@ async function addPasskeyOnThisDevice(
   }
 
   onStep?.("saving");
-  const { writePortabilityEnvelope } = await import("./recovery-portability.js");
   try {
-    await writePortabilityEnvelope({ portability: added.keys, preservedKernelAddress: parent, identitySeed: seed });
+    if (ACCOUNT_STACK === "safe") {
+      // Believed only once the chain lists the key: one whose op never lands names nothing a sign-in accepts.
+      const { writeSafePortability } = await import("./safe-portability.js");
+      await writeSafePortability({ portability: added.keys, account: parent, identitySeed: seed });
+    } else {
+      const { writePortabilityEnvelope } = await import("./recovery-portability.js");
+      await writePortabilityEnvelope({ portability: added.keys, preservedKernelAddress: parent, identitySeed: seed });
+    }
   } catch (e) {
     console.warn("[auth] added passkey's envelope not written:", e);
     throw new Error(

@@ -61,7 +61,10 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
   assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*\(\) => _grantDevice\(ownerKey, parent, added\.address,[\s\S]*?ring \?\? undefined,/);
-  assert.ok(add.indexOf("const ring = await _ringForChange([await memberOf(parent, added)]);") < add.indexOf("await _addCoOwnerWithRecord("));
+  // The ring (prev = the fresh anchor it replaces, G12) is built before the op that carries it. The search string
+  // used to name a call that no longer exists, so this held whatever the order (5b4b-2 PR 3b).
+  const ringAt = add.indexOf("const ring = await _ringForChange([await memberOf(parent, {");
+  assert.ok(ringAt > 0 && ringAt < add.indexOf("await _addCoOwnerWithRecord("));
   // On the list first; a failed record takes it off again - never full control without a record.
   const both = body(FLOWS, "export async function addCoOwnerWithRecord<T>(");
   assert.ok(both.indexOf("const added = await addCoOwner(h, key, ring);") < both.indexOf("const result = await record();"));
