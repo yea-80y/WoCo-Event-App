@@ -390,7 +390,7 @@ test("store: a passkey sheet every time on the main; the new device never links 
   assert.match(body(STORE, "async function linkThisDevice("), /if \(isConnected\) throw new Error/);
 });
 
-test("new device: the answer's secrets are checked against the account's key ring BEFORE anything is kept, and only the checked chain is stored (issue 12-07)", () => {
+test("new device: the answer's secrets are checked against the account's key ring BEFORE anything is kept, and only the checked chain is stored", () => {
   const link = body(STORE, "async function linkThisDevice(");
   const check = link.indexOf("const chain = await _checkLinkAnswer(secret);");
   assert.ok(check > 0, "checked");

@@ -1,5 +1,5 @@
 /**
- * A link's answer is kept only when the account's key ring names its secrets (issue 12-07: the pairing mailbox
+ * A link's answer is kept only when the account's key ring names its secrets (the pairing mailbox
  * takes the first answer from anyone holding the code). Fable 5b4b-2 design consult, Q1 rule 5.
  */
 import test from "node:test";

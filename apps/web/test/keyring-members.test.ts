@@ -74,7 +74,7 @@ test("a later add keeps the generation and its secret, and drops a member no lon
   await assert.rejects(ringWithMembers({ parent: PARENT, seed: SEED, chain: null, current: { ref: chain.ringRef, ring: g1 }, onChain: [A.address], add: [] }), /not the account's current/);
 });
 
-test("a generation's keys never change: a secret that does not give the current ring's keys builds no ring (issue 12-07)", async () => {
+test("a generation's keys never change: a secret that does not give the current ring's keys builds no ring", async () => {
   const S1 = hex(newAccountSecret());
   const { buildKeyRing, NO_RING } = await import("@woco/shared/keyring/ring");
   const g1 = await buildKeyRing({
