@@ -86,6 +86,7 @@ import { HolderKeyLockedError } from "./holder-key-locked.js";
 import { allSecretsOf, clearChainWindow, clearLockedChain, currentSecretOf, storeLockedChain, type AccountChain } from "./account-chain.js";
 import type { AccountKeysHost, KeyRingNotice, KeysVerdict } from "../keyring/account-keys.js";
 import { linkedEnvelopePendingKey } from "./make-main-key.js";
+import { linkMark } from "./link-mark.js";
 import { wayInOf } from "./sign-in-hint.js";
 import { requestChallenge, sha256Hex } from "./request-challenge.js";
 import { apiBase } from "../api/http.js";
@@ -4019,36 +4020,20 @@ function _safeBackfillEnvelope(): Promise<"done" | "refused" | "later"> {
 // A link under Safe whose envelope is not written yet: marked per passkey with the ACCOUNT it joined (Q2 rule 3).
 let _linkUnfinished = $state(false);
 
-function _linkEnvelopeMarked(seedAddr: string, account: string): boolean {
-  try {
-    return globalThis.localStorage?.getItem(linkedEnvelopePendingKey(seedAddr)) === account.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
 function _markLinkEnvelope(seedAddr: string, account: string): void {
-  try {
-    globalThis.localStorage?.setItem(linkedEnvelopePendingKey(seedAddr), account.toLowerCase());
-  } catch {
-    /* without storage the next session mint's back-fill is the retry */
-  }
+  linkMark.set(globalThis.localStorage, seedAddr, account);
   _refreshLinkUnfinished();
 }
 
 function _clearLinkEnvelopeMark(seedAddr: string): void {
-  try {
-    globalThis.localStorage?.removeItem(linkedEnvelopePendingKey(seedAddr));
-  } catch {
-    /* nothing to clear */
-  }
+  linkMark.clear(globalThis.localStorage, seedAddr);
   _refreshLinkUnfinished();
 }
 
 /** The mark for the signed-in passkey and account only: one naming another account is ignored. */
 function _refreshLinkUnfinished(): void {
   _linkUnfinished =
-    ACCOUNT_STACK === "safe" && _kind === "passkey" && !!_seedAddress && !!_parent && _linkEnvelopeMarked(_seedAddress, _parent);
+    ACCOUNT_STACK === "safe" && _kind === "passkey" && !!_seedAddress && !!_parent && linkMark.is(globalThis.localStorage, _seedAddress, _parent);
 }
 
 /** After a passkey ceremony under Safe, with a session: a marked link is finished, kept removals retried (2b). */

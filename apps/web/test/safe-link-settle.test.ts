@@ -81,3 +81,29 @@ test("Q2: throws from the io are a failed try, never a thrown link - the device 
   assert.ok(log.includes("mark"));
   assert.ok(log.includes("label"), "the label is still kept after a failed record");
 });
+
+test("Q2 rules 3-4: the mark names the account; one naming another account, or the Kernel's \"1\", is no mark", async () => {
+  const { linkMark } = await import("../src/lib/auth/link-mark.js");
+  const { linkedEnvelopePendingKey } = await import("../src/lib/auth/make-main-key.js");
+  const m = new Map<string, string>();
+  const store = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+  const SEED_ADDR = "0x" + "9a".repeat(20);
+  const A = "0x" + "ab".repeat(20);
+  const B = "0x" + "34".repeat(20);
+  assert.equal(linkMark.is(store, SEED_ADDR, A), false);
+  linkMark.set(store, SEED_ADDR, A.toUpperCase().replace("0X", "0x"));
+  assert.equal(linkMark.is(store, SEED_ADDR, A), true);
+  assert.equal(linkMark.is(store, SEED_ADDR, B), false, "another account's mark is ignored");
+  assert.equal(linkMark.is(store, "0x" + "9b".repeat(20), A), false, "another passkey's mark is ignored");
+  m.set(linkedEnvelopePendingKey(SEED_ADDR), "1");
+  assert.equal(linkMark.is(store, SEED_ADDR, A), false, "the Kernel's mark names no account");
+  linkMark.set(store, SEED_ADDR, A);
+  linkMark.clear(store, SEED_ADDR);
+  assert.equal(linkMark.is(store, SEED_ADDR, A), false);
+  // No storage, or storage that throws: no mark, never a throw.
+  const broken = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, removeItem: () => { throw new Error("denied"); } };
+  assert.equal(linkMark.is(broken, SEED_ADDR, A), false);
+  linkMark.set(broken, SEED_ADDR, A);
+  linkMark.clear(broken, SEED_ADDR);
+  assert.equal(linkMark.is(undefined, SEED_ADDR, A), false);
+});
