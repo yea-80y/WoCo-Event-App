@@ -45,12 +45,15 @@ import {
   signInStanding,
   SafeBackgroundCheck,
   SafeSignInRefusedError,
+  SAFE_SIGNIN_READ_BUDGET_MS,
   SAFE_SIGNIN_READ_PER_ENDPOINT_MS,
   SAFE_SIGNIN_REFUSALS,
+  type SafeKeyStanding,
   type SafeSignInRefusal,
   type SafeSignInSource,
   type SafeStandingReader,
 } from "./safe-signin.js";
+import type { AccountChain } from "./account-chain.js";
 import { PasskeyRecordMismatchError, PasskeyRecordUnreadableError, type PendingPasskeyRecord } from "./passkey-record.js";
 import { PasskeyFromAnotherDeviceError, PasskeyIsBackupError, type PasskeyLogin } from "./passkey-account.js";
 import { HolderKeyLockedError, HolderSigningDeclinedError } from "./holder-key-locked.js";
@@ -198,35 +201,112 @@ export async function runSafePasskeySignIn(h: SafeStoreHost, login: PasskeyLogin
   return { account: verdict.account, source: verdict.source, identitySeed, checkSoon: verdict.checkSoon };
 }
 
+/** A link's one budget (Fable 5b4b-2 Q1 rule 3): a failed link has lost its secret, so "try again" is a new code. */
+export const SAFE_LINK_BUDGET_MS = 30_000;
+export const SAFE_LINK_POLL_MS = 1_000;
+
+/** What a link sign-in borrows beyond the host: the secrets check, the chain's store, a clock. */
+export interface SafeLinkSignInIo {
+  /**
+   * The answer's secrets against the ring `state` anchors (and, while that is not the ring the answer names, later
+   * reads at or above `state.block`), within `budgetMs`. Throws the refusal (`LinkAnswerRefusedError`).
+   */
+  checkSecrets(state: SafeAccountState, budgetMs: number): Promise<AccountChain>;
+  storeLockedChain(seedAddr: string, account: string, chain: AccountChain, seedKek: Uint8Array): Promise<void>;
+  /** The refusal for a budget spent with no answer: "couldn't check", never a removal. */
+  unchecked(): Error;
+  nowMs?(): number;
+  sleep?(ms: number): Promise<void>;
+}
+
 /**
- * A passkey carried to `account` by a flow that hands it the seed directly (5b4's link: the new device
- * has no envelope yet). The account is a candidate until the chain lists the key, as an envelope's.
+ * A passkey carried to `account` by a link's answer (the new device has no envelope yet), under Safe.
+ *
+ * The account is believed because the chain lists this key on it at or above `listedAt`, the block the approver's
+ * add was known at (Q1) - not because of the answer, which anyone holding the code could have written. The secrets
+ * are believed because they match the ring that same read anchors (`io.checkSecrets`, Q1 rule 5). No device record
+ * is checked (Q3): none for this credential can exist yet - the link writes it after this sign-in, and the sign-in's
+ * success clears the pairing credential, so a second attempt with this key never follows a written record.
+ *
+ * Reads go at `minBlock = listedAt` for one budget, a second apart: unread or below it is tried again, never an
+ * answer. Listed = checked, then committed. Not listed at or above it = confirmed one block higher, then refused.
+ * `listedAt` is a wait floor for these reads only: the device floor rises from the listing read's own block, never
+ * from `listedAt` (an answer's number would otherwise lock every later read of the account out). Nothing is stored
+ * before the secrets pass.
  */
-export async function runSafeCarriedSignIn(
+export async function runSafeLinkSignIn(
   h: SafeStoreHost,
   login: PasskeyLogin,
-  carried: { account: string; identitySeed: string },
+  carried: { account: string; identitySeed: string; listedAt: number },
+  io: SafeLinkSignInIo,
 ): Promise<SafePasskeyCommit> {
   const seedAddr = lower(login.address);
   const account = lower(carried.account);
-  let listedAt: number;
+  const nowMs = io.nowMs ?? Date.now;
+  const sleep = io.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const deadline = nowMs() + SAFE_LINK_BUDGET_MS;
+  const left = () => deadline - nowMs();
+  let listing: SafeAccountState;
+  let chain: AccountChain;
   try {
     if (!ADDRESS_RE.test(account)) throw new Error("safe sign-in: not an account address");
-    const { standing, state } = await signInStanding(h.readState, account, seedAddr);
-    const d = safeStandingDecision("envelope", "passkey", standing);
-    if (!d.commit) throw await safeRefusalError(h, d.refusal, { key: seedAddr, account });
-    // An envelope-named account commits only on "owner", which always comes with its read.
-    if (!state) throw new Error("safe sign-in: an owner answer without its read");
-    listedAt = state.block;
+    if (!Number.isSafeInteger(carried.listedAt) || carried.listedAt <= 0) throw new Error("safe sign-in: listedAt is not a block");
+    listing = await listedFrom(h, account, seedAddr, carried.listedAt, left, sleep, io);
+    if (left() <= 0) throw io.unchecked();
+    chain = await io.checkSecrets(listing, left());
     await h.switchTo(account);
   } catch (e) {
     await putBack(h, login);
     throw e;
   }
-  h.raiseFloor(account, listedAt);
+  h.raiseFloor(account, listing.block);
   await h.storeLockedSeed(seedAddr, account, carried.identitySeed, login.keys.seedKek);
+  await io.storeLockedChain(seedAddr, account, chain, login.keys.seedKek);
   await putSafeBinding(h, seedAddr, account);
   return { account, source: "envelope", identitySeed: carried.identitySeed, checkSoon: false };
+}
+
+/** The first read at or above `floor` that lists `key`; a confirmed "not listed", or a shape refusal, refuses. */
+async function listedFrom(
+  h: SafeStoreHost,
+  account: string,
+  key: string,
+  floor: number,
+  left: () => number,
+  sleep: (ms: number) => Promise<void>,
+  io: SafeLinkSignInIo,
+): Promise<SafeAccountState> {
+  const read = (minBlock: number) => readSafeStanding(h.readState, account, key, { minBlock, budgetMs: Math.max(1, Math.min(left(), SAFE_SIGNIN_READ_BUDGET_MS)) });
+  for (;;) {
+    if (left() <= 0) throw io.unchecked();
+    const r = await read(floor);
+    if (r.standing === "owner" && r.state) return r.state;
+    if (r.state && notListed(r.standing)) {
+      // Confirmed one block higher, as any sign-in's "not an owner" (`signInStanding`); unread there is asked again.
+      for (;;) {
+        if (left() <= 0) throw io.unchecked();
+        const again = await read(r.state.block + 1);
+        if (again.standing === "owner" && again.state) return again.state;
+        if (again.state && notListed(again.standing)) {
+          const d = safeStandingDecision("envelope", "passkey", again.standing);
+          throw await safeRefusalError(h, d.commit ? "removed-or-unfinished" : d.refusal, { key, account });
+        }
+        if (again.standing !== "unread") break;
+        await sleep(SAFE_LINK_POLL_MS);
+      }
+      continue;
+    }
+    if (r.standing !== "unread") {
+      const d = safeStandingDecision("envelope", "passkey", r.standing);
+      if (!d.commit) throw await safeRefusalError(h, d.refusal, { key, account });
+    }
+    await sleep(SAFE_LINK_POLL_MS);
+  }
+}
+
+/** Standings where the read answered and the key is not on the account's list. */
+function notListed(s: SafeKeyStanding): boolean {
+  return s === "not-owner" || s === "counterfactual" || s === "undeployed-foreign";
 }
 
 // ── Email sign-in ───────────────────────────────────────────────────────────
