@@ -234,6 +234,16 @@ test("a revoke bound to the record it was planned against (Fable 5b4b-2 consult 
   assert.equal(grants.lookupDeviceGrant(PARENT, device.address)?.active, false);
 });
 
+test("a revoke planned against 'none' meets a removed record: that is none too - answered as an unbound revoke, nothing changed (Fable 2b sign-off S1)", async () => {
+  const device = await addDevice();
+  assert.equal((await grants.submitDeviceGrantRevoke(PARENT, await signRevoke(owner, device.address), isOwner)).ok, true);
+  const before = grants.lookupDeviceGrant(PARENT, device.address);
+  const r = await grants.submitDeviceGrantRevoke(PARENT, { ...(await signRevoke(owner, device.address)), grantNonce: null }, isOwner);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.ok && r.changed, false);
+  assert.deepEqual(grants.lookupDeviceGrant(PARENT, device.address), before);
+});
+
 test("a bound revoke: no record = not-found as before; a malformed binding refused; no binding = as before", async () => {
   const nobody = Wallet.createRandom();
   assert.deepEqual(

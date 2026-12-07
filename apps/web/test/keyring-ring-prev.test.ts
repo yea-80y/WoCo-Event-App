@@ -7,7 +7,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Wallet, keccak256 } from "ethers";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -97,11 +98,24 @@ test("the rotation: the ring it stores and the flip's compare-and-swap name the 
   assert.match(read("../src/lib/keyring/rotate-live.ts"), /storeRing: async \(\{ gen, secret, prevRing, members \}\) => \{[\s\S]*?prev: prevRing \? `0x\$\{prevRing\}` : NO_RING,/);
 });
 
-test("no other ring writer in the app: a new one must come with its own case here", () => {
-  const writers: string[] = [];
-  for (const rel of ["../src/lib/keyring/members.ts", "../src/lib/keyring/rotate-live.ts", "../src/lib/keyring/account-keys.ts", "../src/lib/auth/auth-store.svelte.ts"]) {
-    const src = read(rel);
-    for (const m of src.matchAll(/await buildKeyRing\(/g)) writers.push(`${rel}@${m.index}`);
+test("no other ring writer in the app: every call that builds or stores a ring, across apps/web/src - a new one must come with its own case here", () => {
+  const src = fileURLToPath(new URL("../src", import.meta.url));
+  const walk = (dir: string): string[] =>
+    readdirSync(dir).flatMap((name) => {
+      const p = join(dir, name);
+      return statSync(p).isDirectory() ? walk(p) : /\.(ts|svelte)$/.test(name) ? [p] : [];
+    });
+  const calls: string[] = [];
+  for (const file of walk(src)) {
+    for (const line of readFileSync(file, "utf8").split("\n")) {
+      if (/^\s*(\*|\/\/)/.test(line) || /function (buildKeyRing|storeKeyRing)\(/.test(line)) continue;
+      for (const m of line.matchAll(/\b(buildKeyRing|storeKeyRing)\(/g)) calls.push(`${relative(src, file)}:${m[1]}`);
+    }
   }
-  assert.equal(writers.length, 2, JSON.stringify(writers));
+  assert.deepEqual(calls.sort(), [
+    "lib/keyring/account-keys.ts:storeKeyRing", // ringForChange stores ringWithMembers' ring
+    "lib/keyring/members.ts:buildKeyRing", // ringWithMembers
+    "lib/keyring/rotate-live.ts:buildKeyRing", // the rotation's storeRing
+    "lib/keyring/rotate-live.ts:storeKeyRing",
+  ]);
 });

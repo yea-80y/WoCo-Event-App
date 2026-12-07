@@ -293,8 +293,12 @@ export async function submitDeviceGrantRevoke(
 
   // After the await, as for grants.
   const record = state.accounts[revoke.parent]?.grants[revoke.grantee];
-  if (bound && record && record.grant.nonce !== (body.grantNonce as string | null)?.toLowerCase()) {
-    return { ok: false, refusal: "record-changed" };
+  if (bound && record) {
+    // "None" as the remover read it: no record, or a removed one (the client lists only active grants).
+    const planned = (body.grantNonce as string | null)?.toLowerCase() ?? null;
+    if (planned === null ? record.revokedAt === undefined : record.grant.nonce !== planned) {
+      return { ok: false, refusal: "record-changed" };
+    }
   }
   if (!record) return { ok: false, refusal: "not-found" };
   if (record.revokedAt !== undefined) return { ok: true, record, changed: false };

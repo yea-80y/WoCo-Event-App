@@ -90,7 +90,12 @@ export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed";
 /** What the wait reads: the account's ring and owners at a head and that head's block, and a stored ring's record. */
 export interface SafeFlipHoldIo {
   /** `floor` as the env's: an RPC whose head is below it is passed over for the next. */
-  read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number; owners: readonly string[] }>;
+  read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number }>;
+  /**
+   * "held" at the safe read of `block`: every later read of the account on this device is then at or above it (the
+   * device floor), so a lagging RPC cannot show the removed passkeys still on (Fable 5b4b-2 sign-off R1). Never throws.
+   */
+  heldAt?(block: number): Promise<void> | void;
   /** A stored ring's generation and the ring it replaced (null: none before it). */
   ring(ref: string): Promise<{ gen: number; prev: string | null }>;
   now(): number;
@@ -107,7 +112,8 @@ function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: stri
 /**
  * Does Base's `safe` head hold the removal's flip (audit 1290 I-7; Fable 5b4b-1 sign-off Q7)? A block above it can
  * still be reorged away, and this device cannot step back a generation once it adopts the new keys - so the flip
- * counts only from here. The RING alone decides (it moves only in that op; the account key is the unlock check's):
+ * counts only from here. The RING alone decides (an honest client moves it only in that op; the account key is the
+ * unlock check's):
  * - "held": the new ring at the safe head - or, past the flip's block, a ring built on it (another passkey moved on
  *   from ours; this device only ever goes forward from there). Whether a going passkey is on the account again is
  *   not this question (Fable 5b4b-2 consult Q4): added back after the flip, or an owner still that anchored our
@@ -122,9 +128,17 @@ function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: stri
  */
 export async function safeFlipHeld(
   io: SafeFlipHoldIo,
-  flip: { prev: string | null; next: string; gen: number; block: number | null; going: readonly string[] },
+  flip: { prev: string | null; next: string; gen: number; block: number | null },
 ): Promise<SafeFlipVerdict> {
   const end = io.now() + SAFE_FLIP_HOLD_WAIT_MS;
+  const held = async (block: number): Promise<"held"> => {
+    try {
+      await io.heldAt?.(block);
+    } catch {
+      /* the floor is a guard for the reads after: never the verdict */
+    }
+    return "held";
+  };
   let target = flip.block && flip.block > 0 ? flip.block : null;
   let warned = false;
   for (let first = true; ; first = false) {
@@ -138,9 +152,9 @@ export async function safeFlipHeld(
         if (await builtOnFlip(io, head.ring, flip)) target = head.block;
       }
       const safe = await io.read("safe", target ?? 0);
-      if (sameRing(safe.ring, flip.next)) return "held";
+      if (sameRing(safe.ring, flip.next)) return held(safe.block);
       if (target === null || safe.block < target) continue;
-      if (await builtOnFlip(io, safe.ring, flip)) return "held";
+      if (await builtOnFlip(io, safe.ring, flip)) return held(safe.block);
       const head = await io.read("latest", target);
       if (head.block < target) continue;
       if (!(await builtOnFlip(io, head.ring, flip))) return "reorged";
@@ -167,7 +181,15 @@ export function safeFlipHoldIo(
       const account = h.account();
       if (!account) throw new Error(h.lockedMessage());
       const s = await (await h.env()).readState(account.toLowerCase(), floor, tag);
-      return { ring: s.ring, block: s.block, owners: s.owners.map((o) => o.toLowerCase()) };
+      return { ring: s.ring, block: s.block };
+    },
+    heldAt: async (block) => {
+      try {
+        const account = h.account();
+        if (account) (await h.env()).marks.raiseFloor(account.toLowerCase(), block);
+      } catch (e) {
+        console.warn("[keyring] the removal's confirmed block could not be kept as this device's floor:", e);
+      }
     },
     ring: async (ref) => {
       const r = await fetchRing(ref);

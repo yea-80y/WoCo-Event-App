@@ -253,11 +253,11 @@ test("the rotation's Safe steps at runtime: the outgoing key is the generation l
 
   // 5b4b-1b: the wait is built here, beside the flip, and reads the account at Base's safe head through the same env.
   tags.length = 0;
-  assert.equal(await steps.confirmFlip!({ prev: ref(1), next: ref(2), gen: 2, block: r.block!, going: [A2] }), "held");
+  assert.equal(await steps.confirmFlip!({ prev: ref(1), next: ref(2), gen: 2, block: r.block! }), "held");
   assert.deepEqual(tags, ["safe"], "one read, at the safe head");
   // (this in-memory chain answers every tag alike: the old ring past the block, at both heads, is a reorg)
   c.sim.ring = ref(1);
-  assert.equal(await steps.confirmFlip!({ prev: ref(1), next: ref(2), gen: 2, block: r.block!, going: [A2] }), "reorged");
+  assert.equal(await steps.confirmFlip!({ prev: ref(1), next: ref(2), gen: 2, block: r.block! }), "reorged");
 
   // No ledger pinned: refused before any step exists.
   const bare = deployed([A1, A2], { ring: ref(1) });
@@ -267,12 +267,14 @@ test("the rotation's Safe steps at runtime: the outgoing key is the generation l
 
 // ── 5b4b-1b: the flip counts only once Base's `safe` head holds it (audit 1290 I-7, Fable 5b4b-1 sign-off Q7) ──
 
-type Head = { ring: string | null; block: number; owners: string[] };
+type Head = { ring: string | null; block: number };
 /** Base over time: `at(t)` gives each head at `t` ms (an Error = that read fails). Sleeping moves the clock. */
 function holdIo(at: (t: number) => { safe: Head | Error; latest: Head | Error }, rings: Record<string, { gen: number; prev: string | null }> = {}) {
   let t = 0;
   const reads: string[] = [];
+  const held: number[] = [];
   const io: SafeFlipHoldIo = {
+    heldAt: (block) => void held.push(block),
     read: async (tag, floor) => {
       reads.push(`${tag}@${floor}`);
       const h = at(t)[tag];
@@ -289,14 +291,13 @@ function holdIo(at: (t: number) => { safe: Head | Error; latest: Head | Error },
       t += ms;
     },
   };
-  return { io, reads, elapsed: () => t };
+  return { io, reads, held, elapsed: () => t };
 }
 const PREV = ref(1);
 const NEXT = ref(2);
-const GOING = A2.toLowerCase();
-const FLIP = { prev: PREV, next: NEXT, gen: 2, block: 1_000, going: [GOING] };
-/** A head; the going passkey is off the account unless `owners` says otherwise (the flip takes it off with the ring). */
-const head = (ring: string | null, block: number, owners: string[] = [A1.toLowerCase()]): Head => ({ ring, block, owners });
+const FLIP = { prev: PREV, next: NEXT, gen: 2, block: 1_000 };
+/** A head: its ring and block (the owner list is not this question - Fable 5b4b-2 consult Q4). */
+const head = (ring: string | null, block: number): Head => ({ ring, block });
 
 test("5b4b-1b: held as soon as the safe head shows the new ring - one read, at the flip's block as its floor", async () => {
   const b = holdIo(() => ({ safe: head(NEXT, 1_000), latest: new Error("not asked") }));
@@ -385,29 +386,49 @@ test("5b4b-1b: another ring at the safe head past the block - held only when it 
   assert.equal(await safeFlipHeld(loop.io, FLIP), "unconfirmed");
 });
 
-test("5b4b-2: the RING alone decides 'held' - a going passkey on the account there does not stop it (Fable 5b4b-2 consult Q4)", async () => {
-  // Added back after the flip, or an owner still that anchored our ring: the same answer either way - the removal
-  // finishes for the passkeys that are off, and the later steps read the list themselves.
+test("5b4b-2: 'held' is the ring's alone, and keeps the safe read's block as the device floor - on both paths, only then (R1)", async () => {
+  // The owner list is not read here at all (Fable 5b4b-2 consult Q4): a passkey added back, or an owner still that
+  // anchored our ring, gets the same answer, and the later steps read the list themselves - at or above this floor.
   const CLAIMS = ref(4);
   const rings = { [CLAIMS]: { gen: 3, prev: NEXT } };
-  const still = [A1.toLowerCase(), GOING];
-  for (const r of [NEXT, CLAIMS]) {
-    const b = holdIo(() => ({ safe: head(r, 1_100, still), latest: head(r, 1_200, still) }), rings);
-    assert.equal(await safeFlipHeld(b.io, FLIP), "held", `ring ${Number.parseInt(r, 16)}`);
-    assert.equal(b.elapsed(), 0, "at the first look");
-    assert.ok(!b.reads.some((x) => x.startsWith("latest")), "the head is not asked");
-  }
-  // Our own ring settles it below the flip's block too (it is there); a ring built on ours only past the block.
-  const early = holdIo(() => ({ safe: head(NEXT, 900, still), latest: new Error("not asked") }));
+  const ours = holdIo(() => ({ safe: head(NEXT, 1_100), latest: head(NEXT, 1_200) }), rings);
+  assert.equal(await safeFlipHeld(ours.io, FLIP), "held");
+  assert.deepEqual(ours.held, [1_100], "our ring at the safe head");
+  assert.ok(!ours.reads.some((x) => x.startsWith("latest")), "the head is not asked");
+  const built = holdIo(() => ({ safe: head(CLAIMS, 1_100), latest: head(CLAIMS, 1_200) }), rings);
+  assert.equal(await safeFlipHeld(built.io, FLIP), "held");
+  assert.deepEqual(built.held, [1_100], "a ring built on ours, past the block");
+  // Our own ring settles it below the flip's block too (it is there) - the floor is the block it was read at.
+  const early = holdIo(() => ({ safe: head(NEXT, 900), latest: new Error("not asked") }));
   assert.equal(await safeFlipHeld(early.io, FLIP), "held");
-  const builtEarly = holdIo(() => ({ safe: head(CLAIMS, 900, still), latest: head(CLAIMS, 1_200, still) }), rings);
-  assert.notEqual(await safeFlipHeld(builtEarly.io, FLIP), "held", "below the block, a ring built on ours is no answer yet");
-  // Off the account at the safe head: held, as before.
-  const off = holdIo(() => ({ safe: head(NEXT, 900), latest: head(NEXT, 1_200) }));
-  assert.equal(await safeFlipHeld(off.io, FLIP), "held");
-  // A ring not ours with the passkey listed: still the dropped-flip verdicts, never "held".
-  const other = holdIo(() => ({ safe: head(ref(7), 1_100, still), latest: head(ref(7), 1_200, still) }), { [ref(7)]: { gen: 1, prev: PREV } });
+  assert.deepEqual(early.held, [900]);
+  // Never on another verdict.
+  const builtEarly = holdIo(() => ({ safe: head(CLAIMS, 900), latest: head(CLAIMS, 1_200) }), rings);
+  assert.equal(await safeFlipHeld(builtEarly.io, FLIP), "unconfirmed", "below the block, a ring built on ours is no answer yet");
+  assert.deepEqual(builtEarly.held, []);
+  const other = holdIo(() => ({ safe: head(ref(7), 1_100), latest: head(ref(7), 1_200) }), { [ref(7)]: { gen: 1, prev: PREV } });
   assert.equal(await safeFlipHeld(other.io, FLIP), "reorged");
+  assert.deepEqual(other.held, []);
+  // A floor that cannot be kept never changes the verdict.
+  const failing = holdIo(() => ({ safe: head(NEXT, 1_100), latest: head(NEXT, 1_200) }));
+  failing.io.heldAt = () => {
+    throw new Error("storage refused");
+  };
+  assert.equal(await safeFlipHeld(failing.io, FLIP), "held");
+});
+
+test("5b4b-2: the live hold raises the device floor, so every later read of the account is at or above the confirmed flip (R1)", async () => {
+  const c = deployed([A1, A2]);
+  const env = c.env();
+  const h = host(c, env);
+  const io = safeFlipHoldIo(h, async () => ({ gen: 0, prev: NO_RING }));
+  await io.heldAt!(c.sim.block + 50);
+  await assert.rejects(safeListedAt(h, 0), "a read below the raised floor is no answer");
+  // Never throws, with no account or a store that refuses.
+  await safeFlipHoldIo({ ...h, account: () => null }, async () => ({ gen: 0, prev: NO_RING })).heldAt!(5);
+  const refusing = c.env();
+  refusing.marks = { ...refusing.marks, raiseFloor: () => { throw new Error("storage refused"); } };
+  await safeFlipHoldIo(host(c, refusing), async () => ({ gen: 0, prev: NO_RING })).heldAt!(5);
 });
 
 test("5b4b-1b: a head read below the flip's block (an RPC behind, the env's best answer) is unread - never 'reorged' from it", async () => {
@@ -481,7 +502,7 @@ test("5b4b-1b: the live reads go straight to the env with the tag and floor - a 
   const fetched: string[] = [];
   const stored: Record<string, { gen: number; prev: string }> = { [ref(5)]: { gen: 7, prev: `0x${ref(4)}` }, [ref(4)]: { gen: 1, prev: NO_RING } };
   const io = safeFlipHoldIo(host(c, env), async (r) => (fetched.push(r), stored[r]!));
-  assert.deepEqual(await io.read("safe", 1_000), { ring: ref(2), block: c.sim.block, owners: [A1.toLowerCase()] });
+  assert.deepEqual(await io.read("safe", 1_000), { ring: ref(2), block: c.sim.block });
   assert.deepEqual(asked, [[c.account, 1_000, "safe"]]);
   // The stored ring's prev is an anchor value: as a reference, and "no ring" as none.
   assert.deepEqual(await io.ring(ref(5)), { gen: 7, prev: ref(4) });

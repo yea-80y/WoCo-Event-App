@@ -823,7 +823,7 @@ export async function safeRotation(
 export async function activeGrantNonces(parent: string, going: readonly string[]): Promise<Record<string, string | null> | "error"> {
   const { listDeviceGrants } = await import("../api/device-grants.js");
   const res = await listDeviceGrants().catch(() => null);
-  if (!res?.ok || !res.data) return "error";
+  if (!res?.ok || !Array.isArray(res.data?.grants)) return "error";
   return grantNoncesFrom(res.data.grants, parent, going);
 }
 

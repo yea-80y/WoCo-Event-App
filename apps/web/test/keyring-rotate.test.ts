@@ -550,7 +550,7 @@ test("5b4b-1b: the flip is saved 'copying' with its block, THEN waited for; only
   assert.ok(flip >= 0);
   assert.deepEqual(h.calls.slice(flip + 1, flip + 5), ["save:copying+ring@4321", "hold:4321", "save:flipped+ring@4321", `adopt:gen1:${S1}`]);
   assert.ok(at("hold:4321") < at(`adopt:gen1:${S1}`) && at("hold:4321") < at("after:server"), "nothing adopted or told before the safe head");
-  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
+  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321 }]);
   // A reload inside the wait finds this on disk: still copying, the new ring named, the block kept.
   assert.equal(seenPending[0]?.phase, "copying");
   assert.equal(seenPending[0]?.flipBlock, 4_321);
@@ -588,7 +588,7 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
   next.h.setPending(h.pending);
   next.h.setAnchor(NEXT_RING);
   await rotateOnRemoval(next.h.steps, [], { resume: true });
-  assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
+  assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321 }]);
   const at = (c: string) => {
     const i = next.h.calls.indexOf(c);
     assert.ok(i >= 0, `${c} happened: ${JSON.stringify(next.h.calls)}`);
@@ -675,7 +675,7 @@ test("5b4b-1b: a landed flip found at the next open is waited for too - the stor
   h.setPending(lost);
   h.setAnchor(NEXT_RING);
   await rotateOnRemoval(h.steps, [], { resume: true });
-  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: null, going: [R.address.toLowerCase()] }], "the tab closed before the receipt: no block");
+  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: null }], "the tab closed before the receipt: no block");
   assert.equal(progress[0], "onchain", "the sheet shows the wait on a resume too");
 
   const r = safeHarness(["reorged"], 0);
