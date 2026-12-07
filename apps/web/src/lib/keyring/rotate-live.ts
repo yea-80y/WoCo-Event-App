@@ -327,7 +327,10 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       const old = leavingNow().signer.address;
       for (const entry of await ownSites()) {
         const site = await ownSiteConfig(entry.siteId, old);
-        if (!site) continue;
+        if (!site) {
+          console.warn(`[keyring] website ${entry.siteId}: none saved under the keys being left - not moved`);
+          continue;
+        }
         await writeContentFeed({
           signerPrivKey: keys.feedSigner.privKey,
           topic: siteConfigTopic(entry.siteId),
@@ -443,9 +446,11 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         progress(0, sites.length);
         for (const entry of sites) {
           // Our own copy under the new signer - nobody else can have written it. None: the copy before the flip
-          // found none of ours under the old keys, so there is nothing of this account's to move.
+          // found none of ours under the old keys, or the site was saved there after the copy - and after the flip
+          // the removed passkey can write under those keys, so it is not copied now either.
           const site = await ownSiteConfig(entry.siteId, keys.feedSigner.address);
           if (!site) {
+            console.warn(`[keyring] website ${entry.siteId}: not copied before the flip - not moved`);
             progress(++done, sites.length);
             continue;
           }
@@ -505,8 +510,11 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         // None, or on record but not found: nothing to re-seal, and a lost list must not block the removal.
         if (!resp?.sealedList) return;
         const ctx = listSealContext(parent);
-        const from = h.leaving(run.gen).secrets;
-        const { secretKeys } = await orderKeysOf({ current: from.at(-1)!, all: from });
+        // The old generations' keys and the new one's: a list sealed since the flip (a buyer added in the background,
+        // or this step's own upload before a run stopped) is sealed to the new key, and must not stop the step for
+        // good (Fable sign-off 12-07 R1).
+        const from = [...h.leaving(run.gen).secrets, keys.secret];
+        const { secretKeys } = await orderKeysOf({ current: keys.secret, all: from });
         const payload = await openJsonWithAnyKey<{ version: 1; contacts: { email: string }[] }>(secretKeys, resp.sealedList, ctx);
         const sealed = await sealBoxJsonCompressed(keys.orderPublicKey, payload, ctx);
         await uploadMarketingList(sealed, payload.contacts.map((c) => c.email));
@@ -559,6 +567,11 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
           const subjects = await social.readLive(old, kind);
           if (subjects === "unavailable") throw new Error(`${kind}s unreadable`);
           for (const subject of subjects) {
+            // A statement under the new keys already stands (moved by an earlier run, or changed since the flip):
+            // a like withdrawn after the flip is never brought back from the old keys (Fable sign-off 12-07 S1).
+            const now = await social.readStatement(keys.feedSigner.address, kind, subject);
+            if (now === "unavailable") throw new Error(`${kind}s unreadable`);
+            if (now !== null) continue;
             if (!(await social.write(keys.feedSigner, kind, subject, true))) throw new Error(`${kind} not moved`);
           }
         }

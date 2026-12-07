@@ -149,7 +149,8 @@ test("a removal reads what it moves under the generation it LEAVES - before the 
   }
   // After it, each step moves from the pending removal's own generation.
   for (const [step, use] of [
-    ["list: async", /const from = h\.leaving\(run\.gen\)\.secrets;\s*const \{ secretKeys \} = await orderKeysOf\(\{ current: from\.at\(-1\)!, all: from \}\);/],
+    // ...and the new one's too: a list sealed since the flip must still open (Fable sign-off R1).
+    ["list: async", /const from = \[\.\.\.h\.leaving\(run\.gen\)\.secrets, keys\.secret\];\s*const \{ secretKeys \} = await orderKeysOf\(\{ current: keys\.secret, all: from \}\);/],
     ["receipts: async", /h\.leaving\(ctx\.gen\)\.secrets\.map\(/],
     ["social: async", /const old = h\.leaving\(ctx\.gen\)\.signer\.address;[\s\S]*social\.readLive\(old, kind\)/],
   ] as const) {
@@ -170,7 +171,16 @@ test("websites to move come from Swarm, never the directory entry's signer - a s
   const cfg = body("async function ownSiteConfig(");
   assert.match(cfg, /if \(!site\) return null;\s*if \(site\.siteId !== siteId\) throw new Error/);
   // Copy: skipped when none under the old keys. After the flip: skipped when nothing was copied.
-  assert.match(body("copySiteConfigs: async"), /const site = await ownSiteConfig\(entry\.siteId, old\);\s*if \(!site\) continue;/);
-  assert.match(LIVE.slice(LIVE.indexOf("      sites: async")), /const site = await ownSiteConfig\(entry\.siteId, keys\.feedSigner\.address\);\s*if \(!site\) continue;/);
+  assert.match(body("copySiteConfigs: async"), /const site = await ownSiteConfig\(entry\.siteId, old\);\s*if \(!site\) \{\s*console\.warn\([^\n]*\);\s*continue;\s*\}/);
+  // Passed over, it still counts towards "n of m".
+  assert.match(LIVE.slice(LIVE.indexOf("      sites: async")), /const site = await ownSiteConfig\(entry\.siteId, keys\.feedSigner\.address\);\s*if \(!site\) \{\s*console\.warn\([^\n]*\);\s*progress\(\+\+done, sites\.length\);\s*continue;\s*\}/);
+});
+
+test("a resumed removal never brings back a like or follow withdrawn under the new keys (Fable sign-off S1)", () => {
+  const social = LIVE.slice(LIVE.indexOf("      social: async"));
+  assert.match(
+    social,
+    /for \(const subject of subjects\) \{\s*(\/\/[^\n]*\s*)*const now = await social\.readStatement\(keys\.feedSigner\.address, kind, subject\);\s*if \(now === "unavailable"\) throw new Error\([^)]*\);\s*if \(now !== null\) continue;\s*if \(!\(await social\.write\(keys\.feedSigner, kind, subject, true\)\)\) throw/,
+  );
 });
 
