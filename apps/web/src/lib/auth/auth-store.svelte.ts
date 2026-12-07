@@ -3054,7 +3054,7 @@ function _coOwnerHost(): import("./co-owner-flows.js").CoOwnerHost {
  */
 async function _addCoOwnerWithRecord(
   key: string,
-  record: (plannedAt?: number) => Promise<DeviceGrantMessage>,
+  record: (plannedAt?: number, secsLeft?: () => number) => Promise<DeviceGrantMessage>,
   ring?: { prev: string | null; next: string },
 ): Promise<{ value: DeviceGrantMessage; sent: boolean; added?: boolean; listedAt?: number }> {
   if (ACCOUNT_STACK !== "safe") return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
@@ -3064,7 +3064,7 @@ async function _addCoOwnerWithRecord(
   return (await import("./safe-co-owner-flows.js")).addCoOwnerWithRecord(
     await _safeCoOwnerHost(),
     key,
-    async (plannedAt) => (written = await record(plannedAt)),
+    async (plannedAt, secsLeft) => (written = await record(plannedAt, secsLeft)),
     ring,
     // An op that certainly died: the record it was made for goes, bound to itself so a newer one never does.
     async () => {
@@ -3163,14 +3163,18 @@ async function _signGrant(
  * local label. A failure before the grant leaves an unused passkey in the manager,
  * which its added handle refuses honestly at sign-in.
  *
- * Under Safe (5b4b-2 PR 3b) the same order, with the Safe envelope: both passkeys are on this device, so the new one's
- * envelope is written before it is an owner and none is ever an owner without one (a link writes its own after the
- * sign-in instead, `safe-link-settle.ts`). The record goes before the op (`safe-co-owner-flows.ts`).
+ * Under Safe (5b4b-2 PR 3b; Fable 3b consult Q1) the new passkey's envelope still comes before it is an owner, but
+ * as the LAST thing before the op is sent, after the grant (`added-passkey-record.ts`): written first, any refusal
+ * after it would leave a passkey on no list that still opens the seed. A link writes its envelope after the sign-in
+ * instead (`safe-link-settle.ts`). The account is capped where the chain has it (consult Q3).
  */
 async function addPasskeyOnThisDevice(
   onStep?: (step: "creating" | "saving" | "linking") => void,
 ): Promise<{ provider: PasskeyProviderId; grantee: string }> {
   if (_kind !== "passkey" || _deviceRole) throw new MainPasskeyRequiredError();
+  // An undelivered link's cleanup (X1, Safe only) is an op of this account at the same nonce: one of the two would
+  // die after the new passkey was made (consult Q1 rule 1).
+  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
   if (!(await ensureAccountSetup({ identity: true }))) throw new Error(_seedLockedMessage());
   // Adding a passkey changes who controls the account: it always asks fresh (#746).
   await _freshMainPasskey();
@@ -3179,6 +3183,13 @@ async function addPasskeyOnThisDevice(
   const seedAddr = _seedAddress;
   const seed = _unlockedSeed();
   if (!parent || !ownerKey || !seedAddr || !seed) throw new Error(_seedLockedMessage());
+  const safe = ACCOUNT_STACK === "safe";
+  if (safe) {
+    // Every passkey is an owner: a full account (the first + MAX_DEVICE_GRANTS) is refused before a passkey is made
+    // that could only be left unused. Unread: the server decides.
+    const listed = await (await _keys()).listedPasskeys(_keysHost());
+    if (listed !== "error" && listed.length > MAX_DEVICE_GRANTS) throw new Error(_grantRefusalMessage({ code: "cap-reached" }));
+  }
 
   const { readPasskeyMeta, writePasskeyMeta } = await import("./passkey-meta.js");
   const pinned = await getKV<{ credentialId?: string }>(StorageKeys.PASSKEY_CREDENTIAL);
@@ -3196,21 +3207,16 @@ async function addPasskeyOnThisDevice(
     throw new Error("That is the passkey you're signed in with. Pick a different password manager.");
   }
 
-  onStep?.("saving");
-  try {
-    if (ACCOUNT_STACK === "safe") {
-      // Believed only once the chain lists the key: one whose op never lands names nothing a sign-in accepts.
-      const { writeSafePortability } = await import("./safe-portability.js");
-      await writeSafePortability({ portability: added.keys, account: parent, identitySeed: seed });
-    } else {
+  const { ADD_NOT_SAVED_MESSAGE, addedPasskeyRecord } = await import("./added-passkey-record.js");
+  if (!safe) {
+    onStep?.("saving");
+    try {
       const { writePortabilityEnvelope } = await import("./recovery-portability.js");
       await writePortabilityEnvelope({ portability: added.keys, preservedKernelAddress: parent, identitySeed: seed });
+    } catch (e) {
+      console.warn("[auth] added passkey's envelope not written:", e);
+      throw new Error(ADD_NOT_SAVED_MESSAGE);
     }
-  } catch (e) {
-    console.warn("[auth] added passkey's envelope not written:", e);
-    throw new Error(
-      "Couldn't save the new passkey to your account - try again. You can delete the unused one from that password manager.",
-    );
   }
 
   onStep?.("linking");
@@ -3220,9 +3226,29 @@ async function addPasskeyOnThisDevice(
   // the same op that puts it on the list (#186).
   const { memberOf } = await import("../keyring/members.js");
   const ring = await _ringForChange([await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek })]);
+  const grantAdded = (plannedAt?: number) => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId), plannedAt);
   const { value: grant, sent } = await _addCoOwnerWithRecord(
     added.address,
-    (plannedAt) => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId), plannedAt),
+    safe
+      ? (plannedAt, secsLeft) =>
+          addedPasskeyRecord(
+            {
+              grant: grantAdded,
+              // Believed only once the chain lists the key: one whose op never lands names nothing a sign-in accepts.
+              envelope: async () =>
+                (await import("./safe-portability.js")).writeSafePortability({
+                  portability: added.keys,
+                  account: parent,
+                  identitySeed: seed,
+                  firstWrite: true,
+                }),
+              revoke: (grantNonce) => _revokeRecordOnce(parent, added.address, { grantNonce }),
+              sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+            },
+            plannedAt!,
+            secsLeft!,
+          )
+      : grantAdded,
     ring ?? undefined,
   );
   if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));

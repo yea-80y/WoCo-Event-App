@@ -60,7 +60,8 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.doesNotMatch(cleanup, /_postAuthNotice/);
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
-  assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*\(plannedAt\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\),\s*ring \?\? undefined,/);
+  assert.match(add, /const grantAdded = \(plannedAt\?: number\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\);/);
+  assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*safe\n[\s\S]*?\n      : grantAdded,\n    ring \?\? undefined,\n  \);/);
   // The ring (prev = the fresh anchor it replaces, G12) is built before the op that carries it. The search string
   // used to name a call that no longer exists, so this held whatever the order (5b4b-2 PR 3b).
   const ringAt = add.indexOf("const ring = await _ringForChange([await memberOf(parent, {");

@@ -144,11 +144,11 @@ test("adding: envelope first, then on the list with its record, then the passkey
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(b, /if \(_kind !== "passkey" \|\| _deviceRole\) throw new MainPasskeyRequiredError\(\);/);
   const envelope = b.indexOf("await writePortabilityEnvelope(");
-  // Under Safe (5b4b-2 PR 3b): the Safe envelope, at the same place.
-  const safeEnvelope = b.indexOf("await writeSafePortability(");
+  // Under Safe (5b4b-2 PR 3b; Fable 3b consult Q1): the envelope inside the record step, the last thing before the op.
+  const safeEnvelope = b.indexOf(".writeSafePortability({");
   const register = b.indexOf("await _addCoOwnerWithRecord(\n    added.address,");
   const recordWrite = b.indexOf("await writePasskeyRecord(");
-  assert.ok(envelope > 0 && safeEnvelope > 0 && register > envelope && register > safeEnvelope && recordWrite > register);
+  assert.ok(envelope > 0 && register > envelope && safeEnvelope > register && recordWrite > safeEnvelope);
   const grant = body(STORE, "async function _grantDevice(");
   assert.match(grant, /let res = await registerDeviceGrant\(grant, grantSig, plannedAt\);/);
   assert.match(grant, /\n  if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);\n  return grant;$/);
@@ -156,12 +156,21 @@ test("adding: envelope first, then on the list with its record, then the passkey
   // Kernel (no plannedAt there), and never past a real refusal.
   assert.match(grant, /for \(const waitMs of plannedAt === undefined \? \[\] : \[1_500, 4_000\]\) \{\n\s+if \(res\.ok \|\| res\.code !== "chain_unavailable"\) break;/);
   assert.doesNotMatch(grant.slice(grant.indexOf("for (const waitMs")), /_signGrant/, "the same grant, not a new one per try");
+  // The plan block reaches the server (the Safe route refuses a grant without one); the Kernel sends the old body.
+  assert.match(
+    read("../src/lib/api/device-grants.ts"),
+    /authPost\("\/api\/auth\/device-grants", minBlock !== undefined \? \{ grant, grantSig, minBlock \} : \{ grant, grantSig \}\);/,
+  );
+  assert.match(
+    body(STORE, "function _grantRefusalMessage("),
+    /if \(res\.code === "chain_unavailable"\) return "Couldn't reach your account just now - try again\.";/,
+  );
 });
 
 test("the provider never leaves the device: not in the grant, the envelope or the record", () => {
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.doesNotMatch(body(STORE, "async function _grantDevice("), /provider/);
-  for (const call of ["await writePortabilityEnvelope(", "await writeSafePortability("]) {
+  for (const call of ["await writePortabilityEnvelope(", ".writeSafePortability({"]) {
     assert.ok(b.indexOf(call) > 0, call);
     assert.doesNotMatch(b.slice(b.indexOf(call), b.indexOf(");", b.indexOf(call))), /provider/, call);
   }
