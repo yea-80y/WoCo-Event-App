@@ -174,7 +174,8 @@ test("getOwnedLabels lists through an RPC that refuses wide log queries", async 
 
   const saved = { rpc: process.env.RPC_URL_42161, chain: process.env.SUB_ENS_CHAIN_ID, reg: process.env.SUB_ENS_REGISTRY_ADDRESS };
   process.env.RPC_URL_42161 = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  delete process.env.SUB_ENS_CHAIN_ID;
+  // Named, not the default: this is Arbitrum's path, and the default follows the account stack.
+  process.env.SUB_ENS_CHAIN_ID = "42161";
   delete process.env.SUB_ENS_REGISTRY_ADDRESS;
   try {
     assert.deepEqual(await getOwnedLabels("0x00000000000000000000000000000000000000bb"), []);
