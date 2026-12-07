@@ -200,7 +200,10 @@ Rationale in git history + the `project_stripe_ux` memory. Load-bearing facts on
   `GET /api/stripe/checkout-status`, the only source for "the event was cancelled while you were
   at Stripe" (#644) and for checkouts that started on another origin (#567).
 - Slot reservations: `POST /api/events/:eventId/series/:seriesId/reserve` (+ `/reserve/release`,
-  `GET .../held`; 10-min TTL, `.data/reservations.json`, per-series mutex, no Swarm writes).
+  `GET .../held`; 10-min TTL, one file per hold in `.data/reservations/{general,seated}/`, per-series
+  mutex, no Swarm writes). Supply comes from ONE shared chain read per on-chain event
+  (`lib/chain/sale-supply.ts`: 2 s refresh, refused past 15 s, our own mints counted at once); past
+  that the hold is refused 503 `SUPPLY_UNKNOWN` and both clients stop rather than pay without a hold.
   `X-Client-Key` header (CORS-allowed) dedups a browser's holds; seats held per IP per event are
   capped by `perIpSeatCapForEvent()` (`lib/event/seat-cap.ts`, scales with declared supply,
   ceiling 30, #223), plus 30 reserve calls/min/IP.
@@ -232,7 +235,8 @@ apps/server/src/lib/stripe/checkout-fees.ts     # application fee + buyer-pays a
 apps/server/src/lib/stripe/checkout-status.ts   # what a returning buyer is told (#567)
 apps/server/src/lib/event/seat-cap.ts           # per-IP held-seat cap (#223)
 packages/shared/src/ticket/link.ts              # the emailed ticket link format
-apps/server/src/lib/event/reservation-store.ts  # .data/reservations.json
+apps/server/src/lib/event/reservation-store.ts  # .data/reservations/ (one file per hold)
+apps/server/src/lib/chain/sale-supply.ts        # the shared ticket-supply read behind holds and claim-status
 apps/server/src/lib/ticket/render-card.ts       # SVG → 800×1100 PNG via resvg-js
 apps/server/src/lib/payment/verify.ts           # (crypto, off) onchain ETH + USDC verification - shop rail only
 apps/server/src/lib/payment/eth-price.ts        # (crypto, off) fiat→USD→ETH (forex + CoinGecko)

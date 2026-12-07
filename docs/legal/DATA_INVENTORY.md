@@ -87,7 +87,7 @@ Enumerated from source, not assumed:
 | `attendee-gate-bindings.json` | **Yes** (pseudonymous) | Ticket ↔ attendee binding |
 | `social-participants.json` | **Yes** | Per public statement subject (likes, follows, credits), the feed-owner addresses known to have written about it, so an indexer knows whose feeds to read. Encrypted payloads refused. A rebuildable cache - `lib/social/participants.ts` |
 | `profile-names.json` | **Yes** | Account address ↔ which sub-ENS name is its profile name, and its rename clock - `lib/profile/name-ledger.ts` |
-| `reservations.json` | **Yes** (pseudonymous) | `X-Client-Key` browser identifier and source IP (per-IP seat cap). A hold lasts ~10 min; the record is swept about an hour after it ends. A hold on allocated seating (`docs/SEATING.md`) also names its seats, the plan they were checked on, each seat's label, price band and price as shown to the buyer, and the Stripe Checkout Session paying for it. It lasts while that checkout is open (at most three checkouts of about 32 minutes each, plus 5 minutes) and up to 20 minutes more while the ticket is minted. Seat numbers identify no one on their own - `lib/event/reservation-store.ts` |
+| `reservations/` (one file per hold) | **Yes** (pseudonymous) | `X-Client-Key` browser identifier and source IP (per-IP seat cap). A hold lasts ~10 min; its file is removed within about a minute after it ends (a seat hold's about an hour after). A hold on allocated seating (`docs/SEATING.md`) also names its seats, the plan they were checked on, each seat's label, price band and price as shown to the buyer, and the Stripe Checkout Session paying for it. It lasts while that checkout is open (at most three checkouts of about 32 minutes each, plus 5 minutes) and up to 20 minutes more while the ticket is minted. Seat numbers identify no one on their own - `lib/event/reservation-store.ts` |
 | `storage-ledger.json` | Indirect | Bytes uploaded per owner address |
 | `revoked-sessions.json`, `consumed-*.json` | Indirect | Session nonces, tx hashes, Stripe session ids, Resend and SES event ids — replay prevention |
 | `ticket-sales.json` | **Yes** (pseudonymous) | Stripe session ↔ payment intent, minted ticket slots, order reference, refund and dispute state - what voids a refunded ticket at the door - and each time the organiser resent an undelivered ticket (when, who, and the HMAC of the address, #983). For allocated seating, the seat each ticket was sold in; where it sits now is read from the ledger. With ticket receipts on, each slot's receipt DIGEST (an opaque hash, no buyer value) - what the signed void list names. No email - `lib/stripe/ticket-sales.ts` |
@@ -179,8 +179,8 @@ receipt copies are (`woco:cfv:*:woco/holding/v1/*`). The secret leaves the addre
 Read for rate limiting and abuse prevention in `reservations.ts`, `campaign.ts`, `events.ts`,
 `stripe.ts`, `swarm.ts`, `agent.ts`, `shops.ts` and other routes (all via the shared `clientIp()`
 helper in `lib/http/client-ip.ts`, reading `cf-connecting-ip` only). Held in in-memory counters,
-not persisted to `.data/` - except the source IP on a seat hold (`reservations.json`, swept about an
-hour after the hold ends).
+not persisted to `.data/` - except the source IP on a hold (`reservations/`, removed within about a
+minute after the hold ends, a seat hold's about an hour after).
 Also present in host and container logs, kept 30 days (journald, #547; see §8 item 3), and in
 Cloudflare's logs under Cloudflare's own retention as our sub-processor.
 Which logs (checked on the VM 2026-11-24): the API server (`woco-server`) writes no client address

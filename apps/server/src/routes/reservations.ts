@@ -8,8 +8,8 @@ import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { eventKeys, type EventKeys } from "../lib/keyring/event-keys.js";
 import { sellableKeys } from "../lib/keyring/sale-keys.js";
 import { noticeRefusal, organiserNoticeVerdict } from "../lib/legal/notice-gate.js";
-import { getOnChainEventAt } from "../lib/chain/event-contract.js";
-import { ledger2SaleStatus, noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
+import { readSaleSupply, STALE_LIMIT_MS } from "../lib/chain/sale-supply.js";
+import { noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
 import { registrationSeatingFor, saleContractFor } from "../lib/event/onchain-registry.js";
 import {
   reserve,
@@ -26,6 +26,10 @@ import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
+import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
+
+/** The ticket supply could not be read in time: the buyer tries again, it is not a sell-out. */
+const SALES_PAUSED = "Ticket sales are paused for a moment. Please try again shortly.";
 import { MAX_PLAN_SEATS } from "@woco/shared/seating/layout";
 import { parseSeatedReserve, seatedReserveRefusal, type SeatedReserveRequest } from "@woco/shared/seating/reserve";
 
@@ -203,26 +207,24 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     return c.json(r.body, r.status);
   }
 
-  // Closure that the reservation store uses to ask "what is available right
-  // now?" — the contract is the only supply ledger.
-  const availableSupplier = async (): Promise<number> => {
-    // Fail closed on ANY chain problem: EventNotFound returns null, a
-    // transport failure throws — both mean "cannot verify seats exist",
-    // and a hold must never be granted against seats we can't count.
-    // On ledger2 the organiser can cancel through any relay: read it with the supply,
-    // in the same round trip. A status that did not answer fails open (the server's
-    // cancellation record above is the closed gate); a cancellation holds nothing.
-    const [onChainData, status] = await Promise.all([
-      getOnChainEventAt(contract, onChainEventId).catch(() => null),
-      ledger2SaleStatus(contract, onChainEventId).catch(() => null),
-    ]);
-    if (!onChainData) return 0;
-    seatCap.sawLiveSupply(Number(onChainData.totalSupply));
-    if (status?.cancelled) {
+  // Closure that the reservation store uses, inside the series lock, to ask "what is
+  // available right now?" - the contract is the only supply ledger. Through the shared
+  // read (`lib/chain/sale-supply.ts`): one chain read per event for every buyer, our
+  // own mints counted the moment they land. No value young enough and no read = null:
+  // refused as paused, never as sold out, and never a hold against seats we can't count.
+  // An event the contract does not know holds nothing. On ledger2 the organiser can
+  // cancel through any relay: the status comes in the same read, fails open (the
+  // server's cancellation record above is the closed gate), and a cancellation holds nothing.
+  const availableSupplier = async (): Promise<number | null> => {
+    const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
+    if (supply.kind === "unknown") return null;
+    if (supply.kind === "not-found") return 0;
+    seatCap.sawLiveSupply(supply.totalSupply);
+    if (supply.cancelled) {
       noteChainCancelled(eventId, onChainEventId);
       return 0;
     }
-    return Math.max(0, Number(onChainData.totalSupply) - Number(onChainData.nextSlot));
+    return supply.available;
   };
 
   const result = await reserve(
@@ -247,6 +249,10 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
         },
         409,
       );
+    }
+    if (result.error === "SupplyUnknown") {
+      // Clients stop on this code rather than pay without a hold (`SUPPLY_UNKNOWN`).
+      return c.json({ ok: false, code: SUPPLY_UNKNOWN, error: SALES_PAUSED }, 503);
     }
     if (result.error === "IpCapExceeded") {
       return c.json(

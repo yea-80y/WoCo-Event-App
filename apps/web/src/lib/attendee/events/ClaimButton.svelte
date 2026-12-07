@@ -390,6 +390,13 @@
       showOrderForm = true;
       return;
     }
+    // The server could not count the tickets just now (SUPPLY_UNKNOWN): never pay
+    // without a hold then - checkout would charge for supply nobody counted. Ask
+    // for the hold again; the buyer pays once it is granted.
+    if (!hold && reservationHook.paused) {
+      reservationHook.retry();
+      return;
+    }
 
     stripeLoading = true;
     error = null;
@@ -555,6 +562,7 @@
     secsLeft={reservationHook.secsLeft}
     expired={reservationHook.expired}
     error={reservationHook.error}
+    paused={reservationHook.paused}
     onretry={reservationHook.retry}
   />
   {#if claimed && isPaid}

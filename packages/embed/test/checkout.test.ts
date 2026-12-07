@@ -181,6 +181,13 @@ test("an ok response with no reservationId proceeds rather than sending a phanto
   assert.equal(reserveOutcome({ ok: true, data: {} }).kind, "proceed");
 });
 
+test("SUPPLY_UNKNOWN blocks with the server's message: checkout would charge for supply nobody counted", () => {
+  const o = reserveOutcome({ ok: false, code: "SUPPLY_UNKNOWN", error: "Ticket sales are paused for a moment. Please try again shortly." });
+  assert.deepEqual(o, { kind: "blocked", message: "Ticket sales are paused for a moment. Please try again shortly." });
+  // The same words without the code are just another refusal: proceed, as before.
+  assert.equal(reserveOutcome({ ok: false, error: "Ticket sales are paused for a moment. Please try again shortly." }).kind, "proceed");
+});
+
 // ---------------------------------------------------------------------------
 // Rule 4 — quantity and email plumbing
 // ---------------------------------------------------------------------------

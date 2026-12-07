@@ -16,12 +16,14 @@
 
 import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 let store: typeof import("../src/lib/event/reservation-store.js");
-let file: string;
+/** `.data/reservations`: one file per hold, seated holds under `seated/`. */
+let holdsDir: string;
+let seatedDir: string;
 
 const EV = "e0000000-0000-4000-8000-0000000005e4";
 const SE = "s0000000-0000-4000-8000-0000000005e4";
@@ -32,13 +34,14 @@ const at = (ms: number) => new Date(Date.now() + ms).toISOString();
 before(async () => {
   const dir = mkdtempSync(join(tmpdir(), "woco-seated-holds-"));
   mkdirSync(join(dir, ".data"));
-  file = join(dir, ".data", "reservations.json");
+  holdsDir = join(dir, ".data", "reservations");
+  seatedDir = join(holdsDir, "seated");
   process.chdir(dir);
   store = await import("../src/lib/event/reservation-store.js");
 });
 
 beforeEach(() => {
-  rmSync(file, { force: true });
+  rmSync(holdsDir, { recursive: true, force: true });
   store.__resetReservationsForTests();
 });
 
@@ -53,10 +56,17 @@ function hold(seats: number[], over: Partial<Parameters<typeof store.reserveSeat
   });
 }
 
-/** Persist records, then reload the store from them (how time-shifted state is set up). */
-function seed(records: unknown[]): void {
-  writeFileSync(file, JSON.stringify(records));
+/** Persist seated records, one file each, then reload the store from them (how time-shifted state is set up). */
+function seed(records: Array<{ id: string }>): void {
+  rmSync(holdsDir, { recursive: true, force: true });
+  mkdirSync(seatedDir, { recursive: true });
+  for (const r of records) writeFileSync(join(seatedDir, `${r.id}.json`), JSON.stringify(r));
   store.__resetReservationsForTests();
+}
+
+/** Every seated hold as the store last wrote it. */
+function onDisk(): Array<Record<string, any>> {
+  return readdirSync(seatedDir).filter((n) => n.endsWith(".json")).map((n) => JSON.parse(readFileSync(join(seatedDir, n), "utf-8")));
 }
 
 const seatedRecord = (id: string, seats: number[], over: Record<string, unknown> = {}) => ({
@@ -209,9 +219,10 @@ test("a claimed hold stays in force while it mints, for a bounded time", async (
   const rival = await hold([3], { clientKey: "rival", ip: "198.51.100.3" });
   assert.ok(!rival.ok, "nobody can hold a seat being minted");
   // A process that died mid-sale: the pin runs out.
-  const stale = JSON.parse(readFileSync(file, "utf-8"));
+  const stale = onDisk();
+  assert.equal(stale.length, 1);
   stale[0].fulfilling.at = at(-store.FULFIL_PIN_MS - min);
-  seed(stale);
+  seed(stale as Array<{ id: string }>);
   assert.deepEqual(store.heldSeatsFor(EV, SE), []);
 });
 
@@ -233,9 +244,9 @@ test("settling: minted or unresolved consumes; definitely not minted returns the
   assert.deepEqual(rival.conflicts, [4]);
   assert.ok((await hold([5], { clientKey: "rival", ip: "198.51.100.4" })).ok);
   // Past the window, an unresolved mint that never landed frees its seat (the chain decides).
-  const later = JSON.parse(readFileSync(file, "utf-8"));
+  const later = onDisk();
   for (const r of later) if (r.consumedAt) r.consumedAt = at(-store.RESERVATION_TTL_MS - min);
-  seed(later);
+  seed(later as Array<{ id: string }>);
   assert.ok((await hold([4], { clientKey: "rival2", ip: "198.51.100.5" })).ok);
 });
 
@@ -352,20 +363,45 @@ test("the buyer's release closes an open Stripe page first; a paid one is not re
   assert.equal(await store.releaseSeatedHold("open", neverExpire), "released", "idempotent");
 });
 
-test("an unreadable file is never overwritten, pauses seated holds, and alarms", async () => {
-  writeFileSync(file, "{not json");
+test("an unreadable seated hold file is never overwritten, pauses seated holds, and alarms", async () => {
+  mkdirSync(seatedDir, { recursive: true });
+  const bad = join(seatedDir, "broken.json");
+  writeFileSync(bad, "{not json");
   store.__resetReservationsForTests();
   assert.equal(store.reservationsPersisting(), false);
   const r = await hold([3]);
   assert.ok(!r.ok);
   assert.equal(r.status, 503);
-  // General admission keeps working in memory, without touching the file.
+  // General admission keeps working, and keeps persisting, without touching the file.
   const ga = await store.reserve(EV, "ga-series", 1, async () => 10, 30, undefined, "k-ga", "203.0.113.9");
   assert.ok(ga.ok);
-  assert.equal(readFileSync(file, "utf-8"), "{not json");
+  assert.ok(readdirSync(join(holdsDir, "general")).includes(`${ga.reservation.id}.json`));
+  await store.__sweepForTests();
+  assert.equal(readFileSync(bad, "utf-8"), "{not json");
   const h = store.reservationsHealth();
   assert.equal(h.ok, false);
   assert.ok(h.unreadable);
+  assert.deepEqual(h.unreadableFiles, { seated: 1, general: 0 });
+});
+
+test("a seated file that parses but is not a hold is unreadable too, never half-loaded", () => {
+  mkdirSync(seatedDir, { recursive: true });
+  writeFileSync(join(seatedDir, "odd.json"), JSON.stringify({ id: "odd", eventId: EV, seriesId: SE, quantity: "2" }));
+  // Its name must match its id: a record copied under another name is not trusted either.
+  writeFileSync(join(seatedDir, "renamed.json"), JSON.stringify(seatedRecord("other", [7])));
+  store.__resetReservationsForTests();
+  assert.equal(store.reservationsPersisting(), false);
+  assert.equal(store.getReservation("odd"), null);
+  assert.equal(store.getReservation("other"), null);
+  assert.deepEqual(store.reservationsHealth().unreadableFiles, { seated: 2, general: 0 });
+});
+
+test("a seated hold's changes are written to its own file only", async () => {
+  seed([seatedRecord("one", [3]), seatedRecord("two", [4])]);
+  const before = readFileSync(join(seatedDir, "two.json"), "utf-8");
+  assert.ok(store.bindCheckout("one", null, { sessionId: "cs_one", account: "acct_1", expiresAtMs: Date.now() + 30 * min }));
+  assert.equal(JSON.parse(readFileSync(join(seatedDir, "one.json"), "utf-8")).checkout.sessionId, "cs_one");
+  assert.equal(readFileSync(join(seatedDir, "two.json"), "utf-8"), before);
 });
 
 test("health: holds that carried a session and ran out by time, with no expiry event, alarm", () => {

@@ -3,7 +3,7 @@ import type { AppEnv } from "../types.js";
 import { cancellationGate } from "../lib/event/cancellations.js";
 import { getEvent } from "../lib/event/service.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
-import { getOnChainEventAt } from "../lib/chain/event-contract.js";
+import { readSaleSupply } from "../lib/chain/sale-supply.js";
 import { registrationContractFor } from "../lib/event/onchain-registry.js";
 import { heldFor } from "../lib/event/reservation-store.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -62,10 +62,15 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
     }
 
     // On the contract the registration lives on (#563), not today's env contract.
+    // Through the shared read every hold uses (`sale-supply.ts`), at any age: this is
+    // display only (a hold re-checks), and a page view per buyer must not be an RPC call
+    // per buyer during an on-sale. Only no value at all, and no read, is an error.
     const contract = registrationContractFor(eventId, seriesId);
-    const onChainData = contract ? await getOnChainEventAt(contract, series.onChainEventId) : null;
-    const totalSupply = onChainData ? Number(onChainData.totalSupply) : series.totalSupply;
-    const claimed = onChainData ? Number(onChainData.nextSlot) : 0;
+    const supply = contract ? await readSaleSupply(contract, series.onChainEventId, Infinity) : null;
+    if (supply?.kind === "unknown") throw new Error("ticket supply unreadable");
+    const found = supply?.kind === "found" ? supply : null;
+    const totalSupply = found ? found.totalSupply : series.totalSupply;
+    const claimed = found ? found.sold : 0;
     const physicalAvailable = Math.max(0, totalSupply - claimed);
     const held = heldFor(eventId, seriesId);
     // #644: a cancelled event reads as nothing available, so every buy button
@@ -88,8 +93,8 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
     });
   } catch (err) {
     console.error("[api] claim-status error:", err);
-    const message = err instanceof Error ? err.message : "Failed to get claim status";
-    return c.json({ ok: false, error: message }, 500);
+    // Never the error's own message: an RPC failure's carries the RPC URL, keyed (ethers `info.requestUrl`).
+    return c.json({ ok: false, error: "Failed to get claim status" }, 500);
   }
 });
 
