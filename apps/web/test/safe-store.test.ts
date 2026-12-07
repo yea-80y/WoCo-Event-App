@@ -390,6 +390,15 @@ test("link: the secrets check gets what is left of the ONE budget, never a fresh
   assert.ok(given > 0 && given <= 30_000 - 3_000, `budget left after three polls (${given})`);
 });
 
+test("link: a listing read that used up the budget -> couldn't check; the secrets check never runs on no time", async () => {
+  let advance = (_ms: number) => {};
+  const f = fake({ states: { [CARRIED]: (minBlock?: number) => (advance(30_000), state({ block: minBlock ?? 100 })) } });
+  const l = linkIo(f.log);
+  advance = l.advance;
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 600 }, l.io), { message: UNCHECKED });
+  assert.deepEqual(f.log, ["pin old"]);
+});
+
 test("link: a threshold or foreign account refuses at once; listedAt that is no block refuses before any read", async () => {
   const t = fake({ states: { [CARRIED]: state({ threshold: 2 }) } });
   await assert.rejects(runSafeLinkSignIn(t.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 50 }, linkIo(t.log).io), (e: SafeSignInRefusedError) => e.reason === "threshold");

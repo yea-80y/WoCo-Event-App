@@ -225,7 +225,8 @@ test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored 
   assert.ok(link.indexOf('if (ACCOUNT_STACK === "safe")') < link.indexOf("_loginAddedPasskey("), "before the Kernel's sign-in");
   const safe = body(STORE, "async function _linkSignInSafe(");
   // Rule 2: no block = an answer that cannot be checked; refused before any read or write.
-  assert.ok(safe.indexOf("if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);") < safe.indexOf("_busy = true;"));
+  const refuse = safe.indexOf("if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);");
+  assert.ok(refuse > 0 && refuse < safe.indexOf("_busy = true;"), "refused before the sign-in starts");
   // Rule 5: the secrets are checked against the listing read's own ring first, then no earlier than it.
   assert.match(safe, /if \(first\) \{\n\s+first = false;\n\s+return state\.ring;\n\s+\}\n\s+return m\.readSafeRingAnchor\(reader, parent, state\.block\);/);
   assert.match(safe, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
