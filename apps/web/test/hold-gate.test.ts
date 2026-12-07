@@ -66,10 +66,15 @@ test("wiring: the hook moves the pause only on an answer and keeps it through a 
 test("wiring: Pay waits for the hold request before it reads the pause, before any checkout", () => {
   const button = src("../src/lib/attendee/events/ClaimButton.svelte");
   const pay = button.slice(button.indexOf("async function handleStripeCheckout"));
+  const intent = pay.indexOf("intentToCheckout = true");
+  const flush = pay.indexOf("await tick()");
   const waits = pay.indexOf("await reservationHook.settled()");
   const reads = pay.indexOf("if (reservationHook.paused)");
   const checkout = pay.indexOf("createCheckoutSession(");
-  assert.ok(waits > 0, "waits");
+  // The click that asks for the first hold: its effect must have sent the request
+  // before Pay looks for one in flight (Svelte runs effects after the handler).
+  assert.ok(intent >= 0 && flush > intent, "flushes the hold request the click started");
+  assert.ok(waits > flush, "then waits");
   assert.ok(reads > waits, "reads the pause after waiting");
   assert.ok(checkout > reads, "before checkout");
 });

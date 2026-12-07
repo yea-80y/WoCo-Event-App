@@ -15,7 +15,7 @@
   import { isMarketingChanged, listKeeps, MARKETING_CURRENT_VERSION, marketingChoice, marketingWording as buildMarketingWording, shownMarketingMode } from "@woco/shared";
   import { buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { buildOrderSnapshot as buildOrderSnapshotPure } from "./claim/helpers.js";
   import StripeSuccessCard from "./claim/StripeSuccessCard.svelte";
   import ReservationPill from "./claim/ReservationPill.svelte";
@@ -398,6 +398,9 @@
     if (!hold) {
       stripeLoading = true;
       try {
+        // With no order form this click is what asks for the hold (`intentToCheckout`
+        // above): let that effect send the request before looking for one in flight.
+        await tick();
         await reservationHook.settled();
       } finally {
         stripeLoading = false;
