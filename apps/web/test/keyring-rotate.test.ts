@@ -316,7 +316,8 @@ test("records: wired - the live step asks the list itself, after the server saw 
   const store = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
   const retry = store.slice(store.indexOf("async function _retryPendingRemovals("), store.indexOf("\n}\n", store.indexOf("async function _retryPendingRemovals(")));
   assert.match(retry, /const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\s*if \(listed === "error"\) return;/);
-  assert.ok(retry.indexOf('if (listed.includes(p.revoke.grantee.toLowerCase())) continue;') < retry.indexOf("await revokeDeviceGrant("));
+  const skip = retry.indexOf("if (listed.includes(p.revoke.grantee.toLowerCase())) continue;");
+  assert.ok(skip > 0 && skip < retry.indexOf("await revokeDeviceGrant("), "a key on the list again is skipped before any revoke");
 });
 
 // F3 (Fable link sign-off): the rotation seals this device's secrets for the passkeys that stay, so they are checked
