@@ -503,7 +503,11 @@ test("names: a holder signature is refused before the account read when it is no
   const w = console.warn;
   console.warn = () => {};
   try {
-    await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release({ chainId: 42161 }), () => true), ShownError);
+    // The statement's own words: the library would refuse it too, but as "this key isn't on the account".
+    await assert.rejects(
+      signSafeHolder(env, NAMES_K1, c.account, release({ chainId: 42161 }), () => true),
+      (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_STATEMENT_REFUSED,
+    );
   } finally {
     console.warn = w;
   }
