@@ -23,8 +23,16 @@ import { hexToBytes } from "@noble/hashes/utils.js";
 import { chainLogRpcs, chainReadRpcUrls } from "../chain/read-rpc.js";
 import type { ContentFeedResult } from "../swarm/content-feed.js";
 import { HolderSigningRefused, SAFE_HOLDER_PINS, holderTypedDataDigest, type HolderTypedData } from "@woco/shared/safe/message";
-import { appOwnerSigner, readAccount, signAsHolder, tabSafeDeviceMarks, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
-import { ShownError } from "../shown-error.js";
+import {
+  appOwnerSigner,
+  readAccount,
+  SafeAccountChangedError,
+  SafeOpRefusedError,
+  signAsHolder,
+  tabSafeDeviceMarks,
+  type SafeAccountEnv,
+  type SafeOwnerSigner,
+} from "./safe-account.js";
 import { liveSafeAccountEnv } from "./safe-account-env.js";
 import { safeEnvPrompts } from "./safe-selfpay-hooks.js";
 import { backfillSafePortability, type SafePortabilityBackfill, type SafePortabilityRead } from "./safe-portability.js";
@@ -45,7 +53,7 @@ import {
 } from "./safe-signin.js";
 import { PasskeyRecordMismatchError, PasskeyRecordUnreadableError, type PendingPasskeyRecord } from "./passkey-record.js";
 import { PasskeyFromAnotherDeviceError, PasskeyIsBackupError, type PasskeyLogin } from "./passkey-account.js";
-import { HolderKeyLockedError } from "./holder-key-locked.js";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "./holder-key-locked.js";
 
 const ADDRESS_RE = /^0x[0-9a-f]{40}$/;
 const lower = (a: string) => a.toLowerCase();
@@ -381,9 +389,12 @@ export function checkSafeHolderStatement(typed: HolderTypedData): void {
   } catch (e) {
     if (!(e instanceof HolderSigningRefused)) throw e;
     console.warn("[auth] holder statement refused:", e.message);
-    throw new ShownError(HOLDER_STATEMENT_REFUSED);
+    throw new HolderSigningDeclinedError(HOLDER_STATEMENT_REFUSED);
   }
 }
+
+/** A key the account does not list (or, undeployed, did not create it with) signing for its names. */
+export const HOLDER_KEY_NOT_ON_ACCOUNT = "This key isn't on the account, so it can't sign for its names. Nothing was signed.";
 
 /**
  * The account's signature over a name statement for one unlock: the key the app holds, for the signed-in account
@@ -399,7 +410,18 @@ export async function signSafeHolder(
 ): Promise<string> {
   checkSafeHolderStatement(typed);
   if (!stillUnlocked()) throw new HolderKeyLockedError();
-  const signature = await signAsHolder(env, account, typed, privateKey, SAFE_HOLDER_PINS);
+  let signature: string;
+  try {
+    signature = await signAsHolder(env, account, typed, privateKey, SAFE_HOLDER_PINS);
+  } catch (e) {
+    // What the account itself refuses is final; a read that failed (SafeReadError) is not, and passes through.
+    if (e instanceof HolderSigningRefused) {
+      console.warn("[auth] holder signature refused:", e.message);
+      throw new HolderSigningDeclinedError(HOLDER_KEY_NOT_ON_ACCOUNT);
+    }
+    if (e instanceof SafeOpRefusedError || e instanceof SafeAccountChangedError) throw new HolderSigningDeclinedError(e.message);
+    throw e;
+  }
   if (!stillUnlocked()) throw new HolderKeyLockedError();
   return signature;
 }

@@ -341,6 +341,9 @@ test("store: the window closes on time and takes everything a ceremony gave", ()
     ["async function _ensureIdentitySeed", "if (_identitySeedPresent) return true;"],
     ["async function ensureAccountSetup", "const plan = planAccountSetup("],
     ["async function ensureOrganiserUnlock", "if (_unlockedSeed()) return;"],
+    // 5b4b-2 names: a silent Safe name signature with an expired window's keys still in memory
+    // would pass the silent check, then relock inside _ensurePasskeyKey and open a sheet nobody tapped for.
+    ["async function _signAsHolderSafe", "if (opts.silent && !("],
   ] as const) {
     const b = body(STORE, fn);
     const expire = b.indexOf("_expireUnlockIfDue();");

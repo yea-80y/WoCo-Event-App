@@ -45,4 +45,14 @@ export function assertSafeNamesPins(env: Record<string, string | undefined>): vo
     if (raw === undefined || raw.trim().toLowerCase() === pinned.toLowerCase()) continue;
     throw new Error(`${name}=${JSON.stringify(raw)}, but Safe accounts sign names only for ${pinned}: unset it.`);
   }
+  // The gateway's cutover window serves a second registry's names. It cannot bridge the move to Base (the
+  // gateway refuses another chain first) and a later Base redeploy moves the compiled pins in the same release,
+  // so on a Safe build it may only name the pinned registry - rather than log a window that is not open.
+  const cutover = env.ENS_GATEWAY_REGISTRY_ADDRESSES;
+  if (cutover !== undefined) {
+    const listed = [...new Set(cutover.split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0))];
+    if (listed.length !== 1 || listed[0] !== SAFE_HOLDER_PINS.registry.toLowerCase()) {
+      throw new Error(`ENS_GATEWAY_REGISTRY_ADDRESSES=${JSON.stringify(cutover)}, but Safe accounts' names are only at ${SAFE_HOLDER_PINS.registry}: unset it.`);
+    }
+  }
 }

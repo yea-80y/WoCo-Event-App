@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { eventPageFeedTopic } from "@woco/shared";
 import { HOLDER_KEY_MIN_REMAINING_MS, holderKeyReady } from "../src/lib/auth/seed-unlock-policy.ts";
-import { HolderKeyLockedError } from "../src/lib/auth/holder-key-locked.ts";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "../src/lib/auth/holder-key-locked.ts";
 import { ApiError } from "../src/lib/api/errors.ts";
 import { assertOwnFeedManifest, FeedManifestMismatchError } from "../src/lib/swarm/feed-manifest-address.ts";
 import { ATTEMPTS, SPACING_MS, autoPointName, type AutoPointDeps } from "../src/lib/sub-ens/auto-pointer.ts";
@@ -98,6 +98,14 @@ test("background pointer: a target that is not this account's is refused at once
 test("background pointer: a lapsed key hands back to the button at once - it never retries into a sheet", async () => {
   const deps = fakeDeps([new HolderKeyLockedError()]);
   assert.deepEqual(await autoPointName("yourname", MANIFEST, FEED, sign, deps), { kind: "ask" });
+  assert.equal(deps.calls, 1);
+});
+
+test("background pointer: an account that declines to sign hands back to the button at once, with its words (Safe, 5b4b-2)", async () => {
+  const no = new HolderSigningDeclinedError("This account needs more than one passkey to approve a change, which WoCo can't do. Nothing was changed.");
+  const deps = fakeDeps([no]);
+  const out = await autoPointName("yourname", MANIFEST, FEED, sign, deps);
+  assert.deepEqual(out, { kind: "ask", error: no });
   assert.equal(deps.calls, 1);
 });
 

@@ -262,8 +262,8 @@ export function labelNode(label: string): string {
  * The registry chain's clock: the latest block's timestamp, in seconds.
  *
  * What `releaseWithSignature` compares an expiration with is `block.timestamp`,
- * and Arbitrum's may run up to a day behind real time or an hour ahead of it.
- * Measured against the wall clock, a ten-minute signature could arrive already
+ * which need not be real time: Arbitrum's may run up to a day behind or an hour
+ * ahead of it. Measured against the wall clock, a ten-minute signature could arrive already
  * expired, or be refused here as too far ahead when the chain would take it
  * (audit 950 Low 13). The client takes its expiration from the same clock.
  */
@@ -277,14 +277,15 @@ export async function getSubEnsChainTime(): Promise<number> {
  * The gas limit a relayed release or pointer write is sent with: the estimate
  * made just before submission, plus a fifth, plus a fixed allowance.
  *
- * Why pad at all (audit 950 Low 15): on Arbitrum the L1 data fee is taken out
- * of the transaction's gas before execution, and it moves with the L1 base fee
- * and how well the calldata compresses. A limit cut exactly to an estimate can
+ * Why pad at all (audit 950 Low 15): a limit cut exactly to an estimate can
  * leave the ERC-6492 validator — which a smart-account holder's signature runs
  * through, with a budget of up to 1M gas — short, and the contract then
  * refuses a VALID signature (`Unauthorized` / `NotHolderSignature`),
- * indistinguishable on chain from a forged one. A limit is not a charge:
- * Arbitrum bills the gas used.
+ * indistinguishable on chain from a forged one. On Arbitrum the L1 data fee is
+ * also taken out of the transaction's gas and moves with the L1 base fee; on
+ * Base it is charged outside the gas limit, and the pad covers the validator
+ * alone (measured 12-07 on a fork: 383k for an undeployed Safe's release, 462k
+ * for its pointer). A limit is not a charge: the chain bills the gas used.
  */
 export const RELAY_GAS_FIXED_PAD = 150_000n;
 export function paddedRelayGasLimit(estimate: bigint): bigint {

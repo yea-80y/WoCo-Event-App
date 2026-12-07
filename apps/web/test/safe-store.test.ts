@@ -34,9 +34,10 @@ import {
   checkSafeHolderStatement,
   signSafeHolder,
   HOLDER_STATEMENT_REFUSED,
+  HOLDER_KEY_NOT_ON_ACCOUNT,
   type SafeStoreHost,
 } from "../src/lib/auth/safe-store.js";
-import { HolderKeyLockedError } from "../src/lib/auth/holder-key-locked.js";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "../src/lib/auth/holder-key-locked.js";
 import { SAFE_HOLDER_PINS, type HolderTypedData } from "@woco/shared/safe/message";
 import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
 import { ShownError } from "../src/lib/shown-error.js";
@@ -528,7 +529,28 @@ test("names: undeployed, only the key that creates the account signs, ERC-6492-w
   const fresh = new FakeSafeChain(NAMES_S1);
   assert.equal(fresh.account, safeAccountAddress(NAMES_S1));
   assert.ok((await signSafeHolder(fresh.env(), NAMES_K1, fresh.account, release(), () => true)).endsWith("6492".repeat(16)));
-  await assert.rejects(signSafeHolder(fresh.env(), NAMES_K2, fresh.account, release(), () => true), /only with the key that created it/);
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    // In words, never the shared library's own text (Fable 12-07).
+    await assert.rejects(
+      signSafeHolder(fresh.env(), NAMES_K2, fresh.account, release(), () => true),
+      (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_KEY_NOT_ON_ACCOUNT,
+    );
+  } finally {
+    console.warn = w;
+  }
+});
+
+test("names: what the account refuses is final (declined, in words); a read that failed is not", async () => {
+  const declined = (message: RegExp) => (e: unknown) => e instanceof HolderSigningDeclinedError && e instanceof ShownError && message.test(e.message);
+  const two = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1, NAMES_S2], threshold: 2 });
+  await assert.rejects(signSafeHolder(two.env(), NAMES_K1, two.account, release(), () => true), declined(/more than one passkey/));
+  const gone = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
+  await assert.rejects(signSafeHolder(gone.env(), NAMES_K2, gone.account, release(), () => true), declined(/no longer on the account/));
+  const down = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
+  down.readQueue.push(new Error("rpc down"));
+  await assert.rejects(signSafeHolder(down.env(), NAMES_K1, down.account, release(), () => true), (e: unknown) => !(e instanceof HolderSigningDeclinedError));
 });
 
 test("25: the Safe store module never reaches the Kernel or the Kernel's recovery envelope", () => {

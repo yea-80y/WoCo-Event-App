@@ -20,8 +20,9 @@ import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
 import { safeAccountAddress } from "@woco/shared/safe/account";
 import { SAFE_SENTINEL } from "@woco/shared/safe/calls";
 import { ERC6492_MAGIC, SAFE_HOLDER_PINS, holderTypedDataDigest, signHolderStatement } from "@woco/shared/safe/message";
-import { appOwnerAddress, SafeAccountChangedError, SafeOpRefusedError } from "../src/lib/auth/safe-account.js";
-import { signSafeHolder } from "../src/lib/auth/safe-store.js";
+import { appOwnerAddress } from "../src/lib/auth/safe-account.js";
+import { HOLDER_KEY_NOT_ON_ACCOUNT, signSafeHolder } from "../src/lib/auth/safe-store.js";
+import { HolderSigningDeclinedError } from "../src/lib/auth/holder-key-locked.js";
 import { buildReleaseTypedData } from "../src/lib/sub-ens/release-digest.js";
 import { buildPointerTypedData, swarmContenthash } from "../src/lib/sub-ens/pointer-digest.js";
 import { anvilAvailable, DEV, forkEnv, randomKey, SAFE_ABI, startBaseFork, type Fork } from "./base-fork.js";
@@ -48,6 +49,7 @@ const REGISTRY_ABI = parseAbi([
   "function contenthash(bytes32 node) view returns (bytes)",
   "function addr(bytes32 node, uint256 coinType) view returns (bytes)",
   "error Unauthorized(bytes32 node)",
+  "error ReleaseUnregistered(bytes32 node)",
 ]);
 const REGISTRAR_ABI = parseAbi([
   "function register(string label, address owner_) returns (bytes32)",
@@ -114,6 +116,8 @@ async function pointerTyped(node: Hex, l: string) {
 }
 
 const sign = (k: Uint8Array, account: string, typed: Parameters<typeof signSafeHolder>[3]) => signSafeHolder(forkEnv(f), k, account, typed, () => true);
+/** The account's own refusal, final and in words: what the background pointer stops on. */
+const declined = (message: RegExp) => (e: unknown) => e instanceof HolderSigningDeclinedError && message.test(e.message);
 
 t("the fork runs the 5c pair: the map's Base row, the names sponsor authorised", async () => {
   assert.equal(D.registry, SAFE_HOLDER_PINS.registry);
@@ -140,6 +144,64 @@ t("an UNDEPLOYED Safe releases its name with an ERC-6492 signature, and stays un
   console.log(`[fork] undeployed Safe release (6492): ${r.gasUsed} gas`);
 });
 
+const setCh = (l: string, ch: string, exp: number, sig: string) =>
+  encodeFunctionData({ abi: REGISTRAR_ABI, functionName: "setContenthashWithSignature", args: [l, ch as Hex, BigInt(exp), sig as Hex] });
+const rel = (node: Hex, exp: number, signer: string, sig: string) =>
+  encodeFunctionData({ abi: REGISTRY_ABI, functionName: "releaseWithSignature", args: [node, BigInt(exp), signer as Hex, sig as Hex] });
+
+// A new account's first act after claiming a name: it points it, through the registrar, before it was ever deployed.
+// From the Fable sign-off (12-07), which ran it as a probe.
+t("an UNDEPLOYED Safe points its name through the registrar (6492); the signature is single-use and bound to its name", async () => {
+  const k1 = randomKey();
+  const account = safeAccountAddress(addr(k1));
+  assert.equal(await f.code(account), "0x");
+  const [la, lb] = [label(), label()];
+  const [na, nb] = [await mint(la, account), await mint(lb, account)];
+  const p = await pointerTyped(na, la);
+  const sig = await sign(k1, account, p.typed);
+  assert.ok(sig.endsWith(ERC6492_MAGIC));
+
+  // A's signature offered for B: same holder, contenthash and expiration.
+  assert.equal((await relay(D.registrar, setCh(lb, p.contenthash, p.expiration, sig), REGISTRAR_ABI)).error, "NotHolderSignature");
+  assert.equal(await read<string>(D.registry, REGISTRY_ABI, "contenthash", [nb]), "0x");
+
+  const ok = await relay(D.registrar, setCh(la, p.contenthash, p.expiration, sig), REGISTRAR_ABI);
+  assert.equal(ok.error, null);
+  assert.equal(await read<string>(D.registry, REGISTRY_ABI, "contenthash", [na]), p.contenthash);
+  assert.equal(await f.code(account), "0x", "the validator's deploy was reverted");
+  assert.ok(ok.gasUsed < 1_000_000n, `relayed pointer used ${ok.gasUsed} gas`);
+  console.log(`[fork] undeployed Safe pointer (6492): ${ok.gasUsed} gas`);
+
+  // The same signature again: the nonce it signed is spent.
+  assert.equal((await relay(D.registrar, setCh(la, p.contenthash, p.expiration, sig), REGISTRAR_ABI)).error, "NotHolderSignature");
+});
+
+t("a release signature is spent by the release and does not survive a re-mint to the same Safe", async () => {
+  const k1 = randomKey();
+  const account = await f.deployAccount(addr(k1));
+  const l = label();
+  const node = await mint(l, account);
+  const r = await releaseTyped(node, l);
+  const sig = await sign(k1, account, r.typed);
+  assert.equal((await relay(D.registry, rel(node, r.expiration, account, sig), REGISTRY_ABI)).error, null);
+  assert.equal((await relay(D.registry, rel(node, r.expiration, account, sig), REGISTRY_ABI)).error, "ReleaseUnregistered");
+  await mint(l, account);
+  assert.equal((await relay(D.registry, rel(node, r.expiration, account, sig), REGISTRY_ABI)).error, "Unauthorized", "the record version moved");
+});
+
+t("one key owning two Safes: its signature as Safe A is not Safe B's", async () => {
+  const [k1, k2] = [randomKey(), randomKey()];
+  const a = await f.deployAccount(addr(k1));
+  const b = await f.deployAccount(addr(k2));
+  await f.execTx(b, k2, b, encodeFunctionData({ abi: SAFE_ABI, functionName: "addOwnerWithThreshold", args: [addr(k1) as Hex, 1n] }));
+  const l = label();
+  const node = await mint(l, b);
+  const r = await releaseTyped(node, l);
+  // The SafeMessage names the account: the same statement signed as A is refused for holder B.
+  assert.equal((await relay(D.registry, rel(node, r.expiration, b, await sign(k1, a, r.typed)), REGISTRY_ABI)).error, "Unauthorized");
+  assert.equal((await relay(D.registry, rel(node, r.expiration, b, await sign(k1, b, r.typed)), REGISTRY_ABI)).error, null);
+});
+
 t("a DEPLOYED Safe points and releases its name; any listed owner signs, a removed one cannot", async () => {
   const [k1, k2] = [randomKey(), randomKey()];
   const account = await f.deployAccount(addr(k1));
@@ -160,7 +222,7 @@ t("a DEPLOYED Safe points and releases its name; any listed owner signs, a remov
   // made anyway (the shared signer, no read) is refused by the contract.
   await f.execTx(account, k1, account, encodeFunctionData({ abi: SAFE_ABI, functionName: "removeOwner", args: [SAFE_SENTINEL as Hex, addr(k2) as Hex, 1n] }));
   const p2 = await pointerTyped(node, l);
-  await assert.rejects(sign(k2, account, p2.typed), SafeAccountChangedError);
+  await assert.rejects(sign(k2, account, p2.typed), declined(/no longer on the account/));
   const stale = signHolderStatement(account, p2.typed, k2, { deployed: true, pins: SAFE_HOLDER_PINS });
   const refused = await relay(D.registrar, encodeFunctionData({ abi: REGISTRAR_ABI, functionName: "setContenthashWithSignature", args: [l, p2.contenthash, BigInt(p2.expiration), stale as Hex] }), REGISTRAR_ABI);
   assert.equal(refused.error, "NotHolderSignature");
@@ -183,7 +245,7 @@ t("at threshold 2 the app refuses before signing, and one owner's signature is r
   const l = label();
   const node = await mint(l, account);
   const rel = await releaseTyped(node, l);
-  await assert.rejects(sign(k1, account, rel.typed), SafeOpRefusedError);
+  await assert.rejects(sign(k1, account, rel.typed), declined(/more than one passkey/));
   const one = signHolderStatement(account, rel.typed, k1, { deployed: true, pins: SAFE_HOLDER_PINS });
   assert.equal(
     (await relay(D.registry, encodeFunctionData({ abi: REGISTRY_ABI, functionName: "releaseWithSignature", args: [node, BigInt(rel.expiration), account as Hex, one as Hex] }), REGISTRY_ABI)).error,
@@ -198,7 +260,13 @@ t("an undeployed Safe's name signed by any key but its creator is refused by the
   const l = label();
   const node = await mint(l, account);
   const rel = await releaseTyped(node, l);
-  await assert.rejects(sign(k2, account, rel.typed), /only with the key that created it/);
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(sign(k2, account, rel.typed), (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_KEY_NOT_ON_ACCOUNT);
+  } finally {
+    console.warn = w;
+  }
   // A bare signature from the creator (no 6492 wrapper) has no code to answer it: refused.
   const bare = signHolderStatement(account, rel.typed, k1, { deployed: true, pins: SAFE_HOLDER_PINS });
   assert.equal(

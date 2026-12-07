@@ -70,6 +70,17 @@ test("Safe build: a names address override other than the compiled pins refuses 
   }
 });
 
+test("Safe build: the gateway's cutover list may name only the pinned registry (Fable 12-07)", () => {
+  const pinned = SAFE_HOLDER_PINS.registry;
+  for (const v of [pinned, ` ${pinned.toLowerCase()} `, `${pinned},${pinned.toLowerCase()},`]) {
+    assert.doesNotThrow(() => assertSafeNamesPins({ ENS_GATEWAY_REGISTRY_ADDRESSES: v }), v);
+  }
+  const arb = SUB_ENS_DEPLOYMENTS[42161].registry;
+  for (const v of [arb, `${pinned},${arb}`, `${arb},${pinned}`, "", " , ", SAFE_HOLDER_PINS.registrar]) {
+    assert.throws(() => assertSafeNamesPins({ ENS_GATEWAY_REGISTRY_ADDRESSES: v }), /ENS_GATEWAY_REGISTRY_ADDRESSES/, JSON.stringify(v));
+  }
+});
+
 test("the Safe pin check runs at boot exactly when the build is the Safe stack", () => {
   const src = readFileSync(new URL("../src/lib/chain/account-chain.ts", import.meta.url), "utf8");
   const body = src.slice(src.indexOf("export function assertAccountChainConfig"), src.indexOf("\n}\n", src.indexOf("export function assertAccountChainConfig")));
