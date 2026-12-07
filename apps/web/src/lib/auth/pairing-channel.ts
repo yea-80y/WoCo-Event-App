@@ -181,6 +181,16 @@ export interface LinkSecret {
   /** The account's later secrets (#186), when it has a key ring: the new device holds
    *  the current generation from the start, then adds itself to the ring. */
   chain?: AccountChain | null;
+  /**
+   * Under Safe: the block the approver's add was listed at (its op's, or its plan read's when the key was listed
+   * already). The new device reads no earlier than this - a wait floor only, never stored (Fable 5b4b-2 Q1).
+   */
+  listedAt?: number;
+}
+
+/** A block number as a link answer may carry it: a positive safe integer, nothing else. */
+export function isListedAt(v: unknown): v is number {
+  return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 }
 
 function linkContext(id: string, grantee: string) {
@@ -192,8 +202,15 @@ export function sealLinkSecret(
   secret: LinkSecret,
   ctx: { id: string; grantee: string },
 ): Promise<SealedBoxV2> {
+  if (secret.listedAt !== undefined && !isListedAt(secret.listedAt)) throw new Error("pairing secret: listedAt is not a block");
   const plain = utf8ToBytes(
-    JSON.stringify({ v: 1, parent: secret.parent.toLowerCase(), seed: secret.seed, ...(secret.chain ? { chain: secret.chain } : {}) }),
+    JSON.stringify({
+      v: 1,
+      parent: secret.parent.toLowerCase(),
+      seed: secret.seed,
+      ...(secret.chain ? { chain: secret.chain } : {}),
+      ...(secret.listedAt !== undefined ? { listedAt: secret.listedAt } : {}),
+    }),
   );
   return sealBox(hexToBytes(recipientPublicKeyHex), plain, linkContext(ctx.id, ctx.grantee));
 }
@@ -207,16 +224,19 @@ export async function openLinkSecret(
   ctx: { id: string; grantee: string },
 ): Promise<LinkSecret> {
   const plain = await openBox(recipient.secretKey, box, linkContext(ctx.id, ctx.grantee));
-  const v = JSON.parse(new TextDecoder().decode(plain)) as { v?: unknown; parent?: unknown; seed?: unknown; chain?: unknown };
+  const v = JSON.parse(new TextDecoder().decode(plain)) as { v?: unknown; parent?: unknown; seed?: unknown; chain?: unknown; listedAt?: unknown };
   if (v.v !== 1 || typeof v.parent !== "string" || !ADDRESS.test(v.parent) || typeof v.seed !== "string" || !SEED.test(v.seed)) {
     throw new Error("pairing secret is not in the expected shape");
   }
+  // Present = parsed strictly: anything but a positive safe integer is no answer (Q1 rule 2).
+  if (v.listedAt !== undefined && !isListedAt(v.listedAt)) throw new Error("pairing secret is not in the expected shape");
+  const listed = v.listedAt !== undefined ? { listedAt: v.listedAt as number } : {};
   // One form for the seed, the one every reader of a stored seed compares against (`0x`, lower case).
   const seed = `0x${v.seed.replace(/^0x/i, "").toLowerCase()}`;
-  if (v.chain === undefined) return { parent: v.parent, seed };
+  if (v.chain === undefined) return { parent: v.parent, seed, ...listed };
   const chain = parseAccountChain(v.chain);
   if (!chain) throw new Error("pairing secret is not in the expected shape");
-  return { parent: v.parent, seed, chain };
+  return { parent: v.parent, seed, chain, ...listed };
 }
 
 // ---------------------------------------------------------------------------

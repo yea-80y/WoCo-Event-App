@@ -3033,13 +3033,37 @@ function _coOwnerHost(): import("./co-owner-flows.js").CoOwnerHost {
 /**
  * A new passkey on the list, then its device record - or off the list again (#746). `sent` false: it was listed
  * already, no op went, and the ring planned for it is not the account's - never adopt it then.
+ *
+ * Under Safe (5b4b-2 PR 3) the record goes FIRST and the op after (`safe-co-owner-flows.ts`), and `listedAt` is the
+ * block the key is known listed at - what a link's answer carries. Kernel: unchanged, no `listedAt`.
  */
-async function _addCoOwnerWithRecord<T>(
+async function _addCoOwnerWithRecord(
   key: string,
-  record: () => Promise<T>,
+  record: () => Promise<DeviceGrantMessage>,
   ring?: { prev: string | null; next: string },
-): Promise<{ value: T; sent: boolean }> {
-  return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
+): Promise<{ value: DeviceGrantMessage; sent: boolean; listedAt?: number }> {
+  if (ACCOUNT_STACK !== "safe") return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
+  const parent = _parent?.toLowerCase();
+  if (!parent) throw new Error(_seedLockedMessage());
+  let written: DeviceGrantMessage | null = null;
+  return (await import("./safe-co-owner-flows.js")).addCoOwnerWithRecord(
+    await _safeCoOwnerHost(),
+    key,
+    async () => (written = await record()),
+    ring,
+    // An op that certainly died: the record it was made for goes, bound to itself so a newer one never does.
+    async () => {
+      if (written) await _revokeRecordOnce(parent, key, { grantNonce: written.nonce });
+    },
+  );
+}
+
+/** One signed, bound revoke of `grantee`'s device record; a refusal that means done is done. Throws otherwise. */
+async function _revokeRecordOnce(parent: string, grantee: string, bind: { grantNonce: string | null }): Promise<void> {
+  const signed = await _signRecordRemoval(parent, grantee);
+  const { revokeDeviceGrant } = await import("../api/device-grants.js");
+  const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig, bind);
+  if (!res.ok && !_recordRemovalDone(res)) throw new Error(_grantRefusalMessage(res));
 }
 
 /** The account's key ring for a co-owner change made from this device (`account-keys.ts`). */
@@ -3530,9 +3554,31 @@ async function _freshMainPasskey(): Promise<void> {
   if (seed && _parent) _setUnlockedSeed(_seedAddress, _parent, seed);
 }
 
+export const LINK_CLEANUP_UNFINISHED_MESSAGE =
+  "The other device's passkey may still be on your account. Check Your passkeys and remove it there if it is.";
+
+/**
+ * After an answer that certainly never reached the other device, under Safe (Fable 5b4b-2 X1): that passkey never
+ * held the account's secrets, so it goes off the list with no ring move - no new generation, no safe-head wait -
+ * then its record, bound to the grant this approval wrote, once the server read the list without it. Runs after the
+ * warning is shown; a cleanup that did not finish is said, never thrown.
+ */
+async function _cleanupUndeliveredLinkSafe(parent: string, grantee: string, grantNonce: string | null): Promise<void> {
+  try {
+    const [flows, { safeRefresh, liveSafeOpIo }] = await Promise.all([import("./safe-co-owner-flows.js"), import("../api/safe-op.js")]);
+    const off = await flows.removeCoOwners(await _safeCoOwnerHost(), [grantee]);
+    if (off && !(await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, [grantee]))) {
+      throw new Error("the server did not see the passkey off the account");
+    }
+    await _removeRecordAfterList(parent, grantee, { grantNonce });
+  } catch (e) {
+    console.warn("[auth] an undelivered link's passkey was not cleaned up:", e);
+    _postAuthNotice(LINK_CLEANUP_UNFINISHED_MESSAGE);
+  }
+}
+
 /** The main device's half, after the person confirmed the code they scanned or typed. */
 async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.js").LinkOffer): Promise<void> {
-  _refuseUntilOwnerChanges();
   await _freshMainPasskey();
   const parent = _parent?.toLowerCase();
   const ownerKey = _passkeyPrivateKey;
@@ -3544,6 +3590,7 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
   // device makes sure the ring exists with itself in it, hands the account's later
   // secrets over in the sealed answer, and the new device adds itself once signed in.
   const ring = await _ringForChange([], { coOwnerAdded: true });
+  let grantNonce: string | null = null;
   await runApproveDeviceLink(code, offer, {
     apiBase,
     parent,
@@ -3551,15 +3598,20 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
     seed,
     chain: () => _unlocked?.chain ?? null,
     grant: async (grantee, credentialTag) => {
-      const { value: grant, sent } = await _addCoOwnerWithRecord(
+      const { value: grant, sent, listedAt } = await _addCoOwnerWithRecord(
         grantee,
         () => _grantDevice(ownerKey, parent, grantee, credentialTag),
         ring ?? undefined,
       );
+      grantNonce = grant.nonce;
       if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
-      return grant;
+      return listedAt !== undefined ? { listedAt } : {};
     },
-    revoke: (grantee) => _removePasskeyConfirmed(grantee),
+    // Safe: the warning first, the cleanup after it (X1). Kernel: unchanged.
+    revoke:
+      ACCOUNT_STACK === "safe"
+        ? async (grantee) => void _cleanupUndeliveredLinkSafe(parent, grantee, grantNonce)
+        : (grantee) => _removePasskeyConfirmed(grantee),
   });
 }
 

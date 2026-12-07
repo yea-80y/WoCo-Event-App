@@ -313,9 +313,15 @@ export interface ApproveDeviceLinkContext {
   seed: string;
   /** The account's later secrets (#186), read as the answer is sealed - after the grant. */
   chain?: () => import("./account-chain.js").AccountChain | null;
-  /** Owner-signed grant for the new passkey, registered with the server. */
-  grant: (grantee: string, credentialTag: string) => Promise<unknown>;
-  /** Take that grant back when the answer certainly never reached the other device. */
+  /**
+   * Owner-signed grant for the new passkey, registered with the server, and the passkey on the account. Under Safe
+   * it says the block the key is listed at, which the answer carries (Fable 5b4b-2 Q1 rule 1).
+   */
+  grant: (grantee: string, credentialTag: string) => Promise<{ listedAt?: number } | void>;
+  /**
+   * Take that grant back when the answer certainly never reached the other device. The warning waits for it to
+   * settle; a cleanup that must not hold the warning starts its work and returns (Safe, Fable X1).
+   */
   revoke: (grantee: string) => Promise<unknown>;
   transport?: PairingTransport;
 }
@@ -329,12 +335,13 @@ export async function runApproveDeviceLink(
   if (offer.grantee === ctx.self.toLowerCase() || offer.grantee === ctx.parent.toLowerCase()) {
     throw new Error("That code is from this device. Scan the one on the other device.");
   }
-  await ctx.grant(offer.grantee, offer.credentialTag);
+  const granted = await ctx.grant(offer.grantee, offer.credentialTag);
+  const listedAt = granted ? granted.listedAt : undefined;
   const ch = await import("./pairing-channel.js");
   const channel = ch.pairingChannel(code);
   const sealed = await ch.sealLinkSecret(
     offer.recipientPk,
-    { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null },
+    { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null, ...(listedAt !== undefined ? { listedAt } : {}) },
     { id: channel.id, grantee: offer.grantee },
   );
   try {
