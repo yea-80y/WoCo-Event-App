@@ -5,13 +5,14 @@
  * browser in the clear and is zeroed once sealed; the account collects it later
  * (`collect.ts`) with the keys only it holds.
  *
- * Asks NOTHING (owner, 2026-11-25): no prompt, no sign-in. With no confirmed account key
- * to hand - a passkey account signed in before this build and not unlocked since, a key
- * ring that moved, an anchor that cannot be read - or while this device holds a half-done
- * upgrade to a passkey (Fable 3c PR 2: the secret would be sealed to a seed about to be
- * wiped), nothing is sent and the sale goes on exactly as before: the ticket to the
- * account, and a receipt by email only if the buyer gave one (fulfilment's own fallback,
- * spec 5.3). Bounded, so Pay never waits on it for long. Never throws.
+ * Asks NOTHING (owner, 2026-11-25): no prompt, no sign-in. Nothing is sent for an email
+ * or Google account (its keys come from a signature: `order-seal-key.ts`), with no
+ * confirmed account key to hand - a passkey account signed in before this build and not
+ * unlocked since, a key ring that moved, an anchor that cannot be read - or while this
+ * device holds a half-done upgrade to a passkey (Fable 3c PR 2: the secret would be sealed
+ * to a seed about to be wiped). The sale then goes on: the ticket to the account, and the
+ * receipt in the ticket email, as a guest's (fulfilment's own fallback, spec 5.3).
+ * Bounded, so Pay never waits on it for long. Never throws.
  */
 import { FEATURES } from "@woco/shared";
 import type { HoldingRequestV1 } from "@woco/shared/holding/request";

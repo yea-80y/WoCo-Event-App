@@ -35,13 +35,15 @@ test("the store never imports the collection: the main app registers it, so site
   }
 });
 
-test("a run is asked for when the keys are confirmed, when an email account's seed is in, and when a session appears", () => {
+test("a run is asked for when the keys are confirmed and when a session appears - never for an email account's seed", () => {
   const soon = fn(STORE, "function _collectReceiptsSoon(");
   assert.match(soon, /if \(!_receiptCollector \|\| !FEATURES\.holdingReceiptsAllowed\) return;/, "dark while the flag is off");
   assert.match(soon, /setTimeout\(/);
   assert.match(fn(STORE, "function _commitSigner("), /_collectReceiptsSoon\(\);$/, "last, after the confirmed signer is committed");
   const eager = fn(STORE, "async function _establishFeedSignerEagerly(");
-  assert.ok(eager.indexOf("await _getContentFeedSigner({ silent: true });") < eager.indexOf("_collectReceiptsSoon();"), "only once the seed is in");
+  // Receipts are collected into passkey accounts only: the email seed's arrival asks for no run.
+  assert.match(eager, /await _getContentFeedSigner\(\{ silent: true \}\);/);
+  assert.doesNotMatch(eager, /_collectReceiptsSoon\(\)/);
   const session = fn(STORE, "async function ensureSession(");
   assert.ok(session.indexOf("_sessionAddress = sessionAddress;") < session.indexOf("_collectReceiptsSoon();"));
   assert.match(STORE, /registerReceiptCollector,/);

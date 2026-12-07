@@ -923,8 +923,7 @@ async function _establishFeedSignerEagerly(): Promise<void> {
   if (_kind !== "web3auth") return;
   try {
     await _getContentFeedSigner({ silent: true });
-    // The seed is on the device: the account's receipts can be collected.
-    _collectReceiptsSoon();
+    // No receipt collection here: receipts are collected into passkey accounts only (holding/collect-live.ts).
   } catch (e) {
     console.warn("[auth] eager feed-signer establishment failed (non-fatal):", e);
   }

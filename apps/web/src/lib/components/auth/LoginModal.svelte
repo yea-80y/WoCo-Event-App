@@ -368,7 +368,7 @@
               <InAppBrowserNotice found={inAppBrowser} />
             {/await}
             {#if receiptSignIn}
-              <p class="in-app-invite">Receipts are kept in accounts with a passkey, which this browser can't create. Open WoCo in your browser to continue.</p>
+              <p class="in-app-invite">Receipts are kept in accounts with a passkey, which this browser can't create. Open the Keep my receipt link from your ticket email in your browser.</p>
             {:else if !organiserSignIn}
               <div class="group-label"><span>Or try here anyway</span></div>
               <Web3AuthLogin

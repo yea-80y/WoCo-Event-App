@@ -152,10 +152,8 @@
     eraseNote = null;
     unconfirmed = false;
     if (!auth.isConnected && !(await loginRequest.request({ context: "receipt" }))) return;
-    if (auth.kind !== "passkey") {
-      problem = PASSKEY_ONLY;
-      return;
-    }
+    // Not an error: the status line says where the receipt is (`passkeyOnly`).
+    if (auth.kind !== "passkey") return;
     busy = "save";
     let orderSecretKey: Uint8Array | null = null;
     try {
@@ -182,7 +180,8 @@
         return;
       }
       const account = auth.parent?.toLowerCase();
-      if (!secrets || !account) {
+      // The kind read again after the waits, as `orderSealKeyFor` does.
+      if (!secrets || !account || auth.kind !== "passkey") {
         problem = "Your account's keys aren't on this device - sign in again and retry.";
         return;
       }
