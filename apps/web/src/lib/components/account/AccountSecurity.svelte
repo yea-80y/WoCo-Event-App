@@ -1,7 +1,7 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
-  import { navigate, replaceRoute, router } from "../../router/router.svelte.js";
+  import { accountPath, navigate, replaceRoute, router } from "../../router/router.svelte.js";
   import { authPost } from "../../api/client.js";
   import { authKindLabel, authKindColor } from "../../auth/kind-label.js";
   import { canProtectAccount } from "../../auth/backup-prompt.js";
@@ -25,7 +25,7 @@
   $effect(() => {
     if (router.params.addDevice !== "1") return;
     addDevice = true;
-    replaceRoute("/account");
+    replaceRoute(accountPath());
   });
 
   let addressCopied = $state(false);

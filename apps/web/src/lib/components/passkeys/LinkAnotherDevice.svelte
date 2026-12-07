@@ -13,9 +13,19 @@
 
   // `keys` (#186): opened from a passkey that needs the account's keys - its code
   // asks for them, and nothing is added to the account.
-  let { onlinked, onclose, mode = "link" }: { onlinked: () => void; onclose: () => void; mode?: "link" | "keys" } = $props();
+  // `working`: a code is being read, waits for the confirm, or is being saved - the page holds its other passkey
+  // changes until it is not. Waiting for a code is not working: the page may close this to remove a passkey.
+  let {
+    onlinked,
+    onclose,
+    mode = "link",
+    working = $bindable(false),
+  }: { onlinked: () => void; onclose: () => void; mode?: "link" | "keys"; working?: boolean } = $props();
 
   let stage = $state<"scan" | "reading" | "confirm" | "working" | "done">("scan");
+  $effect(() => {
+    working = stage === "reading" || stage === "confirm" || stage === "working";
+  });
   let camera = $state(false);
   let typed = $state("");
   let error = $state<string | null>(null);

@@ -40,7 +40,7 @@ test("the note for a new organiser account: positive, no em dash, never against 
 test("the workspace checks before ANY organiser route, so a deep link lands on the explanation", () => {
   const app = read("../src/CreatorApp.svelte");
   const markup = app.slice(app.indexOf("<CreatorShell>"));
-  const gate = markup.indexOf('{#if auth.ready && auth.isConnected && !canOrganise(auth.kind) && router.route !== "profile"}');
+  const gate = markup.indexOf('{#if auth.ready && auth.isConnected && !canOrganise(auth.kind) && router.route !== "profile" && router.route !== "account"}');
   assert.ok(gate > 0, "the gate exists");
   for (const route of ["creator-home", "create", "dashboard", "audience", "payouts", "stripe-return"]) {
     const at = markup.indexOf(`router.route === "${route}"`);

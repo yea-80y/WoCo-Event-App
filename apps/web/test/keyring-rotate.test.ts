@@ -709,3 +709,39 @@ test("5b4b-1b: the Kernel has no wait - flip, then flipped and adopted as before
   const flip = h.calls.findIndex((c) => c.startsWith("flip:"));
   assert.deepEqual(h.calls.slice(flip + 1, flip + 3), ["save:flipped+ring@12", `adopt:gen1:${S1}`]);
 });
+
+test("after the flip, every step reports itself before it runs, and its own counts as it goes (owner test 12-07)", async () => {
+  const seen: string[] = [];
+  const h = harness({
+    progress: (p) => void seen.push(p.step === "after" ? `after:${p.part}:${p.done}/${p.total}` : p.step === "events" ? `events:${p.done}/${p.total}` : p.step),
+    after: Object.fromEntries(
+      AFTER_STEPS.map((st) => [
+        st,
+        async (_k: unknown, _ctx: unknown, progress: (done: number, total: number) => void) => {
+          if (st === "sites") {
+            progress(0, 2);
+            progress(1, 2);
+            progress(2, 2);
+          }
+        },
+      ]),
+    ) as RotationSteps["after"],
+  });
+  await rotateOnRemoval(h.steps, [R.address]);
+  const after = seen.filter((s) => s.startsWith("after:"));
+  assert.deepEqual(after, [
+    "after:server:0/0",
+    "after:records:0/0",
+    "after:organiser:0/0",
+    "after:sites:0/0",
+    "after:sites:0/2",
+    "after:sites:1/2",
+    "after:sites:2/2",
+    "after:pages:0/0",
+    "after:list:0/0",
+    "after:receipts:0/0",
+    "after:social:0/0",
+  ]);
+  // The flip's own lines first, in order; nothing after it reported as before it.
+  assert.deepEqual(seen.slice(0, seen.indexOf("after:server:0/0")), ["keys", "events:0/0", "events:1/1", "sites", "profile", "onchain"]);
+});

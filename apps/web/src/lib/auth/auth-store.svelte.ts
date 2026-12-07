@@ -260,6 +260,15 @@ let _feedSignerInFlight: Promise<ContentFeedSigner | null> | null = null;
 // read back only when its recorded parent is the current one - so it cannot leak
 // a previous account's signer into this one's reads, as a single global cache did.
 let _feedSignerAddressMemo: { parent: string; address: string } | null = null;
+// Bumped whenever the signer above becomes known or changes, so a read of this account's own profile that ran
+// before it reads again: a device just linked asks for its picture before the account's keys arrive (owner test
+// 12-07), and that early read cannot see a profile the account's signer owns.
+let _feedSignerRevision = $state(0);
+function _rememberFeedSigner(parent: string, address: string): void {
+  const changed = _feedSignerAddressMemo?.parent !== parent || _feedSignerAddressMemo.address !== address;
+  _feedSignerAddressMemo = { parent, address };
+  if (changed) _feedSignerRevision++;
+}
 
 // ---------------------------------------------------------------------------
 // Derived
@@ -533,7 +542,7 @@ function _commitSigner(): void {
   const u = _unlocked;
   if (!u) return;
   const { signer, manifestKey } = _contentKeysOf(currentSecretOf(u.seed, u.chain));
-  _feedSignerAddressMemo = { parent: u.parent, address: signer.address };
+  _rememberFeedSigner(u.parent, signer.address);
   _feedSignerCache = { seedAddress: u.seedAddress, parent: u.parent, signer, manifestKey, ringRef: u.chain?.ringRef ?? null };
   const gen = _lockGen;
   const current = () => gen === _lockGen;
@@ -783,7 +792,7 @@ async function _getContentFeedSignerInner(
   // signer while its seed is locked (#746) - an everyday post never asks.
   const ready = await _feedSignerIfPresent();
   if (ready) {
-    _feedSignerAddressMemo = { parent: parent.toLowerCase(), address: ready.address };
+    _rememberFeedSigner(parent.toLowerCase(), ready.address);
     return ready;
   }
 
@@ -823,7 +832,7 @@ async function _getContentFeedSignerInner(
   await _requireCurrentKeys({ prompt: !opts.silent });
 
   const signer = deriveFeedSignerKey(_currentSecretFor(seed));
-  _feedSignerAddressMemo = { parent: parent.toLowerCase(), address: signer.address };
+  _rememberFeedSigner(parent.toLowerCase(), signer.address);
   return signer;
 }
 
@@ -953,7 +962,7 @@ async function _getContentFeedSignerAddress(): Promise<string | null> {
   if (seed) {
     if (!(await _currentKeysConfirmed())) return null;
     const address = deriveFeedSignerKey(_currentSecretFor(seed)).address;
-    _feedSignerAddressMemo = { parent, address };
+    _rememberFeedSigner(parent, address);
     return address;
   }
 
@@ -962,7 +971,7 @@ async function _getContentFeedSignerAddress(): Promise<string | null> {
   if (_kind === "passkey") {
     const seedAddr = _getSeedAddress();
     const address = seedAddr ? await readPublicFeedSignerAddress(seedAddr, parent) : null;
-    if (address) _feedSignerAddressMemo = { parent, address };
+    if (address) _rememberFeedSigner(parent, address);
     return address;
   }
 
@@ -1020,7 +1029,7 @@ async function _getContentFeedSignerIfPresent(): Promise<ContentFeedSigner | nul
   // Same memo its sibling fills, and for the same reason: the address is a pure
   // function of the seed, so a later passive self-read must not repeat the
   // decrypt. Parent-keyed, so it cannot survive an account switch.
-  _feedSignerAddressMemo = { parent, address: signer.address };
+  _rememberFeedSigner(parent, signer.address);
   return signer;
 }
 
@@ -6381,6 +6390,10 @@ export const auth = {
   // device started (a closed tab, a step that failed after the flip).
   get removalProgress() {
     return _removalProgress;
+  },
+  /** Bumped when this account's content-feed signer becomes known or changes on this device. */
+  get feedSignerRevision() {
+    return _feedSignerRevision;
   },
   get pendingRemoval() {
     return _pendingRemoval;

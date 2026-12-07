@@ -417,12 +417,15 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         const told = ref === ctx.ring || (await builtOnFlip(ringLinkReader(fetchKeyRing), ref, { prev: ctx.prevRing, next: ctx.ring, gen: ctx.gen }));
         if (!told) throw new Error("the server has not seen the new keys yet");
       },
-      sites: async (keys: NewKeys) => {
+      sites: async (keys: NewKeys, _ctx: AfterContext, progress: (done: number, total: number) => void) => {
         const [{ getSiteEvents, publishSite, deploySite }, { ETHERNA_GATEWAY_URL }] = await Promise.all([
           import("../api/sites.js"),
           import("../swarm/gateways.js"),
         ]);
-        for (const entry of await ownSites()) {
+        const sites = await ownSites();
+        let done = 0;
+        progress(0, sites.length);
+        for (const entry of sites) {
           // Our own copy under the new signer - nobody else can have written it.
           const site = await ownSiteConfig(entry.siteId, keys.feedSigner.address);
           const events = await getSiteEvents(entry.siteId);
@@ -430,7 +433,10 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
           const pub = await publishSite(site, events.data?.events ?? [], keys.feedSigner, ETHERNA_GATEWAY_URL);
           // A site from before ids proved their owner: nobody can save it again, so
           // there is nothing to move, and it must not stop the sites after it.
-          if (!pub.ok && pub.code === "SITE_ID_RETIRED") continue;
+          if (!pub.ok && pub.code === "SITE_ID_RETIRED") {
+            progress(++done, sites.length);
+            continue;
+          }
           if (!pub.ok) throw new Error(pub.error ?? `site ${entry.siteId} not republished`);
           const dep = await deploySite(
             entry.siteId,
@@ -443,15 +449,19 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
             owner: keys.feedSigner.address,
             topic: multisiteFeedTopic(entry.siteId),
           });
+          progress(++done, sites.length);
         }
       },
-      pages: async (keys: NewKeys) => {
+      pages: async (keys: NewKeys, _ctx: AfterContext, progress: (done: number, total: number) => void) => {
         const [{ deployEventPage }, { ETHERNA_GATEWAY_URL }] = await Promise.all([
           import("../api/sites.js"),
           import("../swarm/gateways.js"),
         ]);
         // Our own copies under the new signer: which events carry a name.
-        for (const feed of await ownEvents(keys.feedSigner.address)) {
+        const named = (await ownEvents(keys.feedSigner.address)).filter((f) => !!f.subEnsLabel);
+        let done = 0;
+        progress(0, named.length);
+        for (const feed of named) {
           if (!feed.subEnsLabel) continue;
           const e = feed;
           const dep = await deployEventPage(
@@ -464,6 +474,7 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
             owner: keys.feedSigner.address,
             topic: eventPageFeedTopic(e.eventId),
           });
+          progress(++done, named.length);
         }
       },
       list: async (keys: NewKeys) => {

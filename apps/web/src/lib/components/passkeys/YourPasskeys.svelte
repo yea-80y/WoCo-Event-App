@@ -5,6 +5,7 @@
   import type { PasskeyRow } from "../../auth/your-passkeys-data.js";
   import FinishLinkNotice from "./FinishLinkNotice.svelte";
   import type { PasskeyProviderId } from "@woco/shared";
+  import RemovalSteps from "./RemovalSteps.svelte";
 
   /**
    * "Your passkeys" (#746, every passkey a co-owner): the passkeys on the account,
@@ -43,12 +44,17 @@
   // Passkeys on the account a removal left without its keys: give them keys, or remove them.
   let needsKeys = $state<string[]>([]);
   let linkMode = $state<"link" | "keys">("link");
+  // The add-a-device panel is reading, confirming or saving a code (owner test 12-07: Profile's "Add a device"
+  // opens it, and while it only waited for a code every Remove was greyed out with no reason given).
+  let linkWorking = $state(false);
 
   const loadLinkAnotherDevice = () => import("./LinkAnotherDevice.svelte");
+  // How long a removal will take, from how much it moves: read when its confirm opens.
+  let estimate = $state<string | null>(null);
 
   const isPasskey = $derived(auth.kind === "passkey");
   const linkedOnly = $derived(!auth.isAccountOwner);
-  const busy = $derived(linking || (adding !== "closed" && adding !== "explain" && adding !== "done") || removing !== null);
+  const busy = $derived((linking && linkWorking) || (adding !== "closed" && adding !== "explain" && adding !== "done") || removing !== null);
   // The backup and add-a-device sections: no flow open, never on a device linked the old way.
   const sectionsShown = $derived(auth.isConnected && isPasskey && loaded && !linkedOnly && !linking && adding === "closed");
   // Where the [Add a device] button is shown and can be pressed (its section, past `{#if !canAdd}`).
@@ -129,13 +135,29 @@
     }
   }
 
+  function closeLink(): void {
+    linking = false;
+    linkWorking = false;
+    linkMode = "link";
+  }
+
   function openConfirm(key: string): void {
+    // A panel only waiting for a code gives way: one passkey change at a time.
+    if (linking) closeLink();
     confirming = key;
     removeError = null;
     withoutKeys = [];
     doorPassHere = hasDoorPass();
     const self = auth.seedAddress?.toLowerCase();
     if (key !== self) void auth.passkeysWithoutKeys().then((k) => { if (confirming === key) withoutKeys = k.filter((a) => a !== key); });
+    estimate = null;
+    const parent = auth.parent;
+    if (key !== self && parent) {
+      void import("../../keyring/removal-steps.js").then(async (m) => {
+        const text = m.removalEstimate(await m.readRemovalWorkload(parent));
+        if (confirming === key) estimate = text;
+      });
+    }
   }
 
   function hasDoorPass(): boolean {
@@ -191,6 +213,15 @@
     <h2 id="passkeys-title">Your passkeys</h2>
     <p class="lede">Each one opens your account and can do everything.</p>
   </header>
+
+  <!-- A removal this list did not start (Finish removing, or one resumed at the unlock): its steps here, not off-screen. -->
+  {#if auth.removalProgress && removing === null}
+    <div class="panel" role="status" aria-live="polite">
+      <p class="panel-title">Securing your account</p>
+      <RemovalSteps />
+      <p class="hint">Keep this page open.</p>
+    </div>
+  {/if}
 
   {#if !auth.isConnected}
     <button class="btn btn--primary" onclick={() => loginRequest.request()}>Sign in</button>
@@ -260,16 +291,22 @@
                 {#if r.signedInWith}
                   <p>Remove the passkey you're signed in with? It stops opening your account and you'll be signed out here.</p>
                   <div class="pair">
-                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={removing !== null}>
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove"}
                     </button>
                     <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Keep it</button>
+                  </div>
+                {:else if removing === r.key && auth.removalProgress}
+                  <div role="status" aria-live="polite" class="running">
+                    <p class="confirm-title">Removing this passkey</p>
+                    <RemovalSteps />
+                    <p class="hint">Keep this page open.</p>
                   </div>
                 {:else}
                   <p class="confirm-title">Remove this passkey?</p>
                   <p>
                     It stops working right away. To keep your future orders safe, WoCo gives your account new keys and moves
-                    your events, websites and profile over to them. This takes a minute or two - keep this page open.
+                    your events, websites and profile over to them. {estimate ?? "This can take a few minutes - keep this page open."}
                   </p>
                   <p class="hint">Anything that passkey already downloaded stays on it.</p>
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
@@ -277,13 +314,15 @@
                     <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
                   {/each}
                   <div class="pair">
-                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={removing !== null}>
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}
                     </button>
                     <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
                   </div>
                 {/if}
-                <p class="hint">Your device will ask you to confirm it's you.</p>
+                {#if !(removing === r.key && auth.removalProgress)}
+                  <p class="hint">Your device will ask you to confirm it's you.</p>
+                {/if}
               </div>
             {/if}
           </li>
@@ -293,7 +332,7 @@
 
       {#if linking}
         {#await loadLinkAnotherDevice() then { default: LinkAnotherDevice }}
-          <LinkAnotherDevice mode={linkMode} onlinked={() => { loaded = false; void load(); }} onclose={() => { linking = false; linkMode = "link"; }} />
+          <LinkAnotherDevice mode={linkMode} bind:working={linkWorking} onlinked={() => { loaded = false; void load(); }} onclose={closeLink} />
         {:catch}
           <p class="err">Couldn't open this - check your connection and try again.</p>
         {/await}
@@ -307,7 +346,7 @@
           <div class="pair">
             <button class="btn btn--primary" onclick={() => (adding = "closed")}>Keep both</button>
             {#if current}
-              <button class="btn btn--ghost" onclick={() => { openConfirm(current.key); adding = "closed"; }}>
+              <button class="btn btn--ghost" onclick={() => { openConfirm(current.key); adding = "closed"; }} disabled={busy}>
                 Remove {title(current)}
               </button>
             {/if}
@@ -414,6 +453,10 @@
   .lede,
   .body {
     color: var(--text-secondary);
+  }
+  .running {
+    display: grid;
+    gap: 0.5rem;
   }
   .backup {
     display: grid;

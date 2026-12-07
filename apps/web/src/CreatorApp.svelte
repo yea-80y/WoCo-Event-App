@@ -154,7 +154,7 @@
 
 <CreatorShell>
   <!-- Organising needs a passkey account (#746 step 5); deep links land here too. -->
-  {#if auth.ready && auth.isConnected && !canOrganise(auth.kind) && router.route !== "profile"}
+  {#if auth.ready && auth.isConnected && !canOrganise(auth.kind) && router.route !== "profile" && router.route !== "account"}
     <LazyRoute loader={() => import("./lib/creator/gate/OrganiserNeedsPasskey.svelte")} />
   {:else if router.route === "creator-home"}
     <CreatorHome />
@@ -188,6 +188,8 @@
     <LazyRoute loader={() => import("./lib/creator/privacy/PrivacyNoticeEditor.svelte")} />
   {:else if router.route === "payouts"}
     <PayoutsScreen />
+  {:else if router.route === "account"}
+    <LazyRoute loader={() => import("./lib/components/account/AccountSecurity.svelte")} />
   {:else if router.route === "profile"}
     <ProfilePage address={router.params.address} />
   {:else if router.route === "stripe-return"}
