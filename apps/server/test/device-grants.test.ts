@@ -212,6 +212,56 @@ test("a removed device cannot be re-added by replaying the grant that added it",
   assert.equal(grants.lookupDeviceGrant(PARENT, device.address)?.active, false);
 });
 
+test("a revoke bound to the record it was planned against (Fable 5b4b-2 consult Q4): another record there is left alone, the revoke's nonce kept", async () => {
+  const device = Wallet.createRandom();
+  const first = grantFor(device.address);
+  assert.equal((await grants.submitDeviceGrant(PARENT, await signGrant(owner, first), isOwner)).ok, true);
+  // The passkey added back: a NEW record replaces the planned one before the removal's records step runs.
+  const again = grantFor(device.address);
+  assert.equal((await grants.submitDeviceGrant(PARENT, await signGrant(owner, again), isOwner)).ok, true);
+
+  const nonce = newNonce();
+  const stale = { ...(await signRevoke(owner, device.address, nonce)), grantNonce: first.nonce };
+  assert.deepEqual(await grants.submitDeviceGrantRevoke(PARENT, stale, isOwner), { ok: false, refusal: "record-changed" });
+  assert.equal(grants.lookupDeviceGrant(PARENT, device.address)?.active, true, "the new record untouched");
+  // Planned with no record at all: any record there now is another.
+  const none = { ...(await signRevoke(owner, device.address)), grantNonce: null };
+  assert.deepEqual(await grants.submitDeviceGrantRevoke(PARENT, none, isOwner), { ok: false, refusal: "record-changed" });
+
+  // The same signed revoke, bound to the record that IS there: its nonce was not used up.
+  const current = { ...(await signRevoke(owner, device.address, nonce)), grantNonce: again.nonce.toUpperCase().replace("0X", "0x") };
+  assert.equal((await grants.submitDeviceGrantRevoke(PARENT, current, isOwner)).ok, true);
+  assert.equal(grants.lookupDeviceGrant(PARENT, device.address)?.active, false);
+});
+
+test("a revoke planned against 'none' meets a removed record: that is none too - answered as an unbound revoke, nothing changed (Fable 2b sign-off S1)", async () => {
+  const device = await addDevice();
+  assert.equal((await grants.submitDeviceGrantRevoke(PARENT, await signRevoke(owner, device.address), isOwner)).ok, true);
+  const before = grants.lookupDeviceGrant(PARENT, device.address);
+  const r = await grants.submitDeviceGrantRevoke(PARENT, { ...(await signRevoke(owner, device.address)), grantNonce: null }, isOwner);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.ok && r.changed, false);
+  assert.deepEqual(grants.lookupDeviceGrant(PARENT, device.address), before);
+});
+
+test("a bound revoke: no record = not-found as before; a malformed binding refused; no binding = as before", async () => {
+  const nobody = Wallet.createRandom();
+  assert.deepEqual(
+    await grants.submitDeviceGrantRevoke(PARENT, { ...(await signRevoke(owner, nobody.address)), grantNonce: null }, isOwner),
+    { ok: false, refusal: "not-found" },
+  );
+  const device = await addDevice();
+  for (const bad of ["", "0x12", 7, {}]) {
+    assert.deepEqual(
+      await grants.submitDeviceGrantRevoke(PARENT, { ...(await signRevoke(owner, device.address)), grantNonce: bad }, isOwner),
+      { ok: false, refusal: "malformed" },
+      JSON.stringify(bad),
+    );
+  }
+  assert.equal(grants.lookupDeviceGrant(PARENT, device.address)?.active, true);
+  assert.equal((await grants.submitDeviceGrantRevoke(PARENT, await signRevoke(owner, device.address), isOwner)).ok, true);
+});
+
 test("at most MAX_DEVICE_GRANTS live under the current owner; re-granting one does not count twice", async () => {
   const devices: Wallet[] = [];
   for (let i = 0; i < MAX_DEVICE_GRANTS; i++) devices.push(await addDevice());
@@ -594,4 +644,17 @@ test("routes: a ticket unlocks linking - no Stripe account needed", async () => 
   assert.equal((await call(ownerSession, "GET", "/api/auth/device-grants")).json.data.canAddDevices, true);
   const added = await call(ownerSession, "POST", "/api/auth/device-grants", await signGrant(owner, grantFor(Wallet.createRandom().address)));
   assert.equal(added.status, 200, JSON.stringify(added.json));
+});
+
+test("routes: a revoke bound to a record no longer there answers 409 record-changed, for the client to read as done", async () => {
+  organiser();
+  const ownerSession = await delegation(owner);
+  const device = Wallet.createRandom();
+  const first = grantFor(device.address);
+  assert.equal((await call(ownerSession, "POST", "/api/auth/device-grants", await signGrant(owner, first))).status, 200);
+  assert.equal((await call(ownerSession, "POST", "/api/auth/device-grants", await signGrant(owner, grantFor(device.address)))).status, 200);
+  const r = await call(ownerSession, "POST", "/api/auth/device-grants/revoke", { ...(await signRevoke(owner, device.address)), grantNonce: first.nonce });
+  assert.equal(r.status, 409, JSON.stringify(r.json));
+  assert.equal(r.json.code, "record-changed");
+  assert.equal(grants.lookupDeviceGrant(PARENT, device.address)?.active, true);
 });

@@ -38,7 +38,7 @@ test("5b4b-1b: a removal still being confirmed (no safe head in time) never says
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   const box = status.slice(status.indexOf("{:else if auth.pendingRemoval}"), status.indexOf("{:else if auth.removalDone}"));
   // The words are the thrown error's, from one place (rotate.ts), so the box and Your passkeys never disagree.
-  assert.match(status, /import \{ FLIP_UNCONFIRMED_MESSAGE \} from "\.\.\/\.\.\/keyring\/rotate\.js";/);
+  assert.match(status, /import \{ FLIP_UNCONFIRMED_MESSAGE, relistedMessage \} from "\.\.\/\.\.\/keyring\/rotate\.js";/);
   assert.match(box, /\{#if auth\.pendingRemoval\.confirming\}\s*<p class="body">\{FLIP_UNCONFIRMED_MESSAGE\}<\/p>\s*\{:else\}\s*<p class="title">Removal didn't finish\.<\/p>\s*<p class="body">The passkey still works until it does - nothing else changed\.<\/p>\s*\{\/if\}/);
   assert.match(box, /onclick=\{finish\}/, "finishing now is still offered");
 });
