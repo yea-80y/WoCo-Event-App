@@ -482,7 +482,18 @@ export async function getLabelContenthash(label: string): Promise<string | null>
  * with the browser's ledger scans, so both page the same way.
  */
 import { LOG_SCAN_WINDOW, logScanWindows } from "@woco/shared/chain/log-windows";
+import { publicLogRpcs } from "@woco/shared/chain/public-rpc";
 export { LOG_SCAN_WINDOW, logScanWindows };
+
+/**
+ * The page a registry scan uses on `chainId`: the chain's measured log window from the one
+ * table (`public-rpc.ts`), else Arbitrum's. Base's is 50,000 blocks, the narrowest of the
+ * endpoints `RPC_URL_8453` may name (measured 12-07: CDP 100,000, publicnode 50,000), and a
+ * page wider than the endpoint serves fails the whole listing.
+ */
+export function registryScanWindow(chainId: number): number {
+  return publicLogRpcs(chainId)?.window ?? LOG_SCAN_WINDOW;
+}
 
 /**
  * Where a scan of the registry's logs starts: its deploy block, since no log
@@ -525,7 +536,7 @@ export async function getOwnedLabels(address: string): Promise<OwnedLabel[]> {
   const filter = registry.filters.Transfer!(null, address);
   const latest = await provider.getBlockNumber();
   const logs: Array<EventLog | Log> = [];
-  for (const [from, to] of logScanWindows(registryScanStartBlock(chainId), latest)) {
+  for (const [from, to] of logScanWindows(registryScanStartBlock(chainId), latest, registryScanWindow(chainId))) {
     logs.push(...await registry.queryFilter(filter, from, to));
   }
   const tokenIds = [...new Set(logs.map((l) => (l as unknown as { args: { tokenId: bigint } }).args.tokenId.toString()))];

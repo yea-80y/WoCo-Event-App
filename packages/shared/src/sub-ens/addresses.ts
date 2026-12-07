@@ -23,6 +23,7 @@
  */
 
 import type { Hex0x } from "../types.js";
+import { ACCOUNT_CHAIN_ID } from "../account/stack.js";
 
 export interface SubEnsDeployment {
   /** L2Registry (ERC-721 + resolver records) — EIP-1167 clone of our own impl. */
@@ -70,6 +71,12 @@ export interface SubEnsDeployment {
  *
  * Deployment record: `contracts/deployments/421614-subens.json` in the
  * WoCo-Contracts repo.
+ *
+ * Base (8453) — registry v2.2 from the same source, deployed 2026-12-07 for the
+ * Safe accounts (Base + Safe move, Phase 5c), with no names yet. Names resolve
+ * through Arbitrum until the L1 resolver is pointed here (5d); this row is what
+ * a Safe build signs against and reads from, so it names the chain the Safe
+ * accounts live on. Deployment record: `contracts/deployments/8453-subens.json`.
  */
 export const SUB_ENS_DEPLOYMENTS = {
   42161: {
@@ -82,26 +89,31 @@ export const SUB_ENS_DEPLOYMENTS = {
     registrar: "0x4E28BEB33BB5E4B952F749BfAc4985bb3b97F7BB",
     deployBlock: 310_421_296,
   },
+  8453: {
+    registry: "0x89E32DcBA48be8dAfe3bC4578d3B8314B91F5e7e",
+    registrar: "0x339B55Ce212e2052683B473376Ed0757B7F6daDc",
+    deployBlock: 67_088_977,
+  },
 } as const satisfies Record<number, SubEnsDeployment>;
 
 /** Chains this build knows sub-ENS addresses for — a compile-time union. */
 export type SubEnsChainId = keyof typeof SUB_ENS_DEPLOYMENTS;
 
 /**
- * Where the names live absent env — the chain sub-ENS runs on unless the
- * server's `SUB_ENS_CHAIN_ID` says otherwise. The client has no env of its own
- * here: it indexes {@link SUB_ENS_DEPLOYMENTS} by a literal chain id, so an
- * unknown chain is a type error rather than an `undefined` address reaching a
- * contract call.
+ * Where the names live. The server's `SUB_ENS_CHAIN_ID`, when set, must equal
+ * it (refused at boot). The client has no env of its own here: it indexes
+ * {@link SUB_ENS_DEPLOYMENTS} by this {@link SubEnsChainId}, so a chain with no
+ * row is a type error rather than an `undefined` address reaching a contract call.
  *
- * The passkey Kernel runs on `KERNEL_CHAIN_ID` (./kernel/chain.ts), and since
- * #489 that is the SAME chain — a holder has to answer ERC-1271 from the chain
- * the registry asks on, so a split made every smart-account name release
- * unverifiable. They are still two constants with two jobs, and
- * test/kernel/chain.test.ts is what keeps them equal; an address indexed by the
- * wrong one is a valid-looking address on a chain the caller is not on.
+ * It is the accounts' chain, DERIVED from the account stack, never set: a
+ * holder answers ERC-1271 only from the chain its account lives on, so names
+ * anywhere else are names no smart-account holder can release or point (#489,
+ * and again for Safe on Base). Deriving it makes the stack flip (5d) move the
+ * names with the accounts, and `assertAccountChainConfig` refuses a server env
+ * that disagrees. `test/kernel/chain.test.ts` checks each stack's chain has a
+ * deployment row.
  */
-export const SUB_ENS_DEFAULT_CHAIN_ID = 42161 satisfies SubEnsChainId;
+export const SUB_ENS_DEFAULT_CHAIN_ID: SubEnsChainId = ACCOUNT_CHAIN_ID;
 
 /**
  * Runtime lookup for the server, whose chain id arrives as a plain number from
@@ -120,7 +132,7 @@ export function getSubEnsDeployment(chainId: number): SubEnsDeployment {
  * exists.
  *
  * This is the ONE mainnet address in a sub-ENS world that is otherwise entirely
- * on Arbitrum, and it is here rather than in the server because the name it
+ * on an L2, and it is here rather than in the server because the name it
  * answers for is the parent of every L2 name in {@link SUB_ENS_DEPLOYMENTS}.
  * `nameExpires(labelhash(SUB_ENS_PARENT_LABEL))` is what the #420 renewal watch
  * reads: renewal is one manual transaction a year from the Safe, so the only

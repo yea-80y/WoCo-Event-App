@@ -13,7 +13,7 @@
 import { SUB_ENS_DEPLOYMENTS, subEnsName, type SubEnsChainId } from "@woco/shared";
 import type { Chain } from "viem";
 // Named imports: the whole-module dynamic form pulls every chain definition in.
-import { arbitrum, arbitrumSepolia } from "viem/chains";
+import { arbitrum, arbitrumSepolia, base } from "viem/chains";
 import { SUB_ENS_CHAIN_ID, subEnsRpcUrl } from "./rpc.js";
 
 export interface NameRecord {
@@ -64,6 +64,7 @@ export async function readNameRecords(
 const CHAINS = {
   42161: arbitrum,
   421614: arbitrumSepolia,
+  8453: base,
 } as const satisfies Record<SubEnsChainId, Chain>;
 
 const REGISTRY_ABI = [

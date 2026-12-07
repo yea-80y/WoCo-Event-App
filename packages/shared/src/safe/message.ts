@@ -11,7 +11,7 @@
  * ONLY TWO STATEMENTS (rule 16). A SafeMessage wrapper signs ANY typed data as the account - a
  * token permit included - so this module wraps exactly the registrar's `SetContenthash` and the
  * registry's `Release`, each under its own pinned domain on Base, with every field checked. The
- * pins are null until the registry is on Base (the reset), so nothing is signable before then.
+ * live pins are {@link SAFE_HOLDER_PINS}, the Base row of the sub-ENS map (deployed 12-07, 5c).
  *
  * UNDEPLOYED. The registry's ERC-6492 validator deploys the account in a call it then reverts
  * (probed on Base 12-02: no code before or after), so the wrapper is
@@ -22,19 +22,26 @@
 
 import { eip712DigestHex, type EIP712TypeField } from "../auth/eip712-digest.js";
 import { recoverTypedStatementSigner, signTypedStatement, type TypedStatement } from "../crypto/digest-signature.js";
+import { SUB_ENS_DEPLOYMENTS } from "../sub-ens/addresses.js";
 import { safeAccountAddress, safeFactoryData } from "./account.js";
 import { SAFE_ACCOUNT_CHAIN_ID, SAFE_PROXY_FACTORY_ADDRESS } from "./stack.js";
 
 /** ERC-6492's suffix: the bytes32 0x6492...6492. */
 export const ERC6492_MAGIC = "6492".repeat(16);
 
-/** The registry contracts on Base a holder signs for; null until they are deployed there. */
+/** The registry contracts on Base a holder signs for. A test harness may pass its own. */
 export interface HolderPins {
   /** WoCoRegistrar: `setContenthashWithSignature`. */
   readonly registrar: string;
   /** L2Registry: `releaseWithSignature`. */
   readonly registry: string;
 }
+
+/** The pins every live caller uses: the sub-ENS pair on the Safe accounts' chain, from the one address map. */
+export const SAFE_HOLDER_PINS: HolderPins = Object.freeze({
+  registrar: SUB_ENS_DEPLOYMENTS[SAFE_ACCOUNT_CHAIN_ID].registrar,
+  registry: SUB_ENS_DEPLOYMENTS[SAFE_ACCOUNT_CHAIN_ID].registry,
+});
 
 /** The two statements, field for field as the contracts declare them (pinned in their own suites). */
 const STATEMENTS: Readonly<Record<string, { name: string; version: string; pin: keyof HolderPins; fields: readonly EIP712TypeField[] }>> = {
