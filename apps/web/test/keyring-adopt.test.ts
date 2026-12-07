@@ -141,3 +141,12 @@ test("no entry and what it holds is NOT that generation: keyless, as before - an
     assert.equal(res.status, "keyless", JSON.stringify(over).slice(0, 120));
   }
 });
+
+test("no chain held is generation 0: a gen-0 ring without this passkey's entry is adopted when its seed is ours, keyless otherwise (Fable 2a sign-off R4)", async () => {
+  const r0 = await ring(0, S0, [], [B.member]);
+  const ref = "d0".repeat(32);
+  const ours = await adoptKeyRing(input({ [ref]: r0 }, ref, { held: null }));
+  assert.deepEqual(ours.status === "adopted" && ours.chain, { ringRef: ref, gen: 0, secrets: [] });
+  const notOurs = await adoptKeyRing(input({ [ref]: r0 }, ref, { held: null, seed: hex(newAccountSecret()) }));
+  assert.equal(notOurs.status, "keyless");
+});

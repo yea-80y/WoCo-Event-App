@@ -80,14 +80,14 @@ test("5b4b-1 under Safe: the account key rides the flip, the organiser step find
   // Rule 14: the server step and the records step both wait for the server's read of the removal, at the flip's block.
   assert.match(between("server: async (_keys: NewKeys, ctx", "sites: async"), /\{\n\s+await safeServerSaw\(ctx\.flipBlock, ctx\.going\);/);
   const records = between("records: async (_keys: NewKeys, { going, flipBlock }) => {", "organiser: async");
-  before(records, "await safeServerSaw(flipBlock, going);", "await h.removeRecord(key)", "seen before any record goes");
+  before(records, "await safeServerSaw(flipBlock, going);", "await removeRecordsOffList(going, readCoOwners, (key) => h.removeRecord(key));", "seen before any record goes");
   // One answer per run, a failure included, and "not seen" is a failure (retried at the next open), never a pass.
   const saw = between("function safeServerSaw(", "\n  return {");
   assert.match(saw, /if \(!safe\) return Promise\.resolve\(\);/);
   assert.match(saw, /return \(serverSaw \?\?= safe\.serverSaw\(minBlock, going\)\.then\(\(saw\) => \{\n\s+if \(!saw\) throw new Error\(/);
   // The readers follow the stack: never a Kernel reader under Safe.
   assert.match(LIVE, /readAnchor: safe \? \(\) => safe\.readAnchor\(\) : async \(\) =>/);
-  assert.match(LIVE, /readCoOwners: safe\n\s+\? \(\) => safe\.readCoOwners\(\)/);
+  assert.match(LIVE, /const readCoOwners: RotationSteps\["readCoOwners"\] = safe\n\s+\? \(\) => safe\.readCoOwners\(\)/);
 });
 
 test("5b4b-1b: the server's read of the removal starts at the flip's receipt, and the safe-head wait is the host's (absent on the Kernel)", () => {

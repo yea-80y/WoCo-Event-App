@@ -131,6 +131,15 @@ async function listedOnChain(
   return { listed, coOwned: root === "weighted" };
 }
 
+/** The passkeys on the signed-in account's own chain now, lower case, by stack; "error" when unread. */
+export async function listedPasskeys(h: AccountKeysHost): Promise<string[] | "error"> {
+  const parent = h.parent()?.toLowerCase();
+  const self = h.self();
+  if (!parent || !self) return "error";
+  const onChain = await listedOnChain(h, parent, self, true);
+  return onChain === "error" ? "error" : onChain.listed.map((a) => a.toLowerCase());
+}
+
 export function keysVerdictMessage(v: KeysVerdict): string {
   switch (v) {
     case "behind":
@@ -644,9 +653,23 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
 async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rotate.js").PendingRotation): Promise<boolean> {
   const anchor = await readAnchor(h, parent, { fresh: true });
   if (anchor === "error" || anchor === null) return false;
-  if (anchor === p.nextRing) return true;
-  const [{ builtOnFlip, ringLinkReader }, { fetchKeyRing }] = await Promise.all([import("./ring-lineage.js"), import("./ring-read.js")]);
-  return builtOnFlip(ringLinkReader(fetchKeyRing), anchor, { prev: p.prevRing, next: p.nextRing!, gen: p.gen });
+  const [{ builtOnFlip, ringLinkReader }, { fetchKeyRing }, { attemptRings }] = await Promise.all([
+    import("./ring-lineage.js"),
+    import("./ring-read.js"),
+    import("./rotate.js"),
+  ]);
+  // Any attempt's ring: a retry's op and an earlier one's can land in either order.
+  const rings = attemptRings(p);
+  if (rings.includes(anchor)) return true;
+  const read = ringLinkReader(fetchKeyRing);
+  try {
+    for (const next of rings) if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return true;
+    return false;
+  } catch (e) {
+    // Not landed for this open: the "Finish removing" box is shown, and its press asks again.
+    console.warn("[auth] the account's key ring history could not be read:", e);
+    return false;
+  }
 }
 
 /**

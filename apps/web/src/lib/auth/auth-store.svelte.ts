@@ -3397,9 +3397,14 @@ async function _retryPendingRemovals(): Promise<void> {
   if (!parent || !_sessionAddress) return;
   const pending = _readPendingRemovals(parent);
   if (pending.length === 0) return;
+  // A passkey on the account again (added back since) keeps its record: a listed co-owner whose record is revoked
+  // is signed out. The list unread: everything kept for the next try.
+  const listed = await (await _keys()).listedPasskeys(_keysHost());
+  if (listed === "error") return;
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
   const left: PendingRemoval[] = [];
   for (const p of pending) {
+    if (listed.includes(p.revoke.grantee.toLowerCase())) continue;
     const res = await revokeDeviceGrant(p.revoke, p.revokeSig).catch(() => ({ ok: false as const }));
     if (!res.ok) left.push(p);
   }

@@ -56,8 +56,9 @@ function hex(bytes: Uint8Array): string {
  * had filled stays filled. Otherwise null (keyless).
  */
 async function sameGenerationHeld(input: AdoptInput, ring: KeyRing, ref: string): Promise<AdoptResult | null> {
-  const held = input.held;
-  if (!held || held.gen !== ring.gen) return null;
+  // No chain held is generation 0: the seed.
+  const held = input.held ?? { ringRef: "", gen: 0, secrets: [] };
+  if (held.gen !== ring.gen) return null;
   const current = held.gen > 0 ? held.secrets[held.gen - 1] : input.seed;
   if (!current) return null;
   const [{ verifyCarriedSecrets, KeyRingOpenError }, { hexToBytes }] = await Promise.all([

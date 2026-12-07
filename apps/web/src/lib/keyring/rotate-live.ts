@@ -215,18 +215,20 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     }));
   }
 
+  const readCoOwners: RotationSteps["readCoOwners"] = safe
+    ? () => safe.readCoOwners()
+    : async () => {
+        const r = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
+        return r === "error" || r === null ? "error" : r;
+      };
+
   return {
     parent,
     self,
     seed: h.seed,
     chain: h.chain,
     readAnchor: safe ? () => safe.readAnchor() : async () => (await import("../auth/kernel-account.js")).readRingAnchor(parent),
-    readCoOwners: safe
-      ? () => safe.readCoOwners()
-      : async () => {
-          const r = await (await import("../auth/kernel-account.js")).readCoOwners(parent);
-          return r === "error" || r === null ? "error" : r;
-        },
+    readCoOwners,
     fetchRing: async (ref) => (await import("./ring-read.js")).fetchKeyRing(ref),
     selfMember: async () => (await import("./members.js")).memberOf(parent, h.self),
     newSecret: () => {
@@ -481,7 +483,9 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       // flip already did that.
       records: async (_keys: NewKeys, { going, flipBlock }) => {
         await safeServerSaw(flipBlock, going);
-        for (const key of going) await h.removeRecord(key);
+        // Only those still off the account (a passkey added back since keeps its record).
+        const { removeRecordsOffList } = await import("./rotate.js");
+        await removeRecordsOffList(going, readCoOwners, (key) => h.removeRecord(key));
       },
       // What the flip could not carry: past one op's worth, registered between its read
       // and its landing, or missed by a chain read that failed then. Chain only, read

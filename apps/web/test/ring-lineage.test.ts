@@ -67,10 +67,13 @@ test("one answer everywhere: the unlock's resume, the server step and the Safe w
   assert.match(keys, /const flipped = p\.phase === "flipped" \|\| \(!!p\.nextRing && \(await flipAnchored\(h, u\.parent, p\)\)\);/);
   const anchored = keys.slice(keys.indexOf("async function flipAnchored("), keys.indexOf("\n}\n", keys.indexOf("async function flipAnchored(")));
   assert.match(anchored, /if \(anchor === "error" \|\| anchor === null\) return false;/, "unread is not landed");
-  assert.match(anchored, /return builtOnFlip\(ringLinkReader\(fetchKeyRing\), anchor, \{ prev: p\.prevRing, next: p\.nextRing!, gen: p\.gen \}\);/);
+  // Every attempt's ring (F4), and an unread history is not landed: the box is shown (Fable 2a sign-off R3).
+  assert.match(anchored, /const rings = attemptRings\(p\);\s*if \(rings\.includes\(anchor\)\) return true;/);
+  assert.match(anchored, /try \{\s*for \(const next of rings\) if \(await builtOnFlip\(read, anchor, \{ prev: p\.prevRing, next, gen: p\.gen \}\)\) return true;\s*return false;\s*\} catch \(e\) \{[\s\S]*?return false;\s*\}/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // Asked before the "changed on another device" refusal.
-  assert.ok(rot.indexOf("(await flipLanded(s, anchor, pending))") < rot.indexOf("if (anchor !== held) throw new RotationRefusedError"));
+  const asked = rot.indexOf('const landed = pending?.phase === "copying" ? await landedRing(s, anchor, pending) : null;');
+  assert.ok(asked > 0 && asked < rot.indexOf("if (anchor !== held) throw new RotationRefusedError"));
   const safe = read("../src/lib/keyring/safe-keys.ts");
   assert.match(safe, /return sharedBuiltOnFlip\(\(r\) => io\.ring\(r\), ring, flip\);/);
   assert.doesNotMatch(safe, /for \(let links = 0;/, "no second copy of the walk");
