@@ -10,7 +10,7 @@ import { FEATURES, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
 import type { ContentFeedSigner } from "../swarm/content-feed.js";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { PasskeyKeys } from "./members.js";
-import type { NewKeys, PendingRotation, RotationKeyMove, RotationProgress, RotationSteps } from "./rotate.js";
+import type { AfterContext, NewKeys, PendingRotation, RotationKeyMove, RotationProgress, RotationSteps } from "./rotate.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
 import type { SafeAccountKeyMove } from "../auth/safe-account.js";
 
@@ -387,13 +387,20 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     adopt: (chain) => h.adopt(chain),
 
     after: {
-      server: async (_keys: NewKeys, ctx: { ring: string; going: string[]; flipBlock: number }) => {
+      server: async (_keys: NewKeys, ctx: AfterContext) => {
         await safeServerSaw(ctx.flipBlock, ctx.going);
-        const { authPost } = await import("../api/client.js");
+        const [{ authPost }, { builtOnFlip, ringLinkReader }, { fetchKeyRing }] = await Promise.all([
+          import("../api/client.js"),
+          import("./ring-lineage.js"),
+          import("./ring-read.js"),
+        ]);
         const res = await authPost<{ ref: string; gen: number } | null>("/api/keyring/refresh", {});
         if (!res.ok) throw new Error(res.error ?? "refresh failed");
-        // Told only when it names the ring just set - else it is retried at the next open.
-        if (res.data?.ref !== ctx.ring) throw new Error("the server has not seen the new keys yet");
+        // Told once it names the ring just set, or one built on it (a passkey given keys, a device that added
+        // itself): the same generation's keys, or a later removal's. Else it is retried at the next open.
+        const ref = res.data?.ref ?? null;
+        const told = ref === ctx.ring || (await builtOnFlip(ringLinkReader(fetchKeyRing), ref, { prev: ctx.prevRing, next: ctx.ring, gen: ctx.gen }));
+        if (!told) throw new Error("the server has not seen the new keys yet");
       },
       sites: async (keys: NewKeys) => {
         const [{ getSiteEvents, publishSite, deploySite }, { ETHERNA_GATEWAY_URL }] = await Promise.all([

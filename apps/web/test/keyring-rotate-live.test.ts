@@ -45,8 +45,9 @@ test("each copied event's seated ticket types carry their seat state to the new 
   assert.match(c, /await signEventFeedSoc\(next[^\n]*\n[\s\S]*?if \(seatIO\) await seats\.copySeatStates\(seatIO, feed, h\.oldSigner\.address, keys\.feedSigner\.privKey\);/);
 });
 
-test("the server is counted as told only when it names the ring just set", () => {
-  assert.match(LIVE, /if \(res\.data\?\.ref !== ctx\.ring\) throw new Error/);
+test("the server is counted as told only when it names the ring just set, or one built on it", () => {
+  const s = body("server: async");
+  assert.match(s, /const told = ref === ctx\.ring \|\| \(await builtOnFlip\(ringLinkReader\(fetchKeyRing\), ref, \{ prev: ctx\.prevRing, next: ctx\.ring, gen: ctx\.gen \}\)\);\s*if \(!told\) throw new Error/);
 });
 
 test("the events' key move: found from the chain, never the platform index; never blocks the flip, never clears unread", () => {

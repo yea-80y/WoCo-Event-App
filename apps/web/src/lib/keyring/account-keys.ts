@@ -629,12 +629,24 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     if (!u || !keys) return;
     const p = (await openPendingRotation(seedAddr, u.parent, keys.seedKek)) as import("./rotate.js").PendingRotation | null;
     if (!p || p.parent !== u.parent) return;
-    const flipped = p.phase === "flipped" || (!!p.nextRing && (await readAnchor(h, u.parent, { fresh: true })) === p.nextRing);
+    const flipped = p.phase === "flipped" || (!!p.nextRing && (await flipAnchored(h, u.parent, p)));
     if (flipped) await rotateOnRemovalFor(h, [], { resume: true, quiet: true });
     else h.setPendingRemoval({ going: p.going });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
   }
+}
+
+/**
+ * The pending removal's new ring at the anchor, or a ring built on it (a passkey given keys, a device that added
+ * itself, a later removal): either way its flip landed and only the steps after it are left. Unread = not yet.
+ */
+async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rotate.js").PendingRotation): Promise<boolean> {
+  const anchor = await readAnchor(h, parent, { fresh: true });
+  if (anchor === "error" || anchor === null) return false;
+  if (anchor === p.nextRing) return true;
+  const [{ builtOnFlip, ringLinkReader }, { fetchKeyRing }] = await Promise.all([import("./ring-lineage.js"), import("./ring-read.js")]);
+  return builtOnFlip(ringLinkReader(fetchKeyRing), anchor, { prev: p.prevRing, next: p.nextRing!, gen: p.gen });
 }
 
 /**

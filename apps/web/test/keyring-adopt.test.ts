@@ -102,3 +102,42 @@ test("a ring naming another account, or one that cannot be fetched, is unreadabl
   assert.match(res.status === "unreadable" ? res.reason : "", /another account/);
   assert.equal((await adoptKeyRing(input({}, "12".repeat(32)))).status, "unreadable");
 });
+
+test("no entry for this passkey, but it holds that generation (the ring's keys, our seed): adopted, not keyless (Fable link sign-off F1)", async () => {
+  const S2 = newAccountSecret();
+  // Generation 2, without A's entry - a ring the approver wrote before this device added itself.
+  const r2 = await ring(2, S2, [S0, S1], [B.member]);
+  const ref = "c2".repeat(32);
+  // What a linked device kept from a lagging read: the same generation under an older ring's ref.
+  const held = { ringRef: "c1".repeat(32), gen: 2, secrets: [hex(S1), hex(S2)] };
+  const res = await adoptKeyRing(input({ [ref]: r2 }, ref, { held }));
+  assert.equal(res.status, "adopted");
+  assert.deepEqual(res.status === "adopted" && res.chain, { ringRef: ref, gen: 2, secrets: [hex(S1), hex(S2)] });
+
+  // A hole in the ring that this device already had stays filled; the ring's own secrets win where it has them.
+  const holey = await ring(2, S2, [S0, null], [B.member]);
+  const filled = await adoptKeyRing(input({ [ref]: holey }, ref, { held }));
+  assert.deepEqual(filled.status === "adopted" && filled.chain.secrets, [hex(S1), hex(S2)]);
+  const theirs = await adoptKeyRing(input({ [ref]: r2 }, ref, { held: { ...held, secrets: ["", hex(S2)] } }));
+  assert.deepEqual(theirs.status === "adopted" && theirs.chain.secrets, [hex(S1), hex(S2)]);
+
+  // Generation 0: the seed is the secret.
+  const r0 = await ring(0, S0, [], [B.member]);
+  const g0 = await adoptKeyRing(input({ ["c0".repeat(32)]: r0 }, "c0".repeat(32), { held: { ringRef: "bf".repeat(32), gen: 0, secrets: [] } }));
+  assert.deepEqual(g0.status === "adopted" && g0.chain, { ringRef: "c0".repeat(32), gen: 0, secrets: [] });
+});
+
+test("no entry and what it holds is NOT that generation: keyless, as before - another secret, another seed, an older generation", async () => {
+  const S2 = newAccountSecret();
+  const r2 = await ring(2, S2, [S0, S1], [B.member]);
+  const ref = "c2".repeat(32);
+  for (const over of [
+    { held: { ringRef: "c1".repeat(32), gen: 2, secrets: [hex(S1), hex(newAccountSecret())] } },
+    { held: { ringRef: "c1".repeat(32), gen: 2, secrets: [hex(S1), hex(S2)] }, seed: hex(newAccountSecret()) },
+    { held: { ringRef: "c1".repeat(32), gen: 1, secrets: [hex(S1)] } },
+    { held: null },
+  ]) {
+    const res = await adoptKeyRing(input({ [ref]: r2 }, ref, over));
+    assert.equal(res.status, "keyless", JSON.stringify(over).slice(0, 120));
+  }
+});

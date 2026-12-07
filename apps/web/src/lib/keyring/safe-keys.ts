@@ -10,6 +10,7 @@ import type { SafeBlockTag } from "@woco/shared/safe/account-state";
 import type { SafeRingMove } from "@woco/shared/safe/calls";
 import { prepareSafeOp, readAccount, safeRingMembers, type SafeAccountKeyMove } from "../auth/safe-account.js";
 import { removeCoOwnersWithRing, type SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
+import { builtOnFlip as sharedBuiltOnFlip } from "./ring-lineage.js";
 
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
 
@@ -89,25 +90,9 @@ const sameRing = (a: string | null, b: string | null) => (a?.toLowerCase() ?? nu
 const noneListed = (owners: readonly string[], going: readonly string[]) =>
   !going.some((g) => owners.some((o) => o.toLowerCase() === g.toLowerCase()));
 
-/** Rings followed back from a head before the history counts as unread (a loop, or far more than minutes make). */
-const SAFE_FLIP_HOLD_MAX_LINKS = 16;
-
-/**
- * Is `ring` the flip's new ring, or built on it? Each stored ring names the ring it replaced: a passkey given keys
- * (same generation) or another removal (the next) after ours leads back to ours. Stops at the old ring and below our
- * generation: another flip from the same old ring - only one of the two can land - or a later ring on that one never
- * holds ours, whatever its generation, as the passkey may still be on the account.
- */
-async function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: string | null; next: string; gen: number }): Promise<boolean> {
-  let r = ring;
-  for (let links = 0; links < SAFE_FLIP_HOLD_MAX_LINKS; links++) {
-    if (r === null || sameRing(r, flip.prev)) return false;
-    if (sameRing(r, flip.next)) return true;
-    const stored = await io.ring(r);
-    if (stored.gen < flip.gen) return false;
-    r = stored.prev;
-  }
-  throw new Error("the account's key ring history is longer than the removal's wait can follow");
+/** {@link sharedBuiltOnFlip} over the hold's own ring reads. */
+function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: string | null; next: string; gen: number }): Promise<boolean> {
+  return sharedBuiltOnFlip((r) => io.ring(r), ring, flip);
 }
 
 /**

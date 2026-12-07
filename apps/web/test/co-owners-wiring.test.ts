@@ -27,9 +27,15 @@ test("the Kernel used for signing is opened with the validator the account reall
 
 test("linking and adding put the new key on the list BEFORE its device record (and before the new device is told)", () => {
   const approve = body(STORE, "async function approveDeviceLink(");
-  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const grant = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);/);
+  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);/);
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
   assert.ok(approve.indexOf("const ring = await _ringForChange([], { coOwnerAdded: true });") < approve.indexOf("runApproveDeviceLink("));
+  // A key already on the list sends no op, so the ring planned for it never lands: held only when the op went.
+  for (const flow of [approve, body(STORE, "async function addPasskeyOnThisDevice(")]) {
+    assert.match(flow, /if \(ring && sent\) await _adoptOwnRing\(ring\.chain\)/);
+    assert.doesNotMatch(flow, /if \(ring\) await _adoptOwnRing/);
+  }
+  assert.match(body(FLOWS, "export async function addCoOwnerWithRecord<T>("), /return \{ value: result, sent: added \};/);
   assert.match(approve, /revoke: \(grantee\) => _removePasskeyConfirmed\(grantee\),/, "the undelivered-answer cleanup does not ask again");
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
@@ -88,7 +94,7 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   assert.match(conf, /await _rotateOnRemoval\(\[target\]\);/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14).
-  const after = rot.indexOf("await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0 });");
+  const after = rot.indexOf("await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0, prevRing: p.prevRing, gen: p.gen });");
   assert.ok(after > 0 && rot.indexOf("await s.flip(pending.going") < after, "#186: off the list in the flip, records after");
   assert.match(STORE, /_scheduleEnvelopeReprobe\(cachedKernel, account\.address, account\.keys\);\s*_verifyCoOwnerInBackground\(cachedKernel, account\.address\);/, "SHOULD-3");
   assert.match(body(STORE, "async function _offListConfirmed("), /setTimeout\(r, 10_000\)/, "confirmed twice, never on one lagging read");
