@@ -22,6 +22,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { KERNEL_CHAIN_ID } from "../../src/kernel/chain.js";
 import { SAFE_ACCOUNT_CHAIN_ID } from "../../src/safe/stack.js";
 import { ACCOUNT_CHAIN_ID, ACCOUNT_CHAIN_IDS } from "../../src/account/stack.js";
@@ -35,6 +36,11 @@ test("the accounts run on the chain the names live on", () => {
   );
   assert.equal(ACCOUNT_CHAIN_IDS.kernel, KERNEL_CHAIN_ID);
   assert.equal(ACCOUNT_CHAIN_IDS.safe, SAFE_ACCOUNT_CHAIN_ID);
+});
+
+test("the names chain is DERIVED from the stack, so the flip moves it: a literal would pass today and stay behind", () => {
+  const src = readFileSync(new URL("../../src/sub-ens/addresses.ts", import.meta.url), "utf8");
+  assert.match(src, /\nexport const SUB_ENS_DEFAULT_CHAIN_ID: SubEnsChainId = ACCOUNT_CHAIN_ID;\n/);
 });
 
 test("each stack's chain is a real sub-ENS deployment, not just a matching number", () => {

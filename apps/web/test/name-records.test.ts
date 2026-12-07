@@ -8,7 +8,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readNameRecords, type RawRecord } from "../src/lib/sub-ens/name-records.js";
+import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import { NAME_CHAINS, readNameRecords, type RawRecord } from "../src/lib/sub-ens/name-records.js";
 
 const HOLDER = "0xAbCdEf0000000000000000000000000000000001";
 const CONTENT = "0xe40101fa011b20" + "ab".repeat(32);
@@ -60,4 +61,10 @@ test("no names means no read", async () => {
   const records = await readNameRecords([], async () => { called = true; return []; });
   assert.deepEqual(records, []);
   assert.equal(called, false);
+});
+
+test("each names chain reads through viem's chain of the same id (Base for the Safe stack, 5b4b-2)", () => {
+  // The multicall answers from the chain it is given: another chain's entry reads another registry.
+  for (const [id, chain] of Object.entries(NAME_CHAINS)) assert.equal(chain.id, Number(id), id);
+  assert.deepEqual(Object.keys(NAME_CHAINS).map(Number).sort(), Object.keys(SUB_ENS_DEPLOYMENTS).map(Number).sort());
 });

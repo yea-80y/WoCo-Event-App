@@ -61,7 +61,8 @@ export async function readNameRecords(
   }));
 }
 
-const CHAINS = {
+/** viem's chain for each names chain: the multicall's chain must be the registry's. */
+export const NAME_CHAINS = {
   42161: arbitrum,
   421614: arbitrumSepolia,
   8453: base,
@@ -87,7 +88,7 @@ const REGISTRY_ABI = [
 const liveRead: ReadRaw = async (labels) => {
   const { createPublicClient, http, namehash } = await import("viem");
   const client = createPublicClient({
-    chain: CHAINS[SUB_ENS_CHAIN_ID],
+    chain: NAME_CHAINS[SUB_ENS_CHAIN_ID],
     transport: http(subEnsRpcUrl(), { timeout: 15_000 }),
   });
   const registry = SUB_ENS_DEPLOYMENTS[SUB_ENS_CHAIN_ID].registry;
