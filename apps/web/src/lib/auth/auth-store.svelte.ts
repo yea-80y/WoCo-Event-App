@@ -3479,6 +3479,11 @@ async function _removeRecordAfterList(parent: string, grantee: string, bind?: { 
  * Under Safe a refused revoke can still mean done (Fable 5b4b-2 consult): `not-found` - the key is off the list and
  * had no record (Q5; the server says DEVICE_REMOVED only on its own evidence) - and `record-changed`, the record there
  * now not the one the removal planned against: the passkey was added back, and its new record stays (Q4).
+ *
+ * A `record-changed` record left active for a key that is off the account (its add-back never landed) admits nothing
+ * - a Safe account is admitted by its owner list - and holds no slot: the Safe cap counts the chain's owners (Fable 3b
+ * consult Q3). Its one effect: the server never says DEVICE_REMOVED for that key (an active record never earns it), so
+ * that device learns it was removed from its own chain check.
  */
 function _recordRemovalDone(res: { ok: boolean; code?: string }): boolean {
   return ACCOUNT_STACK === "safe" && !res.ok && (res.code === "not-found" || res.code === "record-changed");
