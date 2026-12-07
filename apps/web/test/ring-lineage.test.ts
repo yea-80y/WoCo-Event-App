@@ -33,14 +33,17 @@ test("the flip's own ring, or a chain of rings leading back to it, is built on i
   assert.equal(r.asked.length, 0);
   assert.equal(await builtOnFlip(r.read, REF(3), flip), true, "a passkey given keys at the flip's generation");
   assert.equal(await builtOnFlip(r.read, REF(4), flip), true, "a later removal on top of it");
-  assert.equal(await builtOnFlip(r.read, NEXT.toUpperCase(), flip), true, "refs compared without case");
+  const lettered = { prev: OLD, next: "ab".repeat(32), gen: 1 };
+  assert.equal(await builtOnFlip(r.read, "AB".repeat(32), lettered), true, "refs compared without case");
+  assert.equal(await builtOnFlip(r.read, "aB".repeat(32), { ...lettered, prev: "AB".repeat(32), next: NEXT }), false, "the old ring too");
 });
 
 test("not built on it: none, the old ring, another flip from the old ring, anything below the flip's generation", async () => {
   const r = reader({
     [REF(5)]: { gen: 1, prev: OLD },
     [REF(6)]: { gen: 2, prev: REF(5) },
-    [REF(7)]: { gen: 0, prev: null },
+    // Below the flip's generation, even one naming our ring as its prev (no honest writer makes it): stops there.
+    [REF(7)]: { gen: 0, prev: NEXT },
     [REF(8)]: { gen: 1, prev: null },
   });
   assert.equal(await builtOnFlip(r.read, null, flip), false);
