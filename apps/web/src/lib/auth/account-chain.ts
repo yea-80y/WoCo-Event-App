@@ -54,6 +54,19 @@ export function allSecretsOf(seed: string, chain: AccountChain | null): string[]
   return [seed, ...(chain?.secrets.filter((s) => s !== "") ?? [])];
 }
 
+/**
+ * Generation `gen`'s secret and every earlier one this device has (generation 0 first, holes left out): what a
+ * removal to `gen + 1` moves from, whatever the device has adopted since. Null when it never held generation `gen`.
+ */
+export function secretsThrough(seed: string, chain: AccountChain | null, gen: number): { current: string; all: string[] } | null {
+  if (!Number.isInteger(gen) || gen < 0) return null;
+  if (gen === 0) return { current: seed, all: [seed] };
+  if (!chain || gen > chain.gen) return null;
+  const current = chain.secrets[gen - 1];
+  if (!current) return null;
+  return { current, all: [seed, ...chain.secrets.slice(0, gen).filter((s) => s !== "")] };
+}
+
 const lockedKey = (seedAddress: string) => `${StorageKeys.ACCOUNT_CHAIN_LOCKED}:${seedAddress.toLowerCase()}`;
 const windowKey = (seedAddress: string) => `${StorageKeys.ACCOUNT_CHAIN_WINDOW}:${seedAddress.toLowerCase()}`;
 
