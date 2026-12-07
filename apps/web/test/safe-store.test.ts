@@ -23,7 +23,7 @@ import {
   putSafeBinding,
   readSafePasskeyList,
   readSafeRingAnchor,
-  runSafeCarriedSignIn,
+  runSafeLinkSignIn,
   runSafeEmailSignIn,
   runSafePasskeySignIn,
   safeBindingFor,
@@ -292,21 +292,122 @@ test("no pin to restore (none replaced) restores nothing", async () => {
   assert.deepEqual(f.log, []);
 });
 
-// ── Carried (5b4's link) ────────────────────────────────────────────────────
+// ── A link's sign-in (5b4b-2 PR 3, Fable Q1 rules 2-5, Q3) ─────────────────
 
-test("a carried passkey: listed -> locked seed and binding; not listed or no code -> refused, nothing stored", async () => {
-  const ok = fake({ states: { [CARRIED]: state({ block: 4321 }) } });
-  const c = await runSafeCarriedSignIn(ok.host, login(), { account: CARRIED, identitySeed: SEED });
+const CHAIN = { ringRef: "ab".repeat(32), gen: 0, secrets: [] };
+const UNCHECKED = "couldn't check";
+
+/** A link's io over a fake clock: every sleep moves it; `check` answers the secrets check. */
+function linkIo(log: string[], check: (s: SafeAccountState, budgetMs: number) => Promise<typeof CHAIN> = async () => CHAIN) {
+  let now = 0;
+  return {
+    io: {
+      checkSecrets: async (s: SafeAccountState, budgetMs: number) => {
+        log.push(`check ${s.block}`);
+        return check(s, budgetMs);
+      },
+      storeLockedChain: async (_s: string, account: string) => void log.push(`chain ${account}`),
+      unchecked: () => new Error(UNCHECKED),
+      nowMs: () => now,
+      sleep: async (ms: number) => void (now += ms),
+    },
+    advance: (ms: number) => void (now += ms),
+  };
+}
+
+/** Reads below `floor` throw, as `readAccount` does under its floor; then `then` answers. */
+const behindUntil = (calls: number, then: (minBlock?: number) => SafeAccountState) => {
+  let n = 0;
+  return (minBlock?: number) => {
+    if (n++ < calls) throw new Error(`read at 90 is behind ${minBlock}`);
+    return then(minBlock);
+  };
+};
+
+test("link: listed at or above listedAt -> secrets checked against THAT read, then switch, floor at the read's own block, seed, chain, binding", async () => {
+  const f = fake({ states: { [CARRIED]: state({ block: 4321 }) } });
+  const { io } = linkIo(f.log);
+  const c = await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 4300 }, io);
   assert.deepEqual(c, { account: CARRIED, source: "envelope", identitySeed: SEED, checkSoon: false });
-  assert.deepEqual(ok.log, [`switch ${CARRIED}`, `floor ${CARRIED} 4321`, `lock ${CARRIED} SEED`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+  assert.deepEqual(f.log, ["check 4321", `switch ${CARRIED}`, `floor ${CARRIED} 4321`, `lock ${CARRIED} SEED`, `chain ${CARRIED}`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+});
 
-  const gone = fake({ states: { [CARRIED]: rising({ owners: [ELSEWHERE] }) } });
-  await assert.rejects(runSafeCarriedSignIn(gone.host, login(), { account: CARRIED, identitySeed: SEED }), (e: SafeSignInRefusedError) => e.reason === "removed-or-unfinished");
-  assert.deepEqual(gone.log, ["pin old"]);
+test("link: the first read is below listedAt, the next lists the key -> signed in (a lagging replica is waited for)", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(1, rising({})) } });
+  const { io } = linkIo(f.log);
+  await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 500 }, io);
+  assert.ok(f.log.includes(`floor ${CARRIED} 500`));
+  assert.equal(f.reads.length, 2);
+});
 
-  const early = fake({ states: { [CARRIED]: state({ deployed: false, owners: [] }) } });
-  await assert.rejects(runSafeCarriedSignIn(early.host, login(), { account: CARRIED, identitySeed: SEED }), (e: SafeSignInRefusedError) => e.reason === "not-ready");
-  assert.deepEqual(early.log, ["pin old"]);
+test("link: every read below listedAt for the whole budget -> couldn't check, nothing stored, the pin left as it was", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(Infinity, rising({})) } });
+  const { io } = linkIo(f.log);
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 500 }, io), { message: UNCHECKED });
+  assert.deepEqual(f.log, ["pin old"]);
+  assert.ok(f.reads.length >= 25, `polled about a second apart for the budget (${f.reads.length})`);
+});
+
+test("link: listedAt far above the head -> couldn't check; the device floor is never raised from listedAt", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(Infinity, rising({})) } });
+  const { io } = linkIo(f.log);
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 2 ** 52 }, io), { message: UNCHECKED });
+  assert.ok(!f.log.some((l) => l.startsWith("floor")));
+});
+
+test("link: not listed at or above listedAt, confirmed one block higher -> removed-or-unfinished, nothing stored", async () => {
+  const f = fake({ states: { [CARRIED]: rising({ owners: [ELSEWHERE] }) } });
+  const { io } = linkIo(f.log);
+  await assert.rejects(
+    runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 700 }, io),
+    (e: SafeSignInRefusedError) => e.reason === "removed-or-unfinished",
+  );
+  assert.deepEqual(f.log, ["pin old"]);
+});
+
+test("link: not listed at listedAt, listed one block higher -> signed in (the confirm read is a read like any other)", async () => {
+  let n = 0;
+  const f = fake({ states: { [CARRIED]: (minBlock?: number) => state({ block: minBlock ?? 100, owners: n++ === 0 ? [ELSEWHERE] : [KEY] }) } });
+  const { io } = linkIo(f.log);
+  await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 700 }, io);
+  assert.ok(f.log.includes(`floor ${CARRIED} 701`));
+});
+
+test("link: the secrets check refuses -> nothing stored (right account, wrong seed)", async () => {
+  const f = fake({ states: { [CARRIED]: state({ block: 800 }) } });
+  const { io } = linkIo(f.log, async () => {
+    throw new Error("not yours");
+  });
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 800 }, io), { message: "not yours" });
+  assert.deepEqual(f.log, ["check 800", "pin old"]);
+});
+
+test("link: the secrets check gets what is left of the ONE budget, never a fresh one", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(3, rising({})) } });
+  let given = 0;
+  const { io } = linkIo(f.log, async (_s, budgetMs) => ((given = budgetMs), CHAIN));
+  await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 900 }, io);
+  assert.ok(given > 0 && given <= 30_000 - 3_000, `budget left after three polls (${given})`);
+});
+
+test("link: a listing read that used up the budget -> couldn't check; the secrets check never runs on no time", async () => {
+  let advance = (_ms: number) => {};
+  const f = fake({ states: { [CARRIED]: (minBlock?: number) => (advance(30_000), state({ block: minBlock ?? 100 })) } });
+  const l = linkIo(f.log);
+  advance = l.advance;
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 600 }, l.io), { message: UNCHECKED });
+  assert.deepEqual(f.log, ["pin old"]);
+});
+
+test("link: a threshold or foreign account refuses at once; listedAt that is no block refuses before any read", async () => {
+  const t = fake({ states: { [CARRIED]: state({ threshold: 2 }) } });
+  await assert.rejects(runSafeLinkSignIn(t.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 50 }, linkIo(t.log).io), (e: SafeSignInRefusedError) => e.reason === "threshold");
+  for (const bad of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 2, "12" as unknown as number]) {
+    const f = fake({ states: { [CARRIED]: state() } });
+    await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: bad }, linkIo(f.log).io));
+    assert.deepEqual(f.reads, [], `no read for ${String(bad)}`);
+    assert.deepEqual(f.log, ["pin old"]);
+  }
 });
 
 // ── Email (20) ──────────────────────────────────────────────────────────────
@@ -425,6 +526,15 @@ test("23 (C9): the ring anchor comes from the same Base read; a failed read is '
     }, OWN),
     "error",
   );
+  // 5b4b-2 PR 3a: a link's re-read asks for no answer from before the read that listed its key - and a reader that
+  // cannot give one is "error", never an older ring.
+  const asked: Array<number | undefined> = [];
+  const reader = async (_a: string, minBlock?: number) => (asked.push(minBlock), state({ ring: ref, block: 700 }));
+  assert.equal(await readSafeRingAnchor(reader, OWN, 700), ref);
+  assert.equal(await readSafeRingAnchor(reader, OWN), ref);
+  assert.deepEqual(asked, [700, undefined]);
+  const floored = safeSignInReader({ readRpcs: ["https://only.example"], readStateAt: async () => state({ ring: ref, block: 699 }) });
+  assert.equal(await readSafeRingAnchor(floored, OWN, 700), "error");
 });
 
 test("5b4b: the account's passkeys are its owners once deployed; undeployed, this device's key alone; unread is 'error'", async () => {

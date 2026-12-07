@@ -175,10 +175,18 @@ export interface LinkThisDeviceDeps {
   transport?: PairingTransport;
   passkey?: () => Promise<LinkingPasskey>;
   /** After the sign-in: pin the passkey here, write its envelope, record and label. */
-  settle?: (account: LinkingPasskey, secret: LinkSecret, credentialTag: string) => Promise<void>;
+  settle?: (account: LinkingPasskey, secret: LinkSecret, credentialTag: string) => Promise<LinkSettled | void>;
 }
 
-export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkThisDeviceDeps): Promise<void> {
+/**
+ * How a link ended once signed in. `finished` false (Safe, Fable 5b4b-2 Q2): the passkey works on this device, but
+ * its envelope is not written yet, so it signs in nowhere else - never shown as "linked" then.
+ */
+export interface LinkSettled {
+  finished: boolean;
+}
+
+export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkThisDeviceDeps): Promise<LinkSettled> {
   opts.onStep?.("creating");
   const account = await (deps.passkey ?? pairingPasskey)();
   const ch = await import("./pairing-channel.js");
@@ -208,8 +216,10 @@ export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkT
     if (!secret) throw new Error(LINK_CODE_UNKNOWN);
     recipient.forget();
     await deps.signIn(account, secret);
+    // Straight after the commit (Q2/Q3): a failed sign-in keeps it for the same passkey's next try, a committed one
+    // never leaves it behind a record.
     writePairingCredential(null);
-    await (deps.settle ?? settleLinkedPasskey)(account, secret, credentialTag);
+    return (await (deps.settle ?? settleLinkedPasskey)(account, secret, credentialTag)) ?? { finished: true };
   } finally {
     recipient.forget();
   }
@@ -313,9 +323,15 @@ export interface ApproveDeviceLinkContext {
   seed: string;
   /** The account's later secrets (#186), read as the answer is sealed - after the grant. */
   chain?: () => import("./account-chain.js").AccountChain | null;
-  /** Owner-signed grant for the new passkey, registered with the server. */
-  grant: (grantee: string, credentialTag: string) => Promise<unknown>;
-  /** Take that grant back when the answer certainly never reached the other device. */
+  /**
+   * Owner-signed grant for the new passkey, registered with the server, and the passkey on the account. Under Safe
+   * it says the block the key is listed at, which the answer carries (Fable 5b4b-2 Q1 rule 1).
+   */
+  grant: (grantee: string, credentialTag: string) => Promise<{ listedAt?: number } | void>;
+  /**
+   * Take that grant back when the answer certainly never reached the other device. The warning waits for it to
+   * settle; a cleanup that must not hold the warning starts its work and returns (Safe, Fable X1).
+   */
   revoke: (grantee: string) => Promise<unknown>;
   transport?: PairingTransport;
 }
@@ -329,12 +345,13 @@ export async function runApproveDeviceLink(
   if (offer.grantee === ctx.self.toLowerCase() || offer.grantee === ctx.parent.toLowerCase()) {
     throw new Error("That code is from this device. Scan the one on the other device.");
   }
-  await ctx.grant(offer.grantee, offer.credentialTag);
+  const granted = await ctx.grant(offer.grantee, offer.credentialTag);
+  const listedAt = granted ? granted.listedAt : undefined;
   const ch = await import("./pairing-channel.js");
   const channel = ch.pairingChannel(code);
   const sealed = await ch.sealLinkSecret(
     offer.recipientPk,
-    { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null },
+    { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null, ...(listedAt !== undefined ? { listedAt } : {}) },
     { id: channel.id, grantee: offer.grantee },
   );
   try {

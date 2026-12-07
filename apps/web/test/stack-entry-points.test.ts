@@ -44,7 +44,9 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-1: +3 - the key ring's Safe handle, and the own-passkey branch of each removal entry.
   // 5b4b-2: +1 - a record revoke's "no record" / "another record" is done only under Safe.
   // 5b4b-2 names: +1 - holder signing by stack.
-  "lib/auth/auth-store.svelte.ts": 23,
+  // 5b4b-2 PR 3a: +6 - the add's flow, the link's sign-in, the approval's undelivered cleanup, the link's unfinished
+  // mark, the retries after a passkey unlock, and "Try again".
+  "lib/auth/auth-store.svelte.ts": 29,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
@@ -75,11 +77,10 @@ test("C7: owner changes are the Kernel's until 5b4, one constant, refused with w
   assert.match(body("function _refuseUntilOwnerChanges("), /if \(!OWNER_CHANGES\) throw new ShownError\(NOT_YET_MESSAGE\);/);
 });
 
-// 5b4b-1 took the two removal entries out on purpose (pinned below); the rest are 5b4b-2's and 5b4b-3's.
+// 5b4b-1 took the two removal entries out on purpose (pinned below), 5b4b-2 PR 3a the link's two (pinned in
+// "5b4b-2 PR 3a" below); the rest are 5b4b-2 PR 3b's, 5b4b-3's and Phase 6's.
 const OWNER_CHANGE_ENTRIES = [
   "async function addPasskeyOnThisDevice(",
-  "async function approveDeviceLink(",
-  "async function linkThisDevice(",
   "async function cancelPasskeyUpgrade(",
   "async function setupAccountRecovery(",
   "async function removeAccountBackups(",
@@ -198,10 +199,16 @@ test("the Safe helpers in the store reach no Kernel code", () => {
     "async function _runSafeEmailSignIn(",
     "function _safeCheckSoon(",
     "async function _onSafeKeyRemoved(",
-    "async function _safeBackfillEnvelope(",
+    "function _safeBackfillEnvelope(",
     "async function _safeAccount(",
     "async function _safeCoOwnerHost(",
     "async function _removeOwnPasskeySafe(",
+    // 5b4b-2 PR 3a
+    "async function _linkSignInSafe(",
+    "async function _settleLinkedPasskeySafe(",
+    "async function _cleanupUndeliveredLinkSafe(",
+    "function _safeAfterUnlock(",
+    "async function finishLinkedPasskey(",
   ]) {
     assert.doesNotMatch(body(decl), /kernel-account|buildKernel|_ensureKernel|_kernel\b(?! = null)|recovery-finalize|envelope-reprobe/, decl);
   }
@@ -228,7 +235,20 @@ test("24: the Kernel's restore follow-ups run only on the Kernel; under Safe no 
     assert.ok(kernelOnly.includes(call), call);
     assert.equal(b.split(call).length, 2, `${call} only there`);
   }
-  assert.match(b, /\} else \{\n(\s+\/\/[^\n]*\n)*\s+_deviceRole = false;\n\s+\}/);
+  // Under Safe a restore holds no passkey keys: it only shows an unfinished link; the retries need the keys.
+  assert.match(b, /\} else \{\n(\s+\/\/[^\n]*\n)*\s+_deviceRole = false;\n\s+_refreshLinkUnfinished\(\);\n\s+\}/);
+});
+
+test("5b4b-2 PR 3a: under Safe the kept removals and a link's envelope are retried at every mint and every passkey unlock with a session", () => {
+  const mint = body("async function ensureSession(");
+  const safe = mint.slice(mint.indexOf('if (_kind === "passkey" && ACCOUNT_STACK === "safe") {'), mint.indexOf('} else if (_kind === "passkey") {'));
+  assert.match(safe, /void _retryPendingRemovals\(\)\.catch\(\(\) => \{\}\);/);
+  // The unlock: once the eager seed is in, never before it (the envelope needs the seed).
+  assert.match(body("async function _ensurePasskeyKey("), /void _establishPasskeySeedEagerly\(\)\.then\(_safeAfterUnlock\);\n\}$/);
+  const after = body("function _safeAfterUnlock(");
+  assert.match(after, /if \(ACCOUNT_STACK !== "safe" \|\| _kind !== "passkey" \|\| !_sessionAddress\) return;/, "never mints a session for it");
+  assert.match(after, /if \(_linkUnfinished\) void _safeBackfillEnvelope\(\);/, "the envelope only for a marked link");
+  assert.match(after, /void _retryPendingRemovals\(\)\.catch\(\(\) => \{\}\);/);
 });
 
 // ── Session mint, seeds (C6), removal (C5), the session refused (C4), sign-out ──
@@ -238,8 +258,31 @@ test("26: after a session mint under Safe, the Safe envelope back-fill and the r
   const safe = b.slice(b.indexOf('if (_kind === "passkey" && ACCOUNT_STACK === "safe") {'), b.indexOf("} else if (_kind === \"passkey\") {"));
   assert.match(safe, /void _safeBackfillEnvelope\(\);\n\s+void _maybeWritePasskeyRecord\(\);/);
   assert.doesNotMatch(safe, /_maybeBackfillPortabilityEnvelope|_resumeUpgrade/);
-  const fill = body("async function _safeBackfillEnvelope(");
-  before(fill, "if (_kind !== \"passkey\" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return;", "backfillSafeEnvelope(", "only with the keys unlocked");
+  const fill = body("function _safeBackfillEnvelope(");
+  before(fill, 'if (_kind !== "passkey" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return Promise.resolve("later" as const);', "backfillSafeEnvelope(", "only with the keys unlocked");
+  // PR 3a sign-off change 2: everything the write names is taken before any await; a run is joined only by the same
+  // passkey on the same account, and only its own run clears the slot.
+  assert.ok(fill.indexOf("const a = {") > 0 && fill.indexOf("const a = {") < fill.indexOf("await _safe()"), "nothing the write names is read after an await");
+  assert.match(fill, /const who = `\$\{a\.seedAddr\}:\$\{a\.account\}`;\n\s+if \(_safeBackfillInFlight\?\.who === who\) return _safeBackfillInFlight\.run;/);
+  assert.match(fill, /backfillSafeEnvelope\(await _safeHost\(\), a\)/);
+  assert.match(fill, /if \(_safeBackfillInFlight\?\.run === run\) _safeBackfillInFlight = null;/);
+  // Q2 rule 4: the link's mark goes on "wrote" or "skipped" (an envelope naming this account and seed) only.
+  assert.match(fill, /if \(r\?\.action === "wrote" \|\| r\?\.action === "skipped"\) \{\n\s+_clearLinkEnvelopeMark\(a\.seedAddr\);/);
+  assert.equal(fill.split("_clearLinkEnvelopeMark(").length, 2, "cleared nowhere else in the back-fill");
+  // Item 5: a refused back-fill is said once per app open to the signed-in person (sign-off change 1); the mark stays.
+  // Only to the sign-in the run started for (delta check): a sign-out meanwhile already reset the notice.
+  assert.match(fill, /if \(_seedAddress\?\.toLowerCase\(\) === a\.seedAddr && _parent\?\.toLowerCase\(\) === a\.account && !_envelopeRefusedShown\) \{\n\s+_envelopeRefusedShown = true;\n\s+_linkNotice = ENVELOPE_REFUSED_MESSAGE;/);
+  assert.doesNotMatch(fill, /_postAuthNotice/);
+  // Cleared with the person: a switch and a sign-out drop the notice, a sign-out the unfinished flag too.
+  assert.match(body("async function _clearStaleAuthForSwitch("), /_keyRingNotice = null;\n\s+_linkNotice = null;/);
+  assert.match(body("async function clearAllAuth("), /_keyRingNotice = null;\n\s+_linkNotice = null;\n\s+_linkUnfinished = false;/);
+});
+
+test("PR 3a sign-off Q3: the removal retry keeps what was appended while it ran; only what it finished goes", () => {
+  const b = body("async function _retryPendingRemovals(");
+  assert.match(b, /if \(res\.ok \|\| _recordRemovalDone\(res\)\) finished\.add\(p\.revokeSig\);/);
+  assert.match(b, /_writePendingRemovals\(parent, _readPendingRemovals\(parent\)\.filter\(\(p\) => !finished\.has\(p\.revokeSig\)\)\);/);
+  assert.doesNotMatch(b, /_writePendingRemovals\(parent, left\)/);
 });
 
 test("C6: under Safe a passkey's own seed is derived only for the account that key made", () => {

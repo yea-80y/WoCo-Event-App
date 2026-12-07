@@ -397,7 +397,8 @@ test("store: a cancelled passkey sheet does not open a second one", () => {
 });
 
 test("store: any ceremony unlocks the seed, so one biometric covers session and keys", () => {
-  assert.match(body(STORE, "async function _ensurePasskeyKey"), /void _establishPasskeySeedEagerly\(\);$/);
+  // 5b4b-2 PR 3a: then the Safe retries that need the keys (a no-op on the Kernel).
+  assert.match(body(STORE, "async function _ensurePasskeyKey"), /void _establishPasskeySeedEagerly\(\)\.then\(_safeAfterUnlock\);$/);
 });
 
 test("passive likes, follows and subjects read by ADDRESS - never a prompt on page open", () => {

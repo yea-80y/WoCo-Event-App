@@ -78,10 +78,38 @@ test("add: the device record is written BEFORE the op is sent (rule 13), and the
   const env = c.env();
   env.transport = { ...t, sponsor: async (op) => (order.push("sponsor"), t.sponsor(op)), send: async (op, s) => (order.push("send"), t.send(op, s)) };
   const got = await addCoOwnerWithRecord(host(c, K1, env), A2, async () => (order.push("record"), "rec"), { prev: ref(1), next: ref(2) });
-  assert.equal(got, "rec");
+  assert.equal(got.value, "rec");
+  assert.equal(got.sent, true);
   assert.deepEqual(order, ["sponsor", "record", "send"]);
   assert.deepEqual(c.sim.owners, [A2, A1]);
   assert.equal(c.sim.ring, ref(2));
+});
+
+test("add: listedAt is the op's block when it was sent (Fable 5b4b-2 Q1 rule 1)", async () => {
+  const c = deployed([A1]);
+  const before = c.sim.block;
+  const got = await addCoOwnerWithRecord(host(c), A2, async () => "rec");
+  assert.equal(got.sent, true);
+  assert.equal(got.added, true, "off the list in the plan read: this call put it there");
+  assert.ok(got.listedAt > before, "the block the add landed in, not the plan read's");
+  assert.equal(got.listedAt, c.receipts.values().next().value?.block, "the op's receipt block");
+  assert.ok(c.state().owners.includes(A2.toLowerCase()));
+});
+
+test("add: a fresh record is written before the op on EVERY add, the listed-already one too (bound revoke, 2b)", async () => {
+  // The record is the grant the removal's revoke is bound to: an add without a new one would let an older removal's
+  // revoke take the added-back passkey's record.
+  const listed = deployed([A1, A2]);
+  let records = 0;
+  await addCoOwnerWithRecord(host(listed), A2, async () => void records++);
+  assert.equal(records, 1, "listed already: still a new record");
+  const fresh = deployed([A1]);
+  const order: string[] = [];
+  const t = fresh.transport();
+  const env = fresh.env();
+  env.transport = { ...t, send: async (op, s) => (order.push("send"), t.send(op, s)) };
+  await addCoOwnerWithRecord(host(fresh, K1, env), A2, async () => void order.push("record"));
+  assert.deepEqual(order, ["record", "send"]);
 });
 
 test("add: a failed record sends nothing; there is no undo op", async () => {
@@ -92,10 +120,20 @@ test("add: a failed record sends nothing; there is no undo op", async () => {
   assert.equal(c.log.filter((e) => e.kind === "send").length, 0);
 });
 
-test("add: a key already listed gets its record and no op", async () => {
+test("add: a key already listed gets its record and no op; listedAt is the plan read's block", async () => {
   const c = deployed([A1, A2]);
-  assert.equal(await addCoOwnerWithRecord(host(c), A2, async () => "rec"), "rec");
+  const got = await addCoOwnerWithRecord(host(c), A2, async () => "rec");
+  assert.deepEqual(got, { value: "rec", sent: false, added: false, listedAt: c.sim.block });
   assert.equal(c.log.length, 0);
+});
+
+test("add: a key already listed with a ring asked moves the ring alone - that counts as sent", async () => {
+  const c = deployed([A1, A2], { ring: ref(1) });
+  const got = await addCoOwnerWithRecord(host(c), A2, async () => "rec", { prev: ref(1), next: ref(2) });
+  assert.equal(got.sent, true, "the planned ring is the account's: adopt it");
+  assert.equal(got.added, false, "listed before this call: an earlier answer may have reached it (sign-off change 3)");
+  assert.equal(c.sim.ring, ref(2));
+  assert.deepEqual(c.sim.owners, [A1, A2]);
 });
 
 test("add: a DEAD op takes its record back; an UNKNOWN one keeps it", async () => {
