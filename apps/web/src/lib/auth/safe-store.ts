@@ -415,11 +415,13 @@ export async function signSafeHolder(
     signature = await signAsHolder(env, account, typed, privateKey, SAFE_HOLDER_PINS);
   } catch (e) {
     // What the account itself refuses is final; a read that failed (SafeReadError) is not, and passes through.
-    if (e instanceof HolderSigningRefused) {
+    // Not an owner, or not the key an undeployed account was made with: one sentence for every login kind
+    // (the op flows' own words say "passkey" and "changed").
+    if (e instanceof HolderSigningRefused || e instanceof SafeAccountChangedError) {
       console.warn("[auth] holder signature refused:", e.message);
       throw new HolderSigningDeclinedError(HOLDER_KEY_NOT_ON_ACCOUNT);
     }
-    if (e instanceof SafeOpRefusedError || e instanceof SafeAccountChangedError) throw new HolderSigningDeclinedError(e.message);
+    if (e instanceof SafeOpRefusedError) throw new HolderSigningDeclinedError(e.message);
     throw e;
   }
   if (!stillUnlocked()) throw new HolderKeyLockedError();

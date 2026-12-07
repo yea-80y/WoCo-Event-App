@@ -550,8 +550,18 @@ test("names: what the account refuses is final (declined, in words); a read that
   const declined = (message: RegExp) => (e: unknown) => e instanceof HolderSigningDeclinedError && e instanceof ShownError && message.test(e.message);
   const two = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1, NAMES_S2], threshold: 2 });
   await assert.rejects(signSafeHolder(two.env(), NAMES_K1, two.account, release(), () => true), declined(/more than one passkey/));
+  // A key the account no longer lists: the names sentence, for a passkey or a Web3Auth key alike (Fable delta).
   const gone = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
-  await assert.rejects(signSafeHolder(gone.env(), NAMES_K2, gone.account, release(), () => true), declined(/no longer on the account/));
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(
+      signSafeHolder(gone.env(), NAMES_K2, gone.account, release(), () => true),
+      (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_KEY_NOT_ON_ACCOUNT,
+    );
+  } finally {
+    console.warn = w;
+  }
   const down = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
   down.readQueue.push(new Error("rpc down"));
   await assert.rejects(signSafeHolder(down.env(), NAMES_K1, down.account, release(), () => true), (e: unknown) => !(e instanceof HolderSigningDeclinedError));

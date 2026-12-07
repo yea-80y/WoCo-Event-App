@@ -222,7 +222,13 @@ t("a DEPLOYED Safe points and releases its name; any listed owner signs, a remov
   // made anyway (the shared signer, no read) is refused by the contract.
   await f.execTx(account, k1, account, encodeFunctionData({ abi: SAFE_ABI, functionName: "removeOwner", args: [SAFE_SENTINEL as Hex, addr(k2) as Hex, 1n] }));
   const p2 = await pointerTyped(node, l);
-  await assert.rejects(sign(k2, account, p2.typed), declined(/no longer on the account/));
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(sign(k2, account, p2.typed), (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_KEY_NOT_ON_ACCOUNT);
+  } finally {
+    console.warn = w;
+  }
   const stale = signHolderStatement(account, p2.typed, k2, { deployed: true, pins: SAFE_HOLDER_PINS });
   const refused = await relay(D.registrar, encodeFunctionData({ abi: REGISTRAR_ABI, functionName: "setContenthashWithSignature", args: [l, p2.contenthash, BigInt(p2.expiration), stale as Hex] }), REGISTRAR_ABI);
   assert.equal(refused.error, "NotHolderSignature");
