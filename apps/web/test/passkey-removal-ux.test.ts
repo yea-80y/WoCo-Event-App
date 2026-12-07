@@ -66,6 +66,10 @@ test("the confirm says how long, from what it will move; unread counts promise n
   assert.equal(removalEstimate({ events: 0, sites: 0 }), "This takes about 2 minutes - keep this page open.");
   assert.equal(removalEstimate(null), "This can take a few minutes - keep this page open.");
   assert.ok(removalMinutes({ events: 30, sites: 10 }) > removalMinutes({ events: 8, sites: 5 }));
+  // Opening the confirm never starts a sign-in: the list is read on a session already here, or not at all.
+  const steps = read("../src/lib/keyring/removal-steps.ts");
+  assert.match(steps, /authGet<unknown\[\]>\("\/api\/sites\/mine", undefined, \{ establish: false \}\)/);
+  assert.doesNotMatch(steps, /getCreatorSites/);
 });
 
 test("the steps show where Remove was pressed; the box at the top stands aside on Account & security", () => {

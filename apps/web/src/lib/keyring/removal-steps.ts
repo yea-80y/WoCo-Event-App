@@ -77,14 +77,17 @@ export function removalEstimate(w: RemovalWorkload | null): string {
   return `${lead} takes about ${m === 1 ? "a minute" : `${m} minutes`} - keep this page open.`;
 }
 
-/** How much a removal would move, from the platform's lists: a hint for the estimate, null when unread. */
+/**
+ * How much a removal would move, from the platform's lists: a hint for the estimate, null when unread. Opening
+ * the confirm never asks for a passkey: the site list is read only on a session already here.
+ */
 export async function readRemovalWorkload(parent: string): Promise<RemovalWorkload | null> {
   try {
-    const [{ getEventsByCreatorResult }, { getCreatorSites }] = await Promise.all([
-      import("../api/events.js"),
-      import("../api/sites.js"),
+    const [{ getEventsByCreatorResult }, { authGet }] = await Promise.all([import("../api/events.js"), import("../api/client.js")]);
+    const [events, sites] = await Promise.all([
+      getEventsByCreatorResult(parent),
+      authGet<unknown[]>("/api/sites/mine", undefined, { establish: false }),
     ]);
-    const [events, sites] = await Promise.all([getEventsByCreatorResult(parent), getCreatorSites()]);
     if (!events.ok || !sites.ok) return null;
     return { events: (events.data ?? []).length, sites: (sites.data ?? []).length };
   } catch {
