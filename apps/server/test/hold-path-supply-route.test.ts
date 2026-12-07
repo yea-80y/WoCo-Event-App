@@ -123,6 +123,7 @@ test("supply that cannot be read refuses the hold 503 SUPPLY_UNKNOWN, never as s
   assert.equal(r.json.code, SUPPLY_UNKNOWN);
   assert.doesNotMatch(String(r.json.error), /insufficient|sold out/i);
   assert.equal(r.json.available, undefined);
+  assert.equal(supply.saleSupplyHealth().holdRefusals, 1, "counted for the health alarm");
 });
 
 test("a burst of holds on one ticket type makes one chain read", async () => {
@@ -140,6 +141,7 @@ test("claim-status never answers with the error's own message", async () => {
   assert.equal(r.status, 500);
   assert.equal(r.json.error, "Failed to get claim status");
   assert.ok(!JSON.stringify(r.json).includes("SECRETKEY"));
+  assert.equal(supply.saleSupplyHealth().holdRefusals, 0, "a page view refuses nobody");
 });
 
 test("claim-status counts our own mints the moment they land", async () => {

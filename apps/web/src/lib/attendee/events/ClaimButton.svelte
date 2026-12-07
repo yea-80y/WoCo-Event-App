@@ -391,11 +391,21 @@
       return;
     }
     // The server could not count the tickets just now (SUPPLY_UNKNOWN): never pay
-    // without a hold then - checkout would charge for supply nobody counted. Ask
-    // for the hold again; the buyer pays once it is granted.
-    if (!hold && reservationHook.paused) {
-      reservationHook.retry();
-      return;
+    // without a hold then - checkout would charge for supply nobody counted. Read
+    // the ANSWER to the hold request in flight, not the one before it (a click
+    // during the first request, or during a retry, would otherwise see no pause),
+    // then ask for the hold again; the buyer pays once it is granted.
+    if (!hold) {
+      stripeLoading = true;
+      try {
+        await reservationHook.settled();
+      } finally {
+        stripeLoading = false;
+      }
+      if (reservationHook.paused) {
+        reservationHook.retry();
+        return;
+      }
     }
 
     stripeLoading = true;

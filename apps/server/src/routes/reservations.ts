@@ -8,7 +8,7 @@ import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { eventKeys, type EventKeys } from "../lib/keyring/event-keys.js";
 import { sellableKeys } from "../lib/keyring/sale-keys.js";
 import { noticeRefusal, organiserNoticeVerdict } from "../lib/legal/notice-gate.js";
-import { readSaleSupply, STALE_LIMIT_MS } from "../lib/chain/sale-supply.js";
+import { noteHoldRefused, readSaleSupply, STALE_LIMIT_MS } from "../lib/chain/sale-supply.js";
 import { noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
 import { registrationSeatingFor, saleContractFor } from "../lib/event/onchain-registry.js";
 import {
@@ -252,6 +252,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     }
     if (result.error === "SupplyUnknown") {
       // Clients stop on this code rather than pay without a hold (`SUPPLY_UNKNOWN`).
+      noteHoldRefused();
       return c.json({ ok: false, code: SUPPLY_UNKNOWN, error: SALES_PAUSED }, 503);
     }
     if (result.error === "IpCapExceeded") {

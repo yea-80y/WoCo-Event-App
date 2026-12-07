@@ -13,6 +13,8 @@
  *    refused as "paused", never as "sold out".
  *  - A read is abandoned after READ_TIMEOUT_MS: ethers waits 300 s by default and
  *    retries a throttled RPC silently, which would hold the series lock that long.
+ *    Its late answer is still kept for the next buyer (unless something newer came
+ *    first), so a slow RPC slows sales rather than stopping them.
  *    After a failure no new read starts for FAILURE_BACKOFF_MS, so a queue of
  *    buyers does not become a queue of timeouts.
  *  - Our own sales are never stale: every mint this server makes records its
@@ -47,8 +49,13 @@ export const FAILURE_BACKOFF_MS = 1_000;
 const MAX_ENTRIES = 2_000;
 /** Mint floors kept (a floor outlives its entry: eviction must not forget a sale). */
 const MAX_FLOORS = 20_000;
-/** A failed answer within this long turns `/api/health` `saleSupply` red. */
-const UNKNOWN_ALARM_MS = 5 * 60_000;
+/**
+ * `/api/health` `saleSupply` is red while this many holds were refused (supply unknown)
+ * within REFUSAL_WINDOW_MS. Holds only: a page view's failed read refuses nobody, and one
+ * RPC blip on a quiet event should not page anyone.
+ */
+const REFUSAL_ALARM_COUNT = 3;
+const REFUSAL_WINDOW_MS = 5 * 60_000;
 
 export interface ChainSupply {
   /** Null: the contract has no such event. */
@@ -87,8 +94,10 @@ interface Entry {
 const entries = new Map<string, Entry>();
 /** key -> one past the highest slot this server minted. */
 const floors = new Map<string, number>();
-let lastUnknownAt: number | null = null;
 let unknownAnswers = 0;
+let holdRefusals = 0;
+/** When the most recent hold refusals happened (newest last), at most REFUSAL_ALARM_COUNT kept. */
+const recentRefusals: number[] = [];
 let readFailures = 0;
 let lastFailure: { at: number; kind: "timeout" | "error" } | null = null;
 
@@ -118,20 +127,29 @@ function refresh(e: Entry, c: EventContractTarget, onChainEventId: string, now: 
     timer = setTimeout(() => reject(new ReadTimeout()), READ_TIMEOUT_MS);
     timer.unref?.();
   });
-  const p: Promise<void> = Promise.race([reader(c, onChainEventId), timeout])
+  const read = reader(c, onChainEventId);
+  const fill = (r: ChainSupply): void => {
+    e.value = r.event ? { totalSupply: r.event.totalSupply, nextSlot: r.event.nextSlot } : "not-found";
+    e.readStartedAt = startedAt;
+    if (r.cancelled === true) e.cancelled = true;
+    e.failedAt = null;
+  };
+  const p: Promise<void> = Promise.race([read, timeout])
     .then(
       (r) => {
         if (e.gen !== gen) return;
-        e.value = r.event ? { totalSupply: r.event.totalSupply, nextSlot: r.event.nextSlot } : "not-found";
-        e.readStartedAt = startedAt;
-        if (r.cancelled === true) e.cancelled = true;
-        e.failedAt = null;
+        fill(r);
       },
       (err: unknown) => {
         readFailures++;
         lastFailure = { at: Date.now(), kind: err instanceof ReadTimeout ? "timeout" : "error" };
         if (e.gen !== gen) return;
         e.failedAt = Date.now();
+        // An RPC that is slow, not down, still answers: keep that answer for the next
+        // buyer (it is only seconds old), unless an invalidation or a newer read came first.
+        if (err instanceof ReadTimeout) {
+          read.then((r) => { if (e.gen === gen && startedAt > e.readStartedAt) fill(r); }, () => {});
+        }
         // The message can carry the RPC URL (ethers puts it in `info`): log the kind only.
         console.warn(`[sale-supply] read for ${onChainEventId.slice(0, 10)}… failed (${lastFailure.kind})`);
       },
@@ -185,7 +203,6 @@ export async function readSaleSupply(
     if (!e.inflight) void refresh(e, c, onChainEventId, now);
   }
   unknownAnswers++;
-  lastUnknownAt = now;
   return { kind: "unknown" };
 }
 
@@ -212,11 +229,21 @@ export function invalidateSaleSupply(c: EventContractTarget, onChainEventId: str
   e.failedAt = null;
 }
 
+/** A hold was refused because the supply was unknown (the route's 503 SUPPLY_UNKNOWN). */
+export function noteHoldRefused(now: number = Date.now()): void {
+  holdRefusals++;
+  recentRefusals.push(now);
+  if (recentRefusals.length > REFUSAL_ALARM_COUNT) recentRefusals.shift();
+}
+
 export interface SaleSupplyHealth {
+  /** False while REFUSAL_ALARM_COUNT holds were refused within REFUSAL_WINDOW_MS. */
   ok: boolean;
-  /** Answers that could not give a supply (holds refused as paused), since boot. */
+  /** Holds refused as paused, since boot. */
+  holdRefusals: number;
+  lastHoldRefusedAt: string | null;
+  /** Any answer without a supply, page views included, since boot. */
   unknownAnswers: number;
-  lastUnknownAt: string | null;
   readFailures: number;
   /** The kind only: an RPC error message can carry the RPC URL, and health is public. */
   lastFailure: { at: string; kind: "timeout" | "error" } | null;
@@ -224,10 +251,13 @@ export interface SaleSupplyHealth {
 }
 
 export function saleSupplyHealth(now: number = Date.now()): SaleSupplyHealth {
+  const last = recentRefusals.at(-1);
+  const alarming = recentRefusals.length >= REFUSAL_ALARM_COUNT && now - recentRefusals[0] <= REFUSAL_WINDOW_MS;
   return {
-    ok: lastUnknownAt === null || now - lastUnknownAt > UNKNOWN_ALARM_MS,
+    ok: !alarming,
+    holdRefusals,
+    lastHoldRefusedAt: last === undefined ? null : new Date(last).toISOString(),
     unknownAnswers,
-    lastUnknownAt: lastUnknownAt === null ? null : new Date(lastUnknownAt).toISOString(),
     readFailures,
     lastFailure: lastFailure ? { at: new Date(lastFailure.at).toISOString(), kind: lastFailure.kind } : null,
     cachedEvents: entries.size,
@@ -243,8 +273,9 @@ export function __setSaleSupplyReaderForTests(r: SupplyReader | null): void {
 export function __resetSaleSupplyForTests(): void {
   entries.clear();
   floors.clear();
-  lastUnknownAt = null;
   unknownAnswers = 0;
+  holdRefusals = 0;
+  recentRefusals.length = 0;
   readFailures = 0;
   lastFailure = null;
 }

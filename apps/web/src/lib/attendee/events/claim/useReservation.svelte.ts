@@ -5,7 +5,7 @@ import {
   type ReservationData,
 } from "../../../api/reservations.js";
 import { isSaleClosedCode } from "@woco/shared";
-import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
+import { HOLD_WAIT_MS, pausedAfter, settleWithin } from "./hold-gate.js";
 
 interface UseReservationOpts {
   eventId: string;
@@ -74,10 +74,12 @@ export function useReservation(opts: UseReservationOpts) {
   let error = $state<string | null>(null);
   let closed = $state<string | null>(null);
   let expired = $state(false);
-  /** The last hold was refused with SUPPLY_UNKNOWN: Pay waits for a hold. */
+  /** The last hold ANSWER was SUPPLY_UNKNOWN: Pay waits for a hold. Only an answer moves it (`pausedAfter`). */
   let paused = $state(false);
   /** Bumped by `retry` after a pause, so the effect below asks for the hold again. */
   let attempt = $state(0);
+  /** The hold request in flight, for Pay to wait on (`settled`). Never rejects. */
+  let inflight: Promise<void> | null = null;
 
   // Plain booleans (not $state) — prevent circular reactivity.
   // _justExpired: set by countdown before nulling `reservation` so the main
@@ -133,9 +135,9 @@ export function useReservation(opts: UseReservationOpts) {
     const replaceId = reservation?.reservationId;
     const mySeq = ++_seq;
     error = null;
-    reserveSlots(opts.eventId, opts.seriesId, q, replaceId).then((res) => {
+    const request: Promise<void> = reserveSlots(opts.eventId, opts.seriesId, q, replaceId).then((res) => {
       if (mySeq !== _seq) return;
-      paused = !res.ok && res.code === SUPPLY_UNKNOWN;
+      paused = pausedAfter(res);
       if (res.ok) {
         reservation = res.data;
         secsLeft = secondsUntil(res.data.expiresAt);
@@ -170,6 +172,11 @@ export function useReservation(opts: UseReservationOpts) {
     }).catch(() => {
       // Network error — let the user click Pay anyway; server will reject if
       // truly out of stock. Keep UI quiet rather than block on a transient.
+      // A pause stays as it was: only an answer clears it.
+    });
+    inflight = request;
+    void request.finally(() => {
+      if (inflight === request) inflight = null;
     });
   });
 
@@ -200,6 +207,10 @@ export function useReservation(opts: UseReservationOpts) {
     get expired() { return expired; },
     /** Sales were paused for a moment (SUPPLY_UNKNOWN): never pay without a hold until a retry gets one. */
     get paused() { return paused; },
+    /** Wait (at most `ms`) for the hold request in flight, so Pay reads its answer, not the one before. */
+    settled(ms: number = HOLD_WAIT_MS): Promise<boolean> {
+      return settleWithin(() => inflight, ms);
+    },
     /**
      * Called from the Stripe handler after the server has stamped
      * reservationId into Stripe metadata; the webhook will consume it.
@@ -215,8 +226,9 @@ export function useReservation(opts: UseReservationOpts) {
     retry(): void {
       expired = false;
       _expiredQty = null;
+      // Still paused until the new request ANSWERS: a Pay click meanwhile must not
+      // read "not paused" and go to checkout without a hold.
       if (paused) {
-        paused = false;
         error = null;
         attempt++;
       }

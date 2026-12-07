@@ -203,7 +203,8 @@ Rationale in git history + the `project_stripe_ux` memory. Load-bearing facts on
   `GET .../held`; 10-min TTL, one file per hold in `.data/reservations/{general,seated}/`, per-series
   mutex, no Swarm writes). Supply comes from ONE shared chain read per on-chain event
   (`lib/chain/sale-supply.ts`: 2 s refresh, refused past 15 s, our own mints counted at once); past
-  that the hold is refused 503 `SUPPLY_UNKNOWN` and both clients stop rather than pay without a hold.
+  that the hold is refused 503 `SUPPLY_UNKNOWN` and both clients stop rather than pay without a hold
+  (`/api/health` `saleSupply` red while 3 holds were refused within 5 minutes).
   `X-Client-Key` header (CORS-allowed) dedups a browser's holds; seats held per IP per event are
   capped by `perIpSeatCapForEvent()` (`lib/event/seat-cap.ts`, scales with declared supply,
   ceiling 30, #223), plus 30 reserve calls/min/IP.

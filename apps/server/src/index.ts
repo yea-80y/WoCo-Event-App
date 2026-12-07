@@ -398,9 +398,9 @@ function healthReport() {
     // event), and a seat the ledger recorded differently from the one asked
     // (`seatMismatches`, since boot).
     reservations: seatHoldsHealth(),
-    // The shared ticket-supply read (lib/chain/sale-supply.ts). Alarms for 5 minutes
-    // after any hold was refused because the supply could not be read: ticket sales
-    // were paused for those buyers (an RPC outage or throttling).
+    // The shared ticket-supply read (lib/chain/sale-supply.ts). Alarms while 3 holds
+    // were refused within 5 minutes because the supply could not be read: ticket sales
+    // were paused for those buyers (an RPC outage or throttling). Page views never count.
     saleSupply: saleSupplyHealth(),
     // #644: cancelled events and the refund of their sales. Alarms: a refund
     // abandoned after its retries (a buyer paid and is not refunded), a refund

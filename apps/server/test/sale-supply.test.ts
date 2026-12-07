@@ -67,7 +67,7 @@ test("past the limit the caller waits for the shared read; a failed one is unkno
   t.mock.timers.tick(s.STALE_LIMIT_MS + 1);
   next = async () => { throw new Error("boom"); };
   assert.deepEqual(await s.readSaleSupply(C, ID), { kind: "unknown" });
-  assert.equal(s.saleSupplyHealth().ok, false);
+  assert.equal(s.saleSupplyHealth().unknownAnswers, 1);
 });
 
 test("a cold read that fails is unknown; a display takes any value it can get", async (t) => {
@@ -91,6 +91,48 @@ test("a read that never answers is abandoned after READ_TIMEOUT_MS", async (t) =
   t.mock.timers.tick(s.READ_TIMEOUT_MS);
   assert.deepEqual(await p, { kind: "unknown" });
   assert.equal(s.saleSupplyHealth().lastFailure?.kind, "timeout");
+});
+
+test("a slow RPC slows sales, never stops them: an answer after the timeout serves the next buyer", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  next = () => new Promise<Read>((r) => setTimeout(() => r(found(100, 10)), s.READ_TIMEOUT_MS + 500));
+  const first = s.readSaleSupply(C, ID);
+  await flush();
+  t.mock.timers.tick(s.READ_TIMEOUT_MS);
+  assert.deepEqual(await first, { kind: "unknown" }, "the buyer in the lock does not wait past the timeout");
+  t.mock.timers.tick(500);
+  await flush();
+  // Served from the late answer at once; it is past REFRESH_MS, so one fresh read starts
+  // behind it (still pending: the clock is not ticked, so waiting on it would hang).
+  assert.equal(available(await s.readSaleSupply(C, ID)), 90);
+  assert.equal(calls, 2);
+});
+
+test("a late answer is not used after an invalidation, or over a newer read", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  next = () => new Promise<Read>((r) => setTimeout(() => r(found(100, 0)), s.READ_TIMEOUT_MS + 500));
+  const first = s.readSaleSupply(C, ID);
+  await flush();
+  t.mock.timers.tick(s.READ_TIMEOUT_MS);
+  assert.equal((await first).kind, "unknown");
+  s.invalidateSaleSupply(C, ID);
+  t.mock.timers.tick(500);
+  await flush();
+  next = async () => found(100, 30);
+  assert.equal(available(await s.readSaleSupply(C, ID)), 70, "the invalidated late answer was dropped");
+  // A late answer from before the value we have never replaces it.
+  s.__resetSaleSupplyForTests();
+  next = () => new Promise<Read>((r) => setTimeout(() => r(found(100, 0)), s.READ_TIMEOUT_MS + 5_000));
+  const slow = s.readSaleSupply(C, ID);
+  await flush();
+  t.mock.timers.tick(s.READ_TIMEOUT_MS);
+  await slow;
+  t.mock.timers.tick(s.FAILURE_BACKOFF_MS + 1);
+  next = async () => found(100, 50);
+  assert.equal(available(await s.readSaleSupply(C, ID)), 50);
+  t.mock.timers.tick(5_000);
+  await flush();
+  assert.equal(available(await s.readSaleSupply(C, ID, Infinity)), 50, "the older late answer did not win");
 });
 
 test("after a failure no new read starts for FAILURE_BACKOFF_MS: a queue is not a queue of reads", async (t) => {
@@ -156,15 +198,37 @@ test("an event the contract does not know is not-found", async () => {
   assert.deepEqual(await s.readSaleSupply(C, ID), { kind: "not-found" });
 });
 
-test("health names the failure kind only, and clears five minutes after the last unknown answer", async (t) => {
+test("health names the failure kind only; an unknown answer alone (a page view) does not alarm", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
   next = async () => { throw new Error("could not coalesce error (info={ \"requestUrl\": \"https://rpc.example/v2/SECRETKEY\" })"); };
-  await s.readSaleSupply(C, ID);
+  await s.readSaleSupply(C, ID, Infinity);
   const h = s.saleSupplyHealth();
-  assert.equal(h.ok, false);
+  assert.equal(h.ok, true);
   assert.equal(h.unknownAnswers, 1);
+  assert.equal(h.holdRefusals, 0);
   assert.equal(h.lastFailure?.kind, "error");
   assert.ok(!JSON.stringify(h).includes("SECRETKEY"));
-  t.mock.timers.tick(5 * 60_000 + 1);
+});
+
+test("health alarms at three refused holds within five minutes, and clears as they age out", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  s.noteHoldRefused();
+  t.mock.timers.tick(60_000);
+  s.noteHoldRefused();
+  assert.equal(s.saleSupplyHealth().ok, true, "two: a blip");
+  t.mock.timers.tick(60_000);
+  s.noteHoldRefused();
+  const h = s.saleSupplyHealth();
+  assert.equal(h.ok, false);
+  assert.equal(h.holdRefusals, 3);
+  assert.equal(h.lastHoldRefusedAt, new Date(1_120_000).toISOString());
+  t.mock.timers.tick(3 * 60_000 + 1); // the first is now past the window
+  assert.equal(s.saleSupplyHealth().ok, true);
+  // Three spread over more than the window never alarm.
+  s.__resetSaleSupplyForTests();
+  for (let i = 0; i < 6; i++) {
+    s.noteHoldRefused();
+    t.mock.timers.tick(3 * 60_000);
+  }
   assert.equal(s.saleSupplyHealth().ok, true);
 });
