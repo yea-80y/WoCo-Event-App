@@ -31,11 +31,13 @@ export function createApiClient(baseUrl: string): ApiClient {
       return parseJson<T>(resp);
     },
 
-    async post<T>(path: string, body: unknown) {
+    async post<T>(path: string, body: unknown, opts: RequestOptions = {}) {
       const resp = await fetch(`${base}${path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // The caller's headers (the hold's X-Client-Key, so one browser keeps one hold) and keepalive were dropped here.
+        headers: { ...opts.headers, "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        ...(opts.keepalive ? { keepalive: true } : {}),
       });
       return parseJson<T>(resp);
     },
