@@ -389,6 +389,19 @@ test("store: a passkey sheet every time on the main; the new device never links 
   assert.match(body(STORE, "async function linkThisDevice("), /if \(isConnected\) throw new Error/);
 });
 
+test("new device: the answer's secrets are checked against the account's key ring BEFORE anything is kept, and only the checked chain is stored (issue 12-07)", () => {
+  const link = body(STORE, "async function linkThisDevice(");
+  const check = link.indexOf("const chain = await _checkLinkAnswer(secret);");
+  assert.ok(check > 0, "checked");
+  assert.ok(check < link.indexOf("await storeLockedChain("), "before the chain is stored");
+  assert.ok(check < link.indexOf("await _loginAddedPasskey("), "before the sign-in keeps the seed");
+  assert.match(link, /await storeLockedChain\(account\.address\.toLowerCase\(\), secret\.parent, chain, account\.keys\.seedKek\);/);
+  assert.doesNotMatch(link, /secret\.chain/, "the answer's own chain is never stored");
+  // The anchor on the account's own chain, the ring checked against its own bytes.
+  const helper = body(STORE, "async function _checkLinkAnswer(");
+  assert.match(helper, /readAnchor: \(\) => _readRingAnchorByStack\(secret\.parent\.toLowerCase\(\)\), fetchRing: fetchKeyRing/);
+});
+
 test("new device: a reload asks for the same passkey; only its id is kept, and a decline never opens a second sheet", () => {
   const LINK = read("../src/lib/auth/device-link.ts");
   const b = body(LINK, "export async function pairingPasskey(");

@@ -3463,11 +3463,12 @@ async function linkThisDevice(opts: import("./device-link.js").LinkThisDeviceOpt
     signIn: async (account, secret) => {
       _busy = true;
       try {
+        // Anyone holding the code can answer first: the account is believed through the sign-in's own
+        // verdict, the secrets only once the account's key ring names them - before anything is kept.
+        const chain = await _checkLinkAnswer(secret);
         // The account's later secrets first (#186), locked under this passkey, so the
         // unlock the sign-in makes opens the current generation, not generation 0.
-        if (secret.chain) {
-          await storeLockedChain(account.address.toLowerCase(), secret.parent, secret.chain, account.keys.seedKek);
-        }
+        await storeLockedChain(account.address.toLowerCase(), secret.parent, chain, account.keys.seedKek);
         await _loginAddedPasskey(account, { parent: secret.parent, seed: secret.seed });
       } finally {
         _busy = false;
@@ -3475,6 +3476,12 @@ async function linkThisDevice(opts: import("./device-link.js").LinkThisDeviceOpt
       void _enrolSelfInKeyRing();
     },
   });
+}
+
+/** A link's answer against the account's key ring on its own chain (`link-answer-check.ts`); the chain to keep. */
+async function _checkLinkAnswer(secret: import("./pairing-channel.js").LinkSecret): Promise<import("./account-chain.js").AccountChain> {
+  const [{ checkLinkAnswer }, { fetchKeyRing }] = await Promise.all([import("./link-answer-check.js"), import("../keyring/ring-read.js")]);
+  return checkLinkAnswer(secret, { readAnchor: () => _readRingAnchorByStack(secret.parent.toLowerCase()), fetchRing: fetchKeyRing });
 }
 
 /**

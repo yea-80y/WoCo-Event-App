@@ -409,19 +409,57 @@ export async function openKeyRing(
   } catch {
     throw new KeyRingOpenError("wrong-key");
   }
-  if (secret.length !== ACCOUNT_SECRET_BYTES) {
-    secret.fill(0);
-    throw new KeyRingOpenError("key-mismatch");
-  }
-  const keys = accountKeysOf(secret);
-  if (keys.feedSigner.address !== ring.feedSigner || keys.orderKeyRef !== ring.orderKeyRef) {
-    secret.fill(0);
-    throw new KeyRingOpenError("key-mismatch");
-  }
   try {
-    return { gen: ring.gen, secret, prior: await openBack(secret, ring) };
+    return await withRingKeys(secret, ring);
   } catch (e) {
     secret.fill(0);
+    throw e;
+  }
+}
+
+/**
+ * `secret` as `ring`'s own: it gives exactly the feed signer and order key the ring states, and opens the ring's
+ * earlier secrets. Takes ownership of nothing: the caller zeroes `secret` on a throw.
+ */
+async function withRingKeys(secret: Uint8Array, ring: KeyRing): Promise<OpenedKeyRing> {
+  if (secret.length !== ACCOUNT_SECRET_BYTES) throw new KeyRingOpenError("key-mismatch");
+  const keys = accountKeysOf(secret);
+  if (keys.feedSigner.address !== ring.feedSigner || keys.orderKeyRef !== ring.orderKeyRef) {
+    throw new KeyRingOpenError("key-mismatch");
+  }
+  return { gen: ring.gen, secret, prior: await openBack(secret, ring) };
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
+}
+
+/**
+ * Secrets that reached this device some other way than through this ring - a linked device's sealed answer, which
+ * anyone holding the pairing code can write - checked against the ring the account names before anything is kept.
+ * The current secret must give the ring's stated keys (as {@link openKeyRing} requires of an opened one) and the
+ * ring's generation 0 must be `seed`: the earlier secrets returned are the ring's own, never the carrier's. The
+ * caller compares the generation it was told against `ring.gen` first. Copies what it returns; the caller's bytes
+ * are never zeroed. Throws {@link KeyRingOpenError} "other-account" or "key-mismatch".
+ */
+export async function verifyCarriedSecrets(
+  ring: KeyRing,
+  args: { expectedParent: string; secret: Uint8Array; seed: Uint8Array },
+): Promise<OpenedKeyRing> {
+  if (ring.parent !== args.expectedParent.toLowerCase()) throw new KeyRingOpenError("other-account");
+  const secret = args.secret.slice();
+  let opened: OpenedKeyRing | null = null;
+  try {
+    opened = await withRingKeys(secret, ring);
+    const gen0 = ring.gen === 0 ? secret : opened.prior[0];
+    if (!gen0 || !sameBytes(gen0, args.seed)) throw new KeyRingOpenError("key-mismatch");
+    return opened;
+  } catch (e) {
+    secret.fill(0);
+    for (const p of opened?.prior ?? []) p?.fill(0);
     throw e;
   }
 }
