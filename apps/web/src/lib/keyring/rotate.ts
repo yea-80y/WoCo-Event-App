@@ -490,7 +490,10 @@ export async function rotateOnRemoval(
   let relisted: string[] = [];
   if (s.listedAfterFlip) {
     const list = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
-    if (list !== "error") relisted = p.going.filter((g) => list.includes(g.toLowerCase()));
+    if (list !== "error") {
+      const on = new Set(list.map((a) => a.toLowerCase()));
+      relisted = p.going.filter((g) => on.has(g.toLowerCase()));
+    }
   }
   return { unfinished: left, keyless, relisted };
 }

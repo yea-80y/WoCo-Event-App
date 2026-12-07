@@ -602,7 +602,7 @@ test("5b4b-2: held with a removed passkey on the account again - the removal fin
   const asked: number[] = [];
   const { h } = safeHarness(["held"], 4_321, {
     readCoOwners: async () => [A.address, B.address, R.address, C.address],
-    listedAfterFlip: async (minBlock) => (asked.push(minBlock), [A.address, B.address, R.address.toLowerCase()]),
+    listedAfterFlip: async (minBlock) => (asked.push(minBlock), [A.address, B.address, R.address.toUpperCase().replace("0X", "0x")]),
   });
   const res = await rotateOnRemoval(h.steps, [R.address, C.address]);
   assert.ok(h.calls.includes(`adopt:gen1:${S1}`), JSON.stringify(h.calls));
@@ -634,6 +634,8 @@ test("5b4b-2: the done screen's words for a removed passkey on the account again
   );
   const status = readFileSync(fileURLToPath(new URL("../src/lib/components/passkeys/KeyRingStatus.svelte", import.meta.url)), "utf8");
   assert.match(status, /\{#if auth\.removalDone\.relisted\.length > 0\}\s*<p class="body">\{relistedMessage\(auth\.removalDone\.relisted\.length\)\}<\/p>/);
+  // Not a quiet "done": the box is a warning, read out at once.
+  assert.match(status, /\{@const relisted = auth\.removalDone\.relisted\.length > 0\}\s*<div class="box" class:warn=\{relisted\} role=\{relisted \? "alert" : "status"\}>/);
 });
 
 test("5b4b-2: each going passkey's record read when the removal is planned, kept with it and handed to the later steps (Q4)", async () => {

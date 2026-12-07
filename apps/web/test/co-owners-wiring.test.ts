@@ -96,6 +96,11 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
     body(STORE, "function _recordRemovalDone("),
     /return ACCOUNT_STACK === "safe" && !res\.ok && \(res\.code === "not-found" \|\| res\.code === "record-changed"\);/,
   );
+  // ...and the request carries it, in the session-signed body (never in the signed statement).
+  assert.match(
+    read("../src/lib/api/device-grants.ts"),
+    /authPost\("\/api\/auth\/device-grants\/revoke", bind \? \{ revoke, revokeSig, grantNonce: bind\.grantNonce \} : \{ revoke, revokeSig \}\)/,
+  );
   const retry = body(STORE, "async function _retryPendingRemovals(");
   assert.match(retry, /revokeDeviceGrant\(p\.revoke, p\.revokeSig, p\.bind\)/);
   assert.match(retry, /if \(!res\.ok && !_recordRemovalDone\(res\)\) left\.push\(p\);/);

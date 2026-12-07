@@ -91,7 +91,8 @@
     {#if error}<p class="err">{error}</p>{/if}
   </div>
 {:else if auth.removalDone}
-  <div class="box" role="status">
+  {@const relisted = auth.removalDone.relisted.length > 0}
+  <div class="box" class:warn={relisted} role={relisted ? "alert" : "status"}>
     <p class="title">Passkey removed.</p>
     <p class="body">Your account now uses new keys.</p>
     {#if auth.removalDone.hadEvents}
