@@ -27,7 +27,9 @@ test("the Kernel used for signing is opened with the validator the account reall
 
 test("linking and adding put the new key on the list BEFORE its device record (and before the new device is told)", () => {
   const approve = body(STORE, "async function approveDeviceLink(");
-  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);/);
+  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent, listedAt \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);/);
+  // 5b4b-2 PR 3: the answer carries the block the key is listed at (Safe; the Kernel gives none).
+  assert.match(approve, /return listedAt !== undefined \? \{ listedAt \} : \{\};/);
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
   assert.ok(approve.indexOf("const ring = await _ringForChange([], { coOwnerAdded: true });") < approve.indexOf("runApproveDeviceLink("));
   // A key already on the list sends no op, so the ring planned for it never lands: held only when the op went.
@@ -36,7 +38,15 @@ test("linking and adding put the new key on the list BEFORE its device record (a
     assert.doesNotMatch(flow, /if \(ring\) await _adoptOwnRing/);
   }
   assert.match(body(FLOWS, "export async function addCoOwnerWithRecord<T>("), /return \{ value: result, sent: added \};/);
-  assert.match(approve, /revoke: \(grantee\) => _removePasskeyConfirmed\(grantee\),/, "the undelivered-answer cleanup does not ask again");
+  assert.match(approve, /: \(grantee\) => _removePasskeyConfirmed\(grantee\),/, "the Kernel's undelivered-answer cleanup does not ask again");
+  // Safe (Fable X1): the warning first - the cleanup is started, never awaited - and it is a plain removal + record.
+  assert.match(approve, /ACCOUNT_STACK === "safe"\s*\? async \(grantee\) => void _cleanupUndeliveredLinkSafe\(parent, grantee, grantNonce\)/);
+  const cleanup = body(STORE, "async function _cleanupUndeliveredLinkSafe(");
+  assert.match(cleanup, /flows\.removeCoOwners\(await _safeCoOwnerHost\(\), \[grantee\]\)/, "keys off with no ring move: no rotation");
+  assert.doesNotMatch(cleanup, /_removePasskeyConfirmed|_rotateOnRemoval|removeCoOwnersWithRing/);
+  assert.ok(cleanup.indexOf("refreshUntilSeen(") < cleanup.indexOf("_removeRecordAfterList("), "the record goes once the server read the list without it");
+  assert.match(cleanup, /_removeRecordAfterList\(parent, grantee, \{ grantNonce \}\)/, "bound to the grant this approval wrote");
+  assert.match(cleanup, /_postAuthNotice\(LINK_CLEANUP_UNFINISHED_MESSAGE\)/, "a cleanup that did not finish is said, never thrown");
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
   assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*\(\) => _grantDevice\(ownerKey, parent, added\.address,[\s\S]*?ring \?\? undefined,/);
@@ -49,7 +59,11 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.match(both, /throw new Error\(\s*"The new passkey was added to your account but couldn't be saved/);
   assert.match(body(FLOWS, "export async function addCoOwner("), /if \(list\.includes\(key\.toLowerCase\(\)\)\) return false;/);
   // The flows load on the tap; the store only lends its state.
-  assert.match(body(STORE, "async function _addCoOwnerWithRecord<T>("), /\(await import\("\.\/co-owner-flows\.js"\)\)\.addCoOwnerWithRecord\(_coOwnerHost\(\), key, record, ring\)/);
+  const storeAdd = body(STORE, "async function _addCoOwnerWithRecord(");
+  assert.match(storeAdd, /if \(ACCOUNT_STACK !== "safe"\) return \(await import\("\.\/co-owner-flows\.js"\)\)\.addCoOwnerWithRecord\(_coOwnerHost\(\), key, record, ring\);/);
+  // Safe: its own flow (record first, then the op), and a dead op's record revoked bound to itself.
+  assert.match(storeAdd, /\(await import\("\.\/safe-co-owner-flows\.js"\)\)\.addCoOwnerWithRecord\(\s*await _safeCoOwnerHost\(\),/);
+  assert.match(storeAdd, /_revokeRecordOnce\(parent, key, \{ grantNonce: written\.nonce \}\)/);
   assert.doesNotMatch(STORE, /^import [^\n]*co-owner-flows/m);
 });
 

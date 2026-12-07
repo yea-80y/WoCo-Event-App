@@ -396,10 +396,13 @@ export function safeSignInReader(
   return (account, minBlock = 0) => readAccount(env, account, minBlock);
 }
 
-/** The key ring's anchor for `account` on Base (C9), from the same read; "error" when nothing answered usably. */
-export async function readSafeRingAnchor(read: SafeStandingReader, account: string): Promise<string | null | "error"> {
+/**
+ * The key ring's anchor for `account` on Base (C9), from the same read; "error" when nothing answered usably.
+ * `minBlock`: no answer from before it (a link reads no earlier than the read that listed its key).
+ */
+export async function readSafeRingAnchor(read: SafeStandingReader, account: string, minBlock?: number): Promise<string | null | "error"> {
   try {
-    return (await read(lower(account))).ring;
+    return (await (minBlock === undefined ? read(lower(account)) : read(lower(account), minBlock))).ring;
   } catch {
     return "error";
   }

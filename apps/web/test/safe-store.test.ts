@@ -517,6 +517,15 @@ test("23 (C9): the ring anchor comes from the same Base read; a failed read is '
     }, OWN),
     "error",
   );
+  // 5b4b-2 PR 3a: a link's re-read asks for no answer from before the read that listed its key - and a reader that
+  // cannot give one is "error", never an older ring.
+  const asked: Array<number | undefined> = [];
+  const reader = async (_a: string, minBlock?: number) => (asked.push(minBlock), state({ ring: ref, block: 700 }));
+  assert.equal(await readSafeRingAnchor(reader, OWN, 700), ref);
+  assert.equal(await readSafeRingAnchor(reader, OWN), ref);
+  assert.deepEqual(asked, [700, undefined]);
+  const floored = safeSignInReader({ readRpcs: ["https://only.example"], readStateAt: async () => state({ ring: ref, block: 699 }) });
+  assert.equal(await readSafeRingAnchor(floored, OWN, 700), "error");
 });
 
 test("5b4b: the account's passkeys are its owners once deployed; undeployed, this device's key alone; unread is 'error'", async () => {

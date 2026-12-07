@@ -3,6 +3,7 @@
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
   import type { PasskeyRow } from "../../auth/your-passkeys-data.js";
+  import FinishLinkNotice from "./FinishLinkNotice.svelte";
   import type { PasskeyProviderId } from "@woco/shared";
 
   /**
@@ -202,6 +203,7 @@
         below, then add it again from one of your other passkeys to give it full access.
       </p>
     {/if}
+    <FinishLinkNotice />
 
     {#if !loaded}
       {#if loading}

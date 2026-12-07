@@ -129,10 +129,10 @@ function mailbox(): Mailbox {
 function linkBothSides(
   m: Mailbox,
   main: Partial<Parameters<typeof runApproveDeviceLink>[2]> = {},
-  newSide: { signIn?: () => Promise<void> } = {},
+  newSide: { signIn?: () => Promise<void>; settled?: { finished: boolean } } = {},
 ) {
   const calls: string[] = [];
-  const signedIn: Array<{ parent: string; seed: string }> = [];
+  const signedIn: Array<{ parent: string; seed: string; listedAt?: number }> = [];
   let mainDone: Promise<void> = Promise.resolve();
   let shown!: () => void;
   const codeShown = new Promise<void>((r) => (shown = r));
@@ -178,6 +178,7 @@ function linkBothSides(
       },
       settle: async () => {
         calls.push("settled");
+        return newSide.settled;
       },
     },
   );
@@ -193,6 +194,43 @@ test("link: the new device signs in with exactly what the main sealed for it, af
   assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: `0x${SEED}` }]);
   assert.deepEqual(m.log, ["post:offer", `grant:${laptop.address.toLowerCase()}`, "post:answer"]);
   assert.deepEqual(run.calls, ["code-shown", `offer:${laptop.address.toLowerCase()}`, "signed-in", "settled"]);
+});
+
+test("link (5b4b-2 PR 3a): the block the main's add was listed at rides sealed in the answer; a link not settled says so", async () => {
+  const m = mailbox();
+  const run = linkBothSides(
+    m,
+    {
+      grant: async (grantee) => {
+        m.log.push(`grant:${grantee}`);
+        return { listedAt: 41_234_567 };
+      },
+    },
+    { settled: { finished: false } },
+  );
+  assert.deepEqual(await run.newDevice, { finished: false });
+  await run.main();
+  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: `0x${SEED}`, listedAt: 41_234_567 }]);
+  // The Kernel's grant gives none, and a settle that says nothing is a finished link.
+  const k = mailbox();
+  const kernel = linkBothSides(k);
+  assert.deepEqual(await kernel.newDevice, { finished: true });
+  await kernel.main();
+  assert.equal("listedAt" in kernel.signedIn[0]!, false);
+});
+
+test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored check only, never the Kernel's sign-in", () => {
+  const link = body(STORE, "async function linkThisDevice(");
+  assert.match(link, /if \(ACCOUNT_STACK === "safe"\) \{\n\s+return runLinkThisDevice\(opts, \{ apiBase, signIn: _linkSignInSafe, settle: _settleLinkedPasskeySafe \}\);\n\s+\}/);
+  assert.ok(link.indexOf('if (ACCOUNT_STACK === "safe")') < link.indexOf("_loginAddedPasskey("), "before the Kernel's sign-in");
+  const safe = body(STORE, "async function _linkSignInSafe(");
+  // Rule 2: no block = an answer that cannot be checked; refused before any read or write.
+  assert.ok(safe.indexOf("if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);") < safe.indexOf("_busy = true;"));
+  // Rule 5: the secrets are checked against the listing read's own ring first, then no earlier than it.
+  assert.match(safe, /if \(first\) \{\n\s+first = false;\n\s+return state\.ring;\n\s+\}\n\s+return m\.readSafeRingAnchor\(reader, parent, state\.block\);/);
+  assert.match(safe, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
+  assert.ok(safe.indexOf("m.runSafeLinkSignIn(") < safe.indexOf('await _commitSafePasskey(account, commit, "signin");'));
+  assert.doesNotMatch(safe, /_loginAddedPasskey|_checkLinkAnswer\(|secret\.chain|raiseFloor/, "nothing of the Kernel's; the answer's chain is never kept; listedAt never floors");
 });
 
 test("link: an answer that was not sealed under this code is refused, and nothing is kept", async () => {
@@ -439,8 +477,17 @@ test("both screens show the account's address: the phone what it seals, the new 
   assert.match(another, /\{#if !gaveKeys && account\}<p>The other device should say it joined \{account\}\.<\/p>\{\/if\}/);
 
   // The new device: the parent its sign-in committed (`_loginAddedPasskey` sets it from the opened answer).
-  assert.match(LINK_THIS, /stage = "done";\s*void name\(auth\.parent\);/);
+  assert.match(LINK_THIS, /stage = finished \? "done" : "unfinished";\s*void name\(auth\.parent\);/);
   assert.match(body(STORE, "async function _loginAddedPasskey("), /const parent = start\.parent\.toLowerCase\(\);[\s\S]*_parent = parent;/);
+  // Safe: the account the sign-in commits is the opened answer's parent, the one the listing was read for.
+  assert.match(body(STORE, "async function _linkSignInSafe("), /const parent = secret\.parent\.toLowerCase\(\);\n\s+const commit = await m\.runSafeLinkSignIn\(await _safeHost\(\), account, \{ account: parent,/);
+  // Not finished (Safe): never the "on your account" words; the same address check, and Try again.
+  const unfinished = LINK_THIS.slice(LINK_THIS.indexOf('{:else if stage === "unfinished"}'), LINK_THIS.lastIndexOf("{:else}"));
+  assert.doesNotMatch(unfinished, /is on your account|can do everything/);
+  assert.match(unfinished.replace(/\s+/g, " "), /this passkey works on this device only\. WoCo finishes it the next time you use your passkey here\./);
+  assert.match(unfinished, /\{#if joinedLabel\}<p class="muted">If that isn't the account on your phone, remove this device from your phone now\.<\/p>\{\/if\}/);
+  assert.match(unfinished, /onclick=\{finish\}/);
+  assert.match(LINK_THIS, /if \(await auth\.finishLinkedPasskey\(\)\) stage = "done";/);
   assert.match(LINK_THIS, /if \(parent\) joinedLabel = joinedAccountLabel\(parent\);/);
   assert.ok(!/getProfile|displayName/.test(LINK_THIS), "the new device never shows the joined account's name (#936 review)");
   const done = LINK_THIS.slice(LINK_THIS.lastIndexOf("{:else}"));
@@ -450,7 +497,12 @@ test("both screens show the account's address: the phone what it seals, the new 
 
 test("new device screen: leaving it ends the wait; a signed-in device is not offered a link", () => {
   assert.match(LINK_THIS, /\$effect\(\(\) => \(\) => controller\?\.abort\(\)\);/);
-  assert.match(LINK_THIS, /\{#if auth\.isConnected && stage !== "done"\}/);
+  assert.match(LINK_THIS, /\{#if auth\.isConnected && stage !== "done" && stage !== "unfinished"\}/);
+  // Your passkeys carries the same Try again while the mark stands (nothing on the Kernel: the getter is false there).
+  const notice = read("../src/lib/components/passkeys/FinishLinkNotice.svelte");
+  assert.match(notice, /\{#if auth\.linkUnfinished\}/);
+  assert.match(notice, /await auth\.finishLinkedPasskey\(\)/);
+  assert.match(read("../src/lib/components/passkeys/YourPasskeys.svelte"), /<FinishLinkNotice \/>/);
   assert.match(read("../src/lib/router/router.svelte.ts"), /if \(path === "\/link"\) return \{ route: "link"/);
   assert.match(read("../src/AttendeeApp.svelte"), /const loadLinkThisDevice = \(\) => import\("\.\/lib\/components\/passkeys\/LinkThisDevice\.svelte"\);/);
 });
