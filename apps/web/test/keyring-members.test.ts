@@ -73,3 +73,33 @@ test("a later add keeps the generation and its secret, and drops a member no lon
   assert.equal(hex(c.prior[0]!), SEED, "the newcomer can read orders from before it joined");
   await assert.rejects(ringWithMembers({ parent: PARENT, seed: SEED, chain: null, current: { ref: chain.ringRef, ring: g1 }, onChain: [A.address], add: [] }), /not the account's current/);
 });
+
+test("a generation's keys never change: a secret that does not give the current ring's keys builds no ring", async () => {
+  const S1 = hex(newAccountSecret());
+  const { buildKeyRing, NO_RING } = await import("@woco/shared/keyring/ring");
+  const g1 = await buildKeyRing({
+    parent: PARENT,
+    gen: 1,
+    prev: NO_RING,
+    secret: Uint8Array.from(Buffer.from(S1.slice(2), "hex")),
+    prior: [Uint8Array.from(Buffer.from(SEED.slice(2), "hex"))],
+    members: [await memberOf(PARENT, A)],
+  });
+  const current = { ref: "aa".repeat(32), ring: g1 };
+  // The same generation, another secret: refused before anything is sealed.
+  const other = { ringRef: current.ref, gen: 1, secrets: [hex(newAccountSecret())] };
+  await assert.rejects(
+    ringWithMembers({ parent: PARENT, seed: SEED, chain: other, current, onChain: [A.address], add: [await memberOf(PARENT, B)] }),
+    /keys don't match your account's/,
+  );
+  // At generation 0 the seed is the secret: another seed is refused the same way.
+  const g0 = await ringWithMembers({ parent: PARENT, seed: SEED, chain: null, current: null, onChain: [A.address], add: [await memberOf(PARENT, A)] });
+  await assert.rejects(
+    ringWithMembers({ parent: PARENT, seed: hex(newAccountSecret()), chain: null, current: { ref: "bb".repeat(32), ring: g0 }, onChain: [A.address], add: [] }),
+    /keys don't match your account's/,
+  );
+  // The right secret builds, with the same keys.
+  const ok = await ringWithMembers({ parent: PARENT, seed: SEED, chain: { ringRef: current.ref, gen: 1, secrets: [S1] }, current, onChain: [A.address], add: [await memberOf(PARENT, B)] });
+  assert.equal(ok.feedSigner, g1.feedSigner);
+  assert.equal(ok.orderKeyRef, g1.orderKeyRef);
+});

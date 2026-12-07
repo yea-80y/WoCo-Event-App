@@ -189,7 +189,8 @@ test("link: the new device signs in with exactly what the main sealed for it, af
   const run = linkBothSides(m);
   await run.newDevice;
   await run.main();
-  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: SEED }]);
+  // The seed in the one form every reader compares against (`0x`, lower case: `openLinkSecret`).
+  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: `0x${SEED}` }]);
   assert.deepEqual(m.log, ["post:offer", `grant:${laptop.address.toLowerCase()}`, "post:answer"]);
   assert.deepEqual(run.calls, ["code-shown", `offer:${laptop.address.toLowerCase()}`, "signed-in", "settled"]);
 });
@@ -321,7 +322,7 @@ test("two phones, one code: the first answer is the one the new device opens; th
       settle: async () => {},
     },
   );
-  assert.deepEqual(signedIn, [{ parent: OTHER_PARENT, seed: OTHER_SEED }]);
+  assert.deepEqual(signedIn, [{ parent: OTHER_PARENT, seed: `0x${OTHER_SEED}` }]);
   await assert.rejects(second, { message: LINK_ANSWERED_ELSEWHERE });
   const g = laptop.address.toLowerCase();
   assert.deepEqual(m.log, [
@@ -387,6 +388,19 @@ test("store: a passkey sheet every time on the main; the new device never links 
   const approve = body(STORE, "async function approveDeviceLink(");
   assert.ok(approve.indexOf("await _freshMainPasskey();") < approve.indexOf("runApproveDeviceLink"));
   assert.match(body(STORE, "async function linkThisDevice("), /if \(isConnected\) throw new Error/);
+});
+
+test("new device: the answer's secrets are checked against the account's key ring BEFORE anything is kept, and only the checked chain is stored", () => {
+  const link = body(STORE, "async function linkThisDevice(");
+  const check = link.indexOf("const chain = await _checkLinkAnswer(secret);");
+  assert.ok(check > 0, "checked");
+  assert.ok(check < link.indexOf("await storeLockedChain("), "before the chain is stored");
+  assert.ok(check < link.indexOf("await _loginAddedPasskey("), "before the sign-in keeps the seed");
+  assert.match(link, /await storeLockedChain\(account\.address\.toLowerCase\(\), secret\.parent, chain, account\.keys\.seedKek\);/);
+  assert.doesNotMatch(link, /secret\.chain/, "the answer's own chain is never stored");
+  // The anchor on the account's own chain, the ring checked against its own bytes.
+  const helper = body(STORE, "async function _checkLinkAnswer(");
+  assert.match(helper, /readAnchor: \(\) => _readRingAnchorByStack\(secret\.parent\.toLowerCase\(\)\), fetchRing: fetchKeyRing/);
 });
 
 test("new device: a reload asks for the same passkey; only its id is kept, and a decline never opens a second sheet", () => {

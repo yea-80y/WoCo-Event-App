@@ -49,6 +49,7 @@ import {
   keyRingEntryContext,
   openKeyRing,
   parseKeyRing,
+  verifyCarriedSecrets,
   type KeyRing,
 } from "../../src/keyring/ring.js";
 
@@ -406,4 +407,62 @@ test("the same ring built twice is never the same bytes, so an anchor value neve
   const a = encodeKeyRing(await buildKeyRing(args));
   const b = encodeKeyRing(await buildKeyRing(args));
   assert.notEqual(Buffer.from(a).toString("hex"), Buffer.from(b).toString("hex"));
+});
+
+// ---------------------------------------------------------------------------
+// Secrets carried to a device (a link's answer), checked against the ring
+// ---------------------------------------------------------------------------
+
+async function ringAt(gen: number, secret: Uint8Array, prior: (Uint8Array | null)[]): Promise<KeyRing> {
+  const a = passkey(1);
+  return buildKeyRing({ parent: PARENT, gen, prev: NO_RING, secret, prior, members: [{ statement: statementFor(a), boxPublicKey: a.box.publicKey }] });
+}
+const mismatch = (e: unknown) => e instanceof KeyRingOpenError && e.reason === "key-mismatch";
+
+test("carried, generation 0: the seed is the secret - it passes, anything else is a key mismatch", async () => {
+  const seed = newAccountSecret();
+  const ring = await ringAt(0, seed, []);
+  const ok = await verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: seed, seed });
+  assert.equal(ok.gen, 0);
+  assert.deepEqual(ok.prior, []);
+  const other = newAccountSecret();
+  await assert.rejects(verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: other, seed: other }), mismatch);
+  // The current secret right, a different seed beside it: still refused.
+  await assert.rejects(verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: seed, seed: other }), mismatch);
+});
+
+test("carried, a later generation: the current secret gives the ring's keys AND the ring's generation 0 is the seed", async () => {
+  const [s0, s1, s2] = [newAccountSecret(), newAccountSecret(), newAccountSecret()];
+  const ring = await ringAt(2, s2, [s0, s1]);
+  const ok = await verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: s2, seed: s0 });
+  assert.equal(ok.gen, 2);
+  assert.equal(bytesToHex(ok.secret), bytesToHex(s2));
+  // The earlier secrets are the ring's own.
+  assert.deepEqual(ok.prior.map((s) => (s ? bytesToHex(s) : null)), [bytesToHex(s0), bytesToHex(s1)]);
+  // Right current secret, wrong seed: refused (the seed is the account's identity).
+  await assert.rejects(verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: s2, seed: newAccountSecret() }), mismatch);
+  // An earlier generation's secret, or anyone else's, as the current one: refused.
+  for (const wrong of [s1, s0, newAccountSecret()]) {
+    await assert.rejects(verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: wrong, seed: s0 }), mismatch);
+  }
+  // Not a secret's length: refused, not thrown as something else.
+  await assert.rejects(verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: s2.slice(0, 31), seed: s0 }), mismatch);
+});
+
+test("carried: another account's ring is refused, and the caller's secret and seed are never zeroed", async () => {
+  const [s0, s1] = [newAccountSecret(), newAccountSecret()];
+  const ring = await ringAt(1, s1, [s0]);
+  await assert.rejects(
+    verifyCarriedSecrets(ring, { expectedParent: "0x" + "cd".repeat(20), secret: s1, seed: s0 }),
+    (e: unknown) => e instanceof KeyRingOpenError && e.reason === "other-account",
+  );
+  const [k1, k0] = [s1.slice(), s0.slice()];
+  const ok = await verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: s1, seed: s0 });
+  assert.equal(bytesToHex(s1), bytesToHex(k1));
+  assert.equal(bytesToHex(s0), bytesToHex(k0));
+  // What it returns is its own copy: zeroing it leaves the caller's bytes alone.
+  ok.secret.fill(0);
+  assert.equal(bytesToHex(s1), bytesToHex(k1));
+  await assert.rejects(verifyCarriedSecrets(ring, { expectedParent: PARENT, secret: s0, seed: s0 }), mismatch);
+  assert.equal(bytesToHex(s0), bytesToHex(k0), "not zeroed on a refusal either");
 });

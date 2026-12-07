@@ -7,8 +7,9 @@
 
   /**
    * "Add this device" (#746), on the device being added: make its own passkey, show a
-   * code for one of the account's devices to scan, and sign in once it answers. Nothing
-   * is stored here until that device has confirmed and the server agrees.
+   * code for one of the account's devices to scan, and sign in once it answers. The
+   * answer's keys are kept only once the account's key ring names them, locked under this
+   * passkey; the sign-in itself waits for the server to agree.
    */
 
   let stage = $state<"intro" | "creating" | "waiting" | "linking" | "done">("intro");

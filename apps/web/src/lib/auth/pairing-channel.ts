@@ -211,10 +211,12 @@ export async function openLinkSecret(
   if (v.v !== 1 || typeof v.parent !== "string" || !ADDRESS.test(v.parent) || typeof v.seed !== "string" || !SEED.test(v.seed)) {
     throw new Error("pairing secret is not in the expected shape");
   }
-  if (v.chain === undefined) return { parent: v.parent, seed: v.seed };
+  // One form for the seed, the one every reader of a stored seed compares against (`0x`, lower case).
+  const seed = `0x${v.seed.replace(/^0x/i, "").toLowerCase()}`;
+  if (v.chain === undefined) return { parent: v.parent, seed };
   const chain = parseAccountChain(v.chain);
   if (!chain) throw new Error("pairing secret is not in the expected shape");
-  return { parent: v.parent, seed: v.seed, chain };
+  return { parent: v.parent, seed, chain };
 }
 
 // ---------------------------------------------------------------------------

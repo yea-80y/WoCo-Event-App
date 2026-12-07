@@ -122,6 +122,16 @@ export async function ringWithMembers(args: {
   const secret = bytes(gen === 0 ? args.seed : args.chain!.secrets[gen - 1]!);
   const prior = priorSecrets(args.seed, args.chain, gen);
   try {
+    // A generation's keys never change: every reader takes the ring's feed signer and order key as the
+    // generation's (the server reads the order key for the money path), so a secret that does not give the
+    // current ring's keys writes nothing - however this device came to hold it.
+    if (args.current) {
+      const { accountKeysOf } = await import("@woco/shared/keyring/account-secret");
+      const keys = accountKeysOf(secret);
+      if (keys.feedSigner.address !== args.current.ring.feedSigner || keys.orderKeyRef !== args.current.ring.orderKeyRef) {
+        throw new Error("This device's keys don't match your account's - reload and try again.");
+      }
+    }
     return await buildKeyRing({
       parent,
       gen,
