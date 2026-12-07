@@ -3668,7 +3668,8 @@ async function _cleanupUndeliveredLinkSafe(parent: string, grantee: string, gran
     await _removeRecordAfterList(parent, grantee, { grantNonce });
   } catch (e) {
     console.warn("[auth] an undelivered link's passkey was not cleaned up:", e);
-    _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
+    // Only to the sign-in this ran for: a sign-out meanwhile reset the notice, and the next person is not told.
+    if (_parent?.toLowerCase() === parent) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
   }
 }
 
@@ -3716,7 +3717,7 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
             // device already answered), so it may hold the account's secrets - never a plain removal. Said, and
             // left for the person: removing it in Your passkeys moves the account to new keys.
             if (!addedHere) {
-              _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
+              if (_parent?.toLowerCase() === parent) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
               return;
             }
             const run: Promise<void> = _cleanupUndeliveredLinkSafe(parent, grantee, grantNonce).finally(() => {
@@ -4034,7 +4035,8 @@ function _safeBackfillEnvelope(): Promise<"done" | "refused" | "later"> {
       }
       if (r?.action === "refused") {
         console.error("[auth] this passkey's envelope names another account or seed - left unchanged:", r.reason);
-        if (!_envelopeRefusedShown) {
+        // Only to the sign-in this ran for (a sign-out meanwhile reset the notice): the once-per-open flag too.
+        if (_seedAddress?.toLowerCase() === a.seedAddr && _parent?.toLowerCase() === a.account && !_envelopeRefusedShown) {
           _envelopeRefusedShown = true;
           _linkNotice = ENVELOPE_REFUSED_MESSAGE;
         }

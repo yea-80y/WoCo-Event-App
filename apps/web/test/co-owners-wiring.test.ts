@@ -43,7 +43,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   // only for a key THIS approval's op put on the list (sign-off change 3): one listed before may hold the secrets.
   const safeRevoke = approve.slice(approve.indexOf('ACCOUNT_STACK === "safe"\n        ? async (grantee) => {'), approve.indexOf(": (grantee) => _removePasskeyConfirmed(grantee),"));
   assert.ok(safeRevoke.length > 0, "the Safe revoke branch");
-  assert.match(safeRevoke, /if \(!addedHere\) \{\n(\s+\/\/[^\n]*\n)*\s+_linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;\n\s+return;\n\s+\}/);
+  assert.match(safeRevoke, /if \(!addedHere\) \{\n(\s+\/\/[^\n]*\n)*\s+if \(_parent\?\.toLowerCase\(\) === parent\) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;\n\s+return;\n\s+\}/);
   assert.ok(safeRevoke.indexOf("if (!addedHere)") < safeRevoke.indexOf("_cleanupUndeliveredLinkSafe("), "checked before any removal");
   assert.doesNotMatch(safeRevoke, /\bawait\b/, "nothing awaited: the warning shows first");
   assert.match(safeRevoke, /_linkCleanup = run;/);
@@ -56,7 +56,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.ok(cleanup.indexOf("refreshUntilSeen(") < cleanup.indexOf("_removeRecordAfterList("), "the record goes once the server read the list without it");
   assert.match(cleanup, /_removeRecordAfterList\(parent, grantee, \{ grantNonce \}\)/, "bound to the grant this approval wrote");
   // Said to the signed-in person (sign-off change 1): the login sheet's slot is read only at the next sign-in.
-  assert.match(cleanup, /_linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;/, "a cleanup that did not finish is said, never thrown");
+  assert.match(cleanup, /if \(_parent\?\.toLowerCase\(\) === parent\) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;/, "a cleanup that did not finish is said, never thrown - to the sign-in it ran for");
   assert.doesNotMatch(cleanup, /_postAuthNotice/);
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");

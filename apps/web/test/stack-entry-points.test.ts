@@ -270,7 +270,8 @@ test("26: after a session mint under Safe, the Safe envelope back-fill and the r
   assert.match(fill, /if \(r\?\.action === "wrote" \|\| r\?\.action === "skipped"\) \{\n\s+_clearLinkEnvelopeMark\(a\.seedAddr\);/);
   assert.equal(fill.split("_clearLinkEnvelopeMark(").length, 2, "cleared nowhere else in the back-fill");
   // Item 5: a refused back-fill is said once per app open to the signed-in person (sign-off change 1); the mark stays.
-  assert.match(fill, /if \(!_envelopeRefusedShown\) \{\n\s+_envelopeRefusedShown = true;\n\s+_linkNotice = ENVELOPE_REFUSED_MESSAGE;/);
+  // Only to the sign-in the run started for (delta check): a sign-out meanwhile already reset the notice.
+  assert.match(fill, /if \(_seedAddress\?\.toLowerCase\(\) === a\.seedAddr && _parent\?\.toLowerCase\(\) === a\.account && !_envelopeRefusedShown\) \{\n\s+_envelopeRefusedShown = true;\n\s+_linkNotice = ENVELOPE_REFUSED_MESSAGE;/);
   assert.doesNotMatch(fill, /_postAuthNotice/);
   // Cleared with the person: a switch and a sign-out drop the notice, a sign-out the unfinished flag too.
   assert.match(body("async function _clearStaleAuthForSwitch("), /_keyRingNotice = null;\n\s+_linkNotice = null;/);
