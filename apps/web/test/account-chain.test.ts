@@ -43,7 +43,7 @@ function installFakeIndexedDB() {
 installFakeIndexedDB();
 
 const chainMod = await import("../src/lib/auth/account-chain.ts");
-const { storeLockedChain, openLockedChain, writeChainWindow, restoreChainWindow, parseAccountChain, currentSecretOf, allSecretsOf } = chainMod;
+const { storeLockedChain, openLockedChain, writeChainWindow, restoreChainWindow, parseAccountChain, currentSecretOf, allSecretsOf, secretsThrough } = chainMod;
 
 const SEED_ADDR = "0x" + "5a".repeat(20);
 const PARENT = "0x" + "aa".repeat(20);
@@ -81,6 +81,28 @@ test("the current secret is the newest generation; every secret keeps the seed a
   assert.equal(currentSecretOf(S0, null), S0);
   assert.equal(currentSecretOf(S0, CHAIN), S2);
   assert.deepEqual(allSecretsOf(S0, { ringRef: CHAIN.ringRef, gen: 2, secrets: ["", S2] }), [S0, S2]);
+});
+
+test("what a removal moves from: generation gen's secret and every earlier one, whatever the device adopted since (Fable 12-07 F1)", () => {
+  // Before the flip: the device holds gen 1 and moves to gen 2 - its current secret is the old one.
+  const at1 = { ringRef: CHAIN.ringRef, gen: 1, secrets: [S1] };
+  assert.deepEqual(secretsThrough(S0, at1, 1), { current: S1, all: [S0, S1] });
+  // Resumed after adopting gen 2: still generation 1's, never the new current S2.
+  assert.deepEqual(secretsThrough(S0, CHAIN, 1), { current: S1, all: [S0, S1] });
+  assert.notEqual(secretsThrough(S0, CHAIN, 1)!.current, currentSecretOf(S0, CHAIN));
+  // The first removal on an account leaves the seed.
+  assert.deepEqual(secretsThrough(S0, null, 0), { current: S0, all: [S0] });
+  assert.deepEqual(secretsThrough(S0, CHAIN, 0), { current: S0, all: [S0] });
+  assert.deepEqual(secretsThrough(S0, CHAIN, 2), { current: S2, all: [S0, S1, S2] });
+  // A generation this device never held, or not yet: no keys to read under - never a guess.
+  assert.equal(secretsThrough(S0, { ringRef: CHAIN.ringRef, gen: 2, secrets: ["", S2] }, 1), null);
+  assert.deepEqual(secretsThrough(S0, { ringRef: CHAIN.ringRef, gen: 2, secrets: ["", S2] }, 2), { current: S2, all: [S0, S2] });
+  assert.equal(secretsThrough(S0, CHAIN, 3), null);
+  // Never past the chain's own generation, even where its list runs longer.
+  assert.equal(secretsThrough(S0, { ringRef: CHAIN.ringRef, gen: 1, secrets: [S1, S2] }, 2), null);
+  assert.equal(secretsThrough(S0, null, 1), null);
+  assert.equal(secretsThrough(S0, CHAIN, -1), null);
+  assert.equal(secretsThrough(S0, CHAIN, 1.5), null);
 });
 
 test("a chain read back is checked whole, never trusted half-read", () => {

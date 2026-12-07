@@ -10,8 +10,8 @@
 import { deriveFeedSignerKey, parseDeviceGrant, type PasskeyAccountKeys } from "@woco/shared";
 import type { KeyRingMember } from "@woco/shared/keyring/ring";
 import {
-  allSecretsOf,
   currentSecretOf,
+  secretsThrough,
   hasLockedChain,
   openLockedChain,
   restoreChainWindow,
@@ -707,8 +707,11 @@ export async function rotateOnRemovalFor(
     self: { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek },
     seed: u.seed,
     chain: u.chain,
-    oldSigner: deriveFeedSignerKey(currentSecretOf(u.seed, u.chain)),
-    oldSecrets: allSecretsOf(u.seed, u.chain),
+    leaving: (nextGen) => {
+      const from = secretsThrough(u.seed, u.chain, nextGen - 1);
+      if (!from) throw new Error("This device doesn't hold your account's earlier keys - finish removing on the device that started it.");
+      return { signer: deriveFeedSignerKey(from.current), secrets: from.all };
+    },
     ...flip,
     adopt: (chain) => adoptOwnRing(h, chain),
     signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),

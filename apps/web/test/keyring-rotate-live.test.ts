@@ -42,7 +42,7 @@ test("own feeds are read thorough, and an unreadable or inconclusive one stops t
 
 test("each copied event's seated ticket types carry their seat state to the new signer, before the flip (S6)", () => {
   const c = body("copyEvents: async");
-  assert.match(c, /await signEventFeedSoc\(next[^\n]*\n[\s\S]*?if \(seatIO\) await seats\.copySeatStates\(seatIO, feed, h\.oldSigner\.address, keys\.feedSigner\.privKey\);/);
+  assert.match(c, /await signEventFeedSoc\(next[^\n]*\n[\s\S]*?if \(seatIO\) await seats\.copySeatStates\(seatIO, feed, old, keys\.feedSigner\.privKey\);/);
 });
 
 test("the server is counted as told only when it names the ring just set, or one built on it", () => {
@@ -57,7 +57,7 @@ test("the events' key move: found from the chain, never the platform index; neve
   assert.doesNotMatch(due, /getEventsByCreator/, "the platform's index is no source of the move");
   // The own-feed ids only add: an unreadable feed never stops the move.
   assert.match(due, /\} catch \{\s*\/\/ The chain is the source; the feeds only add to it\.\s*\}/);
-  assert.match(LIVE, /organiserKeyDue\(keys\.organiserKey, \{ ownFeedSigners: \[h\.oldSigner\.address\], strict: false \}\)/, "the flip");
+  assert.match(LIVE, /organiserKeyDue\(keys\.organiserKey, \{ ownFeedSigners: \[leavingNow\(\)\.signer\.address\], strict: false \}\)/, "the flip");
   assert.match(LIVE, /organiserKeyDue\(keys\.organiserKey, \{ ownFeedSigners: \[\], strict: true \}\)/, "the after-step");
   // The flip's op carries fewer than one op may: a gas refusal must not refuse the removal.
   assert.match(LIVE, /due\.ids\.slice\(0, ORGANISER_KEY_IDS_WITH_FLIP\)/);
@@ -137,3 +137,40 @@ test("events left on an old key are moved from ANY passkey at its unlock, once p
   assert.ok(fn.indexOf("if (enrolling) await enrolling") < fn.indexOf("const ring = "), "the ring is read before this passkey's enrolment lands");
   assert.match(KEYS, /if \(movingKeys\) await movingKeys\.catch\(\(\) => \{\}\);/, "a removal waits for a catch-up op");
 });
+
+test("a removal reads what it moves under the generation it LEAVES - before the flip and on a resume after adopt (Fable 12-07 F1)", () => {
+  // The host lends keys by generation, never "current": after adopt, current is the new generation.
+  assert.match(LIVE, /leaving\(nextGen: number\): \{ signer: ContentFeedSigner; secrets: string\[\] \};/);
+  assert.doesNotMatch(LIVE, /oldSigner|oldSecrets/);
+  // Before the flip a removal always moves to the device's generation + 1 (rotate.ts).
+  assert.match(LIVE, /const leavingNow = \(\) => h\.leaving\(\(h\.chain\?\.gen \?\? 0\) \+ 1\);/);
+  for (const step of ["copyEvents: async", "copySiteConfigs: async", "copyProfile: async"]) {
+    assert.match(body(step), /const old = leavingNow\(\)\.signer\.address;/, step);
+  }
+  // After it, each step moves from the pending removal's own generation.
+  for (const [step, use] of [
+    ["list: async", /const from = h\.leaving\(run\.gen\)\.secrets;\s*const \{ secretKeys \} = await orderKeysOf\(\{ current: from\.at\(-1\)!, all: from \}\);/],
+    ["receipts: async", /h\.leaving\(ctx\.gen\)\.secrets\.map\(/],
+    ["social: async", /const old = h\.leaving\(ctx\.gen\)\.signer\.address;[\s\S]*social\.readLive\(old, kind\)/],
+  ] as const) {
+    assert.match(LIVE.slice(LIVE.indexOf(`      ${step}`)), use, step);
+  }
+  const keys = readFileSync(new URL("../src/lib/keyring/account-keys.ts", import.meta.url), "utf8");
+  assert.match(
+    keys,
+    /leaving: \(nextGen\) => \{\s*const from = secretsThrough\(u\.seed, u\.chain, nextGen - 1\);\s*if \(!from\) throw new Error\([^)]*\);\s*return \{ signer: deriveFeedSignerKey\(from\.current\), secrets: from\.all \};\s*\},/,
+  );
+});
+
+test("websites to move come from Swarm, never the directory entry's signer - a stale entry no longer hides one (Fable 12-07 F1)", () => {
+  const sites = body("async function ownSites(");
+  assert.match(sites, /return \(res\.data \?\? \[\]\)\.filter\(\(s\) => !!s\.siteFeedSigner\);/);
+  assert.doesNotMatch(sites, /siteFeedSigner\?\.toLowerCase\(\) ===/);
+  // A complete read finding none under that key = not this account's there; a mismatched or unread one stops it.
+  const cfg = body("async function ownSiteConfig(");
+  assert.match(cfg, /if \(!site\) return null;\s*if \(site\.siteId !== siteId\) throw new Error/);
+  // Copy: skipped when none under the old keys. After the flip: skipped when nothing was copied.
+  assert.match(body("copySiteConfigs: async"), /const site = await ownSiteConfig\(entry\.siteId, old\);\s*if \(!site\) continue;/);
+  assert.match(LIVE.slice(LIVE.indexOf("      sites: async")), /const site = await ownSiteConfig\(entry\.siteId, keys\.feedSigner\.address\);\s*if \(!site\) continue;/);
+});
+

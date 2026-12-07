@@ -38,9 +38,13 @@ export interface RotationHost {
   self: PasskeyKeys;
   seed: string;
   chain: AccountChain | null;
-  /** The account's CURRENT signer and secrets - the generation being left. */
-  oldSigner: ContentFeedSigner;
-  oldSecrets: string[];
+  /**
+   * The signer and secrets a removal to generation `nextGen` moves from: `nextGen - 1` and every one before it.
+   * Never "current": a removal resumed after this device adopted its ring holds the new generation as current,
+   * and read under it, the steps found only what they had already moved (Fable 12-07 F1). Throws when this
+   * device never held that generation.
+   */
+  leaving(nextGen: number): { signer: ContentFeedSigner; secrets: string[] };
   /** The flip: `going` off the list and the anchor onto `ring`, in one op - with `move`, the events' key too. */
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
   /** Under Safe: the wait for Base's safe head to hold the flip (5b4b-1b). */
@@ -76,6 +80,9 @@ function hex(b: Uint8Array): string {
 export function liveRotationSteps(h: RotationHost): RotationSteps {
   const parent = h.parent.toLowerCase();
   const self = h.self.address.toLowerCase();
+  // Before the flip a removal always moves to this device's generation + 1 (rotate.ts); after it, to the pending
+  // removal's own generation, which each after-step is given.
+  const leavingNow = () => h.leaving((h.chain?.gen ?? 0) + 1);
 
   /**
    * Point a WoCo name at a deploy this removal just made - signed by the HOLDER with no
@@ -178,7 +185,7 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     return organiserKeysDue(parent, key, deployment, { strict: opts.strict, extraIds });
   }
 
-  async function ownEvents(signer = h.oldSigner.address) {
+  async function ownEvents(signer: string) {
     const [{ getEventsByCreatorResult }, { eventContentTopic }] = await Promise.all([
       import("../api/events.js"),
       import("@woco/shared/swarm/soc"),
@@ -195,17 +202,22 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     return out;
   }
 
+  // Every website the directory lists with a signer: whose it is under which key is read from Swarm, never from
+  // the entry's signer - the entry is written fire-and-forget and can stay behind a removal, and a site filtered
+  // out on it would keep its settings under keys the account has left (Fable 12-07 F1).
   async function ownSites() {
     const { getCreatorSites } = await import("../api/sites.js");
     const res = await getCreatorSites();
     if (!res.ok) throw new Error("Couldn't read your websites - nothing was changed. Try again.");
-    return (res.data ?? []).filter((s) => s.siteFeedSigner?.toLowerCase() === h.oldSigner.address.toLowerCase());
+    return (res.data ?? []).filter((s) => !!s.siteFeedSigner);
   }
 
+  /** The site's settings under `signer`; null when a complete read finds none there (not saved under that key). */
   async function ownSiteConfig(siteId: string, signer: string) {
     const { siteConfigTopic } = await import("@woco/shared/site/topics");
     const site = await readOwn<import("@woco/shared").Site>(signer, siteConfigTopic(siteId), "site");
-    if (!site || site.siteId !== siteId) throw new Error("Couldn't read one of your websites - nothing was changed. Try again.");
+    if (!site) return null;
+    if (site.siteId !== siteId) throw new Error("Couldn't read one of your websites - nothing was changed. Try again.");
     return site;
   }
 
@@ -287,7 +299,8 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         import("../api/events.js"),
         import("../creator/seating/seat-state.js"),
       ]);
-      const events = await ownEventsOnce(h.oldSigner.address, true);
+      const old = leavingNow().signer.address;
+      const events = await ownEventsOnce(old, true);
       const seatIO = events.some((f) => seats.seatedSeriesIds(f).length > 0) ? await seats.liveSeatStateIO() : null;
       let done = 0;
       progress(0, events.length);
@@ -300,7 +313,7 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         await signEventFeedSoc(next, keys.feedSigner, undefined, keys.orderKeyRef);
         // Seated ticket types' holds and confirmations move with the event (S6): left
         // behind, the new signer's would read as never written once the flip lands.
-        if (seatIO) await seats.copySeatStates(seatIO, feed, h.oldSigner.address, keys.feedSigner.privKey);
+        if (seatIO) await seats.copySeatStates(seatIO, feed, old, keys.feedSigner.privKey);
         progress(++done, events.length);
       }
     },
@@ -311,8 +324,10 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         import("@woco/shared/site/topics"),
         import("../swarm/gateways.js"),
       ]);
+      const old = leavingNow().signer.address;
       for (const entry of await ownSites()) {
-        const site = await ownSiteConfig(entry.siteId, h.oldSigner.address);
+        const site = await ownSiteConfig(entry.siteId, old);
+        if (!site) continue;
         await writeContentFeed({
           signerPrivKey: keys.feedSigner.privKey,
           topic: siteConfigTopic(entry.siteId),
@@ -330,8 +345,9 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         import("@woco/shared/legal/organiser-notice"),
       ]);
       const route = FEED_ROUTES.profile;
+      const old = leavingNow().signer.address;
       for (const topic of [profileDataContentTopic(parent), profileAvatarContentTopic(parent)]) {
-        const data = await readContentFeed<unknown>(h.oldSigner.address, topic, { route });
+        const data = await readContentFeed<unknown>(old, topic, { route });
         if (data) await writeContentFeed({ signerPrivKey: keys.feedSigner.privKey, topic, data, route });
       }
       // The organiser's privacy notice moves with them: the server reads it under the
@@ -341,7 +357,7 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       const noticeTopic = organiserNoticeContentTopic(parent);
       // THOROUGH, and "couldn't tell" stops the rotation: a lenient null here would
       // drop a confirmed notice, leaving the only copy with the removed passkey.
-      const notice = await readContentFeedResult<unknown>(h.oldSigner.address, noticeTopic, {
+      const notice = await readContentFeedResult<unknown>(old, noticeTopic, {
         route: noticeRoute,
         thorough: true,
         skipLegacy: true,
@@ -383,7 +399,7 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
     organiserKeyMove: async (keys) => {
       // Ledger v3: the account key, always when a ledger is pinned - nothing to find or list (Fable 5b4 Q3 a).
       if (safe) return safe.accountKeyMove(keys.organiserKey);
-      const due = await organiserKeyDue(keys.organiserKey, { ownFeedSigners: [h.oldSigner.address], strict: false });
+      const due = await organiserKeyDue(keys.organiserKey, { ownFeedSigners: [leavingNow().signer.address], strict: false });
       if (!due || due.ids.length === 0) return null;
       const { ORGANISER_KEY_IDS_WITH_FLIP } = await import("@woco/shared/ticket/ledger2");
       return { ledger: due.ledger, ids: due.ids.slice(0, ORGANISER_KEY_IDS_WITH_FLIP), key: keys.organiserKey };
@@ -426,8 +442,13 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
         let done = 0;
         progress(0, sites.length);
         for (const entry of sites) {
-          // Our own copy under the new signer - nobody else can have written it.
+          // Our own copy under the new signer - nobody else can have written it. None: the copy before the flip
+          // found none of ours under the old keys, so there is nothing of this account's to move.
           const site = await ownSiteConfig(entry.siteId, keys.feedSigner.address);
+          if (!site) {
+            progress(++done, sites.length);
+            continue;
+          }
           const events = await getSiteEvents(entry.siteId);
           if (!events.ok) throw new Error(`site ${entry.siteId} events unreadable`);
           const pub = await publishSite(site, events.data?.events ?? [], keys.feedSigner, ETHERNA_GATEWAY_URL);
@@ -477,14 +498,15 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
           progress(++done, named.length);
         }
       },
-      list: async (keys: NewKeys) => {
+      list: async (keys: NewKeys, run: AfterContext) => {
         const [{ getMarketingList, uploadMarketingList }, { listSealContext, sealBoxJsonCompressed }, { orderKeysOf, openJsonWithAnyKey }] =
           await Promise.all([import("../api/marketing.js"), import("@woco/shared/crypto/sealed-box"), import("./order-keys.js")]);
         const resp = await getMarketingList();
         // None, or on record but not found: nothing to re-seal, and a lost list must not block the removal.
         if (!resp?.sealedList) return;
         const ctx = listSealContext(parent);
-        const { secretKeys } = await orderKeysOf({ current: h.oldSecrets.at(-1)!, all: h.oldSecrets });
+        const from = h.leaving(run.gen).secrets;
+        const { secretKeys } = await orderKeysOf({ current: from.at(-1)!, all: from });
         const payload = await openJsonWithAnyKey<{ version: 1; contacts: { email: string }[] }>(secretKeys, resp.sealedList, ctx);
         const sealed = await sealBoxJsonCompressed(keys.orderPublicKey, payload, ctx);
         await uploadMarketingList(sealed, payload.contacts.map((c) => c.email));
@@ -493,14 +515,14 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
       // generation at its own topics, so receipts saved from now on are out of the removed
       // passkey's reach. What it already opened, it keeps. Every generation this device
       // holds is read, so a receipts step an earlier removal left unfinished is carried too.
-      receipts: async (keys: NewKeys) => {
+      receipts: async (keys: NewKeys, ctx: AfterContext) => {
         // Dark until receipts are switched on: none can exist before.
         if (!FEATURES.holdingReceiptsAllowed) return;
         const [{ holdingGenKeysOf, moveHoldingCopies }, { liveHoldingFeedIO }] = await Promise.all([
           import("../holding/account-copy.js"),
           import("../holding/holding-io.js"),
         ]);
-        const from = await Promise.all(h.oldSecrets.map((s) => holdingGenKeysOf(s)));
+        const from = await Promise.all(h.leaving(ctx.gen).secrets.map((s) => holdingGenKeysOf(s)));
         await moveHoldingCopies(from, await holdingGenKeysOf(keys.secret), liveHoldingFeedIO);
       },
       // The removed passkeys' device records, off the list first (#746 order) - the
@@ -529,11 +551,12 @@ export function liveRotationSteps(h: RotationHost): RotationSteps {
           await h.moveOrganiserKey({ ledger: due.ledger, ids: due.ids.slice(i, i + MAX_ORGANISER_KEY_IDS), key: keys.organiserKey });
         }
       },
-      social: async (keys: NewKeys) => {
+      social: async (keys: NewKeys, ctx: AfterContext) => {
         const { liveSocialDeps } = await import("../auth/upgrade-to-passkey-live.js");
         const social = await liveSocialDeps();
+        const old = h.leaving(ctx.gen).signer.address;
         for (const kind of ["like", "follow"] as const) {
-          const subjects = await social.readLive(h.oldSigner.address, kind);
+          const subjects = await social.readLive(old, kind);
           if (subjects === "unavailable") throw new Error(`${kind}s unreadable`);
           for (const subject of subjects) {
             if (!(await social.write(keys.feedSigner, kind, subject, true))) throw new Error(`${kind} not moved`);
