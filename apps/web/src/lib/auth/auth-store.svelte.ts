@@ -3012,6 +3012,7 @@ function _grantRefusalMessage(res: { code?: string; error?: string; status?: num
   if (res.code === "not-owner" || res.code === "not-allowed") return new MainPasskeyRequiredError().message;
   if (res.status === 429) return "Too many changes just now - try again in a minute.";
   if (res.code === "ticket_required") return unlocksWhen("Linking another device");
+  if (res.code === "chain_unavailable") return "Couldn't reach your account just now - try again.";
   return res.error ?? "Couldn't save that - try again.";
 }
 
@@ -3048,11 +3049,12 @@ function _coOwnerHost(): import("./co-owner-flows.js").CoOwnerHost {
  * already, no op went, and the ring planned for it is not the account's - never adopt it then.
  *
  * Under Safe (5b4b-2 PR 3) the record goes FIRST and the op after (`safe-co-owner-flows.ts`), and `listedAt` is the
- * block the key is known listed at - what a link's answer carries. Kernel: unchanged, no `listedAt`.
+ * block the key is known listed at - what a link's answer carries. Kernel: unchanged, no `listedAt`. `record` is
+ * given the block the add was planned on under Safe (`_grantDevice`'s `plannedAt`), nothing on the Kernel.
  */
 async function _addCoOwnerWithRecord(
   key: string,
-  record: () => Promise<DeviceGrantMessage>,
+  record: (plannedAt?: number) => Promise<DeviceGrantMessage>,
   ring?: { prev: string | null; next: string },
 ): Promise<{ value: DeviceGrantMessage; sent: boolean; added?: boolean; listedAt?: number }> {
   if (ACCOUNT_STACK !== "safe") return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
@@ -3062,7 +3064,7 @@ async function _addCoOwnerWithRecord(
   return (await import("./safe-co-owner-flows.js")).addCoOwnerWithRecord(
     await _safeCoOwnerHost(),
     key,
-    async () => (written = await record()),
+    async (plannedAt) => (written = await record(plannedAt)),
     ring,
     // An op that certainly died: the record it was made for goes, bound to itself so a newer one never does.
     async () => {
@@ -3104,22 +3106,32 @@ async function _removeCoOwner(key: string): Promise<void> {
 }
 
 /** Sign, raw as the owner, and register the grant that makes `grantee` a device of
- *  `parent` - for both ways a passkey is added. Throws the refusal, in words. */
+ *  `parent` - for both ways a passkey is added. Throws the refusal, in words.
+ *
+ *  `plannedAt` (Safe, 5b4b-2 PR 3b): the block the add was planned on. The server reads the account at or above it
+ *  before it keeps the grant, and answers `chain_unavailable` while its read is behind: asked again, the same signed
+ *  grant (its nonce is used only once it is kept). The add's op is sent only after this returns. */
 async function _grantDevice(
   ownerKey: string,
   parent: string,
   grantee: string,
   credentialTag: string,
+  plannedAt?: number,
 ): Promise<DeviceGrantMessage> {
   const { grant, grantSig } = await _signGrant(ownerKey, parent, grantee, credentialTag);
   const { registerDeviceGrant } = await import("../api/device-grants.js");
-  const res = await registerDeviceGrant(grant, grantSig);
+  let res = await registerDeviceGrant(grant, grantSig, plannedAt);
+  for (const waitMs of plannedAt === undefined ? [] : [1_500, 4_000]) {
+    if (res.ok || res.code !== "chain_unavailable") break;
+    await new Promise((r) => setTimeout(r, waitMs));
+    res = await registerDeviceGrant(grant, grantSig, plannedAt);
+  }
   if (!res.ok) throw new Error(_grantRefusalMessage(res));
   return grant;
 }
 
-/** A grant signed raw by `ownerKey`, not yet registered: make-main signs them before
- *  its key is the owner, and registers them after. */
+/** A grant signed raw by `ownerKey`, not yet registered (`_grantDevice` registers it), with a fresh nonce: every add
+ *  writes a new record, which a removal's bound revoke relies on (5b4b-2 2b). */
 async function _signGrant(
   ownerKey: string,
   parent: string,
@@ -3210,7 +3222,7 @@ async function addPasskeyOnThisDevice(
   const ring = await _ringForChange([await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek })]);
   const { value: grant, sent } = await _addCoOwnerWithRecord(
     added.address,
-    () => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId)),
+    (plannedAt) => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId), plannedAt),
     ring ?? undefined,
   );
   if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
@@ -3719,7 +3731,7 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
     grant: async (grantee, credentialTag) => {
       const { value: grant, sent, listedAt, added } = await _addCoOwnerWithRecord(
         grantee,
-        () => _grantDevice(ownerKey, parent, grantee, credentialTag),
+        (plannedAt) => _grantDevice(ownerKey, parent, grantee, credentialTag, plannedAt),
         ring ?? undefined,
       );
       grantNonce = grant.nonce;

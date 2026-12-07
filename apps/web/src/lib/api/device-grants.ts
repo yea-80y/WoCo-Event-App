@@ -10,8 +10,9 @@ export function listDeviceGrants(): Promise<
   return authGet("/api/auth/device-grants");
 }
 
-export function registerDeviceGrant(grant: DeviceGrantMessage, grantSig: string): Promise<ApiResponse<unknown>> {
-  return authPost("/api/auth/device-grants", { grant, grantSig });
+/** `minBlock` (Safe): the block the add was planned on - the server reads the account at or above it first. */
+export function registerDeviceGrant(grant: DeviceGrantMessage, grantSig: string, minBlock?: number): Promise<ApiResponse<unknown>> {
+  return authPost("/api/auth/device-grants", minBlock !== undefined ? { grant, grantSig, minBlock } : { grant, grantSig });
 }
 
 /** `bind` (Safe removals): the record the revoke was planned against; another there answers `record-changed`. */

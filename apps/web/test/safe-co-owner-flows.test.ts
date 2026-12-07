@@ -112,6 +112,20 @@ test("add: a fresh record is written before the op on EVERY add, the listed-alre
   assert.deepEqual(order, ["record", "send"]);
 });
 
+test("add: the record is given the block the op was planned on - the read that shows the key off (5b4b-2 3b, 2b note 2)", async () => {
+  // The server reads the account at or above it before it keeps the record: a passkey being added back is seen leaving.
+  const c = deployed([A1]);
+  const planned = c.sim.block;
+  let given: number | undefined;
+  const got = await addCoOwnerWithRecord(host(c), A2, async (plannedAt) => void (given = plannedAt));
+  assert.equal(given, planned, "the plan read's block, not the op's");
+  assert.ok(got.listedAt > planned, "the op landed after it");
+  const listed = deployed([A1, A2]);
+  let noop: number | undefined;
+  await addCoOwnerWithRecord(host(listed), A2, async (plannedAt) => void (noop = plannedAt));
+  assert.equal(noop, listed.sim.block, "a no-op add's record too");
+});
+
 test("add: a failed record sends nothing; there is no undo op", async () => {
   const c = deployed([A1]);
   await assert.rejects(addCoOwnerWithRecord(host(c), A2, async () => { throw new Error("record refused"); }), { message: "record refused" });

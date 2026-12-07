@@ -54,6 +54,8 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
  *
  * The record is written on EVERY call, the listed-already one too, and always before an op goes: a removal's revoke
  * is bound to the record it planned against (`grantNonce`, 5b4b-2 2b), so a passkey added back must hold a newer one.
+ * `record` is given the block the op was planned on: the server reads the account at or above it before it keeps the
+ * record, so a passkey being added back is seen OFF the account first and its old sessions stay refused (5b4b-2 3b).
  *
  * `sent`: an op went (the key, or only the ring when the key was listed) - the planned ring is the account's only
  * then. `listedAt`: the block the key is known listed at - the op's, else the plan read's (Fable 5b4b-2 Q1 rule 1).
@@ -63,14 +65,14 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
 export async function addCoOwnerWithRecord<T>(
   h: SafeCoOwnerHost,
   key: string,
-  record: () => Promise<T>,
+  record: (plannedAt: number) => Promise<T>,
   ring?: SafeRingMove,
   revoke?: () => Promise<void>,
 ): Promise<{ value: T; sent: boolean; added: boolean; listedAt: number }> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "addOwner", key, ring });
   const wasListed = prepared.state.owners.some((o) => o.toLowerCase() === key.toLowerCase());
-  const value = await record();
+  const value = await record(prepared.state.block);
   if (prepared.kind === "noop") return { value, sent: false, added: false, listedAt: prepared.state.block };
   let done: SafeOpResult;
   try {

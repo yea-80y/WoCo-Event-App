@@ -153,6 +153,19 @@ test("5b4b-2 PR 3b: adding a passkey on this device runs under Safe - the new pa
   before(add, "await _freshMainPasskey();", "await createAddedPasskey(", "confirmed fresh before the new passkey is made");
 });
 
+test("5b4b-2 PR 3b (2b sign-off note 1): every Safe add writes a NEW grant before its op - both callers, through the Safe flow", () => {
+  // The flow writes the record before the op on every call (safe-co-owner-flows.test.ts); here, what it writes is a
+  // grant signed now with a fresh nonce - never one kept from an earlier attempt - so a removal's revoke bound to the
+  // record it planned against can never take an added-back passkey's.
+  assert.equal(STORE.split("await _addCoOwnerWithRecord(").length - 1, 2, "the add and the approval are the only callers");
+  for (const decl of ["async function addPasskeyOnThisDevice(", "async function approveDeviceLink("]) {
+    assert.match(body(decl), /await _addCoOwnerWithRecord\(\s*(added\.address|grantee),\s*\(plannedAt\) => _grantDevice\(ownerKey, parent, /, decl);
+  }
+  assert.match(body("async function _addCoOwnerWithRecord("), /async \(plannedAt\) => \(written = await record\(plannedAt\)\),/);
+  assert.match(body("async function _grantDevice("), /const \{ grant, grantSig \} = await _signGrant\(ownerKey, parent, grantee, credentialTag\);/);
+  assert.match(body("async function _signGrant("), /nonce: _randomNonce\(\),/);
+});
+
 test("C7: no Kernel is built under Safe, whoever asks - and nothing prefetches or prebuilds one", () => {
   for (const decl of ["async function _ensureKernel(", "async function _ensureKernelForWeb3Auth("]) {
     assert.match(body(decl), /\{\n(  \/\/[^\n]*\n)*  if \(ACCOUNT_STACK !== "kernel"\) throw new ShownError\(NOT_YET_MESSAGE\);/, decl);

@@ -233,7 +233,8 @@ test("refresh: the presenter is the session's owner key, so a fresh account is r
 
 // ── Device records on the Safe stack ────────────────────────────────────────
 
-async function grantBody(by: Wallet, grantee: Wallet) {
+/** `minBlock`: the block the client planned its add on (5b4b-2 PR 3b) - the chain's default read is at 50. */
+async function grantBody(by: Wallet, grantee: Wallet, minBlock = 50) {
   const g: DeviceGrantMessage = {
     parent: PARENT,
     grantee: lc(grantee),
@@ -241,7 +242,8 @@ async function grantBody(by: Wallet, grantee: Wallet) {
     issuedAt: Math.floor(Date.now() / 1000),
     nonce: newNonce(),
   };
-  return JSON.stringify({ grant: g, grantSig: await by.signTypedData(DEVICE_GRANT_DOMAIN, types(DEVICE_GRANT_TYPES), g) });
+  const grantSig = await by.signTypedData(DEVICE_GRANT_DOMAIN, types(DEVICE_GRANT_TYPES), g);
+  return JSON.stringify({ grant: g, grantSig, minBlock });
 }
 async function revokeBody(by: Wallet, grantee: Wallet) {
   const revoke = { parent: PARENT, grantee: lc(grantee), nonce: newNonce() };
@@ -294,6 +296,67 @@ test("device records (safe): removing a recorded device that is off the set floo
   const r = await post("/api/auth/device-grants/revoke", await revokeBody(A, B));
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(signer.safeKeyRemovedAt(PARENT, lc(B)), 70);
+});
+
+// ── A grant reads the account fresh (5b4b-2 PR 3b; Fable 2b sign-off, note 2) ──
+
+test("grant (safe): the owner check reads the account FRESH at or above the plan block - a passkey being added back is seen leaving, so its old sessions stay refused", async () => {
+  unlock();
+  who = {};
+  assert.equal((await refresh({})).status, 200); // the account recorded with [A, B] at 50, the answer cached
+  // B removed onchain; nothing read the account since (a cached answer still confirms A for a minute).
+  chain = () => dep([A], 60);
+  const before = reads;
+  // The re-add of B, planned on a read at 60: its record is written before its op, so B is still off.
+  const r = await post("/api/auth/device-grants", await grantBody(A, B, 60));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(reads, before + 1, "one chain read, never the cached answer");
+  assert.ok(signer.safeKeyLeftAt(PARENT, lc(B)) !== undefined, "B recorded leaving: its sessions from before stay refused");
+  assert.equal(signer.safeKeyRemovedAt(PARENT, lc(B)), 60);
+});
+
+test("grant (safe): a read below the plan block is 503 chain_unavailable and nothing is kept; the same signed grant lands once the read catches up", async () => {
+  unlock();
+  who = {};
+  chain = () => dep([A], 50);
+  const body = await grantBody(A, B, 55);
+  const behind = await post("/api/auth/device-grants", body);
+  assert.equal(behind.status, 503);
+  assert.equal(behind.json.code, "chain_unavailable");
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+  chain = () => dep([A], 55);
+  const ok = await post("/api/auth/device-grants", body);
+  assert.equal(ok.status, 200, "its nonce was not used up by the refusal");
+});
+
+test("grant (safe): an unread account is 503 chain_unavailable; code that is not a Safe is 403 not-owner; nothing is kept", async () => {
+  unlock();
+  who = {};
+  chain = () => "error";
+  const unread = await post("/api/auth/device-grants", await grantBody(A, B));
+  assert.equal(unread.status, 503);
+  assert.equal(unread.json.code, "chain_unavailable");
+  chain = () => "not-safe";
+  const other = await post("/api/auth/device-grants", await grantBody(A, B));
+  assert.equal(other.status, 403);
+  assert.equal(other.json.code, "not-owner");
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+});
+
+test("grant (safe): minBlock must be a positive safe integer - anything else is 400 and no chain read is made", async () => {
+  unlock();
+  who = {};
+  for (const bad of ["absent", null, 0, -1, 1.5, "60", 2 ** 53, {}]) {
+    const body = JSON.parse(await grantBody(A, B)) as Record<string, unknown>;
+    if (bad === "absent") delete body.minBlock;
+    else body.minBlock = bad;
+    const before = reads;
+    const r = await post("/api/auth/device-grants", JSON.stringify(body));
+    assert.equal(r.status, 400, `minBlock ${JSON.stringify(bad)}`);
+    assert.equal(r.json.code, "malformed");
+    assert.equal(reads, before, `no read for ${JSON.stringify(bad)}`);
+  }
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
 });
 
 // ── The shared codes (Fable 12-03 4e) ───────────────────────────────────────

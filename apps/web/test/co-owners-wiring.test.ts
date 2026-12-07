@@ -27,7 +27,7 @@ test("the Kernel used for signing is opened with the validator the account reall
 
 test("linking and adding put the new key on the list BEFORE its device record (and before the new device is told)", () => {
   const approve = body(STORE, "async function approveDeviceLink(");
-  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent, listedAt, added \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);\s*grantNonce = grant\.nonce;\s*addedHere = added === true;/);
+  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent, listedAt, added \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(plannedAt\) => _grantDevice\(ownerKey, parent, grantee, credentialTag, plannedAt\),\s*ring \?\? undefined,\s*\);\s*grantNonce = grant\.nonce;\s*addedHere = added === true;/);
   // 5b4b-2 PR 3: the answer carries the block the key is listed at (Safe; the Kernel gives none).
   assert.match(approve, /return listedAt !== undefined \? \{ listedAt \} : \{\};/);
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
@@ -60,7 +60,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.doesNotMatch(cleanup, /_postAuthNotice/);
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
-  assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*\(\) => _grantDevice\(ownerKey, parent, added\.address,[\s\S]*?ring \?\? undefined,/);
+  assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*\(plannedAt\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\),\s*ring \?\? undefined,/);
   // The ring (prev = the fresh anchor it replaces, G12) is built before the op that carries it. The search string
   // used to name a call that no longer exists, so this held whatever the order (5b4b-2 PR 3b).
   const ringAt = add.indexOf("const ring = await _ringForChange([await memberOf(parent, {");

@@ -150,7 +150,12 @@ test("adding: envelope first, then on the list with its record, then the passkey
   const recordWrite = b.indexOf("await writePasskeyRecord(");
   assert.ok(envelope > 0 && safeEnvelope > 0 && register > envelope && register > safeEnvelope && recordWrite > register);
   const grant = body(STORE, "async function _grantDevice(");
-  assert.match(grant, /await registerDeviceGrant\(grant, grantSig\);\s*if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);/);
+  assert.match(grant, /let res = await registerDeviceGrant\(grant, grantSig, plannedAt\);/);
+  assert.match(grant, /\n  if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);\n  return grant;$/);
+  // Under Safe (5b4b-2 PR 3b) only "the server's read is behind" is asked again - the same signed grant, never on the
+  // Kernel (no plannedAt there), and never past a real refusal.
+  assert.match(grant, /for \(const waitMs of plannedAt === undefined \? \[\] : \[1_500, 4_000\]\) \{\n\s+if \(res\.ok \|\| res\.code !== "chain_unavailable"\) break;/);
+  assert.doesNotMatch(grant.slice(grant.indexOf("for (const waitMs")), /_signGrant/, "the same grant, not a new one per try");
 });
 
 test("the provider never leaves the device: not in the grant, the envelope or the record", () => {
