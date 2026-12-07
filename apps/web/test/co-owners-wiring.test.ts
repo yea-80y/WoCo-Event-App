@@ -88,13 +88,28 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   assert.ok(sc.indexOf("rememberLandingBlock(builtKernel.address, blockNumber)") < sc.indexOf("const after = await readCoOwners("), "floor raised before the read-back");
   const rm = body(STORE, "async function _removeRecordAfterList(");
   assert.match(rm, /for \(const waitMs of \[0, 1500, 4000\]\)/, "SHOULD-1: retried");
-  assert.match(rm, /_writePendingRemovals\(parent, \[\.\.\._readPendingRemovals\(parent\), signed\]\);\s*throw new Error\(RECORD_NOT_YET_REMOVED_MESSAGE\);/);
+  assert.match(rm, /_writePendingRemovals\(parent, \[\.\.\._readPendingRemovals\(parent\), bind \? \{ \.\.\.signed, bind \} : signed\]\);\s*throw new Error\(RECORD_NOT_YET_REMOVED_MESSAGE\);/);
+  // Safe only (Fable 5b4b-2 consult Q4 + Q5): the revoke names its record, and "no record" or "another record" is done.
+  assert.match(rm, /const res = await revokeDeviceGrant\(signed\.revoke, signed\.revokeSig, bind\)/);
+  assert.match(rm, /if \(res\.ok \|\| _recordRemovalDone\(res\)\) return;/);
+  assert.match(
+    body(STORE, "function _recordRemovalDone("),
+    /return ACCOUNT_STACK === "safe" && !res\.ok && \(res\.code === "not-found" \|\| res\.code === "record-changed"\);/,
+  );
+  // ...and the request carries it, in the session-signed body (never in the signed statement).
+  assert.match(
+    read("../src/lib/api/device-grants.ts"),
+    /authPost\("\/api\/auth\/device-grants\/revoke", bind \? \{ revoke, revokeSig, grantNonce: bind\.grantNonce \} : \{ revoke, revokeSig \}\)/,
+  );
+  const retry = body(STORE, "async function _retryPendingRemovals(");
+  assert.match(retry, /revokeDeviceGrant\(p\.revoke, p\.revokeSig, p\.bind\)/);
+  assert.match(retry, /if \(!res\.ok && !_recordRemovalDone\(res\)\) left\.push\(p\);/);
   assert.match(body(STORE, "async function _restoreCachedAuth("), /void _retryPendingRemovals\(\)/);
   const conf = body(STORE, "async function _removePasskeyConfirmed(");
   assert.match(conf, /await _rotateOnRemoval\(\[target\]\);/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14).
-  const after = rot.indexOf("await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0, prevRing: p.prevRing, gen: p.gen });");
+  const after = rot.indexOf("await s.after[step](keys, {\n        going: p.going,\n        ring: p.nextRing!,\n        flipBlock: p.flipBlock ?? 0,");
   assert.ok(after > 0 && rot.indexOf("await s.flip(pending.going") < after, "#186: off the list in the flip, records after");
   assert.match(STORE, /_scheduleEnvelopeReprobe\(cachedKernel, account\.address, account\.keys\);\s*_verifyCoOwnerInBackground\(cachedKernel, account\.address\);/, "SHOULD-3");
   assert.match(body(STORE, "async function _offListConfirmed("), /setTimeout\(r, 10_000\)/, "confirmed twice, never on one lagging read");

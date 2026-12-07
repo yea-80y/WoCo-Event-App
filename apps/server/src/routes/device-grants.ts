@@ -52,6 +52,7 @@ const REFUSALS: Record<DeviceGrantRefusal, { status: 400 | 403 | 404 | 409 | 503
   "nonce-used": { status: 409, error: "This statement was already submitted" },
   "cap-reached": { status: 409, error: "This account already has the maximum number of devices" },
   "not-found": { status: 404, error: "No such device on this account" },
+  "record-changed": { status: 409, error: "That device's record changed since the removal was planned" },
   "store-unavailable": { status: 503, error: "Devices cannot be changed right now" },
 };
 
@@ -125,7 +126,7 @@ export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<A
   deviceGrants.post("/revoke", jsonBodyLimit(MAX_BODY_BYTES), auth, async (c) => {
     const account = c.get("parentAddress").toLowerCase();
     if (writeLimited(c, account)) return c.json({ ok: false, error: "Rate limited" }, 429);
-    const body = c.get("body") as { revoke?: unknown; revokeSig?: unknown };
+    const body = c.get("body") as { revoke?: unknown; revokeSig?: unknown; grantNonce?: unknown };
     const result = await submitDeviceGrantRevoke(account, body, ownerCheck(stack, c));
     chargeAccount(account, result);
     // A co-owned account (#746), and every Safe account: the removal is also kept as a durable

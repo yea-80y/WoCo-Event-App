@@ -42,7 +42,8 @@ function walk(dir: string): string[] {
 
 const STACK_READS: Record<string, number> = {
   // 5b4b-1: +3 - the key ring's Safe handle, and the own-passkey branch of each removal entry.
-  "lib/auth/auth-store.svelte.ts": 21,
+  // 5b4b-2: +1 - a record revoke's "no record" / "another record" is done only under Safe.
+  "lib/auth/auth-store.svelte.ts": 22,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,

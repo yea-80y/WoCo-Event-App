@@ -15,12 +15,12 @@ import {
   rotateOnRemoval,
   AFTER_STEPS,
   FLIP_UNCONFIRMED_MESSAGE,
-  STILL_LISTED_MESSAGE,
   FlipUnconfirmedError,
   KEYS_NOT_THE_RINGS_MESSAGE,
   MAX_EARLIER_RINGS,
   attemptRings,
   removeRecordsOffList,
+  relistedMessage,
   RotationRefusedError,
   type PendingRotation,
   type RotationSteps,
@@ -129,7 +129,7 @@ test("removal: copy under the new signer, store the ring for the rest, ONE flip,
     ...AFTER_STEPS.map((st) => (st === "records" ? `after:records:${R.address}` : `after:${st}`)),
     "clear",
   ]);
-  assert.deepEqual(res, { unfinished: [], keyless: [] });
+  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [] });
   // The organiser catch-up runs right after the device record goes, before the slow redeploys.
   assert.deepEqual(AFTER_STEPS.slice(0, 3), ["server", "records", "organiser"]);
 });
@@ -216,7 +216,7 @@ test("resume: the anchor built on our flip's ring - landed: no new secret, the f
     assert.equal(ctxs.length, AFTER_STEPS.length, "each step after the flip once");
     // The steps that ask "is the account still on our ring" get what to walk back to.
     assert.deepEqual(ctxs[0], { going: [R.address], ring: FLIP_NEXT, flipBlock: 0, prevRing: RING0, gen: 1 });
-    assert.deepEqual(res, { unfinished: [], keyless: [] });
+    assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [] });
   }
 });
 
@@ -311,7 +311,8 @@ test("records: a passkey on the account again keeps its record; an unread list r
 test("records: wired - the live step asks the list itself, after the server saw the removal; so does the retry of kept removals", () => {
   const live = readFileSync(fileURLToPath(new URL("../src/lib/keyring/rotate-live.ts", import.meta.url)), "utf8");
   const rec = live.slice(live.indexOf("records: async"), live.indexOf("},", live.indexOf("records: async")));
-  assert.ok(rec.indexOf("await safeServerSaw(flipBlock, going);") < rec.indexOf("await removeRecordsOffList(going, readCoOwners, (key) => h.removeRecord(key));"));
+  const removing = rec.indexOf("await removeRecordsOffList(going, listed, (key) =>");
+  assert.ok(removing > 0 && rec.indexOf("await safeServerSaw(flipBlock, going);") < removing);
   assert.doesNotMatch(rec, /for \(const key of going\) await h\.removeRecord/);
   const store = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
   const retry = store.slice(store.indexOf("async function _retryPendingRemovals("), store.indexOf("\n}\n", store.indexOf("async function _retryPendingRemovals(")));
@@ -474,7 +475,7 @@ test("a flipped removal the account has moved past is dropped, never adopted - n
   h2.setPending(h.pending);
   h2.setAnchor("c2".repeat(32));
   const res = await rotateOnRemoval(h2.steps, [], { resume: true });
-  assert.deepEqual(res, { unfinished: [], keyless: [] });
+  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [] });
   assert.ok(!h2.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h2.calls));
   assert.equal(h2.pending, null);
 });
@@ -549,7 +550,7 @@ test("5b4b-1b: the flip is saved 'copying' with its block, THEN waited for; only
   assert.ok(flip >= 0);
   assert.deepEqual(h.calls.slice(flip + 1, flip + 5), ["save:copying+ring@4321", "hold:4321", "save:flipped+ring@4321", `adopt:gen1:${S1}`]);
   assert.ok(at("hold:4321") < at(`adopt:gen1:${S1}`) && at("hold:4321") < at("after:server"), "nothing adopted or told before the safe head");
-  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
+  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321 }]);
   // A reload inside the wait finds this on disk: still copying, the new ring named, the block kept.
   assert.equal(seenPending[0]?.phase, "copying");
   assert.equal(seenPending[0]?.flipBlock, 4_321);
@@ -587,7 +588,7 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
   next.h.setPending(h.pending);
   next.h.setAnchor(NEXT_RING);
   await rotateOnRemoval(next.h.steps, [], { resume: true });
-  assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321, going: [R.address.toLowerCase()] }]);
+  assert.deepEqual(next.asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: 4_321 }]);
   const at = (c: string) => {
     const i = next.h.calls.indexOf(c);
     assert.ok(i >= 0, `${c} happened: ${JSON.stringify(next.h.calls)}`);
@@ -596,17 +597,75 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
   assert.ok(at("hold:4321") < at("save:flipped+ring@4321") && at("save:flipped+ring@4321") < at(`adopt:gen1:${S1}`), JSON.stringify(next.h.calls));
 });
 
-test("5b4b-1b: our ring at the safe head with the passkey still on the account - said at once, nothing adopted, the removal left as it was", async () => {
-  // Fable 5b4b-1b sign-off Q3: waiting cannot change it (only another removal can), and "off the account" would be false.
-  const { h } = safeHarness(["still-listed"]);
-  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => !(e instanceof FlipUnconfirmedError) && e.message === STILL_LISTED_MESSAGE);
-  assert.equal(STILL_LISTED_MESSAGE, "That passkey is still on your account - it wasn't removed. Remove it from another passkey.");
-  assert.ok(!h.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h.calls));
-  assert.equal(h.pending?.phase, "copying");
-  assert.equal(h.pending?.flipBlock, 4_321, "kept as it was");
-  assert.equal(h.pending?.nextRing, NEXT_RING);
-  const saves = h.calls.filter((c) => c.startsWith("save:"));
-  assert.equal(saves.at(-1), "save:copying+ring@4321", "nothing saved after the wait");
+test("5b4b-2: held with a removed passkey on the account again - the removal finishes, and says so at the end (Fable 5b4b-2 consult Q4)", async () => {
+  const C = passkey(4);
+  const asked: number[] = [];
+  const { h } = safeHarness(["held"], 4_321, {
+    readCoOwners: async () => [A.address, B.address, R.address, C.address],
+    listedAfterFlip: async (minBlock) => (asked.push(minBlock), [A.address, B.address, R.address.toUpperCase().replace("0X", "0x")]),
+  });
+  const res = await rotateOnRemoval(h.steps, [R.address, C.address]);
+  assert.ok(h.calls.includes(`adopt:gen1:${S1}`), JSON.stringify(h.calls));
+  for (const step of AFTER_STEPS) assert.ok(h.calls.some((c) => c.startsWith(`after:${step}`)), `${step} ran`);
+  assert.deepEqual(asked, [4_321], "read at or above the flip's block");
+  assert.deepEqual(res.relisted.map((a) => a.toLowerCase()), [R.address.toLowerCase()], "R added back; C off");
+  assert.equal(h.pending, null, "nothing left to do");
+});
+
+test("5b4b-2: the end's read - unread says nothing; the Kernel has none", async () => {
+  for (const listed of [async () => "error" as const, async () => Promise.reject(new Error("rpc down"))]) {
+    const { h } = safeHarness(["held"], 4_321, { listedAfterFlip: listed });
+    assert.deepEqual((await rotateOnRemoval(h.steps, [R.address])).relisted, []);
+  }
+  const k = harness();
+  assert.equal(k.steps.listedAfterFlip, undefined);
+  assert.deepEqual((await rotateOnRemoval(k.steps, [R.address])).relisted, []);
+});
+
+test("5b4b-2: the done screen's words for a removed passkey on the account again", () => {
+  assert.equal(relistedMessage(0), "");
+  assert.equal(
+    relistedMessage(1),
+    "A passkey you removed is on your account again - it was added back, or removing it didn't finish. If you didn't add it back, remove it.",
+  );
+  assert.equal(
+    relistedMessage(2),
+    "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. If you didn't add them back, remove them.",
+  );
+  const status = readFileSync(fileURLToPath(new URL("../src/lib/components/passkeys/KeyRingStatus.svelte", import.meta.url)), "utf8");
+  assert.match(status, /\{#if auth\.removalDone\.relisted\.length > 0\}\s*<p class="body">\{relistedMessage\(auth\.removalDone\.relisted\.length\)\}<\/p>/);
+  // Not a quiet "done": the box is a warning, read out at once.
+  assert.match(status, /\{@const relisted = auth\.removalDone\.relisted\.length > 0\}\s*<div class="box" class:warn=\{relisted\} role=\{relisted \? "alert" : "status"\}>/);
+});
+
+test("5b4b-2: each going passkey's record read when the removal is planned, kept with it and handed to the later steps (Q4)", async () => {
+  const nonces = { [R.address.toLowerCase()]: "0x" + "aa".repeat(32) };
+  const ctxs: { grantNonces?: Record<string, string | null> }[] = [];
+  const { h } = safeHarness(["held"], 4_321, {
+    grantNoncesOf: async (going) => (assert.deepEqual(going, [R.address.toLowerCase()]), nonces),
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { grantNonces?: Record<string, string | null> }) => void ctxs.push(ctx)])) as RotationSteps["after"],
+  });
+  const saved: (PendingRotation | null)[] = [];
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => (saved.push(p), save(p));
+  await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(saved[0]?.grantNonces, nonces, "with the first save, before anything is copied");
+  assert.ok(ctxs.length === AFTER_STEPS.length && ctxs.every((c) => c.grantNonces === nonces));
+
+  // Unread: refused before anything begins.
+  const refused = safeHarness(["held"], 4_321, { grantNoncesOf: async () => "error" });
+  await assert.rejects(rotateOnRemoval(refused.h.steps, [R.address]), (e: Error) => e instanceof RotationRefusedError && /Couldn't read your passkeys - nothing was changed/.test(e.message));
+  assert.deepEqual(refused.h.calls, []);
+  assert.equal(refused.h.pending, null);
+
+  // The Kernel reads none and keeps none.
+  const k = harness();
+  assert.equal(k.steps.grantNoncesOf, undefined);
+  const kSaved: (PendingRotation | null)[] = [];
+  const kSave = k.steps.savePending;
+  k.steps.savePending = async (p) => (kSaved.push(p), kSave(p));
+  await rotateOnRemoval(k.steps, [R.address]);
+  assert.ok(kSaved.every((p) => p && !("grantNonces" in p)));
 });
 
 test("5b4b-1b: a landed flip found at the next open is waited for too - the stored block or none; reorged there keeps it 'copying'", async () => {
@@ -616,7 +675,7 @@ test("5b4b-1b: a landed flip found at the next open is waited for too - the stor
   h.setPending(lost);
   h.setAnchor(NEXT_RING);
   await rotateOnRemoval(h.steps, [], { resume: true });
-  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: null, going: [R.address.toLowerCase()] }], "the tab closed before the receipt: no block");
+  assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: null }], "the tab closed before the receipt: no block");
   assert.equal(progress[0], "onchain", "the sheet shows the wait on a resume too");
 
   const r = safeHarness(["reorged"], 0);
