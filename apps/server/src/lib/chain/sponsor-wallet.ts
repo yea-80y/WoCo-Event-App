@@ -8,6 +8,7 @@ import {
   EventContractConfigError,
 } from "./event-contract.js";
 import { sendSponsorTx } from "./sponsor-nonce.js";
+import { noteMintedSlots } from "./sale-supply.js";
 import {
   claimForV2,
   batchClaimForV2,
@@ -553,6 +554,18 @@ export async function claimForOnChain(
   orderRefBytes32: string,
   target: EventContractTarget = defaultTargetOrThrow(),
 ): Promise<number> {
+  const slot = await mintOne(onChainEventId, burnerAddress, orderRefBytes32, target);
+  // Every mint records its slots here, so a cached supply never sells a seat we just sold.
+  noteMintedSlots(target, onChainEventId, [slot]);
+  return slot;
+}
+
+async function mintOne(
+  onChainEventId: string,
+  burnerAddress: string,
+  orderRefBytes32: string,
+  target: EventContractTarget,
+): Promise<number> {
   const { chainId, address, version } = target;
   // A single mint goes to a holder's own wallet (the shop's loyalty reward), so
   // on version 2 it stays non-bearer: unreplaceable, as a held key should be.
@@ -644,10 +657,23 @@ export async function batchClaimSeatsOnChain(
   const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
   if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
   const { batchClaimSeatsBearerLedger2 } = await import("./event-contract-ledger.js");
-  return batchClaimSeatsBearerLedger2(onChainEventId, burners, seats, orderRefBytes32, target.address, pk, target.chainId);
+  const minted = await batchClaimSeatsBearerLedger2(onChainEventId, burners, seats, orderRefBytes32, target.address, pk, target.chainId);
+  noteMintedSlots(target, onChainEventId, minted.map((m) => m.slot));
+  return minted;
 }
 
 export async function batchClaimForOnChain(
+  onChainEventId: string,
+  burners: string[],
+  orderRefBytes32: string,
+  target: EventContractTarget,
+): Promise<number[]> {
+  const slots = await mintBatch(onChainEventId, burners, orderRefBytes32, target);
+  noteMintedSlots(target, onChainEventId, slots);
+  return slots;
+}
+
+async function mintBatch(
   onChainEventId: string,
   burners: string[],
   orderRefBytes32: string,

@@ -91,6 +91,7 @@ import { siteRuntimeReleases, SITE_RUNTIME_REFRESH_MS } from "./lib/site/runtime
 import { missingWebhookSecrets, stripeKeyMode } from "./lib/stripe/key-mode.js";
 import { ticketSalesHealth } from "./lib/stripe/ticket-sales.js";
 import { reservationsHealth } from "./lib/event/reservation-store.js";
+import { saleSupplyHealth } from "./lib/chain/sale-supply.js";
 import { seatAssignMismatches } from "./lib/chain/mint-resolve.js";
 
 function seatHoldsHealth() {
@@ -391,11 +392,16 @@ function healthReport() {
     // record file: a refund on a sale the file no longer knows. Counts only; the
     // ops route has the sales.
     ticketSales: { ...ticketSalesHealth(), refundEvents: saleRefundEventsHealth() },
-    // Seat holds (docs/SEATING.md). Alarms: the file present but unreadable (seated
-    // sales paused), seated holds running out by time with no checkout.session.expired
-    // seen (the webhook endpoint is not sent that event), and a seat the ledger
-    // recorded differently from the one asked (`seatMismatches`, since boot).
+    // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
+    // present but unreadable (seated sales paused), seated holds running out by time
+    // with no checkout.session.expired seen (the webhook endpoint is not sent that
+    // event), and a seat the ledger recorded differently from the one asked
+    // (`seatMismatches`, since boot).
     reservations: seatHoldsHealth(),
+    // The shared ticket-supply read (lib/chain/sale-supply.ts). Alarms while 3 holds
+    // were refused within 5 minutes because the supply could not be read: ticket sales
+    // were paused for those buyers (an RPC outage or throttling). Page views never count.
+    saleSupply: saleSupplyHealth(),
     // #644: cancelled events and the refund of their sales. Alarms: a refund
     // abandoned after its retries (a buyer paid and is not refunded), a refund
     // Stripe holds because the organiser's balance is short (`waitingForFunds`),
