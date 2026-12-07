@@ -405,11 +405,21 @@
     setTimeout(() => { addressCopied = false; }, 2000);
   }
 
+  // The newest read wins: an earlier one answering late (before the keys arrived, or for another address) must
+  // not land over it.
+  let _loadSeq = 0;
   async function loadProfile() {
     if (!viewAddress) { loading = false; return; }
-    try { profile = await getProfile(viewAddress); rememberLabel(viewAddress, profile?.subEnsLabel); }
+    const seq = ++_loadSeq;
+    const addr = viewAddress;
+    try {
+      const p = await getProfile(addr);
+      if (seq !== _loadSeq) return;
+      profile = p;
+      rememberLabel(addr, p?.subEnsLabel);
+    }
     catch { /* no profile yet */ }
-    finally { loading = false; }
+    finally { if (seq === _loadSeq) loading = false; }
   }
 
   async function loadEvents() {

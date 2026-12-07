@@ -120,6 +120,11 @@ test("an add-a-device panel only waiting for a code no longer greys out Remove: 
   // Reading, confirming or saving a code is working; waiting for one is not.
   assert.match(link, /\$effect\(\(\) => \{\s*working = stage === "reading" \|\| stage === "confirm" \|\| stage === "working";\s*\}\);/);
   assert.match(link, /working = \$bindable\(false\),/);
+  // One passkey change at a time: every Remove that starts one waits while a link, an add or a removal runs.
+  const flatPk = flat(passkeys);
+  assert.equal(flatPk.split('<button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>').length - 1, 2);
+  assert.doesNotMatch(flatPk, /onclick=\{\(\) => remove\(r\)\} disabled=\{removing !== null\}/);
+  assert.match(flatPk, /onclick=\{\(\) => \{ openConfirm\(current\.key\); adding = "closed"; \}\} disabled=\{busy\}>/);
 });
 
 test("a newly linked device's own picture: the early read is not remembered, and it reads again once the keys arrive", () => {
@@ -140,7 +145,9 @@ test("a newly linked device's own picture: the early read is not remembered, and
     /const inconclusive = !signerLc && !!auth\.parent && addr === auth\.parent\.toLowerCase\(\) && \(auth\.kind === "passkey" \|\| auth\.kind === "web3auth"\);/,
   );
   assert.match(profiles, /if \(!inconclusive\) cacheStore\(addr, null\);\s*return null;/);
-  assert.match(profiles, /if \(profile \|\| !inconclusive\) cacheStore\(addr, profile\);/);
+  // Not even a profile found on an inconclusive read is kept: an older server copy would stand in for the feed.
+  assert.match(profiles, /\n    if \(!inconclusive\) cacheStore\(addr, profile\);/);
+  assert.doesNotMatch(profiles, /profile \|\| !inconclusive/);
   assert.match(profiles, /if \(!profile && resp\.ok && !inconclusive\) \{/);
 
   const avatar = read("../src/lib/components/profile/UserAvatar.svelte");
@@ -151,6 +158,12 @@ test("a newly linked device's own picture: the early read is not remembered, and
   );
 
   const page = read("../src/lib/components/profile/ProfilePage.svelte");
+  assert.match(
+    page,
+    /let _loadSeq = 0;\s*async function loadProfile\(\) \{\s*if \(!viewAddress\) \{ loading = false; return; \}\s*const seq = \+\+_loadSeq;\s*const addr = viewAddress;\s*try \{\s*const p = await getProfile\(addr\);\s*if \(seq !== _loadSeq\) return;\s*profile = p;/,
+  );
+  // An earlier read answering late never ends the newer one's loading either.
+  assert.match(page, /finally \{ if \(seq === _loadSeq\) loading = false; \}/);
   assert.match(
     page,
     /let _seenSignerRevision = auth\.feedSignerRevision;\s*\$effect\(\(\) => \{\s*const r = auth\.feedSignerRevision;\s*if \(r === _seenSignerRevision\) return;\s*_seenSignerRevision = r;\s*if \(isOwner && viewAddress && !formDirty\) void loadProfile\(\);\s*\}\);/,

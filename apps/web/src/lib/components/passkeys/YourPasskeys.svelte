@@ -214,7 +214,7 @@
     <p class="lede">Each one opens your account and can do everything.</p>
   </header>
 
-  <!-- A removal this list did not start (Finish removing, another tab's): its steps here, not off-screen. -->
+  <!-- A removal this list did not start (Finish removing, or one resumed at the unlock): its steps here, not off-screen. -->
   {#if auth.removalProgress && removing === null}
     <div class="panel" role="status" aria-live="polite">
       <p class="panel-title">Securing your account</p>
@@ -291,7 +291,7 @@
                 {#if r.signedInWith}
                   <p>Remove the passkey you're signed in with? It stops opening your account and you'll be signed out here.</p>
                   <div class="pair">
-                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={removing !== null}>
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove"}
                     </button>
                     <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Keep it</button>
@@ -314,7 +314,7 @@
                     <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
                   {/each}
                   <div class="pair">
-                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={removing !== null}>
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}
                     </button>
                     <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
@@ -346,7 +346,7 @@
           <div class="pair">
             <button class="btn btn--primary" onclick={() => (adding = "closed")}>Keep both</button>
             {#if current}
-              <button class="btn btn--ghost" onclick={() => { openConfirm(current.key); adding = "closed"; }}>
+              <button class="btn btn--ghost" onclick={() => { openConfirm(current.key); adding = "closed"; }} disabled={busy}>
                 Remove {title(current)}
               </button>
             {/if}

@@ -158,7 +158,9 @@ async function fetchProfileUncached(addr: string, signerHint?: string): Promise<
   try {
     const resp = await get<UserProfile | null>(`/api/profile/${addr}`);
     const profile = resp.ok ? (resp.data ?? null) : null;
-    if (profile || !inconclusive) cacheStore(addr, profile);
+    // Inconclusive: not even a profile found here is kept - an older server copy must not stand in for the
+    // account's own feed once the signer arrives (Fable sign-off 12-07).
+    if (!inconclusive) cacheStore(addr, profile);
     // Record the confirmed miss (both rails said "no profile") so repeat visits
     // within the TTL are request-free. Transport errors land in catch — a flaky
     // network must not suppress a real profile.

@@ -194,6 +194,7 @@ test("neither the flag nor any pairing route ever rides an Android intent", () =
   for (const hash of [
     "#/account?add-device",
     "#/passkeys?add-device",
+    "#/creator/account?add-device",
     "#/profile?add-device",
     "#/account?pair=ABCDE-FGHJK-MNPQR-STVWX-YZ0123",
     "#/link",
