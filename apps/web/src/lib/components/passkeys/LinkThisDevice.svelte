@@ -83,7 +83,7 @@
 <section class="link-this">
   <h2>Add this device</h2>
 
-  {#if auth.isConnected && stage !== "done" && stage !== "unfinished"}
+  {#if auth.isConnected && stage !== "done" && stage !== "unfinished" && stage !== "linking"}
     <p class="muted">You're already signed in on this device.</p>
     <button class="btn btn--ghost" onclick={() => navigate("/account")}>Account & security</button>
   {:else if stage === "intro" || stage === "creating"}
@@ -113,6 +113,7 @@
       This device is signed in{joinedLabel ? ` to ${joinedLabel}` : ""}, but one step didn't finish: until it does, this
       passkey works on this device only. WoCo finishes it the next time you use your passkey here.
     </p>
+    {#if auth.linkNotice}<p class="err" role="alert">{auth.linkNotice}</p>{/if}
     {#if joinedLabel}<p class="muted">If that isn't the account on your phone, remove this device from your phone now.</p>{/if}
     <button class="btn btn--primary" onclick={finish} disabled={retrying}>{retrying ? "Trying again…" : "Try again"}</button>
     <button class="btn btn--ghost" onclick={() => navigate("/home")} disabled={retrying}>Continue</button>

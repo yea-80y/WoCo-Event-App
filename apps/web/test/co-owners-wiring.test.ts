@@ -27,7 +27,7 @@ test("the Kernel used for signing is opened with the validator the account reall
 
 test("linking and adding put the new key on the list BEFORE its device record (and before the new device is told)", () => {
   const approve = body(STORE, "async function approveDeviceLink(");
-  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent, listedAt \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);/);
+  assert.match(approve, /grant: async \(grantee, credentialTag\) => \{\s*const \{ value: grant, sent, listedAt, added \} = await _addCoOwnerWithRecord\(\s*grantee,\s*\(\) => _grantDevice\(ownerKey, parent, grantee, credentialTag\),\s*ring \?\? undefined,\s*\);\s*grantNonce = grant\.nonce;\s*addedHere = added === true;/);
   // 5b4b-2 PR 3: the answer carries the block the key is listed at (Safe; the Kernel gives none).
   assert.match(approve, /return listedAt !== undefined \? \{ listedAt \} : \{\};/);
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
@@ -39,14 +39,25 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   }
   assert.match(body(FLOWS, "export async function addCoOwnerWithRecord<T>("), /return \{ value: result, sent: added \};/);
   assert.match(approve, /: \(grantee\) => _removePasskeyConfirmed\(grantee\),/, "the Kernel's undelivered-answer cleanup does not ask again");
-  // Safe (Fable X1): the warning first - the cleanup is started, never awaited - and it is a plain removal + record.
-  assert.match(approve, /ACCOUNT_STACK === "safe"\s*\? async \(grantee\) => void _cleanupUndeliveredLinkSafe\(parent, grantee, grantNonce\)/);
+  // Safe (Fable X1): the warning first - the cleanup is started, never awaited - and it is a plain removal + record,
+  // only for a key THIS approval's op put on the list (sign-off change 3): one listed before may hold the secrets.
+  const safeRevoke = approve.slice(approve.indexOf('ACCOUNT_STACK === "safe"\n        ? async (grantee) => {'), approve.indexOf(": (grantee) => _removePasskeyConfirmed(grantee),"));
+  assert.ok(safeRevoke.length > 0, "the Safe revoke branch");
+  assert.match(safeRevoke, /if \(!addedHere\) \{\n(\s+\/\/[^\n]*\n)*\s+_linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;\n\s+return;\n\s+\}/);
+  assert.ok(safeRevoke.indexOf("if (!addedHere)") < safeRevoke.indexOf("_cleanupUndeliveredLinkSafe("), "checked before any removal");
+  assert.doesNotMatch(safeRevoke, /\bawait\b/, "nothing awaited: the warning shows first");
+  assert.match(safeRevoke, /_linkCleanup = run;/);
+  // No new approval while a cleanup runs: the next code is for the same key.
+  const refuse = approve.indexOf("if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);");
+  assert.ok(refuse > 0 && refuse < approve.indexOf("await _freshMainPasskey();"), "refused before the passkey sheet");
   const cleanup = body(STORE, "async function _cleanupUndeliveredLinkSafe(");
   assert.match(cleanup, /flows\.removeCoOwners\(await _safeCoOwnerHost\(\), \[grantee\]\)/, "keys off with no ring move: no rotation");
   assert.doesNotMatch(cleanup, /_removePasskeyConfirmed|_rotateOnRemoval|removeCoOwnersWithRing/);
   assert.ok(cleanup.indexOf("refreshUntilSeen(") < cleanup.indexOf("_removeRecordAfterList("), "the record goes once the server read the list without it");
   assert.match(cleanup, /_removeRecordAfterList\(parent, grantee, \{ grantNonce \}\)/, "bound to the grant this approval wrote");
-  assert.match(cleanup, /_postAuthNotice\(LINK_CLEANUP_UNFINISHED_MESSAGE\)/, "a cleanup that did not finish is said, never thrown");
+  // Said to the signed-in person (sign-off change 1): the login sheet's slot is read only at the next sign-in.
+  assert.match(cleanup, /_linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;/, "a cleanup that did not finish is said, never thrown");
+  assert.doesNotMatch(cleanup, /_postAuthNotice/);
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
   assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*\(\) => _grantDevice\(ownerKey, parent, added\.address,[\s\S]*?ring \?\? undefined,/);
@@ -117,7 +128,8 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   );
   const retry = body(STORE, "async function _retryPendingRemovals(");
   assert.match(retry, /revokeDeviceGrant\(p\.revoke, p\.revokeSig, p\.bind\)/);
-  assert.match(retry, /if \(!res\.ok && !_recordRemovalDone\(res\)\) left\.push\(p\);/);
+  // Kept unless finished; what was appended meanwhile stays (PR 3a sign-off Q3, pinned in stack-entry-points).
+  assert.match(retry, /if \(res\.ok \|\| _recordRemovalDone\(res\)\) finished\.add\(p\.revokeSig\);/);
   assert.match(body(STORE, "async function _restoreCachedAuth("), /void _retryPendingRemovals\(\)/);
   const conf = body(STORE, "async function _removePasskeyConfirmed(");
   assert.match(conf, /await _rotateOnRemoval\(\[target\]\);/);

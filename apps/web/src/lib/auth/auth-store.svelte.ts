@@ -1257,6 +1257,7 @@ async function _clearStaleAuthForSwitch(address: string): Promise<void> {
     _unlocked = null;
     _anchorMemo = null;
     _keyRingNotice = null;
+    _linkNotice = null;
     _pendingRemoval = null;
     _removalDone = null;
     // What opens the outgoing account without its passkey goes with it, as at
@@ -3044,7 +3045,7 @@ async function _addCoOwnerWithRecord(
   key: string,
   record: () => Promise<DeviceGrantMessage>,
   ring?: { prev: string | null; next: string },
-): Promise<{ value: DeviceGrantMessage; sent: boolean; listedAt?: number }> {
+): Promise<{ value: DeviceGrantMessage; sent: boolean; added?: boolean; listedAt?: number }> {
   if (ACCOUNT_STACK !== "safe") return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
   const parent = _parent?.toLowerCase();
   if (!parent) throw new Error(_seedLockedMessage());
@@ -3438,13 +3439,18 @@ async function _retryPendingRemovals(): Promise<void> {
   const listed = await (await _keys()).listedPasskeys(_keysHost());
   if (listed === "error") return;
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
-  const left: PendingRemoval[] = [];
+  const finished = new Set<string>();
   for (const p of pending) {
-    if (listed.includes(p.revoke.grantee.toLowerCase())) continue;
+    if (listed.includes(p.revoke.grantee.toLowerCase())) {
+      finished.add(p.revokeSig);
+      continue;
+    }
     const res = await revokeDeviceGrant(p.revoke, p.revokeSig, p.bind).catch(() => ({ ok: false as const, code: undefined }));
-    if (!res.ok && !_recordRemovalDone(res)) left.push(p);
+    if (res.ok || _recordRemovalDone(res)) finished.add(p.revokeSig);
   }
-  _writePendingRemovals(parent, left);
+  // Re-read: an entry appended while this ran (an X1 cleanup during a mint) stays; only what this run finished goes
+  // (PR 3a sign-off Q3). Each entry's signature is its own.
+  _writePendingRemovals(parent, _readPendingRemovals(parent).filter((p) => !finished.has(p.revokeSig)));
 }
 
 export const PASSKEY_BACKUP_MESSAGE =
@@ -3640,12 +3646,17 @@ async function _freshMainPasskey(): Promise<void> {
 
 export const LINK_CLEANUP_UNFINISHED_MESSAGE =
   "The other device's passkey may still be on your account. Check Your passkeys and remove it there if it is.";
+export const LINK_CLEANUP_RUNNING_MESSAGE = "Still taking the last code's passkey off your account - try again in a moment.";
+
+// An X1 cleanup still taking a passkey off (Safe): no new approval meanwhile (PR 3a sign-off change 3).
+let _linkCleanup: Promise<void> | null = null;
 
 /**
- * After an answer that certainly never reached the other device, under Safe (Fable 5b4b-2 X1): that passkey never
- * held the account's secrets, so it goes off the list with no ring move - no new generation, no safe-head wait -
- * then its record, bound to the grant this approval wrote, once the server read the list without it. Runs after the
- * warning is shown; a cleanup that did not finish is said, never thrown.
+ * After an answer that certainly never reached the other device, under Safe (Fable 5b4b-2 X1), for a passkey THIS
+ * approval's op put on the list (the caller checks): it never held the account's secrets, so it goes off the list
+ * with no ring move - no new generation, no safe-head wait - then its record, bound to the grant this approval wrote,
+ * once the server read the list without it. Runs after the warning is shown; a cleanup that did not finish is said
+ * to the signed-in person, never thrown.
  */
 async function _cleanupUndeliveredLinkSafe(parent: string, grantee: string, grantNonce: string | null): Promise<void> {
   try {
@@ -3657,12 +3668,16 @@ async function _cleanupUndeliveredLinkSafe(parent: string, grantee: string, gran
     await _removeRecordAfterList(parent, grantee, { grantNonce });
   } catch (e) {
     console.warn("[auth] an undelivered link's passkey was not cleaned up:", e);
-    _postAuthNotice(LINK_CLEANUP_UNFINISHED_MESSAGE);
+    _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
   }
 }
 
 /** The main device's half, after the person confirmed the code they scanned or typed. */
 async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.js").LinkOffer): Promise<void> {
+  // A cleanup still taking a passkey off (X1): the other device keeps its passkey after "answered elsewhere", so the
+  // next code is for the same key, and an approval planned on a list about to change would say "done" here and then
+  // be signed out there.
+  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
   await _freshMainPasskey();
   const parent = _parent?.toLowerCase();
   const ownerKey = _passkeyPrivateKey;
@@ -3675,6 +3690,7 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
   // secrets over in the sealed answer, and the new device adds itself once signed in.
   const ring = await _ringForChange([], { coOwnerAdded: true });
   let grantNonce: string | null = null;
+  let addedHere = false;
   await runApproveDeviceLink(code, offer, {
     apiBase,
     parent,
@@ -3682,19 +3698,32 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
     seed,
     chain: () => _unlocked?.chain ?? null,
     grant: async (grantee, credentialTag) => {
-      const { value: grant, sent, listedAt } = await _addCoOwnerWithRecord(
+      const { value: grant, sent, listedAt, added } = await _addCoOwnerWithRecord(
         grantee,
         () => _grantDevice(ownerKey, parent, grantee, credentialTag),
         ring ?? undefined,
       );
       grantNonce = grant.nonce;
+      addedHere = added === true;
       if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
       return listedAt !== undefined ? { listedAt } : {};
     },
     // Safe: the warning first, the cleanup after it (X1). Kernel: unchanged.
     revoke:
       ACCOUNT_STACK === "safe"
-        ? async (grantee) => void _cleanupUndeliveredLinkSafe(parent, grantee, grantNonce)
+        ? async (grantee) => {
+            // On the list before this approval: an earlier answer may have reached it (a second tap on a code this
+            // device already answered), so it may hold the account's secrets - never a plain removal. Said, and
+            // left for the person: removing it in Your passkeys moves the account to new keys.
+            if (!addedHere) {
+              _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
+              return;
+            }
+            const run: Promise<void> = _cleanupUndeliveredLinkSafe(parent, grantee, grantNonce).finally(() => {
+              if (_linkCleanup === run) _linkCleanup = null;
+            });
+            _linkCleanup = run;
+          }
         : (grantee) => _removePasskeyConfirmed(grantee),
   });
 }
@@ -3976,36 +4005,38 @@ export const ENVELOPE_REFUSED_MESSAGE =
   "This passkey can't be set up to sign in on your other devices: its saved details point to a different account. It still works on this device. To use it elsewhere, remove it in Your passkeys and link it again.";
 
 let _envelopeRefusedShown = false;
-let _safeBackfillInFlight: Promise<"done" | "refused" | "later"> | null = null;
+let _safeBackfillInFlight: { who: string; run: Promise<"done" | "refused" | "later"> } | null = null;
 
 /**
  * Heal this passkey's envelope under Safe while the chain lists it (never on unread): after every session mint, and
  * for a link that did not finish it (Fable 5b4b-2 Q2), at every passkey unlock with a session and from the button.
  * "done" = an envelope naming this account and seed exists (written now, or already): the link's mark goes. A
  * REFUSED one (another account or seed there) is never overwritten: said once per app open, the mark kept, so Your
- * passkeys keeps showing it. One at a time.
+ * passkeys keeps showing it.
+ *
+ * Everything the write names is taken now, before any await, and a run is joined only by a caller asking for the
+ * same passkey on the same account (PR 3a sign-off change 2): a sign-out or another sign-in meanwhile changes neither,
+ * so a link's settle never takes another sign-in's "done". Two passkeys' envelopes are different SOCs under different
+ * owners: two runs side by side are safe.
  */
 function _safeBackfillEnvelope(): Promise<"done" | "refused" | "later"> {
-  return (_safeBackfillInFlight ??= (async () => {
+  const seed = _unlockedSeed();
+  if (_kind !== "passkey" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return Promise.resolve("later" as const);
+  const a = { seedAddr: _seedAddress.toLowerCase(), account: _parent.toLowerCase(), keys: _passkeyKeys, identitySeed: seed };
+  const who = `${a.seedAddr}:${a.account}`;
+  if (_safeBackfillInFlight?.who === who) return _safeBackfillInFlight.run;
+  const run: Promise<"done" | "refused" | "later"> = (async () => {
     try {
-      const seed = _unlockedSeed();
-      if (_kind !== "passkey" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return "later" as const;
-      const seedAddr = _seedAddress;
-      const r = await (await _safe()).backfillSafeEnvelope(await _safeHost(), {
-        seedAddr,
-        account: _parent,
-        keys: _passkeyKeys,
-        identitySeed: seed,
-      });
+      const r = await (await _safe()).backfillSafeEnvelope(await _safeHost(), a);
       if (r?.action === "wrote" || r?.action === "skipped") {
-        _clearLinkEnvelopeMark(seedAddr);
+        _clearLinkEnvelopeMark(a.seedAddr);
         return "done" as const;
       }
       if (r?.action === "refused") {
         console.error("[auth] this passkey's envelope names another account or seed - left unchanged:", r.reason);
         if (!_envelopeRefusedShown) {
           _envelopeRefusedShown = true;
-          _postAuthNotice(ENVELOPE_REFUSED_MESSAGE);
+          _linkNotice = ENVELOPE_REFUSED_MESSAGE;
         }
         return "refused" as const;
       }
@@ -4014,11 +4045,18 @@ function _safeBackfillEnvelope(): Promise<"done" | "refused" | "later"> {
       console.warn("[auth] envelope back-fill failed (non-fatal, retried next session):", e);
       return "later" as const;
     }
-  })().finally(() => (_safeBackfillInFlight = null)));
+  })().finally(() => {
+    if (_safeBackfillInFlight?.run === run) _safeBackfillInFlight = null;
+  });
+  _safeBackfillInFlight = { who, run };
+  return run;
 }
 
 // A link under Safe whose envelope is not written yet: marked per passkey with the ACCOUNT it joined (Q2 rule 3).
 let _linkUnfinished = $state(false);
+// Said to a person who stays signed in (PR 3a sign-off change 1): the login sheet's notice slot (`_postAuthNotice`)
+// is read only at the next sign-in.
+let _linkNotice = $state<string | null>(null);
 
 function _markLinkEnvelope(seedAddr: string, account: string): void {
   linkMark.set(globalThis.localStorage, seedAddr, account);
@@ -6243,6 +6281,8 @@ async function clearAllAuth(): Promise<void> {
   _keysVerdict = "pending";
   _anchorMemo = null;
   _keyRingNotice = null;
+  _linkNotice = null;
+  _linkUnfinished = false;
   _pendingRemoval = null;
   _removalDone = null;
   _scheduleUnlockExpiry(null);
@@ -6328,6 +6368,11 @@ export const auth = {
   /** Safe: this passkey was linked but its envelope is not written yet - it signs in on this device only. */
   get linkUnfinished() { return _linkUnfinished; },
   finishLinkedPasskey,
+  /** Safe: a link step that needs the signed-in person to know (a cleanup not finished, a refused envelope). */
+  get linkNotice() { return _linkNotice; },
+  dismissLinkNotice: () => {
+    _linkNotice = null;
+  },
   removePasskey,
   removePasskeys,
   // A removal under way (#186): its step for the progress sheet, and finishing one this

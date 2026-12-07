@@ -57,6 +57,8 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
  *
  * `sent`: an op went (the key, or only the ring when the key was listed) - the planned ring is the account's only
  * then. `listedAt`: the block the key is known listed at - the op's, else the plan read's (Fable 5b4b-2 Q1 rule 1).
+ * `added`: this call's op put the key on the list (it was off it in the plan read) - false for a key listed already,
+ * whether or not the ring moved. Only such a key is certainly one no earlier answer reached (PR 3a sign-off change 3).
  */
 export async function addCoOwnerWithRecord<T>(
   h: SafeCoOwnerHost,
@@ -64,11 +66,12 @@ export async function addCoOwnerWithRecord<T>(
   record: () => Promise<T>,
   ring?: SafeRingMove,
   revoke?: () => Promise<void>,
-): Promise<{ value: T; sent: boolean; listedAt: number }> {
+): Promise<{ value: T; sent: boolean; added: boolean; listedAt: number }> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "addOwner", key, ring });
+  const wasListed = prepared.state.owners.some((o) => o.toLowerCase() === key.toLowerCase());
   const value = await record();
-  if (prepared.kind === "noop") return { value, sent: false, listedAt: prepared.state.block };
+  if (prepared.kind === "noop") return { value, sent: false, added: false, listedAt: prepared.state.block };
   let done: SafeOpResult;
   try {
     done = await prepared.send();
@@ -79,7 +82,7 @@ export async function addCoOwnerWithRecord<T>(
     throw e;
   }
   void import("./new-passkey-alert.js").then((m) => m.rememberOwnPasskey(account, key)).catch(() => {});
-  return { value, sent: true, listedAt: done.block };
+  return { value, sent: true, added: !wasListed, listedAt: done.block };
 }
 
 /**

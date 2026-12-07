@@ -317,7 +317,8 @@ test("records: wired - the live step asks the list itself, after the server saw 
   const store = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
   const retry = store.slice(store.indexOf("async function _retryPendingRemovals("), store.indexOf("\n}\n", store.indexOf("async function _retryPendingRemovals(")));
   assert.match(retry, /const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\s*if \(listed === "error"\) return;/);
-  const skip = retry.indexOf("if (listed.includes(p.revoke.grantee.toLowerCase())) continue;");
+  // A key on the list again: its entry goes with no revoke (a later removal makes its own).
+  const skip = retry.indexOf("if (listed.includes(p.revoke.grantee.toLowerCase())) {\n      finished.add(p.revokeSig);\n      continue;\n    }");
   assert.ok(skip > 0 && skip < retry.indexOf("await revokeDeviceGrant("), "a key on the list again is skipped before any revoke");
 });
 

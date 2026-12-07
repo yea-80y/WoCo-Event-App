@@ -90,6 +90,7 @@ test("add: listedAt is the op's block when it was sent (Fable 5b4b-2 Q1 rule 1)"
   const before = c.sim.block;
   const got = await addCoOwnerWithRecord(host(c), A2, async () => "rec");
   assert.equal(got.sent, true);
+  assert.equal(got.added, true, "off the list in the plan read: this call put it there");
   assert.ok(got.listedAt > before, "the block the add landed in, not the plan read's");
   assert.equal(got.listedAt, c.receipts.values().next().value?.block, "the op's receipt block");
   assert.ok(c.state().owners.includes(A2.toLowerCase()));
@@ -122,7 +123,7 @@ test("add: a failed record sends nothing; there is no undo op", async () => {
 test("add: a key already listed gets its record and no op; listedAt is the plan read's block", async () => {
   const c = deployed([A1, A2]);
   const got = await addCoOwnerWithRecord(host(c), A2, async () => "rec");
-  assert.deepEqual(got, { value: "rec", sent: false, listedAt: c.sim.block });
+  assert.deepEqual(got, { value: "rec", sent: false, added: false, listedAt: c.sim.block });
   assert.equal(c.log.length, 0);
 });
 
@@ -130,6 +131,7 @@ test("add: a key already listed with a ring asked moves the ring alone - that co
   const c = deployed([A1, A2], { ring: ref(1) });
   const got = await addCoOwnerWithRecord(host(c), A2, async () => "rec", { prev: ref(1), next: ref(2) });
   assert.equal(got.sent, true, "the planned ring is the account's: adopt it");
+  assert.equal(got.added, false, "listed before this call: an earlier answer may have reached it (sign-off change 3)");
   assert.equal(c.sim.ring, ref(2));
   assert.deepEqual(c.sim.owners, [A1, A2]);
 });

@@ -259,12 +259,29 @@ test("26: after a session mint under Safe, the Safe envelope back-fill and the r
   assert.match(safe, /void _safeBackfillEnvelope\(\);\n\s+void _maybeWritePasskeyRecord\(\);/);
   assert.doesNotMatch(safe, /_maybeBackfillPortabilityEnvelope|_resumeUpgrade/);
   const fill = body("function _safeBackfillEnvelope(");
-  before(fill, 'if (_kind !== "passkey" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return "later" as const;', "backfillSafeEnvelope(", "only with the keys unlocked");
+  before(fill, 'if (_kind !== "passkey" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return Promise.resolve("later" as const);', "backfillSafeEnvelope(", "only with the keys unlocked");
+  // PR 3a sign-off change 2: everything the write names is taken before any await; a run is joined only by the same
+  // passkey on the same account, and only its own run clears the slot.
+  assert.ok(fill.indexOf("const a = {") > 0 && fill.indexOf("const a = {") < fill.indexOf("await _safe()"), "nothing the write names is read after an await");
+  assert.match(fill, /const who = `\$\{a\.seedAddr\}:\$\{a\.account\}`;\n\s+if \(_safeBackfillInFlight\?\.who === who\) return _safeBackfillInFlight\.run;/);
+  assert.match(fill, /backfillSafeEnvelope\(await _safeHost\(\), a\)/);
+  assert.match(fill, /if \(_safeBackfillInFlight\?\.run === run\) _safeBackfillInFlight = null;/);
   // Q2 rule 4: the link's mark goes on "wrote" or "skipped" (an envelope naming this account and seed) only.
-  assert.match(fill, /if \(r\?\.action === "wrote" \|\| r\?\.action === "skipped"\) \{\n\s+_clearLinkEnvelopeMark\(seedAddr\);/);
+  assert.match(fill, /if \(r\?\.action === "wrote" \|\| r\?\.action === "skipped"\) \{\n\s+_clearLinkEnvelopeMark\(a\.seedAddr\);/);
   assert.equal(fill.split("_clearLinkEnvelopeMark(").length, 2, "cleared nowhere else in the back-fill");
-  // Item 5: a refused back-fill is said once per app open, never only logged; the mark stays.
-  assert.match(fill, /if \(!_envelopeRefusedShown\) \{\n\s+_envelopeRefusedShown = true;\n\s+_postAuthNotice\(ENVELOPE_REFUSED_MESSAGE\);/);
+  // Item 5: a refused back-fill is said once per app open to the signed-in person (sign-off change 1); the mark stays.
+  assert.match(fill, /if \(!_envelopeRefusedShown\) \{\n\s+_envelopeRefusedShown = true;\n\s+_linkNotice = ENVELOPE_REFUSED_MESSAGE;/);
+  assert.doesNotMatch(fill, /_postAuthNotice/);
+  // Cleared with the person: a switch and a sign-out drop the notice, a sign-out the unfinished flag too.
+  assert.match(body("async function _clearStaleAuthForSwitch("), /_keyRingNotice = null;\n\s+_linkNotice = null;/);
+  assert.match(body("async function clearAllAuth("), /_keyRingNotice = null;\n\s+_linkNotice = null;\n\s+_linkUnfinished = false;/);
+});
+
+test("PR 3a sign-off Q3: the removal retry keeps what was appended while it ran; only what it finished goes", () => {
+  const b = body("async function _retryPendingRemovals(");
+  assert.match(b, /if \(res\.ok \|\| _recordRemovalDone\(res\)\) finished\.add\(p\.revokeSig\);/);
+  assert.match(b, /_writePendingRemovals\(parent, _readPendingRemovals\(parent\)\.filter\(\(p\) => !finished\.has\(p\.revokeSig\)\)\);/);
+  assert.doesNotMatch(b, /_writePendingRemovals\(parent, left\)/);
 });
 
 test("C6: under Safe a passkey's own seed is derived only for the account that key made", () => {

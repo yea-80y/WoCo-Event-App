@@ -232,6 +232,10 @@ test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored 
   assert.match(safe, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
   assert.ok(safe.indexOf("m.runSafeLinkSignIn(") < safe.indexOf('await _commitSafePasskey(account, commit, "signin");'));
   assert.doesNotMatch(safe, /_loginAddedPasskey|_checkLinkAnswer\(|secret\.chain|raiseFloor/, "nothing of the Kernel's; the answer's chain is never kept; listedAt never floors");
+  // Q3 (sign-off change 4): a failed sign-in keeps the pairing passkey; a committed one drops it BEFORE any record can
+  // be written - which is why the Safe sign-in needs no record check.
+  const run = body(read("../src/lib/auth/device-link.ts"), "export async function runLinkThisDevice(");
+  assert.match(run, /await deps\.signIn\(account, secret\);\n(\s+\/\/[^\n]*\n)*\s+writePairingCredential\(null\);\n\s+return \(await \(deps\.settle \?\? settleLinkedPasskey\)\(/);
 });
 
 test("link: an answer that was not sealed under this code is refused, and nothing is kept", async () => {
@@ -498,11 +502,17 @@ test("both screens show the account's address: the phone what it seals, the new 
 
 test("new device screen: leaving it ends the wait; a signed-in device is not offered a link", () => {
   assert.match(LINK_THIS, /\$effect\(\(\) => \(\) => controller\?\.abort\(\)\);/);
-  assert.match(LINK_THIS, /\{#if auth\.isConnected && stage !== "done" && stage !== "unfinished"\}/);
+  // Not while the link settles either (signed in from the commit, the stage still "linking").
+  assert.match(LINK_THIS, /\{#if auth\.isConnected && stage !== "done" && stage !== "unfinished" && stage !== "linking"\}/);
   // Your passkeys carries the same Try again while the mark stands (nothing on the Kernel: the getter is false there).
   const notice = read("../src/lib/components/passkeys/FinishLinkNotice.svelte");
   assert.match(notice, /\{#if auth\.linkUnfinished\}/);
   assert.match(notice, /await auth\.finishLinkedPasskey\(\)/);
+  // Sign-off change 1: what a link step says to a signed-in person shows where they are - Your passkeys (the
+  // approver's panel is there) and the link screen's unfinished stage - never only in the login sheet's slot.
+  assert.match(notice, /\{#if auth\.linkNotice\}\n\s+<div class="note" role="alert">\n\s+<p>\{auth\.linkNotice\}<\/p>\n\s+<button class="btn btn--ghost" onclick=\{auth\.dismissLinkNotice\}>OK<\/button>/);
+  const unfinishedStage = LINK_THIS.slice(LINK_THIS.indexOf('{:else if stage === "unfinished"}'), LINK_THIS.lastIndexOf("{:else}"));
+  assert.match(unfinishedStage, /\{#if auth\.linkNotice\}<p class="err" role="alert">\{auth\.linkNotice\}<\/p>\{\/if\}/);
   assert.match(read("../src/lib/components/passkeys/YourPasskeys.svelte"), /<FinishLinkNotice \/>/);
   assert.match(read("../src/lib/router/router.svelte.ts"), /if \(path === "\/link"\) return \{ route: "link"/);
   assert.match(read("../src/AttendeeApp.svelte"), /const loadLinkThisDevice = \(\) => import\("\.\/lib\/components\/passkeys\/LinkThisDevice\.svelte"\);/);

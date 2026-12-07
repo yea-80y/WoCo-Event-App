@@ -4,7 +4,8 @@
   /**
    * A passkey linked under Safe whose sign-in details for other devices are not saved yet (Fable 5b4b-2 Q2): it works
    * on this device only until they are. WoCo retries at every passkey use; this is the button for "now". Shown only
-   * while the store says so (`auth.linkUnfinished`), so it is nothing on the Kernel.
+   * while the store says so (`auth.linkUnfinished`), so it is nothing on the Kernel. Above it, what a link step needs
+   * the signed-in person to know (`auth.linkNotice`): mounted in Your passkeys, where the approver's link panel is.
    */
 
   let busy = $state(false);
@@ -29,6 +30,12 @@
   }
 </script>
 
+{#if auth.linkNotice}
+  <div class="note" role="alert">
+    <p>{auth.linkNotice}</p>
+    <button class="btn btn--ghost" onclick={auth.dismissLinkNotice}>OK</button>
+  </div>
+{/if}
 {#if auth.linkUnfinished}
   <div class="note">
     <p>

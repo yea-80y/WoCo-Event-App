@@ -9,7 +9,8 @@
  *
  * ORDER (Q2 rule 1). The pin; then a session and the envelope as ONE unit, tried at 0 s, 2 s and 6 s - a session the
  * server refused (its read of the list is still behind the add) is tried again; a sign-out meanwhile (the server's
- * DEVICE_REMOVED) ends it; then the record and the label, whatever the envelope did. Not finished = marked, so every
+ * DEVICE_REMOVED) ends it and nothing more is written; then the record and the label, whatever the envelope did.
+ * Not finished = marked, so every
  * passkey unlock with a session, every session mint and the Try-again button finish it later (rule 4).
  */
 
@@ -47,7 +48,9 @@ export async function settleSafeLink(io: SafeLinkSettleIo): Promise<boolean> {
     // Another account or seed is there: never overwritten, and no try can change that.
     if (r === "refused") break;
   }
-  if (!finished && io.here()) io.mark();
+  // Signed out meanwhile (DEVICE_REMOVED): nothing more is written for an account this device is no longer on.
+  if (!io.here()) return false;
+  if (!finished) io.mark();
   await io.record().catch((e) => console.warn("[auth] linked passkey's record not written (non-fatal):", e));
   await io.label().catch((e) => console.warn("[auth] linked passkey's label not kept (non-fatal):", e));
   return finished;

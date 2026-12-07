@@ -54,10 +54,10 @@ test("Q2 rule 2: a session the server refused (its read still behind the add) is
   assert.deepEqual(log, ["pin", "session", "sleep 2000", "session", "envelope", "record", "label"]);
 });
 
-test("Q2 rule 2: a sign-out meanwhile (DEVICE_REMOVED) ends the unit at once; nothing is marked for an account no longer here", async () => {
+test("Q2 rule 2: a sign-out meanwhile (DEVICE_REMOVED) ends the unit at once; nothing more is written for an account no longer here", async () => {
   const { x, log } = io({ sessions: [false, false, false], signedOutAfter: 1 });
   assert.equal(await settleSafeLink(x), false);
-  assert.deepEqual(log, ["pin", "session", "sleep 2000", "record", "label"]);
+  assert.deepEqual(log, ["pin", "session", "sleep 2000"]);
 });
 
 test("Q2 rule 5: a REFUSED back-fill (another account or seed there) stops trying, is not finished, and stays marked", async () => {
