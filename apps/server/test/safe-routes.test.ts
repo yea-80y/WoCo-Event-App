@@ -365,6 +365,9 @@ test("grant (safe): no code yet at the plan block goes on - the account whose fi
   chain = () => ({ block: 60, deployed: false, owners: [], threshold: 0 });
   const r = await post("/api/auth/device-grants", await grantBody(A, B, 60));
   assert.equal(r.status, 200, JSON.stringify(r.json)); // A is the counterfactual's own key
+  // Kept - not a "behind" answer the client would read as done.
+  assert.equal(r.json.data?.grant?.grantee, lc(B));
+  assert.deepEqual(grants.listDeviceGrants(PARENT)?.map((g) => g.grant.grantee), [lc(B)]);
 });
 
 test("grant (safe): a granter taken off inside the owner cache's minute is refused - the fresh read, not the cached one", async () => {
