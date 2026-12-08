@@ -34,6 +34,7 @@ import {
 } from "../src/lib/site/deploy-config.js";
 // Moved to shared with the rest of the event-page render (#1032 slice 5).
 import { withEventPageHead } from "@woco/shared";
+import { inOrder } from "./order.ts";
 
 const LINE_SEPARATOR = String.fromCharCode(0x2028);
 const PARAGRAPH_SEPARATOR = String.fromCharCode(0x2029);
@@ -430,7 +431,7 @@ test("an event page wears the event's image as its icon, WoCo's logo otherwise",
   assert.match(out, /og:title" content="Gig &quot;night&quot; &lt;b&gt;"/);
   assert.equal(out.match(/<title>/g)?.length, 1);
   assert.match(out, /<title>Gig &quot;night&quot; &lt;b&gt;<\/title>/, "the template's title is replaced (#70)");
-  assert.ok(out.indexOf("apple-touch-icon") < out.indexOf("</head>"));
+  inOrder(out, "apple-touch-icon", "</head>");
 
   for (const event of [null, { title: "x", imageHash: "0".repeat(64) }, { imageHash: `"><script>` }]) {
     const fallback = withEventPageHead(html, event, "https://gateway.woco-net.com");

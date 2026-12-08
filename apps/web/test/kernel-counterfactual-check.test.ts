@@ -16,6 +16,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { getEntryPoint, KERNEL_V3_1 } from "@zerodev/sdk/constants";
 import { getKernelAddressFromECDSA } from "@zerodev/ecdsa-validator";
 import { KERNEL_CHAIN } from "../src/lib/auth/kernel-account.js";
+import { ascending } from "./order.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 
@@ -69,7 +70,7 @@ test("every build without an override is checked against it, and a mismatch refu
     "if (!opts?.address && (await counterfactualKernelOf(signer.address)) !== account.address.toLowerCase()) {",
   );
   assert.ok(check > 0, "the check is in the build");
-  assert.ok(check > body.indexOf("await createKernelAccount("), "it checks the address the SDK produced");
+  ascending("it checks the address the SDK produced", body.indexOf("await createKernelAccount("), check);
   assert.ok(check < body.indexOf("return {"), "before the account is handed back");
   assert.match(body.slice(check, check + 250), /throw new Error\(/);
 });

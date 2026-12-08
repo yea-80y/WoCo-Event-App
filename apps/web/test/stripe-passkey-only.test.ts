@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { canOrganise } from "../src/lib/auth/organiser-account.js";
 import { nameLockFrom } from "../src/lib/attendee/gate/name-lock.js";
+import { inOrder } from "./order.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const ORGANISER = 'const organiser = $derived(!auth.isConnected || canOrganise(auth.doors));';
@@ -31,9 +32,9 @@ test("both Stripe components refuse any other account, in the markup and on the 
     assert.ok(src.includes("{#if !organiser}"), `${file}: markup`);
   }
   const modal = read("../src/lib/creator/dashboard/StripeConnectModal.svelte");
-  assert.ok(modal.indexOf("{#if !organiser}") < modal.indexOf("{:else if loading}"), "refused before any status shows");
+  inOrder(modal, "{#if !organiser}", "{:else if loading}", "refused before any status shows");
   const panel = read("../src/lib/creator/dashboard/StripeConnect.svelte");
-  assert.ok(panel.indexOf("{#if !organiser}") < panel.indexOf('<div class="stripe-panel"'));
+  inOrder(panel, "{#if !organiser}", '<div class="stripe-panel"');
 });
 
 test("Profile's Wallet tab offers card payments to organisers only", () => {

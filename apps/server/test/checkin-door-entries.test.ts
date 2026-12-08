@@ -34,6 +34,7 @@ import { doorEntrySealContext, doorKeyProofSealContext, openBox, openBoxJson } f
 import { deriveXWingKeypairFromSeed } from "@woco/shared/crypto/xwing";
 import type { DoorEntriesPage, DoorEntryPlaintext, DoorPassChallenge } from "@woco/shared";
 import type { EventKeys } from "../src/lib/keyring/event-keys.js";
+import { inOrder } from "./order.ts";
 
 let store: typeof import("../src/lib/checkin/store.js");
 let entries: typeof import("../src/lib/checkin/door-entries.js");
@@ -535,7 +536,7 @@ test("the challenge route is per-account rate limited before any work: 10 a minu
   assert.match(src, /const doorPassChallenges = new SlidingWindowLimiter\(\[\s*\{ limit: 10, windowMs: 60_000 \},\s*\{ limit: 60, windowMs: 3_600_000 \},\s*\]\);/);
   const route = src.slice(src.indexOf('checkinOrganiser.post("/:id/door-pass/challenge"'), src.indexOf('checkinOrganiser.post("/:id/door-pass", '));
   assert.ok(route.indexOf("doorPassChallenges.allow(parent)") > 0);
-  assert.ok(route.indexOf("doorPassChallenges.allow(parent)") < route.indexOf("createDoorPassChallenge("));
+  inOrder(route, "doorPassChallenges.allow(parent)", "createDoorPassChallenge(");
   assert.match(route, /const parent = c\.get\("parentAddress"\)\.toLowerCase\(\);/);
 });
 

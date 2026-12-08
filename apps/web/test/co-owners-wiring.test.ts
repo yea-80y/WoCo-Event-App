@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const STORE = read("../src/lib/auth/auth-store.svelte.ts");
@@ -31,7 +32,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   // 5b4b-2 PR 3: the answer carries the block the key is listed at (Safe; the Kernel gives none).
   assert.match(approve, /return listedAt !== undefined \? \{ listedAt \} : \{\};/);
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
-  assert.ok(approve.indexOf("const ring = await _ringForChange([], { coOwnerAdded: true });") < approve.indexOf("runApproveDeviceLink("));
+  inOrder(approve, "const ring = await _ringForChange([], { coOwnerAdded: true });", "runApproveDeviceLink(");
   // A key already on the list sends no op, so the ring planned for it never lands: held only when the op went.
   assert.match(approve, /if \(ring && sent\) await _adoptOwnRing\(ring\.chain\)/);
   assert.doesNotMatch(approve, /if \(ring\) await _adoptOwnRing/);
@@ -47,7 +48,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   const safeRevoke = approve.slice(approve.indexOf('ACCOUNT_STACK === "safe"\n        ? async (grantee) => {'), approve.indexOf(": (grantee) => _removePasskeyConfirmed(grantee),"));
   assert.ok(safeRevoke.length > 0, "the Safe revoke branch");
   assert.match(safeRevoke, /if \(!addedHere\) \{\n(\s+\/\/[^\n]*\n)*\s+if \(_parent\?\.toLowerCase\(\) === parent\) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;\n\s+return;\n\s+\}/);
-  assert.ok(safeRevoke.indexOf("if (!addedHere)") < safeRevoke.indexOf("_cleanupUndeliveredLinkSafe("), "checked before any removal");
+  inOrder(safeRevoke, "if (!addedHere)", "_cleanupUndeliveredLinkSafe(", "checked before any removal");
   assert.doesNotMatch(safeRevoke, /\bawait\b/, "nothing awaited: the warning shows first");
   assert.match(safeRevoke, /_linkCleanup = run;/);
   // No new approval while a cleanup runs: the next code is for the same key.
@@ -56,7 +57,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   const cleanup = body(STORE, "async function _cleanupUndeliveredLinkSafe(");
   assert.match(cleanup, /flows\.removeCoOwners\(await _safeCoOwnerHost\(\), \[grantee\]\)/, "keys off with no ring move: no rotation");
   assert.doesNotMatch(cleanup, /_removePasskeyConfirmed|_rotateOnRemoval|removeCoOwnersWithRing/);
-  assert.ok(cleanup.indexOf("refreshUntilSeen(") < cleanup.indexOf("_removeRecordAfterList("), "the record goes once the server read the list without it");
+  inOrder(cleanup, "refreshUntilSeen(", "_removeRecordAfterList(", "the record goes once the server read the list without it");
   assert.match(cleanup, /_removeRecordAfterList\(parent, grantee, \{ grantNonce \}\)/, "bound to the grant this approval wrote");
   // Said to the signed-in person (sign-off change 1): the login sheet's slot is read only at the next sign-in.
   assert.match(cleanup, /if \(_parent\?\.toLowerCase\(\) === parent\) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;/, "a cleanup that did not finish is said, never thrown - to the sign-in it ran for");
@@ -74,7 +75,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.ok(ringAt > 0 && ringAt < add.indexOf("await _addCoOwnerWithRecord("));
   // On the list first; a failed record takes it off again - never full control without a record.
   const both = body(FLOWS, "export async function addCoOwnerWithRecord<T>(");
-  assert.ok(both.indexOf("const added = await addCoOwner(h, key, ring);") < both.indexOf("const result = await record();"));
+  inOrder(both, "const added = await addCoOwner(h, key, ring);", "const result = await record();");
   // Only what this call added is taken back, and a failed undo is never silent.
   assert.match(both, /if \(added\) \{\s*try \{\s*await removeCoOwner\(h, key\);/);
   assert.match(both, /throw new Error\(\s*"The new passkey was added to your account but couldn't be saved/);
@@ -102,7 +103,7 @@ test("the chain decides a passkey's role: on the list = an owner here", () => {
   const login = body(STORE, "async function _loginAddedPasskey(");
   assert.match(login, /const onList = \(await readKernelSignerFor\(parent, seedAddr\)\) === seedAddr\.toLowerCase\(\);/);
   assert.match(login, /if \(verdict === "owner" \|\| onList\) \{/);
-  assert.ok(login.indexOf("const onList") < login.indexOf("await clearSession();"), "read before any commit");
+  inOrder(login, "const onList", "await clearSession();", "read before any commit");
   assert.match(body(STORE, "async function _restoreCachedAuth("), /if \(_deviceRole && _parent\) void _upgradeIfCoOwner\(seedAddr, _parent\);/);
 });
 
@@ -120,7 +121,7 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   assert.match(rc, /decidePinnedBlock\(\{ head: await d\.publicClient\.getBlockNumber\(\), minBlock: rememberedLandingBlock\(kernelAddress\) \}\)/, "MUST-1");
   assert.match(rc, /if \("lagging" in pin\) return "error";/);
   const sc = kernel.slice(kernel.indexOf("export async function setCoOwners("));
-  assert.ok(sc.indexOf("rememberLandingBlock(builtKernel.address, blockNumber)") < sc.indexOf("const after = await readCoOwners("), "floor raised before the read-back");
+  inOrder(sc, "rememberLandingBlock(builtKernel.address, blockNumber)", "const after = await readCoOwners(", "floor raised before the read-back");
   const rm = body(STORE, "async function _removeRecordAfterList(");
   assert.match(rm, /for \(const waitMs of \[0, 1500, 4000\]\)/, "SHOULD-1: retried");
   assert.match(rm, /_writePendingRemovals\(parent, \[\.\.\._readPendingRemovals\(parent\), bind \? \{ \.\.\.signed, bind \} : signed\]\);\s*throw new Error\(RECORD_NOT_YET_REMOVED_MESSAGE\);/);
@@ -147,19 +148,19 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   // 5b4b: the after steps get the flip's block too (rule 14).
   const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: p.going,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
   const after = rot.indexOf("const out = await s.after[step](keys, ctx);");
-  assert.ok(ctx > 0 && after > ctx && rot.indexOf("await s.flip(pending.going") < after, "#186: off the list in the flip, records after");
+  ascending("#186: off the list in the flip, records after", rot.indexOf("await s.flip(pending.going"), ctx, after);
   assert.match(STORE, /_scheduleEnvelopeReprobe\(cachedKernel, account\.address, account\.keys\);\s*_verifyCoOwnerInBackground\(cachedKernel, account\.address\);/, "SHOULD-3");
   assert.match(body(STORE, "async function _offListConfirmed("), /setTimeout\(r, 10_000\)/, "confirmed twice, never on one lagging read");
   assert.match(body(STORE, "async function _forgetThisPasskey("), /clearCachedKernelAddress\("passkey", self\);/);
   assert.match(STORE, /if \(_kind === "passkey" && _kernel\?\.sudo\.kind === "ecdsa"\) _kernel\.rootChecked = false;\s*await _ensureKernelForKind\(opts\);/, "SHOULD-2");
   const login = body(STORE, "async function _loginAddedPasskey(");
-  assert.ok(login.indexOf('if (verdict === "removed")') < login.indexOf("const onList"), "NIT-6: no chain read before a removal");
+  inOrder(login, 'if (verdict === "removed")', "const onList", "NIT-6: no chain read before a removal");
 });
 
 test("removing your own passkey: its record first (while the session verifies), then the list, then forget - always", () => {
   const b = body(STORE, "async function _removePasskeyConfirmed(");
   const self = b.slice(b.indexOf("} else if (target === self) {"), b.indexOf("} else {", b.indexOf("} else if (target === self) {")));
-  assert.ok(self.indexOf("await revokeDeviceGrant(signed.revoke, signed.revokeSig);") < self.indexOf("await _removeCoOwner(self);"), "record before list");
+  inOrder(self, "await revokeDeviceGrant(signed.revoke, signed.revokeSig);", "await _removeCoOwner(self);", "record before list");
   assert.match(self, /if \(!res\.ok && res\.code !== "not-found"\) throw/, "the first passkey has no record");
   assert.match(self, /\} finally \{\s*await _forgetThisPasskey\(self\);\s*\}/, "forgotten here whatever the list change did");
   // Other devices: off the list first.

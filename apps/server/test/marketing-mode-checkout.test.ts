@@ -40,6 +40,7 @@ import {
   type OrderField,
   type VersionedFeedRead,
 } from "@woco/shared";
+import { ascending } from "./order.ts";
 
 process.chdir(mkdtempSync(join(tmpdir(), "woco-marketing-mode-")));
 process.env.BEE_URL = "http://127.0.0.1:1";
@@ -320,7 +321,7 @@ test("the mode check sits after the notice gate and before the hold and the sess
   const src = readFileSync(new URL("../src/routes/stripe.ts", import.meta.url), "utf-8");
   const at = src.indexOf("MARKETING_MODE_CHANGED },");
   assert.ok(at > 0);
-  assert.ok(src.indexOf("noticeRefusal(noticeVerdictOf(notice))") < at);
+  ascending("after the notice gate", src.indexOf("noticeRefusal(noticeVerdictOf(notice))"), at);
   assert.ok(at < src.indexOf("commitHold(preparedRef"));
   assert.ok(at < src.indexOf("checkout.sessions.create("));
   // The wording check right after it, rebuilt from the event's questions, and its hash carried.

@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending, inOrder } from "./order.ts";
 
 const STORE = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
 // The flows load lazily from account-keys.ts, working on the store's state through its host.
@@ -99,18 +100,19 @@ test("a device behind catches up only with the passkey, and enrols itself only o
   // and the removal then reads the chain it left (Fable sign-off, PR #881).
   const rot = kbody("export async function rotateOnRemovalFor");
   const wait = rot.indexOf("if (enrolling) await enrolling.catch(() => {});");
-  assert.ok(wait > rot.indexOf("await h.requireCurrentKeys(") && wait < rot.indexOf("const u = h.unlocked();"));
+  ascending("the enrolment waited for after the confirm, before the account is read", rot.indexOf("await h.requireCurrentKeys("), wait, rot.indexOf("const u = h.unlocked();"));
   // An enrolment never names its ring on another account's Kernel.
   const en = kbody("async function enrolSelf(");
   const guard = en.indexOf("if (!kernel || !parent || gen !== h.lockGen() || h.unlocked()?.parent !== parent) return;");
-  assert.ok(en.indexOf("const gen = h.lockGen();") >= 0 && guard > en.indexOf("await h.ensureKernel();") && guard < en.indexOf("setKeyRingAlone("));
+  assert.ok(en.indexOf("const gen = h.lockGen();") >= 0);
+  ascending("the account checked again after the Kernel, before the ring is named", en.indexOf("await h.ensureKernel();"), guard, en.indexOf("setKeyRingAlone("));
 });
 
 test("a cached signer signs only for the ring it was committed under", () => {
   const b = body("async function _contentKeysIfPresent");
   assert.match(b, /if \(anchor === "error" \|\| \(anchor !== null && anchor !== cached\.ringRef\)\) return null;/);
   // ... and the manifest key it holds goes out only past that same check.
-  assert.ok(b.indexOf("anchor !== cached.ringRef") < b.indexOf("return { signer: cached.signer, manifestKey: cached.manifestKey };"));
+  inOrder(b, "anchor !== cached.ringRef", "return { signer: cached.signer, manifestKey: cached.manifestKey };");
 });
 
 test("a seed restored without the chain's window copy - while a locked chain exists - is relocked", () => {
@@ -158,7 +160,7 @@ test("a linked device stores the handed-over secrets BEFORE it signs in, then ad
   const link = body("async function linkThisDevice");
   const store = link.indexOf("await storeLockedChain(");
   assert.ok(store > 0 && store < link.indexOf("await _loginAddedPasskey("), "chain before the sign-in's unlock");
-  assert.ok(link.indexOf("void _enrolSelfInKeyRing();") > link.indexOf("await _loginAddedPasskey("));
+  inOrder(link, "await _loginAddedPasskey(", "void _enrolSelfInKeyRing();");
 });
 
 

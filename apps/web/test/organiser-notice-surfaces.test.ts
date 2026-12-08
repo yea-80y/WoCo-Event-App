@@ -28,6 +28,7 @@ import {
   WOCO_POLICY_URL,
   type PublicNoticeData,
 } from "../src/lib/legal/organiser-notice.js";
+import { inOrder } from "./order.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
 const read = (p: string) => readFileSync(SRC + p, "utf-8");
@@ -100,11 +101,11 @@ test("the public renderer refuses an unconfirmed document as a backstop", () => 
 test("a paid event publish and a site deploy ask for the notice first", () => {
   const publish = code(read("lib/creator/events/PublishButton.svelte"));
   assert.match(publish, /if \(!\(await noticeLetsPublish\(\)\)\) return;/);
-  assert.ok(publish.indexOf("noticeLetsPublish()") < publish.indexOf("createEventStreaming("), "before anything is written");
+  inOrder(publish, "noticeLetsPublish()", "createEventStreaming(", "before anything is written");
   assert.match(publish, /if \(!hasPaidSeries \|\| publishBeforeNotice\) return true;/);
   const site = code(read("lib/creator/builder/MultiSiteBuilder.svelte"));
   assert.match(site, /if \(!\(await noticeLetsPublish\(\)\)\) return;/);
-  assert.ok(site.indexOf("await noticeLetsPublish()") < site.indexOf("publishSite("));
+  inOrder(site, "await noticeLetsPublish()", "publishSite(");
   assert.match(site, /siteEvents\.length === 0/);
 });
 
@@ -304,7 +305,7 @@ test("a refusal that means 'not on sale at all' closes the main app's form", asy
   assert.match(hook, /if \(isSaleClosedCode\(res\.code\)\) closed = res\.error;/);
   const claim = code(read("lib/attendee/events/ClaimButton.svelte"));
   assert.match(claim, /if \(reservationHook\.closed\) \{\s*showOrderForm = false;\s*intentToCheckout = false;/);
-  assert.ok(claim.indexOf("{:else if reservationHook.closed}") < claim.indexOf("{:else if showOrderForm}"));
+  inOrder(claim, "{:else if reservationHook.closed}", "{:else if showOrderForm}");
 });
 
 test("a site page never claims what is on sale - its events sell under their own organisers' keys", () => {

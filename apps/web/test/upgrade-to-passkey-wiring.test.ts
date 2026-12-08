@@ -19,6 +19,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const STORE = read("../src/lib/auth/auth-store.svelte.ts");
@@ -116,7 +117,7 @@ test("finalize wipes the old seed and tombstones the email key (PQ2); the email 
   assert.match(b, /writeOrphanTombstone\("web3auth", emailKey, \{ kernel: parent, owner: passkey \}\)/);
   assert.match(b, /_setPendingPasskeyRecord\(\{ credentialId, parent \}\)/);
   const end = b.slice(b.indexOf("endEmailSession: async"));
-  assert.ok(end.indexOf("logoutWeb3Auth()") < end.indexOf("await _restoreAuthAfterRotation();"));
+  inOrder(end, "logoutWeb3Auth()", "await _restoreAuthAfterRotation();");
 });
 
 test("a resume costs one storage read unless this device holds a marker", () => {
@@ -139,7 +140,7 @@ test("the store never imports the flow: the main app registers it, so site bundl
   assert.doesNotMatch(STORE, /(?:await\s+|[[(,]\s*)import\("\.\/upgrade-to-passkey(-live)?\.js"\)/, "no dynamic import either");
   assert.doesNotMatch(STORE, /^import [^;]*"\.\/upgrade-to-passkey(-live)?\.js"/m);
   const main = read("../src/main.ts");
-  assert.ok(main.indexOf("auth.registerUpgradeFlow(") < main.indexOf("mount(App"), "registered before the app boots");
+  inOrder(main, "auth.registerUpgradeFlow(", "mount(App", "registered before the app boots");
   for (const entry of ["../src/multi-site-main.ts", "../src/site-main.ts"]) {
     assert.doesNotMatch(read(entry), /registerUpgradeFlow|upgrade-to-passkey/, entry);
   }

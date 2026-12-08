@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { inOrder } from "./order.ts";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
 const read = (p: string) => readFileSync(SRC + p, "utf-8");
@@ -84,7 +85,7 @@ test("a background run never prompts: open keys as held, seal only on a confirme
   // The list is sealed only once the doors' answer is read (5b4b-3): "checking" lets the run start, never seal.
   const run = fn(RUNTIME, "async function runFor");
   assert.match(run, /const doors = await auth\.confirmDoors\(\)\.catch\(\(\) => false\);\s*if \(live && doors\) run = liveDeps\(parent, manual, live\);/);
-  assert.ok(run.indexOf("auth.confirmDoors()") < run.indexOf("runAudienceSync("), "read before the sync runs");
+  inOrder(run, "auth.confirmDoors()", "runAudienceSync(", "read before the sync runs");
 });
 
 test("only a Check now tap may ask the organiser to confirm it's them (Fable sign-off 2026-10-14)", () => {

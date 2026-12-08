@@ -34,6 +34,7 @@ import {
   type HoldingRequestView,
 } from "../src/lib/stripe/fulfilment.js";
 import type { KeepHoldingInput } from "../src/lib/holding/keep.js";
+import { inOrder } from "./order.ts";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -637,7 +638,7 @@ function assertInvariant(
     assert.equal(f.autoRefunds[0].sessionId, s.id);
     const asked = f.refunds[0]?.params.amount ?? f.pendingRefunds[0]?.amount ?? (s.amount_total ?? 0);
     assert.equal(f.autoRefunds[0].amount, asked, "recorded amount = the amount refunded");
-    assert.ok(f.calls.indexOf("recordAutoRefund") < f.calls.indexOf("createRefund"), "recorded BEFORE the refund call");
+    inOrder(f.calls, "recordAutoRefund", "createRefund", "recorded BEFORE the refund call");
   } else {
     assert.equal(f.autoRefunds.length, 0, "no refund, no auto-refund record");
   }
@@ -750,8 +751,8 @@ describe("happy path", () => {
     assert.ok(idx("consumeReservation") < idx("createRefund"), "hold released BEFORE refund");
     // And on the happy path, the refund step is skipped and email comes after the mint.
     const { f: g } = await run();
-    assert.ok(g.calls.indexOf("batchClaimForOnChain") < g.calls.indexOf("sendTicketEmail"));
-    assert.ok(g.calls.indexOf("consumeReservation") < g.calls.indexOf("sendTicketEmail"));
+    inOrder(g.calls, "batchClaimForOnChain", "sendTicketEmail");
+    inOrder(g.calls, "consumeReservation", "sendTicketEmail");
     assert.equal(g.calls.includes("createRefund"), false);
   });
 
@@ -1434,7 +1435,7 @@ test("door entries: one per issued ticket, after the email, with the email and t
   assert.equal(f.doorEntries[0]!.eventId, EVENT_ID);
   assert.deepEqual(f.doorEntries[0]!.tickets, [{ seriesId: SERIES_ID, edition: 1 }, { seriesId: SERIES_ID, edition: 2 }]);
   assert.deepEqual(f.doorEntries[0]!.who, { email: "buyer@example.com", buyerName: "Ada Lovelace" });
-  assert.ok(f.calls.indexOf("sendTicketEmail") < f.calls.indexOf("sealDoorEntries"), "never before the email");
+  inOrder(f.calls, "sendTicketEmail", "sealDoorEntries", "never before the email");
 });
 
 test("door entries: nothing when no ticket was issued", async () => {
@@ -1469,7 +1470,7 @@ test("held tickets: every issued ticket, to the organiser's key on record, BEFOR
   assert.equal(h.orderKeyRef, ORDER_KEY_REF, "the authoritative key, never the feed's");
   assert.deepEqual(h.tickets.map((t) => t.edition), [1, 2]);
   assert.deepEqual(h.tickets.map((t) => t.qrContent), f.emails[0]!.tickets.map((t) => t.qrContent), "exactly what was emailed");
-  assert.ok(f.calls.indexOf("holdTicketCopy") < f.calls.indexOf("sendTicketEmail"), "a send that throws still leaves a copy");
+  inOrder(f.calls, "holdTicketCopy", "sendTicketEmail", "a send that throws still leaves a copy");
 });
 
 test("held tickets: a feed naming another key changes nothing - the copy follows the record", async () => {
@@ -1542,7 +1543,7 @@ describe("allocated seating (docs/SEATING.md S4)", () => {
     const { f, outcome } = await run({}, { seated: {} });
     assert.equal(outcome.issued, 2);
     assert.deepEqual(outcome.refund, { kind: "not-needed" });
-    assert.ok(f.calls.indexOf("claimSeatedHold") < f.calls.indexOf("eventKeys"), "claimed before the first await");
+    inOrder(f.calls, "claimSeatedHold", "eventKeys", "claimed before the first await");
     assert.deepEqual(f.seatMints, [[10, 11]]);
     assert.equal(f.calls.includes("batchClaimForOnChain"), false, "never the general-admission mint");
     assert.deepEqual(f.saleSlots[0].seats, [10, 11]);

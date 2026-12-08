@@ -37,6 +37,7 @@ import {
   type PendingRotation,
   type RotationSteps,
 } from "../src/lib/keyring/rotate.ts";
+import { inOrder } from "./order.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
 function passkey(n: number) {
@@ -216,7 +217,7 @@ test("removal: copy under the new signer, store the ring for the rest, ONE flip,
   ]);
   // Then the finish's three lanes at once - the list before receipts - and the pending removal cleared.
   assert.deepEqual(calls.slice(locked, -1).sort(), ["after:list", "after:pages", "after:receipts", "after:sites", "after:social"]);
-  assert.ok(calls.indexOf("after:list") < calls.indexOf("after:receipts"));
+  inOrder(calls, "after:list", "after:receipts");
   assert.equal(calls.at(-1), "clear");
   // The organiser catch-up runs right after the device record goes, before the slow redeploys.
   assert.deepEqual(AFTER_STEPS.slice(0, 3), ["server", "records", "organiser"]);

@@ -47,6 +47,7 @@ import {
   sealLinkSecret,
   type PairingTransport,
 } from "../src/lib/auth/pairing-channel.ts";
+import { inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
@@ -225,7 +226,7 @@ test("link (5b4b-2 PR 3a): the block the main's add was listed at rides sealed i
 test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored check only, never the Kernel's sign-in", () => {
   const link = body(STORE, "async function linkThisDevice(");
   assert.match(link, /if \(ACCOUNT_STACK === "safe"\) \{\n\s+return runLinkThisDevice\(opts, \{ apiBase, signIn: _linkSignInSafe, settle: _settleLinkedPasskeySafe \}\);\n\s+\}/);
-  assert.ok(link.indexOf('if (ACCOUNT_STACK === "safe")') < link.indexOf("_loginAddedPasskey("), "before the Kernel's sign-in");
+  inOrder(link, 'if (ACCOUNT_STACK === "safe")', "_loginAddedPasskey(", "before the Kernel's sign-in");
   const safe = body(STORE, "async function _linkSignInSafe(");
   // Rule 2: no block = an answer that cannot be checked; refused before any read or write.
   const refuse = safe.indexOf("if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);");
@@ -233,7 +234,7 @@ test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored 
   // Rule 5: the secrets are checked against the listing read's own ring first, then no earlier than it.
   assert.match(safe, /if \(first\) \{\n\s+first = false;\n\s+return state\.ring;\n\s+\}\n\s+return m\.readSafeRingAnchor\(reader, parent, state\.block\);/);
   assert.match(safe, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
-  assert.ok(safe.indexOf("m.runSafeLinkSignIn(") < safe.indexOf('await _commitSafePasskey(account, commit, "signin");'));
+  inOrder(safe, "m.runSafeLinkSignIn(", 'await _commitSafePasskey(account, commit, "signin");');
   assert.doesNotMatch(safe, /_loginAddedPasskey|_checkLinkAnswer\(|secret\.chain|raiseFloor/, "nothing of the Kernel's; the answer's chain is never kept; listedAt never floors");
   // Q3 (sign-off change 4): a failed sign-in keeps the pairing passkey; a committed one drops it BEFORE any record can
   // be written - which is why the Safe sign-in needs no record check.
@@ -576,7 +577,7 @@ test("store: a passkey sheet every time on the main; the new device never links 
   assert.match(fresh, /\} else \{\s*const material = await restorePasskeyAccount\(\{ retryDiscoverable: false \}\)\.catch\(\(e\) => \{\s*throw asCeremonyCancel\(e\);\s*\}\);\s*if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\)/);
   assert.doesNotMatch(fresh, /ensureOrganiserUnlock/);
   const approve = body(STORE, "async function approveDeviceLink(");
-  assert.ok(approve.indexOf("await _freshMainPasskey();") < approve.indexOf("runApproveDeviceLink"));
+  inOrder(approve, "await _freshMainPasskey();", "runApproveDeviceLink");
   assert.match(body(STORE, "async function linkThisDevice("), /if \(isConnected\) throw new Error/);
 });
 

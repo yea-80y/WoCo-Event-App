@@ -17,6 +17,7 @@ import { HolderKeyLockedError, HolderSigningDeclinedError } from "../src/lib/aut
 import { ApiError } from "../src/lib/api/errors.ts";
 import { assertOwnFeedManifest, FeedManifestMismatchError } from "../src/lib/swarm/feed-manifest-address.ts";
 import { ATTEMPTS, SPACING_MS, autoPointName, type AutoPointDeps } from "../src/lib/sub-ens/auto-pointer.ts";
+import { inOrder } from "./order.ts";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
@@ -170,7 +171,7 @@ test("the Deploy tap asks for the key before anything else awaits, so its sheet 
   assert.ok(confirm > 0);
   assert.doesNotMatch(deploy.slice(0, confirm), /await /, "nothing may await before the tap's passkey sheet");
   // The work it signs for runs after step 3 appears, never before.
-  assert.ok(deploy.indexOf("step = 3;") < deploy.indexOf("void runSubEnsTask();"));
+  inOrder(deploy, "step = 3;", "void runSubEnsTask();");
   const unlock = body(STORE, "async function ensureOrganiserUnlock(");
   assert.match(unlock, /if \(opts\.holderKey && !_deviceRole\) \{\s*if \(holderKeyReady\(/);
   assert.match(unlock, /await _freshMainPasskey\(\);/, "the fresh confirm, which re-stamps the window");

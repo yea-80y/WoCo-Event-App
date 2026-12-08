@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { holdingPublicValues, holdingPickupId } from "@woco/shared/holding/derive";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
+import { inOrder } from "./order.ts";
 
 // --- minimal in-memory IndexedDB, as identity-seed.test.ts ----------------------
 function installFakeIndexedDB() {
@@ -226,7 +227,7 @@ test("the doors are read before anything else, fresh, from the store", () => {
   const src = readFileSync(new URL("../src/lib/holding/order-seal-key.ts", import.meta.url), "utf8");
   const fn = src.slice(src.indexOf("export async function orderSealKeyFor"));
   assert.match(fn, /if \(!\(await d\.doorsSealed\(\)\) \|\| !same\(\)\) return null;/);
-  assert.ok(fn.indexOf("d.doorsSealed()") < fn.indexOf("d.unlocked()"), "before the unlock is looked at");
+  inOrder(fn, "d.doorsSealed()", "d.unlocked()", "before the unlock is looked at");
   assert.doesNotMatch(fn, /"passkey"/, "no kind test");
 });
 
@@ -357,8 +358,8 @@ test("checkout sends a request only for a signed-in buyer with receipts on, made
   const live = LIVE.slice(LIVE.indexOf("export async function liveCheckoutHolding("));
   assert.match(live, /\} catch \(e\) \{\s*console\.warn\("\[receipts\] this sale goes on without a receipt:", e\);\s*return null;\s*\}/);
   const pay = CLAIM.slice(CLAIM.indexOf("async function handleStripeCheckout()"));
-  assert.ok(pay.indexOf("const holdingPrep") < pay.indexOf("sealBoxJson("), "started before the order is sealed");
-  assert.ok(pay.indexOf("const holding = await holdingPrep;") < pay.indexOf("await createCheckoutSession({"));
+  inOrder(pay, "const holdingPrep", "sealBoxJson(", "started before the order is sealed");
+  inOrder(pay, "const holding = await holdingPrep;", "await createCheckoutSession({");
   assert.match(pay, /\.\.\.\(holding \? \{ holding \} : \{\}\),/);
   assert.match(src("../src/lib/api/stripe.ts"), /\.\.\.\(params\.holding && params\.linkAccount \? \{ holding: params\.holding \} : \{\}\),/);
   // The live wiring: the flag, a session already here, the account re-checked, the upgrade pause.

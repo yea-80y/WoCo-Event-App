@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ascending } from "./order.ts";
 
 const BEE = "http://bee.test";
 const ETH = "http://etherna.test";
@@ -729,7 +730,7 @@ test("the file sender lists what Etherna answered, and only for Etherna", () => 
   const fn = src.slice(src.indexOf("export async function postPlainBytes("));
   const body = fn.slice(0, fn.indexOf("\n}\n"));
   const noted = body.indexOf('if (toEtherna) noteStored({ kind: "bytes"');
-  assert.ok(noted > body.indexOf("answered without a reference"), "noted only once the store answered a reference");
+  ascending("noted only once the store answered a reference", body.indexOf("answered without a reference"), noted);
   assert.ok(noted < body.indexOf("return root;"), "noted before the root is handed back");
 });
 

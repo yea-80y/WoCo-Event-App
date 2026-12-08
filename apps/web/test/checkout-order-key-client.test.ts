@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { inOrder } from "./order.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const CLAIM = read("../src/lib/attendee/events/ClaimButton.svelte");
@@ -25,7 +26,7 @@ test("a stale-key refusal re-seals once, to the key the server names", () => {
   const retry = CLAIM.slice(CLAIM.indexOf("if (err instanceof OrderKeyStaleError"));
   assert.match(retry, /err\.current && err\.current !== orderKeyFor && !staleRetried/);
   assert.match(retry, /const key = await loadOrderKey\(err\.current\);/, "verified against its ref");
-  assert.ok(retry.indexOf("staleRetried = true;") < retry.indexOf("await handleStripeCheckout();"));
+  inOrder(retry, "staleRetried = true;", "await handleStripeCheckout();");
   assert.match(STRIPE, /if \(data\.code !== "ORDER_KEY_STALE"\) return null;/);
   assert.match(STRIPE, /\/\^\[0-9a-f\]\{64\}\$\/\.test\(data\.encryptionKeyRef\)/);
   assert.match(STRIPE, /\.\.\.\(params\.encryptedOrder && params\.encryptionKeyRef \? \{ encryptionKeyRef: params\.encryptionKeyRef \} : \{\}\),/);
