@@ -16,6 +16,7 @@
 import { authPost } from "../api/client.js";
 import type { RequestSigningOptions } from "../auth/request-session.js";
 import { signSoc, type SignedSocBody } from "./soc-sign.js";
+import { assertWritable } from "./write-hold.js";
 
 export interface SocWriteResult {
   /** Lowercased owner address (no 0x). */
@@ -40,20 +41,27 @@ export async function signAndUploadSoc(args: {
   identifier: Uint8Array;
   payload: Uint8Array;
   gatewayUrl?: string;
+  /** Wait out the relay's write budget instead of failing (`relay-pacing.ts`). */
+  paceWhenBusy?: boolean;
 }): Promise<SocWriteResult> {
-  const { gatewayUrl, ...chunk } = args;
-  return postSignedSoc({ ...signSoc(chunk), ...(gatewayUrl ? { gatewayUrl } : {}) });
+  const { gatewayUrl, paceWhenBusy, ...chunk } = args;
+  const body = { ...signSoc(chunk), ...(gatewayUrl ? { gatewayUrl } : {}) };
+  if (!paceWhenBusy) return postSignedSoc(body);
+  const { pacedSend } = await import("./relay-pacing.js");
+  return pacedSend(() => postSignedSoc(body), (ms) => new Promise((r) => setTimeout(r, ms)));
 }
 
 /**
  * Have the server stamp + upload a SOC already signed (`signSoc`, soc-sign.ts).
  * `opts.establish: false` for a save nobody pressed a button for: no usable session here
- * means it fails, never a new sign-in.
+ * means it fails, never a new sign-in. Refused while a removal holds its owner's writes
+ * (`write-hold.ts`).
  */
 export async function postSignedSoc(
   body: SignedSocBody & { gatewayUrl?: string },
   opts: RequestSigningOptions = {},
 ): Promise<SocWriteResult> {
+  assertWritable(body.owner);
   const res = await authPost<SocWriteResult>("/api/swarm/soc", body, undefined, opts);
   if (!res.ok || !res.data) throw new Error(res.error || "SOC upload failed");
   return res.data;

@@ -217,7 +217,11 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
   assert.match(rot, /confirmFlip: \(f\) => sk\.safeFlipHeld\(sk\.safeFlipHoldIo\(host, fetchKeyRing\), f\),/);
   // A wait that ran out is not "didn't finish": the box says it is still being confirmed, nothing more.
   const run = fn("export async function rotateOnRemovalFor(");
-  assert.match(run, /if \(!\(e instanceof RotationRefusedError\)\) await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);/);
+  // Refused = nothing began; stopped (the account changed here) = nothing said to the account now signed in.
+  assert.match(
+    run,
+    /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);\s*\}/,
+  );
   assert.match(fn("async function notePendingRemoval("), /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming \}\);/);
 });
 

@@ -40,7 +40,6 @@ export async function publishSite(
   gatewayUrl: string,
   retry: StorageBusyRetryOptions = {},
 ) {
-  const gw = { gatewayUrl };
   if (feedSigner) {
     await writeContentFeed({
       signerPrivKey: feedSigner.privKey,
@@ -48,12 +47,27 @@ export async function publishSite(
       data: { ...site, updatedAt: Date.now() },
       route: feedRouteFor(gatewayUrl),
     });
-    return retryOnceIfStorageBusy(
-      () => authPost<{ siteId: string }>("/api/sites", { site, events, siteFeedSigner: feedSigner.address, ...gw }),
-      retry,
-    );
+    return publishSitePointer(site, events, feedSigner.address, gatewayUrl, retry);
   }
-  return retryOnceIfStorageBusy(() => authPost<{ siteId: string }>("/api/sites", { site, events, ...gw }), retry);
+  return retryOnceIfStorageBusy(() => authPost<{ siteId: string }>("/api/sites", { site, events, gatewayUrl }), retry);
+}
+
+/**
+ * The server half of {@link publishSite} for a site whose settings are ALREADY under `feedSigner` - a passkey
+ * removal copied them before its flip (#186): the pointer naming that signer, the events index and the directory
+ * entry, with no second write of the settings.
+ */
+export async function publishSitePointer(
+  site: Site,
+  events: SiteEventEntry[],
+  feedSigner: string,
+  gatewayUrl: string,
+  retry: StorageBusyRetryOptions = {},
+) {
+  return retryOnceIfStorageBusy(
+    () => authPost<{ siteId: string }>("/api/sites", { site, events, siteFeedSigner: feedSigner, gatewayUrl }),
+    retry,
+  );
 }
 
 export async function uploadSiteImage(imageBase64: string, gatewayUrl?: string) {
@@ -98,12 +112,15 @@ export interface DeploySiteResult {
  */
 export async function deploySite(
   siteId: string,
-  /** `site` and `parentAddress` are required: every website is built here (null = not signed in). */
-  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; parentAddress: string | null },
+  /**
+   * `site` and `parentAddress` are required: every website is built here (null = not signed in). `paced`: the feed
+   * update waits out the relay's write budget (a removal's finish, which moves several at once).
+   */
+  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; parentAddress: string | null; paced?: boolean },
   feedSigner?: ContentFeedSigner | null,
   retry: StorageBusyRetryOptions = {},
 ): Promise<ApiResponse<DeploySiteResult>> {
-  const { parentAddress, site, ...request } = opts;
+  const { parentAddress, site, paced, ...request } = opts;
   if (!parentAddress) return { ok: false, error: "Sign in to publish your website." };
   const clientFeed = feedSigner ? { clientFeed: true } : {};
   const send = (body: Record<string, unknown>) =>
@@ -146,6 +163,7 @@ export async function deploySite(
       // Stamp on the same batch the deploy used (Etherna user batch when the
       // Etherna gateway was picked) — the feed must live where its content does.
       gatewayUrl: opts.gatewayUrl,
+      ...(paced ? { paceWhenBusy: true } : {}),
     });
   }
   return res;
@@ -188,7 +206,8 @@ export interface DeployEventPageResult {
  */
 export async function deployEventPage(
   eventId: string,
-  opts: { apiUrl: string; gatewayUrl: string; subEnsLabel?: string },
+  /** `paced`: as {@link deploySite}'s. */
+  opts: { apiUrl: string; gatewayUrl: string; subEnsLabel?: string; paced?: boolean },
   feedSigner?: ContentFeedSigner | null,
   retry: StorageBusyRetryOptions = {},
 ): Promise<ApiResponse<DeployEventPageResult> & { feedSigned: boolean }> {
@@ -246,6 +265,7 @@ export async function deployEventPage(
     identifier: beeFeedUpdateIdentifier(eventPageFeedTopic(eventId), pageFeed.nextIndex),
     payload,
     gatewayUrl: opts.gatewayUrl,
+    ...(opts.paced ? { paceWhenBusy: true } : {}),
   });
   return { ...res, feedSigned: true };
 }

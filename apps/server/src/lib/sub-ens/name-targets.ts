@@ -143,6 +143,16 @@ export function lookupNameTarget(feedManifestHash: string): string | null {
   return targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase())?.latestRef ?? null;
 }
 
+/**
+ * Whether this server's latest deploy behind `feedManifestHash` was made by `owner` (the verified parent). The name
+ * relay's wider budget for an account's own feeds keys on it (`routes/sub-ens.ts`). Zero I/O after load.
+ */
+export function nameTargetOwnedBy(feedManifestHash: string, owner: string): boolean {
+  ensureLoaded();
+  if (fileUnreadable) return false;
+  return targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase())?.owner === owner.toLowerCase();
+}
+
 /** `/api/health` section. Counts only: this endpoint is public. */
 export function nameTargetsHealth(): {
   ok: boolean;

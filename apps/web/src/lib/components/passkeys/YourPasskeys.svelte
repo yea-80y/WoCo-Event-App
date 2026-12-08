@@ -6,6 +6,7 @@
   import FinishLinkNotice from "./FinishLinkNotice.svelte";
   import type { PasskeyProviderId } from "@woco/shared";
   import RemovalSteps from "./RemovalSteps.svelte";
+  import { CONFIRMING_ON_BASE_MESSAGE } from "../../keyring/removal-steps.js";
 
   /**
    * "Your passkeys" (#746, every passkey a co-owner): the passkeys on the account,
@@ -53,6 +54,8 @@
   let estimate = $state<string | null>(null);
 
   const isPasskey = $derived(auth.kind === "passkey");
+  // Under Safe, while Base's safe head is awaited, the page may be left (Fable 12-07 design).
+  const runningHint = $derived(auth.removalProgress?.step === "confirming" ? CONFIRMING_ON_BASE_MESSAGE : "Keep this page open.");
   const linkedOnly = $derived(!auth.isAccountOwner);
   const busy = $derived((linking && linkWorking) || (adding !== "closed" && adding !== "explain" && adding !== "done") || removing !== null);
   // The backup and add-a-device sections: no flow open, never on a device linked the old way.
@@ -219,7 +222,7 @@
     <div class="panel" role="status" aria-live="polite">
       <p class="panel-title">Securing your account</p>
       <RemovalSteps />
-      <p class="hint">Keep this page open.</p>
+      <p class="hint">{runningHint}</p>
     </div>
   {/if}
 
@@ -300,13 +303,13 @@
                   <div role="status" aria-live="polite" class="running">
                     <p class="confirm-title">Removing this passkey</p>
                     <RemovalSteps />
-                    <p class="hint">Keep this page open.</p>
+                    <p class="hint">{runningHint}</p>
                   </div>
                 {:else}
                   <p class="confirm-title">Remove this passkey?</p>
                   <p>
                     It stops working right away. To keep your future orders safe, WoCo gives your account new keys and moves
-                    your events, websites and profile over to them. {estimate ?? "This can take a few minutes - keep this page open."}
+                    your events, websites and profile over to them. {estimate ?? "This can take a minute or two - keep this page open."}
                   </p>
                   <p class="hint">Anything that passkey already downloaded stays on it.</p>
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}

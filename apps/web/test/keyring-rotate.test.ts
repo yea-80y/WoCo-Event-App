@@ -14,6 +14,7 @@ import { memberOf } from "../src/lib/keyring/members.ts";
 import {
   rotateOnRemoval,
   AFTER_STEPS,
+  FINISH_STEPS,
   FLIP_UNCONFIRMED_MESSAGE,
   FlipUnconfirmedError,
   KEYS_NOT_THE_RINGS_MESSAGE,
@@ -23,6 +24,16 @@ import {
   relistedMessage,
   againAfterResume,
   RotationRefusedError,
+  RemovalStoppedError,
+  COPY_POOL,
+  SITE_POOL,
+  runPool,
+  type AfterContext,
+  type CopyFound,
+  type AfterStep,
+  type FinishProgress,
+  type NamedEvent,
+  type NewKeys,
   type PendingRotation,
   type RotationSteps,
 } from "../src/lib/keyring/rotate.ts";
@@ -54,10 +65,24 @@ async function ring0(): Promise<KeyRing> {
   });
 }
 
-function harness(over: Partial<RotationSteps> = {}) {
+/** An after step as these tests write them: websites and pages included (moved one item each by default). */
+type AfterFn = (k: NewKeys, ctx: AfterContext) => Promise<void>;
+type HarnessOver = Omit<Partial<RotationSteps>, "after"> & { after?: Partial<Record<AfterStep, AfterFn>> };
+
+/** The default copy: an event (named, so its page moves), a website, the profile - one unit each. */
+const SITE_ID = "s2-site";
+const PAGE: NamedEvent = { eventId: "ev-named", label: "party" };
+
+function harness(over: HarnessOver = {}) {
   const calls: string[] = [];
   let pending: PendingRotation | null = null;
   let anchor: string | null = RING0;
+  const copied: { fresh: boolean }[] = [];
+  const defaultAfter = Object.fromEntries(
+    AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { going: string[] }) => void calls.push(st === "records" ? `after:records:${ctx.going.join(",")}` : `after:${st}`)]),
+  ) as Record<AfterStep, AfterFn>;
+  const after = { ...defaultAfter, ...(over.after ?? {}) } as Record<AfterStep, AfterFn>;
+  const { after: _a, ...rest } = over;
   const steps: RotationSteps = {
     parent: PARENT,
     self: A.address,
@@ -84,12 +109,20 @@ function harness(over: Partial<RotationSteps> = {}) {
       pending = null;
       calls.push("clear");
     },
-    copyEvents: async (_k, progress) => {
-      progress(1, 1);
-      calls.push("events");
+    copyUnits: async (_k, { fresh }) => {
+      copied.push({ fresh });
+      return [
+        { label: "event", run: async () => { calls.push("events"); return { event: true as const, page: PAGE }; } },
+        { label: "website", run: async () => { calls.push("sites"); return { site: SITE_ID }; } },
+        { label: "profile", run: async () => void calls.push("profile") },
+      ];
     },
-    copySiteConfigs: async () => void calls.push("sites"),
-    copyProfile: async () => void calls.push("profile"),
+    holdWrites: () => {
+      calls.push("hold");
+      return () => void calls.push("release");
+    },
+    bindWrites: () => () => {},
+    alive: () => true,
     storeRing: async (args) => {
       calls.push(`store:gen${args.gen}:${args.members.map((m) => m.statement.coOwner).sort().join(",")}`);
       return "b1".repeat(32);
@@ -104,19 +137,67 @@ function harness(over: Partial<RotationSteps> = {}) {
       return { confirmed: true };
     },
     adopt: async (chain) => void calls.push(`adopt:gen${chain.gen}:${chain.secrets.at(-1)}`),
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { going: string[] }) => void calls.push(st === "records" ? `after:records:${ctx.going.join(",")}` : `after:${st}`)])) as RotationSteps["after"],
+    after,
+    finishPlan: async () => {
+      calls.push("plan");
+      return { sites: [SITE_ID], pages: [PAGE] };
+    },
+    moveSite: (k, ctx) => after.sites(k, ctx),
+    movePage: (k, ctx) => after.pages(k, ctx),
     progress: () => {},
-    ...over,
+    finishProgress: () => {},
+    ...rest,
   };
-  return { steps, calls, get pending() { return pending; }, setAnchor: (a: string | null) => { anchor = a; }, setPending: (p: PendingRotation | null) => { pending = p; } };
+  return {
+    steps,
+    calls,
+    copied,
+    get pending() { return pending; },
+    setAnchor: (a: string | null) => { anchor = a; },
+    setPending: (p: PendingRotation | null) => { pending = p; },
+  };
 }
 
-test("removal: copy under the new signer, store the ring for the rest, ONE flip, adopt, then the after steps", async () => {
+/** The removal to its end: the lock-out's result, then the background finish's. */
+async function rotateToEnd(s: RotationSteps, going: readonly string[], opts: { resume?: boolean } = {}) {
+  const res = await rotateOnRemoval(s, going, opts);
+  const fin = res.finishing ? await res.finishing : null;
+  return {
+    ...res,
+    unfinished: fin ? fin.unfinished : res.unfinished,
+    relisted: fin ? fin.relisted : res.relisted,
+    again: fin ? fin.again : res.again,
+    lockout: res,
+    fin,
+  };
+}
+
+/** The calls with the pending removal's later saves left out: the first "flipped" save only (the rest are the finish's). */
+const withoutFinishSaves = (calls: string[]) => calls.filter((c, i) => c !== "save:flipped+ring" || calls.indexOf(c) === i);
+
+/** The four fields every removal reports, as before the background finish. */
+const outcome = (r: { unfinished: string[]; keyless: string[]; relisted: string[]; again: string[] }) => ({
+  unfinished: r.unfinished,
+  keyless: r.keyless,
+  relisted: r.relisted,
+  again: r.again,
+});
+
+test("removal: copy under the new signer, store the ring for the rest, ONE flip, adopt, lock out, then the finish", async () => {
   const h = harness();
   const res = await rotateOnRemoval(h.steps, [R.address]);
+  // Returned at the lock-out: removed, the finish running on.
+  assert.equal(res.removed, true);
+  assert.equal(res.events, 1);
+  assert.ok(res.finishing);
+  assert.deepEqual(await res.finishing, { unfinished: [], relisted: [], again: [], stopped: false });
   const sorted = [A.address, B.address].sort().join(",");
-  assert.deepEqual(h.calls, [
+  const calls = withoutFinishSaves(h.calls);
+  const locked = calls.indexOf("after:organiser") + 1;
+  assert.deepEqual(calls.slice(0, locked), [
     "save:copying",
+    // Writes under the keys being left are held from the first copy until the new keys are held here.
+    "hold",
     "events",
     "sites",
     "profile",
@@ -127,10 +208,16 @@ test("removal: copy under the new signer, store the ring for the rest, ONE flip,
     `flip:${R.address}:${RING0}->${"b1".repeat(32)}:${EVENT_ID}@${ORGANISER_KEY}`,
     "save:flipped+ring",
     `adopt:gen1:0x${"5e".repeat(32)}`,
-    ...AFTER_STEPS.map((st) => (st === "records" ? `after:records:${R.address}` : `after:${st}`)),
-    "clear",
+    "release",
+    // The lock-out, one at a time, in this order.
+    "after:server",
+    `after:records:${R.address}`,
+    "after:organiser",
   ]);
-  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [], again: [] });
+  // Then the finish's three lanes at once - the list before receipts - and the pending removal cleared.
+  assert.deepEqual(calls.slice(locked, -1).sort(), ["after:list", "after:pages", "after:receipts", "after:sites", "after:social"]);
+  assert.ok(calls.indexOf("after:list") < calls.indexOf("after:receipts"));
+  assert.equal(calls.at(-1), "clear");
   // The organiser catch-up runs right after the device record goes, before the slow redeploys.
   assert.deepEqual(AFTER_STEPS.slice(0, 3), ["server", "records", "organiser"]);
 });
@@ -206,18 +293,19 @@ test("resume: the anchor built on our flip's ring - landed: no new secret, the f
         throw new Error("no second flip");
       },
       after: Object.fromEntries(
-        AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { prevRing: string | null; gen: number; ring: string }) => void ctxs.push(ctx)]),
-      ) as RotationSteps["after"],
+        AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { prevRing: string | null; gen: number; ring: string }) => void ctxs.push(ctx as never)]),
+      ),
     });
     h.setPending(landedPending());
     h.setAnchor(BUILT_ON);
-    const res = await rotateOnRemoval(h.steps, finish.args, finish.opts);
+    const res = await rotateToEnd(h.steps, finish.args, finish.opts);
     assert.equal(made, 0, "no new secret");
-    assert.deepEqual(h.calls, ["save:flipped+ring", `adopt:gen1:${S_FLIP}`, "clear"]);
+    // A pending removal from before plans were kept: the websites and pages are found once, after the lock-out.
+    assert.deepEqual(withoutFinishSaves(h.calls), ["save:flipped+ring", `adopt:gen1:${S_FLIP}`, "plan", "clear"]);
     assert.equal(ctxs.length, AFTER_STEPS.length, "each step after the flip once");
     // The steps that ask "is the account still on our ring" get what to walk back to.
     assert.deepEqual(ctxs[0], { going: [R.address], ring: FLIP_NEXT, flipBlock: 0, prevRing: RING0, gen: 1 });
-    assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [], again: [] });
+    assert.deepEqual(outcome(res), { unfinished: [], keyless: [], relisted: [], again: [] });
   }
 });
 
@@ -225,7 +313,7 @@ test("resume: a device that already took the ring built on ours is not stepped b
   const h = harness({ fetchRing: async (ref) => lineage(ref) ?? ring0(), chain: { ringRef: BUILT_ON, gen: 1, secrets: [S_FLIP] } });
   h.setPending(landedPending());
   h.setAnchor(BUILT_ON);
-  await rotateOnRemoval(h.steps, [R.address]);
+  await rotateToEnd(h.steps, [R.address]);
   assert.ok(!h.calls.some((c) => c.startsWith("adopt:")), JSON.stringify(h.calls));
   assert.deepEqual(h.calls.at(-1), "clear");
 });
@@ -276,15 +364,16 @@ test("retry: the earlier attempt's ring is kept beside the new one, and a late l
     fetchRing: async (ref) => (ref === BUILT_ON ? ({ gen: 1, prev: `0x${FIRST_TRY}` } as unknown as KeyRing) : ring0()),
     newSecret: () => assert.fail("no new secret"),
     flip: async () => assert.fail("no second flip"),
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { ring: string }) => void done.push(ctx.ring)])) as RotationSteps["after"],
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { ring: string }) => void done.push(ctx.ring)])),
   });
   for (const anchor of [FIRST_TRY, BUILT_ON]) {
     done.length = 0;
     next.calls.length = 0;
     next.setPending(h.pending);
     next.setAnchor(anchor);
-    await rotateOnRemoval(next.steps, [], { resume: true });
-    assert.deepEqual(next.calls, ["save:flipped+ring", `adopt:gen1:${S_FLIP}`, "clear"], anchor);
+    await rotateToEnd(next.steps, [], { resume: true });
+    // The plan the retry's copy kept rides with the ring that landed: no listing again.
+    assert.deepEqual(withoutFinishSaves(next.calls), ["save:flipped+ring", `adopt:gen1:${S_FLIP}`, "clear"], anchor);
     assert.ok(done.length === AFTER_STEPS.length && done.every((r) => r === FIRST_TRY), "the steps after it name the ring that landed");
   }
 });
@@ -312,7 +401,8 @@ test("records: a passkey on the account again keeps its record; an unread list r
 test("records: wired - the live step asks the list itself, after the server saw the removal; so does the retry of kept removals", () => {
   const live = readFileSync(fileURLToPath(new URL("../src/lib/keyring/rotate-live.ts", import.meta.url)), "utf8");
   const rec = live.slice(live.indexOf("records: async"), live.indexOf("},", live.indexOf("records: async")));
-  const removing = rec.indexOf("await removeRecordsOffList(going, listed, (key) =>");
+  // Returned: the ones kept (on the account again) decide "removed" (Fable 12-07 sign-off, finding 6).
+  const removing = rec.indexOf("return removeRecordsOffList(going, listed, (key) =>");
   assert.ok(removing > 0 && rec.indexOf("await safeServerSaw(flipBlock, going);") < removing);
   assert.doesNotMatch(rec, /for \(const key of going\) await h\.removeRecord/);
   const store = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
@@ -397,11 +487,14 @@ test("5b4b rule 14: the flip's block reaches every after step and is kept for th
           if (st === "records") throw new Error("the server has not seen the removal yet");
         },
       ]),
-    ) as RotationSteps["after"],
+    ),
   });
-  const res = await rotateOnRemoval(h.steps, [R.address]);
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.equal(res.lockout.removed, false, "a record not removed is not removed");
   assert.deepEqual(new Set(Object.values(seen)), new Set([4_321]));
-  assert.deepEqual(res.unfinished, ["records"]);
+  // A lock-out step left: the finish waits for it (Fable 12-07 sign-off, finding 5).
+  assert.deepEqual(res.unfinished, ["records", ...FINISH_STEPS]);
+  assert.deepEqual(Object.keys(seen), ["server", "records", "organiser"]);
   assert.equal(h.pending?.flipBlock, 4_321, "kept with what is left");
 
   // The next open: no flip, the same block.
@@ -410,18 +503,18 @@ test("5b4b rule 14: the flip's block reaches every after step and is kept for th
     flip: async () => {
       throw new Error("no second flip");
     },
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { flipBlock: number }) => void again.push(ctx.flipBlock)])) as RotationSteps["after"],
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { flipBlock: number }) => void again.push(ctx.flipBlock)])),
   });
   r.setPending(h.pending);
   r.setAnchor(h.pending!.nextRing!);
-  await rotateOnRemoval(r.steps, [], { resume: true });
-  assert.deepEqual(again, [4_321]);
+  await rotateToEnd(r.steps, [], { resume: true });
+  assert.deepEqual(again, Array(1 + FINISH_STEPS.length).fill(4_321), "records, then the whole finish");
 });
 
 test("5b4b: a flip with no block (the Kernel, or a pending record from before) runs its after steps at block 0", async () => {
   const seen: number[] = [];
   const h = harness({
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { flipBlock: number }) => void seen.push(ctx.flipBlock)])) as RotationSteps["after"],
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { flipBlock: number }) => void seen.push(ctx.flipBlock)])),
   });
   await rotateOnRemoval(h.steps, [R.address]);
   assert.deepEqual(new Set(seen), new Set([0]));
@@ -443,9 +536,10 @@ test("5b4b: a Safe account-key move rides in the flip as given - the sequencer n
 
 test("an after step that fails is kept for the next open; the removal itself is done", async () => {
   const h = harness({
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])) as RotationSteps["after"],
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])),
   });
-  const res = await rotateOnRemoval(h.steps, [R.address]);
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.equal(res.lockout.removed, true, "a page not moved does not undo the lock-out");
   assert.deepEqual(res.unfinished, ["pages"]);
   assert.deepEqual(h.pending?.after, ["pages"]);
   assert.equal(h.pending?.phase, "flipped");
@@ -477,7 +571,8 @@ test("a flipped removal the account has moved past is dropped, never adopted - n
   h2.setPending(h.pending);
   h2.setAnchor("c2".repeat(32));
   const res = await rotateOnRemoval(h2.steps, [], { resume: true });
-  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [], again: [] });
+  assert.deepEqual(outcome(res), { unfinished: [], keyless: [], relisted: [], again: [] });
+  assert.equal(res.finishing, null);
   assert.ok(!h2.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h2.calls));
   assert.equal(h2.pending, null);
 });
@@ -487,7 +582,7 @@ test("while a flipped removal is finishing, a different removal waits", async ()
   h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: "0x" + "44".repeat(32), prevRing: RING0, nextRing: "b4".repeat(32), phase: "flipped", after: ["pages"] });
   h.setAnchor("b4".repeat(32));
   await assert.rejects(rotateOnRemoval(h.steps, [B.address]), /still finishing/);
-  const res = await rotateOnRemoval(h.steps, [], { resume: true });
+  const res = await rotateToEnd(h.steps, [], { resume: true });
   assert.deepEqual(res.unfinished, []);
   assert.ok(!h.calls.some((c) => c.startsWith("adopt")), "already held: not adopted again");
   assert.ok(h.calls.includes("after:pages"));
@@ -520,7 +615,7 @@ const NEXT_RING = "b1".repeat(32);
 const S1 = "0x" + "5e".repeat(32);
 
 /** A Safe-like harness: the flip lands at `block`; the wait answers `verdicts` in turn and records what it saw. */
-function safeHarness(verdicts: Awaited<ReturnType<Hold>>[], block = 4_321, over: Partial<RotationSteps> = {}) {
+function safeHarness(verdicts: Awaited<ReturnType<Hold>>[], block = 4_321, over: HarnessOver = {}) {
   const asked: Parameters<Hold>[0][] = [];
   const seenPending: (PendingRotation | null)[] = [];
   const h = harness({
@@ -602,26 +697,39 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
 test("5b4b-2: held with a removed passkey on the account again - the removal finishes, and says so at the end (Fable 5b4b-2 consult Q4)", async () => {
   const C = passkey(4);
   const asked: number[] = [];
+  let recordsRan = false;
   const { h } = safeHarness(["held"], 4_321, {
     readCoOwners: async () => [A.address, B.address, R.address, C.address],
     listedAfterFlip: async (minBlock) => (asked.push(minBlock), [A.address, B.address, R.address.toUpperCase().replace("0X", "0x")]),
+    // The records step reads the list at the flip's block itself and keeps R's record (R is on it).
+    after: {
+      records: async () => {
+        recordsRan = true;
+        return [R.address];
+      },
+    },
   });
-  const res = await rotateOnRemoval(h.steps, [R.address, C.address]);
+  const res = await rotateToEnd(h.steps, [R.address, C.address]);
   assert.ok(h.calls.includes(`adopt:gen1:${S1}`), JSON.stringify(h.calls));
-  for (const step of AFTER_STEPS) assert.ok(h.calls.some((c) => c.startsWith(`after:${step}`)), `${step} ran`);
-  assert.deepEqual(asked, [4_321], "read at or above the flip's block");
+  assert.ok(recordsRan, "records ran");
+  for (const step of AFTER_STEPS.filter((st) => st !== "records")) assert.ok(h.calls.some((c) => c.startsWith(`after:${step}`)), `${step} ran`);
+  // Read at or above the flip's block at the end - no start read on a press that flipped; the lock-out's verdict is the
+  // records step's own read.
+  assert.deepEqual(asked, [4_321]);
+  // On the account again: never "Passkey removed", whatever the steps said (its record was kept).
+  assert.equal(res.lockout.removed, false);
+  assert.deepEqual(res.lockout.relisted.map((a) => a.toLowerCase()), [R.address.toLowerCase()]);
   assert.deepEqual(res.relisted.map((a) => a.toLowerCase()), [R.address.toLowerCase()], "R added back; C off");
   assert.equal(h.pending, null, "nothing left to do");
   // This press sent the flip itself: R came back during it. Said, never removed again (Fable 3b consult Q4).
   assert.deepEqual(res.again, []);
-  assert.deepEqual(asked, [4_321], "no start read on a press that flipped");
 });
 
 // ── One press for a re-listed passkey (5b4b-2 PR 3b; Fable 3b consult Q4) ──
 
 const FLIPPED_AT = 900;
 /** A press on R that finds an earlier removal of R flipped here, with `left` steps still to do. */
-function resumedPress(reads: (string[] | "error")[], left: PendingRotation["after"] = ["pages"], over: Partial<RotationSteps> = {}) {
+function resumedPress(reads: (string[] | "error")[], left: PendingRotation["after"] = ["pages"], over: HarnessOver = {}) {
   const asked: number[] = [];
   const h = harness({
     listedAfterFlip: async (minBlock) => {
@@ -638,22 +746,24 @@ const on = [A.address, B.address, R.address];
 const off = [A.address, B.address];
 
 test("Q4: a press that resumed R's earlier removal, every step now done, R listed at its start and its end: again = [R]", async () => {
+  // Reads: at the start (also the lock-out's verdict here: no records step ran), the end.
   const { h, asked } = resumedPress([on, on]);
-  const res = await rotateOnRemoval(h.steps, [R.address]);
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.equal(res.lockout.removed, false);
   assert.deepEqual(res.again, [R.address.toLowerCase()]);
   assert.deepEqual(res.relisted, [R.address]);
   assert.equal(h.pending, null, "the earlier removal cleared: the next run is a fresh rotation");
-  assert.deepEqual(asked, [FLIPPED_AT, FLIPPED_AT], "both reads floored at the earlier flip's block");
+  assert.deepEqual(asked, [FLIPPED_AT, FLIPPED_AT], "every read floored at the earlier flip's block");
   assert.ok(!h.calls.some((c) => c.startsWith("flip")), "this press sent no flip");
 });
 
 test("Q4: R only in the end read (added back during the press) - said, not removed; listed at the start and off at the end - neither", async () => {
   const during = resumedPress([off, on]);
-  const r1 = await rotateOnRemoval(during.h.steps, [R.address]);
+  const r1 = await rotateToEnd(during.h.steps, [R.address]);
   assert.deepEqual(r1.again, []);
   assert.deepEqual(r1.relisted, [R.address]);
   const gone = resumedPress([on, off]);
-  const r2 = await rotateOnRemoval(gone.h.steps, [R.address]);
+  const r2 = await rotateToEnd(gone.h.steps, [R.address]);
   assert.deepEqual(r2.again, []);
   assert.deepEqual(r2.relisted, []);
 });
@@ -665,31 +775,36 @@ test("Q4: the start read is taken before the first step after the flip, the end 
   const reads = [on, on];
   const h = harness({
     listedAfterFlip: async () => (seen.push("listed"), reads.shift() ?? "error"),
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => void seen.push(`after:${st}`)])) as RotationSteps["after"],
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => void seen.push(`after:${st}`)])),
   });
   h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["pages"], flipBlock: FLIPPED_AT });
   h.setAnchor(FLIP_NEXT);
-  await rotateOnRemoval(h.steps, [R.address]);
-  assert.deepEqual(seen, ["listed", "after:pages", "listed"]);
+  await rotateToEnd(h.steps, [R.address]);
+  // The start before any step, the end after the last.
+  assert.equal(seen[0], "listed");
+  assert.equal(seen.at(-1), "listed");
+  assert.deepEqual(seen.filter((x) => x !== "listed"), ["after:pages"]);
+  assert.equal(seen.filter((x) => x === "listed").length, 2);
+  assert.ok(seen.indexOf("after:pages") < seen.lastIndexOf("listed"));
 });
 
 test("Q4: a step still failing - no second run (it would only resume again), and R is still said", async () => {
-  const { h } = resumedPress([on, on], ["pages"], {
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])) as RotationSteps["after"],
+  const { h } = resumedPress([on, on, on], ["pages"], {
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])),
   });
-  const res = await rotateOnRemoval(h.steps, [R.address]);
+  const res = await rotateToEnd(h.steps, [R.address]);
   assert.deepEqual(res.unfinished, ["pages"]);
   assert.deepEqual(res.again, []);
   assert.deepEqual(res.relisted, [R.address]);
 });
 
 test("Q4: never on the automatic resume at open; an unread start read = none", async () => {
-  const auto = resumedPress([on, on]);
-  const r1 = await rotateOnRemoval(auto.h.steps, [], { resume: true });
+  const auto = resumedPress([on]);
+  const r1 = await rotateToEnd(auto.h.steps, [], { resume: true });
   assert.deepEqual(r1.again, []);
-  assert.deepEqual(auto.asked, [FLIPPED_AT], "the end read only");
-  const unread = resumedPress(["error", on]);
-  assert.deepEqual((await rotateOnRemoval(unread.h.steps, [R.address])).again, []);
+  assert.deepEqual(auto.asked, [FLIPPED_AT], "the end's read only - no start read");
+  const unread = resumedPress(["error", on, on]);
+  assert.deepEqual((await rotateToEnd(unread.h.steps, [R.address])).again, []);
 });
 
 test("Q4: the Kernel - no start read, no again, and the co-owner list read no more than before", async () => {
@@ -698,7 +813,7 @@ test("Q4: the Kernel - no start read, no again, and the co-owner list read no mo
   h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["pages"], flipBlock: FLIPPED_AT });
   h.setAnchor(FLIP_NEXT);
   assert.equal(h.steps.listedAfterFlip, undefined);
-  const res = await rotateOnRemoval(h.steps, [R.address]);
+  const res = await rotateToEnd(h.steps, [R.address]);
   assert.deepEqual(res.again, []);
   assert.equal(reads, 0);
 });
@@ -719,11 +834,13 @@ test("Q4: againAfterResume - only a resumed press, every step done, each key in 
 test("5b4b-2: the end's read - unread says nothing; the Kernel has none", async () => {
   for (const listed of [async () => "error" as const, async () => Promise.reject(new Error("rpc down"))]) {
     const { h } = safeHarness(["held"], 4_321, { listedAfterFlip: listed });
-    assert.deepEqual((await rotateOnRemoval(h.steps, [R.address])).relisted, []);
+    const res = await rotateToEnd(h.steps, [R.address]);
+    assert.deepEqual(res.relisted, []);
+    assert.equal(res.lockout.removed, true, "an unread list is a hint unsaid, never a refusal");
   }
   const k = harness();
   assert.equal(k.steps.listedAfterFlip, undefined);
-  assert.deepEqual((await rotateOnRemoval(k.steps, [R.address])).relisted, []);
+  assert.deepEqual((await rotateToEnd(k.steps, [R.address])).relisted, []);
 });
 
 test("5b4b-2: the done screen's words for a removed passkey on the account again", () => {
@@ -737,10 +854,8 @@ test("5b4b-2: the done screen's words for a removed passkey on the account again
     "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. If you didn't add them back, remove them.",
   );
   const status = readFileSync(fileURLToPath(new URL("../src/lib/components/passkeys/KeyRingStatus.svelte", import.meta.url)), "utf8");
-  assert.match(
-    status,
-    /\{#if auth\.removalDone\.relisted\.length > 0\}\s*<p class="body">\{relistedMessage\(auth\.removalDone\.relisted\.length, auth\.removalDone\.unfinished\.length > 0\)\}<\/p>/,
-  );
+  assert.match(status, /\{@const relisted = done\.relisted\.length > 0\}/);
+  assert.match(status, /\{#if relisted\}\s*<p class="body">\{relistedMessage\(done\.relisted\.length, done\.unfinished\.length > 0\)\}<\/p>/);
   // A step still left (Fable 3b consult Q4 change 4): every press here only resumes, so never "remove it".
   assert.equal(
     relistedMessage(1, true),
@@ -751,8 +866,8 @@ test("5b4b-2: the done screen's words for a removed passkey on the account again
     "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. WoCo is still finishing the earlier removal on this device: remove them again once that's done, or remove them now from another of your passkeys.",
   );
   assert.equal(relistedMessage(0, true), "");
-  // Not a quiet "done": the box is a warning, read out at once.
-  assert.match(status, /\{@const relisted = auth\.removalDone\.relisted\.length > 0\}\s*<div class="box" class:warn=\{relisted\} role=\{relisted \? "alert" : "status"\}>/);
+  // Not a quiet "done": anything short of removed (a passkey on the account again is) is a warning, read out at once.
+  assert.match(status, /<div class="box" class:warn=\{!done\.removed\} role=\{done\.removed \? "status" : "alert"\}>/);
 });
 
 test("5b4b-2: each going passkey's record read when the removal is planned, kept with it and handed to the later steps (Q4)", async () => {
@@ -760,12 +875,12 @@ test("5b4b-2: each going passkey's record read when the removal is planned, kept
   const ctxs: { grantNonces?: Record<string, string | null> }[] = [];
   const { h } = safeHarness(["held"], 4_321, {
     grantNoncesOf: async (going) => (assert.deepEqual(going, [R.address.toLowerCase()]), nonces),
-    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { grantNonces?: Record<string, string | null> }) => void ctxs.push(ctx)])) as RotationSteps["after"],
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async (_k: unknown, ctx: { grantNonces?: Record<string, string | null> }) => void ctxs.push(ctx)])),
   });
   const saved: (PendingRotation | null)[] = [];
   const save = h.steps.savePending;
   h.steps.savePending = async (p) => (saved.push(p), save(p));
-  await rotateOnRemoval(h.steps, [R.address]);
+  await rotateToEnd(h.steps, [R.address]);
   assert.deepEqual(saved[0]?.grantNonces, nonces, "with the first save, before anything is copied");
   assert.ok(ctxs.length === AFTER_STEPS.length && ctxs.every((c) => c.grantNonces === nonces));
 
@@ -793,7 +908,7 @@ test("5b4b-1b: a landed flip found at the next open is waited for too - the stor
   h.setAnchor(NEXT_RING);
   await rotateOnRemoval(h.steps, [], { resume: true });
   assert.deepEqual(asked, [{ prev: RING0, next: NEXT_RING, gen: 1, block: null }], "the tab closed before the receipt: no block");
-  assert.equal(progress[0], "onchain", "the sheet shows the wait on a resume too");
+  assert.equal(progress[0], "confirming", "the sheet shows the wait on a resume too");
 
   const r = safeHarness(["reorged"], 0);
   r.h.setPending({ ...lost, flipBlock: 77 });
@@ -826,38 +941,563 @@ test("5b4b-1b: the Kernel has no wait - flip, then flipped and adopted as before
   assert.deepEqual(h.calls.slice(flip + 1, flip + 3), ["save:flipped+ring@12", `adopt:gen1:${S1}`]);
 });
 
-test("after the flip, every step reports itself before it runs, and its own counts as it goes (owner test 12-07)", async () => {
+test("progress: one count over the copy, each lock-out part before it runs with the parts that failed, then the finish's counts (owner test 12-07)", async () => {
   const seen: string[] = [];
+  const finish: FinishProgress[] = [];
   const h = harness({
-    progress: (p) => void seen.push(p.step === "after" ? `after:${p.part}:${p.done}/${p.total}` : p.step === "events" ? `events:${p.done}/${p.total}` : p.step),
-    after: Object.fromEntries(
-      AFTER_STEPS.map((st) => [
-        st,
-        async (_k: unknown, _ctx: unknown, progress: (done: number, total: number) => void) => {
-          if (st === "sites") {
-            progress(0, 2);
-            progress(1, 2);
-            progress(2, 2);
-          }
-        },
-      ]),
-    ) as RotationSteps["after"],
+    progress: (p) =>
+      void seen.push(
+        p.step === "lockout" ? `lockout:${p.part}${p.failed.length ? `!${p.failed.join(",")}` : ""}` : p.step === "copy" ? `copy:${p.done}/${p.total}` : p.step,
+      ),
+    finishProgress: (p) => void finish.push(structuredClone(p)),
+    after: { records: async () => { throw new Error("record not removed"); } },
   });
-  await rotateOnRemoval(h.steps, [R.address]);
-  const after = seen.filter((s) => s.startsWith("after:"));
-  assert.deepEqual(after, [
-    "after:server:0/0",
-    "after:records:0/0",
-    "after:organiser:0/0",
-    "after:sites:0/0",
-    "after:sites:0/2",
-    "after:sites:1/2",
-    "after:sites:2/2",
-    "after:pages:0/0",
-    "after:list:0/0",
-    "after:receipts:0/0",
-    "after:social:0/0",
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.deepEqual(seen, [
+    "keys",
+    "copy:0/0",
+    "copy:0/3",
+    "copy:1/3",
+    "copy:2/3",
+    "copy:3/3",
+    "onchain",
+    "lockout:server",
+    "lockout:records",
+    // A part that failed is carried as failed into the next: never shown as done (Fable sign-off item 5).
+    "lockout:organiser!records",
   ]);
-  // The flip's own lines first, in order; nothing after it reported as before it.
-  assert.deepEqual(seen.slice(0, seen.indexOf("after:server:0/0")), ["keys", "events:0/0", "events:1/1", "sites", "profile", "onchain"]);
+  assert.equal(res.lockout.removed, false);
+  assert.deepEqual(res.lockout.unfinished, ["records", ...FINISH_STEPS]);
+  // A lock-out step left: no finish starts (Fable 12-07 sign-off, finding 5) - it waits for "Try again" or the next open.
+  assert.deepEqual(finish, []);
+  assert.equal(res.lockout.finishing, null);
+
+  // With the lock-out whole, the finish counts what it moves, website by website, page by page.
+  const counted: FinishProgress[] = [];
+  const ok = harness({ finishProgress: (p) => void counted.push(structuredClone(p)) });
+  const done = await rotateToEnd(ok.steps, [R.address]);
+  assert.deepEqual(counted.at(-1), { sites: { done: 1, total: 1 }, pages: { done: 1, total: 1 }, failed: [] });
+  assert.ok(counted.some((f) => f.sites.done === 0 && f.sites.total === 1), "its totals known before anything moved");
+  assert.deepEqual(done.unfinished, [], "nothing kept for the next open");
+});
+
+test("progress: a website that fails is reported failed by the finish, and the others still move", async () => {
+  const finish: FinishProgress[] = [];
+  const moved: string[] = [];
+  const h = harness({
+    copyUnits: async () => [
+      { label: "a", run: async () => ({ site: "s-a" }) },
+      { label: "b", run: async () => ({ site: "s-b" }) },
+      { label: "c", run: async () => ({ site: "s-c" }) },
+    ],
+    moveSite: async (_k, _c, id) => {
+      if (id === "s-b") throw new Error("deploy refused");
+      moved.push(id);
+    },
+    finishProgress: (p) => void finish.push(structuredClone(p)),
+  });
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.deepEqual(moved.sort(), ["s-a", "s-c"]);
+  assert.deepEqual(finish.at(-1), { sites: { done: 2, total: 3 }, pages: { done: 0, total: 0 }, failed: ["sites"] });
+  assert.deepEqual(res.unfinished, ["sites"]);
+  assert.deepEqual(h.pending?.movedSites?.sort(), ["s-a", "s-c"], "each one moved is recorded");
+});
+
+// ── Removal speed (Fable 12-07 design, section 6): the pins ──
+
+/** Units that each take a few ms, counting how many run at once. */
+function gate() {
+  let open = 0;
+  let peak = 0;
+  return {
+    unit: (label: string, out: () => Promise<CopyFound | void> = async () => {}) => ({
+      label,
+      run: async () => {
+        open++;
+        peak = Math.max(peak, open);
+        await new Promise((r) => setTimeout(r, 5));
+        open--;
+        return out();
+      },
+    }),
+    get peak() { return peak; },
+  };
+}
+
+test("copy: never more than COPY_POOL feeds at once", async () => {
+  const g = gate();
+  const h = harness({ copyUnits: async () => Array.from({ length: 11 }, (_, i) => g.unit(`u${i}`)) });
+  await rotateToEnd(h.steps, [R.address]);
+  assert.equal(COPY_POOL, 4);
+  assert.equal(g.peak, COPY_POOL);
+});
+
+test("copy: a failed feed - the ones running settle first, then it throws; nothing stored or flipped", async () => {
+  let landed = 0;
+  let threw = false;
+  const slow = (ms: number) => ({ label: "slow", run: async () => { await new Promise((r) => setTimeout(r, ms)); landed++; } });
+  const h = harness({
+    copyUnits: async () => [
+      { label: "bad", run: async () => { throw new Error("Couldn't read all of your events and websites - nothing was changed. Try again."); } },
+      slow(40),
+      slow(60),
+      slow(80),
+      slow(10), // never started: nothing new starts after the failure
+    ],
+  });
+  const run = rotateOnRemoval(h.steps, [R.address]).catch((e: Error) => { threw = true; return e; });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(threw, false, "not thrown while writes are still landing");
+  const e = await run;
+  assert.match((e as Error).message, /Couldn't read all of your events/);
+  assert.equal(landed, 3, "every write in flight landed before the throw; none started after the failure");
+  assert.ok(!h.calls.some((c) => c.startsWith("store") || c.startsWith("flip")), JSON.stringify(h.calls));
+  assert.deepEqual(h.calls.slice(-1), ["release"], "the write hold is released on the way out");
+  assert.equal(h.pending?.phase, "copying", "resumable with the same secret");
+});
+
+test("copy: written without a version probe ONLY with a secret made in this call; a pending secret probes (Fable risk 2)", async () => {
+  const minted = harness();
+  await rotateToEnd(minted.steps, [R.address]);
+  assert.deepEqual(minted.copied, [{ fresh: true }]);
+
+  const resumed = harness({ newSecret: () => assert.fail("must reuse the pending secret") });
+  resumed.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: "0x" + "88".repeat(32), prevRing: RING0, phase: "copying" });
+  await rotateToEnd(resumed.steps, [R.address]);
+  assert.deepEqual(resumed.copied, [{ fresh: false }]);
+
+  // Another removal than the pending one mints again: fresh.
+  const other = harness();
+  other.setPending({ v: 1, parent: PARENT, going: [B.address], gen: 1, secret: "0x" + "99".repeat(32), prevRing: RING0, phase: "copying" });
+  await rotateToEnd(other.steps, [R.address]);
+  assert.deepEqual(other.copied, [{ fresh: true }]);
+});
+
+test("write hold: from before the first copy to after adopt - and released when the flip fails", async () => {
+  const h = harness();
+  await rotateToEnd(h.steps, [R.address]);
+  const at = (c: string) => h.calls.findIndex((x) => x.startsWith(c));
+  assert.ok(at("hold") < at("events"), "held before the first copy");
+  assert.ok(at("adopt") < at("release"), "released only once the new keys are held here");
+  assert.ok(at("release") < at("after:server"), "and before anything after the flip");
+
+  const failed = harness({ flip: async () => ({ confirmed: false }) });
+  await assert.rejects(rotateOnRemoval(failed.steps, [R.address]), /didn't land/);
+  assert.equal(failed.calls.filter((c) => c === "hold").length, failed.calls.filter((c) => c === "release").length);
+});
+
+test("lock-out: 'removed' only when server, records and organiser all finished; any of them failed starts no lane", async () => {
+  for (const bad of ["server", "records", "organiser"] as const) {
+    const lanes: string[] = [];
+    const h = harness({
+      after: {
+        [bad]: async () => { throw new Error(`${bad} down`); },
+        sites: async () => void lanes.push("sites"),
+        pages: async () => void lanes.push("pages"),
+        list: async () => void lanes.push("list"),
+        social: async () => void lanes.push("social"),
+      },
+    });
+    const res = await rotateToEnd(h.steps, [R.address]);
+    assert.equal(res.lockout.removed, false, `${bad} failed`);
+    assert.ok(res.unfinished.includes(bad));
+    // Nothing of the finish starts: the server refuses saves under the new keys until it reads them, and "Try again"
+    // (hidden while a finish runs) must stay reachable for the lock-out (Fable 12-07 sign-off, finding 5).
+    assert.deepEqual(lanes, []);
+    assert.equal(res.lockout.finishing, null);
+    // The lock-out goes on (each part retried on its own); the whole finish is kept for the next open.
+    assert.deepEqual(h.pending?.after, [bad, ...FINISH_STEPS]);
+  }
+  const ok = harness();
+  assert.equal((await rotateOnRemoval(ok.steps, [R.address])).removed, true);
+});
+
+test("lock-out: nothing of the finish starts before the records step has run (mutation target)", async () => {
+  const order: string[] = [];
+  const h = harness({
+    after: {
+      records: async () => {
+        await new Promise((r) => setTimeout(r, 30));
+        order.push("records");
+      },
+      organiser: async () => void order.push("organiser"),
+      sites: async () => void order.push("sites"),
+      list: async () => void order.push("list"),
+      social: async () => void order.push("social"),
+    },
+  });
+  await rotateToEnd(h.steps, [R.address]);
+  assert.deepEqual(order.slice(0, 2), ["records", "organiser"]);
+});
+
+test("finish: a resume moves only what is left - websites and pages recorded as moved are skipped", async () => {
+  const moved: string[] = [];
+  const h = harness({
+    moveSite: async (_k, _c, id) => void moved.push(id),
+    movePage: async (_k, _c, p) => void moved.push(p.eventId),
+  });
+  h.setPending({
+    v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped",
+    after: ["sites", "pages"],
+    plan: { sites: ["s-1", "s-2", "s-3"], pages: [{ eventId: "e-1", label: "one" }, { eventId: "e-2", label: "two" }] },
+    movedSites: ["s-2"],
+    movedPages: ["e-1"],
+  });
+  h.setAnchor(FLIP_NEXT);
+  const res = await rotateToEnd(h.steps, [], { resume: true });
+  assert.deepEqual(moved.sort(), ["e-2", "s-1", "s-3"]);
+  assert.ok(!h.calls.includes("plan"), "the plan kept with the removal: nothing listed again (no re-read of every event)");
+  assert.deepEqual(res.unfinished, []);
+  assert.equal(h.pending, null);
+});
+
+test("finish: the plan is the copy's - the named pages and websites it found, kept with the ring before the flip", async () => {
+  const h = harness();
+  let planAtFlip: unknown = null;
+  h.steps.flip = async (going, ring) => {
+    planAtFlip = h.pending?.plan;
+    return { confirmed: true };
+  };
+  const pages: NamedEvent[] = [];
+  h.steps.movePage = async (_k, _c, p) => void pages.push(p);
+  await rotateToEnd(h.steps, [R.address]);
+  assert.deepEqual(planAtFlip, { sites: [SITE_ID], pages: [PAGE] });
+  assert.deepEqual(pages, [PAGE]);
+  assert.ok(!h.calls.includes("plan"));
+});
+
+test("finish: three websites and pages at once, never more", async () => {
+  const g = gate();
+  const h = harness({
+    copyUnits: async () => Array.from({ length: 7 }, (_, i) => ({ label: `s${i}`, run: async () => ({ site: `s${i}` }) })),
+    moveSite: (_k, _c, id) => g.unit(id).run().then(() => {}),
+  });
+  await rotateToEnd(h.steps, [R.address]);
+  assert.equal(SITE_POOL, 3);
+  assert.equal(g.peak, SITE_POOL);
+});
+
+test("F4: the account changing here stops the removal - nothing more is sent or saved, and it is not 'done'", async () => {
+  // During the copy: nothing more starts, nothing is stored or flipped.
+  let alive = true;
+  const copy = harness({
+    alive: () => alive,
+    copyUnits: async () => [
+      { label: "a", run: async () => void (alive = false) },
+      { label: "b", run: async () => void copy.calls.push("b-ran") },
+      { label: "c", run: async () => void copy.calls.push("c-ran") },
+      { label: "d", run: async () => void copy.calls.push("d-ran") },
+      { label: "e", run: async () => void copy.calls.push("e-ran") },
+    ],
+  });
+  await assert.rejects(rotateOnRemoval(copy.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(!copy.calls.includes("e-ran"), "no unit started after the change");
+  assert.ok(!copy.calls.some((c) => c.startsWith("store") || c.startsWith("flip")), JSON.stringify(copy.calls));
+
+  // After the flip, before adopt: never adopted into the account now signed in; saved "flipped" for its next open.
+  let alive2 = true;
+  const flip = harness({ alive: () => alive2 });
+  flip.steps.flip = async (going, ring) => {
+    alive2 = false;
+    flip.setAnchor(ring.next);
+    return { confirmed: true };
+  };
+  await assert.rejects(rotateOnRemoval(flip.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(!flip.calls.some((c) => c.startsWith("adopt")));
+  assert.equal(flip.pending?.phase, "flipped");
+
+  // In the finish: the running item ends, nothing more starts or is saved, and the result says stopped.
+  let alive3 = true;
+  const moved: string[] = [];
+  const fin = harness({
+    alive: () => alive3,
+    copyUnits: async () => Array.from({ length: 6 }, (_, i) => ({ label: `s${i}`, run: async () => ({ site: `s${i}` }) })),
+    moveSite: async (_k, _c, id) => {
+      moved.push(id);
+      if (id === "s0") alive3 = false;
+    },
+  });
+  const res = await rotateOnRemoval(fin.steps, [R.address]);
+  const savesBefore = fin.calls.filter((c) => c.startsWith("save")).length;
+  const end = await res.finishing!;
+  assert.equal(end.stopped, true);
+  assert.ok(moved.length <= SITE_POOL, `only the ones already started: ${moved}`);
+  assert.equal(fin.calls.filter((c) => c.startsWith("save") || c === "clear").length, savesBefore, "nothing saved after the change");
+  assert.notEqual(fin.pending, null, "kept for that account's next open");
+});
+
+/** A device not yet in the ring (so the removal asks for its member entry - the first await after the copy). */
+function newDeviceHarness(over: HarnessOver, onSelfMember: () => void) {
+  const C = passkey(4);
+  return harness({
+    self: C.address,
+    readCoOwners: async () => [A.address, B.address, R.address, C.address],
+    selfMember: async () => {
+      onSelfMember();
+      return memberOf(PARENT, C);
+    },
+    ...over,
+  });
+}
+
+test("F4: an account that leaves and comes back during the copy stops the removal - never a flip over a copy with holes (Fable 12-07 sign-off, nit 7)", async () => {
+  // Signed out as the first unit ends; every worker of the pool sees it and stops; signed in again right after the
+  // last one has looked - so by the copy's end the account is this one again, with units never run.
+  let away = false;
+  let seenAway = 0;
+  let units = 0;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const h = harness({
+    alive: () => {
+      if (!away) return true;
+      if (++seenAway >= COPY_POOL) away = false;
+      return false;
+    },
+    copyUnits: async () =>
+      Array.from({ length: 9 }, (_, i) => ({
+        label: `u${i}`,
+        run: async () => {
+          units++;
+          await sleep(i === 0 ? 5 : 15);
+          if (i === 0) away = true;
+        },
+      })),
+  });
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.equal(units, COPY_POOL, "no unit started after the sign-out");
+  assert.equal(away, false, "this account again by the copy's end");
+  assert.ok(!h.calls.some((c) => c.startsWith("store") || c.startsWith("flip")), JSON.stringify(h.calls));
+});
+
+test("F4: the account changing after the whole copy, before the ring, stops the removal", async () => {
+  let away = false;
+  const h = newDeviceHarness({ alive: () => !away }, () => void (away = true));
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(h.calls.includes("events"), "the copy ran whole");
+  assert.ok(!h.calls.some((c) => c.startsWith("store") || c.startsWith("flip")), JSON.stringify(h.calls));
+});
+
+test("records: the removed passkeys still off the account lose their records; one on it again is kept and returned (Fable 12-07 sign-off, nit 6)", async () => {
+  const removed: string[] = [];
+  const kept = await removeRecordsOffList([R.address, B.address.toUpperCase().replace("0X", "0x")], async () => [A.address, B.address], async (k) => void removed.push(k));
+  assert.deepEqual(removed, [R.address]);
+  assert.deepEqual(kept.map((k) => k.toLowerCase()), [B.address.toLowerCase()]);
+  assert.deepEqual(await removeRecordsOffList([R.address], async () => [A.address], async () => {}), []);
+  await assert.rejects(removeRecordsOffList([R.address], async () => "error", async () => assert.fail("removed on an unread list")), /could not be read/);
+});
+
+test("F4 at send time: the new key is bound to the account at every send - the copy, the lock-out, the background finish - and released on every way out", async () => {
+  let bound = 0;
+  const seen: string[] = [];
+  const bindWrites = (signer: string) => {
+    assert.equal(signer, `0x${"f1".repeat(20)}`, "the new feed signer");
+    bound++;
+    let released = false;
+    return () => {
+      if (!released) bound--;
+      released = true;
+    };
+  };
+  let finishMayEnd!: () => void;
+  const gate = new Promise<void>((r) => (finishMayEnd = r));
+  const h = harness({
+    bindWrites,
+    copyUnits: async () => [{ label: "event", run: async () => void seen.push(`copy:${bound}`) }, { label: "site", run: async () => ({ site: SITE_ID }) }],
+    after: { server: async () => void seen.push(`server:${bound}`), list: async () => void seen.push(`list:${bound}`) },
+    moveSite: async () => {
+      await gate;
+      seen.push(`site:${bound}`);
+    },
+  });
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  assert.equal(bound, 1, "still bound as the finish runs");
+  finishMayEnd();
+  await res.finishing;
+  assert.deepEqual(seen.sort(), ["copy:1", "list:1", "server:1", "site:1"]);
+  assert.equal(bound, 0, "released once the finish ended");
+  // A flip that fails: released on the way out.
+  const failed = harness({ bindWrites, flip: async () => ({ confirmed: false }) });
+  await assert.rejects(rotateOnRemoval(failed.steps, [R.address]), /didn't land/);
+  assert.equal(bound, 0);
+  // No finish (a lock-out step left): released before it returns.
+  const left = harness({ bindWrites, after: { records: async () => { throw new Error("down"); } } });
+  assert.equal((await rotateOnRemoval(left.steps, [R.address])).finishing, null);
+  assert.equal(bound, 0);
+  // A step after the flip throwing (stopped): released too.
+  let a = true;
+  const stopped = harness({ alive: () => a, bindWrites, after: { server: async () => void (a = false) } });
+  await assert.rejects(rotateOnRemoval(stopped.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.equal(bound, 0);
+});
+
+test("a run with nothing to do says so (ran: false) - the done screen shows nothing for it (Fable 12-07 sign-off, finding 2)", async () => {
+  const none = harness();
+  const r = await rotateOnRemoval(none.steps, [], { resume: true });
+  assert.equal(r.ran, false);
+  assert.equal(r.removed, false);
+  const real = harness();
+  assert.equal((await rotateOnRemoval(real.steps, [R.address])).ran, true);
+  const kept = harness({ after: { records: async () => { throw new Error("down"); } } });
+  assert.equal((await rotateOnRemoval(kept.steps, [R.address])).ran, true, "a run that left a step still ran");
+});
+
+test("records: a removed passkey the records step finds on the account again is not 'removed' - with or without a finish (Fable 12-07 sign-off, nit 6)", async () => {
+  const lanes = harness({ after: { records: async () => [R.address.toUpperCase().replace("0X", "0x")] } });
+  const a = await rotateOnRemoval(lanes.steps, [R.address]);
+  assert.equal(a.removed, false);
+  assert.deepEqual(a.relisted, [R.address.toLowerCase()]);
+  assert.ok(a.finishing, "the finish still runs: nothing is left of the lock-out");
+  await a.finishing;
+  const none = harness({ copyUnits: async () => [], after: { records: async () => [R.address] } });
+  const pend = none.steps.loadPending;
+  void pend;
+  const b = await rotateOnRemoval(none.steps, [R.address]);
+  assert.equal(b.removed, false);
+  assert.deepEqual(b.relisted, [R.address.toLowerCase()]);
+  // None kept: removed.
+  const ok = harness({ after: { records: async () => [] } });
+  const c = await rotateOnRemoval(ok.steps, [R.address]);
+  assert.equal(c.removed, true);
+  await c.finishing;
+});
+
+test("F4: every point before a send checks the account - before the ring, before the flip, before each lock-out step", async () => {
+  // After the copy's last unit (its count reports the end), before the ring is stored.
+  let a1 = true;
+  const ring = harness({ alive: () => a1, progress: (p) => void (p.step === "copy" && p.total > 0 && p.done === p.total && (a1 = false)) });
+  await assert.rejects(rotateOnRemoval(ring.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(!ring.calls.some((c) => c.startsWith("store") || c.startsWith("flip")), JSON.stringify(ring.calls));
+  // While the key move is read (the last await before the flip).
+  let a2 = true;
+  const flip = harness({ alive: () => a2 });
+  flip.steps.organiserKeyMove = async () => ((a2 = false), null);
+  await assert.rejects(rotateOnRemoval(flip.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(!flip.calls.some((c) => c.startsWith("flip")), JSON.stringify(flip.calls));
+  // During the server step: no record is removed for the account now signed in.
+  let a3 = true;
+  const lock = harness({ alive: () => a3, after: { server: async () => void (a3 = false) } });
+  await assert.rejects(rotateOnRemoval(lock.steps, [R.address]), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(!lock.calls.some((c) => c.startsWith("after:records") || c === "after:organiser"), JSON.stringify(lock.calls));
+});
+
+test("F4: a progress save queued before the account changed is not written after it", async () => {
+  let alive = true;
+  let openSave!: () => void;
+  const saveGate = new Promise<void>((r) => (openSave = r));
+  let openSocial!: () => void;
+  const socialGate = new Promise<void>((r) => (openSocial = r));
+  const movedSaved: number[] = [];
+  const moved: string[] = [];
+  const h = harness({
+    alive: () => alive,
+    copyUnits: async () => [
+      { label: "a", run: async () => ({ site: "s-a" }) },
+      { label: "b", run: async () => ({ site: "s-b" }) },
+    ],
+    moveSite: async (_k, _c, id) => void moved.push(id),
+    after: { social: async () => socialGate },
+  });
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => {
+    if (p.movedSites?.length) {
+      await saveGate;
+      movedSaved.push(p.movedSites.length);
+    }
+    return save(p);
+  };
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  // Both websites moved; the first one's save is in flight (held), the second's queued behind it.
+  for (let i = 0; i < 50 && moved.length < 2; i++) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(moved.length, 2);
+  alive = false;
+  openSocial(); // the social lane ends and sees the change
+  await new Promise((r) => setTimeout(r, 5));
+  openSave();
+  const end = await res.finishing!;
+  assert.equal(end.stopped, true);
+  assert.deepEqual(movedSaved, [1], "the save already writing finishes; the one queued behind it is never written");
+});
+
+test("lock-out: no finish to run, and a removed passkey listed again at the flip's block - not 'removed'", async () => {
+  for (const listed of [[A.address, B.address, R.address], [A.address, B.address]]) {
+    const h = harness();
+    h.steps.listedAfterFlip = async () => listed;
+    h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["organiser"] });
+    h.setAnchor(FLIP_NEXT);
+    const res = await rotateOnRemoval(h.steps, [], { resume: true });
+    assert.equal(res.finishing, null);
+    assert.equal(res.removed, listed.length === 2, JSON.stringify(listed));
+  }
+});
+
+test("finish: what is left is saved before the lanes start - a tab closed during the finish resumes only that", async () => {
+  const order: string[] = [];
+  const h = harness({ moveSite: async () => void order.push("move") });
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => {
+    order.push(`save:${(p.after ?? []).join(",")}`);
+    return save(p);
+  };
+  await rotateToEnd(h.steps, [R.address]);
+  const left = order.indexOf(`save:${FINISH_STEPS.join(",")}`);
+  assert.ok(left >= 0 && left < order.indexOf("move"), JSON.stringify(order));
+});
+
+test("finish: each event page moved is recorded, and a failing one stops none of the others", async () => {
+  const moved: string[] = [];
+  const h = harness({
+    copyUnits: async () => ["p-a", "p-b", "p-c"].map((id) => ({ label: id, run: async () => ({ event: true as const, page: { eventId: id, label: id } }) })),
+    movePage: async (_k, _c, p) => {
+      if (p.eventId === "p-b") throw new Error("deploy refused");
+      moved.push(p.eventId);
+    },
+  });
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.deepEqual(moved.sort(), ["p-a", "p-c"]);
+  assert.deepEqual(res.unfinished, ["pages"]);
+  assert.deepEqual(h.pending?.movedPages?.sort(), ["p-a", "p-c"]);
+});
+
+test("finish: a removal that kept no plan saves the one it finds, so the next open does not list everything again", async () => {
+  const h = harness({ moveSite: async () => { throw new Error("deploy refused"); } });
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["sites", "pages"] });
+  h.setAnchor(FLIP_NEXT);
+  const res = await rotateToEnd(h.steps, [], { resume: true });
+  assert.deepEqual(res.unfinished, ["sites"]);
+  assert.ok(h.calls.includes("plan"));
+  assert.deepEqual(h.pending?.plan, { sites: [SITE_ID], pages: [PAGE] });
+  assert.deepEqual(h.pending?.after, ["sites"]);
+});
+
+test("finish: each lane's step is struck off as it finishes, while the others still run", async () => {
+  let openSocial!: () => void;
+  const socialGate = new Promise<void>((r) => (openSocial = r));
+  let receiptsDone!: () => void;
+  const receipts = new Promise<void>((r) => (receiptsDone = r));
+  const h = harness({ after: { social: async () => socialGate, receipts: async () => receiptsDone() } });
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  await receipts;
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(h.pending?.after, ["social"], "list, receipts, websites and pages already struck off");
+  openSocial();
+  await res.finishing;
+  assert.equal(h.pending, null);
+});
+
+test("runPool: started in order, settles every call before the first failure is thrown, stop checked before each", async () => {
+  const started: number[] = [];
+  await assert.rejects(
+    runPool([0, 1, 2, 3, 4, 5], 2, async (i) => {
+      started.push(i);
+      await new Promise((r) => setTimeout(r, i === 0 ? 5 : 20));
+      if (i === 0) throw new Error("zero");
+    }, { stopOnError: true }),
+    /zero/,
+  );
+  assert.deepEqual(started, [0, 1], "nothing new after the failure");
+  const all: number[] = [];
+  await assert.rejects(runPool([0, 1, 2, 3], 2, async (i) => { all.push(i); if (i === 1) throw new Error("one"); }), /one/);
+  assert.deepEqual(all, [0, 1, 2, 3], "without stopOnError every item still runs");
+  let n = 0;
+  assert.deepEqual(Array.from(await runPool([1, 2, 3], 3, async (i) => i * 2, { stop: () => n++ >= 2 })), [2, 4, undefined]);
 });

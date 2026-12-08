@@ -125,7 +125,7 @@ test("the expiration window is the chain-clock one both relays share", () => {
 
 test("ownership is a gas policy checked before anything is charged or sent", () => {
   const owner = POINTER.indexOf("refuseUnlessOwner(c, label, parentAddress)");
-  const charge = POINTER.indexOf("pointerLimits.account.record");
+  const charge = POINTER.indexOf("accountLimits.record(parentAddress)");
   const relay = POINTER.indexOf("relaySignedContenthash(");
   assert.ok(owner > 0 && owner < charge && charge < relay);
 });
@@ -142,9 +142,35 @@ test("the identity name may point at the app and nowhere else", () => {
 
 test("both pointer budgets are peeked before either is charged, apart from the release budget", () => {
   const peek = POINTER.indexOf("pointerLimits.global.peek");
-  const record = POINTER.indexOf("pointerLimits.account.record");
-  assert.ok(peek > 0 && peek < record);
+  const accountPeek = POINTER.indexOf("accountLimits.peek(parentAddress)");
+  const record = POINTER.indexOf("accountLimits.record(parentAddress)");
+  assert.ok(peek > 0 && accountPeek > 0 && peek < record && accountPeek < record);
+  assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*if \(ownFeed\) ownFeedPairLimits\.record\(pairKey\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
+  assert.ok(POINTER.indexOf("ownFeedPairLimits.peek(pairKey)") < POINTER.indexOf("accountLimits.record"));
   assert.doesNotMatch(POINTER, /releaseLimits/, "binding sites must not spend the budget a discard needs");
+});
+
+test("F3 (Fable 12-07): a pointer at the caller's own deployed feed has its own wider budget; the global one still holds", () => {
+  // Chosen from the server's own deploy ledger, never from the request: the feed must be one THIS server last
+  // deployed for THIS verified parent - and only after the ownership check.
+  // ...and once a day per name and feed: a repeat of the same pointer goes on the ordinary budget (the wider one
+  // never pays for the same write twice - automated security review of e74a7fff).
+  assert.match(
+    POINTER,
+    /const pairKey = `\$\{node\}:\$\{swarmHash\}`;\s*const ownFeed = nameTargetOwnedBy\(swarmHash, parentAddress\) && ownFeedPairLimits\.peek\(pairKey\);\s*const accountLimits = ownFeed \? ownFeedPointerLimits : pointerLimits\.account;/,
+  );
+  assert.match(ROUTE, /const ownFeedPairLimits = new SlidingWindowLimiter\(\[\{ limit: 1, windowMs: 24 \* 60 \* 60_000 \}\]\);/);
+  // Charged with the account budget, after both were peeked; never when the ordinary budget was used.
+  assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*if \(ownFeed\) ownFeedPairLimits\.record\(pairKey\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
+  assert.ok(POINTER.indexOf("refuseUnlessOwner(c, label, parentAddress)") < POINTER.indexOf("nameTargetOwnedBy("));
+  // Wider than the ordinary account budget, but bounded per hour and per day.
+  const own = between(ROUTE, "const ownFeedPointerLimits = new SlidingWindowLimiter([", "]);");
+  assert.match(own, /\{ limit: 30, windowMs: 60 \* 60_000 \},\s*\{ limit: 60, windowMs: 24 \* 60 \* 60_000 \},/);
+  assert.match(ROUTE, /account: new SlidingWindowLimiter\(\[\s*\{ limit: 5, windowMs: 60 \* 60_000 \},\s*\{ limit: 20, windowMs: 24 \* 60 \* 60_000 \},/);
+  // A refusal is logged with the budget that refused it - never the signature.
+  const refusal = between(POINTER, "if (!accountRoom || !globalRoom) {", "}\n");
+  assert.match(refusal, /console\.warn\(`\[sub-ens\] pointer relay rate-limited \(\$\{!accountRoom \? \(ownFeed \? "own-feed budget" : "account budget"\) : "global budget"\}\) for \$\{label\}`\);/);
+  assert.doesNotMatch(refusal, /signature/);
 });
 
 test("a pointer already in flight for the node is refused, and the lock is freed in a finally", () => {

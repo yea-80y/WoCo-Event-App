@@ -44,6 +44,7 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:organiser:": ["parent", "+ parent"],
   "woco:passkeys:seen:": ["parent", "+ parent"],
   "woco:passkey-upgrade:": ["parent", "+ parent (the upgrade marker)"],
+  "woco:passkey-removal:": ["parent", "+ parent (web lock name: one removal at a time per account)"],
   "woco:pending-record-removal:": ["parent", "+ parent"],
   "woco:subens-labels:v2": ["parent", "a display cache keyed inside by account address"],
   // kernel-only
