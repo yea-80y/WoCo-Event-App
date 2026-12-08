@@ -393,7 +393,7 @@
               </span>
               <span class="group-meta">
                 {#if g.nextReleaseAt}
-                  <span class="group-when">{groupReleaseLine(g, now, undefined, summary?.belowMinimum)}</span>
+                  <span class="group-when">{groupReleaseLine(g, now)}</span>
                 {:else}
                   <span class="group-when group-when--done">Settled</span>
                 {/if}
@@ -405,7 +405,7 @@
             {#if open}
               <ul class="rows" id="rows-{g.key}">
                 {#each g.entries as e (e.sessionId)}
-                  {@const label = entryStatusLabel(e, now, undefined, summary?.belowMinimum)}
+                  {@const label = entryStatusLabel(e, now)}
                   <li class="row row--{label.tone}">
                     <span class="row-dot" aria-hidden="true"></span>
                     <span class="row-date mono">{formatDate(e.recordedAt, now)}</span>

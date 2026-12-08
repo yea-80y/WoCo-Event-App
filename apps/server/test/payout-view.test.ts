@@ -134,21 +134,29 @@ test("a ceiling-forced release stays flagged — the exposed tail must be visibl
   assert.equal(res.entries[1].forcedByCeiling, false);
 });
 
-test("money under Stripe's minimum is named per held settlement currency, from the sweep's verdict", () => {
-  const verdict = (acct: string, cur: string) =>
-    acct === "acct_1" && cur === "gbp" ? 100 : acct === "acct_1" && cur === "usd" ? null : undefined;
+test("sales the sweep held back under Stripe's minimum are marked one by one, and named per settlement currency", () => {
+  const verdict = (sessionId: string) => ({ a: 100, b: null, c: 100 })[sessionId as "a" | "b" | "c"];
   const res = buildPayoutsResponse(
     [
       entry({ sessionId: "a", netAmount: 87 }),
-      // Charged in EUR, settled in USD: asked about the currency it sits in.
+      // Charged in EUR, settled in USD: named under the currency it sits in.
       entry({ sessionId: "b", currency: "eur", settlementCurrency: "usd", netAmount: 40 }),
-      // Released money is not "held under the minimum", whatever its currency.
+      // Released by now (the verdict is the last sweep's): not "held under the minimum".
       entry({ sessionId: "c", currency: "eur", status: "released", payoutId: "po_1" }),
+      // Same account and currency as "a", held for its own reason: not marked.
+      entry({ sessionId: "d", netAmount: 10_000 }),
     ],
     verdict,
   );
   assert.deepEqual(res.belowMinimum, { gbp: 100, usd: null });
-  assert.deepEqual(buildPayoutsResponse([entry()]).belowMinimum, {}, "no verdict: nothing claimed");
+  const byId = Object.fromEntries(res.entries.map((e) => [e.sessionId, e]));
+  assert.equal(byId.a!.belowMinimum, 100);
+  assert.equal(byId.b!.belowMinimum, null);
+  assert.equal("belowMinimum" in byId.c!, false);
+  assert.equal("belowMinimum" in byId.d!, false);
+  const none = buildPayoutsResponse([entry()]);
+  assert.deepEqual(none.belowMinimum, {}, "no verdict: nothing claimed");
+  assert.equal("belowMinimum" in none.entries[0]!, false);
 });
 
 test("shop orders carry their shopId so they can group under the shop", () => {

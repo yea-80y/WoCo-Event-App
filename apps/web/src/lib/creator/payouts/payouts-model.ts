@@ -260,19 +260,22 @@ export function summarisePayouts(res: PayoutsResponse): PayoutSummary {
 }
 
 /**
- * A group's "when" line. Past its release date with what it holds under
- * Stripe's minimum payout, it is carried to the next payout, not releasing now.
+ * A group's "when" line. When every held sale past its date was held back
+ * because its payout is under Stripe's minimum, the group is carried to the
+ * next payout, not releasing now. A due sale held for any other reason (a
+ * dispute, a cancellation's refunds) keeps the ordinary line.
  */
 export function groupReleaseLine(
-  g: Pick<PayoutGroup, "nextReleaseAt" | "heldByCurrency">,
+  g: Pick<PayoutGroup, "nextReleaseAt" | "entries">,
   now: number,
   locale?: string,
-  belowMinimum: Record<string, number | null> = {},
 ): string {
   if (!g.nextReleaseAt) return "Settled";
-  const carried = (daysUntil(g.nextReleaseAt, now) ?? 0) < 0 &&
-    Object.keys(g.heldByCurrency).some((cur) => belowMinimum[cur] !== undefined);
-  return carried ? "Carried to your next payout" : `Releases ${releaseCountdown(g.nextReleaseAt, now, locale)}`;
+  const due = g.entries.filter(
+    (e) => e.status === "held" && (e.netAmount ?? 0) >= 0 && (daysUntil(e.releaseAfter, now) ?? 0) < 0,
+  );
+  const carried = due.length > 0 && due.every((e) => e.belowMinimum !== undefined);
+  return carried ? "Carried to your next payout" : releasesLine(g.nextReleaseAt, now, locale);
 }
 
 /**
@@ -337,6 +340,11 @@ export function releaseCountdown(iso: string, now: number, locale?: string): str
   return `on ${formatDate(iso, now, locale)}`;
 }
 
+/** "Releases in 3 days", "Releases tomorrow", or "Releasing now" once the date has passed. */
+function releasesLine(iso: string, now: number, locale?: string): string {
+  return (daysUntil(iso, now) ?? 0) < 0 ? "Releasing now" : `Releases ${releaseCountdown(iso, now, locale)}`;
+}
+
 export type PayoutTone = "held" | "released" | "void";
 
 export interface EntryStatusLabel {
@@ -347,16 +355,8 @@ export interface EntryStatusLabel {
   detail: string;
 }
 
-/**
- * The status line for one sale. `belowMinimum` is `PayoutSummary.belowMinimum`:
- * a due sale in one of its currencies is carried, not "releasing now".
- */
-export function entryStatusLabel(
-  e: PayoutEntryView,
-  now: number,
-  locale?: string,
-  belowMinimum?: Record<string, number | null>,
-): EntryStatusLabel {
+/** The status line for one sale. */
+export function entryStatusLabel(e: PayoutEntryView, now: number, locale?: string): EntryStatusLabel {
   if (e.status === "void") {
     return {
       tone: "void",
@@ -396,20 +396,18 @@ export function entryStatusLabel(
       detail: e.forcedByCeiling ? `Released early on ${when}` : `Released on ${when}`,
     };
   }
-  // Due, but what is due in its currency is under Stripe's minimum payout: it is
-  // not "releasing now", it waits for the next payout (the server held it back).
-  const cur = entryCurrency(e);
-  const minimum = belowMinimum?.[cur];
-  if (minimum !== undefined && (daysUntil(e.releaseAfter, now) ?? 0) < 0) {
+  // The server held this sale back because its payout is under Stripe's minimum:
+  // it is not "releasing now", it waits for the next payout.
+  if (e.belowMinimum !== undefined) {
     return {
       tone: "held",
       badge: "Held",
-      detail: `Carried to your next payout - ${belowMinimumPhrase(minimum, cur, locale)}`,
+      detail: `Carried to your next payout - ${belowMinimumPhrase(e.belowMinimum, entryCurrency(e), locale)}`,
     };
   }
   return {
     tone: "held",
     badge: "Held",
-    detail: `Releases ${releaseCountdown(e.releaseAfter, now, locale)}`,
+    detail: releasesLine(e.releaseAfter, now, locale),
   };
 }

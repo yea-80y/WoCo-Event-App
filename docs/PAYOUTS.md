@@ -181,7 +181,8 @@ doing, because each is a promise about real money:
 - **A converted charge shows its settlement currency**, matching how the server
   keys `heldByCurrency` — otherwise the tiles stop equalling the rows.
 - **Money under Stripe's minimum payout reads "carried to your next payout"**, never
-  "releasing now" (`belowMinimum` in the response, from the last sweep).
+  "releasing now" (`belowMinimum` on each sale the last sweep held back, and per currency in
+  the response for the note above the list).
 
 Amounts are integer minor units end to end, divided once at the formatting edge
 (`formatMinor`). The copy says "delayed payouts", never "escrow" (§1).
@@ -223,17 +224,28 @@ window, and `/api/health` stayed green. Now:
 - **The table is a floor, Stripe is the authority.** Only an account's local currency is
   listed. A multi-currency payout's minimum depends on the bank's country too (a UK account
   pays USD from $250), so it is not modelled: it is sent, and a refusal handles it.
-- **A definite no is not replayed.** A 4xx from `payouts.create` means nothing was created
-  (a payout under that key would have been returned instead), so the intent is cleared. A
-  "too small" no waits until more is due. Any other no (2026-12-07 also saw
+- **A definite no is not replayed.** A no is a 400, 401, 402, 403 or 404 from
+  `payouts.create`. stripe-node retries a dropped connection under the same key, so the no
+  may answer a retry whose first attempt made the payout: the intent is cleared only after
+  Stripe's payout list shows nothing under its key (found, or the list unreadable: it stays,
+  as below). A "too small" no waits until more is due. Any other no (2026-12-07 also saw
   `cannot_create_connect_standard_payouts_through_api` until the platform confirmed in the
   Dashboard) is asked again once a day, never hourly: identical failing payout calls are a
-  pattern Stripe's checks act on. Refusals are in memory: a restart is "try again now".
-  `payoutSweep.payoutsRefused` pages (a "too small" for a payout our table said was enough
-  pages too: the table is wrong).
-- **Not a no:** no status (timeout), 5xx, 409, 429 / `rate_limit`, `idempotency_error`. The
-  journal stays and replays as above; `payoutSweep.payoutsFailing` pages once one has been
-  unconfirmed for 6 h.
+  pattern Stripe's checks act on. A refusal ends only when Stripe pays the group (a payout
+  made or found); no sale due, a sale under the minimum or a ledger-only settlement leaves
+  it standing for the account's next payout. Refusals are in memory: a restart is "try
+  again now".
+  `payoutSweep.payoutsRefused` pages for each group the last sweep found waiting behind one
+  (a "too small" for a payout our table said was enough pages too: the table is wrong). A
+  group that owes, or cannot be read, is not waiting on the refusal and does not page.
+- **Not a no:** no status (timeout), any other status (408, 409, 424, 429, 5xx), Stripe's
+  `api_error`, `rate_limit`, `lock_timeout`, `idempotency_error`. The journal stays and
+  replays as above; `payoutSweep.payoutsFailing` pages once a group has had a payout
+  unconfirmed for 6 h, counted from its first failure even when the intent is abandoned and
+  made again.
+- **Per sale.** Only the sales held back for the minimum leave `heldPastCeiling` and read
+  "carried" on the organiser's screen; another sale of the same account and currency held
+  for its own reason (a dispute, a cancellation's refunds) counts and reads as before.
 
 ---
 

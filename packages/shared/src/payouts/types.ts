@@ -55,6 +55,12 @@ export interface PayoutEntryView {
   forcedByCeiling: boolean;
   /** Set with status "void" — refunded, or the sale never became a ticket. */
   voidReason: string | null;
+  /**
+   * Present only on a held sale the last payout sweep held back because its
+   * payout was under Stripe's minimum payout: that minimum in minor units, or
+   * null when Stripe refused it as too small without saying by how much.
+   */
+  belowMinimum?: number | null;
 }
 
 export interface PayoutsResponse {
