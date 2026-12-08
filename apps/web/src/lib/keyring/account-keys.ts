@@ -8,7 +8,7 @@
  * "the store lends state, not flows" shape as `co-owner-flows.ts`.
  */
 import { deriveFeedSignerKey, parseDeviceGrant, type PasskeyAccountKeys } from "@woco/shared";
-import type { KeyRingMember } from "@woco/shared/keyring/ring";
+import type { KeyRing, KeyRingMember } from "@woco/shared/keyring/ring";
 import {
   currentSecretOf,
   secretsThrough,
@@ -426,6 +426,63 @@ export async function ringForChange(
   });
   const next = await members.storeKeyRing(ring);
   return { prev: ref, next, chain: { ringRef: next, gen: ring.gen, secrets: u.chain?.secrets ?? [] } };
+}
+
+/**
+ * The key ring for a passkey added from a sign-in with no box key - an email sign-in, under Safe (Fable design consult
+ * 12-08 Q1 rule 2) - stored and ready to ride in the add's op. Generation 0, its secret this sign-in's seed (S_0): the
+ * entries of the account's listed passkeys kept, the new one added, and none for this sign-in, which has nothing a
+ * ring can seal to. Without it the op would add the passkey alone and the next removal's new keys would leave it out.
+ * Built only on a FRESH "ok" (`verifySeedOnlyKeys`: no ring, or a generation-0 ring of this seed): past generation 0
+ * the seed is not the account's secret any more, and an unread or foreign ring writes nothing.
+ */
+export async function ringForSeedOnlyAdd(
+  h: Pick<AccountKeysHost, "parent" | "safe" | "seedLockedMessage" | "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  seed: string,
+  add: KeyRingMember,
+  io: Partial<SeedOnlyAddIo> = {},
+): Promise<RingChange> {
+  const parent = h.parent()?.toLowerCase();
+  const safe = h.safe();
+  if (!safe || !parent) throw new Error(h.seedLockedMessage());
+  const members = await import("./members.js");
+  const fetchRing = io.fetchRing ?? (await import("./ring-read.js")).fetchKeyRing;
+  // One read of the ring: the verdict's own, kept for the build.
+  let current: { ref: string; ring: KeyRing } | null = null;
+  const verdict = await verifySeedOnlyKeys(h, parent, seed, {
+    fresh: true,
+    fetchRing: async (ref) => {
+      const ring = await fetchRing(ref);
+      current = { ref, ring };
+      return ring;
+    },
+  });
+  if (verdict !== "ok") throw new Error(keysVerdictMessage(verdict));
+  let listed: string[];
+  try {
+    listed = await (io.listed ?? (async () => (await import("./safe-keys.js")).safeRingListed(await safe.coOwnerHost())))();
+  } catch (e) {
+    console.warn("[auth] the account's passkeys could not be read:", e);
+    throw new Error(keysVerdictMessage("unknown"));
+  }
+  const held = current as { ref: string; ring: KeyRing } | null;
+  const ring = await members.ringWithMembers({
+    parent,
+    seed,
+    chain: null,
+    current: held,
+    onChain: [...listed, add.statement.coOwner],
+    add: [add],
+  });
+  const next = await (io.store ?? ((r: KeyRing) => members.storeKeyRing(r)))(ring);
+  return { prev: held?.ref ?? null, next, chain: { ringRef: next, gen: ring.gen, secrets: [] } };
+}
+
+/** What {@link ringForSeedOnlyAdd} reads and writes: the gateway, the chain's owner list, the ring's storage. */
+export interface SeedOnlyAddIo {
+  fetchRing(ref: string): Promise<KeyRing>;
+  listed(): Promise<string[]>;
+  store(ring: KeyRing): Promise<string>;
 }
 
 /** The ring this device just named onchain is the account's now: hold it as current. */
