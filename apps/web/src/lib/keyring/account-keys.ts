@@ -774,6 +774,12 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     else h.setPendingRemoval({ going: p.going });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
+  } finally {
+    // A hold an earlier run in this tab carried: its quiet resume may have stopped (signed out and in again, offline
+    // through its tries, the seed locked), so each unlock starts it again, removal found here or not (Fable 12-08
+    // sign-off F2).
+    const u = h.unlocked();
+    if (u) resumeCarriedIfHeld(h, u);
   }
 }
 

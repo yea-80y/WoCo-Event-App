@@ -264,6 +264,9 @@ export class RotationRefusedError extends Error {
 /** The flip did not land, or a reorg took it away: nothing else changed, and the removal can be finished. */
 const NOT_LANDED_MESSAGE = "Your account's new keys didn't land - nothing else was changed. Try again.";
 
+/** A removal's flip on this device whose outcome is not settled yet (a carried hold): no new removal until it is. */
+export const STILL_CONFIRMING_MESSAGE = "Your last passkey removal is still being confirmed - try again in a few minutes.";
+
 export const FLIP_UNCONFIRMED_MESSAGE =
   "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
 
@@ -311,14 +314,6 @@ export function againAfterResume(r: {
  * The flip landed but no safe head showed it in time (5b4b-1b). Not "didn't finish": the passkey is off at the head,
  * and the next open resumes into the same wait.
  */
-/** The safe head shows the flip reorged out: it did not land (its block is dropped; "Finish removing" flips again). */
-export class FlipReorgedError extends Error {
-  constructor() {
-    super(NOT_LANDED_MESSAGE);
-    this.name = "FlipReorgedError";
-  }
-}
-
 export class FlipUnconfirmedError extends Error {
   constructor() {
     super(FLIP_UNCONFIRMED_MESSAGE);
@@ -340,7 +335,7 @@ async function heldAtSafe(s: RotationSteps, p: PendingRotation): Promise<void> {
   if (verdict === "unconfirmed") throw new FlipUnconfirmedError();
   const { flipBlock: _gone, ...unlanded } = p;
   await s.savePending(unlanded);
-  throw new FlipReorgedError();
+  throw new Error(NOT_LANDED_MESSAGE);
 }
 
 export interface RotationResult {
@@ -729,7 +724,8 @@ export async function rotateOnRemoval(
   // hold outlives this run while its flip may have landed and this device has not taken the new keys (`carry`, Fable
   // 12-08 gap 1 consult): one an earlier run carried comes in here, and goes on unless this run settles it.
   let releaseHold: (() => void) | null = s.carriedHold?.take() ?? null;
-  let carry = releaseHold !== null;
+  const carriedIn = releaseHold !== null;
+  let carry = carriedIn;
   let releaseBind: (() => void) | null = null;
   const holdNow = () => void (releaseHold ??= s.holdWrites());
   let keyless: string[] = [];
@@ -809,6 +805,10 @@ export async function rotateOnRemoval(
       // `fresh` ONLY for an S' made here: nothing can be under its signer yet (Fable 12-07 risk 2).
       let fresh = false;
       if (!samePending || pending!.prevRing !== anchor || pending!.gen !== gen) {
+        // Never a new removal while an earlier attempt's flip may still land: a new pending would forget its rings, so
+        // the quiet resume would read "no" for it and release the hold with this device behind (Fable 12-08 sign-off
+        // F1). The quiet resume settles it within minutes.
+        if (carriedIn) throw new RotationRefusedError(STILL_CONFIRMING_MESSAGE);
         // Under Safe each going passkey's record now, so its revoke can never hit one written since (Q4).
         const grantNonces = s.grantNoncesOf ? await s.grantNoncesOf(goingNow) : undefined;
         if (grantNonces === "error") throw new RotationRefusedError("Couldn't read your passkeys - nothing was changed. Try again.");
@@ -877,10 +877,9 @@ export async function rotateOnRemoval(
       await s.adopt(chainAfter(s.chain, flippedHere.gen, flippedHere.nextRing!, flippedHere.secret));
     }
     carry = false;
-  } catch (e) {
-    if (e instanceof FlipReorgedError) carry = false;
-    throw e;
   } finally {
+    // A flip reorged out stays carried too: its op can be included again while still valid. The quiet resume's fresh
+    // "no", past the op's life on chain, releases it (Fable 12-08 sign-off F3).
     const release = releaseHold as (() => void) | null;
     if (release && carry && s.carriedHold) s.carriedHold.keep(release);
     else release?.();

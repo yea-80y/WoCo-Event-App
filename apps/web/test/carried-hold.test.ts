@@ -164,4 +164,14 @@ test("quiet resume, live wiring (source): started after a run that left a hold c
   const run = fn("export async function rotateOnRemovalFor(");
   assert.match(run, /if \(!res\.ran\) resumeCarriedIfHeld\(h, u\);/);
   assert.match(run, /if \(alive\(\)\) resumeCarriedIfHeld\(h, u\);\s*throw e;/);
+  // And at every unlock, removal found here or not (F2): a loop that stopped (signed out and in, offline through its
+  // tries, the seed locked) starts again. In the `finally`, so no early return skips it.
+  const left = fn("async function removalLeftHere(");
+  const fin = left.indexOf("} finally {");
+  const restart = left.indexOf("const u = h.unlocked();\n    if (u) resumeCarriedIfHeld(h, u);", fin);
+  assert.ok(fin > 0 && restart > fin, "restarted in removalLeftHere's finally");
+  assert.ok(left.indexOf("if (!(await hasPendingRotation(seedAddr))) return;") > 0, "the no-pending return is inside the try");
+  assert.ok(left.indexOf("if (!(await hasPendingRotation(seedAddr))) return;") < fin);
+  // removalLeftHere runs at each unlock whose keys check ok.
+  assert.match(src, /void removalLeftHere\(h, seedAddr\)\.then\(/);
 });
