@@ -6,7 +6,7 @@
  * Web Locks span every tab of the origin; where a browser has none, a set in this tab is the fallback.
  */
 
-export const REMOVAL_BUSY_MESSAGE = "WoCo is still finishing your last passkey removal - try again in a minute.";
+export const REMOVAL_BUSY_MESSAGE = "WoCo is still finishing your last passkey removal - try again in a few minutes.";
 
 /** The part of `navigator.locks` used here. */
 export interface LockManagerLike {

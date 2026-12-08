@@ -8,7 +8,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { deriveFeedSignerKey, eventPageFeedTopic, multisiteFeedTopic, type EventFeed, type Site } from "@woco/shared";
+import { deriveFeedSignerKey, eventPageFeedTopic, FEATURES, multisiteFeedTopic, type EventFeed, type Site } from "@woco/shared";
 import { eventContentTopic, profileAvatarContentTopic, profileDataContentTopic } from "@woco/shared/swarm/soc";
 import { siteConfigTopic } from "@woco/shared/site/topics";
 import { organiserNoticeContentTopic } from "@woco/shared/legal/organiser-notice";
@@ -84,6 +84,7 @@ function fakes(over: { io?: Partial<RotationIO>; host?: Partial<RotationHost>; g
       log.push(`hold:${owner.toLowerCase()}`);
       return () => void log.push("release");
     },
+    bindWrites: () => () => {},
     siteEvents: async () => [],
     publishSitePointer: async (site, _events, signer) => {
       log.push(`publish:${site.siteId}:${signer.toLowerCase()}`);
@@ -493,6 +494,60 @@ test("F4: a name is never pointed once the account changed here, even after its 
   const keys = await f.steps.keysOf(NEW);
   await assert.rejects(f.steps.movePage(keys, ctx(), { eventId: ID(4), label: "party" }), (e: Error) => e instanceof RemovalStoppedError);
   assert.ok(!f.log.some((l) => l.startsWith("point:")));
+});
+
+test("F4: the events' key move stops between op-sized pieces once the account changed here (Fable 12-07 sign-off)", async () => {
+  let alive = true;
+  const { MAX_ORGANISER_KEY_IDS } = await import("@woco/shared/ticket/ledger2");
+  const f = fakes({
+    host: { alive: () => alive, moveOrganiserKey: async (m) => void (f.log.push(`moveKey:${m.ids.length}`), (alive = false)) },
+    io: { organiserKeysDue: async () => ({ ledger: LEDGER, ids: Array.from({ length: MAX_ORGANISER_KEY_IDS * 2 + 1 }, (_, i) => "0x" + (i + 1).toString(16).padStart(64, "0")) }) },
+  });
+  const keys = await f.steps.keysOf(NEW);
+  await assert.rejects(f.steps.after.organiser(keys, ctx()), (e: Error) => e instanceof RemovalStoppedError);
+  assert.equal(f.log.filter((l) => l.startsWith("moveKey:")).length, 1, "the piece already sent, no other");
+});
+
+test("F4: a website's deploy is not sent once the account changed after its pointer (Fable 12-07 sign-off)", async () => {
+  let alive = true;
+  const f = fakes({ host: { alive: () => alive }, io: { sites: async () => [{ siteId: "s2-a", siteFeedSigner: OLD0.address }] } });
+  f.feeds.set(at(OLD0.address, siteConfigTopic("s2-a")), { value: { siteId: "s2-a" } });
+  const { keys } = await copy(f, true);
+  f.io.publishSitePointer = async (site) => {
+    f.log.push(`publish:${site.siteId}`);
+    alive = false;
+    return { ok: true };
+  };
+  await assert.rejects(f.steps.moveSite(keys, ctx(), "s2-a"), (e: Error) => e instanceof RemovalStoppedError);
+  assert.ok(f.log.includes("publish:s2-a"));
+  assert.ok(!f.log.some((l) => l.startsWith("deploy")), JSON.stringify(f.log));
+});
+
+test("F4: receipts are not moved once the account changed here (with receipts switched on)", async () => {
+  const flags = FEATURES as { holdingReceiptsAllowed: boolean };
+  const was = flags.holdingReceiptsAllowed;
+  flags.holdingReceiptsAllowed = true;
+  try {
+    const live = fakes();
+    const keys = await live.steps.keysOf(NEW);
+    await live.steps.after.receipts(keys, ctx());
+    assert.ok(live.log.some((l) => l.startsWith("receipts:")), "moved while signed in");
+    const dead = fakes({ host: { alive: () => false } });
+    await assert.rejects(dead.steps.after.receipts(keys, ctx()), (e: Error) => e instanceof RemovalStoppedError);
+    assert.ok(!dead.log.some((l) => l.startsWith("receipts:")));
+  } finally {
+    flags.holdingReceiptsAllowed = was;
+  }
+});
+
+test("F4 at send time: the new key is bound to THIS account - its check follows the host, not a snapshot", async () => {
+  let alive = true;
+  let check: (() => boolean) | null = null;
+  const f = fakes({ host: { alive: () => alive }, io: { bindWrites: (_owner, a) => ((check = a), () => {}) } });
+  f.steps.bindWrites("0x" + "f1".repeat(20));
+  assert.equal(check!(), true);
+  alive = false;
+  assert.equal(check!(), false);
 });
 
 // ── The live I/O's wiring (source): pacing, routes, the hold ──

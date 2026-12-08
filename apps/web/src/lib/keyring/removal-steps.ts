@@ -1,3 +1,4 @@
+import { FEATURES } from "@woco/shared";
 import type { AfterStep, FinishProgress, RotationProgress } from "./rotate.js";
 
 /**
@@ -57,20 +58,23 @@ function listed(items: string[]): string {
 }
 
 /**
- * The done screen's sentences for the steps left to do, most serious first: the lock-out's (the removed passkey may
- * still reach something), then what only moves.
+ * The done screen's sentences for the steps left to do. A lock-out step left: only its sentences (the removed passkey
+ * may still reach something) - nothing after it has run, and naming the moves would claim things the account may
+ * not have (Fable 12-07 sign-off, finding 4). Otherwise what only moves; receipts only where they exist.
  */
-export function unfinishedLines(unfinished: readonly (AfterStep | string)[]): string[] {
+export function unfinishedLines(unfinished: readonly (AfterStep | string)[], receipts: boolean = FEATURES.holdingReceiptsAllowed): string[] {
   const has = (s: AfterStep) => unfinished.includes(s);
   const out: string[] = [];
   if (has("server")) out.push(SERVER_NOT_TOLD_MESSAGE);
   if (has("records")) out.push(RECORD_NOT_YET_REMOVED_MESSAGE);
   if (has("organiser")) out.push(EVENTS_NOT_MOVED_MESSAGE);
+  if (out.length > 0) return out;
   if (has("sites") || has("pages")) out.push(SITES_NOT_MOVED_MESSAGE);
-  const rest = [has("list") ? "contact list" : null, has("receipts") ? "saved receipts" : null, has("social") ? "likes and follows" : null].filter(
+  const rest = [has("list") ? "contact list" : null, has("receipts") && receipts ? "saved receipts" : null, has("social") ? "likes and follows" : null].filter(
     (x): x is string => !!x,
   );
-  if (rest.length > 0) out.push(`Your ${listed(rest)} haven't moved to the new keys yet - WoCo tries again the next time you open it.`);
+  const verb = rest.length === 1 && rest[0] === "contact list" ? "hasn't" : "haven't";
+  if (rest.length > 0) out.push(`Your ${listed(rest)} ${verb} moved to the new keys yet - WoCo tries again the next time you open it.`);
   return out;
 }
 

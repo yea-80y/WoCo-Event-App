@@ -82,6 +82,7 @@ test("the rotation: the ring it stores and the flip's compare-and-swap name the 
       clearPending: async () => {},
       copyUnits: async () => [],
       holdWrites: () => () => {},
+      bindWrites: () => () => {},
       alive: () => true,
       finishPlan: async () => ({ sites: [], pages: [] }),
       moveSite: async () => {},

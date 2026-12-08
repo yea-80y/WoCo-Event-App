@@ -13,7 +13,7 @@
 import { ETHERNA_GATEWAY_URL, FEATURES, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
 import type { ApiResponse, EventFeed, Site, SiteEventEntry } from "@woco/shared";
 import { buildEnv } from "../build-env.js";
-import { holdWritesBy } from "../swarm/write-hold.js";
+import { bindWritesTo, holdWritesBy } from "../swarm/write-hold.js";
 import type { ContentFeedSigner } from "../swarm/content-feed.js";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { DeployEventPageResult, DeploySiteResult } from "../api/sites.js";
@@ -107,6 +107,8 @@ export interface RotationIO {
   /** The event's seated ticket types' states, to the new signer; nothing for an event with none. */
   copySeats(feed: EventFeed, oldSigner: string, newSignerPrivKey: string, fresh: boolean): Promise<void>;
   holdWrites(owner: string): () => void;
+  /** Writes signed by `owner` refused at send time once `alive()` is false (F4, `write-hold.ts`). */
+  bindWrites(owner: string, alive: () => boolean): () => void;
   siteEvents(siteId: string): Promise<SiteEventEntry[] | null>;
   publishSitePointer(site: Site, events: SiteEventEntry[], signer: string, gatewayUrl: string): Promise<{ ok: boolean; code?: string; error?: string }>;
   deploySite(
@@ -352,6 +354,7 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
     },
 
     holdWrites: () => io.holdWrites(leavingNow().signer.address),
+    bindWrites: (signer) => io.bindWrites(signer, () => h.alive()),
     alive: () => h.alive(),
 
     // One unit per event, website and profile feed, each a read under the old signer then a write under the new
@@ -514,7 +517,7 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
         // above the flip's block, each revoke naming the record it was planned against.
         const { removeRecordsOffList } = await import("./rotate.js");
         const listed = safe ? () => safe.listedAt(flipBlock) : readCoOwners;
-        await removeRecordsOffList(going, listed, (key) =>
+        return removeRecordsOffList(going, listed, (key) =>
           h.removeRecord(key, grantNonces ? { grantNonce: grantNonces[key.toLowerCase()] ?? null } : undefined),
         );
       },
@@ -685,6 +688,7 @@ export function liveRotationIO(): RotationIO {
       await seats.copySeatStates(await seats.liveSeatStateIO(), feed, oldSigner, newSignerPrivKey, undefined, { fresh });
     },
     holdWrites: (owner) => holdWritesBy(owner),
+    bindWrites: (owner, alive) => bindWritesTo(owner, alive),
     siteEvents: async (siteId) => {
       const { getSiteEvents } = await import("../api/sites.js");
       const res = await getSiteEvents(siteId);

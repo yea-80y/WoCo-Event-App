@@ -196,6 +196,11 @@ export interface RotationSteps {
   copyUnits(keys: NewKeys, opts: { fresh: boolean }): Promise<CopyUnit[]>;
   /** Hold this device's writes under the signer being left, until the returned release (Fable 12-07 design). */
   holdWrites(): () => void;
+  /**
+   * Bind writes signed by the new key to this account still being the one signed in here, until the returned
+   * release: every chunk it signed, a paced retry included, is refused at send time once it is not (F4).
+   */
+  bindWrites(signer: string): () => void;
   /** False once another account (or none) is signed in here: nothing more is sent or saved (F4). */
   alive(): boolean;
   /** Build the ring for S' and store it with the new order key; returns its reference. */
@@ -225,7 +230,7 @@ export interface RotationSteps {
    * asking whether a later anchor is built on ours); `flipBlock`: where it landed, 0 when not known. Websites and
    * event pages are not here: they move one at a time ({@link RotationSteps.moveSite}).
    */
-  after: Record<Exclude<AfterStep, "sites" | "pages">, (keys: NewKeys, ctx: AfterContext) => Promise<void>>;
+  after: { [K in Exclude<AfterStep, "sites" | "pages">]: (keys: NewKeys, ctx: AfterContext) => Promise<K extends "records" ? string[] | void : void> };
   /** The finish's websites and named events for a removal that kept none (it began before plans were kept). */
   finishPlan(keys: NewKeys, ctx: AfterContext): Promise<FinishPlan>;
   /** One website: its pointer, a deploy, the feed update, its name. Throws when not moved. */
@@ -328,13 +333,16 @@ export interface RotationResult {
   again: string[];
   /**
    * The removed passkey is locked out: the server told, its record removed, no event left on the old organiser key,
-   * and none of the removed passkeys on the account. Only then may the person be told "Passkey removed".
+   * and none of the removed passkeys on the account as the records step read it. Only then may the person be told
+   * "Passkey removed".
    */
   removed: boolean;
   /** Events this call copied (door passes made before now stopped working). */
   events: number;
   /** The background finish, once it started: never rejects on a step's failure (each is kept for the next open). */
   finishing: Promise<FinishResult> | null;
+  /** False when there was nothing to do (no removal pending, or one the account has moved past): nothing to show. */
+  ran: boolean;
 }
 
 /** How the background finish ended: what is left for the next open, and the end's read ({@link againAfterResume}). */
@@ -346,7 +354,7 @@ export interface FinishResult {
   stopped: boolean;
 }
 
-const NOTHING: RotationResult = { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null };
+const NOTHING: RotationResult = { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null, ran: false };
 
 /**
  * `fn` over `items`, at most `cap` at once, started in order. Never returns or throws while a call is running (a
@@ -380,23 +388,34 @@ export async function runPool<T, R>(
 /**
  * The copy before the flip: every unit, {@link COPY_POOL} at a time, one count over all of them. A unit that fails
  * stops the rest from starting; the ones running are awaited, then it throws with nothing flipped. The account
- * changing here stops new units too; the caller's check before the ring then ends the removal.
+ * changing here stops new units too, and the copy throws {@link RemovalStoppedError}.
  */
 async function copyAll(s: RotationSteps, keys: NewKeys, fresh: boolean): Promise<{ plan: FinishPlan; events: number }> {
   s.progress({ step: "copy", done: 0, total: 0 });
   const units = await s.copyUnits(keys, { fresh });
   let done = 0;
   s.progress({ step: "copy", done, total: units.length });
-  const found = await runPool(
-    units,
-    COPY_POOL,
-    async (u) => {
-      const r = await u.run();
-      s.progress({ step: "copy", done: ++done, total: units.length });
-      return r;
-    },
-    { stopOnError: true, stop: () => !s.alive() },
-  );
+  let ran = 0;
+  let found: (CopyFound | void)[];
+  try {
+    found = await runPool(
+      units,
+      COPY_POOL,
+      async (u) => {
+        ran++;
+        const r = await u.run();
+        s.progress({ step: "copy", done: ++done, total: units.length });
+        return r;
+      },
+      { stopOnError: true, stop: () => !s.alive() },
+    );
+  } catch (e) {
+    // A unit refused because the account changed here (its writes are bound to it) is the change, not a failure.
+    if (!s.alive()) throw new RemovalStoppedError();
+    throw e;
+  }
+  // Stopped part way: never a plan with holes.
+  if (ran < units.length || !s.alive()) throw new RemovalStoppedError();
   const plan: FinishPlan = { sites: [], pages: [] };
   let events = 0;
   for (const f of found) {
@@ -501,7 +520,6 @@ async function finishLanes(
       jobs,
       SITE_POOL,
       async (job) => {
-        if (!live()) return;
         const step: FinishStep = "site" in job ? "sites" : "pages";
         try {
           if ("site" in job) await s.moveSite(keys, ctx, job.site);
@@ -559,17 +577,23 @@ async function finishLanes(
 /**
  * The removed passkeys' device records - for those still off the account. One on the list again (added back since,
  * or a removal some other path undid) keeps its record: a listed co-owner whose record is revoked is signed out
- * (DEVICE_REMOVED) and forgets the account. An unread list is not done: retried at the next open.
+ * (DEVICE_REMOVED) and forgets the account. An unread list is not done: retried at the next open. Returns the ones
+ * kept (on the account again): the removal is then not "removed" (Fable 12-07 sign-off, finding 6).
  */
 export async function removeRecordsOffList(
   going: readonly string[],
   readCoOwners: () => Promise<string[] | "error">,
   removeRecord: (key: string) => Promise<void>,
-): Promise<void> {
+): Promise<string[]> {
   const list = await readCoOwners();
   if (list === "error") throw new Error("the account's passkeys could not be read");
   const listed = new Set(list.map((a) => a.toLowerCase()));
-  for (const key of going) if (!listed.has(key.toLowerCase())) await removeRecord(key);
+  const kept: string[] = [];
+  for (const key of going) {
+    if (listed.has(key.toLowerCase())) kept.push(key);
+    else await removeRecord(key);
+  }
+  return kept;
 }
 
 /** Every ring an attempt of this removal stored, the latest first. */
@@ -723,6 +747,7 @@ export async function rotateOnRemoval(
   // From the first copy until this device holds the new keys, its own writes under the keys being left are held: an
   // edit saved there after its feed was copied would be lost at the flip (Fable 12-07 removal design).
   let releaseHold: (() => void) | null = null;
+  let releaseBind: (() => void) | null = null;
   try {
     if (!pending || pending.phase === "copying") {
       // Copying never resumes into a different removal than the one asked for.
@@ -765,6 +790,7 @@ export async function rotateOnRemoval(
       s.progress({ step: "keys" });
       const keys = await s.keysOf(pending!.secret);
 
+      releaseBind = s.bindWrites(keys.feedSigner.address);
       releaseHold = s.holdWrites();
       const copied = await copyAll(s, keys, fresh);
       events = copied.events;
@@ -814,84 +840,97 @@ export async function rotateOnRemoval(
     }
   } finally {
     releaseHold?.();
+    releaseBind?.();
   }
 
   const p = pending!;
   const keys = await s.keysOf(p.secret);
-  // A press that resumed an earlier removal of these keys: which of them are on the account as it reaches the steps,
-  // through the same floored read as the end's (Fable 3b consult Q4). Safe only; never the automatic resume at open.
-  const resumed = !opts.resume && !sentFlip;
-  const start = resumed && s.listedAfterFlip ? await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const) : null;
-  const ctx: AfterContext = {
-    going: p.going,
-    ring: p.nextRing!,
-    flipBlock: p.flipBlock ?? 0,
-    prevRing: p.prevRing,
-    gen: p.gen,
-    ...(p.grantNonces ? { grantNonces: p.grantNonces } : {}),
-  };
-  const todo = p.after ?? AFTER_STEPS;
+  // Until the finish ends: every chunk signed by the new key goes out only while this account is signed in here.
+  const unbind = s.bindWrites(keys.feedSigner.address);
+  let handedOff = false;
+  try {
+    // A press that resumed an earlier removal of these keys: which of them are on the account as it reaches the steps,
+    // through the same floored read as the end's (Fable 3b consult Q4). Safe only; never the automatic resume at open.
+    const resumed = !opts.resume && !sentFlip;
+    const start = resumed && s.listedAfterFlip ? await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const) : null;
+    const ctx: AfterContext = {
+      going: p.going,
+      ring: p.nextRing!,
+      flipBlock: p.flipBlock ?? 0,
+      prevRing: p.prevRing,
+      gen: p.gen,
+      ...(p.grantNonces ? { grantNonces: p.grantNonces } : {}),
+    };
+    const todo = p.after ?? AFTER_STEPS;
 
-  // The lock-out: one at a time, each failure kept for the next open, none stopping the next.
-  const failed: LockoutStep[] = [];
-  for (const step of LOCKOUT_STEPS) {
-    if (!todo.includes(step)) continue;
-    if (!s.alive()) throw new RemovalStoppedError();
-    s.progress({ step: "lockout", part: step, failed: [...failed] });
-    try {
-      await s.after[step](keys, ctx);
-    } catch (e) {
-      console.warn(`[keyring] removal step "${step}" not finished (retried on the next open):`, e);
-      failed.push(step);
-    }
-  }
-  // Nothing of the finish starts before the server reads the new keys: it refuses a save under them until then.
-  const finish = failed.includes("server") ? [] : FINISH_STEPS.filter((st) => todo.includes(st));
-  const leftNow = AFTER_STEPS.filter((st) => failed.includes(st as LockoutStep) || (FINISH_STEPS.includes(st as FinishStep) && todo.includes(st)));
-  const book = pendingBook(s, p);
-
-  /** The pending removal saved with what is left (cleared when nothing is), then the end's read under Safe. */
-  const conclude = async (left: AfterStep[]): Promise<Omit<FinishResult, "stopped">> => {
-    await book.flush();
-    if (left.length === 0) await s.clearPending();
-    else await s.savePending({ ...book.get(), after: left });
-    // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
-    let relisted: string[] = [];
-    let end: string[] | "error" | null = null;
-    if (s.listedAfterFlip) {
-      end = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
-      if (end !== "error") {
-        const on = new Set(end.map((a) => a.toLowerCase()));
-        relisted = p.going.filter((g) => on.has(g.toLowerCase()));
+    // The lock-out: one at a time, each failure kept for the next open, none stopping the next.
+    const failed: LockoutStep[] = [];
+    // Removed passkeys the records step found on the account again: their records kept, so not removed.
+    let kept: string[] = [];
+    for (const step of LOCKOUT_STEPS) {
+      if (!todo.includes(step)) continue;
+      if (!s.alive()) throw new RemovalStoppedError();
+      s.progress({ step: "lockout", part: step, failed: [...failed] });
+      try {
+        const out = await s.after[step](keys, ctx);
+        if (step === "records" && Array.isArray(out)) kept = out;
+      } catch (e) {
+        console.warn(`[keyring] removal step "${step}" not finished (retried on the next open):`, e);
+        failed.push(step);
       }
     }
-    const again = againAfterResume({ resumed, start, end, unfinished: left.length, going: p.going });
-    return { unfinished: left, relisted, again };
-  };
-
-  if (finish.length === 0) {
-    const end = await conclude(leftNow);
-    return { ...end, keyless, removed: failed.length === 0 && end.relisted.length === 0, events, finishing: null };
-  }
-
-  // What is left as the finish starts, so a tab closed during it resumes only that.
-  await book.update((q) => ({ ...q, after: leftNow }));
-  const finishing = finishLanes(s, keys, ctx, book, finish).then(async (r): Promise<FinishResult> => {
-    if (r.stopped) return { unfinished: leftNow, relisted: [], again: [], stopped: true };
-    const end = await conclude(AFTER_STEPS.filter((st) => failed.includes(st as LockoutStep) || r.left.includes(st as FinishStep)));
-    return { ...end, stopped: false };
-  });
-  // Handled here too: it may settle before the caller takes it (the read below is awaited first).
-  finishing.catch(() => {});
-  // The lock-out's verdict under Safe: a removed passkey on the account again (added back, or the flip undone) is
-  // not removed, whatever the steps said - its record was kept. Read at or above the flip's block, like the end's.
-  let relisted: string[] = [];
-  if (s.listedAfterFlip) {
-    const now = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
-    if (now !== "error") {
-      const on = new Set(now.map((a) => a.toLowerCase()));
-      relisted = p.going.filter((g) => on.has(g.toLowerCase()));
+    // On the account again, as far as this run read it: the records step's list, and a resumed press's start read.
+    // Either keeps the screen from saying "Passkey removed" (the end's read may say so later, after the finish).
+    if (Array.isArray(start)) {
+      const on = new Set(start.map((a) => a.toLowerCase()));
+      kept = [...kept, ...p.going.filter((g) => on.has(g.toLowerCase()))];
     }
+    kept = [...new Set(kept.map((a) => a.toLowerCase()))];
+    // Nothing of the finish starts until the lock-out is whole: the server refuses a save under the new keys until it
+    // reads them, and a lock-out left over is retried first ("Try again", or the next open) - then the finish runs.
+    const finish = failed.length > 0 ? [] : FINISH_STEPS.filter((st) => todo.includes(st));
+    const leftNow = AFTER_STEPS.filter((st) => failed.includes(st as LockoutStep) || (FINISH_STEPS.includes(st as FinishStep) && todo.includes(st)));
+    const book = pendingBook(s, p);
+
+    /** The pending removal saved with what is left (cleared when nothing is), then the end's read under Safe. */
+    const conclude = async (left: AfterStep[]): Promise<Omit<FinishResult, "stopped">> => {
+      await book.flush();
+      if (left.length === 0) await s.clearPending();
+      else await s.savePending({ ...book.get(), after: left });
+      // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
+      let relisted: string[] = [];
+      let end: string[] | "error" | null = null;
+      if (s.listedAfterFlip) {
+        end = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
+        if (end !== "error") {
+          const on = new Set(end.map((a) => a.toLowerCase()));
+          relisted = p.going.filter((g) => on.has(g.toLowerCase()));
+        }
+      }
+      const again = againAfterResume({ resumed, start, end, unfinished: left.length, going: p.going });
+      return { unfinished: left, relisted, again };
+    };
+
+    if (finish.length === 0) {
+      const end = await conclude(leftNow);
+      const relisted = [...new Set([...kept, ...end.relisted.map((a) => a.toLowerCase())])];
+      return { ...end, relisted, keyless, removed: failed.length === 0 && relisted.length === 0, events, finishing: null, ran: true };
+    }
+
+    // What is left as the finish starts, so a tab closed during it resumes only that.
+    await book.update((q) => ({ ...q, after: leftNow }));
+    const finishing = finishLanes(s, keys, ctx, book, finish)
+      .then(async (r): Promise<FinishResult> => {
+        if (r.stopped) return { unfinished: leftNow, relisted: [], again: [], stopped: true };
+        const end = await conclude(AFTER_STEPS.filter((st) => r.left.includes(st as FinishStep)));
+        return { ...end, stopped: false };
+      })
+      .finally(unbind);
+    handedOff = true;
+    // Handled here too: it may settle before the caller takes it.
+    finishing.catch(() => {});
+    return { unfinished: [], keyless, relisted: kept, again: [], removed: kept.length === 0, events, finishing, ran: true };
+  } finally {
+    if (!handedOff) unbind();
   }
-  return { unfinished: [...failed], keyless, relisted, again: [], removed: failed.length === 0 && relisted.length === 0, events, finishing };
 }

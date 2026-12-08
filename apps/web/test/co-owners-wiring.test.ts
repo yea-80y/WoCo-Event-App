@@ -139,8 +139,8 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   assert.match(conf, /await _rotateOnRemoval\(\[target\]\);/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14).
-  const ctx = rot.indexOf("const ctx: AfterContext = {\n    going: p.going,\n    ring: p.nextRing!,\n    flipBlock: p.flipBlock ?? 0,");
-  const after = rot.indexOf("await s.after[step](keys, ctx);");
+  const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: p.going,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
+  const after = rot.indexOf("const out = await s.after[step](keys, ctx);");
   assert.ok(ctx > 0 && after > ctx && rot.indexOf("await s.flip(pending.going") < after, "#186: off the list in the flip, records after");
   assert.match(STORE, /_scheduleEnvelopeReprobe\(cachedKernel, account\.address, account\.keys\);\s*_verifyCoOwnerInBackground\(cachedKernel, account\.address\);/, "SHOULD-3");
   assert.match(body(STORE, "async function _offListConfirmed("), /setTimeout\(r, 10_000\)/, "confirmed twice, never on one lagging read");

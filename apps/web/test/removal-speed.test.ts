@@ -6,7 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { assertWritable, holdWritesBy, writesHeld, WritesHeldError, WRITES_HELD_MESSAGE } from "../src/lib/swarm/write-hold.ts";
+import { assertWritable, bindWritesTo, holdWritesBy, writesHeld, WritesHeldError, WritesStoppedError, WRITES_HELD_MESSAGE } from "../src/lib/swarm/write-hold.ts";
 import { takeRemovalLock, type LockManagerLike } from "../src/lib/keyring/removal-lock.ts";
 import { removalDoneAfterFinish, removalDoneOf, type RemovalDone } from "../src/lib/keyring/account-keys.ts";
 
@@ -25,7 +25,49 @@ test("write hold: only the owner held is refused, case and 0x aside; each hold r
   b();
   assertWritable(OWNER);
   assert.equal(writesHeld(), false);
-  assert.equal(WRITES_HELD_MESSAGE, "Your account is being secured - try again in a minute.");
+  // Under Safe the wait for a safe head alone takes a few minutes (Fable 12-07 sign-off, words).
+  assert.equal(WRITES_HELD_MESSAGE, "Your account is being secured - try again in a few minutes.");
+});
+
+test("F4 at send time: a key bound to an account is refused at each send once that account is gone - a retry included", async () => {
+  const KEY = "0x" + "a7".repeat(20);
+  let signedIn = true;
+  const release = bindWritesTo(KEY.toUpperCase().replace("0X", "0x"), () => signedIn);
+  assertWritable(KEY.slice(2));
+  assertWritable("0x" + "a8".repeat(20));
+  // A paced send re-runs its send on each retry: the check runs again inside it.
+  const { pacedSend } = await import("../src/lib/swarm/relay-pacing.ts");
+  let sends = 0;
+  const busy = new Error("Too many writes - try again in a minute");
+  await assert.rejects(
+    pacedSend(
+      async () => {
+        assertWritable(KEY);
+        sends++;
+        signedIn = false;
+        throw busy;
+      },
+      async () => {},
+    ),
+    WritesStoppedError,
+  );
+  assert.equal(sends, 1, "the retry after the sign-out is refused before it sends");
+  assert.throws(() => assertWritable(KEY), WritesStoppedError);
+  // Released (more than once is fine): the key is free again; others never bound.
+  release();
+  release();
+  assertWritable(KEY);
+  // Two removals of the same key: each check must hold, and releasing one leaves the other bound.
+  let first = true;
+  const r1 = bindWritesTo(KEY, () => first);
+  const r2 = bindWritesTo(KEY, () => false);
+  assert.throws(() => assertWritable(KEY), WritesStoppedError);
+  r2();
+  assertWritable(KEY);
+  first = false;
+  assert.throws(() => assertWritable(KEY), WritesStoppedError, "the first binding outlives the second's release");
+  r1();
+  assertWritable(KEY);
 });
 
 test("write hold: checked where every client-signed chunk leaves, and up front at the store's two action gates", () => {
@@ -42,7 +84,7 @@ test("write hold: checked where every client-signed chunk leaves, and up front a
   // Held by the removal from its first copy until the new keys are adopted (rotate.ts; order in keyring-rotate.test.ts).
   const rotate = read("../src/lib/keyring/rotate.ts");
   assert.match(rotate, /releaseHold = s\.holdWrites\(\);\n\s+const copied = await copyAll\(s, keys, fresh\);/);
-  assert.match(rotate, /\} finally \{\n\s+releaseHold\?\.\(\);\n\s+\}/);
+  assert.match(rotate, /\} finally \{\n\s+releaseHold\?\.\(\);\n\s+releaseBind\?\.\(\);\n\s+\}/);
 });
 
 /** A lock manager like the browser's: one holder per name, `ifAvailable` answers null when taken. */
@@ -105,6 +147,13 @@ test("the store's removal: refused while another runs (the resume at open leaves
   // The store forgets the finish with the account.
   const store = read("../src/lib/auth/auth-store.svelte.ts");
   assert.equal(store.split("_removalFinishing = null;").length - 1, 2, "on an account switch and at sign-out");
+  // ...and the running steps: a removal stopped by the change never leaves its box up (Fable 12-07 sign-off, finding 1).
+  assert.equal(store.split("_removalFinishing = null;\n    _removalProgress = null;").length - 1, 1, "on an account switch");
+  assert.equal(store.split("_removalFinishing = null;\n  _removalProgress = null;").length - 1, 1, "at sign-out");
+  // Nothing is said to an account no longer signed in here: no done box, no "finish removing", no second run.
+  assert.match(rot, /res = await rotateOnRemoval\(steps, going, opts\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/);
+  assert.match(rot, /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(/);
+  assert.match(rot, /if \(!alive\(\)\) return res;\n\s+return await secondRunAfter\(h, res, opts\);/);
 });
 
 test("done screen: 'removed' from the lock-out, then brought up to date by the finish - re-shown only for a passkey on the account again", () => {

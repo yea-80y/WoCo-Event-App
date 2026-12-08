@@ -220,7 +220,7 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
   // Refused = nothing began; stopped (the account changed here) = nothing said to the account now signed in.
   assert.match(
     run,
-    /if \(!\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);\s*\}/,
+    /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);\s*\}/,
   );
   assert.match(fn("async function notePendingRemoval("), /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming \}\);/);
 });

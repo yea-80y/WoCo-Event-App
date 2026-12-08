@@ -1278,6 +1278,7 @@ async function _clearStaleAuthForSwitch(address: string): Promise<void> {
     _pendingRemoval = null;
     _removalDone = null;
     _removalFinishing = null;
+    _removalProgress = null;
     // What opens the outgoing account without its passkey goes with it, as at
     // sign-out (#746); its locked copy stays.
     if (priorSeedAddr) {
@@ -6359,6 +6360,7 @@ async function clearAllAuth(): Promise<void> {
   _pendingRemoval = null;
   _removalDone = null;
   _removalFinishing = null;
+  _removalProgress = null;
   _scheduleUnlockExpiry(null);
   _seedUnavailable = null;
   _deviceRole = false;

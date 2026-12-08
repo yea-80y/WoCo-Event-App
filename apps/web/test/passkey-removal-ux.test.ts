@@ -61,15 +61,23 @@ test("the finish's line under 'Passkey removed', and the done screen's sentences
     "Finishing up. You can keep using WoCo. If you close it, this finishes next time you open it.",
   );
   assert.deepEqual(unfinishedLines([]), []);
-  // The lock-out's first: the removed passkey may still reach something.
+  // A lock-out step left: only the lock-out's sentences (the removed passkey may still reach something). Nothing after
+  // it ran, and naming the moves would claim websites or lists the account may not have (Fable 12-07 sign-off, finding 4).
   const lines = unfinishedLines(["social", "records", "sites", "server", "organiser", "list"]);
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 3);
   assert.match(lines[0]!, /may still be able to sign in/);
   assert.equal(lines[1], RECORD_NOT_YET_REMOVED_MESSAGE);
   assert.match(lines[2]!, /could still change their ticket settings/);
-  assert.match(lines[3]!, /websites or event pages haven't moved .* They stay online as they are/);
-  assert.equal(lines[4], "Your contact list and likes and follows haven't moved to the new keys yet - WoCo tries again the next time you open it.");
-  assert.equal(unfinishedLines(["receipts"])[0], "Your saved receipts haven't moved to the new keys yet - WoCo tries again the next time you open it.");
+  assert.deepEqual(unfinishedLines(["records", "sites", "list", "receipts", "social"]), [RECORD_NOT_YET_REMOVED_MESSAGE]);
+  // The lock-out whole: what only moves.
+  const moves = unfinishedLines(["social", "sites", "list"]);
+  assert.equal(moves.length, 2);
+  assert.match(moves[0]!, /websites or event pages haven't moved .* They stay online as they are/);
+  assert.equal(moves[1], "Your contact list and likes and follows haven't moved to the new keys yet - WoCo tries again the next time you open it.");
+  // Receipts named only where they exist (FEATURES.holdingReceiptsAllowed): off today, so never said.
+  assert.equal(unfinishedLines(["receipts"], true)[0], "Your saved receipts haven't moved to the new keys yet - WoCo tries again the next time you open it.");
+  assert.deepEqual(unfinishedLines(["receipts"], false), []);
+  assert.equal(unfinishedLines(["list", "receipts"], false)[0], "Your contact list hasn't moved to the new keys yet - WoCo tries again the next time you open it.");
   // The store throws the record sentence from here, so the screen and the error say the same.
   assert.match(read("../src/lib/auth/auth-store.svelte.ts"), /import \{ RECORD_NOT_YET_REMOVED_MESSAGE \} from "\.\.\/keyring\/removal-steps\.js";/);
   assert.match(read("../src/lib/auth/auth-store.svelte.ts"), /throw new Error\(RECORD_NOT_YET_REMOVED_MESSAGE\);/);

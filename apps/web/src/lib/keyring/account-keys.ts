@@ -724,7 +724,7 @@ export async function rotateOnRemovalFor(
   const release = await takeRemovalLock(u.parent);
   if (!release) {
     // Another tab (or this one's background) is on it: the resume at open leaves it be.
-    if (opts.resume && opts.quiet) return { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null };
+    if (opts.resume && opts.quiet) return { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null, ran: false };
     throw new RotationRefusedError(REMOVAL_BUSY_MESSAGE);
   }
   let handedOff = false;
@@ -759,14 +759,18 @@ export async function rotateOnRemovalFor(
     let res: RotationResult;
     try {
       res = await rotateOnRemoval(steps, going, opts);
-      h.setPendingRemoval(null);
-      h.setRemovalDone(removalDoneOf(res));
-      if (res.finishing) h.setRemovalFinishing({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] });
+      // Nothing is said to an account no longer signed in here (Fable 12-07 sign-off, finding 1); nothing is shown
+      // for a run with nothing to do - a removal the account moved past, or finished in another tab (finding 2).
+      if (alive()) {
+        h.setPendingRemoval(null);
+        if (res.ran) h.setRemovalDone(removalDoneOf(res));
+        if (res.finishing) h.setRemovalFinishing({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] });
+      }
     } catch (e) {
       // Refused = nothing began; stopped = the account is no longer this one here, so nothing is said to it. Anything
       // else may have left a removal half-done here: say so, so the person can finish it (the passkey works until
       // then) - or, when the flip landed but no safe head showed it in time, that it is still being confirmed.
-      if (!(e instanceof RotationRefusedError) && !(e instanceof RemovalStoppedError)) {
+      if (alive() && !(e instanceof RotationRefusedError) && !(e instanceof RemovalStoppedError)) {
         await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
       }
       throw e;
@@ -780,6 +784,7 @@ export async function rotateOnRemovalFor(
     }
     release();
     handedOff = true;
+    if (!alive()) return res;
     return await secondRunAfter(h, res, opts);
   } finally {
     if (!handedOff) release();
