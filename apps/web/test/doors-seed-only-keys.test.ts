@@ -16,6 +16,7 @@ import { newAccountSecret } from "@woco/shared/keyring/account-secret";
 import { passkeyBoxKeypair } from "@woco/shared/keyring/passkey-box";
 import { signBoxKeyStatement } from "@woco/shared/keyring/box-key";
 import { keysVerdictMessage, PASSKEYS_ONLY_MESSAGE, verifySeedOnlyKeys } from "../src/lib/keyring/account-keys.ts";
+import { inOrder } from "./order.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
 const OTHER = "0x" + "cd".repeat(20);
@@ -101,7 +102,7 @@ const body = (sig: string) => {
 
 test("every key gate routes a sign-in with no box key to the seed-only verdict, before the ring/unlock path", () => {
   const require = body("async function _requireCurrentKeys(");
-  assert.ok(require.indexOf("if (!_holdsBoxSeed())") < require.indexOf("_chainLoad"), "before the ring/unlock path");
+  inOrder(require, "if (!_holdsBoxSeed())", "_chainLoad", "before the ring/unlock path");
   // The 30 s memo here (every email like, follow, save and sign-in comes this way); fresh only before a background write.
   assert.match(require, /if \(!_holdsBoxSeed\(\)\) \{\s*(?:\/\/[^\n]*\n\s*)*const v = await _seedOnlyKeys\(\);\s*if \(v !== "ok"\) throw new ShownError\(\(await _keys\(\)\)\.keysVerdictMessage\(v\)\);\s*return;\s*\}/);
   assert.match(body("async function _currentKeysConfirmed("), /if \(!_holdsBoxSeed\(\)\) return \(await _seedOnlyKeys\(\)\) === "ok";/);
@@ -143,7 +144,7 @@ test("every seal under Safe waits for the doors: the sealing keys and the organi
   assert.match(req, /throw new ShownError\(_doorsState\(\) === "no" \? organiserRefusal\(_holdsBoxSeed\(\)\) : DOORS_UNREAD_MESSAGE\);/);
   const secrets = body("async function _accountSecretsIfPresent(");
   assert.match(secrets, /if \(opts\.toSeal\) await _requireDoors\(\);/);
-  assert.ok(secrets.indexOf("_requireDoors()") < secrets.indexOf("_seedIfPresent()"), "before anything is read");
+  inOrder(secrets, "_requireDoors()", "_seedIfPresent()", "before anything is read");
   assert.match(body("async function ensureOrganiserUnlock("), /await _requireDoors\(\);/);
 });
 

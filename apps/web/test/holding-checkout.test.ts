@@ -227,7 +227,7 @@ test("the doors are read before anything else, fresh, from the store", () => {
   const src = readFileSync(new URL("../src/lib/holding/order-seal-key.ts", import.meta.url), "utf8");
   const fn = src.slice(src.indexOf("export async function orderSealKeyFor"));
   assert.match(fn, /if \(!\(await d\.doorsSealed\(\)\) \|\| !same\(\)\) return null;/);
-  assert.ok(fn.indexOf("d.doorsSealed()") < fn.indexOf("d.unlocked()"), "before the unlock is looked at");
+  inOrder(fn, "d.doorsSealed()", "d.unlocked()", "before the unlock is looked at");
   assert.doesNotMatch(fn, /"passkey"/, "no kind test");
 });
 

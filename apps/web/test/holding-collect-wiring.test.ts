@@ -56,7 +56,7 @@ test("a run asks for nothing: flag, kind, a session already here, keys confirmed
   // Only an account every way into which holds its keys (5b4b-3): an email door's keys come from a signature, so
   // nothing is saved while one is on. Asked of the account, never of the sign-in kind (owner rule (a)).
   assert.match(run, /if \(!parent \|\| !auth\.hasSession \|\| !\(await auth\.confirmDoors\(\)\)\) return null;/);
-  assert.ok(run.indexOf("auth.confirmDoors()") < run.indexOf("getAccountSecrets("), "before any secret is asked for");
+  inOrder(run, "auth.confirmDoors()", "getAccountSecrets(", "before any secret is asked for");
   assert.doesNotMatch(run, /kind !== "passkey"|kind === "passkey"/);
   assert.match(run, /if \(receiptSavesPaused\(parent, kind\)\) return null;/);
   assert.match(run, /const lock = `woco:holding:collect:\$\{parent\}`;/);
