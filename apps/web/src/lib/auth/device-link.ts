@@ -104,6 +104,16 @@ export const LINK_CODE_UNKNOWN = "The other device sent something this one doesn
 export const LINK_ANSWERED_ELSEWHERE =
   "Someone else answered this code first. Nothing was linked here - don't trust what the other device shows; start again.";
 
+/** Approve again after a lost reply, and the answer on the code could not be read back: it may be this tab's, or someone else's. */
+export const LINK_ANSWERED_UNCHECKED =
+  "This code was already answered, maybe from here. If the other device doesn't show your account, don't trust it - remove it from Your passkeys and start again.";
+/** The same, once the code has expired: an earlier answer from here may have linked the other device, or someone else's. */
+export const LINK_EXPIRED_MAYBE_LINKED =
+  "The other device's code has expired. If it shows your account, you're done. If it doesn't, don't trust what it shows - remove it from Your passkeys and start again there.";
+/** The answer's POST got no reply: it may have landed. A second Approve is safe now - it reads the answer back. */
+export const LINK_MAYBE_DELIVERED =
+  "Couldn't reach the other device. Try again - if it still doesn't finish linking, remove it from Your passkeys.";
+
 // ---------------------------------------------------------------------------
 // The new device
 // ---------------------------------------------------------------------------
@@ -336,6 +346,19 @@ export interface ApproveDeviceLinkContext {
   transport?: PairingTransport;
 }
 
+/**
+ * Answers this tab posted, per account and code (channel id): each one that landed, or may have (its reply was lost).
+ * A later "already answered" on that code is not "someone else" by itself: the answer there may be this tab's own,
+ * opened by the other device, which is then linked and holds the account's secrets. A revoke would then be wrong: on
+ * the Kernel a needless rotation that signs that device out; under Safe a passkey that held the secrets taken off with
+ * no new keys (Fable 5b4b-2 PR 3a sign-off, section 7). The mailbox keeps the first answer readable for the pairing's
+ * life, so it is read back and compared: ours = delivered, the same as a POST that was answered; another = someone
+ * else, as before; unread = no revoke, warned. Per account: an answer sealed for another account in this tab (signed
+ * out and in again) is someone else's to this one - the other device is on that account. Per tab, which is where the
+ * person taps Approve again.
+ */
+const sentAnswers = new Map<string, string[]>();
+
 /** Grant first, so the new device's sign-in finds it; then the sealed answer. */
 export async function runApproveDeviceLink(
   code: Uint8Array,
@@ -354,15 +377,29 @@ export async function runApproveDeviceLink(
     { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null, ...(listedAt !== undefined ? { listedAt } : {}) },
     { id: channel.id, grantee: offer.grantee },
   );
+  const transport = ctx.transport ?? ch.httpPairingTransport(ctx.apiBase);
+  const box = await channel.seal("answer", { v: 1, kind: "link", sealed });
+  const sent = `${ctx.parent.toLowerCase()}:${channel.id}`;
+  const ours = sentAnswers.get(sent);
   try {
-    await (ctx.transport ?? ch.httpPairingTransport(ctx.apiBase)).post(
-      channel.id,
-      "answer",
-      await channel.seal("answer", { v: 1, kind: "link", sealed }),
-    );
+    await transport.post(channel.id, "answer", box);
   } catch (e) {
     const answered = e instanceof ch.PairingAnsweredError;
-    if (answered || e instanceof ch.PairingExpiredError) {
+    const expired = e instanceof ch.PairingExpiredError;
+    if (ours && expired) {
+      // Gone, so nothing to read back: an earlier answer from here may have linked it. Nothing is taken back.
+      throw new Error(LINK_EXPIRED_MAYBE_LINKED);
+    }
+    if (ours && answered) {
+      // "gone" is a read's word for a pairing that is over, and a string as a box is: unread, never "another answer".
+      const got = await transport.read(channel.id, "answer").catch(() => null);
+      const there = got === "gone" ? null : got;
+      if (there === null) throw new Error(LINK_ANSWERED_UNCHECKED);
+      // Ours is the answer on the code: delivered, as after a POST that was answered.
+      if (ours.includes(there)) return;
+      // Another answer than any sent from here: someone else's, as below.
+    }
+    if (answered || expired) {
       // Certainly not delivered: a grant for a passkey that will never sign in is a
       // slot taken and a row that lies. Best effort - it can be removed by hand.
       // Answered first by someone else: the new device may be on their account now,
@@ -375,6 +412,9 @@ export async function runApproveDeviceLink(
       );
     }
     // Maybe delivered: the other device may be signing in now.
-    throw new Error("Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.");
+    sentAnswers.set(sent, [...(ours ?? []), box]);
+    throw new Error(LINK_MAYBE_DELIVERED);
   }
+  // Delivered: the same code entered again reads this answer back as ours, never as someone else's.
+  sentAnswers.set(sent, [...(ours ?? []), box]);
 }

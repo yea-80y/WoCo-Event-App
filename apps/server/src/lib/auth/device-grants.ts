@@ -213,12 +213,22 @@ export function listDeviceGrants(parent: string): DeviceGrantRecord[] | null {
  * Re-granting a key that already has a record replaces it - the path after an
  * owner rotation, when the new owner keeps the other devices - and carries the
  * last removal forward as `notBefore`.
+ *
+ * `listed` (Safe: the owners of the route's fresh read, every passkey one of them): the cap is the ACCOUNT's, as the
+ * chain has it - other owners past the first + MAX_DEVICE_GRANTS refuse (Fable 3b consult Q3). Records do not count:
+ * one for a key off the account (an add that never landed, a removal whose revoke met a newer record) admits nothing
+ * and would hold a slot nobody can see; and per signer, every passkey would bring ten more, past the 32 owners the
+ * server's reader takes before it refuses every key. Absent (Kernel): the live records under this signer, as before.
+ * This cap is on the chain, not on stored state: two adds at once can both have their grant kept. They share the
+ * account's nonce, so one lands, and the next is planned on a read that shows it. The number of records is bounded
+ * by the write limit, as nonces are.
  */
 export async function submitDeviceGrant(
   accountAddress: string,
   body: { grant?: unknown; grantSig?: unknown },
   isOwner: OwnerCheck,
   now = Date.now(),
+  opts: { listed?: readonly string[] } = {},
 ): Promise<DeviceGrantResult> {
   ensureLoaded();
   if (fileUnreadable) return { ok: false, refusal: "store-unavailable" };
@@ -234,12 +244,17 @@ export async function submitDeviceGrant(
 
   if (nonceUsed(grant.parent, grant.nonce)) return { ok: false, refusal: "nonce-used" };
   const entry = account(grant.parent);
-  // Live under THIS owner only: grants from a previous owner are dead weight and
-  // must not hold the new owner's slots.
-  const live = Object.values(entry.grants).filter(
-    (r) => r.revokedAt === undefined && r.signer === signer && r.grant.grantee !== grant.grantee,
-  ).length;
-  if (live >= MAX_DEVICE_GRANTS) return { ok: false, refusal: "cap-reached" };
+  if (opts.listed) {
+    const others = opts.listed.filter((o) => o.toLowerCase() !== grant.grantee).length;
+    if (others > MAX_DEVICE_GRANTS) return { ok: false, refusal: "cap-reached" };
+  } else {
+    // Live under THIS owner only: grants from a previous owner are dead weight and
+    // must not hold the new owner's slots.
+    const live = Object.values(entry.grants).filter(
+      (r) => r.revokedAt === undefined && r.signer === signer && r.grant.grantee !== grant.grantee,
+    ).length;
+    if (live >= MAX_DEVICE_GRANTS) return { ok: false, refusal: "cap-reached" };
+  }
 
   const prev = entry.grants[grant.grantee];
   const carried = Math.max(prev?.notBefore ?? 0, prev?.revokedAt ?? 0);

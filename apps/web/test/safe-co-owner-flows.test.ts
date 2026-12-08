@@ -12,6 +12,7 @@ import { LAST_OWNER_MESSAGE } from "@woco/shared/safe/calls";
 import {
   appOwnerAddress,
   appOwnerSigner,
+  OP_DEAD_MESSAGE,
   SAFE_SPONSOR_ATTEMPTS,
   SafeAccountChangedError,
   SafeOpCancelledError,
@@ -26,6 +27,7 @@ import {
 } from "../src/lib/auth/safe-account.js";
 import {
   addCoOwnerWithRecord,
+  RECORD_STEP_LIMIT_SECS,
   OWN_REMOVAL_UNFINISHED_MESSAGE,
   OWN_REMOVAL_UNKNOWN_MESSAGE,
   ownRecordRevokeVerdict,
@@ -110,6 +112,68 @@ test("add: a fresh record is written before the op on EVERY add, the listed-alre
   env.transport = { ...t, send: async (op, s) => (order.push("send"), t.send(op, s)) };
   await addCoOwnerWithRecord(host(fresh, K1, env), A2, async () => void order.push("record"));
   assert.deepEqual(order, ["record", "send"]);
+});
+
+test("add: the record is given the block the op was planned on - the read that shows the key off (5b4b-2 3b, 2b note 2)", async () => {
+  // The server reads the account at or above it before it keeps the record: a passkey being added back is seen leaving.
+  const c = deployed([A1]);
+  const planned = c.sim.block;
+  let given: number | undefined;
+  const got = await addCoOwnerWithRecord(host(c), A2, async (plannedAt) => void (given = plannedAt));
+  assert.equal(given, planned, "the plan read's block, not the op's");
+  assert.ok(got.listedAt > planned, "the op landed after it");
+  const listed = deployed([A1, A2]);
+  let noop: number | undefined;
+  await addCoOwnerWithRecord(host(listed), A2, async (plannedAt) => void (noop = plannedAt));
+  assert.equal(noop, listed.sim.block, "a no-op add's record too");
+});
+
+test("add: a record step longer than 45 s sends nothing and takes its record back; 45 s is sent (Fable 3b consult Q1 rule 4)", async () => {
+  // The server hands out a sponsorship with a minute left; an op sent past it is refused "stale" and left to expire.
+  assert.equal(RECORD_STEP_LIMIT_SECS, 45);
+  const slow = deployed([A1]);
+  let revoked = 0;
+  let left: number | undefined;
+  await assert.rejects(
+    addCoOwnerWithRecord(host(slow), A2, async (_at, secsLeft) => {
+      slow.advance(46, 0);
+      left = secsLeft();
+      return "rec";
+    }, undefined, async () => void revoked++),
+    (e: unknown) => e instanceof SafeOpRefusedError && e.message === OP_DEAD_MESSAGE,
+  );
+  assert.equal(left, -1, "the record step is told the time left");
+  assert.equal(revoked, 1, "its record goes: the op's signature never left this device");
+  assert.equal(slow.log.filter((e) => e.kind === "send").length, 0);
+  assert.deepEqual(slow.sim.owners, [A1]);
+
+  const inTime = deployed([A1]);
+  const got = await addCoOwnerWithRecord(host(inTime), A2, async (_at, secsLeft) => {
+    inTime.advance(45, 0);
+    left = secsLeft();
+    return "rec";
+  }, undefined, async () => void revoked++);
+  assert.equal(got.sent, true);
+  assert.equal(left, 0);
+  assert.equal(revoked, 1, "kept");
+
+  // A key listed already: no op to outlive, its record stands however long it took.
+  const listed = deployed([A1, A2]);
+  const noop = await addCoOwnerWithRecord(host(listed), A2, async () => (listed.advance(100, 0), "rec"), undefined, async () => void revoked++);
+  assert.equal(noop.sent, false);
+  assert.equal(revoked, 1);
+});
+
+test("add: a key listed already whose ring move outlived the record step keeps its record - a live owner's is never taken back", async () => {
+  const c = deployed([A1, A2], { ring: ref(1) });
+  let revoked = 0;
+  await assert.rejects(
+    addCoOwnerWithRecord(host(c), A2, async () => (c.advance(46, 0), "rec"), { prev: ref(1), next: ref(2) }, async () => void revoked++),
+    (e: unknown) => e instanceof SafeOpRefusedError && e.message === OP_DEAD_MESSAGE,
+  );
+  assert.equal(revoked, 0, "A2 is on the list: a revoked record would sign its device out");
+  assert.equal(c.log.filter((e) => e.kind === "send").length, 0);
+  assert.equal(c.sim.ring, ref(1));
 });
 
 test("add: a failed record sends nothing; there is no undo op", async () => {

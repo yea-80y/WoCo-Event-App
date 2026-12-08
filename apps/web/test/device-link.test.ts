@@ -23,6 +23,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   LINK_ANSWERED_ELSEWHERE,
+  LINK_ANSWERED_UNCHECKED,
+  LINK_EXPIRED_MAYBE_LINKED,
+  LINK_MAYBE_DELIVERED,
   LINK_CODE_UNKNOWN,
   LINK_CODE_UNREADABLE,
   parseLinkAnswer,
@@ -311,7 +314,7 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
   for (const [error, revokes, message] of [
     [new PairingExpiredError(), true, "The other device's code expired before it could finish. Nothing was linked - start again there."],
     [new PairingAnsweredError(), true, LINK_ANSWERED_ELSEWHERE],
-    [new Error("offline"), false, "Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys."],
+    [new Error("offline"), false, "Couldn't reach the other device. Try again - if it still doesn't finish linking, remove it from Your passkeys."],
   ] as const) {
     const { m, one } = await offerFor();
     const log: string[] = [];
@@ -326,6 +329,150 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
     });
     await assert.rejects(run, { message });
     assert.deepEqual(log, revokes ? [`grant:${offer.grantee}`, `revoke:${offer.grantee}`] : [`grant:${offer.grantee}`]);
+  }
+});
+
+test("main: Approve again after a lost reply - the answer on the code is read back: ours is never taken back, someone else's is (double tap)", async () => {
+  // A tap's answer POST either lands with its reply lost ("lost"), never reaches the mailbox ("dropped"), or goes as
+  // the mailbox answers it ("plain": a second answer meets 409 exists). The person taps Approve again on the same code.
+  const real = { ...offer, recipientPk: newPairingRecipient().publicKeyHex };
+  const scripted = (m: Mailbox, plan: Array<"lost" | "dropped" | "plain">, readFails = false): PairingTransport => ({
+    ...m,
+    post: async (id, slot, box) => {
+      const step = slot === "answer" ? (plan.shift() ?? "plain") : "plain";
+      if (step === "dropped") throw new Error("offline");
+      await m.post(id, slot, box);
+      if (step === "lost") throw new Error("offline");
+    },
+    read: async (id, slot) => {
+      if (readFails) throw new Error("offline");
+      return m.read(id, slot);
+    },
+  });
+  const opened = async () => {
+    const m = mailbox();
+    const code = newPairingCode();
+    const ch = pairingChannel(code);
+    await m.post(ch.id, "offer", await ch.seal("offer", real));
+    return { m, code, ch };
+  };
+  const approve = async (transport: PairingTransport, code: Uint8Array, log: string[], parent = PARENT) =>
+    runApproveDeviceLink(code, real as LinkOffer, {
+      apiBase: "",
+      parent,
+      self: MAIN,
+      seed: SEED,
+      transport,
+      grant: async (g) => void log.push(`grant:${g}`),
+      revoke: async (g) => void log.push(`revoke:${g}`),
+    });
+  const MAYBE = LINK_MAYBE_DELIVERED;
+
+  const twice = [`grant:${offer.grantee}`, `grant:${offer.grantee}`];
+
+  // Landed, reply lost: the second tap meets our own answer - the other device has it.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await approve(t, code, log);
+    assert.deepEqual(log, twice, "done, and no revoke: the new device holds the account");
+  }
+
+  // Answered at once, then the same code entered again: its answer reads back as ours - done, never revoked.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, []);
+    const log: string[] = [];
+    await approve(t, code, log);
+    await approve(t, code, log);
+    assert.deepEqual(log, twice);
+  }
+
+  // Another account in this tab (signed out and in again), same code: the answer there was sealed for the first
+  // account, so to this one it is someone else's - warned, and its own grant taken back.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log, "0x" + "78".repeat(20)), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [...twice, `revoke:${offer.grantee}`]);
+  }
+
+  // The pairing ends between the refused POST and the read-back ("gone" is a string, as a box is), or the slot
+  // reads empty: unread - the answer there may be ours, so nothing is taken back.
+  for (const unread of ["gone", null] as const) {
+    const { m, code } = await opened();
+    const t: PairingTransport = { ...scripted(m, ["lost"]), read: async () => unread };
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_UNCHECKED }, String(unread));
+    assert.deepEqual(log, twice, String(unread));
+  }
+
+  // Never landed; someone else answered meanwhile: the second tap reads THEIR answer back - as before, revoked + warned.
+  {
+    const { m, code, ch } = await opened();
+    const t = scripted(m, ["dropped"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await m.post(ch.id, "answer", await ch.seal("answer", { v: 1, kind: "link", sealed: { someone: "else" } }));
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [...twice, `revoke:${offer.grantee}`]);
+  }
+
+  // Three taps, two unknown outcomes, either order: the answer there is whichever landed - ours either way.
+  for (const plan of [["dropped", "lost"], ["lost", "dropped"]] as const) {
+    const { m, code } = await opened();
+    const t = scripted(m, [...plan]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await approve(t, code, log);
+    assert.ok(!log.some((l) => l.startsWith("revoke")), plan.join(","));
+  }
+
+  // The answer cannot be read back: it may be ours - nothing taken back, and the person is warned.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"], true);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_UNCHECKED });
+    assert.deepEqual(log, twice);
+  }
+
+  // Unknown, then the code expired: our first answer may still have linked it.
+  {
+    const code = newPairingCode();
+    const errors = [new Error("offline"), new PairingExpiredError()];
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw errors.shift(); } };
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_EXPIRED_MAYBE_LINKED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `grant:${offer.grantee}`]);
+  }
+
+  // A refusal is certain: nothing from here is on the code, so tapping again is refused and taken back the same way.
+  {
+    const code = newPairingCode();
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw new PairingExpiredError(); } };
+    const EXPIRED = "The other device's code expired before it could finish. Nothing was linked - start again there.";
+    await assert.rejects(approve(t, code, log), { message: EXPIRED });
+    await assert.rejects(approve(t, code, log), { message: EXPIRED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `revoke:${offer.grantee}`, `grant:${offer.grantee}`, `revoke:${offer.grantee}`]);
+  }
+
+  // Another code this tab never posted to: "answered" is still someone else, and its grant is still taken back.
+  {
+    const code = newPairingCode();
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw new PairingAnsweredError(); } };
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `revoke:${offer.grantee}`]);
   }
 });
 

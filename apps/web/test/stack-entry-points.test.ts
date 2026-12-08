@@ -46,7 +46,8 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-2 names: +1 - holder signing by stack.
   // 5b4b-2 PR 3a: +6 - the add's flow, the link's sign-in, the approval's undelivered cleanup, the link's unfinished
   // mark, the retries after a passkey unlock, and "Try again".
-  "lib/auth/auth-store.svelte.ts": 29,
+  // 5b4b-2 PR 3b: +1 - the add on this device by stack (its cap check, envelope and record step).
+  "lib/auth/auth-store.svelte.ts": 30,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
@@ -78,9 +79,8 @@ test("C7: owner changes are the Kernel's until 5b4, one constant, refused with w
 });
 
 // 5b4b-1 took the two removal entries out on purpose (pinned below), 5b4b-2 PR 3a the link's two (pinned in
-// "5b4b-2 PR 3a" below); the rest are 5b4b-2 PR 3b's, 5b4b-3's and Phase 6's.
+// "5b4b-2 PR 3a" below), PR 3b the add on this device (pinned below); the rest are 5b4b-3's and Phase 6's.
 const OWNER_CHANGE_ENTRIES = [
-  "async function addPasskeyOnThisDevice(",
   "async function cancelPasskeyUpgrade(",
   "async function setupAccountRecovery(",
   "async function removeAccountBackups(",
@@ -135,6 +135,60 @@ test("5b4b-1: the own removal under Safe - stopped before the record = nothing c
   before(b, "if (message) _postAuthNotice(message);", "await logout({ force: true });", "the words survive the sign-out");
   assert.match(b, /if \(message\) throw new ShownError\(message\);\n\}$/);
   assert.match(body("async function _onSafeKeyRemoved("), /\{\n\s+if \(_ownRemovalInFlight\) \{\n\s+_removedDuringOwnRemoval = true;\n\s+return;\n\s+\}/);
+});
+
+// ── 5b4b-2 PR 3b: adding a passkey on this device under Safe ──
+
+test("5b4b-2 PR 3b: adding a passkey on this device runs under Safe - the new passkey's envelope the last thing before its op (Fable 3b consult Q1)", () => {
+  const add = body("async function addPasskeyOnThisDevice(");
+  assert.doesNotMatch(add, /_refuseUntilOwnerChanges|OWNER_CHANGES/);
+  assert.equal(add.match(/\bACCOUNT_STACK\b/g)?.length, 1, "one read");
+  assert.match(add, /\n  const safe = ACCOUNT_STACK === "safe";\n/);
+  // Kernel (live): unchanged - its envelope first, before the ring and the op.
+  const kernel = add.slice(add.indexOf("  if (!safe) {\n"), add.indexOf('  onStep?.("linking");'));
+  assert.match(kernel, /^  if \(!safe\) \{\n    onStep\?\.\("saving"\);\n    try \{\n      const \{ writePortabilityEnvelope \} = await import\("\.\/recovery-portability\.js"\);/);
+  assert.doesNotMatch(kernel, /writeSafePortability/);
+  before(add, "await writePortabilityEnvelope(", "await _ringForChange(", "Kernel: its envelope before the ring");
+  // Safe: nothing that hands the new passkey the secrets where it can find them alone before the op is ready to go -
+  // the envelope sits in the record step, which the flow runs after the plan, the sponsor and the signature.
+  const call = add.slice(add.indexOf("await _addCoOwnerWithRecord("), add.indexOf("ring ?? undefined,\n  );"));
+  assert.equal(add.indexOf("writeSafePortability"), add.indexOf("writeSafePortability", add.indexOf("await _addCoOwnerWithRecord(")), "only inside the add's record step");
+  assert.match(
+    call,
+    /safe\n      \? \(plannedAt, secsLeft\) =>\n          addedPasskeyRecord\(\n            \{\n              grant: grantAdded,/,
+  );
+  // The NEW passkey's keys, naming this account and seed, first write: never the signed-in passkey's.
+  assert.match(
+    call,
+    /\(await import\("\.\/safe-portability\.js"\)\)\.writeSafePortability\(\{\s*portability: added\.keys,\s*account: parent,\s*identitySeed: seed,\s*firstWrite: true,\s*\}\),/,
+  );
+  assert.doesNotMatch(call, /_safeBackfillEnvelope|_passkeyKeys|recovery-portability/);
+  assert.match(call, /revoke: \(grantNonce\) => _revokeRecordOnce\(parent, added\.address, \{ grantNonce \}\),/);
+  assert.match(call, /plannedAt!,\n            secsLeft!,\n          \)\n      : grantAdded,/);
+  // Q1 rule 1: no add while an undelivered link's cleanup runs - before any passkey sheet.
+  before(add, "  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);\n", "await _freshMainPasskey();", "no add during an X1 cleanup");
+  before(add, "await _freshMainPasskey();", "await createAddedPasskey(", "confirmed fresh before the new passkey is made");
+  // Q3: a full account refused before a passkey is made that could only be left unused.
+  const cap = add.slice(add.indexOf("  if (safe) {\n"), add.indexOf("await createAddedPasskey("));
+  assert.match(cap, /^  if \(safe\) \{\n[\s\S]*const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\n    if \(listed !== "error" && listed\.length > MAX_DEVICE_GRANTS\) throw new Error\(_grantRefusalMessage\(\{ code: "cap-reached" \}\)\);\n  \}/);
+});
+
+test("5b4b-2 PR 3b (2b sign-off note 1): every Safe add writes a NEW grant before its op - both callers, through the Safe flow", () => {
+  // The flow writes the record before the op on every call (safe-co-owner-flows.test.ts); here, what it writes is a
+  // grant signed now with a fresh nonce - never one kept from an earlier attempt - so a removal's revoke bound to the
+  // record it planned against can never take an added-back passkey's.
+  assert.equal(STORE.split("await _addCoOwnerWithRecord(").length - 1, 2, "the add and the approval are the only callers");
+  assert.match(
+    body("async function addPasskeyOnThisDevice("),
+    /const grantAdded = \(plannedAt\?: number\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\);\n  const \{ value: grant, sent \} = await _addCoOwnerWithRecord\(\n    added\.address,\n    safe\n      \? \(plannedAt, secsLeft\) =>\n          addedPasskeyRecord\(\n            \{\n              grant: grantAdded,/,
+  );
+  assert.match(
+    body("async function approveDeviceLink("),
+    /await _addCoOwnerWithRecord\(\s*grantee,\s*\(plannedAt\) => _grantDevice\(ownerKey, parent, grantee, credentialTag, plannedAt\),/,
+  );
+  assert.match(body("async function _addCoOwnerWithRecord("), /async \(plannedAt, secsLeft\) => \(written = await record\(plannedAt, secsLeft\)\),/);
+  assert.match(body("async function _grantDevice("), /const \{ grant, grantSig \} = await _signGrant\(ownerKey, parent, grantee, credentialTag\);/);
+  assert.match(body("async function _signGrant("), /nonce: _randomNonce\(\),/);
 });
 
 test("C7: no Kernel is built under Safe, whoever asks - and nothing prefetches or prebuilds one", () => {
