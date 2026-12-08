@@ -793,6 +793,15 @@ test("gap 1: a resume into the wait with nothing carried takes the hold BEFORE w
   assert.ok(i("hold") >= 0 && i("hold") < i("hold:4321") && i(`adopt:gen1:${S1}`) < i("release"), JSON.stringify(b.h.calls));
   assert.ok(i("release") < i("after:server"), "released at the adopt, before the lock-out");
 
+  // No safe head again in time: the hold this resume took is carried on, unreleased.
+  const slow = carrier();
+  const d = safeHarness(["unconfirmed"], 0, { carriedHold: slow.steps });
+  d.h.setPending(a.h.pending);
+  d.h.setAnchor(NEXT_RING);
+  await assert.rejects(rotateOnRemoval(d.h.steps, [], { resume: true }), FlipUnconfirmedError);
+  assert.deepEqual(holdCalls(d.h.calls), ["hold"]);
+  assert.equal(slow.kept.length, 1);
+
   // A catch-up at this device's unlock already took the flip's generation: nothing is held under those keys.
   const c = safeHarness(["held"], 0, { carriedHold: carrier().steps, chain: { ringRef: NEXT_RING, gen: 1, secrets: [S1] } });
   c.h.setPending(a.h.pending);
