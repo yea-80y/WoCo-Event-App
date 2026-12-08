@@ -675,14 +675,28 @@ async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rot
 }
 
 /**
+ * The keys a press removes in a second rotation, null for none (5b4b-2 PR 3b; Fable 3b consult Q4): a press that
+ * resumed an earlier removal and still finds the passkey on the account (`againAfterResume` in rotate.ts). Never on
+ * the automatic resume at open, never a third run.
+ */
+export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: boolean; second?: boolean }): string[] | null {
+  if (opts.resume || opts.second || res.again.length === 0) return null;
+  return res.again;
+}
+
+/**
  * Remove passkeys and move the account to new keys, or finish a removal this device
  * started (`resume`). Needs the CURRENT generation confirmed and this passkey's keys in
  * hand - the caller has asked for a fresh confirm.
+ *
+ * Under Safe a press that only finished an earlier removal, with the passkey on the account again, goes on to remove
+ * it: ONE new rotation from the keys it just took (`secondRun`). Its first result stays on screen if that one is
+ * refused.
  */
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
   going: string[],
-  opts: { resume?: boolean; quiet?: boolean } = {},
+  opts: { resume?: boolean; quiet?: boolean; second?: boolean } = {},
 ): Promise<RotationResult> {
   await h.requireCurrentKeys({ prompt: true });
   // The confirm before this re-unlocks, which may start this passkey's enrolment: both
@@ -721,11 +735,11 @@ export async function rotateOnRemovalFor(
       h.setRemovalProgress(p);
     },
   });
+  let res: RotationResult;
   try {
-    const res = await rotateOnRemoval(steps, going, opts);
+    res = await rotateOnRemoval(steps, going, opts);
     h.setPendingRemoval(null);
     h.setRemovalDone({ ...res, hadEvents: events > 0 });
-    return res;
   } catch (e) {
     // Refused = nothing began. Anything else may have left a removal half-done here:
     // say so, so the person can finish it (the passkey works until then) - or, when the
@@ -735,6 +749,11 @@ export async function rotateOnRemovalFor(
   } finally {
     h.setRemovalProgress(null);
   }
+  const again = secondRun(res, opts);
+  // Fresh first: the passkey's device may have linked again and put itself in a ring built on ours that this device
+  // has not taken - the run would refuse "Open this page again". Not "ok": the first result stands, with its sentence.
+  if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });
+  return res;
 }
 
 type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip">;

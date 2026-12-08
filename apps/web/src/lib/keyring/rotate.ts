@@ -171,12 +171,39 @@ export const FLIP_UNCONFIRMED_MESSAGE =
  * flip dropped and the passkey anchored our ring itself. The removal finished for the others; this device can start a
  * clean removal of it now.
  */
-export function relistedMessage(relisted: number): string {
+export function relistedMessage(relisted: number, stepsLeft = false): string {
   if (relisted <= 0) return "";
+  // A step of the earlier removal still failing: every press here only resumes it (Fable 3b consult Q4 change 4), so
+  // "remove it" cannot work from this device until it finishes. Another passkey's removal can.
+  if (stepsLeft) {
+    return relisted === 1
+      ? "A passkey you removed is on your account again - it was added back, or removing it didn't finish. WoCo is still finishing the earlier removal on this device: remove the passkey again once that's done, or remove it now from another of your passkeys."
+      : "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. WoCo is still finishing the earlier removal on this device: remove them again once that's done, or remove them now from another of your passkeys.";
+  }
   if (relisted === 1) {
     return "A passkey you removed is on your account again - it was added back, or removing it didn't finish. If you didn't add it back, remove it.";
   }
   return "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. If you didn't add them back, remove them.";
+}
+
+/**
+ * One press for a passkey on the account again (5b4b-2 PR 3b; Fable 3b consult Q4): the keys a second rotation in the
+ * same press removes. Only when the press RESUMED an earlier removal of the same keys (it sent no flip of its own, and
+ * is not the automatic resume at open), every step finished, and each key was listed both when the press reached its
+ * steps (`start`) and at the end (`end`) - named in the confirm, on the account when the press began, still there.
+ * A key listed only at the end was added back DURING the press: said, never removed. Unread = none (the sentence).
+ */
+export function againAfterResume(r: {
+  resumed: boolean;
+  start: readonly string[] | "error" | null;
+  end: readonly string[] | "error" | null;
+  unfinished: number;
+  going: readonly string[];
+}): string[] {
+  if (!r.resumed || r.unfinished > 0 || r.start === null || r.start === "error" || r.end === null || r.end === "error") return [];
+  const start = new Set(r.start.map((a) => a.toLowerCase()));
+  const end = new Set(r.end.map((a) => a.toLowerCase()));
+  return r.going.map((g) => g.toLowerCase()).filter((g) => start.has(g) && end.has(g));
 }
 
 /**
@@ -214,7 +241,11 @@ export interface RotationResult {
   keyless: string[];
   /** Under Safe: removed passkeys on the account again at the end ({@link relistedMessage}). */
   relisted: string[];
+  /** Under Safe: keys this press removes in a second rotation ({@link againAfterResume}); [] for none. */
+  again: string[];
 }
+
+const NOTHING: RotationResult = { unfinished: [], keyless: [], relisted: [], again: [] };
 
 /**
  * The removed passkeys' device records - for those still off the account. One on the list again (added back since,
@@ -370,14 +401,15 @@ export async function rotateOnRemoval(
       console.warn("[keyring] a pending removal the account has moved past - dropped");
       await s.clearPending();
       pending = null;
-      if (opts.resume) return { unfinished: [], keyless: [], relisted: [] };
+      if (opts.resume) return { ...NOTHING };
     } else if (!opts.resume && requested.join() !== [...pending.going].sort().join()) {
       throw new RotationRefusedError("A removal is still finishing on this device. Let it finish, then try again.");
     }
   }
-  if (opts.resume && !pending) return { unfinished: [], keyless: [], relisted: [] };
+  if (opts.resume && !pending) return { ...NOTHING };
 
   let keyless: string[] = [];
+  let sentFlip = false;
   if (!pending || pending.phase === "copying") {
     // Copying never resumes into a different removal than the one asked for.
     const samePending = pending && (opts.resume || requested.join() === [...pending.going].sort().join());
@@ -442,6 +474,7 @@ export async function rotateOnRemoval(
     // Read last, so the fewest events can be registered between this read and the flip;
     // the "organiser" step after it catches any that were.
     const move = await s.organiserKeyMove(keys);
+    sentFlip = true;
     const flipped = await s.flip(pending.going, { prev: anchor, next: nextRing }, move);
     if (!flipped.confirmed) throw new Error(NOT_LANDED_MESSAGE);
     if (flipped.block) pending = { ...pending, flipBlock: flipped.block };
@@ -461,6 +494,10 @@ export async function rotateOnRemoval(
     await s.adopt(chainAfter(s.chain, p.gen, p.nextRing!, p.secret));
   }
   const keys = await s.keysOf(p.secret);
+  // A press that resumed an earlier removal of these keys: which of them are on the account as it reaches the steps,
+  // through the same floored read as the end's (Fable 3b consult Q4). Safe only; never the automatic resume at open.
+  const resumed = !opts.resume && !sentFlip;
+  const start = resumed && s.listedAfterFlip ? await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const) : null;
   const left: AfterStep[] = [];
   for (const step of p.after ?? AFTER_STEPS) {
     s.progress({ step: "after", part: step, done: 0, total: 0 });
@@ -483,12 +520,14 @@ export async function rotateOnRemoval(
   else await s.savePending({ ...p, after: left });
   // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
   let relisted: string[] = [];
+  let end: string[] | "error" | null = null;
   if (s.listedAfterFlip) {
-    const list = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
-    if (list !== "error") {
-      const on = new Set(list.map((a) => a.toLowerCase()));
+    end = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
+    if (end !== "error") {
+      const on = new Set(end.map((a) => a.toLowerCase()));
       relisted = p.going.filter((g) => on.has(g.toLowerCase()));
     }
   }
-  return { unfinished: left, keyless, relisted };
+  const again = againAfterResume({ resumed, start, end, unfinished: left.length, going: p.going });
+  return { unfinished: left, keyless, relisted, again };
 }

@@ -14,9 +14,11 @@
 
 import {
   addRecordCanGo,
+  OP_DEAD_MESSAGE,
   prepareSafeOp,
   readAccount,
   SafeAccountChangedError,
+  SafeOpRefusedError,
   SafeOpUnknownError,
   type SafeAccountEnv,
   type SafeAccountKeyMove,
@@ -34,6 +36,13 @@ export interface SafeCoOwnerHost {
   lockedMessage(): string;
   env(): Promise<SafeAccountEnv>;
 }
+
+/**
+ * The longest an add's record step may take before its op is still sent (Fable 3b consult Q1 rule 4). The server
+ * hands out a sponsorship only with a minute left (`PAYMASTER_MIN_LIFE_SECS`); an op sent past it is refused "stale",
+ * which `settle` passes over, and the person would watch a spinner until the op's own expiry, minutes later.
+ */
+export const RECORD_STEP_LIMIT_SECS = 45;
 
 async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account: string; signer: SafeOwnerSigner }> {
   const account = h.account();
@@ -54,6 +63,10 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
  *
  * The record is written on EVERY call, the listed-already one too, and always before an op goes: a removal's revoke
  * is bound to the record it planned against (`grantNonce`, 5b4b-2 2b), so a passkey added back must hold a newer one.
+ * `record` is given the block the op was planned on: the server reads the account at or above it before it keeps the
+ * record, so a passkey being added back is seen OFF the account first and its old sessions stay refused (5b4b-2 3b).
+ * It is also given the seconds left of {@link RECORD_STEP_LIMIT_SECS}; past the limit the op is not sent, and the record
+ * taken back (`revoke`) unless the key was listed already.
  *
  * `sent`: an op went (the key, or only the ring when the key was listed) - the planned ring is the account's only
  * then. `listedAt`: the block the key is known listed at - the op's, else the plan read's (Fable 5b4b-2 Q1 rule 1).
@@ -63,15 +76,23 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
 export async function addCoOwnerWithRecord<T>(
   h: SafeCoOwnerHost,
   key: string,
-  record: () => Promise<T>,
+  record: (plannedAt: number, secsLeft: () => number) => Promise<T>,
   ring?: SafeRingMove,
   revoke?: () => Promise<void>,
 ): Promise<{ value: T; sent: boolean; added: boolean; listedAt: number }> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "addOwner", key, ring });
   const wasListed = prepared.state.owners.some((o) => o.toLowerCase() === key.toLowerCase());
-  const value = await record();
+  const startedAt = env.now();
+  const value = await record(prepared.state.block, () => RECORD_STEP_LIMIT_SECS - (env.now() - startedAt));
   if (prepared.kind === "noop") return { value, sent: false, added: false, listedAt: prepared.state.block };
+  if (env.now() - startedAt > RECORD_STEP_LIMIT_SECS) {
+    // The op's signature never left this device, so a key that was off the list is not on it through this add.
+    // A key listed already (only the ring was to move) is a live owner and keeps its record, as after a dead op
+    // (`addRecordCanGo`): the server signs an owner with a revoked record out (DEVICE_REMOVED).
+    if (revoke && !wasListed) await revoke().catch((undo) => console.warn("[safe] a record for a passkey never sent stays:", undo));
+    throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "the record step outlived the sponsorship");
+  }
   let done: SafeOpResult;
   try {
     done = await prepared.send();

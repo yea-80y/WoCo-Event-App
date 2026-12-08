@@ -188,3 +188,21 @@ test("a passkey leaving this device takes the account's later secrets with its s
   // In memory too: nothing decided about those keys survives them.
   assert.match(clear, /_keysVerdict = "pending";\s*_chainLoad = null;\s*_anchorMemo = null;\s*_feedSignerAddressMemo = null;/);
 });
+
+test("5b4b-2 PR 3b (Fable 3b consult Q4): a press that only finished an earlier removal goes on to remove the re-listed passkey - once", async () => {
+  const { secondRun } = await import("../src/lib/keyring/account-keys.js");
+  const R = "0x" + "33".repeat(20);
+  assert.deepEqual(secondRun({ again: [R] }, {}), [R]);
+  assert.equal(secondRun({ again: [] }, {}), null);
+  assert.equal(secondRun({ again: [R] }, { resume: true }), null, "never on the automatic resume at open");
+  assert.equal(secondRun({ again: [R] }, { second: true }), null, "never a third run");
+  const rot = kbody("export async function rotateOnRemovalFor");
+  // The first result is on screen before the second starts, and stays if that one is refused; the ring taken fresh
+  // first, without which a device that linked again and put itself in a ring on ours would read as "changed".
+  const done = rot.indexOf("h.setRemovalDone({ ...res, hadEvents: events > 0 });");
+  const ask = rot.indexOf("const again = secondRun(res, opts);");
+  const run = rot.indexOf('if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });');
+  assert.ok(done > 0 && ask > done && run > ask, "setRemovalDone, then secondRun, then catchUp before the second call");
+  const fin = rot.indexOf("  } finally {\n    h.setRemovalProgress(null);\n  }");
+  assert.ok(fin > 0 && ask > fin, "outside the first run's try: its error handling never sees the second's");
+});
