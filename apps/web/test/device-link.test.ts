@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import {
   LINK_ANSWERED_ELSEWHERE,
   LINK_ALREADY_ANSWERED,
+  LINK_ANSWERED_UNCHECKED,
   LINK_EXPIRED_MAYBE_LINKED,
   LINK_CODE_UNKNOWN,
   LINK_CODE_UNREADABLE,
@@ -331,9 +332,30 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
   }
 });
 
-test("main: Approve again after a lost reply - 'answered' or 'expired' on that code may be our own answer: never taken back (double tap)", async () => {
-  // The first answer reached the mailbox; its reply was lost. The person taps Approve again on the same code.
+test("main: Approve again after a lost reply - the answer on the code is read back: ours is never taken back, someone else's is (double tap)", async () => {
+  // A tap's answer POST either lands with its reply lost ("lost"), never reaches the mailbox ("dropped"), or goes as
+  // the mailbox answers it ("plain": a second answer meets 409 exists). The person taps Approve again on the same code.
   const real = { ...offer, recipientPk: newPairingRecipient().publicKeyHex };
+  const scripted = (m: Mailbox, plan: Array<"lost" | "dropped" | "plain">, readFails = false): PairingTransport => ({
+    ...m,
+    post: async (id, slot, box) => {
+      const step = slot === "answer" ? (plan.shift() ?? "plain") : "plain";
+      if (step === "dropped") throw new Error("offline");
+      await m.post(id, slot, box);
+      if (step === "lost") throw new Error("offline");
+    },
+    read: async (id, slot) => {
+      if (readFails) throw new Error("offline");
+      return m.read(id, slot);
+    },
+  });
+  const opened = async () => {
+    const m = mailbox();
+    const code = newPairingCode();
+    const ch = pairingChannel(code);
+    await m.post(ch.id, "offer", await ch.seal("offer", real));
+    return { m, code, ch };
+  };
   const approve = async (transport: PairingTransport, code: Uint8Array, log: string[]) =>
     runApproveDeviceLink(code, real as LinkOffer, {
       apiBase: "",
@@ -346,29 +368,48 @@ test("main: Approve again after a lost reply - 'answered' or 'expired' on that c
     });
   const MAYBE = "Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.";
 
-  // Landed, reply lost: the second tap meets our own answer.
+  const twice = [`grant:${offer.grantee}`, `grant:${offer.grantee}`];
+
+  // Landed, reply lost: the second tap meets our own answer - the other device has it.
   {
-    const m = mailbox();
-    const code = newPairingCode();
-    const ch = pairingChannel(code);
-    await m.post(ch.id, "offer", await ch.seal("offer", real));
-    let first = true;
-    const lossy: PairingTransport = {
-      ...m,
-      post: async (id, slot, box) => {
-        await m.post(id, slot, box);
-        if (first) {
-          first = false;
-          throw new Error("offline"); // stored, but the reply never came
-        }
-      },
-    };
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"]);
     const log: string[] = [];
-    await assert.rejects(approve(lossy, code, log), { message: MAYBE });
-    await assert.rejects(approve(lossy, code, log), { message: LINK_ALREADY_ANSWERED });
-    assert.deepEqual(log, [`grant:${offer.grantee}`, `grant:${offer.grantee}`], "no revoke: the new device may hold the account");
-    // What the new device opens is the first (our own) answer.
-    assert.ok(await m.read(ch.id, "answer"));
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ALREADY_ANSWERED });
+    assert.deepEqual(log, twice, "no revoke: the new device holds the account");
+  }
+
+  // Never landed; someone else answered meanwhile: the second tap reads THEIR answer back - as before, revoked + warned.
+  {
+    const { m, code, ch } = await opened();
+    const t = scripted(m, ["dropped"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await m.post(ch.id, "answer", await ch.seal("answer", { v: 1, kind: "link", sealed: { someone: "else" } }));
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [...twice, `revoke:${offer.grantee}`]);
+  }
+
+  // Three taps, two unknown outcomes, either order: the answer there is whichever landed - ours either way.
+  for (const plan of [["dropped", "lost"], ["lost", "dropped"]] as const) {
+    const { m, code } = await opened();
+    const t = scripted(m, [...plan]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ALREADY_ANSWERED }, plan.join(","));
+    assert.ok(!log.some((l) => l.startsWith("revoke")), plan.join(","));
+  }
+
+  // The answer cannot be read back: it may be ours - nothing taken back, and the person is warned.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"], true);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_UNCHECKED });
+    assert.deepEqual(log, twice);
   }
 
   // Unknown, then the code expired: our first answer may still have linked it.

@@ -104,12 +104,15 @@ export const LINK_CODE_UNKNOWN = "The other device sent something this one doesn
 export const LINK_ANSWERED_ELSEWHERE =
   "Someone else answered this code first. Nothing was linked here - don't trust what the other device shows; start again.";
 
-/** A second Approve on a code this tab may already have answered (its reply was lost) - the answer there may be ours. */
+/** Approve again after a lost reply, and the answer on the code is the one this tab sent: the other device has it. */
 export const LINK_ALREADY_ANSWERED =
   "This code was already answered. If the other device hasn't finished, start again with a new code.";
+/** The same, but the answer there could not be read back: it may be this tab's, or someone else's. */
+export const LINK_ANSWERED_UNCHECKED =
+  "This code was already answered, maybe from here. If the other device doesn't show your account, don't trust it - remove it from Your passkeys and start again.";
 /** The same, once the code has expired: our earlier answer may still have linked the other device. */
 export const LINK_EXPIRED_MAYBE_LINKED =
-  "The other device's code has expired. If it didn't finish linking, remove it from Your passkeys, then start again there.";
+  "The other device's code has expired. If it didn't finish linking, or doesn't show your account, remove it from Your passkeys and start again there.";
 
 // ---------------------------------------------------------------------------
 // The new device
@@ -344,14 +347,15 @@ export interface ApproveDeviceLinkContext {
 }
 
 /**
- * Codes (channel ids) this tab posted an answer to without learning whether it landed: the reply was lost, the POST
- * may have reached the mailbox. A later "already answered" or "expired" for one of them is NOT "certainly never
- * delivered" - the answer there may be this tab's own, already opened by the other device, which may be linked and
- * hold the account's secrets. So no revoke then: on the Kernel a revoke costs a needless rotation and signs that
- * device out; under Safe it would take a passkey that held the secrets off with no new keys (Fable 5b4b-2 PR 3a
- * sign-off, section 7). Per tab, which is where the person taps Approve again.
+ * Answers this tab posted without learning whether they landed (the reply was lost), per code (channel id). A later
+ * "already answered" on that code is not "someone else" by itself: the answer there may be this tab's own, opened by
+ * the other device, which is then linked and holds the account's secrets. A revoke would then be wrong: on the Kernel
+ * a needless rotation that signs that device out; under Safe a passkey that held the secrets taken off with no new
+ * keys (Fable 5b4b-2 PR 3a sign-off, section 7). The mailbox keeps the first answer readable for the pairing's life,
+ * so it is read back and compared: ours = no revoke; another = someone else, as before; unread = no revoke, warned.
+ * Per tab, which is where the person taps Approve again.
  */
-const maybeAnswered = new Set<string>();
+const unconfirmedAnswers = new Map<string, string[]>();
 
 /** Grant first, so the new device's sign-in finds it; then the sealed answer. */
 export async function runApproveDeviceLink(
@@ -371,18 +375,23 @@ export async function runApproveDeviceLink(
     { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null, ...(listedAt !== undefined ? { listedAt } : {}) },
     { id: channel.id, grantee: offer.grantee },
   );
+  const transport = ctx.transport ?? ch.httpPairingTransport(ctx.apiBase);
+  const box = await channel.seal("answer", { v: 1, kind: "link", sealed });
   try {
-    await (ctx.transport ?? ch.httpPairingTransport(ctx.apiBase)).post(
-      channel.id,
-      "answer",
-      await channel.seal("answer", { v: 1, kind: "link", sealed }),
-    );
+    await transport.post(channel.id, "answer", box);
   } catch (e) {
     const answered = e instanceof ch.PairingAnsweredError;
     const expired = e instanceof ch.PairingExpiredError;
-    if ((answered || expired) && maybeAnswered.has(channel.id)) {
-      // Approve again after a lost reply: the answer there may be ours. Nothing is taken back.
-      throw new Error(answered ? LINK_ALREADY_ANSWERED : LINK_EXPIRED_MAYBE_LINKED);
+    const ours = unconfirmedAnswers.get(channel.id);
+    if (ours && expired) {
+      // Gone, so nothing to read back: an earlier answer from here may have linked it. Nothing is taken back.
+      throw new Error(LINK_EXPIRED_MAYBE_LINKED);
+    }
+    if (ours && answered) {
+      const there = await transport.read(channel.id, "answer").catch(() => null);
+      if (typeof there === "string" && ours.includes(there)) throw new Error(LINK_ALREADY_ANSWERED);
+      if (typeof there !== "string") throw new Error(LINK_ANSWERED_UNCHECKED);
+      // Another answer than any sent from here: someone else's, as below.
     }
     if (answered || expired) {
       // Certainly not delivered: a grant for a passkey that will never sign in is a
@@ -397,7 +406,7 @@ export async function runApproveDeviceLink(
       );
     }
     // Maybe delivered: the other device may be signing in now.
-    maybeAnswered.add(channel.id);
+    unconfirmedAnswers.set(channel.id, [...(ours ?? []), box]);
     throw new Error("Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.");
   }
 }
