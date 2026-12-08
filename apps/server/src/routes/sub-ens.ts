@@ -111,11 +111,15 @@ const RELAY_GLOBAL_KEY = "all";
  * budget (Fable 12-07 F3): after a passkey removal every named website and event page needs one, since the feed
  * manifest changes with the signer, and five an hour left an organiser with six names unable to finish. Such a
  * pointer needed a deploy of the caller's own first, which is gated on its own. The global budget still holds.
+ *
+ * Once a day per name and feed: a removal points each name at its new feed once, so a repeat (the same name at the
+ * same feed again) goes on the ordinary budget - the wider one never pays for the same write twice.
  */
 const ownFeedPointerLimits = new SlidingWindowLimiter([
   { limit: 30, windowMs: 60 * 60_000 },
   { limit: 60, windowMs: 24 * 60 * 60_000 },
 ]);
+const ownFeedPairLimits = new SlidingWindowLimiter([{ limit: 1, windowMs: 24 * 60 * 60_000 }]);
 
 /** Nodes with a relay in flight. Two concurrent posts of ONE signature both
  *  pass simulation; the second would revert on-chain at the sponsor's expense. */
@@ -511,7 +515,9 @@ subEnsRoutes.post("/set-contenthash", requireAuth, async (c) => {
     return c.json({ ok: false, error: "profile_name" }, 409);
   }
 
-  const ownFeed = nameTargetOwnedBy(swarmHash, parentAddress);
+  const node = labelNode(label);
+  const pairKey = `${node}:${swarmHash}`;
+  const ownFeed = nameTargetOwnedBy(swarmHash, parentAddress) && ownFeedPairLimits.peek(pairKey);
   const accountLimits = ownFeed ? ownFeedPointerLimits : pointerLimits.account;
   const accountRoom = accountLimits.peek(parentAddress);
   const globalRoom = pointerLimits.global.peek(RELAY_GLOBAL_KEY);
@@ -521,7 +527,6 @@ subEnsRoutes.post("/set-contenthash", requireAuth, async (c) => {
     return c.json({ ok: false, error: "rate_limited" }, 429);
   }
 
-  const node = labelNode(label);
   if (pointersInFlight.has(node)) {
     return c.json({ ok: false, error: "pointer_in_flight" }, 409);
   }
@@ -529,6 +534,7 @@ subEnsRoutes.post("/set-contenthash", requireAuth, async (c) => {
   // Both budgets are peeked before either is charged, so a request refused on
   // the global limit is not charged against the caller's own.
   accountLimits.record(parentAddress);
+  if (ownFeed) ownFeedPairLimits.record(pairKey);
   pointerLimits.global.record(RELAY_GLOBAL_KEY);
   pointersInFlight.add(node);
   try {

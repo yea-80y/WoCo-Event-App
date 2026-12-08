@@ -145,17 +145,23 @@ test("both pointer budgets are peeked before either is charged, apart from the r
   const accountPeek = POINTER.indexOf("accountLimits.peek(parentAddress)");
   const record = POINTER.indexOf("accountLimits.record(parentAddress)");
   assert.ok(peek > 0 && accountPeek > 0 && peek < record && accountPeek < record);
-  assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
+  assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*if \(ownFeed\) ownFeedPairLimits\.record\(pairKey\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
+  assert.ok(POINTER.indexOf("ownFeedPairLimits.peek(pairKey)") < POINTER.indexOf("accountLimits.record"));
   assert.doesNotMatch(POINTER, /releaseLimits/, "binding sites must not spend the budget a discard needs");
 });
 
 test("F3 (Fable 12-07): a pointer at the caller's own deployed feed has its own wider budget; the global one still holds", () => {
   // Chosen from the server's own deploy ledger, never from the request: the feed must be one THIS server last
   // deployed for THIS verified parent - and only after the ownership check.
+  // ...and once a day per name and feed: a repeat of the same pointer goes on the ordinary budget (the wider one
+  // never pays for the same write twice - automated security review of e74a7fff).
   assert.match(
     POINTER,
-    /const ownFeed = nameTargetOwnedBy\(swarmHash, parentAddress\);\s*const accountLimits = ownFeed \? ownFeedPointerLimits : pointerLimits\.account;/,
+    /const pairKey = `\$\{node\}:\$\{swarmHash\}`;\s*const ownFeed = nameTargetOwnedBy\(swarmHash, parentAddress\) && ownFeedPairLimits\.peek\(pairKey\);\s*const accountLimits = ownFeed \? ownFeedPointerLimits : pointerLimits\.account;/,
   );
+  assert.match(ROUTE, /const ownFeedPairLimits = new SlidingWindowLimiter\(\[\{ limit: 1, windowMs: 24 \* 60 \* 60_000 \}\]\);/);
+  // Charged with the account budget, after both were peeked; never when the ordinary budget was used.
+  assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*if \(ownFeed\) ownFeedPairLimits\.record\(pairKey\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
   assert.ok(POINTER.indexOf("refuseUnlessOwner(c, label, parentAddress)") < POINTER.indexOf("nameTargetOwnedBy("));
   // Wider than the ordinary account budget, but bounded per hour and per day.
   const own = between(ROUTE, "const ownFeedPointerLimits = new SlidingWindowLimiter([", "]);");
