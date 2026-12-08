@@ -20,6 +20,7 @@ import {
   writeIdentityRecord,
   type IdentityStorage,
 } from "../src/lib/auth/web3auth-identity.ts";
+import { inOrder } from "./order.ts";
 
 const PROJECT = { clientId: "client-1", network: "sapphire_mainnet" };
 const A = "0x7b15425ea7eb66863b0728b9fe3c8abba2a348c5";
@@ -104,7 +105,7 @@ test("sign-in: the check runs after the fast path and before any account is buil
 
 test("a device that only restores still gets its reference, after the restore pairing check", () => {
   const adopt = STORE.slice(STORE.indexOf('if (decision.action === "adopt") {'), STORE.indexOf('} else if (decision.action === "adopt-without-key") {'));
-  assert.ok(STORE.indexOf("const decision = decideWeb3AuthRestore({ restore, storedParent, storedSeedAddr });") < STORE.indexOf('if (decision.action === "adopt") {'));
+  inOrder(STORE, "const decision = decideWeb3AuthRestore({ restore, storedParent, storedSeedAddr });", 'if (decision.action === "adopt") {');
   assert.match(adopt, /_recordEmailIdentityIfAbsent\(storedSeedAddr!, storedParent!\);/);
 });
 

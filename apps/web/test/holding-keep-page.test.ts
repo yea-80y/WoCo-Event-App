@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { forgetVersionHintsUnder, hintKey } from "../src/lib/swarm/content-feed.ts";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "../src", rel), "utf8");
 const scriptOf = (svelte: string) => svelte.slice(svelte.indexOf("<script"), svelte.indexOf("</script>"));
@@ -95,7 +96,7 @@ test("KeepCard: receipts are saved only to an account every way into which holds
   assert.doesNotMatch(save, /problem = PASSKEY_ONLY/);
   // Read again after the waits, before anything is opened or saved.
   const recheck = save.indexOf("if (!secrets || !account || !(await auth.confirmDoors())) {");
-  assert.ok(recheck > save.indexOf("auth.getAccountSecrets(") && recheck < save.indexOf('import("../../holding/account-copy.js")'), "after the secrets wait, before any copy");
+  ascending("after the secrets wait, before any copy", save.indexOf("auth.getAccountSecrets("), recheck, save.indexOf('import("../../holding/account-copy.js")'));
   assert.doesNotMatch(save, /auth\.kind !== "passkey"|auth\.kind === "passkey"/);
   // The page's own lede never tells an email account to save to it.
   assert.match(read("lib/attendee/keep/KeepPage.svelte"), /Save it to a WoCo account with a passkey to keep it\./);
@@ -173,7 +174,7 @@ test("sign-out: every clear drops the hints and the SAVED device receipts; every
   const clear = auth.slice(auth.indexOf("async function clearAllAuth()"), auth.indexOf("// A pending empty-accounts logout"));
   assert.match(clear, /await step\("holding-hints", async \(\) => \{[\s\S]*?forgetVersionHintsUnder\(HOLDING_TOPIC_PREFIX\);/);
   assert.match(clear, /await step\("holding-device-saved", async \(\) => \(await import\("\.\.\/holding\/device-store\.js"\)\)\.forgetSavedDeviceReceipts\(\)\);/);
-  assert.ok(clear.indexOf('step("identity-keys"') < clear.indexOf('step("holding-hints"'), "after the identity keys, as every other sweep step");
+  inOrder(clear, 'step("identity-keys"', 'step("holding-hints"', "after the identity keys, as every other sweep step");
   // Fable 3b condition 2: `clearAllAuth` also runs at boot for a stale session - a Keep
   // link opened seconds earlier (not saved yet) must survive it.
   assert.doesNotMatch(clear, /forgetAllDeviceReceipts/);

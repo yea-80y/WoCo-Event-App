@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { UNLOCK_RULE } from "../src/lib/attendee/gate/unlock-copy.js";
 import { isCarriableRoute } from "../src/lib/browser/in-app-route.js";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const markupOf = (src: string) => src.slice(src.indexOf("</script>"));
@@ -48,8 +49,8 @@ test("Profile keeps one link to the page, on your own profile only", () => {
   assert.ok(link > 0);
   assert.equal(m.split("navigate(accountPath())").length - 1, 1, "one link");
   // The Profile tab's body renders inside {#if isOwner}.
-  assert.ok(link > m.indexOf('{#if activeTab === "profile"}') && link < m.indexOf('{#if activeTab === "passport"}'));
-  assert.ok(m.indexOf("{#if isOwner}\n\n    {#if activeTab") < m.indexOf('{#if activeTab === "profile"}'));
+  ascending("the link sits in the Profile tab", m.indexOf('{#if activeTab === "profile"}'), link, m.indexOf('{#if activeTab === "passport"}'));
+  inOrder(m, "{#if isOwner}\n\n    {#if activeTab", '{#if activeTab === "profile"}');
 });
 
 test("one passkey: the backup callout; more: a calm count - both behind the server's answer", () => {
@@ -178,7 +179,7 @@ test("the flag opens the scanner only where the [Add a device] button is offered
   const unlocked = devices.indexOf("{:else}", gate);
   const button = devices.indexOf('<button class="btn btn--ghost" onclick={() => { linkMode = "link"; linking = true; }} disabled={busy}>Add a device</button>');
   assert.ok(gate > 0 && unlocked > gate && button > unlocked && button < devices.indexOf("{/if}", unlocked));
-  assert.ok(m.indexOf("{#if sectionsShown}") < m.indexOf('id="devices-title"'));
+  inOrder(m, "{#if sectionsShown}", 'id="devices-title"');
   // Waits for the first read, is spent either way, opens with the button's own mode.
   assert.match(
     PASSKEYS,

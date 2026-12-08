@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
 import * as db from "../src/lib/scanner/db.js";
+import { inOrder } from "./order.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const read = (rel: string) => readFileSync(join(here, "../src", rel), "utf8");
@@ -41,7 +42,7 @@ test("a boot that throws lands on that screen, and its retry boots again", () =>
   const store = read("lib/scanner/store.svelte.ts");
   const init = store.slice(store.indexOf("  async init(): Promise<void> {"), store.indexOf("  private listen(): void {"));
   assert.match(init, /try \{\s*await this\.boot\(\);\s*\} catch \(err\) \{[^}]*this\.phase = "failed";/);
-  assert.ok(init.indexOf("takePassFromUrl(") < init.indexOf("this.boot()"), "the pass leaves the URL before storage is touched");
+  inOrder(init, "takePassFromUrl(", "this.boot()", "the pass leaves the URL before storage is touched");
 });
 
 test("storage that fails to open is not remembered as failed: the retry opens it", async () => {

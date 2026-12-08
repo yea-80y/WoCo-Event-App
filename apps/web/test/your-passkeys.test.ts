@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Wallet, TypedDataEncoder } from "ethers";
 import { DEVICE_GRANT_DOMAIN, DEVICE_GRANT_TYPES, credentialTagOf, type DeviceGrantMessage } from "@woco/shared";
+import { ascending } from "./order.ts";
 
 const data = new Map<string, unknown>();
 (globalThis as { indexedDB?: unknown }).indexedDB = (() => {
@@ -193,7 +194,7 @@ test("removing: a legacy device only itself, a co-owner any - confirmed fresh, o
   // 5b4b: the after steps get the flip's block too (rule 14 waits for the server to read at or past it).
   const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: p.going,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
   const after = rot.indexOf("const out = await s.after[step](keys, ctx);");
-  assert.ok(ctx > 0 && after > ctx && rot.indexOf("await s.flip(pending.going") < after, "off the list first");
+  ascending("off the list first", rot.indexOf("await s.flip(pending.going"), ctx, after);
   assert.ok(read("../src/lib/keyring/rotate.ts").includes('"records"'));
   const keys = read("../src/lib/keyring/account-keys.ts");
   assert.match(keys, /removeRecord: \(key, bind\) => h\.removeRecordAfterList\(u\.parent, key, bind\),/);

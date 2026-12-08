@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { inOrder } from "./order.ts";
 
 const src = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const STORE = src("../src/lib/auth/auth-store.svelte.ts");
@@ -29,7 +30,7 @@ test("the store never imports the collection: the main app registers it, so site
   assert.doesNotMatch(STORE, /^import [^;]*holding\/collect/m);
   const main = src("../src/main.ts");
   assert.match(main, /auth\.registerReceiptCollector\(\(\) => import\('\.\/lib\/holding\/collect-live\.js'\)\)/);
-  assert.ok(main.indexOf("auth.registerReceiptCollector(") < main.indexOf("mount(App"), "registered before the app boots");
+  inOrder(main, "auth.registerReceiptCollector(", "mount(App", "registered before the app boots");
   for (const entry of ["../src/multi-site-main.ts", "../src/site-main.ts"]) {
     assert.doesNotMatch(src(entry), /registerReceiptCollector|collect-live/, entry);
   }
@@ -45,7 +46,7 @@ test("a run is asked for when the keys are confirmed and when a session appears 
   assert.match(eager, /await _getContentFeedSigner\(\{ silent: true \}\);/);
   assert.doesNotMatch(eager, /_collectReceiptsSoon\(\)/);
   const session = fn(STORE, "async function ensureSession(");
-  assert.ok(session.indexOf("_sessionAddress = sessionAddress;") < session.indexOf("_collectReceiptsSoon();"));
+  inOrder(session, "_sessionAddress = sessionAddress;", "_collectReceiptsSoon();");
   assert.match(STORE, /registerReceiptCollector,/);
 });
 
@@ -172,7 +173,7 @@ test("the per-ticket mark: read without a prompt, only with the account's keys h
   assert.match(PASSPORT, /receiptSaved=\{receiptSaved\(ticket\)\}/);
   // Another account (or none) on the same mounted tab never shows the last one's marks.
   assert.match(effect, /if \(parent !== marksFor\) \{\s*marksFor = parent;\s*savedReceipts = new Set\(\);\s*\}/);
-  assert.ok(effect.indexOf("savedReceipts = new Set();") < effect.indexOf("if (!FEATURES.holdingReceiptsAllowed"), "before any early return");
+  inOrder(effect, "savedReceipts = new Set();", "if (!FEATURES.holdingReceiptsAllowed", "before any early return");
 });
 
 test("the upgrade reads the old seed's uncollected sales whole, over the email session, dark while the flag is off", () => {

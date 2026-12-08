@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { installFakeIndexedDB, scriptedWindow } from "./fake-passkey-window.ts";
+import { inOrder } from "./order.ts";
 
 // --- the REAL passkey-account module against a scripted passkey window (fake-passkey-window.ts).
 // The window decides "no PRF" and that there is no second prompt (auth-window-ceremonies.test.ts);
@@ -172,7 +173,7 @@ test("PasskeyLogin: the named-manager advice is for a creation on an iPhone/iPad
 
 test("the organiser onboarding screen says what the phone needs, before the passkey step", () => {
   const src = read("../src/lib/creator/gate/OrganiserNeedsPasskey.svelte");
-  assert.ok(src.indexOf("<PasskeyReadyNotice invite />") > src.indexOf("<h1>Organising uses a passkey account</h1>"));
+  inOrder(src, "<h1>Organising uses a passkey account</h1>", "<PasskeyReadyNotice invite />");
   const notice = read("../src/lib/components/auth/PasskeyReadyNotice.svelte");
   assert.ok(!/disabled|hidden/.test(notice.split("<style>")[0]!.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\//g, "")), "advice only - never blocks");
 });

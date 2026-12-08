@@ -75,6 +75,7 @@ import {
   type Net,
   type StoredSoc,
 } from "./fake-swarm-net.js";
+import { inOrder } from "./order.ts";
 
 beforeEach(resetNet);
 afterEach(restoreNet);
@@ -515,7 +516,7 @@ test("the notice, profile and photo saves no longer probe at write time", () => 
   assert.match(update, /opts\.lateRetry \? await retryOnceIfInconclusive\(save, opts\.lateRetry\) : await save\(\)/);
   const avatar = profiles.slice(profiles.indexOf("export async function uploadAvatar("));
   assert.match(avatar, /writeProfileAvatar\(\{ signer, topic: profileAvatarContentTopic\(parent\), route: FEED_ROUTES\.profile, avatarRef \}\)/);
-  assert.ok(avatar.indexOf('"/api/profile/avatar"') < avatar.indexOf("retryOnceIfInconclusive(point"), "the image is uploaded once, before the retried feed write");
+  inOrder(avatar, '"/api/profile/avatar"', "retryOnceIfInconclusive(point", "the image is uploaded once, before the retried feed write");
 });
 
 test("the editor hands its base to the publish, waits once with a visible state, and cancels with the screen", () => {

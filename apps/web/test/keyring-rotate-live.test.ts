@@ -17,6 +17,7 @@ import { liveRotationSteps, type OwnFeedFamily, type RotationHost, type Rotation
 import { RemovalStoppedError, type AfterContext, type CopyFound, type NewKeys } from "../src/lib/keyring/rotate.ts";
 import type { PasskeyKeys } from "../src/lib/keyring/members.ts";
 import type { SocialDeps } from "../src/lib/auth/upgrade-to-passkey.ts";
+import { inOrder } from "./order.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
 const SEED = "0x" + "11".repeat(32); // generation 0
@@ -617,6 +618,6 @@ test("events left on an old key are moved from ANY passkey at its unlock, once p
   assert.match(fn, /\(await readAnchor\(h, u\.parent, \{ fresh: true \}\)\) === ring/);
   assert.match(fn, /if \(!\(await stillHere\(\)\)\) return;\s*await flows\.moveOrganiserKey\(/);
   assert.match(fn, /if \(await stillHere\(\)\) globalThis\.localStorage\?\.setItem\(organiserKeysMark\(seedAddr\), ring\)/);
-  assert.ok(fn.indexOf("if (enrolling) await enrolling") < fn.indexOf("const ring = "), "the ring is read before this passkey's enrolment lands");
+  inOrder(fn, "if (enrolling) await enrolling", "const ring = ", "the ring is read before this passkey's enrolment lands");
   assert.match(KEYS, /if \(movingKeys\) await movingKeys\.catch\(\(\) => \{\}\);/, "a removal waits for a catch-up op");
 });

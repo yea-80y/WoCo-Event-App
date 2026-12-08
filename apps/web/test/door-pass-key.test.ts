@@ -21,6 +21,7 @@ import { deriveXWingKeypairFromSeed } from "@woco/shared/crypto/xwing";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { doorPassProof, doorPassRegistration, doorPassSecretB64url, newDoorPassId } from "../src/lib/scanner/door-pass-key.ts";
 import { decryptRoster, encryptRoster } from "../src/lib/scanner/roster-crypto.ts";
+import { inOrder } from "./order.ts";
 
 const S1 = "0x" + "11".repeat(32);
 const S2 = "0x" + "22".repeat(32);
@@ -122,7 +123,7 @@ test("the panel issues the pass with its proof before the roster, stores no secr
   const panel = readFileSync(new URL("../src/lib/creator/dashboard/CheckinPanel.svelte", import.meta.url), "utf8");
   const gen = panel.slice(panel.indexOf("async function generatePass("), panel.indexOf("async function refreshRoster("));
   assert.match(gen, /await issueDoorPassWithProof\(\s*\{ eventId, parent, mode: passMode, secrets: keys \},\s*\{ challenge: requestDoorPassChallenge, issue: issueDoorPass \},\s*\)/);
-  assert.ok(gen.indexOf("await issueDoorPassWithProof(") < gen.indexOf("await pushCheckinRoster("), "pass first");
+  inOrder(gen, "await issueDoorPassWithProof(", "await pushCheckinRoster(", "pass first");
   assert.match(gen, /const parent = auth\.parent\?\.toLowerCase\(\);/);
   assert.doesNotMatch(panel, /getContentFeedSigner|feedSigner/, "no feed-signer path");
   assert.match(gen, /stored = \{ v: DOOR_PASS_FORMAT, token: issued\.token, exp: issued\.exp, mode: issued\.mode, gen: keys\.gen,/);
