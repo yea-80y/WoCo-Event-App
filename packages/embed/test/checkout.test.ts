@@ -20,6 +20,7 @@ import {
   salesEnded,
   MAX_QTY,
 } from "../src/checkout.js";
+import { inOrder } from "./order.ts";
 
 const stripePayment = (over: Partial<PaymentConfig> = {}): PaymentConfig => ({
   price: "12.00",
@@ -107,7 +108,7 @@ test("the embed renders the control in the claim-status mode: own-events sentenc
   // And it is in every buy panel, above the pay button.
   const panel = widget.slice(widget.indexOf("private renderBuyPanel("), widget.indexOf("private renderSeries("));
   assert.ok(panel.indexOf("this.renderConsent(") > 0);
-  assert.ok(panel.indexOf("this.renderConsent(") < panel.indexOf("Continue to payment"));
+  inOrder(panel, "this.renderConsent(", "Continue to payment");
   assert.equal(widget.match(/freshSeriesState[\s\S]*?marketing: \{ mode: "consent", ticked: false \}/)?.length, 1);
 });
 
@@ -308,7 +309,7 @@ test("#982: the widget shows Confirm email under each address box and checks the
   const panel = widget.slice(widget.indexOf("private renderBuyPanel("), widget.indexOf("private renderSeries("));
   const box = panel.indexOf("data-email-input=");
   assert.ok(box > 0 && panel.indexOf("this.renderEmailConfirm(s.seriesId, st)", box) > box, "under the widget's own box");
-  assert.ok(panel.indexOf("this.renderEmailConfirm(s.seriesId, st)") < panel.indexOf("Continue to payment"));
+  inOrder(panel, "this.renderEmailConfirm(s.seriesId, st)", "Continue to payment");
   assert.match(widget, /inlineEmail: st\.email,\n\s*emailConfirm: st\.emailConfirm,/);
   assert.match(widget, /st\.emailConfirm = el\.value;/);
   // Cancel forgets it with the address it confirmed.

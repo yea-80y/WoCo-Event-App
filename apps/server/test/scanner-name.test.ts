@@ -48,6 +48,7 @@ import {
 } from "../src/lib/scanner/health.js";
 import type { VerifiedSocRead } from "../src/lib/swarm/soc-read.js";
 import { alarmGate } from "../src/lib/health/alarm-gate.js";
+import { inOrder } from "./order.ts";
 
 const ABI = AbiCoder.defaultAbiCoder();
 const h = (c: string) => c.repeat(64);
@@ -638,5 +639,5 @@ test("the scanner upload refuses a key that is not the pinned scanner feed owner
   assert.match(script, /SCANNER_FEED_OWNER = "\(\[0-9a-f\]\{40\}\)"/);
   assert.match(script, /is not the scanner feed owner the server pins/);
   // The check runs before anything is uploaded.
-  assert.ok(script.indexOf("is not the scanner feed owner") < script.indexOf("Creating tar from"));
+  inOrder(script, "is not the scanner feed owner", "Creating tar from");
 });

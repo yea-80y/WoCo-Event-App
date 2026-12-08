@@ -22,6 +22,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Wallet } from "ethers";
 import { sponsorKeysConflict } from "../src/lib/chain/sub-ens-contract.js";
+import { inOrder } from "./order.ts";
 
 function sourceOf(rel: string): string {
   return readFileSync(new URL(rel, import.meta.url), "utf-8")
@@ -137,7 +138,7 @@ test("the identity name may point at the app and nowhere else", () => {
   );
   // An unconfigured apex is null, so the comparison refuses EVERY target for a
   // profile name — the fail-closed direction.
-  assert.ok(POINTER.indexOf("profile_name") < POINTER.indexOf("relaySignedContenthash("));
+  inOrder(POINTER, "profile_name", "relaySignedContenthash(");
 });
 
 test("both pointer budgets are peeked before either is charged, apart from the release budget", () => {
@@ -146,7 +147,7 @@ test("both pointer budgets are peeked before either is charged, apart from the r
   const record = POINTER.indexOf("accountLimits.record(parentAddress)");
   assert.ok(peek > 0 && accountPeek > 0 && peek < record && accountPeek < record);
   assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*if \(ownFeed\) ownFeedPairLimits\.record\(pairKey\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
-  assert.ok(POINTER.indexOf("ownFeedPairLimits.peek(pairKey)") < POINTER.indexOf("accountLimits.record"));
+  inOrder(POINTER, "ownFeedPairLimits.peek(pairKey)", "accountLimits.record");
   assert.doesNotMatch(POINTER, /releaseLimits/, "binding sites must not spend the budget a discard needs");
 });
 
@@ -162,7 +163,7 @@ test("F3 (Fable 12-07): a pointer at the caller's own deployed feed has its own 
   assert.match(ROUTE, /const ownFeedPairLimits = new SlidingWindowLimiter\(\[\{ limit: 1, windowMs: 24 \* 60 \* 60_000 \}\]\);/);
   // Charged with the account budget, after both were peeked; never when the ordinary budget was used.
   assert.match(POINTER, /accountLimits\.record\(parentAddress\);\s*if \(ownFeed\) ownFeedPairLimits\.record\(pairKey\);\s*pointerLimits\.global\.record\(RELAY_GLOBAL_KEY\);/);
-  assert.ok(POINTER.indexOf("refuseUnlessOwner(c, label, parentAddress)") < POINTER.indexOf("nameTargetOwnedBy("));
+  inOrder(POINTER, "refuseUnlessOwner(c, label, parentAddress)", "nameTargetOwnedBy(");
   // Wider than the ordinary account budget, but bounded per hour and per day.
   const own = between(ROUTE, "const ownFeedPointerLimits = new SlidingWindowLimiter([", "]);");
   assert.match(own, /\{ limit: 30, windowMs: 60 \* 60_000 \},\s*\{ limit: 60, windowMs: 24 \* 60 \* 60_000 \},/);
