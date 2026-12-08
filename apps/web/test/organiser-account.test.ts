@@ -55,7 +55,7 @@ test("a passkey sign-in on an account not ready to host is told what is missing,
 test("every organiser action waits for the doors' answer under Safe, before anything is asked", () => {
   const store = read("../src/lib/auth/auth-store.svelte.ts");
   const fn = store.slice(store.indexOf("async function ensureOrganiserUnlock("));
-  const doors = fn.indexOf('if (ACCOUNT_STACK === "safe" && !(await _confirmDoors())) throw new ShownError(organiserRefusal(_holdsBoxSeed()));');
+  const doors = fn.indexOf("await _requireDoors();");
   assert.ok(doors > 0, "the doors are read");
   assert.ok(doors < fn.indexOf('if (_kind !== "passkey") return;'), "before the Kernel's kind gate, so every sign-in kind meets it");
   assert.ok(fn.indexOf("if (writesHeld())") < doors, "a removal under way is said first: it is the true reason");

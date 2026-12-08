@@ -33,6 +33,9 @@ export const ORGANISER_NEW_PASSKEY_NOTE =
 export const ORGANISER_DOORS_MESSAGE =
   "Hosting needs every way into your account to hold its keys. Open WoCo once with each of your passkeys, then try again.";
 
+/** The doors' answer could not be read (5b4b-3): said as that, never as "not ready". */
+export const DOORS_UNREAD_MESSAGE = "Couldn't check your account's passkeys right now - try again in a moment.";
+
 /** The words for a refused organiser screen: a passkey sign-in is told what is missing, any other is offered one. */
 export function organiserRefusal(passkeySignIn: boolean): string {
   return passkeySignIn ? ORGANISER_DOORS_MESSAGE : ORGANISER_PASSKEY_MESSAGE;

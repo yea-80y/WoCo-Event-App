@@ -89,7 +89,7 @@ test("KeepCard: receipts are saved only to an account every way into which holds
   // Checked right after any sign-in, before a key is asked for or derived: of the ACCOUNT (`auth.confirmDoors`, 5b4b-3),
   // never of the sign-in kind (owner rule (a)).
   const signIn = save.indexOf('loginRequest.request({ context: "receipt" })');
-  const check = save.indexOf("if (!(await auth.confirmDoors())) return;");
+  const check = save.indexOf("if (!(await auth.confirmDoors())) {");
   assert.ok(signIn >= 0 && check > signIn && check < save.indexOf("auth.ensureAccountSetup("), "after the sign-in, before any key");
   // Not an error after an email sign-in: no red line, the status line below says it.
   assert.doesNotMatch(save, /problem = PASSKEY_ONLY/);
@@ -195,8 +195,9 @@ test("KeepCard: only messages written for people reach the screen (Fable 3b cond
   // The fallback is set FIRST, so a failing import (the same network fault) still shows it.
   assert.match(
     script,
-    /problem = NOT_READY;\s*try \{\s*const \{ keysVerdictMessage \} = await import\("\.\.\/\.\.\/keyring\/account-keys\.js"\);\s*const written = \(\["behind", "keyless", "foreign", "unknown"\] as const\)\.map\(keysVerdictMessage\);\s*if \(e instanceof Error && written\.includes\(e\.message\)\) problem = e\.message;\s*\} catch \{/,
+    /problem = NOT_READY;\s*try \{\s*const \{ keysVerdictMessage \} = await import\("\.\.\/\.\.\/keyring\/account-keys\.js"\);\s*const written = \[\.\.\.\(\["behind", "keyless", "foreign", "unknown", "passkeys-only"\] as const\)\.map\(keysVerdictMessage\), DOORS_UNREAD_MESSAGE\];\s*if \(e instanceof Error && written\.includes\(e\.message\)\) problem = e\.message;\s*\} catch \{/,
   );
+  // 5b4b-3: the sealing keys now wait for the doors; their "couldn't check" is written for people too.
   assert.match(fnBody(script, "sayable"), /if \(HoldingSaveError && e instanceof HoldingSaveError\) return/);
   // A box that no longer checks is said plainly; nothing else gets past sayable.
   assert.match(script, /problem = e instanceof HoldingBoxRefusedError \? SAVE_REFUSED : sayable\(e, SAVE_FAILED, copy\.HoldingSaveError\);/);

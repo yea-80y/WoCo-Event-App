@@ -6,7 +6,9 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DOORS_UNREAD_MESSAGE } from "../src/lib/auth/organiser-account.ts";
 import { Wallet } from "ethers";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { buildKeyRing, boxKeyRefOf, NO_RING, type KeyRing } from "@woco/shared/keyring/ring";
@@ -100,7 +102,8 @@ const body = (sig: string) => {
 test("every key gate routes a sign-in with no box key to the seed-only verdict, before the ring/unlock path", () => {
   const require = body("async function _requireCurrentKeys(");
   assert.ok(require.indexOf("if (!_holdsBoxSeed())") < require.indexOf("_chainLoad"), "before the ring/unlock path");
-  assert.match(require, /if \(!_holdsBoxSeed\(\)\) \{\s*(?:\/\/[^\n]*\n\s*)?const v = await _seedOnlyKeys\(\{ fresh: true \}\);\s*if \(v !== "ok"\) throw new ShownError\(\(await _keys\(\)\)\.keysVerdictMessage\(v\)\);\s*return;\s*\}/);
+  // The 30 s memo here (every email like, follow, save and sign-in comes this way); fresh only before a background write.
+  assert.match(require, /if \(!_holdsBoxSeed\(\)\) \{\s*(?:\/\/[^\n]*\n\s*)*const v = await _seedOnlyKeys\(\);\s*if \(v !== "ok"\) throw new ShownError\(\(await _keys\(\)\)\.keysVerdictMessage\(v\)\);\s*return;\s*\}/);
   assert.match(body("async function _currentKeysConfirmed("), /if \(!_holdsBoxSeed\(\)\) return \(await _seedOnlyKeys\(\)\) === "ok";/);
   assert.match(body("async function _keyRingStillCurrent("), /if \(!_holdsBoxSeed\(\)\) return \(await _seedOnlyKeys\(\{ fresh: true \}\)\) === "ok";/);
   // The Kernel keeps "ok" for these logins until 5e; an unread answer is never kept.
@@ -117,13 +120,70 @@ test("the doors' answer: one store read, 'checking' until in, unread = false, fr
   const confirm = body("async function _confirmDoors(");
   assert.match(confirm, /readSafeDoorsSealed\(await _safeReader\(\), who\.account, who\.key, box, _ringEntries\)/);
   assert.match(confirm, /if \(sealed === "error"\) return false;/);
-  assert.match(confirm, /let run = !opts\.fresh && _doorsRun\?\.who === id \? _doorsRun\.run : null;/);
-  assert.match(confirm, /if \(now && `\$\{now\.account\}:\$\{now\.key\}` === id\) _doors = \{ who: id, sealed, at: Date\.now\(\) \};/, "never another sign-in's answer");
+  assert.match(confirm, /let current = !opts\.fresh && _doorsRun\?\.who === id \? _doorsRun : null;/);
+  // The Kernel answers by the login, as it always has: the live build's receipts and hosting gates hang on this line.
+  assert.match(confirm, /^async function _confirmDoors\(opts: \{ fresh\?: boolean \} = \{\}\): Promise<boolean> \{\n  if \(ACCOUNT_STACK !== "safe"\) return _holdsBoxSeed\(\);\n  const who = _safeWho\(\);\n  if \(!who\) return false;/);
+  // The kept answer: 30 s from its read's start, never another sign-in's, never an older read over a newer one
+  // (behaviour in doors-answer.test.ts).
+  assert.match(confirm, /if \(!opts\.fresh\) \{\s*const kept = reusableDoorsAnswer\(_doors, id, Date\.now\(\)\);\s*if \(kept !== null\) return kept;\s*\}/);
+  assert.match(confirm, /const at = Date\.now\(\);\s*const started/, "dated when the read begins");
+  assert.match(confirm, /_doors = nextDoorsAnswer\(_doors, now \? `\$\{now\.account\}:\$\{now\.key\}` : null, \{ who: id, sealed, at: current\.at \}\);/);
+  // A failed ring fetch is never kept for the tab.
+  assert.match(body("function _ringEntries("), /p\.catch\(\(\) => _ringEntriesMemo\.delete\(ref\)\);/);
   // Read with the background check and after every ring change this tab commits.
   assert.match(body("function _safeCheckSoon("), /void _confirmDoors\(\{ fresh: opts\.force \}\)\.catch\(\(\) => \{\}\);/);
   assert.match(STORE, /void _confirmDoors\(\{ fresh: true \}\)\.catch\(\(\) => \{\}\);\n\s*\/\/ The account's keys are confirmed current here: its receipts can be collected\./);
   assert.match(STORE, /get doors\(\) \{ return _doorsState\(\); \},/);
   assert.match(STORE, /confirmDoors: \(opts\?: \{ fresh\?: boolean \}\) => _confirmDoors\(opts\),/);
+});
+
+test("every seal under Safe waits for the doors: the sealing keys and the organiser confirm, words by the answer", () => {
+  const req = body("async function _requireDoors(");
+  assert.match(req, /if \(ACCOUNT_STACK !== "safe"\) return;\s*if \(await _confirmDoors\(\)\) return;/, "Safe only: the Kernel keeps its gates");
+  assert.match(req, /throw new ShownError\(_doorsState\(\) === "no" \? organiserRefusal\(_holdsBoxSeed\(\)\) : DOORS_UNREAD_MESSAGE\);/);
+  const secrets = body("async function _accountSecretsIfPresent(");
+  assert.match(secrets, /if \(opts\.toSeal\) await _requireDoors\(\);/);
+  assert.ok(secrets.indexOf("_requireDoors()") < secrets.indexOf("_seedIfPresent()"), "before anything is read");
+  assert.match(body("async function ensureOrganiserUnlock("), /await _requireDoors\(\);/);
+});
+
+test("every caller that asks for sealing keys is hosting or a saved receipt (a new one is classified on purpose)", () => {
+  const SEALERS: Record<string, number> = {
+    // saved receipts
+    "lib/attendee/keep/KeepCard.svelte": 1,
+    "lib/holding/collect-live.ts": 2,
+    // hosting
+    "lib/auth/organiser-key.ts": 1,
+    "lib/creator/events/PublishButton.svelte": 1,
+    "lib/creator/audience/audience-sync.svelte.ts": 4,
+    "lib/ledger2/organiser-changes-live.ts": 1,
+    "lib/creator/dashboard/CheckinPanel.svelte": 1,
+    "lib/api/events.ts": 1,
+  };
+  const SRC = new URL("../src/", import.meta.url).pathname;
+  const found: Record<string, number> = {};
+  const walk = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/\.(ts|svelte)$/.test(e.name) && !p.endsWith("auth-store.svelte.ts")) {
+        const n = readFileSync(p, "utf8").match(/toSeal: true/g)?.length ?? 0;
+        if (n) found[p.slice(SRC.length)] = n;
+      }
+    }
+  };
+  walk(SRC);
+  assert.deepEqual(found, SEALERS);
+  // The audience screen seals through its own `getAccountSecrets(prompt, toSeal)` - the same gate.
+  assert.match(readFileSync(new URL("../src/lib/creator/audience/AudienceScreen.svelte", import.meta.url), "utf8"), /await auth\.getAccountSecrets\(\{ toSeal \}\);/);
+});
+
+test("an unread doors answer is said as unread, never as not ready", () => {
+  const card = readFileSync(new URL("../src/lib/attendee/keep/KeepCard.svelte", import.meta.url), "utf8");
+  assert.match(card, /if \(!\(await auth\.confirmDoors\(\)\)\) \{\s*if \(auth\.doors !== "no"\) problem = DOORS_UNREAD_MESSAGE;\s*return;\s*\}/);
+  const sync = readFileSync(new URL("../src/lib/creator/audience/audience-sync.svelte.ts", import.meta.url), "utf8");
+  assert.match(sync, /error: doors \? "Could not load the check\." : auth\.doors === "no" \? ORGANISER_DOORS_MESSAGE : DOORS_UNREAD_MESSAGE \}/);
+  assert.equal(DOORS_UNREAD_MESSAGE, "Couldn't check your account's passkeys right now - try again in a moment.");
 });
 
 test("owner rule (a): the doors' one kind read is a capability (holds a box key), and no receipt or hosting gate tests a kind", () => {

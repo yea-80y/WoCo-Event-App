@@ -18,6 +18,7 @@
   import type { ShowResult } from "../../holding/keep-flow.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
+  import { DOORS_UNREAD_MESSAGE } from "../../auth/organiser-account.js";
   import { navigate } from "../../router/router.svelte.js";
 
   let { receipt, fromLink = false, onchange }: { receipt: DeviceReceipt; fromLink?: boolean; onchange?: () => void } = $props();
@@ -157,8 +158,12 @@
     eraseNote = null;
     unconfirmed = false;
     if (!auth.isConnected && !(await loginRequest.request({ context: "receipt" }))) return;
-    // Not an error: the status line says where the receipt is (`passkeyOnly`).
-    if (!(await auth.confirmDoors())) return;
+    // A no is not an error: the status line says where the receipt is (`passkeyOnly`). An unread answer leaves the
+    // state where it was, so anything but "no" is said as unread (Fable PR 1 sign-off change 2).
+    if (!(await auth.confirmDoors())) {
+      if (auth.doors !== "no") problem = DOORS_UNREAD_MESSAGE;
+      return;
+    }
     busy = "save";
     let orderSecretKey: Uint8Array | null = null;
     try {
@@ -177,7 +182,7 @@
         problem = NOT_READY;
         try {
           const { keysVerdictMessage } = await import("../../keyring/account-keys.js");
-          const written = (["behind", "keyless", "foreign", "unknown"] as const).map(keysVerdictMessage);
+          const written = [...(["behind", "keyless", "foreign", "unknown", "passkeys-only"] as const).map(keysVerdictMessage), DOORS_UNREAD_MESSAGE];
           if (e instanceof Error && written.includes(e.message)) problem = e.message;
         } catch {
           /* NOT_READY stands */

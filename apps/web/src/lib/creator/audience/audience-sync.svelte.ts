@@ -11,7 +11,7 @@
  */
 import type { MarketingListMeta, MarketingListPayload } from "@woco/shared";
 import { auth } from "../../auth/auth-store.svelte.js";
-import { canOrganise, ORGANISER_DOORS_MESSAGE } from "../../auth/organiser-account.js";
+import { canOrganise, DOORS_UNREAD_MESSAGE, ORGANISER_DOORS_MESSAGE } from "../../auth/organiser-account.js";
 import { getEventSWR, getMyEventsSWR } from "../../api/creator-cache.js";
 import { getEventOrderCount } from "../../api/events.js";
 import {
@@ -199,7 +199,7 @@ async function runFor(parent: string, manual: boolean): Promise<SyncResult> {
     if (live && doors) run = liveDeps(parent, manual, live);
     const res: SyncResult = run
       ? await runAudienceSync(run.deps)
-      : { status: "failed", added: 0, updated: 0, failedEvents: 0, unreadableOrders: 0, error: doors ? "Could not load the check." : ORGANISER_DOORS_MESSAGE };
+      : { status: "failed", added: 0, updated: 0, failedEvents: 0, unreadableOrders: 0, error: doors ? "Could not load the check." : auth.doors === "no" ? ORGANISER_DOORS_MESSAGE : DOORS_UNREAD_MESSAGE };
     // Logged, never shown off the Audience screen: a background check must not put an error on an unrelated page.
     if (res.status === "failed") console.warn("[audience-sync] check did not finish:", res.error);
     if (res.added > 0) markAudienceImported(parent);
