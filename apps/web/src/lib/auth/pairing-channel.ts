@@ -257,9 +257,11 @@ export class PairingExpiredError extends Error {
 }
 
 /**
- * The answer slot already held an answer: someone else with the code answered first
- * (Fable design consult 2026-10-20). The mailbox authenticates no writer, so the new
- * device may now be on that other account. Ours was not stored.
+ * The answer slot already held an answer, so this one was not stored. Someone else with
+ * the code may have answered first (Fable design consult 2026-10-20): the mailbox
+ * authenticates no writer, so the new device may now be on that other account. Or it is
+ * this device's own earlier answer, whose reply was lost: `runApproveDeviceLink` reads it
+ * back to tell.
  */
 export class PairingAnsweredError extends Error {
   constructor() {

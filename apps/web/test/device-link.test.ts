@@ -23,9 +23,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   LINK_ANSWERED_ELSEWHERE,
-  LINK_ALREADY_ANSWERED,
   LINK_ANSWERED_UNCHECKED,
   LINK_EXPIRED_MAYBE_LINKED,
+  LINK_MAYBE_DELIVERED,
   LINK_CODE_UNKNOWN,
   LINK_CODE_UNREADABLE,
   parseLinkAnswer,
@@ -314,7 +314,7 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
   for (const [error, revokes, message] of [
     [new PairingExpiredError(), true, "The other device's code expired before it could finish. Nothing was linked - start again there."],
     [new PairingAnsweredError(), true, LINK_ANSWERED_ELSEWHERE],
-    [new Error("offline"), false, "Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys."],
+    [new Error("offline"), false, "Couldn't reach the other device. Try again - if it still doesn't finish linking, remove it from Your passkeys."],
   ] as const) {
     const { m, one } = await offerFor();
     const log: string[] = [];
@@ -356,17 +356,17 @@ test("main: Approve again after a lost reply - the answer on the code is read ba
     await m.post(ch.id, "offer", await ch.seal("offer", real));
     return { m, code, ch };
   };
-  const approve = async (transport: PairingTransport, code: Uint8Array, log: string[]) =>
+  const approve = async (transport: PairingTransport, code: Uint8Array, log: string[], parent = PARENT) =>
     runApproveDeviceLink(code, real as LinkOffer, {
       apiBase: "",
-      parent: PARENT,
+      parent,
       self: MAIN,
       seed: SEED,
       transport,
       grant: async (g) => void log.push(`grant:${g}`),
       revoke: async (g) => void log.push(`revoke:${g}`),
     });
-  const MAYBE = "Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.";
+  const MAYBE = LINK_MAYBE_DELIVERED;
 
   const twice = [`grant:${offer.grantee}`, `grant:${offer.grantee}`];
 
@@ -376,8 +376,40 @@ test("main: Approve again after a lost reply - the answer on the code is read ba
     const t = scripted(m, ["lost"]);
     const log: string[] = [];
     await assert.rejects(approve(t, code, log), { message: MAYBE });
-    await assert.rejects(approve(t, code, log), { message: LINK_ALREADY_ANSWERED });
-    assert.deepEqual(log, twice, "no revoke: the new device holds the account");
+    await approve(t, code, log);
+    assert.deepEqual(log, twice, "done, and no revoke: the new device holds the account");
+  }
+
+  // Answered at once, then the same code entered again: its answer reads back as ours - done, never revoked.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, []);
+    const log: string[] = [];
+    await approve(t, code, log);
+    await approve(t, code, log);
+    assert.deepEqual(log, twice);
+  }
+
+  // Another account in this tab (signed out and in again), same code: the answer there was sealed for the first
+  // account, so to this one it is someone else's - warned, and its own grant taken back.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log, "0x" + "78".repeat(20)), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [...twice, `revoke:${offer.grantee}`]);
+  }
+
+  // The pairing ends between the refused POST and the read-back ("gone" is a string, as a box is), or the slot
+  // reads empty: unread - the answer there may be ours, so nothing is taken back.
+  for (const unread of ["gone", null] as const) {
+    const { m, code } = await opened();
+    const t: PairingTransport = { ...scripted(m, ["lost"]), read: async () => unread };
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_UNCHECKED }, String(unread));
+    assert.deepEqual(log, twice, String(unread));
   }
 
   // Never landed; someone else answered meanwhile: the second tap reads THEIR answer back - as before, revoked + warned.
@@ -398,7 +430,7 @@ test("main: Approve again after a lost reply - the answer on the code is read ba
     const log: string[] = [];
     await assert.rejects(approve(t, code, log), { message: MAYBE });
     await assert.rejects(approve(t, code, log), { message: MAYBE });
-    await assert.rejects(approve(t, code, log), { message: LINK_ALREADY_ANSWERED }, plan.join(","));
+    await approve(t, code, log);
     assert.ok(!log.some((l) => l.startsWith("revoke")), plan.join(","));
   }
 
@@ -421,6 +453,17 @@ test("main: Approve again after a lost reply - the answer on the code is read ba
     await assert.rejects(approve(t, code, log), { message: MAYBE });
     await assert.rejects(approve(t, code, log), { message: LINK_EXPIRED_MAYBE_LINKED });
     assert.deepEqual(log, [`grant:${offer.grantee}`, `grant:${offer.grantee}`]);
+  }
+
+  // A refusal is certain: nothing from here is on the code, so tapping again is refused and taken back the same way.
+  {
+    const code = newPairingCode();
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw new PairingExpiredError(); } };
+    const EXPIRED = "The other device's code expired before it could finish. Nothing was linked - start again there.";
+    await assert.rejects(approve(t, code, log), { message: EXPIRED });
+    await assert.rejects(approve(t, code, log), { message: EXPIRED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `revoke:${offer.grantee}`, `grant:${offer.grantee}`, `revoke:${offer.grantee}`]);
   }
 
   // Another code this tab never posted to: "answered" is still someone else, and its grant is still taken back.
