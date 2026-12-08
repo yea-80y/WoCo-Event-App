@@ -152,7 +152,8 @@ test("the setup call sites go through ensureAccountSetup", () => {
   assert.match(read("lib/components/profile/ProfilePage.svelte"), /auth\.ensureContentSigner\(\)/);
   assert.match(
     read("lib/auth/auth-store.svelte.ts"),
-    /async function ensureContentSigner\(\): Promise<boolean> \{\s*return ensureAccountSetup\(/,
+    // After the one check that refuses while a passkey removal holds this account's writes (removal-speed.test.ts).
+    /async function ensureContentSigner\(\): Promise<boolean> \{\s*\/\/[^\n]*\n\s*if \(writesHeld\(\)\) throw new ShownError\(WRITES_HELD_MESSAGE\);\s*return ensureAccountSetup\(/,
   );
 });
 

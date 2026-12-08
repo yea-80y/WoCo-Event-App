@@ -112,7 +112,11 @@ test("publishSite repeats the server request only - the config SOC is signed onc
   const signs = b.indexOf("await writeContentFeed(");
   const retried = b.indexOf("retryOnceIfStorageBusy(");
   assert.ok(signs > 0 && retried > signs);
-  assert.equal(b.match(/retryOnceIfStorageBusy\(\s*\(\) => authPost/g)?.length, 2, "both publish paths, the POST alone");
+  // With a signer the POST is publishSitePointer's (the one a passkey removal sends alone); without, its own.
+  assert.match(b, /\}\);\s*return publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\);/);
+  assert.equal(b.match(/retryOnceIfStorageBusy\(\s*\(\) => authPost/g)?.length, 1, "the signer-less path, the POST alone");
+  const pointer = fn("../src/lib/api/sites.ts", "publishSitePointer");
+  assert.match(pointer, /^[\s\S]*\{\s*return retryOnceIfStorageBusy\(\s*\(\) => authPost/, "the pointer path, the POST alone");
   assert.ok(!/retryOnceIfStorageBusy\([^;]*writeContentFeed/s.test(b));
 });
 

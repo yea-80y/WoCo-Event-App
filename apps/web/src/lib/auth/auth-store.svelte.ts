@@ -125,6 +125,8 @@ import {
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
+import { WRITES_HELD_MESSAGE, writesHeld } from "../swarm/write-hold.js";
+import { RECORD_NOT_YET_REMOVED_MESSAGE } from "../keyring/removal-steps.js";
 import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import type { SafeStoreHost, SafePasskeyCommit } from "./safe-store.js";
 import type { SafeBackgroundCheck, SafeStandingReader } from "./safe-signin.js";
@@ -204,8 +206,10 @@ let _keyRingNotice = $state<null | KeyRingNotice>(null);
 // the person to press "Finish removing". One past the flip finishes by itself - and one
 // whose flip no safe head showed in time (5b4b-1b) is `confirming`, finished at the next open.
 let _pendingRemoval = $state<null | import("../keyring/account-keys.js").PendingRemoval>(null);
-// The last removal that finished here, for its done screen (#186).
+// The last removal locked out here, for its done screen (#186).
 let _removalDone = $state<import("../keyring/account-keys.js").RemovalDone | null>(null);
+// Its background finish (websites, event pages, list, receipts, likes) while it runs; null when none does.
+let _removalFinishing = $state<import("../keyring/rotate.js").FinishProgress | null>(null);
 // The content-feed signer a passkey account posts with while its seed is locked
 // (#746), memoised from its cached copy. Survives a relock - that is the point - but
 // never an account switch, a heal or a sign-out.
@@ -510,6 +514,10 @@ function _keysHost(): AccountKeysHost {
     },
     setRemovalDone: (d) => {
       _removalDone = d;
+    },
+    removalDone: () => _removalDone,
+    setRemovalFinishing: (p) => {
+      _removalFinishing = p;
     },
     parent: () => _parent,
     seedLockedMessage: () => _seedLockedMessage(),
@@ -1269,6 +1277,7 @@ async function _clearStaleAuthForSwitch(address: string): Promise<void> {
     _linkNotice = null;
     _pendingRemoval = null;
     _removalDone = null;
+    _removalFinishing = null;
     // What opens the outgoing account without its passkey goes with it, as at
     // sign-out (#746); its locked copy stays.
     if (priorSeedAddr) {
@@ -3455,9 +3464,6 @@ function _writePendingRemovals(parent: string, list: PendingRemoval[]): void {
   }
 }
 
-const RECORD_NOT_YET_REMOVED_MESSAGE =
-  "That passkey is off your account onchain, but WoCo couldn't record it yet - it may still open your account until it does. WoCo tries again next time you open it; you can also try again now.";
-
 /**
  * The record removal after a landed list change (Fable sign-off SHOULD-1): retried
  * a few times; if it still fails, the signed removal is kept and retried at the next
@@ -4840,6 +4846,8 @@ async function ensureAccountSetup(opts: { identity: boolean }): Promise<boolean>
  * passkey account keeps after its first unlock; otherwise the usual setup.
  */
 async function ensureContentSigner(): Promise<boolean> {
+  // A passkey removal is copying this account's feeds here: a save now would be lost at its flip.
+  if (writesHeld()) throw new ShownError(WRITES_HELD_MESSAGE);
   return ensureAccountSetup({ identity: !(await _feedSignerIfPresent()) });
 }
 
@@ -4863,6 +4871,8 @@ async function ensureContentSigner(): Promise<boolean> {
  */
 async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {
   if (_kind !== "passkey") return;
+  // A passkey removal is copying this account's feeds here: anything published now would be lost at its flip.
+  if (writesHeld()) throw new ShownError(WRITES_HELD_MESSAGE);
   _expireUnlockIfDue();
   if (opts.holderKey && !_deviceRole) {
     if (holderKeyReady({ ownerKeyInMemory: !!_passkeyPrivateKey, seedUnlocked: !!_unlockedSeed(), expiresAt: _unlocked?.expiresAt ?? null })) return;
@@ -6348,6 +6358,7 @@ async function clearAllAuth(): Promise<void> {
   _linkUnfinished = false;
   _pendingRemoval = null;
   _removalDone = null;
+  _removalFinishing = null;
   _scheduleUnlockExpiry(null);
   _seedUnavailable = null;
   _deviceRole = false;
@@ -6452,6 +6463,10 @@ export const auth = {
   },
   get removalDone() {
     return _removalDone;
+  },
+  /** A removal's background finish while it runs (#186): counts of websites and pages moved, steps that failed. */
+  get removalFinishing() {
+    return _removalFinishing;
   },
   dismissRemovalDone: () => {
     _removalDone = null;

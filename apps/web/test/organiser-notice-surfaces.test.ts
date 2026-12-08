@@ -190,9 +190,10 @@ test("only the notice rail touches the notice's feed route", () => {
 test("a key-ring rotation moves the notice, and stops rather than dropping it on a failed read", () => {
   const src = code(read("lib/keyring/rotate-live.ts"));
   const copy = src.slice(src.indexOf("organiserNoticeContentTopic(parent)"));
-  assert.match(copy, /readContentFeedResult<unknown>\(old, noticeTopic, \{[^}]*thorough: true/);
+  assert.match(copy, /const notice = await io\.readFeed<unknown>\(old, topic, "notice", \{ thorough: true \}\);/);
   assert.match(copy, /notice\.status === "unavailable"\) throw/);
-  assert.match(copy, /route: noticeRoute/);
+  // Read and written on the notice's own route (behaviour: keyring-rotate-live.test.ts).
+  assert.match(src, /notice: FEED_ROUTES\.privacyNotice/);
 });
 
 test("the notice is written in the shared format - never a hard-coded version string", () => {

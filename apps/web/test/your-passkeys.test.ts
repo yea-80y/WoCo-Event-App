@@ -190,8 +190,9 @@ test("removing: a legacy device only itself, a co-owner any - confirmed fresh, o
   // its device record only after it (rotate.ts runs the after steps past the flip).
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14 waits for the server to read at or past it).
-  const after = rot.indexOf("await s.after[step](keys, {\n        going: p.going,\n        ring: p.nextRing!,\n        flipBlock: p.flipBlock ?? 0,");
-  assert.ok(after > 0 && rot.indexOf("await s.flip(pending.going") < after, "off the list first");
+  const ctx = rot.indexOf("const ctx: AfterContext = {\n    going: p.going,\n    ring: p.nextRing!,\n    flipBlock: p.flipBlock ?? 0,");
+  const after = rot.indexOf("await s.after[step](keys, ctx);");
+  assert.ok(ctx > 0 && after > ctx && rot.indexOf("await s.flip(pending.going") < after, "off the list first");
   assert.ok(read("../src/lib/keyring/rotate.ts").includes('"records"'));
   const keys = read("../src/lib/keyring/account-keys.ts");
   assert.match(keys, /removeRecord: \(key, bind\) => h\.removeRecordAfterList\(u\.parent, key, bind\),/);

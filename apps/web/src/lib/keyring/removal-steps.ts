@@ -1,19 +1,16 @@
-import type { RotationProgress } from "./rotate.js";
+import type { AfterStep, FinishProgress, RotationProgress } from "./rotate.js";
 
 /**
- * What a passkey removal (#186) shows the person while it runs, in the order it happens. Every line names real
- * work: the websites and event pages are moved after the passkey is off the account, and before this list they
- * ran under lines that were all ticked (owner test 12-07: it looked finished, or stuck).
+ * What a passkey removal (#186) shows the person while it runs, in the order it happens, up to the moment the passkey
+ * is locked out. Websites, event pages, the contact list and likes move after that, in the background, on a line of
+ * their own ({@link finishingLine}) - never as list lines ticked before they ran (owner test 12-07; Fable sign-off
+ * item 5: a failed step shown ticked once the next one reported).
  */
 export const REMOVAL_STEPS = [
   { id: "keys", label: "Making new keys" },
-  { id: "events", label: "Moving your events" },
-  { id: "copy", label: "Copying your profile and website settings" },
+  { id: "copy", label: "Moving your events and websites to new keys" },
   { id: "onchain", label: "Taking the passkey off your account" },
-  { id: "signout", label: "Signing the passkey out" },
-  { id: "sites", label: "Moving your websites" },
-  { id: "pages", label: "Moving your event pages" },
-  { id: "finish", label: "Finishing up" },
+  { id: "lockout", label: "Signing the passkey out" },
 ] as const;
 
 /** The line a progress report belongs to. */
@@ -21,41 +18,80 @@ export function removalStepIndex(p: RotationProgress): number {
   switch (p.step) {
     case "keys":
       return 0;
-    case "events":
+    case "copy":
       return 1;
-    case "sites":
-    case "profile":
-      return 2;
     case "onchain":
+    case "confirming":
+      return 2;
+    case "lockout":
       return 3;
-    case "after":
-      switch (p.part) {
-        case "server":
-        case "records":
-        case "organiser":
-          return 4;
-        case "sites":
-          return 5;
-        case "pages":
-          return 6;
-        default:
-          return 7;
-      }
   }
 }
 
-/** "3 of 8" for the steps that count, once they know their total. */
+/** "9 of 23" for the copy, once it knows its total. */
 export function removalStepCount(p: RotationProgress): { done: number; total: number } | null {
-  const counts = p.step === "events" || (p.step === "after" && (p.part === "sites" || p.part === "pages"));
-  return counts && p.total > 0 ? { done: p.done, total: p.total } : null;
+  return p.step === "copy" && p.total > 0 ? { done: p.done, total: p.total } : null;
 }
 
-// Rough seconds, measured 12-07 on a live account with 8 events and 5 websites (events ~10 s each, websites
-// ~25 s each, one at a time; the rest ~90 s in all, a named event page included). Update them when the removal
-// changes speed.
-const FIXED_S = 90;
-const PER_EVENT_S = 10;
-const PER_SITE_S = 25;
+/** Under Safe, while Base's safe head is awaited: off the account, not "removed" yet (Fable 12-07 design, Words). */
+export const CONFIRMING_ON_BASE_MESSAGE =
+  "The passkey is off your account. WoCo is confirming it on Base - this takes a few minutes. You can leave this page; it finishes by itself.";
+
+/** A device record the removal could not take off yet (`removeRecordAfterList` throws it; the done screen says it). */
+export const RECORD_NOT_YET_REMOVED_MESSAGE =
+  "That passkey is off your account onchain, but WoCo couldn't record it yet - it may still open your account until it does. WoCo tries again next time you open it; you can also try again now.";
+
+const SERVER_NOT_TOLD_MESSAGE =
+  "One last step didn't finish: until it does, the removed passkey may still be able to sign in. WoCo tries again the next time you open it.";
+
+const EVENTS_NOT_MOVED_MESSAGE =
+  "Some of your events haven't moved to the new keys yet: until they do, the removed passkey could still change their ticket settings. WoCo tries again the next time you open it.";
+
+const SITES_NOT_MOVED_MESSAGE =
+  "Some of your websites or event pages haven't moved to the new keys yet. They stay online as they are; WoCo tries again the next time you open it.";
+
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+function listed(items: string[]): string {
+  return items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/**
+ * The done screen's sentences for the steps left to do, most serious first: the lock-out's (the removed passkey may
+ * still reach something), then what only moves.
+ */
+export function unfinishedLines(unfinished: readonly (AfterStep | string)[]): string[] {
+  const has = (s: AfterStep) => unfinished.includes(s);
+  const out: string[] = [];
+  if (has("server")) out.push(SERVER_NOT_TOLD_MESSAGE);
+  if (has("records")) out.push(RECORD_NOT_YET_REMOVED_MESSAGE);
+  if (has("organiser")) out.push(EVENTS_NOT_MOVED_MESSAGE);
+  if (has("sites") || has("pages")) out.push(SITES_NOT_MOVED_MESSAGE);
+  const rest = [has("list") ? "contact list" : null, has("receipts") ? "saved receipts" : null, has("social") ? "likes and follows" : null].filter(
+    (x): x is string => !!x,
+  );
+  if (rest.length > 0) out.push(`Your ${listed(rest)} haven't moved to the new keys yet - WoCo tries again the next time you open it.`);
+  return out;
+}
+
+/** The background finish, as one line under "Passkey removed" (Fable 12-07 design, Words). */
+export function finishingLine(p: FinishProgress): string {
+  const counts = [
+    p.sites.total > 0 ? `websites ${p.sites.done} of ${p.sites.total}` : null,
+    p.pages.total > 0 ? `event pages ${p.pages.done} of ${p.pages.total}` : null,
+  ].filter(Boolean);
+  const lead = counts.length > 0 ? `Finishing up - ${counts.join(", ")}.` : "Finishing up.";
+  const online = p.sites.total + p.pages.total > 0 ? " Your websites stay online throughout." : "";
+  return `${lead} You can keep using WoCo. If you close it, this finishes next time you open it.${online}`;
+}
+
+// Rough seconds until "Passkey removed", ESTIMATED by the 12-07 speed design from the serial run measured that day
+// (copy four at a time at about 1 s a feed, with no version probe under the new keys; about 20 s for the keys, the
+// onchain change and the lock-out). Not yet measured on the parallel copy: update them after the first real run.
+// Websites and event pages move after it, in the background, and are not in the wait.
+const FIXED_S = 20;
+const PER_EVENT_S = 1;
+const PER_SITE_S = 1.5;
 
 export interface RemovalWorkload {
   events: number;
@@ -66,11 +102,9 @@ export function removalMinutes(w: RemovalWorkload): number {
   return Math.max(1, Math.round((FIXED_S + w.events * PER_EVENT_S + w.sites * PER_SITE_S) / 60));
 }
 
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
-
 /** The confirm's time line: how long, and why, before the person commits. Unread counts = no number. */
 export function removalEstimate(w: RemovalWorkload | null): string {
-  if (!w) return "This can take a few minutes - keep this page open.";
+  if (!w) return "This can take a minute or two - keep this page open.";
   const m = removalMinutes(w);
   const what = [w.events > 0 ? plural(w.events, "event") : null, w.sites > 0 ? plural(w.sites, "website") : null].filter(Boolean);
   const lead = what.length > 0 ? `With ${what.join(" and ")} to move, this` : "This";

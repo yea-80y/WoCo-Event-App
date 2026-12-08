@@ -25,7 +25,7 @@ import type { CoOwnerHost } from "../auth/co-owner-flows.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
 import type { SafeAccountKeyMove } from "../auth/safe-account.js";
 import type { SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
-import type { RotationProgress, RotationResult } from "./rotate.js";
+import type { FinishProgress, FinishResult, RotationProgress, RotationResult } from "./rotate.js";
 
 export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | "unknown";
 
@@ -35,16 +35,18 @@ export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | 
  */
 export type KeyRingNotice = "keyless" | "changed" | "attention";
 
-/** A removal that finished, for its done screen. */
+/** A removal past its lock-out, for its done screen. */
 export interface RemovalDone {
   /** Steps after the flip still to do; retried at the next unlock. */
   unfinished: string[];
   /** Passkeys left without the new keys. */
   keyless: string[];
-  /** Removed passkeys on the account again at the end (Safe) - `relistedMessage` in rotate.ts. */
+  /** Removed passkeys on the account again (Safe) - `relistedMessage` in rotate.ts. */
   relisted: string[];
   /** The account had events moved - so any door pass made before now stopped working. */
   hadEvents: boolean;
+  /** The passkey is locked out (`RotationResult.removed`): only then does the screen say "Passkey removed". */
+  removed: boolean;
 }
 
 /** A removal this device began and did not finish, for its box. */
@@ -93,6 +95,10 @@ export interface AccountKeysHost {
   setRemovalProgress(p: RotationProgress | null): void;
   setPendingRemoval(p: PendingRemoval | null): void;
   setRemovalDone(d: RemovalDone): void;
+  /** The done screen as shown now; null once dismissed. */
+  removalDone(): RemovalDone | null;
+  /** The background finish's progress, null when none runs (or it ended). */
+  setRemovalFinishing(p: FinishProgress | null): void;
   /** The account (Kernel) signed in, whether or not its keys are open. */
   parent(): string | null;
   seedLockedMessage(): string;
@@ -692,6 +698,10 @@ export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: b
  * Under Safe a press that only finished an earlier removal, with the passkey on the account again, goes on to remove
  * it: ONE new rotation from the keys it just took (`secondRun`). Its first result stays on screen if that one is
  * refused.
+ *
+ * Returns once the passkey is locked out (Fable 12-07 removal design): websites, event pages, the contact list,
+ * receipts, likes and follows then move in the background (`RotationResult.finishing`), which this keeps the
+ * account's removal lock for and reports through the host until it ends.
  */
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
@@ -709,51 +719,130 @@ export async function rotateOnRemovalFor(
   const ownerKey = h.ownerKey();
   const self = h.self();
   if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
-  const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError }, { liveRotationSteps }] = await Promise.all([
-    import("./rotate.js"),
-    import("./rotate-live.js"),
-  ]);
-  const safe = h.safe();
-  const flip = safe ? await safeRotation(h, safe, u, !!opts.quiet) : await kernelRotation(h);
-  let events = 0;
-  const steps = liveRotationSteps({
-    parent: u.parent,
-    self: { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek },
-    seed: u.seed,
-    chain: u.chain,
-    leaving: (nextGen) => {
-      const from = secretsThrough(u.seed, u.chain, nextGen - 1);
-      if (!from) throw new Error("This device doesn't hold your account's earlier keys - finish removing on the device that started it.");
-      return { signer: deriveFeedSignerKey(from.current), secrets: from.all };
-    },
-    ...flip,
-    adopt: (chain) => adoptOwnRing(h, chain),
-    signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
-    removeRecord: (key, bind) => h.removeRecordAfterList(u.parent, key, bind),
-    progress: (p) => {
-      if (p.step === "events") events = Math.max(events, p.total);
-      h.setRemovalProgress(p);
-    },
-  });
-  let res: RotationResult;
-  try {
-    res = await rotateOnRemoval(steps, going, opts);
-    h.setPendingRemoval(null);
-    h.setRemovalDone({ ...res, hadEvents: events > 0 });
-  } catch (e) {
-    // Refused = nothing began. Anything else may have left a removal half-done here:
-    // say so, so the person can finish it (the passkey works until then) - or, when the
-    // flip landed but no safe head showed it in time, that it is still being confirmed.
-    if (!(e instanceof RotationRefusedError)) await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
-    throw e;
-  } finally {
-    h.setRemovalProgress(null);
+  const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError, RemovalStoppedError }, { liveRotationSteps }, { takeRemovalLock, REMOVAL_BUSY_MESSAGE }] =
+    await Promise.all([import("./rotate.js"), import("./rotate-live.js"), import("./removal-lock.js")]);
+  const release = await takeRemovalLock(u.parent);
+  if (!release) {
+    // Another tab (or this one's background) is on it: the resume at open leaves it be.
+    if (opts.resume && opts.quiet) return { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null };
+    throw new RotationRefusedError(REMOVAL_BUSY_MESSAGE);
   }
+  let handedOff = false;
+  try {
+    const parent = u.parent.toLowerCase();
+    // Still this account here: sign-out or another account stops the removal before its next send (Fable 12-07 F4).
+    const alive = () => h.parent()?.toLowerCase() === parent;
+    const safe = h.safe();
+    const flip = safe ? await safeRotation(h, safe, u, !!opts.quiet) : await kernelRotation(h);
+    const steps = liveRotationSteps({
+      parent: u.parent,
+      self: { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek },
+      seed: u.seed,
+      chain: u.chain,
+      leaving: (nextGen) => {
+        const from = secretsThrough(u.seed, u.chain, nextGen - 1);
+        if (!from) throw new Error("This device doesn't hold your account's earlier keys - finish removing on the device that started it.");
+        return { signer: deriveFeedSignerKey(from.current), secrets: from.all };
+      },
+      ...flip,
+      adopt: (chain) => adoptOwnRing(h, chain),
+      signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
+      removeRecord: (key, bind) => h.removeRecordAfterList(u.parent, key, bind),
+      alive,
+      progress: (p) => {
+        if (alive()) h.setRemovalProgress(p);
+      },
+      finishProgress: (p) => {
+        if (alive()) h.setRemovalFinishing(p);
+      },
+    });
+    let res: RotationResult;
+    try {
+      res = await rotateOnRemoval(steps, going, opts);
+      h.setPendingRemoval(null);
+      h.setRemovalDone(removalDoneOf(res));
+      if (res.finishing) h.setRemovalFinishing({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] });
+    } catch (e) {
+      // Refused = nothing began; stopped = the account is no longer this one here, so nothing is said to it. Anything
+      // else may have left a removal half-done here: say so, so the person can finish it (the passkey works until
+      // then) - or, when the flip landed but no safe head showed it in time, that it is still being confirmed.
+      if (!(e instanceof RotationRefusedError) && !(e instanceof RemovalStoppedError)) {
+        await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
+      }
+      throw e;
+    } finally {
+      if (alive()) h.setRemovalProgress(null);
+    }
+    if (res.finishing) {
+      handedOff = true;
+      void finishInBackground(h, res.finishing, { opts, alive, release });
+      return res;
+    }
+    release();
+    handedOff = true;
+    return await secondRunAfter(h, res, opts);
+  } finally {
+    if (!handedOff) release();
+  }
+}
+
+/** The done screen for a removal past its lock-out. */
+export function removalDoneOf(res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events">): RemovalDone {
+  return { unfinished: [...res.unfinished], keyless: [...res.keyless], relisted: [...res.relisted], hadEvents: res.events > 0, removed: res.removed };
+}
+
+/**
+ * The done screen once the background finish ended: what is still left, and (Safe) a removed passkey on the account
+ * again at the end - said even when the screen was dismissed, the one thing the person must act on.
+ */
+export function removalDoneAfterFinish(shown: RemovalDone | null, fin: Pick<FinishResult, "unfinished" | "relisted">): RemovalDone | null {
+  if (!shown) {
+    if (fin.relisted.length === 0) return null;
+    return { unfinished: [...fin.unfinished], keyless: [], relisted: [...fin.relisted], hadEvents: false, removed: false };
+  }
+  return { ...shown, unfinished: [...fin.unfinished], relisted: [...fin.relisted], removed: shown.removed && fin.relisted.length === 0 };
+}
+
+/** A second rotation for a passkey on the account again ({@link secondRun}), after the first's done screen. */
+async function secondRunAfter(h: AccountKeysHost, res: RotationResult, opts: { resume?: boolean; second?: boolean }): Promise<RotationResult> {
   const again = secondRun(res, opts);
   // Fresh first: the passkey's device may have linked again and put itself in a ring built on ours that this device
   // has not taken - the run would refuse "Open this page again". Not "ok": the first result stands, with its sentence.
   if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });
   return res;
+}
+
+/**
+ * The background finish to its end, holding the removal lock: then the done screen is brought up to date, and a
+ * press that resumed an earlier removal may go on to a second one. Nothing is said or started once the account
+ * changed here.
+ */
+async function finishInBackground(
+  h: AccountKeysHost,
+  finishing: Promise<FinishResult>,
+  run: { opts: { resume?: boolean; second?: boolean }; alive: () => boolean; release: () => void },
+): Promise<void> {
+  let fin: FinishResult;
+  try {
+    fin = await finishing;
+  } catch (e) {
+    console.warn("[keyring] the removal's background finish stopped (tried again at the next open):", e);
+    if (run.alive()) h.setRemovalFinishing(null);
+    return;
+  } finally {
+    run.release();
+  }
+  if (fin.stopped || !run.alive()) return;
+  h.setRemovalFinishing(null);
+  const done = removalDoneAfterFinish(h.removalDone(), fin);
+  if (done) h.setRemovalDone(done);
+  const again = secondRun(fin, run.opts);
+  if (!again) return;
+  try {
+    if ((await catchUp(h)) === "ok") await rotateOnRemovalFor(h, again, { second: true });
+  } catch (e) {
+    console.warn("[keyring] the passkey on your account again was not removed:", e);
+  }
 }
 
 type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip">;

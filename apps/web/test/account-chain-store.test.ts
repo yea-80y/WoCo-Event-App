@@ -199,10 +199,23 @@ test("5b4b-2 PR 3b (Fable 3b consult Q4): a press that only finished an earlier 
   const rot = kbody("export async function rotateOnRemovalFor");
   // The first result is on screen before the second starts, and stays if that one is refused; the ring taken fresh
   // first, without which a device that linked again and put itself in a ring on ours would read as "changed".
-  const done = rot.indexOf("h.setRemovalDone({ ...res, hadEvents: events > 0 });");
-  const ask = rot.indexOf("const again = secondRun(res, opts);");
-  const run = rot.indexOf('if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });');
-  assert.ok(done > 0 && ask > done && run > ask, "setRemovalDone, then secondRun, then catchUp before the second call");
-  const fin = rot.indexOf("  } finally {\n    h.setRemovalProgress(null);\n  }");
-  assert.ok(fin > 0 && ask > fin, "outside the first run's try: its error handling never sees the second's");
+  // A removal with a background finish decides only at its end (the end's read), from the background.
+  const done = rot.indexOf("h.setRemovalDone(removalDoneOf(res));");
+  const handOff = rot.indexOf("void finishInBackground(h, res.finishing, { opts, alive, release });");
+  const inline = rot.indexOf("return await secondRunAfter(h, res, opts);");
+  assert.ok(done > 0 && handOff > done && inline > handOff, "setRemovalDone, then the finish or the second run");
+  const tryEnd = rot.indexOf("    } finally {\n      if (alive()) h.setRemovalProgress(null);\n    }");
+  assert.ok(tryEnd > 0 && handOff > tryEnd && inline > tryEnd, "outside the first run's try: its error handling never sees the second's");
+  const after = kbody("async function secondRunAfter");
+  const ask = after.indexOf("const again = secondRun(res, opts);");
+  const run = after.indexOf('if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });');
+  assert.ok(ask > 0 && run > ask, "secondRun, then catchUp before the second call");
+  const bg = kbody("async function finishInBackground");
+  const bgDone = bg.indexOf("if (done) h.setRemovalDone(done);");
+  const bgAsk = bg.indexOf("const again = secondRun(fin, run.opts);");
+  const bgRun = bg.indexOf('if ((await catchUp(h)) === "ok") await rotateOnRemovalFor(h, again, { second: true });');
+  assert.ok(bgDone > 0 && bgAsk > bgDone && bgRun > bgAsk, "in the background: the done screen updated, then secondRun, then catchUp");
+  // Nothing decided for an account no longer here, and the lock let go before a second run takes it again.
+  assert.ok(bg.indexOf("if (fin.stopped || !run.alive()) return;") < bgDone);
+  assert.ok(bg.indexOf("run.release();") > 0 && bg.indexOf("run.release();") < bgRun);
 });

@@ -69,6 +69,16 @@ test("a whole state is copied as stored, under its own topic, on the event's rou
   assert.deepEqual(f.writes, [{ signerPrivKey: NEW_PK, topic: STALLS, data: s7, route: ROUTE }]);
 });
 
+test("a fresh removal's copy is written at version 0 - no probe under a signer nothing was ever written under; a resumed one probes", async () => {
+  const s7 = state(7, [3]);
+  const fresh = io({ [STALLS]: { status: "found", value: s7, version: 3, scanClean: true } });
+  await copySeatStates(fresh.x, feed, OLD, NEW_PK, undefined, { fresh: true });
+  assert.deepEqual(fresh.writes, [{ signerPrivKey: NEW_PK, topic: STALLS, data: s7, route: ROUTE, knownVersion: 0 }]);
+  const resumed = io({ [STALLS]: { status: "found", value: s7, version: 3, scanClean: true } });
+  await copySeatStates(resumed.x, feed, OLD, NEW_PK, undefined, { fresh: false });
+  assert.equal("knownVersion" in resumed.writes[0]!, false);
+});
+
 test("a torn head is replaced by the newest whole state, numbered above every seq the torn versions claimed", async () => {
   const whole = state(5, [2, 4]);
   const tornLow = { ...state(6, [7]), holds: [] }; // stepped past, claims seq 6

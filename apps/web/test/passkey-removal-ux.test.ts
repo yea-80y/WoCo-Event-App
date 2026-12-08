@@ -8,64 +8,84 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  CONFIRMING_ON_BASE_MESSAGE,
   REMOVAL_STEPS,
+  RECORD_NOT_YET_REMOVED_MESSAGE,
+  finishingLine,
   removalEstimate,
   removalMinutes,
   removalStepCount,
   removalStepIndex,
+  unfinishedLines,
 } from "../src/lib/keyring/removal-steps.js";
-import { AFTER_STEPS, type RotationProgress } from "../src/lib/keyring/rotate.js";
+import { LOCKOUT_STEPS, type RotationProgress } from "../src/lib/keyring/rotate.js";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const flat = (s: string) => s.replace(/\s+/g, " ");
 
-test("every progress report lands on the line that names its work, in order", () => {
+test("every progress report lands on the line that names its work, in order - up to the lock-out, nothing after it", () => {
   assert.deepEqual(
     REMOVAL_STEPS.map((s) => s.id),
-    ["keys", "events", "copy", "onchain", "signout", "sites", "pages", "finish"],
+    ["keys", "copy", "onchain", "lockout"],
   );
   const at = (p: RotationProgress) => REMOVAL_STEPS[removalStepIndex(p)]!.id;
   assert.equal(at({ step: "keys" }), "keys");
-  assert.equal(at({ step: "events", done: 0, total: 0 }), "events");
-  assert.equal(at({ step: "sites" }), "copy", "before the flip, only the settings are copied");
-  assert.equal(at({ step: "profile" }), "copy");
+  assert.equal(at({ step: "copy", done: 0, total: 0 }), "copy");
   assert.equal(at({ step: "onchain" }), "onchain");
-  const after = Object.fromEntries(AFTER_STEPS.map((part) => [part, at({ step: "after", part, done: 0, total: 0 })]));
-  assert.deepEqual(after, {
-    server: "signout",
-    records: "signout",
-    organiser: "signout",
-    sites: "sites",
-    pages: "pages",
-    list: "finish",
-    receipts: "finish",
-    social: "finish",
-  });
-  // Never backwards through a run: the after steps come in AFTER_STEPS order.
-  const idx = AFTER_STEPS.map((part) => removalStepIndex({ step: "after", part, done: 0, total: 0 }));
-  assert.deepEqual(idx, [...idx].sort((a, b) => a - b));
-  assert.ok(Math.min(...idx) > removalStepIndex({ step: "onchain" }));
+  // Under Safe the wait for Base's safe head stays on the onchain line: not removed yet.
+  assert.equal(at({ step: "confirming" }), "onchain");
+  for (const part of LOCKOUT_STEPS) assert.equal(at({ step: "lockout", part, failed: [] }), "lockout");
+  // The websites, pages, list and likes have no line: they run after "Passkey removed", on a line of their own
+  // (Fable sign-off item 5: no line ticked for work that has not run, or that failed).
+  assert.equal(REMOVAL_STEPS.length, 4);
+  const idx = (["keys", "copy", "onchain", "lockout"] as const).map((step) =>
+    removalStepIndex(step === "copy" ? { step, done: 0, total: 0 } : step === "lockout" ? { step, part: "server", failed: [] } : { step }),
+  );
+  assert.deepEqual(idx, [0, 1, 2, 3]);
 });
 
-test("counts show for events, websites and event pages once they know their total - nowhere else", () => {
-  assert.deepEqual(removalStepCount({ step: "events", done: 3, total: 8 }), { done: 3, total: 8 });
-  assert.equal(removalStepCount({ step: "events", done: 0, total: 0 }), null, "not yet counted");
-  assert.deepEqual(removalStepCount({ step: "after", part: "sites", done: 2, total: 5 }), { done: 2, total: 5 });
-  assert.deepEqual(removalStepCount({ step: "after", part: "pages", done: 0, total: 1 }), { done: 0, total: 1 });
-  assert.equal(removalStepCount({ step: "after", part: "social", done: 1, total: 4 }), null);
-  assert.equal(removalStepCount({ step: "after", part: "sites", done: 0, total: 0 }), null, "no websites: no count");
+test("one count over the copy once it knows its total - nowhere else", () => {
+  assert.deepEqual(removalStepCount({ step: "copy", done: 9, total: 23 }), { done: 9, total: 23 });
+  assert.equal(removalStepCount({ step: "copy", done: 0, total: 0 }), null, "not yet counted");
+  assert.equal(removalStepCount({ step: "lockout", part: "records", failed: [] }), null);
   assert.equal(removalStepCount({ step: "onchain" }), null);
 });
 
-test("the confirm says how long, from what it will move; unread counts promise no number", () => {
-  // Measured 12-07: 8 events and 5 websites took about 5 minutes.
-  assert.equal(removalMinutes({ events: 8, sites: 5 }), 5);
-  assert.equal(removalEstimate({ events: 8, sites: 5 }), "With 8 events and 5 websites to move, this takes about 5 minutes - keep this page open.");
-  assert.equal(removalEstimate({ events: 1, sites: 0 }), "With 1 event to move, this takes about 2 minutes - keep this page open.");
-  assert.equal(removalEstimate({ events: 0, sites: 1 }), "With 1 website to move, this takes about 2 minutes - keep this page open.");
-  assert.equal(removalEstimate({ events: 0, sites: 0 }), "This takes about 2 minutes - keep this page open.");
-  assert.equal(removalEstimate(null), "This can take a few minutes - keep this page open.");
-  assert.ok(removalMinutes({ events: 30, sites: 10 }) > removalMinutes({ events: 8, sites: 5 }));
+test("the finish's line under 'Passkey removed', and the done screen's sentences for what is left", () => {
+  assert.equal(
+    finishingLine({ sites: { done: 2, total: 4 }, pages: { done: 0, total: 1 }, failed: [] }),
+    "Finishing up - websites 2 of 4, event pages 0 of 1. You can keep using WoCo. If you close it, this finishes next time you open it. Your websites stay online throughout.",
+  );
+  assert.equal(
+    finishingLine({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] }),
+    "Finishing up. You can keep using WoCo. If you close it, this finishes next time you open it.",
+  );
+  assert.deepEqual(unfinishedLines([]), []);
+  // The lock-out's first: the removed passkey may still reach something.
+  const lines = unfinishedLines(["social", "records", "sites", "server", "organiser", "list"]);
+  assert.equal(lines.length, 5);
+  assert.match(lines[0]!, /may still be able to sign in/);
+  assert.equal(lines[1], RECORD_NOT_YET_REMOVED_MESSAGE);
+  assert.match(lines[2]!, /could still change their ticket settings/);
+  assert.match(lines[3]!, /websites or event pages haven't moved .* They stay online as they are/);
+  assert.equal(lines[4], "Your contact list and likes and follows haven't moved to the new keys yet - WoCo tries again the next time you open it.");
+  assert.equal(unfinishedLines(["receipts"])[0], "Your saved receipts haven't moved to the new keys yet - WoCo tries again the next time you open it.");
+  // The store throws the record sentence from here, so the screen and the error say the same.
+  assert.match(read("../src/lib/auth/auth-store.svelte.ts"), /import \{ RECORD_NOT_YET_REMOVED_MESSAGE \} from "\.\.\/keyring\/removal-steps\.js";/);
+  assert.match(read("../src/lib/auth/auth-store.svelte.ts"), /throw new Error\(RECORD_NOT_YET_REMOVED_MESSAGE\);/);
+});
+
+test("the confirm says how long until 'Passkey removed', from what it will copy; unread counts promise no number", () => {
+  // Estimated by the 12-07 design (copy four at a time, no probe under the new keys): the measured account's
+  // 15 events and 5 websites are removed in about 40 s. Websites move after, in the background: not in the wait.
+  assert.equal(removalMinutes({ events: 15, sites: 5 }), 1);
+  assert.equal(removalEstimate({ events: 8, sites: 5 }), "With 8 events and 5 websites to move, this takes about a minute - keep this page open.");
+  assert.equal(removalEstimate({ events: 1, sites: 0 }), "With 1 event to move, this takes about a minute - keep this page open.");
+  assert.equal(removalEstimate({ events: 0, sites: 1 }), "With 1 website to move, this takes about a minute - keep this page open.");
+  assert.equal(removalEstimate({ events: 0, sites: 0 }), "This takes about a minute - keep this page open.");
+  assert.equal(removalEstimate({ events: 120, sites: 40 }), "With 120 events and 40 websites to move, this takes about 3 minutes - keep this page open.");
+  assert.equal(removalEstimate(null), "This can take a minute or two - keep this page open.");
+  assert.ok(removalMinutes({ events: 300, sites: 10 }) > removalMinutes({ events: 8, sites: 5 }));
   // Opening the confirm never starts a sign-in: the list is read on a session already here, or not at all.
   const steps = read("../src/lib/keyring/removal-steps.ts");
   assert.match(steps, /authGet<unknown\[\]>\("\/api\/sites\/mine", undefined, \{ establish: false \}\)/);
@@ -76,38 +96,39 @@ test("the steps show where Remove was pressed; the box at the top stands aside o
   const passkeys = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   assert.match(
     flat(passkeys),
-    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">Removing this passkey<\/p> <RemovalSteps \/> <p class="hint">Keep this page open\.<\/p> <\/div> \{:else\} <p class="confirm-title">Remove this passkey\?<\/p>/,
+    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">Removing this passkey<\/p> <RemovalSteps \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else\} <p class="confirm-title">Remove this passkey\?<\/p>/,
   );
   // A removal this list did not start (Finish removing): its steps at the top of the list.
   assert.match(flat(passkeys), /\{#if auth\.removalProgress && removing === null\} <div class="panel" role="status" aria-live="polite"> <p class="panel-title">Securing your account<\/p> <RemovalSteps \/>/);
   // No "confirm it's you" while it runs.
   assert.match(flat(passkeys), /\{#if !\(removing === r\.key && auth\.removalProgress\)\} <p class="hint">Your device will ask you to confirm it's you\.<\/p> \{\/if\}/);
   // The estimate, read when the confirm opens; the words without a number until it answers.
-  assert.match(flat(passkeys), /over to them\. \{estimate \?\? "This can take a few minutes - keep this page open\."\}/);
+  assert.match(flat(passkeys), /over to them\. \{estimate \?\? "This can take a minute or two - keep this page open\."\}/);
+  // Under Safe, while Base's safe head is awaited, the page may be left; never "removed" yet.
+  assert.match(passkeys, /const runningHint = \$derived\(auth\.removalProgress\?\.step === "confirming" \? CONFIRMING_ON_BASE_MESSAGE : "Keep this page open\."\);/);
+  assert.equal(flat(passkeys).split('<p class="hint">{runningHint}</p>').length - 1, 2, "both places the steps show");
+  assert.match(CONFIRMING_ON_BASE_MESSAGE, /^The passkey is off your account\. WoCo is confirming it on Base/);
+  assert.doesNotMatch(CONFIRMING_ON_BASE_MESSAGE, /removed/);
   assert.match(passkeys, /const text = m\.removalEstimate\(await m\.readRemovalWorkload\(parent\)\);\s*if \(confirming === key\) estimate = text;/);
 
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   assert.match(status, /const shownBelow = \$derived\(router\.route === "account"\);/);
   // Only the progress box stands aside: a pending or finished removal still shows up here.
-  assert.match(flat(status), /\{#if progress\} \{#if !shownBelow\} <div class="box" role="status" aria-live="polite"> <p class="title">Securing your account<\/p> <RemovalSteps \/>/);
+  assert.match(flat(status), /\{#if progress\} \{#if !shownBelow\} <div class="box" role="status" aria-live="polite"> <p class="title">Securing your account<\/p> <RemovalSteps \/> <p class="body">\{progress\.step === "confirming" \? CONFIRMING_ON_BASE_MESSAGE : "Keep this page open\."\}<\/p>/);
   assert.match(flat(status), /\{\/if\} \{:else if auth\.pendingRemoval\}/);
   assert.doesNotMatch(status, /Saving onchain/, "the old five-line list is gone");
 });
 
-test("each step after the flip says which it is, and websites and event pages count as they go", () => {
-  const rotate = read("../src/lib/keyring/rotate.ts");
-  assert.match(
-    rotate,
-    /for \(const step of p\.after \?\? AFTER_STEPS\) \{\s*s\.progress\(\{ step: "after", part: step, done: 0, total: 0 \}\);\s*const progress = \(done: number, total: number\) => s\.progress\(\{ step: "after", part: step, done, total \}\);/,
-  );
-  assert.match(rotate, /\}, progress\);\s*\} catch \(e\) \{/);
-  const live = read("../src/lib/keyring/rotate-live.ts");
-  const sites = live.slice(live.indexOf("      sites: async (keys: NewKeys, "), live.indexOf("      pages: async ("));
-  assert.match(sites, /const sites = await ownSites\(\);\s*let done = 0;\s*progress\(0, sites\.length\);\s*for \(const entry of sites\) \{/);
-  assert.match(sites, /topic: multisiteFeedTopic\(entry\.siteId\),\s*\}\);\s*progress\(\+\+done, sites\.length\);/);
-  const pages = live.slice(live.indexOf("      pages: async ("), live.indexOf("      list: async ("));
-  assert.match(pages, /const named = \(await ownEvents\(keys\.feedSigner\.address\)\)\.filter\(\(f\) => !!f\.subEnsLabel\);\s*let done = 0;\s*progress\(0, named\.length\);/);
-  assert.match(pages, /topic: eventPageFeedTopic\(e\.eventId\),\s*\}\);\s*progress\(\+\+done, named\.length\);/);
+test("the done screen: 'Passkey removed' only when locked out, the finish's line under it, and Try again for a lock-out left", () => {
+  const status = flat(read("../src/lib/components/passkeys/KeyRingStatus.svelte"));
+  assert.match(status, /\{#if done\.removed\} <p class="title">Passkey removed\.<\/p> <p class="body">It can no longer sign in or change your account\.<\/p> \{:else\} <p class="title">The passkey isn't fully removed yet\.<\/p> \{\/if\}/);
+  assert.match(status, /\{#each unfinishedLines\(done\.unfinished\) as line \(line\)\} <p class="body">\{line\}<\/p> \{\/each\}/);
+  assert.match(status, /\{#if auth\.removalFinishing\} <p class="body finishing" role="status" aria-live="polite">\{finishingLine\(auth\.removalFinishing\)\}<\/p> \{\/if\}/);
+  // Try again only once the finish is over (a press meanwhile would meet the removal lock).
+  assert.match(status, /\{#if lockoutLeft && !auth\.removalFinishing\} <button class="btn btn--primary" onclick=\{finish\}/);
+  assert.match(status, /\{@const lockoutLeft = done\.unfinished\.some\(\(s\) => s === "server" \|\| s === "records" \|\| s === "organiser"\)\}/);
+  // Never the data claim: what the removed passkey already opened, it keeps (Fable 12-07, Words).
+  assert.doesNotMatch(status, /out of (its|the passkey's) reach|can no longer (see|read|open)/);
 });
 
 test("an add-a-device panel only waiting for a code no longer greys out Remove: pressing Remove closes it", () => {

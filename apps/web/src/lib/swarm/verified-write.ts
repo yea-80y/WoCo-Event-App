@@ -112,6 +112,8 @@ export async function writeContentFeedVerified(args: {
    * error, no warning, and a write that quietly goes on probing.
    */
   knownVersion?: number;
+  /** Wait out the relay's write budget instead of failing (a passkey removal's many writes, `relay-pacing.ts`). */
+  paceWhenBusy?: boolean;
   /** Test seam — production always posts to our server. */
   transport?: SocTransport;
 }): Promise<VerifiedWriteResult> {
@@ -125,6 +127,7 @@ async function writeAndVerify(args: {
   data: unknown;
   route: FeedRoute;
   knownVersion?: number;
+  paceWhenBusy?: boolean;
   transport?: SocTransport;
 }): Promise<VerifiedWriteResult> {
   const version = await writeContentFeed({
@@ -133,6 +136,7 @@ async function writeAndVerify(args: {
     data: args.data,
     route: args.route,
     ...(args.knownVersion !== undefined ? { knownVersion: args.knownVersion } : {}),
+    ...(args.paceWhenBusy ? { paceWhenBusy: true } : {}),
     transport: args.transport,
   });
   return verifyLanded(args, version);
