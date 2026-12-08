@@ -28,13 +28,14 @@ export const ORGANISER_NEW_PASSKEY_NOTE =
 
 /**
  * Said to a passkey sign-in on an account where another way in does not hold the account's keys yet (5b4b-3): a
- * passkey that never opened WoCo since it was linked, or (later) an email sign-in still on.
+ * passkey that never opened WoCo since it was linked, or an email sign-in still on (reachable from PR 2). Names
+ * neither: Your passkeys says which, on its row ("needs your account's keys", or the email sign-in's line).
  */
 export const ORGANISER_DOORS_MESSAGE =
-  "Hosting needs every way into your account to hold its keys. Open WoCo once with each of your passkeys, then try again.";
+  "Hosting needs every way into your account to hold its keys. Your passkeys shows which one doesn't yet.";
 
-/** The doors' answer could not be read (5b4b-3): said as that, never as "not ready". */
-export const DOORS_UNREAD_MESSAGE = "Couldn't check your account's passkeys right now - try again in a moment.";
+/** The doors' answer could not be read (5b4b-3): said as that, never as "not ready". Any sign-in may see it. */
+export const DOORS_UNREAD_MESSAGE = "Couldn't check your account's sign-ins right now - try again in a moment.";
 
 /** The words for a refused organiser screen: a passkey sign-in is told what is missing, any other is offered one. */
 export function organiserRefusal(passkeySignIn: boolean): string {

@@ -142,7 +142,8 @@ function body(src: string, signature: string): string {
 
 test("adding: envelope first, then on the list with its record, then the passkey record; never from a linked device", () => {
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
-  assert.match(b, /if \(_kind !== "passkey" \|\| _deviceRole\) throw new MainPasskeyRequiredError\(\);/);
+  // Never from a linked device; a sign-in with no box key (email) only under Safe (5b4b-3 PR 2).
+  assert.match(b, /const boxKey = _holdsBoxSeed\(\);\s*const safe = ACCOUNT_STACK === "safe";\s*if \(_deviceRole \|\| \(!boxKey && !safe\)\) throw new MainPasskeyRequiredError\(\);/);
   const envelope = b.indexOf("await writePortabilityEnvelope(");
   // Under Safe (5b4b-2 PR 3b; Fable 3b consult Q1): the envelope inside the record step, the last thing before the op.
   const safeEnvelope = b.indexOf(".writeSafePortability({");
@@ -208,7 +209,7 @@ test("the screen never asks for a passkey on page open, never loops, and never l
   const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   // Once per visit, from a NON-reactive flag: a reactive one re-ran a failing load
   // in a tight loop against the server (Fable sign-off #1).
-  assert.match(screen, /let autoTried = false;\s*\$effect\(\(\) => \{\s*if \(isPasskey && auth\.hasSession && !autoTried\) \{\s*autoTried = true;\s*void load\(\);/);
+  assert.match(screen, /let autoTried = false;\s*\$effect\(\(\) => \{\s*if \(manages && auth\.hasSession && !autoTried\) \{\s*autoTried = true;\s*void load\(\);/);
   assert.doesNotMatch(screen, /let autoTried = \$state/);
   // One add at a time: busy from the tap.
   assert.match(screen, /if \(adding !== "explain"\) return;[\s\S]*?adding = "creating";\s*try \{/);

@@ -3,10 +3,15 @@
 
   /**
    * Shown on this device when a passkey was added to the account since it last
-   * looked (#746). Once per app open, only with a session already here, and only for
-   * passkey accounts. "No - remove it" asks this device to confirm it's you, as every
-   * removal does.
+   * looked (#746). Once per app open, only with a session already here, and only on a
+   * sign-in that manages passkeys - under Safe an email sign-in too (5b4b-3 PR 2): it
+   * has no other device to warn it. "No - remove it" asks this device to confirm it's
+   * you, as every removal does.
    */
+
+  // An email sign-in takes a passkey off the list only (5b4b-3 PR 2): it keeps the account's keys (Fable sign-off
+  // change 1). Here, not in your-passkeys-data: nothing new joins the eager bundle.
+  const EMAIL_ALERT_LINE = "A passkey removed from here can't sign in or change your account, but it still holds your account's keys.";
 
   let added = $state<string[]>([]);
   let working = $state(false);
@@ -14,7 +19,7 @@
   let checked = false;
 
   $effect(() => {
-    if (checked || auth.kind !== "passkey" || !auth.hasSession || !auth.parent || !auth.seedAddress || !auth.isAccountOwner) return;
+    if (checked || !auth.managesPasskeys || !auth.hasSession || !auth.parent || !auth.seedAddress || !auth.isAccountOwner) return;
     checked = true;
     const parent = auth.parent;
     const self = auth.seedAddress;
@@ -51,7 +56,11 @@
 {#if added.length > 0}
   <div class="alert" role="alert">
     <p class="title">{added.length === 1 ? "A new passkey was added to your account" : `${added.length} new passkeys were added to your account`}</p>
-    <p class="body">If that wasn't you, remove {added.length === 1 ? "it" : "them"} now - {added.length === 1 ? "it stops" : "they stop"} working straight away.</p>
+    {#if auth.holdsBoxSeed}
+      <p class="body">If that wasn't you, remove {added.length === 1 ? "it" : "them"} now - {added.length === 1 ? "it stops" : "they stop"} working straight away.</p>
+    {:else}
+      <p class="body">If that wasn't you, remove {added.length === 1 ? "it" : "them"} now. {EMAIL_ALERT_LINE}</p>
+    {/if}
     <div class="pair">
       <button class="btn btn--ghost" onclick={itWasMe} disabled={working}>Yes, it was me</button>
       <button class="btn btn--danger-outline" onclick={removeThem} disabled={working}>

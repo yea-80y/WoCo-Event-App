@@ -104,7 +104,8 @@
       </div>
     </section>
 
-    {#if auth.kind === "passkey"}
+    <!-- A passkey sign-in, or under Safe an email sign-in too (5b4b-3 PR 2): what the sign-in may do, not its kind. -->
+    {#if auth.managesPasskeys}
       <YourPasskeys bind:addDevice />
     {/if}
 

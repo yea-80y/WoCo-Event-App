@@ -29,7 +29,7 @@ function host(o: { anchor: string | null | "error"; chain: UnlockedSeed["chain"]
     throw new Error(`${name} must not run here`);
   };
   const h = {
-    isPasskey: () => true,
+    holdsBoxSeed: () => true,
     deviceRole: () => false,
     unlocked: () => unlocked,
     setChain: touch("setChain"),

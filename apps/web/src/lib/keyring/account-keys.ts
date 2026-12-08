@@ -8,7 +8,7 @@
  * "the store lends state, not flows" shape as `co-owner-flows.ts`.
  */
 import { deriveFeedSignerKey, parseDeviceGrant, type PasskeyAccountKeys } from "@woco/shared";
-import type { KeyRingMember } from "@woco/shared/keyring/ring";
+import type { KeyRing, KeyRingMember } from "@woco/shared/keyring/ring";
 import {
   currentSecretOf,
   secretsThrough,
@@ -71,7 +71,12 @@ export interface UnlockedSeed {
 
 /** What the auth store lends: its state, and the steps only it can take. */
 export interface AccountKeysHost {
-  isPasskey(): boolean;
+  /**
+   * This sign-in holds a box key (a passkey's PRF output gives one), so a key ring can seal to it and it can open
+   * one. What the sign-in HOLDS, never which kind it is (owner rule (a), 12-07): a door without one (email) holds
+   * generation 0 only and has its own path (`verifySeedOnlyKeys`, `ringForSeedOnlyAdd`).
+   */
+  holdsBoxSeed(): boolean;
   deviceRole(): boolean;
   unlocked(): UnlockedSeed | null;
   setChain(chain: AccountChain): void;
@@ -148,8 +153,10 @@ async function listedOnChain(
 export async function listedPasskeys(h: AccountKeysHost): Promise<string[] | "error"> {
   const parent = h.parent()?.toLowerCase();
   const self = h.self();
-  if (!parent || !self) return "error";
-  const onChain = await listedOnChain(h, parent, self, true);
+  // Under Safe the list is the account's owners whoever asks - an email door too (5b4b-3 PR 2); only the Kernel's
+  // single-owner answer is this passkey.
+  if (!parent || (!self && !h.safe())) return "error";
+  const onChain = await listedOnChain(h, parent, self ?? "", true);
   return onChain === "error" ? "error" : onChain.listed.map((a) => a.toLowerCase());
 }
 
@@ -250,7 +257,7 @@ export async function loadAccountChain(
  * with this passkey's box key; without it the answer is "behind".
  */
 export async function verifyCurrentKeys(h: AccountKeysHost, keys: PasskeyAccountKeys | null): Promise<KeysVerdict> {
-  if (!h.isPasskey()) return "ok";
+  if (!h.holdsBoxSeed()) return "ok";
   const u = h.unlocked();
   if (!u) return "unknown";
   const ref = await readAnchor(h, u.parent, { fresh: true });
@@ -321,7 +328,7 @@ export async function catchUp(h: AccountKeysHost): Promise<KeysVerdict> {
 async function syncKeyRing(h: AccountKeysHost, keys: PasskeyAccountKeys): Promise<KeysVerdict> {
   const u = h.unlocked();
   const coOwner = h.self();
-  if (!h.isPasskey() || !u || !coOwner) return "unknown";
+  if (!h.holdsBoxSeed() || !u || !coOwner) return "unknown";
   const gen = h.lockGen();
   const [{ adoptKeyRing }, { fetchKeyRing }, { passkeyBoxKeypairFromSeed }] = await Promise.all([
     import("./adopt.js"),
@@ -390,7 +397,7 @@ export async function ringForChange(
   add: KeyRingMember[],
   opts: { coOwnerAdded?: boolean } = {},
 ): Promise<RingChange | null> {
-  if (!h.isPasskey()) return null;
+  if (!h.holdsBoxSeed()) return null;
   await h.requireCurrentKeys({ prompt: true });
   const u = h.unlocked();
   const self = h.self();
@@ -421,6 +428,63 @@ export async function ringForChange(
   });
   const next = await members.storeKeyRing(ring);
   return { prev: ref, next, chain: { ringRef: next, gen: ring.gen, secrets: u.chain?.secrets ?? [] } };
+}
+
+/**
+ * The key ring for a passkey added from a sign-in with no box key - an email sign-in, under Safe (Fable design consult
+ * 12-08 Q1 rule 2) - stored and ready to ride in the add's op. Generation 0, its secret this sign-in's seed (S_0): the
+ * entries of the account's listed passkeys kept, the new one added, and none for this sign-in, which has nothing a
+ * ring can seal to. Without it the op would add the passkey alone and the next removal's new keys would leave it out.
+ * Built only on a FRESH "ok" (`verifySeedOnlyKeys`: no ring, or a generation-0 ring of this seed): past generation 0
+ * the seed is not the account's secret any more, and an unread or foreign ring writes nothing.
+ */
+export async function ringForSeedOnlyAdd(
+  h: Pick<AccountKeysHost, "parent" | "safe" | "seedLockedMessage" | "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  seed: string,
+  add: KeyRingMember,
+  io: Partial<SeedOnlyAddIo> = {},
+): Promise<RingChange> {
+  const parent = h.parent()?.toLowerCase();
+  const safe = h.safe();
+  if (!safe || !parent) throw new Error(h.seedLockedMessage());
+  const members = await import("./members.js");
+  const fetchRing = io.fetchRing ?? (await import("./ring-read.js")).fetchKeyRing;
+  // One read of the ring: the verdict's own, kept for the build.
+  let current: { ref: string; ring: KeyRing } | null = null;
+  const verdict = await verifySeedOnlyKeys(h, parent, seed, {
+    fresh: true,
+    fetchRing: async (ref) => {
+      const ring = await fetchRing(ref);
+      current = { ref, ring };
+      return ring;
+    },
+  });
+  if (verdict !== "ok") throw new Error(keysVerdictMessage(verdict));
+  let listed: string[];
+  try {
+    listed = await (io.listed ?? (async () => (await import("./safe-keys.js")).safeRingListed(await safe.coOwnerHost())))();
+  } catch (e) {
+    console.warn("[auth] the account's passkeys could not be read:", e);
+    throw new Error(keysVerdictMessage("unknown"));
+  }
+  const held = current as { ref: string; ring: KeyRing } | null;
+  const ring = await members.ringWithMembers({
+    parent,
+    seed,
+    chain: null,
+    current: held,
+    onChain: [...listed, add.statement.coOwner],
+    add: [add],
+  });
+  const next = await (io.store ?? ((r: KeyRing) => members.storeKeyRing(r)))(ring);
+  return { prev: held?.ref ?? null, next, chain: { ringRef: next, gen: ring.gen, secrets: [] } };
+}
+
+/** What {@link ringForSeedOnlyAdd} reads and writes: the gateway, the chain's owner list, the ring's storage. */
+export interface SeedOnlyAddIo {
+  fetchRing(ref: string): Promise<KeyRing>;
+  listed(): Promise<string[]>;
+  store(ring: KeyRing): Promise<string>;
 }
 
 /** The ring this device just named onchain is the account's now: hold it as current. */
@@ -455,7 +519,7 @@ async function enrolSelf(h: AccountKeysHost): Promise<void> {
   const gen = h.lockGen();
   const parent = h.unlocked()?.parent;
   try {
-    if (!h.isPasskey() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
+    if (!h.holdsBoxSeed() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
     const ring = await ringForChange(h, []);
     if (!ring) return;
     const safe = h.safe();
@@ -535,7 +599,7 @@ async function moveKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise
   if (!u || !ring || (u.chain?.gen ?? 0) < 1) return;
   try {
     if (globalThis.localStorage?.getItem(organiserKeysMark(seedAddr)) === ring) return;
-    if (!h.isPasskey() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
+    if (!h.holdsBoxSeed() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
     // A removal still finishing here moves them itself.
     const { hasPendingRotation } = await import("./pending-rotation.js");
     if (await hasPendingRotation(seedAddr)) return;
@@ -581,7 +645,7 @@ async function accountKeyAtUnlock(h: AccountKeysHost): Promise<void> {
   const safe = h.safe();
   const gen = h.lockGen();
   const u = h.unlocked();
-  if (!safe || !u || !h.isPasskey() || h.deviceRole()) return;
+  if (!safe || !u || !h.holdsBoxSeed() || h.deviceRole()) return;
   try {
     if (!(await h.currentKeysConfirmed())) return;
     // The chain as confirmed: an adoption during that check may have replaced the one read above.
@@ -613,7 +677,7 @@ async function accountKeyAtUnlock(h: AccountKeysHost): Promise<void> {
 export async function giveKeysTo(h: AccountKeysHost, wire: unknown): Promise<void> {
   const parent = h.parent()?.toLowerCase();
   const self = h.self();
-  if (!h.isPasskey() || !parent || !self) throw new Error(h.seedLockedMessage());
+  if (!h.holdsBoxSeed() || !parent || !self) throw new Error(h.seedLockedMessage());
   const { memberFromWire } = await import("./members.js");
   const member = await memberFromWire(wire, parent);
   if (!member) throw new Error("That code isn't from one of your passkeys.");
@@ -663,7 +727,7 @@ export async function requestKeys(
   const keys = h.passkeyKeys();
   const ownerKey = h.ownerKey();
   const self = h.self();
-  if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
+  if (!h.holdsBoxSeed() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
   const [{ memberOf, memberToWire }, { runGetKeys }, { apiBase }] = await Promise.all([
     import("./members.js"),
     import("../auth/device-link.js"),
@@ -776,7 +840,7 @@ export async function rotateOnRemovalFor(
   const keys = h.passkeyKeys();
   const ownerKey = h.ownerKey();
   const self = h.self();
-  if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
+  if (!h.holdsBoxSeed() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
   const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError, RemovalStoppedError }, { liveRotationSteps }, { takeRemovalLock, REMOVAL_BUSY_MESSAGE }] =
     await Promise.all([import("./rotate.js"), import("./rotate-live.js"), import("./removal-lock.js")]);
   const release = await takeRemovalLock(u.parent);
@@ -1036,7 +1100,7 @@ export async function passkeysWithoutKeys(h: AccountKeysHost, opts: { withRing?:
   try {
     const parent = h.parent()?.toLowerCase();
     const self = h.self();
-    if (!h.isPasskey() || !parent || !self) return [];
+    if (!h.holdsBoxSeed() || !parent || !self) return [];
     const ref = await readAnchor(h, parent);
     if (ref === "error" || (ref === null && opts.withRing)) return [];
     const { fetchKeyRing } = await import("./ring-read.js");

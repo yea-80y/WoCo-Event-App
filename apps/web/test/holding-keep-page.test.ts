@@ -100,9 +100,11 @@ test("KeepCard: receipts are saved only to an account every way into which holds
   // The page's own lede never tells an email account to save to it.
   assert.match(read("lib/attendee/keep/KeepPage.svelte"), /Save it to a WoCo account with a passkey to keep it\./);
   assert.doesNotMatch(read("lib/attendee/keep/KeepPage.svelte"), /free WoCo account/);
-  assert.match(card, /const PASSKEY_ONLY_WORDS =\s*"Your receipt is in your ticket email - keep that email\. WoCo accounts with a passkey can also keep receipts in the account\.";/);
-  // A passkey sign-in on an account still waiting for a door is told what is missing, never offered a passkey.
-  assert.match(card, /const PASSKEY_ONLY = \$derived\(auth\.kind === "passkey" \? DOORS_NOT_READY : PASSKEY_ONLY_WORDS\);/);
+  // An email sign-in is never told a passkey is enough: adding one leaves email sign-in on (5b4b-3 PR 2).
+  assert.match(card, /const PASSKEY_ONLY_WORDS =\s*"Your receipt is in your ticket email - keep that email\. Your account can keep it too once it signs in with passkeys only\.";/);
+  // A passkey sign-in on an account still waiting for a door is told what is missing, never offered a passkey - by
+  // what the sign-in holds, not its kind.
+  assert.match(card, /const PASSKEY_ONLY = \$derived\(auth\.holdsBoxSeed \? DOORS_NOT_READY : PASSKEY_ONLY_WORDS\);/);
   // Every device copy goes at sign-out (device-store.ts): the device is never named as where it stays.
   for (const name of ["PASSKEY_ONLY_WORDS", "DOORS_NOT_READY"]) {
     const words = card.match(new RegExp(`const ${name} =\\s*"([^"]*)";`))?.[1];

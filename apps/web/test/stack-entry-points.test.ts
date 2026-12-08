@@ -49,7 +49,8 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-2 PR 3b: +1 - the add on this device by stack (its cap check, envelope and record step).
   // 5b4b-3 PR 1: +4 - the doors' answer shown and confirmed, the seed-only key check, and the organiser confirm's
   // doors gate (the Kernel keeps its login-kind answer until 5e).
-  "lib/auth/auth-store.svelte.ts": 34,
+  // 5b4b-3 PR 2: +2 - an email sign-in's plain removal and `managesPasskeys` (Safe only; the add reads it once).
+  "lib/auth/auth-store.svelte.ts": 36,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
@@ -168,8 +169,10 @@ test("5b4b-2 PR 3b: adding a passkey on this device runs under Safe - the new pa
   assert.match(call, /revoke: \(grantNonce\) => _revokeRecordOnce\(parent, added\.address, \{ grantNonce \}\),/);
   assert.match(call, /plannedAt!,\n            secsLeft!,\n          \)\n      : grantAdded,/);
   // Q1 rule 1: no add while an undelivered link's cleanup runs - before any passkey sheet.
-  before(add, "  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);\n", "await _freshMainPasskey();", "no add during an X1 cleanup");
-  before(add, "await _freshMainPasskey();", "await createAddedPasskey(", "confirmed fresh before the new passkey is made");
+  before(add, "  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);\n", "await _freshOwnerConfirm();", "no add during an X1 cleanup");
+  before(add, "await _freshOwnerConfirm();", "await createAddedPasskey(", "confirmed fresh before the new passkey is made");
+  // An email sign-in's key check (5b4b-3 PR 2): read fresh before its confirm, so no code is asked for nothing.
+  before(add, "const verdict = await _seedOnlyKeys({ fresh: true });", "await _freshOwnerConfirm();", "an email door past generation 0 refused first");
   // Q3: a full account refused before a passkey is made that could only be left unused.
   const cap = add.slice(add.indexOf("  if (safe) {\n"), add.indexOf("await createAddedPasskey("));
   assert.match(cap, /^  if \(safe\) \{\n[\s\S]*const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\n    if \(listed !== "error" && listed\.length > MAX_DEVICE_GRANTS\) throw new Error\(_grantRefusalMessage\(\{ code: "cap-reached" \}\)\);\n  \}/);

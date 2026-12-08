@@ -187,7 +187,8 @@ test("an unread doors answer is said as unread, never as not ready", () => {
   assert.match(card, /if \(!\(await auth\.confirmDoors\(\)\)\) \{\s*if \(auth\.doors !== "no"\) problem = DOORS_UNREAD_MESSAGE;\s*return;\s*\}/);
   const sync = readFileSync(new URL("../src/lib/creator/audience/audience-sync.svelte.ts", import.meta.url), "utf8");
   assert.match(sync, /error: doors \? "Could not load the check\." : auth\.doors === "no" \? ORGANISER_DOORS_MESSAGE : DOORS_UNREAD_MESSAGE \}/);
-  assert.equal(DOORS_UNREAD_MESSAGE, "Couldn't check your account's passkeys right now - try again in a moment.");
+  // Any sign-in may meet it, an email one too (Fable PR 1 delta note b): "sign-ins", never "passkeys".
+  assert.equal(DOORS_UNREAD_MESSAGE, "Couldn't check your account's sign-ins right now - try again in a moment.");
 });
 
 test("owner rule (a): the doors' one kind read is a capability (holds a box key), and no receipt or hosting gate tests a kind", () => {
