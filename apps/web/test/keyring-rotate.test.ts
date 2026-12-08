@@ -1362,6 +1362,43 @@ test("records: a removed passkey the records step finds on the account again is 
   await c.finishing;
 });
 
+test("records: a passkey the records step kept is remembered - a resume after the tab closed mid-finish never says 'removed' (Fable delta check of a1d395e7)", async () => {
+  // Run 1: R found on the account again and kept; the tab closes while the websites move (the finish never ends).
+  const h = harness({ after: { records: async () => [R.address.toUpperCase().replace("0X", "0x")] }, moveSite: () => new Promise(() => {}) });
+  const first = await rotateOnRemoval(h.steps, [R.address]);
+  assert.equal(first.removed, false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(h.pending?.kept, [R.address.toLowerCase()], "saved with what is left");
+  assert.ok(!h.pending?.after?.includes("records"), "the records step itself finished");
+
+  // Run 2: the resume at open - no records step, and still not "removed".
+  const again = harness();
+  again.setPending(h.pending);
+  again.setAnchor(h.pending!.nextRing!);
+  const second = await rotateOnRemoval(again.steps, [], { resume: true });
+  assert.equal(second.ran, true);
+  assert.equal(second.removed, false);
+  assert.deepEqual(second.relisted, [R.address.toLowerCase()]);
+  assert.ok(!again.calls.some((c) => c.startsWith("after:records")));
+  await second.finishing;
+});
+
+test("records: a newer records read replaces the kept list - none kept now is 'removed', and nothing stale is saved", async () => {
+  // A pending removal whose earlier records read kept R, with the records step itself still to do (it failed then).
+  const h = harness({ after: { records: async () => [], sites: async () => void h.calls.push("after:sites"), list: async () => { throw new Error("list down"); } } });
+  h.setPending({
+    v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped",
+    after: ["records", "list"], kept: [R.address.toLowerCase()],
+  });
+  h.setAnchor(FLIP_NEXT);
+  const res = await rotateOnRemoval(h.steps, [], { resume: true });
+  assert.equal(res.removed, true, "the fresh read found it off the account");
+  assert.deepEqual(res.relisted, []);
+  const end = await res.finishing!;
+  assert.deepEqual(end.unfinished, ["list"]);
+  assert.equal(h.pending?.kept, undefined, "the old finding is not carried on");
+});
+
 test("F4: every point before a send checks the account - before the ring, before the flip, before each lock-out step", async () => {
   // After the copy's last unit (its count reports the end), before the ring is stored.
   let a1 = true;

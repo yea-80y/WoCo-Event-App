@@ -76,6 +76,11 @@ export interface PendingRotation {
   /** Websites and event pages (by id) an earlier run of this removal already moved: not moved again. */
   movedSites?: string[];
   movedPages?: string[];
+  /**
+   * Removed passkeys the records step found on the account again (their records kept), lower case. A resume that
+   * runs no records step still never says "removed" for them (Fable delta check of a1d395e7).
+   */
+  kept?: string[];
 }
 
 /** An event with a WoCo name, from the organiser's own signed copy: its page moves, and the name follows it. */
@@ -865,8 +870,9 @@ export async function rotateOnRemoval(
 
     // The lock-out: one at a time, each failure kept for the next open, none stopping the next.
     const failed: LockoutStep[] = [];
-    // Removed passkeys the records step found on the account again: their records kept, so not removed.
-    let kept: string[] = [];
+    // Removed passkeys the records step found on the account again: their records kept, so not removed. An earlier
+    // run's finding stands until a records step reads the list again.
+    let kept: string[] = [...(p.kept ?? [])];
     for (const step of LOCKOUT_STEPS) {
       if (!todo.includes(step)) continue;
       if (!s.alive()) throw new RemovalStoppedError();
@@ -886,6 +892,11 @@ export async function rotateOnRemoval(
       kept = [...kept, ...p.going.filter((g) => on.has(g.toLowerCase()))];
     }
     kept = [...new Set(kept.map((a) => a.toLowerCase()))];
+    // Kept with what is left, so a resume (the tab closed during the finish) still knows; a newer read replaces it.
+    const withKept = (q: PendingRotation): PendingRotation => {
+      const { kept: _earlier, ...rest } = q;
+      return kept.length > 0 ? { ...rest, kept } : rest;
+    };
     // Nothing of the finish starts until the lock-out is whole: the server refuses a save under the new keys until it
     // reads them, and a lock-out left over is retried first ("Try again", or the next open) - then the finish runs.
     const finish = failed.length > 0 ? [] : FINISH_STEPS.filter((st) => todo.includes(st));
@@ -896,7 +907,7 @@ export async function rotateOnRemoval(
     const conclude = async (left: AfterStep[]): Promise<Omit<FinishResult, "stopped">> => {
       await book.flush();
       if (left.length === 0) await s.clearPending();
-      else await s.savePending({ ...book.get(), after: left });
+      else await s.savePending({ ...withKept(book.get()), after: left });
       // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
       let relisted: string[] = [];
       let end: string[] | "error" | null = null;
@@ -918,7 +929,7 @@ export async function rotateOnRemoval(
     }
 
     // What is left as the finish starts, so a tab closed during it resumes only that.
-    await book.update((q) => ({ ...q, after: leftNow }));
+    await book.update((q) => ({ ...withKept(q), after: leftNow }));
     const finishing = finishLanes(s, keys, ctx, book, finish)
       .then(async (r): Promise<FinishResult> => {
         if (r.stopped) return { unfinished: leftNow, relisted: [], again: [], stopped: true };
