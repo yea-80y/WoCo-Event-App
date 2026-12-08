@@ -3411,6 +3411,11 @@ async function _removePasskeysPlain(grantees: string[]): Promise<void> {
   if (targets.length === 0) return;
   // An undelivered link's cleanup is an op of this account at the same nonce (consult Q1 rule 1).
   if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
+  // Each target's record as it is now, so its revoke - kept and retried at a later open - can never hit one written
+  // since, by an add of the same passkey (5b4b-2 consult Q4; Fable PR 2 sign-off change 2). Read before the confirm:
+  // no email code is spent on a refusal.
+  const nonces = await (await _keys()).activeGrantNonces(parent, targets);
+  if (nonces === "error") throw new ShownError("Couldn't read your passkeys - nothing was changed. Try again.");
   // Removing a passkey changes who controls the account: it always asks fresh (#746).
   await _freshOwnerConfirm();
   const [flows, { safeRefresh, liveSafeOpIo }] = await Promise.all([import("./safe-co-owner-flows.js"), import("../api/safe-op.js")]);
@@ -3419,7 +3424,7 @@ async function _removePasskeysPlain(grantees: string[]): Promise<void> {
   let recorded = true;
   for (const t of targets) {
     // Unfinished, it is kept and retried at the next open (`_retryPendingRemovals`).
-    await _removeRecordAfterList(parent, t).catch(() => {
+    await _removeRecordAfterList(parent, t, { grantNonce: nonces[t] ?? null }).catch(() => {
       recorded = false;
     });
   }

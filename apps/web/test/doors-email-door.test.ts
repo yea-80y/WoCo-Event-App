@@ -93,11 +93,18 @@ test("the plain removal: Safe only, never itself, a fresh confirm before the op,
   const b = body(STORE, "async function _removePasskeysPlain(");
   assert.match(b, /if \(ACCOUNT_STACK !== "safe" \|\| _holdsBoxSeed\(\) \|\| !parent \|\| !who\) throw new MainPasskeyRequiredError\(\);/);
   const self = b.indexOf("if (targets.includes(who.key)) throw new ShownError(DOOR_CANNOT_REMOVE_ITSELF_MESSAGE);");
+  const nonces = b.indexOf("const nonces = await (await _keys()).activeGrantNonces(parent, targets);");
   const confirm = b.indexOf("await _freshOwnerConfirm();");
   const op = b.indexOf("await flows.removeCoOwners(await _safeCoOwnerHost(), targets);");
   const seen = b.indexOf("await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, targets);");
-  const records = b.indexOf("await _removeRecordAfterList(parent, t)");
-  assert.ok(self > 0 && self < confirm && confirm < op && op < seen && seen < records, "itself refused first; confirm; op; server read; records");
+  const records = b.indexOf("await _removeRecordAfterList(parent, t, { grantNonce: nonces[t] ?? null })");
+  assert.ok(
+    self > 0 && self < nonces && nonces < confirm && confirm < op && op < seen && seen < records,
+    "itself refused first; the records read (no code spent on a refusal); confirm; op; server read; records",
+  );
+  // Each revoke bound to the record read before the op (Fable PR 2 sign-off change 2): never one written since.
+  assert.match(b, /if \(nonces === "error"\) throw new ShownError\("Couldn't read your passkeys - nothing was changed\. Try again\."\);/);
+  assert.doesNotMatch(b, /_removeRecordAfterList\(parent, t\)/);
   const cleanup = b.indexOf("if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);");
   assert.ok(cleanup > 0 && cleanup < confirm, "no op at the link cleanup's nonce");
   // No ring move and no key check: past generation 0 the key check says "passkeys-only", and "not me" must work.
@@ -171,6 +178,16 @@ test("the passkey page for an email sign-in: the add says email stays on, and no
 test("the new-passkey alert follows what the sign-in may do, never its kind", () => {
   assert.match(BANNER, /if \(checked \|\| !auth\.managesPasskeys \|\| !auth\.hasSession/);
   assert.doesNotMatch(BANNER, /auth\.kind/);
+});
+
+test("the new-passkey alert never tells an email sign-in its removal stops the passkey working (Fable PR 2 sign-off change 1)", () => {
+  assert.match(BANNER, /const EMAIL_ALERT_LINE = "A passkey removed from here can't sign in or change your account, but it still holds your account's keys\.";/);
+  const m = flat(BANNER.slice(BANNER.indexOf("</script>")));
+  assert.match(
+    m,
+    /\{#if auth\.holdsBoxSeed\} <p class="body">If that wasn't you, remove \{added\.length === 1 \? "it" : "them"\} now - \{added\.length === 1 \? "it stops" : "they stop"\} working straight away\.<\/p> \{:else\} <p class="body">If that wasn't you, remove \{added\.length === 1 \? "it" : "them"\} now\. \{EMAIL_ALERT_LINE\}<\/p> \{\/if\}/,
+  );
+  assert.equal(m.split("working straight away").length - 1, 1, "only on the box-key branch");
 });
 
 test("the email door's words never promise new keys, and say the account is only as safe as the email", () => {
