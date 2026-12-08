@@ -30,7 +30,7 @@
 
   <!-- Stripe is for organisers, and organising needs a passkey (#746); StripeConnect
        says so to any other account. -->
-  {#if auth.isConnected && !canOrganise(auth.kind)}
+  {#if auth.isConnected && !canOrganise(auth.doors)}
     <section class="stripe-section">
       <h3 class="section-title">Hosting events</h3>
       <StripeConnect />

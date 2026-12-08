@@ -143,6 +143,8 @@ function finder(o: {
   record?: PublicOrderKeyRecord | null;
   anchor?: string | null | "error";
   flip?: { after: number; field: Field };
+  /** `auth.confirmDoors` (5b4b-3): every way into the account holds its keys. */
+  doors?: boolean;
 }) {
   const calls: string[] = [];
   let accountCalls = 0;
@@ -165,6 +167,7 @@ function finder(o: {
       secretOf: (u) => ({ secretHex: u.secretHex, ringRef: u.ringRef }),
       readRecord: async (s, p) => (calls.push(`record ${s === SEED_ADDR && p === PARENT}`), o.record ?? null),
       readAnchor: async (p) => (calls.push(`anchor ${p === PARENT}`), o.anchor === undefined ? RING_A : o.anchor),
+      doorsSealed: async () => o.doors ?? true,
     });
   return { run, calls };
 }
@@ -204,22 +207,34 @@ test("passkey: unconfirmed, locked, relocked meanwhile or another account's unlo
   assert.equal(await finder({ unlock: null, record: null }).run(), null, "no record on this device");
 });
 
-test("passkey accounts only: an email/Google account's key comes from a signature, so it is never sealed to - nothing read", async () => {
+test("only an account every way into which holds its keys: an email door's key comes from a signature, so it is never sealed to - nothing read", async () => {
   // Its seed is keccak256 of one deterministic signature, whose public key every session shows: a secret sealed to it
   // could be opened by anyone who can break that key, for as long as the box is stored. Such a buyer gets the emailed
-  // receipt instead (the server's guest plan: a random secret in the email link).
-  for (const kind of ["web3auth", "web3", "coinbase", "zupass", "none"]) {
-    const f = finder({ kind, unlock: unlockOf(S1, RING_A), record: await publicOrderRecordOf(S0, RING_A) });
+  // receipt instead (the server's guest plan: a random secret in the email link). 5b4b-3: asked of the ACCOUNT
+  // (`doorsSealed`), never of the sign-in kind - a passkey sign-in on an account whose email door is still on is refused
+  // too, and the kind alone decides nothing (owner rule (a)).
+  for (const kind of ["passkey", "web3auth", "web3"]) {
+    const f = finder({ kind, doors: false, unlock: unlockOf(S1, RING_A), record: await publicOrderRecordOf(S0, RING_A) });
     assert.equal(await f.run(), null, kind);
     assert.deepEqual(f.calls, [], `${kind}: no key check, record or anchor read`);
   }
+  const s1 = await publicOrderRecordOf(S1, RING_A);
+  assert.equal(hex(await finder({ kind: "web3auth", unlock: unlockOf(S1, RING_A) }).run()), s1.orderPub, "the kind is not a gate");
+});
+
+test("the doors are read before anything else, fresh, from the store", () => {
+  const src = readFileSync(new URL("../src/lib/holding/order-seal-key.ts", import.meta.url), "utf8");
+  const fn = src.slice(src.indexOf("export async function orderSealKeyFor"));
+  assert.match(fn, /if \(!\(await d\.doorsSealed\(\)\) \|\| !same\(\)\) return null;/);
+  assert.ok(fn.indexOf("d.doorsSealed()") < fn.indexOf("d.unlocked()"), "before the unlock is looked at");
+  assert.doesNotMatch(fn, /"passkey"/, "no kind test");
 });
 
 test("never another account's key: a switch at any wait gives nothing", async () => {
-  // How often each path reads the account: at the start, then after every wait.
+  // How often each path reads the account: at the start, then after every wait (the doors' read included).
   const paths: [string, Parameters<typeof finder>[0], number][] = [
-    ["passkey unlock", { unlock: unlockOf(S1, RING_A) }, 4],
-    ["passkey record", { unlock: null, record: await publicOrderRecordOf(S0, RING_A) }, 4],
+    ["passkey unlock", { unlock: unlockOf(S1, RING_A) }, 5],
+    ["passkey record", { unlock: null, record: await publicOrderRecordOf(S0, RING_A) }, 5],
   ];
   for (const [path, o, reads] of paths) {
     for (const field of ["kind", "parent", "seedAddress"] as const) {
@@ -362,6 +377,7 @@ test("the store finds the key asking nothing, and writes the record only with re
   assert.doesNotMatch(key, /seedIfPresent|bringSeed|_seedIfPresent/, "no email/Google seed: passkey accounts only");
   assert.match(key, /unlocked: \(\) => \{\s*_expireUnlockIfDue\(\);\s*return _unlocked;\s*\},/);
   assert.match(key, /keysConfirmed: \(\) => _currentKeysConfirmed\(\),/);
+  assert.match(key, /doorsSealed: \(\) => _confirmDoors\(\{ fresh: true \}\),/, "the doors read fresh at each checkout");
   assert.match(key, /secretOf: \(u\) => \(\{ secretHex: currentSecretOf\(u\.seed, u\.chain\), ringRef: u\.chain\?\.ringRef \?\? null \}\),/);
   assert.match(key, /readRecord: \(seedAddress, parent\) => readPublicOrderKey\(seedAddress, parent\),/);
   assert.match(key, /readAnchor: \(parent\) => _readAnchor\(parent, \{ fresh: true \}\),/, "a FRESH anchor read");

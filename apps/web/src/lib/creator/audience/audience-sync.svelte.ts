@@ -11,7 +11,7 @@
  */
 import type { MarketingListMeta, MarketingListPayload } from "@woco/shared";
 import { auth } from "../../auth/auth-store.svelte.js";
-import { canOrganise } from "../../auth/organiser-account.js";
+import { canOrganise, ORGANISER_DOORS_MESSAGE } from "../../auth/organiser-account.js";
 import { getEventSWR, getMyEventsSWR } from "../../api/creator-cache.js";
 import { getEventOrderCount } from "../../api/events.js";
 import {
@@ -160,7 +160,7 @@ const gates = new Map<string, SyncGate<SyncResult>>();
 export function syncAudience(opts: { force?: boolean; manual?: boolean } = {}): Promise<SyncResult> | null {
   const parent = auth.parent?.toLowerCase();
   // An existing session only: a request must never be what asks for a signature.
-  if (!parent || !auth.isConnected || !auth.hasSession || !canOrganise(auth.kind)) return null;
+  if (!parent || !auth.isConnected || !auth.hasSession || !canOrganise(auth.doors)) return null;
   audienceSync.bind(parent);
   let gate = gates.get(parent);
   if (!gate) {
@@ -194,10 +194,12 @@ async function runFor(parent: string, manual: boolean): Promise<SyncResult> {
     } catch {
       live = null;
     }
-    if (live) run = liveDeps(parent, manual, live);
+    // The list is sealed to the account's current keys: only when every way into the account holds them (5b4b-3).
+    const doors = await auth.confirmDoors().catch(() => false);
+    if (live && doors) run = liveDeps(parent, manual, live);
     const res: SyncResult = run
       ? await runAudienceSync(run.deps)
-      : { status: "failed", added: 0, updated: 0, failedEvents: 0, unreadableOrders: 0, error: "Could not load the check." };
+      : { status: "failed", added: 0, updated: 0, failedEvents: 0, unreadableOrders: 0, error: doors ? "Could not load the check." : ORGANISER_DOORS_MESSAGE };
     // Logged, never shown off the Audience screen: a background check must not put an error on an unrelated page.
     if (res.status === "failed") console.warn("[audience-sync] check did not finish:", res.error);
     if (res.added > 0) markAudienceImported(parent);

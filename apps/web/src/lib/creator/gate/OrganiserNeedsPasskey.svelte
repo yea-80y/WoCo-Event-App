@@ -8,7 +8,7 @@
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { navigate } from "../../router/router.svelte.js";
-  import { ORGANISER_PASSKEY_MESSAGE } from "../../auth/organiser-account.js";
+  import { ORGANISER_DOORS_MESSAGE, ORGANISER_PASSKEY_MESSAGE } from "../../auth/organiser-account.js";
   import UpgradeToPasskey from "./UpgradeToPasskey.svelte";
   import PasskeyReadyNotice from "../../components/auth/PasskeyReadyNotice.svelte";
 
@@ -36,14 +36,21 @@
 </script>
 
 <section class="needs-passkey">
-  <h1>Organising uses a passkey account</h1>
-  <!-- What this phone needs before the passkey step, said here rather than after a failed sheet. -->
-  <PasskeyReadyNotice invite />
-  {#if auth.kind === "web3auth"}
+  {#if auth.kind === "passkey"}
+    <!-- A passkey sign-in on an account where another way in does not hold its keys yet (5b4b-3): nothing to create. -->
+    <h1>Your account isn't ready to host yet</h1>
+    <p>{ORGANISER_DOORS_MESSAGE}</p>
+    <button class="btn btn--primary" onclick={() => navigate("/account")}>Your passkeys</button>
+  {:else if auth.kind === "web3auth"}
+    <h1>Organising uses a passkey account</h1>
+    <!-- What this phone needs before the passkey step, said here rather than after a failed sheet. -->
+    <PasskeyReadyNotice invite />
     <p class="muted">Your attendees' details are protected by your passkey, so only you can open them.</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <UpgradeToPasskey onSeparate={createPasskeyAccount} separateBusy={busy} />
   {:else}
+    <h1>Organising uses a passkey account</h1>
+    <PasskeyReadyNotice invite />
     <p>{ORGANISER_PASSKEY_MESSAGE}</p>
     <p class="muted">Your attendees' details are protected by your passkey, so only you can open them.</p>
     {#if error}<p class="error" role="alert">{error}</p>{/if}

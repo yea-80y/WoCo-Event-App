@@ -83,28 +83,34 @@ test("KeepCard save: keys from the CURRENT, confirmed generation; key material z
   assert.match(save, /finally \{\s*orderSecretKey\?\.fill\(0\);/);
 });
 
-test("KeepCard: receipts are saved to passkey accounts only - an email/Google account keeps it in the ticket email", () => {
+test("KeepCard: receipts are saved only to an account every way into which holds its keys - else the ticket email keeps it", () => {
   const card = read("lib/attendee/keep/KeepCard.svelte");
   const save = fnBody(scriptOf(card), "save");
-  // Checked right after any sign-in, before a key is asked for or derived.
+  // Checked right after any sign-in, before a key is asked for or derived: of the ACCOUNT (`auth.confirmDoors`, 5b4b-3),
+  // never of the sign-in kind (owner rule (a)).
   const signIn = save.indexOf('loginRequest.request({ context: "receipt" })');
-  const check = save.indexOf('if (auth.kind !== "passkey") return;');
+  const check = save.indexOf("if (!(await auth.confirmDoors())) return;");
   assert.ok(signIn >= 0 && check > signIn && check < save.indexOf("auth.ensureAccountSetup("), "after the sign-in, before any key");
   // Not an error after an email sign-in: no red line, the status line below says it.
   assert.doesNotMatch(save, /problem = PASSKEY_ONLY/);
   // Read again after the waits, before anything is opened or saved.
-  const recheck = save.indexOf('if (!secrets || !account || auth.kind !== "passkey") {');
+  const recheck = save.indexOf("if (!secrets || !account || !(await auth.confirmDoors())) {");
   assert.ok(recheck > save.indexOf("auth.getAccountSecrets(") && recheck < save.indexOf('import("../../holding/account-copy.js")'), "after the secrets wait, before any copy");
+  assert.doesNotMatch(save, /auth\.kind !== "passkey"|auth\.kind === "passkey"/);
   // The page's own lede never tells an email account to save to it.
   assert.match(read("lib/attendee/keep/KeepPage.svelte"), /Save it to a WoCo account with a passkey to keep it\./);
   assert.doesNotMatch(read("lib/attendee/keep/KeepPage.svelte"), /free WoCo account/);
-  assert.match(card, /const PASSKEY_ONLY =\s*"Your receipt is in your ticket email - keep that email\. WoCo accounts with a passkey can also keep receipts in the account\.";/);
+  assert.match(card, /const PASSKEY_ONLY_WORDS =\s*"Your receipt is in your ticket email - keep that email\. WoCo accounts with a passkey can also keep receipts in the account\.";/);
+  // A passkey sign-in on an account still waiting for a door is told what is missing, never offered a passkey.
+  assert.match(card, /const PASSKEY_ONLY = \$derived\(auth\.kind === "passkey" \? DOORS_NOT_READY : PASSKEY_ONLY_WORDS\);/);
   // Every device copy goes at sign-out (device-store.ts): the device is never named as where it stays.
-  const passkeyOnlyWords = card.match(/const PASSKEY_ONLY =\s*"([^"]*)";/)?.[1];
-  assert.ok(passkeyOnlyWords);
-  assert.doesNotMatch(passkeyOnlyWords, /device/);
-  // Signed in with one already: no Save button, the same words instead.
-  assert.match(card, /const passkeyOnly = \$derived\(auth\.isConnected && auth\.kind !== "passkey"\);/);
+  for (const name of ["PASSKEY_ONLY_WORDS", "DOORS_NOT_READY"]) {
+    const words = card.match(new RegExp(`const ${name} =\\s*"([^"]*)";`))?.[1];
+    assert.ok(words, name);
+    assert.doesNotMatch(words, /device|—/, name);
+  }
+  // Signed in with one already: no Save button, the same words instead. "checking" is not a refusal.
+  assert.match(card, /const passkeyOnly = \$derived\(auth\.isConnected && auth\.doors === "no"\);/);
   assert.match(card, /\{#if checked && !savedHere && !passkeyOnly\}\s*<button class="btn btn--primary"/);
   assert.match(card, /\{#if checked && !savedHere && passkeyOnly && !problem\}\s*<p class="status">\{PASSKEY_ONLY\}<\/p>/);
   assert.doesNotMatch(card, /quantum|insecure|not secure|less secure/i, "the passkey is described by what it does");

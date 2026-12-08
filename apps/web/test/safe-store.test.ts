@@ -21,6 +21,7 @@ import {
   backfillSafeEnvelope,
   forgetSafePasskey,
   putSafeBinding,
+  readSafeDoorsSealed,
   readSafePasskeyList,
   readSafeRingAnchor,
   runSafeLinkSignIn,
@@ -551,6 +552,40 @@ test("5b4b: the account's passkeys are its owners once deployed; undeployed, thi
   let asked = "";
   await readSafePasskeyList(async (a) => ((asked = a), state()), OWN.toUpperCase().replace("0X", "0x"), KEY);
   assert.equal(asked, OWN);
+});
+
+test("5b4b-3: the doors are sealed when every owner has a ring entry; with no ring, only a passkey on its own account", async () => {
+  const other = `0x${"b2".repeat(20)}`;
+  const RING = "cd".repeat(32);
+  const entriesOf = (parent: string, coOwners: string[]) => async (ref: string) => {
+    assert.equal(ref, RING, "the ring the same read names");
+    return { parent, coOwners };
+  };
+  const never = async () => assert.fail("no ring to read");
+  // No ring: the one owner is this login, on the account its key made, and it holds a box key (a passkey).
+  assert.equal(await readSafeDoorsSealed(async () => state(), OWN, KEY, true, never), true);
+  assert.equal(await readSafeDoorsSealed(async () => state(), OWN, KEY, false, never), false, "an email door: its seed is a signature's");
+  assert.equal(await readSafeDoorsSealed(async () => state({ owners: [KEY] }), CARRIED, KEY, true, never), false, "a carried account: not its own seed");
+  assert.equal(await readSafeDoorsSealed(async () => state({ owners: [other, KEY] }), OWN, KEY, true, never), false, "two owners, no ring");
+  // Not deployed yet: the key that made it is the only owner.
+  assert.equal(await readSafeDoorsSealed(async () => state({ deployed: false, owners: [] }), OWN, KEY, true, never), true);
+  assert.equal(await readSafeDoorsSealed(async () => state({ deployed: false, owners: [] }), CARRIED, KEY, true, never), false);
+  // A ring: every owner listed, this login among them - whatever this login is (the key check is its own verdict).
+  const ringed = (owners: string[]) => async () => state({ owners, ring: RING });
+  assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), OWN, KEY, true, entriesOf(OWN, [other, KEY])), true);
+  assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), CARRIED, KEY, false, entriesOf(CARRIED, [KEY, other])), true);
+  assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), OWN, KEY, true, entriesOf(OWN, [KEY])), false, "an owner with no entry");
+  assert.equal(await readSafeDoorsSealed(ringed([other]), OWN, KEY, true, entriesOf(OWN, [other, KEY])), false, "this login is no owner");
+  assert.equal(await readSafeDoorsSealed(ringed([KEY]), OWN, KEY, true, entriesOf(CARRIED, [KEY])), false, "a ring naming another account");
+  // Case never decides.
+  const up = (a: string) => a.toUpperCase().replace("0X", "0x");
+  assert.equal(await readSafeDoorsSealed(ringed([up(other), KEY]), up(OWN), up(KEY), true, entriesOf(up(OWN), [other, up(KEY)])), true);
+  // Unread is "error", never an answer.
+  const down = async () => {
+    throw new Error("down");
+  };
+  assert.equal(await readSafeDoorsSealed(down, OWN, KEY, true, never), "error");
+  assert.equal(await readSafeDoorsSealed(ringed([KEY]), OWN, KEY, true, down), "error");
 });
 
 test("the owner signer dies with the unlock: after a relock it refuses before signing", async () => {

@@ -49,7 +49,7 @@
   const AUDIENCE_SYNC_ROUTES = new Set(["creator-home", "dashboard-index", "dashboard"]);
   $effect(() => {
     if (!AUDIENCE_SYNC_ROUTES.has(router.route)) return;
-    if (!auth.ready || !auth.isConnected || !auth.parent || !canOrganise(auth.kind)) return;
+    if (!auth.ready || !auth.isConnected || !auth.parent || !canOrganise(auth.doors)) return;
     if (!auth.hasSession || !auth.hasIdentitySeed) return;
     untrack(() => void syncAudience());
   });
@@ -111,7 +111,7 @@
       return;
     }
     if (!auth.ready || !auth.isConnected) return;
-    if (!canOrganise(auth.kind)) {
+    if (!canOrganise(auth.doors)) {
       stripeRefreshFailed = true;
       return;
     }
@@ -153,8 +153,8 @@
 </script>
 
 <CreatorShell>
-  <!-- Organising needs a passkey account (#746 step 5); deep links land here too. -->
-  {#if auth.ready && auth.isConnected && !canOrganise(auth.kind) && router.route !== "profile" && router.route !== "account"}
+  <!-- Organising needs every way into the account to be a passkey holding its keys (#746 step 5, 5b4b-3); deep links land here too. -->
+  {#if auth.ready && auth.isConnected && !canOrganise(auth.doors) && router.route !== "profile" && router.route !== "account"}
     <LazyRoute loader={() => import("./lib/creator/gate/OrganiserNeedsPasskey.svelte")} />
   {:else if router.route === "creator-home"}
     <CreatorHome />

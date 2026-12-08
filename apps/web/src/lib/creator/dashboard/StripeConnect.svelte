@@ -9,7 +9,7 @@
   } from "../../api/stripe.js";
   import { isSessionInvalid } from "../../api/errors.js";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { canOrganise, ORGANISER_PASSKEY_MESSAGE } from "../../auth/organiser-account.js";
+  import { canOrganise, organiserRefusal } from "../../auth/organiser-account.js";
   import { navigate } from "../../router/router.svelte.js";
 
   let status = $state<StripeAccountStatus | null>(null);
@@ -36,7 +36,7 @@
 
   // Stripe is an organiser's step, and organising needs a passkey (#746). The server
   // cannot tell a passkey account from an email one, so this refusal is the check.
-  const organiser = $derived(!auth.isConnected || canOrganise(auth.kind));
+  const organiser = $derived(!auth.isConnected || canOrganise(auth.doors));
 
   async function handleConnect() {
     if (!organiser) return;
@@ -88,7 +88,7 @@
 
 {#if !organiser}
   <div class="organiser-note">
-    <p>{ORGANISER_PASSKEY_MESSAGE}</p>
+    <p>{organiserRefusal(auth.kind === "passkey")}</p>
     <button type="button" class="organiser-note-link" onclick={() => navigate("/creator")}>Start hosting →</button>
   </div>
 {:else}

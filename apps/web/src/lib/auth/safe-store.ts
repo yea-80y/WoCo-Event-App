@@ -15,6 +15,7 @@
 
 import { StorageKeys } from "@woco/shared/auth/constants";
 import { safeAccountAddress } from "@woco/shared/safe/account";
+import { doorsSealed } from "@woco/shared/keyring/doors";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 import { readSafeAccountState, type SafeAccountState } from "@woco/shared/safe/account-state";
 import { SAFE_CALL_PINS } from "@woco/shared/safe/calls";
@@ -418,6 +419,43 @@ export async function readSafePasskeyList(read: SafeStandingReader, account: str
     const s = await read(lower(account));
     return s.deployed ? s.owners.map(lower) : [lower(self)];
   } catch {
+    return "error";
+  }
+}
+
+/** The two things `doorsSealed` reads from a ring: the account it names and the co-owners with an entry. */
+export interface SafeRingEntries {
+  parent: string;
+  coOwners: readonly string[];
+}
+
+/**
+ * Is every owner of `account` a door that holds its keys (`doorsSealed`, Fable 5b4b-3 Q3)? The owners and the ring
+ * the chain names come from ONE read; the ring's entries from the bytes that read names. With no code yet, the only
+ * owner is the key that created the account. `holdsBoxSeed`: this login is a door with a box key (a passkey) - what
+ * lets its own seed count when there is no ring. A ring naming another account counts as no entries. "error" when
+ * either read failed: the caller treats that as not sealed.
+ */
+export async function readSafeDoorsSealed(
+  read: SafeStandingReader,
+  account: string,
+  self: string,
+  holdsBoxSeed: boolean,
+  ringEntries: (ref: string) => Promise<SafeRingEntries>,
+): Promise<boolean | "error"> {
+  try {
+    const a = lower(account);
+    const s = await read(a);
+    const created = safeAccountAddress(lower(self)) === a;
+    const owners = s.deployed ? s.owners : created ? [lower(self)] : [];
+    let entries: readonly string[] | null = null;
+    if (s.ring !== null) {
+      const ring = await ringEntries(s.ring);
+      entries = lower(ring.parent) === a ? ring.coOwners : [];
+    }
+    return doorsSealed({ owners, ringEntries: entries }, { key: self, ownSeed: holdsBoxSeed && created });
+  } catch (e) {
+    console.warn("[safe] could not check the account's doors:", e);
     return "error";
   }
 }

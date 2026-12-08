@@ -78,7 +78,7 @@
 
   const lock = $derived(nameLockFrom({
     connected: auth.isConnected,
-    organiserKind: canOrganise(auth.kind),
+    organiserKind: canOrganise(auth.doors),
     gate: gate.status,
     gateLoading: !gateSettled,
   }));

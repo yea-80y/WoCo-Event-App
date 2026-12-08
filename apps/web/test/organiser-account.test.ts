@@ -12,18 +12,38 @@ import { fileURLToPath } from "node:url";
 import {
   canOrganise,
   isOrganiserSignIn,
+  ORGANISER_DOORS_MESSAGE,
   ORGANISER_NEW_PASSKEY_NOTE,
+  ORGANISER_PASSKEY_MESSAGE,
+  organiserRefusal,
   PASSKEY_ONLY_RECOVERY_NOTE,
 } from "../src/lib/auth/organiser-account.js";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
-test("only a passkey account organises", () => {
-  assert.equal(canOrganise("passkey"), true);
-  for (const kind of ["web3auth", "web3", "coinbase", "zupass", "none", null, undefined]) {
-    assert.equal(canOrganise(kind), false, String(kind));
-  }
+test("organising follows what the account holds (auth.doors, 5b4b-3), never the sign-in kind", () => {
+  assert.equal(canOrganise("yes"), true);
+  // A check under way is never shown as a refusal: every organiser action waits for `confirmDoors`.
+  assert.equal(canOrganise("checking"), true);
+  assert.equal(canOrganise("no"), false);
   assert.equal(PASSKEY_ONLY_RECOVERY_NOTE, "If every passkey is lost, the account can't be recovered.");
+  // A passkey sign-in is told what is missing; any other is offered a passkey account.
+  assert.equal(organiserRefusal(true), ORGANISER_DOORS_MESSAGE);
+  assert.equal(organiserRefusal(false), ORGANISER_PASSKEY_MESSAGE);
+  assert.ok(!/quantum|—/i.test(ORGANISER_DOORS_MESSAGE));
+  // Owner rule (a): the rule's own source tests no login kind.
+  const src = read("../src/lib/auth/organiser-account.ts");
+  assert.doesNotMatch(src.slice(src.indexOf("export function canOrganise")), /"passkey"|"web3auth"|kind/);
+});
+
+test("every organiser action waits for the doors' answer under Safe, before anything is asked", () => {
+  const store = read("../src/lib/auth/auth-store.svelte.ts");
+  const fn = store.slice(store.indexOf("async function ensureOrganiserUnlock("));
+  const doors = fn.indexOf('if (ACCOUNT_STACK === "safe" && !(await _confirmDoors())) throw new ShownError(organiserRefusal(_holdsBoxSeed()));');
+  assert.ok(doors > 0, "the doors are read");
+  assert.ok(doors < fn.indexOf('if (_kind !== "passkey") return;'), "before the Kernel's kind gate, so every sign-in kind meets it");
+  assert.ok(fn.indexOf("if (writesHeld())") < doors, "a removal under way is said first: it is the true reason");
+  assert.ok(doors < fn.indexOf("_expireUnlockIfDue()"), "before anything is asked");
 });
 
 test("the note for a new organiser account: positive, no em dash, never against email", () => {
@@ -40,7 +60,7 @@ test("the note for a new organiser account: positive, no em dash, never against 
 test("the workspace checks before ANY organiser route, so a deep link lands on the explanation", () => {
   const app = read("../src/CreatorApp.svelte");
   const markup = app.slice(app.indexOf("<CreatorShell>"));
-  const gate = markup.indexOf('{#if auth.ready && auth.isConnected && !canOrganise(auth.kind) && router.route !== "profile" && router.route !== "account"}');
+  const gate = markup.indexOf('{#if auth.ready && auth.isConnected && !canOrganise(auth.doors) && router.route !== "profile" && router.route !== "account"}');
   assert.ok(gate > 0, "the gate exists");
   for (const route of ["creator-home", "create", "dashboard", "audience", "payouts", "stripe-return"]) {
     const at = markup.indexOf(`router.route === "${route}"`);

@@ -80,7 +80,11 @@ test("a background run never prompts: open keys as held, seal only on a confirme
   assert.match(RUNTIME, /const secrets = manual\s*\? await confirmedSecrets\(\)\s*: await auth\.getAccountSecrets\(\{ toSeal: true, silent: true \}\)\.catch\(\(\) => null\);/);
   assert.equal(RUNTIME.match(/getAccountSecrets\(\{ toSeal: true, silent: true \}\)/g)?.length, 2, "every background seal-side read is silent");
   assert.doesNotMatch(RUNTIME, /ensureOrganiserUnlock|ensureSession|loginRequest|ensureIdentitySeed/);
-  assert.match(fn(RUNTIME, "export function syncAudience"), /if \(!parent \|\| !auth\.isConnected \|\| !auth\.hasSession \|\| !canOrganise\(auth\.kind\)\) return null;/);
+  assert.match(fn(RUNTIME, "export function syncAudience"), /if \(!parent \|\| !auth\.isConnected \|\| !auth\.hasSession \|\| !canOrganise\(auth\.doors\)\) return null;/);
+  // The list is sealed only once the doors' answer is read (5b4b-3): "checking" lets the run start, never seal.
+  const run = fn(RUNTIME, "async function runFor");
+  assert.match(run, /const doors = await auth\.confirmDoors\(\)\.catch\(\(\) => false\);\s*if \(live && doors\) run = liveDeps\(parent, manual, live\);/);
+  assert.ok(run.indexOf("auth.confirmDoors()") < run.indexOf("runAudienceSync("), "read before the sync runs");
 });
 
 test("only a Check now tap may ask the organiser to confirm it's them (Fable sign-off 2026-10-14)", () => {
@@ -132,7 +136,7 @@ test("background trigger: organiser home and event pages, only an unlocked accou
   const block = APP.slice(start, APP.indexOf("});", start));
   assert.match(block, /new Set\(\["creator-home", "dashboard-index", "dashboard"\]\)/);
   assert.match(block, /if \(!auth\.hasSession \|\| !auth\.hasIdentitySeed\) return;/);
-  assert.match(block, /canOrganise\(auth\.kind\)/);
+  assert.match(block, /canOrganise\(auth\.doors\)/);
   assert.match(block, /untrack\(\(\) => void syncAudience\(\)\);/);
   assert.equal(APP.match(/syncAudience\(/g)?.length, 1, "one call site in the shell");
 });
