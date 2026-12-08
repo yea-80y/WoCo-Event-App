@@ -237,11 +237,31 @@ test("a deploy's record is served, survives a restart, and malformed input is re
   assert.equal(store.nameTargetsHealth().ok, true);
 });
 
+test("F3: a feed counts as the caller's own only when this server's latest deploy behind it was theirs", () => {
+  store.__resetNameTargetsForTest();
+  assert.equal(store.recordNameTarget(MANIFEST, { kind: "site", id: "site-1", owner: OWNER, latestRef: BUILT }), true);
+  assert.equal(store.nameTargetOwnedBy(MANIFEST, OWNER), true);
+  assert.equal(store.nameTargetOwnedBy("0x" + MANIFEST.toUpperCase(), OWNER), true, "0x and case do not matter");
+  // A checksummed parent (letters in it) matches the lowercase record.
+  const MIXED = "0xAbCd" + "ef".repeat(18);
+  const PAGE_FEED = h("e");
+  assert.equal(store.recordNameTarget(PAGE_FEED, { kind: "event", id: "e", owner: MIXED, latestRef: BUILT }), true);
+  assert.equal(store.nameTargetOwnedBy(PAGE_FEED, MIXED), true);
+  assert.equal(store.nameTargetOwnedBy(PAGE_FEED, MIXED.toLowerCase()), true);
+  assert.equal(store.nameTargetOwnedBy(MANIFEST, "0x" + "2".repeat(40)), false, "another account's feed");
+  assert.equal(store.nameTargetOwnedBy(STRANGER, OWNER), false, "a feed nobody deployed here");
+  // A later deploy by someone else behind the same manifest moves it.
+  const OTHER = "0x" + "3".repeat(40);
+  assert.equal(store.recordNameTarget(MANIFEST, { kind: "site", id: "site-1", owner: OTHER, latestRef: BUILT }), true);
+  assert.equal(store.nameTargetOwnedBy(MANIFEST, OWNER), false);
+});
+
 test("an unreadable ledger serves nothing (every name shows the app), alarms, and is never overwritten", () => {
   mkdirSync(join(dir, ".data"), { recursive: true });
   writeFileSync(FILE, "{ not json");
   store.__resetNameTargetsForTest();
   assert.equal(store.lookupNameTarget(MANIFEST), null);
+  assert.equal(store.nameTargetOwnedBy(MANIFEST, OWNER), false, "no wider pointer budget off an unreadable ledger");
   const health = store.nameTargetsHealth();
   assert.equal(health.ok, false);
   assert.equal(health.unreadable, true);
