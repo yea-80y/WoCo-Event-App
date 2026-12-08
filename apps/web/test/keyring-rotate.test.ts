@@ -21,6 +21,7 @@ import {
   attemptRings,
   removeRecordsOffList,
   relistedMessage,
+  againAfterResume,
   RotationRefusedError,
   type PendingRotation,
   type RotationSteps,
@@ -129,7 +130,7 @@ test("removal: copy under the new signer, store the ring for the rest, ONE flip,
     ...AFTER_STEPS.map((st) => (st === "records" ? `after:records:${R.address}` : `after:${st}`)),
     "clear",
   ]);
-  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [] });
+  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [], again: [] });
   // The organiser catch-up runs right after the device record goes, before the slow redeploys.
   assert.deepEqual(AFTER_STEPS.slice(0, 3), ["server", "records", "organiser"]);
 });
@@ -216,7 +217,7 @@ test("resume: the anchor built on our flip's ring - landed: no new secret, the f
     assert.equal(ctxs.length, AFTER_STEPS.length, "each step after the flip once");
     // The steps that ask "is the account still on our ring" get what to walk back to.
     assert.deepEqual(ctxs[0], { going: [R.address], ring: FLIP_NEXT, flipBlock: 0, prevRing: RING0, gen: 1 });
-    assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [] });
+    assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [], again: [] });
   }
 });
 
@@ -476,7 +477,7 @@ test("a flipped removal the account has moved past is dropped, never adopted - n
   h2.setPending(h.pending);
   h2.setAnchor("c2".repeat(32));
   const res = await rotateOnRemoval(h2.steps, [], { resume: true });
-  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [] });
+  assert.deepEqual(res, { unfinished: [], keyless: [], relisted: [], again: [] });
   assert.ok(!h2.calls.some((c) => c.startsWith("adopt") || c.startsWith("after")), JSON.stringify(h2.calls));
   assert.equal(h2.pending, null);
 });
@@ -611,6 +612,108 @@ test("5b4b-2: held with a removed passkey on the account again - the removal fin
   assert.deepEqual(asked, [4_321], "read at or above the flip's block");
   assert.deepEqual(res.relisted.map((a) => a.toLowerCase()), [R.address.toLowerCase()], "R added back; C off");
   assert.equal(h.pending, null, "nothing left to do");
+  // This press sent the flip itself: R came back during it. Said, never removed again (Fable 3b consult Q4).
+  assert.deepEqual(res.again, []);
+  assert.deepEqual(asked, [4_321], "no start read on a press that flipped");
+});
+
+// ── One press for a re-listed passkey (5b4b-2 PR 3b; Fable 3b consult Q4) ──
+
+const FLIPPED_AT = 900;
+/** A press on R that finds an earlier removal of R flipped here, with `left` steps still to do. */
+function resumedPress(reads: (string[] | "error")[], left: PendingRotation["after"] = ["pages"], over: Partial<RotationSteps> = {}) {
+  const asked: number[] = [];
+  const h = harness({
+    listedAfterFlip: async (minBlock) => {
+      asked.push(minBlock);
+      return reads.shift() ?? "error";
+    },
+    ...over,
+  });
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: left, flipBlock: FLIPPED_AT });
+  h.setAnchor(FLIP_NEXT);
+  return { h, asked };
+}
+const on = [A.address, B.address, R.address];
+const off = [A.address, B.address];
+
+test("Q4: a press that resumed R's earlier removal, every step now done, R listed at its start and its end: again = [R]", async () => {
+  const { h, asked } = resumedPress([on, on]);
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(res.again, [R.address.toLowerCase()]);
+  assert.deepEqual(res.relisted, [R.address]);
+  assert.equal(h.pending, null, "the earlier removal cleared: the next run is a fresh rotation");
+  assert.deepEqual(asked, [FLIPPED_AT, FLIPPED_AT], "both reads floored at the earlier flip's block");
+  assert.ok(!h.calls.some((c) => c.startsWith("flip")), "this press sent no flip");
+});
+
+test("Q4: R only in the end read (added back during the press) - said, not removed; listed at the start and off at the end - neither", async () => {
+  const during = resumedPress([off, on]);
+  const r1 = await rotateOnRemoval(during.h.steps, [R.address]);
+  assert.deepEqual(r1.again, []);
+  assert.deepEqual(r1.relisted, [R.address]);
+  const gone = resumedPress([on, off]);
+  const r2 = await rotateOnRemoval(gone.h.steps, [R.address]);
+  assert.deepEqual(r2.again, []);
+  assert.deepEqual(r2.relisted, []);
+});
+
+test("Q4: the start read is taken before the first step after the flip, the end read after the last", async () => {
+  // Taken after the steps, the start read equals the end read: a passkey added back during the press would be
+  // removed by the second run instead of said.
+  const seen: string[] = [];
+  const reads = [on, on];
+  const h = harness({
+    listedAfterFlip: async () => (seen.push("listed"), reads.shift() ?? "error"),
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => void seen.push(`after:${st}`)])) as RotationSteps["after"],
+  });
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["pages"], flipBlock: FLIPPED_AT });
+  h.setAnchor(FLIP_NEXT);
+  await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(seen, ["listed", "after:pages", "listed"]);
+});
+
+test("Q4: a step still failing - no second run (it would only resume again), and R is still said", async () => {
+  const { h } = resumedPress([on, on], ["pages"], {
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])) as RotationSteps["after"],
+  });
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(res.unfinished, ["pages"]);
+  assert.deepEqual(res.again, []);
+  assert.deepEqual(res.relisted, [R.address]);
+});
+
+test("Q4: never on the automatic resume at open; an unread start read = none", async () => {
+  const auto = resumedPress([on, on]);
+  const r1 = await rotateOnRemoval(auto.h.steps, [], { resume: true });
+  assert.deepEqual(r1.again, []);
+  assert.deepEqual(auto.asked, [FLIPPED_AT], "the end read only");
+  const unread = resumedPress(["error", on]);
+  assert.deepEqual((await rotateOnRemoval(unread.h.steps, [R.address])).again, []);
+});
+
+test("Q4: the Kernel - no start read, no again, and the co-owner list read no more than before", async () => {
+  let reads = 0;
+  const h = harness({ readCoOwners: async () => (reads++, on) });
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["pages"], flipBlock: FLIPPED_AT });
+  h.setAnchor(FLIP_NEXT);
+  assert.equal(h.steps.listedAfterFlip, undefined);
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(res.again, []);
+  assert.equal(reads, 0);
+});
+
+test("Q4: againAfterResume - only a resumed press, every step done, each key in both reads", () => {
+  const go = [R.address.toUpperCase().replace("0X", "0x"), B.address];
+  const base = { resumed: true, start: on, end: on, unfinished: 0, going: go };
+  assert.deepEqual(againAfterResume(base), [R.address.toLowerCase(), B.address.toLowerCase()]);
+  assert.deepEqual(againAfterResume({ ...base, start: [R.address] }), [R.address.toLowerCase()]);
+  assert.deepEqual(againAfterResume({ ...base, resumed: false }), []);
+  assert.deepEqual(againAfterResume({ ...base, unfinished: 1 }), []);
+  for (const bad of [null, "error" as const]) {
+    assert.deepEqual(againAfterResume({ ...base, start: bad }), []);
+    assert.deepEqual(againAfterResume({ ...base, end: bad }), []);
+  }
 });
 
 test("5b4b-2: the end's read - unread says nothing; the Kernel has none", async () => {
@@ -634,7 +737,20 @@ test("5b4b-2: the done screen's words for a removed passkey on the account again
     "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. If you didn't add them back, remove them.",
   );
   const status = readFileSync(fileURLToPath(new URL("../src/lib/components/passkeys/KeyRingStatus.svelte", import.meta.url)), "utf8");
-  assert.match(status, /\{#if auth\.removalDone\.relisted\.length > 0\}\s*<p class="body">\{relistedMessage\(auth\.removalDone\.relisted\.length\)\}<\/p>/);
+  assert.match(
+    status,
+    /\{#if auth\.removalDone\.relisted\.length > 0\}\s*<p class="body">\{relistedMessage\(auth\.removalDone\.relisted\.length, auth\.removalDone\.unfinished\.length > 0\)\}<\/p>/,
+  );
+  // A step still left (Fable 3b consult Q4 change 4): every press here only resumes, so never "remove it".
+  assert.equal(
+    relistedMessage(1, true),
+    "A passkey you removed is on your account again - it was added back, or removing it didn't finish. WoCo is still finishing the earlier removal on this device: remove the passkey again once that's done, or remove it now from another of your passkeys.",
+  );
+  assert.equal(
+    relistedMessage(2, true),
+    "Passkeys you removed are on your account again - they were added back, or removing them didn't finish. WoCo is still finishing the earlier removal on this device: remove them again once that's done, or remove them now from another of your passkeys.",
+  );
+  assert.equal(relistedMessage(0, true), "");
   // Not a quiet "done": the box is a warning, read out at once.
   assert.match(status, /\{@const relisted = auth\.removalDone\.relisted\.length > 0\}\s*<div class="box" class:warn=\{relisted\} role=\{relisted \? "alert" : "status"\}>/);
 });

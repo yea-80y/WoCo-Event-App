@@ -16,7 +16,7 @@ import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { isAccountSigner, noteCoOwnerRemoved } from "../lib/auth/kernel-owner.js";
-import { isSafeSigner, noteSafeOwnerRemoved } from "../lib/auth/safe-signer.js";
+import { isSafeSigner, noteSafeOwnerRemoved, refreshSafeAccount } from "../lib/auth/safe-signer.js";
 import { takeOwnerReadBudget } from "../lib/auth/owner-read-budget.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import {
@@ -27,7 +27,7 @@ import {
   type DeviceGrantRefusal,
   type OwnerCheck,
 } from "../lib/auth/device-grants.js";
-import { parseDeviceGrantRevoke } from "@woco/shared";
+import { parseDeviceGrant, parseDeviceGrantRevoke } from "@woco/shared";
 
 // Every write appends a nonce that is never pruned, so the per-account bound is
 // also the store's growth bound. Adding a few devices in a sitting is a handful.
@@ -91,6 +91,40 @@ async function canAddDevices(parent: string, records: readonly unknown[]): Promi
   return records.length > 0 || (await checkAttendeeGate(parent)).gated;
 }
 
+const CHAIN_UNAVAILABLE = "Couldn't read your account from the network - try again.";
+
+/**
+ * Under Safe, before a grant is kept (Fable 5b4b-2 2b sign-off, note 2): the account read FRESH, at or above the block
+ * the client planned its add on - never the owner check's cached answer. A Safe add writes its record before its op, so
+ * this read still shows a passkey being added back as OFF the account, and records it leaving (`leftAt`): the sessions
+ * it delegated before its removal stay refused after it is back, even when nothing else read the account in between.
+ * A refusal here keeps no grant and uses no nonce. Its owner list is the cap's count (Fable 3b consult Q3).
+ */
+async function freshSafeRead(
+  c: Context<AppEnv>,
+  account: string,
+  body: { grant?: unknown; minBlock?: unknown },
+): Promise<{ refused: Response } | { listed: readonly string[] }> {
+  // Every Safe session is an owner key's (the sign-in rule): a tripwire, as on the refresh route.
+  const presenter = c.get("delegationSigner");
+  if (c.get("parentKind") !== "safe" || !presenter) return { refused: answer(c, { ok: false, refusal: "not-owner" }) };
+  // A forced chain read is never spent on a body that cannot be a grant. Every Safe grant comes from an add planned
+  // on a read (`addCoOwnerWithRecord`); pre-launch, no other shape.
+  const { minBlock } = body;
+  if (!parseDeviceGrant(body.grant) || typeof minBlock !== "number" || !Number.isSafeInteger(minBlock) || minBlock <= 0) {
+    return { refused: answer(c, { ok: false, refusal: "malformed" }) };
+  }
+  const read = await refreshSafeAccount(account, presenter, { minBlock, chainReadAllowed: () => takeOwnerReadBudget(clientIp(c)) });
+  if (read === "not-safe") return { refused: answer(c, { ok: false, refusal: "not-owner" }) };
+  // Below the plan's block, or unread: the client asks again; its op has not been sent.
+  if (read === "behind" || read === "error") {
+    return { refused: c.json({ ok: false, error: CHAIN_UNAVAILABLE, code: "chain_unavailable" }, 503) };
+  }
+  // No code yet goes ON, unlike the refresh route's "behind": the account whose first op is this add. The owner
+  // check's counterfactual rule decides, and nothing is listed.
+  return { listed: read.deployed ? read.owners : [] };
+}
+
 /**
  * The routes for `stack`, mounted ONCE in index.ts with the build's constant (a source test pins
  * that). `auth` is `requireAuth` there; a test passes a stand-in to reach the Safe side while the
@@ -117,8 +151,14 @@ export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<A
     if (!(await canAddDevices(account, records))) {
       return c.json({ ok: false, error: LOCKED, code: "ticket_required" }, 403);
     }
-    const body = c.get("body") as { grant?: unknown; grantSig?: unknown };
-    const result = await submitDeviceGrant(account, body, ownerCheck(stack, c));
+    const body = c.get("body") as { grant?: unknown; grantSig?: unknown; minBlock?: unknown };
+    let listed: readonly string[] | undefined;
+    if (stack === "safe") {
+      const read = await freshSafeRead(c, account, body);
+      if ("refused" in read) return read.refused;
+      listed = read.listed;
+    }
+    const result = await submitDeviceGrant(account, body, ownerCheck(stack, c), undefined, { listed });
     chargeAccount(account, result);
     return answer(c, result);
   });

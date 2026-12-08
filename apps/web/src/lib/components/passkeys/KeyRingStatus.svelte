@@ -96,7 +96,7 @@
       </p>
     {/if}
     {#if auth.removalDone.relisted.length > 0}
-      <p class="body">{relistedMessage(auth.removalDone.relisted.length)}</p>
+      <p class="body">{relistedMessage(auth.removalDone.relisted.length, auth.removalDone.unfinished.length > 0)}</p>
     {/if}
     <div class="pair">
       <button class="btn btn--ghost" onclick={auth.dismissRemovalDone}>Done</button>
