@@ -27,6 +27,8 @@
     entryAmount,
     entryCurrency,
     entryStatusLabel,
+    groupReleaseLine,
+    belowMinimumPhrase,
     isConverted,
     releaseCountdown,
     formatDate,
@@ -324,6 +326,13 @@
       </div>
     {/if}
 
+    {#each Object.entries(summary?.belowMinimum ?? {}) as [cur, minimum] (cur)}
+      <p class="note">
+        Your {cur.toUpperCase()} payout is {belowMinimumPhrase(minimum, cur)}, so it is held and added to your
+        next payout once more is due.
+      </p>
+    {/each}
+
     {#if summary && summary.convertedCount > 0}
       <p class="note">
         Some sales were charged in a different currency to your payout currency. Stripe
@@ -384,7 +393,7 @@
               </span>
               <span class="group-meta">
                 {#if g.nextReleaseAt}
-                  <span class="group-when">Releases {releaseCountdown(g.nextReleaseAt, now)}</span>
+                  <span class="group-when">{groupReleaseLine(g, now)}</span>
                 {:else}
                   <span class="group-when group-when--done">Settled</span>
                 {/if}

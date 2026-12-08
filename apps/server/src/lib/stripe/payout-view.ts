@@ -28,8 +28,9 @@ export function viewAmount(e: PayoutLedgerEntry): number {
   return e.netAmount ?? e.grossAmount;
 }
 
-export function toPayoutEntryView(e: PayoutLedgerEntry): PayoutEntryView {
+export function toPayoutEntryView(e: PayoutLedgerEntry, belowMinimum?: number | null): PayoutEntryView {
   return {
+    ...(e.status === "held" && belowMinimum !== undefined ? { belowMinimum } : {}),
     sessionId: e.sessionId,
     kind: e.kind,
     eventId: e.eventId,
@@ -49,13 +50,24 @@ export function toPayoutEntryView(e: PayoutLedgerEntry): PayoutEntryView {
   };
 }
 
-export function buildPayoutsResponse(entries: PayoutLedgerEntry[]): PayoutsResponse {
+/**
+ * @param belowMinimumOf the release sweep's verdict for one sale: the minimum
+ *   payout it was held back under at the last sweep, `null` when only Stripe's
+ *   refusal says so, `undefined` when it was not held back for one.
+ */
+export function buildPayoutsResponse(
+  entries: PayoutLedgerEntry[],
+  belowMinimumOf: (sessionId: string) => number | null | undefined = () => undefined,
+): PayoutsResponse {
   const held = entries.filter((e) => e.status === "held");
 
   const heldByCurrency: Record<string, number> = {};
+  const belowMinimum: Record<string, number | null> = {};
   for (const e of held) {
     const cur = viewCurrency(e);
     heldByCurrency[cur] = (heldByCurrency[cur] ?? 0) + viewAmount(e);
+    const minimum = belowMinimumOf(e.sessionId);
+    if (minimum !== undefined) belowMinimum[cur] = minimum;
   }
 
   return {
@@ -64,6 +76,7 @@ export function buildPayoutsResponse(entries: PayoutLedgerEntry[]): PayoutsRespo
     // ISO-8601 UTC strings sort lexicographically, so the earliest release is
     // the first element — no Date parsing needed to find it.
     nextReleaseAt: held.map((e) => e.releaseAfter).sort()[0] ?? null,
-    entries: entries.map(toPayoutEntryView),
+    belowMinimum,
+    entries: entries.map((e) => toPayoutEntryView(e, belowMinimumOf(e.sessionId))),
   };
 }

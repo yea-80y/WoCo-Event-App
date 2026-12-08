@@ -32,6 +32,8 @@ import {
   daysUntil,
   releaseCountdown,
   entryStatusLabel,
+  groupReleaseLine,
+  belowMinimumPhrase,
 } from "../src/lib/creator/payouts/payouts-model.js";
 
 const NOW = Date.parse("2026-08-01T12:00:00.000Z");
@@ -363,4 +365,53 @@ test("balance adjustments group on their own and read as deducted or paid, never
   assert.equal(d.badge, "Deducted");
   assert.match(d.detail, /30 Jul/);
   assert.equal(entryStatusLabel(plus, NOW, "en-GB").badge, "Paid out");
+});
+
+test("a sale the server held back under Stripe's minimum payout is carried to the next payout, not 'releasing now'", () => {
+  const PAST = "2026-07-28T10:00:00.000Z";
+  const due = entry({ status: "held", netAmount: 87, releaseAfter: PAST });
+  const carried = entryStatusLabel({ ...due, belowMinimum: 100 }, NOW, "en-GB");
+  assert.equal(carried.badge, "Held");
+  assert.equal(carried.detail, "Carried to your next payout - under Stripe's minimum payout of £1.00");
+  assert.equal(
+    entryStatusLabel({ ...due, belowMinimum: null }, NOW, "en-GB").detail,
+    "Carried to your next payout - under Stripe's minimum payout",
+    "a minimum Stripe did not state is not invented",
+  );
+  // Not held back (another reason, or an older server): the ordinary line, said once.
+  assert.equal(entryStatusLabel(due, NOW, "en-GB").detail, "Releasing now");
+  // The figure is in the currency the money sits in, as everywhere on this screen.
+  const converted = entry({ status: "held", currency: "eur", settlementCurrency: "gbp", releaseAfter: PAST, belowMinimum: 100 });
+  assert.equal(entryStatusLabel(converted, NOW, "en-GB").detail, "Carried to your next payout - under Stripe's minimum payout of £1.00");
+  // A debt in the held-back set still reads as a debt.
+  assert.equal(entryStatusLabel({ ...due, netAmount: -40, belowMinimum: 100 }, NOW, "en-GB").badge, "Fees owed");
+});
+
+test("a group is carried only when every sale it has past its date was held back for the minimum", () => {
+  const PAST = "2026-07-28T10:00:00.000Z";
+  const small = entry({ sessionId: "cs_small", netAmount: 87, releaseAfter: PAST, belowMinimum: 100 });
+  const g = (entries: PayoutEntryView[], nextReleaseAt: string | null = PAST) => ({ nextReleaseAt, entries });
+  assert.equal(groupReleaseLine(g([small]), NOW, "en-GB"), "Carried to your next payout");
+  // A due sale held for its own reason (a dispute): not "carried".
+  const disputed = entry({ sessionId: "cs_disputed", netAmount: 10_000, releaseAfter: PAST });
+  assert.equal(groupReleaseLine(g([small, disputed]), NOW, "en-GB"), "Releasing now");
+  // Sales not due yet and debts do not decide it.
+  const later = entry({ sessionId: "cs_later", releaseAfter: "2026-08-10T10:00:00.000Z" });
+  const debt = entry({ sessionId: "cs_debt", netAmount: -40, releaseAfter: PAST });
+  const paid = entry({ sessionId: "cs_paid", status: "released", releaseAfter: PAST });
+  assert.equal(groupReleaseLine(g([small, later, debt, paid]), NOW, "en-GB"), "Carried to your next payout");
+  assert.equal(groupReleaseLine(g([entry({ releaseAfter: PAST })]), NOW, "en-GB"), "Releasing now");
+  // Held back on the day it fell due, or forced out by the ceiling before its date: the header agrees with the row.
+  const today = entry({ sessionId: "cs_today", netAmount: 87, releaseAfter: "2026-08-01T09:00:00.000Z", belowMinimum: 100 });
+  assert.equal(groupReleaseLine(g([today], today.releaseAfter), NOW, "en-GB"), "Carried to your next payout");
+  const forced = entry({ sessionId: "cs_forced", netAmount: 87, releaseAfter: "2026-08-30T10:00:00.000Z", belowMinimum: 100 });
+  assert.equal(groupReleaseLine(g([forced], forced.releaseAfter), NOW, "en-GB"), "Carried to your next payout");
+  assert.equal(groupReleaseLine(g([later], "2026-08-10T10:00:00.000Z"), NOW, "en-GB"), "Releases in 9 days");
+  assert.equal(groupReleaseLine(g([], null), NOW), "Settled");
+  assert.equal(belowMinimumPhrase(100, "gbp", "en-GB"), "under Stripe's minimum payout of £1.00");
+
+  const res: PayoutsResponse = { schedule: "manual", heldByCurrency: { gbp: 87 }, nextReleaseAt: null, entries: [], belowMinimum: { gbp: 100 } };
+  assert.deepEqual(summarisePayouts(res).belowMinimum, { gbp: 100 });
+  const { belowMinimum: _omitted, ...older } = res;
+  assert.deepEqual(summarisePayouts(older).belowMinimum, {}, "an older server sends none");
 });
