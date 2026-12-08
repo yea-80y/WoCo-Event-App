@@ -62,6 +62,16 @@ test("the email door: the key that made the account, listed with no ring entry a
   assert.deepEqual(doorsWithoutBoxKey(rows, [], E), [], "the creating key with an entry (or no ring yet): no email door named");
   assert.deepEqual(doorsWithoutBoxKey(rows, without, P1), [], "a creating key with a record is a passkey");
   assert.deepEqual(doorsWithoutBoxKey(rows, without, U), [], "nor one whose removal stopped");
+  assert.deepEqual(doorsWithoutBoxKey(rows, without, L), [], "nor one linked the old way");
+});
+
+test("after an email sign-in's add: the anchor it named, its key verdict read again, the doors re-read", () => {
+  const b = body(STORE, "function _seedOnlyRingNamed(");
+  assert.match(b, /_anchorMemo = \{ account: parent, ref, at: Date\.now\(\) \};\n  _seedOnlyVerdict = null;\n  void _confirmDoors\(\{ fresh: true \}\);/);
+});
+
+test("the key ring's host asks what the sign-in holds, through the one capability (owner rule (a))", () => {
+  assert.match(STORE, /\n    holdsBoxSeed: \(\) => _holdsBoxSeed\(\),\n/);
 });
 
 test("the passkey page names the creating key from the account's own address, never from a missing record", () => {
@@ -88,7 +98,8 @@ test("the plain removal: Safe only, never itself, a fresh confirm before the op,
   const seen = b.indexOf("await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, targets);");
   const records = b.indexOf("await _removeRecordAfterList(parent, t)");
   assert.ok(self > 0 && self < confirm && confirm < op && op < seen && seen < records, "itself refused first; confirm; op; server read; records");
-  assert.ok(b.indexOf("if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);") < confirm, "no op at the link cleanup's nonce");
+  const cleanup = b.indexOf("if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);");
+  assert.ok(cleanup > 0 && cleanup < confirm, "no op at the link cleanup's nonce");
   // No ring move and no key check: past generation 0 the key check says "passkeys-only", and "not me" must work.
   assert.doesNotMatch(b, /_requireCurrentKeys|_seedOnlyKeys|_rotateOnRemoval|ringFor|removeCoOwnersWithRing/);
   assert.match(b, /if \(!recorded\) throw new ShownError\(RECORD_NOT_YET_REMOVED_MESSAGE\);/);
