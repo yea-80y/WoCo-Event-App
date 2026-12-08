@@ -91,7 +91,7 @@ test("the background seal's last check reads the key-ring anchor fresh, never a 
 test("a device behind catches up only with the passkey, and enrols itself only on a confirmed verdict", () => {
   assert.match(body("async function _requireCurrentKeys"), /if \(_keysVerdict === "behind" && opts\.prompt\) await \(await _keys\(\)\)\.catchUp\(_keysHost\(\)\);/);
   assert.match(kbody("export async function catchUp"), /await h\.ensurePasskeyKey\(\);[\s\S]*if \(verdict === "ok"\) h\.commitSigner\(\);/);
-  assert.match(kbody("async function enrolSelf("), /if \(!h\.isPasskey\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
+  assert.match(kbody("async function enrolSelf("), /if \(!h\.holdsBoxSeed\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
   // A link's sign-in starts it twice at once: one ring, one sponsored op.
   assert.match(kbody("export function enrolSelfInKeyRing"), /return \(enrolling \?\?= enrolSelf\(h\)\.finally\(\(\) => \(enrolling = null\)\)\);/);
   assert.match(kbody("export async function rotateOnRemovalFor"), /\): Promise<RotationResult> \{\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/);

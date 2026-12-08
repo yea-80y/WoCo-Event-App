@@ -480,7 +480,7 @@ const _keys = () => import("../keyring/account-keys.js");
 
 function _keysHost(): AccountKeysHost {
   return {
-    isPasskey: () => _kind === "passkey",
+    holdsBoxSeed: () => _holdsBoxSeed(),
     deviceRole: () => !!_deviceRole,
     unlocked: () => _unlocked,
     setChain: (chain) => {
