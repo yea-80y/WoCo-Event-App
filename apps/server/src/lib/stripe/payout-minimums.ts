@@ -13,7 +13,7 @@
  * SOURCE, copied row for row, never estimated:
  * https://docs.stripe.com/payouts#minimum-payout-amounts, "Minimum payout
  * amounts per country", read 2026-12-08. GB's £1.00 is also measured: Stripe
- * answered "Amount must be no less than £1.00" (req_cnu0bpv56kDFdk, 2026-12-07).
+ * answered a live GBP payout with "Amount must be no less than £1.00" (2026-12-07).
  *
  * The table is keyed by the ACCOUNT's country and gives the minimum in that
  * country's local currency, so only a payout in that currency has a known
