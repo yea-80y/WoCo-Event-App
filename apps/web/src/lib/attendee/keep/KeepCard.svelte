@@ -49,12 +49,14 @@
   const NOT_READY = "Your account isn't ready on this device yet - try again.";
   const SAVE_REFUSED = "This receipt didn't check out, so it can't be saved. Open the link in your ticket email again.";
   // Never "on this device": every device copy goes at sign-out (device-store.ts).
+  // A sign-in with no box key (email): the account keeps receipts once it signs in with passkeys only - adding one is
+  // not enough while email sign-in stays on (5b4b-3 PR 2).
   const PASSKEY_ONLY_WORDS =
-    "Your receipt is in your ticket email - keep that email. WoCo accounts with a passkey can also keep receipts in the account.";
+    "Your receipt is in your ticket email - keep that email. Your account can keep it too once it signs in with passkeys only.";
   // A passkey sign-in on an account where another way in does not hold its keys yet (5b4b-3): nothing to create.
   const DOORS_NOT_READY =
-    "Your receipt is in your ticket email - keep that email. Your account can keep it too once every way into it holds its keys: open WoCo once with each of your passkeys.";
-  const PASSKEY_ONLY = $derived(auth.kind === "passkey" ? DOORS_NOT_READY : PASSKEY_ONLY_WORDS);
+    "Your receipt is in your ticket email - keep that email. Your account can keep it too once every way into it holds its keys - Your passkeys shows which one doesn't yet.";
+  const PASSKEY_ONLY = $derived(auth.holdsBoxSeed ? DOORS_NOT_READY : PASSKEY_ONLY_WORDS);
 
   /** LOCAL ONLY: a box this device keeps, checked again - never a fetch. */
   async function recheck() {

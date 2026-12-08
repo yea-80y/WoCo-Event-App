@@ -153,8 +153,10 @@ async function listedOnChain(
 export async function listedPasskeys(h: AccountKeysHost): Promise<string[] | "error"> {
   const parent = h.parent()?.toLowerCase();
   const self = h.self();
-  if (!parent || !self) return "error";
-  const onChain = await listedOnChain(h, parent, self, true);
+  // Under Safe the list is the account's owners whoever asks - an email door too (5b4b-3 PR 2); only the Kernel's
+  // single-owner answer is this passkey.
+  if (!parent || (!self && !h.safe())) return "error";
+  const onChain = await listedOnChain(h, parent, self ?? "", true);
   return onChain === "error" ? "error" : onChain.listed.map((a) => a.toLowerCase());
 }
 

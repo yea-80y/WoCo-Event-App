@@ -104,12 +104,14 @@ test("the steps show where Remove was pressed; the box at the top stands aside o
   const passkeys = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   assert.match(
     flat(passkeys),
-    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">Removing this passkey<\/p> <RemovalSteps \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else\} <p class="confirm-title">Remove this passkey\?<\/p>/,
+    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">Removing this passkey<\/p> <RemovalSteps \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">Remove this passkey\?<\/p> <p>It stops opening your account right away\.<\/p>/,
   );
+  // A sign-in with a box key moves the keys; one without (email, 5b4b-3 PR 2) only takes the passkey off the list.
+  assert.match(flat(passkeys), /\{:else\} <p class="confirm-title">Remove this passkey\?<\/p> <p> It stops working right away\. To keep your future orders safe, WoCo gives your account new keys/);
   // A removal this list did not start (Finish removing): its steps at the top of the list.
   assert.match(flat(passkeys), /\{#if auth\.removalProgress && removing === null\} <div class="panel" role="status" aria-live="polite"> <p class="panel-title">Securing your account<\/p> <RemovalSteps \/>/);
   // No "confirm it's you" while it runs.
-  assert.match(flat(passkeys), /\{#if !\(removing === r\.key && auth\.removalProgress\)\} <p class="hint">Your device will ask you to confirm it's you\.<\/p> \{\/if\}/);
+  assert.match(flat(passkeys), /\{#if !\(removing === r\.key && auth\.removalProgress\)\} <p class="hint">\{boxKey \? "Your device will ask you to confirm it's you\." : EMAIL_CONFIRM_HINT\}<\/p> \{\/if\}/);
   // The estimate, read when the confirm opens; the words without a number until it answers.
   assert.match(flat(passkeys), /over to them\. \{estimate \?\? "This can take a minute or two - keep this page open\."\}/);
   // Under Safe, while Base's safe head is awaited, the page may be left; never "removed" yet.
@@ -151,7 +153,8 @@ test("an add-a-device panel only waiting for a code no longer greys out Remove: 
   assert.match(link, /working = \$bindable\(false\),/);
   // One passkey change at a time: every Remove that starts one waits while a link, an add or a removal runs.
   const flatPk = flat(passkeys);
-  assert.equal(flatPk.split('<button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>').length - 1, 2);
+  // Three: your own passkey, an email sign-in's plain removal (5b4b-3 PR 2), and a removal that moves the keys.
+  assert.equal(flatPk.split('<button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>').length - 1, 3);
   assert.doesNotMatch(flatPk, /onclick=\{\(\) => remove\(r\)\} disabled=\{removing !== null\}/);
   assert.match(flatPk, /onclick=\{\(\) => \{ openConfirm\(current\.key\); adding = "closed"; \}\} disabled=\{busy\}>/);
 });

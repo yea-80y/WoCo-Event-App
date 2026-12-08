@@ -60,6 +60,35 @@ test("ringForChange: the ring it builds and the op's prev are the SAME fresh anc
   assert.match(body, /return \{ prev: ref, next, chain:/);
 });
 
+test("ringForSeedOnlyAdd (an email sign-in's add, 5b4b-3 PR 2): the ring it stores and the op's prev are the SAME fresh anchor", async () => {
+  const { ringForSeedOnlyAdd } = await import("../src/lib/keyring/account-keys.ts");
+  const first = await ringWithMembers({ parent: PARENT, seed: SEED, chain: null, current: null, onChain: [A.address], add: [await memberOf(PARENT, A)] });
+  for (const anchor of ["e0".repeat(32), null]) {
+    let memo: { account: string; ref: string | null; at: number } | null = null;
+    let stored: string | undefined;
+    const res = await ringForSeedOnlyAdd(
+      {
+        parent: () => PARENT,
+        safe: () => ({ coOwnerHost: async () => assert.fail("io.listed") }),
+        seedLockedMessage: () => "locked",
+        readRingAnchor: async () => anchor,
+        anchorMemo: () => memo,
+        setAnchorMemo: (m) => void (memo = m),
+      },
+      SEED,
+      await memberOf(PARENT, B),
+      {
+        fetchRing: async () => first,
+        listed: async () => [A.address, "0x" + "e1".repeat(20)],
+        store: async (ring) => ((stored = ring.prev), "next"),
+      },
+    );
+    assert.equal(res.prev, anchor, "the op's compare-and-swap names the anchor read");
+    assert.equal(stored, anchor ? `0x${anchor}` : NO_RING, "the stored ring names the same one");
+    assert.equal(anchorToRingRef(stored!), res.prev);
+  }
+});
+
 test("the rotation: the ring it stores and the flip's compare-and-swap name the anchor it read - none before a first ring", async () => {
   for (const anchor of ["d0".repeat(32), null]) {
     let stored: string | null | undefined;
@@ -119,6 +148,7 @@ test("no other ring writer in the app: every call that builds or stores a ring, 
   }
   assert.deepEqual(calls.sort(), [
     "lib/keyring/account-keys.ts:storeKeyRing", // ringForChange stores ringWithMembers' ring
+    "lib/keyring/account-keys.ts:storeKeyRing", // ringForSeedOnlyAdd (an email sign-in's add): its own case above
     "lib/keyring/members.ts:buildKeyRing", // ringWithMembers
     "lib/keyring/rotate-live.ts:buildKeyRing", // the rotation's storeRing
     "lib/keyring/rotate-live.ts:storeKeyRing",

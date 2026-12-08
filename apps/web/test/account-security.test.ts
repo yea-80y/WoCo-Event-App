@@ -32,7 +32,8 @@ test("the page: sign-in, passkeys for passkey accounts, then sessions - and noth
   assert.match(m, /<h1>Account & security<\/h1>/);
   const order = ['id="signin-title"', "<YourPasskeys bind:addDevice />", 'id="sessions-title"'].map((s) => m.indexOf(s));
   assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), "sections in order");
-  assert.match(m, /\{#if auth\.kind === "passkey"\}\s*<YourPasskeys bind:addDevice \/>/);
+  // What the sign-in may do, not its kind (5b4b-3 PR 2): a passkey sign-in, or under Safe an email one.
+  assert.match(m, /\{#if auth\.managesPasskeys\}\s*<YourPasskeys bind:addDevice \/>/);
   assert.doesNotMatch(PAGE, /ensureAccountSetup|ensureSession|ensureContentSigner|ensureIdentitySeed/);
   assert.doesNotMatch(PAGE.slice(0, PAGE.indexOf("</script>")), /loginRequest\.request\(/, "sign-in only on a tap");
   assert.doesNotMatch(PAGE, /href="#\//);
@@ -52,10 +53,11 @@ test("Profile keeps one link to the page, on your own profile only", () => {
 });
 
 test("one passkey: the backup callout; more: a calm count - both behind the server's answer", () => {
-  assert.match(PASSKEYS, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => !r\.linkedBefore\)\.length\);/);
+  // The email sign-in is not a backup passkey (5b4b-3 PR 2).
+  assert.match(PASSKEYS, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => !r\.linkedBefore && !isEmailDoor\(r\)\)\.length\);/);
   const m = markupOf(PASSKEYS);
   const backup = m.slice(m.indexOf('id="backup-title"'), m.indexOf('id="devices-title"'));
-  assert.match(backup, /\{#if fullPasskeys <= 1\}\s*<p class="callout-title">Add a backup passkey<\/p>/);
+  assert.match(backup, /\{:else if fullPasskeys <= 1\}\s*<p class="callout-title">Add a backup passkey<\/p>/);
   assert.match(flat(backup), /Save a second passkey in another password manager - like Google Password Manager or 1Password - so losing one never locks you out\./);
   assert.match(backup, /You have \{fullPasskeys\} passkeys\./);
   // The button opens the existing add flow; locked, the unlock line instead.
@@ -64,7 +66,9 @@ test("one passkey: the backup callout; more: a calm count - both behind the serv
   const devices = m.slice(m.indexOf('id="devices-title"'));
   assert.match(devices, /onclick=\{\(\) => \{ linkMode = "link"; linking = true; \}\} disabled=\{busy\}>Add a device<\/button>/);
   // Shown only with no flow open, never on a device linked the old way.
-  assert.match(PASSKEYS, /const sectionsShown = \$derived\(auth\.isConnected && isPasskey && loaded && !linkedOnly && !linking && adding === "closed"\);/);
+  // `manages`: a passkey sign-in, or under Safe an email one (5b4b-3 PR 2) - what it holds, not its kind.
+  assert.match(PASSKEYS, /const sectionsShown = \$derived\(auth\.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed"\);/);
+  assert.match(PASSKEYS, /const boxKey = \$derived\(auth\.holdsBoxSeed\);\s*const emailHere = \$derived\(!boxKey && auth\.managesPasskeys\);\s*const manages = \$derived\(boxKey \|\| emailHere\);/);
   assert.match(m, /\{#if sectionsShown\}\s*<section class="block" aria-labelledby="backup-title">/);
 });
 
@@ -166,7 +170,8 @@ test("the flag: taken once by Account & security, replaced out of the address, n
 
 test("the flag opens the scanner only where the [Add a device] button is offered", () => {
   // The same conditions as the button: its sections' {#if}, then the {:else} of {#if !canAdd}, enabled.
-  assert.match(PASSKEYS, /const addDeviceOffered = \$derived\(sectionsShown && canAdd && !busy\);/);
+  // Linking hands the device the account's keys: a sign-in with a box key only (5b4b-3 PR 2).
+  assert.match(PASSKEYS, /const addDeviceOffered = \$derived\(sectionsShown && boxKey && canAdd && !busy\);/);
   const m = markupOf(PASSKEYS);
   const devices = m.slice(m.indexOf('id="devices-title"'));
   const gate = devices.indexOf("{#if !canAdd}");

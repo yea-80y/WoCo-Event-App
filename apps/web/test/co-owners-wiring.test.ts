@@ -33,10 +33,13 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
   assert.ok(approve.indexOf("const ring = await _ringForChange([], { coOwnerAdded: true });") < approve.indexOf("runApproveDeviceLink("));
   // A key already on the list sends no op, so the ring planned for it never lands: held only when the op went.
-  for (const flow of [approve, body(STORE, "async function addPasskeyOnThisDevice(")]) {
-    assert.match(flow, /if \(ring && sent\) await _adoptOwnRing\(ring\.chain\)/);
-    assert.doesNotMatch(flow, /if \(ring\) await _adoptOwnRing/);
-  }
+  assert.match(approve, /if \(ring && sent\) await _adoptOwnRing\(ring\.chain\)/);
+  assert.doesNotMatch(approve, /if \(ring\) await _adoptOwnRing/);
+  // An add from a sign-in with no box key (email, 5b4b-3 PR 2) holds no ring of its own: it records the anchor instead.
+  const addFlow = body(STORE, "async function addPasskeyOnThisDevice(");
+  assert.match(addFlow, /if \(ring && sent && boxKey\) await _adoptOwnRing\(ring\.chain\)/);
+  assert.match(addFlow, /if \(ring && sent && !boxKey\) _seedOnlyRingNamed\(parent, ring\.chain\.ringRef\);/);
+  assert.doesNotMatch(addFlow, /if \(ring\) await _adoptOwnRing|if \(ring && !boxKey\)/);
   assert.match(body(FLOWS, "export async function addCoOwnerWithRecord<T>("), /return \{ value: result, sent: added \};/);
   assert.match(approve, /: \(grantee\) => _removePasskeyConfirmed\(grantee\),/, "the Kernel's undelivered-answer cleanup does not ask again");
   // Safe (Fable X1): the warning first - the cleanup is started, never awaited - and it is a plain removal + record,
@@ -59,12 +62,15 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.match(cleanup, /if \(_parent\?\.toLowerCase\(\) === parent\) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;/, "a cleanup that did not finish is said, never thrown - to the sign-in it ran for");
   assert.doesNotMatch(cleanup, /_postAuthNotice/);
   const add = body(STORE, "async function addPasskeyOnThisDevice(");
-  assert.match(add, /await _freshMainPasskey\(\);/, "adding asks fresh");
+  // Adding asks fresh: this sign-in's own confirm - a passkey's sheet, or an email sign-in's code (5b4b-3 PR 2).
+  assert.match(add, /await _freshOwnerConfirm\(\);/, "adding asks fresh");
+  assert.match(body(STORE, "async function _freshOwnerConfirm("), /return _holdsBoxSeed\(\) \? _freshMainPasskey\(\) : _freshEmailConfirm\(\);/);
   assert.match(add, /const grantAdded = \(plannedAt\?: number\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\);/);
   assert.match(add, /await _addCoOwnerWithRecord\(\s*added\.address,\s*safe\n[\s\S]*?\n      : grantAdded,\n    ring \?\? undefined,\n  \);/);
   // The ring (prev = the fresh anchor it replaces, G12) is built before the op that carries it. The search string
   // used to name a call that no longer exists, so this held whatever the order (5b4b-2 PR 3b).
-  const ringAt = add.indexOf("const ring = await _ringForChange([await memberOf(parent, {");
+  // A sign-in with no box key (email) builds a generation-0 ring with no entry of its own (5b4b-3 PR 2).
+  const ringAt = add.indexOf("const ring = boxKey ? await _ringForChange([member]) : await (await _keys()).ringForSeedOnlyAdd(_keysHost(), seed, member);");
   assert.ok(ringAt > 0 && ringAt < add.indexOf("await _addCoOwnerWithRecord("));
   // On the list first; a failed record takes it off again - never full control without a record.
   const both = body(FLOWS, "export async function addCoOwnerWithRecord<T>(");

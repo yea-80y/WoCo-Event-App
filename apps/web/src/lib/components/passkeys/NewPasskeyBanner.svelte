@@ -3,9 +3,10 @@
 
   /**
    * Shown on this device when a passkey was added to the account since it last
-   * looked (#746). Once per app open, only with a session already here, and only for
-   * passkey accounts. "No - remove it" asks this device to confirm it's you, as every
-   * removal does.
+   * looked (#746). Once per app open, only with a session already here, and only on a
+   * sign-in that manages passkeys - under Safe an email sign-in too (5b4b-3 PR 2): it
+   * has no other device to warn it. "No - remove it" asks this device to confirm it's
+   * you, as every removal does.
    */
 
   let added = $state<string[]>([]);
@@ -14,7 +15,7 @@
   let checked = false;
 
   $effect(() => {
-    if (checked || auth.kind !== "passkey" || !auth.hasSession || !auth.parent || !auth.seedAddress || !auth.isAccountOwner) return;
+    if (checked || !auth.managesPasskeys || !auth.hasSession || !auth.parent || !auth.seedAddress || !auth.isAccountOwner) return;
     checked = true;
     const parent = auth.parent;
     const self = auth.seedAddress;

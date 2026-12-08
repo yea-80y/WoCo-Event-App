@@ -39,6 +39,17 @@ export interface PasskeyRows {
 
 const READ_FAILED = "Couldn't read your passkeys - check your connection and try again.";
 
+// An account with email sign-in still on (5b4b-3 PR 2). Fable design consult: until it is switched off the account is
+// only as safe as the email, and the app says so in one sentence where a passkey is added.
+export const EMAIL_ADD_SENTENCE = "Email sign-in keeps working too - until it's switched off, your account is only as safe as your email.";
+/** On the email sign-in's row, as a passkey device lists it. */
+export const EMAIL_DOOR_LINE = "Signs in with an email code - until it's switched off, your account is only as safe as your email.";
+/** A passkey's removal with email sign-in still on: the new keys go to the passkeys only (Fable consult, "keyless" was untrue). */
+export const EMAIL_AFTER_REMOVAL_LINE =
+  "Email sign-in will still sign you in, but only your passkeys will open your account's private data afterwards.";
+/** An email sign-in's changes ask for its code first (`_freshEmailConfirm`). */
+export const EMAIL_CONFIRM_HINT = "You'll confirm it's you with an email code first.";
+
 export function providerName(id: PasskeyProviderId | null | undefined): string | null {
   if (!id || id === "other" || id === "unknown") return null;
   return PASSKEY_PROVIDERS[id].name;
@@ -131,4 +142,17 @@ export function buildPasskeyRows(a: {
         : (x.addedAt ?? 0) - (y.addedAt ?? 0),
   );
   return { rows, coOwned: a.coOwned, canAdd: a.canAdd };
+}
+
+/**
+ * The account's sign-ins with no box key - an email sign-in (5b4b-3 PR 2) - among `withoutEntry` (the owners its key
+ * ring has no entry for), as a passkey device sees them: those with no device record at all. Every passkey but the one
+ * that made the account writes a record before it is listed (an add, a link), and that one has an entry once the
+ * account has a ring; a listed sign-in with neither is a door no ring can seal to - "Email sign-in", never a passkey
+ * that "needs your account's keys". By what the account holds, not the kind (owner rule (a)): a passkey device cannot
+ * see another sign-in's kind.
+ */
+export function doorsWithoutBoxKey(rows: readonly PasskeyRow[], withoutEntry: readonly string[]): string[] {
+  const missing = new Set(withoutEntry.map((k) => k.toLowerCase()));
+  return rows.filter((r) => missing.has(r.key) && r.addedAt === null && !r.removalUnfinished && !r.linkedBefore).map((r) => r.key);
 }

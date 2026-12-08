@@ -2,7 +2,14 @@
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
-  import type { PasskeyRow } from "../../auth/your-passkeys-data.js";
+  import {
+    doorsWithoutBoxKey,
+    EMAIL_ADD_SENTENCE,
+    EMAIL_AFTER_REMOVAL_LINE,
+    EMAIL_CONFIRM_HINT,
+    EMAIL_DOOR_LINE,
+    type PasskeyRow,
+  } from "../../auth/your-passkeys-data.js";
   import FinishLinkNotice from "./FinishLinkNotice.svelte";
   import type { PasskeyProviderId } from "@woco/shared";
   import RemovalSteps from "./RemovalSteps.svelte";
@@ -31,7 +38,7 @@
   let names = $state<{ name: (id: PasskeyProviderId | null) => string | null; worksOn: (id: PasskeyProviderId | null) => string | null } | null>(null);
 
   let linking = $state(false);
-  let adding = $state<"closed" | "explain" | "creating" | "saving" | "linking" | "done">("closed");
+  let adding = $state<"closed" | "explain" | "confirming" | "creating" | "saving" | "linking" | "done">("closed");
   let addError = $state<string | null>(null);
   let addedName = $state<string | null>(null);
 
@@ -53,26 +60,35 @@
   // How long a removal will take, from how much it moves: read when its confirm opens.
   let estimate = $state<string | null>(null);
 
-  const isPasskey = $derived(auth.kind === "passkey");
+  // What this sign-in holds (owner rule (a)): a box key (a passkey), or - under Safe - an owner sign-in without one,
+  // an email sign-in (5b4b-3 PR 2), which adds and removes passkeys but links no device and gives no keys.
+  const boxKey = $derived(auth.holdsBoxSeed);
+  const emailHere = $derived(!boxKey && auth.managesPasskeys);
+  const manages = $derived(boxKey || emailHere);
+  // The account's email sign-in as this passkey device sees it: listed, no ring entry, no device record.
+  const emailDoors = $derived(boxKey ? doorsWithoutBoxKey(rows, needsKeys) : rows.filter((r) => r.signedInWith).map((r) => r.key));
+  const isEmailDoor = (r: PasskeyRow) => emailDoors.includes(r.key);
+  const passkeysNeedingKeys = $derived(needsKeys.filter((k) => !emailDoors.includes(k)));
   // Under Safe, while Base's safe head is awaited, the page may be left (Fable 12-07 design).
   const runningHint = $derived(auth.removalProgress?.step === "confirming" ? CONFIRMING_ON_BASE_MESSAGE : "Keep this page open.");
   const linkedOnly = $derived(!auth.isAccountOwner);
   const busy = $derived((linking && linkWorking) || (adding !== "closed" && adding !== "explain" && adding !== "done") || removing !== null);
   // The backup and add-a-device sections: no flow open, never on a device linked the old way.
-  const sectionsShown = $derived(auth.isConnected && isPasskey && loaded && !linkedOnly && !linking && adding === "closed");
+  const sectionsShown = $derived(auth.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed");
   // Where the [Add a device] button is shown and can be pressed (its section, past `{#if !canAdd}`).
-  const addDeviceOffered = $derived(sectionsShown && canAdd && !busy);
+  const addDeviceOffered = $derived(sectionsShown && boxKey && canAdd && !busy);
   const current = $derived(rows.find((r) => r.signedInWith) ?? null);
-  // Passkeys on the account's list: a device linked the old way is not a backup.
-  const fullPasskeys = $derived(rows.filter((r) => !r.linkedBefore).length);
+  // Passkeys on the account's list: a device linked the old way is not a backup, nor is the email sign-in.
+  const fullPasskeys = $derived(rows.filter((r) => !r.linkedBefore && !isEmailDoor(r)).length);
 
   function day(ms: number): string {
     return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   }
 
   // "Your first passkey" only when exactly one passkey has no date - that one is it.
-  const undated = $derived(rows.filter((r) => r.addedAt === null && !r.linkedBefore).length);
+  const undated = $derived(rows.filter((r) => r.addedAt === null && !r.linkedBefore && !isEmailDoor(r)).length);
   function title(r: PasskeyRow): string {
+    if (isEmailDoor(r)) return "Email sign-in";
     if (r.linkedBefore) return names?.name(r.provider) ?? "Linked device";
     return names?.name(r.provider) ?? (r.addedAt === null && undated === 1 ? "Your first passkey" : "Passkey");
   }
@@ -102,7 +118,7 @@
   // failed load must wait for the button, not retry against the server in a loop.
   let autoTried = false;
   $effect(() => {
-    if (isPasskey && auth.hasSession && !autoTried) {
+    if (manages && auth.hasSession && !autoTried) {
       autoTried = true;
       void load();
     }
@@ -155,7 +171,8 @@
     if (key !== self) void auth.passkeysWithoutKeys().then((k) => { if (confirming === key) withoutKeys = k.filter((a) => a !== key); });
     estimate = null;
     const parent = auth.parent;
-    if (key !== self && parent) {
+    // Only a removal that moves the keys takes time (an email sign-in's moves nothing).
+    if (key !== self && parent && boxKey) {
       void import("../../keyring/removal-steps.js").then(async (m) => {
         const text = m.removalEstimate(await m.readRemovalWorkload(parent));
         if (confirming === key) estimate = text;
@@ -228,7 +245,7 @@
 
   {#if !auth.isConnected}
     <button class="btn btn--primary" onclick={() => loginRequest.request()}>Sign in</button>
-  {:else if !isPasskey}
+  {:else if !manages}
     <p class="muted">This account signs in another way. Passkeys are for passkey accounts.</p>
   {:else}
     {#if linkedOnly}
@@ -265,13 +282,17 @@
                 {#if r.removalUnfinished}
                   <span class="where">Removing it didn't finish - it's still on your account. Remove it to finish.</span>
                 {/if}
+                {#if isEmailDoor(r)}
+                  <span class="where">{EMAIL_DOOR_LINE}</span>
+                {/if}
                 <span class="meta">
                   {#if r.addedAt !== null}<span>Added {day(r.addedAt)}</span>{/if}
                   {#if r.signedInWith}<span class="tag">Signed in here</span>
                   {:else if r.onThisDevice}<span class="tag">On this device</span>{/if}
                 </span>
               </div>
-              {#if (linkedOnly ? r.signedInWith : rows.length > 1) && confirming !== r.key}
+              <!-- Email sign-in is switched off by its own step (5b4b-3 PR 3), never by "Remove". -->
+              {#if (linkedOnly ? r.signedInWith : rows.length > 1) && confirming !== r.key && !isEmailDoor(r)}
                 <button
                   class="remove"
                   onclick={() => openConfirm(r.key)}
@@ -280,7 +301,7 @@
                 >Remove</button>
               {/if}
             </div>
-            {#if needsKeys.includes(r.key) && !linkedOnly && confirming !== r.key}
+            {#if passkeysNeedingKeys.includes(r.key) && !linkedOnly && confirming !== r.key}
               <div class="confirm">
                 <p>{title(r)} needs your account's keys.</p>
                 <div class="pair">
@@ -305,6 +326,16 @@
                     <RemovalSteps />
                     <p class="hint">{runningHint}</p>
                   </div>
+                {:else if !boxKey}
+                  <!-- An email sign-in takes it off the list only (5b4b-3 PR 2): no new keys, nothing moves. -->
+                  <p class="confirm-title">Remove this passkey?</p>
+                  <p>It stops opening your account right away.</p>
+                  <div class="pair">
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
+                      {removing === r.key ? "Removing…" : "Remove passkey"}
+                    </button>
+                    <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
+                  </div>
                 {:else}
                   <p class="confirm-title">Remove this passkey?</p>
                   <p>
@@ -313,9 +344,10 @@
                   </p>
                   <p class="hint">Anything that passkey already downloaded stays on it.</p>
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
-                  {#each withoutKeys as k (k)}
+                  {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}
                     <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
                   {/each}
+                  {#if emailDoors.length > 0}<p class="hint">{EMAIL_AFTER_REMOVAL_LINE}</p>{/if}
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}
@@ -324,7 +356,7 @@
                   </div>
                 {/if}
                 {#if !(removing === r.key && auth.removalProgress)}
-                  <p class="hint">Your device will ask you to confirm it's you.</p>
+                  <p class="hint">{boxKey ? "Your device will ask you to confirm it's you." : EMAIL_CONFIRM_HINT}</p>
                 {/if}
               </div>
             {/if}
@@ -342,13 +374,17 @@
       {:else if adding === "done"}
         <div class="panel" role="status">
           <p class="panel-title">Added to {addedName ?? "the new password manager"}</p>
-          <p>
-            Both passkeys now open your account.
-            {current ? `Moving away from ${title(current)}? Remove it now - or keep both.` : ""}
-          </p>
+          {#if boxKey}
+            <p>
+              Both passkeys now open your account.
+              {current ? `Moving away from ${title(current)}? Remove it now - or keep both.` : ""}
+            </p>
+          {:else}
+            <p>Your passkey now opens your account. {EMAIL_ADD_SENTENCE}</p>
+          {/if}
           <div class="pair">
-            <button class="btn btn--primary" onclick={() => (adding = "closed")}>Keep both</button>
-            {#if current}
+            <button class="btn btn--primary" onclick={() => (adding = "closed")}>{boxKey ? "Keep both" : "Done"}</button>
+            {#if current && boxKey}
               <button class="btn btn--ghost" onclick={() => { openConfirm(current.key); adding = "closed"; }} disabled={busy}>
                 Remove {title(current)}
               </button>
@@ -357,11 +393,20 @@
         </div>
       {:else if adding !== "closed"}
         <div class="panel">
-          <p class="panel-title">Add a backup passkey</p>
-          <p>
-            First confirm it's you. Then pick another password manager to save the new passkey in - Google Password
-            Manager, 1Password, Bitwarden or any other. Your current passkeys keep working.
-          </p>
+          {#if boxKey}
+            <p class="panel-title">Add a backup passkey</p>
+            <p>
+              First confirm it's you. Then pick another password manager to save the new passkey in - Google Password
+              Manager, 1Password, Bitwarden or any other. Your current passkeys keep working.
+            </p>
+          {:else}
+            <p class="panel-title">Add a passkey</p>
+            <p>
+              First confirm it's you with an email code. Then save the new passkey in your password manager - Google
+              Password Manager, iCloud Keychain, 1Password or any other.
+            </p>
+            <p>{EMAIL_ADD_SENTENCE}</p>
+          {/if}
           {#if addError}<p class="err" role="alert">{addError}</p>{/if}
           {#if adding === "explain"}
             <div class="pair">
@@ -370,7 +415,9 @@
             </div>
           {:else}
             <p class="muted">
-              {adding === "creating" ? "Waiting for your password manager…" : adding === "saving" ? "Saving it to your account…" : "Adding it to your account…"}
+              {adding === "confirming"
+                ? (boxKey ? "Confirm it's you…" : "Confirm with your email code…")
+                : adding === "creating" ? "Waiting for your password manager…" : adding === "saving" ? "Saving it to your account…" : "Adding it to your account…"}
             </p>
           {/if}
         </div>
@@ -381,9 +428,16 @@
 
 {#if sectionsShown}
   <section class="block" aria-labelledby="backup-title">
-    <h2 id="backup-title">Backup passkey</h2>
+    <h2 id="backup-title">{emailHere ? "Passkeys" : "Backup passkey"}</h2>
     <div class="backup" class:callout={fullPasskeys <= 1}>
-      {#if fullPasskeys <= 1}
+      {#if emailHere}
+        <p class="callout-title">{fullPasskeys === 0 ? "Add a passkey" : "Add another passkey"}</p>
+        <p class="body">
+          Sign in with your fingerprint, face or screen lock instead of an email code. The passkey is saved in your
+          password manager.
+        </p>
+        <p class="body">{EMAIL_ADD_SENTENCE}</p>
+      {:else if fullPasskeys <= 1}
         <p class="callout-title">Add a backup passkey</p>
         <p class="body">
           Save a second passkey in another password manager - like Google Password Manager or 1Password - so losing
@@ -399,12 +453,14 @@
           class={fullPasskeys <= 1 ? "btn btn--primary" : "btn btn--ghost"}
           onclick={() => { adding = "explain"; addError = null; }}
           disabled={busy}
-        >{fullPasskeys <= 1 ? "Add a backup passkey" : "Add another passkey"}</button>
-        <p class="hint">Switching password manager? Add the new one, then remove the old one.</p>
+        >{emailHere ? (fullPasskeys === 0 ? "Add a passkey" : "Add another passkey") : fullPasskeys <= 1 ? "Add a backup passkey" : "Add another passkey"}</button>
+        {#if boxKey}<p class="hint">Switching password manager? Add the new one, then remove the old one.</p>{/if}
       {/if}
     </div>
   </section>
 
+  <!-- Linking another device hands it the account's keys: a sign-in with a box key only. -->
+  {#if boxKey}
   <section class="block" aria-labelledby="devices-title">
     <h2 id="devices-title">Add a device</h2>
     <p class="body">
@@ -424,6 +480,7 @@
       <p class="warn">Only add your own devices - never someone else's, staff included. Each one has full control of your account.</p>
     {/if}
   </section>
+  {/if}
 {/if}
 </div>
 
