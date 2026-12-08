@@ -3,6 +3,7 @@
   import StripeConnect from "../../creator/dashboard/StripeConnect.svelte";
   import { navigate } from "../../router/router.svelte.js";
   import { canOrganise } from "../../auth/organiser-account.js";
+  import { ADDRESS_CHAIN, addressTitle } from "../../auth/address-chain.js";
 </script>
 
 <div class="wallet-tab">
@@ -21,8 +22,9 @@
     {#if auth.parent}
       <div class="identity-row">
         <span class="identity-label">Address</span>
-        <span class="identity-value identity-mono" title={auth.parent}>
-          {auth.parent.slice(0, 6)}…{auth.parent.slice(-4)}
+        <span class="identity-value" title={addressTitle(auth.parent)}>
+          <span class="identity-mono">{auth.parent.slice(0, 6)}…{auth.parent.slice(-4)}</span>
+          <span class="identity-chain">{ADDRESS_CHAIN}</span>
         </span>
       </div>
     {/if}
@@ -102,6 +104,12 @@
   .identity-mono {
     font-family: "SF Mono", "Fira Code", monospace;
     font-size: 0.75rem;
+  }
+
+  .identity-chain {
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: var(--text-muted);
   }
 
   .stripe-section {

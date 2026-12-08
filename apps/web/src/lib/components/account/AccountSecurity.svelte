@@ -4,6 +4,7 @@
   import { accountPath, navigate, replaceRoute, router } from "../../router/router.svelte.js";
   import { authPost } from "../../api/client.js";
   import { authKindLabel, authKindColor } from "../../auth/kind-label.js";
+  import { ADDRESS_CHAIN, addressTitle } from "../../auth/address-chain.js";
   import { canProtectAccount } from "../../auth/backup-prompt.js";
   import YourPasskeys from "../passkeys/YourPasskeys.svelte";
 
@@ -87,8 +88,9 @@
         </div>
         <div class="row">
           <span class="label">Address</span>
-          <button class="copy" onclick={copyAddress} title={address}>
+          <button class="copy" onclick={copyAddress} title={addressTitle(address)}>
             <span class="mono">{shortAddr}</span>
+            <span class="chain">{ADDRESS_CHAIN}</span>
             <span class="copy-label" class:done={addressCopied}>{addressCopied ? "Copied" : "Copy"}</span>
           </button>
         </div>
@@ -230,7 +232,8 @@
     font-family: var(--font-mono);
     font-size: 0.8125rem;
   }
-  .copy-label {
+  .copy-label,
+  .chain {
     color: var(--text-muted);
     font-size: 0.75rem;
   }

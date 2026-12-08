@@ -15,6 +15,7 @@
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { authGet } from "../../api/client.js";
   import { authKindLabel, authKindColor } from "../../auth/kind-label.js";
+  import { ADDRESS_CHAIN, addressTitle } from "../../auth/address-chain.js";
   import { rememberLabel } from "../../profile/label-cache.js";
   import { rememberOwner } from "../../sub-ens/verify-name.js";
   import { createNameCheck } from "../../sub-ens/name-check.svelte.js";
@@ -628,8 +629,9 @@
           </span>
         {/if}
 
-        <button class="addr-btn" onclick={copyAddress} title={viewAddress}>
+        <button class="addr-btn" onclick={copyAddress} title={addressTitle(viewAddress)}>
           <span class="addr-text">{shortAddr}</span>
+          <span class="addr-chain">{ADDRESS_CHAIN}</span>
           {#if addressCopied}
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
           {:else}
@@ -1256,6 +1258,8 @@
   .addr-btn:hover { color: var(--accent); }
 
   .addr-text { letter-spacing: 0.02em; }
+
+  .addr-chain { font-family: var(--font-body); }
 
   .header-bio {
     margin: 0 0 0.5rem;
