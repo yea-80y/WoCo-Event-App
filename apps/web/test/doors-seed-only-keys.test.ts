@@ -159,7 +159,11 @@ test("every caller that asks for sealing keys is hosting or a saved receipt (a n
     "lib/ledger2/organiser-changes-live.ts": 1,
     "lib/creator/dashboard/CheckinPanel.svelte": 1,
     "lib/api/events.ts": 1,
+    // its own `getAccountSecrets(prompt, toSeal)` passes `{ toSeal }` on, before and after its unlock
+    "lib/creator/audience/AudienceScreen.svelte": 2,
   };
+  // Any call naming toSeal, however written (`toSeal: true`, `{ toSeal }`, `toSeal: x`) - Fable delta note (a).
+  const SEALS = /getAccountSecrets\(\{[^}]*\btoSeal\b[^}]*\}\)/g;
   const SRC = new URL("../src/", import.meta.url).pathname;
   const found: Record<string, number> = {};
   const walk = (dir: string) => {
@@ -167,15 +171,15 @@ test("every caller that asks for sealing keys is hosting or a saved receipt (a n
       const p = join(dir, e.name);
       if (e.isDirectory()) walk(p);
       else if (/\.(ts|svelte)$/.test(e.name) && !p.endsWith("auth-store.svelte.ts")) {
-        const n = readFileSync(p, "utf8").match(/toSeal: true/g)?.length ?? 0;
+        const n = readFileSync(p, "utf8").match(SEALS)?.length ?? 0;
         if (n) found[p.slice(SRC.length)] = n;
       }
     }
   };
   walk(SRC);
   assert.deepEqual(found, SEALERS);
-  // The audience screen seals through its own `getAccountSecrets(prompt, toSeal)` - the same gate.
-  assert.match(readFileSync(new URL("../src/lib/creator/audience/AudienceScreen.svelte", import.meta.url), "utf8"), /await auth\.getAccountSecrets\(\{ toSeal \}\);/);
+  // The pattern itself sees both spellings.
+  assert.equal("auth.getAccountSecrets({ toSeal }); auth.getAccountSecrets({ toSeal: true, silent: true })".match(SEALS)?.length, 2);
 });
 
 test("an unread doors answer is said as unread, never as not ready", () => {
