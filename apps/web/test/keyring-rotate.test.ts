@@ -698,21 +698,27 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
 
 // ── Gap 1 (Fable 12-08 consult): under Safe the hold outlives a run while its flip may have landed, not adopted here ──
 
-/** A carrier like `carried-hold.ts`: `incoming` is what an earlier run carried; `kept` what this one carries on. */
+/**
+ * A carrier like `carried-hold.ts`: `incoming` is what an earlier run carried (stamped `INCOMING_AT`); `kept` what
+ * this one carries on, `keptAt` the stamp it passed (undefined = now).
+ */
+const INCOMING_AT = 1_000;
 function carrier(incoming: (() => void) | null = null) {
   const kept: (() => void)[] = [];
+  const keptAt: (number | undefined)[] = [];
   let takes = 0;
   return {
     kept,
+    keptAt,
     get takes() { return takes; },
     steps: {
       take: () => {
         takes++;
         const r = incoming;
         incoming = null;
-        return r;
+        return r ? { release: r, at: INCOMING_AT } : null;
       },
-      keep: (r: () => void) => void kept.push(r),
+      keep: (r: () => void, at?: number) => void (kept.push(r), keptAt.push(at)),
     },
   };
 }
@@ -786,6 +792,7 @@ test("gap 1 F1: with a hold carried in, no new removal starts - another passkey,
   assert.equal(b.h.pending, before, "the pending removal is untouched");
   assert.equal(released, 0);
   assert.equal(other.kept.length, 1, "carried on");
+  assert.deepEqual(other.keptAt, [INCOMING_AT], "with its old stamp: a refused press sent nothing, so the clock runs on");
   assert.ok(!b.h.calls.some((x) => x === "hold" || x.startsWith("copy") || x.startsWith("flip")), JSON.stringify(b.h.calls));
 
   // No removal here at all (moved past, or cleared), and a press: refused the same way.
@@ -794,6 +801,7 @@ test("gap 1 F1: with a hold carried in, no new removal starts - another passkey,
   await assert.rejects(rotateOnRemoval(c.h.steps, [R.address]), (e: Error) => e.message === STILL_CONFIRMING_MESSAGE);
   assert.equal(c.h.pending, null, "no new pending made");
   assert.equal(none.kept.length, 1);
+  assert.deepEqual(none.keptAt, [INCOMING_AT]);
   assert.equal(released, 0);
 
   // Nothing carried: the same press starts as ever.
@@ -844,6 +852,13 @@ test("gap 1: a resume into the wait with nothing carried takes the hold BEFORE w
   await assert.rejects(rotateOnRemoval(d.h.steps, [], { resume: true }), FlipUnconfirmedError);
   assert.deepEqual(holdCalls(d.h.calls), ["hold"]);
   assert.equal(slow.kept.length, 1);
+  // Carried in, and no safe head again: carried on with its old stamp - this run sent nothing.
+  const back = carrier(() => {});
+  const e = safeHarness(["unconfirmed"], 0, { carriedHold: back.steps });
+  e.h.setPending(a.h.pending);
+  e.h.setAnchor(NEXT_RING);
+  await assert.rejects(rotateOnRemoval(e.h.steps, [], { resume: true }), FlipUnconfirmedError);
+  assert.deepEqual(back.keptAt, [INCOMING_AT]);
 
   // A catch-up at this device's unlock already took the flip's generation: nothing is held under those keys.
   const c = safeHarness(["held"], 0, { carriedHold: carrier().steps, chain: { ringRef: NEXT_RING, gen: 1, secrets: [S1] } });
@@ -864,6 +879,7 @@ test("gap 1: a carried hold stays carried when a later attempt stops before its 
   await assert.rejects(rotateOnRemoval(b.h.steps, [], { resume: true }), /cancelled/);
   assert.equal(released, 0);
   assert.equal(again.kept.length, 1, "carried on");
+  assert.deepEqual(again.keptAt, [undefined], "restamped: this run reached its own flip");
   assert.ok(!b.h.calls.includes("hold"), "the carried hold, not a second one");
   // Nothing to do at all (no removal here): what came in goes on, for the quiet resume to settle.
   const none = carrier(() => void released++);
@@ -871,6 +887,7 @@ test("gap 1: a carried hold stays carried when a later attempt stops before its 
   assert.equal((await rotateOnRemoval(c.steps, [], { resume: true })).ran, false);
   assert.equal(released, 0);
   assert.equal(none.kept.length, 1);
+  assert.deepEqual(none.keptAt, [INCOMING_AT], "its stamp kept: nothing was sent");
 });
 
 test("gap 1: the account changed here between the safe head and the adopt - the hold is carried, never released under the old keys", async () => {

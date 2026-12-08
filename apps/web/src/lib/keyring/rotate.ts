@@ -203,10 +203,11 @@ export interface RotationSteps {
   holdWrites(): () => void;
   /**
    * Under Safe: the hold kept past a run while its flip may have landed and this device has not taken the new keys
-   * (`carried-hold.ts`). `take` hands an earlier run's to this one (null for none); `keep` carries this run's on.
-   * Absent on the Kernel: the hold ends with the run, as before (Fable 12-08 gap 1 consult).
+   * (`carried-hold.ts`). `take` hands an earlier run's to this one, with when it was carried (null for none); `keep`
+   * carries this run's on, stamped `at` (now when absent). Absent on the Kernel: the hold ends with the run, as before
+   * (Fable 12-08 gap 1 consult).
    */
-  carriedHold?: { take(): (() => void) | null; keep(release: () => void): void };
+  carriedHold?: { take(): { release: () => void; at: number } | null; keep(release: () => void, at?: number): void };
   /** Under Safe: whether an error the flip threw leaves its op able to land still (sent, outcome not learned). */
   flipMayHaveLanded?(e: unknown): boolean;
   /**
@@ -723,8 +724,9 @@ export async function rotateOnRemoval(
   // edit saved there after its feed was copied would be lost at the flip (Fable 12-07 removal design). Under Safe the
   // hold outlives this run while its flip may have landed and this device has not taken the new keys (`carry`, Fable
   // 12-08 gap 1 consult): one an earlier run carried comes in here, and goes on unless this run settles it.
-  let releaseHold: (() => void) | null = s.carriedHold?.take() ?? null;
-  const carriedIn = releaseHold !== null;
+  const taken = s.carriedHold?.take() ?? null;
+  let releaseHold: (() => void) | null = taken?.release ?? null;
+  const carriedIn = taken !== null;
   let carry = carriedIn;
   let releaseBind: (() => void) | null = null;
   const holdNow = () => void (releaseHold ??= s.holdWrites());
@@ -881,7 +883,9 @@ export async function rotateOnRemoval(
     // A flip reorged out stays carried too: its op can be included again while still valid. The quiet resume's fresh
     // "no", past the op's life on chain, releases it (Fable 12-08 sign-off F3).
     const release = releaseHold as (() => void) | null;
-    if (release && carry && s.carriedHold) s.carriedHold.keep(release);
+    // Its stamp starts the quiet resume's 4 minutes, which must run from the last send: a run that sent no flip (a
+    // refused press, a wait) keeps the earlier one, so pressing again never pushes the release out (Fable delta check).
+    if (release && carry && s.carriedHold) s.carriedHold.keep(release, sentFlip ? undefined : taken?.at);
     else release?.();
     releaseBind?.();
   }

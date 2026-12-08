@@ -20,9 +20,10 @@ test("the carrier: one per account, case aside; a second carried releases the fi
   assert.deepEqual(out, ["first"], "never two for one account");
   assert.equal(carriedHoldAt(A), 200);
   const r = takeCarriedHold(A);
+  assert.equal(r?.at, 200, "handed over with when it was carried");
   assert.equal(carriedHoldAt(A), null, "taken: a run holds it now");
   assert.equal(takeCarriedHold(A), null);
-  r!();
+  r!.release();
   assert.deepEqual(out, ["first", "second"]);
   const third = () => void out.push("third");
   keepCarriedHold(A, third, 300);

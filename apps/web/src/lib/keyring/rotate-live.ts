@@ -360,7 +360,7 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
 
     holdWrites: () => io.holdWrites(leavingNow().signer.address),
     // Safe only: the Kernel's flip has no proof of a never-landed op, so its hold ends with the run, as before.
-    carriedHold: safe ? { take: () => takeCarriedHold(parent), keep: (release) => keepCarriedHold(parent, release) } : undefined,
+    carriedHold: safe ? { take: () => takeCarriedHold(parent), keep: (release, at) => keepCarriedHold(parent, release, at) } : undefined,
     flipMayHaveLanded: safe && h.flipMayHaveLanded ? (e) => h.flipMayHaveLanded!(e) : undefined,
     bindWrites: (signer) => io.bindWrites(signer, () => h.alive()),
     alive: () => h.alive(),

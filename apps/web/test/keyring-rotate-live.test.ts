@@ -362,11 +362,15 @@ test("gap 1: under Safe the hold is carried per account (carried-hold.ts) and th
   assert.equal(f.steps.flipMayHaveLanded!("refused"), false);
   dropCarriedHold(PARENT);
   let released = 0;
+  const before = Date.now();
   f.steps.carriedHold!.keep(() => void released++);
-  assert.notEqual(carriedHoldAt(PARENT.toUpperCase().replace("0X", "0x")), null, "kept under this account");
+  assert.ok(carriedHoldAt(PARENT.toUpperCase().replace("0X", "0x"))! >= before, "kept under this account, stamped now");
   const r = f.steps.carriedHold!.take();
   assert.equal(carriedHoldAt(PARENT), null);
-  r!();
+  // Kept again with the stamp it was taken with: the stamp passes through.
+  f.steps.carriedHold!.keep(r!.release, 1_234);
+  assert.equal(carriedHoldAt(PARENT), 1_234);
+  f.steps.carriedHold!.take()!.release();
   assert.equal(released, 1);
 });
 

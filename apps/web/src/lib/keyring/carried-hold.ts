@@ -7,21 +7,24 @@
 
 const carried = new Map<string, { release: () => void; at: number }>();
 
-/** Carry `release` for `parent`; one carried before it is released (one per account). */
-export function keepCarriedHold(parent: string, release: () => void, now = Date.now()): void {
+/**
+ * Carry `release` for `parent`, stamped `at` - the quiet resume's "not landed" waits from it, so a run that sent no
+ * flip passes the stamp it took back rather than now. One carried before it is released (one per account).
+ */
+export function keepCarriedHold(parent: string, release: () => void, at = Date.now()): void {
   const k = parent.toLowerCase();
   const was = carried.get(k);
-  carried.set(k, { release, at: now });
+  carried.set(k, { release, at });
   if (was && was.release !== release) was.release();
 }
 
-/** Hand the hold carried for `parent` to the caller, which now releases or carries it; null for none. */
-export function takeCarriedHold(parent: string): (() => void) | null {
+/** Hand the hold carried for `parent`, and its stamp, to the caller, which now releases or carries it; null for none. */
+export function takeCarriedHold(parent: string): { release: () => void; at: number } | null {
   const k = parent.toLowerCase();
   const c = carried.get(k);
   if (!c) return null;
   carried.delete(k);
-  return c.release;
+  return c;
 }
 
 /** When the hold for `parent` was carried; null for none (released, or taken by a run). */
@@ -31,5 +34,5 @@ export function carriedHoldAt(parent: string): number | null {
 
 /** Release the hold carried for `parent`, if any. */
 export function dropCarriedHold(parent: string): void {
-  takeCarriedHold(parent)?.();
+  takeCarriedHold(parent)?.release();
 }
