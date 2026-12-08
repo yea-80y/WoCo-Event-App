@@ -12,11 +12,13 @@ import { canOrganise } from "../src/lib/auth/organiser-account.js";
 import { nameLockFrom } from "../src/lib/attendee/gate/name-lock.js";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
-const ORGANISER = 'const organiser = $derived(!auth.isConnected || canOrganise(auth.kind));';
+const ORGANISER = 'const organiser = $derived(!auth.isConnected || canOrganise(auth.doors));';
 
-test("only a passkey account organises", () => {
-  assert.equal(canOrganise("passkey"), true);
-  for (const kind of ["web3auth", "web3", "coinbase", null]) assert.equal(canOrganise(kind), false);
+test("only an account every way into which holds its keys organises; a check under way is never a refusal", () => {
+  // `auth.doors` (5b4b-3): what the account holds, never how this person signed in.
+  assert.equal(canOrganise("yes"), true);
+  assert.equal(canOrganise("checking"), true);
+  assert.equal(canOrganise("no"), false);
 });
 
 test("both Stripe components refuse any other account, in the markup and on the button", () => {
@@ -36,7 +38,7 @@ test("both Stripe components refuse any other account, in the markup and on the 
 
 test("Profile's Wallet tab offers card payments to organisers only", () => {
   const tab = read("../src/lib/components/profile/WalletTab.svelte");
-  const branch = tab.slice(tab.indexOf("{#if auth.isConnected && !canOrganise(auth.kind)}"), tab.indexOf("{:else if auth.isConnected}"));
+  const branch = tab.slice(tab.indexOf("{#if auth.isConnected && !canOrganise(auth.doors)}"), tab.indexOf("{:else if auth.isConnected}"));
   assert.ok(branch.length > 0);
   assert.doesNotMatch(branch, /Card Payments|payouts/);
 });
@@ -46,16 +48,14 @@ test("the name picker shows its Stripe panel to organisers only, from the server
   // never a Stripe read of the picker's own. The rule itself keeps the panel, and its
   // "Set up Stripe" button, from every account that cannot organise - even one the
   // server calls locked, since the claim's refusal opens the unlock flow instead.
-  for (const kind of ["web3auth", "web3", "coinbase", null]) {
-    const lock = nameLockFrom({ connected: true, organiserKind: canOrganise(kind), gate: { gated: false }, gateLoading: false });
-    assert.equal(lock, "open", `${kind}: never the Stripe panel`);
-  }
+  const lock = nameLockFrom({ connected: true, organiserKind: canOrganise("no"), gate: { gated: false }, gateLoading: false });
+  assert.equal(lock, "open", "an account that cannot organise never sees the Stripe panel");
   assert.equal(
-    nameLockFrom({ connected: true, organiserKind: canOrganise("passkey"), gate: { gated: false }, gateLoading: false }),
+    nameLockFrom({ connected: true, organiserKind: canOrganise("yes"), gate: { gated: false }, gateLoading: false }),
     "locked",
   );
   const picker = read("../src/lib/creator/builder/SubENSPicker.svelte");
-  assert.ok(picker.includes("organiserKind: canOrganise(auth.kind),"), "the picker feeds the rule the same check");
+  assert.ok(picker.includes("organiserKind: canOrganise(auth.doors),"), "the picker feeds the rule the same check");
   assert.ok(picker.includes('{#if lock !== "open"}'), "the panel branches on the rule's answer alone");
   assert.doesNotMatch(picker, /getStripeAccountStatus|stripeStatus/, "no Stripe read of its own");
   assert.doesNotMatch(picker, /Connect wallet/);

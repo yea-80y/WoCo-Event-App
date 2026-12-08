@@ -125,6 +125,8 @@ import {
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
+import { DOORS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
+import { nextDoorsAnswer, reusableDoorsAnswer, type DoorsAnswer } from "./doors-answer.js";
 import { WRITES_HELD_MESSAGE, writesHeld } from "../swarm/write-hold.js";
 import { RECORD_NOT_YET_REMOVED_MESSAGE } from "../keyring/removal-steps.js";
 import { ACCOUNT_STACK } from "@woco/shared/account/stack";
@@ -202,6 +204,11 @@ let _anchorMemo: { account: string; ref: string | null; at: number } | null = nu
 // account's keys, the keys moved on from another passkey, or (Safe) the ledger's account key
 // is not this device's. Null = nothing to say.
 let _keyRingNotice = $state<null | KeyRingNotice>(null);
+// Is every way into this account a door that holds its keys (5b4b-3, Fable 12-08 Q3)? Safe only: the answer for
+// the sign-in it was read for (`account:key`), and when. Hosting and saved receipts open only on "yes".
+let _doors = $state<DoorsAnswer | null>(null);
+// An email login's key verdict under Safe (it holds generation 0 only), per account and ring read.
+let _seedOnlyVerdict: { account: string; verdict: KeysVerdict; at: number } | null = null;
 // A removal this device began and did not finish before its flip (#186): it waits for
 // the person to press "Finish removing". One past the flip finishes by itself - and one
 // whose flip no safe head showed in time (5b4b-1b) is `confirming`, finished at the next open.
@@ -560,6 +567,8 @@ function _commitSigner(): void {
   void storeFeedSignerCache(u.seedAddress, u.parent, { ...signer, manifestKey }, current, u.chain?.ringRef ?? null).catch((e) =>
     console.warn("[auth] could not keep the feed signer (non-fatal):", e),
   );
+  // The ring this unlock just checked (or took) may have moved: the doors' answer is read again (Safe).
+  void _confirmDoors({ fresh: true }).catch(() => {});
   // The account's keys are confirmed current here: its receipts can be collected.
   _collectReceiptsSoon();
 }
@@ -599,6 +608,7 @@ async function _orderSealKeyIfPresent(): Promise<Uint8Array | null> {
     secretOf: (u) => ({ secretHex: currentSecretOf(u.seed, u.chain), ringRef: u.chain?.ringRef ?? null }),
     readRecord: (seedAddress, parent) => readPublicOrderKey(seedAddress, parent),
     readAnchor: (parent) => _readAnchor(parent, { fresh: true }),
+    doorsSealed: () => _confirmDoors({ fresh: true }),
   });
 }
 
@@ -667,7 +677,14 @@ async function _readAnchor(account: string, opts: { fresh?: boolean } = {}): Pro
  * removing a passkey must stop.
  */
 async function _requireCurrentKeys(opts: { prompt?: boolean } = {}): Promise<void> {
-  if (_kind !== "passkey") return;
+  if (!_holdsBoxSeed()) {
+    // No box key (email): generation 0 is all it can hold - under Safe, only while it is still current.
+    // The 30 s memo: every email like, follow, save and sign-in comes here (Fable PR 1 sign-off change 4); a write
+    // in the background reads fresh (`_keyRingStillCurrent`).
+    const v = await _seedOnlyKeys();
+    if (v !== "ok") throw new ShownError((await _keys()).keysVerdictMessage(v));
+    return;
+  }
   if (_chainLoad) await _chainLoad;
   if (_keysVerdict === "behind" && opts.prompt) await (await _keys()).catchUp(_keysHost());
   // Shown as written: each sentence tells the person what to do, which a generic fallback would hide.
@@ -676,7 +693,7 @@ async function _requireCurrentKeys(opts: { prompt?: boolean } = {}): Promise<voi
 
 /** As `_requireCurrentKeys`, for silent paths: true only when the current generation is confirmed. */
 async function _currentKeysConfirmed(): Promise<boolean> {
-  if (_kind !== "passkey") return true;
+  if (!_holdsBoxSeed()) return (await _seedOnlyKeys()) === "ok";
   if (_chainLoad) await _chainLoad.catch(() => {});
   return _keysVerdict === "ok";
 }
@@ -694,6 +711,8 @@ function _currentSecretFor(seed: string): string {
  * sync) - never the catch-up prompt; an unconfirmed generation throws instead.
  */
 async function _accountSecretsIfPresent(opts: { toSeal?: boolean; silent?: boolean } = {}): Promise<{ current: string; all: string[]; gen: number } | null> {
+  // Every sealing caller is hosting or a saved receipt: under Safe, only when every way in holds the keys (5b4b-3).
+  if (opts.toSeal) await _requireDoors();
   const seed = await _seedIfPresent();
   if (!seed) return null;
   if (opts.toSeal) await _requireCurrentKeys({ prompt: !opts.silent });
@@ -709,7 +728,7 @@ async function _accountSecretsIfPresent(opts: { toSeal?: boolean; silent?: boole
  * no write - the in-memory verdict alone could be stale.
  */
 async function _keyRingStillCurrent(): Promise<boolean> {
-  if (_kind !== "passkey") return true;
+  if (!_holdsBoxSeed()) return (await _seedOnlyKeys({ fresh: true })) === "ok";
   const u = _unlocked;
   if (!u) return false;
   const ref = await (await _keys()).readAnchor(_keysHost(), u.parent, { fresh: true });
@@ -3963,6 +3982,115 @@ function _safeWho(): { account: string; key: string } | null {
   return key ? { account: _parent.toLowerCase(), key: key.toLowerCase() } : null;
 }
 
+// ── Doors (5b4b-3, Fable design consult 12-08 Q3) ──────────────────────────────────────────────────────────
+
+/**
+ * This sign-in is a door with a box key - a passkey, whose PRF output gives one - so the key ring can seal the
+ * account's secret to it. What a login HOLDS, asked where it matters (its own seed with no ring; which key verdict
+ * applies); never a gate on its own (owner rule (a), 12-07).
+ */
+function _holdsBoxSeed(): boolean {
+  return _kind === "passkey";
+}
+
+let _doorsRun: { who: string; at: number; run: Promise<boolean | "error"> } | null = null;
+const _ringEntriesMemo = new Map<string, Promise<{ parent: string; coOwners: string[] }>>();
+
+/** The account and co-owners a ring names, by its reference: content-addressed, so kept for the tab. */
+function _ringEntries(ref: string): Promise<{ parent: string; coOwners: string[] }> {
+  let p = _ringEntriesMemo.get(ref);
+  if (!p) {
+    if (_ringEntriesMemo.size >= 16) _ringEntriesMemo.clear();
+    p = import("../keyring/ring-read.js")
+      .then((m) => m.fetchKeyRing(ref))
+      .then((r) => ({ parent: r.parent, coOwners: r.entries.map((e) => e.statement.coOwner) }));
+    _ringEntriesMemo.set(ref, p);
+    p.catch(() => _ringEntriesMemo.delete(ref));
+  }
+  return p;
+}
+
+/**
+ * Hosting and saved receipts seal to keys from the account's current secret, so they open only when every way into
+ * the account holds that secret (`doorsSealed`): "yes", "no", or "checking" while the answer for this sign-in is not
+ * in. "checking" is never a refusal on screen; an action waits for `_confirmDoors`. The Kernel answers by the login
+ * until 5e, as it always has: there every co-owner is a passkey.
+ */
+function _doorsState(): "yes" | "no" | "checking" {
+  if (ACCOUNT_STACK !== "safe") return _holdsBoxSeed() ? "yes" : "no";
+  const who = _safeWho();
+  if (!who) return "no";
+  const held = _doors;
+  return held?.who === `${who.account}:${who.key}` ? (held.sealed ? "yes" : "no") : "checking";
+}
+
+/**
+ * The answer for this sign-in, read again when older than 30 s (or `fresh`, before anything is sealed). An unread
+ * answer is false and leaves the shown state as it was.
+ */
+async function _confirmDoors(opts: { fresh?: boolean } = {}): Promise<boolean> {
+  if (ACCOUNT_STACK !== "safe") return _holdsBoxSeed();
+  const who = _safeWho();
+  if (!who) return false;
+  const id = `${who.account}:${who.key}`;
+  if (!opts.fresh) {
+    const kept = reusableDoorsAnswer(_doors, id, Date.now());
+    if (kept !== null) return kept;
+  }
+  // `fresh` never joins a read already going: it may have started before the change the caller is checking for.
+  let current = !opts.fresh && _doorsRun?.who === id ? _doorsRun : null;
+  if (!current) {
+    const box = _holdsBoxSeed();
+    const at = Date.now();
+    const started: Promise<boolean | "error"> = (async () =>
+      (await _safe()).readSafeDoorsSealed(await _safeReader(), who.account, who.key, box, _ringEntries))();
+    current = { who: id, at, run: started };
+    _doorsRun = current;
+    void started.finally(() => {
+      if (_doorsRun?.run === started) _doorsRun = null;
+    });
+  }
+  const sealed = await current.run;
+  if (sealed === "error") return false;
+  const now = _safeWho();
+  _doors = nextDoorsAnswer(_doors, now ? `${now.account}:${now.key}` : null, { who: id, sealed, at: current.at });
+  return sealed;
+}
+
+/**
+ * Every seal under Safe waits for the doors (Fable PR 1 sign-off change 1): every `toSeal` caller is hosting or a
+ * saved receipt, and the organiser confirm asks it too. "No" says what is missing; an unread answer says so, never
+ * "not ready". The Kernel keeps its gates by login until 5e.
+ */
+async function _requireDoors(): Promise<void> {
+  if (ACCOUNT_STACK !== "safe") return;
+  if (await _confirmDoors()) return;
+  throw new ShownError(_doorsState() === "no" ? organiserRefusal(_holdsBoxSeed()) : DOORS_UNREAD_MESSAGE);
+}
+
+/**
+ * The key verdict of a sign-in with no box key (email): the Kernel's "ok" until 5e; under Safe it holds generation 0
+ * only (`verifySeedOnlyKeys`), read again after 30 s, or at once with `fresh`.
+ */
+async function _seedOnlyKeys(opts: { fresh?: boolean } = {}): Promise<KeysVerdict> {
+  if (ACCOUNT_STACK !== "safe") return "ok";
+  const parent = _parent?.toLowerCase();
+  const seedAddress = _getSeedAddress()?.toLowerCase();
+  if (!parent || !seedAddress) return "unknown";
+  // Per account AND seed: two email doors on one account hold different seeds.
+  const id = `${parent}:${seedAddress}`;
+  const memo = _seedOnlyVerdict;
+  if (!opts.fresh && memo?.account === id && Date.now() - memo.at < 30_000) return memo.verdict;
+  const seed = await _seedIfPresent();
+  if (!seed) return "unknown";
+  const verdict = await (await _keys()).verifySeedOnlyKeys(_keysHost(), parent, seed, { fresh: opts.fresh });
+  // An unread answer is asked again next time, never kept.
+  if (verdict !== "unknown" && `${_parent?.toLowerCase()}:${_getSeedAddress()?.toLowerCase()}` === id) {
+    _seedOnlyVerdict = { account: id, verdict, at: Date.now() };
+  }
+  return verdict;
+}
+
 let _safeChecks: Promise<SafeBackgroundCheck> | null = null;
 
 /**
@@ -3973,6 +4101,8 @@ function _safeCheckSoon(opts: { force?: boolean } = {}): void {
   if (ACCOUNT_STACK !== "safe") return;
   const who = _safeWho();
   if (!who) return;
+  // Every committed sign-in and every refused session: the doors' answer is read with the standing.
+  void _confirmDoors({ fresh: opts.force }).catch(() => {});
   void (async () => {
     _safeChecks ??= (async () => {
       const m = await _safe();
@@ -4871,9 +5001,13 @@ async function ensureContentSigner(): Promise<boolean> {
  * cannot sign as the holder and gets the plain confirm.
  */
 async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {
-  if (_kind !== "passkey") return;
-  // A passkey removal is copying this account's feeds here: anything published now would be lost at its flip.
+  // A passkey removal is copying this account's feeds here: anything published now would be lost at its flip. Said
+  // first: mid-removal the doors may read "no" for a moment, and this is the true reason.
   if (writesHeld()) throw new ShownError(WRITES_HELD_MESSAGE);
+  // Every organiser action seals to the account's current keys: under Safe only when every way into the account
+  // holds them (5b4b-3), read before anything is asked. The Kernel's workspace gate (a passkey login) stays until 5e.
+  await _requireDoors();
+  if (_kind !== "passkey") return;
   _expireUnlockIfDue();
   if (opts.holderKey && !_deviceRole) {
     if (holderKeyReady({ ownerKeyInMemory: !!_passkeyPrivateKey, seedUnlocked: !!_unlockedSeed(), expiresAt: _unlocked?.expiresAt ?? null })) return;
@@ -6431,6 +6565,13 @@ export const auth = {
   /** False only for an ADDED passkey (#746): a device of the account, which cannot
    *  do what only its owner can (names, backups, adding or removing passkeys). */
   get isAccountOwner() { return !(_kind === "passkey" && _deviceRole); },
+  /**
+   * Is every way into this account a door that holds its keys (5b4b-3)? "yes" / "no" / "checking". Hosting and
+   * saved receipts follow it; "checking" is never shown as a refusal, and an action waits for `confirmDoors`.
+   */
+  get doors() { return _doorsState(); },
+  /** The same answer, read for this sign-in (again after 30 s, or `fresh`): false when unread. */
+  confirmDoors: (opts?: { fresh?: boolean }) => _confirmDoors(opts),
   onDeviceRemoved,
   onSessionRevoked,
   onSessionRejected,

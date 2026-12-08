@@ -219,6 +219,6 @@ test("Account & security on the organiser side stays there: /creator/account, th
   const creator = read("../src/CreatorApp.svelte");
   assert.match(creator, /\{:else if router\.route === "account"\}\s*<LazyRoute loader=\{\(\) => import\("\.\/lib\/components\/account\/AccountSecurity\.svelte"\)\} \/>/);
   // An email account reaches its own settings from the organiser side too: never behind the passkey gate.
-  assert.match(creator, /!canOrganise\(auth\.kind\) && router\.route !== "profile" && router\.route !== "account"\}/);
+  assert.match(creator, /!canOrganise\(auth\.doors\) && router\.route !== "profile" && router\.route !== "account"\}/);
   assert.doesNotMatch(PAGE, /replaceRoute\("\/account"\)/, "the flag's replace keeps the surface");
 });

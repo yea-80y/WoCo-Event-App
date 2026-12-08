@@ -47,7 +47,9 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-2 PR 3a: +6 - the add's flow, the link's sign-in, the approval's undelivered cleanup, the link's unfinished
   // mark, the retries after a passkey unlock, and "Try again".
   // 5b4b-2 PR 3b: +1 - the add on this device by stack (its cap check, envelope and record step).
-  "lib/auth/auth-store.svelte.ts": 30,
+  // 5b4b-3 PR 1: +4 - the doors' answer shown and confirmed, the seed-only key check, and the organiser confirm's
+  // doors gate (the Kernel keeps its login-kind answer until 5e).
+  "lib/auth/auth-store.svelte.ts": 34,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,

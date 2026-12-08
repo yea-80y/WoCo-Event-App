@@ -18,6 +18,7 @@
   import type { ShowResult } from "../../holding/keep-flow.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
+  import { DOORS_UNREAD_MESSAGE } from "../../auth/organiser-account.js";
   import { navigate } from "../../router/router.svelte.js";
 
   let { receipt, fromLink = false, onchange }: { receipt: DeviceReceipt; fromLink?: boolean; onchange?: () => void } = $props();
@@ -33,8 +34,9 @@
   const tickets = $derived(kept.box ? kept.box.receipts.map((e) => e.edition).sort((a, b) => a - b) : []);
   const savedHere = $derived(!!kept.savedTo && kept.savedTo === auth.parent?.toLowerCase());
   const eventId = $derived(kept.box?.receipts[0]?.wocoEventId ?? null);
-  // An email/Google account's keys come from a signature: receipts are never saved under them (holding/order-seal-key.ts).
-  const passkeyOnly = $derived(auth.isConnected && auth.kind !== "passkey");
+  // An email door's keys come from a signature: receipts are saved only in an account every way into which holds its
+  // keys (`auth.doors`, 5b4b-3). "checking" is not a refusal: Save waits for the answer.
+  const passkeyOnly = $derived(auth.isConnected && auth.doors === "no");
 
   function short(addr: string): string {
     return `${addr.slice(0, 6)}…${addr.slice(-4)}`;
@@ -47,8 +49,12 @@
   const NOT_READY = "Your account isn't ready on this device yet - try again.";
   const SAVE_REFUSED = "This receipt didn't check out, so it can't be saved. Open the link in your ticket email again.";
   // Never "on this device": every device copy goes at sign-out (device-store.ts).
-  const PASSKEY_ONLY =
+  const PASSKEY_ONLY_WORDS =
     "Your receipt is in your ticket email - keep that email. WoCo accounts with a passkey can also keep receipts in the account.";
+  // A passkey sign-in on an account where another way in does not hold its keys yet (5b4b-3): nothing to create.
+  const DOORS_NOT_READY =
+    "Your receipt is in your ticket email - keep that email. Your account can keep it too once every way into it holds its keys: open WoCo once with each of your passkeys.";
+  const PASSKEY_ONLY = $derived(auth.kind === "passkey" ? DOORS_NOT_READY : PASSKEY_ONLY_WORDS);
 
   /** LOCAL ONLY: a box this device keeps, checked again - never a fetch. */
   async function recheck() {
@@ -152,8 +158,12 @@
     eraseNote = null;
     unconfirmed = false;
     if (!auth.isConnected && !(await loginRequest.request({ context: "receipt" }))) return;
-    // Not an error: the status line says where the receipt is (`passkeyOnly`).
-    if (auth.kind !== "passkey") return;
+    // A no is not an error: the status line says where the receipt is (`passkeyOnly`). An unread answer leaves the
+    // state where it was, so anything but "no" is said as unread (Fable PR 1 sign-off change 2).
+    if (!(await auth.confirmDoors())) {
+      if (auth.doors !== "no") problem = DOORS_UNREAD_MESSAGE;
+      return;
+    }
     busy = "save";
     let orderSecretKey: Uint8Array | null = null;
     try {
@@ -172,7 +182,7 @@
         problem = NOT_READY;
         try {
           const { keysVerdictMessage } = await import("../../keyring/account-keys.js");
-          const written = (["behind", "keyless", "foreign", "unknown"] as const).map(keysVerdictMessage);
+          const written = [...(["behind", "keyless", "foreign", "unknown", "passkeys-only"] as const).map(keysVerdictMessage), DOORS_UNREAD_MESSAGE];
           if (e instanceof Error && written.includes(e.message)) problem = e.message;
         } catch {
           /* NOT_READY stands */
@@ -180,8 +190,8 @@
         return;
       }
       const account = auth.parent?.toLowerCase();
-      // The kind read again after the waits, as `orderSealKeyFor` does.
-      if (!secrets || !account || auth.kind !== "passkey") {
+      // The account's doors read again after the waits (a sign-in may have changed), as `orderSealKeyFor` does.
+      if (!secrets || !account || !(await auth.confirmDoors())) {
         problem = "Your account's keys aren't on this device - sign in again and retry.";
         return;
       }

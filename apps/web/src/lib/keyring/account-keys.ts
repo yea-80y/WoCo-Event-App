@@ -27,7 +27,12 @@ import type { SafeAccountKeyMove } from "../auth/safe-account.js";
 import type { SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
 import type { FinishProgress, FinishResult, RotationProgress, RotationResult } from "./rotate.js";
 
-export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | "unknown";
+/**
+ * "passkeys-only" (5b4b-3, Fable design consult 12-08 Q3): a login with no box key (email) on an account whose ring
+ * has moved past generation 0. It can never open the newer secret, so nothing signs or seals for it from here: final,
+ * not "behind".
+ */
+export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | "unknown" | "passkeys-only";
 
 /**
  * What the key-ring box says. "attention" (5b4b, Safe): ledger v3's account key for this account is not the one
@@ -148,6 +153,8 @@ export async function listedPasskeys(h: AccountKeysHost): Promise<string[] | "er
   return onChain === "error" ? "error" : onChain.listed.map((a) => a.toLowerCase());
 }
 
+export const PASSKEYS_ONLY_MESSAGE = "Your account's keys are with your passkeys now - sign in with one.";
+
 export function keysVerdictMessage(v: KeysVerdict): string {
   switch (v) {
     case "behind":
@@ -156,13 +163,19 @@ export function keysVerdictMessage(v: KeysVerdict): string {
       return "This passkey doesn't have your account's latest keys. Open WoCo on another of your passkeys to set it up.";
     case "foreign":
       return "This device's keys don't match your account. Sign in again.";
+    case "passkeys-only":
+      return PASSKEYS_ONLY_MESSAGE;
     default:
       return "Couldn't check your account's keys right now - try again in a moment.";
   }
 }
 
 /** The anchor, cached briefly for the silent paths that ask it often (fresh at every unlock). */
-export async function readAnchor(h: AccountKeysHost, account: string, opts: { fresh?: boolean } = {}): Promise<string | null | "error"> {
+export async function readAnchor(
+  h: Pick<AccountKeysHost, "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  account: string,
+  opts: { fresh?: boolean } = {},
+): Promise<string | null | "error"> {
   const now = Date.now();
   const memo = h.anchorMemo();
   if (!opts.fresh && memo?.account === account && now - memo.at < 30_000) return memo.ref;
@@ -247,6 +260,51 @@ export async function verifyCurrentKeys(h: AccountKeysHost, keys: PasskeyAccount
   if (ref === held || ref === null) return "ok";
   if (!keys) return "behind";
   return syncKeyRing(h, keys);
+}
+
+/**
+ * The same question for a login with no box key (an email login, whose only secret is the identity seed its own
+ * signature derives), under Safe (5b4b-3, Fable design consult 12-08 Q3). It holds generation 0 and can never hold a
+ * later one: "ok" with no ring, or with a generation-0 ring whose keys are this seed's (`verifyCarriedSecrets`); a
+ * ring past generation 0 is "passkeys-only", final; a ring that is not this seed's is "foreign". Unread = "unknown":
+ * nothing signs or seals then (fail closed). The Kernel keeps "ok" for these logins until 5e (it has no such rings).
+ */
+export async function verifySeedOnlyKeys(
+  h: Pick<AccountKeysHost, "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  parent: string,
+  seed: string,
+  opts: { fresh?: boolean; fetchRing?: (ref: string) => Promise<import("@woco/shared/keyring/ring").KeyRing> } = {},
+): Promise<KeysVerdict> {
+  const account = parent.toLowerCase();
+  const ref = await readAnchor(h, account, { fresh: opts.fresh });
+  if (ref === "error") return "unknown";
+  if (ref === null) return "ok";
+  const [{ verifyCarriedSecrets, KeyRingOpenError }, { hexToBytes }] = await Promise.all([
+    import("@woco/shared/keyring/ring"),
+    import("@noble/hashes/utils.js"),
+  ]);
+  let ring: import("@woco/shared/keyring/ring").KeyRing;
+  try {
+    ring = await (opts.fetchRing ?? (await import("./ring-read.js")).fetchKeyRing)(ref);
+  } catch (e) {
+    console.warn("[auth] the account's key ring could not be read:", e);
+    return "unknown";
+  }
+  if (ring.gen > 0) return "passkeys-only";
+  const s0 = hexToBytes(seed.replace(/^0x/, ""));
+  try {
+    const opened = await verifyCarriedSecrets(ring, { expectedParent: account, secret: s0, seed: s0 });
+    opened.secret.fill(0);
+    return "ok";
+  } catch (e) {
+    if (e instanceof KeyRingOpenError) {
+      console.error("[auth] the account's key ring does not belong to this seed - nothing signs");
+      return "foreign";
+    }
+    return "unknown";
+  } finally {
+    s0.fill(0);
+  }
 }
 
 /** A device merely BEHIND asks for the passkey once and takes the newer ring. */
