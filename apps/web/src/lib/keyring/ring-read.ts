@@ -7,15 +7,23 @@
  */
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
 
-export async function fetchKeyRing(ref: string) {
+/**
+ * The longest a whole ring read may take (every chunk of it). Sign-in, the doors read and an email sign-in's key
+ * check wait on it, and the doors read keeps its promise for the tab: a read that never answers must end as an
+ * error, never hang (Fable PR 1 sign-off, PR 2 entry condition).
+ */
+export const RING_READ_TIMEOUT_MS = 20_000;
+
+export async function fetchKeyRing(ref: string, timeoutMs: number = RING_READ_TIMEOUT_MS) {
   const [{ readBytesTree }, { parseKeyRing, MAX_KEY_RING_BYTES }] = await Promise.all([
     import("@woco/shared/swarm/bytes-tree"),
     import("@woco/shared/keyring/ring"),
   ]);
+  const signal = AbortSignal.timeout(timeoutMs);
   const bytes = await readBytesTree(
     ref,
     async (address) => {
-      const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${address}`);
+      const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${address}`, { signal });
       if (!res.ok) throw new Error(`gateway HTTP ${res.status} for ring chunk ${address}`);
       return new Uint8Array(await res.arrayBuffer());
     },
