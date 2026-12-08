@@ -1049,6 +1049,13 @@ export async function safeRotation(
         }
       },
       grantNonces: (going) => activeGrantNonces(u.parent, going),
+      accountKeyAt: async (minBlock) => {
+        try {
+          return await sk.safeAccountKeyAt(host, minBlock);
+        } catch {
+          return "error";
+        }
+      },
     },
   };
 }

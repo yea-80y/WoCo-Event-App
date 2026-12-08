@@ -46,6 +46,19 @@ export async function safeListedAt(h: SafeCoOwnerHost, minBlock: number): Promis
   return s.owners.map((o) => o.toLowerCase());
 }
 
+/**
+ * Ledger v3's account key for this account (the key every event's terms follow) from a read at or above `minBlock`,
+ * lower case; null when none is set. Throws unread or when every RPC is behind - a lagging node only means "try
+ * again", never a wrong answer (Fable delta check of a1d395e7).
+ */
+export async function safeAccountKeyAt(h: SafeCoOwnerHost, minBlock: number): Promise<string | null> {
+  const account = h.account();
+  if (!account) throw new Error(h.lockedMessage());
+  const s = await readAccount(await h.env(), account.toLowerCase(), minBlock);
+  const key = s.accountKey?.key?.toLowerCase();
+  return !key || key === ZERO_ADDRESS ? null : key;
+}
+
 /** The anchor onto `ring`, alone: the same generation (enrolment, giving keys), so no account key rides. */
 export async function safeSetRing(h: SafeCoOwnerHost, ring: SafeRingMove): Promise<{ confirmed: boolean }> {
   const { env, account, signer } = await opened(h);

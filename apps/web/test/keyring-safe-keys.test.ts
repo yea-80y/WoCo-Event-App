@@ -15,6 +15,7 @@ import {
   quietSafeHost,
   SAFE_FLIP_HOLD_POLL_MS,
   SAFE_FLIP_HOLD_WAIT_MS,
+  safeAccountKeyAt,
   safeAccountKeyAtUnlock,
   safeAccountKeyMove,
   safeFlip,
@@ -547,6 +548,19 @@ test("5b4b-2: the owners from a read at or above a block - no signer needed; eve
   await assert.rejects(safeListedAt(noSigner, 1_000_000), "a read behind the flip's block is no answer");
   const noAccount: SafeCoOwnerHost = { ...host(c), account: () => null };
   await assert.rejects(safeListedAt(noAccount, 0), { message: "locked" });
+});
+
+test("the account key from a read at or above a block - lower case, none = null; every RPC behind = unread (Fable delta check of a1d395e7)", async () => {
+  const c = deployed([A1, A2], { ring: ref(1), accountKey: NEW.toUpperCase().replace("0X", "0x"), accountKeyEpoch: 1, usedAccountKeys: [NEW] });
+  const noSigner: SafeCoOwnerHost = { ...host(c), signer: () => null };
+  assert.equal(await safeAccountKeyAt(noSigner, 0), NEW);
+  await assert.rejects(safeAccountKeyAt(noSigner, 1_000_000), "a read behind the flip's block is no answer");
+  assert.equal(await safeAccountKeyAt(host(deployed([A1, A2], { ring: ref(1) })), 0), null, "none set");
+  await assert.rejects(safeAccountKeyAt({ ...host(c), account: () => null }, 0), { message: "locked" });
+  // Through the flip itself: the key it set, read at the flip's block.
+  const d = deployed([A1, A2], { ring: ref(1) });
+  const r = await safeFlip(host(d), [A2], { prev: ref(1), next: ref(2) }, { ledger: TEST_LEDGER, key: NEW, outgoing: OUT });
+  assert.equal(await safeAccountKeyAt(host(d), r.block), NEW);
 });
 
 test("5b4b-2: each going passkey's record for its revoke - the active grant's nonce, else none (Q4)", () => {

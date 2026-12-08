@@ -51,6 +51,8 @@ export interface SafeRotationHost {
   listedAt(minBlock: number): Promise<string[] | "error">;
   /** Each of `going`'s device record now: its grant's nonce, null for none, keyed lower case. "error" when unread. */
   grantNonces(going: readonly string[]): Promise<Record<string, string | null> | "error">;
+  /** Ledger v3's account key from a read at or above `minBlock`, lower case; null for none; "error" when unread. */
+  accountKeyAt(minBlock: number): Promise<string | null | "error">;
 }
 
 /** What the auth store lends a removal: its state, and the steps only it can take. */
@@ -524,10 +526,17 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
       // What the flip could not carry: past one op's worth, registered between its read
       // and its landing, or missed by a chain read that failed then. Chain only, read
       // afresh each time, and never cleared on a partial read (`strict`).
-      organiser: async (keys: NewKeys) => {
-        // The flip set the account key: every event follows it, registered before or after. The unlock's read
-        // reports a key that is not this device's (account-keys.ts); nothing is moved from here.
-        if (safe) return;
+      organiser: async (keys: NewKeys, run: AfterContext) => {
+        // The flip set the account key: every event follows it, registered before or after. Nothing is moved from
+        // here - but the step is done only once a read at or above the flip's block shows the NEW key there. Any
+        // other key (the op landed, the key did not follow: `accountKeyIssue`) leaves events on a key the removed
+        // passkey may derive, so "Passkey removed" is never said (Fable 12-07 sign-off, nit 6). Retried each open.
+        if (safe) {
+          const key = await safe.accountKeyAt(run.flipBlock);
+          if (key === "error") throw new Error("the account's events key could not be read");
+          if (key?.toLowerCase() !== keys.organiserKey.toLowerCase()) throw new Error("the account's events key is not the new one yet");
+          return;
+        }
         const due = await organiserKeyDue(keys.organiserKey, { ownFeedSigners: [], strict: true });
         if (!due) return;
         const { MAX_ORGANISER_KEY_IDS } = await import("@woco/shared/ticket/ledger2");
