@@ -104,6 +104,13 @@ export const LINK_CODE_UNKNOWN = "The other device sent something this one doesn
 export const LINK_ANSWERED_ELSEWHERE =
   "Someone else answered this code first. Nothing was linked here - don't trust what the other device shows; start again.";
 
+/** A second Approve on a code this tab may already have answered (its reply was lost) - the answer there may be ours. */
+export const LINK_ALREADY_ANSWERED =
+  "This code was already answered. If the other device hasn't finished, start again with a new code.";
+/** The same, once the code has expired: our earlier answer may still have linked the other device. */
+export const LINK_EXPIRED_MAYBE_LINKED =
+  "The other device's code has expired. If it didn't finish linking, remove it from Your passkeys, then start again there.";
+
 // ---------------------------------------------------------------------------
 // The new device
 // ---------------------------------------------------------------------------
@@ -336,6 +343,16 @@ export interface ApproveDeviceLinkContext {
   transport?: PairingTransport;
 }
 
+/**
+ * Codes (channel ids) this tab posted an answer to without learning whether it landed: the reply was lost, the POST
+ * may have reached the mailbox. A later "already answered" or "expired" for one of them is NOT "certainly never
+ * delivered" - the answer there may be this tab's own, already opened by the other device, which may be linked and
+ * hold the account's secrets. So no revoke then: on the Kernel a revoke costs a needless rotation and signs that
+ * device out; under Safe it would take a passkey that held the secrets off with no new keys (Fable 5b4b-2 PR 3a
+ * sign-off, section 7). Per tab, which is where the person taps Approve again.
+ */
+const maybeAnswered = new Set<string>();
+
 /** Grant first, so the new device's sign-in finds it; then the sealed answer. */
 export async function runApproveDeviceLink(
   code: Uint8Array,
@@ -362,7 +379,12 @@ export async function runApproveDeviceLink(
     );
   } catch (e) {
     const answered = e instanceof ch.PairingAnsweredError;
-    if (answered || e instanceof ch.PairingExpiredError) {
+    const expired = e instanceof ch.PairingExpiredError;
+    if ((answered || expired) && maybeAnswered.has(channel.id)) {
+      // Approve again after a lost reply: the answer there may be ours. Nothing is taken back.
+      throw new Error(answered ? LINK_ALREADY_ANSWERED : LINK_EXPIRED_MAYBE_LINKED);
+    }
+    if (answered || expired) {
       // Certainly not delivered: a grant for a passkey that will never sign in is a
       // slot taken and a row that lies. Best effort - it can be removed by hand.
       // Answered first by someone else: the new device may be on their account now,
@@ -375,6 +397,7 @@ export async function runApproveDeviceLink(
       );
     }
     // Maybe delivered: the other device may be signing in now.
+    maybeAnswered.add(channel.id);
     throw new Error("Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.");
   }
 }

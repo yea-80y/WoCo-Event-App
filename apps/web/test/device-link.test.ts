@@ -23,6 +23,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   LINK_ANSWERED_ELSEWHERE,
+  LINK_ALREADY_ANSWERED,
+  LINK_EXPIRED_MAYBE_LINKED,
   LINK_CODE_UNKNOWN,
   LINK_CODE_UNREADABLE,
   parseLinkAnswer,
@@ -326,6 +328,67 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
     });
     await assert.rejects(run, { message });
     assert.deepEqual(log, revokes ? [`grant:${offer.grantee}`, `revoke:${offer.grantee}`] : [`grant:${offer.grantee}`]);
+  }
+});
+
+test("main: Approve again after a lost reply - 'answered' or 'expired' on that code may be our own answer: never taken back (double tap)", async () => {
+  // The first answer reached the mailbox; its reply was lost. The person taps Approve again on the same code.
+  const real = { ...offer, recipientPk: newPairingRecipient().publicKeyHex };
+  const approve = async (transport: PairingTransport, code: Uint8Array, log: string[]) =>
+    runApproveDeviceLink(code, real as LinkOffer, {
+      apiBase: "",
+      parent: PARENT,
+      self: MAIN,
+      seed: SEED,
+      transport,
+      grant: async (g) => void log.push(`grant:${g}`),
+      revoke: async (g) => void log.push(`revoke:${g}`),
+    });
+  const MAYBE = "Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.";
+
+  // Landed, reply lost: the second tap meets our own answer.
+  {
+    const m = mailbox();
+    const code = newPairingCode();
+    const ch = pairingChannel(code);
+    await m.post(ch.id, "offer", await ch.seal("offer", real));
+    let first = true;
+    const lossy: PairingTransport = {
+      ...m,
+      post: async (id, slot, box) => {
+        await m.post(id, slot, box);
+        if (first) {
+          first = false;
+          throw new Error("offline"); // stored, but the reply never came
+        }
+      },
+    };
+    const log: string[] = [];
+    await assert.rejects(approve(lossy, code, log), { message: MAYBE });
+    await assert.rejects(approve(lossy, code, log), { message: LINK_ALREADY_ANSWERED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `grant:${offer.grantee}`], "no revoke: the new device may hold the account");
+    // What the new device opens is the first (our own) answer.
+    assert.ok(await m.read(ch.id, "answer"));
+  }
+
+  // Unknown, then the code expired: our first answer may still have linked it.
+  {
+    const code = newPairingCode();
+    const errors = [new Error("offline"), new PairingExpiredError()];
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw errors.shift(); } };
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_EXPIRED_MAYBE_LINKED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `grant:${offer.grantee}`]);
+  }
+
+  // Another code this tab never posted to: "answered" is still someone else, and its grant is still taken back.
+  {
+    const code = newPairingCode();
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw new PairingAnsweredError(); } };
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `revoke:${offer.grantee}`]);
   }
 });
 
