@@ -8,6 +8,7 @@
     EMAIL_AFTER_REMOVAL_LINE,
     EMAIL_CONFIRM_HINT,
     EMAIL_DOOR_LINE,
+    EMAIL_REMOVAL_LINE,
     type PasskeyRow,
   } from "../../auth/your-passkeys-data.js";
   import FinishLinkNotice from "./FinishLinkNotice.svelte";
@@ -65,8 +66,10 @@
   const boxKey = $derived(auth.holdsBoxSeed);
   const emailHere = $derived(!boxKey && auth.managesPasskeys);
   const manages = $derived(boxKey || emailHere);
-  // The account's email sign-in as this passkey device sees it: listed, no ring entry, no device record.
-  const emailDoors = $derived(boxKey ? doorsWithoutBoxKey(rows, needsKeys) : rows.filter((r) => r.signedInWith).map((r) => r.key));
+  // The listed key the account was made from (under Safe its address is that key's; under the Kernel none matches).
+  let creator = $state<string | null>(null);
+  // The account's email sign-in as this passkey device sees it: the key that made it, listed, no ring entry, no record.
+  const emailDoors = $derived(boxKey ? doorsWithoutBoxKey(rows, needsKeys, creator) : rows.filter((r) => r.signedInWith).map((r) => r.key));
   const isEmailDoor = (r: PasskeyRow) => emailDoors.includes(r.key);
   const passkeysNeedingKeys = $derived(needsKeys.filter((k) => !emailDoors.includes(k)));
   // Under Safe, while Base's safe head is awaited, the page may be left (Fable 12-07 design).
@@ -85,12 +88,14 @@
     return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   }
 
-  // "Your first passkey" only when exactly one passkey has no date - that one is it.
+  // "Your first passkey": the key that made the account, when it is known (Safe) - never another owner with no record;
+  // otherwise only when exactly one passkey has no date - that one is it.
   const undated = $derived(rows.filter((r) => r.addedAt === null && !r.linkedBefore && !isEmailDoor(r)).length);
   function title(r: PasskeyRow): string {
     if (isEmailDoor(r)) return "Email sign-in";
     if (r.linkedBefore) return names?.name(r.provider) ?? "Linked device";
-    return names?.name(r.provider) ?? (r.addedAt === null && undated === 1 ? "Your first passkey" : "Passkey");
+    const first = creator !== null ? r.key === creator : undated === 1;
+    return names?.name(r.provider) ?? (r.addedAt === null && first ? "Your first passkey" : "Passkey");
   }
 
   async function load(): Promise<void> {
@@ -100,7 +105,12 @@
     try {
       const data = await import("../../auth/your-passkeys-data.js");
       names = { name: data.providerName, worksOn: data.providerWorksOn };
-      const res = await data.loadPasskeyRows(auth.parent, auth.seedAddress);
+      const account = auth.parent.toLowerCase();
+      const [res, { safeAccountAddress }] = await Promise.all([
+        data.loadPasskeyRows(auth.parent, auth.seedAddress),
+        import("@woco/shared/safe/account"),
+      ]);
+      creator = res.rows.find((r) => safeAccountAddress(r.key) === account)?.key ?? null;
       rows = res.rows;
       coOwned = res.coOwned;
       canAdd = res.canAdd;
@@ -329,7 +339,7 @@
                 {:else if !boxKey}
                   <!-- An email sign-in takes it off the list only (5b4b-3 PR 2): no new keys, nothing moves. -->
                   <p class="confirm-title">Remove this passkey?</p>
-                  <p>It stops opening your account right away.</p>
+                  <p>{EMAIL_REMOVAL_LINE}</p>
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}
