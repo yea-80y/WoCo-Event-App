@@ -570,6 +570,15 @@ test("5b4b-3: the doors are sealed when every owner has a ring entry; with no ri
   // Not deployed yet: the key that made it is the only owner.
   assert.equal(await readSafeDoorsSealed(async () => state({ deployed: false, owners: [] }), OWN, KEY, true, never), true);
   assert.equal(await readSafeDoorsSealed(async () => state({ deployed: false, owners: [] }), CARRIED, KEY, true, never), false);
+  // Not deployed and not made by this key: no owner at all, whatever a ring says.
+  assert.equal(
+    await readSafeDoorsSealed(async () => state({ deployed: false, owners: [], ring: RING }), CARRIED, KEY, true, entriesOf(CARRIED, [KEY])),
+    false,
+  );
+  assert.equal(
+    await readSafeDoorsSealed(async () => state({ deployed: false, owners: [], ring: RING }), OWN, KEY, true, entriesOf(OWN, [KEY])),
+    true,
+  );
   // A ring: every owner listed, this login among them - whatever this login is (the key check is its own verdict).
   const ringed = (owners: string[]) => async () => state({ owners, ring: RING });
   assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), OWN, KEY, true, entriesOf(OWN, [other, KEY])), true);

@@ -36,6 +36,22 @@ test("organising follows what the account holds (auth.doors, 5b4b-3), never the 
   assert.doesNotMatch(src.slice(src.indexOf("export function canOrganise")), /"passkey"|"web3auth"|kind/);
 });
 
+test("a passkey sign-in on an account not ready to host is told what is missing, never offered a new account", () => {
+  const page = read("../src/lib/creator/gate/OrganiserNeedsPasskey.svelte");
+  const markup = page.slice(page.indexOf('<section class="needs-passkey">'));
+  const branch = markup.slice(0, markup.indexOf('{:else if auth.kind === "web3auth"}'));
+  assert.match(branch, /^<section class="needs-passkey">\s*\{#if auth\.kind === "passkey"\}/, "the first branch");
+  assert.match(branch, /<p>\{ORGANISER_DOORS_MESSAGE\}<\/p>/);
+  assert.match(branch, /onclick=\{\(\) => navigate\("\/account"\)\}>Your passkeys<\/button>/);
+  assert.doesNotMatch(branch, /createPasskeyAccount|UpgradeToPasskey|ORGANISER_PASSKEY_MESSAGE/);
+  // Both Stripe screens pick their words the same way.
+  for (const file of ["StripeConnect", "StripeConnectModal"]) {
+    const src = read(`../src/lib/creator/dashboard/${file}.svelte`);
+    assert.ok(src.includes('{organiserRefusal(auth.kind === "passkey")}'), file);
+    assert.doesNotMatch(src, /\{ORGANISER_PASSKEY_MESSAGE\}/, `${file}: never the old words alone`);
+  }
+});
+
 test("every organiser action waits for the doors' answer under Safe, before anything is asked", () => {
   const store = read("../src/lib/auth/auth-store.svelte.ts");
   const fn = store.slice(store.indexOf("async function ensureOrganiserUnlock("));

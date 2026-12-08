@@ -23,6 +23,9 @@ test("the table (Fable Q3)", () => {
     ["[P1, P2], ring {P1}", [P1, P2], [P1], own, false],
     ["[P1, P2], ring {P1, P2}", [P1, P2], [P1, P2], own, true],
     ["[P], no ring, a seed it carried (not its own)", [P], null, carried, false],
+    // No ring says nothing about a second owner's secret: its own seed is not enough then.
+    ["[P, E], no ring, its own seed", [P, E], null, own, false],
+    ["[P1, P2], no ring, its own seed", [P1, P2], null, own, false],
   ];
   for (const [name, owners, ringEntries, self, want] of rows) {
     assert.equal(doorsSealed({ owners, ringEntries }, self), want, name);
