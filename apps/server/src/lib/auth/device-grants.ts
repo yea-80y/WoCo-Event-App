@@ -219,6 +219,8 @@ export function listDeviceGrants(parent: string): DeviceGrantRecord[] | null {
  * one for a key off the account (an add that never landed, a removal whose revoke met a newer record) admits nothing
  * and would hold a slot nobody can see; and per signer, every passkey would bring ten more, past the 32 owners the
  * server's reader takes before it refuses every key. Absent (Kernel): the live records under this signer, as before.
+ * This cap is on the chain, not on stored state: two adds at once can both pass it (one sponsored op per account at a
+ * time keeps that to a few, far below 32), and the number of records is bounded by the write limit, as nonces are.
  */
 export async function submitDeviceGrant(
   accountAddress: string,

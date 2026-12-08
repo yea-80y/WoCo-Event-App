@@ -66,7 +66,7 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
  * `record` is given the block the op was planned on: the server reads the account at or above it before it keeps the
  * record, so a passkey being added back is seen OFF the account first and its old sessions stay refused (5b4b-2 3b).
  * It is also given the seconds left of {@link RECORD_STEP_LIMIT_SECS}; past the limit the op is not sent, and the record
- * taken back (`revoke`).
+ * taken back (`revoke`) unless the key was listed already.
  *
  * `sent`: an op went (the key, or only the ring when the key was listed) - the planned ring is the account's only
  * then. `listedAt`: the block the key is known listed at - the op's, else the plan read's (Fable 5b4b-2 Q1 rule 1).
@@ -87,8 +87,10 @@ export async function addCoOwnerWithRecord<T>(
   const value = await record(prepared.state.block, () => RECORD_STEP_LIMIT_SECS - (env.now() - startedAt));
   if (prepared.kind === "noop") return { value, sent: false, added: false, listedAt: prepared.state.block };
   if (env.now() - startedAt > RECORD_STEP_LIMIT_SECS) {
-    // Its signature never left this device, so the record is certainly for nothing.
-    if (revoke) await revoke().catch((undo) => console.warn("[safe] a record for a passkey never sent stays:", undo));
+    // The op's signature never left this device, so a key that was off the list is not on it through this add.
+    // A key listed already (only the ring was to move) is a live owner and keeps its record, as after a dead op
+    // (`addRecordCanGo`): the server signs an owner with a revoked record out (DEVICE_REMOVED).
+    if (revoke && !wasListed) await revoke().catch((undo) => console.warn("[safe] a record for a passkey never sent stays:", undo));
     throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "the record step outlived the sponsorship");
   }
   let done: SafeOpResult;

@@ -98,7 +98,7 @@ const CHAIN_UNAVAILABLE = "Couldn't read your account from the network - try aga
  * the client planned its add on - never the owner check's cached answer. A Safe add writes its record before its op, so
  * this read still shows a passkey being added back as OFF the account, and records it leaving (`leftAt`): the sessions
  * it delegated before its removal stay refused after it is back, even when nothing else read the account in between.
- * Nothing is written either way. Its owner list is the cap's count (Fable 3b consult Q3): every passkey an owner.
+ * A refusal here keeps no grant and uses no nonce. Its owner list is the cap's count (Fable 3b consult Q3).
  */
 async function freshSafeRead(
   c: Context<AppEnv>,

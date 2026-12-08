@@ -164,6 +164,18 @@ test("add: a record step longer than 45 s sends nothing and takes its record bac
   assert.equal(revoked, 1);
 });
 
+test("add: a key listed already whose ring move outlived the record step keeps its record - a live owner's is never taken back", async () => {
+  const c = deployed([A1, A2], { ring: ref(1) });
+  let revoked = 0;
+  await assert.rejects(
+    addCoOwnerWithRecord(host(c), A2, async () => (c.advance(46, 0), "rec"), { prev: ref(1), next: ref(2) }, async () => void revoked++),
+    (e: unknown) => e instanceof SafeOpRefusedError && e.message === OP_DEAD_MESSAGE,
+  );
+  assert.equal(revoked, 0, "A2 is on the list: a revoked record would sign its device out");
+  assert.equal(c.log.filter((e) => e.kind === "send").length, 0);
+  assert.equal(c.sim.ring, ref(1));
+});
+
 test("add: a failed record sends nothing; there is no undo op", async () => {
   const c = deployed([A1]);
   await assert.rejects(addCoOwnerWithRecord(host(c), A2, async () => { throw new Error("record refused"); }), { message: "record refused" });

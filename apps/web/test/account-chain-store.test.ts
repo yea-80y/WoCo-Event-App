@@ -203,5 +203,6 @@ test("5b4b-2 PR 3b (Fable 3b consult Q4): a press that only finished an earlier 
   const ask = rot.indexOf("const again = secondRun(res, opts);");
   const run = rot.indexOf('if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });');
   assert.ok(done > 0 && ask > done && run > ask, "setRemovalDone, then secondRun, then catchUp before the second call");
-  assert.ok(ask > rot.indexOf("  } finally {\n    h.setRemovalProgress(null);\n  }"), "outside the first run's try: its error handling never sees the second's");
+  const fin = rot.indexOf("  } finally {\n    h.setRemovalProgress(null);\n  }");
+  assert.ok(fin > 0 && ask > fin, "outside the first run's try: its error handling never sees the second's");
 });

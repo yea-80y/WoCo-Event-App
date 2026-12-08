@@ -370,6 +370,16 @@ test("grant (safe): no code yet at the plan block goes on - the account whose fi
   assert.deepEqual(grants.listDeviceGrants(PARENT)?.map((g) => g.grant.grantee), [lc(B)]);
 });
 
+test("grant (safe): no code for an account already seen with owners keeps nothing (Fable 3b sign-off Q5)", async () => {
+  unlock();
+  who = {};
+  assert.equal((await refresh({})).status, 200); // recorded with its owners at 50
+  chain = () => ({ block: 60, deployed: false, owners: [], threshold: 0 });
+  const r = await post("/api/auth/device-grants", await grantBody(A, C, 60));
+  assert.notEqual(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+});
+
 test("grant (safe): a granter taken off inside the owner cache's minute is refused - the fresh read, not the cached one", async () => {
   unlock();
   who = {};

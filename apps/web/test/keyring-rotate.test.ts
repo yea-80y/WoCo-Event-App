@@ -658,6 +658,21 @@ test("Q4: R only in the end read (added back during the press) - said, not remov
   assert.deepEqual(r2.relisted, []);
 });
 
+test("Q4: the start read is taken before the first step after the flip, the end read after the last", async () => {
+  // Taken after the steps, the start read equals the end read: a passkey added back during the press would be
+  // removed by the second run instead of said.
+  const seen: string[] = [];
+  const reads = [on, on];
+  const h = harness({
+    listedAfterFlip: async () => (seen.push("listed"), reads.shift() ?? "error"),
+    after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => void seen.push(`after:${st}`)])) as RotationSteps["after"],
+  });
+  h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["pages"], flipBlock: FLIPPED_AT });
+  h.setAnchor(FLIP_NEXT);
+  await rotateOnRemoval(h.steps, [R.address]);
+  assert.deepEqual(seen, ["listed", "after:pages", "listed"]);
+});
+
 test("Q4: a step still failing - no second run (it would only resume again), and R is still said", async () => {
   const { h } = resumedPress([on, on], ["pages"], {
     after: Object.fromEntries(AFTER_STEPS.map((st) => [st, async () => { if (st === "pages") throw new Error("down"); }])) as RotationSteps["after"],
