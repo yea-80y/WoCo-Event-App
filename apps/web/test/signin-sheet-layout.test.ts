@@ -25,6 +25,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const markup = (src: string) => src.slice(src.indexOf("</script>"), src.indexOf("<style>"));
@@ -138,7 +139,7 @@ test("the email button names what it is: email or social, with the best-known ma
   const icons = emailMarkup.slice(start, emailMarkup.indexOf("</button>", start));
   assert.equal(icons.split("<svg").length - 1, 5, "mail, Google, Apple, Facebook and X");
   assert.ok(icons.includes('<span class="w3a-more">+ more</span>'), "the modal offers more than the marks show");
-  assert.ok(emailMarkup.indexOf("Continue with email or social") < start, "label first, marks under it");
+  ascending("label first, marks under it", emailMarkup.indexOf("Continue with email or social"), start);
   assert.match(email, /\.w3a-btn--main \{\s*flex-direction: column;/, "label and marks stacked");
 });
 
