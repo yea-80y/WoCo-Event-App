@@ -64,5 +64,12 @@ export interface PayoutsResponse {
   heldByCurrency: Record<string, number>;
   /** ISO date of the soonest release among held entries, or null if none. */
   nextReleaseAt: string | null;
+  /**
+   * Settlement currencies whose payout is under Stripe's minimum payout, so the
+   * money due in them is held for the next payout: currency → that minimum in
+   * minor units, or null when Stripe refused it as too small without saying by
+   * how much. Absent from older servers.
+   */
+  belowMinimum?: Record<string, number | null>;
   entries: PayoutEntryView[];
 }

@@ -20,6 +20,7 @@ let release: typeof import("../src/lib/stripe/payout-release.js");
 let policy: typeof import("../src/lib/stripe/payout-policy.js");
 let intents: typeof import("../src/lib/stripe/payout-intents.js");
 let surplus: typeof import("../src/lib/stripe/payout-surplus.js");
+let minimums: typeof import("../src/lib/stripe/payout-minimums.js");
 
 const ACCT = "acct_test_1";
 const ORG = "0xabc0000000000000000000000000000000000001";
@@ -44,6 +45,7 @@ before(async () => {
   policy = await import("../src/lib/stripe/payout-policy.js");
   intents = await import("../src/lib/stripe/payout-intents.js");
   surplus = await import("../src/lib/stripe/payout-surplus.js");
+  minimums = await import("../src/lib/stripe/payout-minimums.js");
 });
 
 function resetLedger(): void {
@@ -79,6 +81,8 @@ interface FakeOpts {
   pending?: number;
   country?: string;
   failPayout?: boolean;
+  /** Thrown by createPayout instead of paying: a Stripe-shaped error (see stripeError). */
+  payoutError?: unknown;
   /** Simulate "couldn't ask Stripe whether the journalled payout exists". */
   failFind?: boolean;
   /** Payout ids, so two fakes in one test do not mint the same id. */
@@ -95,6 +99,8 @@ interface FakePayout {
 
 function fakeGateway(opts: FakeOpts = {}) {
   const payouts: FakePayout[] = [];
+  /** Every createPayout call, paid or not: what Stripe was asked. */
+  const attempts: { amount: number; idempotencyKey: string }[] = [];
   let payoutSeq = 0;
   const gateway: import("../src/lib/stripe/payout-release.js").PayoutGateway = {
     async resolveNet(entry) {
@@ -118,6 +124,8 @@ function fakeGateway(opts: FakeOpts = {}) {
       return { available, pending };
     },
     async createPayout({ amount, currency, idempotencyKey, metadata }) {
+      attempts.push({ amount, idempotencyKey });
+      if (opts.payoutError) throw opts.payoutError;
       if (opts.failPayout) throw new Error("stripe down");
       // Replay an identical key returns the original payout instead of minting a
       // second — this is the behaviour we rely on for crash safety, so the fake
@@ -137,7 +145,15 @@ function fakeGateway(opts: FakeOpts = {}) {
       return opts.country;
     },
   };
-  return { gateway, payouts };
+  return { gateway, payouts, attempts };
+}
+
+/**
+ * An error shaped as stripe-node throws one (cjs/Error.js: `type` is the class
+ * name, `rawType` Stripe's `type`, `statusCode`, `code`, `requestId`).
+ */
+function stripeError(statusCode: number | undefined, code: string | undefined, type = "StripeInvalidRequestError", rawType = "invalid_request_error") {
+  return Object.assign(new Error(`[req_test] ${code ?? "error"}`), { type, rawType, statusCode, code, requestId: "req_test" });
 }
 
 function held(sessionId: string, over: Partial<Parameters<typeof ledger.recordHeld>[0]> = {}) {
@@ -1611,4 +1627,315 @@ test("the scan runs even when the ledger is empty: a platform whose every sale w
   };
   assert.deepEqual(await release.runReleaseSweep(gateway, at("2026-02-10T00:00:00.000Z")), []);
   assert.equal(scans, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Stripe's minimum payout, and Stripe's definite no (2026-12-07: a £0.87 payout
+// was replayed every hour against GB's £1.00 minimum while health stayed green)
+// ---------------------------------------------------------------------------
+
+const HOUR = 3_600_000;
+
+/**
+ * Hours around the real now. Health reads the wall clock, so a test that reads
+ * it needs sales recorded recently, or the hold ceiling pages for them.
+ */
+function realClock() {
+  const base = Math.floor(Date.now() / HOUR) * HOUR;
+  return {
+    t: (h: number) => new Date(base + h * HOUR),
+    iso: (h: number) => new Date(base + h * HOUR).toISOString(),
+  };
+}
+
+test("Stripe's minimum payout table: GB £1.00 (measured), eurozone €1, US 1 cent; another currency or country is not known here", () => {
+  assert.equal(minimums.payoutMinimum("GB", "gbp"), 100);
+  assert.equal(minimums.payoutMinimum("gb", "GBP"), 100, "case-insensitive both ways");
+  assert.equal(minimums.payoutMinimum("GI", "gbp"), 100);
+  assert.equal(minimums.payoutMinimum("US", "usd"), 1);
+  for (const c of ["AT", "BE", "BG", "HR", "CY", "EE", "FI", "FR", "DE", "GR", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PT", "SK", "SI", "ES"]) {
+    assert.equal(minimums.payoutMinimum(c, "eur"), 100, c);
+  }
+  assert.equal(minimums.payoutMinimum("GB", "usd"), undefined, "multi-currency settlement: not modelled");
+  assert.equal(minimums.payoutMinimum("GB", "eur"), undefined);
+  assert.equal(minimums.payoutMinimum("DE", "gbp"), undefined);
+  assert.equal(minimums.payoutMinimum("SE", "sek"), undefined, "a row not copied");
+  assert.equal(minimums.payoutMinimum(undefined, "gbp"), undefined);
+});
+
+test("a payout under Stripe's minimum is never requested: the sale stays held, nothing is journalled, nothing pages", async () => {
+  const c = realClock();
+  held("cs_small", { grossAmount: 100, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const { gateway, attempts } = fakeGateway({ nets: { cs_small: 87 }, country: "GB" });
+  const [outcome] = await release.runReleaseSweep(gateway, c.t(0));
+  assert.equal(attempts.length, 0, "Stripe is not asked for £0.87");
+  assert.equal(outcome!.belowMinimum, 100);
+  assert.deepEqual(outcome!.deferred, ["cs_small"]);
+  assert.equal(outcome!.error, undefined);
+  assert.equal(ledger.getEntry("cs_small")?.status, "held");
+  assert.equal(intents.getIntent(ACCT, "gbp"), undefined, "no intent left to replay");
+  assert.equal(release.belowMinimumFor(ACCT, "gbp"), 100);
+  const h = release.payoutSweepHealth();
+  assert.equal(h.belowMinimum, 1);
+  assert.equal(h.payoutsRefused, 0);
+  assert.equal(h.ok, true, "an ordinary wait, not a fault");
+
+  await release.runReleaseSweep(gateway, c.t(1));
+  await release.runReleaseSweep(gateway, c.t(30));
+  assert.equal(attempts.length, 0, "and not an hour or a day later either");
+});
+
+test("held under the minimum, the money joins the next payout; exactly the minimum is paid, a penny under is not", async () => {
+  held("cs_small", { grossAmount: 100 });
+  held("cs_next", { grossAmount: 100, releaseAfter: "2026-03-01T00:00:00.000Z" });
+  held("cs_last", { grossAmount: 100, releaseAfter: "2026-03-10T00:00:00.000Z" });
+  const { gateway, payouts } = fakeGateway({ nets: { cs_small: 87, cs_next: 12, cs_last: 1 }, country: "GB" });
+  await release.runReleaseSweep(gateway, at("2026-02-05T00:00:00.000Z"));
+  await release.runReleaseSweep(gateway, at("2026-03-02T00:00:00.000Z"));
+  assert.equal(payouts.length, 0, "87 + 12 = 99: a penny under");
+  await release.runReleaseSweep(gateway, at("2026-03-11T00:00:00.000Z"));
+  assert.equal(payouts.length, 1);
+  assert.equal(payouts[0]!.amount, 100, "87 + 12 + 1: exactly Stripe's minimum");
+  for (const id of ["cs_small", "cs_next", "cs_last"]) assert.equal(ledger.getEntry(id)?.status, "released", id);
+  assert.equal(release.belowMinimumFor(ACCT, "gbp"), undefined, "rebuilt each sweep");
+});
+
+test("a debt in a payout under the minimum stays held with it - never netted without a payout", async () => {
+  held("cs_due", { grossAmount: 300 });
+  held("cs_refunded", { grossAmount: 300, netAmount: -250, releaseAfter: "2026-06-01T00:00:00.000Z" });
+  const { gateway, attempts } = fakeGateway({ nets: { cs_due: 300, cs_refunded: -250 }, available: 50, pending: 0, country: "GB" });
+  const [outcome] = await release.runReleaseSweep(gateway, at("2026-02-05T00:00:00.000Z"));
+  assert.equal(attempts.length, 0, "300 - 250 = 50, under £1.00");
+  assert.equal(outcome!.belowMinimum, 100);
+  assert.equal(ledger.getEntry("cs_due")?.status, "held");
+  assert.equal(ledger.getEntry("cs_refunded")?.status, "held");
+});
+
+test("a journalled payout under the minimum is not replayed: it waits out its window and is abandoned, nothing sent", async () => {
+  held("cs_small", { grossAmount: 100 });
+  journal("woco-payout-small", ["cs_small"], 87, "2026-02-05T00:00:00.000Z");
+  const { gateway, attempts } = fakeGateway({ nets: { cs_small: 87 }, country: "GB" });
+  const [first] = await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
+  assert.equal(attempts.length, 0);
+  assert.equal(first!.belowMinimum, 100);
+  assert.ok(intents.getIntent(ACCT, "gbp"), "kept until its window ends: never cleared on our own table");
+  await release.runReleaseSweep(gateway, at("2026-02-06T00:00:00.000Z"));
+  assert.equal(attempts.length, 0);
+  assert.equal(intents.getIntent(ACCT, "gbp"), undefined, "abandoned after the window");
+  assert.equal(ledger.getEntry("cs_small")?.status, "held");
+});
+
+test("a journalled payout under our minimum that Stripe DID make is still recovered", async () => {
+  held("cs_small", { grossAmount: 100 });
+  const key = "woco-payout-small-made";
+  const { gateway, payouts, attempts } = fakeGateway({ nets: { cs_small: 87 }, country: "GB" });
+  payouts.push({ id: "po_small", amount: 87, currency: "gbp", idempotencyKey: key, metadata: { woco_intent: key } });
+  journal(key, ["cs_small"], 87, "2026-02-05T00:00:00.000Z");
+  await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
+  assert.equal(attempts.length, 0);
+  assert.equal(ledger.getEntry("cs_small")?.status, "released");
+  assert.equal(ledger.getEntry("cs_small")?.payoutId, "po_small");
+});
+
+test("Stripe's definite no is not replayed every hour: the journal is cleared, the group asks once a day and pages", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const refused = fakeGateway({ country: "GB", payoutError: stripeError(400, "cannot_create_connect_standard_payouts_through_api") });
+  const [first] = await release.runReleaseSweep(refused.gateway, c.t(0));
+  assert.equal(refused.attempts.length, 1);
+  assert.deepEqual(first!.refused, { code: "cannot_create_connect_standard_payouts_through_api", since: c.iso(0) });
+  assert.equal(intents.getIntent(ACCT, "gbp"), undefined, "nothing was created, so nothing is left to confirm");
+  assert.equal(ledger.getEntry("cs_a")?.status, "held");
+  let h = release.payoutSweepHealth();
+  assert.equal(h.payoutsRefused, 1);
+  assert.equal(h.oldestRefusedAt, c.iso(0));
+  assert.equal(h.ok, false, "pages");
+
+  for (const hour of [1, 2, 23]) {
+    const [o] = await release.runReleaseSweep(refused.gateway, c.t(hour));
+    assert.match(o!.error ?? "", /refused/);
+    assert.deepEqual(o!.deferred, ["cs_a"]);
+  }
+  assert.equal(refused.attempts.length, 1, "not asked again inside the day");
+
+  await release.runReleaseSweep(refused.gateway, c.t(24));
+  assert.equal(refused.attempts.length, 2, "asked again after a day");
+  await release.runReleaseSweep(refused.gateway, c.t(25));
+  assert.equal(refused.attempts.length, 2, "the second no restarts the day");
+  assert.equal(release.payoutSweepHealth().oldestRefusedAt, c.iso(0), "reported from the first no");
+
+  const healthy = fakeGateway({ country: "GB" });
+  await release.runReleaseSweep(healthy.gateway, c.t(48));
+  assert.equal(healthy.payouts.length, 1);
+  assert.equal(ledger.getEntry("cs_a")?.status, "released");
+  h = release.payoutSweepHealth();
+  assert.equal(h.payoutsRefused, 0);
+  assert.equal(h.ok, true);
+});
+
+test("a journalled payout that Stripe answers with a no is cleared, not replayed for the rest of its window", async () => {
+  held("cs_a", { grossAmount: 5_000 });
+  const key = "woco-payout-refused";
+  journal(key, ["cs_a"], 5_000, "2026-02-05T00:00:00.000Z");
+  const g = fakeGateway({ country: "GB", payoutError: stripeError(400, "no_external_account") });
+  const [first] = await release.runReleaseSweep(g.gateway, at("2026-02-05T01:00:00.000Z"));
+  assert.equal(g.attempts.length, 1);
+  assert.equal(g.attempts[0]!.idempotencyKey, key, "the replay itself was refused");
+  assert.equal(first!.refused?.code, "no_external_account");
+  assert.equal(intents.getIntent(ACCT, "gbp"), undefined);
+  await release.runReleaseSweep(g.gateway, at("2026-02-05T02:00:00.000Z"));
+  await release.runReleaseSweep(g.gateway, at("2026-02-05T12:00:00.000Z"));
+  assert.equal(g.attempts.length, 1);
+  assert.equal(ledger.getEntry("cs_a")?.status, "held");
+});
+
+test("a too-small refusal for a minimum not known here waits for a larger amount, and does not page", async () => {
+  const c = realClock();
+  // A UK account paying out USD: multi-currency settlement, minimum not modelled.
+  held("cs_usd", { grossAmount: 3_000, currency: "usd", recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const g = fakeGateway({ country: "GB", payoutError: stripeError(400, "amount_too_small") });
+  const [first] = await release.runReleaseSweep(g.gateway, c.t(0));
+  assert.equal(g.attempts.length, 1);
+  assert.equal(first!.belowMinimum, null);
+  assert.equal(first!.refused, undefined);
+  assert.equal(release.belowMinimumFor(ACCT, "usd"), null);
+  const h = release.payoutSweepHealth();
+  assert.equal(h.payoutsRefused, 0);
+  assert.equal(h.belowMinimum, 1);
+  assert.equal(h.ok, true);
+
+  await release.runReleaseSweep(g.gateway, c.t(30));
+  assert.equal(g.attempts.length, 1, "time does not make 3000 big enough");
+
+  held("cs_usd2", { grossAmount: 2_000, currency: "usd", recordedAt: c.iso(-48), releaseAfter: c.iso(29) });
+  await release.runReleaseSweep(g.gateway, c.t(31));
+  assert.equal(g.attempts.length, 2, "more is due: asked again");
+  assert.equal(g.attempts[1]!.amount, 5_000);
+});
+
+test("a too-small refusal at or above the minimum we hold pages: our table is wrong", async () => {
+  const c = realClock();
+  held("cs_gbp", { grossAmount: 150, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const g = fakeGateway({ country: "GB", payoutError: stripeError(400, "amount_too_small") });
+  const [first] = await release.runReleaseSweep(g.gateway, c.t(0));
+  assert.equal(first!.refused?.code, "amount_too_small");
+  const h = release.payoutSweepHealth();
+  assert.equal(h.payoutsRefused, 1);
+  assert.equal(h.ok, false);
+  await release.runReleaseSweep(g.gateway, c.t(30));
+  assert.equal(g.attempts.length, 1, "still not asked again for the same amount");
+});
+
+test("a refusal whose money then went (a full refund) stops paging", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const refused = fakeGateway({ country: "GB", payoutError: stripeError(400, "no_external_account") });
+  await release.runReleaseSweep(refused.gateway, c.t(0));
+  assert.equal(release.payoutSweepHealth().payoutsRefused, 1);
+  const refunded = fakeGateway({ country: "GB", nets: { cs_a: 0 } });
+  await release.runReleaseSweep(refunded.gateway, c.t(1));
+  assert.equal(ledger.getEntry("cs_a")?.status, "void");
+  assert.equal(release.payoutSweepHealth().payoutsRefused, 0);
+});
+
+test("only Stripe's definite no is a refusal; anything that may have made a payout keeps the journal", () => {
+  const no = (e: unknown) => release.payoutRefusalOf(e);
+  assert.deepEqual(no(stripeError(400, "amount_too_small")), { code: "amount_too_small", requestId: "req_test" });
+  assert.equal(no(stripeError(401, undefined, "StripeAuthenticationError", "invalid_request_error"))?.code, "http_401");
+  assert.equal(no(stripeError(403, "account_invalid", "StripePermissionError"))?.code, "account_invalid");
+  assert.equal(no(stripeError(404, "resource_missing"))?.code, "resource_missing");
+  // Not a no: the request may still have made a payout, or may simply be retried.
+  assert.equal(no(stripeError(500, undefined, "StripeAPIError", "api_error")), null);
+  assert.equal(no(stripeError(502, undefined, "StripeAPIError", "api_error")), null);
+  assert.equal(no(stripeError(409, "lock_timeout", "StripeAPIError")), null, "a request under the key is still running");
+  assert.equal(no(stripeError(429, "rate_limit", "StripeRateLimitError")), null);
+  assert.equal(no(stripeError(400, "rate_limit", "StripeRateLimitError")), null, "stripe-node: a 400 rate_limit is a rate limit");
+  assert.equal(no(stripeError(400, undefined, "StripeIdempotencyError", "idempotency_error")), null);
+  assert.equal(no(stripeError(400, undefined, "StripeInvalidRequestError", "idempotency_error")), null);
+  assert.equal(no(stripeError(undefined, undefined, "StripeConnectionError", undefined)), null, "no answer at all");
+  assert.equal(no(new Error("socket hang up")), null);
+  assert.equal(no(null), null);
+  assert.equal(no("boom"), null);
+});
+
+test("an ambiguous failure keeps the journal and replays it hourly; a few hours of it does not page", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-10) });
+  const down = fakeGateway({ country: "GB", payoutError: stripeError(503, undefined, "StripeAPIError", "api_error") });
+  await release.runReleaseSweep(down.gateway, c.t(-2));
+  const journalled = intents.getIntent(ACCT, "gbp");
+  assert.ok(journalled, "a 5xx may have made the payout: the journal stays");
+  await release.runReleaseSweep(down.gateway, c.t(-1));
+  assert.equal(down.attempts.length, 2);
+  assert.equal(down.attempts[1]!.idempotencyKey, journalled!.idempotencyKey, "replayed under the same key");
+  const h = release.payoutSweepHealth();
+  assert.equal(h.payoutsFailing, 1);
+  assert.equal(h.oldestPayoutFailingSince, c.iso(-2), "from the first try");
+  assert.equal(h.payoutsRefused, 0);
+  assert.equal(h.ok, true, "two hours is not yet a fault");
+});
+
+test("a payout failing ambiguously for over six hours pages; a lookup that keeps failing does too", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-10) });
+  const down = fakeGateway({ country: "GB", failPayout: true });
+  await release.runReleaseSweep(down.gateway, c.t(-8));
+  let h = release.payoutSweepHealth();
+  assert.equal(h.payoutsFailing, 1);
+  assert.equal(h.ok, false);
+
+  const blind = fakeGateway({ country: "GB", failFind: true });
+  await release.runReleaseSweep(blind.gateway, c.t(-7));
+  h = release.payoutSweepHealth();
+  assert.equal(h.payoutsFailing, 1, "the lookup failing leaves the same payout unconfirmed");
+  assert.equal(h.oldestPayoutFailingSince, c.iso(-8));
+  assert.equal(h.ok, false);
+
+  const healthy = fakeGateway({ country: "GB" });
+  await release.runReleaseSweep(healthy.gateway, c.t(-6));
+  assert.equal(ledger.getEntry("cs_a")?.status, "released");
+  h = release.payoutSweepHealth();
+  assert.equal(h.payoutsFailing, 0);
+  assert.equal(h.ok, true);
+});
+
+test("a refused group that later pays through a replayed intent stops paging", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const refused = fakeGateway({ country: "GB", payoutError: stripeError(400, "no_external_account") });
+  await release.runReleaseSweep(refused.gateway, c.t(0));
+  // A day on the retry fails ambiguously, so it is journalled; the hour after, its replay pays.
+  const down = fakeGateway({ country: "GB", failPayout: true });
+  await release.runReleaseSweep(down.gateway, c.t(24));
+  assert.ok(intents.getIntent(ACCT, "gbp"));
+  // Another sale falls due meanwhile and does not fit the balance, so the sweep
+  // after the recovery pays nothing more: only the recovery itself clears the no.
+  held("cs_b", { grossAmount: 3_000, recordedAt: c.iso(-48), releaseAfter: c.iso(24.5) });
+  const healthy = fakeGateway({ country: "GB", available: 1_000 });
+  const [o] = await release.runReleaseSweep(healthy.gateway, c.t(25));
+  assert.equal(ledger.getEntry("cs_a")?.status, "released");
+  assert.deepEqual(o!.deferred, ["cs_b"]);
+  assert.equal(release.payoutSweepHealth().payoutsRefused, 0);
+});
+
+test("a refused group whose money then falls under the minimum stops paging: nothing will be asked", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const refused = fakeGateway({ country: "GB", payoutError: stripeError(400, "no_external_account") });
+  await release.runReleaseSweep(refused.gateway, c.t(0));
+  assert.equal(release.payoutSweepHealth().payoutsRefused, 1);
+  const refundedMost = fakeGateway({ country: "GB", nets: { cs_a: 50 } });
+  const [o] = await release.runReleaseSweep(refundedMost.gateway, c.t(1));
+  assert.equal(o!.belowMinimum, 100);
+  const h = release.payoutSweepHealth();
+  assert.equal(h.payoutsRefused, 0);
+  assert.equal(h.ok, true);
+});
+
+test("money held under the minimum is not reported as held past Stripe's ceiling", async () => {
+  held("cs_small", { grossAmount: 100 }); // recorded 2026-01-01: past the GB ceiling by April
+  const { gateway } = fakeGateway({ nets: { cs_small: 87 }, country: "GB" });
+  const [outcome] = await release.runReleaseSweep(gateway, at("2026-04-10T00:00:00.000Z"));
+  assert.equal(outcome!.belowMinimum, 100);
+  assert.equal(release.heldPastCeiling(at("2026-12-01T00:00:00.000Z")).count, 0, "Stripe keeps a balance under its minimum");
 });

@@ -32,6 +32,8 @@ import {
   daysUntil,
   releaseCountdown,
   entryStatusLabel,
+  groupReleaseLine,
+  belowMinimumPhrase,
 } from "../src/lib/creator/payouts/payouts-model.js";
 
 const NOW = Date.parse("2026-08-01T12:00:00.000Z");
@@ -363,4 +365,39 @@ test("balance adjustments group on their own and read as deducted or paid, never
   assert.equal(d.badge, "Deducted");
   assert.match(d.detail, /30 Jul/);
   assert.equal(entryStatusLabel(plus, NOW, "en-GB").badge, "Paid out");
+});
+
+test("a due sale under Stripe's minimum payout is carried to the next payout, not 'releasing now'", () => {
+  const due = entry({ status: "held", netAmount: 87, releaseAfter: "2026-07-28T10:00:00.000Z" });
+  const carried = entryStatusLabel(due, NOW, "en-GB", { gbp: 100 });
+  assert.equal(carried.badge, "Held");
+  assert.equal(carried.detail, "Carried to your next payout - under Stripe's minimum payout of £1.00");
+  assert.equal(
+    entryStatusLabel(due, NOW, "en-GB", { gbp: null }).detail,
+    "Carried to your next payout - under Stripe's minimum payout",
+    "a minimum Stripe did not state is not invented",
+  );
+  // Another currency, or no verdict: the ordinary line.
+  assert.equal(entryStatusLabel(due, NOW, "en-GB", { eur: 100 }).detail, "Releases releasing now");
+  assert.equal(entryStatusLabel(due, NOW, "en-GB").detail, "Releases releasing now");
+  // Not due yet: still counts down - more may be due by then.
+  const ahead = entry({ status: "held", netAmount: 87, releaseAfter: "2026-08-10T10:00:00.000Z" });
+  assert.match(entryStatusLabel(ahead, NOW, "en-GB", { gbp: 100 }).detail, /^Releases in \d+ days$/);
+  // Settlement currency decides, as everywhere on this screen.
+  const converted = entry({ status: "held", currency: "eur", settlementCurrency: "gbp", releaseAfter: "2026-07-28T10:00:00.000Z" });
+  assert.match(entryStatusLabel(converted, NOW, "en-GB", { gbp: 100 }).detail, /^Carried/);
+});
+
+test("a group past its date with its money under the minimum is carried; the summary passes the server's verdict on", () => {
+  const g = { nextReleaseAt: "2026-07-28T10:00:00.000Z", heldByCurrency: { gbp: 87 } };
+  assert.equal(groupReleaseLine(g, NOW, "en-GB", { gbp: 100 }), "Carried to your next payout");
+  assert.equal(groupReleaseLine(g, NOW, "en-GB", {}), "Releases releasing now");
+  assert.equal(groupReleaseLine({ ...g, nextReleaseAt: "2026-08-10T10:00:00.000Z" }, NOW, "en-GB", { gbp: 100 }), "Releases in 9 days");
+  assert.equal(groupReleaseLine({ nextReleaseAt: null, heldByCurrency: {} }, NOW), "Settled");
+  assert.equal(belowMinimumPhrase(100, "gbp", "en-GB"), "under Stripe's minimum payout of £1.00");
+
+  const res: PayoutsResponse = { schedule: "manual", heldByCurrency: { gbp: 87 }, nextReleaseAt: null, entries: [], belowMinimum: { gbp: 100 } };
+  assert.deepEqual(summarisePayouts(res).belowMinimum, { gbp: 100 });
+  const { belowMinimum: _omitted, ...older } = res;
+  assert.deepEqual(summarisePayouts(older).belowMinimum, {}, "an older server sends none");
 });

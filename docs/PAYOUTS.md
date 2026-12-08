@@ -45,6 +45,7 @@ money".
 | `lib/stripe/payout-ledger.ts` | `.data/stripe-payout-ledger.json` — one entry per paid session, with its release date. |
 | `lib/stripe/payout-intents.ts` | `.data/stripe-payout-intents.json` — write-ahead journal of in-flight payouts (see Crash safety). |
 | `lib/stripe/payout-release.ts` | The sweep: decides what is due, pays it, marks it. Hourly. |
+| `lib/stripe/payout-minimums.ts` | Stripe's minimum payout per account country (its local currency only), copied from Stripe's table. |
 | `lib/stripe/payout-schedule.ts` | `ensureManualPayoutSchedule()` — sets `interval: "manual"`. |
 | `scripts/payout-schedule-audit.ts` | Audits (and with `--fix`, corrects) the schedule on every existing account. |
 | `GET /api/stripe/payouts` | Organiser's own held/released takings. Backs the terms' promise to tell them when funds release. |
@@ -179,6 +180,8 @@ doing, because each is a promise about real money:
   failure mode.
 - **A converted charge shows its settlement currency**, matching how the server
   keys `heldByCurrency` — otherwise the tiles stop equalling the rows.
+- **Money under Stripe's minimum payout reads "carried to your next payout"**, never
+  "releasing now" (`belowMinimum` in the response, from the last sweep).
 
 Amounts are integer minor units end to end, divided once at the formatting edge
 (`formatMinor`). The copy says "delayed payouts", never "escrow" (§1).
@@ -204,6 +207,33 @@ A pending intent must settle before anything new is paid for that account+curren
 
 An entry is never released on a guess: an unresolvable net, an unreadable balance, or a
 failed payout all leave it held.
+
+### Stripe's minimum payout, and Stripe's "no" (2026-12-07)
+
+The first live release was £0.87 against GB's £1.00 minimum. Stripe refused it
+(`amount_too_small`, 400), the sweep replayed it every hour, re-made it after each 20 h
+window, and `/api/health` stayed green. Now:
+
+- **Under the minimum, nothing is asked.** `payout-minimums.ts` holds Stripe's per-country
+  table ([docs.stripe.com/payouts#minimum-payout-amounts](https://docs.stripe.com/payouts#minimum-payout-amounts),
+  GB also measured). A payout under it is not journalled or sent; every sale in it (debts
+  too) stays held and joins the next payout. A journalled intent under it is not replayed;
+  it waits out its window and is abandoned. Counted as `payoutSweep.belowMinimum`, not an
+  alarm, and left out of `heldPastCeiling`: Stripe keeps a balance under its minimum.
+- **The table is a floor, Stripe is the authority.** Only an account's local currency is
+  listed. A multi-currency payout's minimum depends on the bank's country too (a UK account
+  pays USD from $250), so it is not modelled: it is sent, and a refusal handles it.
+- **A definite no is not replayed.** A 4xx from `payouts.create` means nothing was created
+  (a payout under that key would have been returned instead), so the intent is cleared. A
+  "too small" no waits until more is due. Any other no (2026-12-07 also saw
+  `cannot_create_connect_standard_payouts_through_api` until the platform confirmed in the
+  Dashboard) is asked again once a day, never hourly: identical failing payout calls are a
+  pattern Stripe's checks act on. Refusals are in memory: a restart is "try again now".
+  `payoutSweep.payoutsRefused` pages (a "too small" for a payout our table said was enough
+  pages too: the table is wrong).
+- **Not a no:** no status (timeout), 5xx, 409, 429 / `rate_limit`, `idempotency_error`. The
+  journal stays and replays as above; `payoutSweep.payoutsFailing` pages once one has been
+  unconfirmed for 6 h.
 
 ---
 

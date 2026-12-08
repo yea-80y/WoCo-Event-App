@@ -134,6 +134,23 @@ test("a ceiling-forced release stays flagged — the exposed tail must be visibl
   assert.equal(res.entries[1].forcedByCeiling, false);
 });
 
+test("money under Stripe's minimum is named per held settlement currency, from the sweep's verdict", () => {
+  const verdict = (acct: string, cur: string) =>
+    acct === "acct_1" && cur === "gbp" ? 100 : acct === "acct_1" && cur === "usd" ? null : undefined;
+  const res = buildPayoutsResponse(
+    [
+      entry({ sessionId: "a", netAmount: 87 }),
+      // Charged in EUR, settled in USD: asked about the currency it sits in.
+      entry({ sessionId: "b", currency: "eur", settlementCurrency: "usd", netAmount: 40 }),
+      // Released money is not "held under the minimum", whatever its currency.
+      entry({ sessionId: "c", currency: "eur", status: "released", payoutId: "po_1" }),
+    ],
+    verdict,
+  );
+  assert.deepEqual(res.belowMinimum, { gbp: 100, usd: null });
+  assert.deepEqual(buildPayoutsResponse([entry()]).belowMinimum, {}, "no verdict: nothing claimed");
+});
+
 test("shop orders carry their shopId so they can group under the shop", () => {
   const res = buildPayoutsResponse([
     entry({ kind: "shop", eventId: undefined, shopId: "shop_1", orderId: "ord_1" }),
