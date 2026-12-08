@@ -1858,6 +1858,45 @@ test("a refusal whose money then went (a full refund) stops paging, and still st
   assert.deepEqual(healthy.payouts.map((p) => p.amount), [3_000]);
 });
 
+test("a refused group that cannot be read keeps paging: the alarm does not resolve for an hour and fire again", async () => {
+  const c = realClock();
+  held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  await release.runReleaseSweep(fakeGateway({ country: "GB", payoutError: stripeError(400, "no_external_account") }).gateway, c.t(0));
+  const since = c.t(0).toISOString();
+  const stillRed = (label: string) => {
+    const h = release.payoutSweepHealth();
+    assert.equal(h.payoutsRefused, 1, label);
+    assert.equal(h.oldestRefusedAt, since, label);
+    assert.equal(h.ok, false, label);
+  };
+  stillRed("refused");
+  // The balance cannot be read.
+  const [noBalance] = await release.runReleaseSweep(fakeGateway({ country: "GB", available: null }).gateway, c.t(1));
+  assert.equal(noBalance!.error, "balance unavailable");
+  stillRed("balance unavailable");
+  // The due sale's net cannot be read (it was read before: no error, just deferred).
+  const [saleUnread] = await release.runReleaseSweep(fakeGateway({ country: "GB", nets: { cs_a: null } }).gateway, c.t(2));
+  assert.deepEqual(saleUnread!.deferred, ["cs_a"]);
+  stillRed("a known sale unreadable");
+  // A sale never read before cannot be read.
+  held("cs_new", { grossAmount: 1_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  const [neverRead] = await release.runReleaseSweep(fakeGateway({ country: "GB", nets: { cs_new: null } }).gateway, c.t(3));
+  assert.equal(neverRead!.error, "a sale could not be read");
+  stillRed("a new sale unreadable");
+});
+
+test("a too-small no for a minimum not known here stays quiet while the group cannot be read: it is a wait, not a fault", async () => {
+  const c = realClock();
+  held("cs_usd", { grossAmount: 3_000, currency: "usd", recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
+  await release.runReleaseSweep(fakeGateway({ country: "GB", payoutError: stripeError(400, "amount_too_small") }).gateway, c.t(0));
+  const [unread] = await release.runReleaseSweep(fakeGateway({ country: "GB", available: null }).gateway, c.t(1));
+  assert.equal(unread!.error, "balance unavailable");
+  assert.equal(unread!.refused, undefined);
+  const h = release.payoutSweepHealth();
+  assert.equal(h.payoutsRefused, 0);
+  assert.equal(h.ok, true);
+});
+
 test("after the group is paid, a later no starts a run of its own", async () => {
   const c = realClock();
   held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
@@ -1908,8 +1947,15 @@ test("a 424 after Stripe made the payout keeps the journal: the next sweep finds
   const c = realClock();
   held("cs_a", { grossAmount: 5_000, recordedAt: c.iso(-48), releaseAfter: c.iso(-1) });
   const g = fakeGateway({ country: "GB", createThenError: stripeError(424, undefined, "StripeAPIError", "api_error") });
+  let lookups = 0;
+  const find = g.gateway.findPayoutByIntent.bind(g.gateway);
+  g.gateway.findPayoutByIntent = async (...args) => {
+    lookups++;
+    return find(...args);
+  };
   const [first] = await release.runReleaseSweep(g.gateway, c.t(0));
   assert.equal(g.payouts.length, 1, "Stripe made it");
+  assert.equal(lookups, 0, "not a no, so not the refusal path: the next sweep settles it");
   assert.equal(first!.refused, undefined);
   assert.ok(intents.getIntent(ACCT, "gbp"), "not a no: the journal stays");
   // Another sale falls due; the next sweep recovers the first payout, never re-selects cs_a.

@@ -401,6 +401,11 @@ test("a group is carried only when every sale it has past its date was held back
   const paid = entry({ sessionId: "cs_paid", status: "released", releaseAfter: PAST });
   assert.equal(groupReleaseLine(g([small, later, debt, paid]), NOW, "en-GB"), "Carried to your next payout");
   assert.equal(groupReleaseLine(g([entry({ releaseAfter: PAST })]), NOW, "en-GB"), "Releasing now");
+  // Held back on the day it fell due, or forced out by the ceiling before its date: the header agrees with the row.
+  const today = entry({ sessionId: "cs_today", netAmount: 87, releaseAfter: "2026-08-01T09:00:00.000Z", belowMinimum: 100 });
+  assert.equal(groupReleaseLine(g([today], today.releaseAfter), NOW, "en-GB"), "Carried to your next payout");
+  const forced = entry({ sessionId: "cs_forced", netAmount: 87, releaseAfter: "2026-08-30T10:00:00.000Z", belowMinimum: 100 });
+  assert.equal(groupReleaseLine(g([forced], forced.releaseAfter), NOW, "en-GB"), "Carried to your next payout");
   assert.equal(groupReleaseLine(g([later], "2026-08-10T10:00:00.000Z"), NOW, "en-GB"), "Releases in 9 days");
   assert.equal(groupReleaseLine(g([], null), NOW), "Settled");
   assert.equal(belowMinimumPhrase(100, "gbp", "en-GB"), "under Stripe's minimum payout of £1.00");

@@ -237,7 +237,8 @@ window, and `/api/health` stayed green. Now:
   again now".
   `payoutSweep.payoutsRefused` pages for each group the last sweep found waiting behind one
   (a "too small" for a payout our table said was enough pages too: the table is wrong). A
-  group that owes, or cannot be read, is not waiting on the refusal and does not page.
+  group that owes is not waiting on the refusal and does not page; one whose sales or
+  balance cannot be read this sweep keeps paging, so the alarm never resolves and re-fires.
 - **Not a no:** no status (timeout), any other status (408, 409, 424, 429, 5xx), Stripe's
   `api_error`, `rate_limit`, `lock_timeout`, `idempotency_error`. The journal stays and
   replays as above; `payoutSweep.payoutsFailing` pages once a group has had a payout

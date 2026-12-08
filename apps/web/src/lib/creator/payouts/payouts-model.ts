@@ -271,8 +271,13 @@ export function groupReleaseLine(
   locale?: string,
 ): string {
   if (!g.nextReleaseAt) return "Settled";
+  // Marked counts as due: the server holds a sale back only once it is payable,
+  // which can be the day it falls due or a ceiling-forced date before its event.
   const due = g.entries.filter(
-    (e) => e.status === "held" && (e.netAmount ?? 0) >= 0 && (daysUntil(e.releaseAfter, now) ?? 0) < 0,
+    (e) =>
+      e.status === "held" &&
+      (e.netAmount ?? 0) >= 0 &&
+      (e.belowMinimum !== undefined || (daysUntil(e.releaseAfter, now) ?? 0) < 0),
   );
   const carried = due.length > 0 && due.every((e) => e.belowMinimum !== undefined);
   return carried ? "Carried to your next payout" : releasesLine(g.nextReleaseAt, now, locale);

@@ -370,6 +370,17 @@ function refusalStands(r: Refusal, amount: number, nowMs: number): boolean {
 }
 
 /**
+ * A sweep that could not read the group (a sale or the balance) still has the
+ * refusal it was waiting behind, so the page holds rather than resolving for an
+ * hour and firing again. A group that owes is different: nothing waits on the
+ * refusal there, so it stays quiet.
+ */
+function keepRefusalPaging(outcome: ReleaseOutcome, key: string): void {
+  const standing = refusals.get(key);
+  if (standing?.alarm) outcome.refused = { code: standing.code, since: standing.since };
+}
+
+/**
  * Stripe said no to a journalled payout. stripe-node retries a dropped
  * connection under the same key, so the no can answer a retry whose first
  * attempt made the payout. The journal is cleared only once Stripe's list shows
@@ -819,14 +830,18 @@ async function readNets(
   outcome: ReleaseOutcome,
   debts: ReadNet[],
   positives: ReadNet[],
-): Promise<{ debtUnread: string[]; neverRead: string[] }> {
+): Promise<{ debtUnread: string[]; neverRead: string[]; dueUnread: string[] }> {
   const debtUnread: string[] = [];
   const neverRead: string[] = [];
+  const dueUnread: string[] = [];
   for (const c of candidates) {
     const { entry } = c;
     const resolved = await gateway.resolveNet(entry);
     if (resolved === null) {
-      if (c.payable) outcome.deferred.push(entry.sessionId);
+      if (c.payable) {
+        outcome.deferred.push(entry.sessionId);
+        dueUnread.push(entry.sessionId);
+      }
       if ((entry.netAmount ?? 0) < 0) debtUnread.push(entry.sessionId);
       if (entry.netAmount === undefined) neverRead.push(entry.sessionId);
       continue;
@@ -872,7 +887,7 @@ async function readNets(
       positives.push({ ...c, net });
     }
   }
-  return { debtUnread, neverRead };
+  return { debtUnread, neverRead, dueUnread };
 }
 
 /**
@@ -1019,13 +1034,14 @@ export async function releaseForAccount(
 
   const debts: ReadNet[] = [];
   const positives: ReadNet[] = [];
-  const { debtUnread, neverRead } = await readNets(toRead, gateway, currency, outcome, debts, positives);
+  const { debtUnread, neverRead, dueUnread } = await readNets(toRead, gateway, currency, outcome, debts, positives);
   if (neverRead.length > 0 || debtUnread.length > 0) {
     // The ledger cannot vouch for what it holds: a sale never read has no net,
     // and a debt that could not be read may be larger now. Measuring the balance
     // against a guess would net the guess, so wait an hour.
     outcome.error = debtUnread.length > 0 ? "a known debt could not be read" : "a sale could not be read";
     outcome.deferred.push(...positives.map((p) => p.entry.sessionId));
+    keepRefusalPaging(outcome, key);
     console.warn(
       `[payout-release] ${stripeAccountId} ${currency}: payout held — ` +
         `${[...debtUnread, ...neverRead].join(", ")} could not be read this sweep`,
@@ -1037,6 +1053,7 @@ export async function releaseForAccount(
   if (bal === null) {
     outcome.error = "balance unavailable";
     outcome.deferred.push(...positives.map((p) => p.entry.sessionId));
+    keepRefusalPaging(outcome, key);
     return outcome;
   }
 
@@ -1114,6 +1131,8 @@ export async function releaseForAccount(
   if (shortSince) outcome.shortSince = shortSince;
 
   if (!paying && !settling) {
+    // Nothing payable because the due sales could not be read, not because none is due.
+    if (dueUnread.length > 0) keepRefusalPaging(outcome, key);
     if (positives.length > 0) {
       console.log(
         `[payout-release] ${stripeAccountId} ${currency}: ${positives.length} due but ` +
