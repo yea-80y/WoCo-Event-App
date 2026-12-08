@@ -323,9 +323,9 @@ test("5b4b-1 under Safe: the account key rides the flip with no scan, the organi
   accountKey = keys.organiserKey.toUpperCase().replace("0X", "0x");
   await f.steps.after.organiser(keys, ctx({ flipBlock: 91 }));
   assert.deepEqual(keyReadAt, [91]);
-  for (const other of ["0x" + "dd".repeat(20), null, "error"] as const) {
+  for (const [other, says] of [["0x" + "dd".repeat(20), /not the new one/], [null, /not the new one/], ["error", /could not be read/]] as const) {
     accountKey = other;
-    await assert.rejects(f.steps.after.organiser(keys, ctx({ flipBlock: 91 })), /events key/, `${other} is not done`);
+    await assert.rejects(f.steps.after.organiser(keys, ctx({ flipBlock: 91 })), says, `${other} is not done`);
   }
   assert.ok(!f.log.some((l) => l.startsWith("due:") || l.startsWith("moveKey")), "no scan, no move");
   // The server has not read the removal: no record goes, and the step is left for the next open.

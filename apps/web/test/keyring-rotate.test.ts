@@ -1399,6 +1399,28 @@ test("records: a newer records read replaces the kept list - none kept now is 'r
   assert.equal(h.pending?.kept, undefined, "the old finding is not carried on");
 });
 
+test("records: with no finish (a lock-out step left), the kept list is saved as the records step last read it", async () => {
+  const pend = (kept?: string[]): PendingRotation => ({
+    v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped",
+    after: ["records", "organiser"], ...(kept ? { kept } : {}),
+  });
+  const down = async () => { throw new Error("organiser down"); };
+  // Kept now: saved for the next open.
+  const keeps = harness({ after: { records: async () => [R.address], organiser: down } });
+  keeps.setPending(pend());
+  keeps.setAnchor(FLIP_NEXT);
+  const a = await rotateOnRemoval(keeps.steps, [], { resume: true });
+  assert.equal(a.finishing, null);
+  assert.deepEqual(keeps.pending?.after, ["organiser"]);
+  assert.deepEqual(keeps.pending?.kept, [R.address.toLowerCase()]);
+  // Off the account now: an earlier finding is not carried on.
+  const clears = harness({ after: { records: async () => [], organiser: down } });
+  clears.setPending(pend([R.address.toLowerCase()]));
+  clears.setAnchor(FLIP_NEXT);
+  await rotateOnRemoval(clears.steps, [], { resume: true });
+  assert.equal(clears.pending?.kept, undefined);
+});
+
 test("F4: every point before a send checks the account - before the ring, before the flip, before each lock-out step", async () => {
   // After the copy's last unit (its count reports the end), before the ring is stored.
   let a1 = true;

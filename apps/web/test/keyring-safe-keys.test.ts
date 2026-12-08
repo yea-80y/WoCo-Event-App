@@ -255,6 +255,9 @@ test("the rotation's Safe steps at runtime: the outgoing key is the generation l
   assert.deepEqual(c.sim.owners, [A1]);
   assert.deepEqual(notices, [], "landed as planned: nothing to say");
   await assert.rejects(steps.moveOrganiserKey!({} as never), /nothing moves alone/);
+  // The organiser step's read: the key the flip set, at its block; behind every RPC = "error", never a throw.
+  assert.equal(await steps.safe!.accountKeyAt(r.block!), NEW);
+  assert.equal(await steps.safe!.accountKeyAt(r.block! + 1_000_000), "error");
 
   // 5b4b-1b: the wait is built here, beside the flip, and reads the account at Base's safe head through the same env.
   tags.length = 0;
