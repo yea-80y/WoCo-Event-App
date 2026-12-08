@@ -18,6 +18,7 @@ import { RemovalStoppedError, type AfterContext, type CopyFound, type NewKeys } 
 import type { PasskeyKeys } from "../src/lib/keyring/members.ts";
 import type { SocialDeps } from "../src/lib/auth/upgrade-to-passkey.ts";
 import { inOrder } from "./order.ts";
+import { carriedHoldAt, dropCarriedHold } from "../src/lib/keyring/carried-hold.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
 const SEED = "0x" + "11".repeat(32); // generation 0
@@ -341,6 +342,32 @@ test("5b4b-1 under Safe: the account key rides the flip with no scan, the organi
   // The readers and the end's read follow the stack.
   assert.ok(g.steps.listedAfterFlip && g.steps.grantNoncesOf);
   assert.equal(fakes().steps.listedAfterFlip, undefined);
+});
+
+test("gap 1: under Safe the hold is carried per account (carried-hold.ts) and the flip's errors judged by the host; the Kernel neither", async () => {
+  const k = fakes({ host: { flipMayHaveLanded: () => true } });
+  assert.equal(k.steps.carriedHold, undefined, "the Kernel's hold ends with its run");
+  assert.equal(k.steps.flipMayHaveLanded, undefined);
+  const safe = {
+    readAnchor: async () => null,
+    readCoOwners: async () => [],
+    accountKeyMove: () => null,
+    serverSaw: async () => true,
+    listedAt: async () => [],
+    grantNonces: async () => ({}),
+    accountKeyAt: async () => null,
+  } as NonNullable<RotationHost["safe"]>;
+  const f = fakes({ host: { safe, flipMayHaveLanded: (e) => e === "sent" } });
+  assert.equal(f.steps.flipMayHaveLanded!("sent"), true);
+  assert.equal(f.steps.flipMayHaveLanded!("refused"), false);
+  dropCarriedHold(PARENT);
+  let released = 0;
+  f.steps.carriedHold!.keep(() => void released++);
+  assert.notEqual(carriedHoldAt(PARENT.toUpperCase().replace("0X", "0x")), null, "kept under this account");
+  const r = f.steps.carriedHold!.take();
+  assert.equal(carriedHoldAt(PARENT), null);
+  r!();
+  assert.equal(released, 1);
 });
 
 // ── The finish ──

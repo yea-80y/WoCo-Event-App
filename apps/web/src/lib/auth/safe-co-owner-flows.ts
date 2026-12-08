@@ -22,6 +22,7 @@ import {
   SafeOpUnknownError,
   type SafeAccountEnv,
   type SafeAccountKeyMove,
+  type PreparedSafeOp,
   type SafeOpResult,
   type SafeOwnerSigner,
 } from "./safe-account.js";
@@ -118,10 +119,20 @@ export async function removeCoOwnersWithRing(
   ring: SafeRingMove,
   move?: SafeAccountKeyMove,
 ): Promise<SafeOpResult> {
+  return (await prepareRemoveCoOwnersWithRing(h, keys, ring, move)).send();
+}
+
+/** As {@link removeCoOwnersWithRing}, signed but not sent: whatever this throws, nothing was sent. */
+export async function prepareRemoveCoOwnersWithRing(
+  h: SafeCoOwnerHost,
+  keys: readonly string[],
+  ring: SafeRingMove,
+  move?: SafeAccountKeyMove,
+): Promise<PreparedSafeOp> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys, ring, move });
   if (prepared.kind === "noop") throw new Error("safe flows: a removal with a ring always moves the ring");
-  return prepared.send();
+  return prepared;
 }
 
 /** Keys off without a ring move. Keys not listed are ignored; never the last passkey. Null = nothing to do. */

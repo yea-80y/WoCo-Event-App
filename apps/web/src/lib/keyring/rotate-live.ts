@@ -14,6 +14,7 @@ import { ETHERNA_GATEWAY_URL, FEATURES, eventPageFeedTopic, multisiteFeedTopic }
 import type { ApiResponse, EventFeed, Site, SiteEventEntry } from "@woco/shared";
 import { buildEnv } from "../build-env.js";
 import { bindWritesTo, holdWritesBy } from "../swarm/write-hold.js";
+import { keepCarriedHold, takeCarriedHold } from "./carried-hold.js";
 import type { ContentFeedSigner } from "../swarm/content-feed.js";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { DeployEventPageResult, DeploySiteResult } from "../api/sites.js";
@@ -72,6 +73,8 @@ export interface RotationHost {
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
   /** Under Safe: the wait for Base's safe head to hold the flip (5b4b-1b). */
   confirmFlip?: RotationSteps["confirmFlip"];
+  /** Under Safe: whether an error `flip` threw leaves its op able to have landed (`safeFlipMayHaveLanded`). */
+  flipMayHaveLanded?(e: unknown): boolean;
   /** Under Safe; absent = the Kernel's readers and per-event moves. */
   safe?: SafeRotationHost;
   /** Events onto the account's organiser key, in one op of their own. */
@@ -356,6 +359,9 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
     },
 
     holdWrites: () => io.holdWrites(leavingNow().signer.address),
+    // Safe only: the Kernel's flip has no proof of a never-landed op, so its hold ends with the run, as before.
+    carriedHold: safe ? { take: () => takeCarriedHold(parent), keep: (release) => keepCarriedHold(parent, release) } : undefined,
+    flipMayHaveLanded: safe && h.flipMayHaveLanded ? (e) => h.flipMayHaveLanded!(e) : undefined,
     bindWrites: (signer) => io.bindWrites(signer, () => h.alive()),
     alive: () => h.alive(),
 

@@ -21,6 +21,7 @@ import {
   safeFlip,
   safeFlipHeld,
   safeFlipHoldIo,
+  safeFlipMayHaveLanded,
   safeListedAt,
   safeRingListed,
   safeSetRing,
@@ -127,6 +128,44 @@ test("a Safe rotation with no ledger pinned is refused before anything begins - 
   const built = entry.indexOf("await safeRotation(");
   assert.ok(built >= 0 && built < entry.indexOf("liveRotationSteps({"));
   assert.ok(built < entry.indexOf("await rotateOnRemoval(steps"));
+});
+
+test("gap 1: only an error thrown AFTER the flip was sent, and not a proven death, says it may have landed", async () => {
+  const flip = (c: FakeSafeChain, env?: SafeAccountEnv) =>
+    safeFlip(host(c, env), [A2], { prev: ref(1), next: ref(2) }, { ledger: TEST_LEDGER, key: NEW, outgoing: OUT }).then(
+      () => assert.fail("landed"),
+      (e: unknown) => e,
+    );
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    // Before the send (the plan's read failed): nothing went, so nothing can land.
+    const pre = deployed([A1, A2], { ring: ref(1) });
+    pre.readQueue.push(new Error("rpc down"));
+    const e1 = await flip(pre);
+    assert.equal(sends(pre), 0);
+    assert.equal(safeFlipMayHaveLanded(e1), false);
+    // Sent, then provably dead: the chain went past the op's life with the nonce unchanged.
+    const dead = deployed([A1, A2], { ring: ref(1) });
+    dead.dropOnSend = true;
+    const e2 = await flip(dead);
+    assert.equal(sends(dead), 1);
+    assert.equal((e2 as Error).name, "SafeOpDeadError");
+    assert.equal(safeFlipMayHaveLanded(e2), false);
+    // Sent, outcome never learned (the chain's clock stood still for the whole wait): it may still land.
+    const unknown = deployed([A1, A2], { ring: ref(1) });
+    unknown.dropOnSend = true;
+    const env = unknown.env({ outcomeMaxWaitMs: 8_000 });
+    env.sleep = async () => {};
+    const e3 = await flip(unknown, env);
+    assert.equal((e3 as Error).name, "SafeOpUnknownError");
+    assert.equal(safeFlipMayHaveLanded(e3), true);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(safeFlipMayHaveLanded(new Error("x")), false);
+  assert.equal(safeFlipMayHaveLanded("x"), false);
+  assert.equal(safeFlipMayHaveLanded(null), false);
 });
 
 test("Fable 14 through the flip: a read-back off the plan comes back with the result, the flip still confirmed", async () => {
@@ -258,6 +297,19 @@ test("the rotation's Safe steps at runtime: the outgoing key is the generation l
   // The organiser step's read: the key the flip set, at its block; behind every RPC = "error", never a throw.
   assert.equal(await steps.safe!.accountKeyAt(r.block!), NEW);
   assert.equal(await steps.safe!.accountKeyAt(r.block! + 1_000_000), "error");
+  // Gap 1: the flip's own errors are told apart here - one sent with no outcome may have landed.
+  const lost = deployed([A1, A2], { ring: ref(1) });
+  lost.dropOnSend = true;
+  const lostEnv = lost.env({ outcomeMaxWaitMs: 8_000 });
+  lostEnv.sleep = async () => {};
+  const lostSteps = await safeRotation(h, { coOwnerHost: async () => host(lost, lostEnv) }, { ...u, parent: lost.account }, false);
+  const warn = console.warn;
+  console.warn = () => {};
+  const unknown = await lostSteps.flip([A2], { prev: ref(1), next: ref(2) }, lostSteps.safe!.accountKeyMove(NEW)).catch((e: unknown) => e);
+  console.warn = warn;
+  assert.equal((unknown as Error).name, "SafeOpUnknownError");
+  assert.equal(lostSteps.flipMayHaveLanded!(unknown), true);
+  assert.equal(lostSteps.flipMayHaveLanded!(new Error("cancelled")), false);
 
   // 5b4b-1b: the wait is built here, beside the flip, and reads the account at Base's safe head through the same env.
   tags.length = 0;

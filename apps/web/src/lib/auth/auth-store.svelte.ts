@@ -127,7 +127,7 @@ import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
 import { DOORS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
 import { nextDoorsAnswer, reusableDoorsAnswer, type DoorsAnswer } from "./doors-answer.js";
-import { WRITES_HELD_MESSAGE, writesHeld } from "../swarm/write-hold.js";
+import { WRITES_HELD_MESSAGE, writesHeld, writesHeldBy } from "../swarm/write-hold.js";
 import { RECORD_NOT_YET_REMOVED_MESSAGE } from "../keyring/removal-steps.js";
 import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import type { SafeStoreHost, SafePasskeyCommit } from "./safe-store.js";
@@ -908,6 +908,16 @@ async function _contentKeysIfPresent(): Promise<{ signer: ContentFeedSigner; man
 
 async function _feedSignerIfPresent(): Promise<ContentFeedSigner | null> {
   return (await _contentKeysIfPresent())?.signer ?? null;
+}
+
+/**
+ * A passkey removal holds the signer THIS account signs with now (`write-hold.ts`). A hold carried on keys this device
+ * has since left (a catch-up took the new ones), or on another account's, never stops this one; no signer here yet
+ * means nothing could be signed, and every send is checked again (Fable 12-08 gap 1 consult).
+ */
+async function _writesHeldHere(): Promise<boolean> {
+  if (!writesHeld()) return false;
+  return writesHeldBy((await _feedSignerIfPresent())?.address);
 }
 
 /**
@@ -5082,7 +5092,7 @@ async function ensureAccountSetup(opts: { identity: boolean }): Promise<boolean>
  */
 async function ensureContentSigner(): Promise<boolean> {
   // A passkey removal is copying this account's feeds here: a save now would be lost at its flip.
-  if (writesHeld()) throw new ShownError(WRITES_HELD_MESSAGE);
+  if (await _writesHeldHere()) throw new ShownError(WRITES_HELD_MESSAGE);
   return ensureAccountSetup({ identity: !(await _feedSignerIfPresent()) });
 }
 
@@ -5107,7 +5117,7 @@ async function ensureContentSigner(): Promise<boolean> {
 async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {
   // A passkey removal is copying this account's feeds here: anything published now would be lost at its flip. Said
   // first: mid-removal the doors may read "no" for a moment, and this is the true reason.
-  if (writesHeld()) throw new ShownError(WRITES_HELD_MESSAGE);
+  if (await _writesHeldHere()) throw new ShownError(WRITES_HELD_MESSAGE);
   // Every organiser action seals to the account's current keys: under Safe only when every way into the account
   // holds them (5b4b-3), read before anything is asked. The Kernel's workspace gate (a passkey login) stays until 5e.
   await _requireDoors();
