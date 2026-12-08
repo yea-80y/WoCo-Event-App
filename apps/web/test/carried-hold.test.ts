@@ -15,6 +15,7 @@ test("the carrier: one per account, case aside; a second carried releases the fi
   const out: string[] = [];
   keepCarriedHold(A.toUpperCase().replace("0X", "0x"), () => out.push("first"), 100);
   assert.equal(carriedHoldAt(A), 100);
+  assert.equal(carriedHoldAt(A.toUpperCase().replace("0X", "0x")), 100);
   keepCarriedHold(A, () => out.push("second"), 200);
   assert.deepEqual(out, ["first"], "never two for one account");
   assert.equal(carriedHoldAt(A), 200);
@@ -23,9 +24,11 @@ test("the carrier: one per account, case aside; a second carried releases the fi
   assert.equal(takeCarriedHold(A), null);
   r!();
   assert.deepEqual(out, ["first", "second"]);
-  keepCarriedHold(A, () => out.push("third"), 300);
-  keepCarriedHold(A, takeCarriedHold(A)!, 400);
+  const third = () => void out.push("third");
+  keepCarriedHold(A, third, 300);
+  keepCarriedHold(A, third, 400);
   assert.deepEqual(out, ["first", "second"], "carrying the same release again releases nothing");
+  assert.equal(carriedHoldAt(A), 400);
   dropCarriedHold(A);
   dropCarriedHold(A);
   assert.deepEqual(out, ["first", "second", "third"]);
