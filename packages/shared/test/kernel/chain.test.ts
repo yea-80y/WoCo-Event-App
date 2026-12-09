@@ -52,10 +52,10 @@ test("each stack's chain is a real sub-ENS deployment, not just a matching numbe
   }
 });
 
-test("the Base row is the 5c deploy (contracts deployments/8453-subens.json, read back live 12-07)", () => {
+test("the Base row is the 5c registry and the 12-09 registrar (contracts deployments/8453-subens.json, read back live)", () => {
   assert.deepEqual(SUB_ENS_DEPLOYMENTS[8453], {
     registry: "0x89E32DcBA48be8dAfe3bC4578d3B8314B91F5e7e",
-    registrar: "0x339B55Ce212e2052683B473376Ed0757B7F6daDc",
+    registrar: "0x0fb9d25360d38Aaf8E59538D6902e9D28de28E30",
     deployBlock: 67_088_977,
   });
   // A registry or registrar shared between two chains is a copy-paste, not a deploy.

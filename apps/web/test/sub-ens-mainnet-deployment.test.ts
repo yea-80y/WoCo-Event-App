@@ -65,8 +65,10 @@ test("Release from the map hashes to the live registry's digest", () => {
 });
 
 // ── Base (8453): the pair a Safe build signs against (5c deploy, 2026-12-07) ──
-// Digests READ FROM THE LIVE BASE CONTRACTS on 2026-12-07 with the inputs above
-// (woco.eth's base node, pointerNonce 0, recordVersion 1, same expiration and hash).
+// Digests READ FROM THE LIVE BASE CONTRACTS with the inputs above (woco.eth's base node,
+// pointerNonce 0, recordVersion 1, same expiration and hash): the registry's on 2026-12-07,
+// the registrar's on 2026-12-09 from the registrar that replaced the 5c one (its own address
+// is the domain's verifyingContract, so a registrar swap moves this digest and nothing else).
 const BASE = SUB_ENS_DEPLOYMENTS[8453];
 
 test("Base: SetContenthash from the map hashes to the live registrar's digest", () => {
@@ -81,7 +83,7 @@ test("Base: SetContenthash from the map hashes to the live registrar's digest", 
   });
   assert.equal(
     TypedDataEncoder.hash(domain, types, message),
-    "0xf3690fca12c6b3c01ffd74287f39333658de22d4e0a74e79c8a411718f35fbb1",
+    "0x0d38094437e958edfeaaaa37931f046842916d76fc06fadbd9113d94eb298525",
   );
 });
 
