@@ -64,7 +64,7 @@ test("Release from the map hashes to the live registry's digest", () => {
   );
 });
 
-// ── Base (8453): the pair a Safe build signs against (5c deploy, 2026-12-07) ──
+// ── Base (8453): the pair a Safe build signs against (registry 5c 2026-12-07, registrar 2026-12-11) ──
 // Digests READ FROM THE LIVE BASE CONTRACTS with the inputs above (woco.eth's base node,
 // pointerNonce 0, recordVersion 1, same expiration and hash): the registry's on 2026-12-07,
 // the registrar's on 2026-12-09 from the registrar that replaced the 5c one (its own address

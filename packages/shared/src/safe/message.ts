@@ -11,7 +11,8 @@
  * ONLY TWO STATEMENTS (rule 16). A SafeMessage wrapper signs ANY typed data as the account - a
  * token permit included - so this module wraps exactly the registrar's `SetContenthash` and the
  * registry's `Release`, each under its own pinned domain on Base, with every field checked. The
- * live pins are {@link SAFE_HOLDER_PINS}, the Base row of the sub-ENS map (deployed 12-07, 5c).
+ * live pins are {@link SAFE_HOLDER_PINS}, the Base row of the sub-ENS map (registry 5c 12-07,
+ * registrar swapped in 12-11).
  *
  * UNDEPLOYED. The registry's ERC-6492 validator deploys the account in a call it then reverts
  * (probed on Base 12-02: no code before or after), so the wrapper is
