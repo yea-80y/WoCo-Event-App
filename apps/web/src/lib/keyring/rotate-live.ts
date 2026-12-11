@@ -14,6 +14,7 @@ import { ETHERNA_GATEWAY_URL, FEATURES, eventPageFeedTopic, multisiteFeedTopic }
 import type { ApiResponse, EventFeed, Site, SiteEventEntry } from "@woco/shared";
 import { buildEnv } from "../build-env.js";
 import { bindWritesTo, holdWritesBy } from "../swarm/write-hold.js";
+import { keepCarriedHold, takeCarriedHold } from "./carried-hold.js";
 import type { ContentFeedSigner } from "../swarm/content-feed.js";
 import type { AccountChain } from "../auth/account-chain.js";
 import type { DeployEventPageResult, DeploySiteResult } from "../api/sites.js";
@@ -51,6 +52,8 @@ export interface SafeRotationHost {
   listedAt(minBlock: number): Promise<string[] | "error">;
   /** Each of `going`'s device record now: its grant's nonce, null for none, keyed lower case. "error" when unread. */
   grantNonces(going: readonly string[]): Promise<Record<string, string | null> | "error">;
+  /** Ledger v3's account key from a read at or above `minBlock`, lower case; null for none; "error" when unread. */
+  accountKeyAt(minBlock: number): Promise<string | null | "error">;
 }
 
 /** What the auth store lends a removal: its state, and the steps only it can take. */
@@ -70,6 +73,8 @@ export interface RotationHost {
   flip(going: string[], ring: { prev: string | null; next: string }, move: RotationKeyMove | null): Promise<{ confirmed: boolean; block?: number }>;
   /** Under Safe: the wait for Base's safe head to hold the flip (5b4b-1b). */
   confirmFlip?: RotationSteps["confirmFlip"];
+  /** Under Safe: whether an error `flip` threw leaves its op able to have landed (`safeFlipMayHaveLanded`). */
+  flipMayHaveLanded?(e: unknown): boolean;
   /** Under Safe; absent = the Kernel's readers and per-event moves. */
   safe?: SafeRotationHost;
   /** Events onto the account's organiser key, in one op of their own. */
@@ -354,6 +359,9 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
     },
 
     holdWrites: () => io.holdWrites(leavingNow().signer.address),
+    // Safe only: the Kernel's flip has no proof of a never-landed op, so its hold ends with the run, as before.
+    carriedHold: safe ? { take: () => takeCarriedHold(parent), keep: (release, at) => keepCarriedHold(parent, release, at) } : undefined,
+    flipMayHaveLanded: safe && h.flipMayHaveLanded ? (e) => h.flipMayHaveLanded!(e) : undefined,
     bindWrites: (signer) => io.bindWrites(signer, () => h.alive()),
     alive: () => h.alive(),
 
@@ -524,10 +532,17 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
       // What the flip could not carry: past one op's worth, registered between its read
       // and its landing, or missed by a chain read that failed then. Chain only, read
       // afresh each time, and never cleared on a partial read (`strict`).
-      organiser: async (keys: NewKeys) => {
-        // The flip set the account key: every event follows it, registered before or after. The unlock's read
-        // reports a key that is not this device's (account-keys.ts); nothing is moved from here.
-        if (safe) return;
+      organiser: async (keys: NewKeys, run: AfterContext) => {
+        // The flip set the account key: every event follows it, registered before or after. Nothing is moved from
+        // here - but the step is done only once a read at or above the flip's block shows the NEW key there. Any
+        // other key (the op landed, the key did not follow: `accountKeyIssue`) leaves events on a key the removed
+        // passkey may derive, so "Passkey removed" is never said (Fable 12-07 sign-off, nit 6). Retried each open.
+        if (safe) {
+          const key = await safe.accountKeyAt(run.flipBlock);
+          if (key === "error") throw new Error("the account's events key could not be read");
+          if (key?.toLowerCase() !== keys.organiserKey.toLowerCase()) throw new Error("the account's events key is not the new one yet");
+          return;
+        }
         const due = await organiserKeyDue(keys.organiserKey, { ownFeedSigners: [], strict: true });
         if (!due) return;
         const { MAX_ORGANISER_KEY_IDS } = await import("@woco/shared/ticket/ledger2");

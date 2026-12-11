@@ -79,12 +79,14 @@ test("write hold: checked where every client-signed chunk leaves, and up front a
   for (const gate of ["async function ensureContentSigner(): Promise<boolean> {", "async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {"]) {
     const i = store.indexOf(gate);
     assert.ok(i > 0, gate);
-    assert.match(store.slice(i, i + 400), /if \(writesHeld\(\)\) throw new ShownError\(WRITES_HELD_MESSAGE\);/, gate);
+    assert.match(store.slice(i, i + 400), /if \(await _writesHeldHere\(\)\) throw new ShownError\(WRITES_HELD_MESSAGE\);/, gate);
   }
+  // The gates ask about the signer this account signs with now, never "anything held" (Fable 12-08 gap 1 consult).
+  assert.match(store, /async function _writesHeldHere\(\): Promise<boolean> \{\n\s+if \(!writesHeld\(\)\) return false;\n\s+return writesHeldBy\(\(await _feedSignerIfPresent\(\)\)\?\.address\);\n\}/);
   // Held by the removal from its first copy until the new keys are adopted (rotate.ts; order in keyring-rotate.test.ts).
   const rotate = read("../src/lib/keyring/rotate.ts");
-  assert.match(rotate, /releaseHold = s\.holdWrites\(\);\n\s+const copied = await copyAll\(s, keys, fresh\);/);
-  assert.match(rotate, /\} finally \{\n\s+releaseHold\?\.\(\);\n\s+releaseBind\?\.\(\);\n\s+\}/);
+  assert.match(rotate, /holdNow\(\);\n\s+const copied = await copyAll\(s, keys, fresh\);/);
+  assert.match(rotate, /const holdNow = \(\) => void \(releaseHold \?\?= s\.holdWrites\(\)\);/);
 });
 
 /** A lock manager like the browser's: one holder per name, `ifAvailable` answers null when taken. */

@@ -72,7 +72,15 @@ export function assertWritable(owner: string): void {
   if (checks) for (const alive of checks) if (!alive()) throw new WritesStoppedError();
 }
 
-/** Any write held in this tab: for the start of an action, before anything is sent. */
+/** Any write held in this tab: the cheap first look before {@link writesHeldBy}. */
 export function writesHeld(): boolean {
   return held.size > 0;
+}
+
+/**
+ * Writes signed by `owner` held in this tab: for the start of an action, asked of the signer it would sign with, so a
+ * hold on keys this device has since left, or on another account's, never stops it (Fable 12-08 gap 1 consult).
+ */
+export function writesHeldBy(owner: string | null | undefined): boolean {
+  return !!owner && held.has(norm(owner));
 }

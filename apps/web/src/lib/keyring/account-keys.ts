@@ -25,7 +25,8 @@ import type { CoOwnerHost } from "../auth/co-owner-flows.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
 import type { SafeAccountKeyMove } from "../auth/safe-account.js";
 import type { SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
-import type { FinishProgress, FinishResult, RotationProgress, RotationResult } from "./rotate.js";
+import type { FinishProgress, FinishResult, PendingRotation, RotationProgress, RotationResult } from "./rotate.js";
+import { carriedHoldAt, dropCarriedHold } from "./carried-hold.js";
 
 /**
  * "passkeys-only" (5b4b-3, Fable design consult 12-08 Q3): a login with no box key (email) on an account whose ring
@@ -773,6 +774,12 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     else h.setPendingRemoval({ going: p.going });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
+  } finally {
+    // A hold an earlier run in this tab carried: its quiet resume may have stopped (signed out and in again, offline
+    // through its tries, the seed locked), so each unlock starts it again, removal found here or not (Fable 12-08
+    // sign-off F2).
+    const u = h.unlocked();
+    if (u) resumeCarriedIfHeld(h, u);
   }
 }
 
@@ -780,9 +787,19 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
  * The pending removal's new ring at the anchor, or a ring built on it (a passkey given keys, a device that added
  * itself, a later removal): either way its flip landed and only the steps after it are left. Unread = not yet.
  */
-async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rotate.js").PendingRotation): Promise<boolean> {
+async function flipAnchored(h: AccountKeysHost, parent: string, p: PendingRotation): Promise<boolean> {
+  return (await flipLandedRead(h, parent, p)) === "yes";
+}
+
+/**
+ * As {@link flipAnchored}, telling "no" (a fresh read with no attempt's ring at the anchor, nor one built on it) from
+ * "error" (unread, or a lagging read: the contract never clears an entry, so none while a ring was held is not an
+ * answer). The quiet resume releases a carried hold only on a "no".
+ */
+async function flipLandedRead(h: AccountKeysHost, parent: string, p: PendingRotation): Promise<"yes" | "no" | "error"> {
   const anchor = await readAnchor(h, parent, { fresh: true });
-  if (anchor === "error" || anchor === null) return false;
+  if (anchor === "error") return "error";
+  if (anchor === null) return p.prevRing === null ? "no" : "error";
   const [{ builtOnFlip, ringLinkReader }, { fetchKeyRing }, { attemptRings }] = await Promise.all([
     import("./ring-lineage.js"),
     import("./ring-read.js"),
@@ -790,16 +807,98 @@ async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rot
   ]);
   // Any attempt's ring: a retry's op and an earlier one's can land in either order.
   const rings = attemptRings(p);
-  if (rings.includes(anchor)) return true;
+  if (rings.includes(anchor)) return "yes";
   const read = ringLinkReader(fetchKeyRing);
   try {
-    for (const next of rings) if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return true;
-    return false;
+    for (const next of rings) if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return "yes";
+    return "no";
   } catch (e) {
     // Not landed for this open: the "Finish removing" box is shown, and its press asks again.
     console.warn("[auth] the account's key ring history could not be read:", e);
-    return false;
+    return "error";
   }
+}
+
+/** The quiet resume's pace once a hold is carried (Fable 12-08 gap 1 consult): about six safe-head waits, then stop. */
+export const CARRIED_RESUME = { tries: 6, everyMs: 60_000, provenDeadMs: 4 * 60_000 } as const;
+
+/** What {@link resumeCarried} reads and does. */
+export interface CarriedResumeIo {
+  /** The pending removal's flip: landed (its ring, or one built on it, at the anchor), not, unread - or none here. */
+  landed(): Promise<"yes" | "no" | "error" | "gone">;
+  /** The quiet resume (`rotateOnRemovalFor`, resume): the safe-head wait again, then the new keys taken here. */
+  resume(): Promise<void>;
+  /** This device's keys checked against the chain again, asking no one; false when unread. */
+  recheck(): Promise<boolean>;
+  /** When the hold was carried; null once none is (released, or a run holds it now). */
+  carriedAt(): number | null;
+  drop(): void;
+  alive(): boolean;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+/**
+ * After a run left its write hold carried (`carried-hold.ts`), learn which way its flip went, quietly, in this tab, so
+ * "try again in a few minutes" comes true without a reload (Fable 12-08 gap 1 consult):
+ * - landed: resume into the safe-head wait; the run that takes the new keys releases the hold;
+ * - a fresh read with no attempt landed, once past an op's life on chain (180 s + margin): it never will - release;
+ * - no removal here any more (finished in another tab, or moved past): this device's keys are checked again FIRST, so
+ *   nothing is signed under the keys it is leaving once the hold goes - then release.
+ * A few tries, then the box and its button stay, and the hold lasts until one of those or a reload (whose unlock
+ * checks the keys itself). No timed expiry: it would release exactly when a slow safe head bites.
+ */
+export async function resumeCarried(io: CarriedResumeIo, pace: { tries: number; everyMs: number; provenDeadMs: number } = CARRIED_RESUME): Promise<void> {
+  for (let i = 0; i < pace.tries; i++) {
+    if (i > 0) await io.sleep(pace.everyMs);
+    if (!io.alive()) return;
+    const at = io.carriedAt();
+    if (at === null) return;
+    const landed = await io.landed();
+    if (!io.alive()) return;
+    if (landed === "gone") {
+      if (await io.recheck()) return io.drop();
+    } else if (landed === "yes") {
+      await io.resume().catch((e) => console.warn("[keyring] a removal's quiet resume did not finish (tried again shortly):", e));
+    } else if (landed === "no" && io.now() - at >= pace.provenDeadMs) {
+      return io.drop();
+    }
+  }
+}
+
+const resumingCarried = new Set<string>();
+
+/** Start {@link resumeCarried} for this account when a hold is carried and none runs yet. */
+function resumeCarriedIfHeld(h: AccountKeysHost, u: UnlockedSeed): void {
+  const parent = u.parent.toLowerCase();
+  if (carriedHoldAt(parent) === null || resumingCarried.has(parent)) return;
+  resumingCarried.add(parent);
+  void resumeCarried({
+    landed: async () => {
+      const keys = h.passkeyKeys();
+      if (!keys) return "error";
+      const { openPendingRotation } = await import("./pending-rotation.js");
+      const p = (await openPendingRotation(u.seedAddress, u.parent, keys.seedKek)) as PendingRotation | null;
+      if (!p || p.parent !== u.parent) return "gone";
+      if (p.phase === "flipped") return "yes";
+      if (!p.nextRing) return "no";
+      return flipLandedRead(h, u.parent, p);
+    },
+    resume: async () => void (await rotateOnRemovalFor(h, [], { resume: true, quiet: true })),
+    recheck: async () => {
+      const v = await verifyCurrentKeys(h, null);
+      if (v === "unknown") return false;
+      h.setVerdict(v);
+      return true;
+    },
+    carriedAt: () => carriedHoldAt(parent),
+    drop: () => dropCarriedHold(parent),
+    alive: () => h.parent()?.toLowerCase() === parent,
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  })
+    .catch((e) => console.warn("[keyring] a removal's quiet resume stopped:", e))
+    .finally(() => resumingCarried.delete(parent));
 }
 
 /**
@@ -887,6 +986,8 @@ export async function rotateOnRemovalFor(
         h.setPendingRemoval(null);
         if (res.ran) h.setRemovalDone(removalDoneOf(res));
         if (res.finishing) h.setRemovalFinishing({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] });
+        // Nothing to do here, with a hold still carried: the removal finished elsewhere or was moved past.
+        if (!res.ran) resumeCarriedIfHeld(h, u);
       }
     } catch (e) {
       // Refused = nothing began; stopped = the account is no longer this one here, so nothing is said to it. Anything
@@ -895,6 +996,8 @@ export async function rotateOnRemovalFor(
       if (alive() && !(e instanceof RotationRefusedError) && !(e instanceof RemovalStoppedError)) {
         await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
       }
+      // A flip that may have landed left its hold carried: learn its outcome quietly, here (Fable 12-08 gap 1).
+      if (alive()) resumeCarriedIfHeld(h, u);
       throw e;
     } finally {
       if (alive()) h.setRemovalProgress(null);
@@ -972,7 +1075,7 @@ async function finishInBackground(
   }
 }
 
-type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip">;
+type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip" | "flipMayHaveLanded">;
 
 /** The Kernel's flip and ledger2 per-event moves (#186). */
 async function kernelRotation(h: AccountKeysHost): Promise<RotationStackSteps> {
@@ -1027,6 +1130,7 @@ export async function safeRotation(
       return { confirmed: true, block: r.block };
     },
     confirmFlip: (f) => sk.safeFlipHeld(sk.safeFlipHoldIo(host, fetchKeyRing), f),
+    flipMayHaveLanded: (e) => sk.safeFlipMayHaveLanded(e),
     moveOrganiserKey: async () => {
       throw new Error("safe rotation: every event follows the account key - nothing moves alone");
     },
@@ -1049,6 +1153,13 @@ export async function safeRotation(
         }
       },
       grantNonces: (going) => activeGrantNonces(u.parent, going),
+      accountKeyAt: async (minBlock) => {
+        try {
+          return await sk.safeAccountKeyAt(host, minBlock);
+        } catch {
+          return "error";
+        }
+      },
     },
   };
 }

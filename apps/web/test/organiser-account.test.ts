@@ -58,7 +58,10 @@ test("every organiser action waits for the doors' answer under Safe, before anyt
   const doors = fn.indexOf("await _requireDoors();");
   assert.ok(doors > 0, "the doors are read");
   assert.ok(doors < fn.indexOf('if (_kind !== "passkey") return;'), "before the Kernel's kind gate, so every sign-in kind meets it");
-  assert.ok(fn.indexOf("if (writesHeld())") < doors, "a removal under way is said first: it is the true reason");
+  // The hold asked of this account's own signer (safe-removal gaps, gap 1): another account's or older keys' hold is
+  // not this one's.
+  const held = fn.indexOf("if (await _writesHeldHere()) throw new ShownError(WRITES_HELD_MESSAGE);");
+  assert.ok(held >= 0 && held < doors, "a removal under way is said first: it is the true reason");
   assert.ok(doors < fn.indexOf("_expireUnlockIfDue()"), "before anything is asked");
 });
 

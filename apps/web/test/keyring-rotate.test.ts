@@ -17,6 +17,7 @@ import {
   FINISH_STEPS,
   FLIP_UNCONFIRMED_MESSAGE,
   FlipUnconfirmedError,
+  STILL_CONFIRMING_MESSAGE,
   KEYS_NOT_THE_RINGS_MESSAGE,
   MAX_EARLIER_RINGS,
   attemptRings,
@@ -695,6 +696,216 @@ test("5b4b-1b: unconfirmed (no safe head in time) - its own words, the block KEP
   assert.ok(at("hold:4321") < at("save:flipped+ring@4321") && at("save:flipped+ring@4321") < at(`adopt:gen1:${S1}`), JSON.stringify(next.h.calls));
 });
 
+// ── Gap 1 (Fable 12-08 consult): under Safe the hold outlives a run while its flip may have landed, not adopted here ──
+
+/**
+ * A carrier like `carried-hold.ts`: `incoming` is what an earlier run carried (stamped `INCOMING_AT`); `kept` what
+ * this one carries on, `keptAt` the stamp it passed (undefined = now).
+ */
+const INCOMING_AT = 1_000;
+function carrier(incoming: (() => void) | null = null) {
+  const kept: (() => void)[] = [];
+  const keptAt: (number | undefined)[] = [];
+  let takes = 0;
+  return {
+    kept,
+    keptAt,
+    get takes() { return takes; },
+    steps: {
+      take: () => {
+        takes++;
+        const r = incoming;
+        incoming = null;
+        return r ? { release: r, at: INCOMING_AT } : null;
+      },
+      keep: (r: () => void, at?: number) => void (kept.push(r), keptAt.push(at)),
+    },
+  };
+}
+
+/** The calls that are the write hold's own: taken, released. */
+const holdCalls = (calls: string[]) => calls.filter((c) => c === "hold" || c === "release");
+
+test("gap 1: a flip refused before its send (a cancelled confirm) carries nothing - the hold ends with the run", async () => {
+  const c = carrier();
+  const { h } = safeHarness([], 4_321, {
+    flip: async () => { throw new Error("cancelled"); },
+    flipMayHaveLanded: () => false,
+    carriedHold: c.steps,
+  });
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), /cancelled/);
+  assert.deepEqual(holdCalls(h.calls), ["hold", "release"]);
+  assert.equal(c.kept.length, 0);
+});
+
+test("gap 1: a flip whose outcome was never learned carries the hold on, unreleased - and so does one not yet at the safe head", async () => {
+  const unknown = carrier();
+  const a = safeHarness([], 4_321, {
+    flip: async () => { throw new Error("no answer"); },
+    flipMayHaveLanded: (e) => (e as Error).message === "no answer",
+    carriedHold: unknown.steps,
+  });
+  await assert.rejects(rotateOnRemoval(a.h.steps, [R.address]), /no answer/);
+  assert.deepEqual(holdCalls(a.h.calls), ["hold"], "taken, never released");
+  assert.equal(unknown.kept.length, 1);
+  unknown.kept[0]();
+  assert.deepEqual(holdCalls(a.h.calls), ["hold", "release"], "the carried release is this run's hold");
+
+  const slow = carrier();
+  const b = safeHarness(["unconfirmed"], 4_321, { carriedHold: slow.steps });
+  await assert.rejects(rotateOnRemoval(b.h.steps, [R.address]), FlipUnconfirmedError);
+  assert.deepEqual(holdCalls(b.h.calls), ["hold"]);
+  assert.equal(slow.kept.length, 1);
+});
+
+test("gap 1: reorged out - carried on, never released here: its op can be included again while still valid (F3)", async () => {
+  const c = carrier();
+  const { h } = safeHarness(["reorged"], 4_321, { carriedHold: c.steps });
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), /didn't land/);
+  assert.deepEqual(holdCalls(h.calls), ["hold"], "taken, never released");
+  assert.equal(c.kept.length, 1, "the quiet resume's fresh 'no' settles it");
+  // The resume into the wait, reorged there: carried on too.
+  const again = carrier();
+  const r = safeHarness(["unconfirmed"]);
+  await assert.rejects(rotateOnRemoval(r.h.steps, [R.address]), FlipUnconfirmedError);
+  const d = safeHarness(["reorged"], 0, { carriedHold: again.steps });
+  d.h.setPending(r.h.pending);
+  d.h.setAnchor(NEXT_RING);
+  await assert.rejects(rotateOnRemoval(d.h.steps, [], { resume: true }), /didn't land/);
+  assert.deepEqual(holdCalls(d.h.calls), ["hold"]);
+  assert.equal(again.kept.length, 1);
+});
+
+test("gap 1 F1: with a hold carried in, no new removal starts - another passkey, or none pending here - and the hold stays carried", async () => {
+  const C = passkey(4);
+  const a = safeHarness([], 4_321, { flip: async () => { throw new Error("no answer"); }, flipMayHaveLanded: () => true, carriedHold: carrier().steps });
+  await assert.rejects(rotateOnRemoval(a.h.steps, [R.address]), /no answer/);
+  const before = a.h.pending;
+  assert.ok(before?.nextRing, "the first attempt's ring is known");
+
+  // A press for another passkey would make a new pending and forget the first attempt's rings.
+  let released = 0;
+  const other = carrier(() => void released++);
+  const b = safeHarness([], 0, { carriedHold: other.steps, readCoOwners: async () => [A.address, B.address, R.address, C.address] });
+  b.h.setPending(before);
+  await assert.rejects(rotateOnRemoval(b.h.steps, [C.address]), (e: Error) => e instanceof RotationRefusedError && e.message === STILL_CONFIRMING_MESSAGE);
+  assert.equal(b.h.pending, before, "the pending removal is untouched");
+  assert.equal(released, 0);
+  assert.equal(other.kept.length, 1, "carried on");
+  assert.deepEqual(other.keptAt, [INCOMING_AT], "with its old stamp: a refused press sent nothing, so the clock runs on");
+  assert.ok(!b.h.calls.some((x) => x === "hold" || x.startsWith("copy") || x.startsWith("flip")), JSON.stringify(b.h.calls));
+
+  // No removal here at all (moved past, or cleared), and a press: refused the same way.
+  const none = carrier(() => void released++);
+  const c = safeHarness([], 0, { carriedHold: none.steps });
+  await assert.rejects(rotateOnRemoval(c.h.steps, [R.address]), (e: Error) => e.message === STILL_CONFIRMING_MESSAGE);
+  assert.equal(c.h.pending, null, "no new pending made");
+  assert.equal(none.kept.length, 1);
+  assert.deepEqual(none.keptAt, [INCOMING_AT]);
+  assert.equal(released, 0);
+
+  // Nothing carried: the same press starts as ever.
+  const d = safeHarness([], 0, { carriedHold: carrier().steps, readCoOwners: async () => [A.address, B.address, R.address, C.address] });
+  d.h.setPending(before);
+  await rotateOnRemoval(d.h.steps, [C.address]);
+  assert.ok(d.h.calls.some((x) => x.startsWith(`flip:${C.address.toLowerCase()}:`)), JSON.stringify(d.h.calls));
+});
+
+test("gap 1: the next run takes the carried hold - the resume's wait is held by it, and taking the new keys releases it", async () => {
+  const first = carrier();
+  const a = safeHarness(["unconfirmed"], 4_321, { carriedHold: first.steps });
+  await assert.rejects(rotateOnRemoval(a.h.steps, [R.address]), FlipUnconfirmedError);
+  let released = 0;
+  const next = carrier(() => void released++);
+  let heldAtWait: number | null = null;
+  const b = safeHarness([], 0, {
+    flip: async () => assert.fail("no second flip"),
+    carriedHold: next.steps,
+    confirmFlip: async () => ((heldAtWait = released), "held"),
+  });
+  b.h.setPending(a.h.pending);
+  b.h.setAnchor(NEXT_RING);
+  await rotateOnRemoval(b.h.steps, [], { resume: true });
+  assert.equal(heldAtWait, 0, "still held through the wait");
+  assert.ok(!b.h.calls.includes("hold"), "the carried hold, not a second one");
+  assert.equal(released, 1, "released once the new keys are taken");
+  assert.equal(next.kept.length, 0);
+  assert.ok(b.h.calls.includes(`adopt:gen1:${S1}`));
+});
+
+test("gap 1: a resume into the wait with nothing carried takes the hold BEFORE waiting; none when this device already took the keys", async () => {
+  const a = safeHarness(["unconfirmed"]);
+  await assert.rejects(rotateOnRemoval(a.h.steps, [R.address]), FlipUnconfirmedError);
+  const b = safeHarness(["held"], 0, { carriedHold: carrier().steps });
+  b.h.setPending(a.h.pending);
+  b.h.setAnchor(NEXT_RING);
+  await rotateOnRemoval(b.h.steps, [], { resume: true });
+  const i = (x: string) => b.h.calls.indexOf(x);
+  assert.ok(i("hold") >= 0 && i("hold") < i("hold:4321") && i(`adopt:gen1:${S1}`) < i("release"), JSON.stringify(b.h.calls));
+  assert.ok(i("release") < i("after:server"), "released at the adopt, before the lock-out");
+
+  // No safe head again in time: the hold this resume took is carried on, unreleased.
+  const slow = carrier();
+  const d = safeHarness(["unconfirmed"], 0, { carriedHold: slow.steps });
+  d.h.setPending(a.h.pending);
+  d.h.setAnchor(NEXT_RING);
+  await assert.rejects(rotateOnRemoval(d.h.steps, [], { resume: true }), FlipUnconfirmedError);
+  assert.deepEqual(holdCalls(d.h.calls), ["hold"]);
+  assert.equal(slow.kept.length, 1);
+  // Carried in, and no safe head again: carried on with its old stamp - this run sent nothing.
+  const back = carrier(() => {});
+  const e = safeHarness(["unconfirmed"], 0, { carriedHold: back.steps });
+  e.h.setPending(a.h.pending);
+  e.h.setAnchor(NEXT_RING);
+  await assert.rejects(rotateOnRemoval(e.h.steps, [], { resume: true }), FlipUnconfirmedError);
+  assert.deepEqual(back.keptAt, [INCOMING_AT]);
+
+  // A catch-up at this device's unlock already took the flip's generation: nothing is held under those keys.
+  const c = safeHarness(["held"], 0, { carriedHold: carrier().steps, chain: { ringRef: NEXT_RING, gen: 1, secrets: [S1] } });
+  c.h.setPending(a.h.pending);
+  c.h.setAnchor(NEXT_RING);
+  await rotateOnRemoval(c.h.steps, [], { resume: true });
+  assert.ok(!c.h.calls.includes("hold"), JSON.stringify(c.h.calls));
+});
+
+test("gap 1: a carried hold stays carried when a later attempt stops before its own flip may land - only the quiet resume settles it", async () => {
+  const a = safeHarness([], 4_321, { flip: async () => { throw new Error("no answer"); }, flipMayHaveLanded: () => true, carriedHold: carrier().steps });
+  await assert.rejects(rotateOnRemoval(a.h.steps, [R.address]), /no answer/);
+  // "Finish removing": the anchor never moved, so it flips again - and that confirm is cancelled.
+  let released = 0;
+  const again = carrier(() => void released++);
+  const b = safeHarness([], 0, { flip: async () => { throw new Error("cancelled"); }, flipMayHaveLanded: () => false, carriedHold: again.steps });
+  b.h.setPending(a.h.pending);
+  await assert.rejects(rotateOnRemoval(b.h.steps, [], { resume: true }), /cancelled/);
+  assert.equal(released, 0);
+  assert.equal(again.kept.length, 1, "carried on");
+  assert.deepEqual(again.keptAt, [undefined], "restamped: this run reached its own flip");
+  assert.ok(!b.h.calls.includes("hold"), "the carried hold, not a second one");
+  // Nothing to do at all (no removal here): what came in goes on, for the quiet resume to settle.
+  const none = carrier(() => void released++);
+  const c = harness({ carriedHold: none.steps });
+  assert.equal((await rotateOnRemoval(c.steps, [], { resume: true })).ran, false);
+  assert.equal(released, 0);
+  assert.equal(none.kept.length, 1);
+  assert.deepEqual(none.keptAt, [INCOMING_AT], "its stamp kept: nothing was sent");
+});
+
+test("gap 1: the account changed here between the safe head and the adopt - the hold is carried, never released under the old keys", async () => {
+  let live = true;
+  const c = carrier();
+  const { h } = safeHarness([], 4_321, { carriedHold: c.steps, alive: () => live });
+  h.steps.confirmFlip = async () => ((live = false), "held");
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), RemovalStoppedError);
+  assert.deepEqual(holdCalls(h.calls), ["hold"]);
+  assert.equal(c.kept.length, 1);
+});
+
+test("gap 1: on the Kernel (no carrier) the hold ends with the run, as before - even when a flip may have landed", async () => {
+  const h = harness({ flip: async () => { throw new Error("no answer"); }, flipMayHaveLanded: () => true });
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address]), /no answer/);
+  assert.deepEqual(holdCalls(h.calls), ["hold", "release"]);
+});
+
 test("5b4b-2: held with a removed passkey on the account again - the removal finishes, and says so at the end (Fable 5b4b-2 consult Q4)", async () => {
   const C = passkey(4);
   const asked: number[] = [];
@@ -1360,6 +1571,65 @@ test("records: a removed passkey the records step finds on the account again is 
   const c = await rotateOnRemoval(ok.steps, [R.address]);
   assert.equal(c.removed, true);
   await c.finishing;
+});
+
+test("records: a passkey the records step kept is remembered - a resume after the tab closed mid-finish never says 'removed' (Fable delta check of a1d395e7)", async () => {
+  // Run 1: R found on the account again and kept; the tab closes while the websites move (the finish never ends).
+  const h = harness({ after: { records: async () => [R.address.toUpperCase().replace("0X", "0x")] }, moveSite: () => new Promise(() => {}) });
+  const first = await rotateOnRemoval(h.steps, [R.address]);
+  assert.equal(first.removed, false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(h.pending?.kept, [R.address.toLowerCase()], "saved with what is left");
+  assert.ok(!h.pending?.after?.includes("records"), "the records step itself finished");
+
+  // Run 2: the resume at open - no records step, and still not "removed".
+  const again = harness();
+  again.setPending(h.pending);
+  again.setAnchor(h.pending!.nextRing!);
+  const second = await rotateOnRemoval(again.steps, [], { resume: true });
+  assert.equal(second.ran, true);
+  assert.equal(second.removed, false);
+  assert.deepEqual(second.relisted, [R.address.toLowerCase()]);
+  assert.ok(!again.calls.some((c) => c.startsWith("after:records")));
+  await second.finishing;
+});
+
+test("records: a newer records read replaces the kept list - none kept now is 'removed', and nothing stale is saved", async () => {
+  // A pending removal whose earlier records read kept R, with the records step itself still to do (it failed then).
+  const h = harness({ after: { records: async () => [], sites: async () => void h.calls.push("after:sites"), list: async () => { throw new Error("list down"); } } });
+  h.setPending({
+    v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped",
+    after: ["records", "list"], kept: [R.address.toLowerCase()],
+  });
+  h.setAnchor(FLIP_NEXT);
+  const res = await rotateOnRemoval(h.steps, [], { resume: true });
+  assert.equal(res.removed, true, "the fresh read found it off the account");
+  assert.deepEqual(res.relisted, []);
+  const end = await res.finishing!;
+  assert.deepEqual(end.unfinished, ["list"]);
+  assert.equal(h.pending?.kept, undefined, "the old finding is not carried on");
+});
+
+test("records: with no finish (a lock-out step left), the kept list is saved as the records step last read it", async () => {
+  const pend = (kept?: string[]): PendingRotation => ({
+    v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped",
+    after: ["records", "organiser"], ...(kept ? { kept } : {}),
+  });
+  const down = async () => { throw new Error("organiser down"); };
+  // Kept now: saved for the next open.
+  const keeps = harness({ after: { records: async () => [R.address], organiser: down } });
+  keeps.setPending(pend());
+  keeps.setAnchor(FLIP_NEXT);
+  const a = await rotateOnRemoval(keeps.steps, [], { resume: true });
+  assert.equal(a.finishing, null);
+  assert.deepEqual(keeps.pending?.after, ["organiser"]);
+  assert.deepEqual(keeps.pending?.kept, [R.address.toLowerCase()]);
+  // Off the account now: an earlier finding is not carried on.
+  const clears = harness({ after: { records: async () => [], organiser: down } });
+  clears.setPending(pend([R.address.toLowerCase()]));
+  clears.setAnchor(FLIP_NEXT);
+  await rotateOnRemoval(clears.steps, [], { resume: true });
+  assert.equal(clears.pending?.kept, undefined);
 });
 
 test("F4: every point before a send checks the account - before the ring, before the flip, before each lock-out step", async () => {

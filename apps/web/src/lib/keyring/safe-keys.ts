@@ -8,8 +8,8 @@
 import { anchorToRingRef } from "@woco/shared/keyring/anchor";
 import type { SafeBlockTag } from "@woco/shared/safe/account-state";
 import type { SafeRingMove } from "@woco/shared/safe/calls";
-import { prepareSafeOp, readAccount, safeRingMembers, type SafeAccountKeyMove } from "../auth/safe-account.js";
-import { removeCoOwnersWithRing, type SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
+import { prepareSafeOp, readAccount, SafeOpDeadError, safeRingMembers, type SafeAccountKeyMove, type SafeOpResult } from "../auth/safe-account.js";
+import { prepareRemoveCoOwnersWithRing, type SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
 import { builtOnFlip as sharedBuiltOnFlip } from "./ring-lineage.js";
 
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
@@ -46,6 +46,19 @@ export async function safeListedAt(h: SafeCoOwnerHost, minBlock: number): Promis
   return s.owners.map((o) => o.toLowerCase());
 }
 
+/**
+ * Ledger v3's account key for this account (the key every event's terms follow) from a read at or above `minBlock`,
+ * lower case; null when none is set. Throws unread or when every RPC is behind - a lagging node only means "try
+ * again", never a wrong answer (Fable delta check of a1d395e7).
+ */
+export async function safeAccountKeyAt(h: SafeCoOwnerHost, minBlock: number): Promise<string | null> {
+  const account = h.account();
+  if (!account) throw new Error(h.lockedMessage());
+  const s = await readAccount(await h.env(), account.toLowerCase(), minBlock);
+  const key = s.accountKey?.key?.toLowerCase();
+  return !key || key === ZERO_ADDRESS ? null : key;
+}
+
 /** The anchor onto `ring`, alone: the same generation (enrolment, giving keys), so no account key rides. */
 export async function safeSetRing(h: SafeCoOwnerHost, ring: SafeRingMove): Promise<{ confirmed: boolean }> {
   const { env, account, signer } = await opened(h);
@@ -77,8 +90,27 @@ export async function safeFlip(
   if (move?.ledger.toLowerCase() !== ledger.toLowerCase()) {
     throw new Error("safe rotation: with a ledger pinned the flip must carry the account key");
   }
-  const r = await removeCoOwnersWithRing(h, going, ring, move);
+  const prepared = await prepareRemoveCoOwnersWithRing(h, going, ring, move);
+  let r: SafeOpResult;
+  try {
+    r = await prepared.send();
+  } catch (e) {
+    // Sent: only an op past its validity on chain provably never lands (`SafeOpDeadError`). Anything else - no
+    // answer, a read that failed after it, "the account changed" - may have landed (Fable 12-08 gap 1 consult).
+    if (!(e instanceof SafeOpDeadError) && typeof e === "object" && e !== null) sentMayHaveLanded.add(e);
+    throw e;
+  }
   return { confirmed: true, block: r.block, ...(r.accountKeyIssue ? { accountKeyIssue: r.accountKeyIssue } : {}) };
+}
+
+const sentMayHaveLanded = new WeakSet<object>();
+
+/**
+ * Whether `e`, thrown by {@link safeFlip}, leaves its op able to have landed: thrown after the op was sent, and not a
+ * proven death. Everything thrown before the send (a cancelled confirm, a refused sponsor, a failed read) is false.
+ */
+export function safeFlipMayHaveLanded(e: unknown): boolean {
+  return typeof e === "object" && e !== null && sentMayHaveLanded.has(e);
 }
 
 /** How long a removal waits for Base's `safe` head to hold its flip, and how often it looks (5b4b-1b). */

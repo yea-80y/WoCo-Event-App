@@ -76,6 +76,11 @@ export interface PendingRotation {
   /** Websites and event pages (by id) an earlier run of this removal already moved: not moved again. */
   movedSites?: string[];
   movedPages?: string[];
+  /**
+   * Removed passkeys the records step found on the account again (their records kept), lower case. A resume that
+   * runs no records step still never says "removed" for them (Fable delta check of a1d395e7).
+   */
+  kept?: string[];
 }
 
 /** An event with a WoCo name, from the organiser's own signed copy: its page moves, and the name follows it. */
@@ -197,6 +202,15 @@ export interface RotationSteps {
   /** Hold this device's writes under the signer being left, until the returned release (Fable 12-07 design). */
   holdWrites(): () => void;
   /**
+   * Under Safe: the hold kept past a run while its flip may have landed and this device has not taken the new keys
+   * (`carried-hold.ts`). `take` hands an earlier run's to this one, with when it was carried (null for none); `keep`
+   * carries this run's on, stamped `at` (now when absent). Absent on the Kernel: the hold ends with the run, as before
+   * (Fable 12-08 gap 1 consult).
+   */
+  carriedHold?: { take(): { release: () => void; at: number } | null; keep(release: () => void, at?: number): void };
+  /** Under Safe: whether an error the flip threw leaves its op able to land still (sent, outcome not learned). */
+  flipMayHaveLanded?(e: unknown): boolean;
+  /**
    * Bind writes signed by the new key to this account still being the one signed in here, until the returned
    * release: every chunk it signed, a paced retry included, is refused at send time once it is not (F4).
    */
@@ -250,6 +264,9 @@ export class RotationRefusedError extends Error {
 
 /** The flip did not land, or a reorg took it away: nothing else changed, and the removal can be finished. */
 const NOT_LANDED_MESSAGE = "Your account's new keys didn't land - nothing else was changed. Try again.";
+
+/** A removal's flip on this device whose outcome is not settled yet (a carried hold): no new removal until it is. */
+export const STILL_CONFIRMING_MESSAGE = "Your last passkey removal is still being confirmed - try again in a few minutes.";
 
 export const FLIP_UNCONFIRMED_MESSAGE =
   "The passkey you removed is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
@@ -703,52 +720,62 @@ export async function rotateOnRemoval(
   const anchor = await s.readAnchor();
   if (anchor === "error") throw new RotationRefusedError("Couldn't read your account's keys - nothing was changed. Try again.");
 
-  // An interrupted flip that landed: only what comes after is left - once the safe head holds it. The anchor may
-  // already be past our ring (a passkey given keys, a device that added itself): built on ours is landed too, and
-  // is asked before the "changed on another device" refusal below, which would otherwise start a second rotation.
-  // Any attempt's ring counts: the one that landed becomes the flip's (its block, if any, was another attempt's).
-  const landed = pending?.phase === "copying" ? await landedRing(s, anchor, pending) : null;
-  if (pending?.phase === "copying" && landed) {
-    if (landed !== pending.nextRing) {
-      // The other attempts stay known (oldest first), should this one be reorged out and one of them come back.
-      const { flipBlock: _other, earlierRings: _all, ...rest } = pending;
-      const others = attemptRings(pending).filter((r) => r !== landed).reverse();
-      pending = { ...rest, nextRing: landed, ...(others.length ? { earlierRings: others } : {}) };
-    }
-    await heldAtSafe(s, pending);
-    pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS] };
-    await s.savePending(pending);
-  }
-  // A flipped removal is resumed only while its generation is still the account's. The
-  // contract never clears an entry, so no ring at all is a lagging read: try again later,
-  // never drop what is left to do.
-  if (pending?.phase === "flipped" && anchor === null) {
-    throw new RotationRefusedError("Couldn't read your account's keys - try again in a moment.");
-  }
-  if (pending?.phase === "flipped") {
-    const heldGen = s.chain?.gen ?? 0;
-    let anchoredGen: number | null = null;
-    if (anchor === pending.nextRing) anchoredGen = pending.gen;
-    else if (anchor) anchoredGen = (await s.fetchRing(anchor)).gen;
-    if (anchoredGen !== pending.gen || heldGen > pending.gen) {
-      console.warn("[keyring] a pending removal the account has moved past - dropped");
-      await s.clearPending();
-      pending = null;
-      if (opts.resume) return { ...NOTHING };
-    } else if (!opts.resume && requested.join() !== [...pending.going].sort().join()) {
-      throw new RotationRefusedError("A removal is still finishing on this device. Let it finish, then try again.");
-    }
-  }
-  if (opts.resume && !pending) return { ...NOTHING };
-
+  // From the first copy until this device holds the new keys, its own writes under the keys being left are held: an
+  // edit saved there after its feed was copied would be lost at the flip (Fable 12-07 removal design). Under Safe the
+  // hold outlives this run while its flip may have landed and this device has not taken the new keys (`carry`, Fable
+  // 12-08 gap 1 consult): one an earlier run carried comes in here, and goes on unless this run settles it.
+  const taken = s.carriedHold?.take() ?? null;
+  let releaseHold: (() => void) | null = taken?.release ?? null;
+  const carriedIn = taken !== null;
+  let carry = carriedIn;
+  let releaseBind: (() => void) | null = null;
+  const holdNow = () => void (releaseHold ??= s.holdWrites());
   let keyless: string[] = [];
   let sentFlip = false;
   let events = 0;
-  // From the first copy until this device holds the new keys, its own writes under the keys being left are held: an
-  // edit saved there after its feed was copied would be lost at the flip (Fable 12-07 removal design).
-  let releaseHold: (() => void) | null = null;
-  let releaseBind: (() => void) | null = null;
   try {
+    // An interrupted flip that landed: only what comes after is left - once the safe head holds it. The anchor may
+    // already be past our ring (a passkey given keys, a device that added itself): built on ours is landed too, and
+    // is asked before the "changed on another device" refusal below, which would otherwise start a second rotation.
+    // Any attempt's ring counts: the one that landed becomes the flip's (its block, if any, was another attempt's).
+    const landed = pending?.phase === "copying" ? await landedRing(s, anchor, pending) : null;
+    if (pending?.phase === "copying" && landed) {
+      if (landed !== pending.nextRing) {
+        // The other attempts stay known (oldest first), should this one be reorged out and one of them come back.
+        const { flipBlock: _other, earlierRings: _all, ...rest } = pending;
+        const others = attemptRings(pending).filter((r) => r !== landed).reverse();
+        pending = { ...rest, nextRing: landed, ...(others.length ? { earlierRings: others } : {}) };
+      }
+      // Landed: held through the safe-head wait (Safe; the Kernel has none), unless this device already took the new
+      // keys (a catch-up at its unlock).
+      if (s.confirmFlip && (s.chain?.gen ?? 0) < pending.gen) holdNow();
+      carry = true;
+      await heldAtSafe(s, pending);
+      pending = { ...pending, phase: "flipped", after: [...AFTER_STEPS] };
+      await s.savePending(pending);
+    }
+    // A flipped removal is resumed only while its generation is still the account's. The
+    // contract never clears an entry, so no ring at all is a lagging read: try again later,
+    // never drop what is left to do.
+    if (pending?.phase === "flipped" && anchor === null) {
+      throw new RotationRefusedError("Couldn't read your account's keys - try again in a moment.");
+    }
+    if (pending?.phase === "flipped") {
+      const heldGen = s.chain?.gen ?? 0;
+      let anchoredGen: number | null = null;
+      if (anchor === pending.nextRing) anchoredGen = pending.gen;
+      else if (anchor) anchoredGen = (await s.fetchRing(anchor)).gen;
+      if (anchoredGen !== pending.gen || heldGen > pending.gen) {
+        console.warn("[keyring] a pending removal the account has moved past - dropped");
+        await s.clearPending();
+        pending = null;
+        if (opts.resume) return { ...NOTHING };
+      } else if (!opts.resume && requested.join() !== [...pending.going].sort().join()) {
+        throw new RotationRefusedError("A removal is still finishing on this device. Let it finish, then try again.");
+      }
+    }
+    if (opts.resume && !pending) return { ...NOTHING };
+
     if (!pending || pending.phase === "copying") {
       // Copying never resumes into a different removal than the one asked for.
       const samePending = pending && (opts.resume || requested.join() === [...pending.going].sort().join());
@@ -780,6 +807,10 @@ export async function rotateOnRemoval(
       // `fresh` ONLY for an S' made here: nothing can be under its signer yet (Fable 12-07 risk 2).
       let fresh = false;
       if (!samePending || pending!.prevRing !== anchor || pending!.gen !== gen) {
+        // Never a new removal while an earlier attempt's flip may still land: a new pending would forget its rings, so
+        // the quiet resume would read "no" for it and release the hold with this device behind (Fable 12-08 sign-off
+        // F1). The quiet resume settles it within minutes.
+        if (carriedIn) throw new RotationRefusedError(STILL_CONFIRMING_MESSAGE);
         // Under Safe each going passkey's record now, so its revoke can never hit one written since (Q4).
         const grantNonces = s.grantNoncesOf ? await s.grantNoncesOf(goingNow) : undefined;
         if (grantNonces === "error") throw new RotationRefusedError("Couldn't read your passkeys - nothing was changed. Try again.");
@@ -791,7 +822,7 @@ export async function rotateOnRemoval(
       const keys = await s.keysOf(pending!.secret);
 
       releaseBind = s.bindWrites(keys.feedSigner.address);
-      releaseHold = s.holdWrites();
+      holdNow();
       const copied = await copyAll(s, keys, fresh);
       events = copied.events;
 
@@ -818,8 +849,17 @@ export async function rotateOnRemoval(
       const move = await s.organiserKeyMove(keys);
       if (!s.alive()) throw new RemovalStoppedError();
       sentFlip = true;
-      const flipped = await s.flip(pending.going, { prev: anchor, next: nextRing }, move);
+      let flipped: { confirmed: boolean; block?: number };
+      try {
+        flipped = await s.flip(pending.going, { prev: anchor, next: nextRing }, move);
+      } catch (e) {
+        // A cancelled confirm or a refusal sent nothing: only an op whose outcome was never learned may still land.
+        // A hold carried in stays carried either way: only the quiet resume's read settles an earlier attempt.
+        carry ||= !!s.flipMayHaveLanded?.(e);
+        throw e;
+      }
       if (!flipped.confirmed) throw new Error(NOT_LANDED_MESSAGE);
+      carry = true;
       if (flipped.block) pending = { ...pending, flipBlock: flipped.block };
       if (s.confirmFlip) {
         // Still "copying": a reload inside the wait resumes into it (the landed-flip branch above).
@@ -838,8 +878,15 @@ export async function rotateOnRemoval(
     if ((s.chain?.gen ?? 0) < flippedHere.gen || (s.chain?.gen === flippedHere.gen && s.chain.secrets.at(-1) !== flippedHere.secret)) {
       await s.adopt(chainAfter(s.chain, flippedHere.gen, flippedHere.nextRing!, flippedHere.secret));
     }
+    carry = false;
   } finally {
-    releaseHold?.();
+    // A flip reorged out stays carried too: its op can be included again while still valid. The quiet resume's fresh
+    // "no", past the op's life on chain, releases it (Fable 12-08 sign-off F3).
+    const release = releaseHold as (() => void) | null;
+    // Its stamp starts the quiet resume's 4 minutes, which must run from the last send: a run that sent no flip (a
+    // refused press, a wait) keeps the earlier one, so pressing again never pushes the release out (Fable delta check).
+    if (release && carry && s.carriedHold) s.carriedHold.keep(release, sentFlip ? undefined : taken?.at);
+    else release?.();
     releaseBind?.();
   }
 
@@ -865,8 +912,9 @@ export async function rotateOnRemoval(
 
     // The lock-out: one at a time, each failure kept for the next open, none stopping the next.
     const failed: LockoutStep[] = [];
-    // Removed passkeys the records step found on the account again: their records kept, so not removed.
-    let kept: string[] = [];
+    // Removed passkeys the records step found on the account again: their records kept, so not removed. An earlier
+    // run's finding stands until a records step reads the list again.
+    let kept: string[] = [...(p.kept ?? [])];
     for (const step of LOCKOUT_STEPS) {
       if (!todo.includes(step)) continue;
       if (!s.alive()) throw new RemovalStoppedError();
@@ -886,6 +934,11 @@ export async function rotateOnRemoval(
       kept = [...kept, ...p.going.filter((g) => on.has(g.toLowerCase()))];
     }
     kept = [...new Set(kept.map((a) => a.toLowerCase()))];
+    // Kept with what is left, so a resume (the tab closed during the finish) still knows; a newer read replaces it.
+    const withKept = (q: PendingRotation): PendingRotation => {
+      const { kept: _earlier, ...rest } = q;
+      return kept.length > 0 ? { ...rest, kept } : rest;
+    };
     // Nothing of the finish starts until the lock-out is whole: the server refuses a save under the new keys until it
     // reads them, and a lock-out left over is retried first ("Try again", or the next open) - then the finish runs.
     const finish = failed.length > 0 ? [] : FINISH_STEPS.filter((st) => todo.includes(st));
@@ -896,7 +949,7 @@ export async function rotateOnRemoval(
     const conclude = async (left: AfterStep[]): Promise<Omit<FinishResult, "stopped">> => {
       await book.flush();
       if (left.length === 0) await s.clearPending();
-      else await s.savePending({ ...book.get(), after: left });
+      else await s.savePending({ ...withKept(book.get()), after: left });
       // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
       let relisted: string[] = [];
       let end: string[] | "error" | null = null;
@@ -918,7 +971,7 @@ export async function rotateOnRemoval(
     }
 
     // What is left as the finish starts, so a tab closed during it resumes only that.
-    await book.update((q) => ({ ...q, after: leftNow }));
+    await book.update((q) => ({ ...withKept(q), after: leftNow }));
     const finishing = finishLanes(s, keys, ctx, book, finish)
       .then(async (r): Promise<FinishResult> => {
         if (r.stopped) return { unfinished: leftNow, relisted: [], again: [], stopped: true };
