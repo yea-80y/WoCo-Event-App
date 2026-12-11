@@ -77,7 +77,7 @@ export interface SubEnsDeployment {
  * through Arbitrum until the L1 resolver is pointed here (5d); this row is what
  * a Safe build signs against and reads from, so it names the chain the Safe
  * accounts live on. Deployment record: `contracts/deployments/8453-subens.json`.
- * Its registrar was replaced on 2026-12-09, before any name was minted: the
+ * Its registrar was replaced on 2026-12-11, before any name was minted: the
  * 5c one (`0x339B…daDc`, now removed from the registry, its sponsor revoked)
  * also wrote an ETH (coin type 60) address line at mint, which a holder-only
  * record can never take back. The current one writes Base's line only.
