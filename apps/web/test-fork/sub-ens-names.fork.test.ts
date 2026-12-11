@@ -1,6 +1,7 @@
 /**
  * Names under Safe (5b4b-2, row P) against the REAL sub-ENS pair on a Base fork: the registry
- * 0x89E3...5f7e and registrar 0x339B...daDc deployed in 5c (2026-12-07), with the real Safe 1.4.1,
+ * 0x89E3...5f7e deployed in 5c (2026-12-07) and the registrar 0x0fb9...8E30 that replaced the 5c one
+ * on 2026-12-11 (Base's address line only), with the real Safe 1.4.1,
  * its fallback handler and the ERC-6492 validator the registry consults. `npm run test:safe-fork
  * -w @woco/web`; skipped without anvil. Needs the network (Base + Arbitrum RPCs, see base-fork.ts).
  *
@@ -48,6 +49,7 @@ const REGISTRY_ABI = parseAbi([
   "function releaseWithSignature(bytes32 node, uint256 expiration, address signer, bytes signature)",
   "function contenthash(bytes32 node) view returns (bytes)",
   "function addr(bytes32 node, uint256 coinType) view returns (bytes)",
+  "function registrars(address registrar) view returns (bool)",
   "error Unauthorized(bytes32 node)",
   "error ReleaseUnregistered(bytes32 node)",
 ]);
@@ -119,10 +121,11 @@ const sign = (k: Uint8Array, account: string, typed: Parameters<typeof signSafeH
 /** The account's own refusal, final and in words: what the background pointer stops on. */
 const declined = (message: RegExp) => (e: unknown) => e instanceof HolderSigningDeclinedError && message.test(e.message);
 
-t("the fork runs the 5c pair: the map's Base row, the names sponsor authorised", async () => {
+t("the fork runs the map's Base pair: the registry enrols its registrar, the names sponsor authorised", async () => {
   assert.equal(D.registry, SAFE_HOLDER_PINS.registry);
   assert.equal(D.registrar, SAFE_HOLDER_PINS.registrar);
   assert.ok((await f.code(D.registry)).length > 2);
+  assert.equal(await read<boolean>(D.registry, REGISTRY_ABI, "registrars", [D.registrar]), true);
   assert.equal(await read<boolean>(D.registrar, REGISTRAR_ABI, "authorisedSponsors", [NAMES_SPONSOR]), true);
 });
 
@@ -281,12 +284,13 @@ t("an undeployed Safe's name signed by any key but its creator is refused by the
   );
 });
 
-t("MEASURED (F-N2): a Base mint writes the holder for Base's coin type AND for ETH's (60)", async () => {
+t("F-N2: a Base mint writes the holder for Base's coin type only, never ETH's (60)", async () => {
   const account = safeAccountAddress(addr(randomKey()));
   const node = await mint(label(), account);
   const base = await read<string>(D.registry, REGISTRY_ABI, "addr", [node, BASE_COIN_TYPE]);
   const eth = await read<string>(D.registry, REGISTRY_ABI, "addr", [node, 60n]);
   assert.equal(base.toLowerCase(), account.toLowerCase());
-  // Pinned as it is, so a registrar that stops writing coin type 60 shows up here as a change.
-  assert.equal(eth.toLowerCase(), account.toLowerCase());
+  // A Safe's address on Ethereum is an undeployed twin: money sent there waits on a key the account
+  // may have removed. Holder-only records mean a line written at mint could never be taken back.
+  assert.equal(eth, "0x");
 });
