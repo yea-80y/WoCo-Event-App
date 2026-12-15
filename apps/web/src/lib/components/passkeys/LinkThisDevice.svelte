@@ -12,7 +12,10 @@
    * passkey; the sign-in itself waits for the server to agree.
    */
 
-  let stage = $state<"intro" | "creating" | "waiting" | "linking" | "done">("intro");
+  // "unfinished" (Safe only): signed in here, but the passkey's sign-in details for other devices are not saved yet
+  // (Fable 5b4b-2 Q2) - never shown as linked until they are.
+  let stage = $state<"intro" | "creating" | "waiting" | "linking" | "unfinished" | "done">("intro");
+  let retrying = $state(false);
   let code = $state<{ typed: string; qr: string } | null>(null);
   // Which account this device joined - the one check a person has that the answer
   // came from their own main device (Fable sign-off SHOULD-8). Address only (joined-label.ts).
@@ -26,12 +29,12 @@
     stage = "creating";
     controller = new AbortController();
     try {
-      await auth.linkThisDevice({
+      const { finished } = await auth.linkThisDevice({
         signal: controller.signal,
         onStep: (s) => (stage = s),
         onCode: (c) => (code = c),
       });
-      stage = "done";
+      stage = finished ? "done" : "unfinished";
       void name(auth.parent);
     } catch (e) {
       const name = e instanceof Error ? e.name : "";
@@ -50,6 +53,25 @@
     }
   }
 
+  async function finish(): Promise<void> {
+    if (retrying) return;
+    retrying = true;
+    error = null;
+    try {
+      if (await auth.finishLinkedPasskey()) stage = "done";
+      else error = "That didn't finish yet. Try again in a moment.";
+    } catch (e) {
+      error =
+        e instanceof Error && e.name === "PasskeyCeremonyCancelledError"
+          ? null
+          : e instanceof Error
+            ? e.message
+            : "That didn't finish yet. Try again in a moment.";
+    } finally {
+      retrying = false;
+    }
+  }
+
   async function name(parent: string | null): Promise<void> {
     if (parent) joinedLabel = joinedAccountLabel(parent);
   }
@@ -61,7 +83,7 @@
 <section class="link-this">
   <h2>Add this device</h2>
 
-  {#if auth.isConnected && stage !== "done"}
+  {#if auth.isConnected && stage !== "done" && stage !== "unfinished" && stage !== "linking"}
     <p class="muted">You're already signed in on this device.</p>
     <button class="btn btn--ghost" onclick={() => navigate("/account")}>Account & security</button>
   {:else if stage === "intro" || stage === "creating"}
@@ -86,6 +108,15 @@
     <button class="btn btn--ghost" onclick={() => controller?.abort()}>Cancel</button>
   {:else if stage === "linking"}
     <p class="muted">Linking…</p>
+  {:else if stage === "unfinished"}
+    <p class="muted">
+      This device is signed in{joinedLabel ? ` to ${joinedLabel}` : ""}, but one step didn't finish: until it does, this
+      passkey works on this device only. WoCo finishes it the next time you use your passkey here.
+    </p>
+    {#if auth.linkNotice}<p class="err" role="alert">{auth.linkNotice}</p>{/if}
+    {#if joinedLabel}<p class="muted">If that isn't the account on your phone, remove this device from your phone now.</p>{/if}
+    <button class="btn btn--primary" onclick={finish} disabled={retrying}>{retrying ? "Trying again…" : "Try again"}</button>
+    <button class="btn btn--ghost" onclick={() => navigate("/home")} disabled={retrying}>Continue</button>
   {:else}
     <p class="ok">
       This device is on your account{joinedLabel ? `, ${joinedLabel}` : ""}. It signs in with the passkey you just made and

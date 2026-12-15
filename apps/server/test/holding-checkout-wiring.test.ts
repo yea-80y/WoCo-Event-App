@@ -11,6 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { inOrder } from "./order.ts";
 
 const src = readFileSync(new URL("../src/routes/stripe.ts", import.meta.url), "utf8");
 const start = src.indexOf("if (FEATURES.holdingReceiptsAllowed && verifiedAddress && rawHolding !== undefined)");
@@ -42,5 +43,5 @@ test("an expired checkout session drops its receipt request at once, behind the 
   const handler = src.slice(at, src.indexOf("break;", at));
   assert.match(handler, /if \(FEATURES\.holdingReceiptsAllowed && dropExpiredHoldingRequest\(session\.id\)\)/);
   // The seat release stays first and unconditional.
-  assert.ok(handler.indexOf("releaseForExpiredSession(session.id)") < handler.indexOf("dropExpiredHoldingRequest"));
+  inOrder(handler, "releaseForExpiredSession(session.id)", "dropExpiredHoldingRequest");
 });

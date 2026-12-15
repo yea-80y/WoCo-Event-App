@@ -15,7 +15,7 @@
   import { isMarketingChanged, listKeeps, MARKETING_CURRENT_VERSION, marketingChoice, marketingWording as buildMarketingWording, shownMarketingMode } from "@woco/shared";
   import { buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { buildOrderSnapshot as buildOrderSnapshotPure } from "./claim/helpers.js";
   import StripeSuccessCard from "./claim/StripeSuccessCard.svelte";
   import ReservationPill from "./claim/ReservationPill.svelte";
@@ -390,6 +390,26 @@
       showOrderForm = true;
       return;
     }
+    // The server could not count the tickets just now (SUPPLY_UNKNOWN): never pay
+    // without a hold then - checkout would charge for supply nobody counted. Read
+    // the ANSWER to the hold request in flight, not the one before it (a click
+    // during the first request, or during a retry, would otherwise see no pause),
+    // then ask for the hold again; the buyer pays once it is granted.
+    if (!hold) {
+      stripeLoading = true;
+      try {
+        // With no order form this click is what asks for the hold (`intentToCheckout`
+        // above): let that effect send the request before looking for one in flight.
+        await tick();
+        await reservationHook.settled();
+      } finally {
+        stripeLoading = false;
+      }
+      if (reservationHook.paused) {
+        reservationHook.retry();
+        return;
+      }
+    }
 
     stripeLoading = true;
     error = null;
@@ -555,6 +575,7 @@
     secsLeft={reservationHook.secsLeft}
     expired={reservationHook.expired}
     error={reservationHook.error}
+    paused={reservationHook.paused}
     onretry={reservationHook.retry}
   />
   {#if claimed && isPaid}

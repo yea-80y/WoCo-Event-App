@@ -60,6 +60,7 @@ interface Fake {
   simulate: (calls: readonly RelayCall[]) => SimulatedCall[];
   receipt: (calls: readonly RelayCall[]) => RelayReceipt | null;
   extended: string[];
+  landedIds: string[];
   held: { held: number; expiresBy: number | null };
   gate: "open" | "cancelled" | "unknown";
   order: string[];
@@ -113,6 +114,7 @@ function fake(): Fake {
     simulate: (calls) => calls.map(() => ({ success: true })),
     receipt: (calls) => ({ status: 1, logs: logsFor(calls) }),
     extended: [],
+    landedIds: [],
     held: { held: 0, expiresBy: null },
     gate: "open",
     order: [],
@@ -157,6 +159,7 @@ function fake(): Fake {
     },
     waitReceipt: async () => f.receipt(f.sent[f.sent.length - 1]!),
     onExtended: (_c, id) => f.extended.push(id),
+    onLanded: (_c, id) => f.landedIds.push(id),
     log: () => {},
   };
   return f;
@@ -482,6 +485,8 @@ test("a terms write that failed in the batch reads as not landed", async () => {
   assert.ok(r.ok);
   assert.deepEqual(r.result.landed, [false, true]);
   assert.equal(f.extended.length, 0);
+  // Only what landed drops its cached supply: the failed write's event keeps it.
+  assert.deepEqual(f.landedIds, [ID_B]);
 });
 
 test("no receipt in time is `unconfirmed`, and the lock is released", async () => {

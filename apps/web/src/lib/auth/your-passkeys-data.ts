@@ -39,6 +39,24 @@ export interface PasskeyRows {
 
 const READ_FAILED = "Couldn't read your passkeys - check your connection and try again.";
 
+// An account with email sign-in still on (5b4b-3 PR 2). Fable design consult: until it is switched off the account is
+// only as safe as the email, and the app says so in one sentence where a passkey is added.
+export const EMAIL_ADD_SENTENCE = "Email sign-in keeps working too - until it's switched off, your account is only as safe as your email.";
+/** On the email sign-in's row, as a passkey device lists it. */
+export const EMAIL_DOOR_LINE = "Signs in with an email code - until it's switched off, your account is only as safe as your email.";
+/** A passkey's removal with email sign-in still on: the new keys go to the passkeys only (Fable consult, "keyless" was untrue). */
+export const EMAIL_AFTER_REMOVAL_LINE =
+  "Email sign-in will still sign you in, but only your passkeys will open your account's private data afterwards.";
+/** An email sign-in's changes ask for its code first (`_freshEmailConfirm`). */
+export const EMAIL_CONFIRM_HINT = "You'll confirm it's you with an email code first.";
+/**
+ * An email sign-in's removal is the list change alone (Fable design consult Q1 rule 4): the passkey can no longer sign
+ * in or act, but it keeps the account's current keys - nothing here moves them (security review 12-08). Said plainly,
+ * with the removal that does both.
+ */
+export const EMAIL_REMOVAL_LINE =
+  "It can't sign in or change your account from now on, but it can still open your account's private data. Remove it from one of your passkeys instead to stop that too.";
+
 export function providerName(id: PasskeyProviderId | null | undefined): string | null {
   if (!id || id === "other" || id === "unknown") return null;
   return PASSKEY_PROVIDERS[id].name;
@@ -131,4 +149,22 @@ export function buildPasskeyRows(a: {
         : (x.addedAt ?? 0) - (y.addedAt ?? 0),
   );
   return { rows, coOwned: a.coOwned, canAdd: a.canAdd };
+}
+
+/**
+ * The account's email sign-in (5b4b-3 PR 2) as a passkey device sees it: the key that CREATED the account (`creator`,
+ * the one whose `safeAccountAddress` is the account), still listed, with no ring entry and no device record. A passkey
+ * device cannot see another sign-in's kind (owner rule (a)), so it is named by what it can check: today an email
+ * sign-in is always the key its account was made from, and every other passkey writes a record before it is listed.
+ * A POSITIVE signal, never "whatever has no record" (security review 12-08): an owner added onchain without a record
+ * stays a "Passkey" that can be removed, and never reads as the email sign-in. At most one row, by construction.
+ * When an email sign-in can be added to an account it did not create (owner rule (c)), it needs a marker of its own.
+ */
+export function doorsWithoutBoxKey(rows: readonly PasskeyRow[], withoutEntry: readonly string[], creator: string | null): string[] {
+  if (!creator) return [];
+  const made = creator.toLowerCase();
+  const missing = new Set(withoutEntry.map((k) => k.toLowerCase()));
+  return rows
+    .filter((r) => r.key === made && missing.has(r.key) && r.addedAt === null && !r.removalUnfinished && !r.linkedBefore)
+    .map((r) => r.key);
 }

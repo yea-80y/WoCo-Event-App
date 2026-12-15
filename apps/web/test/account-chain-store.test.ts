@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending, inOrder } from "./order.ts";
 
 const STORE = readFileSync(fileURLToPath(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url)), "utf8");
 // The flows load lazily from account-keys.ts, working on the store's state through its host.
@@ -28,7 +29,7 @@ test("the store lends its real state and gates to the lazy flows", () => {
     /requireCurrentKeys: \(o\) => _requireCurrentKeys\(o\),/,
     /currentKeysConfirmed: \(\) => _currentKeysConfirmed\(\),/,
     /relock: \(\) => _relockPasskey\(\),/,
-    /removeRecordAfterList: \(parent, key\) => _removeRecordAfterList\(parent, key\),/,
+    /removeRecordAfterList: \(parent, key, bind\) => _removeRecordAfterList\(parent, key, bind\),/,
   ]) {
     assert.match(host, wire);
   }
@@ -91,7 +92,7 @@ test("the background seal's last check reads the key-ring anchor fresh, never a 
 test("a device behind catches up only with the passkey, and enrols itself only on a confirmed verdict", () => {
   assert.match(body("async function _requireCurrentKeys"), /if \(_keysVerdict === "behind" && opts\.prompt\) await \(await _keys\(\)\)\.catchUp\(_keysHost\(\)\);/);
   assert.match(kbody("export async function catchUp"), /await h\.ensurePasskeyKey\(\);[\s\S]*if \(verdict === "ok"\) h\.commitSigner\(\);/);
-  assert.match(kbody("async function enrolSelf("), /if \(!h\.isPasskey\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
+  assert.match(kbody("async function enrolSelf("), /if \(!h\.holdsBoxSeed\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
   // A link's sign-in starts it twice at once: one ring, one sponsored op.
   assert.match(kbody("export function enrolSelfInKeyRing"), /return \(enrolling \?\?= enrolSelf\(h\)\.finally\(\(\) => \(enrolling = null\)\)\);/);
   assert.match(kbody("export async function rotateOnRemovalFor"), /\): Promise<RotationResult> \{\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/);
@@ -99,18 +100,19 @@ test("a device behind catches up only with the passkey, and enrols itself only o
   // and the removal then reads the chain it left (Fable sign-off, PR #881).
   const rot = kbody("export async function rotateOnRemovalFor");
   const wait = rot.indexOf("if (enrolling) await enrolling.catch(() => {});");
-  assert.ok(wait > rot.indexOf("await h.requireCurrentKeys(") && wait < rot.indexOf("const u = h.unlocked();"));
+  ascending("the enrolment waited for after the confirm, before the account is read", rot.indexOf("await h.requireCurrentKeys("), wait, rot.indexOf("const u = h.unlocked();"));
   // An enrolment never names its ring on another account's Kernel.
   const en = kbody("async function enrolSelf(");
   const guard = en.indexOf("if (!kernel || !parent || gen !== h.lockGen() || h.unlocked()?.parent !== parent) return;");
-  assert.ok(en.indexOf("const gen = h.lockGen();") >= 0 && guard > en.indexOf("await h.ensureKernel();") && guard < en.indexOf("setKeyRingAlone("));
+  assert.ok(en.indexOf("const gen = h.lockGen();") >= 0);
+  ascending("the account checked again after the Kernel, before the ring is named", en.indexOf("await h.ensureKernel();"), guard, en.indexOf("setKeyRingAlone("));
 });
 
 test("a cached signer signs only for the ring it was committed under", () => {
   const b = body("async function _contentKeysIfPresent");
   assert.match(b, /if \(anchor === "error" \|\| \(anchor !== null && anchor !== cached\.ringRef\)\) return null;/);
   // ... and the manifest key it holds goes out only past that same check.
-  assert.ok(b.indexOf("anchor !== cached.ringRef") < b.indexOf("return { signer: cached.signer, manifestKey: cached.manifestKey };"));
+  inOrder(b, "anchor !== cached.ringRef", "return { signer: cached.signer, manifestKey: cached.manifestKey };");
 });
 
 test("a seed restored without the chain's window copy - while a locked chain exists - is relocked", () => {
@@ -158,7 +160,7 @@ test("a linked device stores the handed-over secrets BEFORE it signs in, then ad
   const link = body("async function linkThisDevice");
   const store = link.indexOf("await storeLockedChain(");
   assert.ok(store > 0 && store < link.indexOf("await _loginAddedPasskey("), "chain before the sign-in's unlock");
-  assert.ok(link.indexOf("void _enrolSelfInKeyRing();") > link.indexOf("await _loginAddedPasskey("));
+  inOrder(link, "await _loginAddedPasskey(", "void _enrolSelfInKeyRing();");
 });
 
 
@@ -187,4 +189,35 @@ test("a passkey leaving this device takes the account's later secrets with its s
   assert.match(body("async function _forgetAddedPasskey"), /await _clearSeedEverywhere\(seedAddress\);/);
   // In memory too: nothing decided about those keys survives them.
   assert.match(clear, /_keysVerdict = "pending";\s*_chainLoad = null;\s*_anchorMemo = null;\s*_feedSignerAddressMemo = null;/);
+});
+
+test("5b4b-2 PR 3b (Fable 3b consult Q4): a press that only finished an earlier removal goes on to remove the re-listed passkey - once", async () => {
+  const { secondRun } = await import("../src/lib/keyring/account-keys.js");
+  const R = "0x" + "33".repeat(20);
+  assert.deepEqual(secondRun({ again: [R] }, {}), [R]);
+  assert.equal(secondRun({ again: [] }, {}), null);
+  assert.equal(secondRun({ again: [R] }, { resume: true }), null, "never on the automatic resume at open");
+  assert.equal(secondRun({ again: [R] }, { second: true }), null, "never a third run");
+  const rot = kbody("export async function rotateOnRemovalFor");
+  // The first result is on screen before the second starts, and stays if that one is refused; the ring taken fresh
+  // first, without which a device that linked again and put itself in a ring on ours would read as "changed".
+  // A removal with a background finish decides only at its end (the end's read), from the background.
+  const done = rot.indexOf("h.setRemovalDone(removalDoneOf(res));");
+  const handOff = rot.indexOf("void finishInBackground(h, res.finishing, { opts, alive, release });");
+  const inline = rot.indexOf("return await secondRunAfter(h, res, opts);");
+  assert.ok(done > 0 && handOff > done && inline > handOff, "setRemovalDone, then the finish or the second run");
+  const tryEnd = rot.indexOf("    } finally {\n      if (alive()) h.setRemovalProgress(null);\n    }");
+  assert.ok(tryEnd > 0 && handOff > tryEnd && inline > tryEnd, "outside the first run's try: its error handling never sees the second's");
+  const after = kbody("async function secondRunAfter");
+  const ask = after.indexOf("const again = secondRun(res, opts);");
+  const run = after.indexOf('if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });');
+  assert.ok(ask > 0 && run > ask, "secondRun, then catchUp before the second call");
+  const bg = kbody("async function finishInBackground");
+  const bgDone = bg.indexOf("if (done) h.setRemovalDone(done);");
+  const bgAsk = bg.indexOf("const again = secondRun(fin, run.opts);");
+  const bgRun = bg.indexOf('if ((await catchUp(h)) === "ok") await rotateOnRemovalFor(h, again, { second: true });');
+  assert.ok(bgDone > 0 && bgAsk > bgDone && bgRun > bgAsk, "in the background: the done screen updated, then secondRun, then catchUp");
+  // Nothing decided for an account no longer here, and the lock let go before a second run takes it again.
+  assert.ok(bg.indexOf("if (fin.stopped || !run.alive()) return;") < bgDone);
+  assert.ok(bg.indexOf("run.release();") > 0 && bg.indexOf("run.release();") < bgRun);
 });

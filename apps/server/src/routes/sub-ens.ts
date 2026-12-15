@@ -23,6 +23,7 @@ import { PlatformBatchUnavailable } from "../lib/etherna/batch-router.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
+import { nameTargetOwnedBy } from "../lib/sub-ens/name-targets.js";
 import type { AppEnv } from "../types.js";
 
 
@@ -105,6 +106,21 @@ const releaseLimits = relayLimiters();
 const pointerLimits = relayLimiters();
 const RELAY_GLOBAL_KEY = "all";
 
+/**
+ * A pointer at a feed this server last deployed FOR THE CALLER (`nameTargetOwnedBy`) has its own, wider account
+ * budget (Fable 12-07 F3): after a passkey removal every named website and event page needs one, since the feed
+ * manifest changes with the signer, and five an hour left an organiser with six names unable to finish. Such a
+ * pointer needed a deploy of the caller's own first, which is gated on its own. The global budget still holds.
+ *
+ * Once a day per name and feed: a removal points each name at its new feed once, so a repeat (the same name at the
+ * same feed again) goes on the ordinary budget - the wider one never pays for the same write twice.
+ */
+const ownFeedPointerLimits = new SlidingWindowLimiter([
+  { limit: 30, windowMs: 60 * 60_000 },
+  { limit: 60, windowMs: 24 * 60 * 60_000 },
+]);
+const ownFeedPairLimits = new SlidingWindowLimiter([{ limit: 1, windowMs: 24 * 60 * 60_000 }]);
+
 /** Nodes with a relay in flight. Two concurrent posts of ONE signature both
  *  pass simulation; the second would revert on-chain at the sponsor's expense. */
 const releasesInFlight = new Set<string>();
@@ -116,9 +132,9 @@ const pointersInFlight = new Set<string>();
  *  proxies, which the holder cannot cleanly cancel.
  *
  *  Measured against the CHAIN's clock (`getSubEnsChainTime`), which is the one
- *  the contracts check, not ours: Arbitrum's may run up to a day behind or an
- *  hour ahead of real time (audit 950 Low 13). The client derives its
- *  expiration from the same clock. */
+ *  the contracts check, not ours: it need not be real time (Arbitrum's may run
+ *  up to a day behind or an hour ahead, audit 950 Low 13). The client derives
+ *  its expiration from the same clock. */
 const RELAY_EXPIRY_MIN_SECS = 60;
 const RELAY_EXPIRY_MAX_SECS = 15 * 60;
 
@@ -499,18 +515,26 @@ subEnsRoutes.post("/set-contenthash", requireAuth, async (c) => {
     return c.json({ ok: false, error: "profile_name" }, 409);
   }
 
-  if (!pointerLimits.account.peek(parentAddress) || !pointerLimits.global.peek(RELAY_GLOBAL_KEY)) {
+  const node = labelNode(label);
+  const pairKey = `${node}:${swarmHash}`;
+  const ownFeed = nameTargetOwnedBy(swarmHash, parentAddress) && ownFeedPairLimits.peek(pairKey);
+  const accountLimits = ownFeed ? ownFeedPointerLimits : pointerLimits.account;
+  const accountRoom = accountLimits.peek(parentAddress);
+  const globalRoom = pointerLimits.global.peek(RELAY_GLOBAL_KEY);
+  if (!accountRoom || !globalRoom) {
+    // Logged: a removal that cannot repoint its names would otherwise fail without a trace (Fable 12-07 F3).
+    console.warn(`[sub-ens] pointer relay rate-limited (${!accountRoom ? (ownFeed ? "own-feed budget" : "account budget") : "global budget"}) for ${label}`);
     return c.json({ ok: false, error: "rate_limited" }, 429);
   }
 
-  const node = labelNode(label);
   if (pointersInFlight.has(node)) {
     return c.json({ ok: false, error: "pointer_in_flight" }, 409);
   }
 
   // Both budgets are peeked before either is charged, so a request refused on
   // the global limit is not charged against the caller's own.
-  pointerLimits.account.record(parentAddress);
+  accountLimits.record(parentAddress);
+  if (ownFeed) ownFeedPairLimits.record(pairKey);
   pointerLimits.global.record(RELAY_GLOBAL_KEY);
   pointersInFlight.add(node);
   try {

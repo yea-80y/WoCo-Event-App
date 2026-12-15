@@ -111,6 +111,7 @@ import {
   listByOrganiser as listPayoutsByOrganiser,
 } from "../lib/stripe/payout-ledger.js";
 import { buildPayoutsResponse } from "../lib/stripe/payout-view.js";
+import { belowMinimumFor } from "../lib/stripe/payout-release.js";
 import { RateWindow } from "../lib/marketing/rate-window.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
@@ -388,7 +389,7 @@ stripe.delete("/account", requireAuth, async (c) => {
 stripe.get("/payouts", requireAuth, async (c) => {
   const organiserAddress = c.get("parentAddress").toLowerCase();
   try {
-    const data: PayoutsResponse = buildPayoutsResponse(listPayoutsByOrganiser(organiserAddress));
+    const data: PayoutsResponse = buildPayoutsResponse(listPayoutsByOrganiser(organiserAddress), belowMinimumFor);
     return c.json({ ok: true, data });
   } catch (err) {
     // A thrown route hands Hono's plain-text 500 to a client that is parsing

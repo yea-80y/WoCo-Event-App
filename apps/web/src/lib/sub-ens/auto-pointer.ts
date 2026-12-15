@@ -7,7 +7,7 @@
  */
 
 import { ApiError } from "../api/errors.js";
-import { HolderKeyLockedError } from "../auth/holder-key-locked.js";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "../auth/holder-key-locked.js";
 import { FeedManifestMismatchError } from "../swarm/feed-manifest-address.js";
 import type { PointerTypedData } from "./pointer-digest.js";
 
@@ -54,6 +54,8 @@ export async function autoPointName(
     } catch (e) {
       if (e instanceof FeedManifestMismatchError) return { kind: "refused", error: e };
       if (e instanceof HolderKeyLockedError) return { kind: "ask" };
+      // The account refused to sign (a Safe's threshold, a key not on it, a statement it never signs): final.
+      if (e instanceof HolderSigningDeclinedError) return { kind: "ask", error: e };
       // The relay answered: of its refusals only an expired signature is worth signing again.
       if (e instanceof ApiError && e.code !== "signature_expired") return { kind: "ask", error: e };
       last = e;

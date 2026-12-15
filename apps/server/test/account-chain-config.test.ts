@@ -5,17 +5,20 @@
  *
  *  - SUB_ENS_CHAIN_ID (or its shared default) off the accounts' chain refuses to start: a holder
  *    proves control of a name with an account that exists on one chain only.
+ *  - on the Safe stack, a names address override other than the compiled holder pins refuses too.
  *  - ledger2 off the accounts' chain refuses (an organiser account signs for its ledger).
  *  - the key-ring anchor's viem chain comes from a table that throws, never a testnet fallback.
  */
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { ACCOUNT_CHAIN_ID } from "@woco/shared/account/stack";
-import { SUB_ENS_DEFAULT_CHAIN_ID } from "@woco/shared";
+import { readFileSync } from "node:fs";
+import { ACCOUNT_CHAIN_ID, ACCOUNT_STACK } from "@woco/shared/account/stack";
+import { SUB_ENS_DEFAULT_CHAIN_ID, SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import { SAFE_HOLDER_PINS } from "@woco/shared/safe/message";
 
 process.env.ALLOWED_HOSTS ??= "test.woco.local";
-const { assertAccountChainConfig } = await import("../src/lib/chain/account-chain.js");
+const { assertAccountChainConfig, assertSafeNamesPins } = await import("../src/lib/chain/account-chain.js");
 const { assertEventContractConfig } = await import("../src/lib/chain/event-contract.js");
 const { anchorViemChain } = await import("../src/lib/keyring/current-ring.js");
 
@@ -42,6 +45,54 @@ test("SUB_ENS_CHAIN_ID on another chain, or not a number, refuses to start", () 
   for (const v of ["421614", id === 8453 ? "42161" : "8453", "", "base", "42161x", `0x${id.toString(16)}`, `${id}.0`, `${id}e0`]) {
     process.env.SUB_ENS_CHAIN_ID = v;
     assert.throws(() => assertAccountChainConfig(), /SUB_ENS_CHAIN_ID/, `value ${JSON.stringify(v)}`);
+  }
+});
+
+test("Safe build: a names address override other than the compiled pins refuses to start (5b4b-2 names)", () => {
+  assert.doesNotThrow(() => assertSafeNamesPins({}));
+  // The pins themselves, in any case or with stray whitespace, are the same contract.
+  assert.doesNotThrow(() =>
+    assertSafeNamesPins({
+      SUB_ENS_REGISTRY_ADDRESS: ` ${SAFE_HOLDER_PINS.registry.toLowerCase()} `,
+      SUB_ENS_REGISTRAR_ADDRESS: SAFE_HOLDER_PINS.registrar.toUpperCase().replace("0X", "0x"),
+    }),
+  );
+  // The Kernel env's Arbitrum pair (what production sets today), an empty value, a swap.
+  const arb = SUB_ENS_DEPLOYMENTS[42161];
+  for (const [name, v] of [
+    ["SUB_ENS_REGISTRY_ADDRESS", arb.registry],
+    ["SUB_ENS_REGISTRAR_ADDRESS", arb.registrar],
+    ["SUB_ENS_REGISTRY_ADDRESS", ""],
+    ["SUB_ENS_REGISTRAR_ADDRESS", SAFE_HOLDER_PINS.registry],
+    ["SUB_ENS_REGISTRY_ADDRESS", SAFE_HOLDER_PINS.registrar],
+  ] as const) {
+    assert.throws(() => assertSafeNamesPins({ [name]: v }), new RegExp(name), `${name}=${v}`);
+  }
+});
+
+test("Safe build: the gateway's cutover list may name only the pinned registry (Fable 12-07)", () => {
+  const pinned = SAFE_HOLDER_PINS.registry;
+  for (const v of [pinned, ` ${pinned.toLowerCase()} `, `${pinned},${pinned.toLowerCase()},`]) {
+    assert.doesNotThrow(() => assertSafeNamesPins({ ENS_GATEWAY_REGISTRY_ADDRESSES: v }), v);
+  }
+  const arb = SUB_ENS_DEPLOYMENTS[42161].registry;
+  for (const v of [arb, `${pinned},${arb}`, `${arb},${pinned}`, "", " , ", SAFE_HOLDER_PINS.registrar]) {
+    assert.throws(() => assertSafeNamesPins({ ENS_GATEWAY_REGISTRY_ADDRESSES: v }), /ENS_GATEWAY_REGISTRY_ADDRESSES/, JSON.stringify(v));
+  }
+});
+
+test("the Safe pin check runs at boot exactly when the build is the Safe stack", () => {
+  const src = readFileSync(new URL("../src/lib/chain/account-chain.ts", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("export function assertAccountChainConfig"), src.indexOf("\n}\n", src.indexOf("export function assertAccountChainConfig")));
+  assert.ok(body.endsWith('  if (ACCOUNT_STACK === "safe") assertSafeNamesPins(process.env);'), "the last step, after the chain check");
+  // An unset SUB_ENS_CHAIN_ID (the shared default) is exactly the Safe env that still carries the
+  // Arbitrum addresses: no way out of the function may skip the pin check.
+  assert.ok(!/\breturn\b/.test(body), "no early return before it");
+  // Kernel today: the live env's Arbitrum overrides boot.
+  if (ACCOUNT_STACK === "kernel") {
+    process.env.SUB_ENS_REGISTRY_ADDRESS = SUB_ENS_DEPLOYMENTS[42161].registry;
+    process.env.SUB_ENS_REGISTRAR_ADDRESS = SUB_ENS_DEPLOYMENTS[42161].registrar;
+    assert.doesNotThrow(() => assertAccountChainConfig());
   }
 });
 

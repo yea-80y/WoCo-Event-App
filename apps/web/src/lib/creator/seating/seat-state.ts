@@ -17,7 +17,7 @@ export interface SeatStateIO {
   read(signer: string, topic: string, route: FeedRoute): Promise<ContentFeedResult<unknown>>;
   /** Exactly version `version` (thorough). */
   readVersion(signer: string, topic: string, route: FeedRoute, version: number): Promise<ContentFeedResult<unknown>>;
-  write(args: { signerPrivKey: string; topic: string; data: unknown; route: FeedRoute }): Promise<number>;
+  write(args: { signerPrivKey: string; topic: string; data: unknown; route: FeedRoute; knownVersion?: number }): Promise<number>;
   route(feed: Pick<EventFeed, "gatewayUrl">): FeedRoute;
 }
 
@@ -117,7 +117,8 @@ async function holdsOf(s: SeatState): Promise<Map<number, SeatHoldKind>> {
  * back, and every confirmation gone. Copied verbatim, malformed or not: what the server
  * made of it under the old signer is what it makes of it under the new one. An
  * unreadable state stops the removal before anything changes; this runs inside the
- * copying phase, which a resumed removal runs again until the flip.
+ * copying phase, which a resumed removal runs again until the flip. `fresh`: the new
+ * signer was made by this removal call, so nothing is under it and no version is probed.
  */
 export async function copySeatStates(
   io: SeatStateIO,
@@ -125,6 +126,7 @@ export async function copySeatStates(
   oldSigner: string,
   newSignerPrivKey: string,
   now: () => string = () => new Date().toISOString(),
+  opts: { fresh?: boolean } = {},
 ): Promise<number> {
   const [{ seatStateTopic }, { buildSeatState }] = await Promise.all([
     import("@woco/shared/seating/topics"),
@@ -150,7 +152,13 @@ export async function copySeatStates(
         });
       }
     }
-    await io.write({ signerPrivKey: newSignerPrivKey, topic: seatStateTopic(feed.eventId, seriesId), data, route: io.route(feed) });
+    await io.write({
+      signerPrivKey: newSignerPrivKey,
+      topic: seatStateTopic(feed.eventId, seriesId),
+      data,
+      route: io.route(feed),
+      ...(opts.fresh ? { knownVersion: 0 } : {}),
+    });
     copied++;
   }
   return copied;

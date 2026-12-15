@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { UserProfile } from "@woco/shared";
   import { getProfile } from "../../api/profiles.js";
+  import { auth } from "../../auth/auth-store.svelte.js";
   import { imageUrlCandidates, useNextImageUrl } from "../site/image-fallback.js";
-  import { onMount } from "svelte";
 
   interface Props {
     address: string;
@@ -41,11 +41,19 @@
     fetched?.displayName ? fetched.displayName.slice(0, 1).toUpperCase() : null,
   );
 
-  onMount(() => {
+  // Per address, and our own again once this device knows the account's signer: a device just linked reads its
+  // picture before the account's keys arrive (owner test 12-07). A late answer for an earlier read is dropped.
+  $effect(() => {
     if (propProfile !== undefined) return;
-    getProfile(address).then((p) => {
-      remote = p;
+    const addr = address;
+    if (auth.parent && addr.toLowerCase() === auth.parent.toLowerCase()) void auth.feedSignerRevision;
+    let live = true;
+    getProfile(addr).then((p) => {
+      if (live) remote = p;
     });
+    return () => {
+      live = false;
+    };
   });
 </script>
 

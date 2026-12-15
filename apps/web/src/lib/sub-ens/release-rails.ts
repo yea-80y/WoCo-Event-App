@@ -11,15 +11,17 @@
  *
  *   web3      → the user's own EOA. ecrecover passes. Relay (sponsor pays) with
  *               an own-gas `release()` behind it.
- *   web3auth  → a ZeroDev KERNEL, not the Web3Auth EOA. `auth-store.svelte.ts`
- *               is explicit: "The Kernel address (not the EOA) becomes the
+ *   web3auth  → a smart account (a ZeroDev Kernel, or a Safe on the Safe
+ *               stack), not the Web3Auth EOA. `auth-store.svelte.ts` is
+ *               explicit: "The Kernel address (not the EOA) becomes the
  *               parent identity". The raw key's signature recovers to the EOA,
  *               which is not the holder, so the relay reverts `Unauthorized`.
  *               ⚠️ This CONTRADICTS the step-9 design note that filed web3auth
  *               with web3 as an "EOA login" — verified 2026-09-06 by reading
  *               the login path, and treated as an AA kind here for exactly the
  *               reason passkey is.
- *   passkey   → a ZeroDev Kernel.
+ *   passkey   → a smart account: the Kernel, or the Safe (whose answer is
+ *               ERC-1271 over a SafeMessage, ERC-6492-wrapped while undeployed).
  *   coinbase  → a Coinbase Smart Wallet. It signs for BASE whatever the
  *               typed-data domain says (its `replaySafeHash` carries the
  *               verifying chain's id), so no signature of its can verify on the
@@ -28,16 +30,14 @@
  *               `wallet_sendCalls` + an ERC-7677 paymaster — Fable sponsor-key
  *               consult §11.1), which is not built yet: unavailable until then.
  *
- * A contract holder needs ERC-1271, which needs the account to EXIST on the
- * name's chain. The names live on Arbitrum One while the Kernel still runs on
- * Arbitrum Sepolia (#489), so today no AA login can release. The gate is that
- * comparison rather than a flag: when the Kernel moves, this switches itself on
- * and nothing has to be remembered. (`KERNEL_CHAIN_ID` is the proxy for
- * "the smart account exists on the name chain" for Coinbase too — it is the one
- * date on which AA signing becomes checkable at all.)
+ * A contract holder needs ERC-1271, which needs the account to be answerable on
+ * the name's chain: deployed there, or ERC-6492-wrapped by the key that creates
+ * it. The gate is the comparison of the account's chain with the names' chain
+ * rather than a flag, so an AA login can release only where it can answer (it
+ * could not while the Kernel ran on Arbitrum Sepolia and the names on Arbitrum
+ * One, #489). Both now follow the account stack (`discard-availability.ts`).
  *
- * Pure: chain ids are ARGUMENTS, so the caller owns the constants and #489's
- * flip stays a one-line change at the call site.
+ * Pure: chain ids are ARGUMENTS, so the caller owns the constants.
  */
 
 import type { AuthKind } from "@woco/shared";
@@ -63,7 +63,7 @@ const AA_PENDING =
 
 export function releaseRails(
   kind: AuthKind,
-  kernelChainId: number,
+  accountChainId: number,
   nameChainId: number,
 ): ReleaseRailPlan {
   switch (kind) {
@@ -73,7 +73,7 @@ export function releaseRails(
 
     case "passkey":
     case "web3auth":
-      return kernelChainId === nameChainId
+      return accountChainId === nameChainId
         ? { available: true, rails: ["relay", "kernel"] }
         : { available: false, rails: [], reason: AA_PENDING };
 

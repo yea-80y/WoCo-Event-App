@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import type { OpenOutcome } from "../src/lib/creator/dashboard/order-opener.js";
 import type { OpenJob as WorkerJob } from "../src/lib/creator/dashboard/order-opener-core.js";
 import { PAGE_CHUNK, SYNC_POOL_MAX, SyncOpener, WORKER_BATCH, type SyncPool } from "../src/lib/creator/audience/sync-opener.js";
+import { ascending } from "./order.ts";
 
 type FakeBox = { email?: string; bad?: true };
 const job = (email: string | null, seriesId = "s1") =>
@@ -135,7 +136,7 @@ test("the watcher's lock() mid-step drops the workers' keys at once, and the ste
   w.st.onStep = () => w.opener.lock();
   assert.equal(await w.opener.open("e1", [job("a@x.com")]), "locked");
   const lockAt = w.log.indexOf("lock");
-  assert.ok(lockAt > w.log.indexOf("step:e1:1"), "locked during the step, before it answered");
+  ascending("locked during the step, before it answered", w.log.indexOf("step:e1:1"), lockAt);
 });
 
 test("a pool that answers locked ends the run as locked", async () => {

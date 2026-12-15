@@ -41,7 +41,9 @@ export type UxModeEnv = {
  * entirely - the keyboard capitalising the address (web3auth-sdk-adapter.ts
  * `normalizeEmailLoginParams`). The pop-up works on iPhone once the address is
  * normalised, and redirect would navigate away in the middle of an email account
- * recovery (`recoverAndRekey`). The redirect path stays built and tested; turning
+ * recovery (`recoverAndRekey`), or of an email sign-in's confirm before it adds or
+ * removes a passkey (`_freshEmailConfirm`, 5b4b-3 PR 2: the change would be lost
+ * half-way). The redirect path stays built and tested; turning
  * this on is the whole of bringing it back.
  *
  * With it off, the boot capture still strips any Web3Auth result that reaches a

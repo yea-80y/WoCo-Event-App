@@ -67,7 +67,7 @@ const PICKERS: Array<[name: string, src: string]> = [
 for (const [name, src] of PICKERS) {
   test(`${name} decides its lock from the server verdict through the shared rule`, () => {
     assert.match(src, /import \{ nameLockFrom \} from "\.\.\/\.\.\/attendee\/gate\/name-lock\.js";/);
-    assert.match(src, /const lock = \$derived\(nameLockFrom\(\{\s*connected: auth\.isConnected,\s*organiserKind: canOrganise\(auth\.kind\),\s*gate: gate\.status,\s*gateLoading: !gateSettled,\s*\}\)\);/);
+    assert.match(src, /const lock = \$derived\(nameLockFrom\(\{\s*connected: auth\.isConnected,\s*organiserKind: canOrganise\(auth\.doors\),\s*gate: gate\.status,\s*gateLoading: !gateSettled,\s*\}\)\);/);
     assert.match(src, /\{#if lock !== "open"\}/, "the panel branches on the rule's answer");
     assert.match(src, /\{#if lock === "checking"\}/);
   });

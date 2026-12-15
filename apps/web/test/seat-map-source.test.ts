@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { seatLedgerSource, seatMapFor } from "../src/lib/seating/seat-map-source.js";
 import type { SeriesSummary } from "@woco/shared";
+import { ascending } from "./order.ts";
 
 test("Arbitrum (this build's ledger chain): today's ledger and endpoint", () => {
   assert.deepEqual(seatLedgerSource(), {
@@ -57,7 +58,8 @@ test("the seat screens show copy, never a raw error, and read the ledger's own c
   assert.ok(declared >= 0 && declared < run.indexOf("try {"));
   const unconfirmed = run.indexOf('if (out.phase === "unconfirmed")');
   const setAt = run.indexOf("sent = true;");
-  assert.ok(unconfirmed > 0 && setAt > run.indexOf("return;", unconfirmed) && setAt < run.indexOf("void map.refresh(true);"));
+  assert.ok(unconfirmed > 0);
+  ascending("sent only past the unconfirmed return, before the refresh", run.indexOf("return;", unconfirmed), setAt, run.indexOf("void map.refresh(true);"));
   assert.match(s, /rpcUrls: src\.rpcUrls, apiUrl,/);
   assert.doesNotMatch(s, /e instanceof Error && e\.message \? e\.message/);
   assert.match(s, /data\.liveMulticall\(ledger\)/);

@@ -111,7 +111,9 @@ export async function getProfile(address: string, signerHint?: string): Promise<
   // Share one lookup across concurrent callers. Keyed per hint (not just per
   // address) so a hinted read never inherits the weaker result of a hint-less
   // one that happened to start first.
-  const flightKey = `${addr}|${signerHint?.toLowerCase() ?? ""}`;
+  // ...and per signer revision: a read that started before this device knew its own signer must not answer one
+  // started after.
+  const flightKey = `${addr}|${signerHint?.toLowerCase() ?? ""}|${auth.feedSignerRevision}`;
   const pending = inFlight.get(flightKey);
   if (pending) return pending;
 
@@ -130,11 +132,14 @@ async function fetchProfileUncached(addr: string, signerHint?: string): Promise<
     signer = await auth.getContentFeedSignerAddress();
   }
   const signerLc = signer?.toLowerCase() ?? null;
+  // Our own profile with no signer yet (a device just linked, or keys not confirmed): a profile the account's
+  // signer owns cannot be seen from here, so "none" is not an answer - nothing negative is remembered.
+  const inconclusive = !signerLc && !!auth.parent && addr === auth.parent.toLowerCase() && (auth.kind === "passkey" || auth.kind === "web3auth");
 
   // Honour a recorded miss unless this call carries a signer the miss lacked.
   const miss = cacheGet<ProfileMiss>(cacheKey.profileMiss(addr));
   if (miss && (!signerLc || miss.s === signerLc)) {
-    cacheStore(addr, null);
+    if (!inconclusive) cacheStore(addr, null);
     return null;
   }
 
@@ -153,11 +158,13 @@ async function fetchProfileUncached(addr: string, signerHint?: string): Promise<
   try {
     const resp = await get<UserProfile | null>(`/api/profile/${addr}`);
     const profile = resp.ok ? (resp.data ?? null) : null;
-    cacheStore(addr, profile);
+    // Inconclusive: not even a profile found here is kept - an older server copy must not stand in for the
+    // account's own feed once the signer arrives (Fable sign-off 12-07).
+    if (!inconclusive) cacheStore(addr, profile);
     // Record the confirmed miss (both rails said "no profile") so repeat visits
     // within the TTL are request-free. Transport errors land in catch — a flaky
     // network must not suppress a real profile.
-    if (!profile && resp.ok) {
+    if (!profile && resp.ok && !inconclusive) {
       cacheSet<ProfileMiss>(cacheKey.profileMiss(addr), { s: signerLc }, TTL.PROFILE_MISS);
     }
     return profile;

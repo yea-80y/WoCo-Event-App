@@ -81,6 +81,10 @@ export function persistFailureCount(): number {
  * @param opts.pretty indent the JSON. Only for the few stores an operator reads
  *   by hand (`docs/NEXT.md` says `cat .data/storage-ledger.json`); it exists so
  *   moving a store onto this function cannot silently reformat its file.
+ * @param opts.durable false skips both fsyncs: the swap stays atomic against a
+ *   crashed process, but a power cut may leave the file empty or old. Only for a
+ *   record whose loss costs nothing lasting and whose loader skips a file that
+ *   does not parse (general seat holds, ~2 ms of blocked event loop per change).
  * @returns true on success. Callers that are servicing an operator request
  *   (erasure, in particular) MUST check it — reporting "erased" for a write that
  *   did not land is worse than failing loudly.
@@ -89,9 +93,10 @@ export function writeJsonAtomic(
   file: string,
   value: unknown,
   tag: string,
-  opts: { pretty?: boolean } = {},
+  opts: { pretty?: boolean; durable?: boolean } = {},
 ): boolean {
   const tmp = `${file}.tmp`;
+  const durable = opts.durable !== false;
   let fd: number | undefined;
   try {
     mkdirSync(dirname(file), { recursive: true, mode: STORE_DIR_MODE });
@@ -103,7 +108,7 @@ export function writeJsonAtomic(
     // reopened at whatever mode it already had, so set it explicitly on the
     // descriptor rather than trusting the open.
     fchmodSync(fd, STORE_FILE_MODE);
-    fsyncSync(fd);
+    if (durable) fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
 
@@ -112,8 +117,10 @@ export function writeJsonAtomic(
     // Durability of the rename itself lives in the directory entry.
     let dir: number | undefined;
     try {
-      dir = openSync(dirname(file), "r");
-      fsyncSync(dir);
+      if (durable) {
+        dir = openSync(dirname(file), "r");
+        fsyncSync(dir);
+      }
     } catch {
       // Not fatal, and not supported everywhere (Windows). The rename already
       // happened; this only narrows the power-failure window.

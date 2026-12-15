@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { UNLOCK_RULE } from "../src/lib/attendee/gate/unlock-copy.js";
 import { isCarriableRoute } from "../src/lib/browser/in-app-route.js";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const markupOf = (src: string) => src.slice(src.indexOf("</script>"));
@@ -32,7 +33,8 @@ test("the page: sign-in, passkeys for passkey accounts, then sessions - and noth
   assert.match(m, /<h1>Account & security<\/h1>/);
   const order = ['id="signin-title"', "<YourPasskeys bind:addDevice />", 'id="sessions-title"'].map((s) => m.indexOf(s));
   assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), "sections in order");
-  assert.match(m, /\{#if auth\.kind === "passkey"\}\s*<YourPasskeys bind:addDevice \/>/);
+  // What the sign-in may do, not its kind (5b4b-3 PR 2): a passkey sign-in, or under Safe an email one.
+  assert.match(m, /\{#if auth\.managesPasskeys\}\s*<YourPasskeys bind:addDevice \/>/);
   assert.doesNotMatch(PAGE, /ensureAccountSetup|ensureSession|ensureContentSigner|ensureIdentitySeed/);
   assert.doesNotMatch(PAGE.slice(0, PAGE.indexOf("</script>")), /loginRequest\.request\(/, "sign-in only on a tap");
   assert.doesNotMatch(PAGE, /href="#\//);
@@ -42,19 +44,21 @@ test("Profile keeps one link to the page, on your own profile only", () => {
   assert.doesNotMatch(PROFILE, /revokeAllSessions|\/api\/auth\/revoke-all|navigate\("\/passkeys"\)/);
   assert.doesNotMatch(PROFILE, /Session security|Sign-in method/);
   const m = markupOf(PROFILE);
-  const link = m.indexOf('navigate("/account")');
+  // On the surface the person is on (owner test 12-07: /account flipped the organiser toggle).
+  const link = m.indexOf("navigate(accountPath())");
   assert.ok(link > 0);
-  assert.equal(m.split('navigate("/account")').length - 1, 1, "one link");
+  assert.equal(m.split("navigate(accountPath())").length - 1, 1, "one link");
   // The Profile tab's body renders inside {#if isOwner}.
-  assert.ok(link > m.indexOf('{#if activeTab === "profile"}') && link < m.indexOf('{#if activeTab === "passport"}'));
-  assert.ok(m.indexOf("{#if isOwner}\n\n    {#if activeTab") < m.indexOf('{#if activeTab === "profile"}'));
+  ascending("the link sits in the Profile tab", m.indexOf('{#if activeTab === "profile"}'), link, m.indexOf('{#if activeTab === "passport"}'));
+  inOrder(m, "{#if isOwner}\n\n    {#if activeTab", '{#if activeTab === "profile"}');
 });
 
 test("one passkey: the backup callout; more: a calm count - both behind the server's answer", () => {
-  assert.match(PASSKEYS, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => !r\.linkedBefore\)\.length\);/);
+  // The email sign-in is not a backup passkey (5b4b-3 PR 2).
+  assert.match(PASSKEYS, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => !r\.linkedBefore && !isEmailDoor\(r\)\)\.length\);/);
   const m = markupOf(PASSKEYS);
   const backup = m.slice(m.indexOf('id="backup-title"'), m.indexOf('id="devices-title"'));
-  assert.match(backup, /\{#if fullPasskeys <= 1\}\s*<p class="callout-title">Add a backup passkey<\/p>/);
+  assert.match(backup, /\{:else if fullPasskeys <= 1\}\s*<p class="callout-title">Add a backup passkey<\/p>/);
   assert.match(flat(backup), /Save a second passkey in another password manager - like Google Password Manager or 1Password - so losing one never locks you out\./);
   assert.match(backup, /You have \{fullPasskeys\} passkeys\./);
   // The button opens the existing add flow; locked, the unlock line instead.
@@ -63,7 +67,9 @@ test("one passkey: the backup callout; more: a calm count - both behind the serv
   const devices = m.slice(m.indexOf('id="devices-title"'));
   assert.match(devices, /onclick=\{\(\) => \{ linkMode = "link"; linking = true; \}\} disabled=\{busy\}>Add a device<\/button>/);
   // Shown only with no flow open, never on a device linked the old way.
-  assert.match(PASSKEYS, /const sectionsShown = \$derived\(auth\.isConnected && isPasskey && loaded && !linkedOnly && !linking && adding === "closed"\);/);
+  // `manages`: a passkey sign-in, or under Safe an email one (5b4b-3 PR 2) - what it holds, not its kind.
+  assert.match(PASSKEYS, /const sectionsShown = \$derived\(auth\.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed"\);/);
+  assert.match(PASSKEYS, /const boxKey = \$derived\(auth\.holdsBoxSeed\);\s*const emailHere = \$derived\(!boxKey && auth\.managesPasskeys\);\s*const manages = \$derived\(boxKey \|\| emailHere\);/);
   assert.match(m, /\{#if sectionsShown\}\s*<section class="block" aria-labelledby="backup-title">/);
 });
 
@@ -79,7 +85,7 @@ test("the device flows name the real path", () => {
   const devices = flat(markupOf(PASSKEYS).slice(markupOf(PASSKEYS).indexOf('id="devices-title"')));
   assert.match(devices, /Just sign in there - nothing to add\./);
   assert.match(devices, /tap Sign in, then 'Add this device'\. Then tap Add a device here and scan the code it shows\./);
-  assert.match(read("../src/lib/creator/home/CreatorHome.svelte"), /navigate\("\/account"\)\}>Account & security →<\/button>/);
+  assert.match(read("../src/lib/creator/home/CreatorHome.svelte"), /navigate\("\/creator\/account"\)\}>Account & security →<\/button>/);
 });
 
 test("the after-creation note points at Account & security with the real unlock rule", () => {
@@ -131,15 +137,15 @@ test("the typed code is as big as the QR, wraps only between groups, and copies 
 
 test("Profile: 'Add a device' beside Account & security, own profile and passkey accounts only", () => {
   const m = markupOf(PROFILE);
-  const account = m.indexOf('navigate("/account")');
-  const row = m.indexOf('navigate("/account?add-device")');
-  assert.equal(m.split('navigate("/account?add-device")').length - 1, 1, "one shortcut");
+  const account = m.indexOf("navigate(accountPath())");
+  const row = m.indexOf("navigate(accountPath({ addDevice: true }))");
+  assert.equal(m.split("navigate(accountPath({ addDevice: true }))").length - 1, 1, "one shortcut");
   // Right after the Account & security row, in the same card: inside {#if isOwner}.
   assert.ok(row > account && row < m.indexOf('{#if activeTab === "passport"}'));
   assert.ok(row < m.indexOf("InstallAppRow", account), "beside it, before the install row");
   const between = flat(m.slice(account, row));
   assert.match(between, /<\/button> <\/div> <!--[^>]*--> \{#if auth\.kind === "passkey"\} <div class="info-row account-row"> <button class="account-link" onclick=\{\(\) => $/);
-  assert.match(flat(m.slice(row)), /^navigate\("\/account\?add-device"\)\}> <span>Add a device<\/span> <span class="account-link-arrow" aria-hidden="true">→<\/span> <\/button> <\/div> \{\/if\}/);
+  assert.match(flat(m.slice(row)), /^navigate\(accountPath\(\{ addDevice: true \}\)\)\}> <span>Add a device<\/span> <span class="account-link-arrow" aria-hidden="true">→<\/span> <\/button> <\/div> \{\/if\}/);
 });
 
 test("the flag: taken once by Account & security, replaced out of the address, never a code", () => {
@@ -152,7 +158,7 @@ test("the flag: taken once by Account & security, replaced out of the address, n
   );
   assert.match(
     PAGE,
-    /let addDevice = \$state\(false\);\s*\$effect\(\(\) => \{\s*if \(router\.params\.addDevice !== "1"\) return;\s*addDevice = true;\s*replaceRoute\("\/account"\);\s*\}\);/,
+    /let addDevice = \$state\(false\);\s*\$effect\(\(\) => \{\s*if \(router\.params\.addDevice !== "1"\) return;\s*addDevice = true;\s*replaceRoute\(accountPath\(\)\);\s*\}\);/,
   );
   assert.doesNotMatch(PAGE, /navigate\("\/account/, "navigate() would push a history entry Back returns to");
   // Spent by the screen once its first read answers, whatever the answer.
@@ -165,14 +171,15 @@ test("the flag: taken once by Account & security, replaced out of the address, n
 
 test("the flag opens the scanner only where the [Add a device] button is offered", () => {
   // The same conditions as the button: its sections' {#if}, then the {:else} of {#if !canAdd}, enabled.
-  assert.match(PASSKEYS, /const addDeviceOffered = \$derived\(sectionsShown && canAdd && !busy\);/);
+  // Linking hands the device the account's keys: a sign-in with a box key only (5b4b-3 PR 2).
+  assert.match(PASSKEYS, /const addDeviceOffered = \$derived\(sectionsShown && boxKey && canAdd && !busy\);/);
   const m = markupOf(PASSKEYS);
   const devices = m.slice(m.indexOf('id="devices-title"'));
   const gate = devices.indexOf("{#if !canAdd}");
   const unlocked = devices.indexOf("{:else}", gate);
   const button = devices.indexOf('<button class="btn btn--ghost" onclick={() => { linkMode = "link"; linking = true; }} disabled={busy}>Add a device</button>');
   assert.ok(gate > 0 && unlocked > gate && button > unlocked && button < devices.indexOf("{/if}", unlocked));
-  assert.ok(m.indexOf("{#if sectionsShown}") < m.indexOf('id="devices-title"'));
+  inOrder(m, "{#if sectionsShown}", 'id="devices-title"');
   // Waits for the first read, is spent either way, opens with the button's own mode.
   assert.match(
     PASSKEYS,
@@ -193,6 +200,7 @@ test("neither the flag nor any pairing route ever rides an Android intent", () =
   for (const hash of [
     "#/account?add-device",
     "#/passkeys?add-device",
+    "#/creator/account?add-device",
     "#/profile?add-device",
     "#/account?pair=ABCDE-FGHJK-MNPQR-STVWX-YZ0123",
     "#/link",
@@ -203,4 +211,20 @@ test("neither the flag nor any pairing route ever rides an Android intent", () =
   ]) {
     assert.equal(isCarriableRoute(hash), false, hash);
   }
+});
+
+test("Account & security on the organiser side stays there: /creator/account, the same page, the same flag (owner test 12-07)", () => {
+  assert.match(
+    ROUTER,
+    /if \(path === "\/creator\/account"\) \{\s*const addDevice = new URLSearchParams\(query\)\.has\("add-device"\);\s*return \{ route: "account", params: addDevice \? \{ addDevice: "1" \} : \{\}, surface: "creator" \};/,
+  );
+  assert.match(
+    ROUTER,
+    /export function accountPath\(opts: \{ addDevice\?: boolean \} = \{\}\): string \{\s*return `\$\{_surface === "creator" \? "\/creator\/account" : "\/account"\}\$\{opts\.addDevice \? "\?add-device" : ""\}`;\s*\}/,
+  );
+  const creator = read("../src/CreatorApp.svelte");
+  assert.match(creator, /\{:else if router\.route === "account"\}\s*<LazyRoute loader=\{\(\) => import\("\.\/lib\/components\/account\/AccountSecurity\.svelte"\)\} \/>/);
+  // An email account reaches its own settings from the organiser side too: never behind the passkey gate.
+  assert.match(creator, /!canOrganise\(auth\.doors\) && router\.route !== "profile" && router\.route !== "account"\}/);
+  assert.doesNotMatch(PAGE, /replaceRoute\("\/account"\)/, "the flag's replace keeps the surface");
 });

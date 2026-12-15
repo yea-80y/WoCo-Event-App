@@ -25,6 +25,7 @@ import { collectReceipts, openSaleSecret, pendingCopies, type CollectDeps } from
 import { markKey, receiptMarks } from "../src/lib/holding/marks.ts";
 import { ifLockFree } from "../src/lib/utils/web-lock.ts";
 import { fakeFeeds, makeBox, sealFor, secret } from "./holding-fixture.ts";
+import { ascending } from "./order.ts";
 
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async () => {
@@ -284,7 +285,7 @@ test("a copy under an OLDER generation is saved and listed under the current one
   const under1 = await readAllHoldingCopies([g1], feeds.io);
   assert.deepEqual(under1.copies.map((c) => c.entry.pickupId), [holdingPickupId(R1)]);
   const lastWrite = h.log.lastIndexOf("write");
-  assert.ok(lastWrite < h.log.indexOf(`erase:${holdingPickupId(R1)}`));
+  ascending("the copy is written before the erase", lastWrite, h.log.indexOf(`erase:${holdingPickupId(R1)}`));
   assert.ok(feeds.writes.slice(-2).every((w) => w.owner.toLowerCase() === g1.signer.address.toLowerCase()), "written under the current signer");
 });
 

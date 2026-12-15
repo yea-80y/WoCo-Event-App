@@ -65,11 +65,14 @@ test("one answer everywhere: the unlock's resume, the server step and the Safe w
   const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
   const keys = read("../src/lib/keyring/account-keys.ts");
   assert.match(keys, /const flipped = p\.phase === "flipped" \|\| \(!!p\.nextRing && \(await flipAnchored\(h, u\.parent, p\)\)\);/);
-  const anchored = keys.slice(keys.indexOf("async function flipAnchored("), keys.indexOf("\n}\n", keys.indexOf("async function flipAnchored(")));
-  assert.match(anchored, /if \(anchor === "error" \|\| anchor === null\) return false;/, "unread is not landed");
+  const fn = (decl: string) => keys.slice(keys.indexOf(decl), keys.indexOf("\n}\n", keys.indexOf(decl)));
+  // Landed only on a "yes"; the quiet resume after a carried hold (gap 1) reads the same answer, with unread apart.
+  assert.match(fn("async function flipAnchored("), /return \(await flipLandedRead\(h, parent, p\)\) === "yes";/);
+  const anchored = fn("async function flipLandedRead(");
+  assert.match(anchored, /if \(anchor === "error"\) return "error";\s*if \(anchor === null\) return p\.prevRing === null \? "no" : "error";/, "unread is not landed");
   // Every attempt's ring (F4), and an unread history is not landed: the box is shown (Fable 2a sign-off R3).
-  assert.match(anchored, /const rings = attemptRings\(p\);\s*if \(rings\.includes\(anchor\)\) return true;/);
-  assert.match(anchored, /try \{\s*for \(const next of rings\) if \(await builtOnFlip\(read, anchor, \{ prev: p\.prevRing, next, gen: p\.gen \}\)\) return true;\s*return false;\s*\} catch \(e\) \{[\s\S]*?return false;\s*\}/);
+  assert.match(anchored, /const rings = attemptRings\(p\);\s*if \(rings\.includes\(anchor\)\) return "yes";/);
+  assert.match(anchored, /try \{\s*for \(const next of rings\) if \(await builtOnFlip\(read, anchor, \{ prev: p\.prevRing, next, gen: p\.gen \}\)\) return "yes";\s*return "no";\s*\} catch \(e\) \{[\s\S]*?return "error";\s*\}/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // Asked before the "changed on another device" refusal.
   const asked = rot.indexOf('const landed = pending?.phase === "copying" ? await landedRing(s, anchor, pending) : null;');

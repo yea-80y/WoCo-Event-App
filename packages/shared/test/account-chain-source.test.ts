@@ -37,7 +37,6 @@ const ALLOWED = new Set([
   "packages/shared/test/kernel/chain.test.ts",
   "packages/shared/test/account-stack.test.ts",
   "packages/shared/src/account/stack.ts",
-  "packages/shared/src/sub-ens/addresses.ts",
   // server: Kernel-only
   "apps/server/src/lib/auth/kernel-deployed.ts",
   "apps/server/src/lib/auth/kernel-owner.ts",
@@ -55,8 +54,7 @@ const ALLOWED = new Set([
   "apps/web/src/lib/auth/owned-accounts-scan.ts",
   // the organiser's reads on the Kernel's chain keep the Kernel RPC first (5e removes it)
   "apps/web/src/lib/chain/read-rpc.ts",
-  "apps/web/src/lib/sub-ens/discard-availability.ts",
-  "apps/web/src/lib/sub-ens/release-rails.ts",
+  // 5b4b-2 names: the discard gate and the names chain follow ACCOUNT_CHAIN_ID; these tests still name the Kernel's
   "apps/web/test/guardian-address.test.ts",
   "apps/web/test/sub-ens-release-rails.test.ts",
   "apps/web/test/sub-ens-release-typed-data.test.ts",

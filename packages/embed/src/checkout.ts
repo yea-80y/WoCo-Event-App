@@ -19,7 +19,7 @@ import {
   type PaymentConfig,
 } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
-import { RESERVATION_MAX_QTY } from "@woco/shared/event/reservation";
+import { RESERVATION_MAX_QTY, SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
 
 /** The server's clamp (reserve and create-checkout), from the one shared constant. */
 export const MAX_QTY = RESERVATION_MAX_QTY;
@@ -171,16 +171,22 @@ export type ReserveOutcome =
  * failure, malformed body — proceeds WITHOUT a hold: create-checkout runs
  * its own availability and sales-window checks and refuses with its own
  * message, and the contract re-checks supply at mint, so a broken
- * reservation service must never block a sale it cannot protect.
+ * reservation service must never block a sale it cannot protect. The one
+ * exception is SUPPLY_UNKNOWN: the server says it cannot count the tickets right
+ * now, and checkout would then charge for supply nobody counted - it stops, with
+ * the server's message.
  */
 export function reserveOutcome(
-  resp: { ok: boolean; error?: string; data?: { reservationId?: string } } | null,
+  resp: { ok: boolean; error?: string; code?: unknown; data?: { reservationId?: string } } | null,
 ): ReserveOutcome {
   if (resp?.ok && resp.data?.reservationId) {
     return { kind: "reserved", reservationId: resp.data.reservationId };
   }
   if (resp && !resp.ok && resp.error === "Insufficient seats") {
     return { kind: "blocked", message: "Not enough tickets left at this quantity" };
+  }
+  if (resp && !resp.ok && resp.code === SUPPLY_UNKNOWN) {
+    return { kind: "blocked", message: typeof resp.error === "string" && resp.error ? resp.error : "Ticket sales are paused for a moment. Please try again shortly." };
   }
   return { kind: "proceed" };
 }

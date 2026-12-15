@@ -17,6 +17,7 @@ import {
   PASS_FROM_OLDER_VERSION,
   storedPassStale,
 } from "../src/lib/creator/dashboard/door-pass-stored.js";
+import { inOrder } from "./order.ts";
 
 const before = JSON.stringify({ token: "v1.x.j.1.t", exp: 1_900_000_000, mode: "single", gen: 0, rosterPushedAt: "2026-10-14T18:00:00.000Z" });
 const now = JSON.stringify({ v: 2, token: "v1.x.j.1.t", exp: 1_900_000_000, mode: "several", gen: 3 });
@@ -47,7 +48,7 @@ test("the panel: a new pass is stored as v2, and showing or re-pushing a stale o
   const panel = readFileSync(new URL("../src/lib/creator/dashboard/CheckinPanel.svelte", import.meta.url), "utf8");
   const show = panel.slice(panel.indexOf("async function showPass("), panel.indexOf("async function generatePass("));
   assert.match(show, /const stale = storedPassStale\(stored, keys\.gen\);\s*if \(stale\) \{\s*passStale = stale;\s*passUrl = null;\s*return;\s*\}/);
-  assert.ok(show.indexOf("storedPassStale(") < show.indexOf("buildDoorPassUrl("), "checked before any link is built");
+  inOrder(show, "storedPassStale(", "buildDoorPassUrl(", "checked before any link is built");
   assert.match(panel, /stored = parseStoredDoorPass\(raw\);/);
   assert.match(panel, /stored = \{ v: DOOR_PASS_FORMAT, token: issued\.token/);
   assert.match(panel, /<p class="error">\{passStale\}<\/p>/);

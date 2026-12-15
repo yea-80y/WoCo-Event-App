@@ -16,6 +16,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const markup = (src: string) => src.slice(src.indexOf("</script>"), src.indexOf("<style>"));
@@ -61,7 +62,7 @@ test("Pay refuses an unconfirmed address, after the form is on screen", () => {
 
 test("the order form shows Confirm email under its email field, and under the fallback box", () => {
   const field = form.indexOf("{#if field.id === ORDER_EMAIL_FIELD_ID}");
-  assert.ok(field > form.indexOf("{#each orderFields as field}") && field < form.lastIndexOf("{/each}"));
+  ascending("inside the order fields' loop", form.indexOf("{#each orderFields as field}"), field, form.lastIndexOf("{/each}"));
   assert.match(form.slice(field), /^\{#if field\.id === ORDER_EMAIL_FIELD_ID\}\s*(<!--[^]*?-->\s*)?\{@render confirmBox\(/);
   const fallback = form.indexOf("bind:value={stripeEmail}");
   assert.ok(fallback > 0 && form.indexOf("{@render confirmBox(true)}", fallback) > fallback);
@@ -89,7 +90,7 @@ test("the pay panel shows Confirm email under its email box, and its Pay waits f
   const box = panel.indexOf("{#if showEmailInput}");
   const end = panel.indexOf("{/if}", panel.indexOf("{#if emailMismatch}"));
   const block = panel.slice(box, end);
-  assert.ok(block.indexOf("value={stripeEmail}") < block.indexOf("value={emailConfirm}"), "confirm sits under the email box");
+  inOrder(block, "value={stripeEmail}", "value={emailConfirm}", "confirm sits under the email box");
   assert.match(block, /onEmailConfirmChange/);
   assert.match(claim, /onEmailConfirmChange=\{\(v\) => \{ emailConfirm = v; \}\}/);
 });

@@ -233,7 +233,8 @@ test("refresh: the presenter is the session's owner key, so a fresh account is r
 
 // ── Device records on the Safe stack ────────────────────────────────────────
 
-async function grantBody(by: Wallet, grantee: Wallet) {
+/** `minBlock`: the block the client planned its add on (5b4b-2 PR 3b) - the chain's default read is at 50. */
+async function grantBody(by: Wallet, grantee: Wallet, minBlock = 50) {
   const g: DeviceGrantMessage = {
     parent: PARENT,
     grantee: lc(grantee),
@@ -241,7 +242,8 @@ async function grantBody(by: Wallet, grantee: Wallet) {
     issuedAt: Math.floor(Date.now() / 1000),
     nonce: newNonce(),
   };
-  return JSON.stringify({ grant: g, grantSig: await by.signTypedData(DEVICE_GRANT_DOMAIN, types(DEVICE_GRANT_TYPES), g) });
+  const grantSig = await by.signTypedData(DEVICE_GRANT_DOMAIN, types(DEVICE_GRANT_TYPES), g);
+  return JSON.stringify({ grant: g, grantSig, minBlock });
 }
 async function revokeBody(by: Wallet, grantee: Wallet) {
   const revoke = { parent: PARENT, grantee: lc(grantee), nonce: newNonce() };
@@ -294,6 +296,169 @@ test("device records (safe): removing a recorded device that is off the set floo
   const r = await post("/api/auth/device-grants/revoke", await revokeBody(A, B));
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(signer.safeKeyRemovedAt(PARENT, lc(B)), 70);
+});
+
+// ── A grant reads the account fresh (5b4b-2 PR 3b; Fable 2b sign-off, note 2) ──
+
+test("grant (safe): the owner check reads the account FRESH at or above the plan block - a passkey being added back is seen leaving, so its old sessions stay refused", async () => {
+  unlock();
+  who = {};
+  assert.equal((await refresh({})).status, 200); // the account recorded with [A, B] at 50, the answer cached
+  // B removed onchain; nothing read the account since (a cached answer still confirms A for a minute).
+  chain = () => dep([A], 60);
+  const before = reads;
+  // The re-add of B, planned on a read at 60: its record is written before its op, so B is still off.
+  const r = await post("/api/auth/device-grants", await grantBody(A, B, 60));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(reads, before + 1, "one chain read, never the cached answer");
+  assert.ok(signer.safeKeyLeftAt(PARENT, lc(B)) !== undefined, "B recorded leaving: its sessions from before stay refused");
+  assert.equal(signer.safeKeyRemovedAt(PARENT, lc(B)), 60);
+});
+
+test("grant (safe): a read below the plan block is 503 chain_unavailable and nothing is kept; the same signed grant lands once the read catches up", async () => {
+  unlock();
+  who = {};
+  chain = () => dep([A], 50);
+  const body = await grantBody(A, B, 55);
+  const behind = await post("/api/auth/device-grants", body);
+  assert.equal(behind.status, 503);
+  assert.equal(behind.json.code, "chain_unavailable");
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+  chain = () => dep([A], 55);
+  const ok = await post("/api/auth/device-grants", body);
+  assert.equal(ok.status, 200, "its nonce was not used up by the refusal");
+});
+
+test("grant (safe): an unread account is 503 chain_unavailable; code that is not a Safe is 403 not-owner; nothing is kept", async () => {
+  unlock();
+  who = {};
+  chain = () => "error";
+  const unread = await post("/api/auth/device-grants", await grantBody(A, B));
+  assert.equal(unread.status, 503);
+  assert.equal(unread.json.code, "chain_unavailable");
+  chain = () => "not-safe";
+  const other = await post("/api/auth/device-grants", await grantBody(A, B));
+  assert.equal(other.status, 403);
+  assert.equal(other.json.code, "not-owner");
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+});
+
+test("grant (safe): minBlock must be a positive safe integer - anything else is 400 and no chain read is made", async () => {
+  unlock();
+  who = {};
+  for (const bad of ["absent", null, 0, -1, 1.5, "60", 2 ** 53, {}]) {
+    const body = JSON.parse(await grantBody(A, B)) as Record<string, unknown>;
+    if (bad === "absent") delete body.minBlock;
+    else body.minBlock = bad;
+    const before = reads;
+    const r = await post("/api/auth/device-grants", JSON.stringify(body));
+    assert.equal(r.status, 400, `minBlock ${JSON.stringify(bad)}`);
+    assert.equal(r.json.code, "malformed");
+    assert.equal(reads, before, `no read for ${JSON.stringify(bad)}`);
+  }
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+});
+
+test("grant (safe): no code yet at the plan block goes on - the account whose first op is this add (Fable 3b consult Q2 rule 3)", async () => {
+  unlock();
+  who = {};
+  chain = () => ({ block: 60, deployed: false, owners: [], threshold: 0 });
+  const r = await post("/api/auth/device-grants", await grantBody(A, B, 60));
+  assert.equal(r.status, 200, JSON.stringify(r.json)); // A is the counterfactual's own key
+  // Kept - not a "behind" answer the client would read as done.
+  assert.equal(r.json.data?.grant?.grantee, lc(B));
+  assert.deepEqual(grants.listDeviceGrants(PARENT)?.map((g) => g.grant.grantee), [lc(B)]);
+});
+
+test("grant (safe): no code for an account already seen with owners keeps nothing (Fable 3b sign-off Q5)", async () => {
+  unlock();
+  who = {};
+  assert.equal((await refresh({})).status, 200); // recorded with its owners at 50
+  chain = () => ({ block: 60, deployed: false, owners: [], threshold: 0 });
+  const r = await post("/api/auth/device-grants", await grantBody(A, C, 60));
+  assert.notEqual(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+});
+
+test("grant (safe): a granter taken off inside the owner cache's minute is refused - the fresh read, not the cached one", async () => {
+  unlock();
+  who = {};
+  assert.equal((await refresh({})).status, 200); // [A, B] at 50, cached
+  chain = () => dep([B], 60);
+  const r = await post("/api/auth/device-grants", await grantBody(A, C, 60));
+  assert.equal(r.status, 403);
+  assert.equal(r.json.code, "not-owner");
+  assert.deepEqual(grants.listDeviceGrants(PARENT), []);
+});
+
+test("grant (safe): a session not a Safe owner key's, or a body that is not a grant, is refused before any chain read", async () => {
+  unlock();
+  for (const w of [{ parentKind: "kernel" as const }, { key: null }]) {
+    who = w;
+    const before = reads;
+    const r = await post("/api/auth/device-grants", await grantBody(A, B));
+    assert.equal(r.status, 403, JSON.stringify(w));
+    assert.equal(r.json.code, "not-owner");
+    assert.equal(reads, before, `no read for ${JSON.stringify(w)}`);
+  }
+  who = {};
+  const body = JSON.parse(await grantBody(A, B)) as Record<string, any>;
+  body.grant.grantee = "0x1234";
+  const before = reads;
+  const bad = await post("/api/auth/device-grants", JSON.stringify(body));
+  assert.equal(bad.status, 400);
+  assert.equal(bad.json.code, "malformed");
+  assert.equal(reads, before, "no read for a grant that does not parse");
+});
+
+// ── The cap is the account's, as the chain has it (Fable 3b consult Q3) ─────
+
+const anyOwner: import("../src/lib/auth/device-grants.js").OwnerCheck = async () => true;
+async function capGrant(by: Wallet, grantee: string, listed?: string[]) {
+  const body = JSON.parse(await grantBody(by, Wallet.createRandom())) as { grant: DeviceGrantMessage; grantSig: string };
+  const grant = { ...body.grant, grantee: grantee.toLowerCase() };
+  const grantSig = await by.signTypedData(DEVICE_GRANT_DOMAIN, types(DEVICE_GRANT_TYPES), grant);
+  return grants.submitDeviceGrant(PARENT, { grant, grantSig }, anyOwner, undefined, listed ? { listed } : {});
+}
+const keys = (n: number) => Array.from({ length: n }, () => Wallet.createRandom().address.toLowerCase());
+
+test("cap (safe): records for keys off the account hold no slot - ten of them, and the eleventh is still accepted", async () => {
+  // On the per-signer count the eleventh would be refused with fewer passkeys on the account than that.
+  for (let i = 0; i < 10; i++) assert.equal((await capGrant(A, keys(1)[0], [lc(A), lc(B)])).ok, true);
+  assert.equal((await capGrant(A, keys(1)[0], [lc(A), lc(B)])).ok, true);
+});
+
+test("cap (safe): eleven owners other than the new key = full, for EVERY signer - not ten per passkey", async () => {
+  const full = keys(11);
+  assert.deepEqual(await capGrant(A, keys(1)[0], full), { ok: false, refusal: "cap-reached" });
+  assert.deepEqual(await capGrant(B, keys(1)[0], full), { ok: false, refusal: "cap-reached" }, "a second signer with no records of its own");
+  // Ten others: room for the eleventh owner.
+  assert.equal((await capGrant(A, keys(1)[0], full.slice(1))).ok, true);
+  // The new key listed already (a re-grant): it is not an extra owner.
+  assert.equal((await capGrant(A, full[0], full)).ok, true);
+  // No code yet: nothing listed.
+  assert.equal((await capGrant(A, keys(1)[0], [])).ok, true);
+});
+
+test("cap (kernel): without a list, the live records under this signer, as before", async () => {
+  for (let i = 0; i < 10; i++) assert.equal((await capGrant(A, keys(1)[0])).ok, true);
+  assert.deepEqual(await capGrant(A, keys(1)[0]), { ok: false, refusal: "cap-reached" });
+  assert.equal((await capGrant(B, keys(1)[0])).ok, true, "per signer");
+});
+
+test("cap (safe): the route counts the owners of its fresh read", async () => {
+  unlock();
+  who = {};
+  // The first passkey and nine added: room for the tenth added.
+  const owners = [A, ...Array.from({ length: 9 }, () => Wallet.createRandom())];
+  chain = () => dep(owners, 50);
+  const r = await post("/api/auth/device-grants", await grantBody(A, B));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  // The first and ten added: full.
+  chain = () => dep([...owners, C], 51);
+  const full = await post("/api/auth/device-grants", await grantBody(A, Wallet.createRandom(), 51));
+  assert.equal(full.status, 409);
+  assert.equal(full.json.code, "cap-reached");
 });
 
 // ── The shared codes (Fable 12-03 4e) ───────────────────────────────────────

@@ -52,8 +52,8 @@ export async function addToSubjectIndex(
   signer: { privKey: string; address: string },
   subject: Hex0x,
   kind: SubjectIndexKind,
-  /** Test seam — production always posts to our server. */
-  opts: { transport?: SocTransport } = {},
+  /** `paceWhenBusy`: wait out the relay's write budget. `transport`: test seam - production always posts to our server. */
+  opts: { paceWhenBusy?: boolean; transport?: SocTransport } = {},
 ): Promise<void> {
   try {
     for (let attempt = 0; attempt < INDEX_WRITE_ATTEMPTS; attempt++) {
@@ -118,6 +118,7 @@ export async function addToSubjectIndex(
         data: { format: kind.indexFormat, subjects },
         route: kind.route,
         knownVersion,
+        ...(opts.paceWhenBusy ? { paceWhenBusy: true } : {}),
         transport: opts.transport,
       });
       if (written.status !== "superseded") return;

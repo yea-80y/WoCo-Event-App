@@ -32,12 +32,15 @@ test("passkey removal runs a receipts step after the flip", async () => {
   assert.ok(AFTER_STEPS.includes("receipts"));
 });
 
-test("passkey removal: every generation this device holds, to the new secret, dark while the flag is off", () => {
-  const step = body(ROTATE, "receipts: async (keys: NewKeys) => {");
+test("passkey removal: every generation up to the one it leaves, to the new secret, dark while the flag is off", () => {
+  const step = body(ROTATE, "receipts: async (keys: NewKeys, ctx: AfterContext) => {");
   assert.match(step, /if \(!FEATURES\.holdingReceiptsAllowed\) return;/);
-  assert.match(step, /h\.oldSecrets\.map\(\(s\) => holdingGenKeysOf\(s\)\)/);
-  // moveHoldingCopies refuses a partial read: nothing is left behind the old keys.
-  assert.match(step, /await moveHoldingCopies\(from, await holdingGenKeysOf\(keys\.secret\), liveHoldingFeedIO\);/);
+  assert.match(step, /await io\.moveReceipts\(h\.leaving\(ctx\.gen\)\.secrets, keys\.secret\);/);
+  // The live move: each of those generations' keys, to the new secret's. moveHoldingCopies refuses a partial read:
+  // nothing is left behind the old keys.
+  const move = body(ROTATE, "moveReceipts: async (fromSecrets, toSecret) => {");
+  assert.match(move, /const from = await Promise\.all\(fromSecrets\.map\(\(s\) => holdingGenKeysOf\(s\)\)\);/);
+  assert.match(move, /await moveHoldingCopies\(from, await holdingGenKeysOf\(toSecret\), liveHoldingFeedIO\);/);
 });
 
 test("upgrade: the old seed's receipts read whole or not at all, saved with the keys handed in", () => {

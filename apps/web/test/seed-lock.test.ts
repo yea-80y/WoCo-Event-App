@@ -341,6 +341,9 @@ test("store: the window closes on time and takes everything a ceremony gave", ()
     ["async function _ensureIdentitySeed", "if (_identitySeedPresent) return true;"],
     ["async function ensureAccountSetup", "const plan = planAccountSetup("],
     ["async function ensureOrganiserUnlock", "if (_unlockedSeed()) return;"],
+    // 5b4b-2 names: a silent Safe name signature with an expired window's keys still in memory
+    // would pass the silent check, then relock inside _ensurePasskeyKey and open a sheet nobody tapped for.
+    ["async function _signAsHolderSafe", "if (opts.silent && !("],
   ] as const) {
     const b = body(STORE, fn);
     const expire = b.indexOf("_expireUnlockIfDue();");
@@ -394,7 +397,8 @@ test("store: a cancelled passkey sheet does not open a second one", () => {
 });
 
 test("store: any ceremony unlocks the seed, so one biometric covers session and keys", () => {
-  assert.match(body(STORE, "async function _ensurePasskeyKey"), /void _establishPasskeySeedEagerly\(\);$/);
+  // 5b4b-2 PR 3a: then the Safe retries that need the keys (a no-op on the Kernel).
+  assert.match(body(STORE, "async function _ensurePasskeyKey"), /void _establishPasskeySeedEagerly\(\)\.then\(_safeAfterUnlock\);$/);
 });
 
 test("passive likes, follows and subjects read by ADDRESS - never a prompt on page open", () => {

@@ -22,7 +22,9 @@ test("the status loads lazily, in both shells, only when there is something to s
 test("5b4b-1: what the status says - a removal whose server step did not finish, and an account key this device does not expect", () => {
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   const done = status.slice(status.indexOf("{:else if auth.removalDone}"), status.indexOf('{:else if auth.keyRingNotice === "changed"}'));
-  assert.match(done, /\{#if auth\.removalDone\.unfinished\.some\(\(s\) => s === "server" \|\| s === "records"\)\}\s*<p class="body">\s*One last step didn't finish: until it does, the removed passkey may still be able to sign in\./);
+  // The lock-out's own sentences, from one place (removal-steps.ts), under "isn't fully removed yet".
+  assert.match(done, /\{#each unfinishedLines\(done\.unfinished\) as line \(line\)\}/);
+  assert.match(done, /\{#if done\.removed\}[\s\S]*\{:else\}\s*<p class="title">The passkey isn't fully removed yet\.<\/p>/);
   // Its own notice, shown and dismissed - never a move, never read as "this device lacks keys".
   const attention = status.slice(status.indexOf('{:else if auth.keyRingNotice === "attention"}'), status.indexOf('{:else if auth.keyRingNotice === "keyless"}'));
   assert.match(attention, /<div class="box warn" role="alert">\s*<p class="body">\s*Your account's key for managing your events isn't the one this device expects\./);
@@ -38,7 +40,7 @@ test("5b4b-1b: a removal still being confirmed (no safe head in time) never says
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   const box = status.slice(status.indexOf("{:else if auth.pendingRemoval}"), status.indexOf("{:else if auth.removalDone}"));
   // The words are the thrown error's, from one place (rotate.ts), so the box and Your passkeys never disagree.
-  assert.match(status, /import \{ FLIP_UNCONFIRMED_MESSAGE \} from "\.\.\/\.\.\/keyring\/rotate\.js";/);
+  assert.match(status, /import \{ FLIP_UNCONFIRMED_MESSAGE, relistedMessage \} from "\.\.\/\.\.\/keyring\/rotate\.js";/);
   assert.match(box, /\{#if auth\.pendingRemoval\.confirming\}\s*<p class="body">\{FLIP_UNCONFIRMED_MESSAGE\}<\/p>\s*\{:else\}\s*<p class="title">Removal didn't finish\.<\/p>\s*<p class="body">The passkey still works until it does - nothing else changed\.<\/p>\s*\{\/if\}/);
   assert.match(box, /onclick=\{finish\}/, "finishing now is still offered");
 });

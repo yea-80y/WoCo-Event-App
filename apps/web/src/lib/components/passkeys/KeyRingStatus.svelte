@@ -1,6 +1,9 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { FLIP_UNCONFIRMED_MESSAGE } from "../../keyring/rotate.js";
+  import { router } from "../../router/router.svelte.js";
+  import { FLIP_UNCONFIRMED_MESSAGE, relistedMessage } from "../../keyring/rotate.js";
+  import { CONFIRMING_ON_BASE_MESSAGE, finishingLine, unfinishedLines } from "../../keyring/removal-steps.js";
+  import RemovalSteps from "./RemovalSteps.svelte";
 
   /**
    * Where the account's keys stand on this device (#186), wherever the person is: a
@@ -9,17 +12,10 @@
    * when there is something to say.
    */
 
-  const STEPS = [
-    { step: "keys", label: "Making new keys" },
-    { step: "events", label: "Moving your events" },
-    { step: "sites", label: "Moving your websites" },
-    { step: "profile", label: "Updating your profile" },
-    { step: "onchain", label: "Saving onchain" },
-  ] as const;
-  const ORDER = ["keys", "events", "sites", "profile", "onchain", "after"];
-
   const progress = $derived(auth.removalProgress);
-  const at = $derived(progress ? ORDER.indexOf(progress.step) : -1);
+  // Account & security shows the steps beside the passkey being removed (owner test 12-07: up here, the
+  // confirm below kept saying "Removing..." and it looked stuck).
+  const shownBelow = $derived(router.route === "account");
 
   let finishing = $state(false);
   let error = $state<string | null>(null);
@@ -66,17 +62,13 @@
 </script>
 
 {#if progress}
-  <div class="box" role="status" aria-live="polite">
-    <p class="title">Securing your account</p>
-    <ol class="steps">
-      {#each STEPS as s, i (s.step)}
-        <li class:done={i < at} class:now={i === at}>
-          {s.label}{#if s.step === "events" && progress.step === "events" && progress.total > 0}&nbsp;({progress.done} of {progress.total}){/if}
-        </li>
-      {/each}
-    </ol>
-    <p class="body">Keep this page open.</p>
-  </div>
+  {#if !shownBelow}
+    <div class="box" role="status" aria-live="polite">
+      <p class="title">Securing your account</p>
+      <RemovalSteps />
+      <p class="body">{progress.step === "confirming" ? CONFIRMING_ON_BASE_MESSAGE : "Keep this page open."}</p>
+    </div>
+  {/if}
 {:else if auth.pendingRemoval}
   <div class="box warn" role="alert">
     {#if auth.pendingRemoval.confirming}
@@ -91,19 +83,33 @@
     {#if error}<p class="err">{error}</p>{/if}
   </div>
 {:else if auth.removalDone}
-  <div class="box" role="status">
-    <p class="title">Passkey removed.</p>
-    <p class="body">Your account now uses new keys.</p>
-    {#if auth.removalDone.hadEvents}
+  {@const done = auth.removalDone}
+  {@const relisted = done.relisted.length > 0}
+  {@const lockoutLeft = done.unfinished.some((s) => s === "server" || s === "records" || s === "organiser")}
+  <div class="box" class:warn={!done.removed} role={done.removed ? "status" : "alert"}>
+    {#if done.removed}
+      <p class="title">Passkey removed.</p>
+      <p class="body">It can no longer sign in or change your account.</p>
+    {:else}
+      <p class="title">The passkey isn't fully removed yet.</p>
+    {/if}
+    {#if relisted}
+      <p class="body">{relistedMessage(done.relisted.length, done.unfinished.length > 0)}</p>
+    {/if}
+    {#each unfinishedLines(done.unfinished) as line (line)}
+      <p class="body">{line}</p>
+    {/each}
+    {#if done.hadEvents}
       <p class="body">Door passes made before now have stopped working - make new ones from the event's Check-in tab.</p>
     {/if}
-    {#if auth.removalDone.unfinished.some((s) => s === "server" || s === "records")}
-      <p class="body">
-        One last step didn't finish: until it does, the removed passkey may still be able to sign in. WoCo tries again the
-        next time you open it.
-      </p>
+    {#if auth.removalFinishing}
+      <p class="body finishing" role="status" aria-live="polite">{finishingLine(auth.removalFinishing)}</p>
     {/if}
+    {#if error}<p class="err">{error}</p>{/if}
     <div class="pair">
+      {#if lockoutLeft && !auth.removalFinishing}
+        <button class="btn btn--primary" onclick={finish} disabled={finishing}>{finishing ? "Trying again…" : "Try again"}</button>
+      {/if}
       <button class="btn btn--ghost" onclick={auth.dismissRemovalDone}>Done</button>
     </div>
   </div>
@@ -167,24 +173,6 @@
     color: var(--text-secondary);
     font-size: 0.925rem;
   }
-  .steps {
-    margin: 0;
-    padding-left: 1.25rem;
-    display: grid;
-    gap: 0.25rem;
-    color: var(--text-muted);
-    font-size: 0.925rem;
-  }
-  .steps .now {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .steps .done {
-    color: var(--text-secondary);
-  }
-  .steps .done::marker {
-    content: "✓ ";
-  }
   .pair {
     display: flex;
     flex-wrap: wrap;
@@ -194,5 +182,8 @@
     margin: 0;
     color: var(--error);
     font-size: 0.875rem;
+  }
+  .finishing {
+    color: var(--text-muted);
   }
 </style>

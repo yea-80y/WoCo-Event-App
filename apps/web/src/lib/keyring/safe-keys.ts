@@ -8,8 +8,8 @@
 import { anchorToRingRef } from "@woco/shared/keyring/anchor";
 import type { SafeBlockTag } from "@woco/shared/safe/account-state";
 import type { SafeRingMove } from "@woco/shared/safe/calls";
-import { prepareSafeOp, readAccount, safeRingMembers, type SafeAccountKeyMove } from "../auth/safe-account.js";
-import { removeCoOwnersWithRing, type SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
+import { prepareSafeOp, readAccount, SafeOpDeadError, safeRingMembers, type SafeAccountKeyMove, type SafeOpResult } from "../auth/safe-account.js";
+import { prepareRemoveCoOwnersWithRing, type SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
 import { builtOnFlip as sharedBuiltOnFlip } from "./ring-lineage.js";
 
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
@@ -33,6 +33,30 @@ async function opened(h: SafeCoOwnerHost) {
 export async function safeRingListed(h: SafeCoOwnerHost): Promise<string[]> {
   const { env, account, signer } = await opened(h);
   return safeRingMembers(env, account, signer.address);
+}
+
+/**
+ * The account's owners from a read at or above `minBlock` (a removal's flip block: a read behind it would show the
+ * removed passkeys still on). Lower case; throws unread or when every RPC is behind.
+ */
+export async function safeListedAt(h: SafeCoOwnerHost, minBlock: number): Promise<string[]> {
+  const account = h.account();
+  if (!account) throw new Error(h.lockedMessage());
+  const s = await readAccount(await h.env(), account.toLowerCase(), minBlock);
+  return s.owners.map((o) => o.toLowerCase());
+}
+
+/**
+ * Ledger v3's account key for this account (the key every event's terms follow) from a read at or above `minBlock`,
+ * lower case; null when none is set. Throws unread or when every RPC is behind - a lagging node only means "try
+ * again", never a wrong answer (Fable delta check of a1d395e7).
+ */
+export async function safeAccountKeyAt(h: SafeCoOwnerHost, minBlock: number): Promise<string | null> {
+  const account = h.account();
+  if (!account) throw new Error(h.lockedMessage());
+  const s = await readAccount(await h.env(), account.toLowerCase(), minBlock);
+  const key = s.accountKey?.key?.toLowerCase();
+  return !key || key === ZERO_ADDRESS ? null : key;
 }
 
 /** The anchor onto `ring`, alone: the same generation (enrolment, giving keys), so no account key rides. */
@@ -66,20 +90,44 @@ export async function safeFlip(
   if (move?.ledger.toLowerCase() !== ledger.toLowerCase()) {
     throw new Error("safe rotation: with a ledger pinned the flip must carry the account key");
   }
-  const r = await removeCoOwnersWithRing(h, going, ring, move);
+  const prepared = await prepareRemoveCoOwnersWithRing(h, going, ring, move);
+  let r: SafeOpResult;
+  try {
+    r = await prepared.send();
+  } catch (e) {
+    // Sent: only an op past its validity on chain provably never lands (`SafeOpDeadError`). Anything else - no
+    // answer, a read that failed after it, "the account changed" - may have landed (Fable 12-08 gap 1 consult).
+    if (!(e instanceof SafeOpDeadError) && typeof e === "object" && e !== null) sentMayHaveLanded.add(e);
+    throw e;
+  }
   return { confirmed: true, block: r.block, ...(r.accountKeyIssue ? { accountKeyIssue: r.accountKeyIssue } : {}) };
+}
+
+const sentMayHaveLanded = new WeakSet<object>();
+
+/**
+ * Whether `e`, thrown by {@link safeFlip}, leaves its op able to have landed: thrown after the op was sent, and not a
+ * proven death. Everything thrown before the send (a cancelled confirm, a refused sponsor, a failed read) is false.
+ */
+export function safeFlipMayHaveLanded(e: unknown): boolean {
+  return typeof e === "object" && e !== null && sentMayHaveLanded.has(e);
 }
 
 /** How long a removal waits for Base's `safe` head to hold its flip, and how often it looks (5b4b-1b). */
 export const SAFE_FLIP_HOLD_WAIT_MS = 5 * 60_000;
 export const SAFE_FLIP_HOLD_POLL_MS = 4_000;
 
-export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed" | "still-listed";
+export type SafeFlipVerdict = "held" | "reorged" | "unconfirmed";
 
 /** What the wait reads: the account's ring and owners at a head and that head's block, and a stored ring's record. */
 export interface SafeFlipHoldIo {
   /** `floor` as the env's: an RPC whose head is below it is passed over for the next. */
-  read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number; owners: readonly string[] }>;
+  read(tag: SafeBlockTag, floor: number): Promise<{ ring: string | null; block: number }>;
+  /**
+   * "held" at the safe read of `block`: every later read of the account on this device is then at or above it (the
+   * device floor), so a lagging RPC cannot show the removed passkeys still on (Fable 5b4b-2 sign-off R1). Never throws.
+   */
+  heldAt?(block: number): Promise<void> | void;
   /** A stored ring's generation and the ring it replaced (null: none before it). */
   ring(ref: string): Promise<{ gen: number; prev: string | null }>;
   now(): number;
@@ -87,8 +135,6 @@ export interface SafeFlipHoldIo {
 }
 
 const sameRing = (a: string | null, b: string | null) => (a?.toLowerCase() ?? null) === (b?.toLowerCase() ?? null);
-const noneListed = (owners: readonly string[], going: readonly string[]) =>
-  !going.some((g) => owners.some((o) => o.toLowerCase() === g.toLowerCase()));
 
 /** {@link sharedBuiltOnFlip} over the hold's own ring reads. */
 function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: string | null; next: string; gen: number }): Promise<boolean> {
@@ -98,14 +144,13 @@ function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: stri
 /**
  * Does Base's `safe` head hold the removal's flip (audit 1290 I-7; Fable 5b4b-1 sign-off Q7)? A block above it can
  * still be reorged away, and this device cannot step back a generation once it adopts the new keys - so the flip
- * counts only from here. The RING decides (it moves only in that op; the account key is the unlock check's), with
- * the owner list from the same read:
+ * counts only from here. The RING alone decides (an honest client moves it only in that op; the account key is the
+ * unlock check's):
  * - "held": the new ring at the safe head - or, past the flip's block, a ring built on it (another passkey moved on
- *   from ours; this device only ever goes forward from there) - AND no going passkey on the account there. The flip
- *   takes both at once, so the list never changes an honest verdict; but a dropped flip makes the passkey an owner
- *   again, and an owner can anchor any ring - ours, or one whose stored record names ours as its prev.
- * - "still-listed": that ring with a going passkey still on the list. Said at once: waiting cannot change it, only
- *   another removal can (Fable 5b4b-1b sign-off Q3).
+ *   from ours; this device only ever goes forward from there). Whether a going passkey is on the account again is
+ *   not this question (Fable 5b4b-2 consult Q4): added back after the flip, or an owner still that anchored our
+ *   ring, the answer is the same - the removal finishes for the passkeys that are off, and each later step that
+ *   names passkeys reads the list itself (a re-add can land after this verdict).
  * - "reorged": past the flip's block with a ring not built on ours, and the head has no ring built on ours either.
  *   A head that has one means the op went into a later block: that block is waited for instead. A head read below
  *   the block (every RPC behind: the env gives its best) is no answer.
@@ -115,9 +160,17 @@ function builtOnFlip(io: SafeFlipHoldIo, ring: string | null, flip: { prev: stri
  */
 export async function safeFlipHeld(
   io: SafeFlipHoldIo,
-  flip: { prev: string | null; next: string; gen: number; block: number | null; going: readonly string[] },
+  flip: { prev: string | null; next: string; gen: number; block: number | null },
 ): Promise<SafeFlipVerdict> {
   const end = io.now() + SAFE_FLIP_HOLD_WAIT_MS;
+  const held = async (block: number): Promise<"held"> => {
+    try {
+      await io.heldAt?.(block);
+    } catch {
+      /* the floor is a guard for the reads after: never the verdict */
+    }
+    return "held";
+  };
   let target = flip.block && flip.block > 0 ? flip.block : null;
   let warned = false;
   for (let first = true; ; first = false) {
@@ -131,10 +184,9 @@ export async function safeFlipHeld(
         if (await builtOnFlip(io, head.ring, flip)) target = head.block;
       }
       const safe = await io.read("safe", target ?? 0);
-      const held = () => (noneListed(safe.owners, flip.going) ? "held" : "still-listed");
-      if (sameRing(safe.ring, flip.next)) return held();
+      if (sameRing(safe.ring, flip.next)) return held(safe.block);
       if (target === null || safe.block < target) continue;
-      if (await builtOnFlip(io, safe.ring, flip)) return held();
+      if (await builtOnFlip(io, safe.ring, flip)) return held(safe.block);
       const head = await io.read("latest", target);
       if (head.block < target) continue;
       if (!(await builtOnFlip(io, head.ring, flip))) return "reorged";
@@ -161,7 +213,15 @@ export function safeFlipHoldIo(
       const account = h.account();
       if (!account) throw new Error(h.lockedMessage());
       const s = await (await h.env()).readState(account.toLowerCase(), floor, tag);
-      return { ring: s.ring, block: s.block, owners: s.owners.map((o) => o.toLowerCase()) };
+      return { ring: s.ring, block: s.block };
+    },
+    heldAt: async (block) => {
+      try {
+        const account = h.account();
+        if (account) (await h.env()).marks.raiseFloor(account.toLowerCase(), block);
+      } catch (e) {
+        console.warn("[keyring] the removal's confirmed block could not be kept as this device's floor:", e);
+      }
     },
     ring: async (ref) => {
       const r = await fetchRing(ref);

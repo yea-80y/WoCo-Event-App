@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const STORE = read("../src/lib/auth/auth-store.svelte.ts");
@@ -101,13 +102,13 @@ test("the never-derive rule and the Kernel override hold for either binding", ()
   assert.match(body(STORE, "async function _ensureKernel("), /const override = await _boundKernelAddress\(_seedAddress\);/);
   assert.match(STORE, /recoveryKernelFor: _boundKernelAddress,/);
   const bound = body(STORE, "async function _boundKernelFor(");
-  assert.ok(bound.indexOf("_recoveryKernelFor(") < bound.indexOf("_getDeviceBindings()"), "recovered wins");
+  inOrder(bound, "_recoveryKernelFor(", "_getDeviceBindings()", "recovered wins");
 });
 
 test("a new credential gets a new session even for the same account", () => {
   const b = body(STORE, "async function _loginAddedPasskey(");
   const clear = b.indexOf("await clearSession();");
-  assert.ok(clear > b.indexOf("await deviceVerdict(") && clear < b.indexOf("await _clearStaleAuthForSwitch(parent);"));
+  ascending("a new session after the verdict, before the switch clears", b.indexOf("await deviceVerdict("), clear, b.indexOf("await _clearStaleAuthForSwitch(parent);"));
   assert.match(body(STORE, "async function _restoreCachedAuth("), /restoreSession\(_parent, _kind === "passkey" \? \(_seedAddress \?\? undefined\) : undefined\)/);
 });
 

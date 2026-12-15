@@ -13,10 +13,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { eventPageFeedTopic } from "@woco/shared";
 import { HOLDER_KEY_MIN_REMAINING_MS, holderKeyReady } from "../src/lib/auth/seed-unlock-policy.ts";
-import { HolderKeyLockedError } from "../src/lib/auth/holder-key-locked.ts";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "../src/lib/auth/holder-key-locked.ts";
 import { ApiError } from "../src/lib/api/errors.ts";
 import { assertOwnFeedManifest, FeedManifestMismatchError } from "../src/lib/swarm/feed-manifest-address.ts";
 import { ATTEMPTS, SPACING_MS, autoPointName, type AutoPointDeps } from "../src/lib/sub-ens/auto-pointer.ts";
+import { inOrder } from "./order.ts";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const read = (rel: string) => readFileSync(join(SRC, rel), "utf8");
@@ -101,6 +102,14 @@ test("background pointer: a lapsed key hands back to the button at once - it nev
   assert.equal(deps.calls, 1);
 });
 
+test("background pointer: an account that declines to sign hands back to the button at once, with its words (Safe, 5b4b-2)", async () => {
+  const no = new HolderSigningDeclinedError("This account needs more than one passkey to approve a change, which WoCo can't do. Nothing was changed.");
+  const deps = fakeDeps([no]);
+  const out = await autoPointName("yourname", MANIFEST, FEED, sign, deps);
+  assert.deepEqual(out, { kind: "ask", error: no });
+  assert.equal(deps.calls, 1);
+});
+
 test("background pointer: a relay refusal goes to the button with its reason; only an expired signature is signed again", async () => {
   const limited = fakeDeps([apiError("rate_limited")]);
   const out = await autoPointName("yourname", MANIFEST, FEED, sign, limited);
@@ -162,7 +171,7 @@ test("the Deploy tap asks for the key before anything else awaits, so its sheet 
   assert.ok(confirm > 0);
   assert.doesNotMatch(deploy.slice(0, confirm), /await /, "nothing may await before the tap's passkey sheet");
   // The work it signs for runs after step 3 appears, never before.
-  assert.ok(deploy.indexOf("step = 3;") < deploy.indexOf("void runSubEnsTask();"));
+  inOrder(deploy, "step = 3;", "void runSubEnsTask();");
   const unlock = body(STORE, "async function ensureOrganiserUnlock(");
   assert.match(unlock, /if \(opts\.holderKey && !_deviceRole\) \{\s*if \(holderKeyReady\(/);
   assert.match(unlock, /await _freshMainPasskey\(\);/, "the fresh confirm, which re-stamps the window");

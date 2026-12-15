@@ -17,6 +17,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SEALED_BOX_VERSION } from "@woco/shared/crypto/sealed-box-shape";
+import { ascending } from "./order.ts";
 
 process.env.ALLOWED_HOSTS ??= "test.woco.local";
 process.env.EMAIL_HASH_SECRET ??= "test-secret-coaster-gate";
@@ -84,7 +85,7 @@ test("the relay refuses a coaster write after the rate gate and before anything 
   const soc = src.slice(src.indexOf('swarmRoutes.post("/soc"'), src.indexOf('swarmRoutes.post("/bytes"'));
   const refusal = soc.indexOf("if (!FEATURES.coasterCreditsAllowed && isCoasterPayload(b.payload))");
   assert.ok(refusal > 0, "the /soc handler refuses coaster payloads");
-  assert.ok(soc.indexOf("if (!gate.allowed)") < refusal, "after the rate gate");
+  ascending("after the rate gate", soc.indexOf("if (!gate.allowed)"), refusal);
   assert.ok(refusal < soc.indexOf("routeSave("), "before the save is routed and stamped");
   assert.match(soc.slice(refusal, refusal + 200), /error: "coaster_credits_off" \}, 403\)/);
 });

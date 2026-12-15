@@ -27,7 +27,7 @@ import {
   writeSafePortability,
   type SafePortabilityRead,
 } from "../src/lib/auth/safe-portability.js";
-import { install, resetNet, restoreNet, transport, type Net } from "./fake-swarm-net.js";
+import { install, requests as netRequests, resetNet, restoreNet, transport, type Net } from "./fake-swarm-net.js";
 import { readContentFeedResult } from "../src/lib/swarm/content-feed.js";
 
 const PRF = "0x" + "5a".repeat(32);
@@ -36,6 +36,8 @@ const ACCOUNT = "0x" + "ab".repeat(20);
 const SEED = "0x" + "cd".repeat(32);
 
 beforeEach(resetNet);
+/** The fake net's request log (a live binding, replaced at each reset). */
+const requests = () => netRequests;
 afterEach(restoreNet);
 
 function newDevice(net: Net): void {
@@ -90,6 +92,30 @@ test("round trip on a new device: the account, the seed and Base's chain id", as
     status: "found",
     value: { account: ACCOUNT, identitySeed: SEED, chainId: SAFE_ACCOUNT_CHAIN_ID },
   });
+});
+
+test("firstWrite (5b4b-2 PR 3b, the add on this device): one SOC at version 0 and no probe; without it the writer probes as before", async () => {
+  const net: Net = { ourBee: new Map(), etherna: new Map() };
+  install(net);
+  const first = transport(net);
+  await writeSafePortability({ portability: KEYS, account: ACCOUNT, identitySeed: SEED, firstWrite: true, transport: first.transport });
+  assert.equal(first.log.length, 1);
+  assert.deepEqual(requests(), [], "nothing read before the write");
+  // A second try after a first that landed: the same address, the first kept - and it opens to the same secrets.
+  const again = transport(net);
+  await writeSafePortability({ portability: KEYS, account: ACCOUNT, identitySeed: SEED, firstWrite: true, transport: again.transport });
+  assert.equal(again.log[0]?.address, first.log[0]?.address);
+  newDevice(net);
+  assert.deepEqual(await readSafePortability({ portability: KEYS }), {
+    status: "found",
+    value: { account: ACCOUNT, identitySeed: SEED, chainId: SAFE_ACCOUNT_CHAIN_ID },
+  });
+  // Without the flag: the latest version is searched for first, and the write lands past version 0.
+  newDevice(net);
+  const probed = transport(net);
+  await writeSafePortability({ portability: KEYS, account: ACCOUNT, identitySeed: SEED, transport: probed.transport });
+  assert.ok(requests().length > 0, "probed");
+  assert.notEqual(probed.log[0]?.address, first.log[0]?.address, "version 1, not version 0 again");
 });
 
 test("nothing written: absent. A Kernel envelope for the same passkey is never read as a Safe one", async () => {

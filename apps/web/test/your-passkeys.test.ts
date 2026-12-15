@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Wallet, TypedDataEncoder } from "ethers";
 import { DEVICE_GRANT_DOMAIN, DEVICE_GRANT_TYPES, credentialTagOf, type DeviceGrantMessage } from "@woco/shared";
+import { ascending } from "./order.ts";
 
 const data = new Map<string, unknown>();
 (globalThis as { indexedDB?: unknown }).indexedDB = (() => {
@@ -142,20 +143,39 @@ function body(src: string, signature: string): string {
 
 test("adding: envelope first, then on the list with its record, then the passkey record; never from a linked device", () => {
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
-  assert.match(b, /if \(_kind !== "passkey" \|\| _deviceRole\) throw new MainPasskeyRequiredError\(\);/);
+  // Never from a linked device; a sign-in with no box key (email) only under Safe (5b4b-3 PR 2).
+  assert.match(b, /const boxKey = _holdsBoxSeed\(\);\s*const safe = ACCOUNT_STACK === "safe";\s*if \(_deviceRole \|\| \(!boxKey && !safe\)\) throw new MainPasskeyRequiredError\(\);/);
   const envelope = b.indexOf("await writePortabilityEnvelope(");
+  // Under Safe (5b4b-2 PR 3b; Fable 3b consult Q1): the envelope inside the record step, the last thing before the op.
+  const safeEnvelope = b.indexOf(".writeSafePortability({");
   const register = b.indexOf("await _addCoOwnerWithRecord(\n    added.address,");
   const recordWrite = b.indexOf("await writePasskeyRecord(");
-  assert.ok(envelope > 0 && register > envelope && recordWrite > register);
+  assert.ok(envelope > 0 && register > envelope && safeEnvelope > register && recordWrite > safeEnvelope);
   const grant = body(STORE, "async function _grantDevice(");
-  assert.match(grant, /await registerDeviceGrant\(grant, grantSig\);\s*if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);/);
+  assert.match(grant, /let res = await registerDeviceGrant\(grant, grantSig, plannedAt\);/);
+  assert.match(grant, /\n  if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);\n  return grant;$/);
+  // Under Safe (5b4b-2 PR 3b) only "the server's read is behind" is asked again - the same signed grant, never on the
+  // Kernel (no plannedAt there), and never past a real refusal.
+  assert.match(grant, /for \(const waitMs of plannedAt === undefined \? \[\] : \[1_500, 4_000\]\) \{\n\s+if \(res\.ok \|\| res\.code !== "chain_unavailable"\) break;/);
+  assert.doesNotMatch(grant.slice(grant.indexOf("for (const waitMs")), /_signGrant/, "the same grant, not a new one per try");
+  // The plan block reaches the server (the Safe route refuses a grant without one); the Kernel sends the old body.
+  assert.match(
+    read("../src/lib/api/device-grants.ts"),
+    /authPost\("\/api\/auth\/device-grants", minBlock !== undefined \? \{ grant, grantSig, minBlock \} : \{ grant, grantSig \}\);/,
+  );
+  assert.match(
+    body(STORE, "function _grantRefusalMessage("),
+    /if \(res\.code === "chain_unavailable"\) return "Couldn't reach your account just now - try again\.";/,
+  );
 });
 
 test("the provider never leaves the device: not in the grant, the envelope or the record", () => {
   const b = body(STORE, "async function addPasskeyOnThisDevice(");
   assert.doesNotMatch(body(STORE, "async function _grantDevice("), /provider/);
-  const envelope = b.slice(b.indexOf("await writePortabilityEnvelope("), b.indexOf(");", b.indexOf("await writePortabilityEnvelope(")));
-  assert.doesNotMatch(envelope, /provider/);
+  for (const call of ["await writePortabilityEnvelope(", ".writeSafePortability({"]) {
+    assert.ok(b.indexOf(call) > 0, call);
+    assert.doesNotMatch(b.slice(b.indexOf(call), b.indexOf(");", b.indexOf(call))), /provider/, call);
+  }
   const rec = b.slice(b.indexOf("await writePasskeyRecord("), b.indexOf(");", b.indexOf("await writePasskeyRecord(")));
   assert.doesNotMatch(rec, /provider/);
   assert.doesNotMatch(read("../src/lib/api/device-grants.ts"), /provider/i);
@@ -172,12 +192,13 @@ test("removing: a legacy device only itself, a co-owner any - confirmed fresh, o
   // its device record only after it (rotate.ts runs the after steps past the flip).
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14 waits for the server to read at or past it).
-  const after = rot.indexOf("await s.after[step](keys, { going: p.going, ring: p.nextRing!, flipBlock: p.flipBlock ?? 0, prevRing: p.prevRing, gen: p.gen });");
-  assert.ok(after > 0 && rot.indexOf("await s.flip(pending.going") < after, "off the list first");
+  const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: p.going,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
+  const after = rot.indexOf("const out = await s.after[step](keys, ctx);");
+  ascending("off the list first", rot.indexOf("await s.flip(pending.going"), ctx, after);
   assert.ok(read("../src/lib/keyring/rotate.ts").includes('"records"'));
   const keys = read("../src/lib/keyring/account-keys.ts");
-  assert.match(keys, /removeRecord: \(key\) => h\.removeRecordAfterList\(u\.parent, key\),/);
-  assert.match(body(STORE, "function _keysHost("), /removeRecordAfterList: \(parent, key\) => _removeRecordAfterList\(parent, key\),/);
+  assert.match(keys, /removeRecord: \(key, bind\) => h\.removeRecordAfterList\(u\.parent, key, bind\),/);
+  assert.match(body(STORE, "function _keysHost("), /removeRecordAfterList: \(parent, key, bind\) => _removeRecordAfterList\(parent, key, bind\),/);
   assert.match(b, /if \(target === self\) await _forgetThisPasskey\(self\);/);
   assert.match(
     body(STORE, "async function _forgetThisPasskey("),
@@ -189,7 +210,7 @@ test("the screen never asks for a passkey on page open, never loops, and never l
   const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   // Once per visit, from a NON-reactive flag: a reactive one re-ran a failing load
   // in a tight loop against the server (Fable sign-off #1).
-  assert.match(screen, /let autoTried = false;\s*\$effect\(\(\) => \{\s*if \(isPasskey && auth\.hasSession && !autoTried\) \{\s*autoTried = true;\s*void load\(\);/);
+  assert.match(screen, /let autoTried = false;\s*\$effect\(\(\) => \{\s*if \(manages && auth\.hasSession && !autoTried\) \{\s*autoTried = true;\s*void load\(\);/);
   assert.doesNotMatch(screen, /let autoTried = \$state/);
   // One add at a time: busy from the tap.
   assert.match(screen, /if \(adding !== "explain"\) return;[\s\S]*?adding = "creating";\s*try \{/);

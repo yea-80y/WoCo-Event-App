@@ -7,11 +7,11 @@
  * gates that read it, and lends both here through `AccountKeysHost` - the same
  * "the store lends state, not flows" shape as `co-owner-flows.ts`.
  */
-import { deriveFeedSignerKey, type PasskeyAccountKeys } from "@woco/shared";
-import type { KeyRingMember } from "@woco/shared/keyring/ring";
+import { deriveFeedSignerKey, parseDeviceGrant, type PasskeyAccountKeys } from "@woco/shared";
+import type { KeyRing, KeyRingMember } from "@woco/shared/keyring/ring";
 import {
-  allSecretsOf,
   currentSecretOf,
+  secretsThrough,
   hasLockedChain,
   openLockedChain,
   restoreChainWindow,
@@ -25,9 +25,15 @@ import type { CoOwnerHost } from "../auth/co-owner-flows.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
 import type { SafeAccountKeyMove } from "../auth/safe-account.js";
 import type { SafeCoOwnerHost } from "../auth/safe-co-owner-flows.js";
-import type { RotationProgress, RotationResult } from "./rotate.js";
+import type { FinishProgress, FinishResult, PendingRotation, RotationProgress, RotationResult } from "./rotate.js";
+import { carriedHoldAt, dropCarriedHold } from "./carried-hold.js";
 
-export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | "unknown";
+/**
+ * "passkeys-only" (5b4b-3, Fable design consult 12-08 Q3): a login with no box key (email) on an account whose ring
+ * has moved past generation 0. It can never open the newer secret, so nothing signs or seals for it from here: final,
+ * not "behind".
+ */
+export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | "unknown" | "passkeys-only";
 
 /**
  * What the key-ring box says. "attention" (5b4b, Safe): ledger v3's account key for this account is not the one
@@ -35,14 +41,18 @@ export type KeysVerdict = "pending" | "ok" | "behind" | "keyless" | "foreign" | 
  */
 export type KeyRingNotice = "keyless" | "changed" | "attention";
 
-/** A removal that finished, for its done screen. */
+/** A removal past its lock-out, for its done screen. */
 export interface RemovalDone {
   /** Steps after the flip still to do; retried at the next unlock. */
   unfinished: string[];
   /** Passkeys left without the new keys. */
   keyless: string[];
+  /** Removed passkeys on the account again (Safe) - `relistedMessage` in rotate.ts. */
+  relisted: string[];
   /** The account had events moved - so any door pass made before now stopped working. */
   hadEvents: boolean;
+  /** The passkey is locked out (`RotationResult.removed`): only then does the screen say "Passkey removed". */
+  removed: boolean;
 }
 
 /** A removal this device began and did not finish, for its box. */
@@ -62,7 +72,12 @@ export interface UnlockedSeed {
 
 /** What the auth store lends: its state, and the steps only it can take. */
 export interface AccountKeysHost {
-  isPasskey(): boolean;
+  /**
+   * This sign-in holds a box key (a passkey's PRF output gives one), so a key ring can seal to it and it can open
+   * one. What the sign-in HOLDS, never which kind it is (owner rule (a), 12-07): a door without one (email) holds
+   * generation 0 only and has its own path (`verifySeedOnlyKeys`, `ringForSeedOnlyAdd`).
+   */
+  holdsBoxSeed(): boolean;
   deviceRole(): boolean;
   unlocked(): UnlockedSeed | null;
   setChain(chain: AccountChain): void;
@@ -86,11 +101,15 @@ export interface AccountKeysHost {
   ensureKernel(): Promise<void>;
   kernel(): import("../auth/kernel-account.js").BuiltKernel | null;
   coOwnerHost(): CoOwnerHost;
-  removeRecordAfterList(parent: string, key: string): Promise<void>;
+  removeRecordAfterList(parent: string, key: string, bind?: { grantNonce: string | null }): Promise<void>;
   signTypedDataAsHolder(typed: unknown): Promise<string>;
   setRemovalProgress(p: RotationProgress | null): void;
   setPendingRemoval(p: PendingRemoval | null): void;
   setRemovalDone(d: RemovalDone): void;
+  /** The done screen as shown now; null once dismissed. */
+  removalDone(): RemovalDone | null;
+  /** The background finish's progress, null when none runs (or it ended). */
+  setRemovalFinishing(p: FinishProgress | null): void;
   /** The account (Kernel) signed in, whether or not its keys are open. */
   parent(): string | null;
   seedLockedMessage(): string;
@@ -135,10 +154,14 @@ async function listedOnChain(
 export async function listedPasskeys(h: AccountKeysHost): Promise<string[] | "error"> {
   const parent = h.parent()?.toLowerCase();
   const self = h.self();
-  if (!parent || !self) return "error";
-  const onChain = await listedOnChain(h, parent, self, true);
+  // Under Safe the list is the account's owners whoever asks - an email door too (5b4b-3 PR 2); only the Kernel's
+  // single-owner answer is this passkey.
+  if (!parent || (!self && !h.safe())) return "error";
+  const onChain = await listedOnChain(h, parent, self ?? "", true);
   return onChain === "error" ? "error" : onChain.listed.map((a) => a.toLowerCase());
 }
+
+export const PASSKEYS_ONLY_MESSAGE = "Your account's keys are with your passkeys now - sign in with one.";
 
 export function keysVerdictMessage(v: KeysVerdict): string {
   switch (v) {
@@ -148,13 +171,19 @@ export function keysVerdictMessage(v: KeysVerdict): string {
       return "This passkey doesn't have your account's latest keys. Open WoCo on another of your passkeys to set it up.";
     case "foreign":
       return "This device's keys don't match your account. Sign in again.";
+    case "passkeys-only":
+      return PASSKEYS_ONLY_MESSAGE;
     default:
       return "Couldn't check your account's keys right now - try again in a moment.";
   }
 }
 
 /** The anchor, cached briefly for the silent paths that ask it often (fresh at every unlock). */
-export async function readAnchor(h: AccountKeysHost, account: string, opts: { fresh?: boolean } = {}): Promise<string | null | "error"> {
+export async function readAnchor(
+  h: Pick<AccountKeysHost, "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  account: string,
+  opts: { fresh?: boolean } = {},
+): Promise<string | null | "error"> {
   const now = Date.now();
   const memo = h.anchorMemo();
   if (!opts.fresh && memo?.account === account && now - memo.at < 30_000) return memo.ref;
@@ -229,7 +258,7 @@ export async function loadAccountChain(
  * with this passkey's box key; without it the answer is "behind".
  */
 export async function verifyCurrentKeys(h: AccountKeysHost, keys: PasskeyAccountKeys | null): Promise<KeysVerdict> {
-  if (!h.isPasskey()) return "ok";
+  if (!h.holdsBoxSeed()) return "ok";
   const u = h.unlocked();
   if (!u) return "unknown";
   const ref = await readAnchor(h, u.parent, { fresh: true });
@@ -239,6 +268,51 @@ export async function verifyCurrentKeys(h: AccountKeysHost, keys: PasskeyAccount
   if (ref === held || ref === null) return "ok";
   if (!keys) return "behind";
   return syncKeyRing(h, keys);
+}
+
+/**
+ * The same question for a login with no box key (an email login, whose only secret is the identity seed its own
+ * signature derives), under Safe (5b4b-3, Fable design consult 12-08 Q3). It holds generation 0 and can never hold a
+ * later one: "ok" with no ring, or with a generation-0 ring whose keys are this seed's (`verifyCarriedSecrets`); a
+ * ring past generation 0 is "passkeys-only", final; a ring that is not this seed's is "foreign". Unread = "unknown":
+ * nothing signs or seals then (fail closed). The Kernel keeps "ok" for these logins until 5e (it has no such rings).
+ */
+export async function verifySeedOnlyKeys(
+  h: Pick<AccountKeysHost, "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  parent: string,
+  seed: string,
+  opts: { fresh?: boolean; fetchRing?: (ref: string) => Promise<import("@woco/shared/keyring/ring").KeyRing> } = {},
+): Promise<KeysVerdict> {
+  const account = parent.toLowerCase();
+  const ref = await readAnchor(h, account, { fresh: opts.fresh });
+  if (ref === "error") return "unknown";
+  if (ref === null) return "ok";
+  const [{ verifyCarriedSecrets, KeyRingOpenError }, { hexToBytes }] = await Promise.all([
+    import("@woco/shared/keyring/ring"),
+    import("@noble/hashes/utils.js"),
+  ]);
+  let ring: import("@woco/shared/keyring/ring").KeyRing;
+  try {
+    ring = await (opts.fetchRing ?? (await import("./ring-read.js")).fetchKeyRing)(ref);
+  } catch (e) {
+    console.warn("[auth] the account's key ring could not be read:", e);
+    return "unknown";
+  }
+  if (ring.gen > 0) return "passkeys-only";
+  const s0 = hexToBytes(seed.replace(/^0x/, ""));
+  try {
+    const opened = await verifyCarriedSecrets(ring, { expectedParent: account, secret: s0, seed: s0 });
+    opened.secret.fill(0);
+    return "ok";
+  } catch (e) {
+    if (e instanceof KeyRingOpenError) {
+      console.error("[auth] the account's key ring does not belong to this seed - nothing signs");
+      return "foreign";
+    }
+    return "unknown";
+  } finally {
+    s0.fill(0);
+  }
 }
 
 /** A device merely BEHIND asks for the passkey once and takes the newer ring. */
@@ -255,7 +329,7 @@ export async function catchUp(h: AccountKeysHost): Promise<KeysVerdict> {
 async function syncKeyRing(h: AccountKeysHost, keys: PasskeyAccountKeys): Promise<KeysVerdict> {
   const u = h.unlocked();
   const coOwner = h.self();
-  if (!h.isPasskey() || !u || !coOwner) return "unknown";
+  if (!h.holdsBoxSeed() || !u || !coOwner) return "unknown";
   const gen = h.lockGen();
   const [{ adoptKeyRing }, { fetchKeyRing }, { passkeyBoxKeypairFromSeed }] = await Promise.all([
     import("./adopt.js"),
@@ -324,7 +398,7 @@ export async function ringForChange(
   add: KeyRingMember[],
   opts: { coOwnerAdded?: boolean } = {},
 ): Promise<RingChange | null> {
-  if (!h.isPasskey()) return null;
+  if (!h.holdsBoxSeed()) return null;
   await h.requireCurrentKeys({ prompt: true });
   const u = h.unlocked();
   const self = h.self();
@@ -355,6 +429,63 @@ export async function ringForChange(
   });
   const next = await members.storeKeyRing(ring);
   return { prev: ref, next, chain: { ringRef: next, gen: ring.gen, secrets: u.chain?.secrets ?? [] } };
+}
+
+/**
+ * The key ring for a passkey added from a sign-in with no box key - an email sign-in, under Safe (Fable design consult
+ * 12-08 Q1 rule 2) - stored and ready to ride in the add's op. Generation 0, its secret this sign-in's seed (S_0): the
+ * entries of the account's listed passkeys kept, the new one added, and none for this sign-in, which has nothing a
+ * ring can seal to. Without it the op would add the passkey alone and the next removal's new keys would leave it out.
+ * Built only on a FRESH "ok" (`verifySeedOnlyKeys`: no ring, or a generation-0 ring of this seed): past generation 0
+ * the seed is not the account's secret any more, and an unread or foreign ring writes nothing.
+ */
+export async function ringForSeedOnlyAdd(
+  h: Pick<AccountKeysHost, "parent" | "safe" | "seedLockedMessage" | "readRingAnchor" | "anchorMemo" | "setAnchorMemo">,
+  seed: string,
+  add: KeyRingMember,
+  io: Partial<SeedOnlyAddIo> = {},
+): Promise<RingChange> {
+  const parent = h.parent()?.toLowerCase();
+  const safe = h.safe();
+  if (!safe || !parent) throw new Error(h.seedLockedMessage());
+  const members = await import("./members.js");
+  const fetchRing = io.fetchRing ?? (await import("./ring-read.js")).fetchKeyRing;
+  // One read of the ring: the verdict's own, kept for the build.
+  let current: { ref: string; ring: KeyRing } | null = null;
+  const verdict = await verifySeedOnlyKeys(h, parent, seed, {
+    fresh: true,
+    fetchRing: async (ref) => {
+      const ring = await fetchRing(ref);
+      current = { ref, ring };
+      return ring;
+    },
+  });
+  if (verdict !== "ok") throw new Error(keysVerdictMessage(verdict));
+  let listed: string[];
+  try {
+    listed = await (io.listed ?? (async () => (await import("./safe-keys.js")).safeRingListed(await safe.coOwnerHost())))();
+  } catch (e) {
+    console.warn("[auth] the account's passkeys could not be read:", e);
+    throw new Error(keysVerdictMessage("unknown"));
+  }
+  const held = current as { ref: string; ring: KeyRing } | null;
+  const ring = await members.ringWithMembers({
+    parent,
+    seed,
+    chain: null,
+    current: held,
+    onChain: [...listed, add.statement.coOwner],
+    add: [add],
+  });
+  const next = await (io.store ?? ((r: KeyRing) => members.storeKeyRing(r)))(ring);
+  return { prev: held?.ref ?? null, next, chain: { ringRef: next, gen: ring.gen, secrets: [] } };
+}
+
+/** What {@link ringForSeedOnlyAdd} reads and writes: the gateway, the chain's owner list, the ring's storage. */
+export interface SeedOnlyAddIo {
+  fetchRing(ref: string): Promise<KeyRing>;
+  listed(): Promise<string[]>;
+  store(ring: KeyRing): Promise<string>;
 }
 
 /** The ring this device just named onchain is the account's now: hold it as current. */
@@ -389,7 +520,7 @@ async function enrolSelf(h: AccountKeysHost): Promise<void> {
   const gen = h.lockGen();
   const parent = h.unlocked()?.parent;
   try {
-    if (!h.isPasskey() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
+    if (!h.holdsBoxSeed() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
     const ring = await ringForChange(h, []);
     if (!ring) return;
     const safe = h.safe();
@@ -469,7 +600,7 @@ async function moveKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise
   if (!u || !ring || (u.chain?.gen ?? 0) < 1) return;
   try {
     if (globalThis.localStorage?.getItem(organiserKeysMark(seedAddr)) === ring) return;
-    if (!h.isPasskey() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
+    if (!h.holdsBoxSeed() || h.deviceRole() || !(await h.currentKeysConfirmed())) return;
     // A removal still finishing here moves them itself.
     const { hasPendingRotation } = await import("./pending-rotation.js");
     if (await hasPendingRotation(seedAddr)) return;
@@ -515,7 +646,7 @@ async function accountKeyAtUnlock(h: AccountKeysHost): Promise<void> {
   const safe = h.safe();
   const gen = h.lockGen();
   const u = h.unlocked();
-  if (!safe || !u || !h.isPasskey() || h.deviceRole()) return;
+  if (!safe || !u || !h.holdsBoxSeed() || h.deviceRole()) return;
   try {
     if (!(await h.currentKeysConfirmed())) return;
     // The chain as confirmed: an adoption during that check may have replaced the one read above.
@@ -547,7 +678,7 @@ async function accountKeyAtUnlock(h: AccountKeysHost): Promise<void> {
 export async function giveKeysTo(h: AccountKeysHost, wire: unknown): Promise<void> {
   const parent = h.parent()?.toLowerCase();
   const self = h.self();
-  if (!h.isPasskey() || !parent || !self) throw new Error(h.seedLockedMessage());
+  if (!h.holdsBoxSeed() || !parent || !self) throw new Error(h.seedLockedMessage());
   const { memberFromWire } = await import("./members.js");
   const member = await memberFromWire(wire, parent);
   if (!member) throw new Error("That code isn't from one of your passkeys.");
@@ -597,7 +728,7 @@ export async function requestKeys(
   const keys = h.passkeyKeys();
   const ownerKey = h.ownerKey();
   const self = h.self();
-  if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
+  if (!h.holdsBoxSeed() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
   const [{ memberOf, memberToWire }, { runGetKeys }, { apiBase }] = await Promise.all([
     import("./members.js"),
     import("../auth/device-link.js"),
@@ -643,6 +774,12 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     else h.setPendingRemoval({ going: p.going });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
+  } finally {
+    // A hold an earlier run in this tab carried: its quiet resume may have stopped (signed out and in again, offline
+    // through its tries, the seed locked), so each unlock starts it again, removal found here or not (Fable 12-08
+    // sign-off F2).
+    const u = h.unlocked();
+    if (u) resumeCarriedIfHeld(h, u);
   }
 }
 
@@ -650,9 +787,19 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
  * The pending removal's new ring at the anchor, or a ring built on it (a passkey given keys, a device that added
  * itself, a later removal): either way its flip landed and only the steps after it are left. Unread = not yet.
  */
-async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rotate.js").PendingRotation): Promise<boolean> {
+async function flipAnchored(h: AccountKeysHost, parent: string, p: PendingRotation): Promise<boolean> {
+  return (await flipLandedRead(h, parent, p)) === "yes";
+}
+
+/**
+ * As {@link flipAnchored}, telling "no" (a fresh read with no attempt's ring at the anchor, nor one built on it) from
+ * "error" (unread, or a lagging read: the contract never clears an entry, so none while a ring was held is not an
+ * answer). The quiet resume releases a carried hold only on a "no".
+ */
+async function flipLandedRead(h: AccountKeysHost, parent: string, p: PendingRotation): Promise<"yes" | "no" | "error"> {
   const anchor = await readAnchor(h, parent, { fresh: true });
-  if (anchor === "error" || anchor === null) return false;
+  if (anchor === "error") return "error";
+  if (anchor === null) return p.prevRing === null ? "no" : "error";
   const [{ builtOnFlip, ringLinkReader }, { fetchKeyRing }, { attemptRings }] = await Promise.all([
     import("./ring-lineage.js"),
     import("./ring-read.js"),
@@ -660,27 +807,127 @@ async function flipAnchored(h: AccountKeysHost, parent: string, p: import("./rot
   ]);
   // Any attempt's ring: a retry's op and an earlier one's can land in either order.
   const rings = attemptRings(p);
-  if (rings.includes(anchor)) return true;
+  if (rings.includes(anchor)) return "yes";
   const read = ringLinkReader(fetchKeyRing);
   try {
-    for (const next of rings) if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return true;
-    return false;
+    for (const next of rings) if (await builtOnFlip(read, anchor, { prev: p.prevRing, next, gen: p.gen })) return "yes";
+    return "no";
   } catch (e) {
     // Not landed for this open: the "Finish removing" box is shown, and its press asks again.
     console.warn("[auth] the account's key ring history could not be read:", e);
-    return false;
+    return "error";
   }
+}
+
+/** The quiet resume's pace once a hold is carried (Fable 12-08 gap 1 consult): about six safe-head waits, then stop. */
+export const CARRIED_RESUME = { tries: 6, everyMs: 60_000, provenDeadMs: 4 * 60_000 } as const;
+
+/** What {@link resumeCarried} reads and does. */
+export interface CarriedResumeIo {
+  /** The pending removal's flip: landed (its ring, or one built on it, at the anchor), not, unread - or none here. */
+  landed(): Promise<"yes" | "no" | "error" | "gone">;
+  /** The quiet resume (`rotateOnRemovalFor`, resume): the safe-head wait again, then the new keys taken here. */
+  resume(): Promise<void>;
+  /** This device's keys checked against the chain again, asking no one; false when unread. */
+  recheck(): Promise<boolean>;
+  /** When the hold was carried; null once none is (released, or a run holds it now). */
+  carriedAt(): number | null;
+  drop(): void;
+  alive(): boolean;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+/**
+ * After a run left its write hold carried (`carried-hold.ts`), learn which way its flip went, quietly, in this tab, so
+ * "try again in a few minutes" comes true without a reload (Fable 12-08 gap 1 consult):
+ * - landed: resume into the safe-head wait; the run that takes the new keys releases the hold;
+ * - a fresh read with no attempt landed, once past an op's life on chain (180 s + margin): it never will - release;
+ * - no removal here any more (finished in another tab, or moved past): this device's keys are checked again FIRST, so
+ *   nothing is signed under the keys it is leaving once the hold goes - then release.
+ * A few tries, then the box and its button stay, and the hold lasts until one of those or a reload (whose unlock
+ * checks the keys itself). No timed expiry: it would release exactly when a slow safe head bites.
+ */
+export async function resumeCarried(io: CarriedResumeIo, pace: { tries: number; everyMs: number; provenDeadMs: number } = CARRIED_RESUME): Promise<void> {
+  for (let i = 0; i < pace.tries; i++) {
+    if (i > 0) await io.sleep(pace.everyMs);
+    if (!io.alive()) return;
+    const at = io.carriedAt();
+    if (at === null) return;
+    const landed = await io.landed();
+    if (!io.alive()) return;
+    if (landed === "gone") {
+      if (await io.recheck()) return io.drop();
+    } else if (landed === "yes") {
+      await io.resume().catch((e) => console.warn("[keyring] a removal's quiet resume did not finish (tried again shortly):", e));
+    } else if (landed === "no" && io.now() - at >= pace.provenDeadMs) {
+      return io.drop();
+    }
+  }
+}
+
+const resumingCarried = new Set<string>();
+
+/** Start {@link resumeCarried} for this account when a hold is carried and none runs yet. */
+function resumeCarriedIfHeld(h: AccountKeysHost, u: UnlockedSeed): void {
+  const parent = u.parent.toLowerCase();
+  if (carriedHoldAt(parent) === null || resumingCarried.has(parent)) return;
+  resumingCarried.add(parent);
+  void resumeCarried({
+    landed: async () => {
+      const keys = h.passkeyKeys();
+      if (!keys) return "error";
+      const { openPendingRotation } = await import("./pending-rotation.js");
+      const p = (await openPendingRotation(u.seedAddress, u.parent, keys.seedKek)) as PendingRotation | null;
+      if (!p || p.parent !== u.parent) return "gone";
+      if (p.phase === "flipped") return "yes";
+      if (!p.nextRing) return "no";
+      return flipLandedRead(h, u.parent, p);
+    },
+    resume: async () => void (await rotateOnRemovalFor(h, [], { resume: true, quiet: true })),
+    recheck: async () => {
+      const v = await verifyCurrentKeys(h, null);
+      if (v === "unknown") return false;
+      h.setVerdict(v);
+      return true;
+    },
+    carriedAt: () => carriedHoldAt(parent),
+    drop: () => dropCarriedHold(parent),
+    alive: () => h.parent()?.toLowerCase() === parent,
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  })
+    .catch((e) => console.warn("[keyring] a removal's quiet resume stopped:", e))
+    .finally(() => resumingCarried.delete(parent));
+}
+
+/**
+ * The keys a press removes in a second rotation, null for none (5b4b-2 PR 3b; Fable 3b consult Q4): a press that
+ * resumed an earlier removal and still finds the passkey on the account (`againAfterResume` in rotate.ts). Never on
+ * the automatic resume at open, never a third run.
+ */
+export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: boolean; second?: boolean }): string[] | null {
+  if (opts.resume || opts.second || res.again.length === 0) return null;
+  return res.again;
 }
 
 /**
  * Remove passkeys and move the account to new keys, or finish a removal this device
  * started (`resume`). Needs the CURRENT generation confirmed and this passkey's keys in
  * hand - the caller has asked for a fresh confirm.
+ *
+ * Under Safe a press that only finished an earlier removal, with the passkey on the account again, goes on to remove
+ * it: ONE new rotation from the keys it just took (`secondRun`). Its first result stays on screen if that one is
+ * refused.
+ *
+ * Returns once the passkey is locked out (Fable 12-07 removal design): websites, event pages, the contact list,
+ * receipts, likes and follows then move in the background (`RotationResult.finishing`), which this keeps the
+ * account's removal lock for and reports through the host until it ends.
  */
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
   going: string[],
-  opts: { resume?: boolean; quiet?: boolean } = {},
+  opts: { resume?: boolean; quiet?: boolean; second?: boolean } = {},
 ): Promise<RotationResult> {
   await h.requireCurrentKeys({ prompt: true });
   // The confirm before this re-unlocks, which may start this passkey's enrolment: both
@@ -692,47 +939,143 @@ export async function rotateOnRemovalFor(
   const keys = h.passkeyKeys();
   const ownerKey = h.ownerKey();
   const self = h.self();
-  if (!h.isPasskey() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
-  const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError }, { liveRotationSteps }] = await Promise.all([
-    import("./rotate.js"),
-    import("./rotate-live.js"),
-  ]);
-  const safe = h.safe();
-  const flip = safe ? await safeRotation(h, safe, u, !!opts.quiet) : await kernelRotation(h);
-  let events = 0;
-  const steps = liveRotationSteps({
-    parent: u.parent,
-    self: { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek },
-    seed: u.seed,
-    chain: u.chain,
-    oldSigner: deriveFeedSignerKey(currentSecretOf(u.seed, u.chain)),
-    oldSecrets: allSecretsOf(u.seed, u.chain),
-    ...flip,
-    adopt: (chain) => adoptOwnRing(h, chain),
-    signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
-    removeRecord: (key) => h.removeRecordAfterList(u.parent, key),
-    progress: (p) => {
-      if (p.step === "events") events = Math.max(events, p.total);
-      h.setRemovalProgress(p);
-    },
-  });
+  if (!h.holdsBoxSeed() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
+  const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError, RemovalStoppedError }, { liveRotationSteps }, { takeRemovalLock, REMOVAL_BUSY_MESSAGE }] =
+    await Promise.all([import("./rotate.js"), import("./rotate-live.js"), import("./removal-lock.js")]);
+  const release = await takeRemovalLock(u.parent);
+  if (!release) {
+    // Another tab (or this one's background) is on it: the resume at open leaves it be.
+    if (opts.resume && opts.quiet) return { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null, ran: false };
+    throw new RotationRefusedError(REMOVAL_BUSY_MESSAGE);
+  }
+  let handedOff = false;
   try {
-    const res = await rotateOnRemoval(steps, going, opts);
-    h.setPendingRemoval(null);
-    h.setRemovalDone({ ...res, hadEvents: events > 0 });
-    return res;
-  } catch (e) {
-    // Refused = nothing began. Anything else may have left a removal half-done here:
-    // say so, so the person can finish it (the passkey works until then) - or, when the
-    // flip landed but no safe head showed it in time, that it is still being confirmed.
-    if (!(e instanceof RotationRefusedError)) await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
-    throw e;
+    const parent = u.parent.toLowerCase();
+    // Still this account here: sign-out or another account stops the removal before its next send (Fable 12-07 F4).
+    const alive = () => h.parent()?.toLowerCase() === parent;
+    const safe = h.safe();
+    const flip = safe ? await safeRotation(h, safe, u, !!opts.quiet) : await kernelRotation(h);
+    const steps = liveRotationSteps({
+      parent: u.parent,
+      self: { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek },
+      seed: u.seed,
+      chain: u.chain,
+      leaving: (nextGen) => {
+        const from = secretsThrough(u.seed, u.chain, nextGen - 1);
+        if (!from) throw new Error("This device doesn't hold your account's earlier keys - finish removing on the device that started it.");
+        return { signer: deriveFeedSignerKey(from.current), secrets: from.all };
+      },
+      ...flip,
+      adopt: (chain) => adoptOwnRing(h, chain),
+      signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
+      removeRecord: (key, bind) => h.removeRecordAfterList(u.parent, key, bind),
+      alive,
+      progress: (p) => {
+        if (alive()) h.setRemovalProgress(p);
+      },
+      finishProgress: (p) => {
+        if (alive()) h.setRemovalFinishing(p);
+      },
+    });
+    let res: RotationResult;
+    try {
+      res = await rotateOnRemoval(steps, going, opts);
+      // Nothing is said to an account no longer signed in here (Fable 12-07 sign-off, finding 1); nothing is shown
+      // for a run with nothing to do - a removal the account moved past, or finished in another tab (finding 2).
+      if (alive()) {
+        h.setPendingRemoval(null);
+        if (res.ran) h.setRemovalDone(removalDoneOf(res));
+        if (res.finishing) h.setRemovalFinishing({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] });
+        // Nothing to do here, with a hold still carried: the removal finished elsewhere or was moved past.
+        if (!res.ran) resumeCarriedIfHeld(h, u);
+      }
+    } catch (e) {
+      // Refused = nothing began; stopped = the account is no longer this one here, so nothing is said to it. Anything
+      // else may have left a removal half-done here: say so, so the person can finish it (the passkey works until
+      // then) - or, when the flip landed but no safe head showed it in time, that it is still being confirmed.
+      if (alive() && !(e instanceof RotationRefusedError) && !(e instanceof RemovalStoppedError)) {
+        await notePendingRemoval(h, u.seedAddress, u.parent, keys, e instanceof FlipUnconfirmedError);
+      }
+      // A flip that may have landed left its hold carried: learn its outcome quietly, here (Fable 12-08 gap 1).
+      if (alive()) resumeCarriedIfHeld(h, u);
+      throw e;
+    } finally {
+      if (alive()) h.setRemovalProgress(null);
+    }
+    if (res.finishing) {
+      handedOff = true;
+      void finishInBackground(h, res.finishing, { opts, alive, release });
+      return res;
+    }
+    release();
+    handedOff = true;
+    if (!alive()) return res;
+    return await secondRunAfter(h, res, opts);
   } finally {
-    h.setRemovalProgress(null);
+    if (!handedOff) release();
   }
 }
 
-type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip">;
+/** The done screen for a removal past its lock-out. */
+export function removalDoneOf(res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events">): RemovalDone {
+  return { unfinished: [...res.unfinished], keyless: [...res.keyless], relisted: [...res.relisted], hadEvents: res.events > 0, removed: res.removed };
+}
+
+/**
+ * The done screen once the background finish ended: what is still left, and (Safe) a removed passkey on the account
+ * again at the end - said even when the screen was dismissed, the one thing the person must act on.
+ */
+export function removalDoneAfterFinish(shown: RemovalDone | null, fin: Pick<FinishResult, "unfinished" | "relisted">): RemovalDone | null {
+  if (!shown) {
+    if (fin.relisted.length === 0) return null;
+    return { unfinished: [...fin.unfinished], keyless: [], relisted: [...fin.relisted], hadEvents: false, removed: false };
+  }
+  return { ...shown, unfinished: [...fin.unfinished], relisted: [...fin.relisted], removed: shown.removed && fin.relisted.length === 0 };
+}
+
+/** A second rotation for a passkey on the account again ({@link secondRun}), after the first's done screen. */
+async function secondRunAfter(h: AccountKeysHost, res: RotationResult, opts: { resume?: boolean; second?: boolean }): Promise<RotationResult> {
+  const again = secondRun(res, opts);
+  // Fresh first: the passkey's device may have linked again and put itself in a ring built on ours that this device
+  // has not taken - the run would refuse "Open this page again". Not "ok": the first result stands, with its sentence.
+  if (again && (await catchUp(h)) === "ok") return rotateOnRemovalFor(h, again, { second: true });
+  return res;
+}
+
+/**
+ * The background finish to its end, holding the removal lock: then the done screen is brought up to date, and a
+ * press that resumed an earlier removal may go on to a second one. Nothing is said or started once the account
+ * changed here.
+ */
+async function finishInBackground(
+  h: AccountKeysHost,
+  finishing: Promise<FinishResult>,
+  run: { opts: { resume?: boolean; second?: boolean }; alive: () => boolean; release: () => void },
+): Promise<void> {
+  let fin: FinishResult;
+  try {
+    fin = await finishing;
+  } catch (e) {
+    console.warn("[keyring] the removal's background finish stopped (tried again at the next open):", e);
+    if (run.alive()) h.setRemovalFinishing(null);
+    return;
+  } finally {
+    run.release();
+  }
+  if (fin.stopped || !run.alive()) return;
+  h.setRemovalFinishing(null);
+  const done = removalDoneAfterFinish(h.removalDone(), fin);
+  if (done) h.setRemovalDone(done);
+  const again = secondRun(fin, run.opts);
+  if (!again) return;
+  try {
+    if ((await catchUp(h)) === "ok") await rotateOnRemovalFor(h, again, { second: true });
+  } catch (e) {
+    console.warn("[keyring] the passkey on your account again was not removed:", e);
+  }
+}
+
+type RotationStackSteps = Pick<import("./rotate-live.js").RotationHost, "flip" | "moveOrganiserKey" | "safe" | "confirmFlip" | "flipMayHaveLanded">;
 
 /** The Kernel's flip and ledger2 per-event moves (#186). */
 async function kernelRotation(h: AccountKeysHost): Promise<RotationStackSteps> {
@@ -787,6 +1130,7 @@ export async function safeRotation(
       return { confirmed: true, block: r.block };
     },
     confirmFlip: (f) => sk.safeFlipHeld(sk.safeFlipHoldIo(host, fetchKeyRing), f),
+    flipMayHaveLanded: (e) => sk.safeFlipMayHaveLanded(e),
     moveOrganiserKey: async () => {
       throw new Error("safe rotation: every event follows the account key - nothing moves alone");
     },
@@ -801,8 +1145,49 @@ export async function safeRotation(
       },
       accountKeyMove: (key) => sk.safeAccountKeyMove(ledger, key, outgoing),
       serverSaw: (minBlock, gone) => refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), minBlock, gone),
+      listedAt: async (minBlock) => {
+        try {
+          return await sk.safeListedAt(host, minBlock);
+        } catch {
+          return "error";
+        }
+      },
+      grantNonces: (going) => activeGrantNonces(u.parent, going),
+      accountKeyAt: async (minBlock) => {
+        try {
+          return await sk.safeAccountKeyAt(host, minBlock);
+        } catch {
+          return "error";
+        }
+      },
     },
   };
+}
+
+/**
+ * Each of `going`'s device record on the server now: its grant's nonce (active only), null for none - what a Safe
+ * removal's revoke names (Fable 5b4b-2 consult Q4). The server's own answer: a server lying here could revoke any
+ * record anyway. "error" when unread.
+ */
+export async function activeGrantNonces(parent: string, going: readonly string[]): Promise<Record<string, string | null> | "error"> {
+  const { listDeviceGrants } = await import("../api/device-grants.js");
+  const res = await listDeviceGrants().catch(() => null);
+  if (!res?.ok || !Array.isArray(res.data?.grants)) return "error";
+  return grantNoncesFrom(res.data.grants, parent, going);
+}
+
+/** {@link activeGrantNonces} over the server's records: a malformed, foreign or removed record counts as none. */
+export function grantNoncesFrom(
+  grants: readonly { grant: unknown; revokedAt?: unknown }[],
+  parent: string,
+  going: readonly string[],
+): Record<string, string | null> {
+  const active = new Map<string, string>();
+  for (const r of grants) {
+    const g = parseDeviceGrant(r.grant);
+    if (g && g.parent === parent.toLowerCase() && typeof r.revokedAt !== "number") active.set(g.grantee, g.nonce);
+  }
+  return Object.fromEntries(going.map((k) => [k.toLowerCase(), active.get(k.toLowerCase()) ?? null]));
 }
 
 async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: string, keys: PasskeyAccountKeys, confirming: boolean): Promise<void> {
@@ -826,7 +1211,7 @@ export async function passkeysWithoutKeys(h: AccountKeysHost, opts: { withRing?:
   try {
     const parent = h.parent()?.toLowerCase();
     const self = h.self();
-    if (!h.isPasskey() || !parent || !self) return [];
+    if (!h.holdsBoxSeed() || !parent || !self) return [];
     const ref = await readAnchor(h, parent);
     if (ref === "error" || (ref === null && opts.withRing)) return [];
     const { fetchKeyRing } = await import("./ring-read.js");

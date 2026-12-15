@@ -1,6 +1,7 @@
 <script lang="ts">
   import { FEATURES } from "@woco/shared";
   import { auth } from "../../auth/auth-store.svelte.js";
+  import { ADDRESS_CHAIN, addressTitle } from "../../auth/address-chain.js";
   import { unsentLapsOnDevice, type UnsentLaps } from "../../credits/unsent-laps.js";
 
   interface Props {
@@ -65,8 +66,8 @@
   {:else}
     <div class="session-status">
       <span class="kind-badge">{kindLabel}</span>
-      <span class="address" title={auth.parent}>
-        {truncateAddress(auth.parent)}
+      <span class="address" title={addressTitle(auth.parent)}>
+        {truncateAddress(auth.parent)} {ADDRESS_CHAIN}
       </span>
       <button class="action-btn logout-btn" onclick={() => handleSignOut()} disabled={signingOut} title="Sign out">
           &#10005;

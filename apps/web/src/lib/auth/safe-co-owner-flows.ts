@@ -14,12 +14,15 @@
 
 import {
   addRecordCanGo,
+  OP_DEAD_MESSAGE,
   prepareSafeOp,
   readAccount,
   SafeAccountChangedError,
+  SafeOpRefusedError,
   SafeOpUnknownError,
   type SafeAccountEnv,
   type SafeAccountKeyMove,
+  type PreparedSafeOp,
   type SafeOpResult,
   type SafeOwnerSigner,
 } from "./safe-account.js";
@@ -34,6 +37,13 @@ export interface SafeCoOwnerHost {
   lockedMessage(): string;
   env(): Promise<SafeAccountEnv>;
 }
+
+/**
+ * The longest an add's record step may take before its op is still sent (Fable 3b consult Q1 rule 4). The server
+ * hands out a sponsorship only with a minute left (`PAYMASTER_MIN_LIFE_SECS`); an op sent past it is refused "stale",
+ * which `settle` passes over, and the person would watch a spinner until the op's own expiry, minutes later.
+ */
+export const RECORD_STEP_LIMIT_SECS = 45;
 
 async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account: string; signer: SafeOwnerSigner }> {
   const account = h.account();
@@ -51,20 +61,42 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
  * may still land; a key that landed while the ring moved is a live owner, whose record must
  * stay). A key already on the list gets its record and no op (or only the ring's). The op is
  * signed before the record is written and sent after, inside its few minutes.
+ *
+ * The record is written on EVERY call, the listed-already one too, and always before an op goes: a removal's revoke
+ * is bound to the record it planned against (`grantNonce`, 5b4b-2 2b), so a passkey added back must hold a newer one.
+ * `record` is given the block the op was planned on: the server reads the account at or above it before it keeps the
+ * record, so a passkey being added back is seen OFF the account first and its old sessions stay refused (5b4b-2 3b).
+ * It is also given the seconds left of {@link RECORD_STEP_LIMIT_SECS}; past the limit the op is not sent, and the record
+ * taken back (`revoke`) unless the key was listed already.
+ *
+ * `sent`: an op went (the key, or only the ring when the key was listed) - the planned ring is the account's only
+ * then. `listedAt`: the block the key is known listed at - the op's, else the plan read's (Fable 5b4b-2 Q1 rule 1).
+ * `added`: this call's op put the key on the list (it was off it in the plan read) - false for a key listed already,
+ * whether or not the ring moved. Only such a key is certainly one no earlier answer reached (PR 3a sign-off change 3).
  */
 export async function addCoOwnerWithRecord<T>(
   h: SafeCoOwnerHost,
   key: string,
-  record: () => Promise<T>,
+  record: (plannedAt: number, secsLeft: () => number) => Promise<T>,
   ring?: SafeRingMove,
   revoke?: () => Promise<void>,
-): Promise<T> {
+): Promise<{ value: T; sent: boolean; added: boolean; listedAt: number }> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "addOwner", key, ring });
-  const result = await record();
-  if (prepared.kind === "noop") return result;
+  const wasListed = prepared.state.owners.some((o) => o.toLowerCase() === key.toLowerCase());
+  const startedAt = env.now();
+  const value = await record(prepared.state.block, () => RECORD_STEP_LIMIT_SECS - (env.now() - startedAt));
+  if (prepared.kind === "noop") return { value, sent: false, added: false, listedAt: prepared.state.block };
+  if (env.now() - startedAt > RECORD_STEP_LIMIT_SECS) {
+    // The op's signature never left this device, so a key that was off the list is not on it through this add.
+    // A key listed already (only the ring was to move) is a live owner and keeps its record, as after a dead op
+    // (`addRecordCanGo`): the server signs an owner with a revoked record out (DEVICE_REMOVED).
+    if (revoke && !wasListed) await revoke().catch((undo) => console.warn("[safe] a record for a passkey never sent stays:", undo));
+    throw new SafeOpRefusedError(OP_DEAD_MESSAGE, "the record step outlived the sponsorship");
+  }
+  let done: SafeOpResult;
   try {
-    await prepared.send();
+    done = await prepared.send();
   } catch (e) {
     if (revoke && addRecordCanGo(e, key)) {
       await revoke().catch((undo) => console.warn("[safe] a record for a passkey that never landed stays:", undo));
@@ -72,7 +104,7 @@ export async function addCoOwnerWithRecord<T>(
     throw e;
   }
   void import("./new-passkey-alert.js").then((m) => m.rememberOwnPasskey(account, key)).catch(() => {});
-  return result;
+  return { value, sent: true, added: !wasListed, listedAt: done.block };
 }
 
 /**
@@ -87,10 +119,20 @@ export async function removeCoOwnersWithRing(
   ring: SafeRingMove,
   move?: SafeAccountKeyMove,
 ): Promise<SafeOpResult> {
+  return (await prepareRemoveCoOwnersWithRing(h, keys, ring, move)).send();
+}
+
+/** As {@link removeCoOwnersWithRing}, signed but not sent: whatever this throws, nothing was sent. */
+export async function prepareRemoveCoOwnersWithRing(
+  h: SafeCoOwnerHost,
+  keys: readonly string[],
+  ring: SafeRingMove,
+  move?: SafeAccountKeyMove,
+): Promise<PreparedSafeOp> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "removeOwners", keys, ring, move });
   if (prepared.kind === "noop") throw new Error("safe flows: a removal with a ring always moves the ring");
-  return prepared.send();
+  return prepared;
 }
 
 /** Keys off without a ring move. Keys not listed are ignored; never the last passkey. Null = nothing to do. */

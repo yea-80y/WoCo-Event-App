@@ -40,6 +40,14 @@
  * idempotency key is still live, or abandon it once the payout is provably
  * absent and the key has expired. The set is never rebuilt from "what is due
  * now", because that set can have grown — which is how a drifted key double-pays.
+ *
+ * A payout below Stripe's minimum is never requested: the money stays held and
+ * joins the next payout (payout-minimums.ts). A request Stripe answers with a
+ * definite no (400-404) is not replayed every hour, which is what kept a £0.87
+ * payout failing hourly on 2026-12-07: once Stripe's list confirms no payout
+ * under the key, the intent is cleared and the group waits a day, or for a larger
+ * amount when the no was "too small". Any other failure (timeout, 409, 424, 429,
+ * 5xx) keeps the journal as before.
  */
 
 import type Stripe from "stripe";
@@ -68,6 +76,7 @@ import {
 import { currentLivemode, liveFirstSaleReads, scanFirstSales } from "./first-sales.js";
 import { OPEN_DISPUTE_STATUSES } from "./dispute-status.js";
 import { cancellationGate, getCancellation, isSaleRefundSettled } from "../event/cancellations.js";
+import { payoutMinimum } from "./payout-minimums.js";
 import {
   clearIntent,
   getIntent,
@@ -86,6 +95,24 @@ const RELEASE_INTERVAL_MS = 60 * 60 * 1000;
  * selection with freshly resolved nets.
  */
 const REPLAY_WINDOW_MS = 20 * 60 * 60 * 1000;
+
+/**
+ * After Stripe refuses a payout for a reason other than its size, how long the
+ * group waits before asking again. The refusals seen so far lift without
+ * anything on our side changing (2026-12-07: "payout method ... temporarily
+ * restricted" until the platform confirmed it in the Dashboard), so the request
+ * is retried, but once a day rather than every hour: hourly identical failing
+ * payout calls are themselves a pattern Stripe's checks act on. A restart
+ * forgets refusals, so restarting is the operator's "try again now".
+ */
+const REFUSAL_RETRY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A payout still unconfirmed after failing ambiguously (timeout, 5xx, a
+ * failed lookup) for this long pages. Each sweep retries it under the same key;
+ * six failed hours is no longer a blip.
+ */
+const PAYOUT_FAILING_ALARM_MS = 6 * 60 * 60 * 1000;
 
 /**
  * Everything the release engine needs from Stripe, behind an interface so the
@@ -203,7 +230,192 @@ export interface ReleaseOutcome {
   recon?: number;
   /** Released with nothing to pay: what was owed and what was due cancelled out. */
   settledWithoutPayout?: boolean;
+  /**
+   * The payout is under Stripe's minimum, so it was not requested and its sales
+   * stay held for the next one: the minimum in minor units, or `null` when only
+   * Stripe's refusal says so (a minimum payout-minimums.ts does not know).
+   */
+  belowMinimum?: number | null;
+  /**
+   * The sales `belowMinimum` held back - only these: another sale of the group can
+   * be held for its own reason (a dispute, a cancellation's refunds), and that one
+   * still counts against Stripe's hold ceiling and is not "carried" on screen.
+   */
+  belowMinimumSales?: string[];
+  /** Stripe said no to this group's payout and it is waiting before asking again. */
+  refused?: { code: string; since: string };
+  /**
+   * A journalled payout that failed ambiguously and is still unconfirmed: when the
+   * group's run of such failures began (it outlives an abandoned intent).
+   */
+  failingSince?: string;
   error?: string;
+}
+
+/**
+ * Stripe's definite no to a payout request: it answered, and created nothing.
+ * Kept per account+currency, in memory only: losing it on a restart costs one
+ * more request, never money. It ends only when Stripe pays the group (a payout
+ * made or found) or answers again: no sale due, a sale under the minimum or a
+ * ledger-only settlement says nothing about whether the account can be paid.
+ */
+interface Refusal {
+  code: string;
+  /** What was asked for, minor units. */
+  amount: number;
+  /** The latest refusal: the retry clock runs from here. */
+  at: string;
+  /** The first refusal of the run that has not ended in a payout: what health reports. */
+  since: string;
+  requestId?: string;
+  /**
+   * Pages `payoutSweep`: every refusal does, except "too small" for a payout
+   * whose minimum payout-minimums.ts does not know - that is the ordinary
+   * wait for a larger amount, not a fault.
+   */
+  alarm: boolean;
+}
+
+const refusals = new Map<string, Refusal>();
+
+const groupKey = (stripeAccountId: string, currency: string): string => `${stripeAccountId}|${currency}`;
+
+/**
+ * The statuses Stripe answers when it turned a request down (docs.stripe.com/api/errors):
+ * 400 Bad Request, 401 Unauthorized, 402 Request Failed, 403 Forbidden, 404 Not Found.
+ * Every other status is not a no: 409 (a request under the same key is still
+ * running), 424 (a failure outside Stripe), 429, 5xx, and anything an intermediary
+ * answers (408, 499).
+ */
+const REFUSAL_STATUSES = new Set([400, 401, 402, 403, 404]);
+
+/**
+ * Whether a payout-create error is Stripe's definite no: one of REFUSAL_STATUSES.
+ * Not a no even then: no status at all (a timeout or dropped connection - Stripe
+ * may have made the payout), Stripe's own `api_error`, a rate limit or lock
+ * timeout (`rate_limit`, `lock_timeout`), and an idempotency error (the key was
+ * first used with other parameters: what that first request did is not known
+ * from here). A no still clears the journal only after a lookup (`settleRefusal`).
+ * Exported for the tests.
+ */
+export function payoutRefusalOf(err: unknown): { code: string; requestId?: string } | null {
+  if (!err || typeof err !== "object") return null;
+  const e = err as { statusCode?: unknown; code?: unknown; type?: unknown; rawType?: unknown; requestId?: unknown };
+  if (typeof e.statusCode !== "number" || !REFUSAL_STATUSES.has(e.statusCode)) return null;
+  const status = e.statusCode;
+  if (e.rawType === "api_error") return null;
+  if (e.code === "rate_limit" || e.code === "lock_timeout" || e.type === "StripeRateLimitError") return null;
+  if (e.type === "StripeIdempotencyError" || e.rawType === "idempotency_error") return null;
+  return {
+    code: typeof e.code === "string" && e.code ? e.code : `http_${status}`,
+    ...(typeof e.requestId === "string" ? { requestId: e.requestId } : {}),
+  };
+}
+
+/** Marks `sessionIds` as held back because their payout is under Stripe's minimum. */
+function holdForMinimum(outcome: ReleaseOutcome, minimum: number | null, sessionIds: string[]): void {
+  outcome.belowMinimum = minimum;
+  outcome.belowMinimumSales = sessionIds;
+}
+
+/**
+ * Marks the group's journalled payout as unconfirmed after an ambiguous failure.
+ * The clock is the group's: an intent abandoned after its replay window and made
+ * again keeps the first failure's time, so a failure that lasts days stays red.
+ */
+function markFailing(outcome: ReleaseOutcome, intent: PayoutIntent): void {
+  outcome.failingSince = failingRuns.get(groupKey(intent.stripeAccountId, intent.currency)) ?? intent.createdAt;
+}
+
+function recordRefusal(
+  stripeAccountId: string,
+  currency: string,
+  amount: number,
+  refusal: { code: string; requestId?: string },
+  minimum: number | undefined,
+  now: Date,
+  outcome: ReleaseOutcome,
+  sessionIds: string[],
+): void {
+  const key = groupKey(stripeAccountId, currency);
+  const tooSmall = refusal.code === "amount_too_small";
+  const at = now.toISOString();
+  const since = refusals.get(key)?.since ?? at;
+  // "Too small" at or above the minimum we hold for it means the table is wrong.
+  const alarm = !tooSmall || minimum !== undefined;
+  refusals.set(key, {
+    code: refusal.code,
+    amount,
+    at,
+    since,
+    ...(refusal.requestId ? { requestId: refusal.requestId } : {}),
+    alarm,
+  });
+  if (alarm) outcome.refused = { code: refusal.code, since };
+  else holdForMinimum(outcome, null, sessionIds);
+  console.error(
+    `[payout-release] Stripe refused the payout of ${amount} ${currency} for ${stripeAccountId} ` +
+      `(${refusal.code}${refusal.requestId ? `, ${refusal.requestId}` : ""}) - ` +
+      (tooSmall ? "held until the amount due is larger" : `not asked again for ${REFUSAL_RETRY_MS / 3_600_000} h`),
+  );
+}
+
+/**
+ * Whether an earlier refusal still stands for a payout of `amount` now: a "too
+ * small" one until more is due, any other until its retry time.
+ */
+function refusalStands(r: Refusal, amount: number, nowMs: number): boolean {
+  if (r.code === "amount_too_small") return amount <= r.amount;
+  return nowMs - new Date(r.at).getTime() < REFUSAL_RETRY_MS;
+}
+
+/**
+ * A sweep that could not read the group (a sale or the balance) still has the
+ * refusal it was waiting behind, so the page holds rather than resolving for an
+ * hour and firing again. A group that owes is different: nothing waits on the
+ * refusal there, so it stays quiet.
+ */
+function keepRefusalPaging(outcome: ReleaseOutcome, key: string): void {
+  const standing = refusals.get(key);
+  if (standing?.alarm) outcome.refused = { code: standing.code, since: standing.since };
+}
+
+/**
+ * Stripe said no to a journalled payout. stripe-node retries a dropped
+ * connection under the same key, so the no can answer a retry whose first
+ * attempt made the payout. The journal is cleared only once Stripe's list shows
+ * no payout under the key; found, or the list unreadable, it stays and the next
+ * sweep settles it as after any ambiguous failure.
+ */
+async function settleRefusal(
+  intent: PayoutIntent,
+  refusal: { code: string; requestId?: string },
+  minimum: number | undefined,
+  gateway: PayoutGateway,
+  now: Date,
+  outcome: ReleaseOutcome,
+): Promise<void> {
+  const lookup = await gateway.findPayoutByIntent(intent.stripeAccountId, intent.idempotencyKey, intent.createdAt);
+  if (lookup !== null && lookup.payoutId === null) {
+    clearIntent(intent.stripeAccountId, intent.currency);
+    recordRefusal(
+      intent.stripeAccountId,
+      intent.currency,
+      intent.amount,
+      refusal,
+      minimum,
+      now,
+      outcome,
+      intent.sessionIds,
+    );
+    return;
+  }
+  markFailing(outcome, intent);
+  console.error(
+    `[payout-release] Stripe refused ${intent.idempotencyKey} (${refusal.code}) but ` +
+      (lookup ? `payout ${lookup.payoutId} exists under it` : "the payout list could not be read") +
+      " - kept for the next sweep",
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -476,9 +688,11 @@ function reconRowFor(intent: PayoutIntent): ReconRow | undefined {
 async function settlePendingIntent(
   intent: PayoutIntent,
   gateway: PayoutGateway,
-  nowMs: number,
+  now: Date,
+  country: string | undefined,
   outcome: ReleaseOutcome,
 ): Promise<boolean> {
+  const nowMs = now.getTime();
   const lookup = await gateway.findPayoutByIntent(
     intent.stripeAccountId,
     intent.idempotencyKey,
@@ -488,6 +702,7 @@ async function settlePendingIntent(
     // Couldn't ask Stripe whether the payout exists. Freeze the group: paying
     // anything now risks paying the journalled set twice.
     outcome.error = "pending payout intent: Stripe lookup failed";
+    markFailing(outcome, intent);
     return false;
   }
 
@@ -498,6 +713,7 @@ async function settlePendingIntent(
     });
     if ((intent.recon?.amount ?? 0) > 0) reduceSurplus(intent.stripeAccountId, intent.currency, intent.recon!.amount);
     clearIntent(intent.stripeAccountId, intent.currency);
+    refusals.delete(groupKey(intent.stripeAccountId, intent.currency));
     outcome.released.push(...intent.sessionIds);
     outcome.amount += intent.amount;
     outcome.payoutId = payoutId;
@@ -540,6 +756,15 @@ async function settlePendingIntent(
       );
       return false;
     }
+    // Under Stripe's minimum, a replay can only be refused, so none is sent. The
+    // intent waits out its window like any other and is then abandoned below;
+    // the selection after that holds the same sales back for the same reason.
+    const minimum = payoutMinimum(country, intent.currency);
+    if (minimum !== undefined && intent.amount < minimum) {
+      holdForMinimum(outcome, minimum, intent.sessionIds);
+      outcome.deferred.push(...intent.sessionIds);
+      return false;
+    }
     // Definitively absent and the idempotency key is still live: replay the
     // journalled request verbatim. If a concurrent duplicate somehow exists,
     // the key — not our bookkeeping — is what prevents a second payout.
@@ -551,6 +776,15 @@ async function settlePendingIntent(
     } catch (err) {
       outcome.error = err instanceof Error ? err.message : String(err);
       outcome.deferred.push(...intent.sessionIds);
+      const refusal = payoutRefusalOf(err);
+      if (refusal) {
+        // Stripe answered this key with a no. Once its list confirms no payout
+        // under the key, nothing is left to confirm: the next sweep selects
+        // afresh, behind the refusal's wait.
+        await settleRefusal(intent, refusal, minimum, gateway, now, outcome);
+        return false;
+      }
+      markFailing(outcome, intent);
       console.error(`[payout-release] Intent replay FAILED (${intent.idempotencyKey}):`, err);
       return false;
     }
@@ -596,14 +830,18 @@ async function readNets(
   outcome: ReleaseOutcome,
   debts: ReadNet[],
   positives: ReadNet[],
-): Promise<{ debtUnread: string[]; neverRead: string[] }> {
+): Promise<{ debtUnread: string[]; neverRead: string[]; dueUnread: string[] }> {
   const debtUnread: string[] = [];
   const neverRead: string[] = [];
+  const dueUnread: string[] = [];
   for (const c of candidates) {
     const { entry } = c;
     const resolved = await gateway.resolveNet(entry);
     if (resolved === null) {
-      if (c.payable) outcome.deferred.push(entry.sessionId);
+      if (c.payable) {
+        outcome.deferred.push(entry.sessionId);
+        dueUnread.push(entry.sessionId);
+      }
       if ((entry.netAmount ?? 0) < 0) debtUnread.push(entry.sessionId);
       if (entry.netAmount === undefined) neverRead.push(entry.sessionId);
       continue;
@@ -649,7 +887,7 @@ async function readNets(
       positives.push({ ...c, net });
     }
   }
-  return { debtUnread, neverRead };
+  return { debtUnread, neverRead, dueUnread };
 }
 
 /**
@@ -735,12 +973,18 @@ export async function releaseForAccount(
   };
 
   const nowMs = now.getTime();
+  const key = groupKey(stripeAccountId, currency);
+
+  // The country picks the hold ceiling and the minimum payout. A group with
+  // nothing held and no intent reads it only if it comes to pay (a surplus).
+  const pending = getIntent(stripeAccountId, currency);
+  let country =
+    pending || entries.some((e) => e.status === "held") ? await gateway.accountCountry(stripeAccountId) : undefined;
 
   // A pending intent MUST settle before any new selection: its entries are
   // still "held", and selecting them again would pay them under a second key.
-  const pending = getIntent(stripeAccountId, currency);
   if (pending) {
-    const proceed = await settlePendingIntent(pending, gateway, nowMs, outcome);
+    const proceed = await settlePendingIntent(pending, gateway, now, country, outcome);
     if (!proceed) return outcome;
   }
 
@@ -749,8 +993,6 @@ export async function releaseForAccount(
   // out an already-released entry is the worst bug available here. A group with
   // nothing held still runs: its balance can move with nothing held (#781 part 2).
   entries = entries.filter((e) => e.status === "held");
-
-  const country = entries.length > 0 ? await gateway.accountCountry(stripeAccountId) : undefined;
 
   // Which entries to read from Stripe this sweep, and which of them may be PAID.
   // A due entry (event over, or the ceiling reached) may be paid. Any other entry
@@ -792,13 +1034,14 @@ export async function releaseForAccount(
 
   const debts: ReadNet[] = [];
   const positives: ReadNet[] = [];
-  const { debtUnread, neverRead } = await readNets(toRead, gateway, currency, outcome, debts, positives);
+  const { debtUnread, neverRead, dueUnread } = await readNets(toRead, gateway, currency, outcome, debts, positives);
   if (neverRead.length > 0 || debtUnread.length > 0) {
     // The ledger cannot vouch for what it holds: a sale never read has no net,
     // and a debt that could not be read may be larger now. Measuring the balance
     // against a guess would net the guess, so wait an hour.
     outcome.error = debtUnread.length > 0 ? "a known debt could not be read" : "a sale could not be read";
     outcome.deferred.push(...positives.map((p) => p.entry.sessionId));
+    keepRefusalPaging(outcome, key);
     console.warn(
       `[payout-release] ${stripeAccountId} ${currency}: payout held — ` +
         `${[...debtUnread, ...neverRead].join(", ")} could not be read this sweep`,
@@ -810,6 +1053,7 @@ export async function releaseForAccount(
   if (bal === null) {
     outcome.error = "balance unavailable";
     outcome.deferred.push(...positives.map((p) => p.entry.sessionId));
+    keepRefusalPaging(outcome, key);
     return outcome;
   }
 
@@ -887,6 +1131,8 @@ export async function releaseForAccount(
   if (shortSince) outcome.shortSince = shortSince;
 
   if (!paying && !settling) {
+    // Nothing payable because the due sales could not be read, not because none is due.
+    if (dueUnread.length > 0) keepRefusalPaging(outcome, key);
     if (positives.length > 0) {
       console.log(
         `[payout-release] ${stripeAccountId} ${currency}: ${positives.length} due but ` +
@@ -931,6 +1177,37 @@ export async function releaseForAccount(
     return outcome;
   }
 
+  // Under Stripe's minimum: not asked for. Everything stays held - the debts too,
+  // which have to be netted from a payout - and joins the next payout once more
+  // is due. Not a fault, so nothing alarms, and the hold ceiling does not count
+  // these sales: Stripe keeps a balance under the minimum itself.
+  country ??= await gateway.accountCountry(stripeAccountId);
+  const minimum = payoutMinimum(country, currency);
+  const selectedIds = selected.map((p) => p.entry.sessionId);
+  if (minimum !== undefined && total < minimum) {
+    holdForMinimum(outcome, minimum, selectedIds);
+    outcome.deferred.push(...selectedIds);
+    console.log(
+      `[payout-release] ${stripeAccountId} ${currency}: ${total} due is under Stripe's minimum payout of ` +
+        `${minimum} - held for the next payout`,
+    );
+    return outcome;
+  }
+
+  // Stripe said no to this group before: ask again only once the refusal has
+  // run its course (refusalStands), never every hour.
+  const standing = refusals.get(key);
+  if (standing && refusalStands(standing, total, nowMs)) {
+    if (standing.alarm) {
+      outcome.refused = { code: standing.code, since: standing.since };
+      outcome.error = `payout refused by Stripe (${standing.code})`;
+    } else {
+      holdForMinimum(outcome, null, selectedIds);
+    }
+    outcome.deferred.push(...selectedIds);
+    return outcome;
+  }
+
   // Journal the intent BEFORE Stripe is called. From here until clearIntent,
   // any crash or ambiguous failure leaves the exact set + key on disk, and the
   // next sweep settles THAT rather than re-deriving a set that may have grown.
@@ -966,6 +1243,7 @@ export async function releaseForAccount(
     markManyReleased(sessionIds, payoutId, { forcedSessionIds: intent.forcedSessionIds, recon: reconRowFor(intent) });
     if (surplusPaid > 0) reduceSurplus(stripeAccountId, currency, surplusPaid);
     clearIntent(stripeAccountId, currency);
+    refusals.delete(key);
     outcome.released.push(...sessionIds);
     outcome.debts.push(...debts.map((d) => d.entry.sessionId));
     outcome.amount += total;
@@ -986,13 +1264,22 @@ export async function releaseForAccount(
       );
     }
   } catch (err) {
-    // Entries stay held and the intent stays journalled — deliberately. We
-    // cannot know from a thrown error whether Stripe processed the payout
-    // (timeouts and 5xx are ambiguous), so the next sweep settles the intent:
-    // confirm, replay under the same key, or abandon once provably absent.
     outcome.error = err instanceof Error ? err.message : String(err);
     outcome.deferred.push(...selected.map((p) => p.entry.sessionId));
-    console.error(`[payout-release] Payout FAILED for ${stripeAccountId} ${currency}:`, err);
+    const refusal = payoutRefusalOf(err);
+    if (refusal) {
+      // Stripe answered no. Once its list confirms nothing was created, the
+      // journal has nothing to settle and the entries stay held behind the
+      // refusal's wait.
+      await settleRefusal(intent, refusal, minimum, gateway, now, outcome);
+    } else {
+      // Entries stay held and the intent stays journalled — deliberately. We
+      // cannot know from a thrown error whether Stripe processed the payout
+      // (timeouts and 5xx are ambiguous), so the next sweep settles the intent:
+      // confirm, replay under the same key, or abandon once provably absent.
+      markFailing(outcome, intent);
+      console.error(`[payout-release] Payout FAILED for ${stripeAccountId} ${currency}:`, err);
+    }
   }
 
   return outcome;
@@ -1117,9 +1404,12 @@ export function heldPastCeiling(now: Date = new Date()): { count: number; oldest
 
   for (const entry of listHeld()) {
     // A debt holds no funds, so Stripe's limit on holding them does not apply (#781),
-    // and nor does a sale in a group that owes more than it holds.
+    // and nor does a sale in a group that owes more than it holds, or a sale held
+    // back because its payout is under Stripe's minimum (Stripe keeps such a
+    // balance itself). Per sale: another sale of that group still counts.
     if (typeof entry.netAmount === "number" && entry.netAmount <= 0) continue;
-    if (owingGroups.has(`${entry.stripeAccountId}|${entry.settlementCurrency ?? entry.currency}`)) continue;
+    const group = groupKey(entry.stripeAccountId, entry.settlementCurrency ?? entry.currency);
+    if (owingGroups.has(group) || belowMinimumSales.has(entry.sessionId)) continue;
     const ceiling = holdCeilingAt(entry.recordedAt, countryCache.get(entry.stripeAccountId));
     if (nowMs < new Date(ceiling).getTime()) continue;
     count++;
@@ -1133,22 +1423,68 @@ export function heldPastCeiling(now: Date = new Date()): { count: number; oldest
  * run so a group that has since paid out or emptied drops off. Counts only
  * leave this module: the health endpoint is public.
  */
-let groupAlarms = { balanceShort: 0, oldestShortSince: null as string | null, accountsOwing: 0 };
+let groupAlarms = {
+  balanceShort: 0,
+  oldestShortSince: null as string | null,
+  accountsOwing: 0,
+  payoutsFailing: 0,
+  oldestFailingSince: null as string | null,
+  payoutsRefused: 0,
+  oldestRefusedAt: null as string | null,
+  belowMinimum: 0,
+};
 /** `${account}|${currency}` the last sweep found owing — no funds behind their held sales. */
 let owingGroups = new Set<string>();
+/** Sale → the minimum the last sweep held it back under (`null`: known only from Stripe's refusal). */
+let belowMinimumSales = new Map<string, number | null>();
+/** `${account}|${currency}` → when its run of unconfirmed payouts began, as of the last sweep. */
+let failingRuns = new Map<string, string>();
 
 function recordGroupAlarms(outcomes: ReleaseOutcome[], now: Date): void {
-  owingGroups = new Set(outcomes.filter((o) => o.owes).map((o) => `${o.stripeAccountId}|${o.currency}`));
+  owingGroups = new Set(outcomes.filter((o) => o.owes).map((o) => groupKey(o.stripeAccountId, o.currency)));
+  belowMinimumSales = new Map(
+    outcomes.flatMap((o) => (o.belowMinimumSales ?? []).map((id) => [id, o.belowMinimum ?? null] as const)),
+  );
+  // A group whose sweep found nothing unconfirmed ends its run.
+  failingRuns = new Map(
+    outcomes.filter((o) => o.failingSince).map((o) => [groupKey(o.stripeAccountId, o.currency), o.failingSince!]),
+  );
   const cutoff = now.getTime() - BALANCE_SHORT_ALARM_DAYS * 86_400_000;
   const short = outcomes
     .map((o) => o.shortSince)
     .filter((s): s is string => !!s && new Date(s).getTime() <= cutoff)
     .sort();
+  const failing = outcomes
+    .map((o) => o.failingSince)
+    .filter((s): s is string => !!s)
+    .sort();
+  // From what this sweep met, not the refusals held in memory: a refused group
+  // that now owes, or cannot be read, has nothing to retry, and stays quiet
+  // until it comes back to the refusal.
+  const refused = outcomes
+    .map((o) => o.refused?.since)
+    .filter((s): s is string => !!s)
+    .sort();
   groupAlarms = {
     balanceShort: short.length,
     oldestShortSince: short[0] ?? null,
     accountsOwing: outcomes.filter((o) => o.owes).length,
+    payoutsFailing: failing.length,
+    oldestFailingSince: failing[0] ?? null,
+    payoutsRefused: refused.length,
+    oldestRefusedAt: refused[0] ?? null,
+    belowMinimum: outcomes.filter((o) => o.belowMinimum !== undefined).length,
   };
+}
+
+/**
+ * The minimum payout this held sale was held back under at the last sweep
+ * (minor units; `null` when only Stripe's refusal says so), or `undefined` when
+ * it was not. For the organiser's payouts screen, which would otherwise say
+ * "releasing now" for money that cannot be paid yet.
+ */
+export function belowMinimumFor(sessionId: string): number | null | undefined {
+  return belowMinimumSales.get(sessionId);
 }
 
 export function payoutSweepHealth(): {
@@ -1186,6 +1522,18 @@ export function payoutSweepHealth(): {
   unledgeredSales: number;
   /** No unledgered-sales scan has completed for 2.5 sweeps: every surplus is held, and a missed sale would go unseen. */
   unledgeredScanStale: boolean;
+  /**
+   * Groups the last sweep found waiting behind Stripe's refusal of their payout
+   * (a definite no, nothing created), asked again a day on: a restricted payout
+   * method, a missing bank account, or a minimum payout-minimums.ts has wrong. Pages.
+   */
+  payoutsRefused: number;
+  oldestRefusedAt: string | null;
+  /** Groups whose journalled payout failed ambiguously and is still unconfirmed. Pages after 6 h. */
+  payoutsFailing: number;
+  oldestPayoutFailingSince: string | null;
+  /** Groups whose payout is under Stripe's minimum, held for the next one. Counted, not an alarm. */
+  belowMinimum: number;
 } {
   const running = timer !== null;
   // Two-and-a-half missed hourly runs. Measured from boot until the first run
@@ -1199,9 +1547,12 @@ export function payoutSweepHealth(): {
   const scan = unledgeredSalesHealth();
   const unledgeredScanStale =
     running && Date.now() - new Date(scan.lastScanAt ?? health.startedAt).getTime() > RELEASE_INTERVAL_MS * 2.5;
+  const failingTooLong =
+    groupAlarms.oldestFailingSince !== null &&
+    Date.now() - new Date(groupAlarms.oldestFailingSince).getTime() > PAYOUT_FAILING_ALARM_MS;
   return {
-    // `accountsOwing` is left out: only the organiser selling again clears it,
-    // so it would hold the whole section red for months with nothing to do.
+    // `accountsOwing` and `belowMinimum` are left out: only the organiser selling
+    // again clears them, so they would hold the section red with nothing to do.
     ok:
       !stale &&
       breached.count === 0 &&
@@ -1209,7 +1560,9 @@ export function payoutSweepHealth(): {
       groupAlarms.balanceShort === 0 &&
       surplusOverdue === 0 &&
       scan.open === 0 &&
-      !unledgeredScanStale,
+      !unledgeredScanStale &&
+      groupAlarms.payoutsRefused === 0 &&
+      !failingTooLong,
     running,
     lastRunAt: health.lastRunAt,
     runs: health.runs,
@@ -1224,14 +1577,31 @@ export function payoutSweepHealth(): {
     surplusOverdue,
     unledgeredSales: scan.open,
     unledgeredScanStale,
+    payoutsRefused: groupAlarms.payoutsRefused,
+    oldestRefusedAt: groupAlarms.oldestRefusedAt,
+    payoutsFailing: groupAlarms.payoutsFailing,
+    oldestPayoutFailingSince: groupAlarms.oldestFailingSince,
+    belowMinimum: groupAlarms.belowMinimum,
   };
 }
 
-/** Test seam — forget the shortfall-scan clock and the last sweep's alarms. */
+/** Test seam — forget the shortfall-scan clock, refusals and the last sweep's alarms. */
 export function __resetSweepStateForTests(): void {
   lastShortfallScan.clear();
+  refusals.clear();
   owingGroups = new Set();
-  groupAlarms = { balanceShort: 0, oldestShortSince: null, accountsOwing: 0 };
+  belowMinimumSales = new Map();
+  failingRuns = new Map();
+  groupAlarms = {
+    balanceShort: 0,
+    oldestShortSince: null,
+    accountsOwing: 0,
+    payoutsFailing: 0,
+    oldestFailingSince: null,
+    payoutsRefused: 0,
+    oldestRefusedAt: null,
+    belowMinimum: 0,
+  };
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;

@@ -14,7 +14,7 @@ import {
   type EventPageHead,
 } from "@woco/shared";
 import { requireAuth } from "../middleware/auth.js";
-import { eventPageDeployGate } from "../lib/event/page-deploy-gate.js";
+import { eventPageDeployGate, type PageDeployGate } from "../lib/event/page-deploy-gate.js";
 import { getEvent } from "../lib/event/service.js";
 import {
   batchForDeploy,
@@ -115,14 +115,15 @@ async function liveEventPageKit(): Promise<SiteRuntimeKit | null> {
   });
 }
 let eventPageKit = liveEventPageKit;
-let pageGate = eventPageDeployGate;
+type PageGate = (eventId: string, parentAddress: string) => PageDeployGate | Promise<PageDeployGate>;
+let pageGate: PageGate = eventPageDeployGate;
 
 /** Tests only. */
 export const __siteDeployTestHooks = {
   setRuntimeKit(kit: (() => Promise<SiteRuntimeKit | null>) | null): void {
     eventPageKit = kit ?? liveEventPageKit;
   },
-  setGate(gate: typeof eventPageDeployGate | null): void {
+  setGate(gate: PageGate | null): void {
     pageGate = gate ?? eventPageDeployGate;
   },
 };
@@ -138,7 +139,7 @@ site.get("/:eventId/page-config", requireAuth, async (c) => {
   if (!isSafeIdParam(eventId)) return c.json({ ok: false, error: "eventId is malformed" }, 400);
   const apiUrl = resolveDeployApiUrl(c.req.query("apiUrl") ?? "");
   if (!apiUrl) return c.json({ ok: false, error: "PUBLIC_API_BASE is not configured on the server" }, 400);
-  const gate = pageGate(eventId, parentAddress);
+  const gate = await pageGate(eventId, parentAddress);
   if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
   // The event's title and image, best effort: a failed read suggests WoCo's logo.
   const event = await getEvent(eventId, gate.signer).catch(() => null);
@@ -200,8 +201,9 @@ site.post("/deploy", requireAuth, async (c) => {
     }
 
     // Only the event's creator publishes its page (#679), and the page feed is
-    // owned by the signer pinned at create (#676) - never a request value.
-    const gate = pageGate(eventId, parentAddress);
+    // owned by the key the event is read under (the ring's after a removal, else
+    // the signer pinned at create) - never a request value.
+    const gate = await pageGate(eventId, parentAddress);
     if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
 
     // The page feed's index is resolved before the upload and held through it

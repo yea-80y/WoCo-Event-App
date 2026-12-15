@@ -78,8 +78,8 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
   if (!FEATURES.holdingReceiptsAllowed) return null;
   const parent = auth.parent?.toLowerCase();
   const kind = auth.kind;
-  // Passkey accounts only: an email/Google account's keys come from a signature (order-seal-key.ts).
-  if (!parent || kind !== "passkey" || !auth.hasSession) return null;
+  // Only an account every way into which holds its keys (5b4b-3): an email door's keys come from a signature.
+  if (!parent || !auth.hasSession || !(await auth.confirmDoors())) return null;
   if (!opts.force && ranRecently(parent, Date.now())) return null;
   if (receiptSavesPaused(parent, kind)) return null;
 

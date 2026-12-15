@@ -71,6 +71,13 @@ export async function writeSafePortability(args: {
   portability: PortabilitySecrets;
   account: string;
   identitySeed: string;
+  /**
+   * The passkey was made in THIS flow, so nothing was ever written under it: version 0, with no latest-version probe
+   * (seconds of a thorough search for a chunk that cannot exist). The add on this device sets it, inside the few
+   * seconds its op is sponsored for (5b4b-2 PR 3b). A second try after a first that landed is deduped at the same
+   * address and keeps the first: the same secrets. Never for a passkey made earlier - the back-fill probes.
+   */
+  firstWrite?: true;
   /** Test seam - production posts through our relay. */
   transport?: SocTransport;
 }): Promise<void> {
@@ -94,6 +101,7 @@ export async function writeSafePortability(args: {
     data,
     route: FEED_ROUTES.recoveryPortability,
     transport: args.transport,
+    ...(args.firstWrite ? { knownVersion: 0 } : {}),
   });
 }
 

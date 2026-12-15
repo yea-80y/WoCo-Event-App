@@ -10,8 +10,9 @@
  *
  * The chain is the sub-ENS constant's, not the Kernel's. They were apart for a
  * release cycle, and reading from the Kernel's chain then queried a registry
- * where the holder owns nothing. The equality is asserted in
- * `packages/shared/test/kernel/chain.test.ts`, not assumed here.
+ * where the holder owns nothing. The constant is now derived from the account
+ * stack (Arbitrum One for the Kernel, Base for the Safe), checked in
+ * `packages/shared/test/kernel/chain.test.ts`.
  */
 
 import { SUB_ENS_DEFAULT_CHAIN_ID, type SubEnsChainId } from "@woco/shared";

@@ -6,11 +6,14 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ACCOUNT_CHAIN_ID } from "@woco/shared";
 import { SUB_ENS_CHAIN_ID, subEnsRpcUrl } from "../src/lib/sub-ens/rpc.js";
 
-test("the names' chain (Arbitrum One today): its public endpoint", () => {
-  assert.equal(SUB_ENS_CHAIN_ID, 42161);
-  assert.equal(subEnsRpcUrl(), "https://arb1.arbitrum.io/rpc");
+test("the names' chain is the accounts' chain, read through that chain's first endpoint", () => {
+  assert.equal(SUB_ENS_CHAIN_ID, ACCOUNT_CHAIN_ID);
+  assert.equal(subEnsRpcUrl(), subEnsRpcUrl(ACCOUNT_CHAIN_ID));
+  // Each stack's chain: Kernel (Arbitrum One), Safe (Base).
+  assert.equal(subEnsRpcUrl(42161), "https://arb1.arbitrum.io/rpc");
 });
 
 test("the chain asked, never another's; none = refused", () => {

@@ -18,6 +18,7 @@ import {
   buildPointerTypedData,
   swarmContenthash,
 } from "../src/lib/sub-ens/pointer-digest.js";
+import { ascending } from "./order.ts";
 
 const H1_REF = "11".repeat(32);
 const VECTOR = {
@@ -113,6 +114,6 @@ test("the app refuses to sign when its digest and the registrar's disagree", () 
   const point = src.slice(src.indexOf("export async function pointNameAt"));
   const sign = point.indexOf("await signTypedData(typed)");
   const post = point.indexOf('"/api/sub-ens/set-contenthash"');
-  assert.ok(point.indexOf("await preparePointer(") < sign && sign < post);
+  ascending("prepared, then signed, then posted", point.indexOf("await preparePointer("), sign, post);
   assert.match(point, /expiration: typed\.message\.expiration,/);
 });

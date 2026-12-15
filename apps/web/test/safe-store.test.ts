@@ -21,9 +21,10 @@ import {
   backfillSafeEnvelope,
   forgetSafePasskey,
   putSafeBinding,
+  readSafeDoorsSealed,
   readSafePasskeyList,
   readSafeRingAnchor,
-  runSafeCarriedSignIn,
+  runSafeLinkSignIn,
   runSafeEmailSignIn,
   runSafePasskeySignIn,
   safeBindingFor,
@@ -31,9 +32,17 @@ import {
   safeKeyBytes,
   safeSignInReader,
   safeUnlockSigner,
+  checkSafeHolderStatement,
+  signSafeHolder,
+  HOLDER_STATEMENT_REFUSED,
+  HOLDER_KEY_NOT_ON_ACCOUNT,
   type SafeStoreHost,
 } from "../src/lib/auth/safe-store.js";
-import { HolderKeyLockedError } from "../src/lib/auth/holder-key-locked.js";
+import { HolderKeyLockedError, HolderSigningDeclinedError } from "../src/lib/auth/holder-key-locked.js";
+import { SAFE_HOLDER_PINS, type HolderTypedData } from "@woco/shared/safe/message";
+import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import { ShownError } from "../src/lib/shown-error.js";
+import { FakeSafeChain } from "./fake-safe-chain.js";
 
 const KEY = `0x${"a1".repeat(20)}`;
 const OWN = safeAccountAddress(KEY);
@@ -284,21 +293,122 @@ test("no pin to restore (none replaced) restores nothing", async () => {
   assert.deepEqual(f.log, []);
 });
 
-// ── Carried (5b4's link) ────────────────────────────────────────────────────
+// ── A link's sign-in (5b4b-2 PR 3, Fable Q1 rules 2-5, Q3) ─────────────────
 
-test("a carried passkey: listed -> locked seed and binding; not listed or no code -> refused, nothing stored", async () => {
-  const ok = fake({ states: { [CARRIED]: state({ block: 4321 }) } });
-  const c = await runSafeCarriedSignIn(ok.host, login(), { account: CARRIED, identitySeed: SEED });
+const CHAIN = { ringRef: "ab".repeat(32), gen: 0, secrets: [] };
+const UNCHECKED = "couldn't check";
+
+/** A link's io over a fake clock: every sleep moves it; `check` answers the secrets check. */
+function linkIo(log: string[], check: (s: SafeAccountState, budgetMs: number) => Promise<typeof CHAIN> = async () => CHAIN) {
+  let now = 0;
+  return {
+    io: {
+      checkSecrets: async (s: SafeAccountState, budgetMs: number) => {
+        log.push(`check ${s.block}`);
+        return check(s, budgetMs);
+      },
+      storeLockedChain: async (_s: string, account: string) => void log.push(`chain ${account}`),
+      unchecked: () => new Error(UNCHECKED),
+      nowMs: () => now,
+      sleep: async (ms: number) => void (now += ms),
+    },
+    advance: (ms: number) => void (now += ms),
+  };
+}
+
+/** Reads below `floor` throw, as `readAccount` does under its floor; then `then` answers. */
+const behindUntil = (calls: number, then: (minBlock?: number) => SafeAccountState) => {
+  let n = 0;
+  return (minBlock?: number) => {
+    if (n++ < calls) throw new Error(`read at 90 is behind ${minBlock}`);
+    return then(minBlock);
+  };
+};
+
+test("link: listed at or above listedAt -> secrets checked against THAT read, then switch, floor at the read's own block, seed, chain, binding", async () => {
+  const f = fake({ states: { [CARRIED]: state({ block: 4321 }) } });
+  const { io } = linkIo(f.log);
+  const c = await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 4300 }, io);
   assert.deepEqual(c, { account: CARRIED, source: "envelope", identitySeed: SEED, checkSoon: false });
-  assert.deepEqual(ok.log, [`switch ${CARRIED}`, `floor ${CARRIED} 4321`, `lock ${CARRIED} SEED`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+  assert.deepEqual(f.log, ["check 4321", `switch ${CARRIED}`, `floor ${CARRIED} 4321`, `lock ${CARRIED} SEED`, `chain ${CARRIED}`, `put ${StorageKeys.SAFE_ACCOUNT_BINDING}`]);
+});
 
-  const gone = fake({ states: { [CARRIED]: rising({ owners: [ELSEWHERE] }) } });
-  await assert.rejects(runSafeCarriedSignIn(gone.host, login(), { account: CARRIED, identitySeed: SEED }), (e: SafeSignInRefusedError) => e.reason === "removed-or-unfinished");
-  assert.deepEqual(gone.log, ["pin old"]);
+test("link: the first read is below listedAt, the next lists the key -> signed in (a lagging replica is waited for)", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(1, rising({})) } });
+  const { io } = linkIo(f.log);
+  await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 500 }, io);
+  assert.ok(f.log.includes(`floor ${CARRIED} 500`));
+  assert.equal(f.reads.length, 2);
+});
 
-  const early = fake({ states: { [CARRIED]: state({ deployed: false, owners: [] }) } });
-  await assert.rejects(runSafeCarriedSignIn(early.host, login(), { account: CARRIED, identitySeed: SEED }), (e: SafeSignInRefusedError) => e.reason === "not-ready");
-  assert.deepEqual(early.log, ["pin old"]);
+test("link: every read below listedAt for the whole budget -> couldn't check, nothing stored, the pin left as it was", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(Infinity, rising({})) } });
+  const { io } = linkIo(f.log);
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 500 }, io), { message: UNCHECKED });
+  assert.deepEqual(f.log, ["pin old"]);
+  assert.ok(f.reads.length >= 25, `polled about a second apart for the budget (${f.reads.length})`);
+});
+
+test("link: listedAt far above the head -> couldn't check; the device floor is never raised from listedAt", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(Infinity, rising({})) } });
+  const { io } = linkIo(f.log);
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 2 ** 52 }, io), { message: UNCHECKED });
+  assert.ok(!f.log.some((l) => l.startsWith("floor")));
+});
+
+test("link: not listed at or above listedAt, confirmed one block higher -> removed-or-unfinished, nothing stored", async () => {
+  const f = fake({ states: { [CARRIED]: rising({ owners: [ELSEWHERE] }) } });
+  const { io } = linkIo(f.log);
+  await assert.rejects(
+    runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 700 }, io),
+    (e: SafeSignInRefusedError) => e.reason === "removed-or-unfinished",
+  );
+  assert.deepEqual(f.log, ["pin old"]);
+});
+
+test("link: not listed at listedAt, listed one block higher -> signed in (the confirm read is a read like any other)", async () => {
+  let n = 0;
+  const f = fake({ states: { [CARRIED]: (minBlock?: number) => state({ block: minBlock ?? 100, owners: n++ === 0 ? [ELSEWHERE] : [KEY] }) } });
+  const { io } = linkIo(f.log);
+  await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 700 }, io);
+  assert.ok(f.log.includes(`floor ${CARRIED} 701`));
+});
+
+test("link: the secrets check refuses -> nothing stored (right account, wrong seed)", async () => {
+  const f = fake({ states: { [CARRIED]: state({ block: 800 }) } });
+  const { io } = linkIo(f.log, async () => {
+    throw new Error("not yours");
+  });
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 800 }, io), { message: "not yours" });
+  assert.deepEqual(f.log, ["check 800", "pin old"]);
+});
+
+test("link: the secrets check gets what is left of the ONE budget, never a fresh one", async () => {
+  const f = fake({ states: { [CARRIED]: behindUntil(3, rising({})) } });
+  let given = 0;
+  const { io } = linkIo(f.log, async (_s, budgetMs) => ((given = budgetMs), CHAIN));
+  await runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 900 }, io);
+  assert.ok(given > 0 && given <= 30_000 - 3_000, `budget left after three polls (${given})`);
+});
+
+test("link: a listing read that used up the budget -> couldn't check; the secrets check never runs on no time", async () => {
+  let advance = (_ms: number) => {};
+  const f = fake({ states: { [CARRIED]: (minBlock?: number) => (advance(30_000), state({ block: minBlock ?? 100 })) } });
+  const l = linkIo(f.log);
+  advance = l.advance;
+  await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 600 }, l.io), { message: UNCHECKED });
+  assert.deepEqual(f.log, ["pin old"]);
+});
+
+test("link: a threshold or foreign account refuses at once; listedAt that is no block refuses before any read", async () => {
+  const t = fake({ states: { [CARRIED]: state({ threshold: 2 }) } });
+  await assert.rejects(runSafeLinkSignIn(t.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: 50 }, linkIo(t.log).io), (e: SafeSignInRefusedError) => e.reason === "threshold");
+  for (const bad of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 2, "12" as unknown as number]) {
+    const f = fake({ states: { [CARRIED]: state() } });
+    await assert.rejects(runSafeLinkSignIn(f.host, login(), { account: CARRIED, identitySeed: SEED, listedAt: bad }, linkIo(f.log).io));
+    assert.deepEqual(f.reads, [], `no read for ${String(bad)}`);
+    assert.deepEqual(f.log, ["pin old"]);
+  }
 });
 
 // ── Email (20) ──────────────────────────────────────────────────────────────
@@ -417,6 +527,15 @@ test("23 (C9): the ring anchor comes from the same Base read; a failed read is '
     }, OWN),
     "error",
   );
+  // 5b4b-2 PR 3a: a link's re-read asks for no answer from before the read that listed its key - and a reader that
+  // cannot give one is "error", never an older ring.
+  const asked: Array<number | undefined> = [];
+  const reader = async (_a: string, minBlock?: number) => (asked.push(minBlock), state({ ring: ref, block: 700 }));
+  assert.equal(await readSafeRingAnchor(reader, OWN, 700), ref);
+  assert.equal(await readSafeRingAnchor(reader, OWN), ref);
+  assert.deepEqual(asked, [700, undefined]);
+  const floored = safeSignInReader({ readRpcs: ["https://only.example"], readStateAt: async () => state({ ring: ref, block: 699 }) });
+  assert.equal(await readSafeRingAnchor(floored, OWN, 700), "error");
 });
 
 test("5b4b: the account's passkeys are its owners once deployed; undeployed, this device's key alone; unread is 'error'", async () => {
@@ -435,6 +554,49 @@ test("5b4b: the account's passkeys are its owners once deployed; undeployed, thi
   assert.equal(asked, OWN);
 });
 
+test("5b4b-3: the doors are sealed when every owner has a ring entry; with no ring, only a passkey on its own account", async () => {
+  const other = `0x${"b2".repeat(20)}`;
+  const RING = "cd".repeat(32);
+  const entriesOf = (parent: string, coOwners: string[]) => async (ref: string) => {
+    assert.equal(ref, RING, "the ring the same read names");
+    return { parent, coOwners };
+  };
+  const never = async () => assert.fail("no ring to read");
+  // No ring: the one owner is this login, on the account its key made, and it holds a box key (a passkey).
+  assert.equal(await readSafeDoorsSealed(async () => state(), OWN, KEY, true, never), true);
+  assert.equal(await readSafeDoorsSealed(async () => state(), OWN, KEY, false, never), false, "an email door: its seed is a signature's");
+  assert.equal(await readSafeDoorsSealed(async () => state({ owners: [KEY] }), CARRIED, KEY, true, never), false, "a carried account: not its own seed");
+  assert.equal(await readSafeDoorsSealed(async () => state({ owners: [other, KEY] }), OWN, KEY, true, never), false, "two owners, no ring");
+  // Not deployed yet: the key that made it is the only owner.
+  assert.equal(await readSafeDoorsSealed(async () => state({ deployed: false, owners: [] }), OWN, KEY, true, never), true);
+  assert.equal(await readSafeDoorsSealed(async () => state({ deployed: false, owners: [] }), CARRIED, KEY, true, never), false);
+  // Not deployed and not made by this key: no owner at all, whatever a ring says.
+  assert.equal(
+    await readSafeDoorsSealed(async () => state({ deployed: false, owners: [], ring: RING }), CARRIED, KEY, true, entriesOf(CARRIED, [KEY])),
+    false,
+  );
+  assert.equal(
+    await readSafeDoorsSealed(async () => state({ deployed: false, owners: [], ring: RING }), OWN, KEY, true, entriesOf(OWN, [KEY])),
+    true,
+  );
+  // A ring: every owner listed, this login among them - whatever this login is (the key check is its own verdict).
+  const ringed = (owners: string[]) => async () => state({ owners, ring: RING });
+  assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), OWN, KEY, true, entriesOf(OWN, [other, KEY])), true);
+  assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), CARRIED, KEY, false, entriesOf(CARRIED, [KEY, other])), true);
+  assert.equal(await readSafeDoorsSealed(ringed([other, KEY]), OWN, KEY, true, entriesOf(OWN, [KEY])), false, "an owner with no entry");
+  assert.equal(await readSafeDoorsSealed(ringed([other]), OWN, KEY, true, entriesOf(OWN, [other, KEY])), false, "this login is no owner");
+  assert.equal(await readSafeDoorsSealed(ringed([KEY]), OWN, KEY, true, entriesOf(CARRIED, [KEY])), false, "a ring naming another account");
+  // Case never decides.
+  const up = (a: string) => a.toUpperCase().replace("0X", "0x");
+  assert.equal(await readSafeDoorsSealed(ringed([up(other), KEY]), up(OWN), up(KEY), true, entriesOf(up(OWN), [other, up(KEY)])), true);
+  // Unread is "error", never an answer.
+  const down = async () => {
+    throw new Error("down");
+  };
+  assert.equal(await readSafeDoorsSealed(down, OWN, KEY, true, never), "error");
+  assert.equal(await readSafeDoorsSealed(ringed([KEY]), OWN, KEY, true, down), "error");
+});
+
 test("the owner signer dies with the unlock: after a relock it refuses before signing", async () => {
   let unlocked = true;
   const signer = safeUnlockSigner(new Uint8Array(32).fill(7), CARRIED, () => unlocked);
@@ -451,6 +613,112 @@ test("D9: the store's hex owner key reaches the signer as the same 32 bytes, and
   for (const bad of ["", "0x", `0x${"07".repeat(31)}`, `0x${"07".repeat(33)}`, `0x${"zz".repeat(32)}`, KEY]) {
     assert.throws(() => safeKeyBytes(bad), /not a private key/, bad);
   }
+});
+
+// ── 5b4b-2 names: the account's signature over a name statement ──
+
+const NAMES_K1 = new Uint8Array(32).fill(7);
+const NAMES_K2 = new Uint8Array(32).fill(9);
+const NAMES_S1 = safeUnlockSigner(NAMES_K1, CARRIED, () => true).address;
+const NAMES_S2 = safeUnlockSigner(NAMES_K2, CARRIED, () => true).address;
+const NAMES_NODE = `0x${"11".repeat(32)}`;
+const release = (over: Partial<HolderTypedData["domain"]> = {}): HolderTypedData => ({
+  domain: { name: "WoCo Names", version: "2", chainId: 8453, verifyingContract: SAFE_HOLDER_PINS.registry, ...over },
+  types: { Release: [{ name: "name", type: "string" }, { name: "node", type: "bytes32" }, { name: "recordVersion", type: "uint64" }, { name: "expiration", type: "uint256" }] },
+  message: { name: "alice.woco.eth", node: NAMES_NODE, recordVersion: 1n, expiration: 1 },
+});
+
+test("names: the live holder pins are the Base row of the sub-ENS map, and nothing else signs", () => {
+  assert.equal(SAFE_HOLDER_PINS.registry, SUB_ENS_DEPLOYMENTS[8453].registry);
+  assert.equal(SAFE_HOLDER_PINS.registrar, SUB_ENS_DEPLOYMENTS[8453].registrar);
+  assert.equal(SAFE_ACCOUNT_CHAIN_ID, 8453);
+  checkSafeHolderStatement(release());
+  // Arbitrum's registry, Arbitrum's chain: what a Kernel build signs, refused on a Safe, in words.
+  for (const bad of [release({ verifyingContract: SUB_ENS_DEPLOYMENTS[42161].registry }), release({ chainId: 42161 })]) {
+    const w = console.warn;
+    console.warn = () => {};
+    try {
+      assert.throws(() => checkSafeHolderStatement(bad), (e: unknown) => e instanceof ShownError && e.message === HOLDER_STATEMENT_REFUSED);
+    } finally {
+      console.warn = w;
+    }
+  }
+});
+
+test("names: a holder signature is refused before the account read when it is not a name statement, or the keys relocked", async () => {
+  const c = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1, NAMES_S2] });
+  let reads = 0;
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (a) => {
+    reads++;
+    return read(a);
+  };
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    // The statement's own words: the library would refuse it too, but as "this key isn't on the account".
+    await assert.rejects(
+      signSafeHolder(env, NAMES_K1, c.account, release({ chainId: 42161 }), () => true),
+      (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_STATEMENT_REFUSED,
+    );
+  } finally {
+    console.warn = w;
+  }
+  await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release(), () => false), HolderKeyLockedError);
+  assert.equal(reads, 0, "neither reached the chain");
+  assert.match(await signSafeHolder(env, NAMES_K2, c.account, release(), () => true), /^0x[0-9a-f]{130}$/);
+  assert.equal(reads, 1);
+});
+
+test("names: a relock while the account read waits drops the signature", async () => {
+  const c = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
+  let unlocked = true;
+  const env = c.env();
+  const read = env.readState;
+  env.readState = async (a) => {
+    unlocked = false;
+    return read(a);
+  };
+  await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release(), () => unlocked), HolderKeyLockedError);
+});
+
+test("names: undeployed, only the key that creates the account signs, ERC-6492-wrapped", async () => {
+  const fresh = new FakeSafeChain(NAMES_S1);
+  assert.equal(fresh.account, safeAccountAddress(NAMES_S1));
+  assert.ok((await signSafeHolder(fresh.env(), NAMES_K1, fresh.account, release(), () => true)).endsWith("6492".repeat(16)));
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    // In words, never the shared library's own text (Fable 12-07).
+    await assert.rejects(
+      signSafeHolder(fresh.env(), NAMES_K2, fresh.account, release(), () => true),
+      (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_KEY_NOT_ON_ACCOUNT,
+    );
+  } finally {
+    console.warn = w;
+  }
+});
+
+test("names: what the account refuses is final (declined, in words); a read that failed is not", async () => {
+  const declined = (message: RegExp) => (e: unknown) => e instanceof HolderSigningDeclinedError && e instanceof ShownError && message.test(e.message);
+  const two = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1, NAMES_S2], threshold: 2 });
+  await assert.rejects(signSafeHolder(two.env(), NAMES_K1, two.account, release(), () => true), declined(/more than one passkey/));
+  // A key the account no longer lists: the names sentence, for a passkey or a Web3Auth key alike (Fable delta).
+  const gone = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    await assert.rejects(
+      signSafeHolder(gone.env(), NAMES_K2, gone.account, release(), () => true),
+      (e: unknown) => e instanceof HolderSigningDeclinedError && e.message === HOLDER_KEY_NOT_ON_ACCOUNT,
+    );
+  } finally {
+    console.warn = w;
+  }
+  const down = new FakeSafeChain(NAMES_S1, { deployed: true, owners: [NAMES_S1] });
+  down.readQueue.push(new Error("rpc down"));
+  await assert.rejects(signSafeHolder(down.env(), NAMES_K1, down.account, release(), () => true), (e: unknown) => !(e instanceof HolderSigningDeclinedError));
 });
 
 test("25: the Safe store module never reaches the Kernel or the Kernel's recovery envelope", () => {

@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { inOrder } from "./order.ts";
 
 const src = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const STORE = src("../src/lib/auth/auth-store.svelte.ts");
@@ -29,7 +30,7 @@ test("the store never imports the collection: the main app registers it, so site
   assert.doesNotMatch(STORE, /^import [^;]*holding\/collect/m);
   const main = src("../src/main.ts");
   assert.match(main, /auth\.registerReceiptCollector\(\(\) => import\('\.\/lib\/holding\/collect-live\.js'\)\)/);
-  assert.ok(main.indexOf("auth.registerReceiptCollector(") < main.indexOf("mount(App"), "registered before the app boots");
+  inOrder(main, "auth.registerReceiptCollector(", "mount(App", "registered before the app boots");
   for (const entry of ["../src/multi-site-main.ts", "../src/site-main.ts"]) {
     assert.doesNotMatch(src(entry), /registerReceiptCollector|collect-live/, entry);
   }
@@ -45,15 +46,18 @@ test("a run is asked for when the keys are confirmed and when a session appears 
   assert.match(eager, /await _getContentFeedSigner\(\{ silent: true \}\);/);
   assert.doesNotMatch(eager, /_collectReceiptsSoon\(\)/);
   const session = fn(STORE, "async function ensureSession(");
-  assert.ok(session.indexOf("_sessionAddress = sessionAddress;") < session.indexOf("_collectReceiptsSoon();"));
+  inOrder(session, "_sessionAddress = sessionAddress;", "_collectReceiptsSoon();");
   assert.match(STORE, /registerReceiptCollector,/);
 });
 
 test("a run asks for nothing: flag, kind, a session already here, keys confirmed silently, no upgrade half done, one at a time", () => {
   const run = fn(LIVE, "export async function collectInBackground(");
   assert.match(run, /if \(!FEATURES\.holdingReceiptsAllowed\) return null;/);
-  // Passkey accounts only: an email/Google account's keys come from a signature, so nothing is saved under them.
-  assert.match(run, /if \(!parent \|\| kind !== "passkey" \|\| !auth\.hasSession\) return null;/);
+  // Only an account every way into which holds its keys (5b4b-3): an email door's keys come from a signature, so
+  // nothing is saved while one is on. Asked of the account, never of the sign-in kind (owner rule (a)).
+  assert.match(run, /if \(!parent \|\| !auth\.hasSession \|\| !\(await auth\.confirmDoors\(\)\)\) return null;/);
+  inOrder(run, "auth.confirmDoors()", "getAccountSecrets(", "before any secret is asked for");
+  assert.doesNotMatch(run, /kind !== "passkey"|kind === "passkey"/);
   assert.match(run, /if \(receiptSavesPaused\(parent, kind\)\) return null;/);
   assert.match(run, /const lock = `woco:holding:collect:\$\{parent\}`;/);
   // One at a time: an ordinary run is dropped while one is going; a forced one (a purchase
@@ -152,9 +156,11 @@ test("saves pause only for an email account with a PREPARED upgrade marker on th
 
 test("the per-ticket mark: read without a prompt, only with the account's keys here, every generation, never written", () => {
   const read = fn(MARKS, "export async function readReceiptMarks(");
-  // Only a passkey account's receipts are in it: any other kind reads nothing and derives no key.
-  const kindGate = read.indexOf('if (auth.kind !== "passkey") return null;');
-  assert.ok(kindGate >= 0 && kindGate < read.indexOf("auth.getAccountSecrets("), "before any secret is asked for");
+  // Receipts are only in an account every way into which holds its keys (5b4b-3): any other reads nothing and
+  // derives no key.
+  const doorsGate = read.indexOf("if (!(await auth.confirmDoors())) return null;");
+  assert.ok(doorsGate >= 0 && doorsGate < read.indexOf("auth.getAccountSecrets("), "before any secret is asked for");
+  assert.doesNotMatch(read, /auth\.kind/);
   assert.match(read, /auth\.getAccountSecrets\(\)\.catch\(\(\) => null\)/, "no toSeal: opening needs no confirm, and asks for nothing");
   assert.doesNotMatch(read, /ensure|toSeal|loginRequest|write/i);
   assert.match(read, /held\.all\.map\(\(s\) => holdingGenKeysOf\(s\)\)/);
@@ -167,7 +173,7 @@ test("the per-ticket mark: read without a prompt, only with the account's keys h
   assert.match(PASSPORT, /receiptSaved=\{receiptSaved\(ticket\)\}/);
   // Another account (or none) on the same mounted tab never shows the last one's marks.
   assert.match(effect, /if \(parent !== marksFor\) \{\s*marksFor = parent;\s*savedReceipts = new Set\(\);\s*\}/);
-  assert.ok(effect.indexOf("savedReceipts = new Set();") < effect.indexOf("if (!FEATURES.holdingReceiptsAllowed"), "before any early return");
+  inOrder(effect, "savedReceipts = new Set();", "if (!FEATURES.holdingReceiptsAllowed", "before any early return");
 });
 
 test("the upgrade reads the old seed's uncollected sales whole, over the email session, dark while the flag is off", () => {

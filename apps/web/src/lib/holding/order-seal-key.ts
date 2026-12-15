@@ -76,6 +76,8 @@ export interface OrderSealKeyDeps<U extends { seedAddress: string; parent: strin
   readRecord(seedAddress: string, parent: string): Promise<PublicOrderKeyRecord | null>;
   /** A FRESH read of the account's ring anchor, never a cached one. */
   readAnchor(parent: string): Promise<string | null | "error">;
+  /** Every way into the account holds its keys (`auth.confirmDoors`, 5b4b-3): false when unread. */
+  doorsSealed(): Promise<boolean>;
 }
 
 /**
@@ -83,18 +85,21 @@ export interface OrderSealKeyDeps<U extends { seedAddress: string; parent: strin
  * null and the sale goes on with the emailed receipt: from the unlock when its generation is
  * confirmed and it is still the same unlock after that wait, else the record; either way
  * only through `acceptOrderSealKey` with a fresh anchor. Never another account's: the
- * account is re-checked after every wait. Any other kind: null, nothing read.
+ * account is re-checked after every wait. An account with any way in that does not hold its
+ * keys (an email sign-in still on, 5b4b-3): null, nothing else read - asked of the account,
+ * never of how this person signed in.
  */
 export async function orderSealKeyFor<U extends { seedAddress: string; parent: string }>(d: OrderSealKeyDeps<U>): Promise<Uint8Array | null> {
   const start = d.account();
   const kind = start.kind;
   const parent = start.parent?.toLowerCase();
   const seedAddr = start.seedAddress?.toLowerCase();
-  if (!parent || !seedAddr || kind !== "passkey") return null;
+  if (!parent || !seedAddr) return null;
   const same = (): boolean => {
     const a = d.account();
     return a.kind === kind && a.parent?.toLowerCase() === parent && a.seedAddress?.toLowerCase() === seedAddr;
   };
+  if (!(await d.doorsSealed()) || !same()) return null;
 
   const u = d.unlocked();
   let record: PublicOrderKeyRecord | null;
