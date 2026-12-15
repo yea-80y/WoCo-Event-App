@@ -72,7 +72,9 @@ export const UPGRADE_UNFINISHED_MESSAGE =
  * a passkey removed, the email sign-in turned off. What happened is the same, and neither the chain nor the server can
  * tell them apart either.
  */
-export const KEY_OFF_ACCOUNT_MESSAGE = "This sign-in no longer opens this account. Sign in with one of its passkeys.";
+// Not "one of its passkeys": after an email sign-in removed the last other passkey, the door left is the email sign-in
+// (Fable PR 3a sign-off N1).
+export const KEY_OFF_ACCOUNT_MESSAGE = "This sign-in no longer opens this account. Use one of the account's other sign-ins.";
 
 /** Distinguished by `name`, not instanceof, so checks survive chunk boundaries. */
 export class OrphanedCredentialError extends Error {

@@ -9,6 +9,7 @@
     EMAIL_CONFIRM_HINT,
     EMAIL_DOOR_LINE,
     EMAIL_OFF_CONFIRM_LINE,
+    EMAIL_OFF_KEEPS_LINE,
     EMAIL_REMOVAL_LINE,
     type PasskeyRow,
   } from "../../auth/your-passkeys-data.js";
@@ -425,6 +426,7 @@
                   <!-- "Turn off email sign-in" (5b4b-3 PR 3 Q4): a removal that moves the keys, in its own words (rule 4.4). -->
                   <p class="confirm-title">Turn off email sign-in?</p>
                   <p>{EMAIL_OFF_CONFIRM_LINE} {estimate ?? "This can take a minute or two - keep this page open."}</p>
+                  <p class="hint">{EMAIL_OFF_KEEPS_LINE}</p>
                   <p class="hint">{PASSKEY_ONLY_RECOVERY_NOTE}</p>
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
                   {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}

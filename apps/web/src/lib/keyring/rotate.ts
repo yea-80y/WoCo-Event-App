@@ -891,7 +891,9 @@ async function rotate(
           parent,
           going: goingNow,
           ...(owedNow.length > 0 ? { owed: owedNow } : {}),
-          ...(opts.emailSignIn && goingNow.length > 0 ? { emailSignIn: true as const } : {}),
+          // Kept when the same removal is planned again (the ring moved since): a resume carries no flag of its own
+          // (Fable PR 3a sign-off S3).
+          ...((opts.emailSignIn || (samePending && pending!.emailSignIn)) && goingNow.length > 0 ? { emailSignIn: true as const } : {}),
           gen,
           secret: s.newSecret(),
           prevRing: anchor,

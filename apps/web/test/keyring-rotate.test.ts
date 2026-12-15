@@ -1986,6 +1986,20 @@ test("T4.5 the record says what the row was, through a reload's resume; an ordin
   const resumed = await rotateOnRemoval(again.steps, [], { resume: true });
   await resumed.finishing;
   assert.equal(resumed.emailSignIn, true);
+  // Planned again on that resume - the ring was written again meanwhile (a passkey given keys) and this device took it:
+  // the words are kept with the new plan (Fable PR 3a sign-off S3).
+  const RING0B = "a9".repeat(32);
+  const moved = harness({
+    readCoOwners: async () => [A.address, B.address, R.address, E.address],
+    chain: { ringRef: RING0B, gen: 0, secrets: [] },
+  });
+  moved.setAnchor(RING0B);
+  moved.setPending({ v: 1, parent: PARENT, going: [E.address], emailSignIn: true, gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  const replanned = await rotateOnRemoval(moved.steps, [], { resume: true });
+  await replanned.finishing;
+  assert.ok(!moved.calls.includes(`adopt:gen1:${S_FLIP}`), "planned again: a new secret");
+  assert.ok(moved.calls.some((c) => c.startsWith(`flip:${E.address}:${RING0B}->`)), JSON.stringify(moved.calls));
+  assert.equal(replanned.emailSignIn, true);
   // A lock-out step left over (no finish starts): the result still says what went - "isn't fully off yet".
   const stuck = harness({
     readCoOwners: async () => [A.address, B.address, R.address, E.address],

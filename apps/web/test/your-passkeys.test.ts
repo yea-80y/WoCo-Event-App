@@ -347,6 +347,8 @@ test("T4.4b its confirm says what goes, that passkeys alone sign in after, and t
   const confirm = screen.slice(screen.indexOf("{:else if isEmailDoor(r)}"), screen.indexOf("{:else}", screen.indexOf("{:else if isEmailDoor(r)}")));
   assert.ok(confirm.includes("Turn off email sign-in?"));
   assert.ok(confirm.includes("{EMAIL_OFF_CONFIRM_LINE}"));
+  // The passkey confirm's "already downloaded stays on it", said for the email sign-in (Fable PR 3a sign-off N7).
+  assert.ok(confirm.includes('<p class="hint">{EMAIL_OFF_KEEPS_LINE}</p>'));
   assert.ok(confirm.includes("{PASSKEY_ONLY_RECOVERY_NOTE}"));
   assert.match(confirm, /onclick=\{\(\) => remove\(r\)\}/);
   // Fable 12-07: what stops from now on, never what a removed sign-in loses.

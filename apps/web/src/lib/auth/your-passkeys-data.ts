@@ -62,6 +62,12 @@ export const EMAIL_REMOVAL_LINE =
  */
 export const EMAIL_OFF_CONFIRM_LINE =
   "Your email code will no longer sign you in or change your account - only your passkeys will. WoCo gives your account new keys and moves your events, websites and profile over to them.";
+/**
+ * The same line the passkey confirm has ("Anything that passkey already downloaded stays on it"), for the email sign-in
+ * (Fable PR 3a sign-off N7). "Could already open", not "opened": the email code derives the first keys for good, so
+ * what they sealed stays open to it whether or not it was ever read.
+ */
+export const EMAIL_OFF_KEEPS_LINE = "Anything your email sign-in could already open stays open to it.";
 
 export function providerName(id: PasskeyProviderId | null | undefined): string | null {
   if (!id || id === "other" || id === "unknown") return null;
