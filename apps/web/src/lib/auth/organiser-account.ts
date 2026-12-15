@@ -75,7 +75,7 @@ export const OWED_BOX_BODY =
 export const OWED_FINISH_ELSEWHERE = "Sign in with one of your other passkeys to finish.";
 export const OWED_FINISH_ADD_FIRST = "Add a passkey, then finish removing from it.";
 /** No key left on the account holds its keys (after Guard G's last-opener warning): nothing can run the move. */
-export const OWED_FINISH_NONE = "None of the passkeys left on your account holds its keys, so this can't be finished.";
+export const OWED_FINISH_NONE = "No sign-in left on your account holds its keys, so this can't be finished.";
 /** The done box once the owed move ran. */
 export const OWED_FINISHED_LINE = "Your account has new keys - nothing new is sealed to the passkey you removed, and it can't change your account.";
 

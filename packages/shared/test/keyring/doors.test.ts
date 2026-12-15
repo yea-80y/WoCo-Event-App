@@ -116,6 +116,10 @@ test("removalLeaves (Guard G): a sign-in cannot remove itself as the last key th
   assert.equal(removalLeaves(read([E, P1], [P1, P2], 1, E), [P1], P1), "refused");
   // Removing someone else while an opener stays.
   assert.equal(removalLeaves(read([P1, P2, P3], [P1, P2, P3], 1, P1), [P3], P1), "ok");
+  // A key that opens nothing loses nothing by going, even when no listed key opens the data (Fable PR 3a sign-off S4):
+  // the email sign-in past generation 0 beside a passkey that never took the keys.
+  assert.equal(removalLeaves(read([E, P1], [], 1, E), [P1], P1), "ok");
+  assert.equal(removalLeaves(read([E, P1], [P2], 1, E), [P1], E), "ok");
 });
 
 test("removalLeaves compares in any case", () => {

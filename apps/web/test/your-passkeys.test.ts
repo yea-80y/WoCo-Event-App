@@ -298,3 +298,14 @@ test("TG.4 Guard G (5b4b-3 PR 3): every removal entry checks what it leaves from
   // Read for the confirm that is open: a late answer for another row never lands.
   assert.match(screen, /void auth\.removalVerdict\(\[key\]\)\.then\(\(v\) => \{ if \(confirming === key\) verdict = v; \}\);/);
 });
+
+test("the owed box: never beside an unfinished removal's box (its button finishes that one first), the button only for a sign-in that can (Fable PR 3a sign-off N2)", () => {
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  assert.match(
+    screen,
+    /\{#if auth\.doorsOwed\.length > 0 && !auth\.removalProgress && !auth\.pendingRemoval\}\s*<div class="panel" role="alert">\s*<p class="panel-title">\{OWED_BOX_TITLE\}<\/p>\s*<p>\{OWED_BOX_BODY\}<\/p>\s*\{#if auth\.owedFinish === "here"\}/,
+  );
+  // On every other screen the status box is one chain: the unfinished removal's box comes first.
+  const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
+  assert.ok(status.indexOf("{:else if auth.pendingRemoval}") < status.indexOf('{:else if auth.doorsOwed.length > 0 && auth.owedFinish === "here"'));
+});

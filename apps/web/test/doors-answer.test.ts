@@ -55,6 +55,8 @@ test("5b4b-3 PR 3: who can finish a removal owed - here, another passkey, add on
   assert.equal(owedFinish(read([me], [gone], 1, me), me, false), "none");
   // Not the creator: the seed-only add is not this sign-in's.
   assert.equal(owedFinish(read([me, p2], [gone], 0, p2), me, false), "none");
+  // A sign-in that holds an entry but is itself off the list is never offered the move (Fable PR 3a sign-off N3).
+  assert.equal(owedFinish(read([p2], [me, p2], 1), me, true), "passkey");
   // Case never decides.
   const up = (a: string) => a.toUpperCase().replace("0X", "0x");
   assert.equal(owedFinish(read([up(me), p2], [me, up(p2)], 1), up(me), true), "here");

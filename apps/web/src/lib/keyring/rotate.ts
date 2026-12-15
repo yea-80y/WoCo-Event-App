@@ -753,6 +753,9 @@ async function rotate(
   const parent = s.parent.toLowerCase();
   const self = s.self.toLowerCase();
   const requested = [...new Set(going.map((g) => g.toLowerCase()))].sort();
+  // Naming nobody is "Finish removing" or a resume, said so - never a stored owed move run by an empty call
+  // (Fable PR 3a sign-off N4).
+  if (requested.length === 0 && !opts.resume && !opts.owed) throw new RotationRefusedError("Pick a passkey to remove.");
   let pending = await s.loadPending();
   if (pending && pending.parent !== parent) pending = null;
 
@@ -1083,6 +1086,14 @@ async function rotate(
       };
     }
 
+    // Rule 1.5 before anything says "removed" (Fable PR 3a sign-off S2), so the first result never says it and the
+    // end then un-says it: a resumed press's start read (this run, floored at the flip) or one read like the end's.
+    // The end's read stays the final word.
+    let owedNow: string[] = [];
+    if (s.listedAfterFlip) {
+      const listed = Array.isArray(start) ? start : await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
+      if (listed !== "error") owedNow = await owedAgainst(new Set(listed.map((a) => a.toLowerCase())));
+    }
     // What is left as the finish starts, so a tab closed during it resumes only that.
     await book.update((q) => ({ ...withKept(q), after: leftNow }));
     const finishing = finishLanes(s, keys, ctx, book, finish)
@@ -1095,8 +1106,8 @@ async function rotate(
     handedOff = true;
     // Handled here too: it may settle before the caller takes it.
     finishing.catch(() => {});
-    // What is owed again is known at the finish's end (its end read): `FinishResult.owedAfter`.
-    return { unfinished: [], keyless, relisted: kept, again: [], owedAfter: [], removed: kept.length === 0, events, finishing, ran: true };
+    // Owed again as of now; the finish's end read says it again (`FinishResult.owedAfter`), the final word.
+    return { unfinished: [], keyless, relisted: kept, again: [], owedAfter: owedNow, removed: kept.length === 0 && owedNow.length === 0, events, finishing, ran: true };
   } finally {
     if (!handedOff) unbind();
   }

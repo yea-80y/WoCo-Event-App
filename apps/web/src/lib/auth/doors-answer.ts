@@ -34,7 +34,8 @@ export function owedFinish(
 ): OwedFinish {
   const entries = new Set((read.ringEntries ?? []).map((a) => a.toLowerCase()));
   const me = self.toLowerCase();
-  if (holdsBoxSeed && entries.has(me)) return "here";
+  // A sign-in off the list is refused by the move itself: never offered it (Fable PR 3a sign-off N3).
+  if (holdsBoxSeed && entries.has(me) && read.owners.some((o) => o.toLowerCase() === me)) return "here";
   if (read.owners.some((o) => o.toLowerCase() !== me && entries.has(o.toLowerCase()))) return "passkey";
   return read.ringGen === 0 && read.creator?.toLowerCase() === me ? "add" : "none";
 }

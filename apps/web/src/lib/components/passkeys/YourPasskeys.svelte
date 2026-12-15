@@ -304,9 +304,10 @@
     <!--
       A passkey taken off whose keys did not move yet (5b4b-3 PR 3 rule 3.3 i; owner decision O1): it can still open the
       account's data, so organiser actions wait until a passkey with the keys finishes. Who can press it is said by what
-      the account holds, never by how this person signed in.
+      the account holds, never by how this person signed in. Not beside an unfinished removal's box: its button
+      finishes that stored removal first, and that box names it (Fable PR 3a sign-off N2).
     -->
-    {#if auth.doorsOwed.length > 0 && !auth.removalProgress}
+    {#if auth.doorsOwed.length > 0 && !auth.removalProgress && !auth.pendingRemoval}
       <div class="panel" role="alert">
         <p class="panel-title">{OWED_BOX_TITLE}</p>
         <p>{OWED_BOX_BODY}</p>

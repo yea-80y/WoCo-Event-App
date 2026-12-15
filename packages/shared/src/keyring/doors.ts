@@ -106,6 +106,8 @@ export function removalLeaves(read: RemovalRead, going: readonly string[], self:
   const creator = read.creator ? lower(read.creator) : null;
   const goingSet = new Set(going.map(lower));
   const opens = (o: string) => entries.has(o) || (read.ringGen === 0 && o === creator);
+  // A removal that takes no opener loses nothing, even where none is listed (Fable PR 3a sign-off S4).
+  if (!owners.some((o) => opens(o) && goingSet.has(o))) return "ok";
   const openersLeft = owners.filter((o) => opens(o) && !goingSet.has(o));
   if (openersLeft.length > 0) return "ok";
   return goingSet.has(lower(self)) ? "refused" : "last-opener";

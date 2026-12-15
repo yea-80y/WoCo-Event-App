@@ -928,9 +928,9 @@ test("5b4b-2: held with a removed passkey on the account again - the removal fin
   assert.ok(h.calls.includes(`adopt:gen1:${S1}`), JSON.stringify(h.calls));
   assert.ok(recordsRan, "records ran");
   for (const step of AFTER_STEPS.filter((st) => st !== "records")) assert.ok(h.calls.some((c) => c.startsWith(`after:${step}`)), `${step} ran`);
-  // Read at or above the flip's block at the end - no start read on a press that flipped; the lock-out's verdict is the
-  // records step's own read.
-  assert.deepEqual(asked, [4_321]);
+  // Read at or above the flip's block before the finish (rule 1.5, Fable PR 3a sign-off S2) and at the end - no start
+  // read on a press that flipped; the lock-out's verdict is the records step's own read.
+  assert.deepEqual(asked, [4_321, 4_321]);
   // On the account again: never "Passkey removed", whatever the steps said (its record was kept).
   assert.equal(res.lockout.removed, false);
   assert.deepEqual(res.lockout.relisted.map((a) => a.toLowerCase()), [R.address.toLowerCase()]);
@@ -1017,7 +1017,8 @@ test("Q4: never on the automatic resume at open; an unread start read = none", a
   const auto = resumedPress([on]);
   const r1 = await rotateToEnd(auto.h.steps, [], { resume: true });
   assert.deepEqual(r1.again, []);
-  assert.deepEqual(auto.asked, [FLIPPED_AT], "the end's read only - no start read");
+  // No start read: rule 1.5's read after the lock-out, before the finish (Fable PR 3a sign-off S2), and the end's.
+  assert.deepEqual(auto.asked, [FLIPPED_AT, FLIPPED_AT], "no start read");
   const unread = resumedPress(["error", on, on]);
   assert.deepEqual((await rotateToEnd(unread.h.steps, [R.address])).again, []);
 });
@@ -1824,6 +1825,12 @@ test("T1.2 Finish removing: refused before anything is stored - nothing owed, or
   assert.deepEqual(keyless.calls, []);
   // An ordinary removal still names who goes.
   await assert.rejects(rotateOnRemoval(harness().steps, []), /Pick a passkey to remove/);
+  // Even with an owed move stored: an empty call is neither a resume nor "Finish removing" (Fable PR 3a sign-off N4).
+  const stored = harness({ readCoOwners: async () => [A.address, B.address] });
+  stored.setPending({ v: 1, parent: PARENT, going: [], owed: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  await assert.rejects(rotateOnRemoval(stored.steps, []), /Pick a passkey to remove/);
+  assert.deepEqual(stored.calls, [], "nothing read, stored or sent");
+  assert.deepEqual(stored.pending?.owed, [R.address], "the stored move kept");
 });
 
 test("T1.3 Finish removing never clears another removal's pending, and a resume of its own with nothing left clears only it", async () => {
@@ -1898,10 +1905,19 @@ test("T1.6 rule 1.5: a passkey taken off while this ran, still in the ring that 
   let reads = 0;
   h.steps.listedAfterFlip = async () => (reads++, [A.address]);
   const res = await rotateOnRemoval(h.steps, [R.address]);
-  assert.deepEqual(res.owedAfter, [], "not known until the end's read");
+  // Known before the finish starts, so "removed" is never said and then un-said (Fable PR 3a sign-off S2).
+  assert.deepEqual(res.owedAfter, [B.address]);
+  assert.equal(res.removed, false);
   const fin = await res.finishing!;
-  assert.deepEqual(fin.owedAfter, [B.address]);
-  assert.equal(reads, 1, "the end's one read - no read of its own");
+  assert.deepEqual(fin.owedAfter, [B.address], "the end's read is still the final word");
+  assert.equal(reads, 2, "one read before the finish, one at its end");
+  // Nothing owed: removed from the first result on, still one read each side.
+  const clean = harness({ fetchRing: async (ref) => (ref === "b1".repeat(32) ? ringNaming(A, B) : ring0()) });
+  clean.steps.listedAfterFlip = async () => [A.address, B.address];
+  const ok = await rotateOnRemoval(clean.steps, [R.address]);
+  assert.deepEqual(ok.owedAfter, []);
+  assert.equal(ok.removed, true);
+  assert.deepEqual((await ok.finishing!).owedAfter ?? [], []);
   // With no finish to run: on the result itself.
   const flipped = (listed: string[] | "error", ring: () => Promise<KeyRing>) => {
     const k = harness({ fetchRing: async (ref) => (ref === FLIP_NEXT ? ring() : ring0()) });
