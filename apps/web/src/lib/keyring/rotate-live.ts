@@ -286,20 +286,27 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
   const copiedSites = new Map<string, Site>();
 
   const safe = h.safe;
-  // Rule 14 under Safe: the device records go only once the server has read the removal. One answer per run:
-  // the records step reuses the server step's, a failure included (both are retried at the next open). Asked only
-  // about the passkeys still off at or above the flip's block: one added back since is on every later read, so the
-  // server would never be seen without it (Fable 5b4b-2 consult Q4).
-  let serverSaw: Promise<void> | null = null;
+  // Rule 14 under Safe: the device records go only once the server has read the removal. One answer per block and
+  // set of keys: the records step reuses the server step's, a failure included (both are retried at the next open),
+  // and a question about other keys - the lock-out's, which adds the owed ones to the flip's early question - is
+  // asked again (Fable PR 3a sign-off S1). Asked only about the passkeys still off at or above the flip's block: one
+  // added back since is on every later read, so the server would never be seen without it (Fable 5b4b-2 consult Q4).
+  const serverSaw = new Map<string, Promise<void>>();
   function safeServerSaw(minBlock: number, going: readonly string[]): Promise<void> {
     if (!safe) return Promise.resolve();
-    return (serverSaw ??= (async () => {
-      const listed = await safe.listedAt(minBlock);
-      if (listed === "error") throw new Error("the account's passkeys could not be read");
-      const off = going.filter((g) => !listed.includes(g.toLowerCase()));
-      if (off.length === 0) return;
-      if (!(await safe.serverSaw(minBlock, off))) throw new Error("the server has not seen the removal yet");
-    })());
+    const asked = `${minBlock}:${[...new Set(going.map((g) => g.toLowerCase()))].sort().join(",")}`;
+    let saw = serverSaw.get(asked);
+    if (!saw) {
+      saw = (async () => {
+        const listed = await safe.listedAt(minBlock);
+        if (listed === "error") throw new Error("the account's passkeys could not be read");
+        const off = going.filter((g) => !listed.includes(g.toLowerCase()));
+        if (off.length === 0) return;
+        if (!(await safe.serverSaw(minBlock, off))) throw new Error("the server has not seen the removal yet");
+      })();
+      serverSaw.set(asked, saw);
+    }
+    return saw;
   }
 
   const readCoOwners: RotationSteps["readCoOwners"] = safe
@@ -497,8 +504,10 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
     flip: async (going, ring, move) => {
       const r = await h.flip(going, ring, move);
       // Only a read, so it starts at the receipt (Fable 5b4b-1 Q7): the records still wait for it and for the safe
-      // head, and the removed passkey's sessions do not outlast the wait. The after steps reuse this one answer.
-      if (safe && r.block) void safeServerSaw(r.block, going).catch(() => {});
+      // head, and the removed passkey's sessions do not outlast the wait. The after steps reuse this answer when they
+      // ask about the same keys; with keys owed they ask about those too, and that is a question of its own.
+      // Not for "Finish removing" (nothing taken off here): its lock-out asks about the owed keys (PR 3 rule 1.6).
+      if (safe && r.block && going.length > 0) void safeServerSaw(r.block, going).catch(() => {});
       return r;
     },
     confirmFlip: h.confirmFlip ? (f) => h.confirmFlip!(f) : undefined,

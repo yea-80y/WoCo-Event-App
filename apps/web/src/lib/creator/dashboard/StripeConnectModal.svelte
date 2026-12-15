@@ -234,7 +234,7 @@
         {#if !organiser}
           <div class="modal-state">
             <p class="state-title">{auth.kind === "passkey" ? "Your account isn't ready to host yet" : "Hosting uses a passkey account"}</p>
-            <p class="state-desc">{organiserRefusal(auth.kind === "passkey")}</p>
+            <p class="state-desc">{organiserRefusal(auth.kind === "passkey", auth.doorsOwed.length > 0)}</p>
             <button class="modal-cta" onclick={startHosting}>Start hosting</button>
           </div>
 

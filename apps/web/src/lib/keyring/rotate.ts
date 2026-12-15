@@ -48,6 +48,12 @@ export interface PendingRotation {
   parent: string;
   /** The passkeys being removed. */
   going: string[];
+  /**
+   * Passkeys a plain removal already took off the list whose ring entries this move drops (5b4b-3 PR 3): the lock-out
+   * runs over them as over `going`. "Finish removing" (Safe, Q1) is the move with `going` empty - it exists for them.
+   * Set at each planning from the chain; it never decides whether a move is due (rule 1.2).
+   */
+  owed?: string[];
   /** The generation S' is. */
   gen: number;
   /** S', 0x-hex. Stored locked like the account's other secrets. */
@@ -349,6 +355,12 @@ export interface RotationResult {
   /** Under Safe: keys this press removes in a second rotation ({@link againAfterResume}); [] for none, or not yet. */
   again: string[];
   /**
+   * Under Safe: keys the new ring holds that were off the account at or after the flip (rule 1.5) - another passkey
+   * was removed while this ran, and its removal is owed now. Not "removed" while any is. Read at the end's read: [] here
+   * while the finish runs on, and then in {@link FinishResult.owedAfter}.
+   */
+  owedAfter: string[];
+  /**
    * The removed passkey is locked out: the server told, its record removed, no event left on the old organiser key,
    * and none of the removed passkeys on the account as the records step read it. Only then may the person be told
    * "Passkey removed".
@@ -367,11 +379,19 @@ export interface FinishResult {
   unfinished: AfterStep[];
   relisted: string[];
   again: string[];
+  /** Ring entries for keys off the list at the end (rule 1.5, {@link RotationResult.owedAfter}); absent = none. */
+  owedAfter?: string[];
   /** The account changed here before it ended: nothing more was sent or saved, and nothing is decided. */
   stopped: boolean;
 }
 
-const NOTHING: RotationResult = { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null, ran: false };
+const NOTHING: RotationResult = { unfinished: [], keyless: [], relisted: [], again: [], owedAfter: [], removed: false, events: 0, finishing: null, ran: false };
+
+/** "Finish removing" pressed with nothing owed: the chain shows no entry for a key off the account. */
+export const NOTHING_OWED_MESSAGE = "There's nothing left to finish - your account's keys are up to date.";
+
+/** "Finish removing" from a sign-in the ring holds no entry for (rule 1.3): it cannot seal the new keys onwards. */
+export const OWED_RUNNER_MESSAGE = "This passkey doesn't hold your account's keys yet - finish removing from another of your passkeys.";
 
 /**
  * `fn` over `items`, at most `cap` at once, started in order. Never returns or throws while a call is running (a
@@ -706,14 +726,36 @@ function chainAfter(held: AccountChain | null, gen: number, ring: string, secret
  * account has since moved past (another device rotated again) is dropped, never resumed:
  * adopting its secret would roll this device back to keys a later-removed passkey holds.
  */
-export async function rotateOnRemoval(
+export function rotateOnRemoval(
   s: RotationSteps,
   going: readonly string[],
   opts: { resume?: boolean } = {},
 ): Promise<RotationResult> {
+  return rotate(s, going, { resume: opts.resume });
+}
+
+/**
+ * "Finish removing" (Safe, 5b4b-3 PR 3 Q1): a passkey a plain removal took off the list still holds the account's
+ * secret through its ring entry, so the account moves to new keys sealed to the passkeys that stay - the same
+ * machinery as a removal, with nothing taken off the list (`O{1,2} R`). What is owed is read from the chain at
+ * planning (ring entries the list no longer has), never from this device. Refused when nothing is owed, and from a
+ * sign-in the ring holds no entry for. The automatic resume at open continues it through {@link rotateOnRemoval}.
+ */
+export function finishOwedRemoval(s: RotationSteps): Promise<RotationResult> {
+  return rotate(s, [], { owed: true });
+}
+
+async function rotate(
+  s: RotationSteps,
+  going: readonly string[],
+  opts: { resume?: boolean; owed?: boolean },
+): Promise<RotationResult> {
   const parent = s.parent.toLowerCase();
   const self = s.self.toLowerCase();
   const requested = [...new Set(going.map((g) => g.toLowerCase()))].sort();
+  // Naming nobody is "Finish removing" or a resume, said so - never a stored owed move run by an empty call
+  // (Fable PR 3a sign-off N4).
+  if (requested.length === 0 && !opts.resume && !opts.owed) throw new RotationRefusedError("Pick a passkey to remove.");
   let pending = await s.loadPending();
   if (pending && pending.parent !== parent) pending = null;
 
@@ -778,9 +820,11 @@ export async function rotateOnRemoval(
 
     if (!pending || pending.phase === "copying") {
       // Copying never resumes into a different removal than the one asked for.
+      // "Finish removing" is the one move that names nobody (rule 1.1), so the names alone tell the two apart.
       const samePending = pending && (opts.resume || requested.join() === [...pending.going].sort().join());
       const goingNow = samePending ? pending!.going.map((g) => g.toLowerCase()) : requested;
-      if (goingNow.length === 0) throw new RotationRefusedError("Pick a passkey to remove.");
+      const owedMove = samePending ? pending!.going.length === 0 : !!opts.owed;
+      if (goingNow.length === 0 && !owedMove) throw new RotationRefusedError("Pick a passkey to remove.");
       if (goingNow.includes(self)) throw new RotationRefusedError("Remove this passkey from another of your passkeys.");
       const held = s.chain?.ringRef ?? null;
       if (anchor !== held) throw new RotationRefusedError("Your account's keys changed on another device. Open this page again, then remove the passkey.");
@@ -801,6 +845,26 @@ export async function rotateOnRemoval(
         await heldKeysAreTheRings(s, parent, ring);
       }
 
+      // What is owed, from THIS read of the ring and the list (rule 1.2): entries for keys the account no longer lists.
+      // Every move's new ring leaves them out (members are listed keys), so every move locks them out too (rule 1.6) -
+      // an ordinary removal as well as "Finish removing", which exists for them. Its runner must have an entry: it
+      // seals the new keys onwards (rule 1.3).
+      const { keyRingMembers } = await import("@woco/shared/keyring/ring");
+      const entries = ring ? keyRingMembers(ring).map((m) => m.statement.coOwner.toLowerCase()) : [];
+      const listedNow = new Set(list.map((a) => a.toLowerCase()));
+      const owedNow = entries.filter((k) => !listedNow.has(k));
+      if (owedMove) {
+        if (owedNow.length === 0) {
+          // Finished elsewhere, or the key added back: nothing to do, and no pending move to keep (never another
+          // removal's: only this same move is cleared).
+          if (samePending) await s.clearPending();
+          pending = null;
+          if (opts.resume) return { ...NOTHING };
+          throw new RotationRefusedError(NOTHING_OWED_MESSAGE);
+        }
+        if (!entries.includes(self)) throw new RotationRefusedError(OWED_RUNNER_MESSAGE);
+      }
+
       const gen = (s.chain?.gen ?? 0) + 1;
       // The SAME S' only for the same removal against the same ring: a ring sealed with an
       // earlier attempt's secret may already be stored, and its flip may even land.
@@ -811,11 +875,32 @@ export async function rotateOnRemoval(
         // the quiet resume would read "no" for it and release the hold with this device behind (Fable 12-08 sign-off
         // F1). The quiet resume settles it within minutes.
         if (carriedIn) throw new RotationRefusedError(STILL_CONFIRMING_MESSAGE);
-        // Under Safe each going passkey's record now, so its revoke can never hit one written since (Q4).
-        const grantNonces = s.grantNoncesOf ? await s.grantNoncesOf(goingNow) : undefined;
+        // Under Safe each going passkey's record now, so its revoke can never hit one written since (Q4). An owed move's
+        // lock-out runs over the owed keys (rule 1.6): their records are read the same way.
+        const grantNonces = s.grantNoncesOf ? await s.grantNoncesOf([...goingNow, ...owedNow]) : undefined;
         if (grantNonces === "error") throw new RotationRefusedError("Couldn't read your passkeys - nothing was changed. Try again.");
-        pending = { v: 1, parent, going: goingNow, gen, secret: s.newSecret(), prevRing: anchor, phase: "copying", ...(grantNonces ? { grantNonces } : {}) };
+        pending = {
+          v: 1,
+          parent,
+          going: goingNow,
+          ...(owedNow.length > 0 ? { owed: owedNow } : {}),
+          gen,
+          secret: s.newSecret(),
+          prevRing: anchor,
+          phase: "copying",
+          ...(grantNonces ? { grantNonces } : {}),
+        };
         fresh = true;
+        await s.savePending(pending);
+      } else if ([...(pending!.owed ?? [])].sort().join() !== [...owedNow].sort().join()) {
+        // The same move planned again, and the chain owes other keys now (a plain removal since, or one added back):
+        // the lock-out follows this read, each new key's record read as above.
+        const unread = owedNow.filter((k) => !(k in (pending!.grantNonces ?? {})));
+        const more = s.grantNoncesOf && unread.length > 0 ? await s.grantNoncesOf(unread) : undefined;
+        if (more === "error") throw new RotationRefusedError("Couldn't read your passkeys - nothing was changed. Try again.");
+        const grantNonces = more || pending!.grantNonces ? { ...(pending!.grantNonces ?? {}), ...(more ?? {}) } : undefined;
+        const { owed: _before, ...rest } = pending!;
+        pending = { ...rest, ...(owedNow.length > 0 ? { owed: owedNow } : {}), ...(grantNonces ? { grantNonces } : {}) };
         await s.savePending(pending);
       }
       s.progress({ step: "keys" });
@@ -827,7 +912,6 @@ export async function rotateOnRemoval(
       events = copied.events;
 
       // Members: everyone remaining who has an entry in the current ring, and this device.
-      const { keyRingMembers } = await import("@woco/shared/keyring/ring");
       const members: KeyRingMember[] = ring ? keyRingMembers(ring).filter((m) => remaining.includes(m.statement.coOwner)) : [];
       if (!members.some((m) => m.statement.coOwner === self)) members.push(await s.selfMember());
       keyless = remaining.filter((a) => !members.some((m) => m.statement.coOwner === a));
@@ -891,6 +975,9 @@ export async function rotateOnRemoval(
   }
 
   const p = pending!;
+  // Who the lock-out runs over: the passkeys this op took off, or - "Finish removing" - the ones a plain removal took
+  // off earlier (rule 1.6: none of the steps is skipped, only their input differs).
+  const lockedOut = [...new Set([...p.going, ...(p.owed ?? [])].map((g) => g.toLowerCase()))];
   const keys = await s.keysOf(p.secret);
   // Until the finish ends: every chunk signed by the new key goes out only while this account is signed in here.
   const unbind = s.bindWrites(keys.feedSigner.address);
@@ -901,7 +988,7 @@ export async function rotateOnRemoval(
     const resumed = !opts.resume && !sentFlip;
     const start = resumed && s.listedAfterFlip ? await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const) : null;
     const ctx: AfterContext = {
-      going: p.going,
+      going: lockedOut,
       ring: p.nextRing!,
       flipBlock: p.flipBlock ?? 0,
       prevRing: p.prevRing,
@@ -931,7 +1018,7 @@ export async function rotateOnRemoval(
     // Either keeps the screen from saying "Passkey removed" (the end's read may say so later, after the finish).
     if (Array.isArray(start)) {
       const on = new Set(start.map((a) => a.toLowerCase()));
-      kept = [...kept, ...p.going.filter((g) => on.has(g.toLowerCase()))];
+      kept = [...kept, ...lockedOut.filter((g) => on.has(g))];
     }
     kept = [...new Set(kept.map((a) => a.toLowerCase()))];
     // Kept with what is left, so a resume (the tab closed during the finish) still knows; a newer read replaces it.
@@ -953,23 +1040,60 @@ export async function rotateOnRemoval(
       // Under Safe: say so when a removed passkey is on the account at the end. Unread = said nothing (a hint, never a gate).
       let relisted: string[] = [];
       let end: string[] | "error" | null = null;
+      let owedAfter: string[] = [];
       if (s.listedAfterFlip) {
         end = await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
         if (end !== "error") {
           const on = new Set(end.map((a) => a.toLowerCase()));
-          relisted = p.going.filter((g) => on.has(g.toLowerCase()));
+          relisted = lockedOut.filter((g) => on.has(g));
+          if (failed.length === 0) owedAfter = await owedAgainst(on);
         }
       }
       const again = againAfterResume({ resumed, start, end, unfinished: left.length, going: p.going });
-      return { unfinished: left, relisted, again };
+      return { unfinished: left, relisted, again, ...(owedAfter.length > 0 ? { owedAfter } : {}) };
+    };
+    /**
+     * Rule 1.5: the ring's compare-and-swap does not stop a plain removal landing between the planning read and the
+     * flip - the new ring then holds the NEW secret for a key just taken off. So the ring that landed is checked against
+     * the end's read (floored at the flip's block): an entry not on the list is owed again, and this is not "removed".
+     * Safe only (the Kernel has no such read); unread = said nothing (the doors' read shows "Finish removing" anyway).
+     */
+    const owedAgainst = async (on: ReadonlySet<string>): Promise<string[]> => {
+      try {
+        const [ring, { keyRingMembers }] = await Promise.all([s.fetchRing(p.nextRing!), import("@woco/shared/keyring/ring")]);
+        return keyRingMembers(ring)
+          .map((m) => m.statement.coOwner.toLowerCase())
+          .filter((k) => !on.has(k));
+      } catch (e) {
+        console.warn("[keyring] the account's keys could not be checked after the removal (shown again if owed):", e);
+        return [];
+      }
     };
 
     if (finish.length === 0) {
       const end = await conclude(leftNow);
       const relisted = [...new Set([...kept, ...end.relisted.map((a) => a.toLowerCase())])];
-      return { ...end, relisted, keyless, removed: failed.length === 0 && relisted.length === 0, events, finishing: null, ran: true };
+      const owedAfter = end.owedAfter ?? [];
+      return {
+        ...end,
+        relisted,
+        keyless,
+        owedAfter,
+        removed: failed.length === 0 && relisted.length === 0 && owedAfter.length === 0,
+        events,
+        finishing: null,
+        ran: true,
+      };
     }
 
+    // Rule 1.5 before anything says "removed" (Fable PR 3a sign-off S2), so the first result never says it and the
+    // end then un-says it: a resumed press's start read (this run, floored at the flip) or one read like the end's.
+    // The end's read stays the final word.
+    let owedNow: string[] = [];
+    if (s.listedAfterFlip) {
+      const listed = Array.isArray(start) ? start : await s.listedAfterFlip(p.flipBlock ?? 0).catch(() => "error" as const);
+      if (listed !== "error") owedNow = await owedAgainst(new Set(listed.map((a) => a.toLowerCase())));
+    }
     // What is left as the finish starts, so a tab closed during it resumes only that.
     await book.update((q) => ({ ...withKept(q), after: leftNow }));
     const finishing = finishLanes(s, keys, ctx, book, finish)
@@ -982,7 +1106,8 @@ export async function rotateOnRemoval(
     handedOff = true;
     // Handled here too: it may settle before the caller takes it.
     finishing.catch(() => {});
-    return { unfinished: [], keyless, relisted: kept, again: [], removed: kept.length === 0, events, finishing, ran: true };
+    // Owed again as of now; the finish's end read says it again (`FinishResult.owedAfter`), the final word.
+    return { unfinished: [], keyless, relisted: kept, again: [], owedAfter: owedNow, removed: kept.length === 0 && owedNow.length === 0, events, finishing, ran: true };
   } finally {
     if (!handedOff) unbind();
   }

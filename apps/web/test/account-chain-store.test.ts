@@ -95,7 +95,11 @@ test("a device behind catches up only with the passkey, and enrols itself only o
   assert.match(kbody("async function enrolSelf("), /if \(!h\.holdsBoxSeed\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
   // A link's sign-in starts it twice at once: one ring, one sponsored op.
   assert.match(kbody("export function enrolSelfInKeyRing"), /return \(enrolling \?\?= enrolSelf\(h\)\.finally\(\(\) => \(enrolling = null\)\)\);/);
-  assert.match(kbody("export async function rotateOnRemovalFor"), /\): Promise<RotationResult> \{\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/);
+  // Nothing before the confirm but the owed move's own refusal (5b4b-3 PR 3), which asks nothing and reads nothing.
+  assert.match(
+    kbody("export async function rotateOnRemovalFor"),
+    /\): Promise<RotationResult> \{\n(\s*\/\/[^\n]*\n)*\s*if \(opts\.owed && \(!h\.safe\(\) \|\| going\.length > 0 \|\| opts\.resume\)\) throw new Error\([^\n]*\);\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/,
+  );
   // The confirm's own unlock may start an enrolment from the same anchor: it lands first,
   // and the removal then reads the chain it left (Fable sign-off, PR #881).
   const rot = kbody("export async function rotateOnRemovalFor");
@@ -175,8 +179,14 @@ test("an unfinished removal: past the flip it finishes by itself, before it the 
   assert.doesNotMatch(load, /ownerChanges/);
   const left = kbody("async function removalLeftHere");
   // Nobody tapped for the unlock's own finish: quiet (5b5). "Finish removing" is a tap and passes no `quiet`.
-  assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true, quiet: true \}\);\s*else h\.setPendingRemoval\(\{ going: p\.going \}\);/);
-  assert.match(STORE, /finishRemoval: async \(\) => \{\n\s+await _freshMainPasskey\(\);\n\s+return _rotateOnRemoval\(\[\], \{ resume: true \}\);/);
+  // An owed move left before its flip keeps its own words (rule 1.8): the passkey is already off.
+  assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true, quiet: true \}\);\s*else h\.setPendingRemoval\(\{ going: p\.going, \.\.\.\(p\.going\.length === 0 \? \{ owed: true \} : \{\}\) \}\);/);
+  // "Finish removing": confirmed fresh, this device's own removal resumed first, else (Safe) the owed move.
+  assert.match(STORE, /finishRemoval: \(\) => _finishRemoval\(\),/);
+  assert.match(
+    STORE,
+    /async function _finishRemoval\(\)[^{]*\{\n\s+await _freshMainPasskey\(\);\n\s+try \{\n(\s*\/\/[^\n]*\n)*\s+const resumed = await _rotateOnRemoval\(\[\], \{ resume: true \}\);\n\s+if \(resumed\.ran \|\| ACCOUNT_STACK !== "safe"\) return resumed;\n\s+return await _rotateOnRemoval\(\[\], \{ owed: true \}\);/,
+  );
   assert.match(kbody("export async function rotateOnRemovalFor"), /const flip = safe \? await safeRotation\(h, safe, u, !!opts\.quiet\) : await kernelRotation\(h\);/);
   assert.match(left, /if \(!p \|\| p\.parent !== u\.parent\) return;/);
 });
@@ -202,7 +212,7 @@ test("5b4b-2 PR 3b (Fable 3b consult Q4): a press that only finished an earlier 
   // The first result is on screen before the second starts, and stays if that one is refused; the ring taken fresh
   // first, without which a device that linked again and put itself in a ring on ours would read as "changed".
   // A removal with a background finish decides only at its end (the end's read), from the background.
-  const done = rot.indexOf("h.setRemovalDone(removalDoneOf(res));");
+  const done = rot.indexOf("h.setRemovalDone(removalDoneOf(res, { owed: opts.owed }));");
   const handOff = rot.indexOf("void finishInBackground(h, res.finishing, { opts, alive, release });");
   const inline = rot.indexOf("return await secondRunAfter(h, res, opts);");
   assert.ok(done > 0 && handOff > done && inline > handOff, "setRemovalDone, then the finish or the second run");

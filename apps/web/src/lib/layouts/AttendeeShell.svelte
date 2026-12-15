@@ -66,7 +66,7 @@
       <NewPasskeyBanner />
     {/await}
   {/if}
-  {#if auth.removalProgress || auth.pendingRemoval || auth.removalDone || auth.keyRingNotice}
+  {#if auth.removalProgress || auth.pendingRemoval || auth.removalDone || auth.keyRingNotice || (auth.doorsOwed.length > 0 && auth.owedFinish === "here")}
     {#await import("../components/passkeys/KeyRingStatus.svelte") then { default: KeyRingStatus }}
       <KeyRingStatus />
     {/await}

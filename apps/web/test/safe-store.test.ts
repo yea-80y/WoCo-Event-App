@@ -22,6 +22,7 @@ import {
   forgetSafePasskey,
   putSafeBinding,
   readSafeDoorsSealed,
+  readSafeDoors,
   readSafePasskeyList,
   readSafeRingAnchor,
   runSafeLinkSignIn,
@@ -559,7 +560,7 @@ test("5b4b-3: the doors are sealed when every owner has a ring entry; with no ri
   const RING = "cd".repeat(32);
   const entriesOf = (parent: string, coOwners: string[]) => async (ref: string) => {
     assert.equal(ref, RING, "the ring the same read names");
-    return { parent, coOwners };
+    return { parent, coOwners, gen: 1 };
   };
   const never = async () => assert.fail("no ring to read");
   // No ring: the one owner is this login, on the account its key made, and it holds a box key (a passkey).
@@ -595,6 +596,45 @@ test("5b4b-3: the doors are sealed when every owner has a ring entry; with no ri
   };
   assert.equal(await readSafeDoorsSealed(down, OWN, KEY, true, never), "error");
   assert.equal(await readSafeDoorsSealed(ringed([KEY]), OWN, KEY, true, down), "error");
+});
+
+test("5b4b-3 PR 3: the doors read says what is owed and missing (words only) and what a removal is checked against", async () => {
+  const other = `0x${"b2".repeat(20)}`;
+  const gone = `0x${"d4".repeat(20)}`;
+  const RING = "cd".repeat(32);
+  const ringed = (owners: string[], coOwners: string[], gen: number, parent = OWN) =>
+    readSafeDoors(async () => state({ owners, ring: RING }), OWN, KEY, true, async () => ({ parent, coOwners, gen }));
+  // T3.3: an entry for a key off the list - owed; the doors no longer read sealed (owners == entries).
+  const owed = await ringed([KEY, other], [KEY, other, gone], 1);
+  assert.ok(owed !== "error");
+  assert.equal(owed.sealed, false);
+  assert.deepEqual(owed.owed, [gone]);
+  assert.deepEqual(owed.missing, []);
+  // T3.4: a listed key with no entry - missing; both at once.
+  const both = await ringed([KEY, other], [KEY, gone], 1);
+  assert.ok(both !== "error");
+  assert.deepEqual([both.sealed, both.owed, both.missing], [false, [gone], [other]]);
+  // Equal sets: sealed, nothing owed or missing.
+  const whole = await ringed([KEY, other], [other, KEY], 1);
+  assert.ok(whole !== "error");
+  assert.deepEqual([whole.sealed, whole.owed, whole.missing], [true, [], []]);
+  // T3.5: what Guard G reads - the list, the entries, the generation, and the key that made the account.
+  assert.deepEqual(owed.removal, { owners: [KEY, other], ringEntries: [KEY, other, gone], ringGen: 1, creator: KEY });
+  const carried = await readSafeDoors(async () => state({ owners: [KEY], ring: RING }), CARRIED, KEY, true, async () => ({ parent: CARRIED, coOwners: [KEY], gen: 0 }));
+  assert.ok(carried !== "error");
+  assert.equal(carried.removal.creator, null, "a carried account: no listed key made it");
+  // A ring naming another account: no entries at all (everything listed is missing, nothing owed).
+  const foreign = await ringed([KEY], [KEY, gone], 1, CARRIED);
+  assert.ok(foreign !== "error");
+  assert.deepEqual([foreign.sealed, foreign.owed, foreign.missing, foreign.removal.ringEntries], [false, [], [KEY], []]);
+  // Case never decides, and everything comes back in lower case.
+  const up = (a: string) => a.toUpperCase().replace("0X", "0x");
+  const upper = await ringed([up(KEY), up(other)], [KEY, up(other), up(gone)], 1);
+  assert.ok(upper !== "error");
+  assert.deepEqual([upper.owed, upper.removal.owners], [[gone], [KEY, other]]);
+  // Unread is "error", never an answer; `readSafeDoorsSealed` is this read's `sealed`.
+  assert.equal(await readSafeDoors(async () => { throw new Error("down"); }, OWN, KEY, true, async () => ({ parent: OWN, coOwners: [], gen: 0 })), "error");
+  assert.equal(await readSafeDoorsSealed(async () => state({ owners: [KEY, other], ring: RING }), OWN, KEY, true, async () => ({ parent: OWN, coOwners: [KEY, other, gone], gen: 1 })), false);
 });
 
 test("the owner signer dies with the unlock: after a relock it refuses before signing", async () => {

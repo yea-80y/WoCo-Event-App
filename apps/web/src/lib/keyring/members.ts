@@ -93,11 +93,24 @@ function priorSecrets(seed: string, chain: AccountChain | null, gen: number): (U
 }
 
 /**
+ * A same-generation ring write would hold more entries than a ring may (`MAX_CO_OWNERS`): the carried entries of
+ * passkeys taken off count too, and none is ever dropped to make room (Fable PR 3 consult rule 2.2). Finishing the
+ * removal drops them.
+ */
+export const RING_FULL_MESSAGE =
+  "Your account can't hold another passkey until a removal is finished. Press \"Finish removing\" in Your passkeys first.";
+
+/**
  * The account's ring with `add` put in, at the SAME generation - or, with no ring yet,
  * its first (generation 0: the seed). Members the ring already has stay only while their
  * key is still on the account's co-owner list (`onChain`, read from chain), so a ring
  * never re-seals to a passkey that was taken off. A member in `add` replaces any entry
  * for the same passkey.
+ *
+ * `carryUnlisted` (Safe, 5b4b-3 PR 3 rule 2.1): the entries of keys no longer listed are KEPT, not dropped. Such an
+ * entry is the only trace that a passkey taken off by a plain removal still holds the secret; dropping it would make
+ * the doors read sealed and hide "Finish removing" for good. A same-generation write reseals nothing new to it (its
+ * entry is the same bytes, same secret it already held). The Kernel passes nothing and keeps its rule.
  */
 export async function ringWithMembers(args: {
   parent: string;
@@ -106,8 +119,12 @@ export async function ringWithMembers(args: {
   current: { ref: string; ring: KeyRing } | null;
   onChain: readonly string[];
   add: KeyRingMember[];
+  carryUnlisted?: boolean;
 }): Promise<KeyRing> {
-  const { buildKeyRing, keyRingMembers, NO_RING } = await import("@woco/shared/keyring/ring");
+  const [{ buildKeyRing, keyRingMembers, NO_RING }, { MAX_CO_OWNERS }] = await Promise.all([
+    import("@woco/shared/keyring/ring"),
+    import("@woco/shared/safe/stack"),
+  ]);
   const parent = args.parent.toLowerCase();
   const gen = args.current?.ring.gen ?? 0;
   if ((args.chain?.gen ?? 0) !== gen) throw new Error("This device's keys are not the account's current ones - reload and try again.");
@@ -115,10 +132,11 @@ export async function ringWithMembers(args: {
   const adding = new Set(args.add.map((m) => m.statement.coOwner));
   const members = [
     ...(args.current ? keyRingMembers(args.current.ring) : []).filter(
-      (m) => keep.has(m.statement.coOwner) && !adding.has(m.statement.coOwner),
+      (m) => (args.carryUnlisted || keep.has(m.statement.coOwner)) && !adding.has(m.statement.coOwner),
     ),
     ...args.add,
   ];
+  if (members.length > MAX_CO_OWNERS) throw new Error(RING_FULL_MESSAGE);
   const secret = bytes(gen === 0 ? args.seed : args.chain!.secrets[gen - 1]!);
   const prior = priorSecrets(args.seed, args.chain, gen);
   try {

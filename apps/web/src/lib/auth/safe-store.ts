@@ -15,7 +15,7 @@
 
 import { StorageKeys } from "@woco/shared/auth/constants";
 import { safeAccountAddress } from "@woco/shared/safe/account";
-import { doorsSealed } from "@woco/shared/keyring/doors";
+import { doorsReason, doorsSealed, type RemovalRead } from "@woco/shared/keyring/doors";
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 import { readSafeAccountState, type SafeAccountState } from "@woco/shared/safe/account-state";
 import { SAFE_CALL_PINS } from "@woco/shared/safe/calls";
@@ -423,10 +423,60 @@ export async function readSafePasskeyList(read: SafeStandingReader, account: str
   }
 }
 
-/** The two things `doorsSealed` reads from a ring: the account it names and the co-owners with an entry. */
+/** What `doorsSealed` and `removalLeaves` read from a ring: the account it names, the co-owners with an entry, its generation. */
 export interface SafeRingEntries {
   parent: string;
   coOwners: readonly string[];
+  gen: number;
+}
+
+/**
+ * One read of the account's doors (5b4b-3 PR 3): the gate's answer, why for the words (`doorsReason`: never read by a
+ * gate), and what a removal is checked against (`removalLeaves`, Guard G).
+ */
+export interface SafeDoorsRead {
+  sealed: boolean;
+  owed: string[];
+  missing: string[];
+  removal: RemovalRead;
+}
+
+/**
+ * The doors read with what the words and a removal need too. Same rules as {@link readSafeDoorsSealed}, which is
+ * this one's `sealed`.
+ */
+export async function readSafeDoors(
+  read: SafeStandingReader,
+  account: string,
+  self: string,
+  holdsBoxSeed: boolean,
+  ringEntries: (ref: string) => Promise<SafeRingEntries>,
+): Promise<SafeDoorsRead | "error"> {
+  try {
+    const a = lower(account);
+    const s = await read(a);
+    const created = safeAccountAddress(lower(self)) === a;
+    const owners = (s.deployed ? s.owners : created ? [lower(self)] : []).map(lower);
+    let entries: readonly string[] | null = null;
+    let ringGen = 0;
+    if (s.ring !== null) {
+      const ring = await ringEntries(s.ring);
+      entries = lower(ring.parent) === a ? ring.coOwners.map(lower) : [];
+      ringGen = ring.gen;
+    }
+    const doors = { owners, ringEntries: entries };
+    const me = { key: self, ownSeed: holdsBoxSeed && created };
+    const reason = doorsReason(doors, me);
+    return {
+      sealed: doorsSealed(doors, me),
+      owed: reason.owed,
+      missing: reason.missing,
+      removal: { ...doors, ringGen, creator: owners.find((o) => safeAccountAddress(o) === a) ?? null },
+    };
+  } catch (e) {
+    console.warn("[safe] could not check the account's doors:", e);
+    return "error";
+  }
 }
 
 /**
@@ -443,21 +493,8 @@ export async function readSafeDoorsSealed(
   holdsBoxSeed: boolean,
   ringEntries: (ref: string) => Promise<SafeRingEntries>,
 ): Promise<boolean | "error"> {
-  try {
-    const a = lower(account);
-    const s = await read(a);
-    const created = safeAccountAddress(lower(self)) === a;
-    const owners = s.deployed ? s.owners : created ? [lower(self)] : [];
-    let entries: readonly string[] | null = null;
-    if (s.ring !== null) {
-      const ring = await ringEntries(s.ring);
-      entries = lower(ring.parent) === a ? ring.coOwners : [];
-    }
-    return doorsSealed({ owners, ringEntries: entries }, { key: self, ownSeed: holdsBoxSeed && created });
-  } catch (e) {
-    console.warn("[safe] could not check the account's doors:", e);
-    return "error";
-  }
+  const r = await readSafeDoors(read, account, self, holdsBoxSeed, ringEntries);
+  return r === "error" ? r : r.sealed;
 }
 
 /** The env a change to the account is made with (5b4), with the person's prompts (5b5). One per signed-in account. */

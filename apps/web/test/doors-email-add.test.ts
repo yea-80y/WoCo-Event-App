@@ -88,12 +88,14 @@ test("no ring: a generation-0 ring of the email door's seed, the new passkey's e
   assert.equal(hex(opened.secret), hex(SEED));
 });
 
-test("a generation-0 ring of this seed: listed passkeys keep their entries, one no longer listed loses its", async () => {
+test("a generation-0 ring of this seed: every entry is carried, one no longer listed too (Fable PR 3 rule 2.1)", async () => {
+  // P2 was taken off by a plain removal and still holds the seed: dropping its entry here would erase the only trace,
+  // and the doors would read sealed with the move never offered.
   const { stored, io: deps } = io(await ringOf(0, SEED, [P1.member, P2.member]), [EMAIL, P1.address]);
   const res = await ringForSeedOnlyAdd(host(REF).h, hex(SEED), NEW.member, deps);
   assert.equal(res.prev, REF, "built on the anchor it read");
   assert.equal(stored[0]!.prev, `0x${REF}`);
-  assert.deepEqual(stored[0]!.entries.map((e) => e.statement.coOwner).sort(), [P1.address, NEW.address].sort());
+  assert.deepEqual(stored[0]!.entries.map((e) => e.statement.coOwner).sort(), [P1.address, P2.address, NEW.address].sort());
   assert.equal(stored[0]!.gen, 0);
 });
 

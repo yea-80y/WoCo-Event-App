@@ -192,7 +192,8 @@ test("removing: a legacy device only itself, a co-owner any - confirmed fresh, o
   // its device record only after it (rotate.ts runs the after steps past the flip).
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14 waits for the server to read at or past it).
-  const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: p.going,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
+  // 5b4b-3 PR 3: the lock-out runs over the removed passkeys, or for "Finish removing" the owed ones (rule 1.6).
+  const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: lockedOut,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
   const after = rot.indexOf("const out = await s.after[step](keys, ctx);");
   ascending("off the list first", rot.indexOf("await s.flip(pending.going"), ctx, after);
   assert.ok(read("../src/lib/keyring/rotate.ts").includes('"records"'));
@@ -268,4 +269,43 @@ test("more than one passkey needs an unlocked account: the screen follows the se
     assert.ok(!markup.slice(gate, unlocked).includes("{/if}"), `${section}: the {:else} belongs to the gate`);
     assert.ok(offer > unlocked && offer < end, `${section}: the add offer only in the unlocked branch`);
   }
+});
+
+test("TG.4 Guard G (5b4b-3 PR 3): every removal entry checks what it leaves from a fresh read, before any prompt", () => {
+  // The single removal: before the fresh confirm (a co-owner; a legacy device removes only its own record).
+  const one = body(STORE, "async function removePasskey(");
+  ascending("removePasskey", one.indexOf("if (!_deviceRole) await _removalGuard([grantee]);"), one.indexOf("if (!_deviceRole) await _freshMainPasskey();"));
+  // Several at once (the new-passkey alert), this passkey possibly among them.
+  const many = body(STORE, "async function removePasskeys(");
+  ascending("removePasskeys", many.indexOf("await _removalGuard(targets);"), many.indexOf("await _freshMainPasskey();"));
+  // An email sign-in: before its records are read and its code is asked for.
+  const plain = body(STORE, "async function _removePasskeysPlain(");
+  ascending("_removePasskeysPlain", plain.indexOf("await _removalGuard(targets);"), plain.indexOf("activeGrantNonces("), plain.indexOf("await _freshOwnerConfirm();"));
+  // The guard itself: Safe only, a FRESH read (never the kept doors answer), and "refused" throws its sentence.
+  const guard = body(STORE, "async function _removalGuard(");
+  assert.match(guard, /if \(ACCOUNT_STACK !== "safe"\) return null;/);
+  assert.match(guard, /m\.readSafeDoors\(await _safeReader\(\), who\.account, who\.key, _holdsBoxSeed\(\), _ringEntries\)/);
+  assert.doesNotMatch(guard, /_doors\b|reusableDoorsAnswer/);
+  assert.match(guard, /if \(read === "error"\) throw new ShownError\(/);
+  assert.match(guard, /if \(verdict === "refused"\) throw new ShownError\(LAST_OPENER_SELF_MESSAGE\);/);
+  // The screen: the refused confirm offers no Remove, only "Keep it"; the warning and the pause line by the verdict.
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  const refused = screen.slice(screen.indexOf('{#if r.signedInWith && verdict === "refused"}'), screen.indexOf("{:else if r.signedInWith}"));
+  assert.ok(refused.includes("{LAST_OPENER_SELF_MESSAGE}"));
+  assert.doesNotMatch(refused, /onclick=\{\(\) => remove\(r\)\}/);
+  assert.match(screen, /\{#if verdict === "ok"\}<p class="hint">\{OWN_REMOVAL_PAUSE_LINE\}<\/p>\{\/if\}/);
+  assert.equal(screen.split('{#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}').length - 1, 2, "both confirms for another passkey");
+  // Read for the confirm that is open: a late answer for another row never lands.
+  assert.match(screen, /void auth\.removalVerdict\(\[key\]\)\.then\(\(v\) => \{ if \(confirming === key\) verdict = v; \}\);/);
+});
+
+test("the owed box: never beside an unfinished removal's box (its button finishes that one first), the button only for a sign-in that can (Fable PR 3a sign-off N2)", () => {
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  assert.match(
+    screen,
+    /\{#if auth\.doorsOwed\.length > 0 && !auth\.removalProgress && !auth\.pendingRemoval\}\s*<div class="panel" role="alert">\s*<p class="panel-title">\{OWED_BOX_TITLE\}<\/p>\s*<p>\{OWED_BOX_BODY\}<\/p>\s*\{#if auth\.owedFinish === "here"\}/,
+  );
+  // On every other screen the status box is one chain: the unfinished removal's box comes first.
+  const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
+  assert.ok(status.indexOf("{:else if auth.pendingRemoval}") < status.indexOf('{:else if auth.doorsOwed.length > 0 && auth.owedFinish === "here"'));
 });

@@ -344,6 +344,36 @@ test("5b4b-1 under Safe: the account key rides the flip with no scan, the organi
   assert.equal(fakes().steps.listedAfterFlip, undefined);
 });
 
+test("S1 (Fable PR 3a sign-off): a removal with a key owed puts the owed key to the server before its record goes", async () => {
+  const P2 = "0x" + "b2".repeat(20);
+  const X = "0x" + "d4".repeat(20); // owed: off the list before this removal, still in the ring
+  for (const p2Back of [false, true]) {
+    const asked: string[][] = [];
+    const safe: NonNullable<RotationHost["safe"]> = {
+      readAnchor: async () => null,
+      readCoOwners: async () => [SELF.address],
+      accountKeyMove: (key) => ({ ledger: LEDGER, key, outgoing: "0x" + "dd".repeat(20) }),
+      serverSaw: async (_minBlock, gone) => (asked.push([...gone]), true),
+      // P2 added back straight after the flip, or not; X stays off.
+      listedAt: async () => (p2Back ? [SELF.address, P2] : [SELF.address]),
+      grantNonces: async () => ({}),
+      accountKeyAt: async () => null,
+    };
+    const f = fakes({ host: { safe, flip: async () => ({ confirmed: true, block: 50 }) } });
+    const keys = await f.steps.keysOf(NEW);
+    // The flip takes P2 off: its early question is about P2 alone.
+    await f.steps.flip([P2], { prev: null, next: RING }, { ledger: LEDGER, key: keys.organiserKey, outgoing: "0x" + "dd".repeat(20) });
+    // The lock-out runs over P2 AND the owed X (departure 1): X is asked about, once, before X's record goes.
+    const lockout = ctx({ going: [P2, X], flipBlock: 50, grantNonces: { [X]: "0x" + "aa".repeat(32) } });
+    await f.steps.after.server(keys, lockout);
+    await f.steps.after.records(keys, lockout);
+    const aboutX = asked.filter((a) => a.includes(X));
+    assert.equal(aboutX.length, 1, `X put to the server once (P2 back: ${p2Back})`);
+    assert.deepEqual(aboutX[0], p2Back ? [X] : [P2, X]);
+    assert.ok(f.log.includes(`removeRecord:${X}:${"0x" + "aa".repeat(32)}`));
+  }
+});
+
 test("gap 1: under Safe the hold is carried per account (carried-hold.ts) and the flip's errors judged by the host; the Kernel neither", async () => {
   const k = fakes({ host: { flipMayHaveLanded: () => true } });
   assert.equal(k.steps.carriedHold, undefined, "the Kernel's hold ends with its run");
@@ -635,7 +665,8 @@ test("5b4b-1b: the server's read of the removal starts at the flip's receipt, an
   // Fable 5b4b-1 Q7: a read only - the records still wait for it AND for the safe head - so the removed passkey's
   // sessions do not last the wait longer. Started with the flip's own block, the one the after steps reuse.
   const flip = between("flip: async (going, ring, move) => {", "adopt: (chain)");
-  assert.match(flip, /const r = await h\.flip\(going, ring, move\);\n(\s+\/\/[^\n]*\n)*\s+if \(safe && r\.block\) void safeServerSaw\(r\.block, going\)\.catch\(\(\) => \{\}\);\n\s+return r;/);
+  // Not for "Finish removing" (nobody taken off here): the run's one answer is then asked about the owed keys.
+  assert.match(flip, /const r = await h\.flip\(going, ring, move\);\n(\s+\/\/[^\n]*\n)*\s+if \(safe && r\.block && going\.length > 0\) void safeServerSaw\(r\.block, going\)\.catch\(\(\) => \{\}\);\n\s+return r;/);
   // The wait is passed through as given; a Kernel host has none, so the sequencer skips it.
   assert.match(LIVE, /confirmFlip: h\.confirmFlip \? \(f\) => h\.confirmFlip!\(f\) : undefined,/);
 });

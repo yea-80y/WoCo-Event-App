@@ -146,7 +146,8 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   assert.match(conf, /await _rotateOnRemoval\(\[target\]\);/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14).
-  const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: p.going,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
+  // 5b4b-3 PR 3: the lock-out runs over the removed passkeys, or for "Finish removing" the owed ones (rule 1.6).
+  const ctx = rot.indexOf("const ctx: AfterContext = {\n      going: lockedOut,\n      ring: p.nextRing!,\n      flipBlock: p.flipBlock ?? 0,");
   const after = rot.indexOf("const out = await s.after[step](keys, ctx);");
   ascending("#186: off the list in the flip, records after", rot.indexOf("await s.flip(pending.going"), ctx, after);
   assert.match(STORE, /_scheduleEnvelopeReprobe\(cachedKernel, account\.address, account\.keys\);\s*_verifyCoOwnerInBackground\(cachedKernel, account\.address\);/, "SHOULD-3");

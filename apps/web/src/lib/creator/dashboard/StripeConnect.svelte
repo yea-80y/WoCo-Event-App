@@ -88,7 +88,7 @@
 
 {#if !organiser}
   <div class="organiser-note">
-    <p>{organiserRefusal(auth.kind === "passkey")}</p>
+    <p>{organiserRefusal(auth.kind === "passkey", auth.doorsOwed.length > 0)}</p>
     <button type="button" class="organiser-note-link" onclick={() => navigate("/creator")}>Start hosting →</button>
   </div>
 {:else}

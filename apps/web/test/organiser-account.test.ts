@@ -14,6 +14,7 @@ import {
   isOrganiserSignIn,
   ORGANISER_DOORS_MESSAGE,
   ORGANISER_NEW_PASSKEY_NOTE,
+  ORGANISER_OWED_MESSAGE,
   ORGANISER_PASSKEY_MESSAGE,
   organiserRefusal,
   PASSKEY_ONLY_RECOVERY_NOTE,
@@ -30,6 +31,10 @@ test("organising follows what the account holds (auth.doors, 5b4b-3), never the 
   // A passkey sign-in is told what is missing; any other is offered a passkey account.
   assert.equal(organiserRefusal(true), ORGANISER_DOORS_MESSAGE);
   assert.equal(organiserRefusal(false), ORGANISER_PASSKEY_MESSAGE);
+  // 5b4b-3 PR 3: a removal owed is said as that to a passkey sign-in - it has an action; any other is offered a passkey.
+  assert.equal(organiserRefusal(true, true), ORGANISER_OWED_MESSAGE);
+  assert.equal(organiserRefusal(false, true), ORGANISER_PASSKEY_MESSAGE);
+  assert.ok(!/quantum|—/i.test(ORGANISER_OWED_MESSAGE));
   assert.ok(!/quantum|—/i.test(ORGANISER_DOORS_MESSAGE));
   // Owner rule (a): the rule's own source tests no login kind.
   const src = read("../src/lib/auth/organiser-account.ts");
@@ -41,13 +46,14 @@ test("a passkey sign-in on an account not ready to host is told what is missing,
   const markup = page.slice(page.indexOf('<section class="needs-passkey">'));
   const branch = markup.slice(0, markup.indexOf('{:else if auth.kind === "web3auth"}'));
   assert.match(branch, /^<section class="needs-passkey">\s*\{#if auth\.kind === "passkey"\}/, "the first branch");
-  assert.match(branch, /<p>\{ORGANISER_DOORS_MESSAGE\}<\/p>/);
+  // A removal owed is said first: it has an action (5b4b-3 PR 3 rule 3.3 iii).
+  assert.match(branch, /<p>\{auth\.doorsOwed\.length > 0 \? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE\}<\/p>/);
   assert.match(branch, /onclick=\{\(\) => navigate\("\/account"\)\}>Your passkeys<\/button>/);
   assert.doesNotMatch(branch, /createPasskeyAccount|UpgradeToPasskey|ORGANISER_PASSKEY_MESSAGE/);
   // Both Stripe screens pick their words the same way.
   for (const file of ["StripeConnect", "StripeConnectModal"]) {
     const src = read(`../src/lib/creator/dashboard/${file}.svelte`);
-    assert.ok(src.includes('{organiserRefusal(auth.kind === "passkey")}'), file);
+    assert.ok(src.includes('{organiserRefusal(auth.kind === "passkey", auth.doorsOwed.length > 0)}'), file);
     assert.doesNotMatch(src, /\{ORGANISER_PASSKEY_MESSAGE\}/, `${file}: never the old words alone`);
   }
 });

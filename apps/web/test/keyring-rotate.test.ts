@@ -13,6 +13,9 @@ import { buildKeyRing, NO_RING, type KeyRing } from "@woco/shared/keyring/ring";
 import { memberOf } from "../src/lib/keyring/members.ts";
 import {
   rotateOnRemoval,
+  finishOwedRemoval,
+  NOTHING_OWED_MESSAGE,
+  OWED_RUNNER_MESSAGE,
   AFTER_STEPS,
   FINISH_STEPS,
   FLIP_UNCONFIRMED_MESSAGE,
@@ -925,9 +928,9 @@ test("5b4b-2: held with a removed passkey on the account again - the removal fin
   assert.ok(h.calls.includes(`adopt:gen1:${S1}`), JSON.stringify(h.calls));
   assert.ok(recordsRan, "records ran");
   for (const step of AFTER_STEPS.filter((st) => st !== "records")) assert.ok(h.calls.some((c) => c.startsWith(`after:${step}`)), `${step} ran`);
-  // Read at or above the flip's block at the end - no start read on a press that flipped; the lock-out's verdict is the
-  // records step's own read.
-  assert.deepEqual(asked, [4_321]);
+  // Read at or above the flip's block before the finish (rule 1.5, Fable PR 3a sign-off S2) and at the end - no start
+  // read on a press that flipped; the lock-out's verdict is the records step's own read.
+  assert.deepEqual(asked, [4_321, 4_321]);
   // On the account again: never "Passkey removed", whatever the steps said (its record was kept).
   assert.equal(res.lockout.removed, false);
   assert.deepEqual(res.lockout.relisted.map((a) => a.toLowerCase()), [R.address.toLowerCase()]);
@@ -1014,7 +1017,8 @@ test("Q4: never on the automatic resume at open; an unread start read = none", a
   const auto = resumedPress([on]);
   const r1 = await rotateToEnd(auto.h.steps, [], { resume: true });
   assert.deepEqual(r1.again, []);
-  assert.deepEqual(auto.asked, [FLIPPED_AT], "the end's read only - no start read");
+  // No start read: rule 1.5's read after the lock-out, before the finish (Fable PR 3a sign-off S2), and the end's.
+  assert.deepEqual(auto.asked, [FLIPPED_AT, FLIPPED_AT], "no start read");
   const unread = resumedPress(["error", on, on]);
   assert.deepEqual((await rotateToEnd(unread.h.steps, [R.address])).again, []);
 });
@@ -1689,9 +1693,22 @@ test("F4: a progress save queued before the account changed is not written after
   assert.deepEqual(movedSaved, [1], "the save already writing finishes; the one queued behind it is never written");
 });
 
+/** A ring naming these passkeys - all the end's check reads of the ring the flip landed (rule 1.5). */
+async function ringNaming(...keys: { prfSecret: string; privateKey: string; address: string }[]): Promise<KeyRing> {
+  return buildKeyRing({
+    parent: PARENT,
+    gen: 0,
+    prev: NO_RING,
+    secret: Uint8Array.from(Buffer.from(SEED.slice(2), "hex")),
+    prior: [],
+    members: await Promise.all(keys.map((k) => memberOf(PARENT, k))),
+  });
+}
+
 test("lock-out: no finish to run, and a removed passkey listed again at the flip's block - not 'removed'", async () => {
   for (const listed of [[A.address, B.address, R.address], [A.address, B.address]]) {
-    const h = harness();
+    // The ring a removal of R stores: A and B.
+    const h = harness({ fetchRing: async (ref) => (ref === FLIP_NEXT ? ringNaming(A, B) : ring0()) });
     h.steps.listedAfterFlip = async () => listed;
     h.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["organiser"] });
     h.setAnchor(FLIP_NEXT);
@@ -1771,4 +1788,163 @@ test("runPool: started in order, settles every call before the first failure is 
   assert.deepEqual(all, [0, 1, 2, 3], "without stopOnError every item still runs");
   let n = 0;
   assert.deepEqual(Array.from(await runPool([1, 2, 3], 3, async (i) => i * 2, { stop: () => n++ >= 2 })), [2, 4, undefined]);
+});
+
+// ── "Finish removing" (5b4b-3 PR 3 Q1, Fable PR 3 consult; owner decision O1 12-15) ──────────────────────────────
+// A plain removal took R off the list but R's ring entry still holds the account's secret: R is OWED. The move takes
+// nobody off the list, stores a ring without R, and runs every lock-out and finish step over R.
+
+test("T1.1 Finish removing: nobody off the list, the new ring leaves the owed key out, every step runs over it", async () => {
+  const saved: PendingRotation[] = [];
+  const h = harness({ readCoOwners: async () => [A.address, B.address] });
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => (saved.push(p), save(p));
+  const res = await finishOwedRemoval(h.steps);
+  const fin = await res.finishing!;
+  assert.equal(res.ran, true);
+  assert.equal(res.removed, true);
+  assert.deepEqual(fin, { unfinished: [], relisted: [], again: [], stopped: false });
+  // The pending move says what it is: nobody going, R owed - so a resume finishes the same move (rule 1.8).
+  assert.deepEqual(saved[0]!.going, []);
+  assert.deepEqual(saved[0]!.owed, [R.address]);
+  assert.ok(h.calls.includes(`store:gen1:${[A.address, B.address].sort().join(",")}`), "a ring of the listed passkeys only");
+  assert.ok(h.calls.some((c) => c.startsWith(`flip::${RING0}->`)), "the flip names nobody");
+  // Rule 1.6: none of the steps skipped - the lock-out AND the finish (receipts included, T8) - over the owed key.
+  for (const st of AFTER_STEPS) assert.ok(h.calls.includes(st === "records" ? `after:records:${R.address}` : `after:${st}`), st);
+  assert.equal(h.calls.at(-1), "clear");
+});
+
+test("T1.2 Finish removing: refused before anything is stored - nothing owed, or this passkey without the keys", async () => {
+  // Every entry listed: nothing to finish.
+  const none = harness();
+  await assert.rejects(finishOwedRemoval(none.steps), (e: Error) => e instanceof RotationRefusedError && e.message === NOTHING_OWED_MESSAGE);
+  assert.deepEqual(none.calls, []);
+  // R owed, but this passkey has no entry: it cannot seal the new keys onwards (rule 1.3).
+  const keyless = harness({ readCoOwners: async () => [A.address, B.address], fetchRing: async () => ringNaming(B, R) });
+  await assert.rejects(finishOwedRemoval(keyless.steps), (e: Error) => e instanceof RotationRefusedError && e.message === OWED_RUNNER_MESSAGE);
+  assert.deepEqual(keyless.calls, []);
+  // An ordinary removal still names who goes.
+  await assert.rejects(rotateOnRemoval(harness().steps, []), /Pick a passkey to remove/);
+  // Even with an owed move stored: an empty call is neither a resume nor "Finish removing" (Fable PR 3a sign-off N4).
+  const stored = harness({ readCoOwners: async () => [A.address, B.address] });
+  stored.setPending({ v: 1, parent: PARENT, going: [], owed: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  await assert.rejects(rotateOnRemoval(stored.steps, []), /Pick a passkey to remove/);
+  assert.deepEqual(stored.calls, [], "nothing read, stored or sent");
+  assert.deepEqual(stored.pending?.owed, [R.address], "the stored move kept");
+});
+
+test("T1.3 Finish removing never clears another removal's pending, and a resume of its own with nothing left clears only it", async () => {
+  const other = harness();
+  other.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  await assert.rejects(finishOwedRemoval(other.steps), (e: Error) => e.message === NOTHING_OWED_MESSAGE);
+  assert.deepEqual(other.pending?.going, [R.address], "R's own removal kept");
+  // Its own move, R added back since: nothing owed - cleared, nothing shown.
+  const own = harness();
+  own.setPending({ v: 1, parent: PARENT, going: [], owed: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  const res = await rotateOnRemoval(own.steps, [], { resume: true });
+  assert.equal(res.ran, false);
+  assert.equal(own.pending, null);
+  assert.deepEqual(own.calls, ["clear"]);
+});
+
+test("T1.4 an owed move left before its flip resumes as itself: the same secret, nobody named, the lock-out over the owed key", async () => {
+  const h = harness({ readCoOwners: async () => [A.address, B.address] });
+  h.setPending({ v: 1, parent: PARENT, going: [], owed: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  const res = await rotateOnRemoval(h.steps, [], { resume: true });
+  await res.finishing;
+  assert.ok(h.calls.includes(`adopt:gen1:${S_FLIP}`), "the same S'");
+  assert.ok(h.calls.some((c) => c.startsWith(`flip::${RING0}->`)));
+  assert.ok(h.calls.includes(`after:records:${R.address}`));
+});
+
+test("T1.7 an ordinary removal while a key is owed: its ring drops the owed entry too, so its lock-out runs over both", async () => {
+  // R is owed (off the list, entry kept); B is removed. The new ring holds listed keys only - A - so R's entry goes
+  // with this move, and R's record, server and organiser steps must run with B's, or nothing ever runs them.
+  const saved: PendingRotation[] = [];
+  const h = harness({ readCoOwners: async () => [A.address, B.address] });
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => (saved.push(p), save(p));
+  await (await rotateOnRemoval(h.steps, [B.address])).finishing;
+  assert.deepEqual(saved[0]!.going, [B.address]);
+  assert.deepEqual(saved[0]!.owed, [R.address]);
+  assert.ok(h.calls.includes(`store:gen1:${A.address}`));
+  assert.ok(h.calls.some((c) => c.startsWith(`flip:${B.address}:`)), "the flip takes B off, nobody else");
+  assert.ok(h.calls.includes(`after:records:${B.address},${R.address}`));
+  // A pending owed move is another removal: a press of B's does not take it over, and never runs as "nobody named".
+  const press = harness({ readCoOwners: async () => [A.address, B.address] });
+  press.setPending({ v: 1, parent: PARENT, going: [], owed: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  await (await rotateOnRemoval(press.steps, [B.address])).finishing;
+  assert.ok(!press.calls.includes(`adopt:gen1:${S_FLIP}`), "a new secret: not the owed move's");
+  assert.ok(press.calls.includes(`after:records:${B.address},${R.address}`));
+});
+
+test("T1.5 planned again with more owed (another plain removal since): the lock-out follows the chain, only the new key's record read", async () => {
+  const C = passkey(4);
+  const asked: string[][] = [];
+  const h = harness({
+    readCoOwners: async () => [A.address, B.address],
+    fetchRing: async () => ringNaming(A, B, R, C),
+    grantNoncesOf: async (keys) => (asked.push([...keys]), Object.fromEntries(keys.map((k) => [k, "0x02"]))),
+  });
+  const saved: PendingRotation[] = [];
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => (saved.push(p), save(p));
+  h.setPending({ v: 1, parent: PARENT, going: [], owed: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying", grantNonces: { [R.address]: "0x01" } });
+  await (await finishOwedRemoval(h.steps)).finishing;
+  assert.deepEqual(asked, [[C.address]], "R's record was read at the first planning");
+  assert.deepEqual([...saved[0]!.owed!].sort(), [R.address, C.address].sort());
+  assert.deepEqual(saved[0]!.grantNonces, { [R.address]: "0x01", [C.address]: "0x02" });
+  assert.ok(h.calls.includes(`adopt:gen1:${S_FLIP}`), "still the same move");
+  const records = h.calls.find((c) => c.startsWith("after:records:"))!;
+  assert.deepEqual(records.slice("after:records:".length).split(",").sort(), [R.address, C.address].sort());
+});
+
+test("T1.6 rule 1.5: a passkey taken off while this ran, still in the ring that landed - owed again, never 'removed'", async () => {
+  // In the background finish: the end's read lists A only - B came off by a plain removal - and the new ring names A, B.
+  const h = harness({ fetchRing: async (ref) => (ref === "b1".repeat(32) ? ringNaming(A, B) : ring0()) });
+  let reads = 0;
+  h.steps.listedAfterFlip = async () => (reads++, [A.address]);
+  const res = await rotateOnRemoval(h.steps, [R.address]);
+  // Known before the finish starts, so "removed" is never said and then un-said (Fable PR 3a sign-off S2).
+  assert.deepEqual(res.owedAfter, [B.address]);
+  assert.equal(res.removed, false);
+  const fin = await res.finishing!;
+  assert.deepEqual(fin.owedAfter, [B.address], "the end's read is still the final word");
+  assert.equal(reads, 2, "one read before the finish, one at its end");
+  // Nothing owed: removed from the first result on, still one read each side.
+  const clean = harness({ fetchRing: async (ref) => (ref === "b1".repeat(32) ? ringNaming(A, B) : ring0()) });
+  clean.steps.listedAfterFlip = async () => [A.address, B.address];
+  const ok = await rotateOnRemoval(clean.steps, [R.address]);
+  assert.deepEqual(ok.owedAfter, []);
+  assert.equal(ok.removed, true);
+  assert.deepEqual((await ok.finishing!).owedAfter ?? [], []);
+  // With no finish to run: on the result itself.
+  const flipped = (listed: string[] | "error", ring: () => Promise<KeyRing>) => {
+    const k = harness({ fetchRing: async (ref) => (ref === FLIP_NEXT ? ring() : ring0()) });
+    k.steps.listedAfterFlip = async () => listed;
+    k.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["organiser"] });
+    k.setAnchor(FLIP_NEXT);
+    return rotateOnRemoval(k.steps, [], { resume: true });
+  };
+  const again = await flipped([A.address], () => ringNaming(A, B));
+  assert.deepEqual(again.owedAfter, [B.address]);
+  assert.equal(again.removed, false);
+  const whole = await flipped([A.address, B.address], () => ringNaming(A, B));
+  assert.deepEqual(whole.owedAfter, []);
+  assert.equal(whole.removed, true);
+  // Unread - the list or the ring: said nothing (the doors' read shows the box anyway), never a refusal.
+  const unreadList = await flipped("error", () => ringNaming(A, B));
+  assert.deepEqual(unreadList.owedAfter, []);
+  const unreadRing = await flipped([A.address], async () => {
+    throw new Error("gateway down");
+  });
+  assert.deepEqual(unreadRing.owedAfter, []);
+  // A lock-out step left over: no claim either way (the move is not over).
+  const k = harness({ fetchRing: async () => ringNaming(A, B), after: { organiser: async () => { throw new Error("rpc"); } } });
+  k.steps.listedAfterFlip = async () => [A.address];
+  k.setPending({ v: 1, parent: PARENT, going: [R.address], gen: 1, secret: S_FLIP, prevRing: RING0, nextRing: FLIP_NEXT, phase: "flipped", after: ["organiser"] });
+  k.setAnchor(FLIP_NEXT);
+  const left = await rotateOnRemoval(k.steps, [], { resume: true });
+  assert.deepEqual(left.owedAfter, []);
+  assert.equal(left.removed, false);
 });

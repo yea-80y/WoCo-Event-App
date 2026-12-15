@@ -95,6 +95,18 @@ test("the key move: null only when no ledger is pinned; the outgoing key is pass
   assert.deepEqual(safeAccountKeyMove(TEST_LEDGER, NEW.toUpperCase().replace("0X", "0x"), OUT), { ledger: TEST_LEDGER, key: NEW, outgoing: OUT });
 });
 
+test("'Finish removing' (nobody going) is never a bare ring move: refused without the account key; with it, one op that takes nobody off (Fable PR 3a sign-off N8)", async () => {
+  const c = deployed([A1, A2], { ring: ref(1) });
+  await assert.rejects(safeFlip(host(c), [], { prev: ref(1), next: ref(2) }, null), /account key/);
+  assert.equal(c.log.length, 0, "nothing signed or sent");
+  const r = await safeFlip(host(c), [], { prev: ref(1), next: ref(2) }, { ledger: TEST_LEDGER, key: NEW, outgoing: OUT });
+  assert.equal(r.confirmed, true);
+  assert.deepEqual([...c.sim.owners].sort(), [A1, A2].sort(), "nobody taken off");
+  assert.equal(c.sim.ring, ref(2));
+  assert.deepEqual(c.sim.usedAccountKeys, [OUT, NEW]);
+  assert.equal(c.sim.nonce, 1n, "one op");
+});
+
 test("Fable 13/16: with a ledger pinned the flip never goes without the account key - nothing signed, nothing sent", async () => {
   const c = deployed([A1, A2], { ring: ref(1) });
   await assert.rejects(safeFlip(host(c), [A2], { prev: ref(1), next: ref(2) }, null), /account key/);
@@ -262,7 +274,10 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
     run,
     /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);\s*\}/,
   );
-  assert.match(fn("async function notePendingRemoval("), /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming \}\);/);
+  assert.match(
+    fn("async function notePendingRemoval("),
+    /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming, \.\.\.\(p\.going\.length === 0 \? \{ owed: true \} : \{\}\) \}\);/,
+  );
 });
 
 test("the rotation's Safe steps at runtime: the outgoing key is the generation left, the flip lands with its block", async () => {

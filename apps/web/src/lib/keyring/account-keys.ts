@@ -53,6 +53,13 @@ export interface RemovalDone {
   hadEvents: boolean;
   /** The passkey is locked out (`RotationResult.removed`): only then does the screen say "Passkey removed". */
   removed: boolean;
+  /**
+   * Under Safe: another passkey was taken off while this ran, and the new keys reached it (`RotationResult.owedAfter`,
+   * PR 3 rule 1.5) - its removal is owed now. Absent = no.
+   */
+  owedAgain?: boolean;
+  /** "Finish removing" (PR 3 Q1): the passkey was already off the account; this moved the keys away from it. */
+  finishedOwed?: boolean;
 }
 
 /** A removal this device began and did not finish, for its box. */
@@ -60,6 +67,11 @@ export interface PendingRemoval {
   going: string[];
   /** Its flip landed but no safe head showed it in time (5b4b-1b): being confirmed, not "didn't finish". */
   confirming?: boolean;
+  /**
+   * "Finish removing" (PR 3 Q1) - the move that names nobody: the passkey is already off the account; what is left is
+   * moving the keys. Not set for an ordinary removal that also drops an owed key: its passkey still works until then.
+   */
+  owed?: boolean;
 }
 
 export interface UnlockedSeed {
@@ -426,6 +438,8 @@ export async function ringForChange(
     current,
     onChain: [...listed, ...add.map((m) => m.statement.coOwner)],
     add: [...selfMember, ...add],
+    // Under Safe a passkey taken off by a plain removal keeps its entry until a rotation finishes it (PR 3 rule 2.1).
+    carryUnlisted: h.safe() !== null,
   });
   const next = await members.storeKeyRing(ring);
   return { prev: ref, next, chain: { ringRef: next, gen: ring.gen, secrets: u.chain?.secrets ?? [] } };
@@ -476,6 +490,8 @@ export async function ringForSeedOnlyAdd(
     current: held,
     onChain: [...listed, add.statement.coOwner],
     add: [add],
+    // Safe only (this path is): a passkey taken off by a plain removal keeps its entry until a rotation (PR 3 rule 2.1).
+    carryUnlisted: true,
   });
   const next = await (io.store ?? ((r: KeyRing) => members.storeKeyRing(r)))(ring);
   return { prev: held?.ref ?? null, next, chain: { ringRef: next, gen: ring.gen, secrets: [] } };
@@ -771,7 +787,7 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     if (!p || p.parent !== u.parent) return;
     const flipped = p.phase === "flipped" || (!!p.nextRing && (await flipAnchored(h, u.parent, p)));
     if (flipped) await rotateOnRemovalFor(h, [], { resume: true, quiet: true });
-    else h.setPendingRemoval({ going: p.going });
+    else h.setPendingRemoval({ going: p.going, ...(p.going.length === 0 ? { owed: true } : {}) });
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
   } finally {
@@ -927,8 +943,10 @@ export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: b
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
   going: string[],
-  opts: { resume?: boolean; quiet?: boolean; second?: boolean } = {},
+  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean } = {},
 ): Promise<RotationResult> {
+  // "Finish removing" (5b4b-3 PR 3 Q1) is Safe's: a Kernel removal always moves the keys in the same op.
+  if (opts.owed && (!h.safe() || going.length > 0 || opts.resume)) throw new Error("finish removing: Safe only, nobody named, never a resume");
   await h.requireCurrentKeys({ prompt: true });
   // The confirm before this re-unlocks, which may start this passkey's enrolment: both
   // move the anchor from the same ring, so the slower would revert. Let it land first.
@@ -940,12 +958,12 @@ export async function rotateOnRemovalFor(
   const ownerKey = h.ownerKey();
   const self = h.self();
   if (!h.holdsBoxSeed() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
-  const [{ rotateOnRemoval, RotationRefusedError, FlipUnconfirmedError, RemovalStoppedError }, { liveRotationSteps }, { takeRemovalLock, REMOVAL_BUSY_MESSAGE }] =
+  const [{ rotateOnRemoval, finishOwedRemoval, RotationRefusedError, FlipUnconfirmedError, RemovalStoppedError }, { liveRotationSteps }, { takeRemovalLock, REMOVAL_BUSY_MESSAGE }] =
     await Promise.all([import("./rotate.js"), import("./rotate-live.js"), import("./removal-lock.js")]);
   const release = await takeRemovalLock(u.parent);
   if (!release) {
     // Another tab (or this one's background) is on it: the resume at open leaves it be.
-    if (opts.resume && opts.quiet) return { unfinished: [], keyless: [], relisted: [], again: [], removed: false, events: 0, finishing: null, ran: false };
+    if (opts.resume && opts.quiet) return { unfinished: [], keyless: [], relisted: [], again: [], owedAfter: [], removed: false, events: 0, finishing: null, ran: false };
     throw new RotationRefusedError(REMOVAL_BUSY_MESSAGE);
   }
   let handedOff = false;
@@ -979,12 +997,12 @@ export async function rotateOnRemovalFor(
     });
     let res: RotationResult;
     try {
-      res = await rotateOnRemoval(steps, going, opts);
+      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, opts);
       // Nothing is said to an account no longer signed in here (Fable 12-07 sign-off, finding 1); nothing is shown
       // for a run with nothing to do - a removal the account moved past, or finished in another tab (finding 2).
       if (alive()) {
         h.setPendingRemoval(null);
-        if (res.ran) h.setRemovalDone(removalDoneOf(res));
+        if (res.ran) h.setRemovalDone(removalDoneOf(res, { owed: opts.owed }));
         if (res.finishing) h.setRemovalFinishing({ sites: { done: 0, total: 0 }, pages: { done: 0, total: 0 }, failed: [] });
         // Nothing to do here, with a hold still carried: the removal finished elsewhere or was moved past.
         if (!res.ran) resumeCarriedIfHeld(h, u);
@@ -1017,20 +1035,47 @@ export async function rotateOnRemovalFor(
 }
 
 /** The done screen for a removal past its lock-out. */
-export function removalDoneOf(res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events">): RemovalDone {
-  return { unfinished: [...res.unfinished], keyless: [...res.keyless], relisted: [...res.relisted], hadEvents: res.events > 0, removed: res.removed };
+export function removalDoneOf(
+  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter">>,
+  opts: { owed?: boolean } = {},
+): RemovalDone {
+  return {
+    unfinished: [...res.unfinished],
+    keyless: [...res.keyless],
+    relisted: [...res.relisted],
+    hadEvents: res.events > 0,
+    removed: res.removed,
+    ...((res.owedAfter?.length ?? 0) > 0 ? { owedAgain: true } : {}),
+    ...(opts.owed ? { finishedOwed: true } : {}),
+  };
 }
 
 /**
  * The done screen once the background finish ended: what is still left, and (Safe) a removed passkey on the account
  * again at the end - said even when the screen was dismissed, the one thing the person must act on.
  */
-export function removalDoneAfterFinish(shown: RemovalDone | null, fin: Pick<FinishResult, "unfinished" | "relisted">): RemovalDone | null {
+export function removalDoneAfterFinish(
+  shown: RemovalDone | null,
+  fin: Pick<FinishResult, "unfinished" | "relisted"> & Partial<Pick<FinishResult, "owedAfter">>,
+): RemovalDone | null {
+  // Another passkey taken off while this ran (rule 1.5): said like a passkey on the account again - the box acts on it.
+  const owedAgain = (fin.owedAfter?.length ?? 0) > 0;
   if (!shown) {
-    if (fin.relisted.length === 0) return null;
-    return { unfinished: [...fin.unfinished], keyless: [], relisted: [...fin.relisted], hadEvents: false, removed: false };
+    if (fin.relisted.length === 0 && !owedAgain) return null;
+    return { unfinished: [...fin.unfinished], keyless: [], relisted: [...fin.relisted], hadEvents: false, removed: false, ...(owedAgain ? { owedAgain } : {}) };
   }
-  return { ...shown, unfinished: [...fin.unfinished], relisted: [...fin.relisted], removed: shown.removed && fin.relisted.length === 0 };
+  // The end's read is the final word on what is owed in both directions (Fable PR 3a delta check D1): a key owed at the
+  // hand-off and listed again by the end is no longer said. The hand-off's "not removed" was then only the owed part
+  // when it found nobody on the account again.
+  const { owedAgain: wasOwed, ...rest } = shown;
+  const removedButOwed = !!wasOwed && shown.relisted.length === 0;
+  return {
+    ...rest,
+    unfinished: [...fin.unfinished],
+    relisted: [...fin.relisted],
+    removed: (shown.removed || removedButOwed) && fin.relisted.length === 0 && !owedAgain,
+    ...(owedAgain ? { owedAgain } : {}),
+  };
 }
 
 /** A second rotation for a passkey on the account again ({@link secondRun}), after the first's done screen. */
@@ -1194,7 +1239,7 @@ async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: 
   try {
     const { openPendingRotation } = await import("./pending-rotation.js");
     const p = (await openPendingRotation(seedAddr, parent, keys.seedKek)) as import("./rotate.js").PendingRotation | null;
-    if (p && p.parent === parent && p.phase === "copying") h.setPendingRemoval({ going: p.going, confirming });
+    if (p && p.parent === parent && p.phase === "copying") h.setPendingRemoval({ going: p.going, confirming, ...(p.going.length === 0 ? { owed: true } : {}) });
   } catch {
     /* found again at the next unlock */
   }
