@@ -131,14 +131,22 @@ test("the steps show where Remove was pressed; the box at the top stands aside o
 
 test("the done screen: 'Passkey removed' only when locked out, the finish's line under it, and Try again for a lock-out left", () => {
   const status = flat(read("../src/lib/components/passkeys/KeyRingStatus.svelte"));
-  assert.match(status, /\{#if done\.removed\} <p class="title">Passkey removed\.<\/p> <p class="body">It can no longer sign in or change your account\.<\/p> \{:else\} <p class="title">The passkey isn't fully removed yet\.<\/p> \{\/if\}/);
+  // "Finish removing" has its own line: the passkey was already off the list (5b4b-3 PR 3).
+  assert.match(
+    status,
+    /\{#if done\.removed\} <p class="title">Passkey removed\.<\/p> <p class="body">\{done\.finishedOwed \? OWED_FINISHED_LINE : "It can no longer sign in or change your account\."\}<\/p> \{:else\} <p class="title">The passkey isn't fully removed yet\.<\/p> \{\/if\}/,
+  );
   assert.match(status, /\{#each unfinishedLines\(done\.unfinished\) as line \(line\)\} <p class="body">\{line\}<\/p> \{\/each\}/);
   assert.match(status, /\{#if auth\.removalFinishing\} <p class="body finishing" role="status" aria-live="polite">\{finishingLine\(auth\.removalFinishing\)\}<\/p> \{\/if\}/);
   // Try again only once the finish is over (a press meanwhile would meet the removal lock).
   assert.match(status, /\{#if lockoutLeft && !auth\.removalFinishing\} <button class="btn btn--primary" onclick=\{finish\}/);
   assert.match(status, /\{@const lockoutLeft = done\.unfinished\.some\(\(s\) => s === "server" \|\| s === "records" \|\| s === "organiser"\)\}/);
-  // Never the data claim: what the removed passkey already opened, it keeps (Fable 12-07, Words).
-  assert.doesNotMatch(status, /out of (its|the passkey's) reach|can no longer (see|read|open)/);
+  // Never the data claim: what the removed passkey already opened, it keeps (Fable 12-07, Words). The owed move's
+  // words too (5b4b-3 PR 3): they say what stops from now on, never what it loses.
+  const ORG = read("../src/lib/auth/organiser-account.ts");
+  for (const src of [status, ORG]) {
+    assert.doesNotMatch(src, /out of (its|the passkey's) reach|can no longer (see|read|open)|can(not|'t) (see|read|open) (your|the|its)[^"]*any more/);
+  }
 });
 
 test("an add-a-device panel only waiting for a code no longer greys out Remove: pressing Remove closes it", () => {

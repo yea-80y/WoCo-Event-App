@@ -15,6 +15,16 @@
   import type { PasskeyProviderId } from "@woco/shared";
   import RemovalSteps from "./RemovalSteps.svelte";
   import { CONFIRMING_ON_BASE_MESSAGE } from "../../keyring/removal-steps.js";
+  import {
+    LAST_OPENER_SELF_MESSAGE,
+    LAST_OPENER_WARNING,
+    OWED_BOX_BODY,
+    OWED_BOX_TITLE,
+    OWED_FINISH_ADD_FIRST,
+    OWED_FINISH_ELSEWHERE,
+    OWED_FINISH_NONE,
+    OWN_REMOVAL_PAUSE_LINE,
+  } from "../../auth/organiser-account.js";
 
   /**
    * "Your passkeys" (#746, every passkey a co-owner): the passkeys on the account,
@@ -58,6 +68,12 @@
   let linkWorking = $state(false);
 
   const loadLinkAnotherDevice = () => import("./LinkAnotherDevice.svelte");
+  // What the removal in the open confirm would leave (Guard G): "refused" - this sign-in is the last key that opens the
+  // account's data; "last-opener" - another such key (a warning). Null while unread: the removal checks again itself.
+  let verdict = $state<"ok" | "last-opener" | "refused" | null>(null);
+  // "Finish removing" pressed here (5b4b-3 PR 3 rule 3.3 i).
+  let finishingOwed = $state(false);
+  let owedError = $state<string | null>(null);
   // How long a removal will take, from how much it moves: read when its confirm opens.
   let estimate = $state<string | null>(null);
 
@@ -176,6 +192,8 @@
     confirming = key;
     removeError = null;
     withoutKeys = [];
+    verdict = null;
+    void auth.removalVerdict([key]).then((v) => { if (confirming === key) verdict = v; });
     doorPassHere = hasDoorPass();
     const self = auth.seedAddress?.toLowerCase();
     if (key !== self) void auth.passkeysWithoutKeys().then((k) => { if (confirming === key) withoutKeys = k.filter((a) => a !== key); });
@@ -219,20 +237,37 @@
       loaded = false;
       if (auth.isConnected) await load();
     } catch (e) {
-      removeError =
-        e instanceof Error && (e.name === "PasskeyCeremonyCancelledError" || e.name === "NotAllowedError")
-          ? "Nothing was removed."
-          : e instanceof Error
-            ? e.message
-            : "Couldn't remove it - try again.";
+      const cancelled = e instanceof Error && (e.name === "PasskeyCeremonyCancelledError" || e.name === "NotAllowedError");
+      removeError = cancelled ? "Nothing was removed." : e instanceof Error ? e.message : "Couldn't remove it - try again.";
       // Off the account, still being confirmed (5b4b-1b): the list shows it gone, the words stay below it.
-      if (e instanceof Error && e.name === "FlipUnconfirmedError") {
-        confirming = null;
+      if (e instanceof Error && e.name === "FlipUnconfirmedError") confirming = null;
+      // Any outcome but a cancel may follow an op that was sent (a record left to remove, a step that failed): the list
+      // is read again so it shows the account as it is, and the retry is offered from there (Fable PR 3 rule 9a).
+      if (!cancelled) {
         loaded = false;
         if (auth.isConnected) await load();
       }
     } finally {
       removing = null;
+    }
+  }
+
+  async function finishOwed(): Promise<void> {
+    finishingOwed = true;
+    owedError = null;
+    try {
+      await auth.finishRemoval();
+      loaded = false;
+      if (auth.isConnected) await load();
+    } catch (e) {
+      owedError =
+        e instanceof Error && (e.name === "PasskeyCeremonyCancelledError" || e.name === "NotAllowedError")
+          ? "Nothing changed."
+          : e instanceof Error
+            ? e.message
+            : "Couldn't finish - try again.";
+    } finally {
+      finishingOwed = false;
     }
   }
 </script>
@@ -265,6 +300,31 @@
       </p>
     {/if}
     <FinishLinkNotice />
+
+    <!--
+      A passkey taken off whose keys did not move yet (5b4b-3 PR 3 rule 3.3 i; owner decision O1): it can still open the
+      account's data, so organiser actions wait until a passkey with the keys finishes. Who can press it is said by what
+      the account holds, never by how this person signed in.
+    -->
+    {#if auth.doorsOwed.length > 0 && !auth.removalProgress}
+      <div class="panel" role="alert">
+        <p class="panel-title">{OWED_BOX_TITLE}</p>
+        <p>{OWED_BOX_BODY}</p>
+        {#if auth.owedFinish === "here"}
+          <div class="pair">
+            <button class="btn btn--primary" onclick={finishOwed} disabled={busy || finishingOwed}>
+              {finishingOwed ? "Finishing…" : "Finish removing"}
+            </button>
+          </div>
+          <p class="hint">Your device will ask you to confirm it's you.</p>
+        {:else}
+          <p class="hint">
+            {auth.owedFinish === "add" ? OWED_FINISH_ADD_FIRST : auth.owedFinish === "none" ? OWED_FINISH_NONE : OWED_FINISH_ELSEWHERE}
+          </p>
+        {/if}
+        {#if owedError}<p class="err" role="alert">{owedError}</p>{/if}
+      </div>
+    {/if}
 
     {#if !loaded}
       {#if loading}
@@ -322,8 +382,16 @@
             {/if}
             {#if confirming === r.key}
               <div class="confirm">
-                {#if r.signedInWith}
+                {#if r.signedInWith && verdict === "refused"}
+                  <!-- Guard G: the last key that opens the data never removes itself (5b4b-3 PR 3). -->
+                  <p>{LAST_OPENER_SELF_MESSAGE}</p>
+                  <div class="pair">
+                    <button class="btn btn--ghost" onclick={() => (confirming = null)}>Keep it</button>
+                  </div>
+                {:else if r.signedInWith}
                   <p>Remove the passkey you're signed in with? It stops opening your account and you'll be signed out here.</p>
+                  <!-- Checked (Safe, a passkey with another opener left): the pause this removal starts (owner decision O1). -->
+                  {#if verdict === "ok"}<p class="hint">{OWN_REMOVAL_PAUSE_LINE}</p>{/if}
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove"}
@@ -340,6 +408,7 @@
                   <!-- An email sign-in takes it off the list only (5b4b-3 PR 2): no new keys, nothing moves. -->
                   <p class="confirm-title">Remove this passkey?</p>
                   <p>{EMAIL_REMOVAL_LINE}</p>
+                  {#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}
@@ -358,6 +427,7 @@
                     <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
                   {/each}
                   {#if emailDoors.length > 0}<p class="hint">{EMAIL_AFTER_REMOVAL_LINE}</p>{/if}
+                  {#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}

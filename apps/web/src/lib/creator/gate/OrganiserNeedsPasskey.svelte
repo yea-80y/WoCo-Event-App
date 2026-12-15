@@ -8,7 +8,7 @@
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { navigate } from "../../router/router.svelte.js";
-  import { ORGANISER_DOORS_MESSAGE, ORGANISER_PASSKEY_MESSAGE } from "../../auth/organiser-account.js";
+  import { ORGANISER_DOORS_MESSAGE, ORGANISER_OWED_MESSAGE, ORGANISER_PASSKEY_MESSAGE } from "../../auth/organiser-account.js";
   import UpgradeToPasskey from "./UpgradeToPasskey.svelte";
   import PasskeyReadyNotice from "../../components/auth/PasskeyReadyNotice.svelte";
 
@@ -39,7 +39,8 @@
   {#if auth.kind === "passkey"}
     <!-- A passkey sign-in on an account where another way in does not hold its keys yet (5b4b-3): nothing to create. -->
     <h1>Your account isn't ready to host yet</h1>
-    <p>{ORGANISER_DOORS_MESSAGE}</p>
+    <!-- A passkey taken off whose keys did not move yet says so first: it has an action (5b4b-3 PR 3). -->
+    <p>{auth.doorsOwed.length > 0 ? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE}</p>
     <button class="btn btn--primary" onclick={() => navigate("/account")}>Your passkeys</button>
   {:else if auth.kind === "web3auth"}
     <h1>Organising uses a passkey account</h1>

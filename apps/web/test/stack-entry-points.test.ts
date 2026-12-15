@@ -50,7 +50,9 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-3 PR 1: +4 - the doors' answer shown and confirmed, the seed-only key check, and the organiser confirm's
   // doors gate (the Kernel keeps its login-kind answer until 5e).
   // 5b4b-3 PR 2: +2 - an email sign-in's plain removal and `managesPasskeys` (Safe only; the add reads it once).
-  "lib/auth/auth-store.svelte.ts": 36,
+  // 5b4b-3 PR 3a: +2 - Guard G before a removal (the Kernel's own refusals stand), and "Finish removing" going on to
+  // the owed move when nothing of this device's was left (Safe only; the owed state itself is the doors', Safe's).
+  "lib/auth/auth-store.svelte.ts": 38,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,

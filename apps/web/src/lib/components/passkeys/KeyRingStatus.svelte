@@ -4,6 +4,7 @@
   import { FLIP_UNCONFIRMED_MESSAGE, relistedMessage } from "../../keyring/rotate.js";
   import { CONFIRMING_ON_BASE_MESSAGE, finishingLine, unfinishedLines } from "../../keyring/removal-steps.js";
   import RemovalSteps from "./RemovalSteps.svelte";
+  import { OWED_BOX_BODY, OWED_BOX_TITLE, OWED_FINISHED_LINE } from "../../auth/organiser-account.js";
 
   /**
    * Where the account's keys stand on this device (#186), wherever the person is: a
@@ -73,6 +74,10 @@
   <div class="box warn" role="alert">
     {#if auth.pendingRemoval.confirming}
       <p class="body">{FLIP_UNCONFIRMED_MESSAGE}</p>
+    {:else if auth.pendingRemoval.owed}
+      <!-- The passkey is already off: what is left is the keys (5b4b-3 PR 3 rule 1.8). -->
+      <p class="title">Removal didn't finish.</p>
+      <p class="body">{OWED_BOX_BODY}</p>
     {:else}
       <p class="title">Removal didn't finish.</p>
       <p class="body">The passkey still works until it does - nothing else changed.</p>
@@ -89,9 +94,13 @@
   <div class="box" class:warn={!done.removed} role={done.removed ? "status" : "alert"}>
     {#if done.removed}
       <p class="title">Passkey removed.</p>
-      <p class="body">It can no longer sign in or change your account.</p>
+      <p class="body">{done.finishedOwed ? OWED_FINISHED_LINE : "It can no longer sign in or change your account."}</p>
     {:else}
       <p class="title">The passkey isn't fully removed yet.</p>
+    {/if}
+    {#if done.owedAgain}
+      <!-- Rule 1.5: another passkey was taken off while this ran - its keys move with one more press, offered here. -->
+      <p class="body">Another passkey was removed while this ran - finish removing it too.</p>
     {/if}
     {#if relisted}
       <p class="body">{relistedMessage(done.relisted.length, done.unfinished.length > 0)}</p>
@@ -109,9 +118,25 @@
     <div class="pair">
       {#if lockoutLeft && !auth.removalFinishing}
         <button class="btn btn--primary" onclick={finish} disabled={finishing}>{finishing ? "Trying again…" : "Try again"}</button>
+      {:else if done.owedAgain && !auth.removalFinishing}
+        <button class="btn btn--primary" onclick={finish} disabled={finishing}>{finishing ? "Finishing…" : "Finish removing"}</button>
       {/if}
       <button class="btn btn--ghost" onclick={auth.dismissRemovalDone}>Done</button>
     </div>
+  </div>
+{:else if auth.doorsOwed.length > 0 && auth.owedFinish === "here" && !shownBelow}
+  <!--
+    A passkey taken off by a plain removal still opens the account's data and can change the profile and posts until
+    the keys move (5b4b-3 PR 3 rule 3.3 ii): on every screen, never only in settings - for the sign-in that can press it.
+    On Account & security, Your passkeys shows it at the top of its list instead.
+  -->
+  <div class="box warn" role="alert">
+    <p class="title">{OWED_BOX_TITLE}</p>
+    <p class="body">{OWED_BOX_BODY}</p>
+    <div class="pair">
+      <button class="btn btn--primary" onclick={finish} disabled={finishing}>{finishing ? "Finishing…" : "Finish removing"}</button>
+    </div>
+    {#if error}<p class="err">{error}</p>{/if}
   </div>
 {:else if auth.keyRingNotice === "changed"}
   <div class="box warn" role="alert">

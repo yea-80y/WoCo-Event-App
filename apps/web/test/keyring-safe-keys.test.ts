@@ -262,7 +262,10 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
     run,
     /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(h, u\.seedAddress, u\.parent, keys, e instanceof FlipUnconfirmedError\);\s*\}/,
   );
-  assert.match(fn("async function notePendingRemoval("), /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming \}\);/);
+  assert.match(
+    fn("async function notePendingRemoval("),
+    /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming, \.\.\.\(p\.going\.length === 0 \? \{ owed: true \} : \{\}\) \}\);/,
+  );
 });
 
 test("the rotation's Safe steps at runtime: the outgoing key is the generation left, the flip lands with its block", async () => {

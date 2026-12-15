@@ -37,10 +37,47 @@ export const ORGANISER_DOORS_MESSAGE =
 /** The doors' answer could not be read (5b4b-3): said as that, never as "not ready". Any sign-in may see it. */
 export const DOORS_UNREAD_MESSAGE = "Couldn't check your account's sign-ins right now - try again in a moment.";
 
+/**
+ * Said to a passkey sign-in while a removal is owed (5b4b-3 PR 3 rule 3.3 iii, owner decision O1 12-15): a passkey
+ * was taken off but still holds the account's keys until another passkey moves them, so nothing is sealed to them.
+ */
+export const ORGANISER_OWED_MESSAGE =
+  "A passkey was taken off your account and still holds its keys. Press \"Finish removing\" in Your passkeys - organiser actions wait until you do.";
+
 /** The words for a refused organiser screen: a passkey sign-in is told what is missing, any other is offered one. */
-export function organiserRefusal(passkeySignIn: boolean): string {
-  return passkeySignIn ? ORGANISER_DOORS_MESSAGE : ORGANISER_PASSKEY_MESSAGE;
+export function organiserRefusal(passkeySignIn: boolean, owed = false): string {
+  if (!passkeySignIn) return ORGANISER_PASSKEY_MESSAGE;
+  return owed ? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE;
 }
+
+/**
+ * Guard G (5b4b-3 PR 3): this sign-in may not remove itself as the last key that opens the account's private data -
+ * what is left could neither open it nor add a passkey.
+ */
+export const LAST_OPENER_SELF_MESSAGE =
+  "This is the only passkey that can open your account's private data. Add another passkey first, then remove this one.";
+
+/** Guard G's warning: removing ANOTHER key that is the last one opening the data (a stolen phone) stays allowed. */
+export const LAST_OPENER_WARNING =
+  "It's the last passkey that can open your account's private data: once it's removed, your account can't open that data again.";
+
+/** The confirm for removing the passkey this device signs in with, under Safe (owner decision O1, 12-15). */
+export const OWN_REMOVAL_PAUSE_LINE =
+  "Your other passkey will ask you to finish this the next time you open WoCo. Until you do, organiser actions - publishing, the door pass, your audience, saving receipts - wait.";
+
+/**
+ * The "Finish removing" box (5b4b-3 PR 3 rule 3.3), by who can press it. Never the data claim: what the removed
+ * passkey already opened, it keeps (Fable 12-07, Words) - the move stops what comes next.
+ */
+export const OWED_BOX_TITLE = "Finish removing a passkey";
+export const OWED_BOX_BODY =
+  "A passkey was taken off your account but still holds its keys: until your account moves to new keys, it could open what's sealed to them and change your profile. Organiser actions wait until then.";
+export const OWED_FINISH_ELSEWHERE = "Sign in with one of your other passkeys to finish.";
+export const OWED_FINISH_ADD_FIRST = "Add a passkey, then finish removing from it.";
+/** No key left on the account holds its keys (after Guard G's last-opener warning): nothing can run the move. */
+export const OWED_FINISH_NONE = "None of the passkeys left on your account holds its keys, so this can't be finished.";
+/** The done box once the owed move ran. */
+export const OWED_FINISHED_LINE = "Your account has new keys - nothing new is sealed to the passkey you removed, and it can't change your account.";
 
 /**
  * Whether the organiser workspace opens: by what the account holds (`auth.doors`, 5b4b-3 - every way into it holds

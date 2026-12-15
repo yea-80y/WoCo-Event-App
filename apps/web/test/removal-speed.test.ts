@@ -153,7 +153,10 @@ test("the store's removal: refused while another runs (the resume at open leaves
   assert.equal(store.split("_removalFinishing = null;\n    _removalProgress = null;").length - 1, 1, "on an account switch");
   assert.equal(store.split("_removalFinishing = null;\n  _removalProgress = null;").length - 1, 1, "at sign-out");
   // Nothing is said to an account no longer signed in here: no done box, no "finish removing", no second run.
-  assert.match(rot, /res = await rotateOnRemoval\(steps, going, opts\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/);
+  assert.match(
+    rot,
+    /res = opts\.owed \? await finishOwedRemoval\(steps\) : await rotateOnRemoval\(steps, going, opts\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res, \{ owed: opts\.owed \}\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/,
+  );
   assert.match(rot, /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(/);
   assert.match(rot, /if \(!alive\(\)\) return res;\n\s+return await secondRunAfter\(h, res, opts\);/);
 });
@@ -172,6 +175,25 @@ test("done screen: 'removed' from the lock-out, then brought up to date by the f
   assert.deepEqual(back, { unfinished: [], keyless: [], relisted: ["0xr"], hadEvents: false, removed: false });
   // Not removed at the lock-out stays not removed.
   assert.equal(removalDoneAfterFinish({ ...shown, removed: false }, { unfinished: [], relisted: [] })?.removed, false);
+  // 5b4b-3 PR 3 rule 1.5: another passkey taken off while this ran and still in the new ring - not "removed", said,
+  // and re-shown even when dismissed (it needs one more press).
+  const owed = removalDoneAfterFinish(shown, { unfinished: [], relisted: [], owedAfter: ["0xb"] });
+  assert.deepEqual(owed, { ...shown, removed: false, owedAgain: true });
+  assert.deepEqual(removalDoneAfterFinish(null, { unfinished: [], relisted: [], owedAfter: ["0xb"] }), {
+    unfinished: [],
+    keyless: [],
+    relisted: [],
+    hadEvents: false,
+    removed: false,
+    owedAgain: true,
+  });
+  assert.equal(removalDoneAfterFinish(shown, { unfinished: [], relisted: [], owedAfter: [] })?.owedAgain, undefined);
+  // At the lock-out (no finish to run): from the result, and "Finish removing" says it was that.
+  const lockout = { unfinished: [], keyless: [], relisted: [], removed: false, events: 0 };
+  assert.equal(removalDoneOf({ ...lockout, owedAfter: ["0xb"] }).owedAgain, true);
+  assert.equal(removalDoneOf({ ...lockout, owedAfter: [] }).owedAgain, undefined);
+  assert.equal(removalDoneOf({ ...lockout, removed: true }, { owed: true }).finishedOwed, true);
+  assert.equal(removalDoneOf({ ...lockout, removed: true }).finishedOwed, undefined);
 });
 
 test("a website is moved by its pointer alone: publishSitePointer never writes the settings again", () => {

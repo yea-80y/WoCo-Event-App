@@ -103,3 +103,74 @@ test("a generation's keys never change: a secret that does not give the current 
   assert.equal(ok.feedSigner, g1.feedSigner);
   assert.equal(ok.orderKeyRef, g1.orderKeyRef);
 });
+
+// 5b4b-3 PR 3 rule 2.1 (Fable consult Q2): under Safe a passkey taken off by a plain removal keeps its entry.
+async function ringAt1(members: ReturnType<typeof passkey>[]) {
+  const S1 = hex(newAccountSecret());
+  const { buildKeyRing, NO_RING } = await import("@woco/shared/keyring/ring");
+  const ring = await buildKeyRing({
+    parent: PARENT,
+    gen: 1,
+    prev: NO_RING,
+    secret: Uint8Array.from(Buffer.from(S1.slice(2), "hex")),
+    prior: [Uint8Array.from(Buffer.from(SEED.slice(2), "hex"))],
+    members: await Promise.all(members.map((m) => memberOf(PARENT, m))),
+  });
+  return { chain: { ringRef: "aa".repeat(32), gen: 1, secrets: [S1] }, current: { ref: "aa".repeat(32), ring } };
+}
+const coOwners = (r: KeyRing) => r.entries.map((e) => e.statement.coOwner).sort();
+
+test("T2.1 carryUnlisted keeps an unlisted entry; without it (the Kernel) the entry is dropped", async () => {
+  // A listed, B taken off by a plain removal (its entry still there), C being added.
+  const { chain, current } = await ringAt1([A, B]);
+  const base = { parent: PARENT, seed: SEED, chain, current, onChain: [A.address], add: [await memberOf(PARENT, C)] };
+  assert.deepEqual(coOwners(await ringWithMembers({ ...base, carryUnlisted: true })), [A.address, B.address, C.address].sort());
+  assert.deepEqual(coOwners(await ringWithMembers(base)), [A.address, C.address].sort(), "the Kernel pin");
+});
+
+test("T2.2 a carried key added back has ONE entry: the new one", async () => {
+  const { chain, current } = await ringAt1([A, B]);
+  const again = await memberOf(PARENT, B);
+  const next = await ringWithMembers({ parent: PARENT, seed: SEED, chain, current, onChain: [A.address], add: [again], carryUnlisted: true });
+  assert.deepEqual(coOwners(next), [A.address, B.address].sort());
+  const b = next.entries.find((e) => e.statement.coOwner === B.address)!;
+  assert.deepEqual(b.statement, again.statement);
+});
+
+test("T2.3 a write past the ring's cap is refused, never made by dropping a carried entry", async () => {
+  const { MAX_CO_OWNERS } = await import("@woco/shared/safe/stack");
+  const { RING_FULL_MESSAGE } = await import("../src/lib/keyring/members.ts");
+  const ten = Array.from({ length: MAX_CO_OWNERS }, (_, i) => passkey(10 + i));
+  const { chain, current } = await ringAt1(ten);
+  // Nine of the ten still listed, one taken off: an eleventh does not fit.
+  const listed = ten.slice(1).map((p) => p.address);
+  await assert.rejects(
+    ringWithMembers({ parent: PARENT, seed: SEED, chain, current, onChain: listed, add: [await memberOf(PARENT, passkey(40))], carryUnlisted: true }),
+    (e: Error) => e.message === RING_FULL_MESSAGE,
+  );
+  // Replacing a carried entry does not grow the ring: fine at the cap.
+  const back = await ringWithMembers({ parent: PARENT, seed: SEED, chain, current, onChain: listed, add: [await memberOf(PARENT, ten[0]!)], carryUnlisted: true });
+  assert.equal(back.entries.length, MAX_CO_OWNERS);
+});
+
+test("T2.4 a plain removal then an add: the removed key stays owed and the doors read 'no' (with the carry off they would read sealed)", async () => {
+  const { doorsSealed, doorsReason } = await import("@woco/shared/keyring/doors");
+  const { chain, current } = await ringAt1([A, B]);
+  // B taken off by a plain removal; then C added from A at the same generation.
+  const owners = [A.address, C.address];
+  const add = [await memberOf(PARENT, C)];
+  const carried = await ringWithMembers({ parent: PARENT, seed: SEED, chain, current, onChain: owners, add, carryUnlisted: true });
+  const read = { owners, ringEntries: carried.entries.map((e) => e.statement.coOwner) };
+  assert.equal(doorsSealed(read, { key: A.address, ownSeed: false }), false);
+  assert.deepEqual(doorsReason(read, { key: A.address, ownSeed: false }).owed, [B.address]);
+  const dropped = await ringWithMembers({ parent: PARENT, seed: SEED, chain, current, onChain: owners, add });
+  assert.equal(doorsSealed({ owners, ringEntries: dropped.entries.map((e) => e.statement.coOwner) }, { key: A.address, ownSeed: false }), true, "the trigger erased");
+});
+
+test("T2.5 source pin: both Safe same-generation writers carry; the Kernel's does not", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/lib/keyring/account-keys.ts", import.meta.url), "utf8");
+  const body = (name: string) => src.slice(src.indexOf(`export async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`export async function ${name}(`)));
+  assert.match(body("ringForChange"), /carryUnlisted: h\.safe\(\) !== null/);
+  assert.match(body("ringForSeedOnlyAdd"), /carryUnlisted: true/);
+});

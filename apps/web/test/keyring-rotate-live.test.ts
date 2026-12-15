@@ -635,7 +635,8 @@ test("5b4b-1b: the server's read of the removal starts at the flip's receipt, an
   // Fable 5b4b-1 Q7: a read only - the records still wait for it AND for the safe head - so the removed passkey's
   // sessions do not last the wait longer. Started with the flip's own block, the one the after steps reuse.
   const flip = between("flip: async (going, ring, move) => {", "adopt: (chain)");
-  assert.match(flip, /const r = await h\.flip\(going, ring, move\);\n(\s+\/\/[^\n]*\n)*\s+if \(safe && r\.block\) void safeServerSaw\(r\.block, going\)\.catch\(\(\) => \{\}\);\n\s+return r;/);
+  // Not for "Finish removing" (nobody taken off here): the run's one answer is then asked about the owed keys.
+  assert.match(flip, /const r = await h\.flip\(going, ring, move\);\n(\s+\/\/[^\n]*\n)*\s+if \(safe && r\.block && going\.length > 0\) void safeServerSaw\(r\.block, going\)\.catch\(\(\) => \{\}\);\n\s+return r;/);
   // The wait is passed through as given; a Kernel host has none, so the sequencer skips it.
   assert.match(LIVE, /confirmFlip: h\.confirmFlip \? \(f\) => h\.confirmFlip!\(f\) : undefined,/);
 });

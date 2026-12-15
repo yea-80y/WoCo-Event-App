@@ -119,8 +119,9 @@ test("the doors' answer: one store read, 'checking' until in, unread = false, fr
   assert.match(state, /if \(ACCOUNT_STACK !== "safe"\) return _holdsBoxSeed\(\) \? "yes" : "no";/, "the Kernel as before");
   assert.match(state, /return held\?\.who === `\$\{who\.account\}:\$\{who\.key\}` \? \(held\.sealed \? "yes" : "no"\) : "checking";/);
   const confirm = body("async function _confirmDoors(");
-  assert.match(confirm, /readSafeDoorsSealed\(await _safeReader\(\), who\.account, who\.key, box, _ringEntries\)/);
-  assert.match(confirm, /if \(sealed === "error"\) return false;/);
+  // 5b4b-3 PR 3: the same one read, with what the words and Guard G need beside the answer (`readSafeDoors`).
+  assert.match(confirm, /readSafeDoors\(await _safeReader\(\), who\.account, who\.key, box, _ringEntries\)/);
+  assert.match(confirm, /if \(read === "error"\) return false;/);
   assert.match(confirm, /let current = !opts\.fresh && _doorsRun\?\.who === id \? _doorsRun : null;/);
   // The Kernel answers by the login, as it always has: the live build's receipts and hosting gates hang on this line.
   assert.match(confirm, /^async function _confirmDoors\(opts: \{ fresh\?: boolean \} = \{\}\): Promise<boolean> \{\n  if \(ACCOUNT_STACK !== "safe"\) return _holdsBoxSeed\(\);\n  const who = _safeWho\(\);\n  if \(!who\) return false;/);
@@ -128,7 +129,11 @@ test("the doors' answer: one store read, 'checking' until in, unread = false, fr
   // (behaviour in doors-answer.test.ts).
   assert.match(confirm, /if \(!opts\.fresh\) \{\s*const kept = reusableDoorsAnswer\(_doors, id, Date\.now\(\)\);\s*if \(kept !== null\) return kept;\s*\}/);
   assert.match(confirm, /const at = Date\.now\(\);\s*const started/, "dated when the read begins");
-  assert.match(confirm, /_doors = nextDoorsAnswer\(_doors, now \? `\$\{now\.account\}:\$\{now\.key\}` : null, \{ who: id, sealed, at: current\.at \}\);/);
+  // What is owed rides with the answer, for the words and the box only (PR 3 rule 3.2).
+  assert.match(
+    confirm,
+    /_doors = nextDoorsAnswer\(_doors, now \? `\$\{now\.account\}:\$\{now\.key\}` : null, \{\s*who: id,\s*sealed: read\.sealed,\s*at: current\.at,\s*\.\.\.\(read\.owed\.length > 0 \? \{ owed: read\.owed, finish: owedFinish\(read\.removal, who\.key, _holdsBoxSeed\(\)\) \} : \{\}\),\s*\}\);/,
+  );
   // A failed ring fetch is never kept for the tab.
   assert.match(body("function _ringEntries("), /p\.catch\(\(\) => _ringEntriesMemo\.delete\(ref\)\);/);
   // Read with the background check and after every ring change this tab commits.
@@ -141,7 +146,8 @@ test("the doors' answer: one store read, 'checking' until in, unread = false, fr
 test("every seal under Safe waits for the doors: the sealing keys and the organiser confirm, words by the answer", () => {
   const req = body("async function _requireDoors(");
   assert.match(req, /if \(ACCOUNT_STACK !== "safe"\) return;\s*if \(await _confirmDoors\(\)\) return;/, "Safe only: the Kernel keeps its gates");
-  assert.match(req, /throw new ShownError\(_doorsState\(\) === "no" \? organiserRefusal\(_holdsBoxSeed\(\)\) : DOORS_UNREAD_MESSAGE\);/);
+  // A removal owed is said as that (PR 3 rule 3.3 iii): it has an action.
+  assert.match(req, /throw new ShownError\(_doorsState\(\) === "no" \? organiserRefusal\(_holdsBoxSeed\(\), _doorsOwed\(\)\.length > 0\) : DOORS_UNREAD_MESSAGE\);/);
   const secrets = body("async function _accountSecretsIfPresent(");
   assert.match(secrets, /if \(opts\.toSeal\) await _requireDoors\(\);/);
   inOrder(secrets, "_requireDoors()", "_seedIfPresent()", "before anything is read");
@@ -187,7 +193,10 @@ test("an unread doors answer is said as unread, never as not ready", () => {
   const card = readFileSync(new URL("../src/lib/attendee/keep/KeepCard.svelte", import.meta.url), "utf8");
   assert.match(card, /if \(!\(await auth\.confirmDoors\(\)\)\) \{\s*if \(auth\.doors !== "no"\) problem = DOORS_UNREAD_MESSAGE;\s*return;\s*\}/);
   const sync = readFileSync(new URL("../src/lib/creator/audience/audience-sync.svelte.ts", import.meta.url), "utf8");
-  assert.match(sync, /error: doors \? "Could not load the check\." : auth\.doors === "no" \? ORGANISER_DOORS_MESSAGE : DOORS_UNREAD_MESSAGE \}/);
+  assert.match(
+    sync,
+    /error: doors\s*\? "Could not load the check\."\s*: auth\.doors === "no"\s*\? auth\.doorsOwed\.length > 0\s*\? ORGANISER_OWED_MESSAGE\s*: ORGANISER_DOORS_MESSAGE\s*: DOORS_UNREAD_MESSAGE,/,
+  );
   // Any sign-in may meet it, an email one too (Fable PR 1 delta note b): "sign-ins", never "passkeys".
   assert.equal(DOORS_UNREAD_MESSAGE, "Couldn't check your account's sign-ins right now - try again in a moment.");
 });

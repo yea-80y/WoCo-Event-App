@@ -125,8 +125,8 @@ import {
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
-import { DOORS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
-import { nextDoorsAnswer, reusableDoorsAnswer, type DoorsAnswer } from "./doors-answer.js";
+import { DOORS_UNREAD_MESSAGE, LAST_OPENER_SELF_MESSAGE, organiserRefusal } from "./organiser-account.js";
+import { nextDoorsAnswer, owedFinish, reusableDoorsAnswer, type DoorsAnswer, type OwedFinish } from "./doors-answer.js";
 import { WRITES_HELD_MESSAGE, writesHeld, writesHeldBy } from "../swarm/write-hold.js";
 import { RECORD_NOT_YET_REMOVED_MESSAGE } from "../keyring/removal-steps.js";
 import { ACCOUNT_STACK } from "@woco/shared/account/stack";
@@ -3328,6 +3328,8 @@ async function addPasskeyOnThisDevice(
 async function removePasskey(grantee: string): Promise<void> {
   if (!_holdsBoxSeed()) return _removePasskeysPlain([grantee]);
   if (_kind !== "passkey" || !_parent || !_seedAddress) throw new MainPasskeyRequiredError();
+  // Never the last key that opens the data removing itself (Guard G) - read before any prompt.
+  if (!_deviceRole) await _removalGuard([grantee]);
   // Removing a passkey changes who controls the account: a co-owner confirms fresh (#746).
   if (!_deviceRole) await _freshMainPasskey();
   await _removePasskeyConfirmed(grantee);
@@ -3389,6 +3391,8 @@ async function removePasskeys(grantees: string[]): Promise<void> {
   if (_kind !== "passkey" || !parent || !self || _deviceRole) throw new MainPasskeyRequiredError();
   const targets = [...new Set(grantees.map((g) => g.toLowerCase()))];
   if (targets.length === 0) return;
+  // Never the last key that opens the data removing itself (Guard G) - read before any prompt.
+  await _removalGuard(targets);
   await _freshMainPasskey();
   // The others leave with a move to new keys (#186) - one flip for all of them, their
   // records after it. This device's own passkey leaving needs none: it holds them anyway.
@@ -3421,6 +3425,8 @@ async function _removePasskeysPlain(grantees: string[]): Promise<void> {
   if (targets.length === 0) return;
   // An undelivered link's cleanup is an op of this account at the same nonce (consult Q1 rule 1).
   if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
+  // Guard G: never itself (refused above), so at most the warning the confirm already showed (a stolen last passkey).
+  await _removalGuard(targets);
   // Each target's record as it is now, so its revoke - kept and retried at a later open - can never hit one written
   // since, by an add of the same passkey (5b4b-2 consult Q4; Fable PR 2 sign-off change 2). Read before the confirm:
   // no email code is spent on a refusal.
@@ -3448,9 +3454,26 @@ let _removalProgress = $state<import("../keyring/rotate.js").RotationProgress | 
 /** Remove passkeys and move the account to new keys (#186), or finish one (`resume`). */
 async function _rotateOnRemoval(
   going: string[],
-  opts: { resume?: boolean } = {},
+  opts: { resume?: boolean; owed?: boolean } = {},
 ): Promise<import("../keyring/rotate.js").RotationResult> {
   return (await _keys()).rotateOnRemovalFor(_keysHost(), going, opts);
+}
+
+/**
+ * "Finish removing" (5b4b-3 PR 3 Q1, owner decision O1): a removal this device started and did not finish is resumed
+ * first; otherwise, with a passkey taken off whose keys were not moved (the doors read "owed"), the account moves to
+ * new keys from this passkey. Then the doors are read again, so the box and the gates follow at once.
+ */
+async function _finishRemoval(): Promise<import("../keyring/rotate.js").RotationResult> {
+  await _freshMainPasskey();
+  try {
+    // By what this device stored, never by the box on screen: "Try again" on a done box has no pending box up.
+    const resumed = await _rotateOnRemoval([], { resume: true });
+    if (resumed.ran || ACCOUNT_STACK !== "safe") return resumed;
+    return await _rotateOnRemoval([], { owed: true });
+  } finally {
+    void _confirmDoors({ fresh: true }).catch(() => {});
+  }
 }
 
 // A Safe own removal under way: a DEVICE_REMOVED meanwhile waits for it - the self-pay retry re-signs with the
@@ -4107,17 +4130,17 @@ function _holdsBoxSeed(): boolean {
   return _kind === "passkey";
 }
 
-let _doorsRun: { who: string; at: number; run: Promise<boolean | "error"> } | null = null;
-const _ringEntriesMemo = new Map<string, Promise<{ parent: string; coOwners: string[] }>>();
+let _doorsRun: { who: string; at: number; run: Promise<import("./safe-store.js").SafeDoorsRead | "error"> } | null = null;
+const _ringEntriesMemo = new Map<string, Promise<{ parent: string; coOwners: string[]; gen: number }>>();
 
-/** The account and co-owners a ring names, by its reference: content-addressed, so kept for the tab. */
-function _ringEntries(ref: string): Promise<{ parent: string; coOwners: string[] }> {
+/** The account, co-owners and generation a ring names, by its reference: content-addressed, so kept for the tab. */
+function _ringEntries(ref: string): Promise<{ parent: string; coOwners: string[]; gen: number }> {
   let p = _ringEntriesMemo.get(ref);
   if (!p) {
     if (_ringEntriesMemo.size >= 16) _ringEntriesMemo.clear();
     p = import("../keyring/ring-read.js")
       .then((m) => m.fetchKeyRing(ref))
-      .then((r) => ({ parent: r.parent, coOwners: r.entries.map((e) => e.statement.coOwner) }));
+      .then((r) => ({ parent: r.parent, coOwners: r.entries.map((e) => e.statement.coOwner), gen: r.gen }));
     _ringEntriesMemo.set(ref, p);
     p.catch(() => _ringEntriesMemo.delete(ref));
   }
@@ -4156,19 +4179,57 @@ async function _confirmDoors(opts: { fresh?: boolean } = {}): Promise<boolean> {
   if (!current) {
     const box = _holdsBoxSeed();
     const at = Date.now();
-    const started: Promise<boolean | "error"> = (async () =>
-      (await _safe()).readSafeDoorsSealed(await _safeReader(), who.account, who.key, box, _ringEntries))();
+    const started: Promise<import("./safe-store.js").SafeDoorsRead | "error"> = (async () =>
+      (await _safe()).readSafeDoors(await _safeReader(), who.account, who.key, box, _ringEntries))();
     current = { who: id, at, run: started };
     _doorsRun = current;
     void started.finally(() => {
       if (_doorsRun?.run === started) _doorsRun = null;
     });
   }
-  const sealed = await current.run;
-  if (sealed === "error") return false;
+  const read = await current.run;
+  if (read === "error") return false;
   const now = _safeWho();
-  _doors = nextDoorsAnswer(_doors, now ? `${now.account}:${now.key}` : null, { who: id, sealed, at: current.at });
-  return sealed;
+  _doors = nextDoorsAnswer(_doors, now ? `${now.account}:${now.key}` : null, {
+    who: id,
+    sealed: read.sealed,
+    at: current.at,
+    ...(read.owed.length > 0 ? { owed: read.owed, finish: owedFinish(read.removal, who.key, _holdsBoxSeed()) } : {}),
+  });
+  return read.sealed;
+}
+
+/**
+ * Passkeys taken off the account whose keys were not moved yet ("Finish removing", 5b4b-3 PR 3 rule 3.3), from the
+ * doors' latest answer for this sign-in: words and the box only, never a gate. [] under the Kernel.
+ */
+function _doorsOwed(): string[] {
+  return _heldDoors()?.owed ?? [];
+}
+
+/** The doors' latest answer, when it is this sign-in's. Only ever set under Safe (`_confirmDoors`). */
+function _heldDoors(): DoorsAnswer | null {
+  const who = _safeWho();
+  const held = _doors;
+  return who && held?.who === `${who.account}:${who.key}` ? held : null;
+}
+
+/**
+ * Guard G (Fable PR 3 consult; the two-doors hook): what removing `going` would leave, from a FRESH read, before any
+ * op or prompt. "refused" throws: this sign-in would remove itself as the last key that opens the account's data.
+ * "last-opener" is returned for the words (another key, a stolen phone: allowed). Safe only - the Kernel goes in 5e -
+ * so null there: nothing checked.
+ */
+async function _removalGuard(going: readonly string[]): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> {
+  if (ACCOUNT_STACK !== "safe") return null;
+  const who = _safeWho();
+  if (!who) throw new MainPasskeyRequiredError();
+  const [m, { removalLeaves }] = await Promise.all([_safe(), import("@woco/shared/keyring/doors")]);
+  const read = await m.readSafeDoors(await _safeReader(), who.account, who.key, _holdsBoxSeed(), _ringEntries);
+  if (read === "error") throw new ShownError("Couldn't read your passkeys - nothing was changed. Try again.");
+  const verdict = removalLeaves(read.removal, going, who.key);
+  if (verdict === "refused") throw new ShownError(LAST_OPENER_SELF_MESSAGE);
+  return verdict;
 }
 
 /**
@@ -4179,7 +4240,7 @@ async function _confirmDoors(opts: { fresh?: boolean } = {}): Promise<boolean> {
 async function _requireDoors(): Promise<void> {
   if (ACCOUNT_STACK !== "safe") return;
   if (await _confirmDoors()) return;
-  throw new ShownError(_doorsState() === "no" ? organiserRefusal(_holdsBoxSeed()) : DOORS_UNREAD_MESSAGE);
+  throw new ShownError(_doorsState() === "no" ? organiserRefusal(_holdsBoxSeed(), _doorsOwed().length > 0) : DOORS_UNREAD_MESSAGE);
 }
 
 /**
@@ -6735,9 +6796,26 @@ export const auth = {
   dismissRemovalDone: () => {
     _removalDone = null;
   },
-  finishRemoval: async () => {
-    await _freshMainPasskey();
-    return _rotateOnRemoval([], { resume: true });
+  finishRemoval: () => _finishRemoval(),
+  /** Passkeys taken off whose keys were not moved yet (Safe; words and the box only, never a gate). */
+  get doorsOwed(): string[] {
+    return _doorsOwed();
+  },
+  /** Who can press "Finish removing" while something is owed: here, another passkey, or add one first. */
+  get owedFinish(): OwedFinish | null {
+    return _heldDoors()?.finish ?? null;
+  },
+  /**
+   * What removing `going` would leave (Guard G), for the confirm's words, from a fresh read: "refused" for this
+   * sign-in removing itself as the last key that opens the data, "last-opener" for another such key, "ok" for neither.
+   * Null when unread, and under the Kernel (nothing checked) - the removal itself checks again before anything.
+   */
+  removalVerdict: async (going: string[]): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> => {
+    try {
+      return await _removalGuard(going);
+    } catch (e) {
+      return e instanceof ShownError && e.message === LAST_OPENER_SELF_MESSAGE ? "refused" : null;
+    }
   },
   // Passkeys a removal now would leave without the new keys - a hint for its confirm.
   passkeysWithoutKeys: async (opts?: { withRing?: boolean }) => (await _keys()).passkeysWithoutKeys(_keysHost(), opts),

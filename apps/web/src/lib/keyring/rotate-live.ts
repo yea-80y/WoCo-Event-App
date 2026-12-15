@@ -498,7 +498,9 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
       const r = await h.flip(going, ring, move);
       // Only a read, so it starts at the receipt (Fable 5b4b-1 Q7): the records still wait for it and for the safe
       // head, and the removed passkey's sessions do not outlast the wait. The after steps reuse this one answer.
-      if (safe && r.block) void safeServerSaw(r.block, going).catch(() => {});
+      // Not for "Finish removing" (nothing taken off here): the one answer is kept for the run, and its lock-out asks
+      // about the owed keys (PR 3 rule 1.6) - an answer about nobody would stand in for it.
+      if (safe && r.block && going.length > 0) void safeServerSaw(r.block, going).catch(() => {});
       return r;
     },
     confirmFlip: h.confirmFlip ? (f) => h.confirmFlip!(f) : undefined,
