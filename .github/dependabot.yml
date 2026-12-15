@@ -14,6 +14,15 @@ updates:
         update-types:
           - minor
           - patch
+        exclude-patterns:
+          - "@web3auth/*"
+      # Our sign-in code relies on Web3Auth's internals, and nine apps/web test files pin
+      # them by reading the SDK's shipped source (test/sdk-source.ts). Any bump, even a
+      # minor one, needs those re-checked: 11.5.0 moved its build output and failed them, which
+      # held back the whole group above (#1199). So Web3Auth gets a PR of its own.
+      web3auth:
+        patterns:
+          - "@web3auth/*"
     ignore:
       # Majors here move consensus/signing behaviour — bump them deliberately,
       # never as a drive-by dependency PR.
@@ -38,6 +47,14 @@ updates:
       # (measured 2026-11-24, #1028). 7.x only - remove when svelte-check supports it.
       - dependency-name: typescript
         versions: ["7.x"]
+      # Vite 8 (Rolldown) is held back on purpose: measured 2026-11-24 it made the first
+      # load larger (websites 164.6 KB in 2 files -> 314.7 KB in 55), and the sign-in window's
+      # build rule fails on its output. Draft #1023 carries it with the fixes (#1109 closed).
+      # vite-plugin-svelte 7 requires Vite 8, so it moves with it, never alone (#1182).
+      - dependency-name: vite
+        update-types: [version-update:semver-major]
+      - dependency-name: "@sveltejs/vite-plugin-svelte"
+        update-types: [version-update:semver-major]
 
   # The Docker base image. This is the watcher that would have caught
   # node:20-alpine going end-of-life on 2026-04-30.
