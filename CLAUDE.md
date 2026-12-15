@@ -390,7 +390,7 @@ PUBLISH FLOW (two-step):
    (`node scripts/publish-site-runtime.cjs`), not a server deploy
 
 AUTH: all write endpoints require the same EIP-712 session delegation used by events. Owner
-is stamped server-side from the verified parentAddress. Save, logo upload and deploy also need a Stripe-verified
+is stamped server-side from the verified parentAddress. Save, logo upload, deploy and adding an event also need a Stripe-verified
 organiser, on EVERY gateway (2026-10-02 — the router's free-hosting check alone covered only the Etherna
 fallback). An own Etherna batch no longer lets an account past (2026-12-15), and the builder itself opens
 only for a verified organiser (`builder/BuilderStripeGate.svelte`).

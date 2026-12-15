@@ -291,7 +291,10 @@ const CONTACT_RATE_WINDOW = 15 * 60_000;
  * the same unlock as the rest of the platform.
  */
 async function websiteStorageRefusal(parentAddress: string): Promise<{ ok: false; error: string; code: string } | null> {
-  return refuseUnlessVerifiedOrganiser(parentAddress, new StripeVerificationRequired().message);
+  return refuseUnlessVerifiedOrganiser(
+    parentAddress,
+    "Websites are for Stripe-verified organisers. Complete identity verification in Dashboard → Payments, then try again.",
+  );
 }
 
 sitesRouter.post("/upload-image", requireAuth, async (c) => {
@@ -724,6 +727,10 @@ sitesRouter.post("/:id/events", requireAuth, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const siteId = c.req.param("id");
   if (!isSafeIdParam(siteId)) return malformedId(c, "siteId");
+  // Adding to what a website shows is a website write (owner 2026-12-15: no
+  // exception). Taking an event off stays open, like removing a contact.
+  const storageRefusal = await websiteStorageRefusal(parentAddress);
+  if (storageRefusal) return c.json(storageRefusal, 403);
 
   try {
     const refused = await eventIndexOwnerRefusal(siteId, parentAddress);

@@ -113,12 +113,15 @@
   let siteNames  = $state<Record<string, string>>({});
   let screen     = $state<'my-sites' | 'builder'>('my-sites');
   /** The builder opens only for a Stripe-verified organiser (BuilderStripeGate).
-   *  Each answer is kept under the account it was asked for, so a verdict for one
-   *  account can never open the builder for the next ('' = signed out, which the
-   *  gate always answers false). Missing = still checking. */
+   *  Each answer is kept under the account the gate was opened for, so a verdict
+   *  for one account can never open the builder for the next ('' = signed out,
+   *  which the gate always answers false). Missing = still checking. */
   const gateAccount = $derived(auth.isConnected && auth.parent ? auth.parent.toLowerCase() : '');
   let stripeVerdicts = $state<Record<string, boolean | null>>({});
   const stripeVerified = $derived(stripeVerdicts[gateAccount] ?? null);
+  function recordStripeVerdict(account: string, verified: boolean | null): void {
+    stripeVerdicts[account] = verified;
+  }
   let tab        = $state<'template' | 'brand' | 'pages' | 'nav' | 'events' | 'shop' | 'domain'>('brand');
 
   type PublishState = 'idle' | 'publishing' | 'done' | 'error';
@@ -236,7 +239,7 @@
 
     if (!addr) {
       mySites = [];
-      screen = 'builder'; // stay in builder — no auth needed for draft/preview
+      screen = 'builder'; // nothing to list; the Stripe gate covers the screen until sign-in
       return;
     }
 
@@ -912,7 +915,7 @@
 
   {:else if stripeVerified !== true}
     {#key gateAccount}
-      <BuilderStripeGate bind:verified={stripeVerdicts[gateAccount]} />
+      <BuilderStripeGate account={gateAccount} onverdict={recordStripeVerdict} />
     {/key}
 
   {:else if screen === 'my-sites'}

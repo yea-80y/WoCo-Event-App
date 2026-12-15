@@ -3,8 +3,8 @@
  * closed to an account that has not been verified (owner decision 2026-10-02:
  * nothing an unverified account does may cost the platform money).
  *
- *   - website save, logo upload and go-live need a Stripe-verified organiser,
- *     on EVERY gateway. Go-live was checked only on the Etherna fallback; naming
+ *   - website save, logo upload, go-live and adding an event to a site need a
+ *     Stripe-verified organiser, on EVERY gateway. Go-live was checked only on the Etherna fallback; naming
  *     the WoCo gateway (or none) skipped the check and stored a whole site
  *     bundle. An account's own live Etherna batch used to let it past too; since
  *     2026-12-15 it does not (a website belongs to an account WoCo must be able
@@ -162,6 +162,7 @@ test("an unverified account cannot save, upload a logo for, or put live a websit
     assert.ok(needsStripe(await post(fresh, "/api/sites/upload-image", { ...IMAGE, gatewayUrl })), `logo via "${gatewayUrl}"`);
     assert.ok(needsStripe(await post(fresh, "/api/sites/doors-site-1/deploy", { gatewayUrl })), `go-live via "${gatewayUrl}"`);
   }
+  assert.ok(needsStripe(await post(fresh, "/api/sites/doors-site-1/events", { eventId: "doors-event-1" })), "add an event");
 });
 
 test("a verified organiser gets past the check", async () => {
@@ -170,6 +171,7 @@ test("a verified organiser gets past the check", async () => {
     ["/api/sites", { ...SITE("doors-site-2"), gatewayUrl: "" }],
     ["/api/sites/upload-image", { ...IMAGE, gatewayUrl: "" }],
     ["/api/sites/doors-site-2/deploy", { gatewayUrl: "" }],
+    ["/api/sites/doors-site-2/events", { eventId: "doors-event-2" }],
   ] as const) {
     assert.ok(!needsStripe(await post(a, path, body)), `${path} refused a verified organiser`);
   }
@@ -182,6 +184,7 @@ test("an account with its own live batch but no Stripe verification is refused l
     assert.ok(needsStripe(await post(a, "/api/sites/upload-image", { ...IMAGE, gatewayUrl })), `logo via "${gatewayUrl}"`);
     assert.ok(needsStripe(await post(a, "/api/sites/doors-site-3/deploy", { gatewayUrl })), `go-live via "${gatewayUrl}"`);
   }
+  assert.ok(needsStripe(await post(a, "/api/sites/doors-site-3/events", { eventId: "doors-event-3" })), "add an event");
 });
 
 // ── Contact lists ──────────────────────────────────────────────────────────

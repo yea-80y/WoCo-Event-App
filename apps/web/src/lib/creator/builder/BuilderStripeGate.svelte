@@ -7,14 +7,32 @@
    * the event form and broadcasts, instead of a refusal at Publish after the
    * work is done. The host mounts it per account, so signing in or switching
    * accounts asks Stripe again.
+   *
+   * The answer goes back through `onverdict`, named with the account this copy
+   * was opened for, never through a `bind:` into the host's per-account map: a
+   * bind to a key not yet in the map passes `undefined`, which Svelte refuses for
+   * a prop with a fallback (props_invalid_value - it crashed the builder for
+   * everyone), and a bound setter would file a late Stripe answer under whichever
+   * account is signed in when it lands. The account is read once, and the relay
+   * is an effect, so a copy that has been replaced reports nothing at all.
    */
+  import { untrack } from "svelte";
   import StripeVerifyGate from "../events/StripeVerifyGate.svelte";
 
   interface Props {
+    /** The account this gate asks about ('' = signed out). */
+    account: string;
     /** null = still checking · false = not verified · true = charges_enabled. */
-    verified?: boolean | null;
+    onverdict: (account: string, verified: boolean | null) => void;
   }
-  let { verified = $bindable(null) }: Props = $props();
+  let { account, onverdict }: Props = $props();
+
+  const askedFor = untrack(() => account);
+  let verified = $state<boolean | null>(null);
+  $effect(() => {
+    const answer = verified;
+    untrack(() => onverdict(askedFor, answer));
+  });
 </script>
 
 <div class="screen">
