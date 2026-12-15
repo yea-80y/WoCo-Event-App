@@ -15,8 +15,8 @@
  * Then a refresh loop: every ~20 s while the page is visible, the words covering
  * what is on screen plus the picked seats (with their nonces, in the same batch),
  * the event's sale state and the live holds; a full re-read every ~2 minutes. Each
- * value keeps the highest L2 block it was read at, so a lagging RPC replica never
- * turns a sold seat back to free.
+ * value keeps the highest L2 block it was read at (read as the ledger's chain reports
+ * it, `deps.chainId`), so a lagging RPC replica never turns a sold seat back to free.
  */
 
 import { MULTICALL3_ADDRESS, RpcError, decodeAggregate3, encodeAggregate3, ethCall, type ViewCall } from "@woco/shared/chain/multicall";
@@ -48,9 +48,16 @@ export interface SeatMapDeps {
   fetch: typeof fetch;
   /** The WoCo gateway (Etherna sends no CORS). */
   gatewayUrl: string;
-  rpcUrl: string;
+  /**
+   * The ledger chain's endpoints in order (at least one). A batch whose request fails is asked
+   * of the next; each batch reads its own block, so a second endpoint is one more replica to
+   * the keep-highest-by-block rule, never a weaker read.
+   */
+  rpcUrls: readonly string[];
   apiUrl: string;
-  /** The ledger2 deployment on the chain `rpcUrl` reaches. */
+  /** The chain `rpcUrls` reach and `ledger` is on: it decides how a batch reads its block. */
+  chainId: number;
+  /** The ledger2 deployment on that chain. */
   ledger: string;
   /**
    * The organiser's held seats and confirmed nonces. Until the seat-state feed is
@@ -122,8 +129,30 @@ async function gatewayBytes(deps: SeatMapDeps, ref: string, max: number): Promis
   return bytes.length > max ? "mismatch" : bytes;
 }
 
+/**
+ * Ask each endpoint in turn, starting from the one that last answered, until one answers: that
+ * answer is final. A single endpoint at its per-IP limit (a venue's Wi-Fi shares one) or a
+ * revoked key in the override no longer leaves the map with nothing pickable. Null when none
+ * answered; `slowed` when one of them said slow down.
+ */
+async function askAny(deps: SeatMapDeps, from: { i: number }, call: ViewCall): Promise<{ hex: string } | { slowed: boolean }> {
+  const n = deps.rpcUrls.length;
+  let slowed = false;
+  for (let k = 0; k < n; k++) {
+    const i = (from.i + k) % n;
+    try {
+      const hex = await ethCall(deps.rpcUrls[i], call, deps.fetch);
+      from.i = i;
+      return { hex };
+    } catch (err) {
+      if (err instanceof RpcError && err.rateLimited) slowed = true;
+    }
+  }
+  return { slowed };
+}
+
 /** Run seat batches, at most PARALLEL eth_calls at once. */
-async function runBatches(deps: SeatMapDeps, batches: ReturnType<typeof seatBatch>[]): Promise<{ reads: SeatBatchRead[]; rateLimited: boolean }> {
+async function runBatches(deps: SeatMapDeps, from: { i: number }, batches: ReturnType<typeof seatBatch>[]): Promise<{ reads: SeatBatchRead[]; rateLimited: boolean }> {
   const reads: SeatBatchRead[] = [];
   let rateLimited = false;
   let next = 0;
@@ -131,10 +160,11 @@ async function runBatches(deps: SeatMapDeps, batches: ReturnType<typeof seatBatc
     while (next < batches.length) {
       const b = batches[next++];
       try {
-        const call: ViewCall = { target: MULTICALL3_ADDRESS, data: encodeAggregate3(b.calls) };
-        reads.push(b.decode(decodeAggregate3(await ethCall(deps.rpcUrl, call, deps.fetch), b.expect)));
-      } catch (err) {
-        if (err instanceof RpcError && err.rateLimited) rateLimited = true;
+        const answer = await askAny(deps, from, { target: MULTICALL3_ADDRESS, data: encodeAggregate3(b.calls) });
+        if ("hex" in answer) reads.push(b.decode(decodeAggregate3(answer.hex, b.expect)));
+        else if (answer.slowed) rateLimited = true;
+      } catch {
+        // An answer that does not decode: this batch reads nothing, as a refused one does.
       }
     }
   }));
@@ -143,10 +173,13 @@ async function runBatches(deps: SeatMapDeps, batches: ReturnType<typeof seatBatc
 
 export async function loadSeatMap(series: SeatMapSeries, deps: SeatMapDeps): Promise<{ ok: true; map: LiveSeatMap } | { ok: false; problem: SeatMapProblem }> {
   const eventId = series.onChainEventId.toLowerCase();
-  const ledger = deps.ledger.toLowerCase();
+  const ledger = { chainId: deps.chainId, address: deps.ledger.toLowerCase() };
 
-  // The manifest and the chain's view of the event, together.
-  const firstChain = runBatches(deps, [seatBatch(ledger, eventId, { event: true, words: [], nonceSeats: [] })]);
+  // The manifest and the chain's view of the event, together. `seatBatch` throws for a
+  // chain with no block source, so such a map fails before anything is fetched.
+  if (deps.rpcUrls.length === 0) throw new Error(`no endpoint for chain ${deps.chainId}`);
+  const from = { i: 0 };
+  const firstChain = runBatches(deps, from, [seatBatch(ledger, eventId, { event: true, words: [], nonceSeats: [] })]);
   const manifestBytes = await gatewayBytes(deps, series.swarmManifestRef, 4 * 1024 * 1024);
   if (typeof manifestBytes === "string") return { ok: false, problem: manifestBytes };
   let body: unknown;
@@ -273,7 +306,7 @@ export async function loadSeatMap(series: SeatMapSeries, deps: SeatMapDeps): Pro
   async function refresh(full = false): Promise<void> {
     if (inFlight) return inFlight;
     inFlight = (async () => {
-      const [chain, holdsChanged] = await Promise.all([runBatches(deps, full ? fullBatches() : viewBatch()), readHolds()]);
+      const [chain, holdsChanged] = await Promise.all([runBatches(deps, from, full ? fullBatches() : viewBatch()), readHolds()]);
       slowedDown = chain.rateLimited;
       let changed = holdsChanged;
       for (const r of chain.reads) changed = absorb(r) || changed;

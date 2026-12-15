@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import type { Bee } from "@ethersphere/bee-js";
 import { ORGANISER_NOTICE_FORMAT, type EventFeed, type VersionedFeedRead } from "@woco/shared";
+import { inOrder } from "./order.ts";
 
 process.chdir(mkdtempSync(join(tmpdir(), "woco-notice-gate-")));
 process.env.BEE_URL = "http://127.0.0.1:1";
@@ -224,7 +225,7 @@ test("the only Stripe session creates are create-checkout (gated) and the flag-o
   const shops = readFileSync(new URL("../src/routes/shops.ts", import.meta.url), "utf-8");
   assert.equal(stripe.split("checkout.sessions.create(").length - 1, 1);
   assert.ok(stripe.indexOf("noticeRefusal(noticeVerdictOf(notice))") > 0);
-  assert.ok(stripe.indexOf("noticeRefusal(noticeVerdictOf(notice))") < stripe.indexOf("checkout.sessions.create("));
+  inOrder(stripe, "noticeRefusal(noticeVerdictOf(notice))", "checkout.sessions.create(");
   assert.match(shops, /shopAllowed/);
 });
 

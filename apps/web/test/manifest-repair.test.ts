@@ -19,7 +19,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { USER_MANIFEST_TOPIC, USER_MANIFEST_VERSION, type UserManifest } from "@woco/shared";
+import { USER_MANIFEST_TOPIC, USER_MANIFEST_VERSION, deriveManifestSealKey, type UserManifest } from "@woco/shared";
 import {
   diagnoseManifest,
   rebuildManifest,
@@ -31,7 +31,11 @@ import {
 import { sealToSelf } from "../src/lib/manifest/self-seal.js";
 import type { ContentFeedResult } from "../src/lib/swarm/content-feed.js";
 
-const SIGNER: ManifestSigner = { privKey: "0x" + "22".repeat(32), address: "0x" + "33".repeat(20) };
+const SIGNER: ManifestSigner = {
+  privKey: "0x" + "22".repeat(32),
+  address: "0x" + "33".repeat(20),
+  sealKey: deriveManifestSealKey("0x" + "55".repeat(32)),
+};
 const PARENT = "0x" + "44".repeat(20);
 
 const manifestAt = (updatedAt: number, extra: Partial<UserManifest> = {}): UserManifest => ({
@@ -43,7 +47,7 @@ const manifestAt = (updatedAt: number, extra: Partial<UserManifest> = {}): UserM
 
 /** A real sealed envelope for this signer+parent, so the walk's open path is exercised. */
 const sealed = (m: UserManifest) =>
-  sealToSelf({ feedSignerPrivKey: SIGNER.privKey, parentAddress: PARENT, data: m });
+  sealToSelf({ sealKey: SIGNER.sealKey, parentAddress: PARENT, data: m });
 
 const readingAs = (r: ManifestReadResult) => async () => r;
 
@@ -235,8 +239,8 @@ test("rebuild with no seed writes an empty list, not undefined backups", async (
 
 // ── newerFormat: a later envelope is not damage ──────────────────────────────
 
-test("a v2 envelope reads as newerFormat (reload), a v1 one does not", async () => {
-  const newer = { v: 2, nonce: "00".repeat(24), ct: "ab" };
+test("a v3 envelope reads as newerFormat (reload), v1 and v2 ones do not", async () => {
+  const newer = { v: 3, nonce: "00".repeat(24), ct: "ab" };
   const read = await readUserManifestResult({
     signer: SIGNER,
     parentAddress: PARENT,
@@ -248,22 +252,43 @@ test("a v2 envelope reads as newerFormat (reload), a v1 one does not", async () 
   assert.equal(read.status === "unavailable" && read.unusableAt, 4);
   assert.equal(read.status === "unavailable" && read.newerFormat, true);
 
-  // A v1 envelope this signer cannot open is DAMAGE, not a newer format: it must
-  // offer repair, so newerFormat must stay false.
-  const v1 = { v: 1, nonce: "00".repeat(24), ct: "ab" };
-  const damaged = await readUserManifestResult({
+  // A v1 or v2 envelope this signer cannot open is DAMAGE, not a newer format: it
+  // must offer repair, so newerFormat must stay false.
+  for (const v of [1, 2]) {
+    const damaged = await readUserManifestResult({
+      signer: SIGNER,
+      parentAddress: PARENT,
+      readFeed: async (): Promise<ContentFeedResult<unknown>> =>
+        ({ status: "found", value: { v, nonce: "00".repeat(24), ct: "ab" }, version: 4, scanClean: true }),
+    });
+    assert.equal(damaged.status === "unavailable" && damaged.unusableAt, 4, `v${v}`);
+    assert.notEqual(damaged.status === "unavailable" && damaged.newerFormat, true, `v${v}`);
+  }
+});
+
+test("a v1 manifest still in the feed is read with the feed-signer key", async () => {
+  // The v1 construction, built here: older versions stay in the feed after the move.
+  const { xchacha20poly1305 } = await import("@noble/ciphers/chacha.js");
+  const { hkdf } = await import("@noble/hashes/hkdf.js");
+  const { sha256 } = await import("@noble/hashes/sha2.js");
+  const { bytesToHex, hexToBytes, utf8ToBytes } = await import("@noble/hashes/utils.js");
+  const key = hkdf(sha256, hexToBytes(SIGNER.privKey.slice(2)), undefined, utf8ToBytes("woco/manifest/enc/v1"), 32);
+  const nonce = new Uint8Array(24).fill(9);
+  const body = manifestAt(5, { backups: [{ method: "wallet", guardianAddress: "0x" + "66".repeat(20), addedAt: 1 }] });
+  const ct = xchacha20poly1305(key, nonce, utf8ToBytes(`woco/manifest/v1:${PARENT}`)).encrypt(utf8ToBytes(JSON.stringify(body)));
+  const v1 = { v: 1, nonce: bytesToHex(nonce), ct: bytesToHex(ct) };
+  const read = await readUserManifestResult({
     signer: SIGNER,
     parentAddress: PARENT,
-    readFeed: async (): Promise<ContentFeedResult<unknown>> =>
-      ({ status: "found", value: v1, version: 4, scanClean: true }),
+    readFeed: async (): Promise<ContentFeedResult<unknown>> => ({ status: "found", value: v1, version: 2, scanClean: true }),
   });
-  assert.equal(damaged.status === "unavailable" && damaged.unusableAt, 4);
-  assert.notEqual(damaged.status === "unavailable" && damaged.newerFormat, true);
+  assert.equal(read.status, "found");
+  assert.deepEqual(read.status === "found" && read.manifest, body);
 });
 
 test("a won't-open envelope NAMES its version — without it the freeze is invisible", async () => {
   const wrongKey = sealToSelf({
-    feedSignerPrivKey: "0x" + "77".repeat(32), // sealed to a different key
+    sealKey: deriveManifestSealKey("0x" + "77".repeat(32)), // sealed to a different key
     parentAddress: PARENT,
     data: manifestAt(1),
   });

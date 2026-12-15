@@ -121,8 +121,13 @@ test("a record is queued only from a creation, the moment the account is committ
   assert.ok(committed > 0 && queue > committed, "queued for the account just committed");
   assert.ok(restore > queue, "queued before anything can mint the account's first session");
   assert.equal(body.split("_setPendingPasskeyRecord(").length - 1, 1, "no other login path may queue a record");
-  // Creation, recovery and the email -> passkey upgrade (#746) are the only places a record is queued.
-  assert.equal(store.split("_setPendingPasskeyRecord({").length - 1, 3);
+  // Creation, recovery, the email -> passkey upgrade (#746) and a creation under Safe (5b3) are the
+  // only places a record is queued.
+  assert.equal(store.split("_setPendingPasskeyRecord({").length - 1, 4);
+  assert.match(
+    store.slice(store.indexOf("async function _commitSafePasskey(")),
+    /^[\s\S]*?if \(mode === "create"\) _setPendingPasskeyRecord\(\{ credentialId: account\.credentialId, parent: c\.account \}\);/,
+  );
 });
 
 test("the pending slot is read from the one key both the queue and the check use", () => {
@@ -156,11 +161,28 @@ test("the record is read and written at the same address: topic, version 0, one 
   const mod = readFileSync(fileURLToPath(new URL("../src/lib/auth/passkey-record.ts", import.meta.url)), "utf8");
   assert.match(
     mod,
-    /readContentFeedAtVersion\(address, PASSKEY_RECORD_TOPIC, 0, \{\s*route: await routeFor\(\),\s*thorough: opts\.thorough === true,\s*\}\)/,
+    /const \{ owner, topic \} = passkeyRecordAddress\(credentialId, format\);[\s\S]{0,120}readContentFeedAtVersion\(owner, topic, 0, \{\s*route: await routeFor\(\),\s*thorough: opts\.thorough === true,\s*\}\)/,
   );
-  assert.match(mod, /topic: PASSKEY_RECORD_TOPIC,\s*data: record,\s*route: await routeFor\(\),\s*knownVersion: 0,/);
+  assert.match(mod, /passkeyRecordOwnerKey\(credentialId, format\);[\s\S]{0,200}topic: format\.topic,\s*data: record,\s*route: await routeFor\(\),\s*knownVersion: 0,/);
   assert.match(mod, /return FEED_ROUTES\.recoveryPortability;/);
   assert.equal(mod.split("await routeFor()").length - 1, 2, "both sides resolve the route the same way");
+});
+
+test("by stack (5b3): the record module names no format's topic or version itself; every record writer builds through makePasskeyRecord", () => {
+  const mod = readFileSync(fileURLToPath(new URL("../src/lib/auth/passkey-record.ts", import.meta.url)), "utf8");
+  assert.doesNotMatch(mod, /PASSKEY_RECORD_(TOPIC|VERSION|V1|V2)\b/, "the format comes from the stack, never a literal one");
+  assert.match(mod, /export const PASSKEY_RECORD_FORMAT: PasskeyRecordFormat = passkeyRecordFormat\(ACCOUNT_STACK\);/);
+  assert.match(mod, /if \(record\.v !== format\.version\) throw/);
+  const link = readFileSync(fileURLToPath(new URL("../src/lib/auth/device-link.ts", import.meta.url)), "utf8");
+  for (const [name, src] of [["auth-store", store], ["device-link", link]] as const) {
+    assert.doesNotMatch(src, /kind:\s*"(main|added)"/, `${name}: no hand-built record`);
+    assert.doesNotMatch(src, /passkeyRecordCommit\(/, `${name}: commits go through makePasskeyRecord`);
+  }
+  // The linked passkey's record names the account it joined, over its own credential id, in the stack's format.
+  assert.match(
+    link,
+    /const id = credentialIdBytes\(account\.credentialId\);\s*await writePasskeyRecord\(id, makePasskeyRecord\("added", secret\.parent, id\)\);/,
+  );
 });
 
 test("the pending record is written once a session exists", () => {

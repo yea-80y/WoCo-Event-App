@@ -72,9 +72,9 @@ export async function prepareRelease(label: string): Promise<{
   const node = keccak256(concat([namehash("woco.eth"), keccak256(toUtf8Bytes(normalised))])) as Hex0x;
 
   // "Now" is the registry chain's latest block, not this device's clock: the
-  // registry compares the expiration with `block.timestamp`, which on Arbitrum
-  // may run up to a day behind real time or an hour ahead of it, and the relay
-  // bounds the window against the same block (audit 950 Low 13).
+  // registry compares the expiration with `block.timestamp`, which need not be
+  // this device's time (on Arbitrum up to a day behind or an hour ahead), and the
+  // relay bounds the window against the same block (audit 950 Low 13).
   const latest = await provider.getBlock("latest");
   if (!latest) throw new Error("Couldn't reach the network to check the time. Nothing was signed.");
   const expiration = releaseExpiration(latest.timestamp * 1000);

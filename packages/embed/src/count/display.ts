@@ -91,6 +91,8 @@ export const STALE_AFTER_FAILURES = 2;
 export const COPY = {
   /** Card only. The overlay renders nothing at all in this state. */
   waiting: "Waiting for the counter…",
+  /** Card only, while the counter is switched off (FEATURES.coasterCreditsAllowed). */
+  paused: "The counter is paused for now.",
   /** Overlay badge — room for two words and no more. */
   staleShort: "not updating",
   /** Card badge, where there is room to say what is actually on screen. */

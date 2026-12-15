@@ -131,8 +131,9 @@ export async function writeStatement(
   kind: SocialKind,
   subject: Hex0x,
   value: boolean,
-  /** Test seam — production always posts to our server. */
-  opts: { transport?: SocTransport } = {},
+  /** `paceWhenBusy`: wait out the relay's write budget (a removal moving every like). `transport`: test seam -
+   *  production always posts to our server. */
+  opts: { paceWhenBusy?: boolean; transport?: SocTransport } = {},
 ): Promise<SocialWriteResult> {
   const k = KINDS[kind];
   try {
@@ -144,6 +145,7 @@ export async function writeStatement(
       topic: k.statementTopic(subject),
       data: statement,
       route: k.route,
+      ...(opts.paceWhenBusy ? { paceWhenBusy: true } : {}),
       transport: opts.transport,
     });
 
@@ -151,7 +153,7 @@ export async function writeStatement(
       return { ok: false, error: "Another device updated this at the same moment. Try again." };
     }
 
-    await addToSubjectIndex(signer, subject, k, { transport: opts.transport });
+    await addToSubjectIndex(signer, subject, k, { ...(opts.paceWhenBusy ? { paceWhenBusy: true } : {}), transport: opts.transport });
     return { ok: true, value, confirmation: written.status };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : "Could not save that." };

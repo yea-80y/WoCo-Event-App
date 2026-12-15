@@ -42,6 +42,7 @@
 
 import { WOCO_SUBJECTS, lookupSubject, currentEra, subjectDisplayName } from "@woco/shared/credit/registry";
 import type { Hex0x } from "@woco/shared/types";
+import { FEATURES } from "@woco/shared/features";
 import {
   describe as describeCount,
   parseCountData,
@@ -197,7 +198,8 @@ export class WocoLapCount extends HTMLElement {
 
   private start() {
     this.clearTimer();
-    if (this.stopped) return;
+    // Off with the rail: the server answers "off" anyway, so polling would only spin.
+    if (this.stopped || !FEATURES.coasterCreditsAllowed) return;
     const gen = ++this.generation;
     void this.poll(gen);
   }
@@ -327,7 +329,7 @@ export class WocoLapCount extends HTMLElement {
 
     const figureHtml =
       d.figure === null
-        ? `<div class="empty">${this.esc(COPY.waiting)}</div>`
+        ? `<div class="empty">${this.esc(FEATURES.coasterCreditsAllowed ? COPY.waiting : COPY.paused)}</div>`
         : `<div class="figure"><span>${this.esc(d.figure)}</span><span class="unit">${this.esc(d.unit)}</span></div>`;
 
     const subParts: string[] = [];

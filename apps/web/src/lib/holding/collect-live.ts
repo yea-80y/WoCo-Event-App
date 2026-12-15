@@ -4,9 +4,10 @@
  * deployed-site builds share the store, and their files are baked into every site.
  *
  * The store asks for a run when the account's keys become usable here - a passkey
- * account's confirmed unlock, an email or Google account's sign-in - and when a session
- * first appears. A run happens only when ALL of these hold, and asks for nothing:
- *  - receipts are switched on, and the account is a passkey or email/Google one;
+ * account's confirmed unlock, any sign-in - and when a session first appears. A run
+ * happens only when ALL of these hold, and asks for nothing:
+ *  - receipts are switched on, and the account is a passkey one (an email or Google
+ *    account's keys come from a signature: nothing is saved under them);
  *  - a session is already on this device (`/mine` is signed; none is ever started);
  *  - the CURRENT key generation is confirmed without a prompt (`silent`), and this
  *    device holds the keys - a locked passkey account waits for its next unlock;
@@ -31,7 +32,7 @@
  */
 import { FEATURES } from "@woco/shared";
 import { auth } from "../auth/auth-store.svelte.js";
-import { ifLockFree } from "../utils/web-lock.js";
+import { ifLockFree, whenLockFree } from "../utils/web-lock.js";
 import type { CollectReport } from "./collect.js";
 import { bumpReceiptsChanged } from "./receipts-changed.svelte.js";
 import { receiptSavesPaused } from "./upgrade-pause.js";
@@ -77,7 +78,8 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
   if (!FEATURES.holdingReceiptsAllowed) return null;
   const parent = auth.parent?.toLowerCase();
   const kind = auth.kind;
-  if (!parent || (kind !== "passkey" && kind !== "web3auth") || !auth.hasSession) return null;
+  // Only an account every way into which holds its keys (5b4b-3): an email door's keys come from a signature.
+  if (!parent || !auth.hasSession || !(await auth.confirmDoors())) return null;
   if (!opts.force && ranRecently(parent, Date.now())) return null;
   if (receiptSavesPaused(parent, kind)) return null;
 
@@ -86,7 +88,7 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
   const bound = () =>
     auth.parent?.toLowerCase() === parent && auth.seedAddress === seedAddress && auth.hasSession && !receiptSavesPaused(parent, auth.kind);
 
-  const ran = await ifLockFree(`woco:holding:collect:${parent}`, () =>
+  const job = () =>
     bounded(
       (async (): Promise<CollectReport | null> => {
         // Saving needs the CURRENT generation, confirmed - silently: an unconfirmed one throws, and nothing runs.
@@ -135,7 +137,33 @@ export async function collectInBackground(opts: { force?: boolean } = {}): Promi
           current.orderSecretKey.fill(0);
         }
       })(),
-    ),
-  );
+    );
+  const lock = `woco:holding:collect:${parent}`;
+  // A forced run (a purchase just made) waits its turn behind one already going rather
+  // than being dropped (Fable 3c PR 2) - one waiting per account per tab, at most.
+  const ran = opts.force ? await afterRunning(parent, () => whenLockFree(lock, job)) : await ifLockFree(lock, job);
   return ran.ran ? ran.value : null;
+}
+
+const forcedWaiting = new Set<string>();
+
+async function afterRunning<T>(parent: string, run: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
+  if (forcedWaiting.has(parent)) return { ran: false };
+  forcedWaiting.add(parent);
+  try {
+    return { ran: true, value: await run() };
+  } finally {
+    forcedWaiting.delete(parent);
+  }
+}
+
+/**
+ * Back from paying signed in: collect now rather than at the next unlock - forced past
+ * the interval, queued behind a run already going, and again while the sale is still
+ * being issued (`afterPurchase`). A locked passkey account runs nothing here (no keys):
+ * its next unlock collects.
+ */
+export async function collectAfterPurchase(): Promise<void> {
+  const { afterPurchase } = await import("./collect.js");
+  await afterPurchase(() => collectInBackground({ force: true }));
 }

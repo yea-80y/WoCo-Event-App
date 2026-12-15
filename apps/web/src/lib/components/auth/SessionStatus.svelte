@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { FEATURES } from "@woco/shared";
   import { auth } from "../../auth/auth-store.svelte.js";
+  import { ADDRESS_CHAIN, addressTitle } from "../../auth/address-chain.js";
   import { unsentLapsOnDevice, type UnsentLaps } from "../../credits/unsent-laps.js";
 
   interface Props {
@@ -34,7 +36,9 @@
 
   async function handleSignOut(opts: { discard?: boolean } = {}) {
     if (signingOut) return;
-    if (!opts.discard) {
+    // While coaster credits are off the relay refuses laps, so unsent ones can never
+    // send: a warning that says "open the coaster page" would point at a page that is not there.
+    if (!opts.discard && FEATURES.coasterCreditsAllowed) {
       const found = unsentLapsOnDevice(auth.parent);
       if (found.waiting > 0 || found.unsealed > 0) {
         unsent = found;
@@ -62,8 +66,8 @@
   {:else}
     <div class="session-status">
       <span class="kind-badge">{kindLabel}</span>
-      <span class="address" title={auth.parent}>
-        {truncateAddress(auth.parent)}
+      <span class="address" title={addressTitle(auth.parent)}>
+        {truncateAddress(auth.parent)} {ADDRESS_CHAIN}
       </span>
       <button class="action-btn logout-btn" onclick={() => handleSignOut()} disabled={signingOut} title="Sign out">
           &#10005;

@@ -14,6 +14,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { inOrder } from "./order.ts";
 
 const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 /** Comments stripped: the files describe the bug in prose. */
@@ -74,5 +75,5 @@ test("signing out on your own profile leaves the address-less route, not your pu
     /if \(signedOutOfOwn && v\) \{[^}]*replaceRoute\(router\.surface === "creator" \? "\/creator\/profile" : "\/profile"\);\s*return;/,
   );
   // Before the public load, or the page paints the public view first.
-  assert.ok(PROFILE.indexOf("if (signedOutOfOwn && v)") < PROFILE.indexOf("loadProfile();\n  });"));
+  inOrder(PROFILE, "if (signedOutOfOwn && v)", "loadProfile();\n  });");
 });

@@ -37,7 +37,7 @@
     "@ethersphere/bee-js": "^11.2.0",
     "axios": "^1.21.1",
     "dotenv": "^18.0.10",
-    "tar": "^7.5.23",
+    "tar": "^8.1.1",
     "typescript": "~5.9.3"
   },
   "overrides": {
@@ -46,6 +46,18 @@
     },
     "@segment/analytics-next": {
       "js-cookie": "^3.0.7"
+    },
+    "engine.io-client": {
+      "ws": "^8.23.1"
+    },
+    "ethers": {
+      "ws": "^8.23.1"
+    },
+    "viem": {
+      "ws": "^8.23.1"
+    },
+    "workbox-build": {
+      "glob": "^14.0.7"
     },
     "ethjs-unit": {
       "bn.js": "^4.12.3"

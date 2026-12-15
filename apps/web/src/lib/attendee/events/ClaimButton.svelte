@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { OrderField, PaymentConfig } from "@woco/shared";
   import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
-  import { CURRENCY_SYMBOLS, calculateBuyerFees } from "@woco/shared";
+  import { CURRENCY_SYMBOLS, FEATURES, calculateBuyerFees } from "@woco/shared";
+  import type { HoldingRequestV1 } from "@woco/shared/holding/request";
+  import { requireAccountForAction } from "../../auth/ensure-action.js";
   import { isSeatHoldLost, seatedHoldFees, type SeatedHold } from "@woco/shared/seating/reserve";
   import { loadOrderKey } from "./claim/order-key.js";
   import type { PreparedOrder } from "../../api/stripe.js";
@@ -13,7 +15,7 @@
   import { isMarketingChanged, listKeeps, MARKETING_CURRENT_VERSION, marketingChoice, marketingWording as buildMarketingWording, shownMarketingMode } from "@woco/shared";
   import { buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { buildOrderSnapshot as buildOrderSnapshotPure } from "./claim/helpers.js";
   import StripeSuccessCard from "./claim/StripeSuccessCard.svelte";
   import ReservationPill from "./claim/ReservationPill.svelte";
@@ -114,6 +116,31 @@
    * Pay click, so the email field shown and the request sent always agree.
    */
   const linked = $derived(auth.isAuthenticated);
+
+  /**
+   * Signed out, in the app (a login modal is mounted): before paying, "Sign in" or
+   * "Continue as guest" (owner, 2026-11-25). Behind receipts, as the reason it is
+   * offered; never on a deployed site or the embed, which mount no modal. Signing in is
+   * never required: a guest pays exactly as before.
+   */
+  let guestChosen = $state(false);
+  let signingIn = $state(false);
+  const signInStep = $derived(FEATURES.holdingReceiptsAllowed && loginRequest.available && !linked && !guestChosen);
+  async function signInToBuy(): Promise<void> {
+    intentToCheckout = true;
+    signingIn = true;
+    try {
+      await requireAccountForAction({ context: "checkout" });
+    } catch (e) {
+      console.warn("[ClaimButton] sign-in at checkout did not finish:", e);
+    } finally {
+      signingIn = false;
+    }
+  }
+  function continueAsGuest(): void {
+    intentToCheckout = true;
+    guestChosen = true;
+  }
   const isPaid = $derived(!!payment && parseFloat(payment.price) > 0);
   const hasStripe = $derived(!!payment?.stripeEnabled);
   let stripeLoading = $state(false);
@@ -178,9 +205,9 @@
   const hasEmailField = $derived(orderFormCollectsEmail(orderFields, orderKey));
   const hasOrderForm = $derived(orderFormShown(orderFields, orderKey));
   /** Our own email box's address, while that box is the one on screen: never with a
-   *  form field to type into, never for a signed-in buyer - the box is hidden then,
-   *  and a value left in it from before sign-in was never confirmed (#982). */
-  const inlineEmail = (link: boolean = linked): string => (!link && !hasEmailField ? stripeEmail.trim() : "");
+   *  form field to type into. Every card order has one or the other, signed in or not:
+   *  a ticket's QR reaches the buyer only by email (owner, 2026-12-02). */
+  const inlineEmail = (): string => (!hasEmailField ? stripeEmail.trim() : "");
   /** The address the buyer typed for the ticket, as the confirm box must repeat it. */
   const typedEmail = $derived(hasEmailField ? formData[ORDER_EMAIL_FIELD_ID] ?? "" : inlineEmail());
   const emailConfirmed = $derived(buyerEmailConfirmed(typedEmail, emailConfirm));
@@ -200,11 +227,11 @@
     if (!emailConfirmed) return false;
     if (!orderFields?.length) return true;
     const fieldsFilled = orderFields.every((f) =>
-      !orderFieldRequired(f, { canUseAccount: linked }) || (formData[f.id] ?? "").trim().length > 0
+      !orderFieldRequired(f, { canUseAccount: false }) || (formData[f.id] ?? "").trim().length > 0
     );
-    // With no email field in the form and no account, OrderForm shows its own
-    // email box - the ticket's only address, so it gates Pay as well (#639).
-    return fieldsFilled && (hasEmailField || linked || stripeEmail.trim().length > 0);
+    // With no email field in the form, OrderForm shows its own email box - the
+    // ticket's only address, so it gates Pay as well (#639).
+    return fieldsFilled && (hasEmailField || stripeEmail.trim().length > 0);
   });
 
   const getEmailFromForm = (): string | null =>
@@ -285,7 +312,7 @@
   // The key is part of the snapshot: a box sealed to a key since replaced is stale (#186).
   const buildOrderSnapshot = (link: boolean = linked): string => buildOrderSnapshotPure(
     formData,
-    getEmailFromForm() ?? inlineEmail(link),
+    getEmailFromForm() ?? inlineEmail(),
     link ? auth.parent?.toLowerCase() ?? "" : "",
   ) + `|${orderKeyFor ?? ""}`;
 
@@ -363,20 +390,36 @@
       showOrderForm = true;
       return;
     }
+    // The server could not count the tickets just now (SUPPLY_UNKNOWN): never pay
+    // without a hold then - checkout would charge for supply nobody counted. Read
+    // the ANSWER to the hold request in flight, not the one before it (a click
+    // during the first request, or during a retry, would otherwise see no pause),
+    // then ask for the hold again; the buyer pays once it is granted.
+    if (!hold) {
+      stripeLoading = true;
+      try {
+        // With no order form this click is what asks for the hold (`intentToCheckout`
+        // above): let that effect send the request before looking for one in flight.
+        await tick();
+        await reservationHook.settled();
+      } finally {
+        stripeLoading = false;
+      }
+      if (reservationHook.paused) {
+        reservationHook.retry();
+        return;
+      }
+    }
 
     stripeLoading = true;
     error = null;
     const linkAccount = linked;
     try {
-      const email = getEmailFromForm() || inlineEmail(linkAccount) || undefined;
+      const email = getEmailFromForm() || inlineEmail() || undefined;
       const address = linkAccount ? auth.parent?.toLowerCase() || undefined : undefined;
-      if (!email && !address) {
-        // Deployed builder sites mount no login modal, so "sign in" names an
-        // action that surface does not offer (#194), and a buyer already signed
-        // in is not asked to sign here. Ask only for what is reachable.
-        error = loginRequest.available && !auth.isConnected
-          ? "Please enter an email address or sign in with a wallet."
-          : "Please enter an email address to continue.";
+      if (!email) {
+        // Signing in never stands in for the email: the ticket's QR is in it.
+        error = "Please enter an email address to continue.";
         return;
       }
       // The form is on screen by now (the early return above), so this is the
@@ -385,6 +428,13 @@
         error = "The emails don't match.";
         return;
       }
+
+      // A signed-in buyer's receipts (spec-receipt-note 5.1): made while the order is
+      // sealed below, asking nothing and bounded. Null = this sale goes on as before.
+      const holdingPrep: Promise<HoldingRequestV1 | null> =
+        linkAccount && FEATURES.holdingReceiptsAllowed
+          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(quantity)).catch(() => null)
+          : Promise.resolve(null);
 
       // Pre-upload encrypted order to Swarm BEFORE the Stripe redirect. Fast
       // path: the prefetch hook already did this while the user was typing and
@@ -440,20 +490,24 @@
         }
       }
 
+      const holding = await holdingPrep;
+
       // Persist email + quantity so the success card can render after the
       // Stripe redirect even before the webhook has confirmed the claim.
       // `linked` tells the return screen whether the ticket goes into the
-      // passport by itself, or from the email.
+      // passport by itself, or from the email; `receiptInEmail`, whether the
+      // receipt does (no sealed secret sent: fulfilment emails a Keep link).
       sessionStorage.setItem(STRIPE_FORM_KEY, JSON.stringify({
         claimerEmail: email,
         quantity,
         linked: linkAccount,
+        receiptInEmail: !holding,
       }));
-
       const { url } = await createCheckoutSession({
         eventId,
         seriesId,
         claimerEmail: email,
+        ...(holding ? { holding } : {}),
         quantity: quantity > 1 ? quantity : undefined,
         preparedOrder,
         encryptedOrder: !preparedOrder ? inlineEncryptedOrder : undefined,
@@ -521,6 +575,7 @@
     secsLeft={reservationHook.secsLeft}
     expired={reservationHook.expired}
     error={reservationHook.error}
+    paused={reservationHook.paused}
     onretry={reservationHook.retry}
   />
   {#if claimed && isPaid}
@@ -546,7 +601,6 @@
       {quantity}
       {orderFields}
       {hasEmailField}
-      authConnected={linked}
       {stripeLoading}
       {buyerFees}
       {priceLabel}
@@ -573,7 +627,11 @@
       {stripeLoading}
       soldOut={status?.available === 0}
       {stripeEmail}
-      showEmailInput={!linked && !hasEmailField}
+      showEmailInput={!hasEmailField && !signInStep}
+      {signInStep}
+      {signingIn}
+      onSignIn={signInToBuy}
+      onGuest={continueAsGuest}
       onCheckout={handleStripeCheckout}
       onStripeEmailChange={(v) => { stripeEmail = v; }}
       {emailConfirm}

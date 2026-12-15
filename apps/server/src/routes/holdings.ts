@@ -34,6 +34,7 @@ import { errorClass } from "../lib/http/error-class.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { eraseOrder, type EraseOutcome } from "../lib/attendee-batch/erase.js";
 import {
+  awaitingHoldingsForAccount,
   holdingByPickupId,
   holdingsForAccount,
   holdingStoreUnreadable,
@@ -187,8 +188,13 @@ export function holdingsRoutes(deps: HoldingsRouteDeps = liveDeps) {
         boxRoot: r.issued.boxRoot,
         ...(r.issued.box ? { box: r.issued.box } : {}),
       }));
-    // An unreadable file may be one of this account's: say the list may be short.
-    return c.json({ ok: true, data: { holdings: rows, complete: holdingStoreUnreadable() === 0 } });
+    // An unreadable file may be one of this account's: say the list may be short. Sales
+    // sealed at checkout and not yet issued are counted, never listed: nothing can be
+    // collected from them yet, and an upgrade to a passkey must wait for them.
+    return c.json({
+      ok: true,
+      data: { holdings: rows, complete: holdingStoreUnreadable() === 0, awaiting: awaitingHoldingsForAccount(account, deps.now()) },
+    });
   });
 
   return holdings;

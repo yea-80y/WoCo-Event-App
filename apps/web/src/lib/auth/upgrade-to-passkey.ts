@@ -71,6 +71,8 @@ export const COPY_FAILED_MESSAGE = "Couldn't copy your profile to the new passke
 export const RECEIPTS_FAILED_MESSAGE = "Couldn't copy your saved ticket receipts to the new passkey - nothing was changed. Try again.";
 export const RECEIPTS_NEED_RESTART_MESSAGE =
   "This tab can't bring your ticket receipts across. Press Undo, then upgrade again - nothing has changed yet.";
+export const PURCHASE_FINISHING_MESSAGE =
+  "A ticket you bought is still being issued - nothing was changed. Try again in a few minutes (or tomorrow, if you left a checkout open).";
 export const RETRACT_FAILED_MESSAGE = "Couldn't move your likes and follows yet - your account hasn't changed. Try again.";
 export const SWITCH_FAILED_MESSAGE = "The upgrade didn't go through - your account hasn't changed. Try again in a moment.";
 
@@ -173,8 +175,10 @@ export interface PrepareDeps {
    * OLD seed's key and not yet collected (spec-receipt-note 5.1): each opened and checked
    * as the copy a save would write. "unavailable" when any could not be read. Once the
    * old seed leaves the device nothing could open them, so they are carried with the rest.
+   * "awaiting" while a sale bought signed in has no receipt yet: nothing can carry it
+   * until it does, so the upgrade waits (`PURCHASE_FINISHING_MESSAGE`).
    */
-  readPending(oldSeed: string): Promise<SavedHoldingCopies | "unavailable">;
+  readPending(oldSeed: string): Promise<SavedHoldingCopies | "unavailable" | "awaiting">;
   /** Save them under the new seed's keys - handed the keys, never the seed - read back; throws otherwise. */
   writeReceipts(to: HoldingGenKeys, saved: SavedHoldingCopies): Promise<void>;
 }
@@ -221,6 +225,7 @@ export async function prepareUpgrade(
   ) {
     throw new Error(READ_FAILED_MESSAGE);
   }
+  if (pending === "awaiting") throw new Error(PURCHASE_FINISHING_MESSAGE);
 
   // (2) The passkey. Its seed is its own PRF seed and nothing else (PQ invariant 1).
   progress("Create your passkey…");
@@ -345,6 +350,7 @@ export async function carryReceipts(
   // (`readReceipts` waits for any receipt save under the old seed already going here.)
   const pending = await d.readPending(seed);
   if (pending === "unavailable") throw new Error(READ_FAILED_MESSAGE);
+  if (pending === "awaiting") throw new Error(PURCHASE_FINISHING_MESSAGE);
   const receipts = await d.readReceipts(seed);
   if (receipts === "unavailable") throw new Error(READ_FAILED_MESSAGE);
   const saved = receipts ?? [];

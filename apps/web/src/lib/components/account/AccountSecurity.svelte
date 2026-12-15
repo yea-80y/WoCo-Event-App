@@ -1,9 +1,10 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
-  import { navigate, replaceRoute, router } from "../../router/router.svelte.js";
+  import { accountPath, navigate, replaceRoute, router } from "../../router/router.svelte.js";
   import { authPost } from "../../api/client.js";
   import { authKindLabel, authKindColor } from "../../auth/kind-label.js";
+  import { ADDRESS_CHAIN, addressTitle } from "../../auth/address-chain.js";
   import { canProtectAccount } from "../../auth/backup-prompt.js";
   import YourPasskeys from "../passkeys/YourPasskeys.svelte";
 
@@ -25,7 +26,7 @@
   $effect(() => {
     if (router.params.addDevice !== "1") return;
     addDevice = true;
-    replaceRoute("/account");
+    replaceRoute(accountPath());
   });
 
   let addressCopied = $state(false);
@@ -87,8 +88,9 @@
         </div>
         <div class="row">
           <span class="label">Address</span>
-          <button class="copy" onclick={copyAddress} title={address}>
+          <button class="copy" onclick={copyAddress} title={addressTitle(address)}>
             <span class="mono">{shortAddr}</span>
+            <span class="chain">{ADDRESS_CHAIN}</span>
             <span class="copy-label" class:done={addressCopied}>{addressCopied ? "Copied" : "Copy"}</span>
           </button>
         </div>
@@ -102,7 +104,8 @@
       </div>
     </section>
 
-    {#if auth.kind === "passkey"}
+    <!-- A passkey sign-in, or under Safe an email sign-in too (5b4b-3 PR 2): what the sign-in may do, not its kind. -->
+    {#if auth.managesPasskeys}
       <YourPasskeys bind:addDevice />
     {/if}
 
@@ -230,7 +233,8 @@
     font-family: var(--font-mono);
     font-size: 0.8125rem;
   }
-  .copy-label {
+  .copy-label,
+  .chain {
     color: var(--text-muted);
     font-size: 0.75rem;
   }

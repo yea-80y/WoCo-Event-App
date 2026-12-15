@@ -104,6 +104,16 @@ export const LINK_CODE_UNKNOWN = "The other device sent something this one doesn
 export const LINK_ANSWERED_ELSEWHERE =
   "Someone else answered this code first. Nothing was linked here - don't trust what the other device shows; start again.";
 
+/** Approve again after a lost reply, and the answer on the code could not be read back: it may be this tab's, or someone else's. */
+export const LINK_ANSWERED_UNCHECKED =
+  "This code was already answered, maybe from here. If the other device doesn't show your account, don't trust it - remove it from Your passkeys and start again.";
+/** The same, once the code has expired: an earlier answer from here may have linked the other device, or someone else's. */
+export const LINK_EXPIRED_MAYBE_LINKED =
+  "The other device's code has expired. If it shows your account, you're done. If it doesn't, don't trust what it shows - remove it from Your passkeys and start again there.";
+/** The answer's POST got no reply: it may have landed. A second Approve is safe now - it reads the answer back. */
+export const LINK_MAYBE_DELIVERED =
+  "Couldn't reach the other device. Try again - if it still doesn't finish linking, remove it from Your passkeys.";
+
 // ---------------------------------------------------------------------------
 // The new device
 // ---------------------------------------------------------------------------
@@ -175,10 +185,18 @@ export interface LinkThisDeviceDeps {
   transport?: PairingTransport;
   passkey?: () => Promise<LinkingPasskey>;
   /** After the sign-in: pin the passkey here, write its envelope, record and label. */
-  settle?: (account: LinkingPasskey, secret: LinkSecret, credentialTag: string) => Promise<void>;
+  settle?: (account: LinkingPasskey, secret: LinkSecret, credentialTag: string) => Promise<LinkSettled | void>;
 }
 
-export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkThisDeviceDeps): Promise<void> {
+/**
+ * How a link ended once signed in. `finished` false (Safe, Fable 5b4b-2 Q2): the passkey works on this device, but
+ * its envelope is not written yet, so it signs in nowhere else - never shown as "linked" then.
+ */
+export interface LinkSettled {
+  finished: boolean;
+}
+
+export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkThisDeviceDeps): Promise<LinkSettled> {
   opts.onStep?.("creating");
   const account = await (deps.passkey ?? pairingPasskey)();
   const ch = await import("./pairing-channel.js");
@@ -208,8 +226,10 @@ export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkT
     if (!secret) throw new Error(LINK_CODE_UNKNOWN);
     recipient.forget();
     await deps.signIn(account, secret);
+    // Straight after the commit (Q2/Q3): a failed sign-in keeps it for the same passkey's next try, a committed one
+    // never leaves it behind a record.
     writePairingCredential(null);
-    await (deps.settle ?? settleLinkedPasskey)(account, secret, credentialTag);
+    return (await (deps.settle ?? settleLinkedPasskey)(account, secret, credentialTag)) ?? { finished: true };
   } finally {
     recipient.forget();
   }
@@ -234,10 +254,9 @@ async function settleLinkedPasskey(account: LinkingPasskey, secret: LinkSecret, 
     }
   }
   try {
-    const { writePasskeyRecord } = await import("./passkey-record.js");
-    const { passkeyRecordCommit } = await import("@woco/shared/auth/passkey-record");
+    const { makePasskeyRecord, writePasskeyRecord } = await import("./passkey-record.js");
     const id = credentialIdBytes(account.credentialId);
-    await writePasskeyRecord(id, { v: 1, kind: "added", commit: passkeyRecordCommit(secret.parent, id) });
+    await writePasskeyRecord(id, makePasskeyRecord("added", secret.parent, id));
   } catch (e) {
     console.warn("[auth] linked passkey's record not written (non-fatal):", e);
   }
@@ -314,12 +333,31 @@ export interface ApproveDeviceLinkContext {
   seed: string;
   /** The account's later secrets (#186), read as the answer is sealed - after the grant. */
   chain?: () => import("./account-chain.js").AccountChain | null;
-  /** Owner-signed grant for the new passkey, registered with the server. */
-  grant: (grantee: string, credentialTag: string) => Promise<unknown>;
-  /** Take that grant back when the answer certainly never reached the other device. */
+  /**
+   * Owner-signed grant for the new passkey, registered with the server, and the passkey on the account. Under Safe
+   * it says the block the key is listed at, which the answer carries (Fable 5b4b-2 Q1 rule 1).
+   */
+  grant: (grantee: string, credentialTag: string) => Promise<{ listedAt?: number } | void>;
+  /**
+   * Take that grant back when the answer certainly never reached the other device. The warning waits for it to
+   * settle; a cleanup that must not hold the warning starts its work and returns (Safe, Fable X1).
+   */
   revoke: (grantee: string) => Promise<unknown>;
   transport?: PairingTransport;
 }
+
+/**
+ * Answers this tab posted, per account and code (channel id): each one that landed, or may have (its reply was lost).
+ * A later "already answered" on that code is not "someone else" by itself: the answer there may be this tab's own,
+ * opened by the other device, which is then linked and holds the account's secrets. A revoke would then be wrong: on
+ * the Kernel a needless rotation that signs that device out; under Safe a passkey that held the secrets taken off with
+ * no new keys (Fable 5b4b-2 PR 3a sign-off, section 7). The mailbox keeps the first answer readable for the pairing's
+ * life, so it is read back and compared: ours = delivered, the same as a POST that was answered; another = someone
+ * else, as before; unread = no revoke, warned. Per account: an answer sealed for another account in this tab (signed
+ * out and in again) is someone else's to this one - the other device is on that account. Per tab, which is where the
+ * person taps Approve again.
+ */
+const sentAnswers = new Map<string, string[]>();
 
 /** Grant first, so the new device's sign-in finds it; then the sealed answer. */
 export async function runApproveDeviceLink(
@@ -330,23 +368,38 @@ export async function runApproveDeviceLink(
   if (offer.grantee === ctx.self.toLowerCase() || offer.grantee === ctx.parent.toLowerCase()) {
     throw new Error("That code is from this device. Scan the one on the other device.");
   }
-  await ctx.grant(offer.grantee, offer.credentialTag);
+  const granted = await ctx.grant(offer.grantee, offer.credentialTag);
+  const listedAt = granted ? granted.listedAt : undefined;
   const ch = await import("./pairing-channel.js");
   const channel = ch.pairingChannel(code);
   const sealed = await ch.sealLinkSecret(
     offer.recipientPk,
-    { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null },
+    { parent: ctx.parent, seed: ctx.seed, chain: ctx.chain?.() ?? null, ...(listedAt !== undefined ? { listedAt } : {}) },
     { id: channel.id, grantee: offer.grantee },
   );
+  const transport = ctx.transport ?? ch.httpPairingTransport(ctx.apiBase);
+  const box = await channel.seal("answer", { v: 1, kind: "link", sealed });
+  const sent = `${ctx.parent.toLowerCase()}:${channel.id}`;
+  const ours = sentAnswers.get(sent);
   try {
-    await (ctx.transport ?? ch.httpPairingTransport(ctx.apiBase)).post(
-      channel.id,
-      "answer",
-      await channel.seal("answer", { v: 1, kind: "link", sealed }),
-    );
+    await transport.post(channel.id, "answer", box);
   } catch (e) {
     const answered = e instanceof ch.PairingAnsweredError;
-    if (answered || e instanceof ch.PairingExpiredError) {
+    const expired = e instanceof ch.PairingExpiredError;
+    if (ours && expired) {
+      // Gone, so nothing to read back: an earlier answer from here may have linked it. Nothing is taken back.
+      throw new Error(LINK_EXPIRED_MAYBE_LINKED);
+    }
+    if (ours && answered) {
+      // "gone" is a read's word for a pairing that is over, and a string as a box is: unread, never "another answer".
+      const got = await transport.read(channel.id, "answer").catch(() => null);
+      const there = got === "gone" ? null : got;
+      if (there === null) throw new Error(LINK_ANSWERED_UNCHECKED);
+      // Ours is the answer on the code: delivered, as after a POST that was answered.
+      if (ours.includes(there)) return;
+      // Another answer than any sent from here: someone else's, as below.
+    }
+    if (answered || expired) {
       // Certainly not delivered: a grant for a passkey that will never sign in is a
       // slot taken and a row that lies. Best effort - it can be removed by hand.
       // Answered first by someone else: the new device may be on their account now,
@@ -359,6 +412,9 @@ export async function runApproveDeviceLink(
       );
     }
     // Maybe delivered: the other device may be signing in now.
-    throw new Error("Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys.");
+    sentAnswers.set(sent, [...(ours ?? []), box]);
+    throw new Error(LINK_MAYBE_DELIVERED);
   }
+  // Delivered: the same code entered again reads this answer back as ours, never as someone else's.
+  sentAnswers.set(sent, [...(ours ?? []), box]);
 }

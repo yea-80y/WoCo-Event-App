@@ -26,15 +26,20 @@
  * (another domain).
  */
 
-import { KERNEL_CHAIN_ID } from "../kernel/chain.js";
+import { ACCOUNT_CHAIN_ID, assertAccountChainId, type AccountChainId } from "../account/stack.js";
 import { recoverTypedStatementSigner, signTypedStatement, type TypedStatement } from "../crypto/digest-signature.js";
 
-export const BOX_KEY_DOMAIN = {
-  name: "WoCo Box Key",
-  version: "1",
-  chainId: KERNEL_CHAIN_ID,
-  salt: "0x34b468d42a01f3c5e4454207aced58d78bdb2859507db8fca3de40f58d5277ad",
-} as const;
+/** The chain id is the accounts' chain (`account/stack.ts`); both chains' digests are pinned. */
+export function boxKeyDomain(chainId: AccountChainId) {
+  return {
+    name: "WoCo Box Key",
+    version: "1",
+    chainId: assertAccountChainId(chainId),
+    salt: "0x34b468d42a01f3c5e4454207aced58d78bdb2859507db8fca3de40f58d5277ad",
+  } as const;
+}
+
+export const BOX_KEY_DOMAIN = boxKeyDomain(ACCOUNT_CHAIN_ID);
 
 export const BOX_KEY_TYPES = {
   BoxKey: [

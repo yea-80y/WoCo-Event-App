@@ -28,8 +28,9 @@ export const WEIGHTED_ECDSA_VALIDATOR_V3_1 = "0xeD89244160CfE273800B58b1B5340316
 export const ECDSA_ROOT_ID = "0x01845adb2c711129d4f3966735ed98a9f09fc4ce57" as const;
 export const WEIGHTED_ROOT_ID = "0x01ed89244160cfe273800b58b1b534031699dfeeee" as const;
 
-/** One passkey per signer; the sponsorship policy refuses longer lists. */
-export const MAX_CO_OWNERS = 10;
+/** One passkey per signer; the sponsorship policy refuses longer lists. Lives with the Safe stack now. */
+export { MAX_CO_OWNERS } from "../safe/stack.js";
+import { MAX_CO_OWNERS } from "../safe/stack.js";
 
 export const KERNEL_ROOT_VALIDATOR_ABI = [
   {

@@ -48,6 +48,7 @@ import {
 } from "../src/lib/scanner/health.js";
 import type { VerifiedSocRead } from "../src/lib/swarm/soc-read.js";
 import { alarmGate } from "../src/lib/health/alarm-gate.js";
+import { inOrder } from "./order.ts";
 
 const ABI = AbiCoder.defaultAbiCoder();
 const h = (c: string) => c.repeat(64);
@@ -614,7 +615,9 @@ test("the scanner upload whitelists every index it can read before writing, then
     "whitelist -> refuse -> walk -> write -> confirm -> save",
   );
   assert.match(src.slice(refused, walk), /if \(e\?\.status === 404\) return null;\s*throw e;/, "only a 404 is absent");
-  assert.match(src, /catch \(err\) \{\s*console\.error\('Upload failed:'[^]*?process\.exit\(1\);/);
+  // Non-zero through exitCode, not process.exit, so `finally` still closes the tunnel
+  // (apps/web/test/upload-tunnel-cleanup.test.ts).
+  assert.match(src, /catch \(err\) \{\s*console\.error\('Upload failed:'[^]*?process\.exitCode = 1;/);
   assert.ok(!src.includes("verify still cold"), "the old lookup-based verify that never failed is gone");
   // The window reaches the last index the walk can return, and the one after it that confirm reads.
   assert.ok(upload.FORWARD_WALK >= 2);
@@ -636,5 +639,5 @@ test("the scanner upload refuses a key that is not the pinned scanner feed owner
   assert.match(script, /SCANNER_FEED_OWNER = "\(\[0-9a-f\]\{40\}\)"/);
   assert.match(script, /is not the scanner feed owner the server pins/);
   // The check runs before anything is uploaded.
-  assert.ok(script.indexOf("is not the scanner feed owner") < script.indexOf("Creating tar from"));
+  inOrder(script, "is not the scanner feed owner", "Creating tar from");
 });

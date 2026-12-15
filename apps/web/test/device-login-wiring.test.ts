@@ -10,6 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending, inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const STORE = read("../src/lib/auth/auth-store.svelte.ts");
@@ -81,7 +82,14 @@ test("an added passkey without its envelope never falls through to an account of
 
 test("a removal reported on any request signs the passkey device out, once - a co-owner too", () => {
   const client = read("../src/lib/api/client.ts");
-  assert.equal(client.match(/AuthErrorCode\.DEVICE_REMOVED\) \{\s*(\/\/[^\n]*\n\s*)*void auth\.onDeviceRemoved\(\);/g)?.length, 2, "authFetch and authStream");
+  // 5b4b: only for the session the request was sent with - a late answer for a passkey that was removed and
+  // replaced by another sign-in must not forget the new one (under Safe the handler forgets whoever is signed in).
+  assert.equal(
+    client.match(/AuthErrorCode\.DEVICE_REMOVED\) \{\s*(\/\/[^\n]*\n\s*)*if \(stillSessionAtSend\(sessionAtSend\)\) void auth\.onDeviceRemoved\(\);/g)?.length,
+    2,
+    "authFetch and authStream",
+  );
+  assert.doesNotMatch(client, /\n\s+void auth\.onDeviceRemoved\(\);/, "never unguarded");
   const hook = body(STORE, "async function onDeviceRemoved(");
   // Since #746 every added passkey is a co-owner holding the account through its recovery binding.
   assert.match(hook, /if \(_forgettingDevice \|\| _kind !== "passkey" \|\| !seedAddr\) return;/);
@@ -89,17 +97,18 @@ test("a removal reported on any request signs the passkey device out, once - a c
 });
 
 test("the never-derive rule and the Kernel override hold for either binding", () => {
-  assert.match(body(STORE, "async function _unlockPasskeySeed("), /if \(await _boundKernelAddress\(seedAddr\)\)/);
+  // On the Kernel either binding marks a carried seed (under Safe: C6, stack-entry-points.test.ts).
+  assert.match(body(STORE, "async function _unlockPasskeySeed("), /: !!\(await _boundKernelAddress\(seedAddr\)\);\n\s+if \(carried\) \{/);
   assert.match(body(STORE, "async function _ensureKernel("), /const override = await _boundKernelAddress\(_seedAddress\);/);
   assert.match(STORE, /recoveryKernelFor: _boundKernelAddress,/);
   const bound = body(STORE, "async function _boundKernelFor(");
-  assert.ok(bound.indexOf("_recoveryKernelFor(") < bound.indexOf("_getDeviceBindings()"), "recovered wins");
+  inOrder(bound, "_recoveryKernelFor(", "_getDeviceBindings()", "recovered wins");
 });
 
 test("a new credential gets a new session even for the same account", () => {
   const b = body(STORE, "async function _loginAddedPasskey(");
   const clear = b.indexOf("await clearSession();");
-  assert.ok(clear > b.indexOf("await deviceVerdict(") && clear < b.indexOf("await _clearStaleAuthForSwitch(parent);"));
+  ascending("a new session after the verdict, before the switch clears", b.indexOf("await deviceVerdict("), clear, b.indexOf("await _clearStaleAuthForSwitch(parent);"));
   assert.match(body(STORE, "async function _restoreCachedAuth("), /restoreSession\(_parent, _kind === "passkey" \? \(_seedAddress \?\? undefined\) : undefined\)/);
 });
 

@@ -38,10 +38,12 @@ import { mergeFeedEntry, removeFeedEntry, restoreFeedEntry, retireBackupEntries,
 
 /** The feed-signer material the manifest is owned by + sealed to. */
 export interface ManifestSigner {
-  /** Content-feed signer private key (0x-prefixed) — signs the SOC + seeds the seal key. */
+  /** Content-feed signer private key (0x-prefixed) — signs the SOC, opens v1 envelopes. */
   privKey: string;
   /** Content-feed signer address — the SOC owner readers resolve. */
   address: string;
+  /** `deriveManifestSealKey` of the same account secret (0x-prefixed) — seals and opens v2. */
+  sealKey: string;
 }
 
 /**
@@ -134,6 +136,7 @@ export async function readUserManifestResult(args: {
   try {
     const manifest = openFromSelf<UserManifest>({
       feedSignerPrivKey: args.signer.privKey,
+      sealKey: args.signer.sealKey,
       parentAddress: args.parentAddress,
       envelope: read.value as SelfSealedEnvelope,
     });
@@ -231,7 +234,7 @@ async function writeUserManifest(args: {
   transport?: SocTransport;
 }): Promise<number> {
   const envelope = sealToSelf({
-    feedSignerPrivKey: args.signer.privKey,
+    sealKey: args.signer.sealKey,
     parentAddress: args.parentAddress,
     data: args.manifest,
   });
@@ -302,6 +305,7 @@ function openManifestCandidate(args: {
   try {
     const manifest = openFromSelf<UserManifest>({
       feedSignerPrivKey: args.signer.privKey,
+      sealKey: args.signer.sealKey,
       parentAddress: args.parentAddress,
       envelope: args.value as SelfSealedEnvelope,
     });

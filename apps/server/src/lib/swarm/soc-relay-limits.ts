@@ -37,6 +37,7 @@ import {
   LIKE_SUBJECT_INDEX_FORMAT,
   FOLLOW_SUBJECT_INDEX_FORMAT,
   CREDIT_SUBJECT_INDEX_FORMAT,
+  LAP_DIARY_FORMAT,
   ORGANISER_NOTICE_FORMAT,
 } from "@woco/shared";
 import { SlidingWindowLimiter, type RateWindow } from "../http/rate-limit.js";
@@ -70,20 +71,45 @@ const SOCIAL_FORMATS: ReadonlySet<string> = new Set([
   FOLLOW_SUBJECT_INDEX_FORMAT,
 ]);
 
-/** The payload's own `format`, when it is hex-encoded JSON that names one. Never throws. */
-export function payloadFormat(payloadHex: string): string | null {
+/** The payload as a JSON object, when it is hex-encoded JSON. Never throws. */
+function payloadObject(payloadHex: string): Record<string, unknown> | null {
   try {
     const clean = payloadHex.startsWith("0x") ? payloadHex.slice(2) : payloadHex;
     if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) return null;
     const bytes = new Uint8Array(clean.length / 2);
     for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
     const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    if (!parsed || typeof parsed !== "object") return null;
-    const format = (parsed as { format?: unknown }).format;
-    return typeof format === "string" ? format : null;
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
   }
+}
+
+/** The payload's own `format`, when it is hex-encoded JSON that names one. Never throws. */
+export function payloadFormat(payloadHex: string): string | null {
+  const format = payloadObject(payloadHex)?.format;
+  return typeof format === "string" ? format : null;
+}
+
+/** Formats only the coaster credits rail writes. */
+const COASTER_FORMATS: ReadonlySet<string> = new Set([
+  CREDIT_STATEMENT_FORMAT,
+  CREDIT_SUBJECT_INDEX_FORMAT,
+  LAP_DIARY_FORMAT,
+]);
+
+/**
+ * A coaster credits write, refused while `FEATURES.coasterCreditsAllowed` is off: a
+ * credit statement, its subject index or a lap diary entry by format - or, because
+ * the private ones are sealed and name no format, the retired X25519 box itself
+ * (`{ephemeralPublicKey, iv, ciphertext}`), which nothing but the credits rail writes
+ * (apps/web/test/no-legacy-seal.test.ts). Never the X-Wing box every live rail uses.
+ */
+export function isCoasterPayload(payloadHex: string): boolean {
+  const o = payloadObject(payloadHex);
+  if (!o) return false;
+  if (typeof o.format === "string" && COASTER_FORMATS.has(o.format)) return true;
+  return typeof o.ephemeralPublicKey === "string" && typeof o.iv === "string" && typeof o.ciphertext === "string";
 }
 
 /**

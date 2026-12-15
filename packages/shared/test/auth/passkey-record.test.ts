@@ -24,9 +24,12 @@ import {
   PASSKEY_RECORD_COMMIT_LABEL,
   PASSKEY_RECORD_SOC_OWNER_INFO,
   PASSKEY_RECORD_TOPIC,
+  PASSKEY_RECORD_V1,
+  PASSKEY_RECORD_V2,
   PASSKEY_RECORD_VERSION,
   parsePasskeyRecord,
   passkeyRecordCommit,
+  passkeyRecordFormat,
   passkeyRecordOwnerKey,
 } from "../../src/auth/passkey-record.js";
 
@@ -77,6 +80,69 @@ test("parse accepts exactly a v1 record and nothing else", () => {
     { v: 1, kind: "main" },
   ];
   for (const x of bad) assert.equal(parsePasskeyRecord(x), null, JSON.stringify(x));
+});
+
+// ── Format 2 (Base + Safe move, 5b3) ───────────────────────────────────────
+//
+// PROVENANCE, 2026-12-05: the v2 commitment is cross-checked below against Node's OpenSSL KECCAK-256
+// (not @noble, which our code uses); the pinned owner went through `deriveSecpFromSeed`, which has its
+// own vectors. Same rule as v1: a failure is never a vector to update.
+
+const PINNED_V2 = {
+  commit: "0x1ae0e383e4a86aa33f067ef7ddd9fa8567a6959780190c8d03ddee006fd4c196",
+  owner: "0x023dfcd76268a6c04fef0b821b6759d8e75edc6e",
+} as const;
+
+function opensslKeccak(...parts: Uint8Array[]): string {
+  const h = createHash("KECCAK-256");
+  for (const p of parts) h.update(p);
+  return `0x${h.digest("hex")}`;
+}
+
+test("FROZEN: format 2's labels, byte for byte; format 1 is the v1 constants", () => {
+  assert.deepEqual(
+    { ...PASSKEY_RECORD_V2 },
+    {
+      version: 2,
+      topic: "woco/passkey-record/v2",
+      socOwnerInfo: "woco/passkey-record/v2/soc-owner",
+      commitLabel: "woco/passkey-record/v2/commit",
+    },
+  );
+  assert.deepEqual(
+    { ...PASSKEY_RECORD_V1 },
+    { version: PASSKEY_RECORD_VERSION, topic: PASSKEY_RECORD_TOPIC, socOwnerInfo: PASSKEY_RECORD_SOC_OWNER_INFO, commitLabel: PASSKEY_RECORD_COMMIT_LABEL },
+  );
+  assert.equal(passkeyRecordFormat("kernel"), PASSKEY_RECORD_V1);
+  assert.equal(passkeyRecordFormat("safe"), PASSKEY_RECORD_V2);
+  assert.throws(() => passkeyRecordFormat("other" as never), /stack/);
+});
+
+test("format 2 commits the ACCOUNT (Fable 5b3 C2): pinned, and equal to an independent Keccak of label || account || id", () => {
+  const label = new TextEncoder().encode(PASSKEY_RECORD_V2.commitLabel);
+  const account = Uint8Array.from(Buffer.from(PARENT.slice(2), "hex"));
+  assert.equal(passkeyRecordCommit(PARENT, ID, PASSKEY_RECORD_V2), opensslKeccak(label, account, ID));
+  assert.equal(passkeyRecordCommit(PARENT, ID, PASSKEY_RECORD_V2), PINNED_V2.commit);
+  assert.equal(passkeyRecordOwnerKey(ID, PASSKEY_RECORD_V2).address, PINNED_V2.owner);
+  // v1's own construction, checked the same way, so the cross-check itself is trusted.
+  assert.equal(passkeyRecordCommit(PARENT, ID), opensslKeccak(new TextEncoder().encode(PASSKEY_RECORD_COMMIT_LABEL), account, ID));
+});
+
+test("format 2 never collides with format 1: other commit, other owner; one key, two accounts, two commits", () => {
+  assert.notEqual(passkeyRecordCommit(PARENT, ID, PASSKEY_RECORD_V2), passkeyRecordCommit(PARENT, ID));
+  assert.notEqual(passkeyRecordOwnerKey(ID, PASSKEY_RECORD_V2).address, passkeyRecordOwnerKey(ID).address);
+  assert.notEqual(passkeyRecordCommit("0x" + "cd".repeat(20), ID, PASSKEY_RECORD_V2), passkeyRecordCommit(PARENT, ID, PASSKEY_RECORD_V2));
+  assert.throws(() => passkeyRecordCommit("0x1234", ID, PASSKEY_RECORD_V2), /20-byte address/);
+});
+
+test("parse is per format: v2 accepts exactly v: 2, v1 exactly v: 1", () => {
+  const good = { v: 2, kind: "main", commit: PINNED.commit };
+  assert.deepEqual(parsePasskeyRecord(good, PASSKEY_RECORD_V2), good);
+  assert.equal(parsePasskeyRecord({ ...good, kind: "added" }, PASSKEY_RECORD_V2)?.kind, "added");
+  assert.equal(parsePasskeyRecord({ ...good, v: 1 }, PASSKEY_RECORD_V2), null);
+  assert.equal(parsePasskeyRecord(good, PASSKEY_RECORD_V1), null);
+  assert.equal(parsePasskeyRecord(good), null, "the default is format 1");
+  assert.equal(parsePasskeyRecord({ ...good, extra: 1 }, PASSKEY_RECORD_V2), null);
 });
 
 test("a backup user handle carries the frozen prefix and is recognised; others are not", () => {

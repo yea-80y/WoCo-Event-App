@@ -1,0 +1,195 @@
+/**
+ * One file per hold (reservation-store.ts). What must hold for general admission:
+ *  - each hold is its own file under general/; a change writes only the holds it touched;
+ *  - a refused hold still writes the holds it ended (replace, same browser);
+ *  - an unknown supply refuses as SupplyUnknown, never as a number;
+ *  - an ended general hold goes at the first sweep, file and all; a seated one is kept;
+ *  - a general file that will not load is skipped, counted, health stays green, and it
+ *    goes once older than any hold; one carrying seat fields is not a hold we wrote;
+ *  - `.tmp` leftovers and the old single file are not read;
+ *  - an ended hold stops counting at once (the memoised expiry follows the value);
+ *  - a directory that cannot be listed: nothing written, seated paused, health red.
+ *
+ * The store resolves `.data` against the working directory, so the suite moves first.
+ */
+
+import { test, before, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+let store: typeof import("../src/lib/event/reservation-store.js");
+let dataDir: string;
+let holdsDir: string;
+let generalDir: string;
+let seatedDir: string;
+
+const EV = "e0000000-0000-4000-8000-0000000007a1";
+const SE = "s0000000-0000-4000-8000-0000000007a1";
+const min = 60_000;
+const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+const plenty = async () => 1000;
+
+before(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "woco-hold-files-"));
+  dataDir = join(dir, ".data");
+  holdsDir = join(dataDir, "reservations");
+  generalDir = join(holdsDir, "general");
+  seatedDir = join(holdsDir, "seated");
+  mkdirSync(dataDir);
+  process.chdir(dir);
+  store = await import("../src/lib/event/reservation-store.js");
+});
+
+beforeEach(() => {
+  rmSync(holdsDir, { recursive: true, force: true });
+  rmSync(join(dataDir, "reservations.json"), { force: true });
+  store.__resetReservationsForTests();
+});
+
+let seq = 0;
+const reserve = (opts: { qty?: number; key?: string; replace?: string; supply?: () => Promise<number | null> } = {}) =>
+  store.reserve(EV, SE, opts.qty ?? 1, opts.supply ?? plenty, 30, opts.replace, opts.key ?? `client-key-${++seq}`, `203.0.113.${seq % 250}`);
+
+const fileOf = (id: string) => join(generalDir, `${id}.json`);
+const onDisk = (id: string) => JSON.parse(readFileSync(fileOf(id), "utf-8"));
+const general = (id: string, over: Record<string, unknown> = {}) => ({
+  id, eventId: EV, seriesId: SE, quantity: 1, createdAt: at(-1 * min), expiresAt: at(9 * min), ...over,
+});
+
+test("each hold is its own file under general/; ending one rewrites only its file", async () => {
+  const a = await reserve();
+  const b = await reserve();
+  assert.ok(a.ok && b.ok);
+  assert.deepEqual(readdirSync(generalDir).sort(), [`${a.reservation.id}.json`, `${b.reservation.id}.json`].sort());
+  const bBefore = readFileSync(fileOf(b.reservation.id), "utf-8");
+  store.release(a.reservation.id);
+  assert.ok(Date.parse(onDisk(a.reservation.id).expiresAt) <= Date.now());
+  assert.equal(readFileSync(fileOf(b.reservation.id), "utf-8"), bBefore);
+});
+
+test("a refused hold still writes the holds it ended", async () => {
+  const first = await reserve({ key: "same-browser" });
+  assert.ok(first.ok);
+  const refused = await reserve({ key: "same-browser", qty: 2, supply: async () => 1 });
+  assert.equal(refused.ok, false);
+  assert.ok(Date.parse(onDisk(first.reservation.id).expiresAt) <= Date.now(), "the replaced hold is ended on disk too");
+  const again = await reserve({ key: "other-browser" });
+  assert.ok(again.ok);
+  const replaced = await reserve({ key: "other-browser", replace: again.reservation.id, qty: 3, supply: async () => null });
+  assert.deepEqual(replaced, { ok: false, error: "SupplyUnknown" });
+  assert.ok(Date.parse(onDisk(again.reservation.id).expiresAt) <= Date.now());
+});
+
+test("an unknown supply refuses as SupplyUnknown and holds nothing", async () => {
+  const r = await reserve({ supply: async () => null });
+  assert.deepEqual(r, { ok: false, error: "SupplyUnknown" });
+  assert.equal(store.heldFor(EV, SE), 0);
+  assert.equal(existsSync(generalDir) ? readdirSync(generalDir).length : 0, 0);
+});
+
+test("an ended general hold goes at the first sweep, file and all; a seated one is kept", async () => {
+  const live = await reserve();
+  const done = await reserve();
+  assert.ok(live.ok && done.ok);
+  store.release(done.reservation.id);
+  mkdirSync(seatedDir, { recursive: true });
+  const seated = { ...general("seated-1"), expiresAt: at(-1 * min), seats: [3], planDigest: `0x${"5a".repeat(32)}` };
+  writeFileSync(join(seatedDir, "seated-1.json"), JSON.stringify(seated));
+  store.__resetReservationsForTests();
+  await store.__sweepForTests();
+  assert.equal(store.getReservation(done.reservation.id), null);
+  assert.equal(existsSync(fileOf(done.reservation.id)), false);
+  assert.ok(store.getReservation(live.reservation.id));
+  assert.ok(existsSync(fileOf(live.reservation.id)));
+  assert.ok(store.getReservation("seated-1"), "a seated hold is read for an hour after it ends");
+  assert.ok(existsSync(join(seatedDir, "seated-1.json")));
+});
+
+test("a general file that will not load is skipped, counted, green, and goes once older than any hold", async () => {
+  mkdirSync(generalDir, { recursive: true });
+  const old = join(generalDir, "old-bad.json");
+  const fresh = join(generalDir, "fresh-bad.json");
+  writeFileSync(old, "");
+  writeFileSync(fresh, "{");
+  const longAgo = (Date.now() - 2 * store.RESERVATION_TTL_MS) / 1000;
+  utimesSync(old, longAgo, longAgo);
+  store.__resetReservationsForTests();
+  const h = store.reservationsHealth();
+  assert.equal(h.ok, true);
+  assert.equal(h.unreadable, undefined);
+  assert.deepEqual(h.unreadableFiles, { seated: 0, general: 2 });
+  assert.equal(store.reservationsPersisting(), true, "seated sales are not paused by a general file");
+  await store.__sweepForTests();
+  assert.equal(existsSync(old), false);
+  assert.equal(readFileSync(fresh, "utf-8"), "{", "younger than a hold: left alone");
+  assert.equal(store.reservationsHealth().unreadableFiles.general, 1);
+});
+
+test("a general file carrying seat fields is not a hold we wrote: skipped, seated sales unaffected", () => {
+  mkdirSync(generalDir, { recursive: true });
+  writeFileSync(fileOf("with-seats"), JSON.stringify(general("with-seats", { seats: [4] })));
+  store.__resetReservationsForTests();
+  assert.equal(store.getReservation("with-seats"), null);
+  assert.deepEqual(store.heldSeatsFor(EV, SE), []);
+  assert.equal(store.reservationsPersisting(), true);
+});
+
+test("leftovers of a crashed write and the old single file are not read", () => {
+  mkdirSync(generalDir, { recursive: true });
+  writeFileSync(join(generalDir, "tmp-left.json.tmp"), JSON.stringify(general("tmp-left")));
+  writeFileSync(join(dataDir, "reservations.json"), JSON.stringify([general("legacy", { quantity: 4 })]));
+  store.__resetReservationsForTests();
+  assert.equal(store.heldFor(EV, SE), 0);
+  assert.equal(store.getReservation("legacy"), null);
+  assert.ok(existsSync(join(dataDir, "reservations.json")), "left where it is");
+});
+
+test("an ended hold stops counting at once: the memoised expiry follows the value", async () => {
+  const r = await reserve({ qty: 3 });
+  assert.ok(r.ok);
+  assert.equal(store.heldFor(EV, SE), 3);
+  store.release(r.reservation.id);
+  assert.equal(store.heldFor(EV, SE), 0);
+});
+
+test("holds loaded from disk are found by browser and by address; a dropped one is not", async () => {
+  const ip = "198.51.100.77";
+  const a = await store.reserve(EV, SE, 2, plenty, 3, undefined, "browser-a", ip);
+  assert.ok(a.ok);
+  store.__resetReservationsForTests(); // a restart: everything comes back from the files
+  const again = await store.reserve(EV, SE, 2, plenty, 3, undefined, "browser-a", ip);
+  assert.ok(again.ok && again.reused, "the same browser gets its loaded hold back");
+  assert.equal(again.reservation.id, a.reservation.id);
+  assert.equal(store.heldSeatsByIp(ip, EV), 2);
+  const capped = await store.reserve(EV, SE, 2, plenty, 3, undefined, "browser-b", ip);
+  assert.deepEqual(capped, { ok: false, error: "IpCapExceeded" }, "the loaded hold counts against its address");
+  store.release(a.reservation.id);
+  await store.__sweepForTests();
+  assert.equal(store.getReservation(a.reservation.id), null);
+  assert.equal(store.heldSeatsByIp(ip, EV), 0);
+  const b = await store.reserve(EV, SE, 2, plenty, 3, undefined, "browser-a", ip);
+  assert.ok(b.ok && !b.reused, "a dropped hold is never handed back");
+  assert.notEqual(b.reservation.id, a.reservation.id);
+});
+
+test("a directory that cannot be listed: nothing written or removed, seated sales paused, health red", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root reads a 000 directory");
+  mkdirSync(generalDir, { recursive: true });
+  writeFileSync(fileOf("kept"), JSON.stringify(general("kept", { expiresAt: at(-2 * min) })));
+  chmodSync(generalDir, 0o000);
+  try {
+    store.__resetReservationsForTests();
+    assert.equal(store.reservationsPersisting(), false);
+    const h = store.reservationsHealth();
+    assert.equal(h.ok, false);
+    assert.ok(h.unreadable);
+    const r = await reserve();
+    assert.ok(r.ok, "general admission keeps working in memory");
+    await store.__sweepForTests();
+  } finally {
+    chmodSync(generalDir, 0o700);
+  }
+  assert.deepEqual(readdirSync(generalDir), ["kept.json"]);
+});

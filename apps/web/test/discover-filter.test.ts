@@ -11,6 +11,7 @@ import {
   ONLINE, passesCountry, passesNearMe, passesAll, countryOptions, genreOptions, visibleGenres, distanceKm,
   type DiscoverFilter,
 } from "../src/lib/attendee/home/discover-filter.js";
+import { inOrder } from "./order.ts";
 
 function card(id: string, geo: EventGeo | undefined, genres: string[] = []): SnapshotCard {
   return {
@@ -91,7 +92,7 @@ test("the place sits in the headline, genres under it, country beside the tabs",
   const hero = HOME.slice(HOME.indexOf('<section class="hero">'), HOME.indexOf("</section>"));
   assert.match(hero, /<NearMeLine bind:nearMe \/>/, "the distance choice is part of the hero");
   const afterHero = HOME.slice(HOME.indexOf("</section>"));
-  assert.ok(afterHero.indexOf("<GenreRow") < afterHero.indexOf('<div class="tabs">'), "genres sit between the hero and the tabs");
+  inOrder(afterHero, "<GenreRow", '<div class="tabs">', "genres sit between the hero and the tabs");
   const tabs = afterHero.slice(afterHero.indexOf('<div class="tabs">'), afterHero.indexOf('<section class="events-section">'));
   assert.match(tabs, /class="country-select" bind:value=\{country\}/);
   assert.doesNotMatch(HOME, /DiscoveryFilters/);

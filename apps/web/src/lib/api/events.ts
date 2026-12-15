@@ -46,6 +46,8 @@ export async function signEventFeedSoc(
   /** A passkey removal moving the feed to the NEXT generation's signer (#186) names
    *  that generation's order key: the account's current one is still the old. */
   nextGenerationOrderKeyRef?: string,
+  /** A removal's copy: wait out the relay's write budget rather than fail half way. */
+  opts: { paceWhenBusy?: boolean } = {},
 ): Promise<number> {
   // The one guard every event-feed signature passes (#642) — see assertFeedIsOurs.
   assertFeedIsOurs(feed, {
@@ -59,6 +61,7 @@ export async function signEventFeedSoc(
     topic: eventContentTopic(feed.eventId),
     data: feed,
     ...(knownVersion !== undefined ? { knownVersion } : {}),
+    ...(opts.paceWhenBusy ? { paceWhenBusy: true } : {}),
     // Route the stamp to the batch the event content lives on. The feed carries its
     // own storage gateway (Etherna user batch vs WoCo); without this, an Etherna
     // event's detail SOC would be stamped on the WoCo batch on every edit/restamp.

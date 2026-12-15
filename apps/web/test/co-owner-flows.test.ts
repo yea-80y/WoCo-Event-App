@@ -59,8 +59,15 @@ test("an undo that fails says the key may still have access", async () => {
 
 test("a successful add returns the record and keeps the key", async () => {
   const { h, state } = host({ root: "weighted", list: [SELF] });
-  assert.equal(await addCoOwnerWithRecord(h, a(4), async () => "ok"), "ok");
+  assert.deepEqual(await addCoOwnerWithRecord(h, a(4), async () => "ok"), { value: "ok", sent: true });
   assert.ok(state.list.includes(a(4)));
+});
+
+test("a key already on the list: the record still made, but no op sent - so the ring planned with it never landed (Fable link sign-off F2)", async () => {
+  const { h, state, writes } = host({ root: "weighted", list: [SELF, a(4)] });
+  assert.deepEqual(await addCoOwnerWithRecord(h, a(4), async () => "ok", { prev: null, next: "ab".repeat(32) }), { value: "ok", sent: false });
+  assert.equal(writes.length, 0);
+  assert.deepEqual(state.list, [SELF, a(4)]);
 });
 
 test("several removals are one list change; keys not listed are ignored; never the last passkey", async () => {

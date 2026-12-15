@@ -29,7 +29,8 @@ test("every deploySite call passes the account address, so it builds in the brow
   const calls: string[] = [];
   for (const file of sources(SRC)) {
     const src = readFileSync(file, "utf8");
-    for (const m of src.matchAll(/await deploySite\(([\s\S]*?)\);/g)) {
+    // A passkey removal calls it through its I/O (`io.deploySite`), which hands the options on whole.
+    for (const m of src.matchAll(/await (?:io\.)?deploySite\(([\s\S]*?)\);/g)) {
       calls.push(file.slice(SRC.length));
       assert.match(m[1]!, /parentAddress:/, `${file.slice(SRC.length)} deploys without parentAddress`);
     }

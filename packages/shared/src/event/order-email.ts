@@ -47,8 +47,10 @@ export function orderFormCollectsEmail(
  * Must the buyer fill this field before paying? The organiser's tick, plus one
  * rule both surfaces share (#639): the platform's email field is required
  * whenever the buyer has no account the ticket can go to instead, because the
- * field is then the only way the ticket can arrive. The embed never has one; the
- * main app has one when the buyer is signed in.
+ * field is then the only way the ticket can arrive. Every CARD checkout (the app
+ * and the embed) passes `canUseAccount: false`: a ticket bound to an account
+ * carries no QR, so the email is always its way in (owner, 2026-12-02). A rail
+ * that delivers the QR to the account itself could pass true.
  */
 export function orderFieldRequired(field: OrderField, opts: { canUseAccount: boolean }): boolean {
   // A health answer is only explicit consent if giving it was optional - whatever

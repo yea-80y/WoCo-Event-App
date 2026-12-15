@@ -228,11 +228,12 @@ test("only tests pick where a signed chunk goes: no app code passes a transport"
     "upsertFeedEntry", "trashFeedEntryOnManifest", "restoreFeedEntryOnManifest", "rebuildManifest",
     "writeContentFeedVerified", "writeContentFeedSettling", "addToSubjectIndex", "writeStatement",
     "writePortabilityEnvelope", "backfillPortabilityEnvelope", "uploadRecoveryEnvelopeSoc",
-    "upsertGuardianAccountIndex",
+    "upsertGuardianAccountIndex", "writeSafePortability", "backfillSafePortability",
   ];
   const THREADING = new Set([
     "lib/manifest/inventory.ts", "lib/swarm/verified-write.ts", "lib/social/subject-index.ts", "lib/social/social-core.ts",
     "lib/auth/recovery-portability.ts", "lib/swarm/recovery-feed.ts", "lib/swarm/guardian-index-feed.ts",
+    "lib/auth/safe-portability.ts",
   ]);
   const offenders: string[] = [];
   let threaded = 0;

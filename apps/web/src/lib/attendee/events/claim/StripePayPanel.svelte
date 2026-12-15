@@ -32,6 +32,12 @@
       label: string;
       onclick: () => void;
     } | null;
+    /** Signed out, in the app: "Sign in" or "Continue as guest" first, in place of the
+     *  email box and Pay. Either choice leads to Pay; neither is required to buy. */
+    signInStep?: boolean;
+    signingIn?: boolean;
+    onSignIn?: () => void;
+    onGuest?: () => void;
   }
 
   let {
@@ -54,6 +60,10 @@
     marketingTicked,
     onMarketingChange,
     cryptoFooter = null,
+    signInStep = false,
+    signingIn = false,
+    onSignIn = () => {},
+    onGuest = () => {},
   }: Props = $props();
   const mismatchId = $props.id();
 </script>
@@ -105,6 +115,17 @@
     />
   </div>
 
+  {#if signInStep}
+    <!-- The buyer's words only (owner, 2026-11-25): never how the account keeps it. -->
+    <div class="pay-signin">
+      <p class="pay-signin-line">Sign in to save this ticket to your WoCo account</p>
+      <button class="stripe-btn stripe-btn--primary" disabled={signingIn || soldOut} onclick={onSignIn}>
+        {signingIn ? "Signing in..." : "Sign in"}
+      </button>
+      <!-- Never held by a sign-in that stalls: the buyer can always pay as a guest. -->
+      <button class="pay-guest" disabled={soldOut} onclick={onGuest}>Continue as guest</button>
+    </div>
+  {:else}
   <button
     class="stripe-btn stripe-btn--primary"
     disabled={stripeLoading || soldOut || (showEmailInput && !emailConfirmed)}
@@ -118,6 +139,7 @@
       Pay with card {buyerFees?.cardTotal ? `— ${buyerFees.cardTotal}` : `— ${priceLabel}`}
     {/if}
   </button>
+  {/if}
   <!-- Point of collection: the email (here or on Stripe's page) goes to the organiser. -->
   <p class="pay-privacy">
     {#if organiserName}
@@ -159,6 +181,33 @@
     margin: 0;
     font-size: 0.6875rem;
     color: var(--text-secondary);
+  }
+
+  .pay-signin {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .pay-signin-line {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--text);
+  }
+
+  .pay-guest {
+    width: 100%;
+    padding: 0.5rem 1rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+
+  .pay-guest:disabled {
+    opacity: 0.5;
   }
 
   .pay-sheet {

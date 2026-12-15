@@ -24,6 +24,7 @@ import {
 import { nextCreditStatement } from "../src/lib/credits/next-statement.js";
 import type { CreditHead } from "../src/lib/credits/credits.js";
 import { type CreditStatementV1, type Hex0x } from "@woco/shared";
+import { inOrder } from "./order.ts";
 
 const SUBJECT = `0x${"11".repeat(32)}` as Hex0x;
 const HOLDER = "aa".repeat(32);
@@ -180,14 +181,14 @@ test("the exact write is SAVED on the phone before any upload starts", async () 
   assert.ok(seen, "an upload happened");
   assert.deepEqual(seen.prepared?.times, [T0, T0 + 3 * MIN], "the taps were already bound to the write");
   assert.deepEqual(seen.waiting, [], "and no longer free to be built into a second one");
-  assert.ok(w.log.indexOf("saved:prepared(2)") < w.log.indexOf("send"));
+  inOrder(w.log, "saved:prepared(2)", "send");
 });
 
 test("sealing comes after the lap, never before it", async () => {
   const w = new World();
   w.tap(T0);
   await createLapSender(w.deps()).kick();
-  assert.ok(w.log.indexOf("send") < w.log.indexOf("seal(0)"));
+  inOrder(w.log, "send", "seal(0)");
 });
 
 // ---------------------------------------------------------------------------

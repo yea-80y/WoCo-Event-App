@@ -285,9 +285,10 @@ test("the eager passkey establish can never derive for a rotated credential or a
   const unlock = src.slice(src.indexOf("async function _unlockPasskeySeed("));
   const open = unlock.indexOf("await openLockedSeed(seedAddr, parent, keys.seedKek)");
   // Either binding refuses (#746 step 3): a recovered OR an added passkey's seed was carried.
-  const refusal = unlock.indexOf("if (await _boundKernelAddress(seedAddr))");
+  const binding = unlock.indexOf("!!(await _boundKernelAddress(seedAddr))");
+  const refusal = unlock.indexOf("if (carried) {");
   const prf = unlock.indexOf("await establishPasskeyIdentitySeed(seedAddr, parent, keys)");
-  assert.ok(open > 0 && refusal > open && prf > refusal, "open locked → binding refusal → PRF derive");
+  assert.ok(open > 0 && binding > open && refusal > binding && prf > refusal, "open locked → binding refusal → PRF derive");
   assert.match(src, /if \(!envelopeUnknown\) await _establishPasskeySeedEagerly\(\);/);
 });
 

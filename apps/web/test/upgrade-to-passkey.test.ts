@@ -30,6 +30,7 @@ import {
   HOSTS_SOMETHING_MESSAGE,
   LOCKED_DEPLOYED_MESSAGE,
   NO_PASSKEYS_MESSAGE,
+  PURCHASE_FINISHING_MESSAGE,
   READ_FAILED_MESSAGE,
   RETRACT_FAILED_MESSAGE,
   SWITCH_FAILED_MESSAGE,
@@ -58,6 +59,7 @@ import {
 import { parseUpgradeMarker, upgradeMarkerKey } from "../src/lib/auth/upgrade-marker.js";
 import type { SavedHoldingCopies } from "../src/lib/holding/account-copy.js";
 import { holdingCopySigner } from "@woco/shared/holding/copy";
+import { inOrder } from "./order.ts";
 
 const PARENT = "0x1111111111111111111111111111111111111111";
 const EMAIL_KEY = "0x2222222222222222222222222222222222222222";
@@ -686,7 +688,7 @@ test("run: prepare, retract, the one switch, then adopt -> finalize -> the email
     "adoptPasskey", "tombstone", "forgetEmailLogin", "queuePasskeyRecord", "wipeOldSeed", "endEmailSession", "resumeLater",
   ]);
   assert.deepEqual(s.log.filter((x) => x.startsWith("switch:")), [`switch:${PASSKEY}`]);
-  assert.ok(s.log.indexOf(`switch:${PASSKEY}`) > s.log.indexOf("ensureSession"), "the session first");
+  inOrder(s.log, "ensureSession", `switch:${PASSKEY}`, "the session first");
   const { live, confirmed } = s.adopted()!;
   assert.equal((live as { seed: string }).seed, NEW_SEED, "this tab's passkey unlocks the account at once");
   assert.equal(confirmed, true);
@@ -757,7 +759,7 @@ test("run: a refused switch keeps the prepared state; the retry reuses the SAME 
 function receiptStore(over: Parameters<typeof store>[0] = {}) {
   const s = store(over);
   let saved: SavedHoldingCopies | null | "unavailable" = SAVED_RECEIPTS;
-  let pending: SavedHoldingCopies | "unavailable" = [];
+  let pending: SavedHoldingCopies | "unavailable" | "awaiting" = [];
   const written: unknown[] = [];
   s.f.deps.readReceipts = async () => (s.log.push("readReceipts"), saved);
   s.f.deps.readPending = async () => (s.log.push("readPending"), pending);
@@ -834,7 +836,7 @@ test("run: a signed-in sale not yet collected is carried with the saved receipts
   const list = (s.written[0] as { list: SavedHoldingCopies }).list;
   assert.deepEqual(list.map((c) => c.entry.pickupId), ["c5".repeat(32), "e7".repeat(32)], "the saved copy wins for an order in both");
   assert.equal(list[0], SAVED_RECEIPTS[0], "carried from its saved copy");
-  assert.ok(s.log.indexOf("writeReceipts") < s.log.indexOf(`switch:${PASSKEY}`), "before the switch");
+  inOrder(s.log, "writeReceipts", `switch:${PASSKEY}`, "before the switch");
 });
 
 test("run: a sale not yet collected is something to carry - a tab without the passkey refuses; an unreadable one stops", async () => {
@@ -853,6 +855,25 @@ test("run: a sale not yet collected is something to carry - a tab without the pa
   unread.f.marker.write(prepared());
   await assert.rejects(runUpgrade(unread.host, unread.io), { message: READ_FAILED_MESSAGE });
   assert.ok(!unread.log.includes("requestIntent") && !unread.log.some((x) => x.startsWith("switch:")));
+});
+
+test("a sale bought signed in and not yet issued holds the upgrade back, before the passkey and before the switch (Fable 3c PR 2)", async () => {
+  // Prepare: nothing is made while one is still being issued.
+  const f = fakes({ readPending: async () => "awaiting" });
+  await assert.rejects(prepareUpgrade(f.deps), { message: PURCHASE_FINISHING_MESSAGE });
+  assert.ok(!f.names().includes("mintPasskey"));
+  // Every attempt: no switch while one is - with the passkey in the tab or not.
+  const waiting = receiptStore({ landed: () => false });
+  waiting.setPending("awaiting");
+  waiting.f.oldRetracted();
+  waiting.f.marker.write(prepared());
+  await assert.rejects(runUpgrade(waiting.host, waiting.io), { message: PURCHASE_FINISHING_MESSAGE });
+  assert.ok(!waiting.log.includes("requestIntent") && !waiting.log.some((x) => x.startsWith("switch:")));
+  // Once nothing is waiting (and here nothing is left to carry), the switch goes ahead.
+  waiting.setSaved(null);
+  waiting.setPending([]);
+  await runUpgrade(waiting.host, waiting.io);
+  assert.ok(waiting.log.some((x) => x.startsWith("switch:")));
 });
 
 test("run: the marker keeps a digest of what was carried; a tab without the passkey finishes only while it still matches (Fable 3c PR 1)", async () => {
@@ -990,7 +1011,7 @@ test("run: a switch that landed meanwhile still commits when this tab's last car
   await runUpgrade(s.host, s.io);
   assert.equal(s.written.length, before);
   assert.ok(s.log.includes("writeReceipts:failed"), "tried, with this tab's passkey");
-  assert.ok(s.log.indexOf("writeReceipts:failed") < s.log.indexOf("wipeOldSeed"));
+  inOrder(s.log, "writeReceipts:failed", "wipeOldSeed");
   assert.ok(s.log.includes("adoptPasskey"), "committed all the same: the account already moved");
 });
 

@@ -7,7 +7,7 @@
  * same input.
  *
  * Currently supports only the field types WoCo uses: `string`, `address`,
- * `uint256`, `bytes32`. Extending to dynamic arrays / nested structs
+ * `uintN`, `bytes32`, `bytes`. Extending to dynamic arrays / nested structs
  * requires revisiting `encodeField`.
  *
  * References:
@@ -112,6 +112,11 @@ function encodeField(type: string, value: unknown): Uint8Array {
     case "bytes32":
       if (typeof value !== "string") throw new Error(`expected bytes32 hex for ${type}`);
       return encodeBytes32(value);
+    case "bytes":
+      // EIP-712 encodes dynamic bytes as their keccak256. Requires the 0x prefix, so a
+      // string field passed here by mistake cannot hash as if it were bytes.
+      if (typeof value !== "string" || !/^0x/.test(value)) throw new Error(`expected 0x-prefixed bytes for ${type}`);
+      return keccak_256(hexToBytes(value));
     default:
       if (/^uint\d*$/.test(type) || /^int\d*$/.test(type)) {
         if (typeof value !== "number" && typeof value !== "bigint" && typeof value !== "string") {

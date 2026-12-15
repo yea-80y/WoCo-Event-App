@@ -31,6 +31,8 @@ const lastGood = new Map<string, Set<string>>();
 export async function readReceiptMarks(parent: string): Promise<Set<string> | null> {
   const account = parent.toLowerCase();
   const { auth } = await import("../auth/auth-store.svelte.js");
+  // Receipts are saved only in an account every way into which holds its keys (5b4b-3): no list to read otherwise.
+  if (!(await auth.confirmDoors())) return null;
   const held = await auth.getAccountSecrets().catch(() => null);
   if (!held || auth.parent?.toLowerCase() !== account) return lastGood.get(account) ?? null;
   const [{ holdingGenKeysOf, listHeldOrders }, { liveHoldingFeedIO }] = await Promise.all([

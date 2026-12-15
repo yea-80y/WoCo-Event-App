@@ -11,6 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { inOrder } from "./order.ts";
 
 const src = readFileSync(new URL("../src/routes/stripe.ts", import.meta.url), "utf8");
 const start = src.indexOf("if (FEATURES.holdingReceiptsAllowed && verifiedAddress && rawHolding !== undefined)");
@@ -34,4 +35,13 @@ test("after Stripe created the session, so it is keyed by that session", () => {
 
 test("it can never fail the checkout", () => {
   assert.doesNotMatch(block, /return |throw /);
+});
+
+test("an expired checkout session drops its receipt request at once, behind the flag (slice 3c PR 3)", () => {
+  const at = src.indexOf('case "checkout.session.expired": {');
+  assert.ok(at > 0);
+  const handler = src.slice(at, src.indexOf("break;", at));
+  assert.match(handler, /if \(FEATURES\.holdingReceiptsAllowed && dropExpiredHoldingRequest\(session\.id\)\)/);
+  // The seat release stays first and unconditional.
+  inOrder(handler, "releaseForExpiredSession(session.id)", "dropExpiredHoldingRequest");
 });

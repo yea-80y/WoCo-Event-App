@@ -44,7 +44,7 @@
    * page must boot for a reader who has no account and will never make one.
    */
   import { onMount } from "svelte";
-  import { RITA_SUBJECT } from "@woco/shared";
+  import { FEATURES, RITA_SUBJECT } from "@woco/shared";
   import {
     fetchVerifyReport,
     resolveCoaster,
@@ -170,6 +170,7 @@
   }
 
   onMount(() => {
+    if (!FEATURES.coasterCreditsAllowed) return;
     void check();
 
     // One timer does both jobs: it moves the "counted N ago" line, and when the
@@ -219,7 +220,13 @@
 </script>
 
 <main class:main--counter={view === "counter"}>
-  {#if !coaster}
+  {#if !FEATURES.coasterCreditsAllowed}
+    <section class="card pad">
+      <p class="kicker kicker--plain">Paused</p>
+      <h2>Lap counts are not shown right now.</h2>
+      <p class="muted">The counter is being rebuilt. It comes back with the coaster credits campaign.</p>
+    </section>
+  {:else if !coaster}
     <section class="card pad">
       <p class="kicker kicker--plain">Not a coaster we know</p>
       <h2>Nothing here names a coaster this page can look up.</h2>

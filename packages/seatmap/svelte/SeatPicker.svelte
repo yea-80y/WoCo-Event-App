@@ -108,7 +108,11 @@
   async function load(): Promise<void> {
     loading = true;
     problem = null;
-    const r = await loadMap();
+    // A load that throws (no endpoint, no block source for the chain) is "unavailable",
+    // never a map stuck on "Loading".
+    const r = await Promise.resolve()
+      .then(() => loadMap())
+      .catch((): { ok: false; problem: SeatMapProblem } => ({ ok: false, problem: "unavailable" }));
     if (destroyed) return;
     loading = false;
     if (!r.ok) { problem = r.problem; return; }

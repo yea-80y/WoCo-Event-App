@@ -61,9 +61,16 @@ export interface VerifyDelegationResult {
    * Set on success: what the parent IS, as the signature proved it. "eoa" = a plain
    * wallet signed for itself; "kernel" = a key that owns (or was granted by the
    * owner of) a WoCo smart account - passkey and email logins alike, which the
-   * server cannot tell apart; "smart-wallet" = ERC-1271/6492.
+   * server cannot tell apart; "safe" = an OWNER of a WoCo Safe account (Phase 5: every
+   * passkey is an owner, a device record never admits); "smart-wallet" = ERC-1271/6492.
    */
-  parentKind?: "eoa" | "kernel" | "smart-wallet";
+  parentKind?: "eoa" | "kernel" | "safe" | "smart-wallet";
+  /**
+   * Set on success when a key signed the delegation itself (lowercase): the parent for "eoa",
+   * the owner, co-owner or granted key for "kernel". Absent for "smart-wallet". The Safe
+   * sponsorship pays only when this key is an owner in its own read (Phase 4 rule 4).
+   */
+  delegationSigner?: string;
   error?: string;
   /** Machine-readable classification for the caller's response envelope.
    *  Defaults to SESSION_INVALID at the middleware; set explicitly only where a

@@ -11,6 +11,7 @@
 
 import { LEDGER2_NO_SEAT } from "@woco/shared/ticket/ledger2-terms";
 import type { CallResult, ViewCall } from "@woco/shared/chain/multicall";
+import type { SeatLedger } from "@woco/shared/seating/chain";
 
 export type MulticallFn = (calls: readonly ViewCall[], expect: readonly number[]) => Promise<CallResult[]>;
 
@@ -19,11 +20,12 @@ export const NO_SEAT = -1;
 
 /**
  * Every minted ticket's seat now. `complete` false when a batch did not answer: the
- * missing tickets are absent from `seats`, never read as seatless.
+ * missing tickets are absent from `seats`, never read as seatless. `call` must reach
+ * `ledger.chainId`; a chain with no block source rejects before anything is sent.
  */
 export async function readTicketSeats(
   call: MulticallFn,
-  ledger: string,
+  ledger: SeatLedger,
   onChainEventId: string,
   nextSlot: number,
 ): Promise<{ seats: Map<number, number>; complete: boolean }> {
@@ -61,6 +63,8 @@ export interface SeatMove {
 }
 
 export interface MoveLogIO {
+  /** The page size its endpoints serve (the ledger's chain's); Arbitrum's when absent. */
+  window?: number;
   latestBlock(): Promise<number>;
   /** `SlotReseated` logs for the event in [from, to]. Throws when the page cannot be read. */
   moves(fromBlock: number, toBlock: number): Promise<SeatMove[]>;
@@ -72,7 +76,7 @@ export async function scanSeatMoves(io: MoveLogIO, deployBlock: number): Promise
   const latest = await io.latestBlock();
   const moves: SeatMove[] = [];
   let complete = true;
-  for (const [from, to] of logScanWindows(deployBlock, latest)) {
+  for (const [from, to] of logScanWindows(deployBlock, latest, io.window)) {
     try {
       moves.push(...(await io.moves(from, to)));
     } catch {
@@ -91,7 +95,7 @@ export async function scanSeatMoves(io: MoveLogIO, deployBlock: number): Promise
  */
 export async function readEmptiedSeats(
   call: MulticallFn,
-  ledger: string,
+  ledger: SeatLedger,
   onChainEventId: string,
   moves: readonly SeatMove[],
   confirmed: ReadonlyMap<number, number>,
@@ -137,26 +141,37 @@ export function movedFrom(moves: readonly SeatMove[]): Map<number, number> {
 
 const SLOT_RESEATED = "event SlotReseated(bytes32 indexed eventId, uint256 indexed slot, uint256 fromSeat, uint256 toSeat)";
 
-export async function liveMulticall(): Promise<MulticallFn | null> {
-  const [{ seatMapRpcUrl }, { multicall }] = await Promise.all([
-    import("../../seating/seat-map-source.js"),
+/** Batched reads of `ledger` through its chain's endpoint; null when this build has none there. */
+export async function liveMulticall(ledger: SeatLedger): Promise<MulticallFn | null> {
+  const [{ chainReadRpcUrls }, { multicall }] = await Promise.all([
+    import("../../chain/read-rpc.js"),
     import("@woco/shared/chain/multicall"),
   ]);
-  const rpc = seatMapRpcUrl();
+  const rpc = chainReadRpcUrls(ledger.chainId)[0];
   return rpc ? (calls, expect) => multicall(rpc, calls, expect) : null;
 }
 
-/** `SlotReseated` pages from the RPCs the app's other chain scans use, in turn. */
-export async function liveMoveLogIO(ledger: string, onChainEventId: string): Promise<MoveLogIO> {
-  const [{ createPublicClient, http, parseAbiItem }, { ownerScanRpcUrls }, { KERNEL_CHAIN }] = await Promise.all([
+type ChainRpcs = typeof import("../../chain/read-rpc.js").organiserChainRpcs;
+
+/**
+ * `SlotReseated` pages from the ledger's chain's log endpoints, in turn, at the page size they
+ * serve. A chain with none: every read refuses, so a scan rejects (both callers read that as
+ * incomplete), never empty.
+ */
+export async function liveMoveLogIO(ledger: SeatLedger, onChainEventId: string, rpcsOf?: ChainRpcs): Promise<MoveLogIO> {
+  const [{ createPublicClient, http, parseAbiItem }, readRpc] = await Promise.all([
     import("viem"),
-    import("../../auth/owned-accounts-scan.js"),
-    import("../../auth/kernel-account.js"),
+    import("../../chain/read-rpc.js"),
   ]);
-  const clients = ownerScanRpcUrls().map((url) => createPublicClient({ chain: KERNEL_CHAIN, transport: http(url, { timeout: 20_000 }) }));
+  const { logs } = await (rpcsOf ?? readRpc.organiserChainRpcs)(ledger.chainId);
+  const urls = logs?.urls ?? [];
+  const chain = urls.length ? await readRpc.viemChain(ledger.chainId) : undefined;
+  const clients = urls.map((url) => createPublicClient({ chain, transport: http(url, { timeout: 20_000 }) }));
   const event = parseAbiItem(SLOT_RESEATED);
   const seat = (v: bigint) => (v === LEDGER2_NO_SEAT ? NO_SEAT : Number(v));
+  const address = ledger.address as `0x${string}`;
   return {
+    window: logs?.window,
     latestBlock: async () => {
       for (const c of clients) {
         try {
@@ -174,7 +189,7 @@ export async function liveMoveLogIO(ledger: string, onChainEventId: string): Pro
           // An endpoint behind the page's end serves what it has with no error: refused.
           if ((await c.getBlockNumber()) < BigInt(toBlock)) throw new Error("endpoint behind");
           const logs = await c.getLogs({
-            address: ledger as `0x${string}`, event, args: { eventId: onChainEventId as `0x${string}` },
+            address, event, args: { eventId: onChainEventId as `0x${string}` },
             fromBlock: BigInt(fromBlock), toBlock: BigInt(toBlock),
           });
           return logs.map((l) => ({

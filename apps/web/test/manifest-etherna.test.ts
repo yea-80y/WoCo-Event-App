@@ -18,6 +18,7 @@ import {
   USER_MANIFEST_TOPIC,
   USER_MANIFEST_VERSION,
   contentFeedSocIdentifier,
+  deriveManifestSealKey,
   versionedSocIdentifier,
   type BackupInventoryEntry,
   type ManifestFeedEntry,
@@ -53,7 +54,7 @@ import {
 beforeEach(resetNet);
 afterEach(restoreNet);
 
-const signer = { privKey: OWNER_PRIV, address: `0x${OWNER}` };
+const signer = { privKey: OWNER_PRIV, address: `0x${OWNER}`, sealKey: deriveManifestSealKey(`0x${"5e".repeat(32)}`) };
 const parentAddress = `0x${"aa".repeat(20)}`;
 const G1 = `0x${"b1".repeat(20)}`;
 const G2 = `0x${"b2".repeat(20)}`;
@@ -66,7 +67,7 @@ const manifestOf = (backups: BackupInventoryEntry[], feeds: ManifestFeedEntry[] 
 
 const at = (v: number) => versionedSocIdentifier(contentFeedSocIdentifier(USER_MANIFEST_TOPIC), v);
 const sealed = (v: number, m: UserManifest): StoredSoc =>
-  soc(at(v), sealToSelf({ feedSignerPrivKey: signer.privKey, parentAddress, data: m }));
+  soc(at(v), sealToSelf({ sealKey: signer.sealKey, parentAddress, data: m }));
 const put = (store: Map<string, StoredSoc>, chunk: StoredSoc) => void store.set(chunk.address, chunk);
 
 /** The newest version across BOTH stores, opened directly - the truth, not what
@@ -82,7 +83,10 @@ function newest(net: Net): { version: number; manifest: UserManifest } {
   }
   assert.ok(last, "no manifest was written");
   const envelope = JSON.parse(new TextDecoder().decode(last.payload));
-  return { version: v - 1, manifest: openFromSelf<UserManifest>({ feedSignerPrivKey: signer.privKey, parentAddress, envelope }) };
+  return {
+    version: v - 1,
+    manifest: openFromSelf<UserManifest>({ feedSignerPrivKey: signer.privKey, sealKey: signer.sealKey, parentAddress, envelope }),
+  };
 }
 const guardians = (m: UserManifest) => m.backups.map((b) => `${b.guardianAddress}${b.revoked ? ":retired" : ""}`).sort();
 const topics = (m: UserManifest) => (m.feeds ?? []).map((f) => f.topic).sort();
@@ -113,6 +117,32 @@ test("manifest writes are stamped on Etherna, and the next edit on this device b
   assert.equal(version, 3, "the WoCo-era versions were seen, so the sequence continued past them");
   assert.deepEqual(topics(manifest), ["woco/event/a", "woco/event/b", "woco/event/c"], "each edit kept the one before it");
   assert.deepEqual(guardians(manifest), [G1]);
+});
+
+test("a manifest last sealed as v1 is carried whole into v2 by the next edit, which only ever writes v2", async () => {
+  // The v1 construction, built here rather than by the code under test.
+  const { xchacha20poly1305 } = await import("@noble/ciphers/chacha.js");
+  const { hkdf } = await import("@noble/hashes/hkdf.js");
+  const { sha256 } = await import("@noble/hashes/sha2.js");
+  const { bytesToHex, hexToBytes, utf8ToBytes } = await import("@noble/hashes/utils.js");
+  const v1Key = hkdf(sha256, hexToBytes(signer.privKey.slice(2)), undefined, utf8ToBytes("woco/manifest/enc/v1"), 32);
+  const nonce = new Uint8Array(24).fill(3);
+  const body = manifestOf([backup(G1)], [feed("woco/event/a")]);
+  const ct = xchacha20poly1305(v1Key, nonce, utf8ToBytes(`woco/manifest/v1:${parentAddress}`)).encrypt(utf8ToBytes(JSON.stringify(body)));
+  const net: Net = { ourBee: new Map(), etherna: new Map() };
+  put(net.ourBee, soc(at(0), { v: 1, nonce: bytesToHex(nonce), ct: bytesToHex(ct) }));
+  install(net);
+  const { transport: send } = transport(net);
+
+  await upsertFeedEntry({ signer, parentAddress, entry: feed("woco/event/b"), transport: send });
+
+  const { version, manifest } = newest(net);
+  assert.equal(version, 1);
+  assert.deepEqual(topics(manifest), ["woco/event/a", "woco/event/b"], "the v1 content was read and kept");
+  assert.deepEqual(guardians(manifest), [G1]);
+  const head = net.etherna.get(sealed(1, manifestOf([])).address);
+  assert.ok(head, "the edit was stored");
+  assert.equal(JSON.parse(new TextDecoder().decode(head.payload)).v, 2, "written as v2");
 });
 
 test("another device's edit, still only on Etherna, survives a retire on this one", async () => {

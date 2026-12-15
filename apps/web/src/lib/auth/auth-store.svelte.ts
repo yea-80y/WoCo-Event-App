@@ -4,6 +4,7 @@ import {
   StorageKeys,
   type SessionDelegation,
   deriveFeedSignerKey,
+  deriveManifestSealKey,
   FEATURES,
   KERNEL_CHAIN_ID,
   DEVICE_GRANT_DOMAIN,
@@ -19,6 +20,7 @@ import {
 import type { PortabilitySecrets } from "./recovery-portability.js";
 import type { Web3AuthRoute } from "./web3auth-direct.js";
 import { getKV, putKV, delKV } from "./storage/indexeddb.js";
+import { stackKey } from "./stack-key.js";
 import { AUTH_NOTICE_KEY } from "./auth-notice.js";
 import {
   provenOrphanOwner,
@@ -75,14 +77,16 @@ import {
   clearDeviceUnlock,
   writePublicKeys,
   readPublicFeedSignerAddress,
+  readPublicOrderKey,
   hasLockedSeed,
   clearPublicKeys,
 } from "./identity-seed.js";
 import { SEED_UNLOCK_POLICY, holderKeyReady, unlockExpiry } from "./seed-unlock-policy.js";
 import { HolderKeyLockedError } from "./holder-key-locked.js";
 import { allSecretsOf, clearChainWindow, clearLockedChain, currentSecretOf, storeLockedChain, type AccountChain } from "./account-chain.js";
-import type { AccountKeysHost, KeysVerdict } from "../keyring/account-keys.js";
+import type { AccountKeysHost, KeyRingNotice, KeysVerdict } from "../keyring/account-keys.js";
 import { linkedEnvelopePendingKey } from "./make-main-key.js";
+import { linkMark } from "./link-mark.js";
 import { wayInOf } from "./sign-in-hint.js";
 import { requestChallenge, sha256Hex } from "./request-challenge.js";
 import { apiBase } from "../api/http.js";
@@ -120,6 +124,33 @@ import {
 } from "./account-setup-plan.js";
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
+import { ShownError } from "../shown-error.js";
+import { DOORS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
+import { nextDoorsAnswer, reusableDoorsAnswer, type DoorsAnswer } from "./doors-answer.js";
+import { WRITES_HELD_MESSAGE, writesHeld, writesHeldBy } from "../swarm/write-hold.js";
+import { RECORD_NOT_YET_REMOVED_MESSAGE } from "../keyring/removal-steps.js";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
+import type { SafeStoreHost, SafePasskeyCommit } from "./safe-store.js";
+import type { SafeBackgroundCheck, SafeStandingReader } from "./safe-signin.js";
+import type { SafeAccountEnv, SafeOwnerSigner } from "./safe-account.js";
+
+// ---------------------------------------------------------------------------
+// The account stack (Base + Safe move, 5b3). Under "safe" the sign-in, restore, background
+// check and anchor read go through `safe-store.ts` (loaded lazily, never the Kernel modules);
+// the Kernel paths below are left as they were. Every read of ACCOUNT_STACK in this app is
+// listed in `test/stack-entry-points.test.ts`.
+// ---------------------------------------------------------------------------
+
+/** Owner changes (passkeys, the ring's writes, the upgrade, recovery) on this stack: Safe's arrive in 5b4. */
+const OWNER_CHANGES = ACCOUNT_STACK === "kernel";
+const NOT_YET_MESSAGE = "This isn't available on your account yet.";
+
+/** Refuse an owner change before any ceremony or write (Fable C7). */
+function _refuseUntilOwnerChanges(): void {
+  if (!OWNER_CHANGES) throw new ShownError(NOT_YET_MESSAGE);
+}
+
+const _safe = () => import("./safe-store.js");
 
 // ---------------------------------------------------------------------------
 // State (Svelte 5 runes)
@@ -170,17 +201,33 @@ let _chainLoad: Promise<void> | null = null;
 let _keysVerdict: KeysVerdict = "pending";
 let _anchorMemo: { account: string; ref: string | null; at: number } | null = null;
 // What the last ring check found worth saying (#186): this passkey was left out of the
-// account's keys, or the keys moved on from another passkey. Null = nothing to say.
-let _keyRingNotice = $state<null | "keyless" | "changed">(null);
+// account's keys, the keys moved on from another passkey, or (Safe) the ledger's account key
+// is not this device's. Null = nothing to say.
+let _keyRingNotice = $state<null | KeyRingNotice>(null);
+// Is every way into this account a door that holds its keys (5b4b-3, Fable 12-08 Q3)? Safe only: the answer for
+// the sign-in it was read for (`account:key`), and when. Hosting and saved receipts open only on "yes".
+let _doors = $state<DoorsAnswer | null>(null);
+// An email login's key verdict under Safe (it holds generation 0 only), per account and ring read.
+let _seedOnlyVerdict: { account: string; verdict: KeysVerdict; at: number } | null = null;
 // A removal this device began and did not finish before its flip (#186): it waits for
-// the person to press "Finish removing". One past the flip finishes by itself.
-let _pendingRemoval = $state<null | { going: string[] }>(null);
-// The last removal that finished here, for its done screen (#186).
+// the person to press "Finish removing". One past the flip finishes by itself - and one
+// whose flip no safe head showed in time (5b4b-1b) is `confirming`, finished at the next open.
+let _pendingRemoval = $state<null | import("../keyring/account-keys.js").PendingRemoval>(null);
+// The last removal locked out here, for its done screen (#186).
 let _removalDone = $state<import("../keyring/account-keys.js").RemovalDone | null>(null);
+// Its background finish (websites, event pages, list, receipts, likes) while it runs; null when none does.
+let _removalFinishing = $state<import("../keyring/rotate.js").FinishProgress | null>(null);
 // The content-feed signer a passkey account posts with while its seed is locked
 // (#746), memoised from its cached copy. Survives a relock - that is the point - but
 // never an account switch, a heal or a sign-out.
-let _feedSignerCache: { seedAddress: string; parent: string; signer: ContentFeedSigner; ringRef: string | null } | null = null;
+// With it, the manifest key of the same secret.
+let _feedSignerCache: {
+  seedAddress: string;
+  parent: string;
+  signer: ContentFeedSigner;
+  manifestKey: string;
+  ringRef: string | null;
+} | null = null;
 // Closes the unlock window on time in an open tab; `_expireUnlockIfDue` at every
 // entry point covers a timer the browser throttled.
 let _unlockTimer: ReturnType<typeof setTimeout> | null = null;
@@ -224,6 +271,15 @@ let _feedSignerInFlight: Promise<ContentFeedSigner | null> | null = null;
 // read back only when its recorded parent is the current one - so it cannot leak
 // a previous account's signer into this one's reads, as a single global cache did.
 let _feedSignerAddressMemo: { parent: string; address: string } | null = null;
+// Bumped whenever the signer above becomes known or changes, so a read of this account's own profile that ran
+// before it reads again: a device just linked asks for its picture before the account's keys arrive (owner test
+// 12-07), and that early read cannot see a profile the account's signer owns.
+let _feedSignerRevision = $state(0);
+function _rememberFeedSigner(parent: string, address: string): void {
+  const changed = _feedSignerAddressMemo?.parent !== parent || _feedSignerAddressMemo.address !== address;
+  _feedSignerAddressMemo = { parent, address };
+  if (changed) _feedSignerRevision++;
+}
 
 // ---------------------------------------------------------------------------
 // Derived
@@ -424,7 +480,7 @@ const _keys = () => import("../keyring/account-keys.js");
 
 function _keysHost(): AccountKeysHost {
   return {
-    isPasskey: () => _kind === "passkey",
+    holdsBoxSeed: () => _holdsBoxSeed(),
     deviceRole: () => !!_deviceRole,
     unlocked: () => _unlocked,
     setChain: (chain) => {
@@ -452,7 +508,7 @@ function _keysHost(): AccountKeysHost {
     ensureKernel: () => _ensureKernel(),
     kernel: () => _kernel,
     coOwnerHost: () => _coOwnerHost(),
-    removeRecordAfterList: (parent, key) => _removeRecordAfterList(parent, key),
+    removeRecordAfterList: (parent, key, bind) => _removeRecordAfterList(parent, key, bind),
     // A removal re-points names only with the owner key in hand - after its fresh confirm,
     // or the unlock that resumes it - so it never asks again: a key that lapsed mid-way
     // leaves that step for the next unlock (`HolderKeyLockedError`).
@@ -466,8 +522,15 @@ function _keysHost(): AccountKeysHost {
     setRemovalDone: (d) => {
       _removalDone = d;
     },
+    removalDone: () => _removalDone,
+    setRemovalFinishing: (p) => {
+      _removalFinishing = p;
+    },
     parent: () => _parent,
     seedLockedMessage: () => _seedLockedMessage(),
+    readRingAnchor: (account) => _readRingAnchorByStack(account),
+    // Under Safe the ring flows read and change the account through its Safe handle (5b4b), never a Kernel.
+    safe: () => (ACCOUNT_STACK === "safe" ? { coOwnerHost: _safeCoOwnerHost } : null),
   };
 }
 
@@ -493,19 +556,60 @@ async function _loadAccountChain(seedAddr: string, parent: string, gen: number, 
 function _commitSigner(): void {
   const u = _unlocked;
   if (!u) return;
-  const signer = deriveFeedSignerKey(currentSecretOf(u.seed, u.chain));
-  _feedSignerAddressMemo = { parent: u.parent, address: signer.address };
-  _feedSignerCache = { seedAddress: u.seedAddress, parent: u.parent, signer, ringRef: u.chain?.ringRef ?? null };
+  const { signer, manifestKey } = _contentKeysOf(currentSecretOf(u.seed, u.chain));
+  _rememberFeedSigner(u.parent, signer.address);
+  _feedSignerCache = { seedAddress: u.seedAddress, parent: u.parent, signer, manifestKey, ringRef: u.chain?.ringRef ?? null };
   const gen = _lockGen;
   const current = () => gen === _lockGen;
-  void writePublicKeys(u.seedAddress, { parent: u.parent, feedSignerAddress: signer.address }).catch((e) =>
+  void _writePublicRecord(u, signer.address, current).catch((e) =>
     console.warn("[auth] could not record the public keys (non-fatal):", e),
   );
-  void storeFeedSignerCache(u.seedAddress, u.parent, signer, current, u.chain?.ringRef ?? null).catch((e) =>
+  void storeFeedSignerCache(u.seedAddress, u.parent, { ...signer, manifestKey }, current, u.chain?.ringRef ?? null).catch((e) =>
     console.warn("[auth] could not keep the feed signer (non-fatal):", e),
   );
+  // The ring this unlock just checked (or took) may have moved: the doors' answer is read again (Safe).
+  void _confirmDoors({ fresh: true }).catch(() => {});
   // The account's keys are confirmed current here: its receipts can be collected.
   _collectReceiptsSoon();
+}
+
+/**
+ * The public record for this unlock. Receipts off: exactly as before. On: with the
+ * current generation's order key and the ring it was confirmed under, so a checkout can
+ * seal to the account while the seed is locked (spec-receipt-note 5.1). The record is
+ * written whole, so a write that lost the race to a newer unlock or a relock is dropped
+ * rather than land over the newer one.
+ */
+async function _writePublicRecord(u: NonNullable<typeof _unlocked>, feedSignerAddress: string, current: () => boolean): Promise<void> {
+  if (!FEATURES.holdingReceiptsAllowed) {
+    await writePublicKeys(u.seedAddress, { parent: u.parent, feedSignerAddress });
+    return;
+  }
+  const { publicOrderRecordOf } = await import("../holding/order-seal-key.js");
+  const order = await publicOrderRecordOf(currentSecretOf(u.seed, u.chain), u.chain?.ringRef ?? null);
+  if (!current()) return;
+  await writePublicKeys(u.seedAddress, { parent: u.parent, feedSignerAddress, order });
+}
+
+/**
+ * A passkey account's CURRENT order public key, for a signed-in checkout to seal the order's
+ * secret to (spec-receipt-note 5.1) - asking NOTHING, or null and the sale goes on with the
+ * emailed receipt. The rule is `orderSealKeyFor` (tested there); this hands it the live state.
+ */
+async function _orderSealKeyIfPresent(): Promise<Uint8Array | null> {
+  const { orderSealKeyFor } = await import("../holding/order-seal-key.js");
+  return orderSealKeyFor({
+    account: () => ({ kind: _kind, parent: _parent, seedAddress: _getSeedAddress() }),
+    unlocked: () => {
+      _expireUnlockIfDue();
+      return _unlocked;
+    },
+    keysConfirmed: () => _currentKeysConfirmed(),
+    secretOf: (u) => ({ secretHex: currentSecretOf(u.seed, u.chain), ringRef: u.chain?.ringRef ?? null }),
+    readRecord: (seedAddress, parent) => readPublicOrderKey(seedAddress, parent),
+    readAnchor: (parent) => _readAnchor(parent, { fresh: true }),
+    doorsSealed: () => _confirmDoors({ fresh: true }),
+  });
 }
 
 /**
@@ -514,7 +618,7 @@ function _commitSigner(): void {
  * this store do not carry it. It asks for nothing and decides for itself whether to run
  * (`holding/collect-live.ts`).
  */
-type ReceiptCollector = { collectInBackground(opts?: { force?: boolean }): Promise<unknown> };
+type ReceiptCollector = { collectInBackground(opts?: { force?: boolean }): Promise<unknown>; collectAfterPurchase(): Promise<void> };
 let _receiptCollector: (() => Promise<ReceiptCollector>) | null = null;
 function registerReceiptCollector(load: () => Promise<ReceiptCollector>): void {
   _receiptCollector = load;
@@ -533,6 +637,34 @@ function _collectReceiptsSoon(): void {
   }, RECEIPT_COLLECT_DELAY_MS);
 }
 
+/**
+ * Back from paying (the buyer may have been signed in): collect the new sale's receipt
+ * now, not at the next unlock (Fable 3c PR 2). The collector decides whether anything
+ * runs; on a deployed site none is registered, so this does nothing there.
+ */
+function collectReceiptsAfterPurchase(): void {
+  if (!_receiptCollector || !FEATURES.holdingReceiptsAllowed) return;
+  const load = _receiptCollector;
+  const since = Date.now();
+  const go = (): void => {
+    // The page is a fresh load after Stripe's redirect: the sign-in it restores comes
+    // first, or the first run finds no session and the retries never start.
+    if (!_ready && Date.now() - since < AFTER_PURCHASE_READY_WAIT_MS) {
+      setTimeout(go, 250);
+      return;
+    }
+    setTimeout(() => {
+      void load()
+        .then((m) => m.collectAfterPurchase())
+        .catch((e) => console.warn("[auth] receipt collection after the purchase not run (tried again at the next sign-in):", e));
+    }, RECEIPT_COLLECT_DELAY_MS);
+  };
+  go();
+}
+
+/** How long the collection after a purchase waits for the sign-in to restore. */
+const AFTER_PURCHASE_READY_WAIT_MS = 30_000;
+
 /** The anchor, cached briefly for the silent paths that ask it often. */
 async function _readAnchor(account: string, opts: { fresh?: boolean } = {}): Promise<string | null | "error"> {
   return (await _keys()).readAnchor(_keysHost(), account, opts);
@@ -545,15 +677,23 @@ async function _readAnchor(account: string, opts: { fresh?: boolean } = {}): Pro
  * removing a passkey must stop.
  */
 async function _requireCurrentKeys(opts: { prompt?: boolean } = {}): Promise<void> {
-  if (_kind !== "passkey") return;
+  if (!_holdsBoxSeed()) {
+    // No box key (email): generation 0 is all it can hold - under Safe, only while it is still current.
+    // The 30 s memo: every email like, follow, save and sign-in comes here (Fable PR 1 sign-off change 4); a write
+    // in the background reads fresh (`_keyRingStillCurrent`).
+    const v = await _seedOnlyKeys();
+    if (v !== "ok") throw new ShownError((await _keys()).keysVerdictMessage(v));
+    return;
+  }
   if (_chainLoad) await _chainLoad;
   if (_keysVerdict === "behind" && opts.prompt) await (await _keys()).catchUp(_keysHost());
-  if (_keysVerdict !== "ok") throw new Error((await _keys()).keysVerdictMessage(_keysVerdict));
+  // Shown as written: each sentence tells the person what to do, which a generic fallback would hide.
+  if (_keysVerdict !== "ok") throw new ShownError((await _keys()).keysVerdictMessage(_keysVerdict));
 }
 
 /** As `_requireCurrentKeys`, for silent paths: true only when the current generation is confirmed. */
 async function _currentKeysConfirmed(): Promise<boolean> {
-  if (_kind !== "passkey") return true;
+  if (!_holdsBoxSeed()) return (await _seedOnlyKeys()) === "ok";
   if (_chainLoad) await _chainLoad.catch(() => {});
   return _keysVerdict === "ok";
 }
@@ -571,6 +711,8 @@ function _currentSecretFor(seed: string): string {
  * sync) - never the catch-up prompt; an unconfirmed generation throws instead.
  */
 async function _accountSecretsIfPresent(opts: { toSeal?: boolean; silent?: boolean } = {}): Promise<{ current: string; all: string[]; gen: number } | null> {
+  // Every sealing caller is hosting or a saved receipt: under Safe, only when every way in holds the keys (5b4b-3).
+  if (opts.toSeal) await _requireDoors();
   const seed = await _seedIfPresent();
   if (!seed) return null;
   if (opts.toSeal) await _requireCurrentKeys({ prompt: !opts.silent });
@@ -586,7 +728,7 @@ async function _accountSecretsIfPresent(opts: { toSeal?: boolean; silent?: boole
  * no write - the in-memory verdict alone could be stale.
  */
 async function _keyRingStillCurrent(): Promise<boolean> {
-  if (_kind !== "passkey") return true;
+  if (!_holdsBoxSeed()) return (await _seedOnlyKeys({ fresh: true })) === "ok";
   const u = _unlocked;
   if (!u) return false;
   const ref = await (await _keys()).readAnchor(_keysHost(), u.parent, { fresh: true });
@@ -677,7 +819,7 @@ async function _getContentFeedSignerInner(
   // signer while its seed is locked (#746) - an everyday post never asks.
   const ready = await _feedSignerIfPresent();
   if (ready) {
-    _feedSignerAddressMemo = { parent: parent.toLowerCase(), address: ready.address };
+    _rememberFeedSigner(parent.toLowerCase(), ready.address);
     return ready;
   }
 
@@ -717,42 +859,65 @@ async function _getContentFeedSignerInner(
   await _requireCurrentKeys({ prompt: !opts.silent });
 
   const signer = deriveFeedSignerKey(_currentSecretFor(seed));
-  _feedSignerAddressMemo = { parent: parent.toLowerCase(), address: signer.address };
+  _rememberFeedSigner(parent.toLowerCase(), signer.address);
   return signer;
 }
 
+/** The feed signer and the manifest key of one account secret: always derived together. */
+function _contentKeysOf(secretHex: string): { signer: ContentFeedSigner; manifestKey: string } {
+  return { signer: deriveFeedSignerKey(secretHex), manifestKey: deriveManifestSealKey(secretHex) };
+}
+
 /**
- * The content-feed signer WITHOUT asking anyone: derived from a seed already here,
- * else - a passkey account whose seed is locked (#746) - its cached copy, read for
- * exactly this account. Null = this device has neither.
+ * The content-feed signer and manifest key WITHOUT asking anyone: derived from a seed
+ * already here, else - a passkey account whose seed is locked (#746) - their cached
+ * copy, read for exactly this account. Null = this device has neither.
  */
-async function _feedSignerIfPresent(): Promise<ContentFeedSigner | null> {
+async function _contentKeysIfPresent(): Promise<{ signer: ContentFeedSigner; manifestKey: string } | null> {
   const seed = await _seedIfPresent();
   if (seed) {
     if (!(await _currentKeysConfirmed())) return null;
-    return deriveFeedSignerKey(_currentSecretFor(seed));
+    return _contentKeysOf(_currentSecretFor(seed));
   }
   if (_kind !== "passkey" || !_parent) return null;
   const seedAddr = _getSeedAddress()?.toLowerCase();
   const parent = _parent.toLowerCase();
   if (!seedAddr) return null;
-  let cached: { signer: ContentFeedSigner; ringRef: string | null } | null =
+  let cached: { signer: ContentFeedSigner; manifestKey: string; ringRef: string | null } | null =
     _feedSignerCache?.seedAddress === seedAddr && _feedSignerCache.parent === parent
-      ? { signer: _feedSignerCache.signer, ringRef: _feedSignerCache.ringRef }
+      ? { signer: _feedSignerCache.signer, manifestKey: _feedSignerCache.manifestKey, ringRef: _feedSignerCache.ringRef }
       : null;
   if (!cached) {
     const read = await readFeedSignerCache(seedAddr, parent);
     // The account may have changed while the device key was busy.
     if (!read || _kind !== "passkey" || _parent?.toLowerCase() !== parent) return null;
     if (_getSeedAddress()?.toLowerCase() !== seedAddr) return null;
-    cached = { signer: { privKey: read.privKey, address: read.address } as ContentFeedSigner, ringRef: read.ringRef };
+    cached = {
+      signer: { privKey: read.privKey, address: read.address } as ContentFeedSigner,
+      manifestKey: read.manifestKey,
+      ringRef: read.ringRef,
+    };
     _feedSignerCache = { seedAddress: seedAddr, parent, ...cached };
   }
   // A cached signer is good only for the ring it was committed under (#186): if the
   // account's keys moved on since, it signs nothing until the next unlock takes them.
   const anchor = await _readAnchor(parent);
   if (anchor === "error" || (anchor !== null && anchor !== cached.ringRef)) return null;
-  return cached.signer;
+  return { signer: cached.signer, manifestKey: cached.manifestKey };
+}
+
+async function _feedSignerIfPresent(): Promise<ContentFeedSigner | null> {
+  return (await _contentKeysIfPresent())?.signer ?? null;
+}
+
+/**
+ * A passkey removal holds the signer THIS account signs with now (`write-hold.ts`). A hold carried on keys this device
+ * has since left (a catch-up took the new ones), or on another account's, never stops this one; no signer here yet
+ * means nothing could be signed, and every send is checked again (Fable 12-08 gap 1 consult).
+ */
+async function _writesHeldHere(): Promise<boolean> {
+  if (!writesHeld()) return false;
+  return writesHeldBy((await _feedSignerIfPresent())?.address);
 }
 
 /**
@@ -805,8 +970,7 @@ async function _establishFeedSignerEagerly(): Promise<void> {
   if (_kind !== "web3auth") return;
   try {
     await _getContentFeedSigner({ silent: true });
-    // The seed is on the device: the account's receipts can be collected.
-    _collectReceiptsSoon();
+    // No receipt collection here: receipts are collected into passkey accounts only (holding/collect-live.ts).
   } catch (e) {
     console.warn("[auth] eager feed-signer establishment failed (non-fatal):", e);
   }
@@ -835,7 +999,7 @@ async function _getContentFeedSignerAddress(): Promise<string | null> {
   if (seed) {
     if (!(await _currentKeysConfirmed())) return null;
     const address = deriveFeedSignerKey(_currentSecretFor(seed)).address;
-    _feedSignerAddressMemo = { parent, address };
+    _rememberFeedSigner(parent, address);
     return address;
   }
 
@@ -844,7 +1008,7 @@ async function _getContentFeedSignerAddress(): Promise<string | null> {
   if (_kind === "passkey") {
     const seedAddr = _getSeedAddress();
     const address = seedAddr ? await readPublicFeedSignerAddress(seedAddr, parent) : null;
-    if (address) _feedSignerAddressMemo = { parent, address };
+    if (address) _rememberFeedSigner(parent, address);
     return address;
   }
 
@@ -902,7 +1066,7 @@ async function _getContentFeedSignerIfPresent(): Promise<ContentFeedSigner | nul
   // Same memo its sibling fills, and for the same reason: the address is a pure
   // function of the seed, so a later passive self-read must not repeat the
   // decrypt. Parent-keyed, so it cannot survive an account switch.
-  _feedSignerAddressMemo = { parent, address: signer.address };
+  _rememberFeedSigner(parent, signer.address);
   return signer;
 }
 
@@ -941,7 +1105,11 @@ export type BackupInventoryRead =
     };
 
 /** The account's LIVE backups — retired ones are filtered out (see getRetiredBackups). */
+/** Under Safe there is no backup list to read yet (Phase 6): never "none", which would nudge. */
+const NO_BACKUPS_YET: BackupInventoryRead = { status: "unavailable", reason: "no account backups on this account type yet" };
+
 async function getBackupInventory(): Promise<BackupInventoryRead> {
+  if (!OWNER_CHANGES) return NO_BACKUPS_YET;
   const read = await _getBackupHistory();
   if (read.status !== "known") return read;
   return { status: "known", backups: read.backups.filter((b) => !b.revoked) };
@@ -957,6 +1125,7 @@ async function getBackupInventory(): Promise<BackupInventoryRead> {
  * surface as "couldn't check", never as "nothing here".
  */
 async function getRetiredBackups(): Promise<BackupInventoryRead> {
+  if (!OWNER_CHANGES) return NO_BACKUPS_YET;
   const read = await _getBackupHistory();
   if (read.status !== "known") return read;
   return { status: "known", backups: read.backups.filter((b) => b.revoked) };
@@ -971,12 +1140,13 @@ async function _getBackupHistory(): Promise<BackupInventoryRead> {
 /**
  * The prompt-free manifest signer, or null when this device has none (a fresh
  * device before the seed lands, or a recovered one whose escrow restore never
- * ran). Shared by the panel read and the #190 repair path so neither can reach
- * the manifest with different key material than the other.
+ * ran). Shared by every manifest read and write so none can reach the manifest
+ * with different key material than another.
  */
-async function _manifestSigner(): Promise<{ privKey: string; address: string } | null> {
-  const signer = await _feedSignerIfPresent();
-  return signer ? { privKey: signer.privKey, address: signer.address } : null;
+async function _manifestSigner(): Promise<import("../manifest/inventory.js").ManifestSigner | null> {
+  const keys = await _contentKeysIfPresent();
+  if (!keys) return null;
+  return { privKey: keys.signer.privKey, address: keys.signer.address, sealKey: keys.manifestKey };
 }
 
 async function _readBackupInventoryUncached(parent: string): Promise<import("../manifest/backup-inventory.js").BackupHistoryRead> {
@@ -985,12 +1155,11 @@ async function _readBackupInventoryUncached(parent: string): Promise<import("../
   // read, and "couldn't read" is not "no backups".
   const signer = await _manifestSigner();
   if (!signer) return { status: "unavailable", reason: "no feed signer on this device" };
-  const { privKey, address } = signer;
   try {
     // Read the FULL history — the memo backs both the live-backups view and the
     // retired-guardian warning, and one read serves both.
     const { readBackupHistoryResult } = await import("../manifest/backup-inventory.js");
-    return await readBackupHistoryResult({ signer: { privKey, address }, parentAddress: parent });
+    return await readBackupHistoryResult({ signer, parentAddress: parent });
   } catch (e) {
     return { status: "unavailable", reason: String(e) };
   }
@@ -1051,11 +1220,18 @@ async function _restoreCachedAuth(): Promise<void> {
   const seedAddr = _getSeedAddress();
   if (!seedAddr) return;
   if (_kind === "passkey") {
-    _deviceRole = (await _boundKernelFor(seedAddr))?.role === "device";
-    if (_deviceRole && _parent) void _upgradeIfCoOwner(seedAddr, _parent);
-    void _retryLinkedEnvelope(seedAddr);
-    void _retryPendingRemovals().catch(() => {});
-    void _resumeUpgrade();
+    if (ACCOUNT_STACK === "kernel") {
+      _deviceRole = (await _boundKernelFor(seedAddr))?.role === "device";
+      if (_deviceRole && _parent) void _upgradeIfCoOwner(seedAddr, _parent);
+      void _retryLinkedEnvelope(seedAddr);
+      void _retryPendingRemovals().catch(() => {});
+      void _resumeUpgrade();
+    } else {
+      // No device role under Safe: every passkey on the list is an owner (C10). A link that did not finish its
+      // envelope shows as such; its retry and the kept removals' need the passkey's keys (`_safeAfterUnlock`).
+      _deviceRole = false;
+      _refreshLinkUnfinished();
+    }
     // Locked at rest (#746 fix 1): present only when this tab already unlocked it,
     // or when SEED_UNLOCK_POLICY keeps a copy that opens without the passkey. A
     // legacy device-key copy counts as LOCKED from this build's first load; it is
@@ -1127,8 +1303,11 @@ async function _clearStaleAuthForSwitch(address: string): Promise<void> {
     _unlocked = null;
     _anchorMemo = null;
     _keyRingNotice = null;
+    _linkNotice = null;
     _pendingRemoval = null;
     _removalDone = null;
+    _removalFinishing = null;
+    _removalProgress = null;
     // What opens the outgoing account without its passkey goes with it, as at
     // sign-out (#746); its locked copy stays.
     if (priorSeedAddr) {
@@ -1241,8 +1420,9 @@ async function _ensurePasskeyKey(): Promise<void> {
     if (_passkeyKeyInFlight === inFlight) _passkeyKeyInFlight = null;
   }
   // Whatever asked for the passkey - a session, the Kernel, the seed - the same
-  // ceremony unlocks the seed, so one biometric covers them all.
-  void _establishPasskeySeedEagerly();
+  // ceremony unlocks the seed, so one biometric covers them all. Under Safe the PRF output is in memory now: the
+  // one moment a link's unfinished envelope can be written without asking again (Fable 5b4b-2 Q2 rule 4).
+  void _establishPasskeySeedEagerly().then(_safeAfterUnlock);
 }
 
 /**
@@ -1434,7 +1614,9 @@ async function _verifyPortabilityEnvelope(
  * in localStorage so a reload in between does not lose it; one slot, keyed by the
  * account, is enough because only creation sets it.
  */
-const PENDING_PASSKEY_RECORD_KEY = "woco:passkey-record-pending";
+// By stack (5b3): a Kernel build's unwritten record names a Kernel account, and a Safe build would
+// write it in its own format - pinning the passkey to the wrong account.
+const PENDING_PASSKEY_RECORD_KEY = stackKey("woco:passkey-record-pending");
 
 function _setPendingPasskeyRecord(pending: { credentialId: string; parent: string }): void {
   try {
@@ -1566,7 +1748,7 @@ async function _clearSeedEverywhere(eoa: string): Promise<void> {
   await clearChainWindow(eoa);
   await (await import("../keyring/pending-rotation.js")).clearPendingRotation(eoa);
   try {
-    globalThis.localStorage?.removeItem(`woco:keyring:enrolled:${eoa.toLowerCase()}`);
+    globalThis.localStorage?.removeItem(stackKey(`woco:keyring:enrolled:${eoa.toLowerCase()}`));
   } catch {
     /* nothing kept */
   }
@@ -1602,6 +1784,8 @@ function _backfillGatherDeps(): import("./recovery-finalize.js").BackfillGatherD
  * override == the stored parent), so a wrong passkey is still caught.
  */
 async function _ensureKernel(opts: { silent?: boolean } = {}): Promise<void> {
+  // No Kernel under Safe, whoever calls (Fable C7): refused at the leaf, before any prompt.
+  if (ACCOUNT_STACK !== "kernel") throw new ShownError(NOT_YET_MESSAGE);
   // An added passkey is not the Kernel's owner: every userOp it signed would be
   // refused on chain. The screens gate these actions; this is the backstop, before
   // any prompt (#746 step 3).
@@ -1652,6 +1836,7 @@ async function _ensureKernel(opts: { silent?: boolean } = {}): Promise<void> {
  * account would throw "address mismatch" on the first reload after the ceremony.
  */
 async function _ensureKernelForWeb3Auth(): Promise<void> {
+  if (ACCOUNT_STACK !== "kernel") throw new ShownError(NOT_YET_MESSAGE);
   if (_kernel) return;
   if (!_web3authPrivateKey) throw _web3authKeyMissing();
   const { buildKernelFromPrivateKey } = await import("./kernel-account.js");
@@ -1817,7 +2002,9 @@ async function init(): Promise<void> {
       const storedSeedAddr = await getKV<string>(StorageKeys.SEED_ADDRESS);
       const hasCredential = await hasStoredPasskeyCredential();
 
-      if (hasCredential && storedParent && storedSeedAddr) {
+      if (hasCredential && storedParent && storedSeedAddr && !(await _safeRestoreOk("passkey", storedParent, storedSeedAddr))) {
+        await clearAllAuth();
+      } else if (hasCredential && storedParent && storedSeedAddr) {
         // Connected state only — the Kernel (and raw PRF key) stay null until
         // first use; the biometric prompt is deferred to ensureSession /
         // ensureIdentitySeed. storedParent = Kernel address; storedSeedAddr =
@@ -1830,6 +2017,8 @@ async function init(): Promise<void> {
         // A record write that failed earlier retries on load, not only at the next
         // session mint (up to 30 days away). Needs the restored session; no prompt.
         void _maybeWritePasskeyRecord();
+        // No blocking read at restore; the background check looks once per load (Safe only).
+        _safeCheckSoon();
       } else {
         // Missing SEED_ADDRESS = a pre-Kernel-upgrade session (parent was the
         // PRF-EOA, not the Kernel). Force a clean re-login so the parent becomes
@@ -1849,7 +2038,12 @@ async function init(): Promise<void> {
       // would otherwise derive A's signer from B's key and persist it under A.
       const decision = decideWeb3AuthRestore({ restore, storedParent, storedSeedAddr });
 
-      if (decision.action === "adopt") {
+      if (
+        (decision.action === "adopt" || decision.action === "adopt-without-key") &&
+        !(await _safeRestoreOk("email", storedParent, storedSeedAddr))
+      ) {
+        await clearAllAuth();
+      } else if (decision.action === "adopt") {
         // Connected state only — the Kernel is rebuilt lazily on first use
         // (deferred-signing), so no eth_call here. storedParent = Kernel address;
         // storedSeedAddr = Web3Auth EOA (loaded BEFORE _restoreCachedAuth so object
@@ -1867,6 +2061,7 @@ async function init(): Promise<void> {
         // have no reference for the key-change guard (#1051) until its next explicit
         // sign-in. The restore check above has already paired this key with this identity.
         _recordEmailIdentityIfAbsent(storedSeedAddr!, storedParent!);
+        _safeCheckSoon();
       } else if (decision.action === "adopt-without-key") {
         // Web3Auth SDK couldn't init (dev dep-optimizer 504, or a network blip) —
         // a transient failure, NOT a logout. The WoCo session (session key,
@@ -1883,6 +2078,7 @@ async function init(): Promise<void> {
         await _restoreCachedAuth();
         await _establishFeedSignerEagerly().catch(() => {}); // best-effort w/o key
         _retryWeb3AuthKeyInBackground();
+        _safeCheckSoon();
       } else {
         // "expired" (SDK init OK, session genuinely gone), "no-identity" (a
         // pre-Kernel-upgrade session — parent was the raw EOA, not the Kernel),
@@ -2208,6 +2404,7 @@ function _scheduleEnvelopeReprobe(cachedParent: string, eoa: string, portability
  *  the first click paid the bill. Prebuild once the login flow has yielded:
  *  same work, off the critical path, and no biometric (key already in memory). */
 function _scheduleKernelPrebuild(): void {
+  if (ACCOUNT_STACK !== "kernel") return;
   setTimeout(() => {
     _ensureKernelForKind().catch(() => {
       /* lazy build on first use remains the fallback */
@@ -2341,6 +2538,12 @@ async function _runWeb3AuthSignIn(
     const { address, privateKey } = await acquire(await import("./web3auth-account.js"));
     _cancelLogin = null;
     _loginStage = "finalizing";
+
+    // Under Safe: the key's own account, read once on Base (5b3). No Kernel caches or tombstones.
+    if (ACCOUNT_STACK === "safe") {
+      await _runSafeEmailSignIn(address, privateKey, (s) => (step = s));
+      return true;
+    }
 
     step = "tombstone";
     // Upgraded to a passkey on this device (#746): the email key opens nothing now.
@@ -2502,6 +2705,8 @@ async function _runWeb3AuthSignIn(
     // (cancelled, a previous session still loading) carry copy for the person
     // too (#803).
     if (isOrphanedCredentialError(e) || isWeb3AuthSignInError(e)) throw e;
+    // A Safe refusal carries its own words (threshold, not ours) - never a failure code.
+    if ((e as Error | null)?.name === "SafeSignInRefusedError") throw e;
     // Anything else has no words for the person, so it gets a code they can
     // screenshot: where it failed and what kind of error, never what it said.
     const code = signInFailureCode(e, {
@@ -2540,8 +2745,9 @@ let _passkeyPrefetch: Promise<void> | null = null;
 function prefetchPasskeySdk(): Promise<void> {
   if (!_passkeyPrefetch) {
     // Returning devices (any cached Kernel address) take the fast path, which
-    // needs only ethers — don't pull the viem/zerodev chunk for them.
-    const heavy = hasAnyCachedKernelAddress()
+    // needs only ethers — don't pull the viem/zerodev chunk for them. Nor under Safe,
+    // which never builds a Kernel.
+    const heavy = ACCOUNT_STACK !== "kernel" || hasAnyCachedKernelAddress()
       ? []
       : [
           import("viem"),
@@ -2845,6 +3051,7 @@ function _grantRefusalMessage(res: { code?: string; error?: string; status?: num
   if (res.code === "not-owner" || res.code === "not-allowed") return new MainPasskeyRequiredError().message;
   if (res.status === 429) return "Too many changes just now - try again in a minute.";
   if (res.code === "ticket_required") return unlocksWhen("Linking another device");
+  if (res.code === "chain_unavailable") return "Couldn't reach your account just now - try again.";
   return res.error ?? "Couldn't save that - try again.";
 }
 
@@ -2876,13 +3083,41 @@ function _coOwnerHost(): import("./co-owner-flows.js").CoOwnerHost {
   };
 }
 
-/** A new passkey on the list, then its device record - or off the list again (#746). */
-async function _addCoOwnerWithRecord<T>(
+/**
+ * A new passkey on the list, then its device record - or off the list again (#746). `sent` false: it was listed
+ * already, no op went, and the ring planned for it is not the account's - never adopt it then.
+ *
+ * Under Safe (5b4b-2 PR 3) the record goes FIRST and the op after (`safe-co-owner-flows.ts`), and `listedAt` is the
+ * block the key is known listed at - what a link's answer carries. Kernel: unchanged, no `listedAt`. `record` is
+ * given the block the add was planned on under Safe (`_grantDevice`'s `plannedAt`), nothing on the Kernel.
+ */
+async function _addCoOwnerWithRecord(
   key: string,
-  record: () => Promise<T>,
+  record: (plannedAt?: number, secsLeft?: () => number) => Promise<DeviceGrantMessage>,
   ring?: { prev: string | null; next: string },
-): Promise<T> {
-  return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
+): Promise<{ value: DeviceGrantMessage; sent: boolean; added?: boolean; listedAt?: number }> {
+  if (ACCOUNT_STACK !== "safe") return (await import("./co-owner-flows.js")).addCoOwnerWithRecord(_coOwnerHost(), key, record, ring);
+  const parent = _parent?.toLowerCase();
+  if (!parent) throw new Error(_seedLockedMessage());
+  let written: DeviceGrantMessage | null = null;
+  return (await import("./safe-co-owner-flows.js")).addCoOwnerWithRecord(
+    await _safeCoOwnerHost(),
+    key,
+    async (plannedAt, secsLeft) => (written = await record(plannedAt, secsLeft)),
+    ring,
+    // An op that certainly died: the record it was made for goes, bound to itself so a newer one never does.
+    async () => {
+      if (written) await _revokeRecordOnce(parent, key, { grantNonce: written.nonce });
+    },
+  );
+}
+
+/** One signed, bound revoke of `grantee`'s device record; a refusal that means done is done. Throws otherwise. */
+async function _revokeRecordOnce(parent: string, grantee: string, bind: { grantNonce: string | null }): Promise<void> {
+  const signed = await _signRecordRemoval(parent, grantee);
+  const { revokeDeviceGrant } = await import("../api/device-grants.js");
+  const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig, bind);
+  if (!res.ok && !_recordRemovalDone(res)) throw new Error(_grantRefusalMessage(res));
 }
 
 /** The account's key ring for a co-owner change made from this device (`account-keys.ts`). */
@@ -2910,22 +3145,32 @@ async function _removeCoOwner(key: string): Promise<void> {
 }
 
 /** Sign, raw as the owner, and register the grant that makes `grantee` a device of
- *  `parent` - for both ways a passkey is added. Throws the refusal, in words. */
+ *  `parent` - for both ways a passkey is added. Throws the refusal, in words.
+ *
+ *  `plannedAt` (Safe, 5b4b-2 PR 3b): the block the add was planned on. The server reads the account at or above it
+ *  before it keeps the grant, and answers `chain_unavailable` while its read is behind: asked again, the same signed
+ *  grant (its nonce is used only once it is kept). The add's op is sent only after this returns. */
 async function _grantDevice(
   ownerKey: string,
   parent: string,
   grantee: string,
   credentialTag: string,
+  plannedAt?: number,
 ): Promise<DeviceGrantMessage> {
   const { grant, grantSig } = await _signGrant(ownerKey, parent, grantee, credentialTag);
   const { registerDeviceGrant } = await import("../api/device-grants.js");
-  const res = await registerDeviceGrant(grant, grantSig);
+  let res = await registerDeviceGrant(grant, grantSig, plannedAt);
+  for (const waitMs of plannedAt === undefined ? [] : [1_500, 4_000]) {
+    if (res.ok || res.code !== "chain_unavailable") break;
+    await new Promise((r) => setTimeout(r, waitMs));
+    res = await registerDeviceGrant(grant, grantSig, plannedAt);
+  }
   if (!res.ok) throw new Error(_grantRefusalMessage(res));
   return grant;
 }
 
-/** A grant signed raw by `ownerKey`, not yet registered: make-main signs them before
- *  its key is the owner, and registers them after. */
+/** A grant signed raw by `ownerKey`, not yet registered (`_grantDevice` registers it), with a fresh nonce: every add
+ *  writes a new record, which a removal's bound revoke relies on (5b4b-2 2b). */
 async function _signGrant(
   ownerKey: string,
   parent: string,
@@ -2956,19 +3201,44 @@ async function _signGrant(
  * the owner key (the tap and the passkey sheet were the consent); its record; the
  * local label. A failure before the grant leaves an unused passkey in the manager,
  * which its added handle refuses honestly at sign-in.
+ *
+ * Under Safe (5b4b-2 PR 3b; Fable 3b consult Q1) the new passkey's envelope still comes before it is an owner, but
+ * as the LAST thing before the op is sent, after the grant (`added-passkey-record.ts`): written first, any refusal
+ * after it would leave a passkey on no list that still opens the seed. A link writes its envelope after the sign-in
+ * instead (`safe-link-settle.ts`). The account is capped where the chain has it (consult Q3).
  */
 async function addPasskeyOnThisDevice(
-  onStep?: (step: "creating" | "saving" | "linking") => void,
+  onStep?: (step: "confirming" | "creating" | "saving" | "linking") => void,
 ): Promise<{ provider: PasskeyProviderId; grantee: string }> {
-  if (_kind !== "passkey" || _deviceRole) throw new MainPasskeyRequiredError();
+  // A sign-in with a box key adds as it always has. One without - an email sign-in - adds under Safe only, signing as
+  // the owner it is, with a generation-0 ring it has no entry in (5b4b-3 PR 2, Fable design consult Q1 rule 2). Under
+  // the Kernel an email account upgrades instead (`upgradeToPasskey`).
+  const boxKey = _holdsBoxSeed();
+  const safe = ACCOUNT_STACK === "safe";
+  if (_deviceRole || (!boxKey && !safe)) throw new MainPasskeyRequiredError();
+  // An undelivered link's cleanup (X1, Safe only) is an op of this account at the same nonce: one of the two would
+  // die after the new passkey was made (consult Q1 rule 1).
+  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
   if (!(await ensureAccountSetup({ identity: true }))) throw new Error(_seedLockedMessage());
+  if (!boxKey) {
+    // Before a passkey is made that could only be left unused: past generation 0 this seed is not the account's.
+    const verdict = await _seedOnlyKeys({ fresh: true });
+    if (verdict !== "ok") throw new Error((await _keys()).keysVerdictMessage(verdict));
+  }
   // Adding a passkey changes who controls the account: it always asks fresh (#746).
-  await _freshMainPasskey();
+  onStep?.("confirming");
+  await _freshOwnerConfirm();
   const parent = _parent?.toLowerCase();
-  const ownerKey = _passkeyPrivateKey;
-  const seedAddr = _seedAddress;
-  const seed = _unlockedSeed();
+  const ownerKey = _ownerKeyHex();
+  const seedAddr = _safeWho()?.key ?? null;
+  const seed = await _seedIfPresent();
   if (!parent || !ownerKey || !seedAddr || !seed) throw new Error(_seedLockedMessage());
+  if (safe) {
+    // Every passkey is an owner: a full account (the first + MAX_DEVICE_GRANTS) is refused before a passkey is made
+    // that could only be left unused. Unread: the server decides.
+    const listed = await (await _keys()).listedPasskeys(_keysHost());
+    if (listed !== "error" && listed.length > MAX_DEVICE_GRANTS) throw new Error(_grantRefusalMessage({ code: "cap-reached" }));
+  }
 
   const { readPasskeyMeta, writePasskeyMeta } = await import("./passkey-meta.js");
   const pinned = await getKV<{ credentialId?: string }>(StorageKeys.PASSKEY_CREDENTIAL);
@@ -2986,37 +3256,59 @@ async function addPasskeyOnThisDevice(
     throw new Error("That is the passkey you're signed in with. Pick a different password manager.");
   }
 
-  onStep?.("saving");
-  const { writePortabilityEnvelope } = await import("./recovery-portability.js");
-  try {
-    await writePortabilityEnvelope({ portability: added.keys, preservedKernelAddress: parent, identitySeed: seed });
-  } catch (e) {
-    console.warn("[auth] added passkey's envelope not written:", e);
-    throw new Error(
-      "Couldn't save the new passkey to your account - try again. You can delete the unused one from that password manager.",
-    );
+  const { ADD_NOT_SAVED_MESSAGE, addedPasskeyRecord } = await import("./added-passkey-record.js");
+  if (!safe) {
+    onStep?.("saving");
+    try {
+      const { writePortabilityEnvelope } = await import("./recovery-portability.js");
+      await writePortabilityEnvelope({ portability: added.keys, preservedKernelAddress: parent, identitySeed: seed });
+    } catch (e) {
+      console.warn("[auth] added passkey's envelope not written:", e);
+      throw new Error(ADD_NOT_SAVED_MESSAGE);
+    }
   }
 
   onStep?.("linking");
-  const { credentialIdBytes, writePasskeyRecord } = await import("./passkey-record.js");
+  const { credentialIdBytes, makePasskeyRecord, writePasskeyRecord } = await import("./passkey-record.js");
   const credentialId = credentialIdBytes(added.credentialId);
   // Both passkeys are on this device: the new one goes into the account's key ring in
   // the same op that puts it on the list (#186).
   const { memberOf } = await import("../keyring/members.js");
-  const ring = await _ringForChange([await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek })]);
-  const grant = await _addCoOwnerWithRecord(
+  const member = await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek });
+  const ring = boxKey ? await _ringForChange([member]) : await (await _keys()).ringForSeedOnlyAdd(_keysHost(), seed, member);
+  const grantAdded = (plannedAt?: number) => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId), plannedAt);
+  const { value: grant, sent } = await _addCoOwnerWithRecord(
     added.address,
-    () => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId)),
+    safe
+      ? (plannedAt, secsLeft) =>
+          addedPasskeyRecord(
+            {
+              grant: grantAdded,
+              // Believed only once the chain lists the key: one whose op never lands names nothing a sign-in accepts.
+              envelope: async () =>
+                (await import("./safe-portability.js")).writeSafePortability({
+                  portability: added.keys,
+                  account: parent,
+                  identitySeed: seed,
+                  firstWrite: true,
+                }),
+              revoke: (grantNonce) => _revokeRecordOnce(parent, added.address, { grantNonce }),
+              sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+            },
+            plannedAt!,
+            secsLeft!,
+          )
+      : grantAdded,
     ring ?? undefined,
   );
-  if (ring) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+  if (ring && sent && boxKey) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+  if (ring && sent && !boxKey) _seedOnlyRingNamed(parent, ring.chain.ringRef);
 
   // Best-effort past this point: the passkey already works. Without its record
   // the sign-in guard simply has nothing to check; without the label the list
   // shows a generic one.
   try {
-    const { passkeyRecordCommit } = await import("@woco/shared/auth/passkey-record");
-    await writePasskeyRecord(credentialId, { v: 1, kind: "added", commit: passkeyRecordCommit(parent, credentialId) });
+    await writePasskeyRecord(credentialId, makePasskeyRecord("added", parent, credentialId));
   } catch (e) {
     console.warn("[auth] added passkey's record not written (non-fatal):", e);
   }
@@ -3034,6 +3326,7 @@ async function addPasskeyOnThisDevice(
  * device's own passkey forgets what it held and signs out.
  */
 async function removePasskey(grantee: string): Promise<void> {
+  if (!_holdsBoxSeed()) return _removePasskeysPlain([grantee]);
   if (_kind !== "passkey" || !_parent || !_seedAddress) throw new MainPasskeyRequiredError();
   // Removing a passkey changes who controls the account: a co-owner confirms fresh (#746).
   if (!_deviceRole) await _freshMainPasskey();
@@ -3055,6 +3348,9 @@ async function _removePasskeyConfirmed(grantee: string): Promise<void> {
     const { revokeDeviceGrant } = await import("../api/device-grants.js");
     const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig);
     if (!res.ok) throw new Error(_grantRefusalMessage(res));
+  } else if (target === self && ACCOUNT_STACK === "safe") {
+    await _removeOwnPasskeySafe(parent, self);
+    return;
   } else if (target === self) {
     // The passkey this device is signed in with: its record goes FIRST, while this
     // session still verifies - once off the list the server admits it no more (Fable
@@ -3087,6 +3383,7 @@ async function _removePasskeyConfirmed(grantee: string): Promise<void> {
  * confirm, one list change, then each record (Fable sign-off NIT-2).
  */
 async function removePasskeys(grantees: string[]): Promise<void> {
+  if (!_holdsBoxSeed()) return _removePasskeysPlain(grantees);
   const parent = _parent?.toLowerCase();
   const self = _seedAddress?.toLowerCase();
   if (_kind !== "passkey" || !parent || !self || _deviceRole) throw new MainPasskeyRequiredError();
@@ -3098,10 +3395,51 @@ async function removePasskeys(grantees: string[]): Promise<void> {
   const others = targets.filter((t) => t !== self);
   if (others.length > 0) await _rotateOnRemoval(others);
   if (targets.includes(self)) {
+    if (ACCOUNT_STACK === "safe") return _removeOwnPasskeySafe(parent, self);
     await (await import("./co-owner-flows.js")).removeCoOwners(_coOwnerHost(), [self]);
     await _removeRecordAfterList(parent, self).catch((e) => console.warn("[auth] own record not removed:", e));
     await _forgetThisPasskey(self);
   }
+}
+
+export const DOOR_CANNOT_REMOVE_ITSELF_MESSAGE = "Email sign-in is switched off from one of your passkeys, not from here.";
+
+/**
+ * Passkeys taken off by a sign-in with no box key - an email sign-in, under Safe (5b4b-3 PR 2; Fable design consult
+ * Q1 rule 4): the list change alone (plain `D`), at any generation. It cannot build the next ring, and at generation
+ * 0 a move to new keys hides nothing from a key that derives them - so nothing says "new keys", and no key check runs
+ * (past generation 0 it answers "passkeys-only", and "that wasn't me" must still work). Never itself (rule 3): a door
+ * with no box key leaves only through a removal that moves the keys, made from a passkey. Each record goes once the
+ * server has read the list without it.
+ */
+async function _removePasskeysPlain(grantees: string[]): Promise<void> {
+  const parent = _parent?.toLowerCase();
+  const who = _safeWho();
+  if (ACCOUNT_STACK !== "safe" || _holdsBoxSeed() || !parent || !who) throw new MainPasskeyRequiredError();
+  const targets = [...new Set(grantees.map((g) => g.toLowerCase()))];
+  if (targets.includes(who.key)) throw new ShownError(DOOR_CANNOT_REMOVE_ITSELF_MESSAGE);
+  if (targets.length === 0) return;
+  // An undelivered link's cleanup is an op of this account at the same nonce (consult Q1 rule 1).
+  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
+  // Each target's record as it is now, so its revoke - kept and retried at a later open - can never hit one written
+  // since, by an add of the same passkey (5b4b-2 consult Q4; Fable PR 2 sign-off change 2). Read before the confirm:
+  // no email code is spent on a refusal.
+  const nonces = await (await _keys()).activeGrantNonces(parent, targets);
+  if (nonces === "error") throw new ShownError("Couldn't read your passkeys - nothing was changed. Try again.");
+  // Removing a passkey changes who controls the account: it always asks fresh (#746).
+  await _freshOwnerConfirm();
+  const [flows, { safeRefresh, liveSafeOpIo }] = await Promise.all([import("./safe-co-owner-flows.js"), import("../api/safe-op.js")]);
+  const off = await flows.removeCoOwners(await _safeCoOwnerHost(), targets);
+  if (off) await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, targets);
+  let recorded = true;
+  for (const t of targets) {
+    // Unfinished, it is kept and retried at the next open (`_retryPendingRemovals`).
+    await _removeRecordAfterList(parent, t, { grantNonce: nonces[t] ?? null }).catch(() => {
+      recorded = false;
+    });
+  }
+  void _confirmDoors({ fresh: true });
+  if (!recorded) throw new ShownError(RECORD_NOT_YET_REMOVED_MESSAGE);
 }
 
 /** The step of a removal under way, for its progress sheet (#186). Null = none. */
@@ -3115,6 +3453,58 @@ async function _rotateOnRemoval(
   return (await _keys()).rotateOnRemovalFor(_keysHost(), going, opts);
 }
 
+// A Safe own removal under way: a DEVICE_REMOVED meanwhile waits for it - the self-pay retry re-signs with the
+// owner key, which the handler's sign-out would zero (5b2 carried, Fable). The flow forgets the passkey itself.
+let _ownRemovalInFlight = false;
+let _removedDuringOwnRemoval = false;
+
+/**
+ * This device's own passkey off, under Safe (rule 15, `removeOwnPasskey`): sponsored and signed, then its record,
+ * then the op. A record the server certainly kept stops it with nothing changed. Past the record the session went
+ * with it, so the passkey is forgotten here and signed out whatever the op did, saying so when it may not be done.
+ */
+async function _removeOwnPasskeySafe(parent: string, self: string): Promise<void> {
+  const [m, flows] = await Promise.all([_safe(), import("./safe-co-owner-flows.js")]);
+  const host = await _safeCoOwnerHost();
+  let pastRecord = false;
+  let stopped: { e: unknown } | null = null;
+  _ownRemovalInFlight = true;
+  try {
+    await flows.removeOwnPasskey(host, async () => {
+      const signed = await _signRecordRemoval(parent, self);
+      const { revokeDeviceGrant } = await import("../api/device-grants.js");
+      const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig).catch((e: unknown) => {
+        console.warn("[auth] own record's revoke went unanswered - the removal goes on:", e);
+        return null;
+      });
+      if (res && flows.ownRecordRevokeVerdict(res) === "stands") throw new Error(_grantRefusalMessage(res));
+      pastRecord = true;
+    });
+  } catch (e) {
+    stopped = { e };
+  } finally {
+    _ownRemovalInFlight = false;
+  }
+  const removedMeanwhile = _removedDuringOwnRemoval;
+  _removedDuringOwnRemoval = false;
+  if (stopped && !pastRecord) {
+    // Nothing changed: the person may try again. A removal another passkey made meanwhile is acted on now.
+    if (removedMeanwhile) void _onSafeKeyRemoved();
+    throw stopped.e;
+  }
+  // Done, already off the list, or stopped past the record.
+  const message = stopped ? flows.ownRemovalStoppedMessage(stopped.e) : null;
+  _forgettingDevice = true;
+  try {
+    await m.forgetSafePasskey(await _safeHost(), self);
+    if (message) _postAuthNotice(message);
+    await logout({ force: true });
+  } finally {
+    _forgettingDevice = false;
+  }
+  if (message) throw new ShownError(message);
+}
+
 /** This device's own passkey left the account: forget it here and sign out. */
 async function _forgetThisPasskey(self: string): Promise<void> {
   await _clearRecoveryBinding(self);
@@ -3126,7 +3516,8 @@ async function _forgetThisPasskey(self: string): Promise<void> {
 }
 
 async function _signRecordRemoval(parent: string, grantee: string): Promise<{ revoke: DeviceGrantRevokeMessage; revokeSig: string }> {
-  const key = _passkeyPrivateKey;
+  // Whichever owner removes - an email sign-in too, under Safe (5b4b-3 PR 2, owner rule (b)).
+  const key = _ownerKeyHex();
   if (!key) throw new Error(_seedLockedMessage());
   const revoke: DeviceGrantRevokeMessage = { parent, grantee, nonce: _randomNonce() };
   const revokeSig = await createLocalSigner(key, async () => true)(
@@ -3138,7 +3529,7 @@ async function _signRecordRemoval(parent: string, grantee: string): Promise<{ re
 }
 
 const pendingRemovalKey = (parent: string) => `woco:pending-record-removal:${parent.toLowerCase()}`;
-type PendingRemoval = { revoke: DeviceGrantRevokeMessage; revokeSig: string };
+type PendingRemoval = { revoke: DeviceGrantRevokeMessage; revokeSig: string; bind?: { grantNonce: string | null } };
 
 function _readPendingRemovals(parent: string): PendingRemoval[] {
   try {
@@ -3158,24 +3549,35 @@ function _writePendingRemovals(parent: string, list: PendingRemoval[]): void {
   }
 }
 
-const RECORD_NOT_YET_REMOVED_MESSAGE =
-  "That passkey is off your account onchain, but WoCo couldn't record it yet - it may still open your account until it does. WoCo tries again next time you open it; you can also try again now.";
-
 /**
  * The record removal after a landed list change (Fable sign-off SHOULD-1): retried
  * a few times; if it still fails, the signed removal is kept and retried at the next
  * open, and the person is told the passkey may still have access until then.
  */
-async function _removeRecordAfterList(parent: string, grantee: string): Promise<void> {
+async function _removeRecordAfterList(parent: string, grantee: string, bind?: { grantNonce: string | null }): Promise<void> {
   const signed = await _signRecordRemoval(parent, grantee);
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
   for (const waitMs of [0, 1500, 4000]) {
     if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
-    const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig).catch(() => ({ ok: false as const, status: 0 }));
-    if (res.ok) return;
+    const res = await revokeDeviceGrant(signed.revoke, signed.revokeSig, bind).catch(() => ({ ok: false as const, status: 0, code: undefined }));
+    if (res.ok || _recordRemovalDone(res)) return;
   }
-  _writePendingRemovals(parent, [..._readPendingRemovals(parent), signed]);
+  _writePendingRemovals(parent, [..._readPendingRemovals(parent), bind ? { ...signed, bind } : signed]);
   throw new Error(RECORD_NOT_YET_REMOVED_MESSAGE);
+}
+
+/**
+ * Under Safe a refused revoke can still mean done (Fable 5b4b-2 consult): `not-found` - the key is off the list and
+ * had no record (Q5; the server says DEVICE_REMOVED only on its own evidence) - and `record-changed`, the record there
+ * now not the one the removal planned against: the passkey was added back, and its new record stays (Q4).
+ *
+ * A `record-changed` record left active for a key that is off the account (its add-back never landed) admits nothing
+ * - a Safe account is admitted by its owner list - and holds no slot: the Safe cap counts the chain's owners (Fable 3b
+ * consult Q3). Its one effect: the server never says DEVICE_REMOVED for that key (an active record never earns it), so
+ * that device learns it was removed from its own chain check.
+ */
+function _recordRemovalDone(res: { ok: boolean; code?: string }): boolean {
+  return ACCOUNT_STACK === "safe" && !res.ok && (res.code === "not-found" || res.code === "record-changed");
 }
 
 /** Retry record removals a list change left behind (at sign-in restore, with a session). */
@@ -3184,13 +3586,23 @@ async function _retryPendingRemovals(): Promise<void> {
   if (!parent || !_sessionAddress) return;
   const pending = _readPendingRemovals(parent);
   if (pending.length === 0) return;
+  // A passkey on the account again (added back since) keeps its record: a listed co-owner whose record is revoked
+  // is signed out. The list unread: everything kept for the next try.
+  const listed = await (await _keys()).listedPasskeys(_keysHost());
+  if (listed === "error") return;
   const { revokeDeviceGrant } = await import("../api/device-grants.js");
-  const left: PendingRemoval[] = [];
+  const finished = new Set<string>();
   for (const p of pending) {
-    const res = await revokeDeviceGrant(p.revoke, p.revokeSig).catch(() => ({ ok: false as const }));
-    if (!res.ok) left.push(p);
+    if (listed.includes(p.revoke.grantee.toLowerCase())) {
+      finished.add(p.revokeSig);
+      continue;
+    }
+    const res = await revokeDeviceGrant(p.revoke, p.revokeSig, p.bind).catch(() => ({ ok: false as const, code: undefined }));
+    if (res.ok || _recordRemovalDone(res)) finished.add(p.revokeSig);
   }
-  _writePendingRemovals(parent, left);
+  // Re-read: an entry appended while this ran (an X1 cleanup during a mint) stays; only what this run finished goes
+  // (PR 3a sign-off Q3). Each entry's signature is its own.
+  _writePendingRemovals(parent, _readPendingRemovals(parent).filter((p) => !finished.has(p.revokeSig)));
 }
 
 export const PASSKEY_BACKUP_MESSAGE =
@@ -3202,6 +3614,8 @@ export const PASSKEY_BACKUP_MESSAGE =
  */
 let _forgettingDevice = false;
 async function onDeviceRemoved(): Promise<void> {
+  // Under Safe it acts for an email key too: off the list means upgraded (C5).
+  if (ACCOUNT_STACK === "safe") return _onSafeKeyRemoved();
   const seedAddr = _seedAddress;
   if (_forgettingDevice || _kind !== "passkey" || !seedAddr) return;
   _forgettingDevice = true;
@@ -3238,22 +3652,30 @@ async function onSessionRevoked(): Promise<void> {
 // lazily loaded `device-link.ts`; only what needs this store's state is here.
 // ---------------------------------------------------------------------------
 
-/** The new device's half: make its passkey, show a code, sign in once the main answers. */
-async function linkThisDevice(opts: import("./device-link.js").LinkThisDeviceOptions): Promise<void> {
+/**
+ * The new device's half: make its passkey, show a code, sign in once the main answers. `finished` false (Safe only):
+ * signed in here, but the passkey's envelope is not written yet - never shown as linked.
+ */
+async function linkThisDevice(opts: import("./device-link.js").LinkThisDeviceOptions): Promise<import("./device-link.js").LinkSettled> {
   if (isConnected) throw new Error("You're already signed in on this device.");
   if (_busy) throw new Error("A sign-in is already in progress.");
   const { runLinkThisDevice } = await import("./device-link.js");
-  await runLinkThisDevice(opts, {
+  if (ACCOUNT_STACK === "safe") {
+    return runLinkThisDevice(opts, { apiBase, signIn: _linkSignInSafe, settle: _settleLinkedPasskeySafe });
+  }
+  return runLinkThisDevice(opts, {
     apiBase,
-    // The server's verdict decides, as for any added passkey; nothing is kept before it.
+    // The server's verdict decides, as for any added passkey. Before it, only the checked chain is kept,
+    // locked under this passkey (the sign-in's unlock opens it).
     signIn: async (account, secret) => {
       _busy = true;
       try {
+        // Anyone holding the code can answer first: the account is believed through the sign-in's own
+        // verdict, the secrets only once the account's key ring names them - before anything is kept.
+        const chain = await _checkLinkAnswer(secret);
         // The account's later secrets first (#186), locked under this passkey, so the
         // unlock the sign-in makes opens the current generation, not generation 0.
-        if (secret.chain) {
-          await storeLockedChain(account.address.toLowerCase(), secret.parent, secret.chain, account.keys.seedKek);
-        }
+        await storeLockedChain(account.address.toLowerCase(), secret.parent, chain, account.keys.seedKek);
         await _loginAddedPasskey(account, { parent: secret.parent, seed: secret.seed });
       } finally {
         _busy = false;
@@ -3261,6 +3683,89 @@ async function linkThisDevice(opts: import("./device-link.js").LinkThisDeviceOpt
       void _enrolSelfInKeyRing();
     },
   });
+}
+
+/**
+ * The new device's sign-in under Safe (Fable 5b4b-2 Q1): the answer must name the block the key was listed at; the
+ * chain must list this key at or above it, and its ring must name exactly the answer's secrets - checked against that
+ * listing read's ring first - before anything is kept (`runSafeLinkSignIn`). Then this store commits.
+ */
+async function _linkSignInSafe(account: import("./device-link.js").LinkingPasskey, secret: import("./pairing-channel.js").LinkSecret): Promise<void> {
+  const [{ isListedAt }, { LINK_CODE_UNKNOWN }] = await Promise.all([import("./pairing-channel.js"), import("./device-link.js")]);
+  // Required under Safe (rule 2): an answer without it is from a build that cannot be checked - nothing is stored.
+  if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);
+  const listedAt = secret.listedAt;
+  _busy = true;
+  try {
+    const [m, { checkLinkAnswer, LinkAnswerRefusedError }, { fetchKeyRing }, reader] = await Promise.all([
+      _safe(),
+      import("./link-answer-check.js"),
+      import("../keyring/ring-read.js"),
+      _safeReader(),
+    ]);
+    const parent = secret.parent.toLowerCase();
+    const commit = await m.runSafeLinkSignIn(await _safeHost(), account, { account: parent, identitySeed: secret.seed, listedAt }, {
+      checkSecrets: (state, budgetMs) => {
+        let first = true;
+        return checkLinkAnswer(
+          secret,
+          {
+            // The listing read's own ring first (rule 5: "from the same owner read"), then reads no earlier than it.
+            readAnchor: async () => {
+              if (first) {
+                first = false;
+                return state.ring;
+              }
+              return m.readSafeRingAnchor(reader, parent, state.block);
+            },
+            fetchRing: fetchKeyRing,
+          },
+          { budgetMs },
+        );
+      },
+      storeLockedChain,
+      unchecked: () => new LinkAnswerRefusedError("unchecked"),
+    });
+    await _commitSafePasskey(account, commit, "signin");
+  } finally {
+    _busy = false;
+  }
+  void _enrolSelfInKeyRing();
+}
+
+/** Past a link's sign-in under Safe (Fable 5b4b-2 Q2, `safe-link-settle.ts`): this store's steps. */
+async function _settleLinkedPasskeySafe(
+  account: import("./device-link.js").LinkingPasskey,
+  secret: import("./pairing-channel.js").LinkSecret,
+  credentialTag: string,
+): Promise<import("./device-link.js").LinkSettled> {
+  const parent = secret.parent.toLowerCase();
+  const seedAddr = account.address.toLowerCase();
+  const [{ settleSafeLink }, { pinPasskeyCredential, passkeyHandleOnThisOrigin }, rec, { writePasskeyMeta }] = await Promise.all([
+    import("./safe-link-settle.js"),
+    import("./passkey-account.js"),
+    import("./passkey-record.js"),
+    import("./passkey-meta.js"),
+  ]);
+  const id = rec.credentialIdBytes(account.credentialId);
+  const finished = await settleSafeLink({
+    here: () => _kind === "passkey" && _parent?.toLowerCase() === parent && _seedAddress?.toLowerCase() === seedAddr,
+    pin: () => pinPasskeyCredential(passkeyHandleOnThisOrigin(account.credentialId, account.provider)),
+    session: () => ensureSession(),
+    envelope: () => _safeBackfillEnvelope(),
+    mark: () => _markLinkEnvelope(seedAddr, parent),
+    record: () => rec.writePasskeyRecord(id, rec.makePasskeyRecord("added", parent, id)),
+    label: () =>
+      writePasskeyMeta(parent, credentialTag, { provider: account.provider ?? "unknown", addedAt: Date.now(), credentialId: account.credentialId }),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  });
+  return { finished };
+}
+
+/** A link's answer against the account's key ring on its own chain (`link-answer-check.ts`); the chain to keep. */
+async function _checkLinkAnswer(secret: import("./pairing-channel.js").LinkSecret): Promise<import("./account-chain.js").AccountChain> {
+  const [{ checkLinkAnswer }, { fetchKeyRing }] = await Promise.all([import("./link-answer-check.js"), import("../keyring/ring-read.js")]);
+  return checkLinkAnswer(secret, { readAnchor: () => _readRingAnchorByStack(secret.parent.toLowerCase()), fetchRing: fetchKeyRing });
 }
 
 /**
@@ -3291,8 +3796,82 @@ async function _freshMainPasskey(): Promise<void> {
   if (seed && _parent) _setUnlockedSeed(_seedAddress, _parent, seed);
 }
 
+/** The fresh confirm a change of who controls the account asks for (#746): this sign-in's own. */
+async function _freshOwnerConfirm(): Promise<void> {
+  return _holdsBoxSeed() ? _freshMainPasskey() : _freshEmailConfirm();
+}
+
+export const EMAIL_CONFIRM_OTHER_MESSAGE = "That's a different email account. Confirm with the one you're signed in with.";
+
+/**
+ * An email sign-in's fresh confirm (5b4b-3 PR 2): the sign-in pop-up again, which must hand back THIS sign-in's key -
+ * the passkey sheet's counterpart. Without it anyone holding an unlocked device could add a passkey of their own
+ * (the browser's sheet offers another phone). Web3Auth asks for a real code only once its stored session has ended
+ * (`loginWithWeb3Auth`, #182), so a confirm cancelled half-way leaves this tab as it was but the stored session gone:
+ * the next open asks to sign in again. Another account's key is signed out at once and never kept.
+ */
+async function _freshEmailConfirm(): Promise<void> {
+  const expected = _web3authSeedAddress?.toLowerCase();
+  if (_kind !== "web3auth" || !expected || !_parent) throw new MainPasskeyRequiredError();
+  const account = _parent.toLowerCase();
+  const m = await import("./web3auth-account.js");
+  const got = await m.loginWithWeb3Auth();
+  if (got.address.toLowerCase() !== expected) {
+    await m.logoutWeb3Auth().catch((e) => console.warn("[auth] the other email account's session did not end:", e));
+    throw new ShownError(EMAIL_CONFIRM_OTHER_MESSAGE);
+  }
+  // Still this sign-in: a sign-out or switch while the pop-up was open keeps nothing from it.
+  if (_kind !== "web3auth" || _parent?.toLowerCase() !== account || _web3authSeedAddress?.toLowerCase() !== expected) {
+    throw new MainPasskeyRequiredError();
+  }
+  _web3authPrivateKey = got.privateKey;
+}
+
+/**
+ * An email sign-in's add named `ref` onchain (5b4b-3 PR 2): the anchor as it is now, and the email key's verdict and
+ * the doors read again - the account has a passkey with keys, the email sign-in still none.
+ */
+function _seedOnlyRingNamed(parent: string, ref: string): void {
+  _anchorMemo = { account: parent, ref, at: Date.now() };
+  _seedOnlyVerdict = null;
+  void _confirmDoors({ fresh: true });
+}
+
+export const LINK_CLEANUP_UNFINISHED_MESSAGE =
+  "The other device's passkey may still be on your account. Check Your passkeys and remove it there if it is.";
+export const LINK_CLEANUP_RUNNING_MESSAGE = "Still taking the last code's passkey off your account - try again in a moment.";
+
+// An X1 cleanup still taking a passkey off (Safe): no new approval meanwhile (PR 3a sign-off change 3).
+let _linkCleanup: Promise<void> | null = null;
+
+/**
+ * After an answer that certainly never reached the other device, under Safe (Fable 5b4b-2 X1), for a passkey THIS
+ * approval's op put on the list (the caller checks): it never held the account's secrets, so it goes off the list
+ * with no ring move - no new generation, no safe-head wait - then its record, bound to the grant this approval wrote,
+ * once the server read the list without it. Runs after the warning is shown; a cleanup that did not finish is said
+ * to the signed-in person, never thrown.
+ */
+async function _cleanupUndeliveredLinkSafe(parent: string, grantee: string, grantNonce: string | null): Promise<void> {
+  try {
+    const [flows, { safeRefresh, liveSafeOpIo }] = await Promise.all([import("./safe-co-owner-flows.js"), import("../api/safe-op.js")]);
+    const off = await flows.removeCoOwners(await _safeCoOwnerHost(), [grantee]);
+    if (off && !(await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, [grantee]))) {
+      throw new Error("the server did not see the passkey off the account");
+    }
+    await _removeRecordAfterList(parent, grantee, { grantNonce });
+  } catch (e) {
+    console.warn("[auth] an undelivered link's passkey was not cleaned up:", e);
+    // Only to the sign-in this ran for: a sign-out meanwhile reset the notice, and the next person is not told.
+    if (_parent?.toLowerCase() === parent) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
+  }
+}
+
 /** The main device's half, after the person confirmed the code they scanned or typed. */
 async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.js").LinkOffer): Promise<void> {
+  // A cleanup still taking a passkey off (X1): the other device keeps its passkey after "answered elsewhere", so the
+  // next code is for the same key, and an approval planned on a list about to change would say "done" here and then
+  // be signed out there.
+  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
   await _freshMainPasskey();
   const parent = _parent?.toLowerCase();
   const ownerKey = _passkeyPrivateKey;
@@ -3304,6 +3883,8 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
   // device makes sure the ring exists with itself in it, hands the account's later
   // secrets over in the sealed answer, and the new device adds itself once signed in.
   const ring = await _ringForChange([], { coOwnerAdded: true });
+  let grantNonce: string | null = null;
+  let addedHere = false;
   await runApproveDeviceLink(code, offer, {
     apiBase,
     parent,
@@ -3311,15 +3892,33 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
     seed,
     chain: () => _unlocked?.chain ?? null,
     grant: async (grantee, credentialTag) => {
-      const grant = await _addCoOwnerWithRecord(
+      const { value: grant, sent, listedAt, added } = await _addCoOwnerWithRecord(
         grantee,
-        () => _grantDevice(ownerKey, parent, grantee, credentialTag),
+        (plannedAt) => _grantDevice(ownerKey, parent, grantee, credentialTag, plannedAt),
         ring ?? undefined,
       );
-      if (ring) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
-      return grant;
+      grantNonce = grant.nonce;
+      addedHere = added === true;
+      if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+      return listedAt !== undefined ? { listedAt } : {};
     },
-    revoke: (grantee) => _removePasskeyConfirmed(grantee),
+    // Safe: the warning first, the cleanup after it (X1). Kernel: unchanged.
+    revoke:
+      ACCOUNT_STACK === "safe"
+        ? async (grantee) => {
+            // On the list before this approval: an earlier answer may have reached it (a second tap on a code this
+            // device already answered), so it may hold the account's secrets - never a plain removal. Said, and
+            // left for the person: removing it in Your passkeys moves the account to new keys.
+            if (!addedHere) {
+              if (_parent?.toLowerCase() === parent) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
+              return;
+            }
+            const run: Promise<void> = _cleanupUndeliveredLinkSafe(parent, grantee, grantNonce).finally(() => {
+              if (_linkCleanup === run) _linkCleanup = null;
+            });
+            _linkCleanup = run;
+          }
+        : (grantee) => _removePasskeyConfirmed(grantee),
   });
 }
 
@@ -3352,6 +3951,465 @@ async function _retryLinkedEnvelope(seedAddr: string): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The Safe stack (5b3): what `safe-store.ts` borrows from this store, and the commits
+// only this store can make. The decisions and the Safe-only writes are in the module.
+// ---------------------------------------------------------------------------
+
+/** One account reader per page load: it holds which endpoint answered last. */
+let _safeReaderMemo: Promise<SafeStandingReader> | null = null;
+function _safeReader(): Promise<SafeStandingReader> {
+  // A chunk that failed to load is tried again at the next call, never held as the answer.
+  return (_safeReaderMemo ??= _safe().then(
+    (m) => m.safeSignInReader(),
+    (e) => {
+      _safeReaderMemo = null;
+      throw e;
+    },
+  ));
+}
+
+async function _safeHost(): Promise<SafeStoreHost> {
+  const [{ parsePendingPasskeyRecord, readPasskeyRecord, credentialIdBytes }, { readSafePortability }, { PASSKEY_RECORD_V2 }, m] =
+    await Promise.all([import("./passkey-record.js"), import("./safe-portability.js"), import("@woco/shared/auth/passkey-record"), _safe()]);
+  return {
+    getKV,
+    putKV,
+    readState: async (account, minBlock) => (await _safeReader())(account, minBlock),
+    readEnvelope: (keys) => readSafePortability({ portability: keys }),
+    readRecord: (credentialId, thorough) => readPasskeyRecord(credentialIdBytes(credentialId), { thorough, format: PASSKEY_RECORD_V2 }),
+    openLockedSeed,
+    storeLockedSeed,
+    clearSeedEverywhere: (seedAddr) => _clearSeedEverywhere(seedAddr),
+    pendingRecord: () => parsePendingPasskeyRecord(_pendingPasskeyRecordRaw()),
+    restoreReplacedPin: (pin) => _restoreReplacedPin(pin),
+    switchTo: (account) => _clearStaleAuthForSwitch(account),
+    raiseFloor: (account, block) => m.raiseSafeFloor(account, block),
+    removedError: () => {
+      _postAuthNotice(DEVICE_REMOVED_MESSAGE);
+      return new DeviceRemovedError();
+    },
+    upgradedError: (emailKey, account) => _refuseUpgradedEmailLogin(emailKey, account, null),
+  };
+}
+
+/** A passkey sign-in or creation under Safe: the module decides (and refuses), this store commits. */
+async function _loginPasskeySafe(account: PasskeyLogin, mode: "signin" | "create"): Promise<void> {
+  const commit = await (await _safe()).runSafePasskeySignIn(await _safeHost(), account, mode === "create" ? "create" : "sign-in");
+  await _commitSafePasskey(account, commit, mode);
+}
+
+async function _commitSafePasskey(account: PasskeyLogin, c: SafePasskeyCommit, mode: "signin" | "create"): Promise<void> {
+  await putKV(StorageKeys.AUTH_KIND, "passkey" as AuthKind);
+  await putKV(StorageKeys.PARENT_ADDRESS, c.account);
+  await putKV(StorageKeys.SEED_ADDRESS, account.address);
+  _kind = "passkey";
+  _parent = c.account;
+  _passkeyPrivateKey = account.privateKey;
+  _passkeyKeys = account.keys;
+  _seedAddress = account.address;
+  _kernel = null;
+  _deviceRole = false;
+  // Queued the moment the account exists, before anything can mint its first session (#746).
+  if (mode === "create") _setPendingPasskeyRecord({ credentialId: account.credentialId, parent: c.account });
+  // A carried seed opens now; the passkey's own is derived from the PRF output it just gave (C6 allows it).
+  if (c.identitySeed) _setUnlockedSeed(account.address, c.account, c.identitySeed);
+  // A session another passkey of this account left in the slot is dropped here: the restore
+  // takes only one THIS key signed (`restoreSession`'s expected signer).
+  await _restoreCachedAuth();
+  if (!c.identitySeed) await _establishPasskeySeedEagerly();
+  // Committed without the chain's word: the check runs now, past a restore's throttle.
+  if (c.checkSoon) _safeCheckSoon({ force: true });
+  _cleanupAccountListener?.();
+  _cleanupAccountListener = null;
+}
+
+/** An email sign-in under Safe, after the Web3Auth key arrived. The #1051 guard first, before any read. */
+async function _runSafeEmailSignIn(address: string, privateKey: `0x${string}`, at: (s: SignInStep) => void): Promise<void> {
+  at("identity");
+  const who = await _currentEmailIdentity();
+  if (!who) throw new Error("could not read who signed in to Web3Auth");
+  const known = readIdentityRecord(who.tag);
+  if (keyChanged(known, address)) throw await _refuseChangedEmailKey(address, known!, who.identity);
+
+  at("owner");
+  let c: { account: string; checkSoon: boolean };
+  try {
+    c = await (await _safe()).runSafeEmailSignIn(await _safeHost(), address);
+  } catch (e) {
+    // A lasting refusal of this email's own account (threshold, not ours; "upgraded" ends it itself): end
+    // the Web3Auth session, or the next tap re-adopts the same key and refuses again (Fable sign-off 4).
+    if ((e as Error | null)?.name === "SafeSignInRefusedError") {
+      try {
+        const { logoutWeb3Auth } = await import("./web3auth-account.js");
+        await logoutWeb3Auth();
+      } catch (le) {
+        console.warn("[auth] could not clear the Web3Auth session after a refused email sign-in:", le);
+      }
+    }
+    throw e;
+  }
+
+  at("store");
+  await putKV(StorageKeys.AUTH_KIND, "web3auth" as AuthKind);
+  await putKV(StorageKeys.PARENT_ADDRESS, c.account);
+  await putKV(StorageKeys.SEED_ADDRESS, address);
+  _kind = "web3auth";
+  _parent = c.account;
+  _web3authPrivateKey = privateKey;
+  _web3authSeedAddress = address;
+  _kernel = null;
+  _passkeyPrivateKey = null;
+  _passkeyKeys = null;
+
+  at("restore");
+  await _restoreCachedAuth();
+  at("feed");
+  await _establishFeedSignerEagerly();
+  // The reference stays unscoped by stack (Fable C8); its account field is only shown.
+  writeIdentityRecord(who.tag, { eoa: address, kernel: c.account, identity: who.identity });
+  if (c.checkSoon) _safeCheckSoon({ force: true });
+  _cleanupAccountListener?.();
+  _cleanupAccountListener = null;
+}
+
+/** A restored sign-in under Safe is kept only for the key's own account or its bound one (C11). Kernel: always. */
+async function _safeRestoreOk(kind: "passkey" | "email", parent: string | null, seedAddr: string | null): Promise<boolean> {
+  if (ACCOUNT_STACK !== "safe") return true;
+  const ok = await (await _safe()).safeRestoreAllowed(await _safeHost(), kind, parent, seedAddr);
+  if (!ok) console.warn("[auth] stored sign-in names an account this key does not open here - clearing (C11)");
+  return ok;
+}
+
+/**
+ * The private key this sign-in signs as an owner with (a passkey's, or an email sign-in's Web3Auth key), while it is in
+ * memory; null for any other sign-in. Which key, never whether it may: the gates ask what the account holds.
+ */
+function _ownerKeyHex(): string | null {
+  return _kind === "passkey" ? _passkeyPrivateKey : _kind === "web3auth" ? _web3authPrivateKey : null;
+}
+
+/** The account and the key the background check asks about; null when no Safe sign-in is committed. */
+function _safeWho(): { account: string; key: string } | null {
+  if (!_parent) return null;
+  const key = _kind === "passkey" ? _seedAddress : _kind === "web3auth" ? _web3authSeedAddress : null;
+  return key ? { account: _parent.toLowerCase(), key: key.toLowerCase() } : null;
+}
+
+// ── Doors (5b4b-3, Fable design consult 12-08 Q3) ──────────────────────────────────────────────────────────
+
+/**
+ * This sign-in is a door with a box key - a passkey, whose PRF output gives one - so the key ring can seal the
+ * account's secret to it. What a login HOLDS, asked where it matters (its own seed with no ring; which key verdict
+ * applies); never a gate on its own (owner rule (a), 12-07).
+ */
+function _holdsBoxSeed(): boolean {
+  return _kind === "passkey";
+}
+
+let _doorsRun: { who: string; at: number; run: Promise<boolean | "error"> } | null = null;
+const _ringEntriesMemo = new Map<string, Promise<{ parent: string; coOwners: string[] }>>();
+
+/** The account and co-owners a ring names, by its reference: content-addressed, so kept for the tab. */
+function _ringEntries(ref: string): Promise<{ parent: string; coOwners: string[] }> {
+  let p = _ringEntriesMemo.get(ref);
+  if (!p) {
+    if (_ringEntriesMemo.size >= 16) _ringEntriesMemo.clear();
+    p = import("../keyring/ring-read.js")
+      .then((m) => m.fetchKeyRing(ref))
+      .then((r) => ({ parent: r.parent, coOwners: r.entries.map((e) => e.statement.coOwner) }));
+    _ringEntriesMemo.set(ref, p);
+    p.catch(() => _ringEntriesMemo.delete(ref));
+  }
+  return p;
+}
+
+/**
+ * Hosting and saved receipts seal to keys from the account's current secret, so they open only when every way into
+ * the account holds that secret (`doorsSealed`): "yes", "no", or "checking" while the answer for this sign-in is not
+ * in. "checking" is never a refusal on screen; an action waits for `_confirmDoors`. The Kernel answers by the login
+ * until 5e, as it always has: there every co-owner is a passkey.
+ */
+function _doorsState(): "yes" | "no" | "checking" {
+  if (ACCOUNT_STACK !== "safe") return _holdsBoxSeed() ? "yes" : "no";
+  const who = _safeWho();
+  if (!who) return "no";
+  const held = _doors;
+  return held?.who === `${who.account}:${who.key}` ? (held.sealed ? "yes" : "no") : "checking";
+}
+
+/**
+ * The answer for this sign-in, read again when older than 30 s (or `fresh`, before anything is sealed). An unread
+ * answer is false and leaves the shown state as it was.
+ */
+async function _confirmDoors(opts: { fresh?: boolean } = {}): Promise<boolean> {
+  if (ACCOUNT_STACK !== "safe") return _holdsBoxSeed();
+  const who = _safeWho();
+  if (!who) return false;
+  const id = `${who.account}:${who.key}`;
+  if (!opts.fresh) {
+    const kept = reusableDoorsAnswer(_doors, id, Date.now());
+    if (kept !== null) return kept;
+  }
+  // `fresh` never joins a read already going: it may have started before the change the caller is checking for.
+  let current = !opts.fresh && _doorsRun?.who === id ? _doorsRun : null;
+  if (!current) {
+    const box = _holdsBoxSeed();
+    const at = Date.now();
+    const started: Promise<boolean | "error"> = (async () =>
+      (await _safe()).readSafeDoorsSealed(await _safeReader(), who.account, who.key, box, _ringEntries))();
+    current = { who: id, at, run: started };
+    _doorsRun = current;
+    void started.finally(() => {
+      if (_doorsRun?.run === started) _doorsRun = null;
+    });
+  }
+  const sealed = await current.run;
+  if (sealed === "error") return false;
+  const now = _safeWho();
+  _doors = nextDoorsAnswer(_doors, now ? `${now.account}:${now.key}` : null, { who: id, sealed, at: current.at });
+  return sealed;
+}
+
+/**
+ * Every seal under Safe waits for the doors (Fable PR 1 sign-off change 1): every `toSeal` caller is hosting or a
+ * saved receipt, and the organiser confirm asks it too. "No" says what is missing; an unread answer says so, never
+ * "not ready". The Kernel keeps its gates by login until 5e.
+ */
+async function _requireDoors(): Promise<void> {
+  if (ACCOUNT_STACK !== "safe") return;
+  if (await _confirmDoors()) return;
+  throw new ShownError(_doorsState() === "no" ? organiserRefusal(_holdsBoxSeed()) : DOORS_UNREAD_MESSAGE);
+}
+
+/**
+ * The key verdict of a sign-in with no box key (email): the Kernel's "ok" until 5e; under Safe it holds generation 0
+ * only (`verifySeedOnlyKeys`), read again after 30 s, or at once with `fresh`.
+ */
+async function _seedOnlyKeys(opts: { fresh?: boolean } = {}): Promise<KeysVerdict> {
+  if (ACCOUNT_STACK !== "safe") return "ok";
+  const parent = _parent?.toLowerCase();
+  const seedAddress = _getSeedAddress()?.toLowerCase();
+  if (!parent || !seedAddress) return "unknown";
+  // Per account AND seed: two email doors on one account hold different seeds.
+  const id = `${parent}:${seedAddress}`;
+  const memo = _seedOnlyVerdict;
+  if (!opts.fresh && memo?.account === id && Date.now() - memo.at < 30_000) return memo.verdict;
+  const seed = await _seedIfPresent();
+  if (!seed) return "unknown";
+  const verdict = await (await _keys()).verifySeedOnlyKeys(_keysHost(), parent, seed, { fresh: opts.fresh });
+  // An unread answer is asked again next time, never kept.
+  if (verdict !== "unknown" && `${_parent?.toLowerCase()}:${_getSeedAddress()?.toLowerCase()}` === id) {
+    _seedOnlyVerdict = { account: id, verdict, at: Date.now() };
+  }
+  return verdict;
+}
+
+let _safeChecks: Promise<SafeBackgroundCheck> | null = null;
+
+/**
+ * The background check (C4): throttled per account, at once with `force` (a session the server
+ * refused). Only the removal evidence acts; it re-checks this sign-in after every await.
+ */
+function _safeCheckSoon(opts: { force?: boolean } = {}): void {
+  if (ACCOUNT_STACK !== "safe") return;
+  const who = _safeWho();
+  if (!who) return;
+  // Every committed sign-in and every refused session: the doors' answer is read with the standing.
+  void _confirmDoors({ fresh: opts.force }).catch(() => {});
+  void (async () => {
+    _safeChecks ??= (async () => {
+      const m = await _safe();
+      return m.safeBackgroundCheck(
+        await _safeReader(),
+        (account, key) => {
+          const now = _safeWho();
+          return !!now && now.account === account && now.key === key;
+        },
+        () => _onSafeKeyRemoved(),
+      );
+    })().catch((e) => {
+      _safeChecks = null;
+      throw e;
+    });
+    await (await _safeChecks).run(who.account, who.key, opts);
+  })().catch((e) => console.warn("[auth] the account check did not run (tried again later):", e));
+}
+
+/**
+ * This key is off its account (the background evidence, or the server's DEVICE_REMOVED - C5, either
+ * kind). A passkey forgets what it held for the account; an email key had nothing to forget and was
+ * upgraded. Either way the person is told and signed out once.
+ */
+async function _onSafeKeyRemoved(): Promise<void> {
+  if (_ownRemovalInFlight) {
+    _removedDuringOwnRemoval = true;
+    return;
+  }
+  const who = _safeWho();
+  if (_forgettingDevice || !who) return;
+  _forgettingDevice = true;
+  try {
+    if (_kind === "passkey") {
+      await (await _safe()).forgetSafePasskey(await _safeHost(), who.key);
+      _postAuthNotice(DEVICE_REMOVED_MESSAGE);
+    } else {
+      _postAuthNotice(UPGRADED_TO_PASSKEY_MESSAGE);
+    }
+    await logout({ force: true });
+  } finally {
+    _forgettingDevice = false;
+  }
+}
+
+let _safeEnvMemo: { account: string; env: SafeAccountEnv } | null = null;
+
+/**
+ * The Safe account handle for owner changes and paid ops (D9; its callers arrive in 5b4): the env once per
+ * signed-in account (it holds the read floors), the signer per unlock - dead at the next relock or account
+ * change, and bound to the signed-in account, never derived from the key. `signHolder` is the same key's
+ * name signature under the same rule (5b4b-2 names). Null when the key is not in memory: never a ceremony
+ * from here.
+ */
+async function _safeAccount(): Promise<{
+  account: string;
+  env: SafeAccountEnv;
+  signer: SafeOwnerSigner;
+  signHolder: (typed: import("@woco/shared/safe/message").HolderTypedData) => Promise<string>;
+} | null> {
+  if (ACCOUNT_STACK !== "safe" || !_parent) return null;
+  const account = _parent.toLowerCase();
+  const m = await _safe();
+  const hexKey = _ownerKeyHex();
+  if (!hexKey || _parent?.toLowerCase() !== account) return null;
+  if (_safeEnvMemo?.account !== account) _safeEnvMemo = { account, env: m.safeOpsEnv() };
+  const gen = _lockGen;
+  const alive = () => gen === _lockGen && _parent?.toLowerCase() === account;
+  const key = m.safeKeyBytes(hexKey);
+  const env = _safeEnvMemo.env;
+  const signer = m.safeUnlockSigner(key, account, alive);
+  return { account, env, signer, signHolder: (typed) => m.signSafeHolder(env, key, account, typed, alive) };
+}
+
+/**
+ * What the Safe flows borrow (`safe-co-owner-flows.ts`, `keyring/safe-keys.ts`): the handle above, taken once - the
+ * account and the signer bound to it together. With the key not in memory it answers "locked", never a ceremony.
+ */
+async function _safeCoOwnerHost(): Promise<import("./safe-co-owner-flows.js").SafeCoOwnerHost> {
+  const a = await _safeAccount();
+  return {
+    account: () => a?.account ?? null,
+    signer: () => a?.signer ?? null,
+    lockedMessage: _seedLockedMessage,
+    env: async () => {
+      if (!a) throw new Error(_seedLockedMessage());
+      return a.env;
+    },
+  };
+}
+
+/** The key ring's anchor on the account's own chain (Fable C9): the Safe state read on Base, else the Kernel's. */
+async function _readRingAnchorByStack(account: string): Promise<string | null | "error"> {
+  if (ACCOUNT_STACK === "safe") return (await _safe()).readSafeRingAnchor(await _safeReader(), account);
+  return (await import("./kernel-account.js")).readRingAnchor(account);
+}
+
+export const ENVELOPE_REFUSED_MESSAGE =
+  "This passkey can't be set up to sign in on your other devices: its saved details point to a different account. It still works on this device. To use it elsewhere, remove it in Your passkeys and link it again.";
+
+let _envelopeRefusedShown = false;
+let _safeBackfillInFlight: { who: string; run: Promise<"done" | "refused" | "later"> } | null = null;
+
+/**
+ * Heal this passkey's envelope under Safe while the chain lists it (never on unread): after every session mint, and
+ * for a link that did not finish it (Fable 5b4b-2 Q2), at every passkey unlock with a session and from the button.
+ * "done" = an envelope naming this account and seed exists (written now, or already): the link's mark goes. A
+ * REFUSED one (another account or seed there) is never overwritten: said once per app open, the mark kept, so Your
+ * passkeys keeps showing it.
+ *
+ * Everything the write names is taken now, before any await, and a run is joined only by a caller asking for the
+ * same passkey on the same account (PR 3a sign-off change 2): a sign-out or another sign-in meanwhile changes neither,
+ * so a link's settle never takes another sign-in's "done". Two passkeys' envelopes are different SOCs under different
+ * owners: two runs side by side are safe.
+ */
+function _safeBackfillEnvelope(): Promise<"done" | "refused" | "later"> {
+  const seed = _unlockedSeed();
+  if (_kind !== "passkey" || !_parent || !_seedAddress || !_passkeyKeys || !seed) return Promise.resolve("later" as const);
+  const a = { seedAddr: _seedAddress.toLowerCase(), account: _parent.toLowerCase(), keys: _passkeyKeys, identitySeed: seed };
+  const who = `${a.seedAddr}:${a.account}`;
+  if (_safeBackfillInFlight?.who === who) return _safeBackfillInFlight.run;
+  const run: Promise<"done" | "refused" | "later"> = (async () => {
+    try {
+      const r = await (await _safe()).backfillSafeEnvelope(await _safeHost(), a);
+      if (r?.action === "wrote" || r?.action === "skipped") {
+        _clearLinkEnvelopeMark(a.seedAddr);
+        return "done" as const;
+      }
+      if (r?.action === "refused") {
+        console.error("[auth] this passkey's envelope names another account or seed - left unchanged:", r.reason);
+        // Only to the sign-in this ran for (a sign-out meanwhile reset the notice): the once-per-open flag too.
+        if (_seedAddress?.toLowerCase() === a.seedAddr && _parent?.toLowerCase() === a.account && !_envelopeRefusedShown) {
+          _envelopeRefusedShown = true;
+          _linkNotice = ENVELOPE_REFUSED_MESSAGE;
+        }
+        return "refused" as const;
+      }
+      return "later" as const;
+    } catch (e) {
+      console.warn("[auth] envelope back-fill failed (non-fatal, retried next session):", e);
+      return "later" as const;
+    }
+  })().finally(() => {
+    if (_safeBackfillInFlight?.run === run) _safeBackfillInFlight = null;
+  });
+  _safeBackfillInFlight = { who, run };
+  return run;
+}
+
+// A link under Safe whose envelope is not written yet: marked per passkey with the ACCOUNT it joined (Q2 rule 3).
+let _linkUnfinished = $state(false);
+// Said to a person who stays signed in (PR 3a sign-off change 1): the login sheet's notice slot (`_postAuthNotice`)
+// is read only at the next sign-in.
+let _linkNotice = $state<string | null>(null);
+
+function _markLinkEnvelope(seedAddr: string, account: string): void {
+  linkMark.set(globalThis.localStorage, seedAddr, account);
+  _refreshLinkUnfinished();
+}
+
+function _clearLinkEnvelopeMark(seedAddr: string): void {
+  linkMark.clear(globalThis.localStorage, seedAddr);
+  _refreshLinkUnfinished();
+}
+
+/** The mark for the signed-in passkey and account only: one naming another account is ignored. */
+function _refreshLinkUnfinished(): void {
+  _linkUnfinished =
+    ACCOUNT_STACK === "safe" && _kind === "passkey" && !!_seedAddress && !!_parent && linkMark.is(globalThis.localStorage, _seedAddress, _parent);
+}
+
+/** After a passkey ceremony under Safe, with a session: a marked link is finished, kept removals retried (2b). */
+function _safeAfterUnlock(): void {
+  if (ACCOUNT_STACK !== "safe" || _kind !== "passkey" || !_sessionAddress) return;
+  _refreshLinkUnfinished();
+  if (_linkUnfinished) void _safeBackfillEnvelope();
+  void _retryPendingRemovals().catch(() => {});
+}
+
+/**
+ * "Try again" for a link that did not finish (the link screen, Your passkeys): the passkey's keys, a session, then
+ * the envelope. True once it names this account and seed. The keys may ask for the passkey when not in memory.
+ */
+async function finishLinkedPasskey(): Promise<boolean> {
+  if (ACCOUNT_STACK !== "safe" || _kind !== "passkey") return false;
+  await _ensurePasskeyKey();
+  if (!(await ensureAccountSetup({ identity: true }))) throw new Error(_seedLockedMessage());
+  if (!(await ensureSession())) throw new Error("Couldn't reach WoCo just now - try again in a moment.");
+  const r = await _safeBackfillEnvelope();
+  if (r === "refused") throw new ShownError(ENVELOPE_REFUSED_MESSAGE);
+  return r === "done";
+}
+
 async function loginPasskeyResult(
   mode: "signin" | "create" = "signin",
 ): Promise<{
@@ -3380,6 +4438,15 @@ async function loginPasskeyResult(
     replacedPin = account.replacedPin;
     tCeremony = performance.now();
     _loginStage = "finalizing";
+
+    // Under Safe the sign-in is its own module (5b3), with none of the Kernel's recovery
+    // machinery below. It puts the pin back itself on every refusal (C12).
+    if (ACCOUNT_STACK === "safe") {
+      replacedPin = undefined;
+      await _loginPasskeySafe(account, mode);
+      console.debug(`[auth] passkey login (safe): ceremony ${Math.round(tCeremony - t0)}ms, total ${Math.round(performance.now() - t0)}ms`);
+      return { ok: true };
+    }
 
     // A tombstone is kept chain-proof that this credential's account was
     // recovered away (#283, written by the envelope re-probe). Checked before
@@ -3758,7 +4825,13 @@ async function ensureSession(): Promise<boolean> {
       // a recovered passkey account if it hasn't been written yet (covers device A
       // right after recovery + an already-recovered Account #2). Fire-and-forget;
       // never block the session on it.
-      if (_kind === "passkey") {
+      if (_kind === "passkey" && ACCOUNT_STACK === "safe") {
+        // The record is written in this stack's format (v2); the back-fill is the Safe envelope's (and finishes a
+        // marked link). Kept removals are retried here and at every passkey unlock (2b: nothing else retries them).
+        void _safeBackfillEnvelope();
+        void _maybeWritePasskeyRecord();
+        void _retryPendingRemovals().catch(() => {});
+      } else if (_kind === "passkey") {
         void _maybeBackfillPortabilityEnvelope();
         void _maybeWritePasskeyRecord();
         void _resumeUpgrade();
@@ -3929,8 +5002,13 @@ async function _unlockPasskeySeed(seedAddr: string): Promise<boolean> {
   let seed = await openLockedSeed(seedAddr, parent, keys.seedKek);
   if (!seed) {
     // Recovered OR added (#746): either way the seed was carried here, and this
-    // passkey's own derivation would be a different account.
-    if (await _boundKernelAddress(seedAddr)) {
+    // passkey's own derivation would be a different account. Under Safe: derived only for
+    // the account this key itself made (C6) - a carried passkey's seed comes from its copy.
+    const carried =
+      ACCOUNT_STACK === "safe"
+        ? !(await import("./safe-signin.js")).maySafeDerivePasskeySeed(seedAddr, parent)
+        : !!(await _boundKernelAddress(seedAddr));
+    if (carried) {
       console.error("[auth] recovered account identity seed missing — refusing to re-derive a divergent seed");
       _seedUnavailable = "recovered-no-copy";
       return false;
@@ -4013,6 +5091,8 @@ async function ensureAccountSetup(opts: { identity: boolean }): Promise<boolean>
  * passkey account keeps after its first unlock; otherwise the usual setup.
  */
 async function ensureContentSigner(): Promise<boolean> {
+  // A passkey removal is copying this account's feeds here: a save now would be lost at its flip.
+  if (await _writesHeldHere()) throw new ShownError(WRITES_HELD_MESSAGE);
   return ensureAccountSetup({ identity: !(await _feedSignerIfPresent()) });
 }
 
@@ -4035,6 +5115,12 @@ async function ensureContentSigner(): Promise<boolean> {
  * cannot sign as the holder and gets the plain confirm.
  */
 async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {
+  // A passkey removal is copying this account's feeds here: anything published now would be lost at its flip. Said
+  // first: mid-removal the doors may read "no" for a moment, and this is the true reason.
+  if (await _writesHeldHere()) throw new ShownError(WRITES_HELD_MESSAGE);
+  // Every organiser action seals to the account's current keys: under Safe only when every way into the account
+  // holds them (5b4b-3), read before anything is asked. The Kernel's workspace gate (a passkey login) stays until 5e.
+  await _requireDoors();
   if (_kind !== "passkey") return;
   _expireUnlockIfDue();
   if (opts.holderKey && !_deviceRole) {
@@ -4045,12 +5131,12 @@ async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promis
     } catch (e) {
       // Declined: an open seed still lets the action run, and the name waits for its button.
       if (_unlockedSeed()) return;
-      throw e instanceof PasskeyCeremonyCancelledError && !e.noSheet ? new Error(_organiserLockedMessage()) : e;
+      throw e instanceof PasskeyCeremonyCancelledError && !e.noSheet ? new ShownError(_organiserLockedMessage()) : e;
     }
   }
   if (_unlockedSeed()) return;
   if (!(await ensureAccountSetup({ identity: true })) || !_unlockedSeed()) {
-    throw new Error(_organiserLockedMessage());
+    throw new ShownError(_organiserLockedMessage());
   }
 }
 
@@ -4075,6 +5161,8 @@ async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promis
  *                       asks (`HolderKeyLockedError` instead): the caller's
  *                       gesture was an earlier confirm that put the key in memory
  *                       (`ensureOrganiserUnlock({ holderKey })`).
+ *                       On the Safe stack: the Safe's ERC-1271 answer over a
+ *                       SafeMessage (`_signAsHolderSafe`), the same gesture rules.
  *   coinbase          → refused. A Coinbase Smart Wallet signs for Base whatever
  *                       the domain says, so no signature of its can verify on
  *                       the names' chain; its holder acts by its own
@@ -4103,6 +5191,7 @@ async function signTypedDataAsHolder(
     const signer = new JsonRpcSigner(await getEthersProvider(), parent);
     return signer.signTypedData(typed.domain, typed.types, typed.message);
   }
+  if ((_kind === "passkey" || _kind === "web3auth") && ACCOUNT_STACK === "safe") return _signAsHolderSafe(typed, opts);
   if (_kind === "passkey" || _kind === "web3auth") {
     // A Kernel's ERC-1271 answer is bound to the chain it lives on. Asked to sign
     // for another chain, it would produce a signature that chain's contract can
@@ -4121,6 +5210,31 @@ async function signTypedDataAsHolder(
     return createKernelTypedDataSigner(_kernel.account)(typed.domain, typed.types, typed.message);
   }
   throw new Error("Signing for a domain isn't available for this sign-in method yet. Nothing was signed.");
+}
+
+/**
+ * The Safe's name signature (5b4b-2, Phase 3 rule 16): the registry's two statements on Base only, checked
+ * before any sheet; then the owner key, as the Kernel's build gets it - a passkey asks for its sheet unless
+ * `silent` (then `HolderKeyLockedError`, never a sheet nobody tapped for), web3auth needs its key in memory.
+ * Every passkey on a Safe is an owner, so no device role is refused here: the account read refuses a key
+ * that is no longer listed.
+ */
+async function _signAsHolderSafe(typed: Parameters<typeof signTypedDataAsHolder>[0], opts: { silent?: boolean }): Promise<string> {
+  const parent = _parent?.toLowerCase();
+  const m = await _safe();
+  m.checkSafeHolderStatement(typed);
+  if (_kind === "passkey") {
+    _expireUnlockIfDue();
+    if (opts.silent && !(_passkeyPrivateKey && _passkeyKeys && _seedAddress)) throw new HolderKeyLockedError();
+    await _ensurePasskeyKey();
+  } else if (!_web3authPrivateKey) {
+    throw _web3authKeyMissing();
+  }
+  // The account may have changed while the sheet was open: its key is not this account's.
+  if (!parent || _parent?.toLowerCase() !== parent) throw new Error("Sign in again first. Nothing was signed.");
+  const a = await _safeAccount();
+  if (!a || a.account !== parent) throw new Error(_seedLockedMessage());
+  return a.signHolder(typed);
 }
 
 // ---------------------------------------------------------------------------
@@ -4199,6 +5313,7 @@ async function setupAccountRecovery(
    */
   prior: import("./guardian-hook.js").PriorProtection,
 ): Promise<{ guardianAddress: string; txHash: string; guardians: string[] }> {
+  _refuseUntilOwnerChanges();
   if (_kind !== "passkey" && _kind !== "web3auth") {
     throw new Error("Account recovery is only available for passkey or email/social accounts");
   }
@@ -4239,7 +5354,8 @@ async function setupAccountRecovery(
   // Still needed BELOW (the backup-inventory manifest is signed and sealed with
   // it), and cheap now: the seed above is already established, so this derives
   // rather than prompts.
-  const feedSigner = await _getContentFeedSigner();
+  await _getContentFeedSigner();
+  const manifestSigner = await _manifestSigner();
 
   // ONE guardian master (a wallet's signature, or a passkey's PRF output) derives
   // BOTH the HPKE escrow key and the SOC signer that OWNS the guardian recovery SOC
@@ -4342,7 +5458,7 @@ async function setupAccountRecovery(
     ({ txHash } = await addGuardianOnChain(_kernel, guardianAddress, { expectedGuardiansAfter }));
   } else {
     ({ txHash } = await setupRecovery(_kernel, guardianAddress, { expectedGuardiansAfter }));
-    if (plan.replacesLegacy && feedSigner) {
+    if (plan.replacesLegacy && manifestSigner) {
       // The ZeroDev hook's guardians are unreachable from now on (the route no
       // longer consults it). Retire their manifest rows so the panel stops listing
       // backups that can no longer restore this account; the new one is upserted
@@ -4350,7 +5466,7 @@ async function setupAccountRecovery(
       try {
         const { retireBackupInventory } = await import("../manifest/inventory.js");
         await retireBackupInventory({
-          signer: { privKey: feedSigner.privKey, address: feedSigner.address },
+          signer: manifestSigner,
           parentAddress: kernelAddress,
         });
       } catch (err) {
@@ -4407,11 +5523,11 @@ async function setupAccountRecovery(
   // escrow + on-chain install already succeeded; a manifest write failing must not
   // undo a completed protect. Skipped when the feed signer is unavailable (nothing
   // to own/seal the manifest with).
-  if (feedSigner) {
+  if (manifestSigner) {
     try {
       const { upsertBackupEntry } = await import("../manifest/inventory.js");
       await upsertBackupEntry({
-        signer: { privKey: feedSigner.privKey, address: feedSigner.address },
+        signer: manifestSigner,
         parentAddress: kernelAddress,
         entry: {
           method: backup.meta?.method ?? "wallet",
@@ -4445,6 +5561,7 @@ async function setupAccountRecovery(
 async function removeAccountBackups(
   opts: { expectInstalled?: boolean } = {},
 ): Promise<import("./backup-management.js").RemoveBackupsOutcome> {
+  _refuseUntilOwnerChanges();
   if (_kind !== "passkey" && _kind !== "web3auth") {
     throw new Error("Account recovery is only available for passkey or email/social accounts");
   }
@@ -4456,13 +5573,13 @@ async function removeAccountBackups(
   // with no stored seed it falls through to establishing one (a biometric prompt).
   // Letting either reach the caller would block the on-chain revoke entirely — for
   // exactly the user most likely to need it — over a cosmetic manifest update.
-  const feedSigner = await _getContentFeedSigner().catch(() => null);
+  const manifestSigner = await _getContentFeedSigner().then(() => _manifestSigner()).catch(() => null);
 
   const { removeAllAccountBackups } = await import("./backup-management.js");
   const outcome = await removeAllAccountBackups({
     kernel: _kernel,
     kernelAddress: _kernel.address,
-    feedSigner,
+    manifestSigner,
     expectInstalled: opts.expectInstalled,
   });
   _backupInv.drop(); // the panel must not keep listing revoked backups
@@ -4478,6 +5595,7 @@ async function removeAccountBackups(
 async function revokeAccountBackup(
   guardianAddress: string,
 ): Promise<import("./backup-management.js").RevokeBackupOutcome> {
+  _refuseUntilOwnerChanges();
   if (_kind !== "passkey" && _kind !== "web3auth") {
     throw new Error("Account recovery is only available for passkey or email/social accounts");
   }
@@ -4485,13 +5603,13 @@ async function revokeAccountBackup(
   if (!_kernel) throw new Error("Account unavailable — please sign in again");
   // Best-effort, same reasoning as removeAccountBackups: never let a manifest
   // signer failure block the on-chain revoke.
-  const feedSigner = await _getContentFeedSigner().catch(() => null);
+  const manifestSigner = await _getContentFeedSigner().then(() => _manifestSigner()).catch(() => null);
   const { revokeAccountBackup: revoke } = await import("./backup-management.js");
   const outcome = await revoke({
     kernel: _kernel,
     kernelAddress: _kernel.address,
     guardianAddress,
-    feedSigner,
+    manifestSigner,
   });
   _backupInv.drop(); // the panel must not keep listing the revoked backup as live
   return outcome;
@@ -4546,6 +5664,8 @@ async function recoverAndRekey(args: {
    *  re-derived here when absent (manual-entry path), exactly as before. */
   guardianKeys?: import("./recovery-escrow.js").GuardianKeys;
 }): Promise<{ recoveredAddress: string; txHash: string }> {
+  // Recovery is the Kernel's (guardians); Safe accounts get theirs in Phase 6.
+  _refuseUntilOwnerChanges();
   const { backup, targetAddress, onProgress } = args;
   const newOwnerKind = args.newOwnerKind ?? "passkey";
   if (_busy) throw new Error("Please wait — another operation is in progress");
@@ -5053,8 +6173,11 @@ async function _refuseChangedEmailKey(eoa: string, known: IdentityRecord, identi
 }
 
 async function _refuseUpgradedEmailLogin(eoa: string, kernel: string, passkey: string | null): Promise<Error> {
-  clearCachedKernelAddress("web3auth", eoa);
-  clearVerifiedBinding("web3auth", eoa);
+  // The Kernel's own caches; a Safe sign-in keeps none (and touches no Kernel slot).
+  if (ACCOUNT_STACK === "kernel") {
+    clearCachedKernelAddress("web3auth", eoa);
+    clearVerifiedBinding("web3auth", eoa);
+  }
   // Drop the Web3Auth session, or the next tap re-adopts it without asking.
   try {
     const { logoutWeb3Auth } = await import("./web3auth-account.js");
@@ -5095,6 +6218,8 @@ function _verifyEmailKeyInBackground(kernel: string, eoa: string): void {
 /** A freshly signed session was refused too (api/client.ts): for an email account
  *  that may mean it was upgraded to a passkey on another device (#746). */
 function onSessionRejected(): void {
+  // Under Safe either kind's key may be off its account: the check runs at once (C4).
+  if (ACCOUNT_STACK === "safe") return _safeCheckSoon({ force: true });
   if (_kind === "web3auth" && _parent && _web3authSeedAddress) _verifyEmailKeyInBackground(_parent, _web3authSeedAddress);
 }
 
@@ -5204,6 +6329,8 @@ async function _upgradeFlow() {
  */
 let _upgradeInFlight: Promise<void> | null = null;
 function upgradeToPasskey(opts: { onProgress?: (msg: string) => void } = {}): Promise<void> {
+  // Under Safe the upgrade must mint an "added" passkey (Fable C1): 5b4.
+  if (!OWNER_CHANGES) return Promise.reject(new ShownError(NOT_YET_MESSAGE));
   if (!_upgradeInFlight) {
     _upgradeInFlight = _upgradeFlow()
       .then(({ flow, host, io }) => flow.runUpgrade(host, io, opts.onProgress))
@@ -5216,6 +6343,7 @@ function upgradeToPasskey(opts: { onProgress?: (msg: string) => void } = {}): Pr
 
 /** Undo the upgrade this device prepared, while its switch has not landed (#746). */
 async function cancelPasskeyUpgrade(): Promise<void> {
+  _refuseUntilOwnerChanges();
   const { flow, host, io } = await _upgradeFlow();
   await flow.runCancel(host, io);
 }
@@ -5350,6 +6478,15 @@ async function logout(opts: { force?: boolean } = {}): Promise<void> {
   } catch (e) {
     console.warn('[auth] sign-out step "holding-device" failed (continuing):', e);
   }
+  // Under Safe: the person's own payment services go too (4c). The binding, the locked seed and the
+  // Safe marks stay, as the Kernel's binding and locked copy do.
+  if (ACCOUNT_STACK === "safe") {
+    try {
+      await (await import("./safe-selfpay-hooks.js")).onSafeSignOut();
+    } catch (e) {
+      console.warn('[auth] sign-out step "safe-services" failed (continuing):', e);
+    }
+  }
 }
 
 async function clearAllAuth(): Promise<void> {
@@ -5466,8 +6603,12 @@ async function clearAllAuth(): Promise<void> {
   _keysVerdict = "pending";
   _anchorMemo = null;
   _keyRingNotice = null;
+  _linkNotice = null;
+  _linkUnfinished = false;
   _pendingRemoval = null;
   _removalDone = null;
+  _removalFinishing = null;
+  _removalProgress = null;
   _scheduleUnlockExpiry(null);
   _seedUnavailable = null;
   _deviceRole = false;
@@ -5538,6 +6679,20 @@ export const auth = {
   /** False only for an ADDED passkey (#746): a device of the account, which cannot
    *  do what only its owner can (names, backups, adding or removing passkeys). */
   get isAccountOwner() { return !(_kind === "passkey" && _deviceRole); },
+  /** This sign-in holds a box key, so a key ring can seal the account's keys to it (a passkey's PRF). */
+  get holdsBoxSeed() { return _holdsBoxSeed(); },
+  /**
+   * This sign-in may add and remove passkeys from here: one with a box key, or under Safe any owner sign-in - an
+   * email one too (5b4b-3 PR 2), which adds with a generation-0 ring and removes by the list change alone.
+   */
+  get managesPasskeys() { return _holdsBoxSeed() || (ACCOUNT_STACK === "safe" && _safeWho() !== null); },
+  /**
+   * Is every way into this account a door that holds its keys (5b4b-3)? "yes" / "no" / "checking". Hosting and
+   * saved receipts follow it; "checking" is never shown as a refusal, and an action waits for `confirmDoors`.
+   */
+  get doors() { return _doorsState(); },
+  /** The same answer, read for this sign-in (again after 30 s, or `fresh`): false when unread. */
+  confirmDoors: (opts?: { fresh?: boolean }) => _confirmDoors(opts),
   onDeviceRemoved,
   onSessionRevoked,
   onSessionRejected,
@@ -5548,6 +6703,14 @@ export const auth = {
   addPasskeyOnThisDevice,
   linkThisDevice,
   approveDeviceLink,
+  /** Safe: this passkey was linked but its envelope is not written yet - it signs in on this device only. */
+  get linkUnfinished() { return _linkUnfinished; },
+  finishLinkedPasskey,
+  /** Safe: a link step that needs the signed-in person to know (a cleanup not finished, a refused envelope). */
+  get linkNotice() { return _linkNotice; },
+  dismissLinkNotice: () => {
+    _linkNotice = null;
+  },
   removePasskey,
   removePasskeys,
   // A removal under way (#186): its step for the progress sheet, and finishing one this
@@ -5555,11 +6718,19 @@ export const auth = {
   get removalProgress() {
     return _removalProgress;
   },
+  /** Bumped when this account's content-feed signer becomes known or changes on this device. */
+  get feedSignerRevision() {
+    return _feedSignerRevision;
+  },
   get pendingRemoval() {
     return _pendingRemoval;
   },
   get removalDone() {
     return _removalDone;
+  },
+  /** A removal's background finish while it runs (#186): counts of websites and pages moved, steps that failed. */
+  get removalFinishing() {
+    return _removalFinishing;
   },
   dismissRemovalDone: () => {
     _removalDone = null;
@@ -5640,6 +6811,10 @@ export const auth = {
   getAccountSecrets: (opts: { toSeal?: boolean; silent?: boolean } = {}) => _accountSecretsIfPresent(opts),
   // Fresh anchor read, no prompt: is the ring this device seals under still the account's?
   keyRingStillCurrent: () => _keyRingStillCurrent(),
+  // The account's current order PUBLIC key for a signed-in checkout to seal to, asking
+  // nothing (spec-receipt-note 5.1); null = that sale goes on without a receipt.
+  orderSealKey: () => _orderSealKeyIfPresent(),
+  collectReceiptsAfterPurchase,
   // Why the account's keys need attention here, if they do (#186): "keyless" = this
   // passkey was left out of the account's latest keys; "changed" = another passkey moved
   // them on (a removal). Null = nothing to say.
@@ -5657,6 +6832,8 @@ export const auth = {
   // The SIGNER, for a write made on the user's behalf at a moment they did not
   // ask to sign anything. Never prompts; null until this device holds the seed.
   getContentFeedSignerIfPresent: () => _getContentFeedSignerIfPresent(),
+  // The same, with the manifest key of the same secret: for manifest bookkeeping. Never prompts.
+  getManifestSignerIfPresent: () => _manifestSigner(),
   // Configured recovery backups from the encrypted-to-self manifest — prompt-free
   // read for the "Protect your account" panel (Increment 3a).
   getBackupInventory: () => getBackupInventory(),

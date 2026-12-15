@@ -33,6 +33,7 @@ import {
   type SyncProgress,
   type SyncResult,
 } from "../src/lib/creator/audience/audience-sync.js";
+import { ascending } from "./order.ts";
 
 const T0 = Date.parse("2026-10-14T12:00:00.000Z");
 const FIELDS: OrderField[] = [
@@ -560,8 +561,8 @@ test("the seal key is taken at write time, after the re-read and the second chec
   const w = world();
   await sync(w);
   const seal = w.log.indexOf("sealKeys");
-  assert.ok(seal > w.log.indexOf("readList"));
-  assert.ok(seal > w.log.findLastIndex((l) => l.startsWith("check:")));
+  ascending("after the re-read", w.log.indexOf("readList"), seal);
+  ascending("after the second check", w.log.findLastIndex((l) => l.startsWith("check:")), seal);
   assert.ok(seal < w.log.findIndex((l) => l.startsWith("writeList")));
 });
 

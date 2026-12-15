@@ -308,13 +308,14 @@ export async function sweepLegacySeed(seedAddress: string): Promise<void> {
 
 /**
  * The content-feed signer key, kept under the device key with no expiry (#746), so
- * everyday posts never ask for the passkey. An HKDF child of the seed: it opens
- * neither the seed, the attendee-data key nor the issuing key.
+ * everyday posts never ask for the passkey. With it, the manifest key of the same
+ * secret, so the manifest opens without asking either. Both HKDF children of the
+ * account secret: they open neither the seed, the attendee-data key nor the issuing key.
  */
 export async function storeFeedSignerCache(
   seedAddress: string,
   parent: string,
-  signer: { privKey: string; address: string },
+  signer: { privKey: string; address: string; manifestKey: string },
   stillCurrent: () => boolean = () => true,
   /** The key ring this signer is the current generation of (#186); null = no ring. */
   ringRef: string | null = null,
@@ -322,6 +323,7 @@ export async function storeFeedSignerCache(
   const blob = await encrypt(await ensureDeviceKey(), AAD.FEED_SIGNER_CACHE(seedAddress, parent), {
     privKey: signer.privKey,
     address: signer.address.toLowerCase(),
+    manifestKey: signer.manifestKey,
     ringRef,
   });
   if (!stillCurrent()) return;
@@ -333,20 +335,25 @@ export async function storeFeedSignerCache(
 export async function readFeedSignerCache(
   seedAddress: string,
   parent: string,
-): Promise<{ privKey: string; address: string; ringRef: string | null } | null> {
+): Promise<{ privKey: string; address: string; manifestKey: string; ringRef: string | null } | null> {
   const blob = await getKV<EncryptedBlob>(feedSignerCacheKey(seedAddress));
   if (!blob) return null;
   try {
-    const { privKey, address, ringRef } = await decrypt<{ privKey?: unknown; address?: unknown; ringRef?: unknown }>(
-      await ensureDeviceKey(),
-      AAD.FEED_SIGNER_CACHE(seedAddress, parent),
-      blob,
-    );
+    const { privKey, address, manifestKey, ringRef } = await decrypt<{
+      privKey?: unknown;
+      address?: unknown;
+      manifestKey?: unknown;
+      ringRef?: unknown;
+    }>(await ensureDeviceKey(), AAD.FEED_SIGNER_CACHE(seedAddress, parent), blob);
     if (typeof privKey !== "string" || !/^0x[0-9a-f]{64}$/i.test(privKey)) return null;
     if (typeof address !== "string" || !/^0x[0-9a-f]{40}$/.test(address)) return null;
     // A copy from before key rings (#186) belongs to no ring: good only while there is none.
     if (ringRef !== undefined && ringRef !== null && (typeof ringRef !== "string" || !/^[0-9a-f]{64}$/.test(ringRef))) return null;
-    return { privKey, address, ringRef: typeof ringRef === "string" ? ringRef : null };
+    // A copy from before manifest v2 has no manifest key: no copy, so the next post unlocks once and
+    // writes a whole one. Never a signer without its key: the post would sign, and its manifest log
+    // would be skipped without a word.
+    if (typeof manifestKey !== "string" || !/^0x[0-9a-f]{64}$/.test(manifestKey)) return null;
+    return { privKey, address, manifestKey, ringRef: typeof ringRef === "string" ? ringRef : null };
   } catch {
     return null;
   }
@@ -359,16 +366,47 @@ export async function clearDeviceUnlock(seedAddress: string): Promise<void> {
   await delKV(feedSignerCacheKey(seedAddress));
 }
 
-/** PUBLIC values from a seed, kept so own-profile reads work while it is locked.
- *  Read back only for the account that wrote them. */
+/**
+ * The account's CURRENT order key, public half, as the last confirmed unlock here saw
+ * it: what a signed-in checkout seals the order's secret to while the seed is locked
+ * (spec-receipt-note 5.1). Good only while a fresh read of the key ring's anchor still
+ * equals `ringRef` - the reader's rule (`holding/order-seal-key.ts`), never this file's.
+ */
+export interface PublicOrderKeyRecord {
+  /** X-Wing public key, hex, no 0x. */
+  orderPub: string;
+  /** Its content address, as the account's key ring states it. */
+  orderKeyRef: string;
+  /** The ring it was confirmed under; null = the account had none then. */
+  ringRef: string | null;
+}
+
+const ORDER_PUB_RE = /^[0-9a-f]{2432}$/;
+const REF64_RE = /^[0-9a-f]{64}$/;
+
+/** PUBLIC values from a seed, kept so own-profile reads work while it is locked, and a
+ *  checkout can seal to the account. Read back only for the account that wrote them. */
 export async function writePublicKeys(
   seedAddress: string,
-  record: { parent: string; feedSignerAddress: string },
+  record: { parent: string; feedSignerAddress: string; order?: PublicOrderKeyRecord },
 ): Promise<void> {
   await putKV(publicKeysKey(seedAddress), {
     parent: record.parent.toLowerCase(),
     feedSignerAddress: record.feedSignerAddress.toLowerCase(),
+    ...(record.order ? { order: record.order } : {}),
   });
+}
+
+/** The order key record for exactly this account, well formed, or null. */
+export async function readPublicOrderKey(seedAddress: string, parent: string): Promise<PublicOrderKeyRecord | null> {
+  const record = await getKV<{ parent?: unknown; order?: Partial<PublicOrderKeyRecord> }>(publicKeysKey(seedAddress));
+  if (!record || record.parent !== parent.toLowerCase()) return null;
+  const o = record.order;
+  if (!o || typeof o !== "object") return null;
+  if (typeof o.orderPub !== "string" || !ORDER_PUB_RE.test(o.orderPub)) return null;
+  if (typeof o.orderKeyRef !== "string" || !REF64_RE.test(o.orderKeyRef)) return null;
+  if (o.ringRef !== null && (typeof o.ringRef !== "string" || !REF64_RE.test(o.ringRef))) return null;
+  return { orderPub: o.orderPub, orderKeyRef: o.orderKeyRef, ringRef: o.ringRef };
 }
 
 export async function clearPublicKeys(seedAddress: string): Promise<void> {

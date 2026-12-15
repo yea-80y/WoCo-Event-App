@@ -18,10 +18,15 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createPublicClient, http, parseAbi, type Address, type PublicClient } from "viem";
-import { arbitrum, arbitrumSepolia } from "viem/chains";
-import { KERNEL_CHAIN_ID } from "@woco/shared";
-import { KEY_RING_ANCHOR_ABI, KEY_RING_ANCHOR_ADDRESS, anchorToRingRef } from "@woco/shared/keyring/anchor";
+import { createPublicClient, http, parseAbi, type Address, type Chain, type PublicClient } from "viem";
+import { arbitrum, base as baseMainnet } from "viem/chains";
+import { assertAccountChainId, type AccountChainId } from "@woco/shared/account/stack";
+import {
+  KEY_RING_ANCHOR_ABI,
+  KEY_RING_ANCHOR_ADDRESS,
+  KEY_RING_ANCHOR_CHAIN_ID,
+  anchorToRingRef,
+} from "@woco/shared/keyring/anchor";
 import { MAX_KEY_RING_BYTES, parseKeyRing, type KeyRing } from "@woco/shared/keyring/ring";
 import { BytesTreeMismatchError, readBytesTree } from "@woco/shared/swarm/bytes-tree";
 import { writeJsonAtomic } from "../marketing/persist.js";
@@ -80,12 +85,22 @@ function loadHighWaterFile(): HighWater | "unreadable" {
   }
 }
 
+/**
+ * The anchor's chain, from a table: an id with no entry THROWS (Fable 12-03). The ternary this
+ * replaced picked Arbitrum Sepolia for any id but 42161, so the flip to Base would have read
+ * every ring from a testnet.
+ */
+const ANCHOR_CHAINS: Record<AccountChainId, Chain> = { 42161: arbitrum, 8453: baseMainnet };
+export function anchorViemChain(chainId: number): Chain {
+  return ANCHOR_CHAINS[assertAccountChainId(chainId)];
+}
+
 let _client: PublicClient | null = null;
 function client(): PublicClient {
   if (!_client) {
     _client = createPublicClient({
-      chain: KERNEL_CHAIN_ID === 42161 ? arbitrum : arbitrumSepolia,
-      transport: http(getChainRpcUrl(KERNEL_CHAIN_ID)),
+      chain: anchorViemChain(KEY_RING_ANCHOR_CHAIN_ID),
+      transport: http(getChainRpcUrl(KEY_RING_ANCHOR_CHAIN_ID)),
     }) as PublicClient;
   }
   return _client;
@@ -318,7 +333,7 @@ export function keyRingHealth(): {
   behindAccounts?: number;
 } {
   highWaterMarks();
-  const base = { anchor: KEY_RING_ANCHOR_ADDRESS, chainId: KERNEL_CHAIN_ID };
+  const base = { anchor: KEY_RING_ANCHOR_ADDRESS, chainId: KEY_RING_ANCHOR_CHAIN_ID };
   if (highWaterUnreadable) {
     return { ...base, ok: false, checkedAt: anchorCheck.checkedAt, reason: "keyring-high-water.json is unreadable - restore it" };
   }

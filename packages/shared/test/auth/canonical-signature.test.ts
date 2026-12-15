@@ -65,3 +65,14 @@ test("eip712-digest refuses malformed hex instead of hashing it as zero bytes", 
     /invalid hex/,
   );
 });
+
+// The keccak256 encoding itself is pinned by the SafeOp vectors from Base (test/safe) and viem parity (apps/web).
+test("eip712-digest takes a bytes field only as 0x-prefixed hex", () => {
+  const domain = { name: "x", version: "1" };
+  const asBytes = eip712DigestHex(domain, "M", [{ name: "b", type: "bytes" }], { b: "0xabcd" });
+  assert.notEqual(asBytes, eip712DigestHex(domain, "M", [{ name: "b", type: "bytes" }], { b: "0xabce" }));
+  assert.match(eip712DigestHex(domain, "M", [{ name: "b", type: "bytes" }], { b: "0x" }), /^0x[0-9a-f]{64}$/);
+  assert.throws(() => eip712DigestHex(domain, "M", [{ name: "b", type: "bytes" }], { b: "abcd" }), /0x-prefixed bytes/);
+  assert.throws(() => eip712DigestHex(domain, "M", [{ name: "b", type: "bytes" }], { b: "0xabc" }), /invalid hex/);
+  assert.throws(() => eip712DigestHex(domain, "M", [{ name: "b", type: "bytes" }], { b: 7 }), /0x-prefixed bytes/);
+});

@@ -6,10 +6,12 @@
     secsLeft: number | null;
     expired: boolean;
     error: string | null;
+    /** The hold was refused because sales are paused for a moment: offer to try again. */
+    paused?: boolean;
     onretry: () => void;
   }
 
-  let { reservation, secsLeft, expired, error, onretry }: Props = $props();
+  let { reservation, secsLeft, expired, error, paused = false, onretry }: Props = $props();
 </script>
 
 <!--
@@ -30,7 +32,7 @@
 {:else if error}
   <div class="avail-banner avail-banner--shortfall" role="alert">
     <span class="avail-banner-dot"></span>
-    <span class="avail-banner-text">{error}</span>
+    <span class="avail-banner-text">{error}{#if paused} <button class="retry-link" onclick={onretry}>Try again</button>{/if}</span>
   </div>
 {/if}
 

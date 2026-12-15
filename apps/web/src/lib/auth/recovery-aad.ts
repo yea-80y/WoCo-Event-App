@@ -25,7 +25,12 @@
 
 import { RECOVERY_ENVELOPE_VERSION } from "@woco/shared";
 
-export type RecoveryAadRole = "guardian" | "portability";
+/**
+ * "safe-portability" (Base + Safe move, 5b3): the Safe accounts' envelope (`safe-portability.ts`). It
+ * is bound to the SAME pseudonym and wrapped to the SAME recipient key as "portability", so only the
+ * role keeps a Kernel bundle from opening as a Safe one.
+ */
+export type RecoveryAadRole = "guardian" | "portability" | "safe-portability";
 
 /**
  * `envelope.v` names a format this client does not know — almost always an

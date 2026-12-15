@@ -103,14 +103,9 @@ if (require.main === module) {
 
     try {
       const auth = UPLOAD_SECRET ? { 'x-upload-secret': UPLOAD_SECRET } : {};
-      const chunks = [];
-      await new Promise((resolve, reject) => {
-        tar.create({ cwd: UPLOAD_DIR, portable: true, gzip: false }, ['index.html', '404.html'])
-          .on('data', (c) => chunks.push(c))
-          .on('end', resolve)
-          .on('error', reject);
-      });
-      const resp = await axios.post(`${BEE_URL}/bzz`, Buffer.concat(chunks), {
+      const stream = tar.create({ cwd: UPLOAD_DIR, portable: true, gzip: false }, ['index.html', '404.html']);
+      const body = Buffer.from(await new Response(stream).arrayBuffer());
+      const resp = await axios.post(`${BEE_URL}/bzz`, body, {
         headers: {
           'Content-Type': 'application/x-tar',
           'Swarm-Postage-Batch-Id': POSTAGE_BATCH_ID,

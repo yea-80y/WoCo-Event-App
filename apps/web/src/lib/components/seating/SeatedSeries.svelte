@@ -80,16 +80,21 @@
     const io = new IntersectionObserver(async (entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       io.disconnect();
-      const r = await seatMapFor(eventId, series, apiUrl);
-      if (!r.ok || !thumb) return;
-      const [{ drawThumb, drawOverviewThumb }, { paletteFromCss }] = await Promise.all([
-        import("@woco/seatmap/draw"), import("@woco/seatmap/palette"),
-      ]);
-      const palette = paletteFromCss(card ?? document.documentElement);
-      // Seat by seat for a small room; outlines for a big one (cheap at any size).
-      if (r.map.plan.seats <= 2_500) drawThumb(thumb, r.map.plan.plan, palette);
-      else drawOverviewThumb(thumb, r.map.plan.plan, palette);
-      thumbReady = true;
+      // Never rejects: an unloaded map leaves the thumbnail blank, and the picker says why.
+      try {
+        const r = await seatMapFor(eventId, series, apiUrl);
+        if (!r.ok || !thumb) return;
+        const [{ drawThumb, drawOverviewThumb }, { paletteFromCss }] = await Promise.all([
+          import("@woco/seatmap/draw"), import("@woco/seatmap/palette"),
+        ]);
+        const palette = paletteFromCss(card ?? document.documentElement);
+        // Seat by seat for a small room; outlines for a big one (cheap at any size).
+        if (r.map.plan.seats <= 2_500) drawThumb(thumb, r.map.plan.plan, palette);
+        else drawOverviewThumb(thumb, r.map.plan.plan, palette);
+        thumbReady = true;
+      } catch (e) {
+        console.warn("[seats] thumbnail not drawn:", e);
+      }
     }, { rootMargin: "200px" });
     io.observe(card);
     return () => io.disconnect();

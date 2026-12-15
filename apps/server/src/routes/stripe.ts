@@ -86,7 +86,7 @@ import { getReservation, releaseForExpiredSession, reservationsPersisting, type 
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
-import { recordHoldingRequest } from "../lib/holding/store.js";
+import { dropExpiredHoldingRequest, recordHoldingRequest } from "../lib/holding/store.js";
 import { validateReturnUrl, getFrontendUrl } from "../lib/stripe/return-url.js";
 import { checkoutRedirectUrls } from "../lib/stripe/checkout-urls.js";
 import { checkoutStatusView, isCheckoutSessionId } from "../lib/stripe/checkout-status.js";
@@ -111,9 +111,12 @@ import {
   listByOrganiser as listPayoutsByOrganiser,
 } from "../lib/stripe/payout-ledger.js";
 import { buildPayoutsResponse } from "../lib/stripe/payout-view.js";
+import { belowMinimumFor } from "../lib/stripe/payout-release.js";
 import { RateWindow } from "../lib/marketing/rate-window.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
+import { isAccountSession } from "../lib/auth/account-kind.js";
 
 const stripe = new Hono<AppEnv>();
 
@@ -173,7 +176,8 @@ const ORGANISER_PASSKEY_ONLY =
  * must not finish it either). Unset kind is refused, never assumed.
  */
 const requireSmartAccountOrganiser: MiddlewareHandler<AppEnv> = async (c, next) => {
-  if (c.get("parentKind") !== "kernel") {
+  // Exactly the stack's account kind (Phase 5): "kernel" today, "safe" after the reset.
+  if (!isAccountSession(ACCOUNT_STACK, c.get("parentKind"))) {
     return c.json({ ok: false, error: ORGANISER_PASSKEY_ONLY, code: "PASSKEY_ACCOUNT_REQUIRED" }, 403);
   }
   await next();
@@ -385,7 +389,7 @@ stripe.delete("/account", requireAuth, async (c) => {
 stripe.get("/payouts", requireAuth, async (c) => {
   const organiserAddress = c.get("parentAddress").toLowerCase();
   try {
-    const data: PayoutsResponse = buildPayoutsResponse(listPayoutsByOrganiser(organiserAddress));
+    const data: PayoutsResponse = buildPayoutsResponse(listPayoutsByOrganiser(organiserAddress), belowMinimumFor);
     return c.json({ ok: true, data });
   } catch (err) {
     // A thrown route hands Hono's plain-text 500 to a client that is parsing
@@ -554,18 +558,18 @@ stripe.post("/prepare-order", async (c) => {
 /**
  * POST /api/stripe/create-checkout
  *
- * Body: { eventId, seriesId, claimerEmail? }
+ * Body: { eventId, seriesId, claimerEmail }
  *
  * Creates a Checkout Session as a direct charge on the organiser's
- * connected account. Two auth flows:
+ * connected account. Every order requires claimerEmail, signed in or not: the
+ * ticket's QR reaches the buyer only by email (owner, 2026-12-02). Two auth flows:
  *
  *   1. A buyer whose device already holds a session key — sends session
  *      delegation headers. Server verifies, sets metadata.claimerAddress from
  *      the VERIFIED parentAddress (body claimerAddress is ignored). The client
  *      never mints a session to pay by card, so a signed-in buyer without one
  *      arrives here as case 2.
- *   2. Anonymous email-only user — no auth headers. Requires claimerEmail
- *      in the body. metadata.claimerAddress is empty.
+ *   2. Anonymous user — no auth headers. metadata.claimerAddress is empty.
  *
  * Never trust claimerAddress from the body. A front-runner could submit an
  * arbitrary address and bind a charge to a wallet they don't control.
@@ -699,8 +703,11 @@ stripe.post("/create-checkout", async (c) => {
 
   const emailRefusal = claimerEmailRefusal(claimerEmail);
   if (emailRefusal) return c.json({ ok: false, error: emailRefusal }, 400);
-  if (!claimerEmail && !verifiedAddress) {
-    return c.json({ ok: false, error: "claimerEmail or authenticated wallet session required" }, 400);
+  // A card order always carries the buyer's email, signed in or not (owner, 2026-12-02):
+  // a ticket's QR exists only in its email and the organiser's held copy (#983), which is
+  // kept only with an address. A ticket bound to the account carries no QR.
+  if (!claimerEmail) {
+    return c.json({ ok: false, error: "Please enter an email address - your tickets are sent there." }, 400);
   }
 
   // Every order write goes to the attendee batch, the fulfilment fallback seal
@@ -1646,6 +1653,10 @@ stripe.post("/webhook", async (c) => {
       const session = event.data.object as import("stripe").Stripe.Checkout.Session;
       if (releaseForExpiredSession(session.id)) {
         console.log(`[stripe-webhook] ${session.id} expired - its seat hold is released`);
+      }
+      // A signed-in buyer's receipt request for it: never payable now (spec-receipt-note 5.3).
+      if (FEATURES.holdingReceiptsAllowed && dropExpiredHoldingRequest(session.id)) {
+        console.log(`[stripe-webhook] ${session.id} expired - its receipt request is dropped`);
       }
       break;
     }

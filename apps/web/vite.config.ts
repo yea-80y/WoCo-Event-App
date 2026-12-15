@@ -5,6 +5,7 @@ import { cspInject } from './vite-plugins/csp'
 import { noEnvObject } from './vite-plugins/no-env-object'
 import { preloadApp } from './vite-plugins/preload-app'
 import { resolveWeb3AuthNetwork, WEB3AUTH_NETWORK_ENV_VAR } from './src/lib/auth/web3auth-network'
+import { CHAIN_RPC_ENV_VAR, chainRpcOverrideOrigins } from './src/lib/chain/rpc-override'
 
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -27,6 +28,10 @@ export default defineConfig(({ command, mode }) => {
     resolveWeb3AuthNetwork(env[WEB3AUTH_NETWORK_ENV_VAR])
   }
 
+  // The build's own chain RPCs: a malformed value stops the build, and each origin joins
+  // the CSP's connect-src (a set override the page then blocked would fail silently).
+  const chainRpcOrigins = chainRpcOverrideOrigins(env[CHAIN_RPC_ENV_VAR])
+
   // Dev: proxy to local server. Production API is set via VITE_API_URL at build time.
   const apiTarget = env.VITE_DEV_API_URL || 'http://localhost:3001'
 
@@ -39,7 +44,7 @@ export default defineConfig(({ command, mode }) => {
       // `process` is still injected; the module import resolves via the alias.
       nodePolyfills({ globals: { Buffer: true, process: true }, exclude: ['process'] }),
       svelte(),
-      cspInject(),
+      cspInject({ connect: chainRpcOrigins }),
       noEnvObject(),
       preloadApp(),
     ],

@@ -14,6 +14,7 @@ import {
 } from "@woco/shared";
 import { getKV, putKV, delKV } from "./storage/indexeddb.js";
 import { PASSKEY_WINDOW, PasskeyWindowErrorReply, passkeyWindow, windowRefusal } from "./passkey-window.js";
+import { ShownError } from "../shown-error.js";
 
 /**
  * The app's passkey accounts. Every ceremony runs in the passkey sign-in window
@@ -144,7 +145,8 @@ export class PasskeyCreatedWithoutSecretError extends Error {
   readonly cause?: unknown;
   constructor(cause?: unknown) {
     super(
-      "Your passkey was created, but the follow-up confirmation that gives WoCo its secret didn't complete. Tap Sign in with Passkey and choose it to finish.",
+      // Names no button: the sign-in button reads "I already have an account" on a first visit and "Sign in with Passkey" after.
+      "Your passkey was created, but the follow-up confirmation that gives WoCo its secret didn't complete. Sign in with that passkey to finish.",
     );
     this.name = "PasskeyCreatedWithoutSecretError";
     this.cause = cause;
@@ -273,7 +275,7 @@ export class PasskeyBrowserRefusedError extends Error {
   }
 }
 
-export class PasskeyCeremonyCancelledError extends Error {
+export class PasskeyCeremonyCancelledError extends ShownError {
   readonly cause?: unknown;
   /** No sheet was shown: the browser refused to start the ceremony (`isQuickRefusal`). */
   readonly noSheet: boolean;

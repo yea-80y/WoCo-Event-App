@@ -114,6 +114,13 @@ export const FEATURES = {
   // there. Gates checkout's acceptance of the buyer's values AND fulfilment's signing
   // and the email link, in lockstep.
   holdingReceiptsAllowed: false,
+  // Coaster credits and lap diaries (the /coaster page, the profile's Credits list,
+  // verify.html and <woco-lap-count>). OFF (owner decision 2026-12-03) until the rail
+  // is rebuilt for the coaster credits campaign: its lap diaries are sealed with plain
+  // X25519 (lib/credits/legacy-seal.ts), and the rebuild replaces that. Gates the UI
+  // AND, in lockstep, the relay's acceptance of credit and lap-diary writes and the
+  // public credit counts, so an old client cannot keep writing to the rail.
+  coasterCreditsAllowed: false,
 } as const;
 
 /**

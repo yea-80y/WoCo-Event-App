@@ -420,10 +420,10 @@ test("NIT-8: the list's threshold is read - one key under a higher threshold is 
 test("route: removing the first passkey (no device record) on a co-owned account is accepted and floored", async () => {
   const { Hono } = await import("hono");
   const { requireAuth } = await import("../src/middleware/auth.js");
-  const { deviceGrants } = await import("../src/routes/device-grants.js");
+  const { deviceGrantRoutes } = await import("../src/routes/device-grants.js");
   const { createHash } = await import("node:crypto");
   const app = new Hono();
-  app.route("/api/auth/device-grants", deviceGrants);
+  app.route("/api/auth/device-grants", deviceGrantRoutes("kernel"));
   ownerRead = () => ({ owner: A.address.toLowerCase(), root: "ecdsa", block: 10 });
   assert.equal(await kind(A), "owner");
   ownerRead = () => ({ owner: null, root: "weighted", block: 60 });

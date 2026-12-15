@@ -31,11 +31,9 @@
     alternative?: Snippet;
     /** What this device says about who is signing in (sign-in-hint.ts). */
     sheet?: SheetState;
-    /** An invite ("Create your account"): Create takes the fill when nothing is known. */
-    newAccountFirst?: boolean;
   }
 
-  let { oncomplete, onstart, onsettle, onlink, organiser = false, alternative, sheet = "new", newAccountFirst = false }: Props = $props();
+  let { oncomplete, onstart, onsettle, onlink, organiser = false, alternative, sheet = "new" }: Props = $props();
   /** Where focus goes when a sign-in found nothing: the create choice this sheet shows. */
   let createChoice = $state<HTMLButtonElement | undefined>();
   let createLink = $state<HTMLButtonElement | undefined>();
@@ -101,7 +99,11 @@
       } else if (res.noAssertion && mode === "signin") {
         offerCreate = true;
         showHelp = true;
-        error = "No passkey was used. If you cancelled, try again - if you're new to WoCo, create an account below.";
+        // No "above" or "below": Create sits above this line on a first visit and below it otherwise.
+        // Outside an organiser sheet an email or social account holder may have tapped sign-in too.
+        error = organiser
+          ? "No passkey was used. If you cancelled, try again - if you're new to WoCo, create an account instead."
+          : "No passkey was used. If you cancelled, try again. Signed up with email or social? Use that instead. New to WoCo? Create an account.";
         // Emphasis alone is invisible to a screen reader: take focus to the way forward.
         void tick().then(() => (sheet === "new" ? createChoice : createLink)?.focus());
       } else if (mode === "create" && res.error?.name === "PasskeyCeremonyCancelledError" && (apple = appleDevice())) {
@@ -146,26 +148,29 @@
 {:else if supported}
   <div class="passkey-login">
     {#if sheet === "new"}
-      <!-- Nothing known about this device (sign-in-hint.ts), so the two passkey choices
-           sit side by side, each saying who it is for: iOS answers a newcomer's "Sign in"
-           with its own "no passkeys" sheet, and no page can tell beforehand. Sign in takes
-           the fill: its wrong tap costs a newcomer one sheet, while Create's costs a
-           returning user a second account (Fable 10-22) - except on an invite, whose
-           heading already says "Create your account". -->
-      <button class="passkey-btn choice" class:outlined={newAccountFirst} onclick={() => run("signin")} disabled={auth.busy}>
-        {@render passkeyIcon()}
-        <span class="choice-text">
-          <span class="choice-label">{auth.busy ? "Authenticating..." : "Sign in with Passkey"}</span>
-          <span class="choice-sub">I already have a WoCo passkey</span>
-        </span>
-      </button>
-      <button bind:this={createChoice} class="passkey-btn choice" class:outlined={!newAccountFirst} onclick={() => run("create")} disabled={auth.busy}>
+      <!-- Nothing known about this device (sign-in-hint.ts), so both passkey choices
+           show, each saying who it is for: iOS answers a newcomer's "Sign in" with its
+           own "no passkeys" sheet, and no page can tell beforehand. Create leads, filled,
+           as on most apps' first screen (owner 2026-12-01, reversing Fable 10-22's Sign in
+           first). The risk that order carries is a returning user on a NEW phone taking
+           Create and getting a second, empty account; "on any device" is there to tell
+           them this button is still theirs. -->
+      <!-- Focus lands here after a sign-in found nothing, above the alert: the reason travels with it. -->
+      <button bind:this={createChoice} class="passkey-btn choice" aria-describedby={error && !otherDevice ? "passkey-error" : undefined} onclick={() => run("create")} disabled={auth.busy}>
         <svg class="passkey-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
         </svg>
         <span class="choice-text">
           <span class="choice-label">Create an account</span>
           <span class="choice-sub">New to WoCo</span>
+        </span>
+      </button>
+      <button class="passkey-btn choice outlined" onclick={() => run("signin")} disabled={auth.busy}>
+        {@render passkeyIcon()}
+        <span class="choice-text">
+          <span class="choice-label">{auth.busy ? "Authenticating..." : "I already have an account"}</span>
+          <!-- "Passkey" keeps an email or social account holder off this button: they have an account too. -->
+          <span class="choice-sub">Passkey sign in - on any device</span>
         </span>
       </button>
     {:else}
@@ -188,7 +193,7 @@
     <!-- Right under the button it is about, and still right above the email
          button that the refusal advice points to ("... below"). -->
     {#if error && !otherDevice}
-      <p class="error" role="alert">{error}</p>
+      <p class="error" id="passkey-error" role="alert">{error}</p>
     {/if}
 
     <!-- The two real choices sit together, so the second is seen without scrolling. -->
@@ -198,10 +203,11 @@
     <PasskeyReadyNotice invite={organiser} />
 
     <div class="more">
-      <!-- Always present, always secondary. `hasStoredPasskeyCredential` only
-           knows about THIS device, so it cannot tell a brand-new user from a
-           returning one on a new device — promoting create on its say-so is how a
-           returning user ends up with a second account. Let the user say which. -->
+      <!-- On a device that has signed in before: always present, always secondary.
+           `hasStoredPasskeyCredential` only knows about THIS device, so it cannot tell
+           a brand-new user from a returning one on a new device - promoting create on
+           its say-so is how a returning user ends up with a second account. (A first
+           visit shows Create in the pair above instead.) -->
       {#if sheet !== "new"}
         <button
           bind:this={createLink}

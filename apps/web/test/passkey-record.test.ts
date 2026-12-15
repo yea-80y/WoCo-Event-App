@@ -16,7 +16,14 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { passkeyRecordCommit, type PasskeyRecord } from "@woco/shared/auth/passkey-record";
+import {
+  PASSKEY_RECORD_V1,
+  PASSKEY_RECORD_V2,
+  passkeyRecordCommit,
+  passkeyRecordFormat,
+  type PasskeyRecord,
+} from "@woco/shared/auth/passkey-record";
+import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import type { ContentFeedResult } from "../src/lib/swarm/content-feed.ts";
 
 const {
@@ -24,6 +31,9 @@ const {
   credentialIdBytes,
   ensurePasskeyRecord,
   guardPasskeyRecord,
+  makePasskeyRecord,
+  passkeyRecordAddress,
+  PASSKEY_RECORD_FORMAT,
   parsePendingPasskeyRecord,
   passkeyRecordVerdict,
   pendingRecordMatches,
@@ -234,6 +244,92 @@ test("every refusal reads as plain words: no PRF, biometric, hex address or em d
     new PasskeyFromAnotherDeviceError().message,
     "That passkey answered from another device - add this one from your phone instead.",
   );
+});
+
+// ── By stack (Base + Safe move, 5b3) ───────────────────────────────────────
+
+const v2record = (parent: string, kind: PasskeyRecord["kind"] = "main"): PasskeyRecord => ({
+  v: 2,
+  kind,
+  commit: passkeyRecordCommit(parent, ID, PASSKEY_RECORD_V2),
+});
+
+test("the build's format is its stack's: format 1 under the Kernel, byte for byte today's", () => {
+  assert.equal(PASSKEY_RECORD_FORMAT, passkeyRecordFormat(ACCOUNT_STACK));
+  assert.equal(passkeyRecordFormat("kernel"), PASSKEY_RECORD_V1);
+});
+
+test("format 2: compared against the v2 commit over the account; a format 1 record is never read as one", () => {
+  assert.equal(classifyPasskeyRecord(found(v2record(PARENT)), ID, PARENT, PASSKEY_RECORD_V2), "match");
+  assert.equal(classifyPasskeyRecord(found(v2record(PARENT)), ID, OTHER, PASSKEY_RECORD_V2), "mismatch", "a right key on the wrong account");
+  assert.equal(classifyPasskeyRecord(found(v2record(PARENT, "backup")), ID, PARENT, PASSKEY_RECORD_V2), "backup");
+  // A v1 record (a Kernel account's) under format 2: not a match, not a mismatch - a format it does not read.
+  assert.equal(classifyPasskeyRecord(found(record(PARENT)), ID, PARENT, PASSKEY_RECORD_V2), "unknown-format");
+  // And the other way round.
+  assert.equal(classifyPasskeyRecord(found(v2record(PARENT)), ID, PARENT, PASSKEY_RECORD_V1), "unknown-format");
+  // A v1 commit dressed as v2 does not match.
+  assert.equal(classifyPasskeyRecord(found({ ...record(PARENT), v: 2 }), ID, PARENT, PASSKEY_RECORD_V2), "mismatch");
+});
+
+test("format 2 guard: the read is asked for format 2; cross-platform needs a v2 match, a backup refuses", async () => {
+  const formats: unknown[] = [];
+  const reader = (r: ContentFeedResult<unknown>) => async (_id: Uint8Array, opts?: { thorough?: boolean; format?: unknown }) => {
+    formats.push(opts?.format);
+    return r;
+  };
+  await guardPasskeyRecord(CRED, PARENT, "cross-platform", { read: reader(found(v2record(PARENT))), format: PASSKEY_RECORD_V2 });
+  await guardPasskeyRecord(CRED, PARENT, "platform", { read: reader(found(v2record(PARENT))), format: PASSKEY_RECORD_V2 });
+  assert.deepEqual(formats, [PASSKEY_RECORD_V2, PASSKEY_RECORD_V2]);
+  await assert.rejects(
+    guardPasskeyRecord(CRED, PARENT, "cross-platform", { read: reader(found(record(PARENT))), format: PASSKEY_RECORD_V2 }),
+    PasskeyFromAnotherDeviceError,
+    "a v1 record does not confirm a Safe sign-in",
+  );
+  await assert.rejects(
+    guardPasskeyRecord(CRED, OTHER, "platform", { read: reader(found(v2record(PARENT))), format: PASSKEY_RECORD_V2 }),
+    PasskeyRecordMismatchError,
+  );
+  await assert.rejects(
+    guardPasskeyRecord(CRED, PARENT, "platform", { read: reader(found(v2record(PARENT, "backup"))), format: PASSKEY_RECORD_V2 }),
+    PasskeyIsBackupError,
+  );
+  // Default: the build's format.
+  formats.length = 0;
+  await guardPasskeyRecord(CRED, PARENT, "platform", { read: reader(found(record(PARENT))) });
+  assert.deepEqual(formats, [PASSKEY_RECORD_FORMAT]);
+});
+
+test("format 2 ensure: writes a v2 record of the kind asked, through the format it was given", async () => {
+  const writes: Array<[PasskeyRecord, unknown]> = [];
+  const deps = (r: ContentFeedResult<unknown>) => ({
+    read: async () => r,
+    write: async (_id: Uint8Array, rec: PasskeyRecord, format: unknown) => {
+      writes.push([rec, format]);
+    },
+  });
+  assert.equal(await ensurePasskeyRecord({ credentialId: CRED, parent: PARENT }, deps({ status: "absent" }), PASSKEY_RECORD_V2), "written");
+  assert.equal(
+    await ensurePasskeyRecord({ credentialId: CRED, parent: PARENT, kind: "added" }, deps({ status: "absent" }), PASSKEY_RECORD_V2),
+    "written",
+  );
+  assert.deepEqual(writes, [
+    [v2record(PARENT), PASSKEY_RECORD_V2],
+    [v2record(PARENT, "added"), PASSKEY_RECORD_V2],
+  ]);
+  assert.equal(await ensurePasskeyRecord({ credentialId: CRED, parent: PARENT }, deps(found(v2record(OTHER))), PASSKEY_RECORD_V2), "conflict");
+  // A v1 record at the v2 address cannot exist (other topic and owner); if a reader ever returned one, it is not "present".
+  assert.equal(await ensurePasskeyRecord({ credentialId: CRED, parent: PARENT }, deps(found(record(PARENT))), PASSKEY_RECORD_V2), "present");
+});
+
+test("makePasskeyRecord builds one record of the format; the address of each format is its own", () => {
+  assert.deepEqual(makePasskeyRecord("added", PARENT, ID, PASSKEY_RECORD_V2), v2record(PARENT, "added"));
+  assert.deepEqual(makePasskeyRecord("main", PARENT, ID, PASSKEY_RECORD_V1), record(PARENT));
+  assert.deepEqual(makePasskeyRecord("main", PARENT, ID), record(PARENT), "the build's format by default");
+  const a2 = passkeyRecordAddress(ID, PASSKEY_RECORD_V2);
+  const a1 = passkeyRecordAddress(ID, PASSKEY_RECORD_V1);
+  assert.equal(a2.topic, "woco/passkey-record/v2");
+  assert.equal(a1.topic, "woco/passkey-record/v1");
+  assert.notEqual(a2.owner, a1.owner);
 });
 
 test("ensure: writes version 0 once; leaves an existing record; retries when unreadable", async () => {

@@ -85,6 +85,8 @@ export interface Ledger2RelayDeps {
   waitReceipt(tx: RelayTx, timeoutMs: number): Promise<RelayReceipt | null>;
   /** Our relay moved a cutoff: drop whatever remembers the old one. */
   onExtended(contract: EventContractTarget, onChainEventId: string): void;
+  /** Our relay changed this event on chain (supply, cancellation, seats): drop the cached supply. */
+  onLanded(contract: EventContractTarget, onChainEventId: string): void;
   log(msg: string): void;
 }
 
@@ -653,6 +655,7 @@ export async function submitLedger2Relay(
       if (k >= 0) {
         used.add(k);
         landed[e.index] = true;
+        deps.onLanded(prepared.contract, e.onChainEventId);
         if (e.log === "SalesEndExtended") deps.onExtended(prepared.contract, e.onChainEventId);
       }
     }

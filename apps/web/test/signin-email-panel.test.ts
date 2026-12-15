@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readSdk } from "./sdk-source.ts";
+import { inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const modal = read("../src/lib/components/auth/LoginModal.svelte");
@@ -29,7 +30,7 @@ test("the entry button opens the screen and warms the SDK on the way; without on
   assert.ok(email.includes("<button class=\"w3a-btn w3a-btn--main\" onclick={choose}"));
   const choose = script.slice(script.indexOf("function choose()"), script.indexOf("function focusOnDesktop"));
   assert.ok(choose.includes("if (!onexpand) return void login();"));
-  assert.ok(choose.indexOf("auth.prewarmWeb3AuthSignIn();") < choose.indexOf("onexpand();"));
+  inOrder(choose, "auth.prewarmWeb3AuthSignIn();", "onexpand();");
   assert.ok(script.includes("if (panel) auth.prewarmWeb3AuthSignIn();"), "the panel builds the instance before any tap");
 });
 
@@ -41,7 +42,7 @@ test("Google, then one tile each for Apple, Facebook, X and Discord - each its o
     assert.ok(tiles.includes(`<span class="tile-label">${label}</span>`), `${label} is named, not just a logo`);
   }
   assert.ok(tiles.includes('aria-label="More ways to sign in" onclick={() => login()}'), "More is Web3Auth's own chooser");
-  assert.ok(panel.indexOf('<div class="tiles">') < panel.indexOf("<form"), "the other sign-ins sit above the email box, in sight");
+  inOrder(panel, '<div class="tiles">', "<form", "the other sign-ins sit above the email box, in sight");
   // Google refuses an app's built-in browser (#812): there the email box leads.
   const gated = panel.slice(panel.indexOf("{#if !inApp}"), panel.indexOf("<form"));
   assert.ok(gated.includes('connection: "google"') && gated.includes('connection: "apple"'));

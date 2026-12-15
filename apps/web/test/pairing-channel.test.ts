@@ -86,7 +86,7 @@ test("link secret: opens only with the one-pairing key, for its grantee and mail
   const secret = { parent: "0x" + "cd".repeat(20), seed: "11".repeat(32) };
   const recipient = newPairingRecipient();
   const box = await sealLinkSecret(recipient.publicKeyHex, secret, { id, grantee });
-  assert.deepEqual(await openLinkSecret(recipient, box, { id, grantee: grantee.toUpperCase().replace("0X", "0x") }), secret);
+  assert.deepEqual(await openLinkSecret(recipient, box, { id, grantee: grantee.toUpperCase().replace("0X", "0x") }), { ...secret, seed: "0x" + secret.seed });
   await assert.rejects(openLinkSecret(recipient, box, { id, grantee: "0x" + "ef".repeat(20) }));
   await assert.rejects(openLinkSecret(recipient, box, { id: "0".repeat(64), grantee }));
 
@@ -100,6 +100,17 @@ test("link secret: opens only with the one-pairing key, for its grantee and mail
   await assert.rejects(openLinkSecret(recipient, box, { id, grantee }));
 });
 
+test("link secret: the seed comes out in one form - 0x, lower case - however it was sent (Fable link sign-off C2)", async () => {
+  const id = pairingChannel(code).id;
+  const grantee = "0x" + "ab".repeat(20);
+  const recipient = newPairingRecipient();
+  for (const sent of ["Ab".repeat(32), "0xAB" + "cd".repeat(31), "0x" + "ab".repeat(32)]) {
+    const box = await sealLinkSecret(recipient.publicKeyHex, { parent: "0x" + "cd".repeat(20), seed: sent }, { id, grantee });
+    const opened = await openLinkSecret(recipient, box, { id, grantee });
+    assert.equal(opened.seed, "0x" + sent.replace(/^0x/i, "").toLowerCase(), sent);
+  }
+});
+
 test("link secret: a well-sealed box with the wrong shape is refused", async () => {
   const { sealBox } = await import("@woco/shared/crypto/sealed-box");
   const id = pairingChannel(code).id;
@@ -110,6 +121,27 @@ test("link secret: a well-sealed box with the wrong shape is refused", async () 
   for (const change of [{ v: 2 }, { parent: "0x" + "cd".repeat(19) }, { parent: 7 }, { seed: "11" }, { seed: null }]) {
     const bad = await sealBox(recipient.publicKeyHex, new TextEncoder().encode(JSON.stringify({ ...good, ...change })), ctx);
     await assert.rejects(openLinkSecret(recipient, bad, { id, grantee }), /expected shape/, JSON.stringify(change));
+  }
+});
+
+test("link secret (5b4b-2 PR 3a): the block the key was listed at travels sealed, a positive safe integer or not at all", async () => {
+  const { sealBox } = await import("@woco/shared/crypto/sealed-box");
+  const id = pairingChannel(code).id;
+  const grantee = "0x" + "ab".repeat(20);
+  const recipient = newPairingRecipient();
+  const secret = { parent: "0x" + "cd".repeat(20), seed: "0x" + "11".repeat(32) };
+  const box = await sealLinkSecret(recipient.publicKeyHex, { ...secret, listedAt: 41_234_567 }, { id, grantee });
+  assert.deepEqual(await openLinkSecret(recipient, box, { id, grantee }), { ...secret, listedAt: 41_234_567 });
+  // Absent stays absent (a Kernel answer): the Safe sign-in refuses it, the Kernel never reads it.
+  const plain = await openLinkSecret(recipient, await sealLinkSecret(recipient.publicKeyHex, secret, { id, grantee }), { id, grantee });
+  assert.equal("listedAt" in plain, false);
+  for (const v of [0, -1, 1.5, 2 ** 53, Number.NaN]) {
+    await assert.rejects(async () => sealLinkSecret(recipient.publicKeyHex, { ...secret, listedAt: v }, { id, grantee }), /not a block/, `sealed ${v}`);
+  }
+  const ctx = { info: "woco/device-pairing/v1/link", aad: `woco/device-pairing/v1/link:${id}:${grantee}` };
+  for (const v of [0, -5, 1.5, "123", null, 2 ** 53]) {
+    const bad = await sealBox(recipient.publicKeyHex, new TextEncoder().encode(JSON.stringify({ v: 1, ...secret, listedAt: v })), ctx);
+    await assert.rejects(openLinkSecret(recipient, bad, { id, grantee }), /expected shape/, `opened ${JSON.stringify(v)}`);
   }
 });
 

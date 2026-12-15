@@ -44,7 +44,8 @@ test("create-checkout runs the email check before the presence check", () => {
   const src = readFileSync(new URL("../src/routes/stripe.ts", import.meta.url), "utf-8");
   const check = src.indexOf("claimerEmailRefusal(claimerEmail)");
   assert.ok(check > 0, "create-checkout must call claimerEmailRefusal");
-  assert.ok(check < src.indexOf("if (!claimerEmail && !verifiedAddress)"));
+  const presence = src.indexOf("if (!claimerEmail) {");
+  assert.ok(presence > 0 && check < presence);
 });
 
 // ---------------------------------------------------------------------------

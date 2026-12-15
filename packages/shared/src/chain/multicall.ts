@@ -17,15 +17,39 @@ export const MULTICALL3_ADDRESS = "0xca11bde05977b3631167028862be2a173976ca11";
 /** `aggregate3((address,bool,bytes)[])`. */
 const AGGREGATE3 = "82ad56cb";
 
-/** Arbitrum's ArbSys precompile: `arbBlockNumber()` is the L2 block (Multicall3's `getBlockNumber` is L1's there). */
-export const ARBSYS_ADDRESS = "0x0000000000000000000000000000000000000064";
-export const ARB_BLOCK_NUMBER = "0xa3b1b31d";
-
 export interface ViewCall {
   /** 0x + 40 hex. */
   target: string;
   /** 0x + selector + arguments. */
   data: string;
+}
+
+/** Arbitrum's ArbSys precompile `arbBlockNumber()`: the L2 block (Multicall3's `getBlockNumber` is L1's there). */
+const ARBSYS_BLOCK: ViewCall = { target: "0x0000000000000000000000000000000000000064", data: "0xa3b1b31d" };
+/** Multicall3 `getBlockNumber()`: `block.number`, the L2 block on Base (ArbSys has no code there). */
+const MULTICALL3_BLOCK: ViewCall = { target: MULTICALL3_ADDRESS, data: "0x42cbb15c" };
+
+/**
+ * By chain, the call that answers the L2 block a batch ran at, which readers order values
+ * by. Each was checked by eth_call pinned at one block (test/chain/block-source.test.ts).
+ * A Map, not a record literal: only a number key that is in it can be found.
+ */
+const BLOCK_SOURCE = new Map<number, ViewCall>([
+  [42161, ARBSYS_BLOCK], // Arbitrum One
+  [421614, ARBSYS_BLOCK], // Arbitrum Sepolia
+  [8453, MULTICALL3_BLOCK], // Base
+  [84532, MULTICALL3_BLOCK], // Base Sepolia
+]);
+
+/**
+ * The call to put first in a batch for `chainId`'s block. Any other chain THROWS: ArbSys
+ * off Arbitrum answers nothing (every batch dropped), Multicall3 on Arbitrum answers the
+ * L1 block (reads ordered wrongly), so neither is a safe default.
+ */
+export function blockNumberCall(chainId: number): ViewCall {
+  const c = BLOCK_SOURCE.get(chainId);
+  if (!c) throw new Error(`no block source for chain ${String(chainId)}`);
+  return { ...c };
 }
 
 const strip = (h: string) => (h.startsWith("0x") || h.startsWith("0X") ? h.slice(2) : h).toLowerCase();
@@ -80,6 +104,15 @@ export type CallResult = Uint8Array | null;
  * answer for this many calls (the read as a whole failed).
  */
 export function decodeAggregate3(hex: string, expect: readonly number[]): CallResult[] {
+  return decodeAggregate3Data(hex, expect.length).map((data, i) => (data !== null && data.length === expect[i] ? data : null));
+}
+
+/**
+ * As {@link decodeAggregate3}, for answers whose length is not fixed (a dynamic array): each
+ * call's returned bytes whatever their length, or null when it failed or its bytes run past
+ * the answer. The caller checks the shape.
+ */
+export function decodeAggregate3Data(hex: string, count: number): CallResult[] {
   const h = strip(hex);
   if (!HEX_RE.test(h) || h.length % 64) throw new Error("not an aggregate3 answer");
   const b = hexToBytes(h);
@@ -93,15 +126,15 @@ export function decodeAggregate3(hex: string, expect: readonly number[]): CallRe
   };
   const arr = u(0);
   const n = u(arr);
-  if (n !== expect.length) throw new Error("aggregate3 answered a different number of calls");
+  if (n !== count) throw new Error("aggregate3 answered a different number of calls");
   const base = arr + 32;
-  return expect.map((want, i) => {
+  return Array.from({ length: count }, (_, i) => {
     const t = base + u(base + 32 * i);
     const success = u(t);
     if (success !== 1) return null;
     const at = t + u(t + 32);
     const len = u(at);
-    if (len !== want || at + 32 + len > b.length) return null;
+    if (at + 32 + len > b.length) return null;
     return b.slice(at + 32, at + 32 + len);
   });
 }
@@ -132,14 +165,17 @@ export class RpcError extends Error {
 
 let rpcId = 0;
 
-/** `eth_call` at latest, returning the result hex. */
-export async function ethCall(rpcUrl: string, call: ViewCall, doFetch: typeof fetch = fetch, signal?: AbortSignal): Promise<string> {
+/** Where a read runs: the head, or the newest block derived from data already on L1 (an OP-stack chain's `safe`). */
+export type BlockTag = "latest" | "safe";
+
+/** `eth_call` at `blockTag` (latest unless asked), returning the result hex. */
+export async function ethCall(rpcUrl: string, call: ViewCall, doFetch: typeof fetch = fetch, signal?: AbortSignal, blockTag: BlockTag = "latest"): Promise<string> {
   let resp: Response;
   try {
     resp = await doFetch(rpcUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "eth_call", params: [{ to: call.target, data: call.data }, "latest"] }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method: "eth_call", params: [{ to: call.target, data: call.data }, blockTag] }),
       signal,
     });
   } catch (err) {

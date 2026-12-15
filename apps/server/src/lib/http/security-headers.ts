@@ -15,6 +15,8 @@
  */
 import { createHash } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
+import { publicCallRpcs } from "@woco/shared/chain/public-rpc";
+import { LEDGER_CHAIN_ID } from "@woco/shared/ticket/ledger2";
 
 /**
  * `Cache-Control: no-store` on every API response that does not set its own.
@@ -93,12 +95,20 @@ export const FRAME_CSP = [
  * CSP for /embed/seatmap/:eventId/:seriesId, the seat map frame (docs/SEATING.md).
  * Every origin names what dies without it:
  *   connect-src gateway.woco-net.com  the series manifest and the seating plan (Etherna sends no CORS)
- *   connect-src arb1.arbitrum.io      the ledger: sold seats, sale state, the plan's on-chain commitment
+ *   connect-src <ledger chain's RPCs> the ledger: sold seats, sale state, the plan's on-chain commitment -
+ *                                     each public endpoint of the ledger's chain, in the order the
+ *                                     frame falls through them (embed `seatframe/ledger-source.ts`)
  *   connect-src 'self'                the event, and seats in someone's hold
  *   worker-src 'self'                 a plan above 20,000 seats parses in a Worker
  * Styles are injected by the bundle (Svelte), hence 'unsafe-inline' as on FRAME_CSP.
  * Framed by any page, as the widget is.
  */
+export function seatFrameRpcOrigins(chainId: number = LEDGER_CHAIN_ID): string[] {
+  const urls = publicCallRpcs(chainId);
+  if (!urls.length) throw new Error(`no public RPC for chain ${chainId}: the seat frame could not read its ledger`);
+  return [...new Set(urls.map((u) => new URL(u).origin))];
+}
+
 export const SEATMAP_FRAME_CSP = [
   "default-src 'none'",
   "base-uri 'none'",
@@ -106,7 +116,7 @@ export const SEATMAP_FRAME_CSP = [
   "script-src 'self'",
   "style-src 'unsafe-inline'",
   "img-src 'self' data:",
-  "connect-src 'self' https://gateway.woco-net.com https://arb1.arbitrum.io",
+  `connect-src 'self' https://gateway.woco-net.com ${seatFrameRpcOrigins().join(" ")}`,
   "worker-src 'self'",
   "frame-ancestors *",
 ].join("; ");

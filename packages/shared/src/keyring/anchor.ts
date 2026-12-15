@@ -13,11 +13,23 @@
  * identity seed's. The contract never lets an entry go back to zero.
  */
 
-import { KERNEL_CHAIN_ID } from "../kernel/chain.js";
-import { NO_RING } from "./ring.js";
+import { ACCOUNT_CHAIN_ID } from "../account/stack.js";
+
+/**
+ * The anchor value of an account that has never had a ring. Here, not in `ring.ts`, so the
+ * account-op builders (`safe/calls.ts`) take no HPKE code with it; `ring.ts` re-exports it.
+ */
+export const NO_RING = `0x${"0".repeat(64)}`;
 
 export const KEY_RING_ANCHOR_ADDRESS = "0xf5dbe22c7c9f1a19ab39dc2770f246e0c4283aab" as const;
-export const KEY_RING_ANCHOR_CHAIN_ID = KERNEL_CHAIN_ID;
+export const KEY_RING_ANCHOR_CHAIN_ID = ACCOUNT_CHAIN_ID;
+
+/**
+ * keccak256 of the anchor's runtime code (416 bytes): identical on Arbitrum One and Base (deployed
+ * on Base 2026-12-03 by replaying the same creation data). A Safe read trusts `ringOf` only from
+ * this code, and a health probe compares the deployed code against it.
+ */
+export const KEY_RING_RUNTIME_HASH = "0x7f402506c7786579d914f632f9bd75c6cbbf625c8d5a5f6ffa7f7432aac44347" as const;
 
 export const KEY_RING_ANCHOR_ABI = [
   "function ringOf(address account) view returns (bytes32)",

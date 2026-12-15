@@ -19,22 +19,28 @@
  * Depth 1: only the owner key mints a grant; a granted key never does. Signed RAW
  * by the owner EOA, exactly like `AuthorizeSession`, in its own domain so neither
  * signature can stand in for the other. Unlike `SESSION_DOMAIN` it carries the
- * Kernel chain id: a grant asserts "the owner of Kernel P", and the Kernel address
- * is the same on every chain while its owner need not be.
+ * accounts' chain id: a grant asserts "the owner of account P", and an account
+ * address can be the same on every chain while its owner need not be.
  *
  * Unchanged after launch: a change here invalidates every grant registered so far
- * (each added device is signed out until its owner adds it again).
+ * (each added device is signed out until its owner adds it again). The Base reset
+ * changes only the chain id, through the selector (`account/stack.ts`); both
+ * chains' digests are pinned in `test/account-stack.test.ts`.
  */
 
 import { keccak_256 } from "@noble/hashes/sha3.js";
-import { KERNEL_CHAIN_ID } from "../kernel/chain.js";
+import { ACCOUNT_CHAIN_ID, assertAccountChainId, type AccountChainId } from "../account/stack.js";
 
-export const DEVICE_GRANT_DOMAIN = {
-  name: "WoCo Device Grant",
-  version: "1",
-  chainId: KERNEL_CHAIN_ID,
-  salt: "0xfa35c64aca4cd4fae0d65d63f7c1b9960a481462284fd6cf298108ecaca85de1",
-} as const;
+export function deviceGrantDomain(chainId: AccountChainId) {
+  return {
+    name: "WoCo Device Grant",
+    version: "1",
+    chainId: assertAccountChainId(chainId),
+    salt: "0xfa35c64aca4cd4fae0d65d63f7c1b9960a481462284fd6cf298108ecaca85de1",
+  } as const;
+}
+
+export const DEVICE_GRANT_DOMAIN = deviceGrantDomain(ACCOUNT_CHAIN_ID);
 
 export const DEVICE_GRANT_TYPES = {
   DeviceGrant: [

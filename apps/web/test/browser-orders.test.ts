@@ -281,6 +281,13 @@ test("every live multicall is one eth_call: viem's 1 KB split is off (Fable sign
   for (const c of calls) assert.match(c, /batchSize: 0,/);
 });
 
+test("the ledger is read on the chain the server names, through that chain's endpoint from the one table", () => {
+  assert.doesNotMatch(LIVE, /https:\/\/[a-z0-9.-]*(arbitrum|base)/, "no endpoint of its own");
+  assert.match(LIVE, /const rpc = chainReadRpcUrls\(chainId\)\[0\];/);
+  // viem's chain from the one map every reader uses (its chains: chain-read-rpc.test.ts).
+  assert.match(LIVE, /const chain = viemChainOf\(chainId\);/);
+});
+
 const DASH = readFileSync(new URL("../src/lib/creator/dashboard/Dashboard.svelte", import.meta.url), "utf-8");
 
 test("only a ledger the browser cannot read reaches the server's full read (Fable consult Q7)", () => {

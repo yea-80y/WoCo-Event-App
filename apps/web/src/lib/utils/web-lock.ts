@@ -78,3 +78,24 @@ export async function ifLockFree<T>(
     heldHere.delete(name);
   }
 }
+
+/**
+ * As `ifLockFree`, but WAITS for the holder to finish instead of giving up: a job that
+ * must run after one already going. It and `ifLockFree` exclude each other under the
+ * same name, in either form. Give `job` its own bound, and the holder too.
+ */
+export async function whenLockFree<T>(
+  name: string,
+  job: () => Promise<T>,
+  opts: { locks?: WebLocks | null; pollMs?: number } = {},
+): Promise<T> {
+  const locks = opts.locks === undefined ? browserLocks() : opts.locks;
+  if (locks) return locks.request(name, job);
+  while (heldHere.has(name)) await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? 250));
+  heldHere.add(name);
+  try {
+    return await job();
+  } finally {
+    heldHere.delete(name);
+  }
+}

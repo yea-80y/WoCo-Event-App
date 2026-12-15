@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { ascending } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 const CLIENT = read("../src/lib/api/client.ts");
@@ -44,5 +45,6 @@ test("'Sign out everywhere' signs this device out too, only after the server agr
   const body = ACCOUNT.slice(start, ACCOUNT.indexOf("\n  }\n", start));
   const ok = body.indexOf("if (!res.ok) throw");
   const out = body.indexOf("if (revoked) await auth.onSessionRevoked()");
-  assert.ok(ok > 0 && out > body.indexOf("} finally {"), "after the try, so a local hiccup is not reported as a failed revoke");
+  assert.ok(ok > 0);
+  ascending("after the try, so a local hiccup is not reported as a failed revoke", body.indexOf("} finally {"), out);
 });

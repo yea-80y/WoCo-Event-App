@@ -1,7 +1,8 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 import { noEnvObject } from './vite-plugins/no-env-object'
+import { CHAIN_RPC_ENV_VAR, parseChainRpcOverride } from './src/lib/chain/rpc-override'
 
 /**
  * Vite config for the multi-page site renderer.
@@ -14,8 +15,9 @@ import { noEnvObject } from './vite-plugins/no-env-object'
  * Env vars (optional — override defaults):
  *   VITE_API_URL       — backend API base URL (default: http://localhost:3001)
  *   VITE_GATEWAY_URL   — Swarm gateway for image/asset serving
+ *   VITE_CHAIN_RPC     — the build's own chain RPCs (seat maps); a malformed value stops the build
  */
-export default defineConfig({
+const config: UserConfig = {
   base: './',
   envDir: '.',
   envPrefix: 'VITE_',
@@ -39,4 +41,9 @@ export default defineConfig({
       input: 'multi-site.html',
     },
   },
+}
+
+export default defineConfig(({ mode }) => {
+  parseChainRpcOverride(loadEnv(mode, process.cwd(), '')[CHAIN_RPC_ENV_VAR])
+  return config
 })

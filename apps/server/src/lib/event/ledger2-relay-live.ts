@@ -12,6 +12,7 @@ import {
   verifyRelayCode,
   waitRelayReceipt,
 } from "../chain/ledger2-relay-chain.js";
+import { invalidateSaleSupply } from "../chain/sale-supply.js";
 import { cancellationGate } from "./cancellations.js";
 import { invalidateChainEnd } from "./end-date-guard.js";
 import { lookupOnChainEventId, registrationContractFor } from "./onchain-registry.js";
@@ -40,5 +41,6 @@ export const liveLedger2RelayDeps: Ledger2RelayDeps = {
   send: sendRelayBatch,
   waitReceipt: (tx: RelayTx, ms: number) => waitRelayReceipt(tx as TransactionResponse, ms),
   onExtended: invalidateChainEnd,
+  onLanded: invalidateSaleSupply,
   log: (msg) => console.log(msg),
 };

@@ -69,7 +69,7 @@
   <header class="head">
     <h1 class="title">Private receipts</h1>
     <p class="lede">
-      A private record of your order, that only your link opens. Save it to a free WoCo account to keep it.
+      A private record of your order, that only your link opens. Save it to a WoCo account with a passkey to keep it.
     </p>
   </header>
 

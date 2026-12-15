@@ -77,7 +77,11 @@ const WINDOW_SLOT = `${StorageKeys.IDENTITY_SEED_WINDOW}:${ADDR}`;
 const CACHE_SLOT = `${StorageKeys.FEED_SIGNER_CACHE}:${ADDR}`;
 const PER_APP_OPEN = { mode: "per-app-open" } as const;
 const WINDOW = { mode: "device-window", ms: 60_000 } as const;
-const SIGNER = { privKey: "0x" + "ab".repeat(32), address: "0x2222222222222222222222222222222222222222" };
+const SIGNER = {
+  privKey: "0x" + "ab".repeat(32),
+  address: "0x2222222222222222222222222222222222222222",
+  manifestKey: "0x" + "cd".repeat(32),
+};
 
 async function fresh(): Promise<void> {
   data.clear();
@@ -226,6 +230,21 @@ test("the cached feed signer opens only for its account, and is left for that ac
   assert.equal(data.has(CACHE_SLOT), true);
 });
 
+test("a cached signer without its manifest key is no cached signer at all", async () => {
+  await fresh();
+  // From before manifest v2: the next post unlocks once and writes a whole copy, rather
+  // than signing while its manifest log is skipped.
+  const { manifestKey: _drop, ...older } = SIGNER;
+  await seedMod.storeFeedSignerCache(ADDR, PARENT, older as typeof SIGNER);
+  assert.equal(await seedMod.readFeedSignerCache(ADDR, PARENT), null);
+  // A malformed key, the same.
+  await seedMod.storeFeedSignerCache(ADDR, PARENT, { ...SIGNER, manifestKey: "0x1234" });
+  assert.equal(await seedMod.readFeedSignerCache(ADDR, PARENT), null);
+  // And a whole copy written over it reads again.
+  await seedMod.storeFeedSignerCache(ADDR, PARENT, SIGNER);
+  assert.deepEqual(await seedMod.readFeedSignerCache(ADDR, PARENT), { ...SIGNER, ringRef: null });
+});
+
 test("sign-out drops the window copy and the cached feed signer, keeps the locked copy", async () => {
   await fresh();
   await seedMod.storeLockedSeed(ADDR, PARENT, SEED, KEK);
@@ -266,15 +285,26 @@ function body(src: string, signature: string): string {
 
 test("store: a passkey account's seed is read without asking only from memory", () => {
   assert.match(body(STORE, "async function _seedIfPresent"), /if \(_kind === "passkey"\) return _unlockedSeed\(\);/);
-  const ready = body(STORE, "async function _feedSignerIfPresent");
+  const ready = body(STORE, "async function _contentKeysIfPresent");
   assert.match(ready, /_seedIfPresent\(\)/);
   assert.match(ready, /readFeedSignerCache\(seedAddr, parent\)/);
   assert.match(ready, /_parent\?\.toLowerCase\(\) !== parent\) return null;/, "re-check the account after the read");
-  for (const fn of ["async function _feedSignerIfPresent", "async function _getContentFeedSignerIfPresent", "async function _manifestSigner"]) {
+  const through = {
+    "async function _contentKeysIfPresent": null,
+    "async function _feedSignerIfPresent": /_contentKeysIfPresent\(\)/,
+    "async function _manifestSigner": /_contentKeysIfPresent\(\)/,
+    "async function _getContentFeedSignerIfPresent": /_feedSignerIfPresent\(\)/,
+  };
+  for (const [fn, via] of Object.entries(through)) {
     const b = body(STORE, fn);
-    if (fn !== "async function _feedSignerIfPresent") assert.match(b, /_feedSignerIfPresent\(\)/, `${fn} reads through _feedSignerIfPresent`);
+    if (via) assert.match(b, via, `${fn} reads through the prompt-free path`);
     assert.doesNotMatch(b, /_ensureIdentitySeed|_ensurePasskeyKey|restoreIdentitySeed/, `${fn} must never unlock or read the device copy`);
   }
+  // The manifest seals with the manifest key, never the feed signer's: the one line this whole change is about.
+  assert.match(
+    body(STORE, "async function _manifestSigner"),
+    /if \(!keys\) return null;\s*return \{ privKey: keys\.signer\.privKey, address: keys\.signer\.address, sealKey: keys\.manifestKey \};/,
+  );
 });
 
 test("store: an everyday post signs with what is here before anything asks", () => {
@@ -311,6 +341,9 @@ test("store: the window closes on time and takes everything a ceremony gave", ()
     ["async function _ensureIdentitySeed", "if (_identitySeedPresent) return true;"],
     ["async function ensureAccountSetup", "const plan = planAccountSetup("],
     ["async function ensureOrganiserUnlock", "if (_unlockedSeed()) return;"],
+    // 5b4b-2 names: a silent Safe name signature with an expired window's keys still in memory
+    // would pass the silent check, then relock inside _ensurePasskeyKey and open a sheet nobody tapped for.
+    ["async function _signAsHolderSafe", "if (opts.silent && !("],
   ] as const) {
     const b = body(STORE, fn);
     const expire = b.indexOf("_expireUnlockIfDue();");
@@ -342,14 +375,19 @@ test("store: a sign-out wins over an unlock's writes still in flight", () => {
   // The signer's cache is written once the keys are confirmed (#186), under the same guard.
   const commit = body(STORE, "function _commitSigner");
   assert.match(commit, /const gen = _lockGen;\s*const current = \(\) => gen === _lockGen;/);
-  assert.match(commit, /storeFeedSignerCache\(u\.seedAddress, u\.parent, signer, current, u\.chain\?\.ringRef \?\? null\)/);
+  assert.match(commit, /storeFeedSignerCache\(u\.seedAddress, u\.parent, \{ \.\.\.signer, manifestKey \}, current, u\.chain\?\.ringRef \?\? null\)/);
 });
 
 test("store: organiser actions confirm once per window; other kinds keep their own gate", () => {
   const b = body(STORE, "async function ensureOrganiserUnlock");
   assert.match(b, /if \(_kind !== "passkey"\) return;/);
-  assert.match(b, /if \(!\(await ensureAccountSetup\(\{ identity: true \}\)\) \|\| !_unlockedSeed\(\)\) \{\s*throw new Error\(_organiserLockedMessage\(\)\);/);
+  assert.match(b, /if \(!\(await ensureAccountSetup\(\{ identity: true \}\)\) \|\| !_unlockedSeed\(\)\) \{\s*throw new ShownError\(_organiserLockedMessage\(\)\);/);
   assert.match(STORE, /ensureContentSigner,\n[\s\S]*?ensureOrganiserUnlock,\n/);
+});
+
+test("store: a key verdict short of ok is shown as written (every seat move and sealed action reaches it)", () => {
+  const b = body(STORE, "async function _requireCurrentKeys");
+  assert.match(b, /if \(_keysVerdict !== "ok"\) throw new ShownError\(\(await _keys\(\)\)\.keysVerdictMessage\(_keysVerdict\)\);/);
 });
 
 test("store: a cancelled passkey sheet does not open a second one", () => {
@@ -359,7 +397,8 @@ test("store: a cancelled passkey sheet does not open a second one", () => {
 });
 
 test("store: any ceremony unlocks the seed, so one biometric covers session and keys", () => {
-  assert.match(body(STORE, "async function _ensurePasskeyKey"), /void _establishPasskeySeedEagerly\(\);$/);
+  // 5b4b-2 PR 3a: then the Safe retries that need the keys (a no-op on the Kernel).
+  assert.match(body(STORE, "async function _ensurePasskeyKey"), /void _establishPasskeySeedEagerly\(\)\.then\(_safeAfterUnlock\);$/);
 });
 
 test("passive likes, follows and subjects read by ADDRESS - never a prompt on page open", () => {
@@ -460,7 +499,7 @@ test("store: a real ceremony inside the window restarts it, for the same account
 
 test("store: a recovered account with no copy here is told so, not that it declined", () => {
   const unlock = body(STORE, "async function _unlockPasskeySeed");
-  assert.match(unlock, /if \(await _boundKernelAddress\(seedAddr\)\) \{[\s\S]*?_seedUnavailable = "recovered-no-copy";\s*return false;/);
+  assert.match(unlock, /: !!\(await _boundKernelAddress\(seedAddr\)\);\n\s+if \(carried\) \{[\s\S]*?_seedUnavailable = "recovered-no-copy";\s*return false;/);
   assert.match(body(STORE, "function _setUnlockedSeed"), /_seedUnavailable = null;/);
   assert.match(body(STORE, "async function clearAllAuth"), /_seedUnavailable = null;/);
   assert.match(STORE, /get seedUnavailable\(\) \{ return _seedUnavailable; \}/);

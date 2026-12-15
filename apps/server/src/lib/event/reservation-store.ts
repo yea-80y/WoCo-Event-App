@@ -6,8 +6,22 @@
  * racing other concurrent buyers. Reservations are server-only state — no
  * Swarm writes — so they're cheap (no postage cost) and fast (file write).
  *
- * Storage: in-memory Map backed by a JSON file so state survives restarts.
- * GC sweep removes expired + consumed entries every RESERVATION_GC_INTERVAL_MS.
+ * Storage: in-memory Map backed by ONE FILE PER HOLD, so state survives restarts
+ * and a change writes only the holds it touched (the held-orders pattern). It was
+ * one file rewritten whole, with two fsyncs, on every change: 28 ms per hold at
+ * 10,000 open holds, blocking the event loop (measured 2026-12-07).
+ *   .data/reservations/seated/{id}.json   money-path state: fsynced; a file that
+ *     will not load is never touched and pauses seated sales (we cannot tell
+ *     which seats it names).
+ *   .data/reservations/general/{id}.json  not fsynced (a power cut may leave one
+ *     empty or old; losing a 10-minute hold costs at worst one refund). A file
+ *     that will not load is skipped, counted, and removed once older than any hold.
+ * A hold's directory is fixed when it is made, never read from its fields.
+ * `.data/reservations.json` (the old single file) is no longer read.
+ * GC sweep every RESERVATION_GC_INTERVAL_MS: a general hold goes at the first
+ * sweep after it ends (nothing reads a dead one: consume and checkout treat a
+ * missing hold as an expired one); a seated one RESERVATION_KEEP_AFTER_MS after.
+ * Files are removed in the background, off the event loop.
  *
  * Atomicity: `reserve()` is serialised per (event, series) via an in-memory
  * mutex (mirrors the per-series claim queue pattern in routes/claims.ts), so
@@ -32,7 +46,8 @@
  * count if the requested quantity can't be satisfied.
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { writeJsonAtomic } from "../marketing/persist.js";
@@ -40,7 +55,12 @@ import { RESERVATION_MAX_QTY } from "@woco/shared/event/reservation";
 import { isTicketSeat, type TicketSeat } from "@woco/shared/seating/ticket-seat";
 
 const DATA_DIR = join(process.cwd(), ".data");
-const STORE_FILE = join(DATA_DIR, "reservations.json");
+const HOLDS_DIR = join(DATA_DIR, "reservations");
+const LEGACY_FILE = join(DATA_DIR, "reservations.json");
+type HoldKind = "general" | "seated";
+const kindDir = (k: HoldKind): string => join(HOLDS_DIR, k);
+/** `{id}.json` (ids are `randomUUID()`); anything else in the directory (a crashed write's `.json.tmp`) is not a hold. */
+const HOLD_FILE_RE = /^[A-Za-z0-9_-]{1,64}\.json$/;
 
 /** How long a reservation lives before auto-expiring. */
 export const RESERVATION_TTL_MS = 10 * 60 * 1000; // 10 min
@@ -48,7 +68,10 @@ export const RESERVATION_TTL_MS = 10 * 60 * 1000; // 10 min
 /** Sweep interval for expired/consumed garbage collection. */
 const RESERVATION_GC_INTERVAL_MS = 60 * 1000;
 
-/** Keep consumed/expired entries this long for debugging before deletion. */
+/**
+ * Seated holds only: kept this long after they end - `claimSeatedHold`, `seatsOffSale`
+ * and the health counts read ended ones. A general hold goes at the first sweep.
+ */
 const RESERVATION_KEEP_AFTER_MS = 60 * 60 * 1000; // 1 hour
 
 /** Max quantity that can be reserved in one entry (matches Stripe checkout cap). Shared with every client. */
@@ -205,42 +228,111 @@ function sanitiseSeated(r: Reservation): void {
 }
 
 const reservations = new Map<string, Reservation>();
+/** Which directory each hold lives in: fixed when it is made (or by the directory it loaded from). */
+const kinds = new Map<string, HoldKind>();
+/**
+ * Holds by browser key and by address, so a hold's same-browser and per-IP checks
+ * look at that buyer's few holds, not every hold (four full passes per hold were
+ * most of the cost at 10,000 open holds, measured 2026-12-07). Both fields are set
+ * when a hold is made and never change, so these change only with the map:
+ * `insert` and `drop`, nowhere else.
+ */
+const byClient = new Map<string, Set<Reservation>>();
+const byIp = new Map<string, Set<Reservation>>();
+const NONE: ReadonlySet<Reservation> = new Set();
+
+function indexAdd(m: Map<string, Set<Reservation>>, k: string | undefined, r: Reservation): void {
+  if (!k) return;
+  let s = m.get(k);
+  if (!s) m.set(k, (s = new Set()));
+  s.add(r);
+}
+function indexDelete(m: Map<string, Set<Reservation>>, k: string | undefined, r: Reservation): void {
+  if (!k) return;
+  const s = m.get(k);
+  if (!s) return;
+  s.delete(r);
+  if (s.size === 0) m.delete(k);
+}
 let loaded = false;
 let gcTimer: NodeJS.Timeout | null = null;
 /**
- * Why the file exists but could not be read, or null. Then it is never overwritten
- * (seated holds are money-path state: a lost one refunds a paid seat), general holds
- * keep working in memory, and seated holds and checkouts refuse until it is restored.
+ * A hold directory exists but could not be listed, or null. Then nothing is written
+ * or removed, general holds keep working in memory, and seated holds and checkouts
+ * refuse until it is restored.
  */
-let fileUnreadable: string | null = null;
+let dirUnreadable: string | null = null;
+/**
+ * Seated hold files that would not load: never touched (seated holds are money-path
+ * state: a lost one refunds a paid seat), and seated sales pause until each is
+ * restored or moved out with the server stopped.
+ */
+const unreadableSeated = new Set<string>();
+/** General hold files that would not load: name -> mtime. Skipped, removed once older than any hold. */
+const unreadableGeneral = new Map<string, number>();
+
+const isId = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
+const SEATED_FIELDS = ["seats", "planDigest", "seatInfo", "feeKey", "checkout", "fulfilling", "releasedBy", "ttlLapsed"] as const;
+
+/** The fields every hold needs, typed as the store uses them. A record without them is unreadable. */
+function wellFormed(v: unknown, id: string, kind: HoldKind): v is Reservation {
+  const r = v as Reservation;
+  if (!r || typeof r !== "object" || Array.isArray(r) || r.id !== id) return false;
+  if (!isId(r.eventId, 256) || !isId(r.seriesId, 256)) return false;
+  if (!Number.isSafeInteger(r.quantity) || r.quantity < 1 || r.quantity > RESERVATION_MAX_QTY) return false;
+  if (!isTime(r.createdAt) || !isTime(r.expiresAt)) return false;
+  if (r.consumedAt !== undefined && !isTime(r.consumedAt)) return false;
+  if (r.clientKey !== undefined && !isId(r.clientKey, 64)) return false;
+  if (r.ip !== undefined && !isId(r.ip, 128)) return false;
+  // Only a seated hold may carry seat fields: one in general/ is not a hold we wrote.
+  if (kind === "general" && SEATED_FIELDS.some((f) => f in r)) return false;
+  return true;
+}
+
+function loadKind(kind: HoldKind): void {
+  const dir = kindDir(kind);
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    dirUnreadable = err instanceof Error ? err.message : String(err);
+    console.error(`[reservations] ${dir} cannot be listed — nothing will be written or removed; seated sales are paused:`, err);
+    return;
+  }
+  for (const name of names) {
+    if (!HOLD_FILE_RE.test(name)) continue;
+    const id = name.slice(0, -".json".length);
+    const path = join(dir, name);
+    try {
+      const r = JSON.parse(readFileSync(path, "utf-8")) as unknown;
+      if (!wellFormed(r, id, kind)) throw new Error("not a hold record");
+      // A malformed seat list loses the list, never the hold (it still counts by quantity).
+      if (kind === "seated") sanitiseSeated(r);
+      insert(r, kind);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      if (kind === "seated") {
+        unreadableSeated.add(id);
+        console.error(`[reservations] ${path} will not load (${why}) — it will NOT be touched; seated sales are paused`);
+      } else {
+        let mtime = Date.now();
+        try { mtime = statSync(path).mtimeMs; } catch { /* removed meanwhile: the sweep finds nothing */ }
+        unreadableGeneral.set(name, mtime);
+        console.warn(`[reservations] ${path} will not load (${why}): skipped`);
+      }
+    }
+  }
+}
 
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
-  let raw: string | null = null;
-  try {
-    raw = readFileSync(STORE_FILE, "utf-8");
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      fileUnreadable = err instanceof Error ? err.message : String(err);
-      console.error(`[reservations] ${STORE_FILE} exists but cannot be read — it will NOT be overwritten; seated sales are paused:`, err);
-    }
-  }
-  if (raw !== null) {
-    try {
-      const arr = JSON.parse(raw) as unknown;
-      if (!Array.isArray(arr)) throw new Error("not a JSON array");
-      for (const r of arr as Reservation[]) {
-        // A malformed seat list loses the list, never the hold (it still counts by quantity).
-        sanitiseSeated(r);
-        reservations.set(r.id, r);
-      }
-      console.log(`[reservations] Loaded ${reservations.size} reservations from disk`);
-    } catch (err) {
-      reservations.clear();
-      fileUnreadable = err instanceof Error ? err.message : String(err);
-      console.error(`[reservations] ${STORE_FILE} is not readable JSON — it will NOT be overwritten; seated sales are paused:`, err);
-    }
+  loadKind("seated");
+  loadKind("general");
+  if (reservations.size) console.log(`[reservations] Loaded ${reservations.size} holds from disk`);
+  if (existsSync(LEGACY_FILE)) {
+    console.warn(`[reservations] ${LEGACY_FILE} is no longer read (holds live in ${HOLDS_DIR}/); it can be removed`);
   }
   // Kick off GC on first access.
   if (!gcTimer) {
@@ -250,41 +342,132 @@ function ensureLoaded(): void {
   }
 }
 
-function persistToDisk(): void {
-  if (fileUnreadable) return;
-  writeJsonAtomic(STORE_FILE, [...reservations.values()], "reservations");
+/** Why seated holds and checkouts must refuse now, or null. */
+function seatedPaused(): string | null {
+  if (dirUnreadable) return dirUnreadable;
+  return unreadableSeated.size ? `${unreadableSeated.size} seated hold file(s) will not load` : null;
 }
 
-/** False while the file exists but could not be read: seated holds and checkouts refuse. */
+function insert(r: Reservation, kind: HoldKind): void {
+  const prev = reservations.get(r.id);
+  if (prev) unindex(prev);
+  reservations.set(r.id, r);
+  kinds.set(r.id, kind);
+  indexAdd(byClient, r.clientKey, r);
+  indexAdd(byIp, r.ip, r);
+}
+
+function unindex(r: Reservation): void {
+  indexDelete(byClient, r.clientKey, r);
+  indexDelete(byIp, r.ip, r);
+}
+
+/**
+ * Write these holds' files, in order (callers put holds they ended before a new one:
+ * a crash in between then over-holds, never loses a hold). A general hold is written
+ * without fsync. Never writes a hold the store no longer has.
+ */
+function persist(...rs: Reservation[]): void {
+  if (dirUnreadable) return;
+  for (const r of rs) {
+    const kind = kinds.get(r.id);
+    if (!kind || reservations.get(r.id) !== r) continue;
+    writeJsonAtomic(join(kindDir(kind), `${r.id}.json`), r, "reservations", { durable: kind === "seated" });
+  }
+}
+
+/** False while seated holds cannot be trusted (a directory or a seated hold file will not load): seated holds and checkouts refuse. */
 export function reservationsPersisting(): boolean {
   ensureLoaded();
-  return fileUnreadable === null;
+  return seatedPaused() === null;
 }
 
-/** Sweep expired + long-consumed reservations from memory + disk. */
+// Files of holds the store has dropped, removed in the background so a sweep of
+// thousands never blocks the event loop. A file left by a crash reloads as an ended
+// hold and is swept again.
+const unlinkQueue: string[] = [];
+let draining: Promise<void> | null = null;
+
+function queueUnlink(path: string): void {
+  if (dirUnreadable) return;
+  unlinkQueue.push(path);
+  draining ??= drainUnlinks().finally(() => { draining = null; });
+}
+
+async function drainUnlinks(): Promise<void> {
+  while (unlinkQueue.length) {
+    const batch = unlinkQueue.splice(0, 256);
+    await Promise.all(batch.map((p) => unlink(p).catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") console.warn(`[reservations] could not remove ${p}: ${err.message}`);
+    })));
+  }
+}
+
+function drop(id: string): void {
+  const kind = kinds.get(id);
+  const r = reservations.get(id);
+  if (r) unindex(r);
+  reservations.delete(id);
+  kinds.delete(id);
+  if (kind) queueUnlink(join(kindDir(kind), `${id}.json`));
+}
+
+/** Sweep ended general holds, long-ended seated ones, and dead unreadable general files. */
 function sweep(): void {
   const now = Date.now();
   let removed = 0;
-  let changed = false;
+  const marked: Reservation[] = [];
   for (const [id, r] of reservations) {
     // Held by fulfilment past its time: never swept from under the mint.
     if (isActive(r, now)) continue;
+    if (kinds.get(id) !== "seated") {
+      drop(id);
+      removed++;
+      continue;
+    }
     if (r.checkout && !r.checkout.closed && !r.consumedAt && !r.releasedBy && !r.ttlLapsed) {
       r.ttlLapsed = true;
-      changed = true;
+      marked.push(r);
     }
-    const expired = new Date(r.expiresAt).getTime() < now;
-    const longConsumed =
-      r.consumedAt && new Date(r.consumedAt).getTime() + RESERVATION_KEEP_AFTER_MS < now;
-    const longExpired =
-      expired && new Date(r.expiresAt).getTime() + RESERVATION_KEEP_AFTER_MS < now;
+    const ends = expiryMs(r);
+    const longConsumed = r.consumedAt && Date.parse(r.consumedAt) + RESERVATION_KEEP_AFTER_MS < now;
+    const longExpired = ends < now && ends + RESERVATION_KEEP_AFTER_MS < now;
     if (longConsumed || longExpired) {
-      reservations.delete(id);
+      drop(id);
       removed++;
     }
   }
-  if (removed > 0 || changed) persistToDisk();
-  if (removed > 0) console.log(`[reservations] Swept ${removed} stale entries`);
+  persist(...marked);
+  // A general hold never outlives RESERVATION_TTL_MS from its last write, so an
+  // unreadable one older than that cannot be holding anything.
+  for (const [name, mtime] of unreadableGeneral) {
+    if (now - mtime > RESERVATION_TTL_MS + RESERVATION_GC_INTERVAL_MS) {
+      unreadableGeneral.delete(name);
+      queueUnlink(join(kindDir("general"), name));
+    }
+  }
+  if (removed > 0) console.log(`[reservations] Swept ${removed} ended holds`);
+}
+
+/**
+ * `Date.parse(r.expiresAt)`, parsed once per value: `heldFor` runs it over every hold
+ * of a series, per hold. Kept on the record under a non-enumerable symbol (a WeakMap
+ * lookup was most of that pass at 10,000 holds): never written to disk, never copied
+ * by a spread, never seen by a deep comparison.
+ */
+const EXPIRY = Symbol("expiryMs");
+type ExpiryMemo = { iso: string; ms: number };
+function expiryMs(r: Reservation): number {
+  const m = (r as { [EXPIRY]?: ExpiryMemo })[EXPIRY];
+  if (m !== undefined && m.iso === r.expiresAt) return m.ms;
+  const ms = Date.parse(r.expiresAt);
+  if (m !== undefined) {
+    m.iso = r.expiresAt;
+    m.ms = ms;
+  } else {
+    Object.defineProperty(r, EXPIRY, { value: { iso: r.expiresAt, ms }, enumerable: false });
+  }
+  return ms;
 }
 
 /** Per-series mutex: serialises reserve/consume/release for a single series. */
@@ -319,7 +502,7 @@ function withSeriesLock<T>(
 function isActive(r: Reservation, now: number): boolean {
   if (r.consumedAt) return false;
   if (r.fulfilling && Date.parse(r.fulfilling.at) + FULFIL_PIN_MS > now) return true;
-  return new Date(r.expiresAt).getTime() > now;
+  return expiryMs(r) > now;
 }
 
 /**
@@ -448,7 +631,7 @@ export function holdsFor(eventId: string, seriesId: string): { held: number; exp
   for (const r of reservations.values()) {
     if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) {
       held += r.quantity;
-      const t = new Date(r.expiresAt).getTime();
+      const t = expiryMs(r);
       if (expiresBy === null || t > expiresBy) expiresBy = t;
     }
   }
@@ -469,7 +652,7 @@ export function heldSeatsByIp(ip: string, eventId: string): number {
   ensureLoaded();
   const now = Date.now();
   let total = 0;
-  for (const r of reservations.values()) {
+  for (const r of byIp.get(ip) ?? NONE) {
     if (r.ip === ip && r.eventId === eventId && isActive(r, now)) total += r.quantity;
   }
   return total;
@@ -484,7 +667,8 @@ export interface ReserveResult {
 }
 export interface ReserveError {
   ok: false;
-  error: "InsufficientSeats" | "InvalidQuantity" | "IpCapExceeded";
+  /** SupplyUnknown: the supplier could not say (a chain read too old or failed) - paused, never "sold out". */
+  error: "InsufficientSeats" | "InvalidQuantity" | "IpCapExceeded" | "SupplyUnknown";
   /** Effective remaining = canonical - heldByOthers. May be 0 even when
    *  `physicalAvailable` > 0 (held by other browsers). */
   available?: number;
@@ -498,9 +682,10 @@ export interface ReserveError {
  * calls won't both succeed if only one seat remains.
  *
  * @param availableSupplier — async function that returns the current
- *   `available` count from the canonical Swarm-backed source. The reservation
- *   store can't compute this itself (it doesn't read the editions feed); the
- *   route caller passes a closure over getClaimStatus.
+ *   `available` count from the chain (the route passes a closure over the shared
+ *   read in `lib/chain/sale-supply.ts`), or null when it cannot say: the hold is
+ *   then refused as SupplyUnknown. It runs inside the series lock, so it must
+ *   answer fast; that shared read does, a live RPC call per hold did not.
  * @param replaceReservationId — optional ID of a prior reservation to release
  *   atomically before allocating the new one. Lets clients change quantity
  *   without racing themselves: the released seats are visible to the
@@ -512,7 +697,7 @@ export async function reserve(
   eventId: string,
   seriesId: string,
   quantity: number,
-  availableSupplier: () => Promise<number>,
+  availableSupplier: () => Promise<number | null>,
   perIpSeatCap: number | (() => number),
   replaceReservationId?: string,
   clientKey?: string,
@@ -524,10 +709,13 @@ export async function reserve(
   }
 
   return withSeriesLock(eventId, seriesId, async () => {
+    // Holds this call ends: written on EVERY way out, before any new hold.
+    const ended: Reservation[] = [];
     if (replaceReservationId) {
       const prior = reservations.get(replaceReservationId);
       if (prior && prior.eventId === eventId && prior.seriesId === seriesId && !prior.consumedAt) {
         prior.expiresAt = new Date().toISOString();
+        ended.push(prior);
       }
     }
     // Return-existing path: when the caller is the same browser (clientKey
@@ -540,13 +728,13 @@ export async function reserve(
     if (clientKey && !replaceReservationId) {
       const now = Date.now();
       let existing: Reservation | undefined;
-      for (const r of reservations.values()) {
+      for (const r of byClient.get(clientKey) ?? NONE) {
         if (
           r.eventId === eventId &&
           r.seriesId === seriesId &&
           r.clientKey === clientKey &&
           !r.consumedAt &&
-          new Date(r.expiresAt).getTime() > now &&
+          expiryMs(r) > now &&
           r.quantity === quantity
         ) {
           if (!existing || new Date(r.createdAt).getTime() > new Date(existing.createdAt).getTime()) {
@@ -565,23 +753,30 @@ export async function reserve(
     // sessionStorage), this loop releases all of their stale holds before
     // we allocate the new one. Inside the per-series mutex, so atomic.
     if (clientKey) {
-      const nowIso = new Date().toISOString();
-      for (const r of reservations.values()) {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      for (const r of byClient.get(clientKey) ?? NONE) {
         if (
           r.eventId === eventId &&
           r.seriesId === seriesId &&
           r.clientKey === clientKey &&
           !r.consumedAt &&
-          new Date(r.expiresAt).getTime() > Date.now()
+          expiryMs(r) > nowMs
         ) {
           r.expiresAt = nowIso;
+          ended.push(r);
         }
       }
     }
     const canonicalAvailable = await availableSupplier();
+    if (canonicalAvailable === null) {
+      persist(...ended);
+      return { ok: false, error: "SupplyUnknown" };
+    }
     const currentlyHeld = heldFor(eventId, seriesId);
     const realAvailable = Math.max(0, canonicalAvailable - currentlyHeld);
     if (quantity > realAvailable) {
+      persist(...ended);
       return {
         ok: false,
         error: "InsufficientSeats",
@@ -595,7 +790,7 @@ export async function reserve(
     // spread across tiers, and no other event, so an unrelated hold can't
     // consume this event's allowance.
     //
-    // INVARIANT — DO NOT ADD AN `await` BETWEEN THIS CHECK AND THE `set` BELOW.
+    // INVARIANT — DO NOT ADD AN `await` BETWEEN THIS CHECK AND THE `insert` BELOW.
     // The per-series mutex does not protect this: the count spans series, so a
     // concurrent reserve on a DIFFERENT series of the same event holds a
     // different lock. What makes the check-then-insert atomic is that it is one
@@ -605,6 +800,7 @@ export async function reserve(
     // silently reopen the race.
     const ipCap = typeof perIpSeatCap === "function" ? perIpSeatCap() : perIpSeatCap;
     if (ip && heldSeatsByIp(ip, eventId) + quantity > ipCap) {
+      persist(...ended);
       return { ok: false, error: "IpCapExceeded" };
     }
     const now = new Date();
@@ -619,8 +815,8 @@ export async function reserve(
       ...(clientKey ? { clientKey } : {}),
       ...(ip ? { ip } : {}),
     };
-    reservations.set(r.id, r);
-    persistToDisk();
+    insert(r, "general");
+    persist(...ended, r);
     return { ok: true, reservation: r };
   });
 }
@@ -636,7 +832,7 @@ export function release(reservationId: string): void {
   // Mark expired by setting expiresAt to now — keeps the entry around for
   // GC sweep + audit, but heldFor() ignores it immediately.
   r.expiresAt = new Date().toISOString();
-  persistToDisk();
+  persist(r);
 }
 
 /**
@@ -654,7 +850,7 @@ export function consume(reservationId: string): Reservation | null {
   const r = reservations.get(reservationId);
   if (!r || r.consumedAt) return null;
   r.consumedAt = new Date().toISOString();
-  persistToDisk();
+  persist(r);
   return r;
 }
 
@@ -755,7 +951,7 @@ export async function reserveSeats(a: {
   expireSession(c: HoldCheckout): Promise<SessionExpiry>;
 }): Promise<SeatedReserveResult> {
   ensureLoaded();
-  if (fileUnreadable) return { ok: false, status: 503, error: SEAT_SALES_PAUSED };
+  if (seatedPaused()) return { ok: false, status: 503, error: SEAT_SALES_PAUSED };
   if (a.seats.length < 1 || !validSeats(a.seats, a.seats.length) || !DIGEST_RE.test(a.planDigest)) {
     return { ok: false, status: 400, error: "Invalid seats" };
   }
@@ -781,12 +977,12 @@ export async function reserveSeats(a: {
       // A paid one ("kept") stands as its own order, its seats with it.
       const out = await closeThenEnd(r, "replaced", a.expireSession);
       if (out === "error") {
-        persistToDisk();
+        persist(...own);
         return { ok: false, status: 503, error: "We couldn't let go of your other seats just now. Try again in a moment." };
       }
       if (out === "kept" && r.seats && sameSeats(r.seats, a.seats)) paidForThese = true;
     }
-    if (own.length) persistToDisk();
+    persist(...own);
     // This browser just paid for exactly these (another tab): say so, not "taken".
     if (paidForThese) return { ok: false, status: 409, error: SEATS_PAID };
 
@@ -830,8 +1026,8 @@ export async function reserveSeats(a: {
       seatInfo: v.seats.map((s) => ({ ...s })),
       ...(a.feeKey ? { feeKey: a.feeKey } : {}),
     };
-    reservations.set(r.id, r);
-    persistToDisk();
+    insert(r, "seated");
+    persist(r);
     return { ok: true, reservation: { ...r } };
   });
 }
@@ -856,7 +1052,7 @@ export function bindCheckout(
   if (sessions > MAX_SESSIONS_PER_HOLD) return false;
   r.checkout = { sessionId: s.sessionId, account: s.account, expiresAt: new Date(s.expiresAtMs).toISOString(), sessions };
   r.expiresAt = new Date(Math.max(Date.parse(r.expiresAt), s.expiresAtMs + SEATED_HOLD_GRACE_MS)).toISOString();
-  persistToDisk();
+  persist(r);
   return true;
 }
 
@@ -899,7 +1095,7 @@ export function claimSeatedHold(
     if (r.seats.some((k) => minted.has(k))) return { ok: false, reason: "the seats were sold after the hold ran out" };
   }
   r.fulfilling = { sessionId, at: new Date(now).toISOString() };
-  persistToDisk();
+  persist(r);
   return { ok: true, seats: [...r.seats], planDigest: r.planDigest, ...(r.seatInfo ? { seatInfo: r.seatInfo.map((s) => ({ ...s })) } : {}) };
 }
 
@@ -913,7 +1109,7 @@ export function settleSeatedHold(id: string, sessionId: string, outcome: "minted
   if (!r || r.consumedAt || r.fulfilling?.sessionId !== sessionId) return;
   if (outcome === "not-minted") endHold(r, "not-minted");
   else r.consumedAt = new Date().toISOString();
-  persistToDisk();
+  persist(r);
 }
 
 /**
@@ -928,7 +1124,7 @@ export function markCheckoutClosed(id: string, sessionId: string): void {
   const now = Date.now();
   r.checkout = { ...r.checkout, expiresAt: new Date(Math.min(Date.parse(r.checkout.expiresAt), now)).toISOString(), closed: true };
   r.expiresAt = new Date(Math.min(Date.parse(r.expiresAt), now + RESERVATION_TTL_MS)).toISOString();
-  persistToDisk();
+  persist(r);
 }
 
 /** `checkout.session.expired`: end the hold bound to that session, if it is still waiting on it. */
@@ -938,7 +1134,7 @@ export function releaseForExpiredSession(sessionId: string): boolean {
     if (r.checkout?.sessionId !== sessionId) continue;
     if (r.consumedAt || r.fulfilling || r.releasedBy || r.checkout.closed) return false;
     endHold(r, "session-expired");
-    persistToDisk();
+    persist(r);
     return true;
   }
   return false;
@@ -953,14 +1149,18 @@ export async function releaseSeatedHold(
   const r = reservations.get(id);
   if (!r) return "released";
   const out = await closeThenEnd(r, "buyer", expireSession);
-  persistToDisk();
+  persist(r);
   return out === "ended" ? "released" : out === "kept" ? "paid" : "error";
 }
 
 export interface ReservationsHealth {
   ok: boolean;
-  /** The file could not be read: seated sales are paused. The reason is in the log only (health is public). */
+  /** A hold directory or a seated hold file will not load: seated sales are paused. The reason is in the log only (health is public). */
   unreadable?: true;
+  /** Hold files skipped at load. A general one only counts here (it is removed once older than any hold). */
+  unreadableFiles: { seated: number; general: number };
+  /** Holds in memory (general ones until the sweep after they end; seated ones an hour longer). */
+  holds: number;
   /**
    * Seated holds in the last hour that carried a Stripe session and ran out by time,
    * against those Stripe's `checkout.session.expired` ended. Lapses with no expiry event
@@ -977,23 +1177,33 @@ export function reservationsHealth(): ReservationsHealth {
     if (r.ttlLapsed) lapsedWithSession++;
     if (r.releasedBy === "session-expired") endedBySessionExpiry++;
   }
+  const paused = seatedPaused() !== null;
   return {
-    ok: fileUnreadable === null && !(lapsedWithSession > 0 && endedBySessionExpiry === 0),
-    ...(fileUnreadable ? { unreadable: true as const } : {}),
+    ok: !paused && !(lapsedWithSession > 0 && endedBySessionExpiry === 0),
+    ...(paused ? { unreadable: true as const } : {}),
+    unreadableFiles: { seated: unreadableSeated.size, general: unreadableGeneral.size },
+    holds: reservations.size,
     seated: { lapsedWithSession, endedBySessionExpiry },
   };
 }
 
-/** Test seam: the GC sweep runs on a timer. */
-export function __sweepForTests(): void {
+/** Test seam: the GC sweep runs on a timer. Resolves once the files it dropped are gone. */
+export async function __sweepForTests(): Promise<void> {
   ensureLoaded();
   sweep();
+  await draining;
 }
 
 /** Test seam: the store is process-lifetime state. */
 export function __resetReservationsForTests(): void {
   reservations.clear();
+  kinds.clear();
+  byClient.clear();
+  byIp.clear();
   relaySeats.clear();
+  unreadableSeated.clear();
+  unreadableGeneral.clear();
+  unlinkQueue.length = 0;
   loaded = false;
-  fileUnreadable = null;
+  dirUnreadable = null;
 }

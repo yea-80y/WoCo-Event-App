@@ -26,6 +26,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readSdk } from "./sdk-source.ts";
+import { inOrder } from "./order.ts";
 
 const mod = await import("@web3auth/modal");
 const { web3AuthOptionsFor, WEB3AUTH_SESSION_SECONDS, WEB3AUTH_LOOK, WEB3AUTH_PAID_WHITELABEL_KEYS } = await import("../src/lib/auth/web3auth-config.ts");
@@ -86,7 +87,7 @@ test("SDK: uxMode is transport - the Auth constructor's key inputs are the same 
   assert.match(c, /this\.authOptions = _objectSpread\(_objectSpread\(\{\}, this\.authOptions\), \{\}, \{ replaceUrlOnRedirect: isRedirectResult, useCoreKitKey: this\.coreOptions\.useSFAKey \}\);/);
   // The redirect leaves from connectWithSocialLogin AFTER the same loginParams/ids are built.
   const social = c.slice(c.indexOf("async connectWithSocialLogin(params) {"), c.indexOf("async accessTokenProvider("));
-  assert.ok(social.indexOf("authConnectionId: providerConfig.authConnectionId") < social.indexOf("verifierWindow.redirect("));
+  inOrder(social, "authConnectionId: providerConfig.authConnectionId", "verifierWindow.redirect(");
 });
 
 const src = (rel: string) => readSdk(rel);

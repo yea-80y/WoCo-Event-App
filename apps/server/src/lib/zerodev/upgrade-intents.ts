@@ -12,6 +12,7 @@
  */
 
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
+import { RollingDayCount } from "../http/rolling-day-count.js";
 
 /** One attempt: asked just before the retraction and the op, so 30 minutes covers
  *  both and never a second attempt (the client asks afresh for that). */
@@ -28,30 +29,6 @@ export const UPGRADE_INTENTS_PER_IP = 10;
 
 const MAX_OPEN = 10_000;
 const DAY_MS = 24 * 60 * 60_000;
-const MINUTE_MS = 60_000;
-
-/** How many things happened in the last 24 h, in per-minute buckets (bounded memory). */
-export class RollingDayCount {
-  private readonly buckets = new Map<number, number>();
-
-  record(now = Date.now()): void {
-    const m = Math.floor(now / MINUTE_MS);
-    this.buckets.set(m, (this.buckets.get(m) ?? 0) + 1);
-    this.prune(now);
-  }
-
-  count(now = Date.now()): number {
-    this.prune(now);
-    let n = 0;
-    for (const v of this.buckets.values()) n += v;
-    return n;
-  }
-
-  private prune(now: number): void {
-    const oldest = Math.floor((now - DAY_MS) / MINUTE_MS);
-    for (const m of this.buckets.keys()) if (m <= oldest) this.buckets.delete(m);
-  }
-}
 
 export class UpgradeIntents {
   private readonly open = new Map<string, number>();

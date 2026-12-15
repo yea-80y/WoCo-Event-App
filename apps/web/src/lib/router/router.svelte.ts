@@ -39,6 +39,7 @@
  *     /creator/payouts                  payouts
  *     /creator/privacy-notice           privacy-notice-editor
  *     /creator/profile/:addr            profile (creator surface)
+ *     /creator/account                  account (creator surface; ?add-device as on /account)
  *     /dashboard, /dashboard/:id        dashboard-index / dashboard (legacy)
  *     /event/:id/dashboard              dashboard (legacy)
  *     /event/:id/embed                  embed-setup (legacy)
@@ -47,6 +48,7 @@
  */
 
 import { FEATURES } from "@woco/shared";
+import { RECOVERY_RAIL } from "../auth/backup-prompt.js";
 import { restoreEscapedRoute } from "../browser/in-app-route.js";
 import { installWeb3AuthRedirectCapture } from "../auth/web3auth-redirect.js";
 import { holdKeepLink, stripKeepLink } from "../holding/keep-capture.js";
@@ -126,6 +128,11 @@ function matchRoute(pathWithQuery: string): Match {
     return { route: "audience", params: announce ? { announce } : {}, surface: "creator" };
   }
   if (path === "/creator/profile") return { route: "profile", params: {}, surface: "creator" };
+  // Account & security from the organiser side stays on it (owner test 12-07: /account flipped the toggle).
+  if (path === "/creator/account") {
+    const addDevice = new URLSearchParams(query).has("add-device");
+    return { route: "account", params: addDevice ? { addDevice: "1" } : {}, surface: "creator" };
+  }
 
   // Shop rail is flagged off for launch (#124). Unresolved rather than
   // redirected: falling through to the splitter fallback below is what an
@@ -165,7 +172,8 @@ function matchRoute(pathWithQuery: string): Match {
     const gt = new URLSearchParams(query).get("gt");
     return { route: "signup", params: gt ? { gt } : {}, surface: "attendee" };
   }
-  if (path === "/protect") return { route: "protect", params: {}, surface: "attendee" };
+  // Recovery's two pages are the Kernel's (5b3 D12): off it, these are unknown paths.
+  if (path === "/protect" && RECOVERY_RAIL) return { route: "protect", params: {}, surface: "attendee" };
   // /passkeys was "Your passkeys" before Account & security; emails and screens may still link it.
   // ?add-device - Profile's "Add a device": a flag, never a code. The page takes it once.
   if (path === "/account" || path === "/passkeys") {
@@ -176,7 +184,7 @@ function matchRoute(pathWithQuery: string): Match {
   // A private ticket receipt (spec-receipt-note 5.2). Its link's secret never reaches
   // here: `update()` strips it first. Off, the path is an unknown one.
   if (path === "/keep" && FEATURES.holdingReceiptsAllowed) return { route: "keep", params: {}, surface: "attendee" };
-  if (path === "/recover") return { route: "recover", params: {}, surface: "attendee" };
+  if (path === "/recover" && RECOVERY_RAIL) return { route: "recover", params: {}, surface: "attendee" };
   if (path === "/profile") return { route: "profile", params: {}, surface: "attendee" };
   const soonMatch = path.match(/^\/soon\/(.+)$/);
   if (soonMatch) return { route: "soon", params: { feature: soonMatch[1] }, surface: "attendee" };
@@ -186,7 +194,7 @@ function matchRoute(pathWithQuery: string): Match {
   // Parameterised rather than hard-coded to the pilot coaster so a second
   // subject needs no redeploy; the page itself refuses any subject the shipped
   // catalogue does not name.
-  const coasterMatch = path.match(/^\/coaster\/(0x[0-9a-fA-F]{64})$/);
+  const coasterMatch = FEATURES.coasterCreditsAllowed ? path.match(/^\/coaster\/(0x[0-9a-fA-F]{64})$/) : null;
   if (coasterMatch) {
     return { route: "coaster", params: { subject: coasterMatch[1].toLowerCase() }, surface: "attendee" };
   }
@@ -296,6 +304,11 @@ if (typeof window !== "undefined") {
   );
   window.addEventListener("hashchange", update);
   update();
+}
+
+/** Account & security on the surface the person is on, so the top-right toggle stays where it was. */
+export function accountPath(opts: { addDevice?: boolean } = {}): string {
+  return `${_surface === "creator" ? "/creator/account" : "/account"}${opts.addDevice ? "?add-device" : ""}`;
 }
 
 export function navigate(path: string) {

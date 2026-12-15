@@ -12,7 +12,7 @@
  */
 
 import { Hono } from "hono";
-import { recountManifest } from "@woco/shared";
+import { CREDIT_STATEMENT_FORMAT, FEATURES, recountManifest } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { INDEXABLE_FORMATS, indexSubject, type IndexableFormat } from "../lib/social/indexer.js";
 import { publishedHint } from "../lib/social/publisher.js";
@@ -97,6 +97,10 @@ function parseParams(c: { req: { query: (k: string) => string | undefined } }):
   const subject = (c.req.query("subject") ?? "").toLowerCase();
   if (!FORMATS.includes(format as IndexableFormat)) {
     return { ok: false, error: `format must be one of ${FORMATS.join(", ")}` };
+  }
+  // Coaster credit counts are off with the rail (verify.html, <woco-lap-count>).
+  if (format === CREDIT_STATEMENT_FORMAT && !FEATURES.coasterCreditsAllowed) {
+    return { ok: false, error: "coaster credits are off" };
   }
   if (!SUBJECT_RE.test(subject)) return { ok: false, error: "subject must be a 0x-prefixed lowercase bytes32" };
   return { ok: true, format: format as IndexableFormat, subject };

@@ -499,6 +499,41 @@ test("mine: only the verified account's own paid, unerased sales - never one a b
   assert.deepEqual(row, { eventId: EVENT, seriesId: SERIES, pickupId: mine.pv.pickupId, sealedR: mine.sealedR, boxRoot: mine.boxRoot, box: store.getHolding(mine.sessionId)!.issued!.box });
   assert.equal("box" in data.holdings.find((h) => h.pickupId === mineStored.pv.pickupId)!, false, "on Swarm: its root only");
   assert.equal(data.holdings.some((h) => h.pickupId === theirs.pv.pickupId), false);
+  // The unpaid one is counted, never listed: an upgrade to a passkey waits for it (Fable 3c PR 2).
+  assert.equal((data as { awaiting?: unknown }).awaiting, 1);
+});
+
+test("mine: 'awaiting' counts only this account's requests with no receipts yet, inside their 48 h; expiry drops one", async () => {
+  const me = Wallet.createRandom();
+  const someone = Wallet.createRandom();
+  const awaiting = async () =>
+    ((await (await signedPost("/api/holdings/mine", me)).json()) as { data: { awaiting: number } }).data.awaiting;
+  assert.equal(await awaiting(), 0);
+  const first = await accountSale(me.address.toLowerCase(), { paid: false });
+  const second = await accountSale(me.address.toLowerCase(), { paid: false });
+  await accountSale(someone.address.toLowerCase(), { paid: false });
+  await accountSale(me.address.toLowerCase(), { stored: false });
+  await guestSale({ stored: false });
+  assert.equal(await awaiting(), 2, "another account's and a paid one's never count");
+
+  // Stripe says the session can never be paid: its request goes at once, and so does the count.
+  assert.equal(store.dropExpiredHoldingRequest(first.sessionId), true);
+  assert.equal(store.getHolding(first.sessionId), null);
+  assert.equal(await awaiting(), 1);
+  // A record with receipts is never dropped by an expiry (one cannot be paid AND expired; belt and braces).
+  const paid = await accountSale(me.address.toLowerCase(), { stored: false });
+  assert.equal(store.dropExpiredHoldingRequest(paid.sessionId), false);
+  assert.ok(store.getHolding(paid.sessionId)?.issued);
+  assert.equal(store.dropExpiredHoldingRequest("cs_test_nosuchsession0000"), false);
+
+  // Past the request's 48 h it no longer counts, swept or not.
+  const saved = clock;
+  clock = Date.parse(store.getHolding(second.sessionId)!.createdAt) + store.HOLDING_REQUEST_TTL_MS + 1;
+  try {
+    assert.equal(await awaiting(), 0);
+  } finally {
+    clock = saved;
+  }
 });
 
 test("mine: no session, no answer", async () => {

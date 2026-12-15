@@ -67,6 +67,7 @@ FEATURE FLAGS — READ BEFORE ASSUMING A RAIL IS LIVE
   webhooksAllowed       = false   # dashboard order webhook: its relay was our server's one plaintext attendee path
   seatedEventsAllowed   = false   # allocated seating (docs/SEATING.md): on only when every slice there has shipped
   holdingReceiptsAllowed = false  # private ticket receipts: on only with the app's Keep page, and email click tracking OFF
+  coasterCreditsAllowed = false   # coaster credits + lap diaries (profile Credits, /coaster, verify.html): rebuilt for the campaign
   (also off: agentCommerceAllowed, coinbaseLoginAllowed, organiserSendingDomains)
 
 Flags gate UI AND server validation in lockstep — an old client cannot reach a disabled
@@ -122,6 +123,10 @@ DEV COMMANDS:
   Sponsorship (#758): `ZERODEV_POLICY_SECRET` + `ZERODEV_PROJECT_ID` — the ZeroDev custom gas policy
   webhook (`/api/zerodev/policy/:secret`); unset = every sponsored userOp refused, `zerodevPolicy` red.
   Optional `ZERODEV_POLICY_MAX_OP_COST_WEI` (per-op ceiling, default 5e14).
+  Safe accounts on Base (Phase 5, only when `ACCOUNT_STACK` in `@woco/shared/account/stack` is "safe"):
+  `PIMLICO_API_KEY` + `PIMLICO_SPONSORSHIP_POLICY_ID` (a key without a valid id refuses boot on either stack;
+  unset = sponsorship 503), optional `SAFE_SPONSOR_MAX_OP_COST_WEI` (lowers the shared 5e14 only), and a keyed
+  `RPC_URL_8453` (sign-in reads it; `accountChain` alarms). Health sections follow the stack.
   `STORED_ADDRESSES_SEAL_KEY`: the PUBLIC key (X-Wing, 2432 hex) the stored-address list is sealed to. Needed
   wherever `ETHERNA_PLATFORM_BATCH` is set: unset = nothing is listed and `storedAddresses` is red. The private
   half never goes in any server env.
@@ -551,9 +556,13 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
 
 `.data/` FILES THAT MUST SURVIVE RESTARTS (loaded on startup — don't delete):
   consumed-tx-hashes.json · revoked-sessions.json · consumed-stripe-sessions.json
-  reservations.json (holds; since S4 a SEATED hold is money-path state: the mint takes its seats from it
-    and nowhere else, so a lost one refunds a paid seat. Present-but-unreadable is never overwritten and
-    pauses seated sales; general holds keep working in memory; `/api/health` `reservations` alarms)
+  reservations/ (holds, ONE FILE PER HOLD since 2026-12-07; the old single `reservations.json` is no longer
+    read and can be removed. `seated/`: money-path state - the mint takes its seats from it and nowhere else,
+    so a lost one refunds a paid seat; fsynced; a file that will not load is never touched and pauses seated
+    sales (`/api/health` `reservations` alarms). `general/`: not fsynced; a file that will not load is skipped,
+    counted, and removed once older than any hold; dropped at the first sweep after the hold ends. An
+    unlistable directory: nothing written or removed, seated sales paused. ROLLBACK: an older build reads
+    `reservations.json` instead - the holds open at that moment are lost (general: at worst a refund))
   onchain-events.json (#424 — eventId+seriesId → the on-chain event THIS server
     registered. The checkout refuses to charge for a series with no record, and
     `byEventSeries` CANNOT be rebuilt from chain: the walk fills `byManifestRef`

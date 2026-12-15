@@ -44,7 +44,9 @@ before(async () => {
     [`${SEATED.event}|${SEATED.series}`]: { onChainEventId: "0x" + "01".repeat(32), chainId: CHAIN, contract: LEDGER2, version: "ledger2", seated: true, planDigest: DIGEST },
     [`${GENERAL.event}|${GENERAL.series}`]: { onChainEventId: "0x" + "02".repeat(32), chainId: CHAIN, contract: LEDGER2, version: "ledger2" },
   }));
-  writeFileSync(join(dir, ".data", "reservations.json"), JSON.stringify([
+  // One file per hold, seated ones under seated/ (reservation-store.ts).
+  mkdirSync(join(dir, ".data", "reservations", "seated"), { recursive: true });
+  for (const r of [
     hold("active", SEATED, 2, { seats: [4, 9] }),
     hold("paid-just-now", SEATED, 1, { seats: [20], consumedAt: at(-2 * min), expiresAt: at(-1 * min) }),
     hold("paid-long-ago", SEATED, 1, { seats: [30], consumedAt: at(-15 * min), expiresAt: at(-14 * min) }),
@@ -52,7 +54,7 @@ before(async () => {
     hold("malformed", SEATED, 2, { seats: [7, 7] }),
     hold("count-only", SEATED, 3, {}),
     hold("other-series", GENERAL, 1, { seats: [4] }),
-  ]));
+  ]) writeFileSync(join(dir, ".data", "reservations", "seated", `${r.id}.json`), JSON.stringify(r));
   process.chdir(dir);
   process.env.WOCO_EVENT_CHAIN_ID ??= String(CHAIN);
   store = await import("../src/lib/event/reservation-store.js");

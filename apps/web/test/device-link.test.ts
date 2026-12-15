@@ -23,6 +23,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
   LINK_ANSWERED_ELSEWHERE,
+  LINK_ANSWERED_UNCHECKED,
+  LINK_EXPIRED_MAYBE_LINKED,
+  LINK_MAYBE_DELIVERED,
   LINK_CODE_UNKNOWN,
   LINK_CODE_UNREADABLE,
   parseLinkAnswer,
@@ -44,6 +47,7 @@ import {
   sealLinkSecret,
   type PairingTransport,
 } from "../src/lib/auth/pairing-channel.ts";
+import { inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
@@ -129,10 +133,10 @@ function mailbox(): Mailbox {
 function linkBothSides(
   m: Mailbox,
   main: Partial<Parameters<typeof runApproveDeviceLink>[2]> = {},
-  newSide: { signIn?: () => Promise<void> } = {},
+  newSide: { signIn?: () => Promise<void>; settled?: { finished: boolean } } = {},
 ) {
   const calls: string[] = [];
-  const signedIn: Array<{ parent: string; seed: string }> = [];
+  const signedIn: Array<{ parent: string; seed: string; listedAt?: number }> = [];
   let mainDone: Promise<void> = Promise.resolve();
   let shown!: () => void;
   const codeShown = new Promise<void>((r) => (shown = r));
@@ -178,6 +182,7 @@ function linkBothSides(
       },
       settle: async () => {
         calls.push("settled");
+        return newSide.settled;
       },
     },
   );
@@ -189,9 +194,52 @@ test("link: the new device signs in with exactly what the main sealed for it, af
   const run = linkBothSides(m);
   await run.newDevice;
   await run.main();
-  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: SEED }]);
+  // The seed in the one form every reader compares against (`0x`, lower case: `openLinkSecret`).
+  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: `0x${SEED}` }]);
   assert.deepEqual(m.log, ["post:offer", `grant:${laptop.address.toLowerCase()}`, "post:answer"]);
   assert.deepEqual(run.calls, ["code-shown", `offer:${laptop.address.toLowerCase()}`, "signed-in", "settled"]);
+});
+
+test("link (5b4b-2 PR 3a): the block the main's add was listed at rides sealed in the answer; a link not settled says so", async () => {
+  const m = mailbox();
+  const run = linkBothSides(
+    m,
+    {
+      grant: async (grantee) => {
+        m.log.push(`grant:${grantee}`);
+        return { listedAt: 41_234_567 };
+      },
+    },
+    { settled: { finished: false } },
+  );
+  assert.deepEqual(await run.newDevice, { finished: false });
+  await run.main();
+  assert.deepEqual(run.signedIn, [{ parent: PARENT, seed: `0x${SEED}`, listedAt: 41_234_567 }]);
+  // The Kernel's grant gives none, and a settle that says nothing is a finished link.
+  const k = mailbox();
+  const kernel = linkBothSides(k);
+  assert.deepEqual(await kernel.newDevice, { finished: true });
+  await kernel.main();
+  assert.equal("listedAt" in kernel.signedIn[0]!, false);
+});
+
+test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored check only, never the Kernel's sign-in", () => {
+  const link = body(STORE, "async function linkThisDevice(");
+  assert.match(link, /if \(ACCOUNT_STACK === "safe"\) \{\n\s+return runLinkThisDevice\(opts, \{ apiBase, signIn: _linkSignInSafe, settle: _settleLinkedPasskeySafe \}\);\n\s+\}/);
+  inOrder(link, 'if (ACCOUNT_STACK === "safe")', "_loginAddedPasskey(", "before the Kernel's sign-in");
+  const safe = body(STORE, "async function _linkSignInSafe(");
+  // Rule 2: no block = an answer that cannot be checked; refused before any read or write.
+  const refuse = safe.indexOf("if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);");
+  assert.ok(refuse > 0 && refuse < safe.indexOf("_busy = true;"), "refused before the sign-in starts");
+  // Rule 5: the secrets are checked against the listing read's own ring first, then no earlier than it.
+  assert.match(safe, /if \(first\) \{\n\s+first = false;\n\s+return state\.ring;\n\s+\}\n\s+return m\.readSafeRingAnchor\(reader, parent, state\.block\);/);
+  assert.match(safe, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
+  inOrder(safe, "m.runSafeLinkSignIn(", 'await _commitSafePasskey(account, commit, "signin");');
+  assert.doesNotMatch(safe, /_loginAddedPasskey|_checkLinkAnswer\(|secret\.chain|raiseFloor/, "nothing of the Kernel's; the answer's chain is never kept; listedAt never floors");
+  // Q3 (sign-off change 4): a failed sign-in keeps the pairing passkey; a committed one drops it BEFORE any record can
+  // be written - which is why the Safe sign-in needs no record check.
+  const run = body(read("../src/lib/auth/device-link.ts"), "export async function runLinkThisDevice(");
+  assert.match(run, /await deps\.signIn\(account, secret\);\n(\s+\/\/[^\n]*\n)*\s+writePairingCredential\(null\);\n\s+return \(await \(deps\.settle \?\? settleLinkedPasskey\)\(/);
 });
 
 test("link: an answer that was not sealed under this code is refused, and nothing is kept", async () => {
@@ -267,7 +315,7 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
   for (const [error, revokes, message] of [
     [new PairingExpiredError(), true, "The other device's code expired before it could finish. Nothing was linked - start again there."],
     [new PairingAnsweredError(), true, LINK_ANSWERED_ELSEWHERE],
-    [new Error("offline"), false, "Couldn't reach the other device. If it doesn't finish linking, remove it from Your passkeys."],
+    [new Error("offline"), false, "Couldn't reach the other device. Try again - if it still doesn't finish linking, remove it from Your passkeys."],
   ] as const) {
     const { m, one } = await offerFor();
     const log: string[] = [];
@@ -282,6 +330,150 @@ test("main: an answer that certainly never arrived takes its grant back; one tha
     });
     await assert.rejects(run, { message });
     assert.deepEqual(log, revokes ? [`grant:${offer.grantee}`, `revoke:${offer.grantee}`] : [`grant:${offer.grantee}`]);
+  }
+});
+
+test("main: Approve again after a lost reply - the answer on the code is read back: ours is never taken back, someone else's is (double tap)", async () => {
+  // A tap's answer POST either lands with its reply lost ("lost"), never reaches the mailbox ("dropped"), or goes as
+  // the mailbox answers it ("plain": a second answer meets 409 exists). The person taps Approve again on the same code.
+  const real = { ...offer, recipientPk: newPairingRecipient().publicKeyHex };
+  const scripted = (m: Mailbox, plan: Array<"lost" | "dropped" | "plain">, readFails = false): PairingTransport => ({
+    ...m,
+    post: async (id, slot, box) => {
+      const step = slot === "answer" ? (plan.shift() ?? "plain") : "plain";
+      if (step === "dropped") throw new Error("offline");
+      await m.post(id, slot, box);
+      if (step === "lost") throw new Error("offline");
+    },
+    read: async (id, slot) => {
+      if (readFails) throw new Error("offline");
+      return m.read(id, slot);
+    },
+  });
+  const opened = async () => {
+    const m = mailbox();
+    const code = newPairingCode();
+    const ch = pairingChannel(code);
+    await m.post(ch.id, "offer", await ch.seal("offer", real));
+    return { m, code, ch };
+  };
+  const approve = async (transport: PairingTransport, code: Uint8Array, log: string[], parent = PARENT) =>
+    runApproveDeviceLink(code, real as LinkOffer, {
+      apiBase: "",
+      parent,
+      self: MAIN,
+      seed: SEED,
+      transport,
+      grant: async (g) => void log.push(`grant:${g}`),
+      revoke: async (g) => void log.push(`revoke:${g}`),
+    });
+  const MAYBE = LINK_MAYBE_DELIVERED;
+
+  const twice = [`grant:${offer.grantee}`, `grant:${offer.grantee}`];
+
+  // Landed, reply lost: the second tap meets our own answer - the other device has it.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await approve(t, code, log);
+    assert.deepEqual(log, twice, "done, and no revoke: the new device holds the account");
+  }
+
+  // Answered at once, then the same code entered again: its answer reads back as ours - done, never revoked.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, []);
+    const log: string[] = [];
+    await approve(t, code, log);
+    await approve(t, code, log);
+    assert.deepEqual(log, twice);
+  }
+
+  // Another account in this tab (signed out and in again), same code: the answer there was sealed for the first
+  // account, so to this one it is someone else's - warned, and its own grant taken back.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log, "0x" + "78".repeat(20)), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [...twice, `revoke:${offer.grantee}`]);
+  }
+
+  // The pairing ends between the refused POST and the read-back ("gone" is a string, as a box is), or the slot
+  // reads empty: unread - the answer there may be ours, so nothing is taken back.
+  for (const unread of ["gone", null] as const) {
+    const { m, code } = await opened();
+    const t: PairingTransport = { ...scripted(m, ["lost"]), read: async () => unread };
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_UNCHECKED }, String(unread));
+    assert.deepEqual(log, twice, String(unread));
+  }
+
+  // Never landed; someone else answered meanwhile: the second tap reads THEIR answer back - as before, revoked + warned.
+  {
+    const { m, code, ch } = await opened();
+    const t = scripted(m, ["dropped"]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await m.post(ch.id, "answer", await ch.seal("answer", { v: 1, kind: "link", sealed: { someone: "else" } }));
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [...twice, `revoke:${offer.grantee}`]);
+  }
+
+  // Three taps, two unknown outcomes, either order: the answer there is whichever landed - ours either way.
+  for (const plan of [["dropped", "lost"], ["lost", "dropped"]] as const) {
+    const { m, code } = await opened();
+    const t = scripted(m, [...plan]);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await approve(t, code, log);
+    assert.ok(!log.some((l) => l.startsWith("revoke")), plan.join(","));
+  }
+
+  // The answer cannot be read back: it may be ours - nothing taken back, and the person is warned.
+  {
+    const { m, code } = await opened();
+    const t = scripted(m, ["lost"], true);
+    const log: string[] = [];
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_UNCHECKED });
+    assert.deepEqual(log, twice);
+  }
+
+  // Unknown, then the code expired: our first answer may still have linked it.
+  {
+    const code = newPairingCode();
+    const errors = [new Error("offline"), new PairingExpiredError()];
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw errors.shift(); } };
+    await assert.rejects(approve(t, code, log), { message: MAYBE });
+    await assert.rejects(approve(t, code, log), { message: LINK_EXPIRED_MAYBE_LINKED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `grant:${offer.grantee}`]);
+  }
+
+  // A refusal is certain: nothing from here is on the code, so tapping again is refused and taken back the same way.
+  {
+    const code = newPairingCode();
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw new PairingExpiredError(); } };
+    const EXPIRED = "The other device's code expired before it could finish. Nothing was linked - start again there.";
+    await assert.rejects(approve(t, code, log), { message: EXPIRED });
+    await assert.rejects(approve(t, code, log), { message: EXPIRED });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `revoke:${offer.grantee}`, `grant:${offer.grantee}`, `revoke:${offer.grantee}`]);
+  }
+
+  // Another code this tab never posted to: "answered" is still someone else, and its grant is still taken back.
+  {
+    const code = newPairingCode();
+    const log: string[] = [];
+    const t: PairingTransport = { ...mailbox(), post: async () => { throw new PairingAnsweredError(); } };
+    await assert.rejects(approve(t, code, log), { message: LINK_ANSWERED_ELSEWHERE });
+    assert.deepEqual(log, [`grant:${offer.grantee}`, `revoke:${offer.grantee}`]);
   }
 });
 
@@ -321,7 +513,7 @@ test("two phones, one code: the first answer is the one the new device opens; th
       settle: async () => {},
     },
   );
-  assert.deepEqual(signedIn, [{ parent: OTHER_PARENT, seed: OTHER_SEED }]);
+  assert.deepEqual(signedIn, [{ parent: OTHER_PARENT, seed: `0x${OTHER_SEED}` }]);
   await assert.rejects(second, { message: LINK_ANSWERED_ELSEWHERE });
   const g = laptop.address.toLowerCase();
   assert.deepEqual(m.log, [
@@ -385,8 +577,21 @@ test("store: a passkey sheet every time on the main; the new device never links 
   assert.match(fresh, /\} else \{\s*const material = await restorePasskeyAccount\(\{ retryDiscoverable: false \}\)\.catch\(\(e\) => \{\s*throw asCeremonyCancel\(e\);\s*\}\);\s*if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\)/);
   assert.doesNotMatch(fresh, /ensureOrganiserUnlock/);
   const approve = body(STORE, "async function approveDeviceLink(");
-  assert.ok(approve.indexOf("await _freshMainPasskey();") < approve.indexOf("runApproveDeviceLink"));
+  inOrder(approve, "await _freshMainPasskey();", "runApproveDeviceLink");
   assert.match(body(STORE, "async function linkThisDevice("), /if \(isConnected\) throw new Error/);
+});
+
+test("new device: the answer's secrets are checked against the account's key ring BEFORE anything is kept, and only the checked chain is stored", () => {
+  const link = body(STORE, "async function linkThisDevice(");
+  const check = link.indexOf("const chain = await _checkLinkAnswer(secret);");
+  assert.ok(check > 0, "checked");
+  assert.ok(check < link.indexOf("await storeLockedChain("), "before the chain is stored");
+  assert.ok(check < link.indexOf("await _loginAddedPasskey("), "before the sign-in keeps the seed");
+  assert.match(link, /await storeLockedChain\(account\.address\.toLowerCase\(\), secret\.parent, chain, account\.keys\.seedKek\);/);
+  assert.doesNotMatch(link, /secret\.chain/, "the answer's own chain is never stored");
+  // The anchor on the account's own chain, the ring checked against its own bytes.
+  const helper = body(STORE, "async function _checkLinkAnswer(");
+  assert.match(helper, /readAnchor: \(\) => _readRingAnchorByStack\(secret\.parent\.toLowerCase\(\)\), fetchRing: fetchKeyRing/);
 });
 
 test("new device: a reload asks for the same passkey; only its id is kept, and a decline never opens a second sheet", () => {
@@ -425,8 +630,17 @@ test("both screens show the account's address: the phone what it seals, the new 
   assert.match(another, /\{#if !gaveKeys && account\}<p>The other device should say it joined \{account\}\.<\/p>\{\/if\}/);
 
   // The new device: the parent its sign-in committed (`_loginAddedPasskey` sets it from the opened answer).
-  assert.match(LINK_THIS, /stage = "done";\s*void name\(auth\.parent\);/);
+  assert.match(LINK_THIS, /stage = finished \? "done" : "unfinished";\s*void name\(auth\.parent\);/);
   assert.match(body(STORE, "async function _loginAddedPasskey("), /const parent = start\.parent\.toLowerCase\(\);[\s\S]*_parent = parent;/);
+  // Safe: the account the sign-in commits is the opened answer's parent, the one the listing was read for.
+  assert.match(body(STORE, "async function _linkSignInSafe("), /const parent = secret\.parent\.toLowerCase\(\);\n\s+const commit = await m\.runSafeLinkSignIn\(await _safeHost\(\), account, \{ account: parent,/);
+  // Not finished (Safe): never the "on your account" words; the same address check, and Try again.
+  const unfinished = LINK_THIS.slice(LINK_THIS.indexOf('{:else if stage === "unfinished"}'), LINK_THIS.lastIndexOf("{:else}"));
+  assert.doesNotMatch(unfinished, /is on your account|can do everything/);
+  assert.match(unfinished.replace(/\s+/g, " "), /this passkey works on this device only\. WoCo finishes it the next time you use your passkey here\./);
+  assert.match(unfinished, /\{#if joinedLabel\}<p class="muted">If that isn't the account on your phone, remove this device from your phone now\.<\/p>\{\/if\}/);
+  assert.match(unfinished, /onclick=\{finish\}/);
+  assert.match(LINK_THIS, /if \(await auth\.finishLinkedPasskey\(\)\) stage = "done";/);
   assert.match(LINK_THIS, /if \(parent\) joinedLabel = joinedAccountLabel\(parent\);/);
   assert.ok(!/getProfile|displayName/.test(LINK_THIS), "the new device never shows the joined account's name (#936 review)");
   const done = LINK_THIS.slice(LINK_THIS.lastIndexOf("{:else}"));
@@ -436,7 +650,18 @@ test("both screens show the account's address: the phone what it seals, the new 
 
 test("new device screen: leaving it ends the wait; a signed-in device is not offered a link", () => {
   assert.match(LINK_THIS, /\$effect\(\(\) => \(\) => controller\?\.abort\(\)\);/);
-  assert.match(LINK_THIS, /\{#if auth\.isConnected && stage !== "done"\}/);
+  // Not while the link settles either (signed in from the commit, the stage still "linking").
+  assert.match(LINK_THIS, /\{#if auth\.isConnected && stage !== "done" && stage !== "unfinished" && stage !== "linking"\}/);
+  // Your passkeys carries the same Try again while the mark stands (nothing on the Kernel: the getter is false there).
+  const notice = read("../src/lib/components/passkeys/FinishLinkNotice.svelte");
+  assert.match(notice, /\{#if auth\.linkUnfinished\}/);
+  assert.match(notice, /await auth\.finishLinkedPasskey\(\)/);
+  // Sign-off change 1: what a link step says to a signed-in person shows where they are - Your passkeys (the
+  // approver's panel is there) and the link screen's unfinished stage - never only in the login sheet's slot.
+  assert.match(notice, /\{#if auth\.linkNotice\}\n\s+<div class="note" role="alert">\n\s+<p>\{auth\.linkNotice\}<\/p>\n\s+<button class="btn btn--ghost" onclick=\{auth\.dismissLinkNotice\}>OK<\/button>/);
+  const unfinishedStage = LINK_THIS.slice(LINK_THIS.indexOf('{:else if stage === "unfinished"}'), LINK_THIS.lastIndexOf("{:else}"));
+  assert.match(unfinishedStage, /\{#if auth\.linkNotice\}<p class="err" role="alert">\{auth\.linkNotice\}<\/p>\{\/if\}/);
+  assert.match(read("../src/lib/components/passkeys/YourPasskeys.svelte"), /<FinishLinkNotice \/>/);
   assert.match(read("../src/lib/router/router.svelte.ts"), /if \(path === "\/link"\) return \{ route: "link"/);
   assert.match(read("../src/AttendeeApp.svelte"), /const loadLinkThisDevice = \(\) => import\("\.\/lib\/components\/passkeys\/LinkThisDevice\.svelte"\);/);
 });

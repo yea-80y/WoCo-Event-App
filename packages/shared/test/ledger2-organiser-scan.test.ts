@@ -112,6 +112,28 @@ test("a sponsor page that cannot be read makes the scan incomplete too", async (
   assert.deepEqual(res.ids, [id(2)]);
 });
 
+test("a chain's own page size: every page within it, start to head, both passes", async () => {
+  const { io, seen } = fakeLedger({
+    sponsors: [{ block: 120_000, sponsor: SPONSOR_OLD }],
+    registrations: [{ block: 3, id: id(1), registrant: SPONSOR_OLD }, { block: 149_999, id: id(2), registrant: ORG }],
+  });
+  const res = await scanOrganiserEvents(io, ORG, 0, 149_999, 50_000);
+  assert.deepEqual(res, { ids: [id(1), id(2)], complete: true });
+  for (const kind of ["sponsors", "registered"]) {
+    assert.deepEqual(
+      seen.filter((s) => s.kind === kind).map((s) => [s.from, s.to]),
+      [[0, 49_999], [50_000, 99_999], [100_000, 149_999]],
+      kind,
+    );
+  }
+});
+
+test("no page size given: the Arbitrum window, as before", async () => {
+  const { io, seen } = fakeLedger({ sponsors: [], registrations: [] });
+  await scanOrganiserEvents(io, ORG, 0, LOG_SCAN_WINDOW + 1);
+  assert.deepEqual(seen.filter((s) => s.kind === "sponsors").map((s) => [s.from, s.to]), [[0, LOG_SCAN_WINDOW - 1], [LOG_SCAN_WINDOW, LOG_SCAN_WINDOW + 1]]);
+});
+
 test("ids are lowercased, deduplicated, and malformed ones dropped", async () => {
   const io: OrganiserEventScanIO = {
     sponsorsAdded: async () => ["not-an-address"],

@@ -127,6 +127,11 @@ export const APP_POLICY: Policy = {
     "https://rpc.zerodev.app", // Kernel bundler/paymaster RPC (VITE_ZERODEV_RPC)
     "https://arb1.arbitrum.io", // owned-accounts scan fallback RPC + sub-ENS registry reads
     "https://sepolia-rollup.arbitrum.io", // …the same, on the chain #489 moved off
+    // Base's public endpoints (@woco/shared/chain/public-rpc): ledger, seat and name reads there
+    "https://mainnet.base.org",
+    "https://base-rpc.publicnode.com",
+    "https://sepolia.base.org",
+    "https://base-sepolia-rpc.publicnode.com",
     "https://api.web3auth.io", // project config, passwordless, session services
     "https://session.web3auth.io", // socket.io https polling fallback…
     "wss://session.web3auth.io", // …and its websocket upgrade
@@ -184,12 +189,23 @@ export const VERIFY_POLICY: Policy = {
   ],
 };
 
+/** `policy` with `origins` added to its connect-src, each once. */
+export function withConnect(policy: Policy, origins: readonly string[]): Policy {
+  const connect = policy["connect-src"] ?? [];
+  return { ...policy, "connect-src": [...connect, ...origins.filter((o, i) => !connect.includes(o) && origins.indexOf(o) === i)] };
+}
+
 const POLICIES: Record<string, Policy> = {
   "index.html": APP_POLICY,
   "verify.html": VERIFY_POLICY,
 };
 
-export function cspInject(): Plugin {
+/**
+ * `connect` adds origins to the app's connect-src: the build's own chain RPCs
+ * (`VITE_CHAIN_RPC`, src/lib/chain/rpc-override.ts), so a set override is not blocked.
+ */
+export function cspInject(opts: { connect?: readonly string[] } = {}): Plugin {
+  const policies: Record<string, Policy> = { ...POLICIES, "index.html": withConnect(APP_POLICY, opts.connect ?? []) };
   return {
     name: "woco:csp-inject",
     apply: "build",
@@ -197,7 +213,7 @@ export function cspInject(): Plugin {
       order: "post",
       handler(_html: string, ctx: IndexHtmlTransformContext) {
         const name = ctx.filename.split("/").pop() ?? "";
-        const policy = POLICIES[name];
+        const policy = policies[name];
         if (!policy) return;
         return [
           {
