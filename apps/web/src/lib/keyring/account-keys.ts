@@ -1064,11 +1064,16 @@ export function removalDoneAfterFinish(
     if (fin.relisted.length === 0 && !owedAgain) return null;
     return { unfinished: [...fin.unfinished], keyless: [], relisted: [...fin.relisted], hadEvents: false, removed: false, ...(owedAgain ? { owedAgain } : {}) };
   }
+  // The end's read is the final word on what is owed in both directions (Fable PR 3a delta check D1): a key owed at the
+  // hand-off and listed again by the end is no longer said. The hand-off's "not removed" was then only the owed part
+  // when it found nobody on the account again.
+  const { owedAgain: wasOwed, ...rest } = shown;
+  const removedButOwed = !!wasOwed && shown.relisted.length === 0;
   return {
-    ...shown,
+    ...rest,
     unfinished: [...fin.unfinished],
     relisted: [...fin.relisted],
-    removed: shown.removed && fin.relisted.length === 0 && !owedAgain,
+    removed: (shown.removed || removedButOwed) && fin.relisted.length === 0 && !owedAgain,
     ...(owedAgain ? { owedAgain } : {}),
   };
 }

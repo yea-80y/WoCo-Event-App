@@ -188,6 +188,14 @@ test("done screen: 'removed' from the lock-out, then brought up to date by the f
     owedAgain: true,
   });
   assert.equal(removalDoneAfterFinish(shown, { unfinished: [], relisted: [], owedAfter: [] })?.owedAgain, undefined);
+  // Owed at the hand-off (S2), listed again by the end: the end's read is the final word - no line, no button, removed
+  // (Fable PR 3a delta check D1). Not removed for another reason (someone on the account again) stays not removed.
+  const owedAtHandOff = { ...shown, removed: false, owedAgain: true as const };
+  const cleared = removalDoneAfterFinish(owedAtHandOff, { unfinished: [], relisted: [], owedAfter: [] });
+  assert.deepEqual(cleared, shown);
+  assert.equal(removalDoneAfterFinish(owedAtHandOff, { unfinished: [], relisted: [], owedAfter: ["0xb"] })?.owedAgain, true);
+  const alsoBack = { ...owedAtHandOff, relisted: ["0xr"] };
+  assert.equal(removalDoneAfterFinish(alsoBack, { unfinished: [], relisted: [], owedAfter: [] })?.removed, false);
   // At the lock-out (no finish to run): from the result, and "Finish removing" says it was that.
   const lockout = { unfinished: [], keyless: [], relisted: [], removed: false, events: 0 };
   assert.equal(removalDoneOf({ ...lockout, owedAfter: ["0xb"] }).owedAgain, true);
