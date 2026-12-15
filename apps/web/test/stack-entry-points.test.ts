@@ -121,7 +121,7 @@ test("5b4b-1: the removal entries run under Safe - another passkey through the r
   const one = body("async function _removePasskeyConfirmed(");
   // The Safe branch sits before the Kernel's own-removal branch, which stays as it was.
   before(one, '} else if (target === self && ACCOUNT_STACK === "safe") {\n    await _removeOwnPasskeySafe(parent, self);\n    return;', "} else if (target === self) {", "Safe first");
-  assert.match(one, /await _rotateOnRemoval\(\[target\]\);/);
+  assert.match(one, /await _rotateOnRemoval\(\[target\], opts\);/);
   const many = body("async function removePasskeys(");
   before(many, "if (others.length > 0) await _rotateOnRemoval(others);", 'if (ACCOUNT_STACK === "safe") return _removeOwnPasskeySafe(parent, self);', "the others first");
   before(many, 'if (ACCOUNT_STACK === "safe") return _removeOwnPasskeySafe(parent, self);', 'await import("./co-owner-flows.js")', "never the Kernel's flows");
@@ -356,7 +356,19 @@ test("C5: a removed key under Safe goes through one handler, for either kind", (
   assert.match(body("async function onDeviceRemoved("), /\{\n(\s+\/\/[^\n]*\n)*\s+if \(ACCOUNT_STACK === "safe"\) return _onSafeKeyRemoved\(\);/);
   const b = body("async function _onSafeKeyRemoved(");
   assert.match(b, /if \(_forgettingDevice \|\| !who\) return;/);
-  assert.match(b, /if \(_kind === "passkey"\) \{\n\s+await \(await _safe\(\)\)\.forgetSafePasskey\(await _safeHost\(\), who\.key\);\n\s+_postAuthNotice\(DEVICE_REMOVED_MESSAGE\);\n\s+\} else \{\n\s+_postAuthNotice\(UPGRADED_TO_PASSKEY_MESSAGE\);\n\s+\}\n\s+await logout\(\{ force: true \}\);/);
+  // Fable PR 3 rule 9b: one decision and one sentence - what the device holds for the key is forgotten whatever
+  // `_kind` says, never a branch by kind.
+  assert.match(b, /\n\s+await \(await _safe\(\)\)\.forgetSafePasskey\(await _safeHost\(\), who\.key\);\n\s+_postAuthNotice\(KEY_OFF_ACCOUNT_MESSAGE\);\n\s+await logout\(\{ force: true \}\);/);
+  assert.doesNotMatch(b, /_kind/);
+  assert.doesNotMatch(b, /UPGRADED_TO_PASSKEY_MESSAGE|DEVICE_REMOVED_MESSAGE/);
+});
+
+test("9b: a Safe sign-in refused for a key off its account gets one sentence, and the email runner ends its own session", () => {
+  const host = body("async function _safeHost(");
+  assert.match(host, /removedError: \(who\) => \{\n\s+_postAuthNotice\(KEY_OFF_ACCOUNT_MESSAGE\);\n\s+return new OrphanedCredentialError\(null, who\.account, KEY_OFF_ACCOUNT_MESSAGE\);/);
+  assert.doesNotMatch(host, /upgradedError|_refuseUpgradedEmailLogin/);
+  const email = body("async function _runSafeEmailSignIn(");
+  assert.match(email, /if \(\(e as Error \| null\)\?\.name === "SafeSignInRefusedError" \|\| isOrphanedCredentialError\(e\)\) \{\n\s+try \{\n\s+const \{ logoutWeb3Auth \} = await import\("\.\/web3auth-account\.js"\);/);
 });
 
 test("C4: a session the server refused runs the Safe check at once, either kind", () => {
@@ -376,9 +388,11 @@ test("sign-off 3: a sign-in committed without the chain's word runs the check at
 
 test("sign-off 4: a refused email sign-in under Safe ends the Web3Auth session before the refusal is shown", () => {
   const b = body("async function _runSafeEmailSignIn(");
-  const refused = b.slice(b.indexOf('if ((e as Error | null)?.name === "SafeSignInRefusedError") {'));
+  // The key off its account too (PR 3 rule 9b): the store's one refusal no longer ends the session for it.
+  const cond = 'if ((e as Error | null)?.name === "SafeSignInRefusedError" || isOrphanedCredentialError(e)) {';
+  const refused = b.slice(b.indexOf(cond));
   before(refused, "await logoutWeb3Auth();", "throw e;", "the session ends before the refusal goes up");
-  before(b, ".runSafeEmailSignIn(", 'if ((e as Error | null)?.name === "SafeSignInRefusedError") {', "around the module's refusal");
+  before(b, ".runSafeEmailSignIn(", cond, "around the module's refusal");
 });
 
 test("sign-off 2: the store's host raises the tab's read floor, the one every Safe read honours", () => {

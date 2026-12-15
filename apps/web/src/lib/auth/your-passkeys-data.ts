@@ -56,6 +56,12 @@ export const EMAIL_CONFIRM_HINT = "You'll confirm it's you with an email code fi
  */
 export const EMAIL_REMOVAL_LINE =
   "It can't sign in or change your account from now on, but it can still open your account's private data. Remove it from one of your passkeys instead to stop that too.";
+/**
+ * "Turn off email sign-in" (5b4b-3 PR 3 rule 4.4): what goes, that only passkeys sign in afterwards, and the move to new
+ * keys it makes like any removal. Never a claim about what the email sign-in already opened (Fable 12-07).
+ */
+export const EMAIL_OFF_CONFIRM_LINE =
+  "Your email code will no longer sign you in or change your account - only your passkeys will. WoCo gives your account new keys and moves your events, websites and profile over to them.";
 
 export function providerName(id: PasskeyProviderId | null | undefined): string | null {
   if (!id || id === "other" || id === "unknown") return null;

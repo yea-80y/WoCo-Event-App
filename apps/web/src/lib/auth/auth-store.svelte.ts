@@ -29,6 +29,7 @@ import {
   postOrphanedCredentialNotice,
   OrphanedCredentialError,
   MOVED_OR_RECOVERED_MESSAGE,
+  KEY_OFF_ACCOUNT_MESSAGE,
   UPGRADED_TO_PASSKEY_MESSAGE,
   UPGRADE_UNFINISHED_MESSAGE,
 } from "./orphaned-credential.js";
@@ -3325,19 +3326,28 @@ async function addPasskeyOnThisDevice(
  * ("sign this device out"). Signed raw by whichever passkey this is. Removing this
  * device's own passkey forgets what it held and signs out.
  */
-async function removePasskey(grantee: string): Promise<void> {
+async function removePasskey(grantee: string, opts: { emailSignIn?: boolean } = {}): Promise<void> {
   if (!_holdsBoxSeed()) return _removePasskeysPlain([grantee]);
   if (_kind !== "passkey" || !_parent || !_seedAddress) throw new MainPasskeyRequiredError();
   // Never the last key that opens the data removing itself (Guard G) - read before any prompt.
   if (!_deviceRole) await _removalGuard([grantee]);
-  // Removing a passkey changes who controls the account: a co-owner confirms fresh (#746).
+  // Removing a passkey changes who controls the account: a co-owner confirms fresh (#746). The sheet's answer must
+  // give this sign-in's own key again, so the email sign-in never goes unless the passkey that stays still works (4.3).
   if (!_deviceRole) await _freshMainPasskey();
-  await _removePasskeyConfirmed(grantee);
+  await _removePasskeyConfirmed(grantee, opts);
+}
+
+/**
+ * "Turn off email sign-in" (5b4b-3 PR 3 Q4): the account's email sign-in leaves like any other key - the same removal,
+ * which moves the account to new keys it never sees (rule 4.1). Only its words differ, chosen by the row.
+ */
+function turnOffEmailSignIn(emailKey: string): Promise<void> {
+  return removePasskey(emailKey, { emailSignIn: true });
 }
 
 /** `removePasskey` past its confirm - also the undelivered-link cleanup, which runs
  *  straight after the approval's own fresh confirm. */
-async function _removePasskeyConfirmed(grantee: string): Promise<void> {
+async function _removePasskeyConfirmed(grantee: string, opts: { emailSignIn?: boolean } = {}): Promise<void> {
   const parent = _parent?.toLowerCase();
   const self = _seedAddress?.toLowerCase();
   const target = grantee.toLowerCase();
@@ -3375,7 +3385,7 @@ async function _removePasskeyConfirmed(grantee: string): Promise<void> {
     // A co-owner removes any OTHER passkey (#186): the account moves to new keys the
     // removed one never sees, in the same op that takes it OFF THE LIST FIRST; its
     // device record goes after the flip lands (#746, Fable sign-off).
-    await _rotateOnRemoval([target]);
+    await _rotateOnRemoval([target], opts);
   }
   if (target === self) await _forgetThisPasskey(self);
 }
@@ -3454,7 +3464,7 @@ let _removalProgress = $state<import("../keyring/rotate.js").RotationProgress | 
 /** Remove passkeys and move the account to new keys (#186), or finish one (`resume`). */
 async function _rotateOnRemoval(
   going: string[],
-  opts: { resume?: boolean; owed?: boolean } = {},
+  opts: { resume?: boolean; owed?: boolean; emailSignIn?: boolean } = {},
 ): Promise<import("../keyring/rotate.js").RotationResult> {
   return (await _keys()).rotateOnRemovalFor(_keysHost(), going, opts);
 }
@@ -3637,7 +3647,7 @@ export const PASSKEY_BACKUP_MESSAGE =
  */
 let _forgettingDevice = false;
 async function onDeviceRemoved(): Promise<void> {
-  // Under Safe it acts for an email key too: off the list means upgraded (C5).
+  // Under Safe it acts for an email key too: off the list is the same for every key (C5, PR 3 rule 9b).
   if (ACCOUNT_STACK === "safe") return _onSafeKeyRemoved();
   const seedAddr = _seedAddress;
   if (_forgettingDevice || _kind !== "passkey" || !seedAddr) return;
@@ -4008,11 +4018,11 @@ async function _safeHost(): Promise<SafeStoreHost> {
     restoreReplacedPin: (pin) => _restoreReplacedPin(pin),
     switchTo: (account) => _clearStaleAuthForSwitch(account),
     raiseFloor: (account, block) => m.raiseSafeFloor(account, block),
-    removedError: () => {
-      _postAuthNotice(DEVICE_REMOVED_MESSAGE);
-      return new DeviceRemovedError();
+    // One sentence for a key off the account, whatever kind it is (5b4b-3 PR 3 rule 9b).
+    removedError: (who) => {
+      _postAuthNotice(KEY_OFF_ACCOUNT_MESSAGE);
+      return new OrphanedCredentialError(null, who.account, KEY_OFF_ACCOUNT_MESSAGE);
     },
-    upgradedError: (emailKey, account) => _refuseUpgradedEmailLogin(emailKey, account, null),
   };
 }
 
@@ -4060,9 +4070,9 @@ async function _runSafeEmailSignIn(address: string, privateKey: `0x${string}`, a
   try {
     c = await (await _safe()).runSafeEmailSignIn(await _safeHost(), address);
   } catch (e) {
-    // A lasting refusal of this email's own account (threshold, not ours; "upgraded" ends it itself): end
-    // the Web3Auth session, or the next tap re-adopts the same key and refuses again (Fable sign-off 4).
-    if ((e as Error | null)?.name === "SafeSignInRefusedError") {
+    // A lasting refusal of this email's own account (threshold, not ours, the key off it): end the Web3Auth
+    // session, or the next tap re-adopts the same key and refuses again (Fable sign-off 4). This runner made it.
+    if ((e as Error | null)?.name === "SafeSignInRefusedError" || isOrphanedCredentialError(e)) {
       try {
         const { logoutWeb3Auth } = await import("./web3auth-account.js");
         await logoutWeb3Auth();
@@ -4299,8 +4309,8 @@ function _safeCheckSoon(opts: { force?: boolean } = {}): void {
 
 /**
  * This key is off its account (the background evidence, or the server's DEVICE_REMOVED - C5, either
- * kind). A passkey forgets what it held for the account; an email key had nothing to forget and was
- * upgraded. Either way the person is told and signed out once.
+ * kind). One decision and one sentence, never by kind (5b4b-3 PR 3 rule 9b): what this device holds for
+ * the key is forgotten, and the person is told and signed out once.
  */
 async function _onSafeKeyRemoved(): Promise<void> {
   if (_ownRemovalInFlight) {
@@ -4311,12 +4321,10 @@ async function _onSafeKeyRemoved(): Promise<void> {
   if (_forgettingDevice || !who) return;
   _forgettingDevice = true;
   try {
-    if (_kind === "passkey") {
-      await (await _safe()).forgetSafePasskey(await _safeHost(), who.key);
-      _postAuthNotice(DEVICE_REMOVED_MESSAGE);
-    } else {
-      _postAuthNotice(UPGRADED_TO_PASSKEY_MESSAGE);
-    }
+    // What this device holds for the key goes, whatever kind of sign-in it was (5b4b-3 PR 3 rule 9b): the binding and
+    // every stored secret under its address - each step skips what is not there. Then one sentence, and signed out.
+    await (await _safe()).forgetSafePasskey(await _safeHost(), who.key);
+    _postAuthNotice(KEY_OFF_ACCOUNT_MESSAGE);
     await logout({ force: true });
   } finally {
     _forgettingDevice = false;
@@ -6773,6 +6781,7 @@ export const auth = {
     _linkNotice = null;
   },
   removePasskey,
+  turnOffEmailSignIn,
   removePasskeys,
   // A removal under way (#186): its step for the progress sheet, and finishing one this
   // device started (a closed tab, a step that failed after the flip).

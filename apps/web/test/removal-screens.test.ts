@@ -25,7 +25,7 @@ test("5b4b-1: what the status says - a removal whose server step did not finish,
   const done = status.slice(status.indexOf("{:else if auth.removalDone}"), status.indexOf('{:else if auth.keyRingNotice === "changed"}'));
   // The lock-out's own sentences, from one place (removal-steps.ts), under "isn't fully removed yet".
   assert.match(done, /\{#each unfinishedLines\(done\.unfinished\) as line \(line\)\}/);
-  assert.match(done, /\{#if done\.removed\}[\s\S]*\{:else\}\s*<p class="title">The passkey isn't fully removed yet\.<\/p>/);
+  assert.match(done, /\{:else if done\.removed\}[\s\S]*\{:else\}\s*<p class="title">\{done\.emailSignIn \? EMAIL_OFF_PARTLY_TITLE : "The passkey isn't fully removed yet\."\}<\/p>/);
   // Its own notice, shown and dismissed - never a move, never read as "this device lacks keys".
   const attention = status.slice(status.indexOf('{:else if auth.keyRingNotice === "attention"}'), status.indexOf('{:else if auth.keyRingNotice === "keyless"}'));
   assert.match(attention, /<div class="box warn" role="alert">\s*<p class="body">\s*Your account's key for managing your events isn't the one this device expects\./);
@@ -45,7 +45,7 @@ test("5b4b-1b: a removal still being confirmed (no safe head in time) never says
   // An owed move left over (5b4b-3 PR 3 rule 1.8) never says the passkey still works: it is already off.
   assert.match(
     box,
-    /\{#if auth\.pendingRemoval\.confirming\}\s*<p class="body">\{FLIP_UNCONFIRMED_MESSAGE\}<\/p>\s*\{:else if auth\.pendingRemoval\.owed\}\s*(<!--[^]*?-->\s*)?<p class="title">Removal didn't finish\.<\/p>\s*<p class="body">\{OWED_BOX_BODY\}<\/p>\s*\{:else\}\s*<p class="title">Removal didn't finish\.<\/p>\s*<p class="body">The passkey still works until it does - nothing else changed\.<\/p>\s*\{\/if\}/,
+    /\{#if auth\.pendingRemoval\.confirming\}\s*<p class="body">\{FLIP_UNCONFIRMED_MESSAGE\}<\/p>\s*\{:else if auth\.pendingRemoval\.owed\}\s*(<!--[^]*?-->\s*)?<p class="title">Removal didn't finish\.<\/p>\s*<p class="body">\{OWED_BOX_BODY\}<\/p>\s*\{:else if auth\.pendingRemoval\.emailSignIn\}\s*(<!--[^]*?-->\s*)?<p class="title">\{EMAIL_OFF_UNFINISHED_TITLE\}<\/p>\s*<p class="body">\{EMAIL_OFF_UNFINISHED_BODY\}<\/p>\s*\{:else\}\s*<p class="title">Removal didn't finish\.<\/p>\s*<p class="body">The passkey still works until it does - nothing else changed\.<\/p>\s*\{\/if\}/,
   );
   assert.match(box, /onclick=\{finish\}/, "finishing now is still offered");
 });

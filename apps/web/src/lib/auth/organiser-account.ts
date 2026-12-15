@@ -79,6 +79,15 @@ export const OWED_FINISH_NONE = "No sign-in left on your account holds its keys,
 /** The done box once the owed move ran. */
 export const OWED_FINISHED_LINE = "Your account has new keys - nothing new is sealed to the passkey you removed, and it can't change your account.";
 
+/** "Turn off email sign-in" done (5b4b-3 PR 3 rule 4.4): said as what happened, never "Passkey removed". */
+export const EMAIL_OFF_TITLE = "Email sign-in is off.";
+export const EMAIL_OFF_DONE_LINE = "Your email code no longer signs you in or changes your account - only your passkeys do.";
+/** Its lock-out not whole yet ("Try again" offered below). */
+export const EMAIL_OFF_PARTLY_TITLE = "Email sign-in isn't fully off yet.";
+/** Its box when it stopped before the account moved to new keys: nothing changed, the email sign-in still works. */
+export const EMAIL_OFF_UNFINISHED_TITLE = "Turning off email sign-in didn't finish.";
+export const EMAIL_OFF_UNFINISHED_BODY = "Email sign-in still works until it does - nothing else changed.";
+
 /**
  * Whether the organiser workspace opens: by what the account holds (`auth.doors`, 5b4b-3 - every way into it holds
  * its keys), never by how the person signed in (owner rule (a)). "checking" opens it: on screen a wait is never a

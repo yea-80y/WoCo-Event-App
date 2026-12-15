@@ -110,6 +110,8 @@ function fake(o: {
 } = {}): Fake {
   const kv = new Map<string, unknown>(Object.entries(o.kv ?? {}));
   const log: string[] = [];
+  // The store's refusal hook: who it was asked for (not a write, so kept apart from `log`).
+  const refused: string[] = [];
   const reads: string[] = [];
   const host: SafeStoreHost = {
     async getKV<T>(key: string) {
@@ -155,13 +157,12 @@ function fake(o: {
     raiseFloor(account, block) {
       log.push(`floor ${account} ${block}`);
     },
-    removedError: () => Object.assign(new Error("removed words"), { name: "DeviceRemovedError" }),
-    async upgradedError(key, account) {
-      log.push(`upgraded ${key} ${account}`);
-      return Object.assign(new Error("upgraded words"), { name: "OrphanedCredentialError" });
+    removedError(who) {
+      refused.push(who.key);
+      return Object.assign(new Error("off the account words"), { name: "OrphanedCredentialError" });
     },
   };
-  return { host, kv, log, reads };
+  return { host, kv, log, reads, refused };
 }
 
 const bindingOf = (seedAddr: string, account: string) => ({ [StorageKeys.SAFE_ACCOUNT_BINDING]: { [seedAddr]: account } });
@@ -221,7 +222,7 @@ test("a cross-platform answer reads the record thoroughly", async () => {
 // ── Refusals (C12, test 13) ─────────────────────────────────────────────────
 
 const REFUSALS: Array<[string, Parameters<typeof fake>[0], Partial<PasskeyLogin>, RegExp]> = [
-  ["removed (own, deployed, not listed - confirmed)", { states: { [OWN]: rising({ owners: [ELSEWHERE] }) } }, {}, /DeviceRemovedError/],
+  ["removed (own, deployed, not listed - confirmed)", { states: { [OWN]: rising({ owners: [ELSEWHERE] }) } }, {}, /OrphanedCredentialError/],
   ["threshold", { states: { [OWN]: state({ threshold: 2 }) } }, {}, /SafeSignInRefusedError:threshold/],
   ["not-set-up (added, no envelope)", {}, { handleKind: "added" }, /SafeSignInRefusedError:not-set-up/],
   ["couldnt-fetch (added, envelope unreadable)", { envelope: { status: "unreadable", reason: "x" } }, { handleKind: "added" }, /SafeSignInRefusedError:couldnt-fetch/],
@@ -426,13 +427,23 @@ test("email: listed or undeployed commits its own account; no answer commits and
   assert.deepEqual(await runSafeEmailSignIn(silent.host, KEY), { account: OWN, checkSoon: true });
 });
 
-test("20: an email key off its account is refused with the store's upgraded refusal, before any switch", async () => {
+test("20: an email key off its account is refused with the store's one refusal for any key, before any switch", async () => {
   const f = fake({ states: { [OWN]: rising({ owners: [ELSEWHERE] }) } });
-  await assert.rejects(runSafeEmailSignIn(f.host, KEY), /upgraded words/);
-  assert.deepEqual(f.log, [`upgraded ${KEY} ${OWN}`]);
+  await assert.rejects(runSafeEmailSignIn(f.host, KEY), /off the account words/);
+  assert.deepEqual(f.refused, [KEY]);
+  assert.deepEqual(f.log, [], "nothing written, no switch");
 });
 
-test("email: threshold 2 is the threshold words, never upgraded", async () => {
+test("9b: a passkey and an email key off their account reach the same refusal (Fable PR 3 rule 9b)", async () => {
+  const passkey = fake({ states: { [OWN]: rising({ owners: [ELSEWHERE] }) } });
+  await assert.rejects(runSafePasskeySignIn(passkey.host, login(), "sign-in"), /off the account words/);
+  const email = fake({ states: { [OWN]: rising({ owners: [ELSEWHERE] }) } });
+  await assert.rejects(runSafeEmailSignIn(email.host, KEY), /off the account words/);
+  assert.deepEqual(passkey.refused, email.refused, "one hook, asked for the same key, whatever its kind");
+  assert.deepEqual(email.refused, [KEY]);
+});
+
+test("email: threshold 2 is the threshold words, never the off-the-account refusal", async () => {
   const f = fake({ states: { [OWN]: state({ threshold: 2 }) } });
   await assert.rejects(runSafeEmailSignIn(f.host, KEY), (e: SafeSignInRefusedError) => e.reason === "threshold");
   assert.deepEqual(f.log, []);

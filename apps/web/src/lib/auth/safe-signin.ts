@@ -159,14 +159,12 @@ export const SAFE_SIGNIN_REFUSALS = Object.freeze([
 ] as const);
 
 /**
- * Every refusal. `removed` (a passkey) and `upgraded` (an email key) are the store's
- * DeviceRemovedError and upgraded-account refusal; the `record-*` ones are the record guard's own
- * errors, which the login already matches on.
+ * Every refusal. `removed` (a key the account no longer lists, whatever kind) is the store's own refusal, with its
+ * one sentence; the `record-*` ones are the record guard's own errors, which the login already matches on.
  */
 export type SafeSignInRefusal =
   | (typeof SAFE_SIGNIN_REFUSALS)[number]
   | "removed"
-  | "upgraded"
   | "record-mismatch"
   | "record-backup"
   | "record-other-device"
@@ -200,9 +198,10 @@ export type SafeStandingDecision = { commit: true; checkSoon: boolean } | { comm
 
 /**
  * The sign-in table (Fable C3). Pure. `checkSoon`: committed without the chain's word, so the
- * background check runs at once rather than on its throttle.
+ * background check runs at once rather than on its throttle. The same for every kind of sign-in: a key
+ * the account does not list was taken off it, passkey or email alike (5b4b-3 PR 3 rule 9b).
  */
-export function safeStandingDecision(source: SafeSignInSource, kind: "passkey" | "email", standing: SafeKeyStanding): SafeStandingDecision {
+export function safeStandingDecision(source: SafeSignInSource, standing: SafeKeyStanding): SafeStandingDecision {
   const envelope = source === "envelope";
   switch (standing) {
     case "owner":
@@ -211,7 +210,7 @@ export function safeStandingDecision(source: SafeSignInSource, kind: "passkey" |
       // Only an account's own key can find it without code; an envelope naming one is not set up.
       return envelope ? { commit: false, refusal: "not-ready" } : { commit: true, checkSoon: false };
     case "not-owner":
-      if (kind === "email") return { commit: false, refusal: "upgraded" };
+      // An envelope-named account cannot tell a removal from an add that never landed (by where it was found, never by kind).
       return { commit: false, refusal: envelope ? "removed-or-unfinished" : "removed" };
     case "threshold":
       return { commit: false, refusal: "threshold" };
@@ -355,7 +354,7 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
   }
   if (!source || !account || !standing) return refuse(unresolved);
 
-  const decision = safeStandingDecision(source, "passkey", standing.standing);
+  const decision = safeStandingDecision(source, standing.standing);
   if (!decision.commit) return refuse(decision.refusal);
 
   const outcome = signInRecordOutcome(reading, input.attachment, pendingRecordMatches(input.pendingRecord, input.credentialId, account));
@@ -393,7 +392,7 @@ export type SafeEmailVerdict =
   | { commit: true; account: string; standing: SafeKeyStanding; checkSoon: boolean }
   | { commit: false; refusal: SafeSignInRefusal };
 
-/** An email (Web3Auth) key under Safe: always its own counterfactual; not an owner = upgraded to a passkey. */
+/** An email (Web3Auth) key under Safe: always its own counterfactual; not an owner = taken off it, as any key. */
 export async function decideSafeEmailSignIn(
   input: { key: string },
   deps: { readStanding(account: string, key: string): Promise<SafeStanding> },
@@ -401,7 +400,7 @@ export async function decideSafeEmailSignIn(
   const key = lower(input.key);
   const account = safeAccountAddress(key);
   const { standing } = await deps.readStanding(account, key);
-  const d = safeStandingDecision("own", "email", standing);
+  const d = safeStandingDecision("own", standing);
   return d.commit ? { commit: true, account, standing, checkSoon: d.checkSoon } : { commit: false, refusal: d.refusal };
 }
 
@@ -447,7 +446,7 @@ export interface SafeBackgroundDeps {
   nowSecs(): number;
   /** Still signed in as this account and key? Checked after every await. */
   stillSame(account: string, key: string): boolean;
-  /** Forget this device's copies and sign out (passkey), or sign out with the upgraded notice (email). */
+  /** Forget what this device holds for the key and sign out, with one sentence for every kind (PR 3 rule 9b). */
   onRemoved(account: string, key: string): Promise<void>;
   sleep(ms: number): Promise<void>;
 }

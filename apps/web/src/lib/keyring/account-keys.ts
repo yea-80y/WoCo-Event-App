@@ -60,6 +60,8 @@ export interface RemovalDone {
   owedAgain?: boolean;
   /** "Finish removing" (PR 3 Q1): the passkey was already off the account; this moved the keys away from it. */
   finishedOwed?: boolean;
+  /** "Turn off email sign-in" (PR 3 Q4): the key that went was the email sign-in - its words, never "Passkey removed". */
+  emailSignIn?: boolean;
 }
 
 /** A removal this device began and did not finish, for its box. */
@@ -72,6 +74,18 @@ export interface PendingRemoval {
    * moving the keys. Not set for an ordinary removal that also drops an owed key: its passkey still works until then.
    */
   owed?: boolean;
+  /** The key going is the email sign-in ("Turn off email sign-in", PR 3 Q4): words only. */
+  emailSignIn?: boolean;
+}
+
+/** The box for a removal this device began and did not finish, from what it stored. */
+export function pendingRemovalOf(p: { going: string[]; emailSignIn?: true }, confirming?: boolean): PendingRemoval {
+  return {
+    going: p.going,
+    ...(confirming !== undefined ? { confirming } : {}),
+    ...(p.going.length === 0 ? { owed: true } : {}),
+    ...(p.emailSignIn ? { emailSignIn: true } : {}),
+  };
 }
 
 export interface UnlockedSeed {
@@ -787,7 +801,7 @@ async function removalLeftHere(h: AccountKeysHost, seedAddr: string): Promise<vo
     if (!p || p.parent !== u.parent) return;
     const flipped = p.phase === "flipped" || (!!p.nextRing && (await flipAnchored(h, u.parent, p)));
     if (flipped) await rotateOnRemovalFor(h, [], { resume: true, quiet: true });
-    else h.setPendingRemoval({ going: p.going, ...(p.going.length === 0 ? { owed: true } : {}) });
+    else h.setPendingRemoval(pendingRemovalOf(p));
   } catch (e) {
     console.warn("[auth] an unfinished removal was not resumed (tried again at the next unlock):", e);
   } finally {
@@ -943,10 +957,12 @@ export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: b
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
   going: string[],
-  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean } = {},
+  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean; emailSignIn?: boolean } = {},
 ): Promise<RotationResult> {
   // "Finish removing" (5b4b-3 PR 3 Q1) is Safe's: a Kernel removal always moves the keys in the same op.
   if (opts.owed && (!h.safe() || going.length > 0 || opts.resume)) throw new Error("finish removing: Safe only, nobody named, never a resume");
+  // "Turn off email sign-in" (Q4) names the one key it turns off: the email sign-in is Safe's alone.
+  if (opts.emailSignIn && (!h.safe() || going.length !== 1 || opts.resume || opts.owed)) throw new Error("email sign-in off: Safe only, one key, never a resume");
   await h.requireCurrentKeys({ prompt: true });
   // The confirm before this re-unlocks, which may start this passkey's enrolment: both
   // move the anchor from the same ring, so the slower would revert. Let it land first.
@@ -997,7 +1013,7 @@ export async function rotateOnRemovalFor(
     });
     let res: RotationResult;
     try {
-      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, opts);
+      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, { resume: opts.resume, emailSignIn: opts.emailSignIn });
       // Nothing is said to an account no longer signed in here (Fable 12-07 sign-off, finding 1); nothing is shown
       // for a run with nothing to do - a removal the account moved past, or finished in another tab (finding 2).
       if (alive()) {
@@ -1036,7 +1052,7 @@ export async function rotateOnRemovalFor(
 
 /** The done screen for a removal past its lock-out. */
 export function removalDoneOf(
-  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter">>,
+  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter" | "emailSignIn">>,
   opts: { owed?: boolean } = {},
 ): RemovalDone {
   return {
@@ -1047,6 +1063,7 @@ export function removalDoneOf(
     removed: res.removed,
     ...((res.owedAfter?.length ?? 0) > 0 ? { owedAgain: true } : {}),
     ...(opts.owed ? { finishedOwed: true } : {}),
+    ...(res.emailSignIn ? { emailSignIn: true } : {}),
   };
 }
 
@@ -1239,7 +1256,7 @@ async function notePendingRemoval(h: AccountKeysHost, seedAddr: string, parent: 
   try {
     const { openPendingRotation } = await import("./pending-rotation.js");
     const p = (await openPendingRotation(seedAddr, parent, keys.seedKek)) as import("./rotate.js").PendingRotation | null;
-    if (p && p.parent === parent && p.phase === "copying") h.setPendingRemoval({ going: p.going, confirming, ...(p.going.length === 0 ? { owed: true } : {}) });
+    if (p && p.parent === parent && p.phase === "copying") h.setPendingRemoval(pendingRemovalOf(p, confirming));
   } catch {
     /* found again at the next unlock */
   }

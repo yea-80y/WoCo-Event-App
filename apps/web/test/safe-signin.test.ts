@@ -161,8 +161,7 @@ test("only 'not an owner' is confirmed: every other answer is taken as it is", a
 // ── The table (C3) ─────────────────────────────────────────────────────────
 
 test("the sign-in table, row by row", () => {
-  const d = (source: "own" | "bound" | "envelope", standing: SafeKeyStanding, kind: "passkey" | "email" = "passkey") =>
-    safeStandingDecision(source, kind, standing);
+  const d = (source: "own" | "bound" | "envelope", standing: SafeKeyStanding) => safeStandingDecision(source, standing);
   const commit = (checkSoon: boolean) => ({ commit: true, checkSoon });
   const refuse = (refusal: string) => ({ commit: false, refusal });
 
@@ -173,7 +172,6 @@ test("the sign-in table, row by row", () => {
   assert.deepEqual(d("envelope", "counterfactual"), refuse("not-ready"));
 
   assert.deepEqual(d("own", "not-owner"), refuse("removed"));
-  assert.deepEqual(d("own", "not-owner", "email"), refuse("upgraded"));
   assert.deepEqual(d("bound", "not-owner"), refuse("removed"));
   assert.deepEqual(d("envelope", "not-owner"), refuse("removed-or-unfinished"));
 
@@ -181,13 +179,10 @@ test("the sign-in table, row by row", () => {
     assert.deepEqual(d(s, "threshold"), refuse("threshold"));
     assert.deepEqual(d(s, "not-ours"), refuse("not-ours"));
   }
-  assert.deepEqual(d("own", "threshold", "email"), refuse("threshold"));
-
   assert.deepEqual(d("bound", "undeployed-foreign"), commit(true), "the seen-deployed mark makes it a lagging replica");
   assert.deepEqual(d("envelope", "undeployed-foreign"), refuse("not-ready"));
 
   assert.deepEqual(d("own", "unread"), commit(true));
-  assert.deepEqual(d("own", "unread", "email"), commit(true));
   assert.deepEqual(d("bound", "unread"), commit(true), "Fable: bound + unread commits; the background check decides");
   assert.deepEqual(d("envelope", "unread"), refuse("couldnt-check"));
 });
@@ -196,7 +191,7 @@ test("every refusal this module words reads as plain words: no hex, no em dash, 
   assert.deepEqual(
     [...SAFE_SIGNIN_REFUSALS].sort(),
     ["couldnt-check", "couldnt-fetch", "not-ours", "not-ready", "not-set-up", "removed-or-unfinished", "threshold"],
-    "removed, upgraded and the record refusals are worded by the store's existing errors",
+    "removed and the record refusals are worded by the store's existing errors",
   );
   for (const r of SAFE_SIGNIN_REFUSALS) {
     const m = safeSignInRefusalMessage(r);
@@ -476,7 +471,7 @@ test("the record read starts with the sign-in, not after the chain read", async 
 
 // ── Email (C3 for email; tests 19-20 at the decision level) ────────────────
 
-test("email: its own counterfactual, read and confirmed like a passkey's; not an owner = upgraded", async () => {
+test("email: its own counterfactual, read and confirmed like a passkey's; not an owner = removed, like a passkey (9b)", async () => {
   const read = (standing: SafeKeyStanding) => async (account: string, key: string) => {
     assert.equal(account, OWN);
     assert.equal(key, KEY);
@@ -490,7 +485,8 @@ test("email: its own counterfactual, read and confirmed like a passkey's; not an
     checkSoon: false,
   });
   assert.deepEqual(await decideSafeEmailSignIn({ key: KEY }, { readStanding: read("unread") }), { commit: true, account: OWN, standing: "unread", checkSoon: true });
-  assert.deepEqual(await decideSafeEmailSignIn({ key: KEY }, { readStanding: read("not-owner") }), { commit: false, refusal: "upgraded" });
+  // A key off the account is refused the same whatever it is (5b4b-3 PR 3 rule 9b): never an email-only answer.
+  assert.deepEqual(await decideSafeEmailSignIn({ key: KEY }, { readStanding: read("not-owner") }), { commit: false, refusal: "removed" });
   assert.deepEqual(await decideSafeEmailSignIn({ key: KEY }, { readStanding: read("threshold") }), { commit: false, refusal: "threshold" });
   assert.deepEqual(await decideSafeEmailSignIn({ key: KEY }, { readStanding: read("not-ours") }), { commit: false, refusal: "not-ours" });
 });

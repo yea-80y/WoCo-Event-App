@@ -81,9 +81,11 @@ export interface SafeStoreHost {
   switchTo(account: string): Promise<void>;
   /** This device's read floor for `account` ({@link raiseSafeFloor}): no later read may come from before `block`. */
   raiseFloor(account: string, block: number): void;
-  /** The store's own refusals, with their notices and side effects (DeviceRemovedError; the upgraded email). */
-  removedError(): Error;
-  upgradedError(emailKey: string, account: string): Promise<Error>;
+  /**
+   * The store's own refusal for a key the account no longer lists, with its notice: one for every kind of sign-in
+   * (PR 3 rule 9b). What a sign-in holds of its own (an email sign-in's Web3Auth session) its runner ends.
+   */
+  removedError(who: { key: string; account: string }): Error;
 }
 
 // ── The binding (C10) ───────────────────────────────────────────────────────
@@ -127,13 +129,12 @@ const RECORD_ERRORS: Readonly<Record<string, () => Error>> = {
 };
 
 /**
- * The error a refusal reaches the person as: the store's own for a removed passkey and an upgraded
- * email key (their notices and the Web3Auth sign-out go with them), the record guard's for the record
- * refusals (the sign-in screen already matches on those), this module's words for the rest.
+ * The error a refusal reaches the person as: the store's own for a key off the account, whatever its kind (its
+ * notice goes with it), the record guard's for the record refusals (the sign-in screen already matches on those),
+ * this module's words for the rest.
  */
 export async function safeRefusalError(h: SafeStoreHost, refusal: SafeSignInRefusal, who: { key: string; account: string }): Promise<Error> {
-  if (refusal === "removed") return h.removedError();
-  if (refusal === "upgraded") return h.upgradedError(who.key, who.account);
+  if (refusal === "removed") return h.removedError(who);
   const record = RECORD_ERRORS[refusal];
   if (record) return record();
   if ((SAFE_SIGNIN_REFUSALS as readonly string[]).includes(refusal)) return new SafeSignInRefusedError(refusal as (typeof SAFE_SIGNIN_REFUSALS)[number]);
@@ -289,7 +290,7 @@ async function listedFrom(
         const again = await read(r.state.block + 1);
         if (again.standing === "owner" && again.state) return again.state;
         if (again.state && notListed(again.standing)) {
-          const d = safeStandingDecision("envelope", "passkey", again.standing);
+          const d = safeStandingDecision("envelope", again.standing);
           throw await safeRefusalError(h, d.commit ? "removed-or-unfinished" : d.refusal, { key, account });
         }
         if (again.standing !== "unread") break;
@@ -298,7 +299,7 @@ async function listedFrom(
       continue;
     }
     if (r.standing !== "unread") {
-      const d = safeStandingDecision("envelope", "passkey", r.standing);
+      const d = safeStandingDecision("envelope", r.standing);
       if (!d.commit) throw await safeRefusalError(h, d.refusal, { key, account });
     }
     await sleep(SAFE_LINK_POLL_MS);
@@ -336,9 +337,10 @@ export async function safeRestoreAllowed(
 }
 
 /**
- * A passkey off its account (the background evidence, or the server's DEVICE_REMOVED): the binding and
- * every copy of the seed and the later secrets go. The Safe marks and the pin stay. A false positive
- * costs a sign-out and a re-fetch from the envelope and the ring, never data.
+ * A key off its account (the background evidence, or the server's DEVICE_REMOVED), whatever kind of sign-in
+ * it was (PR 3 rule 9b): the binding and every copy of the seed and the later secrets kept under its address
+ * go - each a no-op where nothing is kept. The Safe marks and the pin stay. A false positive costs a sign-out
+ * and a re-fetch from the envelope and the ring (an email key derives its seed again), never data.
  */
 export async function forgetSafePasskey(h: SafeStoreHost, seedAddr: string): Promise<void> {
   await clearSafeBinding(h, seedAddr);
