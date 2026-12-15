@@ -83,6 +83,8 @@ let loaded = false;
 const bootAt = Math.floor(Date.now() / 1000);
 let lastScanAt: number | null = null;
 let lastError: string | null = null;
+/** Bumped by each `noteFeeReturned`: a scan that was already running when one came in keeps `fullDue` set. */
+let feeReturns = 0;
 
 /** The server key's mode; null when it cannot be judged (key-mode.ts), and then nothing is read or kept. */
 export function currentLivemode(key: string | undefined = process.env.STRIPE_SECRET_KEY): boolean | null {
@@ -126,6 +128,27 @@ export function firstSaleAtMs(account: string, livemode: boolean | null = curren
   return s ? s.created * 1000 : null;
 }
 
+/**
+ * A refund of ours just returned our fee in full. If that fee is an account's
+ * recorded first sale and older than the rescan overlap, no incremental scan reads
+ * it again, so the too-early date would stand until the weekly rebuild and could
+ * charge 1.5% on sales the moved clock still gives the launch rate. The next scan
+ * rebuilds in full instead. Called after the refund lands, never before: a scan
+ * between the two would rebuild, clear the flag and miss it. Never throws into a
+ * refund path; the worst case of a needless call is one extra full read.
+ */
+export function noteFeeReturned(): void {
+  feeReturns++;
+  try {
+    ensureLoaded();
+    if (!store || store.fullDue) return;
+    store = { ...store, fullDue: true };
+    writeJsonAtomic(FIRST_SALES_FILE, store, "first-sales", { pretty: true });
+  } catch (err) {
+    console.error("[first-sales] could not record a returned fee - the weekly rebuild still catches it:", err);
+  }
+}
+
 const earlier = (f: FeeStart, cur: FirstSale | undefined) =>
   !cur || f.created < cur.created || (f.created === cur.created && f.feeId < cur.feeId);
 
@@ -140,6 +163,7 @@ export async function scanFirstSales(reads: FirstSaleReads, livemode: boolean | 
     return false;
   }
   const prev = storeFor(livemode);
+  const returnsAtStart = feeReturns;
   const nowSec = Math.floor(now.getTime() / 1000);
   const full = !prev || prev.fullDue || nowSec - prev.lastFullAt >= FULL_REBUILD_S;
   const next: Record<string, FirstSale> = full ? {} : { ...prev.accounts };
@@ -171,7 +195,8 @@ export async function scanFirstSales(reads: FirstSaleReads, livemode: boolean | 
     livemode,
     cursor: nowSec,
     lastFullAt: full ? nowSec : prev!.lastFullAt,
-    fullDue: dropped.size > 0,
+    // A fee returned while this scan read may sit on a page it had already passed.
+    fullDue: dropped.size > 0 || feeReturns !== returnsAtStart,
     accounts: next,
   };
   writeJsonAtomic(FIRST_SALES_FILE, store, "first-sales", { pretty: true });
@@ -254,4 +279,5 @@ export function __resetForTests(): void {
   loaded = false;
   lastScanAt = null;
   lastError = null;
+  feeReturns = 0;
 }
