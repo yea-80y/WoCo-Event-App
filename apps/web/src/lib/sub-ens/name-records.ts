@@ -14,6 +14,7 @@ import { SUB_ENS_DEPLOYMENTS, subEnsName, type SubEnsChainId } from "@woco/share
 import type { Chain } from "viem";
 // Named imports: the whole-module dynamic form pulls every chain definition in.
 import { arbitrum, arbitrumSepolia, base } from "viem/chains";
+import { swarmHashOf } from "./pointer-digest.js";
 import { SUB_ENS_CHAIN_ID, subEnsRpcUrl } from "./rpc.js";
 
 export interface NameRecord {
@@ -22,6 +23,8 @@ export interface NameRecord {
   owner: string | null;
   /** True when the name has a contenthash, so its web address loads something. */
   points: boolean;
+  /** The Swarm reference the name points at, or null: none, unreadable, or not a Swarm record. */
+  swarmHash: string | null;
 }
 
 /** One call's outcome, as a multicall with `allowFailure` reports it. */
@@ -58,6 +61,7 @@ export async function readNameRecords(
     owner: raw[i]!.owner.status === "success" ? raw[i]!.owner.result.toLowerCase() : null,
     // An unreadable contenthash offers no address rather than one that may not load.
     points: raw[i]!.contenthash.status === "success" && raw[i]!.contenthash.result.length > 2,
+    swarmHash: raw[i]!.contenthash.status === "success" ? swarmHashOf(raw[i]!.contenthash.result) : null,
   }));
 }
 

@@ -19,12 +19,34 @@ const answer = (raw: RawRecord[]) => async () => raw;
 
 test("a held name that points somewhere", async () => {
   const records = await readNameRecords(["punkpub"], answer([{ owner: ok(HOLDER), contenthash: ok(CONTENT) }]));
-  assert.deepEqual(records, [{ label: "punkpub", owner: HOLDER.toLowerCase(), points: true }]);
+  assert.deepEqual(records, [{ label: "punkpub", owner: HOLDER.toLowerCase(), points: true, swarmHash: "ab".repeat(32) }]);
 });
 
-test("an unset contenthash does not load", async () => {
+test("an unset contenthash does not load and names no Swarm reference", async () => {
   const records = await readNameRecords(["spare"], answer([{ owner: ok(HOLDER), contenthash: ok("0x") }]));
   assert.equal(records?.[0]?.points, false);
+  assert.equal(records?.[0]?.swarmHash, null);
+});
+
+test("a non-Swarm contenthash loads something but names no Swarm reference", async () => {
+  // An IPFS record (0xe301...): the name points somewhere, just not at a collection the app can preview.
+  const ipfs = "0xe3010170122029f2d17be6139079dc48696d1f582a8530eb9805b561eda517e22a892c7e3f1f";
+  const records = await readNameRecords(["elsewhere"], answer([{ owner: ok(HOLDER), contenthash: ok(ipfs) }]));
+  assert.equal(records?.[0]?.points, true);
+  assert.equal(records?.[0]?.swarmHash, null);
+});
+
+test("a record of a Swarm record's length under another codec names no Swarm reference", async () => {
+  // Same 7-byte header length, first byte changed: only the prefix tells it apart.
+  const other = "0xe50101fa011b20" + "ab".repeat(32);
+  const records = await readNameRecords(["other"], answer([{ owner: ok(HOLDER), contenthash: ok(other) }]));
+  assert.equal(records?.[0]?.points, true);
+  assert.equal(records?.[0]?.swarmHash, null);
+});
+
+test("a Swarm record one byte too long names no Swarm reference", async () => {
+  const records = await readNameRecords(["long"], answer([{ owner: ok(HOLDER), contenthash: ok(CONTENT + "00") }]));
+  assert.equal(records?.[0]?.swarmHash, null);
 });
 
 test("a name whose owner lookup reverted has no holder", async () => {
@@ -35,6 +57,7 @@ test("a name whose owner lookup reverted has no holder", async () => {
 test("a contenthash that could not be read does not load", async () => {
   const records = await readNameRecords(["punkpub"], answer([{ owner: ok(HOLDER), contenthash: failed }]));
   assert.equal(records?.[0]?.points, false);
+  assert.equal(records?.[0]?.swarmHash, null);
 });
 
 test("a read that fails as a whole is unknown, not empty", async () => {
