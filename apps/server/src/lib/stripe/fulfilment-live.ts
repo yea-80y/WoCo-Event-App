@@ -34,6 +34,7 @@ import { sealDoorEntries } from "../checkin/door-entries.js";
 import { holdTickets } from "../ticket-hold/store.js";
 import { recordFailure } from "../email/failure-ledger.js";
 import { recordPendingRefund } from "./pending-refunds.js";
+import { noteFeeReturned } from "./first-sales.js";
 import { mintedSeats, recordAutoRefund, recordSaleSlots, orderRefInOtherSale } from "./ticket-sales.js";
 import { addRefundRow, cancellationGate } from "../event/cancellations.js";
 import { kickCancellationRefunds } from "./cancellation-refunds.js";
@@ -142,6 +143,8 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
       ...(connectedAccountId ? { stripeAccount: connectedAccountId } : {}),
       idempotencyKey,
     });
+    // No amount = the whole charge, so our fee goes back in full (first-sales.ts).
+    if (params.refund_application_fee && params.amount === undefined) noteFeeReturned();
     return { id: refund.id };
   },
   recordPendingRefund: (input) => {

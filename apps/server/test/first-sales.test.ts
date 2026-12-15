@@ -224,3 +224,79 @@ test("the live mapper reads a fee's own amount, refund, mode and account", () =>
   } as unknown as import("stripe").Stripe.ApplicationFee);
   assert.deepEqual(mapped, { feeId: "fee_1", account: "acct_x", created: 1_796_000_000, amount: 18, amountRefunded: 18, livemode: true });
 });
+
+// ---------------------------------------------------------------------------
+// A first sale's fee returned in full after the rescan overlap (noteFeeReturned)
+// ---------------------------------------------------------------------------
+
+/** Account A: first sale 10 days ago, a later kept sale 5 days ago. */
+const recorded = () => fee("a1", A, 10);
+const returned = () => fee("a1", A, 10, { amountRefunded: 30 });
+const kept = () => fee("a2", A, 5);
+
+test("a first sale returned in full days later: unnoted, an incremental scan keeps the too-early date", async () => {
+  await fs.scanFirstSales(fakeReads([recorded(), kept()]).reads, true, NOW);
+  await fs.scanFirstSales(fakeReads([returned(), kept()]).reads, true, later(1));
+  // The gap noteFeeReturned closes: the return sits outside the 2-day overlap.
+  assert.equal(firstSale(A), (nowSec - 10 * DAY) * 1000);
+});
+
+test("noted, the next scan rebuilds in full and the clock moves to the earliest kept sale", async () => {
+  await fs.scanFirstSales(fakeReads([recorded(), kept()]).reads, true, NOW);
+  fs.noteFeeReturned();
+  const next = fakeReads([returned(), kept()]);
+  await fs.scanFirstSales(next.reads, true, later(1));
+  assert.deepEqual(next.listedSince, [null], "a full read");
+  assert.equal(firstSale(A), (nowSec - 5 * DAY) * 1000);
+  const after = fakeReads([returned(), kept()]);
+  await fs.scanFirstSales(after.reads, true, later(1.1));
+  assert.notDeepEqual(after.listedSince, [null], "one full read, then incremental again");
+});
+
+test("the note is on disk, so a restart before the next sweep still rebuilds in full", async () => {
+  await fs.scanFirstSales(fakeReads([recorded(), kept()]).reads, true, NOW);
+  fs.noteFeeReturned();
+  assert.equal(JSON.parse(readFileSync(file, "utf-8")).fullDue, true);
+  fs.__resetForTests();
+  const next = fakeReads([returned(), kept()]);
+  await fs.scanFirstSales(next.reads, true, later(1));
+  assert.deepEqual(next.listedSince, [null]);
+  assert.equal(firstSale(A), (nowSec - 5 * DAY) * 1000);
+});
+
+test("a fee returned while a scan reads keeps the next scan full", async () => {
+  await fs.scanFirstSales(fakeReads([recorded(), kept()]).reads, true, NOW);
+  const during: import("../src/lib/stripe/first-sales.js").FirstSaleReads = {
+    async *listFees() {
+      yield kept();
+      fs.noteFeeReturned();
+    },
+  };
+  await fs.scanFirstSales(during, true, later(0.5));
+  assert.equal(JSON.parse(readFileSync(file, "utf-8")).fullDue, true, "the scan's own write did not clear it");
+  const next = fakeReads([returned(), kept()]);
+  await fs.scanFirstSales(next.reads, true, later(1));
+  assert.deepEqual(next.listedSince, [null]);
+  assert.equal(firstSale(A), (nowSec - 5 * DAY) * 1000);
+});
+
+test("with no map yet the note writes nothing: the first scan is full anyway", () => {
+  fs.noteFeeReturned();
+  assert.throws(() => readFileSync(file, "utf-8"));
+});
+
+test("every refund path that returns our fee in full notes it, after Stripe has made the refund", () => {
+  const src = (rel: string) => readFileSync(new URL(`../src/lib/stripe/${rel}`, import.meta.url), "utf-8");
+  const after = (rel: string, call: RegExp) => {
+    const s = src(rel);
+    const created = s.indexOf("refunds.create(");
+    const noted = s.search(call);
+    assert.ok(created > 0 && noted > created, `${rel}: noteFeeReturned after refunds.create`);
+  };
+  after("fulfilment-live.ts", /if \(params\.refund_application_fee && params\.amount === undefined\) noteFeeReturned\(\);/);
+  after("checkout-provenance-live.ts", /\n\s*noteFeeReturned\(\);/);
+  after("cancellation-refunds-live.ts", /if \(params\.feeReturned\) noteFeeReturned\(\);/);
+  // The retry's full refunds all land through flagPayoutRecheck (created, found or already refunded),
+  // and the note comes before flagForRecheck, whose write can throw.
+  assert.match(src("pending-refunds-live.ts"), /flagPayoutRecheck: \(sessionId\) => \{(\s*\/\/[^\n]*)*\s*noteFeeReturned\(\);\s*flagForRecheck\(sessionId\);/);
+});
