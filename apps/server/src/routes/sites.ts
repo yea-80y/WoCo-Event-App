@@ -40,7 +40,7 @@ import {
   getPlatformOwner,
   BEE_URL,
 } from "../config/swarm.js";
-import { batchForDeploy, BatchPurchaseRequired, PlatformBatchUnavailable, StripeVerificationRequired, hasLiveUserBatch, type BatchSelection } from "../lib/etherna/batch-router.js";
+import { batchForDeploy, BatchPurchaseRequired, PlatformBatchUnavailable, StripeVerificationRequired, type BatchSelection } from "../lib/etherna/batch-router.js";
 import { routeSave } from "../lib/etherna/failover.js";
 import { isVerifiedOrganiser, refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 import { recordUpload, getFreeHostedBytes } from "../lib/swarm/storage-ledger.js";
@@ -281,14 +281,16 @@ const CONTACT_RATE_WINDOW = 15 * 60_000;
 // ---------------------------------------------------------------------------
 
 /**
- * Website storage is for Stripe-verified organisers, or accounts paying for
- * their own Etherna batch - on EVERY gateway. The router's free-hosting check
- * covers only the Etherna fallback; a request naming the WoCo gateway (or none)
- * used to reach the WoCo batch with no check at all, a whole site bundle per
- * deploy. Checked before anything is stored (owner decision 2026-10-02).
+ * Websites are for Stripe-verified organisers only, on EVERY gateway. The
+ * router's free-hosting check covers only the Etherna fallback; a request
+ * naming the WoCo gateway (or none) used to reach the WoCo batch with no check
+ * at all, a whole site bundle per deploy. Checked before anything is stored
+ * (owner decision 2026-10-02). An account's own Etherna batch no longer lets it
+ * past (owner 2026-12-15): a website ties to the account that owns it, and every
+ * such account must be one WoCo can protect with a recovery code, which needs
+ * the same unlock as the rest of the platform.
  */
 async function websiteStorageRefusal(parentAddress: string): Promise<{ ok: false; error: string; code: string } | null> {
-  if (hasLiveUserBatch(parentAddress)) return null;
   return refuseUnlessVerifiedOrganiser(parentAddress, new StripeVerificationRequired().message);
 }
 

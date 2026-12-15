@@ -258,7 +258,7 @@ and issuer statements need the same unlock (#757).
 
 Organiser sites get a free-hosting quota (latest-deployment bytes per site), tracked in
 `.data/storage-ledger.json`. Saving, uploading a logo and going live need a Stripe-verified
-organiser or the owner's own live Etherna batch, on every gateway (#757).
+organiser, on every gateway (#757); an own live Etherna batch no longer counts (2026-12-15).
 
 Paid attendee orders go on a **separate attendee batch** owned by its own stamper key, so the
 server can erase one order by overwriting its exact slots (#546;

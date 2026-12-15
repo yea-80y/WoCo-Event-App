@@ -13,6 +13,7 @@
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import type { MySiteRecord } from './types.js';
   import MySitesScreen from './MySitesScreen.svelte';
+  import BuilderStripeGate from './BuilderStripeGate.svelte';
   import LivePreviewPane from './LivePreviewPane.svelte';
   import TemplateTab from "./tabs/TemplateTab.svelte";
   import BrandTab from "./tabs/BrandTab.svelte";
@@ -111,6 +112,13 @@
   /** Swarm hash -> the WoCo name pointed at it, so a My Sites card shows its address (#576). */
   let siteNames  = $state<Record<string, string>>({});
   let screen     = $state<'my-sites' | 'builder'>('my-sites');
+  /** The builder opens only for a Stripe-verified organiser (BuilderStripeGate).
+   *  Each answer is kept under the account it was asked for, so a verdict for one
+   *  account can never open the builder for the next ('' = signed out, which the
+   *  gate always answers false). Missing = still checking. */
+  const gateAccount = $derived(auth.isConnected && auth.parent ? auth.parent.toLowerCase() : '');
+  let stripeVerdicts = $state<Record<string, boolean | null>>({});
+  const stripeVerified = $derived(stripeVerdicts[gateAccount] ?? null);
   let tab        = $state<'template' | 'brand' | 'pages' | 'nav' | 'events' | 'shop' | 'domain'>('brand');
 
   type PublishState = 'idle' | 'publishing' | 'done' | 'error';
@@ -901,6 +909,11 @@
   {#if !auth.ready}
     <!-- Auth restoring from IndexedDB — avoid flashing the sign-in screen -->
     <div class="auth-loading" aria-label="Loading…"></div>
+
+  {:else if stripeVerified !== true}
+    {#key gateAccount}
+      <BuilderStripeGate bind:verified={stripeVerdicts[gateAccount]} />
+    {/key}
 
   {:else if screen === 'my-sites'}
     <MySitesScreen
