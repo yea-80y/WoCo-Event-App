@@ -4,7 +4,16 @@
   import { FLIP_UNCONFIRMED_MESSAGE, relistedMessage } from "../../keyring/rotate.js";
   import { CONFIRMING_ON_BASE_MESSAGE, finishingLine, unfinishedLines } from "../../keyring/removal-steps.js";
   import RemovalSteps from "./RemovalSteps.svelte";
-  import { OWED_BOX_BODY, OWED_BOX_TITLE, OWED_FINISHED_LINE } from "../../auth/organiser-account.js";
+  import {
+    EMAIL_OFF_DONE_LINE,
+    EMAIL_OFF_PARTLY_TITLE,
+    EMAIL_OFF_TITLE,
+    EMAIL_OFF_UNFINISHED_BODY,
+    EMAIL_OFF_UNFINISHED_TITLE,
+    OWED_BOX_BODY,
+    OWED_BOX_TITLE,
+    OWED_FINISHED_LINE,
+  } from "../../auth/organiser-account.js";
 
   /**
    * Where the account's keys stand on this device (#186), wherever the person is: a
@@ -78,6 +87,10 @@
       <!-- The passkey is already off: what is left is the keys (5b4b-3 PR 3 rule 1.8). -->
       <p class="title">Removal didn't finish.</p>
       <p class="body">{OWED_BOX_BODY}</p>
+    {:else if auth.pendingRemoval.emailSignIn}
+      <!-- "Turn off email sign-in" (rule 4.4): the record says what the row was. -->
+      <p class="title">{EMAIL_OFF_UNFINISHED_TITLE}</p>
+      <p class="body">{EMAIL_OFF_UNFINISHED_BODY}</p>
     {:else}
       <p class="title">Removal didn't finish.</p>
       <p class="body">The passkey still works until it does - nothing else changed.</p>
@@ -92,11 +105,14 @@
   {@const relisted = done.relisted.length > 0}
   {@const lockoutLeft = done.unfinished.some((s) => s === "server" || s === "records" || s === "organiser")}
   <div class="box" class:warn={!done.removed} role={done.removed ? "status" : "alert"}>
-    {#if done.removed}
+    {#if done.removed && done.emailSignIn}
+      <p class="title">{EMAIL_OFF_TITLE}</p>
+      <p class="body">{EMAIL_OFF_DONE_LINE}</p>
+    {:else if done.removed}
       <p class="title">Passkey removed.</p>
       <p class="body">{done.finishedOwed ? OWED_FINISHED_LINE : "It can no longer sign in or change your account."}</p>
     {:else}
-      <p class="title">The passkey isn't fully removed yet.</p>
+      <p class="title">{done.emailSignIn ? EMAIL_OFF_PARTLY_TITLE : "The passkey isn't fully removed yet."}</p>
     {/if}
     {#if done.owedAgain}
       <!-- Rule 1.5: another passkey was taken off while this ran - its keys move with one more press, offered here. -->

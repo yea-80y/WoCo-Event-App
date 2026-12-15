@@ -1948,3 +1948,83 @@ test("T1.6 rule 1.5: a passkey taken off while this ran, still in the ring that 
   assert.deepEqual(left.owedAfter, []);
   assert.equal(left.removed, false);
 });
+
+// ── "Turn off email sign-in" (5b4b-3 PR 3 Q4, Fable PR 3 consult) ──────────────────────────────────────────────────
+// The email sign-in E is listed with no ring entry (it holds no box key). It leaves through the ordinary removal; the
+// record only carries what the row was, for the words.
+
+const E = passkey(9);
+
+test("T4.1/T8 'Turn off email sign-in' is a removal like any other: off the list in the flip, every step over it, receipts included", async () => {
+  const saved: PendingRotation[] = [];
+  const h = harness({ readCoOwners: async () => [A.address, B.address, R.address, E.address] });
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => (saved.push(p), save(p));
+  const res = await rotateOnRemoval(h.steps, [E.address], { emailSignIn: true });
+  const fin = await res.finishing!;
+  assert.deepEqual(saved[0]!.going, [E.address]);
+  assert.equal(saved[0]!.owed, undefined, "nothing owed: E never held an entry");
+  assert.ok(h.calls.some((c) => c.startsWith(`flip:${E.address}:${RING0}->`)), "the flip takes E off");
+  assert.ok(h.calls.includes(`store:gen1:${[A.address, B.address, R.address].sort().join(",")}`), "the passkeys keep their entries");
+  for (const st of AFTER_STEPS) assert.ok(h.calls.includes(st === "records" ? `after:records:${E.address}` : `after:${st}`), st);
+  assert.equal(res.removed, true);
+  assert.deepEqual(fin.unfinished, []);
+});
+
+test("T4.5 the record says what the row was, through a reload's resume; an ordinary removal never says it", async () => {
+  const saved: PendingRotation[] = [];
+  const h = harness({ readCoOwners: async () => [A.address, B.address, R.address, E.address] });
+  const save = h.steps.savePending;
+  h.steps.savePending = async (p) => (saved.push(p), save(p));
+  const res = await rotateOnRemoval(h.steps, [E.address], { emailSignIn: true });
+  await res.finishing;
+  assert.ok(saved.every((p) => p.emailSignIn === true), "every save keeps it");
+  assert.equal(res.emailSignIn, true);
+  // Left before its flip (a reload), resumed with nobody named: the words come back from the record.
+  const again = harness({ readCoOwners: async () => [A.address, B.address, R.address, E.address] });
+  again.setPending({ v: 1, parent: PARENT, going: [E.address], emailSignIn: true, gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  const resumed = await rotateOnRemoval(again.steps, [], { resume: true });
+  await resumed.finishing;
+  assert.equal(resumed.emailSignIn, true);
+  // Planned again on that resume - the ring was written again meanwhile (a passkey given keys) and this device took it:
+  // the words are kept with the new plan (Fable PR 3a sign-off S3).
+  const RING0B = "a9".repeat(32);
+  const moved = harness({
+    readCoOwners: async () => [A.address, B.address, R.address, E.address],
+    chain: { ringRef: RING0B, gen: 0, secrets: [] },
+  });
+  moved.setAnchor(RING0B);
+  moved.setPending({ v: 1, parent: PARENT, going: [E.address], emailSignIn: true, gen: 1, secret: S_FLIP, prevRing: RING0, phase: "copying" });
+  const replanned = await rotateOnRemoval(moved.steps, [], { resume: true });
+  await replanned.finishing;
+  assert.ok(!moved.calls.includes(`adopt:gen1:${S_FLIP}`), "planned again: a new secret");
+  assert.ok(moved.calls.some((c) => c.startsWith(`flip:${E.address}:${RING0B}->`)), JSON.stringify(moved.calls));
+  assert.equal(replanned.emailSignIn, true);
+  // A lock-out step left over (no finish starts): the result still says what went - "isn't fully off yet".
+  const stuck = harness({
+    readCoOwners: async () => [A.address, B.address, R.address, E.address],
+    after: { organiser: async () => { throw new Error("rpc"); } },
+  });
+  const left = await rotateOnRemoval(stuck.steps, [E.address], { emailSignIn: true });
+  assert.equal(left.finishing, null);
+  assert.equal(left.removed, false);
+  assert.equal(left.emailSignIn, true);
+  // A plain removal, and an ordinary removal of the same key: no email words.
+  const plain = await rotateOnRemoval(harness().steps, [R.address]);
+  await plain.finishing;
+  assert.equal(plain.emailSignIn, undefined);
+  const unlabelled = harness({ readCoOwners: async () => [A.address, B.address, R.address, E.address] });
+  const u = await rotateOnRemoval(unlabelled.steps, [E.address]);
+  await u.finishing;
+  assert.equal(u.emailSignIn, undefined);
+});
+
+test("T4.5 rule 4.5: turning email sign-in off while a passkey is owed finishes that too - one move, both locked out", async () => {
+  // R taken off by a plain removal (its entry kept): owed. E goes now: the new ring drops R's entry as well.
+  const h = harness({ readCoOwners: async () => [A.address, B.address, E.address] });
+  const res = await rotateOnRemoval(h.steps, [E.address], { emailSignIn: true });
+  await res.finishing;
+  assert.ok(h.calls.includes(`store:gen1:${[A.address, B.address].sort().join(",")}`));
+  assert.ok(h.calls.includes(`after:records:${E.address},${R.address}`), "both keys' steps run");
+  assert.equal(res.emailSignIn, true);
+});

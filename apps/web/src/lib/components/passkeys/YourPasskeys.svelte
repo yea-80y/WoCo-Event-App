@@ -8,6 +8,8 @@
     EMAIL_AFTER_REMOVAL_LINE,
     EMAIL_CONFIRM_HINT,
     EMAIL_DOOR_LINE,
+    EMAIL_OFF_CONFIRM_LINE,
+    EMAIL_OFF_KEEPS_LINE,
     EMAIL_REMOVAL_LINE,
     type PasskeyRow,
   } from "../../auth/your-passkeys-data.js";
@@ -24,6 +26,7 @@
     OWED_FINISH_ELSEWHERE,
     OWED_FINISH_NONE,
     OWN_REMOVAL_PAUSE_LINE,
+    PASSKEY_ONLY_RECOVERY_NOTE,
   } from "../../auth/organiser-account.js";
 
   /**
@@ -231,7 +234,8 @@
     removing = r.key;
     removeError = null;
     try {
-      await auth.removePasskey(r.key);
+      // The email sign-in's row leaves through the same removal; only its words differ (5b4b-3 PR 3 rule 4.1).
+      await (isEmailDoor(r) && boxKey ? auth.turnOffEmailSignIn(r.key) : auth.removePasskey(r.key));
       confirming = null;
       if (adding === "done") adding = "closed";
       loaded = false;
@@ -362,7 +366,7 @@
                   {:else if r.onThisDevice}<span class="tag">On this device</span>{/if}
                 </span>
               </div>
-              <!-- Email sign-in is switched off by its own step (5b4b-3 PR 3), never by "Remove". -->
+              <!-- Email sign-in is switched off by its own step (5b4b-3 PR 3 Q4), never by "Remove": from a passkey only. -->
               {#if (linkedOnly ? r.signedInWith : rows.length > 1) && confirming !== r.key && !isEmailDoor(r)}
                 <button
                   class="remove"
@@ -370,6 +374,8 @@
                   disabled={busy}
                   aria-label={`Remove ${title(r)}`}
                 >Remove</button>
+              {:else if isEmailDoor(r) && boxKey && !linkedOnly && confirming !== r.key}
+                <button class="remove" onclick={() => openConfirm(r.key)} disabled={busy} aria-label="Turn off email sign-in">Turn off</button>
               {/if}
             </div>
             {#if passkeysNeedingKeys.includes(r.key) && !linkedOnly && confirming !== r.key}
@@ -401,7 +407,7 @@
                   </div>
                 {:else if removing === r.key && auth.removalProgress}
                   <div role="status" aria-live="polite" class="running">
-                    <p class="confirm-title">Removing this passkey</p>
+                    <p class="confirm-title">{isEmailDoor(r) ? "Turning off email sign-in" : "Removing this passkey"}</p>
                     <RemovalSteps />
                     <p class="hint">{runningHint}</p>
                   </div>
@@ -413,6 +419,23 @@
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Removing…" : "Remove passkey"}
+                    </button>
+                    <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
+                  </div>
+                {:else if isEmailDoor(r)}
+                  <!-- "Turn off email sign-in" (5b4b-3 PR 3 Q4): a removal that moves the keys, in its own words (rule 4.4). -->
+                  <p class="confirm-title">Turn off email sign-in?</p>
+                  <p>{EMAIL_OFF_CONFIRM_LINE} {estimate ?? "This can take a minute or two - keep this page open."}</p>
+                  <p class="hint">{EMAIL_OFF_KEEPS_LINE}</p>
+                  <p class="hint">{PASSKEY_ONLY_RECOVERY_NOTE}</p>
+                  {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
+                  {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}
+                    <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
+                  {/each}
+                  {#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}
+                  <div class="pair">
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
+                      {removing === r.key ? "Turning off…" : "Turn off email sign-in"}
                     </button>
                     <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
                   </div>

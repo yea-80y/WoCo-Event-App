@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { assertWritable, bindWritesTo, holdWritesBy, writesHeld, WritesHeldError, WritesStoppedError, WRITES_HELD_MESSAGE } from "../src/lib/swarm/write-hold.ts";
 import { takeRemovalLock, type LockManagerLike } from "../src/lib/keyring/removal-lock.ts";
-import { removalDoneAfterFinish, removalDoneOf, type RemovalDone } from "../src/lib/keyring/account-keys.ts";
+import { pendingRemovalOf, removalDoneAfterFinish, removalDoneOf, type RemovalDone } from "../src/lib/keyring/account-keys.ts";
 
 const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const OWNER = "0x" + "f1".repeat(20);
@@ -155,7 +155,7 @@ test("the store's removal: refused while another runs (the resume at open leaves
   // Nothing is said to an account no longer signed in here: no done box, no "finish removing", no second run.
   assert.match(
     rot,
-    /res = opts\.owed \? await finishOwedRemoval\(steps\) : await rotateOnRemoval\(steps, going, opts\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res, \{ owed: opts\.owed \}\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/,
+    /res = opts\.owed \? await finishOwedRemoval\(steps\) : await rotateOnRemoval\(steps, going, \{ resume: opts\.resume, emailSignIn: opts\.emailSignIn \}\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res, \{ owed: opts\.owed \}\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/,
   );
   assert.match(rot, /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(/);
   assert.match(rot, /if \(!alive\(\)\) return res;\n\s+return await secondRunAfter\(h, res, opts\);/);
@@ -202,6 +202,28 @@ test("done screen: 'removed' from the lock-out, then brought up to date by the f
   assert.equal(removalDoneOf({ ...lockout, owedAfter: [] }).owedAgain, undefined);
   assert.equal(removalDoneOf({ ...lockout, removed: true }, { owed: true }).finishedOwed, true);
   assert.equal(removalDoneOf({ ...lockout, removed: true }).finishedOwed, undefined);
+});
+
+test("T4.5 'Turn off email sign-in': its done screen and its box say so, from the result and the stored record", () => {
+  const lockout = { unfinished: [], keyless: [], relisted: [], removed: true, events: 0 };
+  const done = removalDoneOf({ ...lockout, emailSignIn: true });
+  assert.equal(done.emailSignIn, true);
+  assert.equal(removalDoneOf(lockout).emailSignIn, undefined);
+  // Kept as the finish brings the screen up to date - and "not removed" if the key came back.
+  assert.equal(removalDoneAfterFinish(done, { unfinished: ["sites"], relisted: [] })?.emailSignIn, true);
+  const back = removalDoneAfterFinish(done, { unfinished: [], relisted: ["0xe"] });
+  assert.equal(back?.emailSignIn, true);
+  assert.equal(back?.removed, false);
+  // The box for one that stopped before its flip, rebuilt from the stored record at the next open.
+  assert.deepEqual(pendingRemovalOf({ going: ["0xe"], emailSignIn: true }), { going: ["0xe"], emailSignIn: true });
+  assert.deepEqual(pendingRemovalOf({ going: ["0xe"], emailSignIn: true }, true), { going: ["0xe"], confirming: true, emailSignIn: true });
+  assert.deepEqual(pendingRemovalOf({ going: [] }, false), { going: [], confirming: false, owed: true });
+  assert.deepEqual(pendingRemovalOf({ going: ["0xb"] }), { going: ["0xb"] });
+  // The screens: "Email sign-in is off", never "Passkey removed", for this row (rule 4.4).
+  const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
+  assert.match(status, /\{#if done\.removed && done\.emailSignIn\}\s*<p class="title">\{EMAIL_OFF_TITLE\}<\/p>\s*<p class="body">\{EMAIL_OFF_DONE_LINE\}<\/p>\s*\{:else if done\.removed\}\s*<p class="title">Passkey removed\.<\/p>/);
+  assert.match(status, /\{done\.emailSignIn \? EMAIL_OFF_PARTLY_TITLE : "The passkey isn't fully removed yet\."\}/);
+  assert.match(status, /\{:else if auth\.pendingRemoval\.emailSignIn\}\s*<!--[^]*?-->\s*<p class="title">\{EMAIL_OFF_UNFINISHED_TITLE\}<\/p>/);
 });
 
 test("a website is moved by its pointer alone: publishSitePointer never writes the settings again", () => {

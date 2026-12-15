@@ -95,10 +95,11 @@ test("a device behind catches up only with the passkey, and enrols itself only o
   assert.match(kbody("async function enrolSelf("), /if \(!h\.holdsBoxSeed\(\) \|\| h\.deviceRole\(\) \|\| !\(await h\.currentKeysConfirmed\(\)\)\) return;/);
   // A link's sign-in starts it twice at once: one ring, one sponsored op.
   assert.match(kbody("export function enrolSelfInKeyRing"), /return \(enrolling \?\?= enrolSelf\(h\)\.finally\(\(\) => \(enrolling = null\)\)\);/);
-  // Nothing before the confirm but the owed move's own refusal (5b4b-3 PR 3), which asks nothing and reads nothing.
+  // Nothing before the confirm but the owed move's and the email sign-in's own refusals (5b4b-3 PR 3 Q1, Q4), which ask
+  // nothing and read nothing.
   assert.match(
     kbody("export async function rotateOnRemovalFor"),
-    /\): Promise<RotationResult> \{\n(\s*\/\/[^\n]*\n)*\s*if \(opts\.owed && \(!h\.safe\(\) \|\| going\.length > 0 \|\| opts\.resume\)\) throw new Error\([^\n]*\);\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/,
+    /\): Promise<RotationResult> \{\n(\s*\/\/[^\n]*\n)*\s*if \(opts\.owed && \(!h\.safe\(\) \|\| going\.length > 0 \|\| opts\.resume\)\) throw new Error\([^\n]*\);\n(\s*\/\/[^\n]*\n)*\s*if \(opts\.emailSignIn && \(!h\.safe\(\) \|\| going\.length !== 1 \|\| opts\.resume \|\| opts\.owed\)\) throw new Error\([^\n]*\);\n\s*await h\.requireCurrentKeys\(\{ prompt: true \}\);/,
   );
   // The confirm's own unlock may start an enrolment from the same anchor: it lands first,
   // and the removal then reads the chain it left (Fable sign-off, PR #881).
@@ -180,7 +181,8 @@ test("an unfinished removal: past the flip it finishes by itself, before it the 
   const left = kbody("async function removalLeftHere");
   // Nobody tapped for the unlock's own finish: quiet (5b5). "Finish removing" is a tap and passes no `quiet`.
   // An owed move left before its flip keeps its own words (rule 1.8): the passkey is already off.
-  assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true, quiet: true \}\);\s*else h\.setPendingRemoval\(\{ going: p\.going, \.\.\.\(p\.going\.length === 0 \? \{ owed: true \} : \{\}\) \}\);/);
+  // The box from what was stored: owed, and the email sign-in's words (5b4b-3 PR 3 Q1, Q4) - `pendingRemovalOf`.
+  assert.match(left, /if \(flipped\) await rotateOnRemovalFor\(h, \[\], \{ resume: true, quiet: true \}\);\s*else h\.setPendingRemoval\(pendingRemovalOf\(p\)\);/);
   // "Finish removing": confirmed fresh, this device's own removal resumed first, else (Safe) the owed move.
   assert.match(STORE, /finishRemoval: \(\) => _finishRemoval\(\),/);
   assert.match(

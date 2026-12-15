@@ -183,11 +183,11 @@ test("the provider never leaves the device: not in the grant, the envelope or th
 
 test("removing: a legacy device only itself, a co-owner any - confirmed fresh, off the list before the record", () => {
   const confirm = body(STORE, "async function removePasskey(");
-  assert.match(confirm, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee\);/);
+  assert.match(confirm, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, opts\);/);
   const b = body(STORE, "async function _removePasskeyConfirmed(");
   assert.match(b, /if \(_deviceRole && target !== self\) throw new MainPasskeyRequiredError\(\);/);
   // The list change lands before the device record is removed (Fable sign-off).
-  assert.match(b, /await _rotateOnRemoval\(\[target\]\);/);
+  assert.match(b, /await _rotateOnRemoval\(\[target\], opts\);/);
   // #186: another passkey leaves through the removal's rotation - off the list in the flip,
   // its device record only after it (rotate.ts runs the after steps past the flip).
   const rot = read("../src/lib/keyring/rotate.ts");
@@ -294,7 +294,8 @@ test("TG.4 Guard G (5b4b-3 PR 3): every removal entry checks what it leaves from
   assert.ok(refused.includes("{LAST_OPENER_SELF_MESSAGE}"));
   assert.doesNotMatch(refused, /onclick=\{\(\) => remove\(r\)\}/);
   assert.match(screen, /\{#if verdict === "ok"\}<p class="hint">\{OWN_REMOVAL_PAUSE_LINE\}<\/p>\{\/if\}/);
-  assert.equal(screen.split('{#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}').length - 1, 2, "both confirms for another passkey");
+  // Every confirm for another key: an email sign-in's plain removal, a passkey's, and "Turn off email sign-in" (PR 3 Q4).
+  assert.equal(screen.split('{#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}').length - 1, 3, "every confirm for another key");
   // Read for the confirm that is open: a late answer for another row never lands.
   assert.match(screen, /void auth\.removalVerdict\(\[key\]\)\.then\(\(v\) => \{ if \(confirming === key\) verdict = v; \}\);/);
 });
@@ -308,4 +309,108 @@ test("the owed box: never beside an unfinished removal's box (its button finishe
   // On every other screen the status box is one chain: the unfinished removal's box comes first.
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
   assert.ok(status.indexOf("{:else if auth.pendingRemoval}") < status.indexOf('{:else if auth.doorsOwed.length > 0 && auth.owedFinish === "here"'));
+});
+
+// ── "Turn off email sign-in" (5b4b-3 PR 3 Q4, Fable rules 4.1-4.4) ──────────────────────────────────────────────
+
+test("T4.1 the email sign-in's row offers 'Turn off' only to a sign-in that can move the keys, and the press is the ordinary removal", () => {
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  // Offered on the row the device names by a positive signal, from a passkey (a box key), never a device linked the old way.
+  assert.match(screen, /\{:else if isEmailDoor\(r\) && boxKey && !linkedOnly && confirming !== r\.key\}\s*<button class="remove" onclick=\{\(\) => openConfirm\(r\.key\)\} disabled=\{busy\} aria-label="Turn off email sign-in">Turn off<\/button>/);
+  assert.match(screen, /await \(isEmailDoor\(r\) && boxKey \? auth\.turnOffEmailSignIn\(r\.key\) : auth\.removePasskey\(r\.key\)\);/);
+  // No second implementation: the words ride on the same removal, to the same rotation.
+  const off = body(STORE, "function turnOffEmailSignIn(");
+  assert.match(off, /\{\n\s+return removePasskey\(emailKey, \{ emailSignIn: true \}\);$/);
+  assert.match(body(STORE, "async function _removePasskeyConfirmed("), /await _rotateOnRemoval\(\[target\], opts\);/);
+  // The flag is Safe's, for one key, never a resume or an owed move.
+  const keys = read("../src/lib/keyring/account-keys.ts");
+  assert.match(
+    body(keys, "export async function rotateOnRemovalFor("),
+    /if \(opts\.emailSignIn && \(!h\.safe\(\) \|\| going\.length !== 1 \|\| opts\.resume \|\| opts\.owed\)\) throw new Error\(/,
+  );
+});
+
+test("T4.4 the email sign-in goes only once the passkey that stays has just given the same key again - both branches compare", () => {
+  const remove = body(STORE, "async function removePasskey(");
+  assert.match(remove, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, opts\);/);
+  const fresh = body(STORE, "async function _freshMainPasskey(");
+  // The key in memory: a new answer compared against it.
+  assert.match(fresh, /if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\) \{\n\s+throw new Error\(/);
+  // The key not in memory: `_ensurePasskeyKey`, which compares against the in-memory address `_freshMainPasskey` requires.
+  assert.match(fresh, /if \(_kind !== "passkey" \|\| _deviceRole \|\| !_seedAddress\) throw new MainPasskeyRequiredError\(\);/);
+  const ensure = body(STORE, "async function _ensurePasskeyKey(");
+  assert.match(ensure, /const sessionSeedAddr = _seedAddress \?\? \(await getKV<string>\(StorageKeys\.SEED_ADDRESS\)\);\n\s+if \(sessionSeedAddr && sessionSeedAddr\.toLowerCase\(\) !== result\.address\.toLowerCase\(\)\) \{/);
+});
+
+test("T4.4b its confirm says what goes, that passkeys alone sign in after, and the recovery note - never a claim on what it opened", () => {
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  const confirm = screen.slice(screen.indexOf("{:else if isEmailDoor(r)}"), screen.indexOf("{:else}", screen.indexOf("{:else if isEmailDoor(r)}")));
+  assert.ok(confirm.includes("Turn off email sign-in?"));
+  assert.ok(confirm.includes("{EMAIL_OFF_CONFIRM_LINE}"));
+  // The passkey confirm's "already downloaded stays on it", said for the email sign-in (Fable PR 3a sign-off N7).
+  assert.ok(confirm.includes('<p class="hint">{EMAIL_OFF_KEEPS_LINE}</p>'));
+  assert.ok(confirm.includes("{PASSKEY_ONLY_RECOVERY_NOTE}"));
+  assert.match(confirm, /onclick=\{\(\) => remove\(r\)\}/);
+  // Fable 12-07: what stops from now on, never what a removed sign-in loses.
+  const data = read("../src/lib/auth/your-passkeys-data.ts");
+  const words = data.slice(data.indexOf("export const EMAIL_OFF_CONFIRM_LINE"), data.indexOf(";", data.indexOf("export const EMAIL_OFF_CONFIRM_LINE")));
+  assert.doesNotMatch(words, /can't open|cannot open|loses|no longer open/i);
+  assert.match(words, /only your passkeys will/);
+});
+
+// ── Bare rows (5b4b-3 PR 3 Q5, Fable rule 5): a record signed by a key no longer listed is never re-signed ──
+
+test("T5.1 a passkey whose record was signed by a key now gone: a plain row from the chain - no date, never the email sign-in", async () => {
+  const { buildPasskeyRows, doorsWithoutBoxKey } = await import("../src/lib/auth/your-passkeys-data.ts");
+  const me = owner.address.toLowerCase();
+  const gone = Wallet.createRandom(); // added `other`, then was removed: off the list
+  const other = Wallet.createRandom().address.toLowerCase();
+  const email = Wallet.createRandom().address.toLowerCase(); // the account's creating key, no entry, no record
+  const keys = [me, other, email];
+  const records = verifyDeviceGrantList([await record(gone, other)], { parent: PARENT, signers: keys });
+  assert.deepEqual(records, [], "a signer off the list verifies nothing");
+  const out = buildPasskeyRows({ keys, coOwned: true, records, meta: {}, pinned: undefined, self: me, canAdd: true });
+  const row = out.rows.find((r) => r.key === other);
+  assert.deepEqual(row, {
+    key: other,
+    addedAt: null,
+    provider: null,
+    onThisDevice: false,
+    signedInWith: false,
+    linkedBefore: false,
+    removalUnfinished: false,
+  });
+  // Named by what can be checked, never by a missing record: only the creating key is the email sign-in.
+  assert.deepEqual(doorsWithoutBoxKey(out.rows, [email], email), [email]);
+  assert.deepEqual(doorsWithoutBoxKey(out.rows, [other, email], email), [email]);
+  assert.deepEqual(doorsWithoutBoxKey(out.rows, [other], me), []);
+  // Removable like any passkey: the button asks nothing of its record or date.
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  assert.match(screen, /\{#if \(linkedOnly \? r\.signedInWith : rows\.length > 1\) && confirming !== r\.key && !isEmailDoor\(r\)\}/);
+});
+
+test("T5.2 removing that row revokes the record the SERVER holds - its nonce from the server's own list, never the verified one", async () => {
+  const { grantNoncesFrom } = await import("../src/lib/keyring/account-keys.ts");
+  const gone = Wallet.createRandom();
+  const other = Wallet.createRandom().address.toLowerCase();
+  const nonce = "0x" + "77".repeat(32);
+  const grants = [await record(gone, other, { nonce })];
+  assert.deepEqual(verifyDeviceGrantList(grants, { parent: PARENT, signers: [owner.address] }), [], "not shown as verified");
+  assert.deepEqual(grantNoncesFrom(grants, PARENT, [other]), { [other]: nonce }, "but its revoke is bound to it");
+  // A removed record, or none: no nonce (the revoke goes unbound; the server answers not-found and floors the key).
+  assert.deepEqual(grantNoncesFrom([await record(gone, other, { nonce }, 1790900000000)], PARENT, [other]), { [other]: null });
+  assert.deepEqual(grantNoncesFrom([], PARENT, [other]), { [other]: null });
+  // The rotation reads them through that list (`activeGrantNonces`), never through the verified rows.
+  const keys = read("../src/lib/keyring/account-keys.ts");
+  assert.match(body(keys, "export async function activeGrantNonces("), /const res = await listDeviceGrants\(\)\.catch\(\(\) => null\);[^]*return grantNoncesFrom\(res\.data\.grants, parent, going\);/);
+  assert.doesNotMatch(body(keys, "export function grantNoncesFrom("), /verifyDeviceGrant|grantSigner|signers/);
+});
+
+test("T5.3 nothing under lib/keyring signs or sends a device record: a removal re-signs nothing (Fable rule 5)", async () => {
+  const { readdirSync } = await import("node:fs");
+  const dir = fileURLToPath(new URL("../src/lib/keyring/", import.meta.url));
+  for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts"))) {
+    const src = read(`../src/lib/keyring/${f}`);
+    assert.doesNotMatch(src, /registerDeviceGrant|DEVICE_GRANT_TYPES|DEVICE_GRANT_DOMAIN|_grantDevice|grantDevice\(/, f);
+  }
 });

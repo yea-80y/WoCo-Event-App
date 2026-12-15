@@ -143,7 +143,8 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   assert.match(retry, /if \(res\.ok \|\| _recordRemovalDone\(res\)\) finished\.add\(p\.revokeSig\);/);
   assert.match(body(STORE, "async function _restoreCachedAuth("), /void _retryPendingRemovals\(\)/);
   const conf = body(STORE, "async function _removePasskeyConfirmed(");
-  assert.match(conf, /await _rotateOnRemoval\(\[target\]\);/);
+  // The row's words ride along ("Turn off email sign-in", 5b4b-3 PR 3 Q4); the removal is the same.
+  assert.match(conf, /await _rotateOnRemoval\(\[target\], opts\);/);
   const rot = read("../src/lib/keyring/rotate.ts");
   // 5b4b: the after steps get the flip's block too (rule 14).
   // 5b4b-3 PR 3: the lock-out runs over the removed passkeys, or for "Finish removing" the owed ones (rule 1.6).
@@ -166,5 +167,5 @@ test("removing your own passkey: its record first (while the session verifies), 
   assert.match(self, /\} finally \{\s*await _forgetThisPasskey\(self\);\s*\}/, "forgotten here whatever the list change did");
   // Other devices: off the list first.
   const other = b.slice(b.lastIndexOf("} else {"));
-  assert.match(other, /await _rotateOnRemoval\(\[target\]\);/);
+  assert.match(other, /await _rotateOnRemoval\(\[target\], opts\);/);
 });

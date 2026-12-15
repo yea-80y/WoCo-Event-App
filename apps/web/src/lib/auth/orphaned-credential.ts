@@ -67,14 +67,24 @@ export const UPGRADED_TO_PASSKEY_MESSAGE = "This account now opens with your pas
 export const UPGRADE_UNFINISHED_MESSAGE =
   "Your upgrade to this passkey isn't finished yet. Sign in with email or Google and finish it in the organiser workspace.";
 
+/**
+ * Under Safe, a sign-in whose key the account no longer lists (5b4b-3 PR 3 rule 9b): ONE sentence whatever the key was -
+ * a passkey removed, the email sign-in turned off. What happened is the same, and neither the chain nor the server can
+ * tell them apart either.
+ */
+// Not "one of its passkeys": after an email sign-in removed the last other passkey, the door left is the email sign-in
+// (Fable PR 3a sign-off N1).
+export const KEY_OFF_ACCOUNT_MESSAGE = "This sign-in no longer opens this account. Use one of the account's other sign-ins.";
+
 /** Distinguished by `name`, not instanceof, so checks survive chunk boundaries. */
 export class OrphanedCredentialError extends Error {
   override readonly name = "OrphanedCredentialError";
-  readonly kind: OrphanedCredentialKind;
+  /** Null: a key off a Safe account, said the same for every kind ({@link KEY_OFF_ACCOUNT_MESSAGE}). */
+  readonly kind: OrphanedCredentialKind | null;
   /** Evidence for the console, never for the UI. */
   readonly onChainOwner: string;
 
-  constructor(kind: OrphanedCredentialKind, onChainOwner: string, message = orphanedCredentialMessage(kind)) {
+  constructor(kind: OrphanedCredentialKind | null, onChainOwner: string, message = kind ? orphanedCredentialMessage(kind) : KEY_OFF_ACCOUNT_MESSAGE) {
     super(message);
     this.kind = kind;
     this.onChainOwner = onChainOwner;

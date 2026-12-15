@@ -276,7 +276,7 @@ test("account-keys under Safe (source): lists through the Safe handle; writes no
   );
   assert.match(
     fn("async function notePendingRemoval("),
-    /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(\{ going: p\.going, confirming, \.\.\.\(p\.going\.length === 0 \? \{ owed: true \} : \{\}\) \}\);/,
+    /if \(p && p\.parent === parent && p\.phase === "copying"\) h\.setPendingRemoval\(pendingRemovalOf\(p, confirming\)\);/,
   );
 });
 

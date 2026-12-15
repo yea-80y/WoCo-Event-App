@@ -54,6 +54,11 @@ export interface PendingRotation {
    * Set at each planning from the chain; it never decides whether a move is due (rule 1.2).
    */
   owed?: string[];
+  /**
+   * The key going is the account's email sign-in (5b4b-3 PR 3 rule 4.4): words only - its box and done screen say
+   * "Email sign-in", never "Passkey". Carried from the row that was pressed; it decides nothing.
+   */
+  emailSignIn?: true;
   /** The generation S' is. */
   gen: number;
   /** S', 0x-hex. Stored locked like the account's other secrets. */
@@ -372,6 +377,8 @@ export interface RotationResult {
   finishing: Promise<FinishResult> | null;
   /** False when there was nothing to do (no removal pending, or one the account has moved past): nothing to show. */
   ran: boolean;
+  /** The key that went was the email sign-in ({@link PendingRotation.emailSignIn}): words only. Absent = no. */
+  emailSignIn?: true;
 }
 
 /** How the background finish ended: what is left for the next open, and the end's read ({@link againAfterResume}). */
@@ -729,9 +736,9 @@ function chainAfter(held: AccountChain | null, gen: number, ring: string, secret
 export function rotateOnRemoval(
   s: RotationSteps,
   going: readonly string[],
-  opts: { resume?: boolean } = {},
+  opts: { resume?: boolean; emailSignIn?: boolean } = {},
 ): Promise<RotationResult> {
-  return rotate(s, going, { resume: opts.resume });
+  return rotate(s, going, { resume: opts.resume, emailSignIn: opts.emailSignIn });
 }
 
 /**
@@ -748,7 +755,7 @@ export function finishOwedRemoval(s: RotationSteps): Promise<RotationResult> {
 async function rotate(
   s: RotationSteps,
   going: readonly string[],
-  opts: { resume?: boolean; owed?: boolean },
+  opts: { resume?: boolean; owed?: boolean; emailSignIn?: boolean },
 ): Promise<RotationResult> {
   const parent = s.parent.toLowerCase();
   const self = s.self.toLowerCase();
@@ -884,6 +891,9 @@ async function rotate(
           parent,
           going: goingNow,
           ...(owedNow.length > 0 ? { owed: owedNow } : {}),
+          // Kept when the same removal is planned again (the ring moved since): a resume carries no flag of its own
+          // (Fable PR 3a sign-off S3).
+          ...((opts.emailSignIn || (samePending && pending!.emailSignIn)) && goingNow.length > 0 ? { emailSignIn: true as const } : {}),
           gen,
           secret: s.newSecret(),
           prevRing: anchor,
@@ -1083,6 +1093,7 @@ async function rotate(
         events,
         finishing: null,
         ran: true,
+        ...(p.emailSignIn ? { emailSignIn: true as const } : {}),
       };
     }
 
@@ -1107,7 +1118,18 @@ async function rotate(
     // Handled here too: it may settle before the caller takes it.
     finishing.catch(() => {});
     // Owed again as of now; the finish's end read says it again (`FinishResult.owedAfter`), the final word.
-    return { unfinished: [], keyless, relisted: kept, again: [], owedAfter: owedNow, removed: kept.length === 0 && owedNow.length === 0, events, finishing, ran: true };
+    return {
+      unfinished: [],
+      keyless,
+      relisted: kept,
+      again: [],
+      owedAfter: owedNow,
+      removed: kept.length === 0 && owedNow.length === 0,
+      events,
+      finishing,
+      ran: true,
+      ...(p.emailSignIn ? { emailSignIn: true as const } : {}),
+    };
   } finally {
     if (!handedOff) unbind();
   }
