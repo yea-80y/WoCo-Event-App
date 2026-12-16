@@ -1305,6 +1305,7 @@ async function _clearStaleAuthForSwitch(address: string): Promise<void> {
     _anchorMemo = null;
     _keyRingNotice = null;
     _linkNotice = null;
+    _onePressNotice = null;
     _pendingRemoval = null;
     _removalDone = null;
     _removalFinishing = null;
@@ -3211,6 +3212,28 @@ async function _signGrant(
 async function addPasskeyOnThisDevice(
   onStep?: (step: "confirming" | "creating" | "saving" | "linking") => void,
 ): Promise<{ provider: PasskeyProviderId; grantee: string }> {
+  const r = await _addPasskeyHere(onStep);
+  return { provider: r.passkey.provider, grantee: r.grant.grantee };
+}
+
+/** What `_addPasskeyHere` made, for the one press (5b4b-3 PR 3b) to go on from. */
+interface AddedHere {
+  passkey: import("./passkey-account.js").AddedPasskey;
+  grant: DeviceGrantMessage;
+  parent: string;
+  seed: string;
+  /** Under Safe: this add's op put the passkey on the list (it was off it when planned). */
+  addedNow: boolean;
+  /** Under Safe: the block the passkey is known listed at - the op's. */
+  listedAt: number | null;
+  /** The ring that rode with the op, when one did. */
+  ring: import("../keyring/account-keys.js").RingChange | null;
+}
+
+/** "Add a passkey" itself (`addPasskeyOnThisDevice`), handing back what it made. */
+async function _addPasskeyHere(
+  onStep?: (step: "confirming" | "creating" | "saving" | "linking") => void,
+): Promise<AddedHere> {
   // A sign-in with a box key adds as it always has. One without - an email sign-in - adds under Safe only, signing as
   // the owner it is, with a generation-0 ring it has no entry in (5b4b-3 PR 2, Fable design consult Q1 rule 2). Under
   // the Kernel an email account upgrades instead (`upgradeToPasskey`).
@@ -3278,7 +3301,7 @@ async function addPasskeyOnThisDevice(
   const member = await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek });
   const ring = boxKey ? await _ringForChange([member]) : await (await _keys()).ringForSeedOnlyAdd(_keysHost(), seed, member);
   const grantAdded = (plannedAt?: number) => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId), plannedAt);
-  const { value: grant, sent } = await _addCoOwnerWithRecord(
+  const { value: grant, sent, added: addedNow, listedAt } = await _addCoOwnerWithRecord(
     added.address,
     safe
       ? (plannedAt, secsLeft) =>
@@ -3318,7 +3341,15 @@ async function addPasskeyOnThisDevice(
     addedAt: Date.now(),
     credentialId: added.credentialId,
   }).catch((e) => console.warn("[auth] added passkey's label not kept (non-fatal):", e));
-  return { provider: added.provider, grantee: grant.grantee };
+  return {
+    passkey: added,
+    grant,
+    parent,
+    seed,
+    addedNow: addedNow === true,
+    listedAt: listedAt ?? null,
+    ring: ring && sent ? ring : null,
+  };
 }
 
 /**
@@ -3730,40 +3761,53 @@ async function _linkSignInSafe(account: import("./device-link.js").LinkingPasske
   const listedAt = secret.listedAt;
   _busy = true;
   try {
-    const [m, { checkLinkAnswer, LinkAnswerRefusedError }, { fetchKeyRing }, reader] = await Promise.all([
-      _safe(),
-      import("./link-answer-check.js"),
-      import("../keyring/ring-read.js"),
-      _safeReader(),
-    ]);
-    const parent = secret.parent.toLowerCase();
-    const commit = await m.runSafeLinkSignIn(await _safeHost(), account, { account: parent, identitySeed: secret.seed, listedAt }, {
-      checkSecrets: (state, budgetMs) => {
-        let first = true;
-        return checkLinkAnswer(
-          secret,
-          {
-            // The listing read's own ring first (rule 5: "from the same owner read"), then reads no earlier than it.
-            readAnchor: async () => {
-              if (first) {
-                first = false;
-                return state.ring;
-              }
-              return m.readSafeRingAnchor(reader, parent, state.block);
-            },
-            fetchRing: fetchKeyRing,
-          },
-          { budgetMs },
-        );
-      },
-      storeLockedChain,
-      unchecked: () => new LinkAnswerRefusedError("unchecked"),
-    });
+    const commit = await _safeCarriedCheck(account, secret, listedAt);
     await _commitSafePasskey(account, commit, "signin");
   } finally {
     _busy = false;
   }
   void _enrolSelfInKeyRing();
+}
+
+/**
+ * A passkey carried to `secret.parent` with `secret`'s keys, under Safe, up to the commit (`runSafeLinkSignIn`, Fable
+ * 5b4b-2 Q1): the chain must list it at or above `listedAt`, and the ring that same read anchors must name exactly
+ * `secret`'s keys, before anything is kept. A link's sign-in, and the one press's switch (5b4b-3 PR 3b rule 6.2).
+ */
+async function _safeCarriedCheck(
+  account: import("./device-link.js").LinkingPasskey,
+  secret: import("./pairing-channel.js").LinkSecret,
+  listedAt: number,
+): Promise<SafePasskeyCommit> {
+  const [m, { checkLinkAnswer, LinkAnswerRefusedError }, { fetchKeyRing }, reader] = await Promise.all([
+    _safe(),
+    import("./link-answer-check.js"),
+    import("../keyring/ring-read.js"),
+    _safeReader(),
+  ]);
+  const parent = secret.parent.toLowerCase();
+  return m.runSafeLinkSignIn(await _safeHost(), account, { account: parent, identitySeed: secret.seed, listedAt }, {
+    checkSecrets: (state, budgetMs) => {
+      let first = true;
+      return checkLinkAnswer(
+        secret,
+        {
+          // The listing read's own ring first (rule 5: "from the same owner read"), then reads no earlier than it.
+          readAnchor: async () => {
+            if (first) {
+              first = false;
+              return state.ring;
+            }
+            return m.readSafeRingAnchor(reader, parent, state.block);
+          },
+          fetchRing: fetchKeyRing,
+        },
+        { budgetMs },
+      );
+    },
+    storeLockedChain,
+    unchecked: () => new LinkAnswerRefusedError("unchecked"),
+  });
 }
 
 /** Past a link's sign-in under Safe (Fable 5b4b-2 Q2, `safe-link-settle.ts`): this store's steps. */
@@ -3886,17 +3930,27 @@ let _linkCleanup: Promise<void> | null = null;
  */
 async function _cleanupUndeliveredLinkSafe(parent: string, grantee: string, grantNonce: string | null): Promise<void> {
   try {
-    const [flows, { safeRefresh, liveSafeOpIo }] = await Promise.all([import("./safe-co-owner-flows.js"), import("../api/safe-op.js")]);
-    const off = await flows.removeCoOwners(await _safeCoOwnerHost(), [grantee]);
-    if (off && !(await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, [grantee]))) {
-      throw new Error("the server did not see the passkey off the account");
-    }
-    await _removeRecordAfterList(parent, grantee, { grantNonce });
+    await _takeBackAddedSafe(parent, grantee, grantNonce);
   } catch (e) {
     console.warn("[auth] an undelivered link's passkey was not cleaned up:", e);
     // Only to the sign-in this ran for: a sign-out meanwhile reset the notice, and the next person is not told.
     if (_parent?.toLowerCase() === parent) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;
   }
+}
+
+/**
+ * A passkey THIS sign-in's own op just put on the list, off it again with no ring move (Safe): the list change signed
+ * by whoever is signed in, then its record - bound to the grant that add wrote - once the server read the list without
+ * it. An undelivered link's (X1), and a one press whose new passkey failed its second answer (5b4b-3 PR 3b rule 6.3).
+ * Throws when unfinished.
+ */
+async function _takeBackAddedSafe(parent: string, grantee: string, grantNonce: string | null): Promise<void> {
+  const [flows, { safeRefresh, liveSafeOpIo }] = await Promise.all([import("./safe-co-owner-flows.js"), import("../api/safe-op.js")]);
+  const off = await flows.removeCoOwners(await _safeCoOwnerHost(), [grantee]);
+  if (off && !(await flows.refreshUntilSeen((b) => safeRefresh(liveSafeOpIo(), b), off.block, [grantee]))) {
+    throw new Error("the server did not see the passkey off the account");
+  }
+  await _removeRecordAfterList(parent, grantee, { grantNonce });
 }
 
 /** The main device's half, after the person confirmed the code they scanned or typed. */
@@ -6398,16 +6452,176 @@ async function _upgradeFlow() {
  */
 let _upgradeInFlight: Promise<void> | null = null;
 function upgradeToPasskey(opts: { onProgress?: (msg: string) => void } = {}): Promise<void> {
-  // Under Safe the upgrade must mint an "added" passkey (Fable C1): 5b4.
-  if (!OWNER_CHANGES) return Promise.reject(new ShownError(NOT_YET_MESSAGE));
   if (!_upgradeInFlight) {
-    _upgradeInFlight = _upgradeFlow()
-      .then(({ flow, host, io }) => flow.runUpgrade(host, io, opts.onProgress))
+    // Under Safe: the one press (5b4b-3 PR 3b). The Kernel's swap path is unchanged until 5e.
+    _upgradeInFlight = (OWNER_CHANGES ? _upgradeFlow().then(({ flow, host, io }) => flow.runUpgrade(host, io, opts.onProgress)) : _onePress(opts.onProgress))
       .finally(() => {
         _upgradeInFlight = null;
       });
   }
   return _upgradeInFlight;
+}
+
+let _onePressRunning = $state(false);
+let _onePressNotice = $state<string | null>(null);
+
+/** The one press with its state for the screen: running, and the words of a stop made after this device switched. */
+async function _onePress(onProgress?: (msg: string) => void): Promise<void> {
+  _onePressRunning = true;
+  _onePressNotice = null;
+  const account = _parent?.toLowerCase() ?? null;
+  try {
+    await _upgradeToPasskeySafe(onProgress);
+  } catch (e) {
+    // Past the switch the card that started it is gone (this sign-in is a passkey now): the gate shows the words.
+    if (_kind === "passkey" && _parent?.toLowerCase() === account && e instanceof ShownError) _onePressNotice = e.message;
+    throw e;
+  } finally {
+    _onePressRunning = false;
+  }
+}
+
+/**
+ * Whether this sign-in is offered the one press (5b4b-3 PR 3b rule 6.1), read FRESH: its email sign-in alone on the
+ * account, which it made, at generation 0, and the account unlocked (its add is a paid op). For the card, and again
+ * by the press before anything is asked. Under the Kernel the card plans its own (`planUpgrade`).
+ */
+async function onePressOffer(): Promise<import("./one-press.js").OnePressOffer> {
+  const [m, { isPasskeySupported }] = await Promise.all([import("./one-press.js"), import("./passkey-account.js")]);
+  const who = _safeWho();
+  if (ACCOUNT_STACK !== "safe" || !who) return { kind: "unavailable", reason: m.ONE_PRESS_READ_FAILED_MESSAGE };
+  const boxKey = _holdsBoxSeed();
+  if (boxKey) return m.onePressOffer({ boxKey, owners: [], self: who.key, selfMadeIt: false, seedVerdict: "ok", unlocked: true, passkeySupported: true });
+  // The email sign-in's seed is made silently (no prompt for this kind); without it no key verdict can be read.
+  await ensureAccountSetup({ identity: true }).catch(() => false);
+  const [doors, seedVerdict, unlocked] = await Promise.all([
+    (async () => (await _safe()).readSafeDoors(await _safeReader(), who.account, who.key, false, _ringEntries))(),
+    _seedOnlyKeys({ fresh: true }),
+    (async () => {
+      const { getGateStatus } = await import("../api/attendee-gate.js");
+      const g = await getGateStatus().catch(() => null);
+      return m.unlockedByGate(g?.ok && g.data ? g.data : null);
+    })(),
+  ]);
+  // Answered for another sign-in (signed out, or into another account meanwhile): read again, never shown for this one.
+  const now = _safeWho();
+  if (now?.account !== who.account || now.key !== who.key) return { kind: "unavailable", reason: m.ONE_PRESS_READ_FAILED_MESSAGE };
+  return m.onePressOffer({
+    boxKey,
+    owners: doors === "error" ? "error" : doors.removal.owners,
+    self: who.key,
+    selfMadeIt: doors !== "error" && doors.removal.creator === who.key,
+    seedVerdict,
+    unlocked,
+    passkeySupported: isPasskeySupported(),
+  });
+}
+
+/**
+ * "Upgrade to a passkey" under Safe - the one press (5b4b-3 PR 3b; Fable PR 3 design consult Q6): the email sign-in
+ * adds a passkey, the new passkey answers once more and must give the same key, this device switches to it, and from
+ * it the email sign-in is turned off. The order and the stops are `runOnePress`'s (tested there); these are its steps.
+ */
+async function _upgradeToPasskeySafe(onProgress?: (msg: string) => void): Promise<void> {
+  const m = await import("./one-press.js");
+  const who = _safeWho();
+  const emailKey = who?.key ?? null;
+  // Each step runs only while this account is signed in the way the last one left it: a sign-out or another account
+  // stops the press there.
+  const stillOn = (key: string | null) => {
+    const now = _safeWho();
+    return !!who && !!key && now?.account === who.account && now.key === key.toLowerCase();
+  };
+  let passkey: string | null = null;
+  await m.runOnePress<AddedHere & { address: string }, import("./device-link.js").LinkingPasskey>(
+    {
+      offer: () => onePressOffer(),
+      add: async (step) => {
+        const r = await _addPasskeyHere(step);
+        if (!stillOn(emailKey)) throw new m.OnePressStoppedError();
+        return { ...r, address: r.passkey.address.toLowerCase() };
+      },
+      answerAgain: async (a) => {
+        // By its credential, never pinned: the pin moves only once this device has switched to it.
+        const { restorePasskeyAccount, passkeyHandleOnThisOrigin } = await import("./passkey-account.js");
+        const material = await restorePasskeyAccount({
+          retryDiscoverable: false,
+          credential: passkeyHandleOnThisOrigin(a.passkey.credentialId, a.passkey.provider),
+        });
+        return { ...material, credentialId: a.passkey.credentialId, attachment: "platform", handleKind: "added", provider: a.passkey.provider };
+      },
+      takeBack: async (a) => {
+        if (!stillOn(emailKey)) throw new m.OnePressStoppedError();
+        try {
+          await _takeBackAddedSafe(a.parent, a.address, a.grant.nonce);
+        } finally {
+          void _confirmDoors({ fresh: true }).catch(() => {});
+        }
+      },
+      switchTo: async (a, login) => {
+        if (!stillOn(emailKey)) throw new m.OnePressStoppedError();
+        await _switchToAddedSafe(a, login);
+        passkey = a.address;
+      },
+      retire: async () => {
+        if (!stillOn(passkey) || _kind !== "passkey" || !emailKey) throw new m.OnePressStoppedError();
+        // Guard G, and the retire itself, as "Turn off email sign-in" runs them - but no second sheet: the answer the
+        // switch was made with, seconds ago, is the check rule 4.3 asks for (the passkey that stays gave the key again).
+        await _removalGuard([emailKey]);
+        try {
+          const res = await _rotateOnRemoval([emailKey], { emailSignIn: true });
+          return { removed: res.removed };
+        } finally {
+          // The organiser gate follows the doors' answer: read again now, as "Finish removing" does.
+          void _confirmDoors({ fresh: true }).catch(() => {});
+        }
+      },
+      forgetEmail: () => _forgetEmailSignIn(emailKey!),
+    },
+    (s) => onProgress?.(m.ONE_PRESS_STEP_WORDS[s]),
+  );
+}
+
+/**
+ * The one press's switch (rule 6.2): this device signs in with the passkey the add made, by the link sign-in's own
+ * rule - the chain lists it at or above the add's block, and the seed matches the ring that same read anchors - with
+ * the second answer's keys. Nothing is kept before both pass. The email session goes BEFORE the kind flips (the 5b4
+ * rule), and once more after it: a mint that raced the flip was the email sign-in's, and must not be re-attached.
+ */
+async function _switchToAddedSafe(a: AddedHere, login: import("./device-link.js").LinkingPasskey): Promise<void> {
+  if (!a.ring || a.listedAt === null) throw new Error("one press: the add left no ring or block to sign in by");
+  if (_busy) throw new Error("A sign-in is already in progress.");
+  _busy = true;
+  try {
+    const secret = { parent: a.parent, seed: a.seed, chain: a.ring.chain, listedAt: a.listedAt };
+    const commit = await _safeCarriedCheck(login, secret, a.listedAt);
+    await resetSession();
+    await _commitSafePasskey(login, commit, "signin");
+    await _restoreAuthAfterRotation();
+  } finally {
+    _busy = false;
+  }
+  const { pinPasskeyCredential, passkeyHandleOnThisOrigin } = await import("./passkey-account.js");
+  await pinPasskeyCredential(passkeyHandleOnThisOrigin(login.credentialId, login.provider)).catch((e) =>
+    console.warn("[auth] new passkey not pinned on this device (non-fatal):", e),
+  );
+}
+
+/**
+ * The email sign-in's traces on this device, once the retire locked it out (rule 6.2: never before): what this device
+ * holds for its key goes, as for any key off the account (PR 3 rule 9b) - its binding and the copies under its address,
+ * the email-keyed copy of the seed included. The seed itself stays: the passkey holds it, locked (Fable Q4). Then the
+ * Web3Auth session ends, so nothing signs in by email here again.
+ */
+async function _forgetEmailSignIn(emailKey: string): Promise<void> {
+  const key = emailKey.toLowerCase();
+  if (_kind !== "passkey" || !_seedAddress || _seedAddress.toLowerCase() === key) return;
+  _web3authPrivateKey = null;
+  _web3authSeedAddress = null;
+  _web3authKeyRetrying = false;
+  await (await _safe()).forgetSafePasskey(await _safeHost(), key);
+  const { logoutWeb3Auth } = await import("./web3auth-account.js");
+  await logoutWeb3Auth();
 }
 
 /** Undo the upgrade this device prepared, while its switch has not landed (#746). */
@@ -6674,6 +6888,7 @@ async function clearAllAuth(): Promise<void> {
   _keyRingNotice = null;
   _linkNotice = null;
   _linkUnfinished = false;
+  _onePressNotice = null;
   _pendingRemoval = null;
   _removalDone = null;
   _removalFinishing = null;
@@ -6768,6 +6983,7 @@ export const auth = {
   registerUpgradeFlow,
   registerReceiptCollector,
   upgradeToPasskey,
+  onePressOffer,
   cancelPasskeyUpgrade,
   addPasskeyOnThisDevice,
   linkThisDevice,
@@ -6779,6 +6995,13 @@ export const auth = {
   get linkNotice() { return _linkNotice; },
   dismissLinkNotice: () => {
     _linkNotice = null;
+  },
+  /** Safe: the one press is running - its card stays up while this device switches to the new passkey under it. */
+  get onePressRunning() { return _onePressRunning; },
+  /** Safe: where a one press stopped after this device switched to the passkey (the card is gone by then). */
+  get onePressNotice() { return _onePressNotice; },
+  dismissOnePressNotice: () => {
+    _onePressNotice = null;
   },
   removePasskey,
   turnOffEmailSignIn,

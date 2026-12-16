@@ -44,8 +44,11 @@ test("organising follows what the account holds (auth.doors, 5b4b-3), never the 
 test("a passkey sign-in on an account not ready to host is told what is missing, never offered a new account", () => {
   const page = read("../src/lib/creator/gate/OrganiserNeedsPasskey.svelte");
   const markup = page.slice(page.indexOf('<section class="needs-passkey">'));
-  const branch = markup.slice(0, markup.indexOf('{:else if auth.kind === "web3auth"}'));
-  assert.match(branch, /^<section class="needs-passkey">\s*\{#if auth\.kind === "passkey"\}/, "the first branch");
+  const branch = markup.slice(0, markup.indexOf('{:else if auth.kind === "web3auth" || auth.onePressRunning}'));
+  // 5b4b-3 PR 3b: not while a one press runs - this device switches to the new passkey under its card.
+  assert.match(branch, /^<section class="needs-passkey">\s*\{#if auth\.kind === "passkey" && !auth\.onePressRunning\}/, "the first branch");
+  // Where a press stopped after the switch, said here: the card that started it is gone by then.
+  assert.match(branch, /\{#if auth\.onePressNotice\}<p class="error" role="alert">\{auth\.onePressNotice\}<\/p>\{\/if\}/);
   // A removal owed is said first: it has an action (5b4b-3 PR 3 rule 3.3 iii).
   assert.match(branch, /<p>\{auth\.doorsOwed\.length > 0 \? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE\}<\/p>/);
   assert.match(branch, /onclick=\{\(\) => navigate\("\/account"\)\}>Your passkeys<\/button>/);

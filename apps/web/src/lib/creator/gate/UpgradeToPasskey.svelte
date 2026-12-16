@@ -4,14 +4,21 @@
    * a passkey in place, or make a separate passkey account. The upgrade keeps the
    * account's address - its tickets, names, profile, likes and follows - and ends its
    * email sign-in. A half-done upgrade on this device is finished or undone here.
+   *
+   * Under Safe it is the one press (5b4b-3 PR 3b): a passkey added, this device switched to it, then email sign-in
+   * turned off from it. No marker and no Undo: every stop leaves an account both sign-ins open, said as such.
    */
   import { untrack } from "svelte";
+  import { ACCOUNT_STACK } from "@woco/shared/account/stack";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { navigate } from "../../router/router.svelte.js";
   import { PASSKEY_ONLY_RECOVERY_NOTE } from "../../auth/organiser-account.js";
   import { isPasskeySupported } from "../../auth/passkey-account.js";
   import { localMarkerStore, planUpgrade, type UpgradeOffer } from "../../auth/upgrade-to-passkey.js";
   import { backupsRemovable, hostsSomething } from "../../auth/upgrade-to-passkey-live.js";
+  import { ONE_PRESS_CONFIRM_LINES, ONE_PRESS_DEVICE_RULE } from "../../auth/one-press.js";
+
+  const safe = ACCOUNT_STACK === "safe";
 
   let { onSeparate, separateBusy }: { onSeparate: () => void; separateBusy: boolean } = $props();
 
@@ -23,6 +30,7 @@
   let error = $state<string | null>(null);
 
   function readPending(): boolean {
+    if (safe) return false;
     const parent = auth.parent;
     const marker = parent ? localMarkerStore.read(parent) : null;
     return !!marker && marker.stage === "prepared" && marker.emailKey === auth.seedAddress?.toLowerCase();
@@ -35,6 +43,10 @@
     if (pending) return;
     const parent = auth.parent;
     if (!parent) return;
+    if (safe) {
+      offer = await auth.onePressOffer();
+      return;
+    }
     const [hosts, removable] = await Promise.all([
       hostsSomething(parent).catch(() => "unknown" as const),
       backupsRemovable(parent).catch(() => "unknown" as const),
@@ -62,6 +74,8 @@
       error = e instanceof Error ? e.message : "The upgrade didn't go through - try again.";
       pending = readPending();
       confirming = false;
+      // Under Safe a stop may leave a passkey on the account (or this device on it): the card reads the account again.
+      if (safe) await load().catch(() => {});
     } finally {
       running = false;
       progress = null;
@@ -103,7 +117,17 @@
     <div class="choice card">
       <h2>Upgrade this account to a passkey</h2>
       <p>Keeps your tickets, names, profile, likes and follows. Email and Google sign-in for this account stop - your passkey opens it from then on.</p>
-      {#if confirming}
+      {#if confirming && safe}
+        <!-- ONE confirm before the email code (Fable Q6 rule 6.5): both effects, the recovery note, and the device rule
+             before the passkey sheet (5b4 consult (c)). -->
+        {#each ONE_PRESS_CONFIRM_LINES as line (line)}<p class="muted">{line}</p>{/each}
+        <p class="muted">{PASSKEY_ONLY_RECOVERY_NOTE}</p>
+        <p class="muted">{ONE_PRESS_DEVICE_RULE}</p>
+        <div class="actions">
+          <button class="btn btn--primary" onclick={upgrade} disabled={running}>{running ? "Upgrading…" : "Upgrade now"}</button>
+          <button class="btn btn--ghost" onclick={() => (confirming = false)} disabled={running}>Back</button>
+        </div>
+      {:else if confirming}
         <p class="muted">
           Your passkey will be the only way into this account. If your password manager syncs passkeys, it's on your other devices
           too. Any account backups are removed. This can't be undone. {PASSKEY_ONLY_RECOVERY_NOTE}
