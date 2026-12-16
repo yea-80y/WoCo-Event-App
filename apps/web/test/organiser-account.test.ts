@@ -51,7 +51,8 @@ test("a passkey sign-in on an account not ready to host is told what is missing,
   assert.match(branch, /\{#if auth\.onePressNotice\}<p class="error" role="alert">\{auth\.onePressNotice\}<\/p>\{\/if\}/);
   // A removal owed is said first: it has an action (5b4b-3 PR 3 rule 3.3 iii).
   assert.match(branch, /<p>\{auth\.doorsOwed\.length > 0 \? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE\}<\/p>/);
-  assert.match(branch, /onclick=\{\(\) => navigate\("\/account"\)\}>Your passkeys<\/button>/);
+  // The press's notice goes once the person goes to act on it (Fable 3b N3).
+  assert.match(branch, /onclick=\{\(\) => \{\n\s+auth\.dismissOnePressNotice\(\);\n\s+navigate\("\/account"\);\n\s+\}\}>Your passkeys<\/button/);
   assert.doesNotMatch(branch, /createPasskeyAccount|UpgradeToPasskey|ORGANISER_PASSKEY_MESSAGE/);
   // Both Stripe screens pick their words the same way.
   for (const file of ["StripeConnect", "StripeConnectModal"]) {
@@ -88,7 +89,8 @@ test("the note for a new organiser account: positive, no em dash, never against 
 test("the workspace checks before ANY organiser route, so a deep link lands on the explanation", () => {
   const app = read("../src/CreatorApp.svelte");
   const markup = app.slice(app.indexOf("<CreatorShell>"));
-  const gate = markup.indexOf('{#if auth.ready && auth.isConnected && !canOrganise(auth.doors) && router.route !== "profile" && router.route !== "account"}');
+  // `|| auth.onePressRunning`: the one press keeps the gate (and its card) up through its switch (5b4b-3 PR 3b R2).
+  const gate = markup.indexOf('{#if auth.ready && auth.isConnected && (!canOrganise(auth.doors) || auth.onePressRunning) && router.route !== "profile" && router.route !== "account"}');
   assert.ok(gate > 0, "the gate exists");
   for (const route of ["creator-home", "create", "dashboard", "audience", "payouts", "stripe-return"]) {
     const at = markup.indexOf(`router.route === "${route}"`);

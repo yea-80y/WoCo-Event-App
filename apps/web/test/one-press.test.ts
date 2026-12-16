@@ -21,6 +21,7 @@ import {
   ONE_PRESS_READ_FAILED_MESSAGE,
   ONE_PRESS_STEP_WORDS,
   ONE_PRESS_SWITCHED_PREFIX,
+  OnePressNoSecretError,
   OnePressStoppedError,
   onePressOffer,
   runOnePress,
@@ -181,6 +182,19 @@ test("T6.2: the second answer derives another key - no switch, no retire; the em
   assert.deepEqual(calls, ["offer", "add", "answerAgain", "takeBack"]);
   // Said as it is: email stays on, the passkey is off again.
   assert.match(ONE_PRESS_MISMATCH_MESSAGE, /taken off again - email sign-in is still on/);
+  // Its label stays on this device, so the next add excludes it: the same manager refuses until it is deleted (N1).
+  assert.match(ONE_PRESS_MISMATCH_MESSAGE, /Delete it from your password manager first, then try again/);
+});
+
+test("N2: a second answer with no usable secret is a mismatch - taken back off, never left as 'unchecked'", async () => {
+  const { io, calls } = fakeIo({
+    answerAgain: async () => {
+      calls.push("answerAgain");
+      throw new OnePressNoSecretError(Object.assign(new Error("no secret"), { name: "PasskeyPrfUnsupportedError" }));
+    },
+  });
+  await assert.rejects(runOnePress(io), { name: "ShownError", message: ONE_PRESS_MISMATCH_MESSAGE });
+  assert.deepEqual(calls, ["offer", "add", "answerAgain", "takeBack"]);
 });
 
 test("T6.2: a take-back that did not finish says the passkey is still listed - never that it is gone", async () => {
@@ -193,7 +207,8 @@ test("T6.2: a take-back that did not finish says the passkey is still listed - n
   });
   await assert.rejects(runOnePress(io), { message: ONE_PRESS_MISMATCH_STILL_LISTED_MESSAGE });
   assert.ok(!calls.some((c) => c.startsWith("switchTo") || c === "retire"));
-  assert.match(ONE_PRESS_MISMATCH_STILL_LISTED_MESSAGE, /Remove that passkey in Your passkeys/);
+  // X1's shape: the server's read or the record may only have lagged (Fable 3b N1).
+  assert.match(ONE_PRESS_MISMATCH_STILL_LISTED_MESSAGE, /It may still be on your account: check Your passkeys and remove it there if it is\./);
   assert.doesNotMatch(ONE_PRESS_MISMATCH_STILL_LISTED_MESSAGE, /taken off/);
 });
 
@@ -314,6 +329,9 @@ test("T6.3: the switch IS the link sign-in's check, with the add's block as the 
 test("T6.4: the email session goes before the kind flips, and again after it; the pin moves only once switched", () => {
   const sw = body("async function _switchToAddedSafe(");
   inOrder(sw, "await _safeCarriedCheck(", "await resetSession();", 'await _commitSafePasskey(login, commit, "signin");', "await _restoreAuthAfterRotation();", "await pinPasskeyCredential(");
+  // R4: the check can take its whole read budget; a sign-out meanwhile stops the press before anything is committed.
+  inOrder(sw, "const commit = await _safeCarriedCheck(", 'if (!still()) throw new (await import("./one-press.js")).OnePressStoppedError();', "await resetSession();");
+  assert.match(body("async function _upgradeToPasskeySafe("), /await _switchToAddedSafe\(a, login, \(\) => stillOn\(emailKey\)\);/);
   assert.match(body("async function _commitSafePasskey("), /_kind = "passkey";/, "the flip is inside the commit");
   assert.match(sw, /if \(_busy\) throw new Error\("A sign-in is already in progress\."\);\n\s+_busy = true;/);
   assert.match(sw, /\} finally \{\n\s+_busy = false;\n\s+\}/);
@@ -321,19 +339,41 @@ test("T6.4: the email session goes before the kind flips, and again after it; th
   assert.doesNotMatch(sw, /_enrolSelfInKeyRing/);
 });
 
-test("T6.5: the email traces are the email key's only, after the retire - never the passkey's, never before", () => {
+test("T6.5: the email sign-in (key in memory, Web3Auth session) goes after the retire; its stored copies at the switch", () => {
   const press = body("async function _upgradeToPasskeySafe(");
   assert.match(press, /forgetEmail: \(\) => _forgetEmailSignIn\(emailKey!\),/);
   const forget = body("async function _forgetEmailSignIn(");
   assert.match(forget, /if \(_kind !== "passkey" \|\| !_seedAddress \|\| _seedAddress\.toLowerCase\(\) === key\) return;/);
-  inOrder(forget, "_web3authPrivateKey = null;", "await (await _safe()).forgetSafePasskey(await _safeHost(), key);", "await logoutWeb3Auth();");
+  inOrder(forget, "_web3authPrivateKey = null;", ".forgetSafePasskey(await _safeHost(), key)", ".catch(", "await logoutWeb3Auth();");
+  // The two steps are independent: a failed clear never keeps the Web3Auth session.
+  assert.match(forget, /\.forgetSafePasskey\(await _safeHost\(\), key\)\n\s+\.catch\(/);
   // Never the account-wide wipes: the passkey's own seed, session and sign-in stay.
   assert.doesNotMatch(forget, /clearAllAuth|logout\(|clearSession|resetSession|_seedAddress =/);
+  // R3: once switched, the passkey holds the seed locked, so the email-keyed copy (which opens without it) goes at once -
+  // and only the stored copies: the key in memory and the Web3Auth session wait for the retire.
+  const at = press.indexOf("\n      switchTo: async");
+  const sw = press.slice(at, press.indexOf("\n      },\n", at));
+  inOrder(sw, "await _switchToAddedSafe(a, login, () => stillOn(emailKey));", "passkey = a.address;", ".forgetSafePasskey(await _safeHost(), emailKey!)", ".catch(");
+  assert.doesNotMatch(sw, /logoutWeb3Auth|_web3authPrivateKey = null/);
+});
+
+test("R2: the gate stays up through the press and lets go on a fresh doors answer; a stop past the switch is shown there", () => {
+  const run = body("async function _onePress(");
+  const fin = run.slice(run.indexOf("} finally {"));
+  inOrder(fin, "await _confirmDoors({ fresh: true })", "_onePressRunning = false;");
+  assert.match(run, /if \(_kind === "passkey" && _parent\?\.toLowerCase\(\) === account && e instanceof ShownError\) _onePressNotice = e\.message;/);
+  const app = read("../src/CreatorApp.svelte");
+  assert.ok(app.includes("(!canOrganise(auth.doors) || auth.onePressRunning)"), "the workspace gate holds while the press runs");
+  // N3: the notice goes once the person goes to act on it.
+  const gate = read("../src/lib/creator/gate/OrganiserNeedsPasskey.svelte");
+  inOrder(gate, "{#if auth.onePressNotice}", "auth.dismissOnePressNotice();", 'navigate("/account");');
 });
 
 test("rule 6.3 + 4.3: the second answer is by the new credential, unpinned; the retire is Guard G then the email-sign-in removal", () => {
   const press = body("async function _upgradeToPasskeySafe(");
-  assert.match(press, /restorePasskeyAccount\(\{\n\s+retryDiscoverable: false,\n\s+credential: passkeyHandleOnThisOrigin\(a\.passkey\.credentialId, a\.passkey\.provider\),\n\s+\}\)/);
+  assert.match(press, /\.restorePasskeyAccount\(\{\n\s+retryDiscoverable: false,\n\s+credential: pk\.passkeyHandleOnThisOrigin\(a\.passkey\.credentialId, a\.passkey\.provider\),\n\s+\}\)/);
+  // N2: no usable secret (none, or the wrong length) is a mismatch; any other failure stays "not checked".
+  assert.match(press, /throw e instanceof pk\.PasskeyPrfUnsupportedError \|\| e instanceof pk\.PasskeyBadPrfLengthError \? new m\.OnePressNoSecretError\(e\) : e;/);
   inOrder(press, "await _removalGuard([emailKey]);", "await _rotateOnRemoval([emailKey], { emailSignIn: true });");
   // The take-back is the X1 cleanup's own body: a plain removal bound to THIS add's grant, no second email code.
   assert.match(press, /await _takeBackAddedSafe\(a\.parent, a\.address, a\.grant\.nonce\);/);
@@ -374,4 +414,13 @@ test("the card: under Safe the offer is the store's, one confirm with both effec
   inOrder(confirm, "{#each ONE_PRESS_CONFIRM_LINES", "{PASSKEY_ONLY_RECOVERY_NOTE}", "{ONE_PRESS_DEVICE_RULE}", "onclick={upgrade}");
   // No Kernel marker under Safe: nothing "pending" to finish or undo.
   assert.match(card, /function readPending\(\): boolean \{\n\s+if \(safe\) return false;/);
+  // R1: the re-read after a stop clears `error` first thing, so the stop's words are set again after it.
+  assert.match(card, /if \(safe\) \{\n\s+await load\(\)\.catch\(\(\) => \{\}\);\n\s+error = said;\n\s+\}/);
+});
+
+test("N2: the window's bad-length answer is its own error class, same words as before", async () => {
+  const { errorFromWindow, PasskeyBadPrfLengthError } = await import("../src/lib/auth/passkey-account.ts");
+  const e = errorFromWindow({ name: "BadPrfLength", detail: "31" } as Parameters<typeof errorFromWindow>[0]);
+  assert.ok(e instanceof PasskeyBadPrfLengthError);
+  assert.match((e as Error).message, /^Your passkey returned an unexpected PRF result \(31 bytes, expected 32\)\./);
 });

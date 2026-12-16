@@ -6477,6 +6477,9 @@ async function _onePress(onProgress?: (msg: string) => void): Promise<void> {
     if (_kind === "passkey" && _parent?.toLowerCase() === account && e instanceof ShownError) _onePressNotice = e.message;
     throw e;
   } finally {
+    // The organiser gate is held up while this runs (the switch makes the doors read "checking" for the new key): let
+    // go of it only on the doors' fresh answer for the sign-in the press left (Fable 3b sign-off R2).
+    if (_kind === "passkey" && _parent?.toLowerCase() === account) await _confirmDoors({ fresh: true }).catch(() => false);
     _onePressRunning = false;
   }
 }
@@ -6543,11 +6546,16 @@ async function _upgradeToPasskeySafe(onProgress?: (msg: string) => void): Promis
       },
       answerAgain: async (a) => {
         // By its credential, never pinned: the pin moves only once this device has switched to it.
-        const { restorePasskeyAccount, passkeyHandleOnThisOrigin } = await import("./passkey-account.js");
-        const material = await restorePasskeyAccount({
-          retryDiscoverable: false,
-          credential: passkeyHandleOnThisOrigin(a.passkey.credentialId, a.passkey.provider),
-        });
+        const pk = await import("./passkey-account.js");
+        const material = await pk
+          .restorePasskeyAccount({
+            retryDiscoverable: false,
+            credential: pk.passkeyHandleOnThisOrigin(a.passkey.credentialId, a.passkey.provider),
+          })
+          .catch((e: unknown) => {
+            // An answer with no usable secret proves it cannot open the account: a mismatch, taken back (Fable 3b N2).
+            throw e instanceof pk.PasskeyPrfUnsupportedError || e instanceof pk.PasskeyBadPrfLengthError ? new m.OnePressNoSecretError(e) : e;
+          });
         return { ...material, credentialId: a.passkey.credentialId, attachment: "platform", handleKind: "added", provider: a.passkey.provider };
       },
       takeBack: async (a) => {
@@ -6560,8 +6568,14 @@ async function _upgradeToPasskeySafe(onProgress?: (msg: string) => void): Promis
       },
       switchTo: async (a, login) => {
         if (!stillOn(emailKey)) throw new m.OnePressStoppedError();
-        await _switchToAddedSafe(a, login);
+        await _switchToAddedSafe(a, login, () => stillOn(emailKey));
         passkey = a.address;
+        // From here the passkey holds the seed, locked: the copy under the email key, which opens without it, goes now
+        // (#746; Fable 3b sign-off R3). The email sign-in itself stays until the retire holds - it derives its seed
+        // again whenever it is next used.
+        await (await _safe())
+          .forgetSafePasskey(await _safeHost(), emailKey!)
+          .catch((e) => console.warn("[auth] the email sign-in's seed copy not cleared at the switch (non-fatal):", e));
       },
       retire: async () => {
         if (!stillOn(passkey) || _kind !== "passkey" || !emailKey) throw new m.OnePressStoppedError();
@@ -6587,14 +6601,17 @@ async function _upgradeToPasskeySafe(onProgress?: (msg: string) => void): Promis
  * rule - the chain lists it at or above the add's block, and the seed matches the ring that same read anchors - with
  * the second answer's keys. Nothing is kept before both pass. The email session goes BEFORE the kind flips (the 5b4
  * rule), and once more after it: a mint that raced the flip was the email sign-in's, and must not be re-attached.
+ * `still`: whether the email sign-in is still the one here - the check can take its whole read budget, and a sign-out
+ * meanwhile must not be undone by the commit (Fable 3b sign-off R4).
  */
-async function _switchToAddedSafe(a: AddedHere, login: import("./device-link.js").LinkingPasskey): Promise<void> {
+async function _switchToAddedSafe(a: AddedHere, login: import("./device-link.js").LinkingPasskey, still: () => boolean): Promise<void> {
   if (!a.ring || a.listedAt === null) throw new Error("one press: the add left no ring or block to sign in by");
   if (_busy) throw new Error("A sign-in is already in progress.");
   _busy = true;
   try {
     const secret = { parent: a.parent, seed: a.seed, chain: a.ring.chain, listedAt: a.listedAt };
     const commit = await _safeCarriedCheck(login, secret, a.listedAt);
+    if (!still()) throw new (await import("./one-press.js")).OnePressStoppedError();
     await resetSession();
     await _commitSafePasskey(login, commit, "signin");
     await _restoreAuthAfterRotation();
@@ -6608,10 +6625,11 @@ async function _switchToAddedSafe(a: AddedHere, login: import("./device-link.js"
 }
 
 /**
- * The email sign-in's traces on this device, once the retire locked it out (rule 6.2: never before): what this device
- * holds for its key goes, as for any key off the account (PR 3 rule 9b) - its binding and the copies under its address,
- * the email-keyed copy of the seed included. The seed itself stays: the passkey holds it, locked (Fable Q4). Then the
- * Web3Auth session ends, so nothing signs in by email here again.
+ * The email sign-in's traces on this device, once the retire locked it out (rule 6.2: never before): its key in memory
+ * and its Web3Auth session, so nothing signs in by email here again. What this device stores under its key (binding,
+ * the email-keyed seed copy) already went at the switch (R3) and goes again here, as for any key off the account (PR 3
+ * rule 9b): each a no-op where nothing is kept. The seed itself stays: the passkey holds it, locked (Fable Q4). The two
+ * steps are independent: a failed clear never keeps the session.
  */
 async function _forgetEmailSignIn(emailKey: string): Promise<void> {
   const key = emailKey.toLowerCase();
@@ -6619,7 +6637,9 @@ async function _forgetEmailSignIn(emailKey: string): Promise<void> {
   _web3authPrivateKey = null;
   _web3authSeedAddress = null;
   _web3authKeyRetrying = false;
-  await (await _safe()).forgetSafePasskey(await _safeHost(), key);
+  await (await _safe())
+    .forgetSafePasskey(await _safeHost(), key)
+    .catch((e) => console.warn("[auth] the email sign-in's stored copies not cleared (non-fatal):", e));
   const { logoutWeb3Auth } = await import("./web3auth-account.js");
   await logoutWeb3Auth();
 }

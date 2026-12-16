@@ -43,7 +43,14 @@
     {#if auth.onePressNotice}<p class="error" role="alert">{auth.onePressNotice}</p>{/if}
     <!-- A passkey taken off whose keys did not move yet says so first: it has an action (5b4b-3 PR 3). -->
     <p>{auth.doorsOwed.length > 0 ? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE}</p>
-    <button class="btn btn--primary" onclick={() => navigate("/account")}>Your passkeys</button>
+    <!-- The stop's words have done their job once the person goes to act on them; the row there says what is left. -->
+    <button
+      class="btn btn--primary"
+      onclick={() => {
+        auth.dismissOnePressNotice();
+        navigate("/account");
+      }}>Your passkeys</button
+    >
   {:else if auth.kind === "web3auth" || auth.onePressRunning}
     <!-- The one press keeps this card up while this device switches to the new passkey under it. -->
     <h1>Organising uses a passkey account</h1>

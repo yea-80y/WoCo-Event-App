@@ -154,7 +154,8 @@
 
 <CreatorShell>
   <!-- Organising needs every way into the account to be a passkey holding its keys (#746 step 5, 5b4b-3); deep links land here too. -->
-  {#if auth.ready && auth.isConnected && !canOrganise(auth.doors) && router.route !== "profile" && router.route !== "account"}
+  <!-- Held up while the one press runs: its switch makes the doors read "checking" under the card (5b4b-3 PR 3b R2). -->
+  {#if auth.ready && auth.isConnected && (!canOrganise(auth.doors) || auth.onePressRunning) && router.route !== "profile" && router.route !== "account"}
     <LazyRoute loader={() => import("./lib/creator/gate/OrganiserNeedsPasskey.svelte")} />
   {:else if router.route === "creator-home"}
     <CreatorHome />

@@ -58,12 +58,27 @@ export class OnePressStoppedError extends ShownError {
 
 /** Before the retire's own words when it stops: this device is on the passkey by then. */
 export const ONE_PRESS_SWITCHED_PREFIX = "This device now signs in with your passkey.";
-/** The new passkey gave another key the second time: it could not open the account again, so it is taken off. */
+/**
+ * The new passkey gave another key the second time (or none): it could not open the account again, so it is taken off.
+ * Its label stays on this device, so the next add excludes it: "Try again" in the same password manager is refused
+ * until the old one is deleted there (Fable 3b sign-off N1).
+ */
 export const ONE_PRESS_MISMATCH_MESSAGE =
-  "Your new passkey didn't give the same key twice, so it couldn't be trusted to open your account. It's been taken off again - email sign-in is still on. Try again, or use another password manager or device.";
-/** The same, when taking it off did not finish. */
+  "Your new passkey didn't give the same key twice, so it couldn't be trusted to open your account. It's been taken off again - email sign-in is still on. Delete it from your password manager first, then try again, or use another password manager or device.";
+/** The same, when taking it off may not have finished (the server's read or the record lagged): X1's shape. */
 export const ONE_PRESS_MISMATCH_STILL_LISTED_MESSAGE =
-  "Your new passkey didn't give the same key twice, so it couldn't be trusted to open your account. Email sign-in is still on. Remove that passkey in Your passkeys - taking it off didn't finish.";
+  "Your new passkey didn't give the same key twice, so it couldn't be trusted to open your account. Email sign-in is still on. It may still be on your account: check Your passkeys and remove it there if it is.";
+
+/**
+ * The second answer came back without the secret the account is made from (Fable 3b sign-off N2): proof the passkey
+ * cannot open it, so it is handled as a mismatch - taken off again - never as "not checked".
+ */
+export class OnePressNoSecretError extends Error {
+  constructor(readonly cause: unknown) {
+    super("the new passkey answered without its secret");
+    this.name = "OnePressNoSecretError";
+  }
+}
 
 /** Who is offered the press (the shape `planUpgrade` gives the card). */
 export type OnePressOffer = { kind: "upgrade" } | { kind: "separate-only"; reason: string } | { kind: "unavailable"; reason: string };
@@ -173,13 +188,15 @@ export async function runOnePress<A extends OnePressAdded, L extends { address: 
   if (!added.addedNow) throw new ShownError(ONE_PRESS_ADDED_MESSAGE);
 
   onStep("checking");
-  let again: L;
+  let again: L | null = null;
   try {
     again = await io.answerAgain(added);
   } catch (e) {
-    return stop(e, ONE_PRESS_ADDED_MESSAGE, "the new passkey's second answer did not come");
+    // No secret at all is a mismatch; anything else (a cancel, no answer) leaves it unchecked, not wrong.
+    if (!(e instanceof OnePressNoSecretError)) return stop(e, ONE_PRESS_ADDED_MESSAGE, "the new passkey's second answer did not come");
+    console.warn("[one-press] the new passkey answered without its secret:", e.cause);
   }
-  if (again.address.toLowerCase() !== added.address.toLowerCase()) {
+  if (again === null || again.address.toLowerCase() !== added.address.toLowerCase()) {
     // A door nobody can open twice: off again, from the email sign-in, which stays the way in.
     try {
       await io.takeBack(added);

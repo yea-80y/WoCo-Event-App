@@ -71,11 +71,16 @@
       await auth.upgradeToPasskey({ onProgress: (msg) => (progress = msg) });
       navigate("/creator");
     } catch (e) {
-      error = e instanceof Error ? e.message : "The upgrade didn't go through - try again.";
+      const said = e instanceof Error ? e.message : "The upgrade didn't go through - try again.";
+      error = said;
       pending = readPending();
       confirming = false;
       // Under Safe a stop may leave a passkey on the account (or this device on it): the card reads the account again.
-      if (safe) await load().catch(() => {});
+      // load() clears `error`, so the stop's words go back after it (Fable 3b sign-off R1).
+      if (safe) {
+        await load().catch(() => {});
+        error = said;
+      }
     } finally {
       running = false;
       progress = null;
