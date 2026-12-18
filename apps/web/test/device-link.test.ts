@@ -231,11 +231,16 @@ test("store (5b4b-2 PR 3a): the Safe link signs in through the listing-anchored 
   // Rule 2: no block = an answer that cannot be checked; refused before any read or write.
   const refuse = safe.indexOf("if (!isListedAt(secret.listedAt)) throw new Error(LINK_CODE_UNKNOWN);");
   assert.ok(refuse > 0 && refuse < safe.indexOf("_busy = true;"), "refused before the sign-in starts");
+  // The check up to the commit is one function, shared with the one press's switch (5b4b-3 PR 3b rule 6.2).
+  const check = body(STORE, "async function _safeCarriedCheck(");
   // Rule 5: the secrets are checked against the listing read's own ring first, then no earlier than it.
-  assert.match(safe, /if \(first\) \{\n\s+first = false;\n\s+return state\.ring;\n\s+\}\n\s+return m\.readSafeRingAnchor\(reader, parent, state\.block\);/);
-  assert.match(safe, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
-  inOrder(safe, "m.runSafeLinkSignIn(", 'await _commitSafePasskey(account, commit, "signin");');
-  assert.doesNotMatch(safe, /_loginAddedPasskey|_checkLinkAnswer\(|secret\.chain|raiseFloor/, "nothing of the Kernel's; the answer's chain is never kept; listedAt never floors");
+  assert.match(check, /if \(first\) \{\n\s+first = false;\n\s+return state\.ring;\n\s+\}\n\s+return m\.readSafeRingAnchor\(reader, parent, state\.block\);/);
+  assert.match(check, /unchecked: \(\) => new LinkAnswerRefusedError\("unchecked"\)/);
+  assert.match(check, /return m\.runSafeLinkSignIn\(await _safeHost\(\), account, \{ account: parent, identitySeed: secret\.seed, listedAt \}, \{/);
+  assert.match(safe, /const commit = await _safeCarriedCheck\(account, secret, listedAt\);\n\s+await _commitSafePasskey\(account, commit, "signin"\);/);
+  for (const b of [safe, check]) {
+    assert.doesNotMatch(b, /_loginAddedPasskey|_checkLinkAnswer\(|secret\.chain|raiseFloor/, "nothing of the Kernel's; the answer's chain is never kept; listedAt never floors");
+  }
   // Q3 (sign-off change 4): a failed sign-in keeps the pairing passkey; a committed one drops it BEFORE any record can
   // be written - which is why the Safe sign-in needs no record check.
   const run = body(read("../src/lib/auth/device-link.ts"), "export async function runLinkThisDevice(");
@@ -633,7 +638,8 @@ test("both screens show the account's address: the phone what it seals, the new 
   assert.match(LINK_THIS, /stage = finished \? "done" : "unfinished";\s*void name\(auth\.parent\);/);
   assert.match(body(STORE, "async function _loginAddedPasskey("), /const parent = start\.parent\.toLowerCase\(\);[\s\S]*_parent = parent;/);
   // Safe: the account the sign-in commits is the opened answer's parent, the one the listing was read for.
-  assert.match(body(STORE, "async function _linkSignInSafe("), /const parent = secret\.parent\.toLowerCase\(\);\n\s+const commit = await m\.runSafeLinkSignIn\(await _safeHost\(\), account, \{ account: parent,/);
+  assert.match(body(STORE, "async function _safeCarriedCheck("), /const parent = secret\.parent\.toLowerCase\(\);\n\s+return m\.runSafeLinkSignIn\(await _safeHost\(\), account, \{ account: parent,/);
+  assert.match(body(STORE, "async function _linkSignInSafe("), /const commit = await _safeCarriedCheck\(account, secret, listedAt\);\n\s+await _commitSafePasskey\(account, commit, "signin"\);/);
   // Not finished (Safe): never the "on your account" words; the same address check, and Try again.
   const unfinished = LINK_THIS.slice(LINK_THIS.indexOf('{:else if stage === "unfinished"}'), LINK_THIS.lastIndexOf("{:else}"));
   assert.doesNotMatch(unfinished, /is on your account|can do everything/);

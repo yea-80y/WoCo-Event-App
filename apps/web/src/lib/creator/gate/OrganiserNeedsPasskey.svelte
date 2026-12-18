@@ -36,13 +36,23 @@
 </script>
 
 <section class="needs-passkey">
-  {#if auth.kind === "passkey"}
+  {#if auth.kind === "passkey" && !auth.onePressRunning}
     <!-- A passkey sign-in on an account where another way in does not hold its keys yet (5b4b-3): nothing to create. -->
     <h1>Your account isn't ready to host yet</h1>
+    <!-- Where an upgrade stopped after this device switched to its passkey (5b4b-3 PR 3b): its card is gone by now. -->
+    {#if auth.onePressNotice}<p class="error" role="alert">{auth.onePressNotice}</p>{/if}
     <!-- A passkey taken off whose keys did not move yet says so first: it has an action (5b4b-3 PR 3). -->
     <p>{auth.doorsOwed.length > 0 ? ORGANISER_OWED_MESSAGE : ORGANISER_DOORS_MESSAGE}</p>
-    <button class="btn btn--primary" onclick={() => navigate("/account")}>Your passkeys</button>
-  {:else if auth.kind === "web3auth"}
+    <!-- The stop's words have done their job once the person goes to act on them; the row there says what is left. -->
+    <button
+      class="btn btn--primary"
+      onclick={() => {
+        auth.dismissOnePressNotice();
+        navigate("/account");
+      }}>Your passkeys</button
+    >
+  {:else if auth.kind === "web3auth" || auth.onePressRunning}
+    <!-- The one press keeps this card up while this device switches to the new passkey under it. -->
     <h1>Organising uses a passkey account</h1>
     <!-- What this phone needs before the passkey step, said here rather than after a failed sheet. -->
     <PasskeyReadyNotice invite />

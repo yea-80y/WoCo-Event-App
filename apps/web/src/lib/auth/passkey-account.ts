@@ -306,10 +306,7 @@ export function errorFromWindow(e: PasskeyWindowError): unknown {
         e.label ? { provider: passkeyProviderFromAaguid(e.aaguid ?? null), label: e.label } : undefined,
       );
     case "BadPrfLength":
-      return new Error(
-        `Your passkey returned an unexpected PRF result (${e.detail ?? "?"} bytes, expected ${PASSKEY_PRF_OUTPUT_BYTES}). ` +
-          "Try a different authenticator (e.g. iCloud Keychain, Google Password Manager, or 1Password).",
-      );
+      return new PasskeyBadPrfLengthError(e.detail);
     case "CreatedWithoutSecret":
       return new PasskeyCreatedWithoutSecretError();
     case "IsBackup":
@@ -595,6 +592,18 @@ export async function restorePasskeyAccount(
   opts: { retryDiscoverable?: boolean; credential?: PasskeyCredentialHandle } = {},
 ): Promise<PasskeyKeyMaterial> {
   return withCeremonyLock(() => _restorePasskeyAccountImpl(opts.retryDiscoverable ?? true, opts.credential));
+}
+
+/** The passkey answered with a secret of the wrong length: like no secret, it cannot open an account. Named so a
+ *  caller can tell it from a refusal (the one press takes such a passkey back off, 5b4b-3 PR 3b). */
+export class PasskeyBadPrfLengthError extends Error {
+  constructor(detail?: string) {
+    super(
+      `Your passkey returned an unexpected PRF result (${detail ?? "?"} bytes, expected ${PASSKEY_PRF_OUTPUT_BYTES}). ` +
+        "Try a different authenticator (e.g. iCloud Keychain, Google Password Manager, or 1Password).",
+    );
+    this.name = "PasskeyBadPrfLengthError";
+  }
 }
 
 /** A declined sheet from `restorePasskeyAccount`, in the words the other ceremonies use. */

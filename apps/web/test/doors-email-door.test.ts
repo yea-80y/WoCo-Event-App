@@ -135,7 +135,7 @@ test("the email confirm: the sign-in pop-up must hand back THIS sign-in's key; a
 
 test("an add or a removal asks this sign-in's own confirm; an email sign-in past generation 0 is refused before it", () => {
   assert.match(body(STORE, "async function _freshOwnerConfirm("), /return _holdsBoxSeed\(\) \? _freshMainPasskey\(\) : _freshEmailConfirm\(\);/);
-  const add = body(STORE, "async function addPasskeyOnThisDevice(");
+  const add = body(STORE, "async function _addPasskeyHere(");
   assert.match(add, /if \(!boxKey\) \{\n[^\n]*\n    const verdict = await _seedOnlyKeys\(\{ fresh: true \}\);\n    if \(verdict !== "ok"\) throw new Error\(\(await _keys\(\)\)\.keysVerdictMessage\(verdict\)\);\n  \}/);
   // The email door's seed is its own (the device copy); a passkey's the unlocked one - one call for both.
   assert.match(add, /const seed = await _seedIfPresent\(\);/);

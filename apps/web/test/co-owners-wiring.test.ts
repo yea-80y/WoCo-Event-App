@@ -37,7 +37,7 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   assert.match(approve, /if \(ring && sent\) await _adoptOwnRing\(ring\.chain\)/);
   assert.doesNotMatch(approve, /if \(ring\) await _adoptOwnRing/);
   // An add from a sign-in with no box key (email, 5b4b-3 PR 2) holds no ring of its own: it records the anchor instead.
-  const addFlow = body(STORE, "async function addPasskeyOnThisDevice(");
+  const addFlow = body(STORE, "async function _addPasskeyHere(");
   assert.match(addFlow, /if \(ring && sent && boxKey\) await _adoptOwnRing\(ring\.chain\)/);
   assert.match(addFlow, /if \(ring && sent && !boxKey\) _seedOnlyRingNamed\(parent, ring\.chain\.ringRef\);/);
   assert.doesNotMatch(addFlow, /if \(ring\) await _adoptOwnRing|if \(ring && !boxKey\)/);
@@ -55,14 +55,18 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   const refuse = approve.indexOf("if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);");
   assert.ok(refuse > 0 && refuse < approve.indexOf("await _freshMainPasskey();"), "refused before the passkey sheet");
   const cleanup = body(STORE, "async function _cleanupUndeliveredLinkSafe(");
-  assert.match(cleanup, /flows\.removeCoOwners\(await _safeCoOwnerHost\(\), \[grantee\]\)/, "keys off with no ring move: no rotation");
-  assert.doesNotMatch(cleanup, /_removePasskeyConfirmed|_rotateOnRemoval|removeCoOwnersWithRing/);
-  inOrder(cleanup, "refreshUntilSeen(", "_removeRecordAfterList(", "the record goes once the server read the list without it");
-  assert.match(cleanup, /_removeRecordAfterList\(parent, grantee, \{ grantNonce \}\)/, "bound to the grant this approval wrote");
+  // The take-back itself is one function, shared with the one press's mismatch (5b4b-3 PR 3b rule 6.3).
+  assert.match(cleanup, /\n    await _takeBackAddedSafe\(parent, grantee, grantNonce\);\n/);
+  const takeBack = body(STORE, "async function _takeBackAddedSafe(");
+  assert.match(takeBack, /flows\.removeCoOwners\(await _safeCoOwnerHost\(\), \[grantee\]\)/, "keys off with no ring move: no rotation");
+  for (const b of [cleanup, takeBack]) assert.doesNotMatch(b, /_removePasskeyConfirmed|_rotateOnRemoval|removeCoOwnersWithRing|_freshOwnerConfirm/);
+  inOrder(takeBack, "refreshUntilSeen(", "_removeRecordAfterList(", "the record goes once the server read the list without it");
+  assert.match(takeBack, /if \(off && !\(await flows\.refreshUntilSeen\(/, "unseen by the server = unfinished: the record stays");
+  assert.match(takeBack, /_removeRecordAfterList\(parent, grantee, \{ grantNonce \}\)/, "bound to the grant this approval wrote");
   // Said to the signed-in person (sign-off change 1): the login sheet's slot is read only at the next sign-in.
   assert.match(cleanup, /if \(_parent\?\.toLowerCase\(\) === parent\) _linkNotice = LINK_CLEANUP_UNFINISHED_MESSAGE;/, "a cleanup that did not finish is said, never thrown - to the sign-in it ran for");
   assert.doesNotMatch(cleanup, /_postAuthNotice/);
-  const add = body(STORE, "async function addPasskeyOnThisDevice(");
+  const add = body(STORE, "async function _addPasskeyHere(");
   // Adding asks fresh: this sign-in's own confirm - a passkey's sheet, or an email sign-in's code (5b4b-3 PR 2).
   assert.match(add, /await _freshOwnerConfirm\(\);/, "adding asks fresh");
   assert.match(body(STORE, "async function _freshOwnerConfirm("), /return _holdsBoxSeed\(\) \? _freshMainPasskey\(\) : _freshEmailConfirm\(\);/);

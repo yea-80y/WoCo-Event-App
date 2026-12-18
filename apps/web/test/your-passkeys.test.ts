@@ -142,7 +142,7 @@ function body(src: string, signature: string): string {
 }
 
 test("adding: envelope first, then on the list with its record, then the passkey record; never from a linked device", () => {
-  const b = body(STORE, "async function addPasskeyOnThisDevice(");
+  const b = body(STORE, "async function _addPasskeyHere(");
   // Never from a linked device; a sign-in with no box key (email) only under Safe (5b4b-3 PR 2).
   assert.match(b, /const boxKey = _holdsBoxSeed\(\);\s*const safe = ACCOUNT_STACK === "safe";\s*if \(_deviceRole \|\| \(!boxKey && !safe\)\) throw new MainPasskeyRequiredError\(\);/);
   const envelope = b.indexOf("await writePortabilityEnvelope(");
@@ -170,7 +170,7 @@ test("adding: envelope first, then on the list with its record, then the passkey
 });
 
 test("the provider never leaves the device: not in the grant, the envelope or the record", () => {
-  const b = body(STORE, "async function addPasskeyOnThisDevice(");
+  const b = body(STORE, "async function _addPasskeyHere(");
   assert.doesNotMatch(body(STORE, "async function _grantDevice("), /provider/);
   for (const call of ["await writePortabilityEnvelope(", ".writeSafePortability({"]) {
     assert.ok(b.indexOf(call) > 0, call);
@@ -245,7 +245,7 @@ test("a name an added passkey could never point is not minted by it", () => {
 });
 
 test("adding excludes the main passkey AND every passkey this device added before", () => {
-  const b = body(STORE, "async function addPasskeyOnThisDevice(");
+  const b = body(STORE, "async function _addPasskeyHere(");
   assert.match(b, /\.\.\.\(pinned\?\.credentialId \? \[pinned\.credentialId\] : \[\]\),\s*\.\.\.Object\.values\(await readPasskeyMeta\(parent\)\)\.map\(\(m\) => m\.credentialId\),/);
 });
 

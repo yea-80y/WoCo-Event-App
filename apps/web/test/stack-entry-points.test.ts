@@ -52,7 +52,8 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-3 PR 2: +2 - an email sign-in's plain removal and `managesPasskeys` (Safe only; the add reads it once).
   // 5b4b-3 PR 3a: +2 - Guard G before a removal (the Kernel's own refusals stand), and "Finish removing" going on to
   // the owed move when nothing of this device's was left (Safe only; the owed state itself is the doors', Safe's).
-  "lib/auth/auth-store.svelte.ts": 38,
+  // 5b4b-3 PR 3b: +1 - the one press's offer is Safe's (the Kernel card plans its own).
+  "lib/auth/auth-store.svelte.ts": 39,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
@@ -60,6 +61,8 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-1: Your passkeys reads the Safe owner list.
   "lib/auth/your-passkeys-data.ts": 1,
   "lib/components/auth/SessionEndedBanner.svelte": 1,
+  // 5b4b-3 PR 3b: the upgrade card - the one press under Safe, the Kernel's marker and Undo otherwise.
+  "lib/creator/gate/UpgradeToPasskey.svelte": 1,
 };
 
 test("36: ACCOUNT_STACK is read only in the files listed, as many times as listed", () => {
@@ -105,11 +108,13 @@ test("C7: each owner-change entry refuses as its first statement, before any cer
       .find((l) => l && !l.startsWith("//"));
     assert.equal(first, "_refuseUntilOwnerChanges();", decl);
   }
-  // A plain function returning the flow's promise: rejected, never thrown synchronously at a caller.
+  // 5b4b-3 PR 3b: the upgrade runs under Safe as the one press - the Kernel's swap flow only where owner changes are
+  // the Kernel's. A plain function returning one promise, shared by every caller while it runs.
   assert.match(
     body("function upgradeToPasskey("),
-    /\{\n  \/\/[^\n]*\n  if \(!OWNER_CHANGES\) return Promise\.reject\(new ShownError\(NOT_YET_MESSAGE\)\);\n  if \(!_upgradeInFlight\)/,
+    /\{\n  if \(!_upgradeInFlight\) \{\n(\s+\/\/[^\n]*\n)*\s+_upgradeInFlight = \(OWNER_CHANGES \? _upgradeFlow\(\)\.then\(\(\{ flow, host, io \}\) => flow\.runUpgrade\(host, io, opts\.onProgress\)\) : _onePress\(opts\.onProgress\)\)/,
   );
+  assert.doesNotMatch(body("function upgradeToPasskey("), /NOT_YET_MESSAGE/);
 });
 
 // ── 5b4b-1: removal under Safe ──
@@ -144,8 +149,16 @@ test("5b4b-1: the own removal under Safe - stopped before the record = nothing c
 
 // ── 5b4b-2 PR 3b: adding a passkey on this device under Safe ──
 
+test("5b4b-3 PR 3b: \"Add a passkey\" is exactly the add the one press runs - one body, handed back whole", () => {
+  assert.match(
+    body("async function addPasskeyOnThisDevice("),
+    /\): Promise<\{ provider: PasskeyProviderId; grantee: string \}> \{\n  const r = await _addPasskeyHere\(onStep\);\n  return \{ provider: r\.passkey\.provider, grantee: r\.grant\.grantee \};\n\}/,
+  );
+  assert.equal(STORE.split("await _addPasskeyHere(").length - 1, 2, "the button and the one press, nothing else");
+});
+
 test("5b4b-2 PR 3b: adding a passkey on this device runs under Safe - the new passkey's envelope the last thing before its op (Fable 3b consult Q1)", () => {
-  const add = body("async function addPasskeyOnThisDevice(");
+  const add = body("async function _addPasskeyHere(");
   assert.doesNotMatch(add, /_refuseUntilOwnerChanges|OWNER_CHANGES/);
   assert.equal(add.match(/\bACCOUNT_STACK\b/g)?.length, 1, "one read");
   assert.match(add, /\n  const safe = ACCOUNT_STACK === "safe";\n/);
@@ -186,8 +199,8 @@ test("5b4b-2 PR 3b (2b sign-off note 1): every Safe add writes a NEW grant befor
   // record it planned against can never take an added-back passkey's.
   assert.equal(STORE.split("await _addCoOwnerWithRecord(").length - 1, 2, "the add and the approval are the only callers");
   assert.match(
-    body("async function addPasskeyOnThisDevice("),
-    /const grantAdded = \(plannedAt\?: number\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\);\n  const \{ value: grant, sent \} = await _addCoOwnerWithRecord\(\n    added\.address,\n    safe\n      \? \(plannedAt, secsLeft\) =>\n          addedPasskeyRecord\(\n            \{\n              grant: grantAdded,/,
+    body("async function _addPasskeyHere("),
+    /const grantAdded = \(plannedAt\?: number\) => _grantDevice\(ownerKey, parent, added\.address, credentialTagOf\(credentialId\), plannedAt\);\n  const \{ value: grant, sent, added: addedNow, listedAt \} = await _addCoOwnerWithRecord\(\n    added\.address,\n    safe\n      \? \(plannedAt, secsLeft\) =>\n          addedPasskeyRecord\(\n            \{\n              grant: grantAdded,/,
   );
   assert.match(
     body("async function approveDeviceLink("),
@@ -270,6 +283,14 @@ test("the Safe helpers in the store reach no Kernel code", () => {
     "async function _cleanupUndeliveredLinkSafe(",
     "function _safeAfterUnlock(",
     "async function finishLinkedPasskey(",
+    // 5b4b-3 PR 3b
+    "async function _safeCarriedCheck(",
+    "async function _takeBackAddedSafe(",
+    "async function onePressOffer(",
+    "async function _onePress(",
+    "async function _upgradeToPasskeySafe(",
+    "async function _switchToAddedSafe(",
+    "async function _forgetEmailSignIn(",
   ]) {
     assert.doesNotMatch(body(decl), /kernel-account|buildKernel|_ensureKernel|_kernel\b(?! = null)|recovery-finalize|envelope-reprobe/, decl);
   }
@@ -337,6 +358,10 @@ test("26: after a session mint under Safe, the Safe envelope back-fill and the r
   // Cleared with the person: a switch and a sign-out drop the notice, a sign-out the unfinished flag too.
   assert.match(body("async function _clearStaleAuthForSwitch("), /_keyRingNotice = null;\n\s+_linkNotice = null;/);
   assert.match(body("async function clearAllAuth("), /_keyRingNotice = null;\n\s+_linkNotice = null;\n\s+_linkUnfinished = false;/);
+  // 5b4b-3 PR 3b: where a one press stopped is this account's, never the next one's.
+  for (const decl of ["async function _clearStaleAuthForSwitch(", "async function clearAllAuth("]) {
+    assert.match(body(decl), /\n\s+_onePressNotice = null;\n/, decl);
+  }
 });
 
 test("PR 3a sign-off Q3: the removal retry keeps what was appended while it ran; only what it finished goes", () => {
