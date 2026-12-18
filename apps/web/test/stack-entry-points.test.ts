@@ -63,6 +63,10 @@ const STACK_READS: Record<string, number> = {
   "lib/components/auth/SessionEndedBanner.svelte": 1,
   // 5b4b-3 PR 3b: the upgrade card - the one press under Safe, the Kernel's marker and Undo otherwise.
   "lib/creator/gate/UpgradeToPasskey.svelte": 1,
+  // 5b4b-2 names PR A: the names list and the claim before it are the account's own under Safe, the server's
+  // under the Kernel - one read in each entry point.
+  "lib/sub-ens/claim-name.ts": 1,
+  "lib/sub-ens/own-names-source.ts": 1,
 };
 
 test("36: ACCOUNT_STACK is read only in the files listed, as many times as listed", () => {

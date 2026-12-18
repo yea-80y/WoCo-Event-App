@@ -5,8 +5,9 @@
  * A name is shown only when the chain says THIS account holds it, so a listed name that was never minted, was
  * released or was taken back is simply not there, and nothing the record says can add a name the account does not
  * hold. Roles are the server's (`GET /api/sub-ens/owned`, `roles.ts`), worked out the same way: the profile name is the
- * one in the account's own signed profile, counted only once the chain confirms it (`profile-name.ts`); otherwise a
- * name that points at a Swarm collection is a site address and one that does not is free.
+ * label in the account's own signed profile, read in the SAME chain batch as the listed names, so the holder check
+ * here confirms it (Fable 12-15; not `verifiedProfileName`, whose check is the server's); otherwise a name that points
+ * at a Swarm collection is a site address and one that does not is free.
  *
  * Pure: no fetch, no DOM. The row type is structural (the same fields as `OwnedSubEnsName` in `api/sub-ens.ts`), so
  * this module does not pull the API client into a node test.
@@ -31,7 +32,8 @@ export interface OwnNameRow {
  *
  * @param records       What the chain said about each listed name (`readNameRecords`, which asks each once, in lower
  *                      case). A failed read is the caller's to show as "couldn't check", never an empty list.
- * @param profileLabel  The account's VERIFIED profile name (`verifiedProfileName`), or null.
+ * @param profileLabel  The label in the account's own profile, or null. Its record must be in `records`: a profile
+ *                      label the chain does not show this account holding is no row.
  */
 export function ownNameRows(args: {
   account: string;

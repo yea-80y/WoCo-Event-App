@@ -1,10 +1,10 @@
 import type { PointerRequest, UserProfile, UpdateProfileRequest } from "@woco/shared";
 import { profileBindOutcome, type ProfileBindOutcome, type ProfileBindWarning } from "../sub-ens/pointer-policy.js";
-import { profileDataContentTopic, profileAvatarContentTopic, mergeProfileText } from "@woco/shared";
+import { profileDataContentTopic, profileAvatarContentTopic, mergeProfileText, validateLabel } from "@woco/shared";
 import { authPost, authGet, get } from "./client.js";
 import { apiError } from "./errors.js";
 import { auth } from "../auth/auth-store.svelte.js";
-import { readContentFeed } from "../swarm/content-feed.js";
+import { readContentFeed, readContentFeedResult } from "../swarm/content-feed.js";
 import { FEED_ROUTES } from "../swarm/gateways.js";
 import { retryOnceIfInconclusive, type LateRetry } from "../swarm/late-retry.js";
 import { writeProfileAvatar, writeProfileData } from "./profile-save.js";
@@ -87,6 +87,26 @@ async function readClientProfile(address: string, signer: string): Promise<UserP
     else profile = { v: 1, address: addr, avatarRef: avatar.avatarRef, updatedAt: new Date().toISOString() };
   }
   return profile;
+}
+
+/**
+ * The name in `address`'s own profile, read from its feed under `signer` thoroughly: the profile name
+ * "Your domains" checks on the chain (`sub-ens/own-names-source.ts`). A profile that could not be read
+ * is "unknown", never "no name". A head from an inconclusive scan is taken as it is: at worst an older
+ * label is the one checked, and the chain still decides whether it is shown.
+ */
+export async function readOwnProfileLabel(
+  address: string,
+  signer: string,
+): Promise<{ status: "found"; label: string | null } | { status: "unknown" }> {
+  const read = await readContentFeedResult<UserProfile>(signer, profileDataContentTopic(address), {
+    route: FEED_ROUTES.profile,
+    thorough: true,
+  }).catch(() => null);
+  if (!read || read.status === "unavailable") return { status: "unknown" };
+  if (read.status === "absent") return { status: "found", label: null };
+  const label = read.value?.subEnsLabel?.toLowerCase();
+  return { status: "found", label: label && validateLabel(label) === null ? label : null };
 }
 
 // ---------------------------------------------------------------------------

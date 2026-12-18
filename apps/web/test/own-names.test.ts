@@ -8,7 +8,7 @@
  *  - drop the holder check -> "a listed name held by another account, or by nobody, is not shown";
  *  - compare the holder case-sensitively -> "the holder check ignores the address's case";
  *  - role from `points` instead of the Swarm reference -> "a name pointing outside Swarm is free";
- *  - drop the profile role -> "the verified profile name is the profile row, even when it points somewhere";
+ *  - drop the profile role -> "the profile name is the profile row, even when it points somewhere";
  *  - drop the de-duplication -> "a name listed twice is one row".
  */
 
@@ -59,7 +59,7 @@ test("a name pointing outside Swarm is free, as the server lists it", () => {
   assert.equal(row?.previewUrl, undefined);
 });
 
-test("the verified profile name is the profile row, even when it points somewhere", () => {
+test("the profile name is the profile row, even when it points somewhere", () => {
   const rows = ownNameRows({
     account: ME,
     records: [rec("nabil", ME, HASH), rec("punkpub", ME, HASH)],
