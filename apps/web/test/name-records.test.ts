@@ -39,7 +39,13 @@ class FakeChain {
   readonly requests: { url: string; calls: number }[] = [];
   /** Endpoints that fail the request itself, and how. */
   readonly down = new Map<string, "throw" | "http500" | "http429" | "rpc-error">();
+  /** Endpoints that stay down for only this many more requests. */
+  readonly downFor = new Map<string, number>();
   answerFor: ((target: string, data: string, normal: Answer) => Answer) | null = null;
+  /** A clock that each request moves on by `perRequestMs`; the pauses the read asked for. */
+  clock = 0;
+  perRequestMs = 50;
+  readonly pauses: number[] = [];
 
   hold(label: string, holder: string, pointer?: string) {
     this.holders.set(nodeOf(label), holder.toLowerCase());
@@ -68,7 +74,10 @@ class FakeChain {
 
   readonly fetch = (async (input: unknown, init?: { body?: unknown }) => {
     const url = String(input);
-    const mode = this.down.get(url);
+    this.clock += this.perRequestMs;
+    const left = this.downFor.get(url) ?? 0;
+    if (left > 0) this.downFor.set(url, left - 1);
+    const mode = left > 0 ? "http429" : this.down.get(url);
     if (mode === "throw") throw new TypeError("network down");
     if (mode === "http500") return new Response("bad gateway", { status: 500 });
     if (mode === "http429") return new Response("slow down", { status: 429 });
@@ -85,8 +94,19 @@ class FakeChain {
     return Response.json({ jsonrpc: "2.0", id: body.id, result: encodeAnswer(answers) });
   }) as typeof fetch;
 
+  /** Every request the fetch saw, answered or refused. */
+  get tried(): number {
+    return this.clock / this.perRequestMs;
+  }
+
   read(labels: string[], rpcUrls = [RPC_A, RPC_B]) {
-    return readNameRecords(labels, { chainId: CHAIN, rpcUrls, doFetch: this.fetch });
+    return readNameRecords(labels, {
+      chainId: CHAIN,
+      rpcUrls,
+      doFetch: this.fetch,
+      now: () => this.clock,
+      sleep: async (ms) => void this.pauses.push(ms),
+    });
   }
 }
 
@@ -204,6 +224,42 @@ test("a failed endpoint hands over to the next one", async () => {
   const read = await chain.read(["punkpub"]);
   assert.equal(read?.records[0]?.owner, HOLDER.toLowerCase());
   assert.deepEqual(chain.requests.map((r) => r.url), [RPC_B]);
+});
+
+test("a quick refusal everywhere is tried once more after a pause, and the second pass can answer", async () => {
+  const chain = new FakeChain();
+  chain.hold("punkpub", HOLDER);
+  chain.downFor.set(RPC_A, 1).set(RPC_B, 1);
+  const read = await chain.read(["punkpub"]);
+  assert.equal(read?.records[0]?.owner, HOLDER.toLowerCase());
+  assert.deepEqual(chain.pauses, [400]);
+  // A, B refused; A answered.
+  assert.equal(chain.tried, 3);
+});
+
+test("the second pass is the last: a chain still refusing is unknown", async () => {
+  const chain = new FakeChain();
+  chain.down.set(RPC_A, "http429").set(RPC_B, "http429");
+  assert.equal(await chain.read(["punkpub"]), null);
+  assert.deepEqual(chain.pauses, [400]);
+  assert.equal(chain.tried, 4);
+});
+
+test("a slow failure is not tried again", async () => {
+  const chain = new FakeChain();
+  chain.perRequestMs = 2_500;
+  chain.down.set(RPC_A, "throw").set(RPC_B, "throw");
+  assert.equal(await chain.read(["punkpub"]), null);
+  assert.deepEqual(chain.pauses, []);
+  assert.equal(chain.tried, 2);
+});
+
+test("an answer on the first pass asks nothing more", async () => {
+  const chain = new FakeChain();
+  chain.hold("punkpub", HOLDER);
+  assert.ok(await chain.read(["punkpub"]));
+  assert.deepEqual(chain.pauses, []);
+  assert.equal(chain.tried, 1);
 });
 
 test("no endpoint for the chain is unknown", async () => {

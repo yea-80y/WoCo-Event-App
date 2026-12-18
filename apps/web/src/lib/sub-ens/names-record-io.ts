@@ -60,6 +60,8 @@ export const liveNamesFeedIO: NamesFeedIO = {
       skipLegacy: true,
       base,
       build,
+      // Not what the person sees: the entry points (`claim-name.ts`) put their own words on any refused save,
+      // which for a claim must say nothing was claimed.
       inconclusive: "Your names list could not be read just now - try again in a moment.",
       onSuperseded: () => new Promise((resolve) => setTimeout(resolve, namesSaveBackoffMs())),
     });

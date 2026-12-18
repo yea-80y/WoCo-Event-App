@@ -13,9 +13,28 @@
  * this module does not pull the API client into a node test.
  */
 
-import { subEnsName, subEnsWebUrl } from "@woco/shared";
+import { subEnsName, subEnsWebUrl, validateLabel, type UserProfile } from "@woco/shared";
+import type { ContentFeedResult } from "../swarm/content-feed.js";
 import type { NameRecord } from "./name-records.js";
 import type { SubEnsNameRole } from "./roles.js";
+
+/** The label in the account's own profile, or "unknown" when it could not be known. */
+export type OwnProfileLabel = { status: "found"; label: string | null } | { status: "unknown" };
+
+/**
+ * The profile's label from a thorough read of the account's own profile feed (`readOwnProfileLabel`). A read
+ * that failed or could not answer is "unknown", and so is one from an inconclusive scan: it may be an older
+ * profile without the current name, and the list would then be "ok" with that name missing (Fable 12-18, 2).
+ * No profile, or a label that is not a valid one, is no name.
+ */
+export function ownProfileLabelOf(read: ContentFeedResult<UserProfile> | null): OwnProfileLabel {
+  if (!read || read.status === "unavailable") return { status: "unknown" };
+  if (read.status === "absent") return { status: "found", label: null };
+  if (!read.scanClean) return { status: "unknown" };
+  const raw = read.value?.subEnsLabel;
+  const label = typeof raw === "string" ? raw.toLowerCase() : null;
+  return { status: "found", label: label && validateLabel(label) === null ? label : null };
+}
 
 export interface OwnNameRow {
   label: string;

@@ -60,7 +60,19 @@ export interface NameReadDeps {
   doFetch?: typeof fetch;
   /** Per endpoint. */
   timeoutMs?: number;
+  /** The clock and the pause before a second pass (tests). */
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * A pass over every endpoint that failed this fast was refused (a 429, a 5xx, a dropped connection), not
+ * left hanging: one more pass after a short pause. The read before R0 went through viem's transport, which
+ * tries three more times, and Arbitrum One has one public endpoint (Fable 12-18, 3). A slow failure is not
+ * tried again, so a read stays well inside the names save lock (`NAMES_SAVE_LOCK_MS`).
+ */
+const QUICK_FAILURE_MS = 5_000;
+const RETRY_PAUSE_MS = 400;
 
 const SEL = {
   getChainId: "3408e470",
@@ -142,13 +154,22 @@ export async function readNameRecords(labels: readonly string[], deps: NameReadD
     SUB_ENS_DEPLOYMENTS[chainId].registry,
     unique.map((label) => namehash(subEnsName(label))),
   );
-  for (const url of deps.rpcUrls ?? chainReadRpcUrls(chainId)) {
-    try {
-      const hex = await ethCall(url, call, deps.doFetch, AbortSignal.timeout(deps.timeoutMs ?? 15_000));
-      return decodeNameRecords(hex, unique, chainId);
-    } catch {
-      // This endpoint failed or answered out of shape: the next one may not.
+  const urls = deps.rpcUrls ?? chainReadRpcUrls(chainId);
+  const pass = async (): Promise<NameRead | null> => {
+    for (const url of urls) {
+      try {
+        const hex = await ethCall(url, call, deps.doFetch, AbortSignal.timeout(deps.timeoutMs ?? 15_000));
+        return decodeNameRecords(hex, unique, chainId);
+      } catch {
+        // This endpoint failed or answered out of shape: the next one may not.
+      }
     }
-  }
-  return null;
+    return null;
+  };
+  const now = deps.now ?? Date.now;
+  const started = now();
+  const first = await pass();
+  if (first || urls.length === 0 || now() - started >= QUICK_FAILURE_MS) return first;
+  await (deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))))(RETRY_PAUSE_MS);
+  return pass();
 }

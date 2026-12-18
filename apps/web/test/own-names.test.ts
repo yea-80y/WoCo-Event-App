@@ -9,12 +9,13 @@
  *  - compare the holder case-sensitively -> "the holder check ignores the address's case";
  *  - role from `points` instead of the Swarm reference -> "a name pointing outside Swarm is free";
  *  - drop the profile role -> "the profile name is the profile row, even when it points somewhere";
- *  - drop the de-duplication -> "a name listed twice is one row".
+ *  - drop the de-duplication -> "a name listed twice is one row";
+ *  - take a profile from an inconclusive scan -> "the profile's label is taken only from a conclusive read".
  */
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ownNameRows } from "../src/lib/sub-ens/own-names.js";
+import { ownNameRows, ownProfileLabelOf } from "../src/lib/sub-ens/own-names.js";
 import type { NameRecord } from "../src/lib/sub-ens/name-records.js";
 
 const ME = "0xAbCdEf0000000000000000000000000000000001";
@@ -80,4 +81,24 @@ test("a name listed twice is one row, in the list's order", () => {
     profileLabel: null,
   });
   assert.deepEqual(rows.map((r) => r.label), ["second", "first"]);
+});
+
+// --- the profile's label (Fable 12-18, 2): "unknown" unless the read was conclusive ---
+
+const profile = (subEnsLabel: unknown, scanClean = true) =>
+  ({ status: "found", value: { subEnsLabel } as never, version: 3, scanClean }) as const;
+
+test("the profile's label is taken only from a conclusive read", () => {
+  assert.deepEqual(ownProfileLabelOf(profile("PunkPub")), { status: "found", label: "punkpub" });
+  // An inconclusive scan may be an older profile without the current name.
+  assert.deepEqual(ownProfileLabelOf(profile("punkpub", false)), { status: "unknown" });
+  assert.deepEqual(ownProfileLabelOf({ status: "unavailable", reason: "down" }), { status: "unknown" });
+  assert.deepEqual(ownProfileLabelOf(null), { status: "unknown" });
+});
+
+test("no profile, no label, or one that is not a label is no name", () => {
+  assert.deepEqual(ownProfileLabelOf({ status: "absent" }), { status: "found", label: null });
+  assert.deepEqual(ownProfileLabelOf(profile(undefined)), { status: "found", label: null });
+  assert.deepEqual(ownProfileLabelOf(profile("not a label!")), { status: "found", label: null });
+  assert.deepEqual(ownProfileLabelOf(profile(42)), { status: "found", label: null });
 });

@@ -64,10 +64,11 @@ const UNREADABLE = "Your names list could not be read - nothing was changed.";
 const CLAIM_NOT_SAVED = "Couldn't save the name to your list, so nothing was claimed - try again in a moment.";
 const ADD_NOT_SAVED = "Couldn't save your names list - try again in a moment.";
 
-/** A spent head is built past from the newest version before it that reads; this many are tried. */
+/** A head jammed by a race is built past from the newest version before it that reads; this many are tried. */
 const WALK_BACK = 16;
 
 class ListFullError extends Error {}
+class NothingToChange extends Error {}
 
 /**
  * Claim `label` for the signed-in account. Same answer as the mint (`claimSubEnsLabel`); under the Safe
@@ -181,23 +182,42 @@ async function removeName(label: string, deps: NamesWriteDeps): Promise<void> {
     if (base.read.status === "found" && base.read.scanClean && listed !== null && !listed.some((e) => e.label === name)) return;
     const rest = (listed ?? []).map((e) => e.label).filter((l) => l !== name);
     const chain = rest.length > 0 ? await deps.readChain(rest) : null;
-    await deps.io.write({
-      signer,
-      topic,
-      base,
-      build: async (read) => {
-        const entries = withoutName(await entriesOf(read, signer.address, topic, deps.io), name);
-        return namesRecordBody(chain ? tidyNames(entries, namesVerdicts(chain.records, account), chain.blockTime) : entries);
-      },
-    });
+    try {
+      await deps.io.write({
+        signer,
+        topic,
+        base,
+        build: async (read) => {
+          const before = await entriesOf(read, signer.address, topic, deps.io);
+          const without = withoutName(before, name);
+          const next = chain ? tidyNames(without, namesVerdicts(chain.records, account), chain.blockTime) : without;
+          // The head this attempt read may not list it either (the first read was inconclusive): no version
+          // that changes nothing.
+          if (JSON.stringify(next) === JSON.stringify(before)) throw new NothingToChange();
+          return namesRecordBody(next);
+        },
+      });
+    } catch (e) {
+      if (!(e instanceof NothingToChange)) throw e;
+    }
   });
 }
 
 /**
- * The list a save builds on. A head that will never read (another writer's pages interleaved) is built
- * past from the newest version before it that reads; when none of the last few does, from nothing (every
- * name is still on the chain, and "add a name you hold" puts it back). A list that is not one is never
- * written over, and a version nobody could answer for stops the save.
+ * A version jammed by a race (as holding's `spentByRace`, Fable 12-18): every chunk found and
+ * signature-checked, and they do not make one value. A page that reads ABSENT is not one - a lost
+ * chunk or a false 404 can cause it, and that version may hold names whose saves were confirmed.
+ */
+function spentByRace(read: ContentFeedResult<unknown>): boolean {
+  return read.status === "unavailable" && read.unusableAt !== undefined && (read.spentBy === "length" || read.spentBy === "not-json");
+}
+
+/**
+ * The list a save builds on. A head jammed by a race is built past from the newest version before it
+ * that reads; versions jammed the same way are stepped over. Anything uncertain stops the save rather
+ * than build on less than the list held: a head or version spent any other way, a version that reads
+ * absent below one that exists, or no readable version within WALK_BACK. Nothing to build on only below
+ * version 0. A list that is not one is never written over.
  */
 async function entriesOf(read: ContentFeedResult<unknown>, owner: string, topic: string, io: NamesFeedIO): Promise<NamesEntry[]> {
   if (read.status === "absent") return [];
@@ -206,11 +226,12 @@ async function entriesOf(read: ContentFeedResult<unknown>, owner: string, topic:
     if (entries === null) throw new ShownError(UNREADABLE);
     return entries;
   }
-  if (read.unusableAt === undefined) throw new Error("names list: head not readable");
-  for (let v = read.unusableAt - 1; v >= 0 && v >= read.unusableAt - WALK_BACK; v--) {
+  if (!spentByRace(read) || read.unusableAt === undefined) throw new Error("names list: head not readable");
+  for (let v = read.unusableAt - 1; v >= 0; v--) {
+    if (read.unusableAt - v > WALK_BACK) throw new Error("names list: no readable version near the head");
     const older = await io.readAt(owner, topic, v);
     if (older.status === "found") return entriesOf(older, owner, topic, io);
-    if (older.status === "unavailable" && older.unusableAt === undefined) throw new Error("names list: an older version could not be read");
+    if (!spentByRace(older)) throw new Error("names list: an older version could not be read");
   }
   return [];
 }

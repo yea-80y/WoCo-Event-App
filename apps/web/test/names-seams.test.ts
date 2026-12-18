@@ -22,6 +22,7 @@ import { ownNames, type OwnNamesDeps } from "../src/lib/sub-ens/own-names-source
 import { liveNamesFeedIO, type NamesFeedIO } from "../src/lib/sub-ens/names-record-io.js";
 import type { NameRead } from "../src/lib/sub-ens/name-records.js";
 import type { ContentFeedResult, ContentFeedWriteBase } from "../src/lib/swarm/content-feed.js";
+import type { SpentBy } from "@woco/shared";
 import type { FeedRoute } from "../src/lib/swarm/gateways.js";
 import { ShownError } from "../src/lib/shown-error.js";
 
@@ -36,14 +37,18 @@ const T = 1_797_607_157;
 
 const list = (...names: NamesEntry[]) => ({ format: NAMES_RECORD_FORMAT, names });
 
-/** The list's feed: one value per version; a version may be spent (will never read). */
+/** The list's feed: one value per version; a version may be spent (will never read, and why) or read absent. */
 class FakeFeed implements NamesFeedIO {
   readonly versions: unknown[] = [];
-  readonly spent = new Set<number>();
+  readonly spent = new Map<number, SpentBy>();
+  /** Versions below the head that read absent (a lost chunk, a false 404). */
+  readonly lost = new Set<number>();
   /** The head read answers "could not read". */
   down = false;
   /** The head read's scan was inconclusive. */
   dirty = false;
+  /** Only this many more head reads are inconclusive. */
+  dirtyFor = 0;
   /** What the read-back says about our save. */
   saveResult: "verified" | "unconfirmed" = "verified";
   /** Another device's list, landing at the version our first attempt aims at. */
@@ -56,8 +61,11 @@ class FakeFeed implements NamesFeedIO {
     if (this.down) return { status: "unavailable", reason: "down" };
     const top = this.versions.length - 1;
     if (top < 0) return { status: "absent" };
-    if (this.spent.has(top)) return { status: "unavailable", reason: "spent", unusableAt: top };
-    return { status: "found", value: this.versions[top], version: top, scanClean: !this.dirty };
+    const spentBy = this.spent.get(top);
+    if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: top, spentBy };
+    const dirtyOnce = this.dirtyFor > 0;
+    if (dirtyOnce) this.dirtyFor--;
+    return { status: "found", value: this.versions[top], version: top, scanClean: !this.dirty && !dirtyOnce };
   }
 
   private base(): ContentFeedWriteBase<unknown> {
@@ -75,8 +83,9 @@ class FakeFeed implements NamesFeedIO {
   }
 
   async readAt(_owner: string, _topic: string, version: number): Promise<ContentFeedResult<unknown>> {
-    if (this.spent.has(version)) return { status: "unavailable", reason: "spent", unusableAt: version };
-    if (version >= this.versions.length) return { status: "absent" };
+    const spentBy = this.spent.get(version);
+    if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: version, spentBy };
+    if (version >= this.versions.length || this.lost.has(version)) return { status: "absent" };
     return { status: "found", value: this.versions[version], version, scanClean: true };
   }
 
@@ -269,12 +278,66 @@ test("a lost race builds again on the winner's list and keeps its name", async (
   assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "from-phone", "punkpub"]);
 });
 
-test("a head that will never read is built past from the newest version before it", async () => {
+test("a head jammed by a race is built past from the newest version before it", async () => {
   const { feed, deps } = world();
   feed.versions.push(list({ label: "spare" }), list({ label: "spare" }, { label: "torn" }));
-  feed.spent.add(1);
+  feed.spent.set(1, "length");
   assert.equal((await claimName("punkpub", deps)).ok, true);
   assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "punkpub"]);
+});
+
+test("versions jammed by a race are stepped over, down to the newest that reads", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "spare" }), list({ label: "x" }), list({ label: "y" }));
+  feed.spent.set(1, "not-json");
+  feed.spent.set(2, "length");
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "punkpub"]);
+});
+
+test("a list jammed all the way down to version 0 is built from nothing", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "x" }), list({ label: "y" }));
+  feed.spent.set(0, "length");
+  feed.spent.set(1, "length");
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest(), [{ label: "punkpub" }]);
+});
+
+/** Each leaves the save less than the list held: refused, nothing written, nothing minted (Fable 12-18, 1). */
+const UNCERTAIN: [string, (feed: FakeFeed) => void][] = [
+  ["a head with a page that reads absent", (f) => f.spent.set(1, "missing-page")],
+  ["a head whose manifest this code never writes", (f) => f.spent.set(1, "page-count")],
+  ["a version that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.lost.add(1), f.spent.set(2, "length"))],
+  ["a version with a page that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.spent.set(1, "missing-page"), f.spent.set(2, "length"))],
+];
+for (const [what, setUp] of UNCERTAIN) {
+  test(`C: ${what} stops the save - nothing written, nothing minted`, async () => {
+    const { feed, minted, deps } = world();
+    feed.versions.push(list({ label: "spare" }), list({ label: "spare" }, { label: "confirmed" }));
+    setUp(feed);
+    const res = await claimName("punkpub", deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error!, /nothing was claimed/);
+    assert.deepEqual(minted, []);
+    assert.equal(feed.writes, 0);
+  });
+}
+
+test("C: no readable version within the walk stops the save, though version 0 was never reached", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  for (let v = 1; v <= 17; v++) {
+    feed.versions.push(list({ label: "spare" }, { label: `name-${v}` }));
+    feed.spent.set(v, "length");
+  }
+  assert.equal((await claimName("punkpub", deps)).ok, false);
+  assert.deepEqual(minted, []);
+  assert.equal(feed.writes, 0);
+  // Sixteen below the head is still in reach.
+  feed.spent.delete(1);
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "name-1", "punkpub"]);
 });
 
 test("the save tidies from the chain read it took: marks, then drops after a day, never the name added", async () => {
@@ -366,6 +429,25 @@ test("release: a release that failed leaves the list alone", async () => {
   feed.versions.push(list({ label: "punkpub" }));
   await assert.rejects(releaseOwnName("punkpub", async () => { throw new Error("relay refused"); }, deps), /relay refused/);
   assert.equal(feed.versions.length, 1);
+});
+
+test("release: a name the list turns out not to hold writes no version that changes nothing", async () => {
+  const { feed, chain, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  chain.holders.set("spare", ACCOUNT);
+  // The first read cannot say; the save's own re-read is clean and has no "punkpub".
+  feed.dirtyFor = 1;
+  assert.equal(await releaseOwnName("punkpub", async () => "0xrelease", deps), "0xrelease");
+  assert.equal(feed.writes, 0);
+  assert.equal(feed.versions.length, 1);
+});
+
+test("release: a tidy still rides the removal when it changes something", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  feed.dirtyFor = 1;
+  await releaseOwnName("punkpub", async () => "0xrelease", deps);
+  assert.deepEqual(feed.latest(), [{ label: "spare", gone: T }]);
 });
 
 test("release: a removal that failed does not fail the release", async () => {

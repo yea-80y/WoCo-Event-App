@@ -20,7 +20,7 @@ import type { ApiResponse } from "@woco/shared";
 import type { OwnedSubEnsName } from "../api/sub-ens.js";
 import { readNameRecords, type NameRead } from "./name-records.js";
 import { liveNamesFeedIO, type NamesFeedIO } from "./names-record-io.js";
-import { ownNameRows, type OwnNameRow } from "./own-names.js";
+import { ownNameRows, type OwnNameRow, type OwnProfileLabel } from "./own-names.js";
 import { SUB_ENS_CHAIN_ID } from "./rpc.js";
 
 export type OwnNamesResult = { status: "ok"; rows: OwnNameRow[] } | { status: "unknown" };
@@ -34,7 +34,8 @@ export interface OwnNamesDeps {
   /** The content-feed signer's address, never prompting; null when this device has none yet. */
   signerAddress(): Promise<string | null>;
   io: Pick<NamesFeedIO, "readBase">;
-  readProfileLabel(account: string, signer: string): Promise<{ status: "found"; label: string | null } | { status: "unknown" }>;
+  /** The label in the account's own profile (`readOwnProfileLabel`): "unknown" unless read conclusively. */
+  readProfileLabel(account: string, signer: string): Promise<OwnProfileLabel>;
   readChain(labels: readonly string[]): Promise<NameRead | null>;
   /** The server's list, Kernel stack only. */
   server(): Promise<ApiResponse<{ names: OwnedSubEnsName[] }>>;

@@ -59,8 +59,9 @@ export function namesRecordTopic(chainId: number, registry: string, account: str
 /**
  * The entries of a list as read, or null when the value is not one: an unreadable list is never "empty",
  * so it is never written over. Entries are checked one by one: an invalid label is left out, capitals are
- * lowered, a repeat is merged into its newest place (marked only if every copy was), and past the bound
- * the newest are kept (an add appends).
+ * lowered, and a repeat is merged into its newest place (marked only if every copy was). More names than the
+ * bound is not a list this build writes - a later one may raise the bound - so it is null too: never cut
+ * and saved over (Fable 12-18, 5).
  */
 export function parseNamesRecord(value: unknown): NamesEntry[] | null {
   if (!value || typeof value !== "object") return null;
@@ -79,7 +80,7 @@ export function parseNamesRecord(value: unknown): NamesEntry[] | null {
     byLabel.delete(label);
     byLabel.set(label, gone === undefined ? { label } : { label, gone });
   }
-  return [...byLabel.values()].slice(-NAMES_RECORD_MAX);
+  return byLabel.size > NAMES_RECORD_MAX ? null : [...byLabel.values()];
 }
 
 /** The value written for `entries`. */

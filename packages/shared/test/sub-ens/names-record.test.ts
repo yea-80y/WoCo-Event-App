@@ -100,12 +100,13 @@ test("a mark that is not a chain time is no mark: the name stays listed", () => 
   }
 });
 
-test("past the bound the newest entries are kept", () => {
-  const names = Array.from({ length: NAMES_RECORD_MAX + 3 }, (_, i) => ({ label: `name-${i}` }));
-  const got = parseNamesRecord({ format: NAMES_RECORD_FORMAT, names })!;
-  assert.equal(got.length, NAMES_RECORD_MAX);
-  assert.equal(got[0]!.label, "name-3");
-  assert.equal(got.at(-1)!.label, `name-${NAMES_RECORD_MAX + 2}`);
+test("a list over the bound is not one this build reads, so it is never cut and saved over", () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => ({ label: `name-${i}` }));
+  assert.equal(parseNamesRecord({ format: NAMES_RECORD_FORMAT, names: names(NAMES_RECORD_MAX) })!.length, NAMES_RECORD_MAX);
+  assert.equal(parseNamesRecord({ format: NAMES_RECORD_FORMAT, names: names(NAMES_RECORD_MAX + 1) }), null);
+  // The bound counts distinct names that read: repeats and invalid labels are not names.
+  const padded = [...names(NAMES_RECORD_MAX), { label: "name-0" }, { label: "Not A Label" }];
+  assert.equal(parseNamesRecord({ format: NAMES_RECORD_FORMAT, names: padded })!.length, NAMES_RECORD_MAX);
 });
 
 // --- adding and removing ------------------------------------------------------------------------
