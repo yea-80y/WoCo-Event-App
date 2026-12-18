@@ -38,11 +38,11 @@ test("each family is stamped where the table says - a move is a deliberate diff 
   // Profiles have been Etherna since #617; event and site reads ask Etherna
   // because new ones are stamped there; the manifest, social, the referee's
   // referral statement and the three recovery rows moved in #689. Ticket-receipt
-  // copies (`holding`) start there: user content stays on Etherna.
-  // Everything else has not moved yet.
+  // copies (`holding`) and the account's names list (`names`) start there: user
+  // content stays on Etherna. Everything else has not moved yet.
   assert.deepEqual(onEtherna, [
-    "event", "guardianIndex", "holding", "manifest", "privacyNotice", "profile", "recoveryEnvelope", "recoveryPortability",
-    "referral", "site", "social",
+    "event", "guardianIndex", "holding", "manifest", "names", "privacyNotice", "profile", "recoveryEnvelope",
+    "recoveryPortability", "referral", "site", "social",
   ]);
   for (const [family, route] of Object.entries(FEED_ROUTES)) {
     const store = route.target === "etherna" ? ETHERNA_ROUTE : WOCO_ROUTE;
@@ -103,6 +103,7 @@ const RAILS: Record<string, string[]> = {
   "lib/swarm/guardian-index-feed.ts": ["guardianIndex"],
   "lib/credits/credits.ts": ["credits"],
   "lib/cert/issue.ts": ["cert"],
+  "lib/sub-ens/names-record-io.ts": ["names"],
 };
 
 test("each rail reads and writes through its own family only", () => {

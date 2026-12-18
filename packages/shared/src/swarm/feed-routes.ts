@@ -53,6 +53,8 @@ export const FEED_FAMILY_STORES = {
   /** The buyer's own ticket-receipt copies and their index (`holding/copy.ts`). Client-written;
    *  the server only relays them. */
   holding: "etherna",
+  /** The account's own list of the names it holds (`sub-ens/names-record.ts`). Client-written. */
+  names: "etherna",
   /** Recovery: the portability envelope, the escrow envelope, the guardian's account index. */
   recoveryPortability: "etherna",
   recoveryEnvelope: "etherna",

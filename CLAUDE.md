@@ -285,6 +285,7 @@ FEED TOPICS:
   woco/site/creator/{ethAddress}          # Creator's site directory (page 0 + one overflow blob, #950)
   woco-multisite-{siteId}                 # Per-site feed → latest BZZ content hash (for ENS)
   woco/holding/v1/{HMAC(salt_g, …)}       # Buyer's own receipt copies + list: own copy signer + salt from the CURRENT account secret (holding/copy.ts)
+  woco/names/v1/{chainId}/{registry}/{acct} # Names the account holds, hints the chain checks (Safe stack; sub-ens/names-record.ts)
   woco/registry/verified-frontends        # [planned] content hash registry
 
 ============================================================================
