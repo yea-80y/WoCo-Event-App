@@ -182,6 +182,8 @@ test("a moved ticket's order is named, and answered for by root although the bro
 
 test("the server's own full read and its count follow a moved ticket too", () => {
   const src = readFileSync(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
-  assert.match(src, /count \+= sold\.slotCount \+ moveCount\(/);
+  // Apart: the audience sync holds the count against the number of tickets it was given.
+  assert.match(src, /count \+= sold\.slotCount;\s*moves \+= moveCount\(/);
+  assert.match(src, /data: \{ eventId, count, moves \}/);
   assert.match(src, /const swarmHex = !now \? orderRefToSwarmHex\(slotData\.orderRef\) : now\.owner === slotData\.owner\.toLowerCase\(\) \? now\.root : null;/);
 });

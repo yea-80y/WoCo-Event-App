@@ -1004,7 +1004,7 @@
       intervalMs: ORDERS_POLL_MS,
       // From the chain once the browser knows the registrations; the server's count before that.
       count: async () =>
-        (await ordersReader().reader.count().catch(() => null)) ?? getEventOrderCount(id, { establish: false }),
+        (await ordersReader().reader.count().catch(() => null)) ?? (await getEventOrderCount(id, { establish: false })).count,
       refresh: refreshOrders,
       // A session already on this device: a poll never starts a sign-in.
       canRequest: () => auth.isConnected && auth.hasSession,

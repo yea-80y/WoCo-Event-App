@@ -65,6 +65,7 @@ interface World {
   orders: Record<string, OrderEntry[] | "throw">;
   /** What the cheap count call says, when it differs from the order list (a slot the server could not read). */
   counts?: Record<string, number>;
+  moves?: Record<string, number>;
   fields: Record<string, OrderField[] | "throw">;
   answer: MarketingCheckResult | ((emails: string[]) => MarketingCheckResult | "throw");
   list: { payload: MarketingListPayload; updatedAt: string } | null;
@@ -159,10 +160,11 @@ function deps(w: World, extra: Partial<SyncDeps> = {}): SyncDeps {
     },
     async orderCount(id) {
       w.log.push(`count:${id}`);
-      if (w.counts?.[id] !== undefined) return w.counts[id]!;
+      const moves = w.moves?.[id] ?? 0;
+      if (w.counts?.[id] !== undefined) return { count: w.counts[id]!, moves };
       const o = w.orders[id];
       if (o === "throw" || !o) throw new Error("count unavailable");
-      return w.counts?.[id] ?? o.length;
+      return { count: o.length, moves };
     },
     async getOrders(id, progress) {
       w.log.push(`orders:${id}`);
@@ -796,6 +798,24 @@ test("an event is skipped once read with the same order count a settle period ap
   w.now += SYNC_INTERVAL_MS;
   const r = await sync(w);
   assert.equal(r.added, 1);
+});
+
+test("a ticket that changes hands makes its event be read again, twice, and then skipped like any other", async () => {
+  const w = world();
+  await sync(w);
+  w.now += SYNC_INTERVAL_MS;
+  await sync(w);
+  const reads = async () => {
+    w.now += SYNC_INTERVAL_MS;
+    w.log.length = 0;
+    await sync(w);
+    return w.log.includes("orders:e1");
+  };
+  assert.equal(await reads(), false, "settled");
+  w.moves = { e1: 1 }; // same number of tickets
+  assert.equal(await reads(), true, "the new buyer is looked for");
+  assert.equal(await reads(), true, "and again once their choice has settled");
+  assert.equal(await reads(), false, "then not on every run for good");
 });
 
 test("a buyer whose choice is recorded a moment after their order shows is still added", async () => {

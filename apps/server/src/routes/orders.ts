@@ -57,8 +57,9 @@ async function soldSlots(eventId: string, series: OwnedEvent["series"][number]) 
   return { contract, onChainEventId: series.onChainEventId, slotCount: Number(onChainData.nextSlot) };
 }
 
-// GET /api/events/:id/orders/count — authenticated, organiser-only. A number that moves
-// when the list does: sold slots across the event's series, plus every time a ticket changed hands: one ledger read per series, no slot reads,
+// GET /api/events/:id/orders/count — authenticated, organiser-only. `count`: sold
+// slots across the event's series. `moves`: how often a ticket of it changed hands, which
+// gives it another buyer without selling a slot. Cheap: one ledger read per series, no slot reads,
 // no Swarm downloads. The audience sync asks this first and reads `/orders` only
 // when the count moved (Fable sign-off 2026-10-14).
 orders.get("/:id/orders/count", requireAuth, async (c) => {
@@ -71,12 +72,14 @@ orders.get("/:id/orders/count", requireAuth, async (c) => {
       return c.json({ ok: false, error: "Only the event organizer can view orders" }, 403);
     }
     let count = 0;
+    let moves = 0;
     for (const series of event.series) {
       const sold = await soldSlots(eventId, series);
-      // Callers read the list when this moves, and a ticket changing hands gives it a new buyer.
-      if (sold) count += sold.slotCount + moveCount(sold.onChainEventId, contractKey(sold.contract));
+      if (!sold) continue;
+      count += sold.slotCount;
+      moves += moveCount(sold.onChainEventId, contractKey(sold.contract));
     }
-    return c.json({ ok: true, data: { eventId, count } });
+    return c.json({ ok: true, data: { eventId, count, moves } });
   } catch (err) {
     console.error("[api] getOrderCount error:", err);
     return c.json({ ok: false, error: "Failed to count orders" }, 500);

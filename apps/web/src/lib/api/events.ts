@@ -463,10 +463,10 @@ export async function getEventOrders(eventId: string, opts?: RequestSigningOptio
 }
 
 /** Sold slots across the event's series - one ledger read per series, no order downloads. */
-export async function getEventOrderCount(eventId: string, opts?: RequestSigningOptions): Promise<number> {
-  const resp = await authGet<{ eventId: string; count: number }>(`/api/events/${eventId}/orders/count`, undefined, opts);
+export async function getEventOrderCount(eventId: string, opts?: RequestSigningOptions): Promise<{ count: number; moves: number }> {
+  const resp = await authGet<{ eventId: string; count: number; moves?: number }>(`/api/events/${eventId}/orders/count`, undefined, opts);
   if (!resp.data || typeof resp.data.count !== "number") throw new Error(resp.error || "Failed to count orders");
-  return resp.data.count;
+  return { count: resp.data.count, moves: resp.data.moves ?? 0 };
 }
 
 export interface WebhookRelayResponse {
