@@ -116,8 +116,8 @@ describe("a ticket that moves to another sale", () => {
     move();
     assert.deepEqual(ts.liveSlots(ts.getSale("cs_1")!), [5]);
     assert.deepEqual(ts.liveSlots(ts.getSale("cs_2")!), [4]);
-    assert.equal(ts.issuedOwner("se-1", 4), C);
-    assert.equal(ts.issuedOwner("se-1", 5), B);
+    assert.equal(ts.issuedOwner("ev-1", "se-1", 4), C);
+    assert.equal(ts.issuedOwner("ev-1", "se-1", 5), B);
     assert.equal(ts.slotPaidTimes(EV, CONTRACT).get(4), "2026-12-20T00:00:00.000Z");
   });
 
@@ -164,7 +164,7 @@ describe("a ticket that moves to another sale", () => {
     move();
     assert.equal(move({ fromSession: "cs_2", toSession: "cs_1", toOwner: A }), true);
     assert.deepEqual([ts.liveSlots(ts.getSale("cs_1")!), ts.liveSlots(ts.getSale("cs_2")!)], [[4, 5], []]);
-    assert.equal(ts.issuedOwner("se-1", 4), A);
+    assert.equal(ts.issuedOwner("ev-1", "se-1", 4), A);
   });
 
   test("a replacement within one sale changes only the address", () => {

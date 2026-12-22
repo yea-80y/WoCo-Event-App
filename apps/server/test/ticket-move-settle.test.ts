@@ -39,7 +39,7 @@ sales.recordSaleSlots("cs_s", EV, KEY, [0], undefined, undefined, [OLD]);
 
 const forgotten: unknown[] = [];
 const deps = { ...sales, ...gate, headBlock: async () => 77, forgetMovedSlot: (...a: unknown[]) => { forgotten.push(a); } } as Parameters<typeof settleMove>[1];
-const move = { onChainEventId: EV, contract, seriesId: "s", slot: 0, fromSession: "cs_s", toSession: "cs_b", toOwner: NEW } as Move;
+const move = { eventId: "e", onChainEventId: EV, contract, seriesId: "s", slot: 0, fromSession: "cs_s", toSession: "cs_b", toOwner: NEW } as Move;
 const onDisk = () =>
   JSON.parse(readFileSync(join(process.cwd(), ".data", "attendee-gate-bindings.json"), "utf-8")).bindings.map((b: { parentAddress: string }) => b.parentAddress);
 const link = (owner?: string) => mintGateToken({ eventId: "e", seriesId: "s", edition: 1, emailHash: "h", ...(owner ? { owner } : {}) });
@@ -73,6 +73,17 @@ test("a sale record that will not take the move stops there: the account keeps i
   assert.equal(gate.getBindingsForParent(BUYER).length, 1);
 });
 
+test("another event using the same ticket type id is not touched by this one's move", async () => {
+  sales.recordSaleStub({ sessionId: "cs_x", paymentIntentId: "pi_x", connectedAccountId: "acct2", eventId: "other", seriesId: "s", quantity: 1, amountTotal: 1, currency: "gbp" });
+  sales.recordSaleSlots("cs_x", "0x" + "cd".repeat(32), KEY, [0], undefined, undefined, [OLD]);
+  assert.equal(sales.issuedOwner("other", "s", 0), OLD);
+  assert.equal(sales.issuedOwner("e", "s", 0), NEW);
+  assert.equal(sales.reissuedOwner("other", "s", 0), undefined);
+  assert.equal(sales.reissuedOwner("e", "s", 0), NEW);
+  assert.equal(gate.releaseMovedTicket("other", "s", 1, OLD), false);
+  assert.equal(gate.getBindingsForParent(BUYER).length, 1);
+});
+
 test("a link whose address was altered is not a link", () => {
   const [v, body, sig] = link(OLD).split(".");
   const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, "base64url").toString()), owner: NEW })).toString("base64url");
@@ -89,7 +100,7 @@ test("redeem checks the ticket after its last await, right before it binds", () 
 
 test("the emailed link names the address on record, and a purchase binding the key it minted to", () => {
   const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
-  assert.match(read("../src/routes/tickets.ts"), /const owner = issuedOwner\(p\.seriesId, p\.edition - 1\);/);
+  assert.match(read("../src/routes/tickets.ts"), /const owner = issuedOwner\(p\.eventId, p\.seriesId, p\.edition - 1\);/);
   assert.match(read("../src/routes/tickets.ts"), /\.\.\.\(owner \? \{ owner \} : \{\}\)/);
   assert.match(read("../src/lib/stripe/fulfilment.ts"), /owner: burners\[0\]\.address/);
 });

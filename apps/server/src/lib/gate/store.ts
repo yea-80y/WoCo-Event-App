@@ -155,11 +155,11 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
  * so its new holder can link it. A binding made for `newOwner` itself is kept - this runs
  * again after a crash, by when the new holder may have linked it. Throws when not persisted.
  */
-export function releaseMovedTicket(seriesId: string, edition: number, newOwner: string): boolean {
+export function releaseMovedTicket(eventId: string, seriesId: string, edition: number, newOwner: string): boolean {
   load();
   const key = ticketKey(seriesId, edition);
   const b = byTicket!.get(key);
-  if (!b || b.owner === newOwner.toLowerCase()) return false;
+  if (!b || b.eventId !== eventId || b.owner === newOwner.toLowerCase()) return false;
   cache!.bindings = cache!.bindings.filter((x) => x !== b);
   byTicket!.delete(key);
   byParent!.set(b.parentAddress, (byParent!.get(b.parentAddress) ?? []).filter((x) => x !== b));

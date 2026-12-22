@@ -17,7 +17,7 @@ import type { TicketMove } from "./store.js";
 
 export interface SettleDeps {
   moveSaleSlot(m: { onChainEventId: string; contract: string; slot: number; fromSession: string; toSession: string; toOwner: string }): boolean;
-  releaseMovedTicket(seriesId: string, edition: number, newOwner: string): boolean;
+  releaseMovedTicket(eventId: string, seriesId: string, edition: number, newOwner: string): boolean;
   forgetMovedSlot(eventKey: string, slot: number, block: bigint): void;
   /** The chain's head, read after the move was seen: no earlier block can be trusted for this slot. */
   headBlock(c: EventContractTarget): Promise<number>;
@@ -30,5 +30,5 @@ export async function settleMove(m: TicketMove, deps: SettleDeps): Promise<void>
   if (!deps.moveSaleSlot({ onChainEventId, contract: contractKey(m.contract), slot, fromSession, toSession, toOwner })) {
     throw new Error("the sale record did not take the move");
   }
-  deps.releaseMovedTicket(m.seriesId, slot + 1, toOwner);
+  deps.releaseMovedTicket(m.eventId, m.seriesId, slot + 1, toOwner);
 }

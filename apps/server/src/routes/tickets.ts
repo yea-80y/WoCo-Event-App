@@ -85,7 +85,7 @@ function gateCtaUrl(qrContent: string, to: string): string | null {
   const p = parseQrContent(qrContent);
   if (!p) return null;
   try {
-    const owner = issuedOwner(p.seriesId, p.edition - 1);
+    const owner = issuedOwner(p.eventId, p.seriesId, p.edition - 1);
     const token = mintGateToken({
       eventId: p.eventId,
       seriesId: p.seriesId,

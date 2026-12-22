@@ -152,9 +152,9 @@ attendeeGate.post("/token-info", async (c) => {
 });
 
 /** Why a genuine link no longer speaks for its ticket, or null. The sale record names who it belongs to now. */
-function movedRefusal(p: { seriesId: string; edition: number; owner?: string }): { error: string; status: 409 | 503 } | null {
+function movedRefusal(p: { eventId: string; seriesId: string; edition: number; owner?: string }): { error: string; status: 409 | 503 } | null {
   if (!isPersisting()) return { error: "We can't check this ticket right now. Try again shortly", status: 503 };
-  return issuedOwner(p.seriesId, p.edition - 1) === p.owner
+  return issuedOwner(p.eventId, p.seriesId, p.edition - 1) === p.owner
     ? null
     : { error: "This ticket has moved to someone else, so this link no longer works", status: 409 };
 }

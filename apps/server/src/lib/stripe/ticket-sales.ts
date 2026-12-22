@@ -98,8 +98,8 @@ export interface TicketSale {
    * buyer's tickets: a refund or chargeback here must never void them. Read `liveSlots`.
    */
   released?: Record<string, { toSession: string; at: string }>;
-  /** Slots this sale holds under a key issued after the mint: a resale's, or a replacement's. */
-  reissued?: number[];
+  /** Slots this sale got under a key issued after the mint (a resale's, or a replacement's): slot -> that address. */
+  reissued?: Record<string, string>;
   /**
    * The order blob these slots carry on chain (#642). One completed sale per ref
    * (#661, lib/stripe/order-ref.ts): prepare-order and checkout refuse a ref this
@@ -487,26 +487,25 @@ export function moveSaleSlot(
     const i = to.slots.indexOf(m.slot);
     if (to.issuedTo && i < to.issuedTo.length) to.issuedTo[i] = m.toOwner.toLowerCase();
   }
-  if (!to.reissued?.includes(m.slot)) (to.reissued ??= []).push(m.slot);
+  to.reissued = { ...to.reissued, [String(m.slot)]: m.toOwner.toLowerCase() };
   return persist();
 }
 
-/** The address of a ticket whose code has changed since it was minted; undefined for every other ticket. */
-export function reissuedOwner(seriesId: string, slot: number): string | undefined {
+/** The sale a ticket belongs to now. By event as well: a series id is the organiser's own text, not unique across events. */
+function saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined {
   ensureLoaded();
-  for (const sale of Object.values(store)) {
-    if (sale.reissued?.includes(slot) && sale.seriesId === seriesId && liveSlots(sale).includes(slot)) return sale.issuedTo?.[sale.slots.indexOf(slot)];
-  }
-  return undefined;
+  return Object.values(store).find((s) => s.eventId === eventId && s.seriesId === seriesId && liveSlots(s).includes(slot));
+}
+
+/** The address of a ticket whose code has changed since it was minted; undefined for every other ticket. */
+export function reissuedOwner(eventId: string, seriesId: string, slot: number): string | undefined {
+  return saleHolding(eventId, seriesId, slot)?.reissued?.[String(slot)];
 }
 
 /** The address a ticket was last issued to, by the sale it belongs to now; undefined when not on record. */
-export function issuedOwner(seriesId: string, slot: number): string | undefined {
-  ensureLoaded();
-  for (const sale of Object.values(store)) {
-    if (sale.seriesId === seriesId && liveSlots(sale).includes(slot)) return sale.issuedTo?.[sale.slots.indexOf(slot)];
-  }
-  return undefined;
+export function issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined {
+  const sale = saleHolding(eventId, seriesId, slot);
+  return sale?.reissued?.[String(slot)] ?? sale?.issuedTo?.[sale.slots.indexOf(slot)];
 }
 
 export function isSaleVoid(sale: TicketSale): boolean {
@@ -737,7 +736,7 @@ export function movedSlots(onChainEventId: string, contract: string): Map<number
   if (left.size === 0) return out;
   for (const sale of sales) {
     for (const slot of liveSlots(sale)) {
-      if (left.has(slot)) out.set(slot, { owner: sale.issuedTo?.[sale.slots.indexOf(slot)] ?? "", root: sale.orderRef ?? null });
+      if (left.has(slot)) out.set(slot, { owner: sale.reissued?.[String(slot)] ?? "", root: sale.orderRef ?? null });
     }
   }
   return out;

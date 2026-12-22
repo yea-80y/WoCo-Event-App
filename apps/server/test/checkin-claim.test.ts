@@ -257,6 +257,12 @@ test("a ticket that changed hands: only its current code is admitted, whatever l
   sales.recordSaleSlots("cs_a", EV, "1:0xc", [0, 1, 2], undefined, undefined, [OLD, OLD, OLD]);
   sales.moveSaleSlot({ onChainEventId: EV, contract: "1:0xc", slot: 0, fromSession: "cs_a", toSession: "cs_b", toOwner: NEW });
   sales.moveSaleSlot({ onChainEventId: EV, contract: "1:0xc", slot: 2, fromSession: "cs_a", toSession: "cs_a", toOwner: NEW });
+  // Its buyer's sale already holds a ticket with no address on record: the moved one is still checked.
+  sales.recordSaleStub({ sessionId: "cs_c", paymentIntentId: "pi_cs_c", connectedAccountId: "acct", eventId: "evt-moved", seriesId: "ser-m", quantity: 2, amountTotal: 1000, currency: "gbp" });
+  sales.recordSaleSlots("cs_a", EV, "1:0xc", [3], undefined, undefined, [OLD]);
+  sales.recordSaleSlots("cs_c", EV, "1:0xc", [4]);
+  sales.moveSaleSlot({ onChainEventId: EV, contract: "1:0xc", slot: 3, fromSession: "cs_a", toSession: "cs_c", toOwner: NEW });
+  assert.equal(sales.issuedOwner("evt-moved", "ser-m", 3), NEW, "known from the move itself");
   const pass = store.issueDoorPass("evt-moved", Math.floor(Date.now() / 1000) + 3600);
   const claim = async (edition: number, owner?: string) => {
     const r = await app.request("/api/checkin/evt-moved/claim", {
@@ -267,7 +273,7 @@ test("a ticket that changed hands: only its current code is admitted, whatever l
     const b = (await r.json()) as { reason?: string; data?: { status: string } };
     return b.reason ?? b.data?.status;
   };
-  for (const edition of [1, 3]) {
+  for (const edition of [1, 3, 4]) {
     assert.equal(await claim(edition, OLD), "ticket-moved");
     assert.equal(await claim(edition), "ticket-moved");
     assert.equal(await claim(edition, NEW.toUpperCase().replace("0X", "0x")), "admitted", "the refusals took nothing");

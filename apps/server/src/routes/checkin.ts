@@ -495,8 +495,8 @@ checkin.post("/:eventId/claim", async (c) => {
   // A list made before a ticket changed hands still takes its old code, and the first claim
   // wins: admitting it would leave the new holder outside.
   if (typeof body?.seriesId === "string" && Number.isSafeInteger(body.edition)) {
-    const now = reissuedOwner(body.seriesId, body.edition! - 1);
-    if (now && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
+    const now = reissuedOwner(c.req.param("eventId"), body.seriesId, body.edition! - 1);
+    if (now !== undefined && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
       return c.json({ ok: false, error: "This ticket has a new code - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
     }
   }
