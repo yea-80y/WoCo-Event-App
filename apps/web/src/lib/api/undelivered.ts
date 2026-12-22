@@ -4,6 +4,7 @@
  * it back to the server to email to the address the buyer gave the organiser. The
  * server never could open it itself.
  */
+import type { ReplaceResult } from "../creator/dashboard/replace-outcome.js";
 import type { ApiResponse } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
@@ -18,6 +19,7 @@ export interface UndeliveredRow {
   reason: string;
   typedAddress: string | null;
   editions: number[];
+  seriesId: string | null;
   /** Allocated seating: each edition's seat now (null: none, or unreadable). Absent otherwise. */
   seats?: (TicketSeat | null)[];
   resendsLeft: number;
@@ -60,6 +62,20 @@ export async function resendUndelivered(
   return authPost<{ sentTo: string; resendsLeft: number }>(`${base(eventId)}/${encodeURIComponent(sessionId)}/resend`, {
     to,
     tickets,
+    ...(buyerName ? { buyerName } : {}),
+  });
+}
+
+/** New codes for every ticket of the order `ticket` belongs to, sent to `to`. The old codes stop working. */
+export function replaceTickets(
+  eventId: string,
+  ticket: { seriesId: string; edition: number },
+  to: string,
+  buyerName?: string,
+): Promise<ApiResponse<ReplaceResult>> {
+  return authPost<ReplaceResult>(`/api/events/${encodeURIComponent(eventId)}/tickets/replace`, {
+    ...ticket,
+    to,
     ...(buyerName ? { buyerName } : {}),
   });
 }

@@ -3,6 +3,7 @@
  * from `resend.ts` so its tests import nothing that reads env, disk or the network.
  */
 
+import { isOpen, movesOfSale } from "../ticket-move/store.js";
 import { hashEmail } from "../event/claim-service.js";
 import { getEvent } from "../event/service.js";
 import { eventKeys } from "../keyring/event-keys.js";
@@ -48,5 +49,6 @@ export const liveResendDeps: ResendDeps = {
   recordAttendeeEmail: (eventId, emailHash, at) => {
     recordAttendeeEmail(eventId, emailHash, at);
   },
+  hasOpenMove: (sessionId) => movesOfSale(sessionId).some(isOpen),
   now: () => Date.now(),
 };

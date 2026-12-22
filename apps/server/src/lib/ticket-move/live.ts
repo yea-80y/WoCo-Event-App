@@ -24,13 +24,14 @@ import { isGloballySuppressed, suppressionStoreHealth } from "../marketing/suppr
 import { currentTicketSeats } from "../seating/ticket-seats.js";
 import { alreadyLedgered } from "../stripe/fulfilment.js";
 import { holdKey } from "../stripe/fulfilment-live.js";
-import { isPersisting, isSaleVoid, issuedOwner, moveSaleSlot, recordResend, saleHolding } from "../stripe/ticket-sales.js";
+import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, moveSaleSlot, recordResend, saleHolding } from "../stripe/ticket-sales.js";
 import { holdMovedTicket } from "../ticket-hold/store.js";
 import { errorClass } from "../http/error-class.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
-import { deliverMove, type DeliverDeps } from "./deliver.js";
+import { deliverMove, remediedRows, type DeliverDeps } from "./deliver.js";
 import { resumeMoves, runMove, startMove, type MoveDeps } from "./engine.js";
-import type { ReplaceDeps } from "./replace.js";
+import { allowReplacement, type ReplaceDeps } from "./replace.js";
+import { movesOfSale } from "./store.js";
 import { settleMove, type SettleDeps } from "./settle.js";
 
 const SLOT_OWNER = "17e7f2ff";
@@ -80,8 +81,13 @@ const deliverDeps: DeliverDeps = {
       context: { stripeSessionId: m.toSession, eventId: m.eventId, ticketMove: m.id },
     });
   },
-  resolveFailures: (eventId, sessionId, to) => {
-    for (const f of unresolvedTicketFailures(eventId, sessionId)) resolveTicketFailure(f.id, "ticket replaced", { hash: hashEmail(to), address: to });
+  resolveFailures: (m, to) => {
+    const sale = getSale(m.toSession);
+    if (!sale) return;
+    const rows = unresolvedTicketFailures(m.eventId, m.toSession);
+    for (const id of remediedRows(m, rows, movesOfSale(m.toSession), liveSlots(sale))) {
+      resolveTicketFailure(id, "ticket replaced", { hash: hashEmail(to), address: to });
+    }
   },
   replaceDoorEntries: (eventId, tickets, who) => replaceDoorEntries(eventId, tickets, who),
   recordAttendeeEmail: (eventId, email) => {
@@ -117,6 +123,7 @@ export const liveReplaceDeps: ReplaceDeps = {
   hashEmail,
   suppressionUnreadable: () => suppressionStoreHealth().unreadable,
   isGloballySuppressed,
+  allowReplacement,
   recordResend,
   start: (r) => startMove(r, liveMoveDeps),
   run: (id) => runMove(id, liveMoveDeps, REQUEST_WAIT_MS),

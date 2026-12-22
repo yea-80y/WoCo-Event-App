@@ -9,7 +9,8 @@ import { MAILABLE_EMAIL_RE } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { EventKeys } from "../keyring/event-keys.js";
 import { liveSlots, type TicketSale } from "../stripe/ticket-sales.js";
-import { RESENDS_PER_SALE } from "../ticket-hold/resend.js";
+import { SlidingWindowLimiter } from "../http/rate-limit.js";
+import { allowOrganiserSend, inFlight, RESENDS_PER_SALE } from "../ticket-hold/resend.js";
 import type { MoveRequest, StartMove } from "./engine.js";
 import type { TicketMove } from "./store.js";
 
@@ -27,6 +28,8 @@ export interface ReplaceDeps {
   hashEmail(email: string): string;
   suppressionUnreadable(): boolean;
   isGloballySuppressed(hash: string): boolean;
+  /** The organiser's hourly and daily allowance; taken when it answers yes. */
+  allowReplacement(parent: string, tickets: number, now: number): boolean;
   recordResend(sessionId: string, entry: { at: string; toHash: string; by: string; accepted: boolean }): boolean;
   start(r: MoveRequest): Promise<StartMove>;
   run(id: string): Promise<TicketMove | null>;
@@ -51,8 +54,14 @@ export interface ReplaceResult {
   notStarted: number;
 }
 
-/** One replacement of an order at a time. */
-const inFlight = new Set<string>();
+/** Every new code is a transaction WoCo pays for; far above what correcting typos needs. */
+const TICKETS_PER_HOUR = 50;
+const perTicket = new SlidingWindowLimiter([
+  { limit: TICKETS_PER_HOUR, windowMs: 60 * 60 * 1000 },
+  { limit: 150, windowMs: 24 * 60 * 60 * 1000 },
+]);
+export const allowReplacement = (parent: string, tickets: number, now: number): boolean =>
+  perTicket.allow(parent.toLowerCase(), now, Math.min(tickets, TICKETS_PER_HOUR)) && allowOrganiserSend(parent, now);
 
 export async function replaceTickets(
   deps: ReplaceDeps,
@@ -97,6 +106,7 @@ export async function replaceTickets(
     return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
   }
   if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
+  if (!deps.allowReplacement(parent, slots.length, deps.now())) return no(429, "RATE_LIMITED", "Too many orders sent again - try again later.");
   inFlight.add(sale.sessionId);
   try {
     if (!deps.recordResend(sale.sessionId, { at: new Date(deps.now()).toISOString(), toHash, by: parent.toLowerCase(), accepted: true })) {

@@ -87,6 +87,8 @@ export interface ResendDeps {
   resolveTicketFailure(id: string, by: string, sentTo: FailureRecipient): boolean;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, emailHash: string, at: string): void;
+  /** One of the sale's tickets is getting a new code right now. */
+  hasOpenMove(sessionId: string): boolean;
   now(): number;
 }
 
@@ -100,12 +102,17 @@ const organiserLimiter = () =>
     { limit: 30, windowMs: 24 * 60 * 60 * 1000 },
   ]);
 let perOrganiser = organiserLimiter();
+
+/** One allowance for every way an organiser sends an order again: a resend, or new tickets (ticket-move/replace.ts). */
+export const allowOrganiserSend = (parent: string, now: number): boolean => perOrganiser.allow(parent.toLowerCase(), now);
+
 /**
  * Sales with a resend in flight. Taken in the same synchronous step as the cap check,
  * so two resends of one sale at once cannot both pass it; the second is refused, and
- * once the first lands its resolved row shuts the gate.
+ * once the first lands its resolved row shuts the gate. A replacement takes its place here
+ * too, so a dead ticket is never sent beside a new one.
  */
-const inFlight = new Set<string>();
+export const inFlight = new Set<string>();
 
 export function _resetResendLimiterForTests(): void {
   perOrganiser = organiserLimiter();
@@ -140,6 +147,7 @@ async function gate(deps: ResendDeps, eventId: string, sessionId: string): Promi
     const endMs = await deps.eventEndMs(eventId, sale.seriesId, sale.onChainEventId);
     if (endMs !== null && deps.now() > endMs) return refuse(409, "EVENT_ENDED", "This event has ended.");
   }
+  if (deps.hasOpenMove(sessionId)) return refuse(409, "BEING_REPLACED", "New tickets are being made for this order. Try again in a few minutes.");
   let hold: TicketHold | null;
   try {
     hold = deps.getTicketHold(sessionId);
@@ -154,6 +162,10 @@ async function gate(deps: ResendDeps, eventId: string, sessionId: string): Promi
   const live = new Set(liveSlots(sale).map((s) => s + 1));
   const tickets = sale.released ? hold.tickets.filter((t) => live.has(t.edition)) : hold.tickets;
   if (tickets.length === 0) return refuse(409, "TICKETS_MOVED", "These tickets have moved to another order.");
+  // A replaced ticket whose copy could not be kept: sending the others would close the row with one missing.
+  if (sale.reissued && Object.keys(sale.reissued).some((s) => live.has(Number(s) + 1) && !tickets.some((t) => t.edition === Number(s) + 1))) {
+    return refuse(404, "NO_HELD_COPY", "There is no held copy of one of these tickets to resend.");
+  }
   return { ok: true, sale, row, hold: { ...hold, tickets } };
 }
 
@@ -165,6 +177,8 @@ export interface UndeliveredRow {
   /** What the buyer typed at checkout - the organiser checks the buyer against it. */
   typedAddress: string | null;
   editions: number[];
+  /** With an edition, the ticket a replacement is asked for by (lib/ticket-move/replace.ts). */
+  seriesId: string | null;
   /** Allocated seating: each edition's seat now, aligned with `editions`; null where it has
    *  none or it could not be read. Absent for general admission. */
   seats?: (TicketSeat | null)[];
@@ -221,6 +235,7 @@ export async function listUndelivered(deps: ResendDeps, eventId: string, parent:
       reason: row.code ?? "undelivered",
       typedAddress: row.recipients.find((r) => r.address)?.address ?? null,
       editions,
+      seriesId: seriesId ?? null,
       ...(seats ? { seats } : {}),
       resendsLeft: sale ? Math.max(0, RESENDS_PER_SALE - acceptedResends(sale)) : 0,
       blocked: g.ok ? null : g.code,
@@ -315,7 +330,7 @@ export async function resendTickets(
   }
   if (inFlight.has(sessionId)) return refuse(409, "RESEND_IN_PROGRESS", "This order is being resent already.");
   const key = parent.toLowerCase();
-  if (!perOrganiser.allow(key, deps.now())) return refuse(429, "RATE_LIMITED", "Too many resends - try again later.");
+  if (!allowOrganiserSend(key, deps.now())) return refuse(429, "RATE_LIMITED", "Too many resends - try again later.");
   inFlight.add(sessionId);
   try {
     return await sendAndRecord(deps, { eventId, sessionId, key, to, toHash, buyerName, tickets, seats, ev, sale, row, hold });

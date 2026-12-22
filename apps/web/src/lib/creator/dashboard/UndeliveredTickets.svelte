@@ -8,6 +8,7 @@
   import { MAILABLE_EMAIL_RE } from "@woco/shared";
   import { ticketSeatText } from "@woco/shared/seating/ticket-seat";
   import { auth } from "../../auth/auth-store.svelte.js";
+  import ReplaceTicket from "./ReplaceTicket.svelte";
   import { listUndelivered, resendUndelivered, type UndeliveredRow } from "../../api/undelivered.js";
 
   interface Props {
@@ -19,6 +20,8 @@
   let rows = $state<UndeliveredRow[]>([]);
   /** The sale whose resend form is open. */
   let openFor = $state<string | null>(null);
+  /** The sale whose tickets are being replaced. */
+  let replacing = $state<string | null>(null);
   let to = $state("");
   let buyerName = $state("");
   let sending = $state(false);
@@ -45,7 +48,8 @@
     SALE_VOID: "Refunded - these tickets no longer work.",
     EVENT_CANCELLED: "The event is cancelled.",
     EVENT_ENDED: "The event has ended.",
-    NO_HELD_COPY: "No copy of these tickets was kept. Contact WoCo support to have them reissued.",
+    NO_HELD_COPY: "No copy of these tickets was kept, so they can't be sent again as they are.",
+    BEING_REPLACED: "New tickets are being made for this order. Check again in a few minutes.",
     COPY_UNREADABLE: "These tickets can't be read right now. Try again later.",
     CANCELLATIONS_UNREADABLE: "Can't check this event right now. Try again later.",
   };
@@ -130,6 +134,13 @@
 
         {#if row.blocked}
           <p class="blocked">{BLOCKED[row.blocked] ?? "Can't be resent from here."}</p>
+          {#if row.blocked === "NO_HELD_COPY" && row.seriesId && row.editions.length > 0}
+            {#if replacing === row.sessionId}
+              <ReplaceTicket {eventId} seriesId={row.seriesId} edition={row.editions[0]} onclose={() => { replacing = null; void refresh(); }} />
+            {:else}
+              <button class="resend-btn" onclick={() => (replacing = row.sessionId)}>Send new tickets</button>
+            {/if}
+          {/if}
         {:else if row.resendsLeft === 0}
           <p class="blocked">These tickets have been resent the most times allowed. Contact WoCo support.</p>
         {:else if openFor === row.sessionId}

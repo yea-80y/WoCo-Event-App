@@ -24,6 +24,7 @@
   import EditEventPanel from "../events/EditEventPanel.svelte";
   import CancellationStatus from "./CancellationStatus.svelte";
   import UndeliveredTickets from "./UndeliveredTickets.svelte";
+  import ReplaceTicket from "./ReplaceTicket.svelte";
   import { cancellationNoticeTemplate } from "./cancellation-notice.js";
   import { OpenedOrders, ORDERS_POLL_MS, RunQueue, createOrdersPoller, orderSlotKey } from "./live-orders.js";
   import { BrowserOrders, OrdersStatusUnavailable } from "./browser-orders.js";
@@ -814,6 +815,9 @@
    * erasure answer (browser-orders.ts), then sealed orders in the background
    * (detail-queue.ts). This page's reads are kept in memory only.
    */
+  /** The order row (seriesId + edition) whose tickets are being replaced. */
+  let replacing = $state<string | null>(null);
+
   let browserOrders: { eventId: string; reader: BrowserOrders; queue: DetailQueue; verifier: BundleVerifier } | null = null;
   /** Where the list on screen came from: only the browser's list takes boxes from the queue. */
   let ordersSource: "browser" | "server" | null = null;
@@ -1694,6 +1698,9 @@
                           <!-- The address here is the ticket's single-use key: say where the details stand instead. -->
                           <span class="claim-type">{detailLabel(order)}</span>
                         {/if}
+                        {#if order.via === "stripe" && order.refund !== "refunded" && order.refund !== "disputed" && !order.erased}
+                          <button class="wrong-email" onclick={() => (replacing = orderSlotKey(order))}>Wrong email?</button>
+                        {/if}
                       </td>
                       <td>
                         {#if order.via === "stripe"}
@@ -1744,6 +1751,13 @@
                       </td>
                       {/if}
                     </tr>
+                    {#if replacing === orderSlotKey(order)}
+                      <tr>
+                        <td colspan="99">
+                          <ReplaceTicket {eventId} seriesId={order.seriesId} edition={order.edition} onclose={() => (replacing = null)} />
+                        </td>
+                      </tr>
+                    {/if}
                   {/each}
                 </tbody>
               </table>
@@ -2226,6 +2240,13 @@
     font-weight: 400;
   }
 
+  .wrong-email {
+    display: block;
+    padding: 0.125rem 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    text-decoration: underline;
+  }
   .btn-send {
     padding: 0.2rem 0.625rem;
     font-size: 0.75rem;

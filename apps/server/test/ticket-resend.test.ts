@@ -115,6 +115,7 @@ function fakes(w: World) {
     recordedCreator: (eventId) => (eventId === EVENT ? ORGANISER : "0x" + "99".repeat(20)),
     cancellationGate: () => w.cancellation,
     eventEndMs: async () => w.endMs,
+    hasOpenMove: () => false,
     getTicketHold: () => {
       if (w.hold === "unreadable") throw new TicketHoldUnreadableError();
       return w.hold;
@@ -446,6 +447,7 @@ test("the list: one line per sale, what the buyer typed, and why a sale cannot b
     reason: "Bounce/Permanent/General",
     typedAddress: "typo@exampl.com",
     editions: [1, 2],
+    seriesId: SERIES,
     resendsLeft: RESENDS_PER_SALE,
     blocked: null,
   });
@@ -575,4 +577,16 @@ test("a ticket that moved to another sale is never resent to its old buyer, nor 
   w.sale!.released["1"] = { toSession: "cs_other", at: "2026-10-24T00:00:00Z" };
   const none = await heldCopy(f.deps, EVENT, SALE, ORGANISER);
   assert.equal(!none.ok && none.code, "TICKETS_MOVED");
+});
+
+test("an order whose tickets are being replaced, or whose copy misses a replaced one, is not resent", async () => {
+  const w = world();
+  const busy = await listUndelivered({ ...fakes(w).deps, hasOpenMove: () => true }, EVENT, ORGANISER);
+  assert.equal(busy.ok && busy.data[0].blocked, "BEING_REPLACED");
+  w.sale = { ...w.sale!, slots: [0, 1, 2], reissued: { "2": "0x" + "a1".repeat(20) } } as never;
+  const gap = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
+  assert.equal(gap.ok && gap.data[0].blocked, "NO_HELD_COPY");
+  w.sale = { ...w.sale!, reissued: { "1": "0x" + "a1".repeat(20) } } as never;
+  const whole = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
+  assert.equal(whole.ok && whole.data[0].blocked, null);
 });

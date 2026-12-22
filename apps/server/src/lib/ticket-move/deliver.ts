@@ -12,6 +12,7 @@ import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
 import type { TicketEmailOpts } from "../../routes/tickets.js";
 import type { CurrentSeats } from "../seating/ticket-seats.js";
 import { errorClass } from "../http/error-class.js";
+import type { EmailFailure } from "../email/failure-ledger.js";
 import type { TicketMove } from "./store.js";
 
 export interface DeliverDeps {
@@ -24,11 +25,30 @@ export interface DeliverDeps {
   /** Whether the mailer recorded this failure itself. */
   alreadyLedgered(err: unknown): boolean;
   recordUndelivered(m: TicketMove, to: string, title: string, err: unknown): void;
-  /** Failed emails of a sale whose tickets have now been replaced. */
-  resolveFailures(eventId: string, sessionId: string, to: string): void;
+  /** Close the failed emails this ticket's arrival remedies (`remediedRows`). */
+  resolveFailures(m: TicketMove, to: string): void;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, email: string): void;
   now(): number;
+}
+
+/**
+ * Which of a sale's open failure rows are answered once `m` has been sent. A row about one
+ * replaced ticket: when this is that ticket. A row about the whole order: only when every
+ * ticket it still holds has been replaced since, or it would hide the ones still missing.
+ */
+export function remediedRows(
+  m: TicketMove,
+  rows: ReadonlyArray<Pick<EmailFailure, "id" | "ts" | "context">>,
+  moves: readonly TicketMove[],
+  liveSlots: readonly number[],
+): string[] {
+  const done = moves.filter((x) => x.id === m.id || x.state === "delivered");
+  return rows.filter((r) => {
+    const about = r.context?.ticketMove;
+    if (about) return moves.some((x) => x.id === about && x.slot === m.slot);
+    return liveSlots.every((s) => done.some((x) => x.slot === s && Date.parse(x.createdAt) >= Date.parse(r.ts)));
+  }).map((r) => r.id);
 }
 
 /** A failed send with no held copy is not tried again sooner than this: each try is a row in the failure list. */
@@ -36,6 +56,7 @@ export const RETRY_EMAIL_MS = 15 * 60_000;
 const failedAt = new Map<string, number>();
 
 export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<boolean> {
+  if (m.erased) return true;
   if (!m.to || !m.qr) throw new Error("this move has nobody to send its ticket to");
   if (deps.now() - (failedAt.get(m.id) ?? -Infinity) < RETRY_EMAIL_MS) return false;
   const { email, buyerName } = m.to;
@@ -91,7 +112,7 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<boo
     }
   }
   failedAt.delete(m.id);
-  if (sent && m.fromSession === m.toSession) deps.resolveFailures(m.eventId, m.toSession, email);
+  if (sent && m.fromSession === m.toSession) deps.resolveFailures(m, email);
   deps.recordAttendeeEmail(m.eventId, email);
   return true;
 }

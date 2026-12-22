@@ -84,6 +84,7 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
 
 /** Steps running now: the caller and the worker must never both send for one move. */
 const running = new Set<string>();
+export const isStepping = (id: string): boolean => running.has(id);
 
 /** One step. Returns the row as it now stands. Never throws: a failure is noted and retried. */
 export async function stepMove(id: string, deps: MoveDeps): Promise<TicketMove | null> {

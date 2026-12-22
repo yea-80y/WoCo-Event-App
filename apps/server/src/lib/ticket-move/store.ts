@@ -45,6 +45,8 @@ export interface TicketMove {
   qr?: string;
   /** Who the new ticket goes to. Dropped with `qr`. */
   to?: { email: string; buyerName?: string };
+  /** The order was erased while this was open: finish the move, tell nobody. */
+  erased?: true;
   /** Every transaction signed for this move, each written before it was broadcast. */
   txs: Array<{ hash: string; nonce: number; at: string }>;
   state: MoveState;
@@ -144,13 +146,13 @@ export function createMove(input: NewMove, now = Date.now()): TicketMove | null 
 }
 
 /** Change a row. Throws when it did not reach disk; memory then still says what disk says. */
-export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" | "txs" | "qr" | "lastError">>, now = Date.now()): TicketMove {
+export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" | "txs" | "qr" | "lastError" | "erased">>, now = Date.now()): TicketMove {
   ensureLoaded();
   const m = rows.get(id);
   if (!m) throw new Error(`no ticket move ${id}`);
   const next: TicketMove = { ...m, ...change, updatedAt: new Date(now).toISOString() };
   if (next.qr === undefined) delete next.qr;
-  if (!isOpen(next)) delete next.to;
+  if (!isOpen(next) || next.erased) delete next.to;
   if (next.lastError === undefined) delete next.lastError;
   if (!save(next)) throw new Error("ticket move could not be persisted");
   rows.set(id, next);
@@ -166,6 +168,12 @@ export function getMove(id: string): TicketMove | null {
 export function openMoves(): TicketMove[] {
   ensureLoaded();
   return [...rows.values()].filter(isOpen).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((m) => ({ ...m }));
+}
+
+/** Every move that brought a ticket to this sale, open or done. */
+export function movesOfSale(sessionId: string): TicketMove[] {
+  ensureLoaded();
+  return [...rows.values()].filter((m) => m.toSession === sessionId).map((m) => ({ ...m }));
 }
 
 /** An open move this old needs a person: somebody is waiting for a ticket. */

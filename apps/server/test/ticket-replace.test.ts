@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-replace-")));
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
-const { replaceTickets } = await import("../src/lib/ticket-move/replace.js");
-const { deliverMove, RETRY_EMAIL_MS } = await import("../src/lib/ticket-move/deliver.js");
+const { allowReplacement, replaceTickets } = await import("../src/lib/ticket-move/replace.js");
+const { deliverMove, remediedRows, RETRY_EMAIL_MS } = await import("../src/lib/ticket-move/deliver.js");
 const holds = await import("../src/lib/ticket-hold/store.js");
 const store = await import("../src/lib/ticket-move/store.js");
 const { deriveXWingKeypairFromSeed } = await import("@woco/shared/crypto/xwing");
@@ -31,6 +31,7 @@ function rdeps(over: Partial<RDeps> = {}) {
     salesReadable: () => true, saleHolding: () => sale(), issuedOwner: () => KEY, isSaleVoid: () => false,
     cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, checkedIn: () => new Set(),
     hashEmail: (e) => `h:${e}`, suppressionUnreadable: () => false, isGloballySuppressed: () => false,
+    allowReplacement: () => true,
     recordResend: () => { log.recorded++; return true; },
     start: async (r) => { log.started.push(r); return { ok: true, move: { id: `m${r.slot}` } as Move }; },
     run: async () => ({ state: "delivered" }) as Move,
@@ -69,6 +70,7 @@ test("refused, with nothing changed", async () => {
     ["SUPPRESSION_UNREADABLE", { suppressionUnreadable: () => true }],
     ["ADDRESS_SUPPRESSED", { isGloballySuppressed: () => true }],
     ["RESEND_LIMIT", { saleHolding: () => ({ ...sale(), resends: [1, 2, 3].map(() => ({ at: "", toHash: "", by: "", accepted: true })) }) }],
+    ["RATE_LIMITED", { allowReplacement: () => false }],
     ["NOT_RECORDED", { recordResend: () => false }],
   ];
   for (const [code, over, body, who] of cases) {
@@ -93,13 +95,11 @@ test("what could not start or finish is said, never counted as sent", async () =
 });
 
 test("two replacements of one order at once: the second is refused", async () => {
-  let go: () => void = () => {};
-  const { deps } = rdeps({ run: () => new Promise((r) => { go = () => r({ state: "delivered" } as Move); }), saleHolding: () => ({ ...sale(), slots: [0] }) });
+  const { deps } = rdeps({ run: () => new Promise((r) => setTimeout(() => r({ state: "delivered" } as Move), 60)), saleHolding: () => ({ ...sale(), slots: [0] }) });
   const first = ask(deps);
   await new Promise((r) => setTimeout(r, 5));
   const second = await ask(deps);
   assert.equal(!second.ok && second.code, "IN_PROGRESS");
-  go();
   assert.equal((await first).ok, true);
 });
 
@@ -173,6 +173,31 @@ test("the address leaves the disk with the ticket, delivered or called off", () 
     assert.equal(store.updateMove(m.id, { state: "moved" }).to?.email, "b@example.com");
     assert.equal("to" in store.updateMove(m.id, { state, qr: undefined }), false);
   }
+});
+
+test("an erased order's ticket is finished without a copy, a list entry or an email", async () => {
+  const { w, deps } = ddeps();
+  assert.equal(await deliverMove(move({ erased: true, to: undefined }), deps), true);
+  assert.deepEqual(w.calls, []);
+});
+
+test("one ticket's arrival never hides another that is still missing", () => {
+  const at = (min: number) => new Date(Date.UTC(2026, 11, 22, 10, min)).toISOString();
+  const mv = (id: string, slot: number, state: Move["state"], min = 5) => ({ ...move(), id, slot, state, createdAt: at(min) }) as Move;
+  const order = { id: "order", ts: at(0), context: {} }, own = { id: "own", ts: at(6), context: { ticketMove: "a0" } }, other = { id: "other", ts: at(6), context: { ticketMove: "b" } };
+  const a = mv("a", 0, "moved");
+  assert.deepEqual(remediedRows(a, [order, own, other], [mv("a0", 0, "delivered", 1), a, mv("b", 2, "moved")], [0, 2]), ["own"]);
+  assert.deepEqual(remediedRows(a, [order, other], [a, mv("b", 2, "delivered")], [0, 2]), ["order"], "every ticket replaced: the order's row is answered");
+  assert.deepEqual(remediedRows(a, [{ ...order, ts: at(9) }], [a, mv("b", 2, "delivered")], [0, 2]), [], "a failure after the replacement is a new one");
+});
+
+test("an organiser's allowance counts tickets, and is shared with resends", () => {
+  const me = "0x" + "01".repeat(20), you = "0x" + "02".repeat(20), t = 1e12;
+  assert.equal(allowReplacement(me, 30, t), true);
+  assert.equal(allowReplacement(me, 21, t), false);
+  assert.equal(allowReplacement(me, 20, t), true);
+  for (let i = 0; i < 10; i++) assert.equal(allowReplacement(you, 1, t), true);
+  assert.equal(allowReplacement(you, 1, t), false, "ten orders an hour, as for resends");
 });
 
 // ── the held copy ───────────────────────────────────────────────────────────
