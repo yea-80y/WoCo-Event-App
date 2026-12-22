@@ -590,3 +590,25 @@ test("an order whose tickets are being replaced, or whose copy misses a replaced
   const whole = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
   assert.equal(whole.ok && whole.data[0].blocked, null);
 });
+
+test("tickets replaced between the checks and the send are not sent", async () => {
+  for (const change of ["open move", "new code", "copy gone"]) {
+    const w = world();
+    const f = fakes(w);
+    let open = false;
+    const r = await resendTickets({
+      ...f.deps,
+      hasOpenMove: () => open,
+      // the last await before the send's place is taken
+      currentSeats: async () => {
+        const h = w.hold as TicketHold;
+        if (change === "open move") open = true;
+        else if (change === "new code") w.hold = { ...h, tickets: h.tickets.map((t) => ({ ...t, qrHash: "00".repeat(32) })) };
+        else w.hold = null;
+        return { kind: "unseated" };
+      },
+    }, EVENT, SALE, ORGANISER, goodBody());
+    assert.equal(!r.ok && r.code, "BEING_REPLACED", change);
+    assert.equal(f.sent.length, 0, change);
+  }
+});

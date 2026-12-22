@@ -20,6 +20,7 @@ export interface ReplaceDeps {
   saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined;
   issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined;
   isSaleVoid(sale: TicketSale): boolean;
+  isOrderErased(sale: TicketSale): boolean;
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
   eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
@@ -81,6 +82,7 @@ export async function replaceTickets(
   const sale = deps.saleHolding(eventId, seriesId, (edition as number) - 1);
   if (!sale?.onChainEventId) return no(404, "NO_SALE", "There is no order on record for this ticket.");
   if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
+  if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order was erased on request.");
   // A receipt is signed by the ticket's own key, and dies with it.
   if (sale.receipts && Object.keys(sale.receipts).length > 0) return no(409, "HAS_RECEIPT", "This order's tickets can't be replaced.");
   const cancelled = deps.cancellationGate(eventId);
@@ -106,6 +108,8 @@ export async function replaceTickets(
     return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
   }
   if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
+  // Again, with no await before the place is taken: an erasure holds the same place (attendee-batch/erase.ts).
+  if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order was erased on request.");
   if (!deps.allowReplacement(parent, slots.length, deps.now())) return no(429, "RATE_LIMITED", "Too many orders sent again - try again later.");
   inFlight.add(sale.sessionId);
   try {

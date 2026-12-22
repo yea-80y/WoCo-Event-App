@@ -281,10 +281,15 @@ test("a ticket being replaced: refused while under way; a stuck one loses the ad
   sales.recordSaleStub({ sessionId: session, paymentIntentId: "pi_erase_move", connectedAccountId: "acct_1", eventId: "e-erase", seriesId: "s1", quantity: 1, amountTotal: 1000, currency: "gbp" });
   sales.recordSaleSlots(session, "0x" + "0e".repeat(32), "c", [40], ref);
   const m = start(session, 0, Date.now());
+  const { inFlight } = await import("../src/lib/ticket-hold/resend.js");
   assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "in-flight" });
+  assert.equal(inFlight.size, 0, "its place is given back");
   assert.ok(held.getHeldOrder(ref), "nothing touched");
   assert.equal(moves.getMove(m.id)!.to?.email, "b@example.com");
   moves.updateMove(m.id, { state: "delivered", qr: undefined });
+  inFlight.add(session);
+  assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "in-flight" }, "a send of this order is running");
+  inFlight.delete(session);
   const stuck = start(session, 0, Date.now() - moves.STUCK_MS);
   const elsewhere = start("cs_other", 1, Date.now() - moves.STUCK_MS);
   assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "deleted-before-store" });

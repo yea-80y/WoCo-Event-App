@@ -329,6 +329,15 @@ export async function resendTickets(
     return refuse(429, "RESEND_LIMIT", `This order has been resent ${RESENDS_PER_SALE} times. Contact WoCo support.`);
   }
   if (inFlight.has(sessionId)) return refuse(409, "RESEND_IN_PROGRESS", "This order is being resent already.");
+  // Again, with no await before the place is taken: a replacement may have run since the gate.
+  let current: TicketHold | null = null;
+  try {
+    current = deps.getTicketHold(sessionId);
+  } catch {
+    // unreadable now: refused below
+  }
+  const same = hold.tickets.every((t) => current?.tickets.some((x) => x.edition === t.edition && x.qrHash === t.qrHash));
+  if (deps.hasOpenMove(sessionId) || !same) return refuse(409, "BEING_REPLACED", "This order's tickets have changed. Reload and look again.");
   const key = parent.toLowerCase();
   if (!allowOrganiserSend(key, deps.now())) return refuse(429, "RATE_LIMITED", "Too many resends - try again later.");
   inFlight.add(sessionId);

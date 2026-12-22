@@ -28,7 +28,7 @@ function rdeps(over: Partial<RDeps> = {}) {
   const log = { started: [] as Array<Parameters<RDeps["start"]>[0]>, recorded: 0 };
   const deps: RDeps = {
     eventKeys: async () => ({ kind: "record", creator: ME, feedSigner: "0x", orderKeyRef: "ab".repeat(32) }),
-    salesReadable: () => true, saleHolding: () => sale(), issuedOwner: () => KEY, isSaleVoid: () => false,
+    salesReadable: () => true, saleHolding: () => sale(), issuedOwner: () => KEY, isSaleVoid: () => false, isOrderErased: () => false,
     cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, checkedIn: () => new Set(),
     hashEmail: (e) => `h:${e}`, suppressionUnreadable: () => false, isGloballySuppressed: () => false,
     allowReplacement: () => true,
@@ -60,6 +60,7 @@ test("refused, with nothing changed", async () => {
     ["SALES_UNREADABLE", { salesReadable: () => false }],
     ["NO_SALE", { saleHolding: () => undefined }],
     ["SALE_VOID", { isSaleVoid: () => true }],
+    ["ORDER_ERASED", { isOrderErased: () => true }],
     ["HAS_RECEIPT", { saleHolding: () => ({ ...sale(), receipts: { "0": "d" } }) }],
     ["EVENT_CANCELLED", { cancellationGate: () => "cancelled" }],
     ["CANCELLATIONS_UNREADABLE", { cancellationGate: () => "unknown" }],
@@ -222,6 +223,28 @@ test("after the organiser's key changed: the dead copy goes, the others stay ope
   assert.deepEqual([holds.getTicketHold(SID)!.orderKeyRef, holds.getTicketHold(SID)!.tickets.map((t) => t.edition)], [base.orderKeyRef, [2]]);
   assert.equal(await holds.holdMovedTicket({ ...base, orderKeyRef: ref2, ticket: { edition: 2, qrContent: "new3" } }, async () => pk), true, "the last one: a fresh file under the new key");
   assert.equal(holds.getTicketHold(SID)!.orderKeyRef, ref2);
+});
+
+test("a dead copy goes before the new one is made; the new one stays when the step runs again", async () => {
+  const sid = "cs_test_" + "c".repeat(20), b = { ...base, sessionId: sid };
+  await holds.holdTickets({ ...b, tickets: [{ edition: 1, qrContent: "old1" }, { edition: 2, qrContent: "old2" }] }, async () => pk);
+  holds.dropDeadCopy(sid, 1, "new1");
+  holds._dropTicketHoldCacheForTests();
+  assert.deepEqual(holds.getTicketHold(sid)!.tickets.map((t) => t.edition), [2]);
+  await holds.holdMovedTicket({ ...b, ticket: { edition: 1, qrContent: "new1" } }, async () => pk);
+  holds.dropDeadCopy(sid, 1, "new1");
+  assert.deepEqual(holds.getTicketHold(sid)!.tickets.map((t) => t.edition), [1, 2]);
+  holds.dropDeadCopy(sid, 1, "x");
+  holds.dropDeadCopy(sid, 2, "x");
+  assert.equal(holds.getTicketHold(sid), null);
+});
+
+test("an order erased while the checks ran is not replaced", async () => {
+  let asked = 0;
+  const { deps, log } = rdeps({ isOrderErased: () => ++asked > 1 });
+  const r = await ask(deps);
+  assert.equal(!r.ok && r.code, "ORDER_ERASED");
+  assert.equal(log.started.length, 0);
 });
 
 test("no copy when the key cannot be fetched", async () => {

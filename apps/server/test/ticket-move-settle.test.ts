@@ -38,7 +38,8 @@ for (const [id, pi] of [["cs_s", "pi_s"], ["cs_b", "pi_b"]]) {
 sales.recordSaleSlots("cs_s", EV, KEY, [0], undefined, undefined, [OLD]);
 
 const forgotten: unknown[] = [];
-const deps = { ...sales, ...gate, blockAfter: async () => 77n, forgetMovedSlot: (...a: unknown[]) => { forgotten.push(a); } } as Parameters<typeof settleMove>[1];
+const dropped: unknown[] = [];
+const deps = { ...sales, ...gate, blockAfter: async () => 77n, dropDeadCopy: (...a: unknown[]) => { dropped.push(a); }, forgetMovedSlot: (...a: unknown[]) => { forgotten.push(a); } } as Parameters<typeof settleMove>[1];
 const move = { eventId: "e", onChainEventId: EV, contract, seriesId: "s", slot: 0, fromSession: "cs_s", toSession: "cs_b", toOwner: NEW } as Move;
 const onDisk = () =>
   JSON.parse(readFileSync(join(process.cwd(), ".data", "attendee-gate-bindings.json"), "utf-8")).bindings.map((b: { parentAddress: string }) => b.parentAddress);
@@ -53,6 +54,7 @@ test("before the move the seller's link works", async () => {
 test("the move takes the sale, the account and the link from the seller", async () => {
   gate.bindTicket({ seriesId: "s", edition: 1, eventId: "e", parentAddress: SELLER, route: "claim", owner: OLD });
   await settleMove(move, deps);
+  assert.deepEqual(dropped, [[move.fromSession, move.slot + 1, move.qr ?? ""]], "the old sale's copy of the dead code");
   assert.deepEqual(gate.getBindingsForParent(SELLER), []);
   assert.deepEqual(onDisk(), [], "a restart must not hand it back");
   assert.equal(gate.isTicketConsumed("e", "s", 1), false);

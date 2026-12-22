@@ -218,6 +218,28 @@ export async function holdMovedTicket(
   }
 }
 
+/**
+ * A ticket has a new code: its old copy in this sale is dead and must never be sent. Done
+ * before the new copy is made, so that failing leaves a gap a resend refuses, not a dead
+ * code it would send. `newQr`'s own copy is kept. Throws when the old one could not go.
+ */
+export function dropDeadCopy(sessionId: string, edition: number, newQr: string): void {
+  let hold: TicketHold | null;
+  try {
+    hold = getTicketHold(sessionId);
+  } catch (err) {
+    if (err instanceof TicketHoldUnreadableError) return; // never sent from, and never overwritten
+    throw err;
+  }
+  const keep = ticketQrHash(newQr);
+  const tickets = (hold?.tickets ?? []).filter((t) => t.edition !== edition || t.qrHash === keep);
+  if (!hold || tickets.length === hold.tickets.length) return;
+  if (tickets.length === 0) return deleteTicketHold(sessionId);
+  const next = { ...hold, tickets };
+  if (!writeJsonAtomic(fileOf(sessionId), next, TAG)) throw new Error("the old ticket copy could not be removed");
+  remember(sessionId, next);
+}
+
 /** Delete one sale's copy and any half-written one beside it. Already gone is not a failure. */
 export function deleteTicketHold(sessionId: string): void {
   if (!SESSION_RE.test(sessionId)) return;

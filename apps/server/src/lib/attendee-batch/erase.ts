@@ -42,6 +42,7 @@ import { isStoreInFlight } from "./writer.js";
 import { getSale, liveSlots, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
 import { removeDoorEntries } from "../checkin/door-entries.js";
 import { deleteTicketHold } from "../ticket-hold/store.js";
+import { inFlight } from "../ticket-hold/resend.js";
 import { isStepping } from "../ticket-move/engine.js";
 import { isOpen, movesOfSale, STUCK_MS, updateMove } from "../ticket-move/store.js";
 
@@ -54,8 +55,21 @@ export type EraseOutcome =
 
 export async function eraseOrder(rawRoot: string, erasure: Erasure, burnDeps?: BurnDeps): Promise<EraseOutcome> {
   const root = rawRoot.toLowerCase().replace(/^0x/, "");
+  // The sale's place, held to the end: no resend or replacement starts while its order is being erased.
+  const sessionId = saleSessionsByOrderRef().get(root);
+  if (!sessionId) return erase(root, undefined, erasure, burnDeps);
+  if (inFlight.has(sessionId)) return { kind: "in-flight" };
+  inFlight.add(sessionId);
+  try {
+    return await erase(root, sessionId, erasure, burnDeps);
+  } finally {
+    inFlight.delete(sessionId);
+  }
+}
+
+async function erase(root: string, sessionId: string | undefined, erasure: Erasure, burnDeps?: BurnDeps): Promise<EraseOutcome> {
   if (isStoreInFlight(root) || isHoldingBoxStoring(root)) return { kind: "in-flight" };
-  if (!forgetOpenMoves(root)) return { kind: "in-flight" };
+  if (!forgetOpenMoves(sessionId)) return { kind: "in-flight" };
   const heldBefore = getHeldOrder(root);
   if (heldBefore && !releaseHeldOrder(root)) return { kind: "hold-not-deleted" };
   if (!getOrderRecord(root)) {
@@ -104,8 +118,7 @@ export async function eraseOrder(rawRoot: string, erasure: Erasure, burnDeps?: B
 }
 
 /** False while a replacement of one of the order's tickets is under way. Throws when an address could not be removed. */
-function forgetOpenMoves(root: string): boolean {
-  const sessionId = saleSessionsByOrderRef().get(root);
+function forgetOpenMoves(sessionId: string | undefined): boolean {
   const open = sessionId ? movesOfSale(sessionId).filter(isOpen) : [];
   if (open.some((m) => isStepping(m.id) || Date.now() - Date.parse(m.createdAt) < STUCK_MS)) return false;
   for (const m of open) updateMove(m.id, { erased: true });

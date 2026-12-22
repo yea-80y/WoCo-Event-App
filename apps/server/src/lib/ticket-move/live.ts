@@ -3,6 +3,7 @@
  * nothing that reads env, disk or the network.
  */
 
+import { isOrderErased } from "../attendee-batch/ledger.js";
 import { multicall, staticCall, blockNumberCall, uintAt } from "@woco/shared/chain/multicall";
 import { getChainRpcUrl, getSlotDataAt } from "../chain/event-contract.js";
 import { reissueSlotLedger2, sponsorTxFate } from "../chain/event-contract-ledger.js";
@@ -25,7 +26,7 @@ import { currentTicketSeats } from "../seating/ticket-seats.js";
 import { alreadyLedgered } from "../stripe/fulfilment.js";
 import { holdKey } from "../stripe/fulfilment-live.js";
 import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, moveSaleSlot, recordResend, saleHolding } from "../stripe/ticket-sales.js";
-import { holdMovedTicket } from "../ticket-hold/store.js";
+import { dropDeadCopy, holdMovedTicket } from "../ticket-hold/store.js";
 import { errorClass } from "../http/error-class.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
 import { deliverMove, remediedRows, type DeliverDeps } from "./deliver.js";
@@ -45,6 +46,7 @@ function sponsorKey(): string {
 const settleDeps: SettleDeps = {
   moveSaleSlot,
   releaseMovedTicket,
+  dropDeadCopy,
   forgetMovedSlot,
   blockAfter: async (m) => {
     const [block, owner] = await multicall(
@@ -123,6 +125,7 @@ export const liveReplaceDeps: ReplaceDeps = {
   hashEmail,
   suppressionUnreadable: () => suppressionStoreHealth().unreadable,
   isGloballySuppressed,
+  isOrderErased: (sale) => !!sale.orderRef && isOrderErased(sale.orderRef),
   allowReplacement,
   recordResend,
   start: (r) => startMove(r, liveMoveDeps),
