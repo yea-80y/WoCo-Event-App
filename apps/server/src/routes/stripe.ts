@@ -77,7 +77,7 @@ import { checkAndConsumeSession } from "../lib/stripe/session-registry.js";
 import { signCheckoutTag, classifyPaidSession, noteProvenanceVerdict } from "../lib/stripe/checkout-provenance.js";
 import { liveProvenanceReads, refundTamperedSession } from "../lib/stripe/checkout-provenance-live.js";
 import { fulfilPaidSession } from "../lib/stripe/fulfilment.js";
-import { getSale, recordSaleStub, orderRefInOtherSale } from "../lib/stripe/ticket-sales.js";
+import { getSale, recordSaleStub, saleUnitPrice, orderRefInOtherSale } from "../lib/stripe/ticket-sales.js";
 import { alreadyApplied, noteApplied, reconcileChargeEvent } from "../lib/stripe/sale-refunds.js";
 import { liveSaleRefundReads } from "../lib/stripe/sale-refunds-live.js";
 import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
@@ -1226,6 +1226,9 @@ stripe.post("/create-checkout", async (c) => {
       // The webhook trusts this field because we wrote it.
       claimerAddress: verifiedAddress || "",
       quantity: String(quantity),
+      // One ticket's price without the booking fee, for the sale record: the total
+      // cannot give it back. Seats can differ in price, so a seated order carries none.
+      ...(seatedLines ? {} : { unitPriceMinor: String(subtotalAmount / quantity) }),
       // The on-chain event this sale was VALIDATED against, carried to
       // fulfilment (#426).
       //
@@ -1569,6 +1572,8 @@ stripe.post("/webhook", async (c) => {
         // tampered session's metadata is exactly what failed its check, so it
         // records none.
         const md = verdict.kind === "ours" ? (session.metadata ?? {}) : {};
+        // Parsed as fulfilment parses it; a tampered session's is unknown.
+        const saleQuantity = verdict.kind === "ours" ? Math.max(1, Math.min(10, parseInt(md.quantity ?? "1", 10) || 1)) : 0;
         if (paymentIntentId && event.account) {
           try {
             recordSaleStub({
@@ -1577,9 +1582,9 @@ stripe.post("/webhook", async (c) => {
               connectedAccountId: event.account,
               eventId: md.eventId,
               seriesId: md.seriesId,
-              // Parsed as fulfilment parses it; a tampered session's is unknown.
-              quantity: verdict.kind === "ours" ? Math.max(1, Math.min(10, parseInt(md.quantity ?? "1", 10) || 1)) : 0,
+              quantity: saleQuantity,
               amountTotal: session.amount_total ?? 0,
+              unitPriceMinor: saleUnitPrice(md.unitPriceMinor, saleQuantity, session.amount_total ?? 0),
               currency: session.currency ?? "",
               // The payment time fulfilment stamps as `claimedAt` too.
               paidAt: new Date(event.created * 1000).toISOString(),

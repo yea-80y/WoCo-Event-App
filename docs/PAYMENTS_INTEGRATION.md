@@ -148,7 +148,7 @@ Base/Optimism/Mainnet/Sepolia:
   (`lib/stripe/pending-refunds.ts`, #367); `/api/health` `pendingRefunds` alarms until it
   lands, and `/api/ops/pending-refunds` lists / retries / resolves.
 - Refunds made OUTSIDE fulfilment void the tickets (#645 part C). `.data/ticket-sales.json`
-  (`lib/stripe/ticket-sales.ts`) records each paid session's payment intent, the slots each
+  (`lib/stripe/ticket-sales.ts`) records each paid session's payment intent, ticket price, the slots each
   mint chunk produced, and what fulfilment refunded itself. `charge.refunded` /
   `refund.updated` / `refund.failed` (`lib/stripe/sale-refunds.ts`) re-read the charge's refunds
   and apply the total, one event per payment intent at a time: refunded in full → every slot

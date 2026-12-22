@@ -124,8 +124,8 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   },
   batchClaimSeatsOnChain,
   settleSeatedHold,
-  recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats) => {
-    recordSaleSlots(sessionId, onChainEventId, contract, slots, orderRef, seats);
+  recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo) => {
+    recordSaleSlots(sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo);
   },
   recordAutoRefund,
   bindTicket,

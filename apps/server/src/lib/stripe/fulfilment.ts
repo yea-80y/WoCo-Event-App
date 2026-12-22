@@ -210,6 +210,7 @@ export interface FulfilmentDeps {
     slots: number[],
     orderRef?: string,
     seats?: number[],
+    issuedTo?: string[],
   ): void;
   /**
    * What fulfilment itself refunds, recorded BEFORE the refund call so the
@@ -1539,7 +1540,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
       // Per chunk, from the contract's own answer: these slots exist on chain
       // whatever happens to the rest of the batch, so a refund must reach them.
       try {
-        deps.recordSaleSlots(a.sessionId, a.v2OnChainEventId, contractKey(a.mintContract), chunkSlots, batchOrderRef, chunkSeats);
+        deps.recordSaleSlots(a.sessionId, a.v2OnChainEventId, contractKey(a.mintContract), chunkSlots, batchOrderRef, chunkSeats, chunkAddresses);
       } catch (err) {
         console.error(`[fulfilment/v2] recordSaleSlots threw — a refund will not void these slots:`, err);
       }

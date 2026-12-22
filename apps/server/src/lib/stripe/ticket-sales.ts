@@ -62,6 +62,12 @@ export interface TicketSale {
   quantity: number;
   /** Minor units — what the buyer paid. */
   amountTotal: number;
+  /**
+   * Minor units: the price of ONE ticket, booking fee excluded - its face value.
+   * `amountTotal` cannot give it back: it includes the booking fee. Absent = not known
+   * (a shop order, a tampered session, seats at several prices): never guess it.
+   */
+  unitPriceMinor?: number;
   currency: string;
   recordedAt: string;
   /** When the buyer paid: the webhook event's `created`, not when we consumed it. */
@@ -81,6 +87,11 @@ export interface TicketSale {
    * sits now (docs/SEATING.md).
    */
   seats?: number[];
+  /**
+   * The address each slot was ISSUED to (lowercase), aligned with `slots`: which ticket
+   * this sale delivered. The slot's owner now is the ledger's `slotOwner`, never this.
+   */
+  issuedTo?: string[];
   /**
    * The order blob these slots carry on chain (#642). One completed sale per ref
    * (#661, lib/stripe/order-ref.ts): prepare-order and checkout refuse a ref this
@@ -209,10 +220,27 @@ export interface SaleStubInput {
   seriesId?: string;
   quantity: number;
   amountTotal: number;
+  unitPriceMinor?: number;
   currency: string;
   paidAt?: string;
   tampered?: boolean;
   autoRefunded?: number;
+}
+
+/**
+ * The ticket price a session of ours carries in its (tagged) metadata, or undefined when
+ * it carries none. One that cannot be true - not a whole positive amount, or more than the
+ * buyer paid for the order - is dropped and logged, never recorded: a wrong face value
+ * would later be refunded or charged as fact.
+ */
+export function saleUnitPrice(raw: string | undefined, quantity: number, amountTotal: number): number | undefined {
+  if (!raw) return undefined;
+  const unit = /^[1-9]\d*$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(unit) || unit * quantity > amountTotal) {
+    console.error(`[ticket-sales] unit price "${raw.slice(0, 20)}" does not fit ${quantity} for ${amountTotal} - NOT recorded`);
+    return undefined;
+  }
+  return unit;
 }
 
 /**
@@ -232,6 +260,7 @@ export function recordSaleStub(input: SaleStubInput): TicketSale {
     ...(input.seriesId ? { seriesId: input.seriesId } : {}),
     quantity: input.quantity,
     amountTotal: input.amountTotal,
+    ...(input.unitPriceMinor !== undefined ? { unitPriceMinor: input.unitPriceMinor } : {}),
     currency: input.currency.toLowerCase(),
     recordedAt: new Date().toISOString(),
     ...(input.paidAt ? { paidAt: input.paidAt } : {}),
@@ -245,11 +274,6 @@ export function recordSaleStub(input: SaleStubInput): TicketSale {
   return sale;
 }
 
-/**
- * Append the slots one mint chunk produced. Every chunk of a sale mints against
- * the same on-chain event; a chunk naming another is refused rather than
- * silently re-keying the slots already recorded.
- */
 /**
  * Is `orderRef` already carried by a sale OTHER than `sessionId` that minted?
  * One sale per order ref (#661, lib/stripe/order-ref.ts): a copy of another
@@ -273,6 +297,11 @@ export function saleSessionsByOrderRef(): Map<string, string> {
   return out;
 }
 
+/**
+ * Append the slots one mint chunk produced. Every chunk of a sale mints against
+ * the same on-chain event; a chunk naming another is refused rather than
+ * silently re-keying the slots already recorded.
+ */
 export function recordSaleSlots(
   sessionId: string,
   onChainEventId: string,
@@ -281,6 +310,8 @@ export function recordSaleSlots(
   orderRef?: string,
   /** Allocated seating: the seat each of `slots` was sold in, aligned with it. */
   seats?: number[],
+  /** The address each of `slots` was issued to, aligned with it. */
+  issuedTo?: string[],
 ): boolean {
   ensureLoaded();
   const sale = store[sessionId];
@@ -291,6 +322,10 @@ export function recordSaleSlots(
   if (seats && seats.length !== slots.length) {
     console.error(`[ticket-sales] ${sessionId}: ${seats.length} seats for ${slots.length} slots — seats NOT recorded`);
     seats = undefined;
+  }
+  if (issuedTo && issuedTo.length !== slots.length) {
+    console.error(`[ticket-sales] ${sessionId}: ${issuedTo.length} addresses for ${slots.length} slots — addresses NOT recorded`);
+    issuedTo = undefined;
   }
   const id = onChainEventId.toLowerCase();
   if (sale.onChainEventId && sale.onChainEventId !== id) {
@@ -305,8 +340,9 @@ export function recordSaleSlots(
   if (orderRef && !sale.orderRef) sale.orderRef = orderRef.toLowerCase();
   for (let i = 0; i < slots.length; i++) {
     if (sale.slots.includes(slots[i])) continue;
-    // Seats stay aligned with slots: only while every slot so far has one.
+    // Seats and addresses stay aligned with slots: only while every slot so far has one.
     if (seats && (sale.seats?.length ?? 0) === sale.slots.length) (sale.seats ??= []).push(seats[i]);
+    if (issuedTo && (sale.issuedTo?.length ?? 0) === sale.slots.length) (sale.issuedTo ??= []).push(issuedTo[i].toLowerCase());
     sale.slots.push(slots[i]);
   }
   index(sale);
