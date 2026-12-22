@@ -469,6 +469,13 @@ export function moveSaleSlot(
     from.released = { ...from.released, [String(m.slot)]: gone ?? { toSession: m.toSession, at: now.toISOString() } };
     to.onChainEventId = id;
     to.contract = contract;
+    // Coming back to a sale it once left: it is this sale's again.
+    if (to.released?.[String(m.slot)]) {
+      delete to.released[String(m.slot)];
+      if (Object.keys(to.released).length === 0) delete to.released;
+      const i = to.slots.indexOf(m.slot);
+      if (to.issuedTo && i >= 0 && i < to.issuedTo.length) to.issuedTo[i] = m.toOwner.toLowerCase();
+    }
     if (!to.slots.includes(m.slot)) {
       // Aligned with `slots`, as for a mint: only while every slot so far has one.
       if ((to.issuedTo?.length ?? 0) === to.slots.length) (to.issuedTo ??= []).push(m.toOwner.toLowerCase());
@@ -701,6 +708,37 @@ export function slotPaidTimes(onChainEventId: string, contract: string): Map<num
     for (const slot of liveSlots(sale)) out.set(slot, sale.paidAt ?? sale.recordedAt);
   }
   return out;
+}
+
+/**
+ * Slots whose ticket moved to another sale, with the order and address it has now. The
+ * ledger's own orderRef stays the first buyer's, so every reader of orders by slot needs
+ * this. `owner` "" = not on record: no address matches it, so nobody's order is shown.
+ */
+export function movedSlots(onChainEventId: string, contract: string): Map<number, { owner: string; root: string | null }> {
+  ensureLoaded();
+  const id = onChainEventId.toLowerCase();
+  const key = contract.toLowerCase();
+  const sales = Object.values(store).filter((s) => s.onChainEventId === id && s.contract === key);
+  const left = new Set(sales.flatMap((s) => Object.keys(s.released ?? {}).map(Number)));
+  const out = new Map<number, { owner: string; root: string | null }>();
+  if (left.size === 0) return out;
+  for (const sale of sales) {
+    for (const slot of liveSlots(sale)) {
+      if (left.has(slot)) out.set(slot, { owner: sale.issuedTo?.[sale.slots.indexOf(slot)] ?? "", root: sale.orderRef ?? null });
+    }
+  }
+  return out;
+}
+
+/** How many times a ticket of this event has changed sale: goes up on every resale, even of one ticket twice. */
+export function moveCount(onChainEventId: string, contract: string): number {
+  ensureLoaded();
+  const id = onChainEventId.toLowerCase();
+  const key = contract.toLowerCase();
+  let n = 0;
+  for (const s of Object.values(store)) if (s.onChainEventId === id && s.contract === key) n += Object.keys(s.released ?? {}).length;
+  return n;
 }
 
 /** Ops view: sales carrying a void, a partial refund or a dispute, newest first. */

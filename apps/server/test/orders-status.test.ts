@@ -48,6 +48,7 @@ function deps(over: Partial<Deps> = {}, records: Record<string, OrderRecord> = {
     registration: () => CONTRACT,
     paidTimes: () => new Map([[0, "2026-10-31T10:00:00.000Z"], [2, "2026-10-31T11:00:00.000Z"]]),
     refunds: () => new Map([[2, "refunded" as const]]),
+    moved: () => new Map(),
     orders: () => Object.entries(records).map(([root, rec]) => ({ root, record: rec })),
     record: (root) => records[root] ?? null,
     erasureStarted: (root, rec = records[root] ?? null) => !!rec?.erasedBy || rec?.state === "burned",
@@ -169,4 +170,18 @@ test("/orders (the browser's fallback) uses the same erasure rule as the status 
   const src = readFileSync(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
   assert.match(src, /const erased = swarmHex \? erasureStarted\(swarmHex\) : false;/);
   assert.doesNotMatch(src, /isOrderErased\(/);
+});
+
+test("a moved ticket's order is named, and answered for by root although the browser never sent it", () => {
+  const moved = () => new Map([[4, { owner: "0x9", root: R("d") }], [5, { owner: "0x8", root: null }]]);
+  const out = ordersStatus(EVENT, [], deps({ moved }, { [R("d")]: record(undefined, { erasedBy: "request" } as Partial<OrderRecord>) }));
+  assert.deepEqual(out.series[0].moved, { "4": { owner: "0x9", root: R("d") }, "5": { owner: "0x8", root: null } });
+  assert.deepEqual(out.erased, [R("d")]);
+  assert.equal("moved" in ordersStatus(EVENT, [], deps()).series[0], false);
+});
+
+test("the server's own full read and its count follow a moved ticket too", () => {
+  const src = readFileSync(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
+  assert.match(src, /count \+= sold\.slotCount \+ moveCount\(/);
+  assert.match(src, /const swarmHex = !now \? orderRefToSwarmHex\(slotData\.orderRef\) : now\.owner === slotData\.owner\.toLowerCase\(\) \? now\.root : null;/);
 });

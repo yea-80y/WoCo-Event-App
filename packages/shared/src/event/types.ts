@@ -733,6 +733,13 @@ export interface OrdersStatus {
     paidAt: Record<string, string>;
     /** By slot: refunded, charged back or partly refunded. Absent = none. */
     refund: Record<string, NonNullable<OrderEntry["refund"]>>;
+    /**
+     * By slot: a ticket that moved to another order. The ledger keeps the FIRST buyer's
+     * orderRef for good, so this names the order it belongs to now (null = none on record)
+     * and the address it was issued to. The browser uses it only while the ledger itself
+     * says that address owns the slot. Absent = none moved.
+     */
+    moved?: Record<string, { owner: string; root: string | null }>;
   }>;
   /**
    * Erased, or erasure started: never fetched, never opened. Every root the request

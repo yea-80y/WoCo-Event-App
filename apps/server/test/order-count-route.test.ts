@@ -29,7 +29,7 @@ before(async () => {
 
 test("the count and the order list read the same ledger, through one helper", () => {
   assert.ok(COUNT.length > 0 && FULL.length > 0, "both routes must exist");
-  assert.match(COUNT, /count \+= \(await soldSlots\(eventId, series\)\)\?\.slotCount \?\? 0;/);
+  assert.match(COUNT, /const sold = await soldSlots\(eventId, series\);[^;]*if \(sold\) count \+= sold\.slotCount/);
   assert.match(FULL, /const sold = await soldSlots\(eventId, series\);\s*if \(!sold\) continue;/);
 });
 

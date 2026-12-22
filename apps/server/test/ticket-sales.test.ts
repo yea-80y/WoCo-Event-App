@@ -129,8 +129,42 @@ describe("a ticket that moves to another sale", () => {
     assert.equal(readFileSync(storeFile, "utf-8"), once);
     stub({ sessionId: "cs_3", paymentIntentId: "pi_3" });
     assert.equal(move({ toSession: "cs_3" }), false);
+    assert.equal(ts.moveCount(EV, CONTRACT), 1);
     assert.equal(move({ fromSession: "cs_2", toSession: "cs_3", toOwner: A }), true, "its new holder can resell it");
+    assert.equal(ts.moveCount(EV, CONTRACT), 2);
     assert.deepEqual([ts.liveSlots(ts.getSale("cs_1")!), ts.liveSlots(ts.getSale("cs_2")!), ts.liveSlots(ts.getSale("cs_3")!)], [[5], [], [4]]);
+  });
+
+  test("the organiser's orders follow it: the new order and address, and only for slots that moved", () => {
+    stub();
+    stub({ sessionId: "cs_2", paymentIntentId: "pi_2" });
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [4, 5], "aa".repeat(32), undefined, [A, B]);
+    assert.equal(ts.movedSlots(EV, CONTRACT).size, 0);
+    ts.recordSaleSlots("cs_2", EV, CONTRACT, [6], "bb".repeat(32), undefined, [A]);
+    move();
+    assert.deepEqual([...ts.movedSlots(EV, CONTRACT)], [[4, { owner: C, root: "bb".repeat(32) }]]);
+    assert.equal(ts.movedSlots(OTHER_EV, CONTRACT).size, 0);
+  });
+
+  test("the order named is the sale that has it now, whichever was recorded first; every move of this event counts", () => {
+    stub({ sessionId: "cs_2", paymentIntentId: "pi_2" });
+    stub();
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [4, 5], "aa".repeat(32), undefined, [A, B]);
+    ts.recordSaleSlots("cs_2", EV, CONTRACT, [6], "bb".repeat(32), undefined, [A]);
+    move();
+    assert.equal(ts.movedSlots(EV, CONTRACT).get(4)?.root, "bb".repeat(32));
+    move({ slot: 5 });
+    assert.equal(ts.moveCount(EV, CONTRACT), 2, "two tickets of one sale");
+    assert.equal(ts.moveCount(OTHER_EV, CONTRACT), 0);
+    assert.equal(ts.moveCount(EV, "1:0xother"), 0);
+  });
+
+  test("a ticket that comes back to the sale it left is that sale's again", () => {
+    twoSales();
+    move();
+    assert.equal(move({ fromSession: "cs_2", toSession: "cs_1", toOwner: A }), true);
+    assert.deepEqual([ts.liveSlots(ts.getSale("cs_1")!), ts.liveSlots(ts.getSale("cs_2")!)], [[4, 5], []]);
+    assert.equal(ts.issuedOwner("se-1", 4), A);
   });
 
   test("a replacement within one sale changes only the address", () => {
