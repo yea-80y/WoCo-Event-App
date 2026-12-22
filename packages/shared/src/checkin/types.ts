@@ -62,6 +62,9 @@ export const SCANNER_OUTDATED_REASON = "outdated-client";
 /** `reason` on a claim for a ticket type the event does not have (as of its last pack). */
 export const SCANNER_WRONG_EVENT_REASON = "wrong-event";
 
+/** `reason` on a claim for a ticket that has a new code since this scanner's list was made (a resale or a replacement). */
+export const SCANNER_TICKET_MOVED_REASON = "ticket-moved";
+
 /** One check-in — the nullifier unit. Identity is (seriesId, edition). */
 export interface CheckinRecord {
   seriesId: string;
@@ -247,6 +250,12 @@ export interface CheckinClaimRequest {
   claimId: string;
   /** Device clock at the scan, ISO. Recorded, never trusted for ordering. */
   at: string;
+  /**
+   * The address the ticket was checked against: who signed the QR, or the list's owner for
+   * a manual check-in. Lets the server refuse an old code admitted by an old list. Absent
+   * when the list could not read it.
+   */
+  owner?: string;
 }
 
 export interface CheckinClaimResponse {

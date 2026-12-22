@@ -98,6 +98,8 @@ export interface TicketSale {
    * buyer's tickets: a refund or chargeback here must never void them. Read `liveSlots`.
    */
   released?: Record<string, { toSession: string; at: string }>;
+  /** Slots this sale holds under a key issued after the mint: a resale's, or a replacement's. */
+  reissued?: number[];
   /**
    * The order blob these slots carry on chain (#642). One completed sale per ref
    * (#661, lib/stripe/order-ref.ts): prepare-order and checkout refuse a ref this
@@ -485,7 +487,17 @@ export function moveSaleSlot(
     const i = to.slots.indexOf(m.slot);
     if (to.issuedTo && i < to.issuedTo.length) to.issuedTo[i] = m.toOwner.toLowerCase();
   }
+  if (!to.reissued?.includes(m.slot)) (to.reissued ??= []).push(m.slot);
   return persist();
+}
+
+/** The address of a ticket whose code has changed since it was minted; undefined for every other ticket. */
+export function reissuedOwner(seriesId: string, slot: number): string | undefined {
+  ensureLoaded();
+  for (const sale of Object.values(store)) {
+    if (sale.reissued?.includes(slot) && sale.seriesId === seriesId && liveSlots(sale).includes(slot)) return sale.issuedTo?.[sale.slots.indexOf(slot)];
+  }
+  return undefined;
 }
 
 /** The address a ticket was last issued to, by the sale it belongs to now; undefined when not on record. */

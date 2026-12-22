@@ -62,3 +62,20 @@ test("manual check-in of general admission is unchanged", async (t) => {
   assert.deepEqual(await scanner.manualCheckin(seriesId(A), 1), { kind: "checked-in" });
   assert.deepEqual(scanner.seatOf(seriesId(A), 1), { kind: "unseated" });
 });
+
+test("a manual check-in names the list's owner; told the ticket moved, it admits nobody and fetches the list again", async (t) => {
+  const pass = makePass(A, "m".repeat(32));
+  const owner = "0x" + "a1".repeat(20);
+  await storeEvent(pass, { doorMode: "several", series: [{ seriesId: seriesId(A), name: "GA", totalSupply: 10, slotOwners: [owner, null] }] });
+  server.handlers.set("/pack", () => Response.json({ ok: true, data: packFor(A) }));
+  server.handlers.set("/claim", () => Response.json({ ok: false, reason: "ticket-moved" }, { status: 409 }));
+  const scanner = await openTab(t);
+  assert.equal(await scanner.openEvent(A), true);
+  const before = server.requests.filter((r) => r.url.pathname.endsWith("/pack")).length;
+  assert.equal((await scanner.manualCheckin(seriesId(A), 1)).kind, "cant-confirm");
+  assert.equal(scanner.isCheckedIn(seriesId(A), 1), undefined);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(server.requests.filter((r) => r.url.pathname.endsWith("/pack")).length, before + 1);
+  const sent = server.requests.find((r) => r.url.pathname.endsWith("/claim"))!;
+  assert.equal(JSON.parse(String(sent.body)).owner, owner);
+});

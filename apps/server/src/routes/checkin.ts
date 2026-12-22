@@ -30,6 +30,7 @@ import {
   SCANNER_DEVICE_HEADER,
   SCANNER_OUTDATED_REASON,
   SCANNER_PACK_HEADER,
+  SCANNER_TICKET_MOVED_REASON,
   SCANNER_WRONG_EVENT_REASON,
   type CheckinClaimRequest,
   type CheckinClaimResponse,
@@ -42,6 +43,7 @@ import {
   type EncryptedRoster,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
+import { reissuedOwner } from "../lib/stripe/ticket-sales.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -489,6 +491,14 @@ checkin.post("/:eventId/claim", async (c) => {
         (registrationSeatingFor(c.req.param("eventId"), body.seriesId) || isSeatedAtDoor(c.req.param("eventId"), body.seriesId))))
   ) {
     return c.json({ ok: false, error: OUTDATED, reason: SCANNER_OUTDATED_REASON }, 400);
+  }
+  // A list made before a ticket changed hands still takes its old code, and the first claim
+  // wins: admitting it would leave the new holder outside.
+  if (typeof body?.seriesId === "string" && Number.isSafeInteger(body.edition)) {
+    const now = reissuedOwner(body.seriesId, body.edition! - 1);
+    if (now && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
+      return c.json({ ok: false, error: "This ticket has a new code - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
+    }
   }
   const record: CheckinRecord = {
     seriesId: body?.seriesId as string,
