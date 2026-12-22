@@ -12,7 +12,8 @@
  * which the server can check without reading the box or asking the chain. It says
  * nothing about the QR (the signature in it is 65 random-looking bytes).
  *
- * One write-once file per sale. Sealed to the organiser's AUTHORITATIVE order key -
+ * One file per sale, written once - and again only for a ticket that moved to a new code
+ * (`holdMovedTicket`), whose old copy is dead. Sealed to the organiser's AUTHORITATIVE order key -
  * the one sales seal to (`sellableKeys`) - never a key the event feed names: the feed
  * is client-signed. A copy sealed before a key rotation still opens, because the
  * ring's back blob gives the current holder every earlier generation's key;
@@ -171,6 +172,48 @@ export async function holdTickets(
     health.failed++;
     health.lastError = `hold failed (${errorClass(err)})`;
     console.error("[ticket-hold] tickets could not be held for their organiser (the sale stands):", errorClass(err));
+    return false;
+  }
+}
+
+/**
+ * A ticket now has a new code (lib/ticket-move): keep that one for its sale, replacing the
+ * dead one. A file's boxes share one order key, so when the organiser's key has changed
+ * since the sale the old copy is dropped and none is kept: the ticket can then be replaced
+ * again, not resent. Never throws; false = no copy of this ticket.
+ */
+export async function holdMovedTicket(
+  input: Omit<HoldTicketsInput, "tickets"> & { ticket: { edition: number; qrContent: string } },
+  fetchOrderKey: (ref: string) => Promise<Uint8Array>,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const { sessionId, eventId, seriesId, orderKeyRef, ticket: t } = input;
+  try {
+    if (!SESSION_RE.test(sessionId) || !REF_RE.test(orderKeyRef)) throw new Error("malformed hold input");
+    const qrHash = ticketQrHash(t.qrContent);
+    if (getTicketHold(sessionId)?.tickets.some((x) => x.edition === t.edition && x.qrHash === qrHash)) return true;
+    const key = await fetchOrderKey(orderKeyRef);
+    const { sealBoxJson, ticketHoldSealContext } = await import("@woco/shared/crypto/sealed-box");
+    const plain: TicketHoldPlaintext = { v: 1, sessionId, seriesId, edition: t.edition, qrContent: t.qrContent };
+    const box = await sealBoxJson(key, plain, ticketHoldSealContext(eventId, seriesId, t.edition, sessionId));
+    // Read after the awaits and written with none in between: two tickets of one sale never drop each other.
+    const cur = getTicketHold(sessionId);
+    const others = (cur?.tickets ?? []).filter((x) => x.edition !== t.edition);
+    const sameKey = !cur || cur.orderKeyRef === orderKeyRef || others.length === 0;
+    const hold: TicketHold = {
+      v: 1, sessionId, eventId, seriesId,
+      orderKeyRef: sameKey ? orderKeyRef : cur.orderKeyRef,
+      sealedAt: new Date(now).toISOString(),
+      tickets: sameKey ? [...others, { edition: t.edition, qrHash, box }].sort((a, b) => a.edition - b.edition) : others,
+    };
+    if (!writeJsonAtomic(fileOf(sessionId), hold, TAG)) throw new Error("held ticket could not be persisted");
+    remember(sessionId, hold);
+    if (sameKey) health.held++;
+    return sameKey;
+  } catch (err) {
+    health.failed++;
+    health.lastError = `hold failed (${errorClass(err)})`;
+    console.error("[ticket-hold] a moved ticket could not be held for its organiser:", errorClass(err));
     return false;
   }
 }

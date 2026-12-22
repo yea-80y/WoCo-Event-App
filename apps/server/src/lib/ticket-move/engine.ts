@@ -53,6 +53,7 @@ export interface MoveRequest {
   expectedOwner: string;
   fromSession: string;
   toSession: string;
+  to?: TicketMove["to"];
 }
 
 export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" };
@@ -75,6 +76,7 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
     toOwner: key.address,
     fromSession: r.fromSession,
     toSession: r.toSession,
+    ...(r.to ? { to: r.to } : {}),
     qr: `woco://t/${r.eventId}/${r.seriesId}/${edition}/${sig}`,
   }, deps.now());
   return move ? { ok: true, move } : { ok: false, reason: "busy" };

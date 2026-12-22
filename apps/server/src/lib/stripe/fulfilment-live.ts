@@ -68,7 +68,7 @@ function liveBurner(): Burner {
  * process, not one per sale ahead of the buyer's email (`door-key.ts` does the same).
  */
 const holdKeys = new Map<string, Uint8Array>();
-async function holdKey(ref: string): Promise<Uint8Array> {
+export async function holdKey(ref: string): Promise<Uint8Array> {
   const cached = holdKeys.get(ref);
   if (cached) return cached;
   const pk = await fetchOrderKey(ref, BEE_URL);

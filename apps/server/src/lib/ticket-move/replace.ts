@@ -1,0 +1,126 @@
+/**
+ * Replace an order's tickets (#983 step 5): the organiser's answer to an email typed wrong,
+ * whether it bounced or reached a stranger's inbox. Every ticket the order still holds gets
+ * a new code, sent to the address the buyer gave the organiser; the old codes stop working.
+ * No money moves. Each ticket is its own move, so each arrives in its own email.
+ */
+
+import { MAILABLE_EMAIL_RE } from "@woco/shared";
+import type { EventContractTarget } from "../chain/event-contract.js";
+import type { EventKeys } from "../keyring/event-keys.js";
+import { liveSlots, type TicketSale } from "../stripe/ticket-sales.js";
+import { RESENDS_PER_SALE } from "../ticket-hold/resend.js";
+import type { MoveRequest, StartMove } from "./engine.js";
+import type { TicketMove } from "./store.js";
+
+export interface ReplaceDeps {
+  eventKeys(eventId: string): Promise<EventKeys>;
+  salesReadable(): boolean;
+  saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined;
+  issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined;
+  isSaleVoid(sale: TicketSale): boolean;
+  cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
+  contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
+  eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
+  /** Editions of this series already let in. Throws when that cannot be read. */
+  checkedIn(eventId: string, seriesId: string): Set<number>;
+  hashEmail(email: string): string;
+  suppressionUnreadable(): boolean;
+  isGloballySuppressed(hash: string): boolean;
+  recordResend(sessionId: string, entry: { at: string; toHash: string; by: string; accepted: boolean }): boolean;
+  start(r: MoveRequest): Promise<StartMove>;
+  run(id: string): Promise<TicketMove | null>;
+  now(): number;
+}
+
+export interface Refusal {
+  ok: false;
+  status: 400 | 403 | 404 | 409 | 429 | 503;
+  code: string;
+  error: string;
+}
+const no = (status: Refusal["status"], code: string, error: string): Refusal => ({ ok: false, status, code, error });
+
+export interface ReplaceResult {
+  sentTo: string;
+  /** Tickets whose replacement has begun. */
+  tickets: number;
+  /** Of those, how many are not finished yet; the server keeps going. */
+  pending: number;
+  /** Tickets of the order that could not be started: still on their old code. */
+  notStarted: number;
+}
+
+/** One replacement of an order at a time. */
+const inFlight = new Set<string>();
+
+export async function replaceTickets(
+  deps: ReplaceDeps,
+  eventId: string,
+  parent: string,
+  body: { seriesId?: unknown; edition?: unknown; to?: unknown; buyerName?: unknown },
+): Promise<{ ok: true; data: ReplaceResult } | Refusal> {
+  const keys = await deps.eventKeys(eventId);
+  if (keys.kind === "legacy" || keys.creator !== parent.toLowerCase()) return no(403, "NOT_ORGANISER", "Only the event's organiser can do this.");
+  const { seriesId, edition } = body;
+  if (typeof seriesId !== "string" || !Number.isSafeInteger(edition) || (edition as number) < 1) return no(400, "BAD_TICKET", "Which ticket?");
+  const to = typeof body.to === "string" ? body.to.trim() : "";
+  if (to.length > 254 || !MAILABLE_EMAIL_RE.test(to)) return no(400, "BAD_ADDRESS", "Enter the buyer's email address.");
+  const buyerName = typeof body.buyerName === "string" ? body.buyerName.trim().slice(0, 100) : "";
+
+  if (!deps.salesReadable()) return no(503, "SALES_UNREADABLE", "Can't check this order right now - try again shortly.");
+  const sale = deps.saleHolding(eventId, seriesId, (edition as number) - 1);
+  if (!sale?.onChainEventId) return no(404, "NO_SALE", "There is no order on record for this ticket.");
+  if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
+  // A receipt is signed by the ticket's own key, and dies with it.
+  if (sale.receipts && Object.keys(sale.receipts).length > 0) return no(409, "HAS_RECEIPT", "This order's tickets can't be replaced.");
+  const cancelled = deps.cancellationGate(eventId);
+  if (cancelled === "cancelled") return no(409, "EVENT_CANCELLED", "This event is cancelled.");
+  if (cancelled === "unknown") return no(503, "CANCELLATIONS_UNREADABLE", "Can't check this event right now - try again shortly.");
+  const contract = deps.contractFor(eventId, seriesId);
+  if (contract?.version !== "ledger2") return no(409, "NOT_REPLACEABLE", "Tickets for this event can't be replaced.");
+  const endMs = await deps.eventEndMs(contract, sale.onChainEventId);
+  if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "This event has ended.");
+
+  const slots = liveSlots(sale);
+  const inside = deps.checkedIn(eventId, seriesId);
+  if (slots.some((s) => inside.has(s + 1))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");
+  const owners = slots.map((s) => deps.issuedOwner(eventId, seriesId, s));
+  if (owners.some((o) => !o)) return no(409, "NOT_REPLACEABLE", "This order is too old to replace. Contact WoCo support.");
+
+  const toHash = deps.hashEmail(to);
+  if (deps.suppressionUnreadable()) return no(503, "SUPPRESSION_UNREADABLE", "Can't check that address right now - try again shortly.");
+  if (deps.isGloballySuppressed(toHash)) return no(409, "ADDRESS_SUPPRESSED", "That address has bounced or complained before. Ask the buyer for another one.");
+
+  // One allowance with resends: how many addresses one buyer's tickets may be sent to.
+  if ((sale.resends ?? []).filter((r) => r.accepted).length >= RESENDS_PER_SALE) {
+    return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
+  }
+  if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
+  inFlight.add(sale.sessionId);
+  try {
+    if (!deps.recordResend(sale.sessionId, { at: new Date(deps.now()).toISOString(), toHash, by: parent.toLowerCase(), accepted: true })) {
+      return no(503, "NOT_RECORDED", "Can't record this right now - nothing was changed. Try again shortly.");
+    }
+    const started: string[] = [];
+    let refused: "contract" | "owner-changed" | "busy" | "unread" | null = null;
+    for (const [i, slot] of slots.entries()) {
+      const s = await deps.start({
+        eventId, seriesId, onChainEventId: sale.onChainEventId, contract, slot, expectedOwner: owners[i]!,
+        fromSession: sale.sessionId, toSession: sale.sessionId, to: { email: to, ...(buyerName ? { buyerName } : {}) },
+      }).catch(() => ({ ok: false as const, reason: "unread" as const }));
+      if (s.ok) started.push(s.move.id);
+      else refused ??= s.reason;
+    }
+    if (started.length === 0) {
+      return refused === "owner-changed"
+        ? no(409, "OWNER_CHANGED", "This ticket has changed hands since this list was made. Reload and look again.")
+        : no(503, "NOT_STARTED", "Can't replace these tickets right now - nothing was changed. Try again shortly.");
+    }
+    let pending = 0;
+    for (const id of started) if ((await deps.run(id))?.state !== "delivered") pending++;
+    return { ok: true, data: { sentTo: to, tickets: started.length, pending, notStarted: slots.length - started.length } };
+  } finally {
+    inFlight.delete(sale.sessionId);
+  }
+}

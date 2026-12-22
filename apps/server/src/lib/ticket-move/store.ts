@@ -6,8 +6,8 @@
  *
  * A move kills the old QR and brings a new one to life. The new key signs its ticket
  * BEFORE anything is sent and is then discarded, so from the moment the chain accepts
- * the move this file holds the only copy of the new ticket. `qr` is dropped once the
- * ticket is delivered.
+ * the move this file holds the only copy of the new ticket. `qr`, and the address it is
+ * to be sent to, are dropped once the ticket is delivered or the move is called off.
  *
  * MUST SURVIVE RESTARTS. Losing an open row can leave a ticket nobody can show: the old
  * QR dead, the new one gone. A file that will not parse is never overwritten; it blocks
@@ -43,6 +43,8 @@ export interface TicketMove {
   toSession: string;
   /** The new ticket as it will be sent. Absent once delivered or aborted. */
   qr?: string;
+  /** Who the new ticket goes to. Dropped with `qr`. */
+  to?: { email: string; buyerName?: string };
   /** Every transaction signed for this move, each written before it was broadcast. */
   txs: Array<{ hash: string; nonce: number; at: string }>;
   state: MoveState;
@@ -102,7 +104,7 @@ function save(m: TicketMove): boolean {
 export type NewMove = Pick<
   TicketMove,
   "eventId" | "seriesId" | "onChainEventId" | "contract" | "slot" | "fromOwner" | "toOwner" | "fromSession" | "toSession"
-> & { qr: string };
+> & { qr: string; to?: TicketMove["to"] };
 
 /**
  * Record a move before anything is sent. Null when it must not start: the slot already
@@ -130,6 +132,7 @@ export function createMove(input: NewMove, now = Date.now()): TicketMove | null 
     fromSession: input.fromSession,
     toSession: input.toSession,
     qr: input.qr,
+    ...(input.to ? { to: input.to } : {}),
     txs: [],
     state: "moving",
     createdAt: at,
@@ -147,6 +150,7 @@ export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" 
   if (!m) throw new Error(`no ticket move ${id}`);
   const next: TicketMove = { ...m, ...change, updatedAt: new Date(now).toISOString() };
   if (next.qr === undefined) delete next.qr;
+  if (!isOpen(next)) delete next.to;
   if (next.lastError === undefined) delete next.lastError;
   if (!save(next)) throw new Error("ticket move could not be persisted");
   rows.set(id, next);

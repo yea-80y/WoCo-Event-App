@@ -146,7 +146,7 @@ attendeeGate.post("/token-info", async (c) => {
       eventDate: ev?.startDate,
       eventLocation: ev?.location,
       seriesName: ev?.series.find((s) => s.seriesId === seriesId)?.name,
-      consumed: isTicketConsumed(seriesId, edition),
+      consumed: isTicketConsumed(eventId, seriesId, edition),
     },
   });
 });

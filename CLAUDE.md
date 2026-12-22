@@ -755,6 +755,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   ticket-holds/ (#983 — per sale, each emailed ticket's QR sealed to the organiser's order key: the ONLY copy
     a bounced ticket can be resent from (the signing key is discarded at mint). Losing it leaves those
     tickets reissue-only. Unreadable = never overwritten, `/api/health` `email.ticketHolds` alarm)
+  ticket-moves/ (one file per ticket given a new code (a replacement, later a resale), fsynced. While a move is
+    open its file holds the ONLY copy of the new ticket, and the address it goes to; both leave the file once it
+    is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket
+    can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old backup is
+    safe: each step reads the chain first)
   checkin-door-entries/ (live door attendee list — per event, later buyers' email + card name sealed to the
     door pass's key, plus erasure removals. Losing it only empties the door's later-buyer list until the
     pass is regenerated (scanning unaffected); losing it after an erasure can leave a scanner showing that

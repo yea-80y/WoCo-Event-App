@@ -383,7 +383,7 @@ export interface FulfilmentOutcome {
 // ---------------------------------------------------------------------------
 
 /** `sendEmail` marks the error it throws after ledgering. Anything else never got that far. */
-function alreadyLedgered(err: unknown): boolean {
+export function alreadyLedgered(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { ledgered?: unknown }).ledgered === true;
 }
 

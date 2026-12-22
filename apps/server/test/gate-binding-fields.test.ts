@@ -105,3 +105,10 @@ test("optional fields stay absent rather than becoming undefined", () => {
   assert.equal("emailHash" in row, false);
   assert.equal("paid" in row, false);
 });
+
+test("two events that use the same ticket type id do not block each other's links", () => {
+  const b = { seriesId: "s-same", edition: 1, parentAddress: PARENT, route: "claim" as const };
+  assert.equal(bindTicket({ ...b, eventId: "e-one" }), true);
+  assert.equal(bindTicket({ ...b, eventId: "e-two" }), true);
+  assert.equal(bindTicket({ ...b, eventId: "e-one" }), false, "still once per ticket");
+});

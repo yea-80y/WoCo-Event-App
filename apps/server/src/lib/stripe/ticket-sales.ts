@@ -492,7 +492,7 @@ export function moveSaleSlot(
 }
 
 /** The sale a ticket belongs to now. By event as well: a series id is the organiser's own text, not unique across events. */
-function saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined {
+export function saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined {
   ensureLoaded();
   return Object.values(store).find((s) => s.eventId === eventId && s.seriesId === seriesId && liveSlots(s).includes(slot));
 }

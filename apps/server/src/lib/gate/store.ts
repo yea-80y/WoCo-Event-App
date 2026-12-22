@@ -45,8 +45,9 @@ interface BindingsFile {
   bindings: GateBinding[];
 }
 
-function ticketKey(seriesId: string, edition: number): string {
-  return `${seriesId} ${edition}`;
+/** With the event: a series id is the organiser's own text, and two events may use the same one. */
+function ticketKey(eventId: string, seriesId: string, edition: number): string {
+  return JSON.stringify([eventId, seriesId, edition]);
 }
 
 let cache: BindingsFile | null = null;
@@ -63,7 +64,7 @@ function load(): void {
   byTicket = new Map();
   byParent = new Map();
   for (const b of cache.bindings) {
-    byTicket.set(ticketKey(b.seriesId, b.edition), b);
+    byTicket.set(ticketKey(b.eventId, b.seriesId, b.edition), b);
     const list = byParent.get(b.parentAddress) ?? [];
     list.push(b);
     byParent.set(b.parentAddress, list);
@@ -80,9 +81,9 @@ function persist(): void {
 }
 
 /** Has this edition already been consumed for account gating? */
-export function isTicketConsumed(seriesId: string, edition: number): boolean {
+export function isTicketConsumed(eventId: string, seriesId: string, edition: number): boolean {
   load();
-  return byTicket!.has(ticketKey(seriesId, edition));
+  return byTicket!.has(ticketKey(eventId, seriesId, edition));
 }
 
 export function getBindingsForParent(parentAddress: string): GateBinding[] {
@@ -128,7 +129,7 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
   parentAddress: string;
 }): boolean {
   load();
-  const key = ticketKey(binding.seriesId, binding.edition);
+  const key = ticketKey(binding.eventId, binding.seriesId, binding.edition);
   if (byTicket!.has(key)) return false;
   const record: GateBinding = {
     seriesId: binding.seriesId,
@@ -157,9 +158,9 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
  */
 export function releaseMovedTicket(eventId: string, seriesId: string, edition: number, newOwner: string): boolean {
   load();
-  const key = ticketKey(seriesId, edition);
+  const key = ticketKey(eventId, seriesId, edition);
   const b = byTicket!.get(key);
-  if (!b || b.eventId !== eventId || b.owner === newOwner.toLowerCase()) return false;
+  if (!b || b.owner === newOwner.toLowerCase()) return false;
   cache!.bindings = cache!.bindings.filter((x) => x !== b);
   byTicket!.delete(key);
   byParent!.set(b.parentAddress, (byParent!.get(b.parentAddress) ?? []).filter((x) => x !== b));
