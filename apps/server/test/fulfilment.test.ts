@@ -293,7 +293,7 @@ function fakeDeps(o: FakeOpts = {}) {
   /** The contract each chain-end read went to. */
   const endReadOn: unknown[] = [];
   /** Sale-record writes (#645 part C). */
-  const saleSlots: Array<{ sessionId: string; onChainEventId: string; contract: string; slots: number[]; orderRef?: string; seats?: number[] }> = [];
+  const saleSlots: Array<{ sessionId: string; onChainEventId: string; contract: string; slots: number[]; orderRef?: string; seats?: number[]; issuedTo?: string[] }> = [];
   /** Seat mints: the seats asked for, burner by burner. */
   const seatMints: number[][] = [];
   const settles: Array<{ id: string; sessionId: string; outcome: string }> = [];
@@ -484,10 +484,10 @@ function fakeDeps(o: FakeOpts = {}) {
       boom("settleSeatedHold");
       settles.push({ id, sessionId, outcome });
     },
-    recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats) => {
+    recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo) => {
       // Attempt recorded before the throw: the invariant is that every minted
       // chunk REACHES the record, whether or not the store accepted it.
-      saleSlots.push({ sessionId, onChainEventId, contract, slots, orderRef, ...(seats ? { seats } : {}) });
+      saleSlots.push({ sessionId, onChainEventId, contract, slots, orderRef, ...(seats ? { seats } : {}), issuedTo });
       boom("recordSaleSlots");
     },
     recordAutoRefund: (sessionId, amount) => {
@@ -1349,6 +1349,11 @@ describe("every collaborator throws", () => {
       "only the chunk that landed; the reverted one minted nothing",
     );
     assert.equal(f.saleSlots[0].onChainEventId, ON_CHAIN_EVENT_ID);
+    assert.deepEqual(
+      f.saleSlots[0].issuedTo?.map((a) => a.toLowerCase()),
+      f.burnerAddresses.slice(0, 2),
+      "each slot with the address it was minted to",
+    );
     assert.deepEqual(f.autoRefunds, [{ sessionId: "cs_test_1", amount: 2200 }]);
   });
 

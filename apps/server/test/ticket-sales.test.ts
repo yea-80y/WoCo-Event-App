@@ -50,6 +50,46 @@ function stub(over: Partial<Parameters<typeof ts.recordSaleStub>[0]> = {}) {
   });
 }
 
+describe("what a ticket cost and who it was issued to", () => {
+  const A = "0x" + "a1".repeat(20), B = "0x" + "b2".repeat(20), C = "0x" + "c3".repeat(20);
+
+  test("the ticket price survives a restart, beside a total that includes the booking fee", () => {
+    stub({ quantity: 2, amountTotal: 4400, unitPriceMinor: ts.saleUnitPrice("2000", 2, 4400) });
+    ts.__resetForTests();
+    assert.equal(ts.getSale("cs_1")!.unitPriceMinor, 2000);
+    assert.equal(ts.getSale("cs_1")!.amountTotal, 4400);
+  });
+
+  test("no price in the session records none, never a share of the total", () => {
+    stub({ unitPriceMinor: ts.saleUnitPrice(undefined, 3, 3000) });
+    assert.equal("unitPriceMinor" in ts.getSale("cs_1")!, false);
+  });
+
+  test("a price that cannot be true is dropped", () => {
+    for (const raw of ["0", "-5", "20.5", "2e3", "abc", " 20", "99999999999999999999", "1001"]) {
+      assert.equal(ts.saleUnitPrice(raw, 3, 3000), undefined, raw);
+    }
+    assert.equal(ts.saleUnitPrice("1000", 3, 3000), 1000, "exactly the total: the organiser absorbs the fees");
+  });
+
+  test("issued addresses are aligned with slots across chunks, and a repeat adds nothing", () => {
+    stub();
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [4, 5], undefined, undefined, [A.toUpperCase().replace("0X", "0x"), B]);
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [5, 6], undefined, undefined, [B, C]);
+    ts.__resetForTests();
+    assert.deepEqual(ts.getSale("cs_1")!.slots, [4, 5, 6]);
+    assert.deepEqual(ts.getSale("cs_1")!.issuedTo, [A, B, C]);
+  });
+
+  test("addresses that do not match the slots, or start late, are not recorded; the slots are", () => {
+    stub();
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [4, 5], undefined, undefined, [A]);
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [6], undefined, undefined, [C]);
+    assert.deepEqual(ts.getSale("cs_1")!.slots, [4, 5, 6]);
+    assert.equal(ts.getSale("cs_1")!.issuedTo, undefined);
+  });
+});
+
 describe("seats (allocated seating)", () => {
   test("seats are recorded aligned with slots and indexed as minted on that event only", () => {
     stub();
