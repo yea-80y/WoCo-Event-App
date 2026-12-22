@@ -34,7 +34,7 @@ const PARENT = "0x1111111111111111111111111111111111111111";
 const HOLDER_KEY = "a".repeat(64);
 
 /** Exactly the fields a binding may carry. Everything else is a leak. */
-const ALLOWED = ["boundAt", "edition", "emailHash", "eventId", "paid", "parentAddress", "route", "seriesId"];
+const ALLOWED = ["boundAt", "edition", "emailHash", "eventId", "owner", "paid", "parentAddress", "route", "seriesId"];
 
 test("a caller that passes a holder key cannot persist one", () => {
   // Shaped like the old redeem path: an untrusted body field carried straight

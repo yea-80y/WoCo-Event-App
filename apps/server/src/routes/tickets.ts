@@ -9,6 +9,7 @@ import { safeCssColour, splitLocation, ticketWhen } from "@woco/shared/ticket/ca
 import { ticketSeatNote, ticketSeatText, type TicketSeat } from "@woco/shared/seating/ticket-seat";
 import { mintGateToken } from "../lib/gate/token.js";
 import { hashEmail } from "../lib/event/claim-service.js";
+import { issuedOwner } from "../lib/stripe/ticket-sales.js";
 import { companyFooterHtml, companyFooterText } from "../lib/email/company-footer.js";
 import { SUPPORT_EMAIL } from "@woco/shared";
 
@@ -84,11 +85,13 @@ function gateCtaUrl(qrContent: string, to: string): string | null {
   const p = parseQrContent(qrContent);
   if (!p) return null;
   try {
+    const owner = issuedOwner(p.seriesId, p.edition - 1);
     const token = mintGateToken({
       eventId: p.eventId,
       seriesId: p.seriesId,
       edition: p.edition,
       emailHash: hashEmail(to),
+      ...(owner ? { owner } : {}),
     });
     return `${APP_BASE}/#/signup?gt=${token}`;
   } catch {

@@ -28,6 +28,12 @@ export interface GateTokenPayload {
   edition: number;
   /** HMAC email hash of the recipient — recorded on the binding. */
   emailHash: string;
+  /**
+   * The address the ticket was issued to when this link was sent. A link outlives a resale
+   * (90 days): redeem refuses one whose ticket has since moved, or the seller could claim
+   * the buyer's. Absent when the sale has none on record.
+   */
+  owner?: string;
   /** Expiry, ms epoch. */
   exp: number;
 }
@@ -74,7 +80,8 @@ export function verifyGateToken(token: string): GateTokenVerdict {
     typeof payload.seriesId !== "string" ||
     !Number.isInteger(payload.edition) ||
     typeof payload.emailHash !== "string" ||
-    typeof payload.exp !== "number"
+    typeof payload.exp !== "number" ||
+    (payload.owner !== undefined && typeof payload.owner !== "string")
   ) {
     return { ok: false, reason: "malformed" };
   }

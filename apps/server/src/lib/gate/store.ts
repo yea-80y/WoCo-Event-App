@@ -35,6 +35,8 @@ export interface GateBinding {
   /** True when the underlying series had a price — feeds sybil weighting. */
   paid?: boolean;
   route: GateRoute;
+  /** The address the ticket was issued to when it was bound (lowercase); absent when not on record. */
+  owner?: string;
   boundAt: string;
 }
 
@@ -135,6 +137,7 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
     ...(binding.emailHash !== undefined ? { emailHash: binding.emailHash } : {}),
     ...(binding.paid !== undefined ? { paid: binding.paid } : {}),
     route: binding.route,
+    ...(binding.owner !== undefined ? { owner: binding.owner.toLowerCase() } : {}),
     parentAddress: binding.parentAddress.toLowerCase(),
     boundAt: new Date().toISOString(),
   };
@@ -143,6 +146,23 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
   const list = byParent!.get(record.parentAddress) ?? [];
   list.push(record);
   byParent!.set(record.parentAddress, list);
+  persist();
+  return true;
+}
+
+/**
+ * The ticket has moved to `newOwner`: whatever account it unlocked before lets go of it,
+ * so its new holder can link it. A binding made for `newOwner` itself is kept - this runs
+ * again after a crash, by when the new holder may have linked it. Throws when not persisted.
+ */
+export function releaseMovedTicket(seriesId: string, edition: number, newOwner: string): boolean {
+  load();
+  const key = ticketKey(seriesId, edition);
+  const b = byTicket!.get(key);
+  if (!b || b.owner === newOwner.toLowerCase()) return false;
+  cache!.bindings = cache!.bindings.filter((x) => x !== b);
+  byTicket!.delete(key);
+  byParent!.set(b.parentAddress, (byParent!.get(b.parentAddress) ?? []).filter((x) => x !== b));
   persist();
   return true;
 }

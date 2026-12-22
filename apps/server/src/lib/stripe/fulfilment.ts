@@ -1636,6 +1636,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
         parentAddress: a.accountClaim.parentAddress,
         paid: true,
         route: "claim",
+        owner: burners[0].address,
       });
       if (accountClaimBound) {
         console.log(`[gate] bound ${seriesId}#${firstEdition} → ${a.accountClaim.parentAddress} (claim, on-chain)`);

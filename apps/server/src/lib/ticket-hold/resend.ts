@@ -32,7 +32,7 @@ import { MAILABLE_EMAIL_RE, ticketQrNamesEdition, type EventFeed, type SitePalet
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { EmailFailure, FailureRecipient } from "../email/failure-ledger.js";
 import type { EventKeys } from "../keyring/event-keys.js";
-import type { TicketSale } from "../stripe/ticket-sales.js";
+import { liveSlots, type TicketSale } from "../stripe/ticket-sales.js";
 import type { TicketEmailOpts } from "../../routes/tickets.js";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
 import { errorClass } from "../http/error-class.js";
@@ -150,7 +150,11 @@ async function gate(deps: ResendDeps, eventId: string, sessionId: string): Promi
   if (!hold || hold.eventId !== eventId) {
     return refuse(404, "NO_HELD_COPY", "There is no held copy of these tickets to resend.");
   }
-  return { ok: true, sale, row, hold };
+  // A ticket that moved to another sale: this copy's QR is dead, and the ticket is someone else's.
+  const live = new Set(liveSlots(sale).map((s) => s + 1));
+  const tickets = sale.released ? hold.tickets.filter((t) => live.has(t.edition)) : hold.tickets;
+  if (tickets.length === 0) return refuse(409, "TICKETS_MOVED", "These tickets have moved to another order.");
+  return { ok: true, sale, row, hold: { ...hold, tickets } };
 }
 
 export interface UndeliveredRow {
@@ -201,7 +205,7 @@ export async function listUndelivered(deps: ResendDeps, eventId: string, parent:
     seen.add(sessionId);
     const g = await gate(deps, eventId, sessionId);
     const sale = deps.getSale(sessionId);
-    const editions = g.ok ? g.hold.tickets.map((t) => t.edition) : (sale?.slots ?? []).map((s) => s + 1);
+    const editions = g.ok ? g.hold.tickets.map((t) => t.edition) : (sale ? liveSlots(sale) : []).map((s) => s + 1);
     // The seat is shown so the organiser can check the buyer against it; never a reason to fail the list.
     let seats: UndeliveredRow["seats"];
     const seriesId = g.ok ? g.hold.seriesId : sale?.seriesId;

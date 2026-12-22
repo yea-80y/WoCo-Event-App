@@ -710,8 +710,9 @@ describe("happy path", () => {
     // self-declared ed25519 key that used to ride alongside it is gone.
     assert.deepEqual(
       Object.keys(f.bindings[0]).sort(),
-      ["edition", "eventId", "paid", "parentAddress", "route", "seriesId"],
+      ["edition", "eventId", "owner", "paid", "parentAddress", "route", "seriesId"],
     );
+    assert.equal(f.bindings[0].owner?.toLowerCase(), f.burnerAddresses[0], "the first ticket's own key");
 
     const mail = f.emails[0];
     assert.equal(mail.to, "buyer@example.com");

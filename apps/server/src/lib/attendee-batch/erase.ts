@@ -35,7 +35,7 @@ import { burnOrder, type BurnDeps } from "./burn.js";
 import { getHeldOrder, releaseHeldOrder } from "./held-orders.js";
 import { getOrderRecord, recordErasedBeforeStore, type Erasure, type OrderRecord } from "./ledger.js";
 import { isStoreInFlight } from "./writer.js";
-import { getSale, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
+import { getSale, liveSlots, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
 import { removeDoorEntries } from "../checkin/door-entries.js";
 import { deleteTicketHold } from "../ticket-hold/store.js";
 
@@ -108,12 +108,12 @@ function forgetAtTheDoor(root: string): void {
       }
     }
     const sale = sessionId ? getSale(sessionId) : undefined;
-    if (!sale?.eventId || !sale.seriesId || sale.slots.length === 0) {
+    if (!sale?.eventId || !sale.seriesId || liveSlots(sale).length === 0) {
       if (!sale) console.warn(`[erase] no sale record for ${root.slice(0, 10)}… - its door copy goes with the roster sweep`);
       return;
     }
     const seriesId = sale.seriesId;
-    removeDoorEntries(sale.eventId, sale.slots.map((slot) => ({ seriesId, edition: slot + 1 })));
+    removeDoorEntries(sale.eventId, liveSlots(sale).map((slot) => ({ seriesId, edition: slot + 1 })));
   } catch (err) {
     console.error("[erase] door entries could not be told:", err);
   }

@@ -90,6 +90,77 @@ describe("what a ticket cost and who it was issued to", () => {
   });
 });
 
+describe("a ticket that moves to another sale", () => {
+  const A = "0x" + "a1".repeat(20), B = "0x" + "b2".repeat(20), C = "0x" + "c3".repeat(20);
+  const move = (over: Partial<Parameters<typeof ts.moveSaleSlot>[0]> = {}) =>
+    ts.moveSaleSlot({ onChainEventId: EV, contract: CONTRACT, slot: 4, fromSession: "cs_1", toSession: "cs_2", toOwner: C, ...over });
+  function twoSales() {
+    stub({ paidAt: "2026-12-01T00:00:00.000Z" });
+    stub({ sessionId: "cs_2", paymentIntentId: "pi_2", quantity: 1, amountTotal: 1000, paidAt: "2026-12-20T00:00:00.000Z" });
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [4, 5], undefined, undefined, [A, B]);
+  }
+
+  test("the seller's refund or chargeback no longer voids it; the buyer's does", () => {
+    twoSales();
+    assert.equal(move(), true);
+    ts.__resetForTests();
+    ts.applyDisputeState("cs_1", { chargeback: true, inquiry: false, needsResponse: false, any: true });
+    assert.deepEqual(ts.voidedSlots(EV, CONTRACT), [5], "only the ticket the seller still holds");
+    assert.equal(ts.slotRefundStates(EV, CONTRACT).get(4), undefined);
+    ts.applyRefundState("cs_2", 1000, 1000);
+    assert.deepEqual(ts.voidedSlots(EV, CONTRACT), [4, 5]);
+  });
+
+  test("it is in exactly one sale, with the new address and the new buyer's payment time", () => {
+    twoSales();
+    move();
+    assert.deepEqual(ts.liveSlots(ts.getSale("cs_1")!), [5]);
+    assert.deepEqual(ts.liveSlots(ts.getSale("cs_2")!), [4]);
+    assert.equal(ts.issuedOwner("se-1", 4), C);
+    assert.equal(ts.issuedOwner("se-1", 5), B);
+    assert.equal(ts.slotPaidTimes(EV, CONTRACT).get(4), "2026-12-20T00:00:00.000Z");
+  });
+
+  test("repeating it changes nothing, and it cannot then go to a third sale from the first", () => {
+    twoSales();
+    move();
+    const once = readFileSync(storeFile, "utf-8");
+    assert.equal(move(), true);
+    assert.equal(readFileSync(storeFile, "utf-8"), once);
+    stub({ sessionId: "cs_3", paymentIntentId: "pi_3" });
+    assert.equal(move({ toSession: "cs_3" }), false);
+    assert.equal(move({ fromSession: "cs_2", toSession: "cs_3", toOwner: A }), true, "its new holder can resell it");
+    assert.deepEqual([ts.liveSlots(ts.getSale("cs_1")!), ts.liveSlots(ts.getSale("cs_2")!), ts.liveSlots(ts.getSale("cs_3")!)], [[5], [], [4]]);
+  });
+
+  test("a replacement within one sale changes only the address", () => {
+    twoSales();
+    assert.equal(move({ toSession: "cs_1" }), true);
+    assert.deepEqual(ts.liveSlots(ts.getSale("cs_1")!), [4, 5]);
+    assert.deepEqual(ts.getSale("cs_1")!.issuedTo, [C, B]);
+    assert.equal(ts.getSale("cs_1")!.released, undefined);
+  });
+
+  test("refused: no such sale, a ticket the seller does not have, another event or contract", () => {
+    twoSales();
+    ts.recordSaleSlots("cs_2", OTHER_EV, CONTRACT, [0]);
+    for (const over of [{ toSession: "cs_none" }, { fromSession: "cs_none" }, { slot: 9 }, { onChainEventId: OTHER_EV }, { contract: "1:0x" }, {}]) {
+      assert.equal(move(over), false, JSON.stringify(over));
+    }
+    assert.deepEqual(ts.liveSlots(ts.getSale("cs_1")!), [4, 5]);
+  });
+
+  test("a seller with nothing left voids no ticket and raises no void", () => {
+    stub({ quantity: 1 });
+    stub({ sessionId: "cs_2", paymentIntentId: "pi_2" });
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, [4]);
+    move();
+    ts.applyRefundState("cs_1", 3000, 3000);
+    assert.equal(ts.ticketSalesHealth().voidedSales, 0);
+    assert.equal(ts.listFlaggedSales().length, 0);
+  });
+});
+
 describe("seats (allocated seating)", () => {
   test("seats are recorded aligned with slots and indexed as minted on that event only", () => {
     stub();

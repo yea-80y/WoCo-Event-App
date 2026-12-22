@@ -221,6 +221,16 @@ test("an order erased before it was stored leaves the door too", async () => {
   assert.deepEqual(doorLines().filter((l) => l.edition === 21).map((l) => l.kind), ["remove"]);
 });
 
+test("erasing a seller's order leaves the ticket they sold on the door list", async () => {
+  const ref = await stored();
+  await soldAtTheDoor(ref, [30, 31]);
+  const seller = `cs_door_${ref.slice(0, 8)}`;
+  sales.recordSaleStub({ sessionId: "cs_door_buyer", paymentIntentId: "pi_door_buyer", connectedAccountId: "acct_1", eventId: "e-erase", seriesId: "s1", quantity: 1, amountTotal: 500, currency: "gbp" });
+  assert.equal(sales.moveSaleSlot({ onChainEventId: "0x" + "0e".repeat(32), contract: "c", slot: 30, fromSession: seller, toSession: "cs_door_buyer", toOwner: "0x" + "77".repeat(20) }), true);
+  await eraseOrder(ref, { by: "request" }, honestBurns as never);
+  assert.deepEqual(doorLines().filter((l) => l.edition === 31 || l.edition === 32).map((l) => [l.kind, l.edition]), [["add", 31], ["remove", 32]]);
+});
+
 test("an unknown order touches nothing at the door", async () => {
   const before = JSON.stringify(doorLines());
   assert.deepEqual(await eraseOrder("cd".repeat(32), { by: "request" }), { kind: "not-found" });

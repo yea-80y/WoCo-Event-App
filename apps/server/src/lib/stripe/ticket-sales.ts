@@ -93,6 +93,12 @@ export interface TicketSale {
    */
   issuedTo?: string[];
   /**
+   * Slots of this sale whose ticket has since moved to another sale: slot -> that sale.
+   * They stay in `slots` (this sale did mint or receive them) but are no longer this
+   * buyer's tickets: a refund or chargeback here must never void them. Read `liveSlots`.
+   */
+  released?: Record<string, { toSession: string; at: string }>;
+  /**
    * The order blob these slots carry on chain (#642). One completed sale per ref
    * (#661, lib/stripe/order-ref.ts): prepare-order and checkout refuse a ref this
    * field already names on ANOTHER sale, and fulfilment swaps one for the buyer's
@@ -430,6 +436,60 @@ export function getSaleByPaymentIntent(paymentIntentId: string): TicketSale | un
   return sessionId ? store[sessionId] : undefined;
 }
 
+/** The slots whose tickets are this sale's NOW: everything but what has moved to another sale. */
+export function liveSlots(sale: Pick<TicketSale, "slots" | "released">): number[] {
+  return sale.released ? sale.slots.filter((s) => !sale.released![String(s)]) : sale.slots;
+}
+
+/**
+ * A ticket moved to a new key (lib/ticket-move). Between two sales, the slot leaves one and
+ * joins the other in a single write, so no reader ever finds it in both or in neither;
+ * within one sale (a replacement) only the address changes. Safe to repeat. False when
+ * either sale does not have it to give or take, or nothing reached disk.
+ */
+export function moveSaleSlot(
+  m: { onChainEventId: string; contract: string; slot: number; fromSession: string; toSession: string; toOwner: string },
+  now: Date = new Date(),
+): boolean {
+  ensureLoaded();
+  const from = store[m.fromSession];
+  const to = store[m.toSession];
+  const id = m.onChainEventId.toLowerCase();
+  const contract = m.contract.toLowerCase();
+  const refuse = (why: string): false => {
+    console.error(`[ticket-sales] slot ${m.slot} not moved ${m.fromSession} -> ${m.toSession}: ${why}`);
+    return false;
+  };
+  if (!from || !to) return refuse("a sale is not on record");
+  if (from.onChainEventId !== id || from.contract !== contract || !from.slots.includes(m.slot)) return refuse("the seller's sale does not have it");
+  if (to.onChainEventId && (to.onChainEventId !== id || to.contract !== contract)) return refuse("the buyer's sale is on another event");
+  if (from !== to) {
+    const gone = from.released?.[String(m.slot)];
+    if (gone && gone.toSession !== m.toSession) return refuse("it already moved to another sale");
+    from.released = { ...from.released, [String(m.slot)]: gone ?? { toSession: m.toSession, at: now.toISOString() } };
+    to.onChainEventId = id;
+    to.contract = contract;
+    if (!to.slots.includes(m.slot)) {
+      // Aligned with `slots`, as for a mint: only while every slot so far has one.
+      if ((to.issuedTo?.length ?? 0) === to.slots.length) (to.issuedTo ??= []).push(m.toOwner.toLowerCase());
+      to.slots.push(m.slot);
+    }
+  } else {
+    const i = to.slots.indexOf(m.slot);
+    if (to.issuedTo && i < to.issuedTo.length) to.issuedTo[i] = m.toOwner.toLowerCase();
+  }
+  return persist();
+}
+
+/** The address a ticket was last issued to, by the sale it belongs to now; undefined when not on record. */
+export function issuedOwner(seriesId: string, slot: number): string | undefined {
+  ensureLoaded();
+  for (const sale of Object.values(store)) {
+    if (sale.seriesId === seriesId && liveSlots(sale).includes(slot)) return sale.issuedTo?.[sale.slots.indexOf(slot)];
+  }
+  return undefined;
+}
+
 export function isSaleVoid(sale: TicketSale): boolean {
   return !!(sale.voids?.refund || sale.voids?.dispute);
 }
@@ -593,7 +653,7 @@ export function voidedSlots(onChainEventId: string, contract: string): number[] 
   const out = new Set<number>();
   for (const sale of Object.values(store)) {
     if (sale.onChainEventId !== id || sale.contract !== key || !isSaleVoid(sale)) continue;
-    for (const slot of sale.slots) out.add(slot);
+    for (const slot of liveSlots(sale)) out.add(slot);
   }
   return [...out].sort((a, b) => a - b);
 }
@@ -620,7 +680,7 @@ export function slotRefundStates(onChainEventId: string, contract: string): Map<
         : sale.partialRefund
           ? "partial"
           : null;
-    if (state) for (const slot of sale.slots) out.set(slot, state);
+    if (state) for (const slot of liveSlots(sale)) out.set(slot, state);
   }
   return out;
 }
@@ -638,7 +698,7 @@ export function slotPaidTimes(onChainEventId: string, contract: string): Map<num
   const out = new Map<number, string>();
   for (const sale of Object.values(store)) {
     if (sale.onChainEventId !== id || sale.contract !== key) continue;
-    for (const slot of sale.slots) out.set(slot, sale.paidAt ?? sale.recordedAt);
+    for (const slot of liveSlots(sale)) out.set(slot, sale.paidAt ?? sale.recordedAt);
   }
   return out;
 }
@@ -647,7 +707,7 @@ export function slotPaidTimes(onChainEventId: string, contract: string): Map<num
 export function listFlaggedSales(): TicketSale[] {
   ensureLoaded();
   return Object.values(store)
-    .filter((s) => (isSaleVoid(s) && s.slots.length > 0) || s.partialRefund || (s.dispute && s.dispute.state !== "closed"))
+    .filter((s) => (isSaleVoid(s) && liveSlots(s).length > 0) || s.partialRefund || (s.dispute && s.dispute.state !== "closed"))
     .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
 }
 
@@ -682,7 +742,7 @@ export function ticketSalesHealth(): TicketSalesHealth {
   let inquiries = 0;
   for (const sale of Object.values(store)) {
     // A slotless sale (a shop order, a sale that minted nothing) voids no ticket.
-    if (isSaleVoid(sale) && sale.slots.length > 0) voidedSales++;
+    if (isSaleVoid(sale) && liveSlots(sale).length > 0) voidedSales++;
     if (partialAlarmed(sale)) partialRefunds++;
     if (sale.dispute?.needsResponse) disputesNeedingResponse++;
     if (sale.dispute?.state === "chargeback") chargebacks++;

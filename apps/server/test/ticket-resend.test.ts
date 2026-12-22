@@ -561,3 +561,18 @@ test("the undelivered list shows each ticket's seat; an unreadable seat is null,
   const ga = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
   assert.ok(ga.ok && !("seats" in ga.data[0]!));
 });
+
+test("a ticket that moved to another sale is never resent to its old buyer, nor its copy shown", async () => {
+  const w = world();
+  w.sale!.released = { "0": { toSession: "cs_other", at: "2026-10-24T00:00:00Z" } };
+  const f = fakes(w);
+  const copy = await heldCopy(f.deps, EVENT, SALE, ORGANISER);
+  assert.ok(copy.ok);
+  assert.deepEqual(copy.data.tickets.map((x) => x.edition), [2]);
+  const both = await resendTickets(f.deps, EVENT, SALE, ORGANISER, { to: "right@example.com", tickets: [1, 2].map((edition) => ({ edition, qrContent: qr(edition) })) });
+  assert.equal(both.ok, false);
+  assert.equal(f.sent.length, 0);
+  w.sale!.released["1"] = { toSession: "cs_other", at: "2026-10-24T00:00:00Z" };
+  const none = await heldCopy(f.deps, EVENT, SALE, ORGANISER);
+  assert.equal(!none.ok && none.code, "TICKETS_MOVED");
+});
