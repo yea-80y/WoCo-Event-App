@@ -1,0 +1,157 @@
+/**
+ * Moves a sold ticket to a new key and sees it through (store.ts holds the row).
+ *
+ *   moving --chain says the new key owns it--> moved --settled + sent--> delivered
+ *      \--the contract refuses for good, and nothing signed can still execute--> aborted
+ *
+ * Every step reads the truth first and is safe to repeat, so the worker runs the same
+ * step after a crash as the caller ran before it. Two rules carry the safety:
+ *  - the slot's OWNER decides whether a move happened, never a send's result;
+ *  - `aborted` needs proof: the contract's own permanent refusal, the old owner still in
+ *    place, and every transaction signed for the move unable to execute. Anything less
+ *    stays open and alarms. A buyer refunded for a ticket that then moves has it for free.
+ */
+
+import { buildTicketCanonicalMessage } from "@woco/shared";
+import type { EventContractTarget } from "../chain/event-contract.js";
+import type { ReissueSend } from "../chain/event-contract-ledger.js";
+import { createMove, getMove, isOpen, openMoves, updateMove, type TicketMove } from "./store.js";
+
+/**
+ * Refusals that no waiting changes for THIS slot or event. Not here on purpose:
+ * MintCapExceeded (the window resets), NotAuthorised (the owner can add the sponsor
+ * back), TransferToSelf (an earlier send landed: the owner read says so).
+ */
+const PERMANENT = new Set([
+  "NotBearer", "SlotHeld", "NotSlotClaimer", "SlotUnclaimed", "BearerMintsOff", "AlreadyCancelled", "SalesClosed", "EventNotFound",
+]);
+
+/** A signed transaction is given this long before another is sent beside it. */
+export const RESEND_AFTER_MS = 60_000;
+
+export interface MoveDeps {
+  /** The slot's owner now, lowercase. Throws when it could not be read. */
+  slotOwner(c: EventContractTarget, onChainEventId: string, slot: number): Promise<string>;
+  send(m: TicketMove, onSigned: (tx: { hash: string; nonce: number }) => void): Promise<ReissueSend>;
+  txFate(m: TicketMove, tx: { hash: string; nonce: number }): Promise<"landed" | "gone" | "open">;
+  generateKey(): { address: string; signMessage(message: string): Promise<string> };
+  /** Everything of ours that still names the old holder. Must be safe to repeat. Throws to be retried. */
+  settle(m: TicketMove): Promise<void>;
+  /** Send the new ticket (`m.qr`). True once accepted, or recorded as undelivered for the organiser. */
+  deliver(m: TicketMove): Promise<boolean>;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+export interface MoveRequest {
+  eventId: string;
+  seriesId: string;
+  onChainEventId: string;
+  contract: EventContractTarget;
+  slot: number;
+  /** The owner the ticket was issued to; a slot anyone else holds is not ours to move. */
+  expectedOwner: string;
+  fromSession: string;
+  toSession: string;
+}
+
+export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" };
+
+/** Sign the new ticket and record the move. Nothing is sent: `runMove` or the worker does that. */
+export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMove> {
+  if (r.contract.version !== "ledger2") return { ok: false, reason: "contract" };
+  const owner = await deps.slotOwner(r.contract, r.onChainEventId, r.slot);
+  if (owner !== r.expectedOwner.toLowerCase()) return { ok: false, reason: "owner-changed" };
+  const key = deps.generateKey();
+  const edition = r.slot + 1;
+  const sig = await key.signMessage(buildTicketCanonicalMessage({ onChainEventId: r.onChainEventId, seriesId: r.seriesId, edition }));
+  const move = createMove({
+    eventId: r.eventId,
+    seriesId: r.seriesId,
+    onChainEventId: r.onChainEventId,
+    contract: r.contract,
+    slot: r.slot,
+    fromOwner: owner,
+    toOwner: key.address,
+    fromSession: r.fromSession,
+    toSession: r.toSession,
+    qr: `woco://t/${r.eventId}/${r.seriesId}/${edition}/${sig}`,
+  }, deps.now());
+  return move ? { ok: true, move } : { ok: false, reason: "busy" };
+}
+
+/** Steps running now: the caller and the worker must never both send for one move. */
+const running = new Set<string>();
+
+/** One step. Returns the row as it now stands. Never throws: a failure is noted and retried. */
+export async function stepMove(id: string, deps: MoveDeps): Promise<TicketMove | null> {
+  const m = getMove(id);
+  if (!m || !isOpen(m) || running.has(id)) return m;
+  running.add(id);
+  try {
+    return m.state === "moving" ? await stepMoving(m, deps) : await stepMoved(m, deps);
+  } catch (err) {
+    return note(id, err instanceof Error ? err.message : String(err), deps);
+  } finally {
+    running.delete(id);
+  }
+}
+
+function note(id: string, message: string, deps: MoveDeps): TicketMove | null {
+  const lastError = message.slice(0, 300);
+  try {
+    if (getMove(id)?.lastError !== lastError) return updateMove(id, { lastError }, deps.now());
+  } catch {
+    // the disk is what failed: persistHealth alarms
+  }
+  return getMove(id);
+}
+
+async function stepMoving(m: TicketMove, deps: MoveDeps): Promise<TicketMove | null> {
+  const owner = await deps.slotOwner(m.contract, m.onChainEventId, m.slot);
+  if (owner === m.toOwner) return updateMove(m.id, { state: "moved", lastError: undefined }, deps.now());
+  // A lagging replica, or a move we do not know of. Neither is an answer: keep reading, alarm.
+  if (owner !== m.fromOwner) return note(m.id, `slot is owned by ${owner}, which is neither side of this move`, deps);
+
+  const last = m.txs[m.txs.length - 1];
+  if (last && deps.now() - Date.parse(last.at) < RESEND_AFTER_MS && (await deps.txFate(m, last)) !== "gone") return m;
+
+  const sent = await deps.send(m, (tx) => {
+    const cur = getMove(m.id)!;
+    updateMove(m.id, { txs: [...cur.txs, { ...tx, at: new Date(deps.now()).toISOString() }] }, deps.now());
+  });
+  if (sent.kind === "sent") return getMove(m.id);
+  if (!sent.reason || !PERMANENT.has(sent.reason)) return note(m.id, `not sent: ${sent.reason ?? sent.message}`, deps);
+
+  for (const tx of getMove(m.id)!.txs) {
+    if ((await deps.txFate(m, tx)) !== "gone") return note(m.id, `refused (${sent.reason}) but ${tx.hash} may still execute`, deps);
+  }
+  // Read again: one of them may have landed between the first read and the refusal.
+  if ((await deps.slotOwner(m.contract, m.onChainEventId, m.slot)) !== m.fromOwner) return getMove(m.id);
+  return updateMove(m.id, { state: "aborted", qr: undefined, lastError: sent.reason }, deps.now());
+}
+
+async function stepMoved(m: TicketMove, deps: MoveDeps): Promise<TicketMove | null> {
+  await deps.settle(m);
+  if (!(await deps.deliver(m))) return note(m.id, "the new ticket could not be sent yet", deps);
+  return updateMove(m.id, { state: "delivered", qr: undefined, lastError: undefined }, deps.now());
+}
+
+/** Step until the move ends or `boundMs` passes; the worker takes it from there. */
+export async function runMove(id: string, deps: MoveDeps, boundMs = 60_000, pollMs = 1_000): Promise<TicketMove | null> {
+  const deadline = deps.now() + boundMs;
+  for (;;) {
+    const m = await stepMove(id, deps);
+    if (!m || !isOpen(m) || deps.now() >= deadline) return m;
+    if (m.state === "moving") await deps.sleep(pollMs);
+    else if (m.lastError) return m;
+  }
+}
+
+/** The worker's pass: every open move, one step each, moves that just landed carried through. */
+export async function resumeMoves(deps: MoveDeps): Promise<void> {
+  for (const m of openMoves()) {
+    const after = await stepMove(m.id, deps);
+    if (m.state === "moving" && after?.state === "moved") await stepMove(m.id, deps);
+  }
+}
