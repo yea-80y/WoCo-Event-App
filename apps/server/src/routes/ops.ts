@@ -52,7 +52,7 @@ import {
   pendingRefundsHealth,
 } from "../lib/stripe/pending-refunds.js";
 import { liveRefundGateway } from "../lib/stripe/pending-refunds-live.js";
-import { acknowledgePartialRefund, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
+import { acknowledgePartialRefund, isPersisting, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
 import { reopenVoid } from "../lib/stripe/payout-ledger.js";
 import {
   listOpenUnledgeredSales,
@@ -877,6 +877,9 @@ ops.post("/attendee-batch/orders/:root/burn", async (c) => {
   // receipt record deleted on that answer was the only pointer to a box still on Swarm.
   if (!ledgerReadable()) {
     return c.json({ ok: false, error: "The attendee ledger is unreadable - see /api/health; no erasure until restored" }, 503);
+  }
+  if (!isPersisting()) {
+    return c.json({ ok: false, error: "The sale records are unreadable - see /api/health; no erasure until restored" }, 503);
   }
   try {
     const receipt = holdingByBoxRoot(root);

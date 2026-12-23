@@ -40,7 +40,7 @@ import { HOLDING_RETENTION_MONTHS } from "@woco/shared/holding/request";
 import { chainTimeMs, contractKey, type EventContractTarget } from "../chain/event-contract.js";
 import { chainEventEndMsAt } from "../event/end-date-guard.js";
 import { lookupOnChainEventId, registrationContractFor } from "../event/onchain-registry.js";
-import { saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
+import { isPersisting, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
 import { liveBatchLookup, type BatchLookup, type ChainBatch } from "./admin.js";
 import { eraseOrder, type EraseOutcome } from "./erase.js";
 import { heldOrdersHealth, paidUnstored, type HeldOrder } from "./held-orders.js";
@@ -179,6 +179,7 @@ interface Work {
 function storesRefusal(): string | null {
   if (!ledgerReadable()) return "the attendee ledger is unreadable";
   if (heldOrdersHealth().unreadable) return "held orders are unreadable";
+  if (!isPersisting()) return "the sale records are unreadable";
   return null;
 }
 

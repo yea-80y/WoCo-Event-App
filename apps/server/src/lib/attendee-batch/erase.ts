@@ -39,7 +39,7 @@ import { burnOrder, type BurnDeps } from "./burn.js";
 import { getHeldOrder, releaseHeldOrder } from "./held-orders.js";
 import { getOrderRecord, recordErasedBeforeStore, type Erasure, type OrderRecord } from "./ledger.js";
 import { isStoreInFlight } from "./writer.js";
-import { dropSaleContactBox, getSale, liveSlots, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
+import { dropSaleContactBox, getSale, isPersisting, liveSlots, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
 import { removeDoorEntries } from "../checkin/door-entries.js";
 import { deleteTicketHold } from "../ticket-hold/store.js";
 import { inFlight } from "../ticket-hold/resend.js";
@@ -55,6 +55,9 @@ export type EraseOutcome =
 
 export async function eraseOrder(rawRoot: string, erasure: Erasure, burnDeps?: BurnDeps): Promise<EraseOutcome> {
   const root = rawRoot.toLowerCase().replace(/^0x/, "");
+  // Unreadable, the sales read as none: the order would be burned and called erased with its
+  // corrected address, held tickets and door entries all left behind.
+  if (!isPersisting()) throw new Error("the sale records are unreadable - no erasure until they are restored");
   // The sale's place, held to the end: no resend or replacement starts while its order is being erased.
   const sessionId = saleSessionsByOrderRef().get(root);
   if (!sessionId) return erase(root, undefined, erasure, burnDeps);

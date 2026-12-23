@@ -40,8 +40,11 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   const toHash = deps.hashEmail(email);
   if (sale.contact?.toHash === toHash && sale.contact.box && sale.contact.onPayment) return;
 
-  let box: SealedBoxV2 | undefined;
-  try {
+  // A copy already made for this address is kept: only the missing one is tried again.
+  const had = sale.contact?.toHash === toHash ? sale.contact : undefined;
+  let box: SealedBoxV2 | undefined = had?.box;
+  let onPayment = had?.onPayment === true;
+  if (!box) try {
     const root = sale.orderRef?.toLowerCase().replace(/^0x/, "");
     const ref = await deps.orderKeyRef(sale.eventId);
     if (!root || !ref) throw new Error("no order or no order key to seal to");
@@ -50,8 +53,7 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   } catch (err) {
     console.error(`[ticket-hold] ${sessionId}: the corrected address could not be sealed for the organiser:`, errorClass(err));
   }
-  let onPayment = false;
-  try {
+  if (!onPayment) try {
     await deps.setPaymentContact(sale, email);
     onPayment = true;
   } catch (err) {

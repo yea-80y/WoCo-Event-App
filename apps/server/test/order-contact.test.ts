@@ -83,8 +83,14 @@ test("one copy failing never costs the other, and nothing said names the address
   assert.doesNotMatch(said, /example\.com/);
   await correctContact(a, "right@example.com", deps().d);
   assert.ok(sales.getSale(a)!.contact!.box, "a later send makes the missing copy");
-  const again = deps();
+  const box = sales.getSale(b)!.contact!.box;
+  const again = deps({ orderKeyRef: async () => assert.fail("already sealed: not again") });
   await correctContact(b, "right@example.com", again.d);
+  assert.equal(sales.getSale(b)!.contact!.box, box, "the copy already made is kept");
+  const c = sale();
+  await correctContact(c, "wrong@example.com", deps().d);
+  await quiet(() => correctContact(c, "right@example.com", deps({ orderKeyRef: async () => null, setPaymentContact: async () => { throw new Error("x"); } }).d));
+  assert.deepEqual(Object.keys(sales.getSale(c)!.contact!).sort(), ["at", "toHash"], "never the previous address's copies");
   assert.equal(again.stripe.length, 1, "the payment's too");
 });
 
