@@ -293,3 +293,15 @@ test("#983: held tickets go on the same clock, with or without a roster, and non
   assert.equal(holds.getTicketHold("cs_test_sweep000002"), null);
   assert.ok(holds.getTicketHold("cs_test_sweep000003"), "inside the period");
 });
+
+test("a ticket move still open then loses the address it was going to, on the same clock", async () => {
+  const moves = await import("../src/lib/ticket-move/store.js");
+  const start = (eventId: string, slot: number) => moves.createMove({
+    eventId, seriesId: "s1", onChainEventId: id(1), contract: { chainId: CHAIN, address: LEDGER, version: "ledger2" }, slot,
+    fromOwner: LEDGER, toOwner: LEDGER, fromSession: "cs_1", toSession: "cs_1", qr: "q", to: { email: "b@example.com" },
+  })!.id;
+  const gone = start(E.HOLDS, 0), kept = start(E.HOLDS_RECENT, 1);
+  await sweep();
+  assert.deepEqual([moves.getMove(gone)!.to, moves.getMove(gone)!.erased], [undefined, true]);
+  assert.equal(moves.getMove(kept)!.to?.email, "b@example.com");
+});

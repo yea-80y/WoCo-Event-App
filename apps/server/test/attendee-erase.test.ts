@@ -221,6 +221,16 @@ test("an order erased before it was stored leaves the door too", async () => {
   assert.deepEqual(doorLines().filter((l) => l.edition === 21).map((l) => l.kind), ["remove"]);
 });
 
+test("erasing a seller's order leaves the ticket they sold on the door list", async () => {
+  const ref = await stored();
+  await soldAtTheDoor(ref, [30, 31]);
+  const seller = `cs_door_${ref.slice(0, 8)}`;
+  sales.recordSaleStub({ sessionId: "cs_door_buyer", paymentIntentId: "pi_door_buyer", connectedAccountId: "acct_1", eventId: "e-erase", seriesId: "s1", quantity: 1, amountTotal: 500, currency: "gbp" });
+  assert.equal(sales.moveSaleSlot({ onChainEventId: "0x" + "0e".repeat(32), contract: "c", slot: 30, fromSession: seller, toSession: "cs_door_buyer", toOwner: "0x" + "77".repeat(20) }), true);
+  await eraseOrder(ref, { by: "request" }, honestBurns as never);
+  assert.deepEqual(doorLines().filter((l) => l.edition === 31 || l.edition === 32).map((l) => [l.kind, l.edition]), [["add", 31], ["remove", 32]]);
+});
+
 test("an unknown order touches nothing at the door", async () => {
   const before = JSON.stringify(doorLines());
   assert.deepEqual(await eraseOrder("cd".repeat(32), { by: "request" }), { kind: "not-found" });
@@ -256,4 +266,33 @@ test("#983: an order erased before it was stored takes its held tickets too", as
   const sessionId = await soldAndHeld(ref, 41);
   assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "deleted-before-store" });
   assert.equal(holds.getTicketHold(sessionId), null);
+});
+
+test("a ticket being replaced: refused while under way; a stuck one loses the address and is finished in silence", async () => {
+  const moves = await import("../src/lib/ticket-move/store.js");
+  const sales = await import("../src/lib/stripe/ticket-sales.js");
+  const contract = { chainId: 42161, address: "0x" + "c1".repeat(20), version: "ledger2" as const };
+  const start = (sessionId: string, slot: number, at: number) => moves.createMove({
+    eventId: "e-erase", seriesId: "s1", onChainEventId: "0x" + "ab".repeat(32), contract, slot, fromOwner: "0x" + "01".repeat(20), toOwner: "0x" + "02".repeat(20),
+    fromSession: sessionId, toSession: sessionId, qr: "q", to: { email: "b@example.com" },
+  }, at)!;
+  const ref = await heldPaid(6);
+  const session = "cs_erase_move";
+  sales.recordSaleStub({ sessionId: session, paymentIntentId: "pi_erase_move", connectedAccountId: "acct_1", eventId: "e-erase", seriesId: "s1", quantity: 1, amountTotal: 1000, currency: "gbp" });
+  sales.recordSaleSlots(session, "0x" + "0e".repeat(32), "c", [40], ref);
+  const m = start(session, 0, Date.now());
+  const { inFlight } = await import("../src/lib/ticket-hold/resend.js");
+  assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "in-flight" });
+  assert.equal(inFlight.size, 0, "its place is given back");
+  assert.ok(held.getHeldOrder(ref), "nothing touched");
+  assert.equal(moves.getMove(m.id)!.to?.email, "b@example.com");
+  moves.updateMove(m.id, { state: "delivered", qr: undefined });
+  inFlight.add(session);
+  assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "in-flight" }, "a send of this order is running");
+  inFlight.delete(session);
+  const stuck = start(session, 0, Date.now() - moves.STUCK_MS);
+  const elsewhere = start("cs_other", 1, Date.now() - moves.STUCK_MS);
+  assert.deepEqual(await eraseOrder(ref, { by: "request" }), { kind: "deleted-before-store" });
+  assert.deepEqual([moves.getMove(stuck.id)!.to, moves.getMove(stuck.id)!.erased], [undefined, true]);
+  assert.equal(moves.getMove(elsewhere.id)!.to?.email, "b@example.com");
 });

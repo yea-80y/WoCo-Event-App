@@ -29,6 +29,7 @@ import { checkAttendeeGate } from "../lib/gate/check.js";
 import { verifyGateToken } from "../lib/gate/token.js";
 import { bindTicket, getBindingsForParent, isTicketConsumed } from "../lib/gate/store.js";
 import { clientIp } from "../lib/http/client-ip.js";
+import { isPersisting, issuedOwner } from "../lib/stripe/ticket-sales.js";
 import { lookupOnChainEventId, registrationSeatingFor } from "../lib/event/onchain-registry.js";
 import { currentTicketSeats } from "../lib/seating/ticket-seats.js";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
@@ -131,6 +132,8 @@ attendeeGate.post("/token-info", async (c) => {
     return c.json({ ok: false, error: msg }, verdict.reason === "expired" ? 410 : 400);
   }
 
+  const moved = movedRefusal(verdict.payload);
+  if (moved) return c.json({ ok: false, error: moved.error }, moved.status);
   const { eventId, seriesId, edition } = verdict.payload;
   const ev = await getEvent(eventId).catch(() => null);
   return c.json({
@@ -143,10 +146,18 @@ attendeeGate.post("/token-info", async (c) => {
       eventDate: ev?.startDate,
       eventLocation: ev?.location,
       seriesName: ev?.series.find((s) => s.seriesId === seriesId)?.name,
-      consumed: isTicketConsumed(seriesId, edition),
+      consumed: isTicketConsumed(eventId, seriesId, edition),
     },
   });
 });
+
+/** Why a genuine link no longer speaks for its ticket, or null. The sale record names who it belongs to now. */
+function movedRefusal(p: { eventId: string; seriesId: string; edition: number; owner?: string }): { error: string; status: 409 | 503 } | null {
+  if (!isPersisting()) return { error: "We can't check this ticket right now. Try again shortly", status: 503 };
+  return issuedOwner(p.eventId, p.seriesId, p.edition - 1) === p.owner
+    ? null
+    : { error: "This ticket has moved to someone else, so this link no longer works", status: 409 };
+}
 
 /** Redeem the email-CTA token against the authed account. One-shot: the gate
  *  binding nullifier is the consumption record — first click wins (buyer
@@ -165,7 +176,11 @@ attendeeGate.post("/redeem", requireAuth, async (c) => {
     return c.json({ ok: false, error: msg }, verdict.reason === "expired" ? 410 : 400);
   }
 
-  const { eventId, seriesId, edition, emailHash } = verdict.payload;
+  const { eventId, seriesId, edition, emailHash, owner } = verdict.payload;
+  // The last await before the bind, so no move can land between the check and it.
+  const paid = await seriesIsPaid(eventId, seriesId);
+  const moved = movedRefusal(verdict.payload);
+  if (moved) return c.json({ ok: false, error: moved.error }, moved.status);
 
   // The binding's owner of record is `parentAddress` — VERIFIED by requireAuth
   // above, never taken from the body. A self-declared ed25519 holder key used to
@@ -178,8 +193,9 @@ attendeeGate.post("/redeem", requireAuth, async (c) => {
     eventId,
     parentAddress,
     emailHash,
-    paid: await seriesIsPaid(eventId, seriesId),
+    paid,
     route: "email-link",
+    ...(owner ? { owner } : {}),
   });
   if (!bound) {
     return c.json({ ok: false, error: "This ticket has already unlocked an account" }, 409);

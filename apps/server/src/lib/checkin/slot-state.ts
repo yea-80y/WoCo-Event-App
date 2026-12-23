@@ -49,6 +49,10 @@ interface SlotValue {
 /** `isSeated` by contract + event, once read. */
 const seatedKnown = new Map<string, boolean>();
 
+/** What every cache entry of one event starts with (`forgetMovedSlot`). */
+export const slotCacheKey = (contract: Pick<EventContractTarget, "chainId" | "address">, onChainEventId: string) =>
+  `${contract.chainId}:${contract.address.toLowerCase()}|${onChainEventId.toLowerCase()}`;
+
 /**
  * `nextSlot` null: the event could not be read - the cache answers, null up to `supply`.
  * Throws, before any read, for a chain with no block source.
@@ -63,7 +67,7 @@ export async function readSlotStates(
 ): Promise<SlotStates> {
   const blockCall = blockNumberCall(contract.chainId);
   const ledger = contract.address.toLowerCase();
-  const eventKey = `${contract.chainId}:${ledger}|${onChainEventId.toLowerCase()}`;
+  const eventKey = slotCacheKey(contract, onChainEventId);
   const slots = await cachedSlots<SlotValue>(`${eventKey}|${opts.seats ? "seats" : "owners"}`, nextSlot, opts.supply, async (toRead) => {
     const chunks: number[][] = [];
     for (let i = 0; i < toRead.length; i += SLOTS_PER_BATCH) chunks.push(toRead.slice(i, i + SLOTS_PER_BATCH));

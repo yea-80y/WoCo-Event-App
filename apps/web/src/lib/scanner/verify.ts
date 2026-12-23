@@ -29,7 +29,7 @@ import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
 
 export type VerifyVerdict =
   /** `seat`: allocated seating only - the seat as printed, null when its details could not be read. */
-  | { status: "valid"; strength: "onchain"; ticket: TicketQr; seriesName: string; seat?: TicketSeat | null }
+  | { status: "valid"; strength: "onchain"; ticket: TicketQr; seriesName: string; owner: string; seat?: TicketSeat | null }
   /** Genuine, but its sale was refunded in full or charged back (#645): not admitted, and no check-in is recorded. */
   | { status: "refunded"; ticket: TicketQr; seriesName: string }
   /** Genuine and seated, but the ledger says it has no seat now (moved out of it): not admitted. */
@@ -101,7 +101,7 @@ async function verifyV2(series: CheckinSeries, ticket: TicketQr): Promise<Verify
   if (place.kind === "no-seat") return { status: "no-seat", ticket, seriesName: series.name };
   if (place.kind === "unread") return { status: "invalid", reason: place.reason, ticket, code: "unread" };
   return {
-    status: "valid", strength: "onchain", ticket, seriesName: series.name,
+    status: "valid", strength: "onchain", ticket, seriesName: series.name, owner: recovered.toLowerCase(),
     ...(place.kind === "seat" ? { seat: place.seat } : {}),
   };
 }

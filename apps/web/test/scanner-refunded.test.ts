@@ -13,6 +13,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { buildTicketCanonicalMessage, type CheckinPack } from "@woco/shared";
 import { verifyTicket } from "../src/lib/scanner/verify.js";
@@ -75,4 +76,13 @@ test("a void slot nobody was ever issued stays invalid", async () => {
 test("a pack built before voidSlots existed admits as before", async () => {
   const v = await verifyTicket(await qr(1), pack());
   assert.equal(v.status, "valid");
+});
+
+test("a valid ticket names the address that signed it, which is what the door sends to the server", async () => {
+  const v = await verifyTicket(await qr(1), pack());
+  assert.equal(v.status === "valid" && v.owner, burners[0].address.toLowerCase());
+  const store = readFileSync(new URL("../src/lib/scanner/store.svelte.ts", import.meta.url), "utf8");
+  // From the QR, never from the list again: the list may have been refreshed since the check.
+  assert.match(store, /this\.admitTicket\(ticket\.seriesId, ticket\.edition, "scan", verdict\.owner\)/);
+  assert.match(store, /at: new Date\(\)\.toISOString\(\), \.\.\.\(owner \? \{ owner \} : \{\}\) \}/);
 });

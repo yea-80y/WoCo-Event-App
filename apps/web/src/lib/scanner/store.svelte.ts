@@ -473,7 +473,7 @@ class ScannerStore {
     const attendee = this.findAttendee(ticket.seriesId, ticket.edition);
     const base = { seriesName: verdict.seriesName, edition: ticket.edition, attendee, ...("seat" in verdict ? { seat: verdict.seat } : {}) };
 
-    const answer = await this.admitTicket(ticket.seriesId, ticket.edition, "scan");
+    const answer = await this.admitTicket(ticket.seriesId, ticket.edition, "scan", verdict.owner);
     if (answer.kind === "admitted") return { kind: "checked-in", strength: verdict.strength, ...base };
     if (answer.kind === "already-in") return { kind: "duplicate", record: answer.record, ...base };
     return { kind: "cant-confirm", message: answer.message, ...base };
@@ -491,7 +491,8 @@ class ScannerStore {
     if (place?.kind === "no-seat") return { kind: "no-seat" };
     if (place?.kind === "unread") return { kind: "cant-confirm", message: place.reason };
     this.lastScanAt = Date.now();
-    const answer = await this.admitTicket(seriesId, edition, "manual");
+    const owner = this.pack?.series.find((s) => s.seriesId === seriesId)?.slotOwners?.[edition - 1] || undefined;
+    const answer = await this.admitTicket(seriesId, edition, "manual", owner);
     if (answer.kind === "admitted") return { kind: "checked-in" };
     if (answer.kind === "already-in") return { kind: "duplicate", record: answer.record };
     return answer;
@@ -914,7 +915,8 @@ class ScannerStore {
   }
 
   /** The door's decision for a genuine, unrefunded ticket - rules in `admission.ts`. */
-  private admitTicket(seriesId: string, edition: number, method: "scan" | "manual"): Promise<Admission> {
+  /** `owner`: the address the QR was checked against. Never re-read from the pack here: it may have been refreshed since. */
+  private admitTicket(seriesId: string, edition: number, method: "scan" | "manual", owner?: string): Promise<Admission> {
     // Built and handed over with no await in between, so `claimInFlight` is
     // still true-to-now when `claimAtServer` raises the flag.
     return admit({
@@ -924,7 +926,7 @@ class ScannerStore {
       claimInFlight: this.claiming,
       known: this.isCheckedIn(seriesId, edition),
       markLocally: () => this.mark(seriesId, edition, method),
-      claimAtServer: () => this.claimAtServer(seriesId, edition, method),
+      claimAtServer: () => this.claimAtServer(seriesId, edition, method, owner),
     });
   }
 
@@ -937,8 +939,9 @@ class ScannerStore {
    * next scan of this ticket must find it in `checkins` or find no pending
    * claimId - never neither, or it would replay this claim and show green twice.
    */
-  private async claimAtServer(seriesId: string, edition: number, method: "scan" | "manual"): Promise<ClaimAnswer> {
+  private async claimAtServer(seriesId: string, edition: number, method: "scan" | "manual", owner?: string): Promise<ClaimAnswer> {
     this.claiming = true;
+    let stale = false;
     try {
       const pass = this.pass;
       if (!pass) return { kind: "cant-confirm", message: "Scanner not provisioned" };
@@ -950,7 +953,7 @@ class ScannerStore {
         eventId: pass.eventId,
         token: pass.token,
         deviceId: this.deviceId,
-        claim: { seriesId, edition, method, claimId, at: new Date().toISOString() },
+        claim: { seriesId, edition, method, claimId, at: new Date().toISOString(), ...(owner ? { owner } : {}) },
       });
 
       if (answer.kind === "pass-dead") {
@@ -959,6 +962,10 @@ class ScannerStore {
       }
       if (answer.kind === "outdated") {
         void takeoverIfNewer().catch(() => false);
+        return answer;
+      }
+      if (answer.kind === "moved") {
+        stale = true;
         return answer;
       }
       if (answer.kind === "cant-confirm") return answer;
@@ -979,6 +986,7 @@ class ScannerStore {
       return answer;
     } finally {
       this.claiming = false;
+      if (stale) void this.refreshPack();
     }
   }
 

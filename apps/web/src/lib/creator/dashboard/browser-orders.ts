@@ -15,6 +15,10 @@
  * fetched or opened: a load whose answer fails shows nothing new, and its
  * `Coverage` is the only thing that lets the queue fetch at all.
  *
+ * A ticket that moved to a new holder keeps the first buyer's orderRef on the ledger.
+ * The server names the order it belongs to now, and that is used only where the ledger
+ * says the slot is owned by the address the server names (`withMoves`).
+ *
  * Nothing here is persisted. A page open reads every slot again (owners move by
  * transfer and reissue); a poll reads only slots sold since, and retries any
  * slot whose read failed.
@@ -66,6 +70,8 @@ export function orderRoot(orderRef: string): string | null {
   return /^[0-9a-f]{64}$/.test(hex) && !/^0+$/.test(hex) ? hex : null;
 }
 
+const NO_ORDER = `0x${"0".repeat(64)}`;
+
 const ledgerKey = (l: OrdersSeriesLedger) => `${l.chainId}:${l.contract}:${l.onChainEventId}`.toLowerCase();
 
 export class BrowserOrders {
@@ -74,6 +80,8 @@ export class BrowserOrders {
   private readable = true;
   /** seriesId -> { which registration, its slots by index }. This page only. */
   private rows = new Map<string, { key: string; slots: Array<SlotRead | null> }>();
+  /** `rows` with every moved ticket's order put right: what is shown, and what `rootOf` answers from. */
+  private shown = new Map<string, Array<SlotRead | null>>();
   /** The latest answer for the rows read, as `build` needs it. */
   private answer: { status: OrdersStatus; erased: Set<string>; held: Map<string, SealedBoxV2> } | null = null;
   private epoch = 0;
@@ -132,6 +140,7 @@ export class BrowserOrders {
     const status = await this.askStatus([...roots], opts);
     this.remember(status);
     if (!this.readable) return null;
+    await this.withMoves(status);
     const erased = new Set(status.erased);
     const held = new Map(status.held.map((h) => [h.root, h.encryptedOrder]));
     this.answer = { status, erased, held };
@@ -141,19 +150,50 @@ export class BrowserOrders {
     for (const s of status.series) {
       const read = s.ledger ? this.rows.get(s.seriesId) : undefined;
       if (!read || read.key !== ledgerKey(s.ledger!)) continue;
-      read.slots.forEach((slot, i) => {
+      this.shown.get(s.seriesId)!.forEach((slot, i) => {
         const root = this.rootOfSlot(slot);
         const paid = Date.parse(s.paidAt[String(i)] ?? "");
         if (root && now - paid < RECENT_SALE_MS) recent.add(root);
       });
     }
-    const fetchable = new Set([...roots].filter((r) => !erased.has(r) && !held.has(r)));
+    // Only roots shown: a moved ticket's old order is not this event's to open any more,
+    // and its new one was answered for with `moved` itself.
+    const shownRoots = new Set<string>();
+    for (const slots of this.shown.values()) for (const s of slots) { const r = this.rootOfSlot(s); if (r) shownRoots.add(r); }
+    const fetchable = new Set([...shownRoots].filter((r) => !erased.has(r) && !held.has(r)));
     return { rows: this.build(() => undefined), coverage: { epoch: ++this.epoch, at: now, fetchable, recent } };
   }
 
   /** The order root behind a row, if its slot was read and carries one. */
   rootOf(order: { seriesId: string; edition: number }): string | null {
-    return this.rootOfSlot(this.rows.get(order.seriesId)?.slots[order.edition - 1]);
+    return this.rootOfSlot(this.shown.get(order.seriesId)?.[order.edition - 1]);
+  }
+
+  /**
+   * `shown` for this answer. A moved slot whose owner is not the address the server names
+   * was read before the move (or the endpoint is behind): read it again, and if they still
+   * differ show the ticket with no order rather than another person's.
+   */
+  private async withMoves(status: OrdersStatus): Promise<void> {
+    const shown = new Map<string, Array<SlotRead | null>>();
+    for (const [seriesId, { key, slots }] of this.rows) {
+      const s = status.series.find((x) => x.seriesId === seriesId);
+      const moved = s?.ledger && ledgerKey(s.ledger) === key ? Object.entries(s.moved ?? {}) : [];
+      if (moved.length === 0) {
+        shown.set(seriesId, slots);
+        continue;
+      }
+      const out = [...slots];
+      for (const [k, now] of moved) {
+        const i = Number(k);
+        if (!slots[i]) continue; // not read yet: the next load retries it
+        if (slots[i].owner !== now.owner) slots[i] = (await this.deps.slots(s!.ledger!, i, i + 1))[0] ?? slots[i];
+        const read = slots[i];
+        out[i] = { owner: read.owner, orderRef: read.owner === now.owner && now.root ? `0x${now.root}` : NO_ORDER };
+      }
+      shown.set(seriesId, out);
+    }
+    this.shown = shown;
   }
 
   private rootOfSlot(slot: SlotRead | null | undefined): string | null {
@@ -193,7 +233,7 @@ export class BrowserOrders {
       if (!s.ledger) continue;
       // Rows read from another registration than the answer names are not shown; the next load reads them.
       const read = this.rows.get(s.seriesId);
-      const slots = read && read.key === ledgerKey(s.ledger) ? read.slots : [];
+      const slots = read && read.key === ledgerKey(s.ledger) ? this.shown.get(s.seriesId)! : [];
       slots.forEach((slot, i) => {
         if (!slot) return;
         const root = this.rootOfSlot(slot);

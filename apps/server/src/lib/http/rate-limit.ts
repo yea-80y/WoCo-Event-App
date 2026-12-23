@@ -48,15 +48,14 @@ export class SlidingWindowLimiter {
     this.keepMax = Math.max(...windows.map((w) => w.limit));
   }
 
-  /** Would a hit for `key` be allowed right now? Records nothing. */
-  peek(key: string, now = Date.now()): boolean {
-    const recent = this.hits.get(key);
-    if (!recent) return true;
+  /** Would `weight` hits for `key` be allowed right now? Records nothing. */
+  peek(key: string, now = Date.now(), weight = 1): boolean {
+    const recent = this.hits.get(key) ?? [];
     for (const w of this.windows) {
       const since = now - w.windowMs;
       let n = 0;
       for (const t of recent) if (t > since) n++;
-      if (n >= w.limit) return false;
+      if (n + weight > w.limit) return false;
     }
     return true;
   }
@@ -74,15 +73,15 @@ export class SlidingWindowLimiter {
     this.prune(now);
   }
 
-  /** Check-and-record for one key. */
-  allow(key: string, now = Date.now()): boolean {
-    if (!this.peek(key, now)) {
+  /** Check-and-record for one key; all `weight` hits or none. */
+  allow(key: string, now = Date.now(), weight = 1): boolean {
+    if (!this.peek(key, now, weight)) {
       // Drop expired history so a key that stays over the limit does not also
       // stay at its size ceiling forever.
       this.trim(key, now);
       return false;
     }
-    this.record(key, now);
+    for (let i = 0; i < weight; i++) this.record(key, now);
     return true;
   }
 

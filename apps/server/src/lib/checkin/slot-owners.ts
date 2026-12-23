@@ -43,6 +43,8 @@ export type SlotBatchRead<T> = (slots: readonly number[]) => Promise<Map<number,
 interface Entry {
   /** `at`: when that slot was last read successfully. */
   slots: Array<(SlotRead<unknown> & { at: number }) | undefined>;
+  /** Slots we moved: no read from before this block counts. */
+  movedAt: Map<number, bigint>;
   /** When every slot was last read: a transfer shows within OWNER_CACHE_MS of it. */
   fullReadAt: number;
   usedAt: number;
@@ -86,7 +88,7 @@ async function read<T>(
 ): Promise<(T | null)[]> {
   const started = now();
   sweep(started);
-  const entry: Entry = cache.get(key) ?? { slots: [], fullReadAt: 0, usedAt: started, retry: new Set() };
+  const entry: Entry = cache.get(key) ?? { slots: [], movedAt: new Map(), fullReadAt: 0, usedAt: started, retry: new Set() };
   entry.usedAt = started;
   cache.set(key, entry);
   // Never shorter than the slots already held: `nextSlot` comes from its own read, maybe a
@@ -107,7 +109,7 @@ async function read<T>(
         continue;
       }
       const held = entry.slots[slot];
-      if (held && held.block > r.block) {
+      if ((held && held.block > r.block) || (r.block > 0n && r.block < (entry.movedAt.get(slot) ?? 0n))) {
         // A lagging replica: dropped, and it vouches for nothing newer - the held state
         // keeps its own clock (STALE_MAX_MS) and the slot is read again.
         entry.retry.add(slot);
@@ -122,6 +124,20 @@ async function read<T>(
     const s = entry.slots[slot];
     return s && started - s.at <= STALE_MAX_MS ? (s.value as T) : null;
   });
+}
+
+/**
+ * A ticket of ours moved to a new key by `block`: every cache of that event (keys starting
+ * `eventKey`) forgets the slot now and takes no read from before that block. Until one
+ * comes back the door shows "couldn't confirm", never the old holder.
+ */
+export function forgetMovedSlot(eventKey: string, slot: number, block: bigint): void {
+  for (const [key, entry] of cache) {
+    if (key !== eventKey && !key.startsWith(`${eventKey}|`)) continue;
+    entry.slots[slot] = undefined;
+    entry.movedAt.set(slot, block);
+    entry.retry.add(slot);
+  }
 }
 
 function sweep(at: number): void {

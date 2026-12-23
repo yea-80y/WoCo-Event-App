@@ -699,6 +699,101 @@ async function mintBatchLedger(
   return { slots: outcome.slots, ...(outcome.receiptLogs ? { receiptLogs: outcome.receiptLogs } : {}) };
 }
 
+/** What the node did with one `reissue`. None of these says it executed: read the slot's owner. */
+export type ReissueSend =
+  | { kind: "sent"; hash: string }
+  /** Nothing was broadcast. `reason`: the contract's own error name, null for anything else. */
+  | { kind: "refused"; reason: string | null; message: string };
+
+/**
+ * Point one bearer slot at a fresh key (ledger2 `reissue`), sponsor-signed. Same
+ * sign-then-broadcast path as a mint (#994), but the outcome is NOT awaited here: the
+ * caller keeps a durable row and reads the owner (`lib/ticket-move`).
+ *
+ * `onSigned` runs before the broadcast with the hash the transaction will have; a throw
+ * there aborts the send, so no transaction exists that the row does not name.
+ */
+export async function reissueSlotLedger2(
+  onChainEventId: string,
+  slot: number,
+  newOwner: string,
+  contractAddress: string,
+  sponsorPk: string,
+  chainId: number,
+  onSigned: (tx: { hash: string; nonce: number; from: string }) => void,
+): Promise<ReissueSend> {
+  const provider = getProvider(chainId);
+  const wallet = new Wallet(sponsorPk, provider);
+  const contract = new Contract(contractAddress, LEDGER2_CLAIM_ABI, wallet);
+  const sent = await broadcastMint({
+    queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: "reissue" }, send),
+    prepare: async (o) => {
+      // Estimates gas, so a contract refusal surfaces here with nothing broadcast.
+      const req = await contract.getFunction("reissue").populateTransaction(onChainEventId, [slot], [newOwner], o);
+      const populated = await wallet.populateTransaction(req);
+      const signed = await wallet.signTransaction(populated);
+      const hash = Transaction.from(signed).hash!;
+      onSigned({ hash, nonce: o.nonce, from: wallet.address.toLowerCase() });
+      return { signed, hash, fromBlock: 0 };
+    },
+    sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
+    isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
+  });
+  if (sent.kind === "refused") {
+    const reason = decodeMintCapExceeded(sent.err) ? "MintCapExceeded" : decodeClaimRevert(sent.err);
+    return { kind: "refused", reason, message: sent.err instanceof Error ? sent.err.message.slice(0, 300) : String(sent.err).slice(0, 300) };
+  }
+  if (sent.kind === "ambiguous") {
+    console.warn(`[sponsor ledger] reissue send of ${sent.hash} failed after broadcast began - the slot's owner decides:`, sent.err);
+  }
+  return { kind: "sent", hash: sent.hash };
+}
+
+/**
+ * What became of a sponsor transaction. `gone`: it reverted, or its nonce was spent by
+ * another transaction, so it can never execute. `open`: it may still execute.
+ */
+export async function sponsorTxFate(
+  hash: string,
+  nonce: number,
+  sponsor: string,
+  chainId: number,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<"landed" | "gone" | "open"> {
+  const provider = getProvider(chainId);
+  const read = async () => {
+    const r = await provider.getTransactionReceipt(hash);
+    return r ? (r.status === 0 ? ("gone" as const) : ("landed" as const)) : null;
+  };
+  const first = await read();
+  if (first) return first;
+  if ((await provider.getTransactionCount(sponsor, "latest")) <= nonce) return "open";
+  // A node whose head is ahead of its receipts looks the same for an instant (#318).
+  await sleep(2000);
+  return (await read()) ?? "gone";
+}
+
+const SLOT_OWNER_ABI = new Interface(["function slotOwner(bytes32 eventId, uint256 slot) view returns (address)"]);
+
+/**
+ * Proof that none of `txs` moved the slot, or ever can: at ONE block, the slot is still
+ * `owner`'s and every sender is past its transaction's nonce. All reads name that block, so
+ * a node lagging behind answers for its own past ("not yet") or not at all, never a mix.
+ */
+export async function reissueNeverLanded(
+  a: { onChainEventId: string; slot: number; owner: string; contract: string; chainId: number; txs: ReadonlyArray<{ nonce: number; from: string }> },
+  provider: Pick<JsonRpcProvider, "getBlockNumber" | "getTransactionCount" | "call"> = getProvider(a.chainId),
+): Promise<boolean> {
+  const blockTag = await provider.getBlockNumber();
+  for (const from of new Set(a.txs.map((t) => t.from))) {
+    const next = await provider.getTransactionCount(from, blockTag);
+    if (a.txs.some((t) => t.from === from && t.nonce >= next)) return false;
+  }
+  const data = SLOT_OWNER_ABI.encodeFunctionData("slotOwner", [a.onChainEventId, a.slot]);
+  const [owner] = SLOT_OWNER_ABI.decodeFunctionResult("slotOwner", await provider.call({ to: a.contract, data, blockTag }));
+  return (owner as string).toLowerCase() === a.owner;
+}
+
 function liveMintIo(provider: JsonRpcProvider): MintResolveIo {
   return {
     async getReceipt(hash) {

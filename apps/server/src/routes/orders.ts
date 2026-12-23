@@ -12,7 +12,7 @@ import { getHeldOrder } from "../lib/attendee-batch/held-orders.js";
 import { getOnChainEventAt, getSlotDataAt } from "../lib/chain/event-contract.js";
 import { registrationContractFor } from "../lib/event/onchain-registry.js";
 import { contractKey } from "../lib/chain/event-contract.js";
-import { slotPaidTimes, slotRefundStates } from "../lib/stripe/ticket-sales.js";
+import { moveCount, movedSlots, slotPaidTimes, slotRefundStates } from "../lib/stripe/ticket-sales.js";
 import { mapWithConcurrency, SLOT_READ_CONCURRENCY } from "../lib/util/concurrency.js";
 import { MAX_STATUS_ROOTS, ordersStatus, parseStatusRoots } from "../lib/event/orders-status.js";
 
@@ -57,8 +57,9 @@ async function soldSlots(eventId: string, series: OwnedEvent["series"][number]) 
   return { contract, onChainEventId: series.onChainEventId, slotCount: Number(onChainData.nextSlot) };
 }
 
-// GET /api/events/:id/orders/count — authenticated, organiser-only. The number of
-// sold slots across the event's series: one ledger read per series, no slot reads,
+// GET /api/events/:id/orders/count — authenticated, organiser-only. `count`: sold
+// slots across the event's series. `moves`: how often a ticket of it changed hands, which
+// gives it another buyer without selling a slot. Cheap: one ledger read per series, no slot reads,
 // no Swarm downloads. The audience sync asks this first and reads `/orders` only
 // when the count moved (Fable sign-off 2026-10-14).
 orders.get("/:id/orders/count", requireAuth, async (c) => {
@@ -71,8 +72,14 @@ orders.get("/:id/orders/count", requireAuth, async (c) => {
       return c.json({ ok: false, error: "Only the event organizer can view orders" }, 403);
     }
     let count = 0;
-    for (const series of event.series) count += (await soldSlots(eventId, series))?.slotCount ?? 0;
-    return c.json({ ok: true, data: { eventId, count } });
+    let moves = 0;
+    for (const series of event.series) {
+      const sold = await soldSlots(eventId, series);
+      if (!sold) continue;
+      count += sold.slotCount;
+      moves += moveCount(sold.onChainEventId, contractKey(sold.contract));
+    }
+    return c.json({ ok: true, data: { eventId, count, moves } });
   } catch (err) {
     console.error("[api] getOrderCount error:", err);
     return c.json({ ok: false, error: "Failed to count orders" }, 500);
@@ -134,6 +141,7 @@ orders.get("/:id/orders", requireAuth, async (c) => {
         const { contract, onChainEventId, slotCount } = sold;
         const refunds = slotRefundStates(onChainEventId, contractKey(contract));
         const paidTimes = slotPaidTimes(onChainEventId, contractKey(contract));
+        const moved = movedSlots(onChainEventId, contractKey(contract));
 
         // Slot reads are public view calls, but they are still one RPC round trip
         // EACH, and `slotCount` is however many tickets this series has sold. An
@@ -159,7 +167,10 @@ orders.get("/:id/orders", requireAuth, async (c) => {
           const slotData = slotResults[slot];
           if (!slotData) return null;
 
-          const swarmHex = orderRefToSwarmHex(slotData.orderRef);
+          // The ledger keeps the first buyer's orderRef. A moved ticket's order is shown
+          // only while its owner is the one it moved to: never the wrong person's.
+          const now = moved.get(slot);
+          const swarmHex = !now ? orderRefToSwarmHex(slotData.orderRef) : now.owner === slotData.owner.toLowerCase() ? now.root : null;
           let encryptedOrder: SealedBoxV2 | undefined;
           // Erased on request (#546): never fetched, even though our own bee may
           // still hold it in its cache.

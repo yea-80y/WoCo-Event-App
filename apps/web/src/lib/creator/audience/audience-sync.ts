@@ -194,12 +194,14 @@ export async function saveListChange(
 // ── Watermark ───────────────────────────────────────────────────────────────
 
 /**
- * Per event: sold-slot count, when that count was first seen, when it was last
+ * Per event: sold-slot count and how often a ticket changed hands, when those was first seen, when it was last
  * read in full, and how many of its orders would not open on this device - kept
  * so a permanently unreadable order does not make the event be read every run.
  */
 export interface EventMark {
   n: number;
+  /** Absent = none, or read before tickets could change hands. */
+  moves?: number;
   seen: number;
   scanned: number;
   unopened?: number;
@@ -227,9 +229,9 @@ const watermarkKey = (parent: string) => `woco:audience-sync:${parent.toLowerCas
 
 function isMark(m: unknown): m is EventMark {
   if (!m || typeof m !== "object") return false;
-  const { n, seen, scanned, unopened } = m as Record<string, unknown>;
+  const { n, moves, seen, scanned, unopened } = m as Record<string, unknown>;
   const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
-  return [n, seen, scanned].every(finite) && (unopened === undefined || finite(unopened));
+  return [n, seen, scanned].every(finite) && [moves, unopened].every((v) => v === undefined || finite(v));
 }
 
 /**
@@ -312,8 +314,8 @@ export interface SyncDeps {
   listEvents(): Promise<EventDirectoryEntry[]>;
   /** The stored list's `updatedAt`, null when there is none. Throws when it cannot say. */
   listStamp(): Promise<string | null>;
-  /** Sold slots for the event - the cheap call. Throws when it cannot say. */
-  orderCount(eventId: string): Promise<number>;
+  /** Sold slots for the event, and how often one changed hands - the cheap call. Throws when it cannot say. */
+  orderCount(eventId: string): Promise<{ count: number; moves: number }>;
   /**
    * Every sold ticket, with its sealed order where it was fetched. Throws when the event
    * cannot be read now. `progress` is told how many of the event's orders have arrived.
@@ -430,21 +432,24 @@ async function run(deps: SyncDeps): Promise<SyncResult> {
     if (!keys.stillOpen()) return result("locked", { failedEvents, unreadableOrders });
 
     let n: number;
+    let moves: number;
     try {
-      n = await deps.orderCount(ev.eventId);
+      ({ count: n, moves } = await deps.orderCount(ev.eventId));
     } catch {
       failedEvents++;
       continue;
     }
     const was = prior.events[ev.eventId];
-    if (trusted && was && was.n === n && was.scanned - was.seen >= SETTLE_MS) {
+    const same = was?.n === n && (was.moves ?? 0) === moves;
+    if (trusted && was && same && was.scanned - was.seen >= SETTLE_MS) {
       marks[ev.eventId] = was;
       unreadableOrders += was.unopened ?? 0;
       continue;
     }
     const mark = (unopened: number): EventMark => ({
       n,
-      seen: was?.n === n ? was.seen : now,
+      ...(moves > 0 ? { moves } : {}),
+      seen: same ? was!.seen : now,
       scanned: now,
       ...(unopened > 0 ? { unopened } : {}),
     });

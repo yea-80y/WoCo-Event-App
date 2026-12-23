@@ -35,6 +35,8 @@ export interface GateBinding {
   /** True when the underlying series had a price — feeds sybil weighting. */
   paid?: boolean;
   route: GateRoute;
+  /** The address the ticket was issued to when it was bound (lowercase); absent when not on record. */
+  owner?: string;
   boundAt: string;
 }
 
@@ -43,8 +45,9 @@ interface BindingsFile {
   bindings: GateBinding[];
 }
 
-function ticketKey(seriesId: string, edition: number): string {
-  return `${seriesId} ${edition}`;
+/** With the event: a series id is the organiser's own text, and two events may use the same one. */
+function ticketKey(eventId: string, seriesId: string, edition: number): string {
+  return JSON.stringify([eventId, seriesId, edition]);
 }
 
 let cache: BindingsFile | null = null;
@@ -61,7 +64,7 @@ function load(): void {
   byTicket = new Map();
   byParent = new Map();
   for (const b of cache.bindings) {
-    byTicket.set(ticketKey(b.seriesId, b.edition), b);
+    byTicket.set(ticketKey(b.eventId, b.seriesId, b.edition), b);
     const list = byParent.get(b.parentAddress) ?? [];
     list.push(b);
     byParent.set(b.parentAddress, list);
@@ -78,9 +81,9 @@ function persist(): void {
 }
 
 /** Has this edition already been consumed for account gating? */
-export function isTicketConsumed(seriesId: string, edition: number): boolean {
+export function isTicketConsumed(eventId: string, seriesId: string, edition: number): boolean {
   load();
-  return byTicket!.has(ticketKey(seriesId, edition));
+  return byTicket!.has(ticketKey(eventId, seriesId, edition));
 }
 
 export function getBindingsForParent(parentAddress: string): GateBinding[] {
@@ -126,7 +129,7 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
   parentAddress: string;
 }): boolean {
   load();
-  const key = ticketKey(binding.seriesId, binding.edition);
+  const key = ticketKey(binding.eventId, binding.seriesId, binding.edition);
   if (byTicket!.has(key)) return false;
   const record: GateBinding = {
     seriesId: binding.seriesId,
@@ -135,6 +138,7 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
     ...(binding.emailHash !== undefined ? { emailHash: binding.emailHash } : {}),
     ...(binding.paid !== undefined ? { paid: binding.paid } : {}),
     route: binding.route,
+    ...(binding.owner !== undefined ? { owner: binding.owner.toLowerCase() } : {}),
     parentAddress: binding.parentAddress.toLowerCase(),
     boundAt: new Date().toISOString(),
   };
@@ -144,6 +148,30 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
   list.push(record);
   byParent!.set(record.parentAddress, list);
   persist();
+  return true;
+}
+
+/**
+ * The ticket has moved to `newOwner`: whatever account it unlocked before lets go of it,
+ * so its new holder can link it. A binding made for `newOwner` itself is kept - this runs
+ * again after a crash, by when the new holder may have linked it. Throws when not persisted.
+ */
+export function releaseMovedTicket(eventId: string, seriesId: string, edition: number, newOwner: string): boolean {
+  load();
+  const key = ticketKey(eventId, seriesId, edition);
+  const b = byTicket!.get(key);
+  if (!b || b.owner === newOwner.toLowerCase()) return false;
+  const before = cache!.bindings;
+  cache!.bindings = before.filter((x) => x !== b);
+  try {
+    persist();
+  } catch (err) {
+    // Still bound here too: the retry must find it and write again, or a restart hands it back.
+    cache!.bindings = before;
+    throw err;
+  }
+  byTicket!.delete(key);
+  byParent!.set(b.parentAddress, (byParent!.get(b.parentAddress) ?? []).filter((x) => x !== b));
   return true;
 }
 

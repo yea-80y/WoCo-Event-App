@@ -19,6 +19,9 @@ import { kernelDeployedLoadFailed } from "./lib/auth/kernel-deployed.js";
 import { events } from "./routes/events.js";
 import { claims } from "./routes/claims.js";
 import { orders } from "./routes/orders.js";
+import { replaceTicketRoutes } from "./routes/replace-ticket.js";
+import { resumeTicketMoves } from "./lib/ticket-move/live.js";
+import { ticketMovesHealth } from "./lib/ticket-move/store.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
 import { startUndeliveredNotices } from "./lib/ticket-hold/organiser-notice-live.js";
 import { admin } from "./routes/admin.js";
@@ -392,6 +395,9 @@ function healthReport() {
     // record file: a refund on a sale the file no longer knows. Counts only; the
     // ops route has the sales.
     ticketSales: { ...ticketSalesHealth(), refundEvents: saleRefundEventsHealth() },
+    // Tickets being given a new code (lib/ticket-move). Alarms: one still open after ten
+    // minutes (somebody is waiting for a ticket), or a row present but unreadable.
+    ticketMoves: ticketMovesHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
@@ -966,6 +972,7 @@ app.route("/api/events", events);
 app.route("/api/events", claims);
 app.route("/api/events", orders);
 app.route("/api/events", undeliveredRoutes());
+app.route("/api/events", replaceTicketRoutes());
 app.route("/api/undelivered", undeliveredSummaryRoutes());
 app.route("/api/events", broadcast);
 app.route("/api/events", reservations);
@@ -1106,6 +1113,9 @@ setTimeout(sweepConsents, 5 * 60_000).unref();
 setInterval(sweepConsents, 24 * 60 * 60 * 1000).unref();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();
+// A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.
+setTimeout(() => void resumeTicketMoves(), 15_000).unref();
+setInterval(() => void resumeTicketMoves(), 60_000).unref();
 // #883: each event's door roster and door entries go 2 days after its onchain end.
 const sweepRosters = () => {
   sweepExpiredRosters().catch((err) => console.warn("[checkin] roster sweep failed:", (err as Error).message));

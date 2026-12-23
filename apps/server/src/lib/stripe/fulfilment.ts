@@ -383,7 +383,7 @@ export interface FulfilmentOutcome {
 // ---------------------------------------------------------------------------
 
 /** `sendEmail` marks the error it throws after ledgering. Anything else never got that far. */
-function alreadyLedgered(err: unknown): boolean {
+export function alreadyLedgered(err: unknown): boolean {
   return typeof err === "object" && err !== null && (err as { ledgered?: unknown }).ledgered === true;
 }
 
@@ -1636,6 +1636,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
         parentAddress: a.accountClaim.parentAddress,
         paid: true,
         route: "claim",
+        owner: burners[0].address,
       });
       if (accountClaimBound) {
         console.log(`[gate] bound ${seriesId}#${firstEdition} → ${a.accountClaim.parentAddress} (claim, on-chain)`);

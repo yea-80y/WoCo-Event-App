@@ -104,3 +104,8 @@ test("a ticket type WoCo says is not part of this event is 'couldn't confirm', a
   assert.match(message, /ticket type isn't part of this event/);
   assert.match(message, /tap ↻/);
 });
+
+test("a ticket with a new code since this list was made is not admitted, and is not another scanner's pass", async () => {
+  const a = await claimAdmission(call(reply(409, { ok: false, error: "x", reason: "ticket-moved" })));
+  assert.equal(a.kind, "moved");
+});

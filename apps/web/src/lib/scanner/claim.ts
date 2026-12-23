@@ -15,6 +15,7 @@ import {
   SCANNER_DEVICE_HEADER,
   SCANNER_OUTDATED_REASON,
   SCANNER_PACK_HEADER,
+  SCANNER_TICKET_MOVED_REASON,
   SCANNER_WRONG_EVENT_REASON,
   type CheckinClaimRequest,
   type CheckinClaimResponse,
@@ -35,6 +36,8 @@ export type ClaimAnswer =
   | { kind: "pass-dead"; message: string; expired: boolean }
   /** The server needs newer scanner code. Not admitted; the scanner updates itself. */
   | { kind: "outdated"; message: string }
+  /** The ticket has a new code since this scanner's list was made. Not admitted; the list is fetched again. */
+  | { kind: "moved"; message: string }
   | { kind: "cant-confirm"; message: string };
 
 export interface ClaimCall {
@@ -75,6 +78,9 @@ export async function claimAdmission(call: ClaimCall): Promise<ClaimAnswer> {
 
     if (resp.status === 401 || resp.status === 403) {
       return { kind: "pass-dead", message: body?.error ?? "Door pass no longer valid", expired: isExpiredRefusal(resp.status, body) };
+    }
+    if (resp.status === 409 && body?.reason === SCANNER_TICKET_MOVED_REASON) {
+      return { kind: "moved", message: "Updating the ticket list - scan again in a moment" };
     }
     if (resp.status === 409) {
       return { kind: "cant-confirm", message: body?.error ?? "This door pass belongs to another scanner" };

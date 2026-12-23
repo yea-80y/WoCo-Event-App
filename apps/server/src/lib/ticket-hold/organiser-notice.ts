@@ -35,7 +35,7 @@ function escHtml(s: string): string {
 export function buildUndeliveredNotice(title: string, url: string): { subject: string; html: string; text: string } {
   const name = title.trim().slice(0, 120) || "your event";
   const subject = `A ticket for ${name} didn't arrive`;
-  const lead = `A buyer's ticket email for ${name} bounced, so they don't have their ticket yet.`;
+  const lead = `A buyer's ticket for ${name} hasn't reached them by email.`;
   const next =
     "When they get in touch, check them against the order, then resend the same ticket to the address they give you. " +
     "It's all on your event dashboard.";

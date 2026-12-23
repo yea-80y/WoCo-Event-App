@@ -49,6 +49,7 @@ import {
   applyRefundState,
   getSaleByPaymentIntent,
   isPersisting,
+  liveSlots,
   type DisputeReading,
   type DisputeStateChange,
   type RefundStateChange,
@@ -265,7 +266,7 @@ async function reconcileOnce(
     charged: charge.amount,
     change,
     dispute: reading && disputeChange ? { reading, change: disputeChange } : null,
-    slots: sale.slots.length,
+    slots: liveSlots(sale).length,
   };
   noteOutcome(input.paymentIntentId, outcome);
   return outcome;

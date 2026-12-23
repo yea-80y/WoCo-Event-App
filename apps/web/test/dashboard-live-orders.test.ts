@@ -475,7 +475,7 @@ const fnBody = (name: string) => {
 
 test("polls the cheap count, gated on a session already here, and never signs in", () => {
   // #965: the count comes from the chain once the browser knows the registrations.
-  assert.match(DASH, /count: async \(\) =>\s*\(await ordersReader\(\)\.reader\.count\(\)\.catch\(\(\) => null\)\) \?\? getEventOrderCount\(id, \{ establish: false \}\)/);
+  assert.match(DASH, /count: async \(\) =>\s*\(await ordersReader\(\)\.reader\.count\(\)\.catch\(\(\) => null\)\) \?\? \(await getEventOrderCount\(id, \{ establish: false \}\)\)\.count/);
   assert.match(DASH, /const fresh = await loadOrders\(\{ establish: false \}\);/);
   // …and the option reaches both the browser read and the server fallback.
   assert.match(DASH, /return \(ordersLoad \?\?= readOrders\(opts\)\.finally/);
@@ -499,7 +499,7 @@ test("the no-sign-in option reaches signRequest, and stops the re-mint recovery"
   const early = fetchBody.indexOf("if (opts.establish === false) return result;");
   const recover = fetchBody.indexOf("await recoverSession(generation);");
   assert.ok(early > 0 && early < recover, "a background request returns before the session is reset and re-sent");
-  assert.match(EVENTS, /authGet<\{ eventId: string; count: number \}>\(`\/api\/events\/\$\{eventId\}\/orders\/count`, undefined, opts\)/);
+  assert.match(EVENTS, /authGet<\{ eventId: string; count: number; moves\?: number \}>\(`\/api\/events\/\$\{eventId\}\/orders\/count`, undefined, opts\)/);
   assert.match(EVENTS, /authGet<EventOrdersResponse>\(`\/api\/events\/\$\{eventId\}\/orders`, undefined, opts\)/);
   assert.match(SWR, /const data = await getEventOrders\(eventId, opts\);/);
 });

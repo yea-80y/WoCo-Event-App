@@ -9,7 +9,7 @@
  */
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { clearSlotOwnerCache, OWNER_CACHE_MS, slotOwners, STALE_MAX_MS } from "../src/lib/checkin/slot-owners.js";
+import { cachedSlots, clearSlotOwnerCache, forgetMovedSlot, OWNER_CACHE_MS, slotOwners, STALE_MAX_MS } from "../src/lib/checkin/slot-owners.js";
 
 beforeEach(() => clearSlotOwnerCache());
 
@@ -162,4 +162,43 @@ test("two packs at once share one read", async () => {
   assert.deepEqual(await first, [A, A, A]);
   assert.deepEqual(await second, [A, A, A]);
   assert.deepEqual(reads, [0, 1, 2]);
+});
+
+test("a moved ticket: the old holder is forgotten at once, and a node still behind cannot bring them back", async () => {
+  let block = 100n;
+  let owner = A;
+  let fail = false;
+  const read = async (slots: readonly number[]) => {
+    if (fail) throw new Error("rpc down");
+    return new Map(slots.map((s) => [s, { value: s === 0 ? owner : B, block }]));
+  };
+  const pack = () => cachedSlots("42161:0xl|0xe|owners", 2, 2, read, () => 1_000_000);
+  assert.deepEqual(await pack(), [A, B]);
+  forgetMovedSlot("42161:0xl|0xe", 0, 120n);
+  fail = true;
+  assert.deepEqual(await pack(), [null, B], "unread, never the old holder");
+  fail = false;
+  block = 119n;
+  assert.deepEqual(await pack(), [null, B], "a node from before the move");
+  block = 120n;
+  owner = C;
+  assert.deepEqual(await pack(), [C, B]);
+});
+
+test("a move on one event leaves another event's cache alone", async () => {
+  let reads = 0;
+  const pack = () => cachedSlots("42161:0xl|0xee|owners", 1, 1, async () => { reads++; return new Map([[0, { value: A, block: 5n }]]); }, () => 1_000_000);
+  await pack();
+  forgetMovedSlot("42161:0xl|0xe", 0, 120n);
+  assert.deepEqual(await pack(), [A]);
+  assert.equal(reads, 1);
+});
+
+test("a read already on its way when the ticket moves does not restore the old holder", async () => {
+  let answer: () => void = () => {};
+  const wait = new Promise<void>((r) => { answer = r; });
+  const slow = cachedSlots("42161:0xl|0xf|owners", 1, 1, async () => { await wait; return new Map([[0, { value: A, block: 100n }]]); }, () => 1_000_000);
+  forgetMovedSlot("42161:0xl|0xf", 0, 120n);
+  answer();
+  assert.deepEqual(await slow, [null]);
 });

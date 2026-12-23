@@ -51,6 +51,7 @@ import { hashEmail } from "../event/claim-service.js";
 import { bumpRetry, listFailures, resolveFailure } from "./failure-ledger.js";
 import { reconcileReservation, recordSend } from "../marketing/send-cap.js";
 import { isGloballySuppressed } from "../marketing/suppression-store.js";
+import { isStaleTicketEmail } from "../ticket-move/stale-email.js";
 import { forgetRetries, requeue, takeDue, retryQueueStats } from "./retry-queue.js";
 import {
   admit,
@@ -406,12 +407,17 @@ async function runDueRetries(): Promise<void> {
   // becoming due and this loop reaching it. `forgetRetries` cannot help there —
   // the item has already left the queue — so the entry is re-read here, and a
   // resolved one is dropped rather than re-sent on top of a manual resend.
-  const unresolved = new Set(
-    listFailures({ limit: Number.MAX_SAFE_INTEGER }).map((e) => e.id),
+  const unresolved = new Map(
+    listFailures({ limit: Number.MAX_SAFE_INTEGER }).map((e) => [e.id, e]),
   );
 
   for (const item of due) {
-    if (!unresolved.has(item.entryId)) continue;
+    const entry = unresolved.get(item.entryId);
+    if (!entry) continue;
+    if (isStaleTicketEmail(entry)) {
+      console.log(`[drain-worker] Retry of ledger entry ${item.entryId} dropped: its tickets have new codes, or its order was erased`);
+      continue;
+    }
     const failure = await resendAbandoned(item.msg, item.priority);
     if (!failure) {
       resolveFailure(item.entryId, "drain-worker");

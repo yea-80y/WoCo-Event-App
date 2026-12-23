@@ -34,6 +34,7 @@ function world(opts: {
   ledger?: OrdersSeriesLedger;
   paidAt?: Record<string, string>;
   refund?: OrdersStatus["series"][number]["refund"];
+  moved?: OrdersStatus["series"][number]["moved"];
 }) {
   const log: string[] = [];
   const state = { ...opts, ledger: opts.ledger ?? LEDGER, failSlots: new Set<number>(), failStatus: false, failNext: false };
@@ -46,7 +47,7 @@ function world(opts: {
         eventId: "e1",
         eventTitle: "Gig",
         series: [
-          { seriesId: "s1", seriesName: "Standing", ledger: state.ledger, paidAt: state.paidAt ?? {}, refund: state.refund ?? {} },
+          { seriesId: "s1", seriesName: "Standing", ledger: state.ledger, paidAt: state.paidAt ?? {}, refund: state.refund ?? {}, ...(state.moved ? { moved: state.moved } : {}) },
           { seriesId: "s0", seriesName: "Not registered", ledger: null, paidAt: {}, refund: {} },
         ],
         erased: state.erased ?? [],
@@ -300,4 +301,47 @@ test("only a ledger the browser cannot read reaches the server's full read (Fabl
 test("the queue only ever gets coverage from a successful read", () => {
   assert.equal(DASH.match(/queue\.cover\(/g)?.length, 1);
   assert.match(DASH, /const read = await reader\.loadRows\(opts\);\s*if \(read\) \{\s*queue\.cover\(read\.coverage\);/);
+});
+
+test("a moved ticket shows its new buyer's order, and the old one is not fetched", async () => {
+  const w = world({ slots: [S("0x9", "a"), S("0x2", "b")], moved: { "0": { owner: "0x9", root: root("d") } } });
+  const r = reader(w.deps);
+  const read = (await r.loadRows())!;
+  assert.deepEqual([...read.coverage.fetchable].sort(), [root("b"), root("d")]);
+  assert.equal(r.rootOf({ seriesId: "s1", edition: 1 }), root("d"));
+  assert.deepEqual(r.build(queueHasAll).orders.map((o) => (o.encryptedOrder as unknown as { enc: string }).enc), ["enc-q-dd", "enc-q-bb"]);
+  assert.equal(w.log.filter((l) => l.startsWith("slots:")).length, 1, "nothing read twice");
+});
+
+test("a ticket that moves while the page is open is read again on the next check", async () => {
+  const w = world({ slots: [S("0x1", "a"), S("0x2", "b")] });
+  const r = reader(w.deps);
+  await r.loadRows();
+  w.state.slots[0] = S("0x9", "a");
+  w.state.moved = { "0": { owner: "0x9", root: root("d") } };
+  await r.loadRows();
+  assert.equal(w.log.at(-1), "slots:0-1");
+  assert.equal(r.build(queueHasAll).orders[0].claimerAddress, "0x9");
+  assert.equal(r.rootOf({ seriesId: "s1", edition: 1 }), root("d"));
+});
+
+test("the ledger and the server disagree on who holds it, or its order is not on record: no order is shown", async () => {
+  for (const moved of [{ owner: "0x9", root: root("d") }, { owner: "", root: root("d") }, { owner: "0x1", root: null }]) {
+    const w = world({ slots: [S("0x1", "a")], moved: { "0": moved } });
+    const r = reader(w.deps);
+    const read = (await r.loadRows())!;
+    assert.equal(read.coverage.fetchable.size, 0);
+    const [row] = r.build(queueHasAll).orders;
+    assert.equal(row.claimerAddress, "0x1", "the ticket is still listed");
+    assert.equal(row.encryptedOrder, undefined);
+  }
+});
+
+test("a moved ticket whose new order is erased never carries a box", async () => {
+  const w = world({ slots: [S("0x9", "a")], moved: { "0": { owner: "0x9", root: root("d") } }, erased: [root("d")] });
+  const r = reader(w.deps);
+  assert.equal((await r.loadRows())!.coverage.fetchable.size, 0);
+  const [row] = r.build(queueHasAll).orders;
+  assert.equal(row.erased, true);
+  assert.equal(row.encryptedOrder, undefined);
 });

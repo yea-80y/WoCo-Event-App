@@ -115,6 +115,7 @@ function fakes(w: World) {
     recordedCreator: (eventId) => (eventId === EVENT ? ORGANISER : "0x" + "99".repeat(20)),
     cancellationGate: () => w.cancellation,
     eventEndMs: async () => w.endMs,
+    hasOpenMove: () => false,
     getTicketHold: () => {
       if (w.hold === "unreadable") throw new TicketHoldUnreadableError();
       return w.hold;
@@ -446,6 +447,7 @@ test("the list: one line per sale, what the buyer typed, and why a sale cannot b
     reason: "Bounce/Permanent/General",
     typedAddress: "typo@exampl.com",
     editions: [1, 2],
+    seriesId: SERIES,
     resendsLeft: RESENDS_PER_SALE,
     blocked: null,
   });
@@ -560,4 +562,53 @@ test("the undelivered list shows each ticket's seat; an unreadable seat is null,
   w.seats = { kind: "unseated" };
   const ga = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
   assert.ok(ga.ok && !("seats" in ga.data[0]!));
+});
+
+test("a ticket that moved to another sale is never resent to its old buyer, nor its copy shown", async () => {
+  const w = world();
+  w.sale!.released = { "0": { toSession: "cs_other", at: "2026-10-24T00:00:00Z" } };
+  const f = fakes(w);
+  const copy = await heldCopy(f.deps, EVENT, SALE, ORGANISER);
+  assert.ok(copy.ok);
+  assert.deepEqual(copy.data.tickets.map((x) => x.edition), [2]);
+  const both = await resendTickets(f.deps, EVENT, SALE, ORGANISER, { to: "right@example.com", tickets: [1, 2].map((edition) => ({ edition, qrContent: qr(edition) })) });
+  assert.equal(both.ok, false);
+  assert.equal(f.sent.length, 0);
+  w.sale!.released["1"] = { toSession: "cs_other", at: "2026-10-24T00:00:00Z" };
+  const none = await heldCopy(f.deps, EVENT, SALE, ORGANISER);
+  assert.equal(!none.ok && none.code, "TICKETS_MOVED");
+});
+
+test("an order whose tickets are being replaced, or whose copy misses a replaced one, is not resent", async () => {
+  const w = world();
+  const busy = await listUndelivered({ ...fakes(w).deps, hasOpenMove: () => true }, EVENT, ORGANISER);
+  assert.equal(busy.ok && busy.data[0].blocked, "BEING_REPLACED");
+  w.sale = { ...w.sale!, slots: [0, 1, 2], reissued: { "2": "0x" + "a1".repeat(20) } } as never;
+  const gap = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
+  assert.equal(gap.ok && gap.data[0].blocked, "NO_HELD_COPY");
+  w.sale = { ...w.sale!, reissued: { "1": "0x" + "a1".repeat(20) } } as never;
+  const whole = await listUndelivered(fakes(w).deps, EVENT, ORGANISER);
+  assert.equal(whole.ok && whole.data[0].blocked, null);
+});
+
+test("tickets replaced between the checks and the send are not sent", async () => {
+  for (const change of ["open move", "new code", "copy gone"]) {
+    const w = world();
+    const f = fakes(w);
+    let open = false;
+    const r = await resendTickets({
+      ...f.deps,
+      hasOpenMove: () => open,
+      // the last await before the send's place is taken
+      currentSeats: async () => {
+        const h = w.hold as TicketHold;
+        if (change === "open move") open = true;
+        else if (change === "new code") w.hold = { ...h, tickets: h.tickets.map((t) => ({ ...t, qrHash: "00".repeat(32) })) };
+        else w.hold = null;
+        return { kind: "unseated" };
+      },
+    }, EVENT, SALE, ORGANISER, goodBody());
+    assert.equal(!r.ok && r.code, "BEING_REPLACED", change);
+    assert.equal(f.sent.length, 0, change);
+  }
 });

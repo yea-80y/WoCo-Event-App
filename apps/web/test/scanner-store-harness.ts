@@ -66,7 +66,7 @@ const realNow = Date.now.bind(Date);
 
 export type Handler = (url: URL, init: RequestInit | undefined) => Promise<Response> | Response;
 /** The fake server: one handler per path suffix ("/pack", "/entries", "/sync", "/claim"). */
-export const server = { handlers: new Map<string, Handler>(), requests: [] as { url: URL; headers: Record<string, string> }[] };
+export const server = { handlers: new Map<string, Handler>(), requests: [] as { url: URL; headers: Record<string, string>; body?: unknown }[] };
 
 Object.assign(globalThis, {
   location: fakeLocation,
@@ -75,7 +75,7 @@ Object.assign(globalThis, {
   document: fakeDocument,
   fetch: async (input: string, init?: RequestInit) => {
     const url = new URL(input, "https://api.test");
-    server.requests.push({ url, headers: { ...(init?.headers as Record<string, string> | undefined) } });
+    server.requests.push({ url, headers: { ...(init?.headers as Record<string, string> | undefined) }, ...(init?.body ? { body: init.body } : {}) });
     const suffix = url.pathname.slice(url.pathname.lastIndexOf("/"));
     const handler = server.handlers.get(suffix);
     if (!handler) throw new TypeError("offline");

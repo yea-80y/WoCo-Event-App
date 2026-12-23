@@ -6,6 +6,7 @@
  *
  * - which registration each series sells on (server state, onchain-events.json);
  * - when each slot was paid and its refund state (the Stripe sale record);
+ * - which order a ticket that moved to a new holder belongs to now;
  * - which of the event's orders are erased or being erased, by root: the browser
  *   must hold this answer before it fetches or opens any order;
  * - paid orders not yet stored on Swarm, which nothing else can serve.
@@ -14,7 +15,7 @@ import type { OrdersSeriesLedger, OrdersStatus } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
 import { registrationContractFor } from "./onchain-registry.js";
-import { slotPaidTimes, slotRefundStates, type SlotRefundState } from "../stripe/ticket-sales.js";
+import { movedSlots, slotPaidTimes, slotRefundStates, type SlotRefundState } from "../stripe/ticket-sales.js";
 import { getOrderRecord, listOrders, type OrderRecord } from "../attendee-batch/ledger.js";
 import { paidUnstored } from "../attendee-batch/held-orders.js";
 import { erasureStarted } from "../attendee-batch/order-gateway.js";
@@ -30,6 +31,7 @@ export interface OrdersStatusDeps {
   registration(eventId: string, seriesId: string): EventContractTarget | undefined;
   paidTimes(onChainEventId: string, contract: string): Map<number, string>;
   refunds(onChainEventId: string, contract: string): Map<number, SlotRefundState>;
+  moved(onChainEventId: string, contract: string): Map<number, { owner: string; root: string | null }>;
   orders(): Array<{ root: string; record: OrderRecord }>;
   record(root: string): OrderRecord | null;
   /** Without a record, the ledger's own is read. */
@@ -41,6 +43,7 @@ const liveDeps: OrdersStatusDeps = {
   registration: registrationContractFor,
   paidTimes: slotPaidTimes,
   refunds: slotRefundStates,
+  moved: movedSlots,
   orders: listOrders,
   record: getOrderRecord,
   erasureStarted,
@@ -77,6 +80,7 @@ export function ordersStatus(
   roots: string[] = [],
   deps: OrdersStatusDeps = liveDeps,
 ): OrdersStatus {
+  const movedRoots: string[] = [];
   const series = event.series.map((s) => {
     // Same rule as `/orders/count`: no manifest or no onchain id = never registered.
     const contract = s.swarmManifestRef && s.onChainEventId ? deps.registration(event.eventId, s.seriesId) : undefined;
@@ -90,12 +94,15 @@ export function ordersStatus(
       version: contract.version,
       onChainEventId: s.onChainEventId.toLowerCase(),
     };
+    const moved = deps.moved(s.onChainEventId, key);
+    for (const { root } of moved.values()) if (root) movedRoots.push(root);
     return {
       seriesId: s.seriesId,
       seriesName: s.name,
       ledger,
       paidAt: Object.fromEntries(deps.paidTimes(s.onChainEventId, key)),
       refund: Object.fromEntries(deps.refunds(s.onChainEventId, key)),
+      ...(moved.size > 0 ? { moved: Object.fromEntries(moved) } : {}),
     };
   });
 
@@ -107,7 +114,8 @@ export function ordersStatus(
       .filter(({ root, record }) => record.kind !== "holding" && record.eventId === event.eventId && deps.erasureStarted(root, record))
       .map(({ root }) => root),
   );
-  for (const root of roots) {
+  // Moved tickets' orders too: the browser first learns of those roots from this answer.
+  for (const root of [...roots, ...movedRoots]) {
     const record = deps.record(root);
     if (record?.kind === "holding") continue;
     // Another event's order is not this organiser's to ask about. It could not show

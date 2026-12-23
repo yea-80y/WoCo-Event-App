@@ -11,7 +11,7 @@ import { FEATURES } from "@woco/shared";
 import { requireAuth } from "../middleware/auth.js";
 import { getRecordedFeedSigner } from "../lib/event/feed-signer-record.js";
 import { getEvent } from "../lib/event/service.js";
-import { listSalesForEvent } from "../lib/stripe/ticket-sales.js";
+import { listSalesForEvent, liveSlots } from "../lib/stripe/ticket-sales.js";
 import { getOrderRecord } from "../lib/attendee-batch/ledger.js";
 import { erasureStarted } from "../lib/attendee-batch/order-gateway.js";
 import { hashEmail } from "../lib/event/claim-service.js";
@@ -26,7 +26,7 @@ export const liveSeatMovedDeps: SeatMovedDeps = {
   event: async (eventId) => getEvent(eventId),
   saleOf: (eventId, seriesId, onChainEventId, slot) =>
     listSalesForEvent(eventId).find(
-      (s) => s.seriesId === seriesId && s.onChainEventId?.toLowerCase() === onChainEventId && s.slots.includes(slot) && !s.tampered,
+      (s) => s.seriesId === seriesId && s.onChainEventId?.toLowerCase() === onChainEventId && liveSlots(s).includes(slot) && !s.tampered,
     ) ?? null,
   order: (orderRef) => {
     const r = getOrderRecord(orderRef);
