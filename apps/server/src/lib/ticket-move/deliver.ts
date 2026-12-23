@@ -115,9 +115,11 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
     }
   }
   failedAt.delete(m.id);
+  // Only an address a ticket went out to: one that refused it may be the wrong one again.
+  // Started first, so it is on record before anything else can stop.
+  const corrected = sent && m.fromSession === m.toSession ? deps.correctContact(m.toSession, email) : undefined;
   if (sent && m.fromSession === m.toSession) deps.resolveFailures(m, email);
   deps.recordAttendeeEmail(m.eventId, email);
-  // Only an address a ticket went out to: one that refused it may be the wrong one again.
-  if (sent && m.fromSession === m.toSession) await deps.correctContact(m.toSession, email);
+  await corrected;
   return sent ? true : "undelivered";
 }

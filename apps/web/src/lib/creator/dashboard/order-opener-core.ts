@@ -53,7 +53,7 @@ function wipe(keys: Uint8Array[]): void {
   for (const k of keys) k.fill(0);
 }
 
-/** null when it does not open: the order then shows the address typed at checkout. */
+/** null when it does not open: the order then shows no address (order-contact.ts). */
 export async function openContact(
   deps: Pick<OpenerCoreDeps, "open" | "contactContext">,
   keys: Uint8Array[],

@@ -3,6 +3,7 @@
  * from `resend.ts` so its tests import nothing that reads env, disk or the network.
  */
 
+import { isOrderErased, ledgerReadable } from "../attendee-batch/ledger.js";
 import { hasOpenMove } from "../ticket-move/store.js";
 import { hashEmail } from "../event/claim-service.js";
 import { getEvent } from "../event/service.js";
@@ -27,6 +28,7 @@ export const liveResendDeps: ResendDeps = {
   eventKeys,
   getSale,
   isSaleVoid,
+  isOrderErased: (sale) => (ledgerReadable() ? !!sale.orderRef && isOrderErased(sale.orderRef) : null),
   unresolvedTicketFailures,
   unresolvedTicketEvents,
   recordedCreator: (eventId) => getRecordedFeedSigner(eventId)?.creatorAddress.toLowerCase() ?? null,

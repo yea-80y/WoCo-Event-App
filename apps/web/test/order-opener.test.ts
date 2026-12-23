@@ -65,7 +65,7 @@ test("core: binds each box to the event and the job's series", async () => {
   assert.deepEqual(seen, [{ info: "woco/order/v2", aad: "ev/slot-series" }]);
 });
 
-test("core: a corrected address replaces the typed one; one that does not open, or is not one, leaves it", async () => {
+test("core: a corrected address replaces the typed one; one that does not open, or is not one, leaves no address", async () => {
   const replies: OpenerReply[] = [];
   const seen: string[] = [];
   const handle = createOpenerCore({
@@ -84,8 +84,9 @@ test("core: a corrected address replaces the typed one; one that does not open, 
   const job = (id: number, box: unknown) => ({ id, seriesId: "s", box: order, contact: { root: "r", box: box as never } });
   await handle({ type: "open", req: 1, epoch: 1, eventId: "e", jobs: [job(0, { v: 1, email: "right@example.com" }), job(1, "bad"), job(2, { v: 1, email: 5 }), job(3, { v: 2, email: "x@example.com" })] });
   assert.deepEqual((replies[0] as { results: Array<{ data: { claimerEmail: string; fields: unknown } }> }).results.map((r) => [r.data.claimerEmail, r.data.fields]), [
-    ["right@example.com", { a: "1" }], ["typo@example.com", { a: "1" }], ["typo@example.com", { a: "1" }], ["typo@example.com", { a: "1" }],
+    ["right@example.com", { a: "1" }], [undefined, { a: "1" }], [undefined, { a: "1" }], [undefined, { a: "1" }],
   ]);
+  assert.deepEqual((replies[0] as { results: Array<{ data: { addressUnreadable?: boolean } }> }).results.map((r) => r.data.addressUnreadable), [undefined, true, true, true]);
   assert.deepEqual(seen.slice(0, 2), ["e/s", "e/s/r"]);
 });
 

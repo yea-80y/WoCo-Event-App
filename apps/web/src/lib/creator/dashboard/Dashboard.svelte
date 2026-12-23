@@ -33,7 +33,7 @@
   import { DetailQueue, type DetailState } from "./detail-queue.js";
   import { OrderOpenerPool, poolWidth } from "./order-opener.js";
   import { openContact } from "./order-opener-core.js";
-  import { withCorrectedAddress } from "./order-contact.js";
+  import { ADDRESS_UNREADABLE, withCorrectedAddress } from "./order-contact.js";
   import { registerForeground } from "./gateway-share.js";
   import { DETAIL_CSV, listGate, rowDetail, shortfall, type RowDetail } from "./list-completeness.js";
   import { withoutSealedOrders } from "../../api/orders-cache.js";
@@ -234,6 +234,8 @@
     seriesId?: string;
     claimerEmail?: string;
     claimerAddress?: string;
+    /** The buyer's address was corrected, and the new one did not open here. */
+    addressUnreadable?: boolean;
   }
 
   // ---------------------------------------------------------------------------
@@ -340,7 +342,7 @@
           : order.claimerAddress.startsWith("email:") || order.claimerAddress.startsWith("wallet:")
             ? dec?.claimerAddress ?? ""
             : order.claimerAddress,
-        dec?.claimerEmail ?? "",
+        dec?.addressUnreadable ? ADDRESS_UNREADABLE : dec?.claimerEmail ?? "",
         order.via ?? "",
         order.refund === "refunded"
           ? "Refunded"
@@ -1684,6 +1686,8 @@
                           <!-- #546: the record is gone; the address left is only the
                                ticket's single-use key, meaningless to the organiser. -->
                           <span class="claim-type">Erased on request</span>
+                        {:else if dec?.addressUnreadable}
+                          <span class="claim-type">{ADDRESS_UNREADABLE}</span>
                         {:else if order.claimerAddress.startsWith("email:")}
                           {#if dec?.claimerEmail}
                             <span class="claim-email">{dec.claimerEmail}</span>

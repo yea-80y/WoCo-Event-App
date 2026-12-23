@@ -150,7 +150,7 @@ function ddeps(over: Partial<DDeps> = {}) {
 test("the copy is kept before the email goes; the door list names the new holder", async () => {
   const { w, deps } = ddeps();
   assert.equal(await deliverMove(move(), deps), true);
-  assert.deepEqual(w.calls, ["hold:cs_1:5", "door:5:b@example.com:Bo", "mail", "resolve", "attendee:b@example.com", "contact:cs_1:b@example.com"]);
+  assert.deepEqual(w.calls, ["hold:cs_1:5", "door:5:b@example.com:Bo", "mail", "contact:cs_1:b@example.com", "resolve", "attendee:b@example.com"], "the address is on record before anything else can stop");
   assert.deepEqual(w.mail[0].tickets, [{ edition: 5, qrContent: "woco://t/new" }]);
   assert.equal(w.mail[0].failureContext?.stripeSessionId, "cs_1");
 });

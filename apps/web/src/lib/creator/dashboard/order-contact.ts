@@ -4,9 +4,17 @@
  * attendees, the door list - uses the address the buyer really has.
  */
 
-/** `opened` with its `claimerEmail` corrected; as it was when `contact` is not a corrected address. */
+/** Shown and exported in place of a corrected address this device cannot open. */
+export const ADDRESS_UNREADABLE = "Corrected address - can't be opened on this device";
+
+/**
+ * `opened` with its `claimerEmail` corrected. When `contact` did not open, no address at all:
+ * the one in the order is known to be the wrong one.
+ */
 export function withCorrectedAddress<T>(opened: T, contact: unknown): T {
+  if (!opened || typeof opened !== "object") return opened;
   const c = contact as { v?: unknown; email?: unknown } | null | undefined;
-  if (!opened || typeof opened !== "object" || c?.v !== 1 || typeof c.email !== "string" || !c.email) return opened;
-  return { ...opened, claimerEmail: c.email };
+  if (c?.v === 1 && typeof c.email === "string" && c.email) return { ...opened, claimerEmail: c.email };
+  const { claimerEmail: _wrong, ...rest } = opened as T & { claimerEmail?: unknown };
+  return { ...rest, addressUnreadable: true } as T;
 }

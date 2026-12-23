@@ -10,6 +10,10 @@
  *     holds, for WoCo's own service emails. This server keeps only its hash, and uses the
  *     Stripe copy only while it matches: anyone with that Stripe account can edit it. When
  *     it does not match, nothing is sent: the typed address is known to be the wrong one.
+ *
+ * The hash is recorded the moment the tickets have gone to the address, before either copy
+ * is tried, so a copy that fails leaves "nobody" and never "the typed address". A missing
+ * copy is made again by `repairContacts`; one that stays missing alarms on `/api/health`.
  */
 
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
@@ -26,13 +30,16 @@ export interface ContactDeps {
   fetchOrderKey(ref: string): Promise<Uint8Array>;
   setSaleContact(sessionId: string, contact: NonNullable<TicketSale["contact"]>): boolean;
   setPaymentContact(sale: TicketSale, email: string): Promise<void>;
+  /** False once the order is erased, or when that cannot be read: nothing new is sealed for it. */
+  maySeal(sale: TicketSale): boolean;
   now(): number;
 }
 
 /**
- * Record the corrected address. Never throws: the tickets have gone to it already, and each
- * copy is made even when the other fails. The caller holds the sale's place against an
- * erasure (`inFlight`, or the move's own step).
+ * Record the corrected address: its hash before this returns to its caller, the copies after.
+ * Never throws: the tickets have gone to it already, and each copy is made even when the
+ * other fails. The caller holds the sale's place against an erasure (`inFlight`, or the
+ * move's own step).
  */
 export async function correctContact(sessionId: string, email: string, deps: ContactDeps): Promise<void> {
   const sale = deps.getSale(sessionId);
@@ -44,7 +51,9 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   const had = sale.contact?.toHash === toHash ? sale.contact : undefined;
   let box: SealedBoxV2 | undefined = had?.box;
   let onPayment = had?.onPayment === true;
-  if (!box) try {
+  const at = had?.at ?? new Date(deps.now()).toISOString();
+  if (!had && !deps.setSaleContact(sessionId, { toHash, at })) console.error(`[ticket-hold] ${sessionId}: the corrected address could not be recorded`);
+  if (!box && deps.maySeal(sale)) try {
     const root = sale.orderRef?.toLowerCase().replace(/^0x/, "");
     const ref = await deps.orderKeyRef(sale.eventId);
     if (!root || !ref) throw new Error("no order or no order key to seal to");
@@ -59,8 +68,51 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   } catch (err) {
     console.error(`[ticket-hold] ${sessionId}: the corrected address is not on the Stripe payment:`, errorClass(err));
   }
-  if (!deps.setSaleContact(sessionId, { toHash, at: new Date(deps.now()).toISOString(), ...(box ? { box } : {}), ...(onPayment ? { onPayment: true as const } : {}) })) {
+  if (!deps.setSaleContact(sessionId, { toHash, at, ...(box ? { box } : {}), ...(onPayment ? { onPayment: true as const } : {}) })) {
     console.error(`[ticket-hold] ${sessionId}: the corrected address could not be recorded`);
+  }
+}
+
+export interface RepairDeps extends ContactDeps {
+  correctedSales(): TicketSale[];
+  /** The address with this hash, where a ticket's failed email already keeps it; null when nowhere. */
+  knownAddress(toHash: string): string | null;
+  paymentContact(sale: TicketSale): Promise<string | null>;
+  /** Take the sale's place against a resend, a replacement or an erasure; null when one of them has it. */
+  hold(sessionId: string): (() => void) | null;
+}
+
+/** Make the copies that are missing, where the address is still to be had. */
+export async function repairContacts(deps: RepairDeps): Promise<void> {
+  for (const { sessionId, contact } of deps.correctedSales()) {
+    const sale = deps.getSale(sessionId);
+    if (!sale || !contact || (contact.onPayment && (contact.box || !deps.maySeal(sale)))) continue;
+    const release = deps.hold(sessionId);
+    if (!release) continue;
+    try {
+      const email = deps.knownAddress(contact.toHash) ?? (contact.onPayment ? await deps.paymentContact(sale) : null);
+      if (email && deps.hashEmail(email) === contact.toHash) await correctContact(sessionId, email, deps);
+    } catch (err) {
+      console.error(`[ticket-hold] ${sessionId}: the corrected address could not be repaired:`, errorClass(err));
+    } finally {
+      release();
+    }
+  }
+}
+
+/** A copy this old and still not on the payment: its buyer hears nothing until somebody puts it there. */
+export const CONTACT_ALARM_MS = 30 * 60_000;
+
+export function contactsHealth(corrected: TicketSale[], now = Date.now()): { ok: boolean; notOnPayment: number } {
+  const missing = corrected.filter((s) => s.contact && !s.contact.onPayment);
+  return { ok: !missing.some((s) => now - Date.parse(s.contact!.at) >= CONTACT_ALARM_MS), notOnPayment: missing.length };
+}
+
+/** The buyer's address was corrected and the new one cannot be had now. Not "no address": it may be back later. */
+export class CorrectedAddressMissing extends Error {
+  constructor() {
+    super("the corrected address is missing from the payment, or was changed there");
+    this.name = "CorrectedAddressMissing";
   }
 }
 
@@ -74,16 +126,16 @@ export interface BuyerEmailReads {
 }
 
 /**
- * Where to write to this sale's buyer now, read from Stripe each time. Null = nowhere,
- * including a corrected address whose copy is missing or changed. Throws on transport.
+ * Where to write to this sale's buyer now, read from Stripe each time. Null = the sale has no
+ * address. Throws on transport, and `CorrectedAddressMissing`: callers try again later, and
+ * never write to the typed address instead.
  */
 export async function currentBuyerEmail(sessionId: string, account: string, reads: BuyerEmailReads): Promise<string | null> {
   const sale = reads.getSale(sessionId);
   if (sale?.contact) {
     const corrected = await reads.paymentContact(sale);
     if (corrected && reads.hashEmail(corrected) === sale.contact.toHash) return corrected;
-    console.error(`[ticket-hold] ${sessionId}: the corrected address on the payment is missing or changed: not writing to the old one`);
-    return null;
+    throw new CorrectedAddressMissing();
   }
   return reads.checkoutEmail(sessionId, account);
 }

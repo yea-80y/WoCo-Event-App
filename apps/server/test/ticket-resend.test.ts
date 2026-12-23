@@ -106,6 +106,7 @@ function fakes(w: World) {
     eventKeys: async () => w.keys,
     getSale: (sid) => (w.sale?.sessionId === sid ? w.sale : undefined),
     isSaleVoid: () => w.void,
+    isOrderErased: () => false,
     unresolvedTicketFailures: (eventId, sid) =>
       w.rows.filter((r) => !r.resolvedAt && r.context?.eventId === eventId && (sid === undefined || r.context?.stripeSessionId === sid)),
     unresolvedTicketEvents: () => {
@@ -616,4 +617,23 @@ test("tickets replaced between the checks and the send are not sent", async () =
     assert.equal(!r.ok && r.code, "BEING_REPLACED", change);
     assert.equal(f.sent.length, 0, change);
   }
+});
+
+test("an erased order's tickets are sent nowhere, even if its held copy survived", async () => {
+  for (const [erased, code] of [[true, "ORDER_ERASED"], [null, "UNREADABLE"]] as const) {
+    const f = fakes(world());
+    f.deps.isOrderErased = () => erased;
+    const r = await resendTickets(f.deps, EVENT, SALE, ORGANISER, goodBody());
+    assert.equal(!r.ok && r.code, code);
+    assert.equal(f.sent.length + f.corrected.length, 0);
+  }
+});
+
+test("the address is on record before the failure is resolved", async () => {
+  const f = fakes(world());
+  let resolvedAt = -1;
+  f.deps.correctContact = async (s, e) => { resolvedAt = f.resolved.length; f.corrected.push([s, e]); };
+  assert.equal((await resendTickets(f.deps, EVENT, SALE, ORGANISER, goodBody())).ok, true);
+  assert.equal(resolvedAt, 0);
+  assert.equal(f.corrected.length, 1);
 });

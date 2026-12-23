@@ -441,6 +441,12 @@ export function setSaleContact(sessionId: string, contact: NonNullable<TicketSal
   return persist();
 }
 
+/** Sales whose buyer's address the organiser corrected. */
+export function correctedSales(): TicketSale[] {
+  ensureLoaded();
+  return Object.values(store).filter((s) => s.contact);
+}
+
 /** The order was erased: the sealed address goes. Throws when that did not reach disk. */
 export function dropSaleContactBox(sessionId: string): void {
   ensureLoaded();

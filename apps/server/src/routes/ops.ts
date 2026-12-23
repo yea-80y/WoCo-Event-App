@@ -75,6 +75,7 @@ import { attendeeCheckoutRefusal, attendeeStamperAddress } from "../lib/attendee
 import { refreshAttendeeBatch, registerAttendeeBatch } from "../lib/attendee-batch/admin.js";
 import { eraseOrder } from "../lib/attendee-batch/erase.js";
 import { getOrderRecord, ledgerReadable, ordersForEmailHash, type OrderRecord } from "../lib/attendee-batch/ledger.js";
+import { restoreBuyerContact } from "../lib/ticket-hold/contact-live.js";
 import { hashEmail } from "../lib/event/claim-service.js";
 import { heldOrdersHealth, paidUnstored } from "../lib/attendee-batch/held-orders.js";
 import { deleteHolding, holdingByBoxRoot, holdingsForEmailHash, holdingStoreUnreadable } from "../lib/holding/store.js";
@@ -432,6 +433,21 @@ ops.post("/ticket-sales/:sessionId/acknowledge-partial-refund", async (c) => {
   }
   console.log(`[ops] partial refund on ${sessionId} acknowledged by ${by}`);
   return c.json({ ok: true, data: { acknowledged: true, health: ticketSalesHealth() } });
+});
+
+/**
+ * POST /api/ops/buyer-contact - body `{ sessionId, email }`.
+ * `/api/health` `buyerContacts` is red: an address the organiser corrected never reached the
+ * Stripe payment. Give it back (the organiser has it): only the very one recorded is taken.
+ */
+ops.post("/buyer-contact", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { sessionId?: unknown; email?: unknown } | null;
+  if (typeof body?.sessionId !== "string" || typeof body.email !== "string") return c.json({ ok: false, error: "`sessionId` and `email` are required" }, 400);
+  const out = await restoreBuyerContact(body.sessionId, body.email.trim());
+  if (out === "restored") return c.json({ ok: true });
+  if (out === "not-that-address") return c.json({ ok: false, error: "That is not the address recorded for this order" }, 409);
+  if (out === "busy") return c.json({ ok: false, error: "This order is being resent or replaced - retry in a minute" }, 409);
+  return c.json({ ok: false, error: "Stripe did not take it - see the logs" }, 502);
 });
 
 /**

@@ -3,7 +3,8 @@
  * organiser for their list and messages, on the Stripe payment for WoCo's own emails, and
  * only a hash on this server. Real seals and the real sale store.
  *
- * MUTATION: use the Stripe copy without checking its hash, fall back to the typed address, skip one copy when the other
+ * MUTATION: record the hash only once the copies are made, repair with an address of another hash, repair a sale
+ * somebody else is working on, seal for an erased order, restart the alarm's clock at each repair, or use the Stripe copy without checking its hash, fall back to the typed address, skip one copy when the other
  * fails, bind the seal to less than the order, keep the box at erasure, or serve it for a
  * ticket that has left the sale, and a case below goes red.
  */
@@ -17,9 +18,10 @@ import { openBoxJson, orderContactSealContext } from "@woco/shared/crypto/sealed
 
 process.chdir(mkdtempSync(join(tmpdir(), "woco-order-contact-")));
 const sales = await import("../src/lib/stripe/ticket-sales.js");
-const { correctContact, currentBuyerEmail } = await import("../src/lib/ticket-hold/contact.js");
+const { CONTACT_ALARM_MS, contactsHealth, correctContact, CorrectedAddressMissing, currentBuyerEmail, repairContacts } = await import("../src/lib/ticket-hold/contact.js");
 type Deps = Parameters<typeof correctContact>[2];
 type Reads = Parameters<typeof currentBuyerEmail>[2];
+type Repair = Parameters<typeof repairContacts>[0];
 
 const EV = "0x" + "ab".repeat(32);
 const KEY = "42161:0x" + "c1".repeat(20);
@@ -40,7 +42,7 @@ function deps(over: Partial<Deps> = {}) {
   const stripe: string[][] = [];
   const d: Deps = {
     getSale: sales.getSale, setSaleContact: sales.setSaleContact, hashEmail, orderKeyRef: async () => "ref", fetchOrderKey: async () => organiser.publicKey,
-    setPaymentContact: async (s, e) => void stripe.push([s.paymentIntentId, s.connectedAccountId, e]), now: () => 0, ...over,
+    setPaymentContact: async (s, e) => void stripe.push([s.paymentIntentId, s.connectedAccountId, e]), maySeal: () => true, now: () => 0, ...over,
   };
   return { d, stripe };
 }
@@ -100,11 +102,8 @@ test("WoCo writes to the corrected address only while it is the one recorded", a
   assert.equal(await currentBuyerEmail(id, "acct_1", { ...reads("x"), paymentContact: async () => assert.fail("nothing was corrected: not asked") }), "typed@example.com");
   await correctContact(id, "right@example.com", deps().d);
   assert.equal(await currentBuyerEmail(id, "acct_1", reads("right@example.com")), "right@example.com");
-  const said = await quiet(async () => {
-    assert.equal(await currentBuyerEmail(id, "acct_1", reads("someone@else.example")), null, "edited in Stripe: neither theirs nor the wrong one");
-    assert.equal(await currentBuyerEmail(id, "acct_1", reads(null)), null);
-  });
-  assert.doesNotMatch(said, /example/);
+  await assert.rejects(currentBuyerEmail(id, "acct_1", reads("someone@else.example")), CorrectedAddressMissing, "edited in Stripe: neither theirs nor the wrong one");
+  await assert.rejects(currentBuyerEmail(id, "acct_1", reads(null)), CorrectedAddressMissing);
   assert.equal(await currentBuyerEmail("cs_unknown", "acct_1", reads(null)), "typed@example.com");
   await assert.rejects(currentBuyerEmail(id, "acct_1", { ...reads(null), paymentContact: async () => { throw new Error("stripe down"); } }), /stripe down/);
 });
@@ -131,4 +130,54 @@ test("a ticket sold on is not shown with the first buyer's address", async () =>
   sales.recordSaleStub({ sessionId: "cs_next", paymentIntentId: "pi_next", connectedAccountId: "acct_1", eventId: "e1", seriesId: "s1", quantity: 1, amountTotal: 1, currency: "gbp" });
   assert.ok(sales.moveSaleSlot({ onChainEventId: eventOf(id), contract: KEY, slot: 0, fromSession: id, toSession: "cs_next", toOwner: "0x" + "b2".repeat(20) }));
   assert.deepEqual([...sales.slotContacts(eventOf(id), KEY).keys()], [1]);
+});
+
+test("the typed address is ruled out before either copy is tried", async () => {
+  const id = sale();
+  let release = () => {};
+  const slow = correctContact(id, "right@example.com", deps({ orderKeyRef: () => new Promise((r) => { release = () => r("ref"); }) }).d);
+  assert.match(onDisk(), new RegExp(`"toHash": ?"${hashEmail("right@example.com").replace(/[()]/g, "\\$&")}"`), "on disk with no await");
+  release();
+  await slow;
+  assert.ok(sales.getSale(id)!.contact!.box);
+});
+
+test("a copy that failed is made again, from the address its failed email keeps or the payment", async () => {
+  const mine = new Set<string>();
+  const repair = (over: Partial<Repair> = {}) => {
+    const { d, stripe } = deps(over);
+    const r: Repair = { ...d, correctedSales: () => sales.correctedSales().filter((s) => mine.has(s.sessionId)), knownAddress: () => null, paymentContact: async () => null, hold: () => () => {}, ...over };
+    return { r, stripe };
+  };
+  const a = sale(), b = sale();
+  mine.add(a).add(b);
+  await quiet(async () => {
+    await correctContact(a, "right@example.com", deps({ setPaymentContact: async () => { throw new Error("x"); } }).d);
+    await correctContact(b, "other@example.com", deps({ orderKeyRef: async () => null }).d);
+  });
+  const health = (now: number) => contactsHealth(sales.correctedSales().filter((s) => mine.has(s.sessionId)), now);
+  assert.deepEqual(health(CONTACT_ALARM_MS - 1), { ok: true, notOnPayment: 1 });
+
+  const wrong = repair({ knownAddress: () => "someone@else.example", paymentContact: async () => "someone@else.example" });
+  await repairContacts(wrong.r);
+  await repairContacts(repair({ knownAddress: () => "right@example.com", hold: () => null }).r);
+  assert.equal(wrong.stripe.length, 0);
+  assert.equal(sales.getSale(a)!.contact!.onPayment, undefined);
+  await quiet(() => repairContacts(repair({ now: () => 9e9, knownAddress: (h) => (h === hashEmail("right@example.com") ? "right@example.com" : null), setPaymentContact: async () => { throw new Error("x"); } }).r));
+  assert.deepEqual(health(CONTACT_ALARM_MS), { ok: false, notOnPayment: 1 }, "counted from the correction, not the last try");
+
+  let held = 0;
+  const good = repair({ knownAddress: (h) => (h === hashEmail("right@example.com") ? "right@example.com" : null), paymentContact: async () => "other@example.com", hold: () => { held++; return () => void held--; } });
+  await repairContacts(good.r);
+  assert.deepEqual(good.stripe.map((x) => x[2]), ["right@example.com"]);
+  assert.ok(sales.getSale(b)!.contact!.box);
+  assert.equal(held, 0);
+  assert.deepEqual(health(9e12), { ok: true, notOnPayment: 0 });
+});
+
+test("nothing new is sealed for an erased order, and its missing seal is not a repair", async () => {
+  const id = sale();
+  await correctContact(id, "right@example.com", deps({ maySeal: () => false }).d);
+  assert.deepEqual([sales.getSale(id)!.contact!.box, sales.getSale(id)!.contact!.onPayment], [undefined, true]);
+  await repairContacts({ ...deps({ maySeal: () => false }).d, correctedSales: () => [sales.getSale(id)!], knownAddress: () => assert.fail("asked"), paymentContact: async () => null, hold: () => assert.fail("held") });
 });

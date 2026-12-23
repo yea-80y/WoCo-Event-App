@@ -108,7 +108,7 @@ if you believe we have.
 | What we do | Legal basis |
 |---|---|
 | Deliver your ticket and event updates | Contract — you asked us to |
-| Tell you if your event is cancelled and your refund is on its way | Legitimate interests - you need to know what is happening to your money. We read the email you paid with, or the one you had the organiser correct it to, from Stripe when we send it, and keep no copy. It is a service message, not marketing, so it is sent even if you have unsubscribed or asked us to erase your details |
+| Tell you if your event is cancelled and your refund is on its way | Legitimate interests - you need to know what is happening to your money. We read the email you paid with, or the one you had the organiser correct it to, from Stripe when we send it, and keep no copy we can read. It is a service message, not marketing, so it is sent even if you have unsubscribed or asked us to erase your details |
 | Store your encrypted order answers for the organiser | Processing on the organiser's behalf; their basis, usually contract |
 | Send you marketing about an organiser's future events, if you ticked "Email me" at checkout | Consent |
 | Send you marketing about an organiser's own similar events, if you bought a ticket and did not tick "Don't email me" | The organiser's legitimate interests, under the PECR "soft opt-in". You can object at any time and they must stop |
@@ -219,7 +219,8 @@ organiser makes to it.
   stored on the network and pays for themselves, or short-lived retrieval caches. Nor does it reach
   copies the organiser has exported, such as a downloaded guest list. When we erase your details we
   also remove them from the organiser's door scanners. We tell the organiser, and they must delete
-  any copies they exported.
+  any copies they exported. The payment record in the organiser's Stripe account stays, with the
+  email you paid with and the one you had it corrected to, if you did.
 - **We cannot guarantee every copy everywhere is gone.** Someone could have retrieved a copy while
   it was live. This is true of any system — a website, a cloud provider, any other ticketing
   platform — but on a public network we would rather state it than let you assume otherwise.

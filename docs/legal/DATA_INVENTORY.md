@@ -90,7 +90,7 @@ Enumerated from source, not assumed:
 | `reservations/` (one file per hold) | **Yes** (pseudonymous) | `X-Client-Key` browser identifier and source IP (per-IP seat cap). A hold lasts ~10 min; its file is removed within about a minute after it ends (a seat hold's about an hour after). A hold on allocated seating (`docs/SEATING.md`) also names its seats, the plan they were checked on, each seat's label, price band and price as shown to the buyer, and the Stripe Checkout Session paying for it. It lasts while that checkout is open (at most three checkouts of about 32 minutes each, plus 5 minutes) and up to 20 minutes more while the ticket is minted. Seat numbers identify no one on their own - `lib/event/reservation-store.ts` |
 | `storage-ledger.json` | Indirect | Bytes uploaded per owner address |
 | `revoked-sessions.json`, `consumed-*.json` | Indirect | Session nonces, tx hashes, Stripe session ids, Resend and SES event ids — replay prevention |
-| `ticket-sales.json` | **Yes** (pseudonymous) | Stripe session ↔ payment intent, ticket price, minted ticket slots and the address each was issued to, order reference, refund and dispute state - what voids a refunded ticket at the door - and each time the organiser resent an undelivered ticket (when, who, and the HMAC of the address, #983). Where the organiser corrected the buyer's address: its HMAC, and the address sealed to the organiser's order key, which WoCo cannot open and which is deleted when the order is erased; the readable address is kept only in the Stripe payment's metadata, beside the one the buyer paid with (`lib/ticket-hold/contact.ts`). For allocated seating, the seat each ticket was sold in; where it sits now is read from the ledger. With ticket receipts on, each slot's receipt DIGEST (an opaque hash, no buyer value) - what the signed void list names. No readable email - `lib/stripe/ticket-sales.ts` |
+| `ticket-sales.json` | **Yes** (pseudonymous) | Stripe session ↔ payment intent, ticket price, minted ticket slots and the address each was issued to, order reference, refund and dispute state - what voids a refunded ticket at the door - and each time the organiser resent an undelivered ticket (when, who, and the HMAC of the address, #983). Where the organiser corrected the buyer's address: its HMAC, and the address sealed to the organiser's order key, which WoCo cannot open and which is deleted when the order is erased; the readable address is kept in the Stripe payment's metadata, beside the one the buyer paid with, and in the `email-failures.json` entry when the first ticket email failed (its own 90 days) (`lib/ticket-hold/contact.ts`). For allocated seating, the seat each ticket was sold in; where it sits now is read from the ledger. With ticket receipts on, each slot's receipt DIGEST (an opaque hash, no buyer value) - what the signed void list names. No readable email - `lib/stripe/ticket-sales.ts` |
 | `event-cancellations.json` | **Yes** (pseudonymous) | Cancelled events and one refund row per sale, keyed by Stripe session - `lib/event/cancellations.ts` |
 | `pending-refunds.json` | **Yes** (pseudonymous) | Automatic refunds Stripe refused to create, by Stripe session and payment intent, kept until retried. No email - `lib/stripe/pending-refunds.ts` |
 | `held-orders/{root}.json` | **Yes** (encrypted) | One file per order sealed in the buyer's browser, held as ciphertext from checkout until paid and stored on Swarm (unpaid: deleted after 24 h; paid but never stored: erased by the retention sweep like a stored order, #547) - `lib/attendee-batch/held-orders.ts` |
@@ -462,7 +462,9 @@ anything, so a crash between the two steps over-suppresses rather than under-pro
    recipient not in the index), and the suppression mark holds even if the organiser re-uploads.
 2. **Order blobs on Swarm** - the script does not erase them; the operator burn route does
    (`routes/ops.ts`, see above). The order reference recorded onchain stays public.
-3. **Stripe** holds its own payment records under its own retention obligations.
+3. **Stripe** holds its own payment records under its own retention obligations. That includes a
+   corrected buyer's address: WoCo writes it to the payment on the organiser's Stripe account, erasing
+   the order does not remove it, and it stays as long as the payment does.
 4. **Copies the organiser downloaded** - exported CSVs (#798). Erasing the order also deletes WoCo's
    sealed door entry and held ticket copy for each of its tickets and removes them from the organiser's
    door scanners. For
@@ -471,8 +473,8 @@ anything, so a crash between the two steps over-suppresses rather than under-pro
    them). The organiser's contact is the email on their Stripe connected account.
 
 **An erasure confirmation must not promise "no further contact".** If an erased buyer's event is
-later cancelled, WoCo emails them that their refund is on its way, at the address they paid with,
-read from Stripe at send time and stored nowhere (#798, PR #801). PRIVACY_POLICY §5 and §9 say so.
+later cancelled, WoCo emails them that their refund is on its way, at the address they paid with or
+the one the organiser corrected it to, read from Stripe at send time (#798, PR #801). PRIVACY_POLICY §5 and §9 say so.
 
 ### International transfers
 
