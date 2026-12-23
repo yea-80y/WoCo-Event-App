@@ -151,7 +151,7 @@ export interface TicketSale {
    * the organiser (dropped when the order is erased). The address itself is on the Stripe
    * payment only (lib/ticket-hold/contact.ts).
    */
-  contact?: { toHash: string; at: string; box?: SealedBoxV2 };
+  contact?: { toHash: string; at: string; box?: SealedBoxV2; onPayment?: true };
 }
 
 let store: Record<string, TicketSale> = {};
@@ -446,9 +446,13 @@ export function dropSaleContactBox(sessionId: string): void {
   ensureLoaded();
   const sale = store[sessionId];
   if (!sale?.contact?.box) return;
-  const { box: _gone, ...kept } = sale.contact;
+  const before = sale.contact;
+  const { box: _gone, ...kept } = before;
   sale.contact = kept;
-  if (!persist()) throw new Error("the corrected address could not be removed from disk");
+  if (persist()) return;
+  // Still on disk, so still here: the next try must find it to remove.
+  sale.contact = before;
+  throw new Error("the corrected address could not be removed from disk");
 }
 
 /** Slots whose buyer's address was corrected, sealed to the organiser. Contract required, as for `voidedSlots`. */

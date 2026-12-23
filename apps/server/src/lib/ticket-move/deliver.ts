@@ -117,6 +117,7 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
   failedAt.delete(m.id);
   if (sent && m.fromSession === m.toSession) deps.resolveFailures(m, email);
   deps.recordAttendeeEmail(m.eventId, email);
-  if (m.fromSession === m.toSession) await deps.correctContact(m.toSession, email);
+  // Only an address a ticket went out to: one that refused it may be the wrong one again.
+  if (sent && m.fromSession === m.toSession) await deps.correctContact(m.toSession, email);
   return sent ? true : "undelivered";
 }

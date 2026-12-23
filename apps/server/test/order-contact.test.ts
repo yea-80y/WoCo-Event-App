@@ -3,13 +3,13 @@
  * organiser for their list and messages, on the Stripe payment for WoCo's own emails, and
  * only a hash on this server. Real seals and the real sale store.
  *
- * MUTATION: use the Stripe copy without checking its hash, skip one copy when the other
+ * MUTATION: use the Stripe copy without checking its hash, fall back to the typed address, skip one copy when the other
  * fails, bind the seal to less than the order, keep the box at erasure, or serve it for a
  * ticket that has left the sale, and a case below goes red.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveXWingKeypairFromSeed } from "@woco/shared/crypto/xwing";
@@ -83,6 +83,9 @@ test("one copy failing never costs the other, and nothing said names the address
   assert.doesNotMatch(said, /example\.com/);
   await correctContact(a, "right@example.com", deps().d);
   assert.ok(sales.getSale(a)!.contact!.box, "a later send makes the missing copy");
+  const again = deps();
+  await correctContact(b, "right@example.com", again.d);
+  assert.equal(again.stripe.length, 1, "the payment's too");
 });
 
 test("WoCo writes to the corrected address only while it is the one recorded", async () => {
@@ -91,8 +94,11 @@ test("WoCo writes to the corrected address only while it is the one recorded", a
   assert.equal(await currentBuyerEmail(id, "acct_1", { ...reads("x"), paymentContact: async () => assert.fail("nothing was corrected: not asked") }), "typed@example.com");
   await correctContact(id, "right@example.com", deps().d);
   assert.equal(await currentBuyerEmail(id, "acct_1", reads("right@example.com")), "right@example.com");
-  assert.equal(await currentBuyerEmail(id, "acct_1", reads("someone@else.example")), "typed@example.com", "edited in Stripe");
-  assert.equal(await currentBuyerEmail(id, "acct_1", reads(null)), "typed@example.com");
+  const said = await quiet(async () => {
+    assert.equal(await currentBuyerEmail(id, "acct_1", reads("someone@else.example")), null, "edited in Stripe: neither theirs nor the wrong one");
+    assert.equal(await currentBuyerEmail(id, "acct_1", reads(null)), null);
+  });
+  assert.doesNotMatch(said, /example/);
   assert.equal(await currentBuyerEmail("cs_unknown", "acct_1", reads(null)), "typed@example.com");
   await assert.rejects(currentBuyerEmail(id, "acct_1", { ...reads(null), paymentContact: async () => { throw new Error("stripe down"); } }), /stripe down/);
 });
@@ -102,6 +108,11 @@ test("erased with the order: the sealed address goes from disk, and refund news 
   await correctContact(id, "right@example.com", deps().d);
   const enc = (sales.getSale(id)!.contact!.box as unknown as { enc: string }).enc;
   assert.ok(onDisk().includes(enc));
+  const file = join(process.cwd(), ".data");
+  chmodSync(file, 0o500);
+  await quiet(async () => assert.throws(() => sales.dropSaleContactBox(id), /could not be removed/));
+  chmodSync(file, 0o700);
+  assert.ok(sales.getSale(id)!.contact!.box, "a removal that did not reach disk is tried again");
   sales.dropSaleContactBox(id);
   assert.equal(onDisk().includes(enc), false);
   assert.equal(sales.slotContacts(eventOf(id), KEY).size, 0);

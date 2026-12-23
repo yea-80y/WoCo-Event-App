@@ -167,6 +167,7 @@ test("a failed email is finished only when a copy exists to resend; otherwise it
   const kept = ddeps({ sendTicketEmail: boom });
   assert.equal(await deliverMove(move(), kept.deps), "undelivered");
   assert.ok(kept.w.calls.includes("undelivered") && !kept.w.calls.includes("resolve"));
+  assert.ok(!kept.w.calls.some((c) => c.startsWith("contact:")), "an address the ticket never reached is not made the buyer's");
   for (const over of [{ holdMovedTicket: async () => false }, { orderKeyRef: async () => null }, { orderKeyRef: async () => { throw new Error("x"); } }]) {
     let tries = 0;
     const only = ddeps({ ...over, sendTicketEmail: async () => { tries++; throw new Error("mailer down"); } });

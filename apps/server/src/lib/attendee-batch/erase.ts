@@ -70,6 +70,8 @@ export async function eraseOrder(rawRoot: string, erasure: Erasure, burnDeps?: B
 async function erase(root: string, sessionId: string | undefined, erasure: Erasure, burnDeps?: BurnDeps): Promise<EraseOutcome> {
   if (isStoreInFlight(root) || isHoldingBoxStoring(root)) return { kind: "in-flight" };
   if (!forgetOpenMoves(sessionId)) return { kind: "in-flight" };
+  // Before the burn, and it throws: an erasure is never reported done with this left behind.
+  if (sessionId) dropSaleContactBox(sessionId);
   const heldBefore = getHeldOrder(root);
   if (heldBefore && !releaseHeldOrder(root)) return { kind: "hold-not-deleted" };
   if (!getOrderRecord(root)) {
@@ -130,11 +132,6 @@ function forgetAtTheDoor(root: string): void {
   try {
     const sessionId = saleSessionsByOrderRef().get(root);
     if (sessionId) {
-      try {
-        dropSaleContactBox(sessionId);
-      } catch (err) {
-        console.error("[erase] the corrected address could not be removed:", err);
-      }
       try {
         deleteTicketHold(sessionId);
       } catch (err) {

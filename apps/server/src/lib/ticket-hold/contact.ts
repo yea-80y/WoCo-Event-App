@@ -8,7 +8,8 @@
  *     their messages to attendees and the door list they make;
  *   - on the Stripe payment (`metadata.woco_contact`), beside the address Stripe already
  *     holds, for WoCo's own service emails. This server keeps only its hash, and uses the
- *     Stripe copy only while it matches: anyone with that Stripe account can edit it.
+ *     Stripe copy only while it matches: anyone with that Stripe account can edit it. When
+ *     it does not match, nothing is sent: the typed address is known to be the wrong one.
  */
 
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
@@ -37,7 +38,7 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   const sale = deps.getSale(sessionId);
   if (!sale?.eventId || !sale.seriesId) return;
   const toHash = deps.hashEmail(email);
-  if (sale.contact?.toHash === toHash && sale.contact.box) return;
+  if (sale.contact?.toHash === toHash && sale.contact.box && sale.contact.onPayment) return;
 
   let box: SealedBoxV2 | undefined;
   try {
@@ -49,12 +50,14 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   } catch (err) {
     console.error(`[ticket-hold] ${sessionId}: the corrected address could not be sealed for the organiser:`, errorClass(err));
   }
+  let onPayment = false;
   try {
     await deps.setPaymentContact(sale, email);
+    onPayment = true;
   } catch (err) {
     console.error(`[ticket-hold] ${sessionId}: the corrected address is not on the Stripe payment:`, errorClass(err));
   }
-  if (!deps.setSaleContact(sessionId, { toHash, at: new Date(deps.now()).toISOString(), ...(box ? { box } : {}) })) {
+  if (!deps.setSaleContact(sessionId, { toHash, at: new Date(deps.now()).toISOString(), ...(box ? { box } : {}), ...(onPayment ? { onPayment: true as const } : {}) })) {
     console.error(`[ticket-hold] ${sessionId}: the corrected address could not be recorded`);
   }
 }
@@ -68,12 +71,17 @@ export interface BuyerEmailReads {
   checkoutEmail(sessionId: string, account: string): Promise<string | null>;
 }
 
-/** Where to write to this sale's buyer now, read from Stripe each time. Throws on transport. */
+/**
+ * Where to write to this sale's buyer now, read from Stripe each time. Null = nowhere,
+ * including a corrected address whose copy is missing or changed. Throws on transport.
+ */
 export async function currentBuyerEmail(sessionId: string, account: string, reads: BuyerEmailReads): Promise<string | null> {
   const sale = reads.getSale(sessionId);
   if (sale?.contact) {
     const corrected = await reads.paymentContact(sale);
     if (corrected && reads.hashEmail(corrected) === sale.contact.toHash) return corrected;
+    console.error(`[ticket-hold] ${sessionId}: the corrected address on the payment is missing or changed: not writing to the old one`);
+    return null;
   }
   return reads.checkoutEmail(sessionId, account);
 }
