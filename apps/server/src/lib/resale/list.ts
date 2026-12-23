@@ -205,8 +205,6 @@ export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: tr
   const t = await resellable(deps, token.eventId, token.seriesId, token.slot);
   if (!t.ok) return t;
   if (t.owner !== token.owner) return no(409, "TICKET_CHANGED", "This ticket has changed since that email. Start again from your newest ticket email.");
-  const who = maySell(t, { kind: "payer" });
-  if (who) return who;
   if (inboxOf(t) !== token.inbox) return no(409, "INBOX_CHANGED", "This order's email address has changed since that email. Start again from your ticket.");
   const had = deps.listingFor(t.eventId, t.seriesId, t.slot) !== null;
   // Pressed twice, the listing it made is still up. Once that is down, only a new email puts it back.
