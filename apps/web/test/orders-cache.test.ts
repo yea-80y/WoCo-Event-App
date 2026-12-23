@@ -12,7 +12,7 @@ test("the cached copy keeps every row and drops only the sealed blob", () => {
   const data = {
     eventId: "e1",
     orders: [
-      { edition: 1, claimerAddress: "0xabc", encryptedOrder: { sealed: "ciphertext" } },
+      { edition: 1, claimerAddress: "0xabc", encryptedOrder: { sealed: "ciphertext" }, contact: { root: "r", box: {} } },
       { edition: 2, claimerAddress: "0xdef", erased: true },
     ],
   } as never;
@@ -20,6 +20,7 @@ test("the cached copy keeps every row and drops only the sealed blob", () => {
   assert.equal(out.eventId, "e1");
   assert.equal(out.orders.length, 2);
   assert.equal("encryptedOrder" in out.orders[0], false);
+  assert.equal("contact" in out.orders[0], false);
   assert.equal(out.orders[0].claimerAddress, "0xabc");
   assert.equal(out.orders[1].erased, true);
 });

@@ -39,7 +39,7 @@ import { burnOrder, type BurnDeps } from "./burn.js";
 import { getHeldOrder, releaseHeldOrder } from "./held-orders.js";
 import { getOrderRecord, recordErasedBeforeStore, type Erasure, type OrderRecord } from "./ledger.js";
 import { isStoreInFlight } from "./writer.js";
-import { getSale, liveSlots, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
+import { dropSaleContactBox, getSale, liveSlots, saleSessionsByOrderRef } from "../stripe/ticket-sales.js";
 import { removeDoorEntries } from "../checkin/door-entries.js";
 import { deleteTicketHold } from "../ticket-hold/store.js";
 import { inFlight } from "../ticket-hold/resend.js";
@@ -130,6 +130,11 @@ function forgetAtTheDoor(root: string): void {
   try {
     const sessionId = saleSessionsByOrderRef().get(root);
     if (sessionId) {
+      try {
+        dropSaleContactBox(sessionId);
+      } catch (err) {
+        console.error("[erase] the corrected address could not be removed:", err);
+      }
       try {
         deleteTicketHold(sessionId);
       } catch (err) {

@@ -108,7 +108,7 @@ if you believe we have.
 | What we do | Legal basis |
 |---|---|
 | Deliver your ticket and event updates | Contract — you asked us to |
-| Tell you if your event is cancelled and your refund is on its way | Legitimate interests - you need to know what is happening to your money. We read the email you paid with from Stripe when we send it, and keep no copy. It is a service message, not marketing, so it is sent even if you have unsubscribed or asked us to erase your details |
+| Tell you if your event is cancelled and your refund is on its way | Legitimate interests - you need to know what is happening to your money. We read the email you paid with, or the one you had the organiser correct it to, from Stripe when we send it, and keep no copy. It is a service message, not marketing, so it is sent even if you have unsubscribed or asked us to erase your details |
 | Store your encrypted order answers for the organiser | Processing on the organiser's behalf; their basis, usually contract |
 | Send you marketing about an organiser's future events, if you ticked "Email me" at checkout | Consent |
 | Send you marketing about an organiser's own similar events, if you bought a ticket and did not tick "Don't email me" | The organiser's legitimate interests, under the PECR "soft opt-in". You can object at any time and they must stop |

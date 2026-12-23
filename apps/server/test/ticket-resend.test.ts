@@ -100,6 +100,7 @@ function fakes(w: World) {
   const resolved: Array<{ id: string; by: string; sentTo: { hash: string; address?: string } }> = [];
   const door: Array<{ tickets: Array<{ seriesId: string; edition: number }>; who: { email?: string; buyerName?: string } }> = [];
   const attendees: string[] = [];
+  const corrected: string[][] = [];
   const seatAsks: number[][] = [];
   const deps: ResendDeps = {
     eventKeys: async () => w.keys,
@@ -158,9 +159,12 @@ function fakes(w: World) {
     recordAttendeeEmail: (_e, h) => {
       attendees.push(h);
     },
+    correctContact: async (s, e) => {
+      corrected.push([s, e]);
+    },
     now: () => NOW,
   };
-  return { deps, sent, resends, resolved, door, attendees, seatAsks };
+  return { deps, sent, resends, resolved, door, attendees, corrected, seatAsks };
 }
 
 const goodBody = (to = "buyer@example.com") => ({ to, tickets: [1, 2].map((edition) => ({ edition, qrContent: qr(edition) })) });
@@ -277,6 +281,7 @@ test("a resend emails exactly the held tickets, and records what happened", asyn
   assert.deepEqual(f.resolved, [{ id: "r1", by: ORGANISER, sentTo: { hash: "h(buyer@example.com)", address: "buyer@example.com" } }]);
   assert.deepEqual(f.door, [{ tickets: [{ seriesId: SERIES, edition: 1 }, { seriesId: SERIES, edition: 2 }], who: { email: "buyer@example.com" } }]);
   assert.deepEqual(f.attendees, ["h(buyer@example.com)"]);
+  assert.deepEqual(f.corrected.map(([, to]) => to), ["buyer@example.com"], "later messages follow the tickets");
   // Resolved: the gate is shut again.
   assert.equal((await heldCopy(f.deps, EVENT, SALE, ORGANISER)).ok, false);
 });
@@ -332,7 +337,7 @@ test("a failed send resolves nothing and touches no door list - it is kept, as n
   assert.ok(!v.ok && v.status === 502 && v.code === "SEND_FAILED");
   assert.deepEqual(f.resends.map((r) => r.accepted), [false]);
   assert.equal(f.resolved.length, 0);
-  assert.equal(f.door.length + f.attendees.length, 0);
+  assert.equal(f.door.length + f.attendees.length + f.corrected.length, 0);
 });
 
 test("the cap counts accepted sends: a mailer failure never strands the buyer", async () => {

@@ -87,6 +87,8 @@ export interface ResendDeps {
   resolveTicketFailure(id: string, by: string, sentTo: FailureRecipient): boolean;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, emailHash: string, at: string): void;
+  /** Later messages about the order go to this address too. Never throws. */
+  correctContact(sessionId: string, email: string): Promise<void>;
   /** One of the sale's tickets is getting a new code right now. */
   hasOpenMove(sessionId: string): boolean;
   now(): number;
@@ -429,6 +431,7 @@ async function sendAndRecord(
   } catch (err) {
     console.error("[ticket-hold] attendee index not updated (the resend stands):", errorClass(err));
   }
+  await deps.correctContact(sessionId, to);
   return { ok: true, data: { sentTo: to, resendsLeft: Math.max(0, RESENDS_PER_SALE - acceptedResends(sale)) } };
 }
 

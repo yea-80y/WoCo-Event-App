@@ -9,5 +9,5 @@ import type { EventOrdersResponse } from "./events.js";
  * copy cached before this change is never decrypted.
  */
 export function withoutSealedOrders(data: EventOrdersResponse): EventOrdersResponse {
-  return { ...data, orders: data.orders.map(({ encryptedOrder: _sealed, ...order }) => order) };
+  return { ...data, orders: data.orders.map(({ encryptedOrder: _sealed, contact: _corrected, ...order }) => order) };
 }

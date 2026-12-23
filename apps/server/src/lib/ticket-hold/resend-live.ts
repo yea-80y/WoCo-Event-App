@@ -18,6 +18,7 @@ import { organiserSiteTheme } from "./organiser-site.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
 import { replaceDoorEntries } from "../checkin/door-entries.js";
 import { recordAttendeeEmail } from "../event/attendee-index.js";
+import { correctBuyerContact } from "./contact-live.js";
 import { getTicketHold } from "./store.js";
 import { currentTicketSeats } from "../seating/ticket-seats.js";
 import type { ResendDeps } from "./resend.js";
@@ -50,5 +51,6 @@ export const liveResendDeps: ResendDeps = {
     recordAttendeeEmail(eventId, emailHash, at);
   },
   hasOpenMove,
+  correctContact: correctBuyerContact,
   now: () => Date.now(),
 };

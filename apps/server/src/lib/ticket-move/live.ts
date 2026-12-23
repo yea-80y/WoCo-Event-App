@@ -26,6 +26,7 @@ import { currentTicketSeats } from "../seating/ticket-seats.js";
 import { alreadyLedgered } from "../stripe/fulfilment.js";
 import { holdKey } from "../stripe/fulfilment-live.js";
 import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, moveSaleSlot, recordResend, saleHolding, withdrawResend } from "../stripe/ticket-sales.js";
+import { correctBuyerContact } from "../ticket-hold/contact-live.js";
 import { dropDeadCopy, holdMovedTicket } from "../ticket-hold/store.js";
 import { errorClass } from "../http/error-class.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
@@ -101,6 +102,7 @@ const deliverDeps: DeliverDeps = {
   recordAttendeeEmail: (eventId, email) => {
     recordAttendeeEmail(eventId, hashEmail(email), new Date().toISOString());
   },
+  correctContact: correctBuyerContact,
   now: () => Date.now(),
 };
 

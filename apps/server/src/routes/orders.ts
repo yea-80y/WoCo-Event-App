@@ -12,7 +12,7 @@ import { getHeldOrder } from "../lib/attendee-batch/held-orders.js";
 import { getOnChainEventAt, getSlotDataAt } from "../lib/chain/event-contract.js";
 import { registrationContractFor } from "../lib/event/onchain-registry.js";
 import { contractKey } from "../lib/chain/event-contract.js";
-import { moveCount, movedSlots, slotPaidTimes, slotRefundStates } from "../lib/stripe/ticket-sales.js";
+import { moveCount, movedSlots, slotContacts, slotPaidTimes, slotRefundStates } from "../lib/stripe/ticket-sales.js";
 import { mapWithConcurrency, SLOT_READ_CONCURRENCY } from "../lib/util/concurrency.js";
 import { MAX_STATUS_ROOTS, ordersStatus, parseStatusRoots } from "../lib/event/orders-status.js";
 
@@ -142,6 +142,7 @@ orders.get("/:id/orders", requireAuth, async (c) => {
         const refunds = slotRefundStates(onChainEventId, contractKey(contract));
         const paidTimes = slotPaidTimes(onChainEventId, contractKey(contract));
         const moved = movedSlots(onChainEventId, contractKey(contract));
+        const contacts = slotContacts(onChainEventId, contractKey(contract));
 
         // Slot reads are public view calls, but they are still one RPC round trip
         // EACH, and `slotCount` is however many tickets this series has sold. An
@@ -196,6 +197,7 @@ orders.get("/:id/orders", requireAuth, async (c) => {
           }
 
           const refund = refunds.get(slot);
+          const contact = contacts.get(slot);
           return {
             seriesId: series.seriesId,
             seriesName: series.name,
@@ -210,6 +212,7 @@ orders.get("/:id/orders", requireAuth, async (c) => {
             claimedAt: paidTimes.get(slot) ?? "",
             via: "stripe" as const,
             ...(encryptedOrder ? { encryptedOrder } : {}),
+            ...(encryptedOrder && contact && contact.root === swarmHex?.toLowerCase() ? { contact } : {}),
           };
         };
 

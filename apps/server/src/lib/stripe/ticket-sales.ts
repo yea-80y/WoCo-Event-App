@@ -41,6 +41,8 @@
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { OrderContact } from "@woco/shared";
+import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import { writeJsonAtomic } from "../marketing/persist.js";
 
 const DATA_DIR = join(process.cwd(), ".data");
@@ -144,6 +146,12 @@ export interface TicketSale {
    * failure ledger (90 days, 1,000 rows), so the per-sale cap outlives both.
    */
   resends?: Array<{ at: string; toHash: string; by: string; accepted: boolean }>;
+  /**
+   * The buyer's address as the organiser corrected it: its hash, and the address sealed to
+   * the organiser (dropped when the order is erased). The address itself is on the Stripe
+   * payment only (lib/ticket-hold/contact.ts).
+   */
+  contact?: { toHash: string; at: string; box?: SealedBoxV2 };
 }
 
 let store: Record<string, TicketSale> = {};
@@ -422,6 +430,39 @@ export function withdrawResend(sessionId: string, at: string): boolean {
   if (!entry) return false;
   entry.accepted = false;
   return persist();
+}
+
+/** The buyer's address was corrected. False when nothing reached disk. */
+export function setSaleContact(sessionId: string, contact: NonNullable<TicketSale["contact"]>): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale) return false;
+  sale.contact = contact;
+  return persist();
+}
+
+/** The order was erased: the sealed address goes. Throws when that did not reach disk. */
+export function dropSaleContactBox(sessionId: string): void {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale?.contact?.box) return;
+  const { box: _gone, ...kept } = sale.contact;
+  sale.contact = kept;
+  if (!persist()) throw new Error("the corrected address could not be removed from disk");
+}
+
+/** Slots whose buyer's address was corrected, sealed to the organiser. Contract required, as for `voidedSlots`. */
+export function slotContacts(onChainEventId: string, contract: string): Map<number, OrderContact> {
+  ensureLoaded();
+  const id = onChainEventId.toLowerCase();
+  const key = contract.toLowerCase();
+  const out = new Map<number, OrderContact>();
+  for (const sale of Object.values(store)) {
+    const root = sale.orderRef?.toLowerCase().replace(/^0x/, "");
+    if (!sale.contact?.box || !root || sale.onChainEventId !== id || sale.contract !== key) continue;
+    for (const slot of liveSlots(sale)) out.set(slot, { root, box: sale.contact.box });
+  }
+  return out;
 }
 
 /** Sales whose tickets an organiser resent to this address (#983) - how its order is found. */

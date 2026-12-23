@@ -30,6 +30,8 @@ export interface DeliverDeps {
   resolveFailures(m: TicketMove, to: string): void;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, email: string): void;
+  /** Later messages about the order go to this address too. Never throws. */
+  correctContact(sessionId: string, email: string): Promise<void>;
   now(): number;
 }
 
@@ -115,5 +117,6 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
   failedAt.delete(m.id);
   if (sent && m.fromSession === m.toSession) deps.resolveFailures(m, email);
   deps.recordAttendeeEmail(m.eventId, email);
+  if (m.fromSession === m.toSession) await deps.correctContact(m.toSession, email);
   return sent ? true : "undelivered";
 }

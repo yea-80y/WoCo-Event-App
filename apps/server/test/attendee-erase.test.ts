@@ -221,6 +221,16 @@ test("an order erased before it was stored leaves the door too", async () => {
   assert.deepEqual(doorLines().filter((l) => l.edition === 21).map((l) => l.kind), ["remove"]);
 });
 
+test("a corrected address is erased with the order it corrects", async () => {
+  const ref = await stored();
+  await soldAtTheDoor(ref, [25]);
+  const { getSale, setSaleContact } = await import("../src/lib/stripe/ticket-sales.js");
+  const id = `cs_door_${ref.slice(0, 8)}`;
+  assert.ok(setSaleContact(id, { toHash: "h", at: "t", box: { v: 2, enc: "e", ct: "c" } as never }));
+  await eraseOrder(ref, { by: "request" }, honestBurns as never);
+  assert.deepEqual(getSale(id)!.contact, { toHash: "h", at: "t" });
+});
+
 test("erasing a seller's order leaves the ticket they sold on the door list", async () => {
   const ref = await stored();
   await soldAtTheDoor(ref, [30, 31]);

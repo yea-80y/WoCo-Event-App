@@ -4,6 +4,7 @@
  */
 
 import { getStripe } from "./client.js";
+import { buyerEmailNow } from "../ticket-hold/contact-live.js";
 import { readLatestCharge } from "./checkout-provenance-live.js";
 import { noteFeeReturned } from "./first-sales.js";
 import { liveSaleRefundReads } from "./sale-refunds-live.js";
@@ -78,13 +79,8 @@ export const liveCancellationRefundDeps: CancellationRefundDeps = {
   },
 
   notice: {
-    // The address the buyer paid with, read from Stripe each time and never
-    // kept (#798). Never `metadata.claimerEmail`: that is the unverified body
-    // value, and #749 removes it.
-    async buyerEmail(sessionId, account) {
-      const session = await getStripe().checkout.sessions.retrieve(sessionId, {}, { stripeAccount: account });
-      return session.customer_details?.email || session.customer_email || null;
-    },
+    // Read from Stripe each time and never kept (#798).
+    buyerEmail: buyerEmailNow,
     hashEmail,
     suppressionSources,
     organiserOf: (eventId) => getRecordedFeedSigner(eventId)?.creatorAddress.toLowerCase() ?? "",
