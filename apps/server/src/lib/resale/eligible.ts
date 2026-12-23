@@ -1,0 +1,160 @@
+/**
+ * May this ticket be resold now, and by whom? One answer for putting a ticket up, for
+ * keeping it up (`closeStaleListings`), and for selling it: a listing is only ever a wish.
+ *
+ * WHO. Whoever holds the ticket. Saved to a WoCo account: that account only, so a friend
+ * who was given a ticket can sell it and nobody can sell it from under them. Not saved to
+ * one: the payer, confirmed through the purchase inbox (confirm.ts). Whoever sells, the
+ * money goes back to the card that paid.
+ *
+ * WHEN. Any time, sold out or not, until `hoursBefore` the start.
+ *
+ * PRICE. What the seller paid for the ticket. Prices are locked once published, so that is
+ * the ticket type's price now; if the organiser's signed event ever says otherwise, no.
+ *
+ * `status` 503 = could not be checked now: nothing about the ticket has been decided.
+ */
+
+import { RESALE_MIN_HOURS_BEFORE, type EventFeed } from "@woco/shared";
+import type { EventContractTarget } from "../chain/event-contract.js";
+import type { GateBinding } from "../gate/store.js";
+import type { TicketSale } from "../stripe/ticket-sales.js";
+import type { TicketMove } from "../ticket-move/store.js";
+import { SETTLE_MS } from "../ticket-move/settle-time.js";
+import type { ListedBy, ResaleListing } from "./store.js";
+
+const HOUR_MS = 60 * 60_000;
+/** A ticket that was itself bought as a resale waits this long: buying and relisting in circles spends the shared mint cap. */
+export const RELIST_AFTER_MS = 24 * HOUR_MS;
+
+export interface EligibleDeps {
+  /** Every record this reads: sales, erasures, the accounts tickets are saved to. */
+  salesReadable(): boolean;
+  saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined;
+  issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined;
+  isSaleVoid(sale: TicketSale): boolean;
+  isOrderErased(sale: TicketSale): boolean;
+  cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
+  /** Throws, or null, when it cannot be read FOR CERTAIN: an older version can say resale is off. */
+  getEvent(eventId: string): Promise<EventFeed | null>;
+  contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
+  eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
+  /** Throws when it cannot be read. */
+  checkedIn(eventId: string, seriesId: string): Set<number>;
+  bindingOf(eventId: string, seriesId: string, edition: number): GateBinding | undefined;
+  hasOpenMove(sessionId: string): boolean;
+  /** Every move that brought a ticket to this sale. */
+  movesOfSale(sessionId: string): TicketMove[];
+  now(): number;
+}
+
+export interface Refusal {
+  ok: false;
+  status: 400 | 403 | 404 | 409 | 410 | 429 | 502 | 503;
+  code: string;
+  error: string;
+}
+export const no = (status: Refusal["status"], code: string, error: string): Refusal => ({ ok: false, status, code, error });
+
+export interface Resellable {
+  ok: true;
+  eventId: string;
+  seriesId: string;
+  slot: number;
+  event: EventFeed;
+  seriesName: string;
+  sale: TicketSale;
+  owner: string;
+  unitPriceMinor: number;
+  /** The account the ticket is saved to; absent = the payer decides. */
+  account?: string;
+  closesAtMs: number;
+}
+
+/** When resale closes: the organiser's hours before the start, and never after the event's fixed onchain end. NaN = no usable start. */
+export function resaleClosesAt(event: Pick<EventFeed, "startDate" | "resale">, endMs: number | null): number {
+  const asked = event.resale?.hoursBefore;
+  const hours = typeof asked === "number" && Number.isFinite(asked) ? Math.max(asked, RESALE_MIN_HOURS_BEFORE) : NaN;
+  const byStart = Date.parse(event.startDate) - hours * HOUR_MS;
+  return endMs === null ? byStart : Math.min(byStart, endMs - RESALE_MIN_HOURS_BEFORE * HOUR_MS);
+}
+
+const later = (what: string) => no(503, "UNREADABLE", `Can't check ${what} right now. Try again shortly.`);
+
+export async function resellable(deps: EligibleDeps, eventId: string, seriesId: string, slot: number): Promise<Resellable | Refusal> {
+  if (!deps.salesReadable()) return later("this ticket");
+  const cancelled = deps.cancellationGate(eventId);
+  if (cancelled === "cancelled") return no(409, "EVENT_CANCELLED", "This event is cancelled.");
+  if (cancelled === "unknown") return later("this event");
+
+  const event = await deps.getEvent(eventId).catch(() => null);
+  if (!event) return later("this event");
+  if (!event.resale) return no(409, "RESALE_OFF", "The organiser doesn't allow resale for this event.");
+  const series = event.series.find((s) => s.seriesId === seriesId);
+  if (!series) return no(404, "NO_TICKET", "We can't find this ticket.");
+  const contract = deps.contractFor(eventId, seriesId);
+  if (!contract) return later("this ticket");
+  // A returned seat is a particular seat; selling one needs its own hold.
+  if (series.seating || contract.version !== "ledger2") return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
+
+  const found = deps.saleHolding(eventId, seriesId, slot);
+  if (!found?.onChainEventId) return no(404, "NO_TICKET", "We can't find this ticket.");
+  let endMs: number | null;
+  try {
+    endMs = await deps.eventEndMs(contract, found.onChainEventId);
+  } catch {
+    return later("this event");
+  }
+  const closesAtMs = resaleClosesAt(event, endMs);
+  if (!(deps.now() < closesAtMs)) return no(409, "RESALE_CLOSED", "Resale has closed for this event.");
+
+  // Everything below is read with no await in between: the ticket cannot change under it.
+  const sale = deps.saleHolding(eventId, seriesId, slot);
+  const owner = deps.issuedOwner(eventId, seriesId, slot);
+  if (!sale || !owner) return no(404, "NO_TICKET", "We can't find this ticket.");
+  if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back.");
+  if (sale.dispute && sale.dispute.state !== "closed") return no(409, "DISPUTED", "There is an open question with the bank about this payment.");
+  // What is left of the payment no longer says what each ticket is worth.
+  if (sale.partialRefund) return no(409, "PART_REFUNDED", "Part of this order was already refunded. Ask the organiser.");
+  if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order's details were erased on request.");
+  // A receipt is signed by the ticket's own key, and dies with it.
+  if (sale.receipts && Object.keys(sale.receipts).length > 0) return no(409, "NOT_RESELLABLE", "This ticket can't be resold.");
+  const unit = sale.unitPriceMinor;
+  if (!unit || !Number.isSafeInteger(unit)) return no(409, "NOT_RESELLABLE", "This ticket can't be resold.");
+  if (Math.round(Number(series.payment?.price) * 100) !== unit || series.payment?.currency?.toLowerCase() !== sale.currency.toLowerCase()) {
+    return no(409, "PRICE_CHANGED", "This ticket's price has changed since it was bought.");
+  }
+  const now = deps.now();
+  if (deps.hasOpenMove(sale.sessionId) || now - Date.parse(sale.recordedAt) < SETTLE_MS) {
+    return no(503, "TOO_NEW", "This ticket is still being delivered. Try again in a few minutes.");
+  }
+  if (deps.movesOfSale(sale.sessionId).some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
+    return no(409, "BOUGHT_RECENTLY", "This ticket was itself just resold. It can be put up again 24 hours after that.");
+  }
+  let inside: Set<number>;
+  try {
+    inside = deps.checkedIn(eventId, seriesId);
+  } catch {
+    return later("this ticket");
+  }
+  if (inside.has(slot + 1)) return no(409, "CHECKED_IN", "This ticket has already been used to get in.");
+
+  const account = deps.bindingOf(eventId, seriesId, slot + 1)?.parentAddress.toLowerCase();
+  return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs };
+}
+
+/** Whether `by` is the one who decides about this ticket. */
+export function maySell(t: Resellable, by: ListedBy): Refusal | null {
+  if (by.kind === "account") return t.account === by.account.toLowerCase() ? null : no(403, "NOT_YOURS", "This ticket isn't saved to your account.");
+  return t.account ? no(409, "SAVED_TO_ACCOUNT", "This ticket is saved to a WoCo account. Only that account can resell it.") : null;
+}
+
+/** Why an open listing may not sell now, or null. The seller must still be the one who decides, and the ticket the same one. */
+export async function listingRefusal(deps: EligibleDeps, l: ResaleListing): Promise<Refusal | null> {
+  const t = await resellable(deps, l.eventId, l.seriesId, l.slot);
+  if (!t.ok) return t;
+  if (t.owner !== l.owner || t.sale.sessionId !== l.sessionId || t.unitPriceMinor !== l.unitPriceMinor) {
+    return no(409, "TICKET_CHANGED", "This ticket has changed since it was put up.");
+  }
+  return maySell(t, l.by);
+}

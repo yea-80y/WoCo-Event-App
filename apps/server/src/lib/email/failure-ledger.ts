@@ -422,6 +422,8 @@ export interface FailureHealth {
  * ticket", which is what the alarm means (and what the uptime monitor pages on).
  */
 const ORGANISER_NOTICE_KINDS = new Set(["undelivered-notice", "stripe-requirement-nudge"]);
+/** Mail about reselling a ticket its holder already has. Bouncing, it leaves nobody without a ticket either. */
+const RESALE_KINDS = new Set(["resale-confirm", "resale-listed"]);
 const isOrganiserNotice = (e: EmailFailure) => ORGANISER_NOTICE_KINDS.has(e.context?.kind ?? "");
 
 /**
@@ -431,7 +433,7 @@ const isOrganiserNotice = (e: EmailFailure) => ORGANISER_NOTICE_KINDS.has(e.cont
 export function failureHealth(): FailureHealth {
   ensureLoaded();
   const unresolved = entries.filter((e) => !e.resolvedAt);
-  const transactional = unresolved.filter((e) => e.kind === "transactional" && !isOrganiserNotice(e));
+  const transactional = unresolved.filter((e) => e.kind === "transactional" && !isOrganiserNotice(e) && !RESALE_KINDS.has(e.context?.kind ?? ""));
   return {
     ok: transactional.length === 0,
     unresolved: unresolved.length,

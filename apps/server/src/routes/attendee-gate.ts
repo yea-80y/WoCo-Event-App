@@ -27,7 +27,7 @@ import { requireAuth } from "../middleware/auth.js";
 import { getEvent } from "../lib/event/service.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { verifyGateToken } from "../lib/gate/token.js";
-import { bindTicket, getBindingsForParent, isTicketConsumed } from "../lib/gate/store.js";
+import { bindTicket, bindingsReadable, getBindingsForParent, isTicketConsumed } from "../lib/gate/store.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { isPersisting, issuedOwner } from "../lib/stripe/ticket-sales.js";
 import { lookupOnChainEventId, registrationSeatingFor } from "../lib/event/onchain-registry.js";
@@ -153,7 +153,7 @@ attendeeGate.post("/token-info", async (c) => {
 
 /** Why a genuine link no longer speaks for its ticket, or null. The sale record names who it belongs to now. */
 function movedRefusal(p: { eventId: string; seriesId: string; edition: number; owner?: string }): { error: string; status: 409 | 503 } | null {
-  if (!isPersisting()) return { error: "We can't check this ticket right now. Try again shortly", status: 503 };
+  if (!isPersisting() || !bindingsReadable()) return { error: "We can't check this ticket right now. Try again shortly", status: 503 };
   return issuedOwner(p.eventId, p.seriesId, p.edition - 1) === p.owner
     ? null
     : { error: "This ticket has moved to someone else, so this link no longer works", status: 409 };

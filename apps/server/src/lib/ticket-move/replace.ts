@@ -10,6 +10,7 @@ import type { EventContractTarget } from "../chain/event-contract.js";
 import type { EventKeys } from "../keyring/event-keys.js";
 import { liveSlots, type TicketSale } from "../stripe/ticket-sales.js";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
+import { SETTLE_MS } from "./settle-time.js";
 import { allowOrganiserSend, inFlight, RESENDS_PER_SALE } from "../ticket-hold/resend.js";
 import type { MoveRequest, StartMove } from "./engine.js";
 import type { TicketMove } from "./store.js";
@@ -64,7 +65,7 @@ export interface ReplaceResult {
 const ANSWER_WITHIN_MS = 45_000;
 
 /** Longer than minting and emailing an order takes. */
-export const SETTLE_MS = 5 * 60_000;
+export { SETTLE_MS };
 
 /** Every new code is a transaction WoCo pays for; far above what correcting typos needs. */
 const TICKETS_PER_HOUR = 50;

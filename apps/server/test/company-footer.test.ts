@@ -24,6 +24,7 @@ const { buildRequirementNudge } = await import("../src/lib/email/requirement-nud
 const { buildReceiptHtml } = await import("../src/lib/email/shop-receipt.ts");
 const { footerHtml, footerText } = await import("../src/lib/email/marketing-footer.ts");
 const { companyFooterText } = await import("../src/lib/email/company-footer.ts");
+const { confirmEmail, listedEmail } = await import("../src/lib/resale/emails.ts");
 const { buildCancellationNotice } = await import("../src/lib/stripe/cancellation-notice.ts");
 
 test("the company line names the company, its number, where registered and its office", () => {
@@ -70,6 +71,14 @@ test("cancellation refund notice, both parts, with no link (a pure service messa
   assert.doesNotMatch(n.html, /<a\b/i, "the company line must not add a link");
 });
 
+test("both resale emails, both parts", () => {
+  for (const build of [confirmEmail, listedEmail]) {
+    const m = build({ title: "Night", seriesName: "General", edition: 1, unitPriceMinor: 1000, currency: "gbp", closesAtMs: 0, link: "https://x/#/resale/t" });
+    assert.ok(m.html.includes(WOCO_COMPANY_LINE));
+    assert.ok(m.text.includes(WOCO_COMPANY_LINE));
+  }
+});
+
 test("marketing and service-notice footer, both parts, beside the postal address", () => {
   const ctx = { displayName: "Org", unsubUrl: "https://x/u", postalAddress: "WoCo Network Ltd, 128 City Road" };
   for (const out of [footerHtml(ctx), footerText(ctx)]) {
@@ -102,6 +111,7 @@ test("every caller of sendEmail adds the company footer", () => {
   // the footer (and has its own case above). A new entry needs the same.
   const passThrough: Record<string, string> = {
     "/lib/stripe/cancellation-refunds-live.ts": "/lib/stripe/cancellation-notice.ts",
+    "/lib/resale/live.ts": "/lib/resale/emails.ts",
   };
   for (const p of callers) {
     const builder = passThrough[p.slice(src.length)];

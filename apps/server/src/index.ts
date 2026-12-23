@@ -23,6 +23,10 @@ import { replaceTicketRoutes } from "./routes/replace-ticket.js";
 import { buyerContactsHealth, repairBuyerContacts } from "./lib/ticket-hold/contact-live.js";
 import { resumeTicketMoves } from "./lib/ticket-move/live.js";
 import { ticketMovesHealth } from "./lib/ticket-move/store.js";
+import { gateBindingsHealth } from "./lib/gate/store.js";
+import { resaleRoutes } from "./routes/resale.js";
+import { sweepResaleListings } from "./lib/resale/live.js";
+import { resaleListingsHealth } from "./lib/resale/store.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
 import { startUndeliveredNotices } from "./lib/ticket-hold/organiser-notice-live.js";
 import { admin } from "./routes/admin.js";
@@ -403,6 +407,10 @@ function healthReport() {
     // hour on, one still not on its Stripe payment (that buyer hears nothing from us) or not sealed
     // for the organiser (they see no address).
     buyerContacts: buyerContactsHealth(),
+    // Which account each ticket is saved to. Alarm: the file is present but unreadable (nothing can be saved).
+    gateBindings: gateBindingsHealth(),
+    // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed).
+    resaleListings: resaleListingsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
@@ -1026,6 +1034,7 @@ app.route("/api/ens-gateway", ensGatewayRoutes);
 
 // Attendee gate — ticket-purchase-gated account unlock (docs/ATTENDEE_GATE_RESALE_PLAN.md)
 app.route("/api/attendee-gate", attendeeGate);
+app.route("/api/resale", resaleRoutes());
 
 // Swarm-native social + credits (#172) — likes and follows are statements on the
 // user's own feed, counted by an indexer. The superseded /api/likes EAS projection
@@ -1123,6 +1132,9 @@ setTimeout(() => void resumeTicketMoves(), 15_000).unref();
 setInterval(() => void resumeTicketMoves(), 60_000).unref();
 // A corrected address whose copy could not be made at the time.
 setInterval(() => void repairBuyerContacts(), 10 * 60_000).unref();
+// A listing that may no longer sell (used at the door, refunded, too late) comes down. The
+// sale itself checks again, so this only keeps what sellers are shown right.
+if (FEATURES.resaleAllowed) setInterval(() => void sweepResaleListings(), 10 * 60_000).unref();
 // #883: each event's door roster and door entries go 2 days after its onchain end.
 const sweepRosters = () => {
   sweepExpiredRosters().catch((err) => console.warn("[checkin] roster sweep failed:", (err as Error).message));

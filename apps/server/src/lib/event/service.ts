@@ -1028,6 +1028,17 @@ export async function getEvent(eventId: string, signerHint?: string): Promise<Ev
 }
 
 /**
+ * {@link getEvent} for a caller that acts on what the event does NOT say (resale off, no such
+ * ticket type, another price): throws when the read leaned on a fallback, which can be an
+ * older version.
+ */
+export async function getSettledEvent(eventId: string): Promise<EventFeed | null> {
+  const { feed, settled } = await getEventRead(eventId);
+  if (!settled) throw new Error("the event could not be read for certain");
+  return feed;
+}
+
+/**
  * {@link getEvent}, and whether its answer came from a clean read. `cacheable:
  * false` means the SOC's version scan could not ask every question: the feed is
  * served but was NOT cached, and a caller must not prime the cache with anything
