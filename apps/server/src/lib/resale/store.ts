@@ -13,7 +13,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
 
@@ -38,7 +38,10 @@ export interface ResaleListing {
   unitPriceMinor: number;
   currency: string;
   by: ListedBy;
-  state: "open" | "closed";
+  /** `matched`: a paid order has it. It can be neither taken down nor sold again, and ends `closed` or `open`. */
+  state: "open" | "matched" | "closed";
+  /** The order that has it, while `matched`. */
+  matchedBy?: { sessionId: string; at: string };
   /** `WITHDRAWN`, or the refusal code that ended it (eligible.ts). */
   closedFor?: string;
   createdAt: string;
@@ -60,7 +63,7 @@ function isListing(x: unknown, id: string): x is ResaleListing {
     Number.isSafeInteger(l.slot) && typeof l.owner === "string" && typeof l.sessionId === "string" &&
     Number.isSafeInteger(l.unitPriceMinor) && typeof l.currency === "string" && typeof l.createdAt === "string" &&
     (l.by?.kind === "payer" || (l.by?.kind === "account" && typeof l.by.account === "string")) &&
-    (l.state === "open" || l.state === "closed")
+    (l.state === "open" || l.state === "closed" || (l.state === "matched" && typeof l.matchedBy?.sessionId === "string"))
   );
 }
 
@@ -143,11 +146,40 @@ export function getListing(id: string): ResaleListing | null {
   return l ? { ...l } : null;
 }
 
-/** This ticket's open listing. */
+/** This ticket's listing that is up, or being bought. */
 export function listingFor(eventId: string, seriesId: string, slot: number): ResaleListing | null {
   ensureLoaded();
-  for (const l of rows.values()) if (l.state === "open" && sameTicket(l, eventId, seriesId, slot)) return { ...l };
+  for (const l of rows.values()) if (l.state !== "closed" && sameTicket(l, eventId, seriesId, slot)) return { ...l };
   return null;
+}
+
+/** The last listing this ticket had, whatever became of it. */
+export function newestListing(eventId: string, seriesId: string, slot: number): ResaleListing | null {
+  ensureLoaded();
+  let last: ResaleListing | null = null;
+  for (const l of rows.values()) if (sameTicket(l, eventId, seriesId, slot) && (!last || l.createdAt >= last.createdAt)) last = l;
+  return last && { ...last };
+}
+
+/** Closed listings are of use only to a link sent before they closed. */
+export const KEEP_CLOSED_MS = 90 * 24 * 60 * 60_000;
+
+/** Delete listings closed longer ago than that. */
+export function pruneListings(now = Date.now()): number {
+  ensureLoaded();
+  let n = 0;
+  for (const l of [...rows.values()]) {
+    if (l.state !== "closed" || now - Date.parse(l.updatedAt) < KEEP_CLOSED_MS) continue;
+    try {
+      rmSync(join(DIR, `${l.id}.json`), { force: true });
+    } catch (err) {
+      console.error(`[resale-listings] ${l.id} could not be deleted:`, (err as Error).name);
+      continue;
+    }
+    rows.delete(l.id);
+    n++;
+  }
+  return n;
 }
 
 /** Every open listing, oldest first: the order they sell in. */

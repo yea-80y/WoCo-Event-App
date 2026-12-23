@@ -18,7 +18,7 @@ import { hashEmail } from "../event/claim-service.js";
 import { chainEventEndMsAt } from "../event/end-date-guard.js";
 import { registrationContractFor } from "../event/onchain-registry.js";
 import { getEvent } from "../event/service.js";
-import { releaseMovedTicket } from "../gate/store.js";
+import { bindingsReadable, releaseMovedTicket } from "../gate/store.js";
 import { eventKeys } from "../keyring/event-keys.js";
 import { sellableKeys } from "../keyring/sale-keys.js";
 import { isGloballySuppressed, suppressionStoreHealth } from "../marketing/suppression-store.js";
@@ -133,8 +133,9 @@ const REQUEST_WAIT_MS = 20_000;
 
 export const liveReplaceDeps: ReplaceDeps = {
   eventKeys,
-  // An unreadable attendee ledger would call an erased order live.
-  salesReadable: () => isPersisting() && ledgerReadable(),
+  // An unreadable attendee ledger would call an erased order live. Unreadable bindings would
+  // stop the move half way: the old holder's account could not let go of the ticket.
+  salesReadable: () => isPersisting() && ledgerReadable() && bindingsReadable(),
   saleHolding,
   issuedOwner,
   isSaleVoid,

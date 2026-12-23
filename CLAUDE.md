@@ -758,8 +758,12 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     tickets reissue-only. Unreadable = never overwritten, `/api/health` `email.ticketHolds` alarm. Never restore
     an old copy of a file whose sale has a later ticket move: it would resend a dead code)
   resale-listings/ (one file per ticket put up for resale, fsynced. An offer, never a hold: the seller's ticket works until it
-    sells. Losing one takes that ticket off sale without its seller knowing. Unreadable = never overwritten and no
-    ticket can be listed; `/api/health` `resaleListings` alarms)
+    sells. `matched` = a paid order has it: only that order ends it. Losing one takes that ticket off sale without its
+    seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms.
+    Closed ones are deleted after 90 days)
+  attendee-gate-bindings.json (which account each ticket is saved to: the profile unlock, and who may resell it. Losing it
+    lets a ticket unlock a second account. Unreadable = never overwritten, nothing can be saved, replaced or put up for
+    resale, `/api/health` `gateBindings` alarms)
   ticket-moves/ (one file per ticket given a new code (a replacement, later a resale), fsynced. While a move is
     open its file holds the ONLY copy of the new ticket, and the address it goes to; both leave the file once it
     is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket

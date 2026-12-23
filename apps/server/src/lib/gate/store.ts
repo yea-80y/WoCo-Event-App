@@ -9,12 +9,14 @@
  * scanned must not burn the profile claim.
  *
  * `.data/attendee-gate-bindings.json` MUST survive restarts (same contract
- * as tx-registry / revoked-sessions).
+ * as tx-registry / revoked-sessions). Present but unreadable, it is never overwritten:
+ * nothing can be bound until it is restored, nobody's saved ticket is taken for unsaved
+ * (`bindingsReadable`), and `/api/health` `gateBindings` alarms.
  *
  * Design doc: docs/ATTENDEE_GATE_RESALE_PLAN.md
  */
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
 
@@ -53,12 +55,17 @@ function ticketKey(eventId: string, seriesId: string, edition: number): string {
 let cache: BindingsFile | null = null;
 let byTicket: Map<string, GateBinding> | null = null;
 let byParent: Map<string, GateBinding[]> | null = null;
+let unreadable = false;
 
 function load(): void {
   if (cache) return;
   try {
-    cache = JSON.parse(readFileSync(BINDINGS_FILE, "utf-8")) as BindingsFile;
-  } catch {
+    const raw = existsSync(BINDINGS_FILE) ? (JSON.parse(readFileSync(BINDINGS_FILE, "utf-8")) as BindingsFile) : { v: 1 as const, bindings: [] };
+    if (!Array.isArray(raw?.bindings)) throw new Error("unrecognised shape");
+    cache = raw;
+  } catch (err) {
+    unreadable = true;
+    console.error(`[gate-bindings] ${BINDINGS_FILE} is unreadable and left untouched - no ticket can be saved to an account until it is restored:`, (err as Error).name);
     cache = { v: 1, bindings: [] };
   }
   byTicket = new Map();
@@ -69,6 +76,20 @@ function load(): void {
     list.push(b);
     byParent.set(b.parentAddress, list);
   }
+}
+
+/** False while the file is present but unreadable: "not saved to an account" is then not an answer. */
+export function bindingsReadable(): boolean {
+  load();
+  return !unreadable;
+}
+
+export function gateBindingsHealth() {
+  return { ok: bindingsReadable(), bindings: cache!.bindings.length, unreadable };
+}
+
+function mustBeReadable(): void {
+  if (!bindingsReadable()) throw new Error("attendee-gate bindings are unreadable");
 }
 
 function persist(): void {
@@ -134,7 +155,7 @@ export function getBindingsForEvent(eventId: string): GateBinding[] {
 export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress"> & {
   parentAddress: string;
 }): boolean {
-  load();
+  mustBeReadable();
   const key = ticketKey(binding.eventId, binding.seriesId, binding.edition);
   if (byTicket!.has(key)) return false;
   const record: GateBinding = {
@@ -163,7 +184,7 @@ export function bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress
  * again after a crash, by when the new holder may have linked it. Throws when not persisted.
  */
 export function releaseMovedTicket(eventId: string, seriesId: string, edition: number, newOwner: string): boolean {
-  load();
+  mustBeReadable();
   const key = ticketKey(eventId, seriesId, edition);
   const b = byTicket!.get(key);
   if (!b || b.owner === newOwner.toLowerCase()) return false;

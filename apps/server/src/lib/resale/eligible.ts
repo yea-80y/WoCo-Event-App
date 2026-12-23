@@ -20,22 +20,22 @@ import type { EventContractTarget } from "../chain/event-contract.js";
 import type { GateBinding } from "../gate/store.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
 import type { TicketMove } from "../ticket-move/store.js";
+import { SETTLE_MS } from "../ticket-move/settle-time.js";
 import type { ListedBy, ResaleListing } from "./store.js";
 
 const HOUR_MS = 60 * 60_000;
 /** A ticket that was itself bought as a resale waits this long: buying and relisting in circles spends the shared mint cap. */
 export const RELIST_AFTER_MS = 24 * HOUR_MS;
-/** Longer than minting and emailing an order takes. */
-export const SETTLE_MS = 5 * 60_000;
 
 export interface EligibleDeps {
+  /** Every record this reads: sales, erasures, the accounts tickets are saved to. */
   salesReadable(): boolean;
   saleHolding(eventId: string, seriesId: string, slot: number): TicketSale | undefined;
   issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined;
   isSaleVoid(sale: TicketSale): boolean;
   isOrderErased(sale: TicketSale): boolean;
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
-  /** Throws, or null, when it cannot be read. */
+  /** Throws, or null, when it cannot be read FOR CERTAIN: an older version can say resale is off. */
   getEvent(eventId: string): Promise<EventFeed | null>;
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
   eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
@@ -93,8 +93,9 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const series = event.series.find((s) => s.seriesId === seriesId);
   if (!series) return no(404, "NO_TICKET", "We can't find this ticket.");
   const contract = deps.contractFor(eventId, seriesId);
+  if (!contract) return later("this ticket");
   // A returned seat is a particular seat; selling one needs its own hold.
-  if (series.seating || contract?.version !== "ledger2") return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
+  if (series.seating || contract.version !== "ledger2") return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
 
   const found = deps.saleHolding(eventId, seriesId, slot);
   if (!found?.onChainEventId) return no(404, "NO_TICKET", "We can't find this ticket.");

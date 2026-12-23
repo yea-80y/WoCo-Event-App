@@ -23,6 +23,7 @@ import { replaceTicketRoutes } from "./routes/replace-ticket.js";
 import { buyerContactsHealth, repairBuyerContacts } from "./lib/ticket-hold/contact-live.js";
 import { resumeTicketMoves } from "./lib/ticket-move/live.js";
 import { ticketMovesHealth } from "./lib/ticket-move/store.js";
+import { gateBindingsHealth } from "./lib/gate/store.js";
 import { resaleRoutes } from "./routes/resale.js";
 import { sweepResaleListings } from "./lib/resale/live.js";
 import { resaleListingsHealth } from "./lib/resale/store.js";
@@ -406,6 +407,8 @@ function healthReport() {
     // hour on, one still not on its Stripe payment (that buyer hears nothing from us) or not sealed
     // for the organiser (they see no address).
     buyerContacts: buyerContactsHealth(),
+    // Which account each ticket is saved to. Alarm: the file is present but unreadable (nothing can be saved).
+    gateBindings: gateBindingsHealth(),
     // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed).
     resaleListings: resaleListingsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file

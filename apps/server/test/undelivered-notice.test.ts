@@ -132,12 +132,14 @@ test("only ticket rows reach the listener: transactional, naming a sale and an e
   assert.equal(ledger.listFailures().length, 4, "every row still recorded");
 });
 
-test("a bounced organiser notice is counted, never the undelivered-ticket alarm", () => {
+test("a bounced organiser notice, or mail about a resale, is counted, never the undelivered-ticket alarm", () => {
   ledger._resetForTest();
   const rec = (context: Record<string, string>) =>
     ledger.recordFailure({ kind: "transactional", recipients: ["org@x.co"], recipientHashes: ["h"], subject: "s", provider: "ses", error: "e", attempts: 1, retryable: false, context });
   rec({ kind: "undelivered-notice", eventId: EVENT });
   rec({ kind: "stripe-requirement-nudge" });
+  rec({ kind: "resale-confirm", eventId: EVENT });
+  rec({ kind: "resale-listed", eventId: EVENT });
   let h = ledger.failureHealth();
   assert.equal(h.ok, true);
   assert.equal(h.unresolvedOrganiserNotices, 2);

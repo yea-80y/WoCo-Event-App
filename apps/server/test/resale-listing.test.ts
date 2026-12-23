@@ -2,7 +2,8 @@
  * Putting a ticket up for resale (lib/resale/, routes/resale.ts), with the real listing
  * store, tokens and ticket signatures.
  *
- * MUTATION: let the payer list a ticket saved to an account, let the ticket's code alone
+ * MUTATION: let a link list twice or outlive a correction of the inbox, tell a stranger more than "not yours", take an
+ * unreadable record for a no, take down or resell a ticket somebody is buying, or let the payer list a ticket saved to an account, let the ticket's code alone
  * list it, put the confirmation link in a reply, drop a check in eligible.ts, or close a
  * listing on a 503, and a case below goes red.
  */
@@ -11,11 +12,16 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Wallet, verifyMessage } from "ethers";
-import { buildTicketCanonicalMessage, type EventFeed } from "@woco/shared";
+import { createHash, randomUUID } from "node:crypto";
+import { Wallet, verifyMessage, type TypedDataField } from "ethers";
+import { buildTicketCanonicalMessage, FEATURES, SESSION_DOMAIN, SESSION_EXPIRY_MS, SESSION_PURPOSE, SESSION_TYPES, type EventFeed } from "@woco/shared";
 
 process.chdir(mkdtempSync(join(tmpdir(), "woco-resale-")));
 process.env.EMAIL_HASH_SECRET = "s".repeat(64);
+const HOST = "localhost:5173";
+process.env.ALLOWED_HOSTS = HOST;
+// The signed-in test signs with plain wallets.
+(FEATURES as Record<string, boolean>).walletLoginAllowed = true;
 const store = await import("../src/lib/resale/store.js");
 const L = await import("../src/lib/resale/list.js");
 const E = await import("../src/lib/resale/eligible.js");
@@ -73,7 +79,7 @@ function world() {
     send: async (to, m) => void w.mail.push({ to, ...m }),
     linkFor: (t) => { w.links.push(t); return `https://app/#/resale/${t}`; },
     listingsReadable: store.listingsReadable, listingFor: store.listingFor, getListing: store.getListing,
-    openListings: store.openListings, openListing: store.openListing, closeListing: store.closeListing,
+    openListings: store.openListings, newestListing: store.newestListing, pruneListings: store.pruneListings, openListing: store.openListing, closeListing: store.closeListing,
   };
   return { w, deps };
 }
@@ -85,7 +91,7 @@ const quiet = async <R>(f: () => Promise<R> | R): Promise<R> => {
   try { return await f(); } finally { console.error = was; }
 };
 
-beforeEach(() => { for (const l of store.openListings()) store.closeListing(l.id, "TEST"); });
+beforeEach(() => { for (const l of store.openListings()) store.closeListing(l.id, "TEST"); store.pruneListings(Infinity); });
 
 test("a guest: the ticket's code only asks; the purchase inbox answers, and may take it back", async () => {
   const { w, deps } = world();
@@ -155,6 +161,7 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
     ["RESALE_OFF", 409, (w) => { delete w.event.resale; }],
     ["NOT_RESELLABLE", 409, (w) => { w.event.series[0].seating = { bands: [] }; }],
     ["NOT_RESELLABLE", 409, (_w, d) => { d.contractFor = () => ({ chainId: 1, address: "0x1", version: "v2" }) as never; }],
+    ["UNREADABLE", 503, (_w, d) => { d.contractFor = () => undefined; }],
     ["UNREADABLE", 503, (_w, d) => { d.eventEndMs = boom; }],
     ["RESALE_CLOSED", 409, (w) => { w.now = Date.parse("2027-01-20T19:00:00Z"); }],
     ["RESALE_CLOSED", 409, (w) => { w.event.startDate = "soon"; }],
@@ -296,4 +303,181 @@ test("switched off, no route does anything; signed-in ones need a session", asyn
   assert.equal((await post(true, "/ticket", null)).status, 400);
   for (const p of ["/list", "/withdraw"]) assert.equal((await post(true, p, { eventId: "e1", seriesId: "s1", edition: 5 })).status, 401);
   assert.equal((await resaleRoutes(deps, true).request("/mine")).status, 401);
+});
+
+const AT = { eventId: "e1", seriesId: "s1", edition: 5 };
+
+test("a link lists once: after a withdrawal only a new email puts the ticket back", async () => {
+  const { w, deps } = world();
+  await L.requestListing(deps, await qrOf());
+  w.now += 60_000;
+  const up = await L.followLink(deps, w.links[0]);
+  assert.ok(up.ok && up.data.withdraw);
+  await L.followLink(deps, up.data.withdraw);
+  w.now += 60_000;
+  assert.equal(code(await L.followLink(deps, w.links[0])), "LINK_USED");
+  assert.equal(open(), null);
+  await L.requestListing(deps, await qrOf());
+  assert.ok((await L.followLink(deps, w.links.at(-1))).ok);
+});
+
+test("a link sent before the inbox was corrected lists nothing", async () => {
+  const { w, deps } = world();
+  await L.requestListing(deps, await qrOf());
+  w.sale.contact = { toHash: "h", at: "t" };
+  assert.equal(code(await L.followLink(deps, w.links[0])), "INBOX_CHANGED");
+  await L.requestListing(deps, await qrOf());
+  assert.ok((await L.followLink(deps, w.links[1])).ok);
+});
+
+test("a corrected address that is missing is an inbox we cannot reach, not a blip", async () => {
+  const { deps } = world();
+  const { CorrectedAddressMissing } = await import("../src/lib/ticket-hold/contact.js");
+  await quiet(async () => assert.equal(code(await L.requestListing({ ...deps, buyerEmail: async () => { throw new CorrectedAddressMissing(); } }, await qrOf())), "NO_INBOX"));
+});
+
+test("a stranger learns nothing; whoever holds the code learns nothing of the payer's money", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  deps.checkedIn = () => new Set([5]);
+  assert.equal(code(await L.listFromAccount(deps, BOB, AT)), "NOT_YOURS");
+  assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "CHECKED_IN");
+  assert.equal(code(await L.listFromAccount({ ...deps, salesReadable: () => false }, BOB, AT)), "UNREADABLE");
+  assert.equal(code(L.withdrawFromAccount({ ...deps, salesReadable: () => false }, ALICE, AT)), "UNREADABLE");
+  for (const change of [(x: typeof w) => { x.sale.dispute = { state: "open" }; }, (x: typeof w) => { x.sale.partialRefund = { amount: 1 }; }]) {
+    const o = world();
+    change(o.w);
+    const st = await L.ticketStatus(o.deps, await qrOf());
+    assert.equal(st.ok && st.data.refusal?.code, "NOT_RESELLABLE");
+    assert.equal(code(await L.requestListing(o.deps, await qrOf())), "NOT_RESELLABLE");
+    o.w.account = ALICE;
+    assert.notEqual((await L.accountTickets(o.deps, [AT]))[0].refusal?.code, "NOT_RESELLABLE", "its owner is told");
+  }
+});
+
+test("a listing by somebody who no longer decides makes way for one that can sell", async () => {
+  const { w, deps } = world();
+  await L.requestListing(deps, await qrOf());
+  await L.followLink(deps, w.links[0]);
+  const old = open()!.id;
+  w.account = ALICE;
+  assert.ok((await L.listFromAccount(deps, ALICE, AT)).ok);
+  assert.notEqual(open()!.id, old);
+  assert.equal(store.getListing(old)!.closedFor, "REPLACED");
+  assert.equal(await L.closeStaleListings(deps), 0, "and it stays up");
+  const again = open()!.id;
+  await L.listFromAccount(deps, ALICE, AT);
+  assert.equal(open()!.id, again);
+});
+
+test("each ticket of an order has its own emails; the order has a ceiling", async () => {
+  const { w, deps } = world();
+  deps.saleHolding = () => w.sale as never;
+  for (let e = 1; e <= 10; e++) assert.ok((await L.requestListing(deps, await qrOf(key, e))).ok, `ticket ${e}`);
+  let sent = 10;
+  for (let e = 1; e <= 10; e++) if ((await L.requestListing(deps, await qrOf(key, e))).ok) sent++;
+  assert.equal(sent, 20);
+  assert.equal(code(await L.requestListing(deps, await qrOf(key, 1))), "RATE_LIMITED");
+});
+
+test("a ticket being bought: not taken down, not listed again, not swept, and read back after a restart", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  await L.listFromAccount(deps, ALICE, AT);
+  const l = open()!;
+  const file = join(dir(), `${l.id}.json`);
+  writeFileSync(file, JSON.stringify({ ...l, state: "matched", matchedBy: { sessionId: "cs_buyer", at: "t" } }));
+  store.__restartForTests();
+  assert.ok(store.listingsReadable());
+  assert.deepEqual(store.openListings(), [], "never matched twice");
+  assert.equal(code(L.withdrawFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
+  assert.equal(code(await L.followLink(deps, T.mintResaleToken({ act: "withdraw", listingId: l.id }))), "BEING_BOUGHT");
+  assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
+  assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]) }), 0);
+  writeFileSync(file, JSON.stringify({ ...l, state: "matched" }));
+  store.__restartForTests();
+  await quiet(() => assert.equal(store.listingsReadable(), false, "matched by nobody is not a listing"));
+  writeFileSync(file, JSON.stringify({ ...l, state: "closed" }));
+  store.__restartForTests();
+});
+
+test("taken by an order while the sweep was looking: left to that order", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  await L.listFromAccount(deps, ALICE, AT);
+  const l = open()!;
+  assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]), getListing: () => ({ ...l, state: "matched" }) }), 0);
+  assert.ok(open());
+});
+
+test("with a listing file unreadable, a ticket is never said to be down when it may be up", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  const blind = { ...deps, listingsReadable: () => false };
+  assert.equal(code(L.withdrawFromAccount(blind, ALICE, AT)), "UNREADABLE");
+  assert.equal(code(await L.followLink(blind, T.mintResaleToken({ act: "withdraw", listingId: "gone" }))), "UNREADABLE");
+  assert.ok(L.withdrawFromAccount(deps, ALICE, AT).ok);
+});
+
+test("the sweep reads each event once, ends listings nobody can check for ever, and forgets old closed ones", async () => {
+  const { w, deps } = world();
+  const base = { eventId: "e1", seriesId: "s1", owner: KEY, sessionId: "cs", unitPriceMinor: 1, currency: "gbp", by: { kind: "payer" as const } };
+  const a = store.openListing({ ...base, slot: 1 }, NOW)!;
+  store.openListing({ ...base, slot: 2 }, NOW);
+  let reads = 0;
+  const blind = { ...deps, getEvent: async () => { reads++; return null; } };
+  assert.equal(await L.closeStaleListings(blind), 0);
+  assert.equal(reads, 1);
+  w.now = NOW + L.MAX_LISTED_MS + 1;
+  assert.equal(await L.closeStaleListings(blind), 2);
+  w.now += store.KEEP_CLOSED_MS - 1;
+  await L.closeStaleListings(blind);
+  assert.ok(store.getListing(a.id));
+  w.now += 1;
+  await L.closeStaleListings(blind);
+  assert.equal(store.getListing(a.id), null);
+  assert.equal(existsSync(join(dir(), `${a.id}.json`)), false);
+});
+
+test("signed in: the account in the signed request decides, never one in the body", async () => {
+  const { w, deps } = world();
+  const alice = Wallet.createRandom(), bob = Wallet.createRandom();
+  w.account = alice.address.toLowerCase();
+  const asked: string[] = [];
+  const app = resaleRoutes(deps, true, (a) => { asked.push(a); return a.toLowerCase() === w.account ? [AT] : []; });
+  const as = async (who: { address: string; signTypedData: Wallet["signTypedData"] }, method: string, path: string, body: string) => {
+    const session = Wallet.createRandom(), nonce = randomUUID(), reqNonce = randomUUID(), timestamp = String(Date.now());
+    const message = {
+      host: HOST, parent: who.address, session: session.address, purpose: SESSION_PURPOSE, nonce,
+      issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + SESSION_EXPIRY_MS).toISOString(),
+      sessionProof: await session.signMessage(`${HOST}:${nonce}`), clientCodeHash: "0x" + "00".repeat(32),
+      statement: `Authorize ${session.address} as session key for ${HOST}`,
+    };
+    const parentSig = await who.signTypedData(SESSION_DOMAIN, SESSION_TYPES as unknown as Record<string, TypedDataField[]>, message);
+    const res = await app.request(path, {
+      method,
+      headers: {
+        "content-type": "application/json", "cf-connecting-ip": "1.1.1.2",
+        "X-Session-Address": session.address, "X-Session-Delegation": Buffer.from(JSON.stringify({ message, parentSig })).toString("base64"),
+        "X-Session-Sig": await session.signMessage(["woco-session-v1", method, path, timestamp, reqNonce, createHash("sha256").update(body).digest("hex")].join("\n")),
+        "X-Session-Nonce": reqNonce, "X-Session-Timestamp": timestamp,
+      },
+      ...(method === "GET" ? {} : { body }),
+    });
+    return { status: res.status, body: (await res.json()) as { ok: boolean; code?: string; data?: unknown } };
+  };
+  const mine = JSON.stringify({ ...AT, account: alice.address, parentAddress: alice.address });
+  const no = await as(bob, "POST", "/list", mine);
+  assert.deepEqual([no.status, no.body.code], [403, "NOT_YOURS"]);
+  assert.equal(open(), null);
+  assert.equal((await as(alice, "POST", "/list", mine)).status, 200);
+  assert.deepEqual(open()!.by, { kind: "account", account: alice.address.toLowerCase() });
+  const list = await as(alice, "GET", "/mine", "");
+  assert.deepEqual([list.status, (list.body.data as Array<{ listed: boolean }>).map((t) => t.listed)], [200, [true]]);
+  assert.deepEqual((await as(bob, "GET", "/mine", "")).body.data, []);
+  assert.equal((await as(bob, "POST", "/withdraw", mine)).status, 403);
+  assert.ok(open());
+  assert.equal((await as(alice, "POST", "/withdraw", mine)).status, 200);
+  assert.equal(open(), null);
+  assert.equal((await as(alice, "POST", "/list", JSON.stringify({ ...AT, edition: "5" }))).status, 400);
 });

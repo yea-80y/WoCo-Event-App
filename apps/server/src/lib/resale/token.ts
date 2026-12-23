@@ -1,8 +1,9 @@
 /**
- * The links in resale emails. Each goes only to the purchase inbox, so following one is the
- * payer's word:
- *   - `list`: put this ticket up. 15 minutes; names the ticket's address, so one sent
- *     before the ticket changed hands or codes confirms nothing.
+ * The links in resale emails. Each goes only to the order's inbox, as the organiser last
+ * corrected it, so following one is taken as the payer's word:
+ *   - `list`: put this ticket up, once. 15 minutes; names the ticket's address and the
+ *     correction it was sent under, so one sent before the ticket changed hands or codes,
+ *     or before the inbox was corrected, confirms nothing.
  *   - `withdraw`: take this listing down. Lives as long as the listing.
  *
  * `rs1.{base64url(JSON)}.{hmac-sha256 hex}`, keyed from EMAIL_HASH_SECRET under its own label.
@@ -13,7 +14,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 export const LIST_TTL_MS = 15 * 60_000;
 
 export type ResaleToken =
-  | { act: "list"; eventId: string; seriesId: string; slot: number; owner: string; exp: number }
+  | { act: "list"; eventId: string; seriesId: string; slot: number; owner: string; inbox: string; exp: number }
   | { act: "withdraw"; listingId: string };
 
 function sign(b64: string): string {
@@ -45,7 +46,7 @@ export function readResaleToken(raw: unknown, now: number): ResaleToken | "expir
   if (t.act === "withdraw") return typeof t.listingId === "string" ? { act: "withdraw", listingId: t.listingId } : null;
   if (
     t.act !== "list" || typeof t.eventId !== "string" || typeof t.seriesId !== "string" ||
-    !Number.isSafeInteger(t.slot) || typeof t.owner !== "string" || typeof t.exp !== "number"
+    !Number.isSafeInteger(t.slot) || typeof t.owner !== "string" || typeof t.inbox !== "string" || typeof t.exp !== "number"
   ) return null;
-  return now > t.exp ? "expired" : { act: "list", eventId: t.eventId, seriesId: t.seriesId, slot: t.slot!, owner: t.owner, exp: t.exp };
+  return now > t.exp ? "expired" : { act: "list", eventId: t.eventId, seriesId: t.seriesId, slot: t.slot!, owner: t.owner, inbox: t.inbox, exp: t.exp };
 }
