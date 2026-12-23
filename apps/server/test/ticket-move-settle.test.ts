@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inOrder } from "./order.ts";
@@ -49,6 +49,20 @@ const info = async (token: string) => (await attendeeGate.request("/token-info",
 test("before the move the seller's link works", async () => {
   assert.equal(await info(link(OLD)), 200);
   assert.equal(await info(link()), 409, "one that names no address, for a ticket that has one");
+});
+
+test("an account link that could not be removed on disk is removed by the next try, not forgotten", () => {
+  gate.bindTicket({ seriesId: "s", edition: 9, eventId: "e", parentAddress: SELLER, route: "claim", owner: OLD });
+  chmodSync(".data", 0o500);
+  try {
+    assert.throws(() => gate.releaseMovedTicket("e", "s", 9, NEW), /could not be persisted/);
+  } finally {
+    chmodSync(".data", 0o700);
+  }
+  assert.equal(gate.isTicketConsumed("e", "s", 9), true);
+  assert.equal(gate.releaseMovedTicket("e", "s", 9, NEW), true);
+  assert.deepEqual(onDisk(), []);
+  assert.deepEqual(gate.getBindingsForParent(SELLER), []);
 });
 
 test("the move takes the sale, the account and the link from the seller", async () => {

@@ -161,10 +161,17 @@ export function releaseMovedTicket(eventId: string, seriesId: string, edition: n
   const key = ticketKey(eventId, seriesId, edition);
   const b = byTicket!.get(key);
   if (!b || b.owner === newOwner.toLowerCase()) return false;
-  cache!.bindings = cache!.bindings.filter((x) => x !== b);
+  const before = cache!.bindings;
+  cache!.bindings = before.filter((x) => x !== b);
+  try {
+    persist();
+  } catch (err) {
+    // Still bound here too: the retry must find it and write again, or a restart hands it back.
+    cache!.bindings = before;
+    throw err;
+  }
   byTicket!.delete(key);
   byParent!.set(b.parentAddress, (byParent!.get(b.parentAddress) ?? []).filter((x) => x !== b));
-  persist();
   return true;
 }
 
