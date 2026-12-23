@@ -12,17 +12,17 @@
     "build:seatmap": "vite build --config vite.seatmap.config.ts"
   },
   "dependencies": {
-    "@noble/curves": "^2.5.0",
+    "@noble/curves": "^2.5.1",
     "@noble/hashes": "^2.4.0",
     "@woco/seatmap": "*",
     "@woco/shared": "*"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^6.2.1",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.8.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.1",
     "typescript": "~5.9.3",
     "vite": "^7.3.8",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   }
 }
