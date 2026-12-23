@@ -79,7 +79,7 @@ const dashboard = read("../src/lib/creator/dashboard/Dashboard.svelte");
 const index = read("../src/lib/creator/dashboard/DashboardIndex.svelte");
 
 test("the panel is on every event's dashboard, and the badge on the index", () => {
-  assert.match(dashboard, /<UndeliveredTickets \{eventId\} \/>/);
+  assert.match(dashboard, /<UndeliveredTickets \{eventId\} onchanged=\{\(\) => void refreshOrders\(\)\} \/>/, "a corrected address reaches the order list");
   assert.match(index, /undeliveredSummary\(\)/);
   assert.equal((index.match(/class="undelivered-tag"/g) ?? []).length, 2, "upcoming and past");
 });
