@@ -1,7 +1,7 @@
 /** The production wiring of ticket moves loads as one graph, and its route is closed to anyone not signed in. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -25,6 +25,15 @@ test("no session, no replacement", async () => {
   app.route("/api/events", replaceTicketRoutes() as never);
   const res = await app.request("/api/events/e/tickets/replace", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seriesId: "s", edition: 1, to: "a@example.com" }) });
   assert.equal(res.status, 401);
+});
+
+test("an erasure record that cannot be read stops replacements: an erased order would look live", async () => {
+  assert.equal(live.liveReplaceDeps.salesReadable(), true);
+  const { _resetAttendeeLedgerForTests } = await import("../src/lib/attendee-batch/ledger.js");
+  mkdirSync(".data", { recursive: true });
+  writeFileSync(".data/attendee-slots.json", "{ torn");
+  _resetAttendeeLedgerForTests();
+  assert.equal(live.liveReplaceDeps.salesReadable(), false);
 });
 
 test("a pass over nothing is quiet and healthy", async () => {

@@ -22,7 +22,7 @@ type Move = Parameters<typeof deliverMove>[0];
 
 const ME = "0x" + "0a".repeat(20), KEY = "0x" + "a1".repeat(20), EV = "0x" + "ab".repeat(32);
 const contract = { chainId: 42161, address: "0x" + "c1".repeat(20), version: "ledger2" as const };
-const sale = () => ({ sessionId: "cs_1", eventId: "e", seriesId: "s", onChainEventId: EV, contract: "c", slots: [0, 1, 2], released: { "1": { toSession: "cs_2", at: "" } } }) as never as ReturnType<RDeps["saleHolding"]> & object;
+const sale = () => ({ sessionId: "cs_1", eventId: "e", seriesId: "s", recordedAt: "1969-01-01T00:00:00.000Z", onChainEventId: EV, contract: "c", slots: [0, 1, 2], released: { "1": { toSession: "cs_2", at: "" } } }) as never as ReturnType<RDeps["saleHolding"]> & object;
 
 function rdeps(over: Partial<RDeps> = {}) {
   const log = { started: [] as Array<Parameters<RDeps["start"]>[0]>, recorded: 0 };
@@ -61,6 +61,7 @@ test("refused, with nothing changed", async () => {
     ["NO_SALE", { saleHolding: () => undefined }],
     ["SALE_VOID", { isSaleVoid: () => true }],
     ["ORDER_ERASED", { isOrderErased: () => true }],
+    ["TOO_NEW", { saleHolding: () => ({ ...sale(), recordedAt: new Date(1_000 - 4 * 60_000).toISOString() }) }],
     ["HAS_RECEIPT", { saleHolding: () => ({ ...sale(), receipts: { "0": "d" } }) }],
     ["EVENT_CANCELLED", { cancellationGate: () => "cancelled" }],
     ["CANCELLATIONS_UNREADABLE", { cancellationGate: () => "unknown" }],

@@ -172,6 +172,12 @@ export function openMoves(): TicketMove[] {
   return [...rows.values()].filter(isOpen).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((m) => ({ ...m }));
 }
 
+/** Every move that happened or still may: all but the ones called off. */
+export function liveMoves(): TicketMove[] {
+  ensureLoaded();
+  return [...rows.values()].filter((m) => m.state !== "aborted").map((m) => ({ ...m }));
+}
+
 /** Every move that brought a ticket to this sale, open or done. */
 export function movesOfSale(sessionId: string): TicketMove[] {
   ensureLoaded();

@@ -57,6 +57,9 @@ export interface ReplaceResult {
   notStarted: number;
 }
 
+/** Longer than minting and emailing an order takes. */
+export const SETTLE_MS = 5 * 60_000;
+
 /** Every new code is a transaction WoCo pays for; far above what correcting typos needs. */
 const TICKETS_PER_HOUR = 50;
 const perTicket = new SlidingWindowLimiter([
@@ -85,6 +88,8 @@ export async function replaceTickets(
   if (!sale?.onChainEventId) return no(404, "NO_SALE", "There is no order on record for this ticket.");
   if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
   if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order was erased on request.");
+  // Its own tickets may still be on their way out, with the codes this would kill.
+  if (deps.now() - Date.parse(sale.recordedAt) < SETTLE_MS) return no(409, "TOO_NEW", "This order was only just made. Try again in a few minutes.");
   // A receipt is signed by the ticket's own key, and dies with it.
   if (sale.receipts && Object.keys(sale.receipts).length > 0) return no(409, "HAS_RECEIPT", "This order's tickets can't be replaced.");
   const cancelled = deps.cancellationGate(eventId);

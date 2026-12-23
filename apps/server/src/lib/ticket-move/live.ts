@@ -3,7 +3,7 @@
  * nothing that reads env, disk or the network.
  */
 
-import { isOrderErased } from "../attendee-batch/ledger.js";
+import { isOrderErased, ledgerReadable } from "../attendee-batch/ledger.js";
 import { multicall, staticCall, blockNumberCall, uintAt } from "@woco/shared/chain/multicall";
 import { getChainRpcUrl, getSlotDataAt } from "../chain/event-contract.js";
 import { reissueSlotLedger2, sponsorTxFate } from "../chain/event-contract-ledger.js";
@@ -114,7 +114,8 @@ const REQUEST_WAIT_MS = 20_000;
 
 export const liveReplaceDeps: ReplaceDeps = {
   eventKeys,
-  salesReadable: isPersisting,
+  // An unreadable attendee ledger would call an erased order live.
+  salesReadable: () => isPersisting() && ledgerReadable(),
   saleHolding,
   issuedOwner,
   isSaleVoid,
