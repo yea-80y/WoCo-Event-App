@@ -159,6 +159,8 @@ export async function replaceTickets(
       else if (m?.state !== "delivered") pending++;
       else if (m.undelivered) notSent++;
     }
+    // Nothing went out, and the old tickets still have to: that send must stay available.
+    if (calledOff === started.length) deps.withdrawResend(sale.sessionId, at);
     return { ok: true, data: { sentTo: to, tickets: started.length - calledOff, pending, notSent, notStarted: slots.length - started.length + calledOff } };
   } finally {
     inFlight.delete(sale.sessionId);

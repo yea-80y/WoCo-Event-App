@@ -32,6 +32,10 @@ test("an order replaced from the order list reloads the undelivered list its mes
   assert.match(d, /<ReplaceTicket [^\n]*ondone=\{\(\) => undeliveredStale\+\+\}/);
 });
 
+test("a ticket that could not be replaced is not called a failed email", () => {
+  assert.match(src("UndeliveredTickets"), /reason === "NotReplaced"\) return "[^"]*The old ones still work/);
+});
+
 test("never offered for a refunded, charged-back or erased order", () => {
   assert.match(src("Dashboard"), /order\.via === "stripe" && order\.refund !== "refunded" && order\.refund !== "disputed" && !order\.erased\}\s*<button class="wrong-email"/);
   assert.match(src("UndeliveredTickets"), /row\.blocked === "NO_HELD_COPY" && row\.seriesId/);

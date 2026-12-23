@@ -63,7 +63,7 @@ const settleDeps: SettleDeps = {
 const erased = (orderRef: string | undefined) => !!orderRef && isOrderErased(orderRef);
 
 /** One row on the organiser's undelivered list, for a ticket nobody could be sent. */
-function recordUndelivered(m: TicketMove, to: string, title: string, error: string): void {
+function recordUndelivered(m: TicketMove, to: string, title: string, error: string, code?: string): void {
   recordFailure({
     kind: "transactional",
     recipients: [to],
@@ -71,6 +71,7 @@ function recordUndelivered(m: TicketMove, to: string, title: string, error: stri
     subject: `Your ticket — ${title}`,
     provider: "none",
     error,
+    ...(code ? { code } : {}),
     attempts: 0,
     retryable: false,
     context: { stripeSessionId: m.toSession, eventId: m.eventId, ticketMove: m.id },
@@ -111,7 +112,7 @@ export const liveMoveDeps: MoveDeps = {
     reissueNeverLanded({ onChainEventId: m.onChainEventId, slot: m.slot, owner: m.fromOwner, contract: m.contract.address, chainId: m.contract.chainId, txs: m.txs }),
   // A replacement: the organiser can send the old ticket, which still works, from that list.
   calledOff: (m) => {
-    if (m.to && m.fromSession === m.toSession) recordUndelivered(m, m.to.email, "replacement", "the ticket could not be given a new code");
+    if (m.to && m.fromSession === m.toSession) recordUndelivered(m, m.to.email, "replacement", "the ticket could not be given a new code", "NotReplaced");
   },
   generateKey: generateBurner,
   isOrderErased: (m) => {

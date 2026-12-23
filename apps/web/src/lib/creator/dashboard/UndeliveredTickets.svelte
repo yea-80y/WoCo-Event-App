@@ -41,6 +41,7 @@
     if (reason.startsWith("Bounce/Transient") || reason === "Reject") {
       return "Their email provider refused the message. It will be resent as a link to the ticket.";
     }
+    if (reason === "NotReplaced") return "New tickets couldn't be made for this address. The old ones still work, so send those.";
     return "The email didn't arrive.";
   }
 

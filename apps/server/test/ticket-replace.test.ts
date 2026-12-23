@@ -97,6 +97,9 @@ test("what could not start or finish is said, never counted as sent", async () =
   assert.deepEqual(bounced.ok && [bounced.data.tickets, bounced.data.pending, bounced.data.notSent], [2, 0, 1]);
   const off = await ask(rdeps({ run: async (id) => ({ state: id === "m0" ? "aborted" : "delivered" }) as Move }).deps);
   assert.deepEqual(off.ok && [off.data.tickets, off.data.pending, off.data.notStarted], [1, 0, 1], "called off: the old ticket still works");
+  const allOff = rdeps({ run: async () => ({ state: "aborted" }) as Move });
+  const none = await ask(allOff.deps);
+  assert.deepEqual(none.ok && [none.data.tickets, none.data.notStarted, allOff.log.withdrawn], [0, 2, 1], "the old tickets can still be sent");
   const untouched = rdeps({ start: async () => ({ ok: false, reason: "owner-changed" }) });
   const gone = await ask(untouched.deps);
   assert.equal(untouched.log.withdrawn, 1, "nothing was sent, so nothing is spent");
