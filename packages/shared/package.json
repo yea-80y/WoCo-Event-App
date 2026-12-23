@@ -15,14 +15,14 @@
     "test": "node --import tsx --test test/*.test.ts test/object/*.test.ts test/edition/*.test.ts test/issuer/*.test.ts test/cert/*.test.ts test/event/*.test.ts test/crypto/*.test.ts test/marketing/*.test.ts test/auth/*.test.ts test/statement/*.test.ts test/credit/*.test.ts test/social/*.test.ts test/campaign/*.test.ts test/swarm/*.test.ts test/recovery/*.test.ts test/sub-ens/*.test.ts test/kernel/*.test.ts test/keyring/*.test.ts test/seating/*.test.ts test/chain/*.test.ts test/holding/*.test.ts test/safe/*.test.ts"
   },
   "devDependencies": {
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "~5.9.3"
   },
   "dependencies": {
     "@hpke/common": "^1.10.1",
     "@hpke/core": "^1.10.1",
     "@ipld/dag-cbor": "^11.0.0",
-    "@noble/curves": "^2.5.0",
+    "@noble/curves": "^2.5.1",
     "@noble/hashes": "^2.4.0",
     "@noble/post-quantum": "0.8.0",
     "@openzeppelin/merkle-tree": "^1.0.8"
