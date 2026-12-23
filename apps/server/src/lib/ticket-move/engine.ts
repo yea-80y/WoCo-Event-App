@@ -42,6 +42,8 @@ export interface MoveDeps {
   /** At one block: `fromOwner` still holds the slot and no transaction signed for the move can execute. */
   neverLanded(m: TicketMove): Promise<boolean>;
   generateKey(): { address: string; signMessage(message: string): Promise<string> };
+  /** Whether the order the ticket goes to was erased. Throws when that cannot be read: nothing is sent on a guess. */
+  isOrderErased(m: TicketMove): boolean;
   /** Everything of ours that still names the old holder. Must be safe to repeat. Throws to be retried. */
   settle(m: TicketMove): Promise<void>;
   /** Send the new ticket (`m.qr`). */
@@ -97,10 +99,12 @@ export const isStepping = (id: string): boolean => running.has(id);
 
 /** One step. Returns the row as it now stands. Never throws: a failure is noted and retried. */
 export async function stepMove(id: string, deps: MoveDeps): Promise<TicketMove | null> {
-  const m = getMove(id);
+  let m = getMove(id);
   if (!m || !isOpen(m) || running.has(id)) return m;
   running.add(id);
   try {
+    // Asked of the record, not only the row: a restored backup can hold a row from before the erasure.
+    if (!m.erased && deps.isOrderErased(m)) m = updateMove(id, { erased: true }, deps.now());
     return m.state === "moving" ? await stepMoving(m, deps) : await stepMoved(m, deps);
   } catch (err) {
     return note(id, err instanceof Error ? err.message : String(err), deps);

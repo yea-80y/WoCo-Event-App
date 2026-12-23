@@ -29,11 +29,20 @@ test("no session, no replacement", async () => {
 
 test("an erasure record that cannot be read stops replacements: an erased order would look live", async () => {
   assert.equal(live.liveReplaceDeps.salesReadable(), true);
+  assert.throws(() => live.liveMoveDeps.isOrderErased({ toSession: "cs_gone" } as never), /could not be read/, "no such sale");
+  const { getSale, recordSaleStub, recordResend, salesResentTo, withdrawResend } = await import("../src/lib/stripe/ticket-sales.js");
+  recordSaleStub({ sessionId: "cs_live", paymentIntentId: "pi", connectedAccountId: "acct", eventId: "e", seriesId: "s", quantity: 1, amountTotal: 1, currency: "gbp" });
+  assert.equal(live.liveMoveDeps.isOrderErased({ toSession: "cs_live" } as never), false);
+  assert.ok(recordResend("cs_live", { at: "t1", toHash: "h", by: "me", accepted: true }));
+  assert.equal(salesResentTo("h").length, 1);
+  assert.ok(withdrawResend("cs_live", "t1"));
+  assert.deepEqual([salesResentTo("h").length, getSale("cs_live")!.resends!.length], [0, 1]);
   const { _resetAttendeeLedgerForTests } = await import("../src/lib/attendee-batch/ledger.js");
   mkdirSync(".data", { recursive: true });
   writeFileSync(".data/attendee-slots.json", "{ torn");
   _resetAttendeeLedgerForTests();
   assert.equal(live.liveReplaceDeps.salesReadable(), false);
+  assert.throws(() => live.liveMoveDeps.isOrderErased({ toSession: "cs_live" } as never), /could not be read/);
 });
 
 test("a pass over nothing is quiet and healthy", async () => {

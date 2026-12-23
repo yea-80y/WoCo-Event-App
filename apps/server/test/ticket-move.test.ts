@@ -55,6 +55,7 @@ function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" 
     },
     async txFate(_m, tx) { return w.fates[tx.hash] ?? "open"; },
     async neverLanded(m) { return w.owner === m.fromOwner && m.txs.every((t) => w.fates[t.hash] === "gone"); },
+    isOrderErased: () => false,
     calledOff: (m) => { w.calls.push(`off:${m.to?.email ?? "nobody"}`); },
     generateKey: () => Wallet.createRandom(),
     async settle() { w.calls.push("settle"); if (w.settleFails-- > 0) throw new Error("disk full"); w.settled++; },
@@ -220,6 +221,17 @@ test("an erased order's old ticket is never killed: nothing more is sent, and th
   w.fates["0x1"] = "gone";
   assert.equal((await stepMove(m.id, deps))!.state, "aborted");
   assert.deepEqual([w.sends, w.owner, w.delivered.length], [1, SELLER, 0]);
+  assert.ok(w.calls.includes("off:nobody"));
+});
+
+test("a row restored from before the erasure: the record decides, and an unreadable record sends nothing", async () => {
+  const to = { email: "b@example.com" };
+  const { w, deps } = world();
+  const m = await begin(deps, { to });
+  assert.equal((await stepMove(m.id, { ...deps, isOrderErased: () => { throw new Error("unreadable"); } }))!.state, "moving");
+  assert.deepEqual([w.sends, store.getMove(m.id)!.to], [0, to]);
+  const end = (await stepMove(m.id, { ...deps, isOrderErased: () => true }))!;
+  assert.deepEqual([end.state, end.to, w.sends], ["aborted", undefined, 0]);
   assert.ok(w.calls.includes("off:nobody"));
 });
 

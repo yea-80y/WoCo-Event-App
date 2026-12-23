@@ -25,7 +25,7 @@ import { isGloballySuppressed, suppressionStoreHealth } from "../marketing/suppr
 import { currentTicketSeats } from "../seating/ticket-seats.js";
 import { alreadyLedgered } from "../stripe/fulfilment.js";
 import { holdKey } from "../stripe/fulfilment-live.js";
-import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, markResendAccepted, moveSaleSlot, recordResend, saleHolding } from "../stripe/ticket-sales.js";
+import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, moveSaleSlot, recordResend, saleHolding, withdrawResend } from "../stripe/ticket-sales.js";
 import { dropDeadCopy, holdMovedTicket } from "../ticket-hold/store.js";
 import { errorClass } from "../http/error-class.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
@@ -78,7 +78,6 @@ function recordUndelivered(m: TicketMove, to: string, title: string, error: stri
 }
 
 const deliverDeps: DeliverDeps = {
-  isOrderErased: (m) => erased(getSale(m.toSession)?.orderRef),
   orderKeyRef: async (eventId) => {
     const k = sellableKeys(await eventKeys(eventId));
     return k.ok ? k.keys.orderKeyRef : null;
@@ -115,6 +114,11 @@ export const liveMoveDeps: MoveDeps = {
     if (m.to && m.fromSession === m.toSession) recordUndelivered(m, m.to.email, "replacement", "the ticket could not be given a new code");
   },
   generateKey: generateBurner,
+  isOrderErased: (m) => {
+    const sale = getSale(m.toSession);
+    if (!sale || !isPersisting() || !ledgerReadable()) throw new Error("whether the order was erased could not be read");
+    return erased(sale.orderRef);
+  },
   settle: (m) => settleMove(m, settleDeps),
   deliver: (m) => deliverMove(m, deliverDeps),
   now: () => Date.now(),
@@ -142,7 +146,7 @@ export const liveReplaceDeps: ReplaceDeps = {
   allowReplacement,
   hasOpenMove,
   recordResend,
-  markResendAccepted,
+  withdrawResend,
   start: (r) => startMove(r, liveMoveDeps),
   run: (id) => runMove(id, liveMoveDeps, REQUEST_WAIT_MS),
   now: () => Date.now(),

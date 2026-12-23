@@ -33,8 +33,8 @@ export interface ReplaceDeps {
   allowReplacement(parent: string, tickets: number, now: number): boolean;
   hasOpenMove(sessionId: string): boolean;
   recordResend(sessionId: string, entry: { at: string; toHash: string; by: string; accepted: boolean }): boolean;
-  /** Now it counts against the order's allowance, and an erasure request finds the order by this address. */
-  markResendAccepted(sessionId: string, at: string): boolean;
+  /** Nothing began: it no longer counts against the order's allowance. */
+  withdrawResend(sessionId: string, at: string): boolean;
   start(r: MoveRequest): Promise<StartMove>;
   run(id: string): Promise<TicketMove | null>;
   now(): number;
@@ -127,8 +127,9 @@ export async function replaceTickets(
   if (!deps.allowReplacement(parent, slots.length, deps.now())) return no(429, "RATE_LIMITED", "Too many orders sent again - try again later.");
   inFlight.add(sale.sessionId);
   try {
+    // Accepted before anything starts: from then on an erasure request must find the order by this address.
     const at = new Date(deps.now()).toISOString();
-    if (!deps.recordResend(sale.sessionId, { at, toHash, by: parent.toLowerCase(), accepted: false })) {
+    if (!deps.recordResend(sale.sessionId, { at, toHash, by: parent.toLowerCase(), accepted: true })) {
       return no(503, "NOT_RECORDED", "Can't record this right now - nothing was changed. Try again shortly.");
     }
     const started: string[] = [];
@@ -138,15 +139,11 @@ export async function replaceTickets(
         eventId, seriesId, onChainEventId: sale.onChainEventId, contract, slot, expectedOwner: owners[i]!,
         fromSession: sale.sessionId, toSession: sale.sessionId, to: { email: to, ...(buyerName ? { buyerName } : {}) },
       }).catch(() => ({ ok: false as const, reason: "unread" as const }));
-      if (!s.ok) {
-        refused ??= s.reason;
-        continue;
-      }
-      if (started.push(s.move.id) === 1 && !deps.markResendAccepted(sale.sessionId, at)) {
-        console.error("[replace-ticket] a replacement began but was not marked accepted");
-      }
+      if (s.ok) started.push(s.move.id);
+      else refused ??= s.reason;
     }
     if (started.length === 0) {
+      deps.withdrawResend(sale.sessionId, at);
       return refused === "owner-changed"
         ? no(409, "OWNER_CHANGED", "This ticket has changed hands since this list was made. Reload and look again.")
         : no(503, "NOT_STARTED", "Can't replace these tickets right now - nothing was changed. Try again shortly.");

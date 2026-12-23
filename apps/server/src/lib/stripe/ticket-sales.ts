@@ -415,6 +415,15 @@ export function markResendAccepted(sessionId: string, at: string): boolean {
   return persist();
 }
 
+/** An accepted send that turned out not to begin. False when nothing reached disk: it then still counts. */
+export function withdrawResend(sessionId: string, at: string): boolean {
+  ensureLoaded();
+  const entry = [...(store[sessionId]?.resends ?? [])].reverse().find((r) => r.at === at && r.accepted);
+  if (!entry) return false;
+  entry.accepted = false;
+  return persist();
+}
+
 /** Sales whose tickets an organiser resent to this address (#983) - how its order is found. */
 export function salesResentTo(emailHash: string): TicketSale[] {
   ensureLoaded();
