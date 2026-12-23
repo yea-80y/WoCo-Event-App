@@ -30,6 +30,8 @@ export interface DeliverDeps {
   resolveFailures(m: TicketMove, to: string): void;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, email: string): void;
+  /** Later messages about the order go to this address too. Never throws. */
+  correctContact(sessionId: string, email: string): Promise<void>;
   now(): number;
 }
 
@@ -113,7 +115,11 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
     }
   }
   failedAt.delete(m.id);
+  // Only an address a ticket went out to: one that refused it may be the wrong one again.
+  // Started first, so it is on record before anything else can stop.
+  const corrected = sent && m.fromSession === m.toSession ? deps.correctContact(m.toSession, email) : undefined;
   if (sent && m.fromSession === m.toSession) deps.resolveFailures(m, email);
   deps.recordAttendeeEmail(m.eventId, email);
+  await corrected;
   return sent ? true : "undelivered";
 }

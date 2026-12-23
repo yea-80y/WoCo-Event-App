@@ -141,6 +141,7 @@ function ddeps(over: Partial<DDeps> = {}) {
     resolveFailures: () => { w.calls.push("resolve"); },
     replaceDoorEntries: async (_e, t, who) => { w.calls.push(`door:${t[0].edition}:${who.email}:${who.buyerName}`); },
     recordAttendeeEmail: (_e, email) => { w.calls.push(`attendee:${email}`); },
+    correctContact: async (s, email) => { w.calls.push(`contact:${s}:${email}`); },
     now: () => w.clock, ...over,
   };
   return { w, deps };
@@ -149,7 +150,7 @@ function ddeps(over: Partial<DDeps> = {}) {
 test("the copy is kept before the email goes; the door list names the new holder", async () => {
   const { w, deps } = ddeps();
   assert.equal(await deliverMove(move(), deps), true);
-  assert.deepEqual(w.calls, ["hold:cs_1:5", "door:5:b@example.com:Bo", "mail", "resolve", "attendee:b@example.com"]);
+  assert.deepEqual(w.calls, ["hold:cs_1:5", "door:5:b@example.com:Bo", "mail", "contact:cs_1:b@example.com", "resolve", "attendee:b@example.com"], "the address is on record before anything else can stop");
   assert.deepEqual(w.mail[0].tickets, [{ edition: 5, qrContent: "woco://t/new" }]);
   assert.equal(w.mail[0].failureContext?.stripeSessionId, "cs_1");
 });
@@ -158,6 +159,7 @@ test("a resale leaves the seller's own failed emails alone", async () => {
   const { w, deps } = ddeps();
   await deliverMove(move({ toSession: "cs_2" }), deps);
   assert.ok(!w.calls.includes("resolve"));
+  assert.ok(!w.calls.some((c) => c.startsWith("contact:")), "the buyer's sale has the buyer's own address");
 });
 
 test("a failed email is finished only when a copy exists to resend; otherwise it is tried again, not at once", async () => {
@@ -165,6 +167,7 @@ test("a failed email is finished only when a copy exists to resend; otherwise it
   const kept = ddeps({ sendTicketEmail: boom });
   assert.equal(await deliverMove(move(), kept.deps), "undelivered");
   assert.ok(kept.w.calls.includes("undelivered") && !kept.w.calls.includes("resolve"));
+  assert.ok(!kept.w.calls.some((c) => c.startsWith("contact:")), "an address the ticket never reached is not made the buyer's");
   for (const over of [{ holdMovedTicket: async () => false }, { orderKeyRef: async () => null }, { orderKeyRef: async () => { throw new Error("x"); } }]) {
     let tries = 0;
     const only = ddeps({ ...over, sendTicketEmail: async () => { tries++; throw new Error("mailer down"); } });

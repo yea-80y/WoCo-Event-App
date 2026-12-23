@@ -13,9 +13,11 @@
 
   interface Props {
     eventId: string;
+    /** An order's tickets went to a new address: its row shows that one now. */
+    onchanged?: () => void;
   }
 
-  let { eventId }: Props = $props();
+  let { eventId, onchanged }: Props = $props();
 
   let rows = $state<UndeliveredRow[]>([]);
   /** The sale whose resend form is open. */
@@ -94,6 +96,7 @@
       }
       sent = { sessionId: row.sessionId, to: r.data?.sentTo ?? to.trim() };
       openFor = null;
+      onchanged?.();
       await refresh();
     } catch (e) {
       error = e instanceof Error ? e.message : "Couldn't confirm it's you.";
@@ -137,7 +140,7 @@
           <p class="blocked">{BLOCKED[row.blocked] ?? "Can't be resent from here."}</p>
           {#if row.blocked === "NO_HELD_COPY" && row.seriesId && row.editions.length > 0}
             {#if replacing === row.sessionId}
-              <ReplaceTicket {eventId} seriesId={row.seriesId} edition={row.editions[0]} onclose={() => { replacing = null; void refresh(); }} />
+              <ReplaceTicket {eventId} seriesId={row.seriesId} edition={row.editions[0]} onclose={() => { replacing = null; void refresh(); }} ondone={() => onchanged?.()} />
             {:else}
               <button class="resend-btn" onclick={() => (replacing = row.sessionId)}>Send new tickets</button>
             {/if}

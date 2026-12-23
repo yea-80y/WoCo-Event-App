@@ -5,7 +5,8 @@
  * so it cannot reach a buyer whose order was erased (#546), nor anyone whose
  * organiser never sends one. Owner decision (2026-10-07): every buyer is told.
  * So the refund pass notifies each sale itself, to the email on that sale's
- * Stripe checkout - read at send time, stored nowhere.
+ * Stripe checkout, or the one the organiser corrected it to (lib/ticket-hold/contact.ts) -
+ * read from Stripe at send time, stored nowhere.
  *
  * Once per sale, the first time something has happened to the money:
  *   issued  - a refund exists (done / pending / requires-action)
@@ -116,7 +117,7 @@ export function buildCancellationNotice(input: {
   } else {
     lines.push(`${refund[0]!.toUpperCase()}${refund.slice(1)} is being arranged and has not been sent yet. We will email you again as soon as it has.`);
   }
-  lines.push("This is a service message about your booking, sent to the email you paid with.");
+  lines.push("This is a service message about your booking, sent to the email address on your order.");
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>

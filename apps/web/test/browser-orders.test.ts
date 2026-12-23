@@ -35,6 +35,7 @@ function world(opts: {
   paidAt?: Record<string, string>;
   refund?: OrdersStatus["series"][number]["refund"];
   moved?: OrdersStatus["series"][number]["moved"];
+  contact?: OrdersStatus["series"][number]["contact"];
 }) {
   const log: string[] = [];
   const state = { ...opts, ledger: opts.ledger ?? LEDGER, failSlots: new Set<number>(), failStatus: false, failNext: false };
@@ -47,7 +48,7 @@ function world(opts: {
         eventId: "e1",
         eventTitle: "Gig",
         series: [
-          { seriesId: "s1", seriesName: "Standing", ledger: state.ledger, paidAt: state.paidAt ?? {}, refund: state.refund ?? {}, ...(state.moved ? { moved: state.moved } : {}) },
+          { seriesId: "s1", seriesName: "Standing", ledger: state.ledger, paidAt: state.paidAt ?? {}, refund: state.refund ?? {}, ...(state.moved ? { moved: state.moved } : {}), ...(state.contact ? { contact: state.contact } : {}) },
           { seriesId: "s0", seriesName: "Not registered", ledger: null, paidAt: {}, refund: {} },
         ],
         erased: state.erased ?? [],
@@ -335,6 +336,16 @@ test("the ledger and the server disagree on who holds it, or its order is not on
     assert.equal(row.claimerAddress, "0x1", "the ticket is still listed");
     assert.equal(row.encryptedOrder, undefined);
   }
+});
+
+test("a corrected address rides with the order it corrects, and with no other", async () => {
+  const c = { root: root("a"), box: box("fixed") };
+  const w = world({ slots: [S("0x1", "a"), S("0x2", "b")], contact: { "0": c, "1": c }, held: [{ root: root("a"), encryptedOrder: box("a") }, { root: root("b"), encryptedOrder: box("b") }] });
+  const rows = (await new BrowserOrders(w.deps, () => true, () => NOW).loadRows())!.rows.orders;
+  assert.deepEqual(rows.map((o) => o.contact), [c, undefined]);
+  w.state.erased = [root("a")];
+  w.state.held = [];
+  assert.equal((await new BrowserOrders(w.deps, () => true, () => NOW).loadRows())!.rows.orders[0].contact, undefined, "erased: nothing of it");
 });
 
 test("a moved ticket whose new order is erased never carries a box", async () => {

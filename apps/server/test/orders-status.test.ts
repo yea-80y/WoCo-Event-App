@@ -49,6 +49,7 @@ function deps(over: Partial<Deps> = {}, records: Record<string, OrderRecord> = {
     paidTimes: () => new Map([[0, "2026-10-31T10:00:00.000Z"], [2, "2026-10-31T11:00:00.000Z"]]),
     refunds: () => new Map([[2, "refunded" as const]]),
     moved: () => new Map(),
+    contacts: () => new Map(),
     orders: () => Object.entries(records).map(([root, rec]) => ({ root, record: rec })),
     record: (root) => records[root] ?? null,
     erasureStarted: (root, rec = records[root] ?? null) => !!rec?.erasedBy || rec?.state === "burned",
@@ -178,6 +179,13 @@ test("a moved ticket's order is named, and answered for by root although the bro
   assert.deepEqual(out.series[0].moved, { "4": { owner: "0x9", root: R("d") }, "5": { owner: "0x8", root: null } });
   assert.deepEqual(out.erased, [R("d")]);
   assert.equal("moved" in ordersStatus(EVENT, [], deps()).series[0], false);
+});
+
+test("a corrected address is served beside its order, and never once that order is erased", () => {
+  const c = { root: R("d"), box: { v: 2, enc: "e", ct: "c" } as never };
+  const contacts = () => new Map([[4, c]]);
+  assert.deepEqual(ordersStatus(EVENT, [], deps({ contacts })).series[0].contact, { "4": c });
+  assert.equal("contact" in ordersStatus(EVENT, [], deps({ contacts }, { [R("d")]: record(undefined, { erasedBy: "request" } as Partial<OrderRecord>) })).series[0], false);
 });
 
 test("the server's own full read and its count follow a moved ticket too", () => {

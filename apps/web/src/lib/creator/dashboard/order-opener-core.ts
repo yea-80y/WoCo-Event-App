@@ -12,13 +12,17 @@
  * State is this closure only: nothing is written to IndexedDB, the Cache API or
  * any shared channel, and replies go to the page that started the worker.
  */
+import type { OrderContact } from "@woco/shared";
 import type { SealContext } from "@woco/shared/crypto/sealed-box";
+import { withCorrectedAddress } from "./order-contact.js";
 
 export interface OpenJob {
   id: number;
   /** The SLOT's series: the box is bound to it, never to its own payload's. */
   seriesId: string;
   box: unknown;
+  /** The buyer's corrected address, when the organiser put it right. */
+  contact?: OrderContact;
 }
 
 export type OpenerRequest =
@@ -40,12 +44,29 @@ export type OpenerReply =
 export interface OpenerCoreDeps {
   open(secretKeys: Uint8Array[], box: unknown, ctx: SealContext): Promise<unknown>;
   context(eventId: string, seriesId: string): SealContext;
+  contactContext(eventId: string, seriesId: string, root: string): SealContext;
   post(reply: OpenerReply): void;
   close(): void;
 }
 
 function wipe(keys: Uint8Array[]): void {
   for (const k of keys) k.fill(0);
+}
+
+/** null when it does not open: the order then shows no address (order-contact.ts). */
+export async function openContact(
+  deps: Pick<OpenerCoreDeps, "open" | "contactContext">,
+  keys: Uint8Array[],
+  eventId: string,
+  seriesId: string,
+  contact: OrderContact,
+): Promise<unknown> {
+  if (!contact.box) return null;
+  try {
+    return await deps.open(keys, contact.box, deps.contactContext(eventId, seriesId, contact.root));
+  } catch {
+    return null;
+  }
 }
 
 export function createOpenerCore(deps: OpenerCoreDeps): (msg: OpenerRequest) => Promise<void> {
@@ -73,7 +94,8 @@ export function createOpenerCore(deps: OpenerCoreDeps): (msg: OpenerRequest) => 
     const results: OpenResult[] = [];
     for (const job of msg.jobs) {
       try {
-        results.push({ id: job.id, data: await deps.open(keys, job.box, deps.context(msg.eventId, job.seriesId)) });
+        const data = await deps.open(keys, job.box, deps.context(msg.eventId, job.seriesId));
+        results.push({ id: job.id, data: job.contact ? withCorrectedAddress(data, await openContact(deps, keys, msg.eventId, job.seriesId, job.contact)) : data });
       } catch {
         results.push({ id: job.id });
       }

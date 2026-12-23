@@ -240,6 +240,7 @@ export class BrowserOrders {
         const isErased = root !== null && erased.has(root);
         const box = root && !isErased ? (held.get(root) ?? boxFor(root)) : undefined;
         const refund = s.refund[String(i)];
+        const contact = s.contact?.[String(i)];
         orders.push({
           seriesId: s.seriesId,
           seriesName: s.seriesName,
@@ -250,6 +251,7 @@ export class BrowserOrders {
           claimedAt: s.paidAt[String(i)] ?? "",
           via: "stripe" as const,
           ...(box ? { encryptedOrder: box } : {}),
+          ...(box && contact && contact.root === root ? { contact } : {}),
         });
       });
     }

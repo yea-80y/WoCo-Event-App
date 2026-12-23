@@ -24,6 +24,7 @@ import {
 } from "../src/lib/creator/dashboard/order-opener.js";
 
 const ctx = (eventId: string, seriesId: string) => ({ info: "woco/order/v2", aad: `${eventId}/${seriesId}` });
+const contactCtx = (eventId: string, seriesId: string, root: string) => ({ info: "woco/order-contact/v1", aad: `${eventId}/${seriesId}/${root}` });
 const flush = () => new Promise<void>((r) => setImmediate(r));
 
 function core(open: (keys: Uint8Array[], box: unknown) => Promise<unknown> = async (_k, box) => ({ opened: box })) {
@@ -32,6 +33,7 @@ function core(open: (keys: Uint8Array[], box: unknown) => Promise<unknown> = asy
   const handle = createOpenerCore({
     open: (keys, box) => open(keys, box),
     context: ctx,
+    contactContext: contactCtx,
     post: (r) => replies.push(r),
     close: () => void closed++,
   });
@@ -54,12 +56,38 @@ test("core: binds each box to the event and the job's series", async () => {
   const handle = createOpenerCore({
     open: async (_k, _b, c) => void seen.push(c),
     context: ctx,
+    contactContext: contactCtx,
     post: (r) => replies.push(r),
     close: () => {},
   });
   await handle({ type: "keys", epoch: 1, secretKeys: [new Uint8Array(1)] });
   await handle({ type: "open", req: 1, epoch: 1, eventId: "ev", jobs: [{ id: 0, seriesId: "slot-series", box: {} }] });
   assert.deepEqual(seen, [{ info: "woco/order/v2", aad: "ev/slot-series" }]);
+});
+
+test("core: a corrected address replaces the typed one; one that does not open, or is not one, leaves no address", async () => {
+  const replies: OpenerReply[] = [];
+  const seen: string[] = [];
+  const handle = createOpenerCore({
+    open: async (_k, box, c) => {
+      seen.push(c.aad);
+      if (box === "bad") throw new Error("tag");
+      return box;
+    },
+    context: ctx,
+    contactContext: contactCtx,
+    post: (r) => replies.push(r),
+    close: () => {},
+  });
+  await handle({ type: "keys", epoch: 1, secretKeys: [new Uint8Array(1)] });
+  const order = { claimerEmail: "typo@example.com", fields: { a: "1" } };
+  const job = (id: number, box: unknown) => ({ id, seriesId: "s", box: order, contact: { root: "r", box: box as never } });
+  await handle({ type: "open", req: 1, epoch: 1, eventId: "e", jobs: [job(0, { v: 1, email: "right@example.com" }), job(1, "bad"), job(2, { v: 1, email: 5 }), job(3, { v: 2, email: "x@example.com" }), { id: 4, seriesId: "s", box: order, contact: { root: "r" } }] });
+  assert.deepEqual((replies[0] as { results: Array<{ data: { claimerEmail: string; fields: unknown } }> }).results.map((r) => [r.data.claimerEmail, r.data.fields]), [
+    ["right@example.com", { a: "1" }], [undefined, { a: "1" }], [undefined, { a: "1" }], [undefined, { a: "1" }], [undefined, { a: "1" }],
+  ]);
+  assert.deepEqual((replies[0] as { results: Array<{ data: { addressUnreadable?: boolean } }> }).results.map((r) => r.data.addressUnreadable), [undefined, true, true, true, true]);
+  assert.deepEqual(seen.slice(0, 2), ["e/s", "e/s/r"]);
 });
 
 test("core: a request from another epoch, or with no keys, opens nothing", async () => {
@@ -124,6 +152,7 @@ function fakePort(opts: { failOnStart?: boolean; hold?: boolean } = {}) {
   const handle = createOpenerCore({
     open: async (_k, box) => ({ opened: box }),
     context: ctx,
+    contactContext: contactCtx,
     post: (r) => port.onmessage?.({ data: r }),
     close: () => {},
   });

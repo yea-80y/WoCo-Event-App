@@ -123,6 +123,17 @@ export function ticketHoldSealContext(eventId: string, seriesId: string, edition
   return { info: TICKET_HOLD_SEAL_INFO, aad: `${TICKET_HOLD_SEAL_INFO}:${eventId}:${seriesId}:${edition}:${sessionId}` };
 }
 
+/** HPKE info for an ORDER'S CORRECTED ADDRESS (the buyer's email, put right by the organiser). FROZEN. */
+export const ORDER_CONTACT_SEAL_INFO = "woco/order-contact/v1";
+
+/** Bound to its event, its ticket type and the order it corrects: served against another order it fails its tag. */
+export function orderContactSealContext(eventId: string, seriesId: string, orderRoot: string): SealContext {
+  if (!ID_RE.test(eventId) || !ID_RE.test(seriesId) || !/^[0-9a-f]{64}$/.test(orderRoot)) {
+    throw new Error("order contact seal context: malformed event, series or order root");
+  }
+  return { info: ORDER_CONTACT_SEAL_INFO, aad: `${ORDER_CONTACT_SEAL_INFO}:${eventId}:${seriesId}:${orderRoot}` };
+}
+
 /** HPKE info for a door-key proof CHALLENGE (a nonce sealed to the account's order key). FROZEN. */
 export const DOOR_KEY_PROOF_SEAL_INFO = "woco/door-key-proof/v1";
 

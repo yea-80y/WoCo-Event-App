@@ -20,6 +20,7 @@ import { events } from "./routes/events.js";
 import { claims } from "./routes/claims.js";
 import { orders } from "./routes/orders.js";
 import { replaceTicketRoutes } from "./routes/replace-ticket.js";
+import { buyerContactsHealth, repairBuyerContacts } from "./lib/ticket-hold/contact-live.js";
 import { resumeTicketMoves } from "./lib/ticket-move/live.js";
 import { ticketMovesHealth } from "./lib/ticket-move/store.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
@@ -398,6 +399,10 @@ function healthReport() {
     // Tickets being given a new code (lib/ticket-move). Alarms: one still open after ten
     // minutes (somebody is waiting for a ticket), or a row present but unreadable.
     ticketMoves: ticketMovesHealth(),
+    // Buyers' addresses the organiser corrected (lib/ticket-hold/contact.ts). Alarm: half an
+    // hour on, one still not on its Stripe payment (that buyer hears nothing from us) or not sealed
+    // for the organiser (they see no address).
+    buyerContacts: buyerContactsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
@@ -1116,6 +1121,8 @@ startUndeliveredNotices();
 // A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.
 setTimeout(() => void resumeTicketMoves(), 15_000).unref();
 setInterval(() => void resumeTicketMoves(), 60_000).unref();
+// A corrected address whose copy could not be made at the time.
+setInterval(() => void repairBuyerContacts(), 10 * 60_000).unref();
 // #883: each event's door roster and door entries go 2 days after its onchain end.
 const sweepRosters = () => {
   sweepExpiredRosters().catch((err) => console.warn("[checkin] roster sweep failed:", (err as Error).message));

@@ -32,6 +32,8 @@
   import type { BundleVerifier } from "./bundle-verifier.js";
   import { DetailQueue, type DetailState } from "./detail-queue.js";
   import { OrderOpenerPool, poolWidth } from "./order-opener.js";
+  import { openContact } from "./order-opener-core.js";
+  import { ADDRESS_UNREADABLE, withCorrectedAddress } from "./order-contact.js";
   import { registerForeground } from "./gateway-share.js";
   import { DETAIL_CSV, listGate, rowDetail, shortfall, type RowDetail } from "./list-completeness.js";
   import { withoutSealedOrders } from "../../api/orders-cache.js";
@@ -232,6 +234,8 @@
     seriesId?: string;
     claimerEmail?: string;
     claimerAddress?: string;
+    /** The buyer's address was corrected, and the new one did not open here. */
+    addressUnreadable?: boolean;
   }
 
   // ---------------------------------------------------------------------------
@@ -338,7 +342,7 @@
           : order.claimerAddress.startsWith("email:") || order.claimerAddress.startsWith("wallet:")
             ? dec?.claimerAddress ?? ""
             : order.claimerAddress,
-        dec?.claimerEmail ?? "",
+        dec?.addressUnreadable ? ADDRESS_UNREADABLE : dec?.claimerEmail ?? "",
         order.via ?? "",
         order.refund === "refunded"
           ? "Refunded"
@@ -700,7 +704,7 @@
 
     // Every generation's order key this device holds (#642, #186): an order is sealed
     // to whichever was current when it was bought. Loaded on first use.
-    const [{ orderKeysOf, openJsonWithAnyKey }, { orderSealContext }] = await Promise.all([
+    const [{ orderKeysOf, openJsonWithAnyKey }, { orderSealContext, orderContactSealContext }] = await Promise.all([
       import("../../keyring/order-keys.js"),
       import("@woco/shared/crypto/sealed-box"),
     ]);
@@ -733,7 +737,7 @@
           eventId,
           // A plain copy: a worker message cannot carry a reactive proxy (2026-11-02), and the
           // list is raw now only because nothing proxies it - this holds if that changes.
-          batch.map(({ order }, id) => ({ id, seriesId: order.seriesId, box: $state.snapshot(order.encryptedOrder) })),
+          batch.map(({ order }, id) => ({ id, seriesId: order.seriesId, box: $state.snapshot(order.encryptedOrder), ...(order.contact ? { contact: $state.snapshot(order.contact) } : {}) })),
         );
         if (out.kind === "unavailable") {
           // Locked, or left, meanwhile: stop here, never re-walk and re-derive keys for nothing.
@@ -762,7 +766,9 @@
           // Bound to THIS event and the SLOT's series (the server sets
           // `order.seriesId` from the slot) — never the payload's own seriesId, so
           // an order lifted from another series fails to open instead of showing.
-          return openJsonWithAnyKey<DecryptedOrder>(keys, order.encryptedOrder, orderSealContext(eventId, order.seriesId));
+          const dec = await openJsonWithAnyKey<DecryptedOrder>(keys, order.encryptedOrder, orderSealContext(eventId, order.seriesId));
+          if (!order.contact) return dec;
+          return withCorrectedAddress(dec, await openContact({ open: openJsonWithAnyKey, contactContext: orderContactSealContext }, keys, eventId, order.seriesId, order.contact));
         }),
       );
       // Locked, or left, while this step ran: keep nothing it opened.
@@ -1160,7 +1166,7 @@
     {/if}
 
     {#key undeliveredStale}
-      <UndeliveredTickets {eventId} />
+      <UndeliveredTickets {eventId} onchanged={() => void refreshOrders()} />
     {/key}
 
     <!-- Tab bar -->
@@ -1680,6 +1686,8 @@
                           <!-- #546: the record is gone; the address left is only the
                                ticket's single-use key, meaningless to the organiser. -->
                           <span class="claim-type">Erased on request</span>
+                        {:else if dec?.addressUnreadable}
+                          <span class="claim-type">{ADDRESS_UNREADABLE}</span>
                         {:else if order.claimerAddress.startsWith("email:")}
                           {#if dec?.claimerEmail}
                             <span class="claim-email">{dec.claimerEmail}</span>
@@ -1758,7 +1766,7 @@
                     {#if replacing === orderSlotKey(order)}
                       <tr>
                         <td colspan="99">
-                          <ReplaceTicket {eventId} seriesId={order.seriesId} edition={order.edition} onclose={() => (replacing = null)} ondone={() => undeliveredStale++} />
+                          <ReplaceTicket {eventId} seriesId={order.seriesId} edition={order.edition} onclose={() => (replacing = null)} ondone={() => { undeliveredStale++; void refreshOrders(); }} />
                         </td>
                       </tr>
                     {/if}

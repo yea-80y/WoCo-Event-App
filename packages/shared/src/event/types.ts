@@ -703,6 +703,19 @@ export interface OrderEntry {
   refund?: "refunded" | "disputed" | "partial";
   /** #546: the attendee's record was erased on request. No order data is sent. */
   erased?: true;
+  /**
+   * The buyer's address as the organiser has since corrected it, sealed to them: it
+   * replaces the one typed at checkout, which stays in `encryptedOrder` for good.
+   */
+  contact?: OrderContact;
+}
+
+/** `box` opens under `orderContactSealContext(event, series, root)` to `{ v: 1, email }`. */
+export interface OrderContact {
+  /** The order's root (64 hex, no 0x). */
+  root: string;
+  /** Absent: corrected, and not sealed for the organiser yet. The typed address is wrong all the same. */
+  box?: SealedBoxV2;
 }
 
 /** The on-chain registration one series sells on: the browser reads its slots itself (#965). */
@@ -740,6 +753,8 @@ export interface OrdersStatus {
      * says that address owns the slot. Absent = none moved.
      */
     moved?: Record<string, { owner: string; root: string | null }>;
+    /** By slot: the buyer's corrected address. Absent = none corrected. */
+    contact?: Record<string, OrderContact>;
   }>;
   /**
    * Erased, or erasure started: never fetched, never opened. Every root the request

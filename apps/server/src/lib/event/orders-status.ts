@@ -11,11 +11,11 @@
  *   must hold this answer before it fetches or opens any order;
  * - paid orders not yet stored on Swarm, which nothing else can serve.
  */
-import type { OrdersSeriesLedger, OrdersStatus } from "@woco/shared";
+import type { OrderContact, OrdersSeriesLedger, OrdersStatus } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
 import { registrationContractFor } from "./onchain-registry.js";
-import { movedSlots, slotPaidTimes, slotRefundStates, type SlotRefundState } from "../stripe/ticket-sales.js";
+import { movedSlots, slotContacts, slotPaidTimes, slotRefundStates, type SlotRefundState } from "../stripe/ticket-sales.js";
 import { getOrderRecord, listOrders, type OrderRecord } from "../attendee-batch/ledger.js";
 import { paidUnstored } from "../attendee-batch/held-orders.js";
 import { erasureStarted } from "../attendee-batch/order-gateway.js";
@@ -32,6 +32,7 @@ export interface OrdersStatusDeps {
   paidTimes(onChainEventId: string, contract: string): Map<number, string>;
   refunds(onChainEventId: string, contract: string): Map<number, SlotRefundState>;
   moved(onChainEventId: string, contract: string): Map<number, { owner: string; root: string | null }>;
+  contacts(onChainEventId: string, contract: string): Map<number, OrderContact>;
   orders(): Array<{ root: string; record: OrderRecord }>;
   record(root: string): OrderRecord | null;
   /** Without a record, the ledger's own is read. */
@@ -44,6 +45,7 @@ const liveDeps: OrdersStatusDeps = {
   paidTimes: slotPaidTimes,
   refunds: slotRefundStates,
   moved: movedSlots,
+  contacts: slotContacts,
   orders: listOrders,
   record: getOrderRecord,
   erasureStarted,
@@ -96,6 +98,8 @@ export function ordersStatus(
     };
     const moved = deps.moved(s.onChainEventId, key);
     for (const { root } of moved.values()) if (root) movedRoots.push(root);
+    // Erased means erased: a corrected address is no exception.
+    const contact = [...deps.contacts(s.onChainEventId, key)].filter(([, c]) => !deps.erasureStarted(c.root));
     return {
       seriesId: s.seriesId,
       seriesName: s.name,
@@ -103,6 +107,7 @@ export function ordersStatus(
       paidAt: Object.fromEntries(deps.paidTimes(s.onChainEventId, key)),
       refund: Object.fromEntries(deps.refunds(s.onChainEventId, key)),
       ...(moved.size > 0 ? { moved: Object.fromEntries(moved) } : {}),
+      ...(contact.length > 0 ? { contact: Object.fromEntries(contact) } : {}),
     };
   });
 

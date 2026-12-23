@@ -29,7 +29,7 @@ test("it says the old tickets stop working before the button, and asks who is th
 test("an order replaced from the order list reloads the undelivered list its message points to", () => {
   const d = src("Dashboard");
   assert.match(d, /\{#key undeliveredStale\}\s*<UndeliveredTickets/);
-  assert.match(d, /<ReplaceTicket [^\n]*ondone=\{\(\) => undeliveredStale\+\+\}/);
+  assert.match(d, /<ReplaceTicket [^\n]*ondone=\{\(\) => \{ undeliveredStale\+\+; void refreshOrders\(\); \}\}/);
 });
 
 test("a ticket that could not be replaced is not called a failed email", () => {

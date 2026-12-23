@@ -62,6 +62,8 @@ export interface ResendDeps {
   eventKeys(eventId: string): Promise<EventKeys>;
   getSale(sessionId: string): TicketSale | undefined;
   isSaleVoid(sale: TicketSale): boolean;
+  /** Null: whether the order was erased cannot be read. */
+  isOrderErased(sale: TicketSale): boolean | null;
   unresolvedTicketFailures(eventId: string, sessionId?: string): EmailFailure[];
   unresolvedTicketEvents(): Map<string, number>;
   /** The event's creator on the server's write-once record, or null (no record). Zero I/O. */
@@ -87,6 +89,8 @@ export interface ResendDeps {
   resolveTicketFailure(id: string, by: string, sentTo: FailureRecipient): boolean;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, emailHash: string, at: string): void;
+  /** Later messages about the order go to this address too. Never throws. */
+  correctContact(sessionId: string, email: string): Promise<void>;
   /** One of the sale's tickets is getting a new code right now. */
   hasOpenMove(sessionId: string): boolean;
   now(): number;
@@ -140,6 +144,10 @@ async function gate(deps: ResendDeps, eventId: string, sessionId: string): Promi
   const [row] = deps.unresolvedTicketFailures(eventId, sessionId);
   if (!row) return refuse(404, "NO_UNDELIVERED", "No undelivered ticket for this order.");
   if (deps.isSaleVoid(sale)) return refuse(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
+  // Erasing takes the held copy too, but a copy it could not delete must still go nowhere.
+  const erased = deps.isOrderErased(sale);
+  if (erased === null) return refuse(503, "UNREADABLE", "Can't check this order right now - try again shortly.");
+  if (erased) return refuse(409, "ORDER_ERASED", "This order's details were erased on request.");
   const cancelled = deps.cancellationGate(eventId);
   if (cancelled === "cancelled") return refuse(409, "EVENT_CANCELLED", "This event is cancelled.");
   if (cancelled === "unknown") return refuse(503, "CANCELLATIONS_UNREADABLE", "Can't check this event right now - try again shortly.");
@@ -411,6 +419,8 @@ async function sendAndRecord(
   // Sent: it counts against the cap now. A failed write here costs at most one more
   // resend than the cap allows, never a lost ticket.
   if (!deps.markResendAccepted(sessionId, at)) console.error(`[ticket-hold] resend of ${sessionId} sent but not marked accepted`);
+  // Started here: the address is on record before anything else can stop. Finished below.
+  const corrected = deps.correctContact(sessionId, to);
 
   deps.resolveTicketFailure(row.id, key, { hash: toHash, address: to });
   for (const other of deps.unresolvedTicketFailures(eventId, sessionId)) {
@@ -429,6 +439,7 @@ async function sendAndRecord(
   } catch (err) {
     console.error("[ticket-hold] attendee index not updated (the resend stands):", errorClass(err));
   }
+  await corrected;
   return { ok: true, data: { sentTo: to, resendsLeft: Math.max(0, RESENDS_PER_SALE - acceptedResends(sale)) } };
 }
 

@@ -36,10 +36,14 @@ export function orderSlotKey(order: { seriesId: string; edition: number }): stri
   return `${order.seriesId}\0${order.edition}`;
 }
 
-/** The sealed box's own identity - its KEM ciphertext, fresh for every seal. */
+/**
+ * The sealed box's own identity - its KEM ciphertext, fresh for every seal - with that of
+ * the corrected address beside it: a correction makes the order one to open again.
+ */
 function boxId(order: OrderEntry): string | null {
   const box = order.encryptedOrder as { enc?: unknown } | undefined;
-  return box && typeof box.enc === "string" ? box.enc : null;
+  if (!box || typeof box.enc !== "string") return null;
+  return order.contact ? `${box.enc}|${order.contact.box?.enc ?? ""}` : box.enc;
 }
 
 /**

@@ -3,6 +3,7 @@
  * from `resend.ts` so its tests import nothing that reads env, disk or the network.
  */
 
+import { isOrderErased, ledgerReadable } from "../attendee-batch/ledger.js";
 import { hasOpenMove } from "../ticket-move/store.js";
 import { hashEmail } from "../event/claim-service.js";
 import { getEvent } from "../event/service.js";
@@ -18,6 +19,7 @@ import { organiserSiteTheme } from "./organiser-site.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
 import { replaceDoorEntries } from "../checkin/door-entries.js";
 import { recordAttendeeEmail } from "../event/attendee-index.js";
+import { correctBuyerContact } from "./contact-live.js";
 import { getTicketHold } from "./store.js";
 import { currentTicketSeats } from "../seating/ticket-seats.js";
 import type { ResendDeps } from "./resend.js";
@@ -26,6 +28,7 @@ export const liveResendDeps: ResendDeps = {
   eventKeys,
   getSale,
   isSaleVoid,
+  isOrderErased: (sale) => (ledgerReadable() ? !!sale.orderRef && isOrderErased(sale.orderRef) : null),
   unresolvedTicketFailures,
   unresolvedTicketEvents,
   recordedCreator: (eventId) => getRecordedFeedSigner(eventId)?.creatorAddress.toLowerCase() ?? null,
@@ -50,5 +53,6 @@ export const liveResendDeps: ResendDeps = {
     recordAttendeeEmail(eventId, emailHash, at);
   },
   hasOpenMove,
+  correctContact: correctBuyerContact,
   now: () => Date.now(),
 };

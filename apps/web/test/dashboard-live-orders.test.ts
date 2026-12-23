@@ -75,6 +75,19 @@ test("a re-sealed or erased order never shows an earlier opening", () => {
   assert.equal(opened.remap([order("a", 1)]).has(0), false);
 });
 
+test("an order whose address was corrected is opened again, and shows nothing older meanwhile", () => {
+  const o = new OpenedOrders<string>();
+  const before = order("a", 1, "x");
+  o.markOpened();
+  o.put(before, "typed");
+  const after = { ...before, contact: { root: "r", box: { v: 2, enc: "fixed", ct: "c" } } } as OrderEntry;
+  assert.deepEqual([...o.remap([after])], []);
+  assert.equal(o.unopened([after]).length, 1);
+  o.put(after, "corrected");
+  assert.deepEqual([...o.remap([after])], [[0, "corrected"]]);
+  assert.equal(o.unopened([after]).length, 0);
+});
+
 test("a box that would not open is not tried again until it changes or the keys lock", () => {
   const opened = new OpenedOrders<{ n: number }>();
   const bad = order("a", 1, "e1");

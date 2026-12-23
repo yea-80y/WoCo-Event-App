@@ -52,7 +52,7 @@ import {
   pendingRefundsHealth,
 } from "../lib/stripe/pending-refunds.js";
 import { liveRefundGateway } from "../lib/stripe/pending-refunds-live.js";
-import { acknowledgePartialRefund, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
+import { acknowledgePartialRefund, isPersisting, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
 import { reopenVoid } from "../lib/stripe/payout-ledger.js";
 import {
   listOpenUnledgeredSales,
@@ -75,6 +75,7 @@ import { attendeeCheckoutRefusal, attendeeStamperAddress } from "../lib/attendee
 import { refreshAttendeeBatch, registerAttendeeBatch } from "../lib/attendee-batch/admin.js";
 import { eraseOrder } from "../lib/attendee-batch/erase.js";
 import { getOrderRecord, ledgerReadable, ordersForEmailHash, type OrderRecord } from "../lib/attendee-batch/ledger.js";
+import { restoreBuyerContact } from "../lib/ticket-hold/contact-live.js";
 import { hashEmail } from "../lib/event/claim-service.js";
 import { heldOrdersHealth, paidUnstored } from "../lib/attendee-batch/held-orders.js";
 import { deleteHolding, holdingByBoxRoot, holdingsForEmailHash, holdingStoreUnreadable } from "../lib/holding/store.js";
@@ -432,6 +433,22 @@ ops.post("/ticket-sales/:sessionId/acknowledge-partial-refund", async (c) => {
   }
   console.log(`[ops] partial refund on ${sessionId} acknowledged by ${by}`);
   return c.json({ ok: true, data: { acknowledged: true, health: ticketSalesHealth() } });
+});
+
+/**
+ * POST /api/ops/buyer-contact - body `{ sessionId, email }`.
+ * `/api/health` `buyerContacts` is red: an address the organiser corrected is missing from the
+ * Stripe payment or was never sealed for them. Give it back (the organiser has it): only the very one recorded is taken.
+ */
+ops.post("/buyer-contact", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { sessionId?: unknown; email?: unknown } | null;
+  if (typeof body?.sessionId !== "string" || typeof body.email !== "string") return c.json({ ok: false, error: "`sessionId` and `email` are required" }, 400);
+  const out = await restoreBuyerContact(body.sessionId, body.email.trim());
+  if (out === "restored") return c.json({ ok: true });
+  if (out === "not-that-address") return c.json({ ok: false, error: "That is not the address recorded for this order" }, 409);
+  if (out === "erased") return c.json({ ok: false, error: "This order was erased, or that can't be read right now" }, 409);
+  if (out === "busy") return c.json({ ok: false, error: "This order is being resent or replaced - retry in a minute" }, 409);
+  return c.json({ ok: false, error: "A copy could not be made - see the logs" }, 502);
 });
 
 /**
@@ -877,6 +894,9 @@ ops.post("/attendee-batch/orders/:root/burn", async (c) => {
   // receipt record deleted on that answer was the only pointer to a box still on Swarm.
   if (!ledgerReadable()) {
     return c.json({ ok: false, error: "The attendee ledger is unreadable - see /api/health; no erasure until restored" }, 503);
+  }
+  if (!isPersisting()) {
+    return c.json({ ok: false, error: "The sale records are unreadable - see /api/health; no erasure until restored" }, 503);
   }
   try {
     const receipt = holdingByBoxRoot(root);
