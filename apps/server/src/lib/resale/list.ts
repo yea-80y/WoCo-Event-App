@@ -90,7 +90,7 @@ const refusalView = (at: { eventId: string; seriesId: string; slot: number }, li
   eventId: at.eventId, seriesId: at.seriesId, edition: at.slot + 1, listed, refusal: { code: r.code, error: r.error },
 });
 
-/** A ticket's code gets passed round: what happened to the payer's money or details is not its holder's to read. */
+/** Whoever holds a ticket, by its code or in their account, need not be who paid: the payer's money and details are not theirs to read. */
 const PAYERS_BUSINESS = new Set(["DISPUTED", "PART_REFUNDED", "ORDER_ERASED"]);
 const forHolder = (r: Refusal): Refusal => (PAYERS_BUSINESS.has(r.code) ? no(409, "NOT_RESELLABLE", "This ticket can't be resold.") : r);
 
@@ -98,13 +98,13 @@ const forHolder = (r: Refusal): Refusal => (PAYERS_BUSINESS.has(r.code) ? no(409
 export async function ticketStatus(deps: ListDeps, qr: unknown): Promise<{ ok: true; data: TicketResale } | Refusal> {
   const at = presented(deps, qr);
   if ("ok" in at) return at;
-  return { ok: true, data: await standing(deps, at, forHolder) };
+  return { ok: true, data: await standing(deps, at) };
 }
 
-async function standing(deps: ListDeps, at: { eventId: string; seriesId: string; slot: number }, say: (r: Refusal) => Refusal = (r) => r): Promise<TicketResale> {
+async function standing(deps: ListDeps, at: { eventId: string; seriesId: string; slot: number }): Promise<TicketResale> {
   const t = await resellable(deps, at.eventId, at.seriesId, at.slot);
   const listed = deps.listingFor(at.eventId, at.seriesId, at.slot) !== null;
-  return t.ok ? view(t, listed) : refusalView(at, listed, say(t));
+  return t.ok ? view(t, listed) : refusalView(at, listed, forHolder(t));
 }
 
 /** Tickets saved to this account. */
@@ -167,7 +167,7 @@ function put(deps: ListDeps, t: Resellable, by: ListedBy): ResaleListing | Refus
     eventId: t.eventId, seriesId: t.seriesId, slot: t.slot, owner: t.owner, sessionId: t.sale.sessionId,
     unitPriceMinor: t.unitPriceMinor, currency: t.sale.currency, by,
   }, deps.now());
-  return l ?? no(503, "NOT_RECORDED", "Couldn't put this ticket up. Nothing was changed. Try again shortly.");
+  return l ?? no(503, "NOT_RECORDED", "Couldn't put this ticket up. Try again shortly.");
 }
 
 function savedTo(deps: ListDeps, account: string, at: { eventId: string; seriesId: string; edition: number }): Refusal | null {
@@ -186,7 +186,7 @@ export async function listFromAccount(deps: ListDeps, account: string, at: { eve
   const notYours = savedTo(deps, account, at);
   if (notYours) return notYours;
   const t = await resellable(deps, at.eventId, at.seriesId, at.edition - 1);
-  if (!t.ok) return t;
+  if (!t.ok) return forHolder(t);
   const l = put(deps, t, { kind: "account", account });
   return "ok" in l ? l : { ok: true, data: view(t, true) };
 }

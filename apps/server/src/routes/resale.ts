@@ -57,13 +57,15 @@ export function resaleRoutes(
       return c.json({ ok: false, error: "Something went wrong. Try again shortly." }, 500);
     }
   };
+  // An empty list would say no ticket is saved here.
+  const unreadable: Refusal = { ok: false, status: 503, code: "UNREADABLE", error: "Can't check your tickets right now. Try again shortly." };
   const badTicket: Refusal = { ok: false, status: 400, code: "BAD_TICKET", error: "Which ticket?" };
 
   r.post("/ticket", (c) => answer(c, "status", (b) => ticketStatus(deps, b.ticket)));
   r.post("/request", (c) => answer(c, "request", (b) => requestListing(deps, b.ticket)));
   r.post("/follow", (c) => answer(c, "link", (b) => followLink(deps, b.token)));
   r.get("/mine", requireAuth, (c) =>
-    answer(c, "mine", async () => ({ ok: true as const, data: await accountTickets(deps, bindingsOf(c.get("parentAddress")).slice(-MAX_MINE)) })));
+    answer(c, "mine", async () => !deps.salesReadable() ? unreadable : ({ ok: true as const, data: await accountTickets(deps, bindingsOf(c.get("parentAddress")).slice(-MAX_MINE)) })));
   r.post("/list", requireAuth, (c) =>
     answer(c, "list", async (b) => {
       const t = ticketIn(b);

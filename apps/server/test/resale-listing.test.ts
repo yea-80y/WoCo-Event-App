@@ -351,7 +351,8 @@ test("a stranger learns nothing; whoever holds the code learns nothing of the pa
     assert.equal(st.ok && st.data.refusal?.code, "NOT_RESELLABLE");
     assert.equal(code(await L.requestListing(o.deps, await qrOf())), "NOT_RESELLABLE");
     o.w.account = ALICE;
-    assert.notEqual((await L.accountTickets(o.deps, [AT]))[0].refusal?.code, "NOT_RESELLABLE", "its owner is told");
+    assert.equal((await L.accountTickets(o.deps, [AT]))[0].refusal?.code, "NOT_RESELLABLE", "an account it was passed to neither");
+    assert.equal(code(await L.listFromAccount(o.deps, ALICE, AT)), "NOT_RESELLABLE");
   }
 });
 
@@ -397,6 +398,9 @@ test("a ticket being bought: not taken down, not listed again, not swept, and re
   writeFileSync(file, JSON.stringify({ ...l, state: "matched" }));
   store.__restartForTests();
   await quiet(() => assert.equal(store.listingsReadable(), false, "matched by nobody is not a listing"));
+  writeFileSync(file, JSON.stringify({ ...l, state: "closed", updatedAt: undefined }));
+  store.__restartForTests();
+  await quiet(() => assert.equal(store.listingsReadable(), false, "no date: never taken for an old one and deleted"));
   writeFileSync(file, JSON.stringify({ ...l, state: "closed" }));
   store.__restartForTests();
 });
@@ -475,6 +479,9 @@ test("signed in: the account in the signed request decides, never one in the bod
   const list = await as(alice, "GET", "/mine", "");
   assert.deepEqual([list.status, (list.body.data as Array<{ listed: boolean }>).map((t) => t.listed)], [200, [true]]);
   assert.deepEqual((await as(bob, "GET", "/mine", "")).body.data, []);
+  deps.salesReadable = () => false;
+  assert.equal((await as(alice, "GET", "/mine", "")).status, 503);
+  deps.salesReadable = () => true;
   assert.equal((await as(bob, "POST", "/withdraw", mine)).status, 403);
   assert.ok(open());
   assert.equal((await as(alice, "POST", "/withdraw", mine)).status, 200);

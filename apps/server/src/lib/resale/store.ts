@@ -61,7 +61,7 @@ function isListing(x: unknown, id: string): x is ResaleListing {
   return (
     !!l && l.v === 1 && l.id === id && typeof l.eventId === "string" && typeof l.seriesId === "string" &&
     Number.isSafeInteger(l.slot) && typeof l.owner === "string" && typeof l.sessionId === "string" &&
-    Number.isSafeInteger(l.unitPriceMinor) && typeof l.currency === "string" && typeof l.createdAt === "string" &&
+    Number.isSafeInteger(l.unitPriceMinor) && typeof l.currency === "string" && typeof l.createdAt === "string" && !Number.isNaN(Date.parse(l.updatedAt ?? "")) &&
     (l.by?.kind === "payer" || (l.by?.kind === "account" && typeof l.by.account === "string")) &&
     (l.state === "open" || l.state === "closed" || (l.state === "matched" && typeof l.matchedBy?.sessionId === "string"))
   );
