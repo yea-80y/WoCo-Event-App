@@ -34,7 +34,7 @@ type SendMode = "lands" | "lost-reply-lands" | "never-lands" | "crash-after-sign
 
 function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" | "open"> } = {}) {
   let clock = Date.now();
-  const w = { owner: SELLER, sends: 0, settled: 0, delivered: [] as string[], calls: [] as string[], fates: { ...o.fates } as Record<string, "landed" | "gone" | "open">, deliverOk: true, settleFails: 0 };
+  const w = { owner: SELLER, sends: 0, settled: 0, delivered: [] as string[], calls: [] as string[], fates: { ...o.fates } as Record<string, "landed" | "gone" | "open">, deliverOk: true as boolean | "undelivered", settleFails: 0 };
   const deps: MoveDeps = {
     async slotOwner() { w.calls.push("owner"); return w.owner; },
     async send(m, onSigned) {
@@ -184,6 +184,18 @@ test("settling or sending that fails is retried, with the QR kept", async () => 
   await resumeMoves(deps);
   assert.equal(store.getMove(m.id)!.state, "delivered");
   assert.deepEqual(w.delivered, [m.qr]);
+});
+
+test("a ticket whose email failed is done with, and says so after a restart", async () => {
+  for (const [result, flag] of [["undelivered", true], [true, undefined]] as const) {
+    const { w, deps } = world();
+    w.deliverOk = result;
+    const m = await begin(deps);
+    await runMove(m.id, deps);
+    store.__restartForTests();
+    const end = store.getMove(m.id)!;
+    assert.deepEqual([end.state, end.undelivered, end.qr], ["delivered", flag, undefined]);
+  }
 });
 
 test("the caller and the worker at once send one transaction", async () => {

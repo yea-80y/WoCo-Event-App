@@ -47,6 +47,8 @@ export interface TicketMove {
   to?: { email: string; buyerName?: string };
   /** The order was erased while this was open: finish the move, tell nobody. */
   erased?: true;
+  /** Done with, but its email failed: the organiser's undelivered list has it. */
+  undelivered?: true;
   /** Every transaction signed for this move, each written before it was broadcast. */
   txs: Array<{ hash: string; nonce: number; at: string }>;
   state: MoveState;
@@ -146,7 +148,7 @@ export function createMove(input: NewMove, now = Date.now()): TicketMove | null 
 }
 
 /** Change a row. Throws when it did not reach disk; memory then still says what disk says. */
-export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" | "txs" | "qr" | "lastError" | "erased">>, now = Date.now()): TicketMove {
+export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" | "txs" | "qr" | "lastError" | "erased" | "undelivered">>, now = Date.now()): TicketMove {
   ensureLoaded();
   const m = rows.get(id);
   if (!m) throw new Error(`no ticket move ${id}`);

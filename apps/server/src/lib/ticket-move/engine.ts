@@ -26,6 +26,9 @@ const PERMANENT = new Set([
   "NotBearer", "SlotHeld", "NotSlotClaimer", "SlotUnclaimed", "BearerMintsOff", "AlreadyCancelled", "SalesClosed", "EventNotFound",
 ]);
 
+/** True: sent, or nobody to tell. `undelivered`: the email failed, and the organiser's list has it. False: try again. */
+export type Delivery = boolean | "undelivered";
+
 /** A signed transaction is given this long before another is sent beside it. */
 export const RESEND_AFTER_MS = 60_000;
 
@@ -37,8 +40,8 @@ export interface MoveDeps {
   generateKey(): { address: string; signMessage(message: string): Promise<string> };
   /** Everything of ours that still names the old holder. Must be safe to repeat. Throws to be retried. */
   settle(m: TicketMove): Promise<void>;
-  /** Send the new ticket (`m.qr`). True once accepted, or recorded as undelivered for the organiser. */
-  deliver(m: TicketMove): Promise<boolean>;
+  /** Send the new ticket (`m.qr`). */
+  deliver(m: TicketMove): Promise<Delivery>;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
@@ -136,8 +139,9 @@ async function stepMoving(m: TicketMove, deps: MoveDeps): Promise<TicketMove | n
 
 async function stepMoved(m: TicketMove, deps: MoveDeps): Promise<TicketMove | null> {
   await deps.settle(m);
-  if (!(await deps.deliver(m))) return note(m.id, "the new ticket could not be sent yet", deps);
-  return updateMove(m.id, { state: "delivered", qr: undefined, lastError: undefined }, deps.now());
+  const sent = await deps.deliver(m);
+  if (!sent) return note(m.id, "the new ticket could not be sent yet", deps);
+  return updateMove(m.id, { state: "delivered", qr: undefined, lastError: undefined, ...(sent === "undelivered" ? { undelivered: true as const } : {}) }, deps.now());
 }
 
 /** Step until the move ends or `boundMs` passes; the worker takes it from there. */

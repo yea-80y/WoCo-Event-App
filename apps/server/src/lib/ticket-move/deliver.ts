@@ -13,6 +13,7 @@ import type { TicketEmailOpts } from "../../routes/tickets.js";
 import type { CurrentSeats } from "../seating/ticket-seats.js";
 import { errorClass } from "../http/error-class.js";
 import type { EmailFailure } from "../email/failure-ledger.js";
+import type { Delivery } from "./engine.js";
 import type { TicketMove } from "./store.js";
 
 export interface DeliverDeps {
@@ -55,7 +56,7 @@ export function remediedRows(
 export const RETRY_EMAIL_MS = 15 * 60_000;
 const failedAt = new Map<string, number>();
 
-export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<boolean> {
+export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Delivery> {
   if (m.erased) return true;
   if (!m.to || !m.qr) throw new Error("this move has nobody to send its ticket to");
   if (deps.now() - (failedAt.get(m.id) ?? -Infinity) < RETRY_EMAIL_MS) return false;
@@ -114,5 +115,5 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<boo
   failedAt.delete(m.id);
   if (sent && m.fromSession === m.toSession) deps.resolveFailures(m, email);
   deps.recordAttendeeEmail(m.eventId, email);
-  return true;
+  return sent ? true : "undelivered";
 }

@@ -817,6 +817,8 @@
    */
   /** The order row (seriesId + edition) whose tickets are being replaced. */
   let replacing = $state<string | null>(null);
+  /** Bumped when tickets were replaced, so the undelivered list above is read again. */
+  let undeliveredStale = $state(0);
 
   let browserOrders: { eventId: string; reader: BrowserOrders; queue: DetailQueue; verifier: BundleVerifier } | null = null;
   /** Where the list on screen came from: only the browser's list takes boxes from the queue. */
@@ -1157,7 +1159,9 @@
       />
     {/if}
 
-    <UndeliveredTickets {eventId} />
+    {#key undeliveredStale}
+      <UndeliveredTickets {eventId} />
+    {/key}
 
     <!-- Tab bar -->
     <div class="tab-bar">
@@ -1754,7 +1758,7 @@
                     {#if replacing === orderSlotKey(order)}
                       <tr>
                         <td colspan="99">
-                          <ReplaceTicket {eventId} seriesId={order.seriesId} edition={order.edition} onclose={() => (replacing = null)} />
+                          <ReplaceTicket {eventId} seriesId={order.seriesId} edition={order.edition} onclose={() => (replacing = null)} ondone={() => undeliveredStale++} />
                         </td>
                       </tr>
                     {/if}

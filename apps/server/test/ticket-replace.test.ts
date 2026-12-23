@@ -43,7 +43,7 @@ const ask = (deps: RDeps, over: Record<string, unknown> = {}, who = ME) => repla
 
 test("every ticket the order still holds is replaced, from its known address, to the one given", async () => {
   const { deps, log } = rdeps();
-  assert.deepEqual(await ask(deps), { ok: true, data: { sentTo: "right@example.com", tickets: 2, pending: 0, notStarted: 0 } });
+  assert.deepEqual(await ask(deps), { ok: true, data: { sentTo: "right@example.com", tickets: 2, pending: 0, notSent: 0, notStarted: 0 } });
   assert.deepEqual(log.started.map((r) => r.slot), [0, 2], "never one that moved to another buyer");
   for (const r of log.started) {
     assert.equal(r.expectedOwner, KEY);
@@ -89,6 +89,8 @@ test("a ticket already let in that belongs to someone else now does not stop thi
 test("what could not start or finish is said, never counted as sent", async () => {
   const part = await ask(rdeps({ start: async (r) => (r.slot === 0 ? { ok: false, reason: "busy" } : { ok: true, move: { id: "m" } as Move }), run: async () => ({ state: "moving" }) as Move }).deps);
   assert.deepEqual(part.ok && [part.data.tickets, part.data.pending, part.data.notStarted], [1, 1, 1]);
+  const bounced = await ask(rdeps({ run: async (id) => ({ state: "delivered", ...(id === "m0" ? { undelivered: true } : {}) }) as Move }).deps);
+  assert.deepEqual(bounced.ok && [bounced.data.tickets, bounced.data.pending, bounced.data.notSent], [2, 0, 1]);
   const gone = await ask(rdeps({ start: async () => ({ ok: false, reason: "owner-changed" }) }).deps);
   assert.equal(!gone.ok && gone.code, "OWNER_CHANGED");
   const down = await ask(rdeps({ start: async () => { throw new Error("rpc"); } }).deps);
@@ -142,7 +144,7 @@ test("a resale leaves the seller's own failed emails alone", async () => {
 test("a failed email is finished only when a copy exists to resend; otherwise it is tried again, not at once", async () => {
   const boom = async () => { throw new Error("mailer down"); };
   const kept = ddeps({ sendTicketEmail: boom });
-  assert.equal(await deliverMove(move(), kept.deps), true);
+  assert.equal(await deliverMove(move(), kept.deps), "undelivered");
   assert.ok(kept.w.calls.includes("undelivered") && !kept.w.calls.includes("resolve"));
   for (const over of [{ holdMovedTicket: async () => false }, { orderKeyRef: async () => null }, { orderKeyRef: async () => { throw new Error("x"); } }]) {
     let tries = 0;

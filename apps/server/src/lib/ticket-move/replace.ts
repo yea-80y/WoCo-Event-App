@@ -51,6 +51,8 @@ export interface ReplaceResult {
   tickets: number;
   /** Of those, how many are not finished yet; the server keeps going. */
   pending: number;
+  /** Replaced, but the email failed: on the undelivered list, to be sent again from there. */
+  notSent: number;
   /** Tickets of the order that could not be started: still on their old code. */
   notStarted: number;
 }
@@ -132,8 +134,13 @@ export async function replaceTickets(
         : no(503, "NOT_STARTED", "Can't replace these tickets right now - nothing was changed. Try again shortly.");
     }
     let pending = 0;
-    for (const id of started) if ((await deps.run(id))?.state !== "delivered") pending++;
-    return { ok: true, data: { sentTo: to, tickets: started.length, pending, notStarted: slots.length - started.length } };
+    let notSent = 0;
+    for (const id of started) {
+      const m = await deps.run(id);
+      if (m?.state !== "delivered") pending++;
+      else if (m.undelivered) notSent++;
+    }
+    return { ok: true, data: { sentTo: to, tickets: started.length, pending, notSent, notStarted: slots.length - started.length } };
   } finally {
     inFlight.delete(sale.sessionId);
   }

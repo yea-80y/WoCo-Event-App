@@ -5,11 +5,16 @@ import { readFileSync } from "node:fs";
 import { replaceOutcome } from "../src/lib/creator/dashboard/replace-outcome.js";
 
 const src = (n: string) => readFileSync(new URL(`../src/lib/creator/dashboard/${n}.svelte`, import.meta.url), "utf8");
-const r = { sentTo: "a@example.com", tickets: 2, pending: 0, notStarted: 0 };
+const r = { sentTo: "a@example.com", tickets: 2, pending: 0, notSent: 0, notStarted: 0 };
 
 test("done, still going and not started are each said as what they are", () => {
   assert.equal(replaceOutcome(r), "2 tickets sent to a@example.com. The old tickets no longer work.");
   assert.equal(replaceOutcome({ ...r, tickets: 1, pending: 1 }), "1 ticket still being replaced - it will be sent to a@example.com shortly.");
+  assert.equal(
+    replaceOutcome({ ...r, notSent: 2 }),
+    "2 tickets replaced, but the email to a@example.com failed. The old tickets no longer work. Send them again from the top of this page.",
+  );
+  assert.match(replaceOutcome({ ...r, notSent: 1 }), /^1 ticket sent to .* 1 ticket replaced, but the email .* Send it again/);
   const mixed = replaceOutcome({ ...r, pending: 1, notStarted: 1 });
   assert.match(mixed, /1 ticket sent to .* The old ticket no longer works\./);
   assert.match(mixed, /1 ticket couldn't be replaced and still works as before/);
@@ -19,6 +24,12 @@ test("it says the old tickets stop working before the button, and asks who is th
   const c = src("ReplaceTicket");
   assert.ok(c.indexOf("The old tickets stop working at the door") < c.indexOf('class="send-btn"'));
   assert.ok(c.indexOf("await auth.ensureOrganiserUnlock();") < c.indexOf("await replaceTickets("));
+});
+
+test("an order replaced from the order list reloads the undelivered list its message points to", () => {
+  const d = src("Dashboard");
+  assert.match(d, /\{#key undeliveredStale\}\s*<UndeliveredTickets/);
+  assert.match(d, /<ReplaceTicket [^\n]*ondone=\{\(\) => undeliveredStale\+\+\}/);
 });
 
 test("never offered for a refunded, charged-back or erased order", () => {
