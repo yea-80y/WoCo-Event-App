@@ -47,6 +47,9 @@
     "@segment/analytics-next": {
       "js-cookie": "^3.0.7"
     },
+    "@reown/appkit": {
+      "semver": "^7.8.6"
+    },
     "es-toolkit": "1.53.1",
     "engine.io-client": {
       "ws": "^8.23.1"
