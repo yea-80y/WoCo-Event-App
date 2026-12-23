@@ -31,7 +31,10 @@ export interface ReplaceDeps {
   isGloballySuppressed(hash: string): boolean;
   /** The organiser's hourly and daily allowance; taken when it answers yes. */
   allowReplacement(parent: string, tickets: number, now: number): boolean;
+  hasOpenMove(sessionId: string): boolean;
   recordResend(sessionId: string, entry: { at: string; toHash: string; by: string; accepted: boolean }): boolean;
+  /** Now it counts against the order's allowance, and an erasure request finds the order by this address. */
+  markResendAccepted(sessionId: string, at: string): boolean;
   start(r: MoveRequest): Promise<StartMove>;
   run(id: string): Promise<TicketMove | null>;
   now(): number;
@@ -47,15 +50,18 @@ const no = (status: Refusal["status"], code: string, error: string): Refusal => 
 
 export interface ReplaceResult {
   sentTo: string;
-  /** Tickets whose replacement has begun. */
+  /** Tickets with a new code, or about to have one. */
   tickets: number;
   /** Of those, how many are not finished yet; the server keeps going. */
   pending: number;
   /** Replaced, but the email failed: on the undelivered list, to be sent again from there. */
   notSent: number;
-  /** Tickets of the order that could not be started: still on their old code. */
+  /** Tickets of the order that could not be given one: still on their old code. */
   notStarted: number;
 }
+
+/** No further ticket is waited for after this; each wait is itself bounded (live.ts). */
+const ANSWER_WITHIN_MS = 45_000;
 
 /** Longer than minting and emailing an order takes. */
 export const SETTLE_MS = 5 * 60_000;
@@ -98,7 +104,7 @@ export async function replaceTickets(
   const contract = deps.contractFor(eventId, seriesId);
   if (contract?.version !== "ledger2") return no(409, "NOT_REPLACEABLE", "Tickets for this event can't be replaced.");
   const endMs = await deps.eventEndMs(contract, sale.onChainEventId);
-  if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "This event has ended.");
+  if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 
   const slots = liveSlots(sale);
   const inside = deps.checkedIn(eventId, seriesId);
@@ -115,12 +121,14 @@ export async function replaceTickets(
     return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
   }
   if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
+  if (deps.hasOpenMove(sale.sessionId)) return no(409, "IN_PROGRESS", "New tickets are already being made for this order. Check again in a few minutes.");
   // Again, with no await before the place is taken: an erasure holds the same place (attendee-batch/erase.ts).
   if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order was erased on request.");
   if (!deps.allowReplacement(parent, slots.length, deps.now())) return no(429, "RATE_LIMITED", "Too many orders sent again - try again later.");
   inFlight.add(sale.sessionId);
   try {
-    if (!deps.recordResend(sale.sessionId, { at: new Date(deps.now()).toISOString(), toHash, by: parent.toLowerCase(), accepted: true })) {
+    const at = new Date(deps.now()).toISOString();
+    if (!deps.recordResend(sale.sessionId, { at, toHash, by: parent.toLowerCase(), accepted: false })) {
       return no(503, "NOT_RECORDED", "Can't record this right now - nothing was changed. Try again shortly.");
     }
     const started: string[] = [];
@@ -130,8 +138,13 @@ export async function replaceTickets(
         eventId, seriesId, onChainEventId: sale.onChainEventId, contract, slot, expectedOwner: owners[i]!,
         fromSession: sale.sessionId, toSession: sale.sessionId, to: { email: to, ...(buyerName ? { buyerName } : {}) },
       }).catch(() => ({ ok: false as const, reason: "unread" as const }));
-      if (s.ok) started.push(s.move.id);
-      else refused ??= s.reason;
+      if (!s.ok) {
+        refused ??= s.reason;
+        continue;
+      }
+      if (started.push(s.move.id) === 1 && !deps.markResendAccepted(sale.sessionId, at)) {
+        console.error("[replace-ticket] a replacement began but was not marked accepted");
+      }
     }
     if (started.length === 0) {
       return refused === "owner-changed"
@@ -140,12 +153,16 @@ export async function replaceTickets(
     }
     let pending = 0;
     let notSent = 0;
+    let calledOff = 0;
+    const answerBy = deps.now() + ANSWER_WITHIN_MS;
     for (const id of started) {
-      const m = await deps.run(id);
-      if (m?.state !== "delivered") pending++;
+      // The worker carries on with the rest: the organiser's request must not time out.
+      const m = deps.now() < answerBy ? await deps.run(id) : null;
+      if (m?.state === "aborted") calledOff++;
+      else if (m?.state !== "delivered") pending++;
       else if (m.undelivered) notSent++;
     }
-    return { ok: true, data: { sentTo: to, tickets: started.length, pending, notSent, notStarted: slots.length - started.length } };
+    return { ok: true, data: { sentTo: to, tickets: started.length - calledOff, pending, notSent, notStarted: slots.length - started.length + calledOff } };
   } finally {
     inFlight.delete(sale.sessionId);
   }

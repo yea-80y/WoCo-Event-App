@@ -12,9 +12,9 @@ test("done, still going and not started are each said as what they are", () => {
   assert.equal(replaceOutcome({ ...r, tickets: 1, pending: 1 }), "1 ticket still being replaced - it will be sent to a@example.com shortly.");
   assert.equal(
     replaceOutcome({ ...r, notSent: 2 }),
-    "2 tickets replaced, but the email to a@example.com failed. The old tickets no longer work. Send them again from the top of this page.",
+    "2 tickets replaced, but the email to a@example.com failed. The old tickets no longer work. See the list at the top of this page.",
   );
-  assert.match(replaceOutcome({ ...r, notSent: 1 }), /^1 ticket sent to .* 1 ticket replaced, but the email .* Send it again/);
+  assert.match(replaceOutcome({ ...r, notSent: 1 }), /^1 ticket sent to .* 1 ticket replaced, but the email .* See the list at the top of this page\.$/);
   const mixed = replaceOutcome({ ...r, pending: 1, notStarted: 1 });
   assert.match(mixed, /1 ticket sent to .* The old ticket no longer works\./);
   assert.match(mixed, /1 ticket couldn't be replaced and still works as before/);

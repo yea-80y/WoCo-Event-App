@@ -720,7 +720,7 @@ export async function reissueSlotLedger2(
   contractAddress: string,
   sponsorPk: string,
   chainId: number,
-  onSigned: (tx: { hash: string; nonce: number }) => void,
+  onSigned: (tx: { hash: string; nonce: number; from: string }) => void,
 ): Promise<ReissueSend> {
   const provider = getProvider(chainId);
   const wallet = new Wallet(sponsorPk, provider);
@@ -733,7 +733,7 @@ export async function reissueSlotLedger2(
       const populated = await wallet.populateTransaction(req);
       const signed = await wallet.signTransaction(populated);
       const hash = Transaction.from(signed).hash!;
-      onSigned({ hash, nonce: o.nonce });
+      onSigned({ hash, nonce: o.nonce, from: wallet.address.toLowerCase() });
       return { signed, hash, fromBlock: 0 };
     },
     sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
@@ -771,6 +771,27 @@ export async function sponsorTxFate(
   // A node whose head is ahead of its receipts looks the same for an instant (#318).
   await sleep(2000);
   return (await read()) ?? "gone";
+}
+
+const SLOT_OWNER_ABI = new Interface(["function slotOwner(bytes32 eventId, uint256 slot) view returns (address)"]);
+
+/**
+ * Proof that none of `txs` moved the slot, or ever can: at ONE block, the slot is still
+ * `owner`'s and every sender is past its transaction's nonce. All reads name that block, so
+ * a node lagging behind answers for its own past ("not yet") or not at all, never a mix.
+ */
+export async function reissueNeverLanded(
+  a: { onChainEventId: string; slot: number; owner: string; contract: string; chainId: number; txs: ReadonlyArray<{ nonce: number; from: string }> },
+  provider: Pick<JsonRpcProvider, "getBlockNumber" | "getTransactionCount" | "call"> = getProvider(a.chainId),
+): Promise<boolean> {
+  const blockTag = await provider.getBlockNumber();
+  for (const from of new Set(a.txs.map((t) => t.from))) {
+    const next = await provider.getTransactionCount(from, blockTag);
+    if (a.txs.some((t) => t.from === from && t.nonce >= next)) return false;
+  }
+  const data = SLOT_OWNER_ABI.encodeFunctionData("slotOwner", [a.onChainEventId, a.slot]);
+  const [owner] = SLOT_OWNER_ABI.decodeFunctionResult("slotOwner", await provider.call({ to: a.contract, data, blockTag }));
+  return (owner as string).toLowerCase() === a.owner;
 }
 
 function liveMintIo(provider: JsonRpcProvider): MintResolveIo {

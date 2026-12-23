@@ -50,7 +50,7 @@ export interface TicketMove {
   /** Done with, but its email failed: the organiser's undelivered list has it. */
   undelivered?: true;
   /** Every transaction signed for this move, each written before it was broadcast. */
-  txs: Array<{ hash: string; nonce: number; at: string }>;
+  txs: Array<{ hash: string; nonce: number; from: string; at: string }>;
   state: MoveState;
   createdAt: string;
   updatedAt: string;
@@ -177,6 +177,10 @@ export function liveMoves(): TicketMove[] {
   ensureLoaded();
   return [...rows.values()].filter((m) => m.state !== "aborted").map((m) => ({ ...m }));
 }
+
+/** A ticket of this sale is changing hands, or codes, right now. */
+export const hasOpenMove = (sessionId: string): boolean =>
+  openMoves().some((m) => m.fromSession === sessionId || m.toSession === sessionId);
 
 /** Every move that brought a ticket to this sale, open or done. */
 export function movesOfSale(sessionId: string): TicketMove[] {

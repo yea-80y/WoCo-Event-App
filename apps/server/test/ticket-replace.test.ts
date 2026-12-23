@@ -25,16 +25,18 @@ const contract = { chainId: 42161, address: "0x" + "c1".repeat(20), version: "le
 const sale = () => ({ sessionId: "cs_1", eventId: "e", seriesId: "s", recordedAt: "1969-01-01T00:00:00.000Z", onChainEventId: EV, contract: "c", slots: [0, 1, 2], released: { "1": { toSession: "cs_2", at: "" } } }) as never as ReturnType<RDeps["saleHolding"]> & object;
 
 function rdeps(over: Partial<RDeps> = {}) {
-  const log = { started: [] as Array<Parameters<RDeps["start"]>[0]>, recorded: 0 };
+  const log = { started: [] as Array<Parameters<RDeps["start"]>[0]>, recorded: 0, accepted: 0, ran: 0 };
   const deps: RDeps = {
     eventKeys: async () => ({ kind: "record", creator: ME, feedSigner: "0x", orderKeyRef: "ab".repeat(32) }),
     salesReadable: () => true, saleHolding: () => sale(), issuedOwner: () => KEY, isSaleVoid: () => false, isOrderErased: () => false,
     cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, checkedIn: () => new Set(),
     hashEmail: (e) => `h:${e}`, suppressionUnreadable: () => false, isGloballySuppressed: () => false,
     allowReplacement: () => true,
-    recordResend: () => { log.recorded++; return true; },
+    hasOpenMove: () => false,
+    recordResend: (_s, e) => { assert.equal(e.accepted, false); log.recorded++; return true; },
+    markResendAccepted: () => { log.accepted++; return true; },
     start: async (r) => { log.started.push(r); return { ok: true, move: { id: `m${r.slot}` } as Move }; },
-    run: async () => ({ state: "delivered" }) as Move,
+    run: async () => { log.ran++; return { state: "delivered" } as Move; },
     now: () => 1_000, ...over,
   };
   return { deps, log };
@@ -49,7 +51,7 @@ test("every ticket the order still holds is replaced, from its known address, to
     assert.equal(r.expectedOwner, KEY);
     assert.deepEqual([r.fromSession, r.toSession, r.to], ["cs_1", "cs_1", { email: "right@example.com", buyerName: "Ada" }]);
   }
-  assert.equal(log.recorded, 1, "one send of the order, whatever its size");
+  assert.deepEqual([log.recorded, log.accepted], [1, 1], "one send of the order, whatever its size");
 });
 
 test("refused, with nothing changed", async () => {
@@ -72,6 +74,7 @@ test("refused, with nothing changed", async () => {
     ["SUPPRESSION_UNREADABLE", { suppressionUnreadable: () => true }],
     ["ADDRESS_SUPPRESSED", { isGloballySuppressed: () => true }],
     ["RESEND_LIMIT", { saleHolding: () => ({ ...sale(), resends: [1, 2, 3].map(() => ({ at: "", toHash: "", by: "", accepted: true })) }) }],
+    ["IN_PROGRESS", { hasOpenMove: () => true }],
     ["RATE_LIMITED", { allowReplacement: () => false }],
     ["NOT_RECORDED", { recordResend: () => false }],
   ];
@@ -79,7 +82,7 @@ test("refused, with nothing changed", async () => {
     const { deps, log } = rdeps(over);
     const r = await ask(deps, body, who);
     assert.equal(!r.ok && r.code, code);
-    assert.equal(log.started.length, 0, code);
+    assert.deepEqual([log.started.length, log.recorded, log.accepted], [0, 0, 0], code);
   }
 });
 
@@ -92,10 +95,22 @@ test("what could not start or finish is said, never counted as sent", async () =
   assert.deepEqual(part.ok && [part.data.tickets, part.data.pending, part.data.notStarted], [1, 1, 1]);
   const bounced = await ask(rdeps({ run: async (id) => ({ state: "delivered", ...(id === "m0" ? { undelivered: true } : {}) }) as Move }).deps);
   assert.deepEqual(bounced.ok && [bounced.data.tickets, bounced.data.pending, bounced.data.notSent], [2, 0, 1]);
-  const gone = await ask(rdeps({ start: async () => ({ ok: false, reason: "owner-changed" }) }).deps);
+  const off = await ask(rdeps({ run: async (id) => ({ state: id === "m0" ? "aborted" : "delivered" }) as Move }).deps);
+  assert.deepEqual(off.ok && [off.data.tickets, off.data.pending, off.data.notStarted], [1, 0, 1], "called off: the old ticket still works");
+  const untouched = rdeps({ start: async () => ({ ok: false, reason: "owner-changed" }) });
+  const gone = await ask(untouched.deps);
+  assert.equal(untouched.log.accepted, 0, "nothing was sent, so nothing is spent");
   assert.equal(!gone.ok && gone.code, "OWNER_CHANGED");
   const down = await ask(rdeps({ start: async () => { throw new Error("rpc"); } }).deps);
   assert.equal(!down.ok && down.code, "NOT_STARTED");
+});
+
+test("a slow chain does not hold the organiser's request: the rest is left to the worker", async () => {
+  let clock = 1_000;
+  const { deps, log } = rdeps({ now: () => clock });
+  deps.run = async () => { log.ran++; clock += 60_000; return { state: "delivered" } as Move; };
+  const r = await ask(deps);
+  assert.deepEqual(r.ok && [r.data.tickets, r.data.pending, log.ran], [2, 1, 1]);
 });
 
 test("two replacements of one order at once: the second is refused", async () => {
@@ -114,6 +129,7 @@ const move = (over: Partial<Move> = {}) => ({ id: `m-${n++}`, eventId: "e", seri
 function ddeps(over: Partial<DDeps> = {}) {
   const w = { calls: [] as string[], mail: [] as Array<Parameters<DDeps["sendTicketEmail"]>[0]>, clock: 1e9 };
   const deps: DDeps = {
+    isOrderErased: () => false,
     orderKeyRef: async () => "ab".repeat(32),
     holdMovedTicket: async (i) => { w.calls.push(`hold:${i.sessionId}:${i.ticket.edition}`); return true; },
     getEvent: async () => null, currentSeats: async () => ({ kind: "unseated" }),
@@ -182,6 +198,7 @@ test("the address leaves the disk with the ticket, delivered or called off", () 
 test("an erased order's ticket is finished without a copy, a list entry or an email", async () => {
   const { w, deps } = ddeps();
   assert.equal(await deliverMove(move({ erased: true, to: undefined }), deps), true);
+  assert.equal(await deliverMove(move(), { ...deps, isOrderErased: () => true }), true, "a row restored from before the erasure");
   assert.deepEqual(w.calls, []);
 });
 

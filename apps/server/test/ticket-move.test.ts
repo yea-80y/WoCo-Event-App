@@ -30,6 +30,8 @@ const request = (over: Partial<MoveRequest> = {}): MoveRequest => ({
 });
 const files = () => readdirSync(join(process.cwd(), ".data", "ticket-moves"));
 
+const SPONSOR = "0x" + "5f".repeat(20);
+
 type SendMode = "lands" | "lost-reply-lands" | "never-lands" | "crash-after-sign" | { refuse: string | null };
 
 function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" | "open"> } = {}) {
@@ -42,7 +44,7 @@ function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" 
       w.sends++;
       if (typeof mode === "object") return { kind: "refused", reason: mode.refuse, message: "refused" };
       const hash = `0x${w.sends}`;
-      onSigned({ hash, nonce: w.sends });
+      onSigned({ hash, nonce: w.sends, from: SPONSOR });
       w.calls.push("broadcast");
       if (mode === "crash-after-sign") throw new Error("process died");
       if (mode === "never-lands") { w.fates[hash] ??= "open"; return { kind: "sent", hash }; }
@@ -52,6 +54,8 @@ function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" 
       return { kind: "sent", hash };
     },
     async txFate(_m, tx) { return w.fates[tx.hash] ?? "open"; },
+    async neverLanded(m) { return w.owner === m.fromOwner && m.txs.every((t) => w.fates[t.hash] === "gone"); },
+    calledOff: (m) => { w.calls.push(`off:${m.to?.email ?? "nobody"}`); },
     generateKey: () => Wallet.createRandom(),
     async settle() { w.calls.push("settle"); if (w.settleFails-- > 0) throw new Error("disk full"); w.settled++; },
     async deliver(m) { w.calls.push("deliver"); if (w.deliverOk) w.delivered.push(m.qr!); return w.deliverOk; },
@@ -196,6 +200,69 @@ test("a ticket whose email failed is done with, and says so after a restart", as
     const end = store.getMove(m.id)!;
     assert.deepEqual([end.state, end.undelivered, end.qr], ["delivered", flag, undefined]);
   }
+});
+
+test("a move called off is reported, with who was waiting", async () => {
+  const { w, deps } = world({ send: [{ refuse: "BearerMintsOff" }] });
+  const m = await begin(deps, { to: { email: "b@example.com" } });
+  const end = (await runMove(m.id, deps))!;
+  assert.deepEqual([end.state, end.to], ["aborted", undefined]);
+  assert.ok(w.calls.includes("off:b@example.com"));
+});
+
+test("an erased order's old ticket is never killed: nothing more is sent, and the move ends", async () => {
+  const { w, deps, tick } = world({ send: ["never-lands"] });
+  const m = await begin(deps, { to: { email: "b@example.com" } });
+  await stepMove(m.id, deps);
+  store.updateMove(m.id, { erased: true });
+  tick(RESEND_AFTER_MS);
+  assert.equal((await stepMove(m.id, deps))!.state, "moving", "the one already signed may still land");
+  w.fates["0x1"] = "gone";
+  assert.equal((await stepMove(m.id, deps))!.state, "aborted");
+  assert.deepEqual([w.sends, w.owner, w.delivered.length], [1, SELLER, 0]);
+  assert.ok(w.calls.includes("off:nobody"));
+});
+
+test("a disk that stops taking writes does not send the ticket again on every pass", async () => {
+  const { w, deps } = world();
+  const m = await begin(deps);
+  await stepMove(m.id, deps);
+  await stepMove(m.id, { ...deps, settle: async () => { throw new Error("not yet"); } });
+  let clock = deps.now();
+  const dir = join(process.cwd(), ".data", "ticket-moves");
+  chmodSync(dir, 0o500);
+  try {
+    for (let i = 0; i < 3; i++) await runMove(m.id, { ...deps, now: () => (clock += 1_000) });
+    assert.equal(store.getMove(m.id)!.state, "moved");
+    assert.equal(w.delivered.length, 1);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.equal((await runMove(m.id, deps))!.state, "delivered");
+  assert.equal(w.delivered.length, 1);
+});
+
+test("a pass whose write fails ends, rather than spin until its deadline", async () => {
+  const { w, deps } = world();
+  const m = await begin(deps);
+  w.owner = m.toOwner;
+  store.updateMove(m.id, { state: "moved" });
+  let settles = 0;
+  let clock = Date.now();
+  const dir = join(process.cwd(), ".data", "ticket-moves");
+  chmodSync(dir, 0o500);
+  try {
+    await runMove(m.id, { ...deps, now: () => (clock += 1_000), settle: async () => { settles++; } });
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.ok(settles <= 2, String(settles));
+});
+
+test("a resend waits while a ticket of the order changes hands, whichever side the order is on", async () => {
+  const { deps } = world({ send: ["never-lands"] });
+  await begin(deps, { fromSession: "cs_a", toSession: "cs_b" });
+  assert.deepEqual(["cs_a", "cs_b", "cs_c"].map(store.hasOpenMove), [true, true, false]);
 });
 
 test("the caller and the worker at once send one transaction", async () => {

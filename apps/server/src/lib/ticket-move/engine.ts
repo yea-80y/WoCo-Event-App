@@ -8,12 +8,14 @@
  * step after a crash as the caller ran before it. Two rules carry the safety:
  *  - the slot's OWNER decides whether a move happened, never a send's result;
  *  - `aborted` needs proof: the contract's own permanent refusal, the old owner still in
- *    place, and every transaction signed for the move unable to execute. Anything less
+ *    place, and every transaction signed for the move unable to execute, all read at one
+ *    block. An erased order's move that never happened is called off too. Anything less
  *    stays open and alarms. A buyer refunded for a ticket that then moves has it for free.
  */
 
 import { buildTicketCanonicalMessage } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
+import { errorClass } from "../http/error-class.js";
 import type { ReissueSend } from "../chain/event-contract-ledger.js";
 import { createMove, getMove, isOpen, openMoves, updateMove, type TicketMove } from "./store.js";
 
@@ -35,13 +37,17 @@ export const RESEND_AFTER_MS = 60_000;
 export interface MoveDeps {
   /** The slot's owner now, lowercase. Throws when it could not be read. */
   slotOwner(c: EventContractTarget, onChainEventId: string, slot: number): Promise<string>;
-  send(m: TicketMove, onSigned: (tx: { hash: string; nonce: number }) => void): Promise<ReissueSend>;
+  send(m: TicketMove, onSigned: (tx: { hash: string; nonce: number; from: string }) => void): Promise<ReissueSend>;
   txFate(m: TicketMove, tx: { hash: string; nonce: number }): Promise<"landed" | "gone" | "open">;
+  /** At one block: `fromOwner` still holds the slot and no transaction signed for the move can execute. */
+  neverLanded(m: TicketMove): Promise<boolean>;
   generateKey(): { address: string; signMessage(message: string): Promise<string> };
   /** Everything of ours that still names the old holder. Must be safe to repeat. Throws to be retried. */
   settle(m: TicketMove): Promise<void>;
   /** Send the new ticket (`m.qr`). */
   deliver(m: TicketMove): Promise<Delivery>;
+  /** The move will never happen: the old ticket still works, and nobody new was told. */
+  calledOff(m: TicketMove): void;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
@@ -119,6 +125,9 @@ async function stepMoving(m: TicketMove, deps: MoveDeps): Promise<TicketMove | n
   // A lagging replica, or a move we do not know of. Neither is an answer: keep reading, alarm.
   if (owner !== m.fromOwner) return note(m.id, `slot is owned by ${owner}, which is neither side of this move`, deps);
 
+  // Nobody is left to send a new ticket to, so the old one must not be killed.
+  if (m.erased) return (await deps.neverLanded(m)) ? abort(m, "the order was erased", deps) : note(m.id, "erased, but a transaction may still execute", deps);
+
   const last = m.txs[m.txs.length - 1];
   if (last && deps.now() - Date.parse(last.at) < RESEND_AFTER_MS && (await deps.txFate(m, last)) !== "gone") return m;
 
@@ -129,29 +138,44 @@ async function stepMoving(m: TicketMove, deps: MoveDeps): Promise<TicketMove | n
   if (sent.kind === "sent") return getMove(m.id);
   if (!sent.reason || !PERMANENT.has(sent.reason)) return note(m.id, `not sent: ${sent.reason ?? sent.message}`, deps);
 
-  for (const tx of getMove(m.id)!.txs) {
-    if ((await deps.txFate(m, tx)) !== "gone") return note(m.id, `refused (${sent.reason}) but ${tx.hash} may still execute`, deps);
-  }
-  // Read again: one of them may have landed between the first read and the refusal.
-  if ((await deps.slotOwner(m.contract, m.onChainEventId, m.slot)) !== m.fromOwner) return getMove(m.id);
-  return updateMove(m.id, { state: "aborted", qr: undefined, lastError: sent.reason }, deps.now());
+  if (!(await deps.neverLanded(getMove(m.id)!))) return note(m.id, `refused (${sent.reason}) but an earlier transaction landed or still may`, deps);
+  return abort(m, sent.reason, deps);
 }
+
+function abort(m: TicketMove, why: string, deps: MoveDeps): TicketMove {
+  const end = updateMove(m.id, { state: "aborted", qr: undefined, lastError: why }, deps.now());
+  try {
+    deps.calledOff(m);
+  } catch (err) {
+    console.error(`[ticket-move] ${m.id} was called off, and could not be reported:`, errorClass(err));
+  }
+  return end;
+}
+
+/** Sent, but the row could not be written: a full disk must not send the ticket again on every pass. */
+const sentUnrecorded = new Map<string, Exclude<Delivery, false>>();
 
 async function stepMoved(m: TicketMove, deps: MoveDeps): Promise<TicketMove | null> {
   await deps.settle(m);
-  const sent = await deps.deliver(m);
+  const sent = sentUnrecorded.get(m.id) ?? (await deps.deliver(m));
   if (!sent) return note(m.id, "the new ticket could not be sent yet", deps);
-  return updateMove(m.id, { state: "delivered", qr: undefined, lastError: undefined, ...(sent === "undelivered" ? { undelivered: true as const } : {}) }, deps.now());
+  sentUnrecorded.set(m.id, sent);
+  const end = updateMove(m.id, { state: "delivered", qr: undefined, lastError: undefined, ...(sent === "undelivered" ? { undelivered: true as const } : {}) }, deps.now());
+  sentUnrecorded.delete(m.id);
+  return end;
 }
 
 /** Step until the move ends or `boundMs` passes; the worker takes it from there. */
 export async function runMove(id: string, deps: MoveDeps, boundMs = 60_000, pollMs = 1_000): Promise<TicketMove | null> {
   const deadline = deps.now() + boundMs;
+  let before: TicketMove["state"] | undefined;
   for (;;) {
     const m = await stepMove(id, deps);
     if (!m || !isOpen(m) || deps.now() >= deadline) return m;
     if (m.state === "moving") await deps.sleep(pollMs);
-    else if (m.lastError) return m;
+    // `before`: the disk may be what failed, and then the row carries no error.
+    else if (m.lastError || before === "moved") return m;
+    before = m.state;
   }
 }
 

@@ -6,7 +6,7 @@
 import { isOrderErased, ledgerReadable } from "../attendee-batch/ledger.js";
 import { multicall, staticCall, blockNumberCall, uintAt } from "@woco/shared/chain/multicall";
 import { getChainRpcUrl, getSlotDataAt } from "../chain/event-contract.js";
-import { reissueSlotLedger2, sponsorTxFate } from "../chain/event-contract-ledger.js";
+import { reissueNeverLanded, reissueSlotLedger2, sponsorTxFate } from "../chain/event-contract-ledger.js";
 import { generateBurner, getSponsorAddress } from "../chain/sponsor-wallet.js";
 import { readCheckins } from "../checkin/store.js";
 import { replaceDoorEntries } from "../checkin/door-entries.js";
@@ -25,14 +25,14 @@ import { isGloballySuppressed, suppressionStoreHealth } from "../marketing/suppr
 import { currentTicketSeats } from "../seating/ticket-seats.js";
 import { alreadyLedgered } from "../stripe/fulfilment.js";
 import { holdKey } from "../stripe/fulfilment-live.js";
-import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, moveSaleSlot, recordResend, saleHolding } from "../stripe/ticket-sales.js";
+import { getSale, liveSlots, isPersisting, isSaleVoid, issuedOwner, markResendAccepted, moveSaleSlot, recordResend, saleHolding } from "../stripe/ticket-sales.js";
 import { dropDeadCopy, holdMovedTicket } from "../ticket-hold/store.js";
 import { errorClass } from "../http/error-class.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
 import { deliverMove, remediedRows, type DeliverDeps } from "./deliver.js";
 import { resumeMoves, runMove, startMove, type MoveDeps } from "./engine.js";
 import { allowReplacement, type ReplaceDeps } from "./replace.js";
-import { movesOfSale } from "./store.js";
+import { hasOpenMove, movesOfSale, type TicketMove } from "./store.js";
 import { settleMove, type SettleDeps } from "./settle.js";
 
 const SLOT_OWNER = "17e7f2ff";
@@ -60,7 +60,25 @@ const settleDeps: SettleDeps = {
   },
 };
 
+const erased = (orderRef: string | undefined) => !!orderRef && isOrderErased(orderRef);
+
+/** One row on the organiser's undelivered list, for a ticket nobody could be sent. */
+function recordUndelivered(m: TicketMove, to: string, title: string, error: string): void {
+  recordFailure({
+    kind: "transactional",
+    recipients: [to],
+    recipientHashes: [hashEmail(to)],
+    subject: `Your ticket — ${title}`,
+    provider: "none",
+    error,
+    attempts: 0,
+    retryable: false,
+    context: { stripeSessionId: m.toSession, eventId: m.eventId, ticketMove: m.id },
+  });
+}
+
 const deliverDeps: DeliverDeps = {
+  isOrderErased: (m) => erased(getSale(m.toSession)?.orderRef),
   orderKeyRef: async (eventId) => {
     const k = sellableKeys(await eventKeys(eventId));
     return k.ok ? k.keys.orderKeyRef : null;
@@ -70,19 +88,7 @@ const deliverDeps: DeliverDeps = {
   currentSeats: (a) => currentTicketSeats(a),
   sendTicketEmail,
   alreadyLedgered,
-  recordUndelivered: (m, to, title, err) => {
-    recordFailure({
-      kind: "transactional",
-      recipients: [to],
-      recipientHashes: [hashEmail(to)],
-      subject: `Your ticket — ${title}`,
-      provider: "none",
-      error: `ticket email never sent: ${errorClass(err)}`,
-      attempts: 0,
-      retryable: false,
-      context: { stripeSessionId: m.toSession, eventId: m.eventId, ticketMove: m.id },
-    });
-  },
+  recordUndelivered: (m, to, title, err) => recordUndelivered(m, to, title, `ticket email never sent: ${errorClass(err)}`),
   resolveFailures: (m, to) => {
     const sale = getSale(m.toSession);
     if (!sale) return;
@@ -102,6 +108,12 @@ export const liveMoveDeps: MoveDeps = {
   slotOwner: async (c, onChainEventId, slot) => (await getSlotDataAt(c, onChainEventId, slot)).owner.toLowerCase(),
   send: (m, onSigned) => reissueSlotLedger2(m.onChainEventId, m.slot, m.toOwner, m.contract.address, sponsorKey(), m.contract.chainId, onSigned),
   txFate: (m, tx) => sponsorTxFate(tx.hash, tx.nonce, getSponsorAddress(), m.contract.chainId),
+  neverLanded: (m) =>
+    reissueNeverLanded({ onChainEventId: m.onChainEventId, slot: m.slot, owner: m.fromOwner, contract: m.contract.address, chainId: m.contract.chainId, txs: m.txs }),
+  // A replacement: the organiser can send the old ticket, which still works, from that list.
+  calledOff: (m) => {
+    if (m.to && m.fromSession === m.toSession) recordUndelivered(m, m.to.email, "replacement", "the ticket could not be given a new code");
+  },
   generateKey: generateBurner,
   settle: (m) => settleMove(m, settleDeps),
   deliver: (m) => deliverMove(m, deliverDeps),
@@ -126,9 +138,11 @@ export const liveReplaceDeps: ReplaceDeps = {
   hashEmail,
   suppressionUnreadable: () => suppressionStoreHealth().unreadable,
   isGloballySuppressed,
-  isOrderErased: (sale) => !!sale.orderRef && isOrderErased(sale.orderRef),
+  isOrderErased: (sale) => erased(sale.orderRef),
   allowReplacement,
+  hasOpenMove,
   recordResend,
+  markResendAccepted,
   start: (r) => startMove(r, liveMoveDeps),
   run: (id) => runMove(id, liveMoveDeps, REQUEST_WAIT_MS),
   now: () => Date.now(),

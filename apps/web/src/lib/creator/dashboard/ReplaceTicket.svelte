@@ -25,7 +25,7 @@
   let working = $state(false);
   let error = $state<string | null>(null);
   let outcome = $state<string | null>(null);
-  let emailFailed = $state(false);
+  let incomplete = $state(false);
 
   const mailable = $derived(MAILABLE_EMAIL_RE.test(to.trim()));
 
@@ -40,7 +40,7 @@
         error = r.error ?? "Couldn't replace these tickets.";
         return;
       }
-      emailFailed = r.data.notSent > 0;
+      incomplete = r.data.notSent > 0 || r.data.notStarted > 0;
       outcome = replaceOutcome(r.data);
       ondone?.();
     } catch (e) {
@@ -53,7 +53,7 @@
 
 <div class="replace">
   {#if outcome}
-    <p class={emailFailed ? "alert" : "ok"} role="status">{outcome}</p>
+    <p class={incomplete ? "alert" : "ok"} role="status">{outcome}</p>
     <button class="cancel-btn" onclick={onclose}>Close</button>
   {:else}
     <strong>Send new tickets to a different email</strong>

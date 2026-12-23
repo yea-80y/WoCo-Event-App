@@ -17,6 +17,7 @@ import type { Delivery } from "./engine.js";
 import type { TicketMove } from "./store.js";
 
 export interface DeliverDeps {
+  isOrderErased(m: TicketMove): boolean;
   /** The order key this organiser's sales seal to now; null when there is none on record. */
   orderKeyRef(eventId: string): Promise<string | null>;
   holdMovedTicket(input: { sessionId: string; eventId: string; seriesId: string; orderKeyRef: string; ticket: { edition: number; qrContent: string } }): Promise<boolean>;
@@ -57,7 +58,8 @@ export const RETRY_EMAIL_MS = 15 * 60_000;
 const failedAt = new Map<string, number>();
 
 export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Delivery> {
-  if (m.erased) return true;
+  // The record too, not only the row: a restored backup can hold a row from before the erasure.
+  if (m.erased || deps.isOrderErased(m)) return true;
   if (!m.to || !m.qr) throw new Error("this move has nobody to send its ticket to");
   if (deps.now() - (failedAt.get(m.id) ?? -Infinity) < RETRY_EMAIL_MS) return false;
   const { email, buyerName } = m.to;
