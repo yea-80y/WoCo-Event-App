@@ -1,0 +1,173 @@
+/**
+ * Tickets put up for resale.
+ *
+ *   .data/resale-listings/{id}.json - one file per listing, fsynced.
+ *
+ * A listing is an offer, not a hold: the seller keeps a working ticket until a buyer has
+ * paid and the ticket has moved. It names the ticket's address at the time, so one whose
+ * code has since changed can never sell under an old listing.
+ *
+ * MUST SURVIVE RESTARTS: losing one takes a ticket off sale without its seller knowing. A
+ * file that will not parse is never overwritten; no ticket can be listed until it is
+ * restored (it could be that ticket's), and `/api/health` `resaleListings` alarms.
+ */
+
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeJsonAtomic } from "../marketing/persist.js";
+
+const DIR = join(process.cwd(), ".data", "resale-listings");
+const TAG = "resale-listings";
+const FILE_RE = /^[0-9a-f-]{36}\.json$/;
+
+/** Who put it up: the account the ticket is saved to, or the payer through the purchase inbox. */
+export type ListedBy = { kind: "account"; account: string } | { kind: "payer" };
+
+export interface ResaleListing {
+  v: 1;
+  id: string;
+  eventId: string;
+  seriesId: string;
+  slot: number;
+  /** The ticket's address when it was listed (lowercase). */
+  owner: string;
+  /** The sale it belongs to: the payment that is refunded. */
+  sessionId: string;
+  /** What that sale paid for this ticket, without its booking fee: what the seller gets back. */
+  unitPriceMinor: number;
+  currency: string;
+  by: ListedBy;
+  state: "open" | "closed";
+  /** `WITHDRAWN`, or the refusal code that ended it (eligible.ts). */
+  closedFor?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const rows = new Map<string, ResaleListing>();
+const unreadable = new Set<string>();
+let dirUnreadable = false;
+let loaded = false;
+
+const sameTicket = (l: Pick<ResaleListing, "eventId" | "seriesId" | "slot">, eventId: string, seriesId: string, slot: number) =>
+  l.eventId === eventId && l.seriesId === seriesId && l.slot === slot;
+
+function isListing(x: unknown, id: string): x is ResaleListing {
+  const l = x as Partial<ResaleListing> | null;
+  return (
+    !!l && l.v === 1 && l.id === id && typeof l.eventId === "string" && typeof l.seriesId === "string" &&
+    Number.isSafeInteger(l.slot) && typeof l.owner === "string" && typeof l.sessionId === "string" &&
+    Number.isSafeInteger(l.unitPriceMinor) && typeof l.currency === "string" && typeof l.createdAt === "string" &&
+    (l.by?.kind === "payer" || (l.by?.kind === "account" && typeof l.by.account === "string")) &&
+    (l.state === "open" || l.state === "closed")
+  );
+}
+
+function ensureLoaded(): void {
+  if (loaded) return;
+  loaded = true;
+  if (!existsSync(DIR)) return;
+  let names: string[];
+  try {
+    names = readdirSync(DIR).filter((n) => FILE_RE.test(n));
+  } catch (err) {
+    dirUnreadable = true;
+    console.error(`[resale-listings] ${DIR} cannot be listed - nothing can be put up for resale until it is restored:`, err);
+    return;
+  }
+  for (const name of names) {
+    const id = name.slice(0, -5);
+    try {
+      const l = JSON.parse(readFileSync(join(DIR, name), "utf-8")) as unknown;
+      if (!isListing(l, id)) throw new Error("unrecognised shape");
+      rows.set(id, l);
+    } catch (err) {
+      unreadable.add(id);
+      console.error(`[resale-listings] ${name} is unreadable and left untouched:`, err);
+    }
+  }
+}
+
+const save = (l: ResaleListing): boolean => writeJsonAtomic(join(DIR, `${l.id}.json`), l, TAG);
+
+/** False while a listing on disk cannot be read: it could be about any ticket. */
+export function listingsReadable(): boolean {
+  ensureLoaded();
+  return !dirUnreadable && unreadable.size === 0;
+}
+
+export type NewListing = Pick<ResaleListing, "eventId" | "seriesId" | "slot" | "owner" | "sessionId" | "unitPriceMinor" | "currency" | "by">;
+
+/** Put a ticket up. The one already open for it is returned instead of a second. Null when it could not be recorded. */
+export function openListing(input: NewListing, now = Date.now()): ResaleListing | null {
+  if (!listingsReadable()) return null;
+  const already = listingFor(input.eventId, input.seriesId, input.slot);
+  if (already) return already;
+  const at = new Date(now).toISOString();
+  const l: ResaleListing = {
+    v: 1,
+    id: randomUUID(),
+    eventId: input.eventId,
+    seriesId: input.seriesId,
+    slot: input.slot,
+    owner: input.owner.toLowerCase(),
+    sessionId: input.sessionId,
+    unitPriceMinor: input.unitPriceMinor,
+    currency: input.currency,
+    by: input.by.kind === "account" ? { kind: "account", account: input.by.account.toLowerCase() } : { kind: "payer" },
+    state: "open",
+    createdAt: at,
+    updatedAt: at,
+  };
+  if (!save(l)) return null;
+  rows.set(l.id, l);
+  return { ...l };
+}
+
+/** Take a listing down. False when that did not reach disk: it is then still open. */
+export function closeListing(id: string, closedFor: string, now = Date.now()): boolean {
+  ensureLoaded();
+  const l = rows.get(id);
+  if (!l) return false;
+  if (l.state === "closed") return true;
+  const next: ResaleListing = { ...l, state: "closed", closedFor, updatedAt: new Date(now).toISOString() };
+  if (!save(next)) return false;
+  rows.set(id, next);
+  return true;
+}
+
+export function getListing(id: string): ResaleListing | null {
+  ensureLoaded();
+  const l = rows.get(id);
+  return l ? { ...l } : null;
+}
+
+/** This ticket's open listing. */
+export function listingFor(eventId: string, seriesId: string, slot: number): ResaleListing | null {
+  ensureLoaded();
+  for (const l of rows.values()) if (l.state === "open" && sameTicket(l, eventId, seriesId, slot)) return { ...l };
+  return null;
+}
+
+/** Every open listing, oldest first: the order they sell in. */
+export function openListings(): ResaleListing[] {
+  ensureLoaded();
+  return [...rows.values()]
+    .filter((l) => l.state === "open")
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .map((l) => ({ ...l }));
+}
+
+export function resaleListingsHealth() {
+  const open = openListings().length;
+  return { ok: listingsReadable(), open, unreadable: unreadable.size, dirUnreadable };
+}
+
+/** Tests only: forget memory, as a restart would. */
+export function __restartForTests(): void {
+  rows.clear();
+  unreadable.clear();
+  dirUnreadable = false;
+  loaded = false;
+}

@@ -121,6 +121,11 @@ export const FEATURES = {
   // AND, in lockstep, the relay's acceptance of credit and lap-diary writes and the
   // public credit counts, so an old client cannot keep writing to the rail.
   coasterCreditsAllowed: false,
+  // Ticket resale: a holder puts a ticket up, the next buyer pays the organiser as for any
+  // ticket, and the seller's original card payment is refunded. OFF until all of it has
+  // shipped: matching and refunds, the organiser's switch, the screens, the terms, and a
+  // scanner that knows a ticket can move. Gates the whole /api/resale router.
+  resaleAllowed: false,
 } as const;
 
 /**

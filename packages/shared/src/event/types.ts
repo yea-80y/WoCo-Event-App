@@ -381,7 +381,15 @@ export interface EventFeed {
    * overlays onto every feed it returns.
    */
   cancelledAt?: string;
+  /**
+   * The organiser lets ticket holders resell. Absent = no resale. `hoursBefore` = how long
+   * before the start it closes, at least 1 (RESALE_MIN_HOURS_BEFORE).
+   */
+  resale?: { hoursBefore: number };
 }
+
+/** Resale never stays open later than this before an event starts: the door's list must be final. */
+export const RESALE_MIN_HOURS_BEFORE = 1;
 
 /** Ticket series summary (stored within event feed) */
 export interface SeriesSummary {

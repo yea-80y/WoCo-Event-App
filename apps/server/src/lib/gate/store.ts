@@ -86,6 +86,12 @@ export function isTicketConsumed(eventId: string, seriesId: string, edition: num
   return byTicket!.has(ticketKey(eventId, seriesId, edition));
 }
 
+/** The account this ticket is saved to, if any. */
+export function bindingOf(eventId: string, seriesId: string, edition: number): GateBinding | undefined {
+  load();
+  return byTicket!.get(ticketKey(eventId, seriesId, edition));
+}
+
 export function getBindingsForParent(parentAddress: string): GateBinding[] {
   load();
   return byParent!.get(parentAddress.toLowerCase()) ?? [];
