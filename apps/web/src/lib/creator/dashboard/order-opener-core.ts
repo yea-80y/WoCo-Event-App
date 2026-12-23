@@ -61,6 +61,7 @@ export async function openContact(
   seriesId: string,
   contact: OrderContact,
 ): Promise<unknown> {
+  if (!contact.box) return null;
   try {
     return await deps.open(keys, contact.box, deps.contactContext(eventId, seriesId, contact.root));
   } catch {

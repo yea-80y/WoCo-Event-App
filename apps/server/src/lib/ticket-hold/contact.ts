@@ -30,8 +30,8 @@ export interface ContactDeps {
   fetchOrderKey(ref: string): Promise<Uint8Array>;
   setSaleContact(sessionId: string, contact: NonNullable<TicketSale["contact"]>): boolean;
   setPaymentContact(sale: TicketSale, email: string): Promise<void>;
-  /** False once the order is erased, or when that cannot be read: nothing new is sealed for it. */
-  maySeal(sale: TicketSale): boolean;
+  /** False once the order is erased, or when that cannot be read: no new copy of the address is made anywhere. */
+  mayKeep(sale: TicketSale): boolean;
   now(): number;
 }
 
@@ -53,7 +53,8 @@ export async function correctContact(sessionId: string, email: string, deps: Con
   let onPayment = had?.onPayment === true;
   const at = had?.at ?? new Date(deps.now()).toISOString();
   if (!had && !deps.setSaleContact(sessionId, { toHash, at })) console.error(`[ticket-hold] ${sessionId}: the corrected address could not be recorded`);
-  if (!box && deps.maySeal(sale)) try {
+  if (!deps.mayKeep(sale)) return;
+  if (!box) try {
     const root = sale.orderRef?.toLowerCase().replace(/^0x/, "");
     const ref = await deps.orderKeyRef(sale.eventId);
     if (!root || !ref) throw new Error("no order or no order key to seal to");
@@ -84,9 +85,9 @@ export interface RepairDeps extends ContactDeps {
 
 /** Make the copies that are missing, where the address is still to be had. */
 export async function repairContacts(deps: RepairDeps): Promise<void> {
-  for (const { sessionId, contact } of deps.correctedSales()) {
-    const sale = deps.getSale(sessionId);
-    if (!sale || !contact || (contact.onPayment && (contact.box || !deps.maySeal(sale)))) continue;
+  for (const sale of deps.correctedSales()) {
+    const { sessionId, contact } = sale;
+    if (!contact || (contact.onPayment && contact.box) || !deps.mayKeep(sale)) continue;
     const release = deps.hold(sessionId);
     if (!release) continue;
     try {
@@ -100,12 +101,16 @@ export async function repairContacts(deps: RepairDeps): Promise<void> {
   }
 }
 
-/** A copy this old and still not on the payment: its buyer hears nothing until somebody puts it there. */
+/** A copy missing this long: its buyer hears nothing (payment), or its organiser cannot see the address (seal). */
 export const CONTACT_ALARM_MS = 30 * 60_000;
 
-export function contactsHealth(corrected: TicketSale[], now = Date.now()): { ok: boolean; notOnPayment: number } {
-  const missing = corrected.filter((s) => s.contact && !s.contact.onPayment);
-  return { ok: !missing.some((s) => now - Date.parse(s.contact!.at) >= CONTACT_ALARM_MS), notOnPayment: missing.length };
+export function contactsHealth(corrected: TicketSale[], mayKeep: ContactDeps["mayKeep"], now = Date.now()): { ok: boolean; notOnPayment: number; notSealed: number } {
+  const missing = corrected.filter((s) => s.contact && !(s.contact.onPayment && s.contact.box) && mayKeep(s));
+  return {
+    ok: !missing.some((s) => now - Date.parse(s.contact!.at) >= CONTACT_ALARM_MS),
+    notOnPayment: missing.filter((s) => !s.contact!.onPayment).length,
+    notSealed: missing.filter((s) => !s.contact!.box).length,
+  };
 }
 
 /** The buyer's address was corrected and the new one cannot be had now. Not "no address": it may be back later. */

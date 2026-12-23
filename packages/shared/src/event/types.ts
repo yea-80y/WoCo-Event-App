@@ -714,7 +714,8 @@ export interface OrderEntry {
 export interface OrderContact {
   /** The order's root (64 hex, no 0x). */
   root: string;
-  box: SealedBoxV2;
+  /** Absent: corrected, and not sealed for the organiser yet. The typed address is wrong all the same. */
+  box?: SealedBoxV2;
 }
 
 /** The on-chain registration one series sells on: the browser reads its slots itself (#965). */

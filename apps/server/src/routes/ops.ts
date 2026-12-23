@@ -437,8 +437,8 @@ ops.post("/ticket-sales/:sessionId/acknowledge-partial-refund", async (c) => {
 
 /**
  * POST /api/ops/buyer-contact - body `{ sessionId, email }`.
- * `/api/health` `buyerContacts` is red: an address the organiser corrected never reached the
- * Stripe payment. Give it back (the organiser has it): only the very one recorded is taken.
+ * `/api/health` `buyerContacts` is red: an address the organiser corrected is missing from the
+ * Stripe payment or was never sealed for them. Give it back (the organiser has it): only the very one recorded is taken.
  */
 ops.post("/buyer-contact", async (c) => {
   const body = (await c.req.json().catch(() => null)) as { sessionId?: unknown; email?: unknown } | null;
@@ -446,8 +446,9 @@ ops.post("/buyer-contact", async (c) => {
   const out = await restoreBuyerContact(body.sessionId, body.email.trim());
   if (out === "restored") return c.json({ ok: true });
   if (out === "not-that-address") return c.json({ ok: false, error: "That is not the address recorded for this order" }, 409);
+  if (out === "erased") return c.json({ ok: false, error: "This order was erased, or that can't be read right now" }, 409);
   if (out === "busy") return c.json({ ok: false, error: "This order is being resent or replaced - retry in a minute" }, 409);
-  return c.json({ ok: false, error: "Stripe did not take it - see the logs" }, 502);
+  return c.json({ ok: false, error: "A copy could not be made - see the logs" }, 502);
 });
 
 /**

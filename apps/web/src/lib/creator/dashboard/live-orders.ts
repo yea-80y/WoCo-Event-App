@@ -43,7 +43,7 @@ export function orderSlotKey(order: { seriesId: string; edition: number }): stri
 function boxId(order: OrderEntry): string | null {
   const box = order.encryptedOrder as { enc?: unknown } | undefined;
   if (!box || typeof box.enc !== "string") return null;
-  return order.contact ? `${box.enc}|${order.contact.box.enc}` : box.enc;
+  return order.contact ? `${box.enc}|${order.contact.box?.enc ?? ""}` : box.enc;
 }
 
 /**

@@ -21,7 +21,7 @@ const deps: ContactDeps = {
   },
   fetchOrderKey: holdKey,
   setSaleContact,
-  maySeal: (sale) => ledgerReadable() && !(sale.orderRef && isOrderErased(sale.orderRef)),
+  mayKeep: (sale) => ledgerReadable() && !(sale.orderRef && isOrderErased(sale.orderRef)),
   // Metadata merges: the payment's other keys stay as they are. Retried by the SDK under one
   // idempotency key: nobody holds this address once the request that brought it is over.
   setPaymentContact: async (sale, email) => {
@@ -64,20 +64,23 @@ export async function repairBuyerContacts(): Promise<void> {
 }
 
 /** An operator gives back a corrected address nothing here holds any more. Only the very one recorded is taken. */
-export async function restoreBuyerContact(sessionId: string, email: string): Promise<"restored" | "not-that-address" | "busy" | "failed"> {
-  const contact = getSale(sessionId)?.contact;
+export async function restoreBuyerContact(sessionId: string, email: string): Promise<"restored" | "not-that-address" | "erased" | "busy" | "failed"> {
+  const sale = getSale(sessionId);
+  const contact = sale?.contact;
   if (!contact || contact.toHash !== hashEmail(email)) return "not-that-address";
+  if (!deps.mayKeep(sale)) return "erased";
   const release = hold(sessionId);
   if (!release) return "busy";
   try {
     await correctContact(sessionId, email, deps);
-    return getSale(sessionId)?.contact?.onPayment ? "restored" : "failed";
+    const now = getSale(sessionId)?.contact;
+    return now?.onPayment && now.box ? "restored" : "failed";
   } finally {
     release();
   }
 }
 
-export const buyerContactsHealth = () => contactsHealth(correctedSales());
+export const buyerContactsHealth = () => contactsHealth(correctedSales(), deps.mayKeep);
 
 export function buyerEmailNow(sessionId: string, account: string): Promise<string | null> {
   return currentBuyerEmail(sessionId, account, {

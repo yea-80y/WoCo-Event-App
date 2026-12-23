@@ -461,7 +461,7 @@ export function dropSaleContactBox(sessionId: string): void {
   throw new Error("the corrected address could not be removed from disk");
 }
 
-/** Slots whose buyer's address was corrected, sealed to the organiser. Contract required, as for `voidedSlots`. */
+/** Slots whose buyer's address was corrected, sealed to the organiser (no box: not yet, or erased). Contract required, as for `voidedSlots`. */
 export function slotContacts(onChainEventId: string, contract: string): Map<number, OrderContact> {
   ensureLoaded();
   const id = onChainEventId.toLowerCase();
@@ -469,8 +469,8 @@ export function slotContacts(onChainEventId: string, contract: string): Map<numb
   const out = new Map<number, OrderContact>();
   for (const sale of Object.values(store)) {
     const root = sale.orderRef?.toLowerCase().replace(/^0x/, "");
-    if (!sale.contact?.box || !root || sale.onChainEventId !== id || sale.contract !== key) continue;
-    for (const slot of liveSlots(sale)) out.set(slot, { root, box: sale.contact.box });
+    if (!sale.contact || !root || sale.onChainEventId !== id || sale.contract !== key) continue;
+    for (const slot of liveSlots(sale)) out.set(slot, { root, ...(sale.contact.box ? { box: sale.contact.box } : {}) });
   }
   return out;
 }

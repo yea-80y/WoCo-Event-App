@@ -42,7 +42,7 @@ function deps(over: Partial<Deps> = {}) {
   const stripe: string[][] = [];
   const d: Deps = {
     getSale: sales.getSale, setSaleContact: sales.setSaleContact, hashEmail, orderKeyRef: async () => "ref", fetchOrderKey: async () => organiser.publicKey,
-    setPaymentContact: async (s, e) => void stripe.push([s.paymentIntentId, s.connectedAccountId, e]), maySeal: () => true, now: () => 0, ...over,
+    setPaymentContact: async (s, e) => void stripe.push([s.paymentIntentId, s.connectedAccountId, e]), mayKeep: () => true, now: () => 0, ...over,
   };
   return { d, stripe };
 }
@@ -81,6 +81,7 @@ test("one copy failing never costs the other, and nothing said names the address
   });
   assert.equal(noSeal.stripe.length, 1);
   assert.equal(sales.getSale(a)!.contact!.box, undefined);
+  assert.deepEqual(sales.slotContacts(eventOf(a), KEY).get(0), { root: ROOT }, "the organiser is told the typed one is wrong");
   assert.ok(sales.getSale(b)!.contact!.box);
   assert.doesNotMatch(said, /example\.com/);
   await correctContact(a, "right@example.com", deps().d);
@@ -120,7 +121,7 @@ test("erased with the order: the sealed address goes from disk, and refund news 
   assert.ok(sales.getSale(id)!.contact!.box, "a removal that did not reach disk is tried again");
   sales.dropSaleContactBox(id);
   assert.equal(onDisk().includes(enc), false);
-  assert.equal(sales.slotContacts(eventOf(id), KEY).size, 0);
+  assert.equal(sales.slotContacts(eventOf(id), KEY).get(0)!.box, undefined);
   assert.equal(await currentBuyerEmail(id, "acct_1", { getSale: sales.getSale, hashEmail, paymentContact: async () => "right@example.com", checkoutEmail: async () => "typed@example.com" }), "right@example.com");
 });
 
@@ -155,8 +156,8 @@ test("a copy that failed is made again, from the address its failed email keeps 
     await correctContact(a, "right@example.com", deps({ setPaymentContact: async () => { throw new Error("x"); } }).d);
     await correctContact(b, "other@example.com", deps({ orderKeyRef: async () => null }).d);
   });
-  const health = (now: number) => contactsHealth(sales.correctedSales().filter((s) => mine.has(s.sessionId)), now);
-  assert.deepEqual(health(CONTACT_ALARM_MS - 1), { ok: true, notOnPayment: 1 });
+  const health = (now: number) => contactsHealth(sales.correctedSales().filter((s) => mine.has(s.sessionId)), () => true, now);
+  assert.deepEqual(health(CONTACT_ALARM_MS - 1), { ok: true, notOnPayment: 1, notSealed: 1 });
 
   const wrong = repair({ knownAddress: () => "someone@else.example", paymentContact: async () => "someone@else.example" });
   await repairContacts(wrong.r);
@@ -164,7 +165,7 @@ test("a copy that failed is made again, from the address its failed email keeps 
   assert.equal(wrong.stripe.length, 0);
   assert.equal(sales.getSale(a)!.contact!.onPayment, undefined);
   await quiet(() => repairContacts(repair({ now: () => 9e9, knownAddress: (h) => (h === hashEmail("right@example.com") ? "right@example.com" : null), setPaymentContact: async () => { throw new Error("x"); } }).r));
-  assert.deepEqual(health(CONTACT_ALARM_MS), { ok: false, notOnPayment: 1 }, "counted from the correction, not the last try");
+  assert.deepEqual(health(CONTACT_ALARM_MS), { ok: false, notOnPayment: 1, notSealed: 1 }, "counted from the correction, not the last try");
 
   let held = 0;
   const good = repair({ knownAddress: (h) => (h === hashEmail("right@example.com") ? "right@example.com" : null), paymentContact: async () => "other@example.com", hold: () => { held++; return () => void held--; } });
@@ -172,12 +173,15 @@ test("a copy that failed is made again, from the address its failed email keeps 
   assert.deepEqual(good.stripe.map((x) => x[2]), ["right@example.com"]);
   assert.ok(sales.getSale(b)!.contact!.box);
   assert.equal(held, 0);
-  assert.deepEqual(health(9e12), { ok: true, notOnPayment: 0 });
+  assert.deepEqual(health(9e12), { ok: true, notOnPayment: 0, notSealed: 0 });
 });
 
-test("nothing new is sealed for an erased order, and its missing seal is not a repair", async () => {
+test("no copy is made anywhere of an erased order's address, and it does not alarm for ever", async () => {
   const id = sale();
-  await correctContact(id, "right@example.com", deps({ maySeal: () => false }).d);
-  assert.deepEqual([sales.getSale(id)!.contact!.box, sales.getSale(id)!.contact!.onPayment], [undefined, true]);
-  await repairContacts({ ...deps({ maySeal: () => false }).d, correctedSales: () => [sales.getSale(id)!], knownAddress: () => assert.fail("asked"), paymentContact: async () => null, hold: () => assert.fail("held") });
+  const gone = deps({ mayKeep: () => false });
+  await correctContact(id, "right@example.com", gone.d);
+  assert.equal(gone.stripe.length, 0);
+  assert.deepEqual(Object.keys(sales.getSale(id)!.contact!).sort(), ["at", "toHash"]);
+  await repairContacts({ ...gone.d, correctedSales: () => [sales.getSale(id)!], knownAddress: () => assert.fail("asked"), paymentContact: async () => null, hold: () => assert.fail("held") });
+  assert.deepEqual(contactsHealth([sales.getSale(id)!], () => false, 9e12), { ok: true, notOnPayment: 0, notSealed: 0 });
 });

@@ -399,8 +399,9 @@ function healthReport() {
     // Tickets being given a new code (lib/ticket-move). Alarms: one still open after ten
     // minutes (somebody is waiting for a ticket), or a row present but unreadable.
     ticketMoves: ticketMovesHealth(),
-    // Buyers' addresses the organiser corrected (lib/ticket-hold/contact.ts). Alarm: one still not
-    // on its Stripe payment after half an hour - that buyer hears nothing from us.
+    // Buyers' addresses the organiser corrected (lib/ticket-hold/contact.ts). Alarm: half an
+    // hour on, one still not on its Stripe payment (that buyer hears nothing from us) or not sealed
+    // for the organiser (they see no address).
     buyerContacts: buyerContactsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time

@@ -4,8 +4,8 @@
  * attendees, the door list - uses the address the buyer really has.
  */
 
-/** Shown and exported in place of a corrected address this device cannot open. */
-export const ADDRESS_UNREADABLE = "Corrected address - can't be opened on this device";
+/** Shown and exported in place of a corrected address that is not here: not opened by this device, or not sealed yet. */
+export const ADDRESS_UNREADABLE = "Corrected address - can't be shown right now";
 
 /**
  * `opened` with its `claimerEmail` corrected. When `contact` did not open, no address at all:
