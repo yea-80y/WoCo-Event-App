@@ -99,13 +99,15 @@ test("one copy failing never costs the other, and nothing said names the address
 
 test("WoCo writes to the corrected address only while it is the one recorded", async () => {
   const id = sale();
-  const reads = (inStripe: string | null): Reads => ({ getSale: sales.getSale, hashEmail, paymentContact: async () => inStripe, checkoutEmail: async () => "typed@example.com" });
+  const reads = (inStripe: string | null): Reads => ({ getSale: sales.getSale, hashEmail, paymentContact: async () => inStripe, checkoutEmail: async () => "typed@example.com", isErased: () => false });
   assert.equal(await currentBuyerEmail(id, "acct_1", { ...reads("x"), paymentContact: async () => assert.fail("nothing was corrected: not asked") }), "typed@example.com");
   await correctContact(id, "right@example.com", deps().d);
   assert.equal(await currentBuyerEmail(id, "acct_1", reads("right@example.com")), "right@example.com");
   await assert.rejects(currentBuyerEmail(id, "acct_1", reads("someone@else.example")), CorrectedAddressMissing, "edited in Stripe: neither theirs nor the wrong one");
   await assert.rejects(currentBuyerEmail(id, "acct_1", reads(null)), CorrectedAddressMissing);
   assert.equal(await currentBuyerEmail("cs_unknown", "acct_1", reads(null)), "typed@example.com");
+  assert.equal(await currentBuyerEmail(id, "acct_1", { ...reads(null), checkoutEmail: async () => "right@example.com" }), "right@example.com", "resent to the address they paid with");
+  assert.equal(await currentBuyerEmail(id, "acct_1", { ...reads(null), isErased: () => true }), null, "erased: it is never coming back");
   await assert.rejects(currentBuyerEmail(id, "acct_1", { ...reads(null), paymentContact: async () => { throw new Error("stripe down"); } }), /stripe down/);
 });
 
@@ -122,7 +124,7 @@ test("erased with the order: the sealed address goes from disk, and refund news 
   sales.dropSaleContactBox(id);
   assert.equal(onDisk().includes(enc), false);
   assert.equal(sales.slotContacts(eventOf(id), KEY).get(0)!.box, undefined);
-  assert.equal(await currentBuyerEmail(id, "acct_1", { getSale: sales.getSale, hashEmail, paymentContact: async () => "right@example.com", checkoutEmail: async () => "typed@example.com" }), "right@example.com");
+  assert.equal(await currentBuyerEmail(id, "acct_1", { getSale: sales.getSale, hashEmail, paymentContact: async () => "right@example.com", checkoutEmail: async () => "typed@example.com", isErased: () => false }), "right@example.com");
 });
 
 test("a ticket sold on is not shown with the first buyer's address", async () => {
@@ -166,6 +168,11 @@ test("a copy that failed is made again, from the address its failed email keeps 
   assert.equal(sales.getSale(a)!.contact!.onPayment, undefined);
   await quiet(() => repairContacts(repair({ now: () => 9e9, knownAddress: (h) => (h === hashEmail("right@example.com") ? "right@example.com" : null), setPaymentContact: async () => { throw new Error("x"); } }).r));
   assert.deepEqual(health(CONTACT_ALARM_MS), { ok: false, notOnPayment: 1, notSealed: 1 }, "counted from the correction, not the last try");
+
+  const lost = sale();
+  await quiet(() => correctContact(lost, "right@example.com", deps({ setPaymentContact: async () => { throw new Error("the answer was lost"); } }).d));
+  await repairContacts(repair({ correctedSales: () => [sales.getSale(lost)!], paymentContact: async () => "right@example.com" }).r);
+  assert.equal(sales.getSale(lost)!.contact!.onPayment, true, "Stripe had taken it");
 
   let held = 0;
   const good = repair({ knownAddress: (h) => (h === hashEmail("right@example.com") ? "right@example.com" : null), paymentContact: async () => "other@example.com", hold: () => { held++; return () => void held--; } });

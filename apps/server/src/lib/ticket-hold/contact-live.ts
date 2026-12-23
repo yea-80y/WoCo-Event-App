@@ -1,6 +1,7 @@
 /** Production wiring for corrected buyer addresses, apart from `contact.ts` so its tests import no env or network. */
 
 import { isOrderErased, ledgerReadable } from "../attendee-batch/ledger.js";
+import { erasureStarted } from "../attendee-batch/order-gateway.js";
 import { failuresForHash } from "../email/failure-ledger.js";
 import { hashEmail } from "../event/claim-service.js";
 import { eventKeys } from "../keyring/event-keys.js";
@@ -21,7 +22,8 @@ const deps: ContactDeps = {
   },
   fetchOrderKey: holdKey,
   setSaleContact,
-  mayKeep: (sale) => ledgerReadable() && !(sale.orderRef && isOrderErased(sale.orderRef)),
+  // Begun is enough: an erasure that stopped half way is finished later, over this.
+  mayKeep: (sale) => ledgerReadable() && !(sale.orderRef && erasureStarted(sale.orderRef)),
   // Metadata merges: the payment's other keys stay as they are. Retried by the SDK under one
   // idempotency key: nobody holds this address once the request that brought it is over.
   setPaymentContact: async (sale, email) => {
@@ -87,6 +89,7 @@ export function buyerEmailNow(sessionId: string, account: string): Promise<strin
     getSale,
     hashEmail,
     paymentContact,
+    isErased: (sale) => ledgerReadable() && !!sale.orderRef && isOrderErased(sale.orderRef),
     // Never `metadata.claimerEmail`: that is the unverified body value, and #749 removes it.
     checkoutEmail: async (id, acct) => {
       const session = await getStripe().checkout.sessions.retrieve(id, {}, { stripeAccount: acct });

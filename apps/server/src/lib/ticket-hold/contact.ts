@@ -91,7 +91,7 @@ export async function repairContacts(deps: RepairDeps): Promise<void> {
     const release = deps.hold(sessionId);
     if (!release) continue;
     try {
-      const email = deps.knownAddress(contact.toHash) ?? (contact.onPayment ? await deps.paymentContact(sale) : null);
+      const email = deps.knownAddress(contact.toHash) ?? (await deps.paymentContact(sale)); // written, perhaps, with the answer lost
       if (email && deps.hashEmail(email) === contact.toHash) await correctContact(sessionId, email, deps);
     } catch (err) {
       console.error(`[ticket-hold] ${sessionId}: the corrected address could not be repaired:`, errorClass(err));
@@ -128,11 +128,13 @@ export interface BuyerEmailReads {
   paymentContact(sale: TicketSale): Promise<string | null>;
   /** The address the buyer paid with. */
   checkoutEmail(sessionId: string, account: string): Promise<string | null>;
+  /** Known to be erased: no copy will ever be made again. */
+  isErased(sale: TicketSale): boolean;
 }
 
 /**
  * Where to write to this sale's buyer now, read from Stripe each time. Null = the sale has no
- * address. Throws on transport, and `CorrectedAddressMissing`: callers try again later, and
+ * address, or was erased before its corrected one was kept. Throws on transport, and `CorrectedAddressMissing`: callers try again later, and
  * never write to the typed address instead.
  */
 export async function currentBuyerEmail(sessionId: string, account: string, reads: BuyerEmailReads): Promise<string | null> {
@@ -140,6 +142,10 @@ export async function currentBuyerEmail(sessionId: string, account: string, read
   if (sale?.contact) {
     const corrected = await reads.paymentContact(sale);
     if (corrected && reads.hashEmail(corrected) === sale.contact.toHash) return corrected;
+    // Resent to the address they paid with: that copy is the same address.
+    const typed = await reads.checkoutEmail(sessionId, account);
+    if (typed && reads.hashEmail(typed) === sale.contact.toHash) return typed;
+    if (reads.isErased(sale)) return null;
     throw new CorrectedAddressMissing();
   }
   return reads.checkoutEmail(sessionId, account);
