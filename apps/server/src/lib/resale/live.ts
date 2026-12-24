@@ -12,6 +12,7 @@ import { chainEventEndMsAt } from "../event/end-date-guard.js";
 import { registrationContractFor } from "../event/onchain-registry.js";
 import { getSettledEvent } from "../event/service.js";
 import { bindingOf, bindingsReadable } from "../gate/store.js";
+import { holdsOnReturns } from "../event/reservation-store.js";
 import { errorClass } from "../http/error-class.js";
 import { isGloballySuppressed } from "../marketing/suppression-store.js";
 import { allowedAppUrls } from "../site/deploy-config.js";
@@ -24,7 +25,8 @@ import { closeStaleListings, type ListDeps } from "./list.js";
 import { cardTag } from "./card-limit.js";
 import { dropCardTags, fateOfListing, soldForCard } from "./resales.js";
 import { trimToStock } from "./trim.js";
-import { closeListing, getListing, listingFor, listingsReadable, liveListings, newestListing, openListing, openListings, pruneListings } from "./store.js";
+import { closeListing, getListing, listingFor, listingsReadable, liveListings, newestListing, openListing, openListings, pruneListings, setWinding } from "./store.js";
+import { settleWinding } from "./winding.js";
 
 export const liveListDeps: ListDeps = {
   // An unreadable attendee ledger would call an erased order live.
@@ -66,6 +68,9 @@ export const liveListDeps: ListDeps = {
     if (done && l) void trimToStock(l.eventId, l.seriesId);
     return done;
   },
+  setWinding,
+  settleWinding,
+  holdsOnReturns,
   fateOfListing,
   sellerCard: async (sale) => {
     const pi = await getStripe().paymentIntents.retrieve(sale.paymentIntentId, { expand: ["latest_charge"] }, { stripeAccount: sale.connectedAccountId });

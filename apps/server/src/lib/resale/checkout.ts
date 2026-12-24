@@ -9,8 +9,8 @@
  */
 
 import type { EventContractTarget } from "../chain/event-contract.js";
-import type { Refusal, Resellable } from "./eligible.js";
-import type { Wanted } from "./fits.js";
+import { isOver, type Refusal, type Resellable } from "./eligible.js";
+import { forNewBuyers, type Wanted } from "./fits.js";
 import type { ResaleListing } from "./store.js";
 
 /** Bad listings looked past before giving up on finding more. */
@@ -23,7 +23,7 @@ export const CHECK_MS = 2_000;
 export interface CheckoutDeps {
   /** Null = the records cannot be read. */
   returnsFor(w: Wanted): ResaleListing[] | null;
-  sellable(l: ResaleListing): Promise<Resellable | Refusal>;
+  sellable(l: ResaleListing, held: boolean): Promise<Resellable | Refusal>;
   slotOwner(c: EventContractTarget, onChainEventId: string, slot: number): Promise<string>;
   /** Off sale for this reason, unless an order took it meanwhile. */
   takeDown(l: ResaleListing, code: string): void;
@@ -32,13 +32,15 @@ export interface CheckoutDeps {
 
 export interface CheckoutAsk {
   /** Null = resale does not apply to this ticket type now. */
-  wanted: Wanted | null;
+  wanted: (Wanted & { newBuyers: boolean }) | null;
   quantity: number;
   /** Unsold on chain. Null = could not be read. */
   unsold: number | null;
   /** Seats held by others who came first. */
   heldBefore: number;
   hasHold: boolean;
+  /** The buyer's hold is fresh enough for one more payment page: it may count on tickets no new buyer can (winding.ts). */
+  holdInTime: boolean;
   /** The buyer's hold counted returns when it was given. */
   holdCountedReturns: boolean;
 }
@@ -51,7 +53,8 @@ export type CheckoutPlan =
    * `short`: the organiser's own unsold tickets do not cover the order, so the session must not outlive the reason for it.
    */
   | { kind: "checked"; resale: boolean; short: boolean }
-  | { kind: "sold-out" }
+  /** `over`: one is left, but resale of it has ended and this buyer's hold is too old to begin another page. */
+  | { kind: "sold-out"; over?: true }
   /** It needs a ticket somebody put up, and only a hold keeps two buyers from paying for the same one. */
   | { kind: "needs-hold" }
   /** Some could not be checked: nothing says they are gone. */
@@ -61,7 +64,8 @@ type Found = "good" | "no" | "unread";
 
 export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<CheckoutPlan> {
   const read = a.wanted ? deps.returnsFor(a.wanted) : [];
-  const listed = read ?? [];
+  const all = read ?? [], held = a.hasHold && a.holdInTime;
+  const listed = held || !a.wanted ? all : forNewBuyers(a.wanted, all);
   if (listed.length === 0 && !a.holdCountedReturns) return { kind: "ordinary" };
 
   // Those who came first may need listed tickets too: enough for them and for this order.
@@ -71,13 +75,13 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   let over = false;
   const look = async (l: ResaleListing, i: number): Promise<void> => {
     const [t, owner] = await Promise.all([
-      deps.sellable(l).catch(() => null),
+      deps.sellable(l, held).catch(() => null),
       deps.slotOwner(a.wanted!.contract, a.wanted!.onChainEventId, l.slot).catch(() => null),
     ]);
     if (over) return;
     if (t && !t.ok && t.status !== 503) {
       found[i] = "no";
-      deps.takeDown(l, t.code);
+      if (!isOver(t.code)) deps.takeDown(l, t.code);
     } else if (t?.ok && t.endKnown && owner !== null) {
       const same = owner.toLowerCase() === l.owner.toLowerCase();
       found[i] = same ? "good" : "no";
@@ -97,7 +101,10 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   // Unreadable supply stops no sale, as without resale: the mint is the last word.
   if (a.unsold === null) return { kind: "checked", resale: good > 0, short: true };
   const own = a.unsold - a.heldBefore;
-  if (own + good < a.quantity) return { kind: read === null || found.includes("unread") || listed.length > looked.length ? "unknown" : "sold-out" };
+  if (own + good < a.quantity) {
+    if (read === null || found.includes("unread") || listed.length > looked.length) return { kind: "unknown" };
+    return a.hasHold && own + all.length >= a.quantity && all.length > listed.length ? { kind: "sold-out", over: true } : { kind: "sold-out" };
+  }
   if (own < a.quantity && !a.hasHold) return { kind: "needs-hold" };
   return { kind: "checked", resale: good > 0, short: own < a.quantity };
 }

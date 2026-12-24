@@ -52,6 +52,7 @@ import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { CHECKOUT_EXPIRES_MIN_S, CHECKOUT_EXPIRES_SKEW_S } from "./checkout-expiry.js";
 import { RESERVATION_MAX_QTY } from "@woco/shared/event/reservation";
 import { isTicketSeat, type TicketSeat } from "@woco/shared/seating/ticket-seat";
 
@@ -557,6 +558,22 @@ export function heldFor(eventId: string, seriesId: string): number {
     }
   }
   return total;
+}
+
+/** The longest a hold and one payment page begun while it was fresh can last. */
+export const HELD_ORDER_MS = RESERVATION_TTL_MS + (CHECKOUT_EXPIRES_MIN_S + CHECKOUT_EXPIRES_SKEW_S) * 1000 + SEATED_HOLD_GRACE_MS;
+
+/** Live holds that counted tickets put up for resale: the seats they still need, and when the last can have ended (epoch ms). */
+export function holdsOnReturns(eventId: string, seriesId: string): { seats: number; until: number } {
+  ensureLoaded();
+  const now = Date.now();
+  let seats = 0, until = now;
+  for (const r of reservations.values()) {
+    if (!r.returns || r.eventId !== eventId || r.seriesId !== seriesId || !isActive(r, now) || seatsOf(r) === 0) continue;
+    seats += seatsOf(r);
+    until = Math.max(until, expiryMs(r), Date.parse(r.createdAt) + HELD_ORDER_MS);
+  }
+  return { seats, until };
 }
 
 /** Whether this hold still keeps its tickets. */

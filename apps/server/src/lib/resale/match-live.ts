@@ -3,6 +3,7 @@
 import { FEATURES } from "@woco/shared";
 import { contractKey } from "../chain/event-contract.js";
 import { cancellationGate } from "../event/cancellations.js";
+import { getReservation, holdsOnReturns, isHeld } from "../event/reservation-store.js";
 import { errorClass } from "../http/error-class.js";
 import { takingSales } from "../stripe/in-flight.js";
 import { getSale, isSaleOnDisk, recordSaleSlots } from "../stripe/ticket-sales.js";
@@ -26,7 +27,8 @@ export const liveMatchDeps: MatchDeps = {
   dropResale,
   resalesOfBuyer,
   settleListings: () => void settleListings(),
-  sellable: (l) => sellable(liveListDeps, l),
+  promisedToOthers: (o) => (o.holdId && isHeld(o.holdId) && getReservation(o.holdId)?.returns ? 0 : holdsOnReturns(o.eventId, o.seriesId).seats),
+  sellable: (l, held) => sellable(liveListDeps, l, held),
   // No slots yet: only which order, on which onchain event. On disk, or a restart would forget whose the ticket is.
   recordOrderRef: (o, orderRef) => recordSaleSlots(o.sessionId, o.onChainEventId, contractKey(o.contract), [], orderRef) && isSaleOnDisk(o.sessionId),
   startMove: (r) => startMove(r, liveMoveDeps),

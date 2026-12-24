@@ -1,0 +1,429 @@
+/**
+ * A ticket held in time is the buyer's to finish buying (lib/resale/winding.ts), whatever happens to resale meanwhile:
+ * through the real hold and checkout routes, the real selling rules and the real claim of a paid order. Stood in for: the
+ * chain (a local node), Stripe, and the ticket's move, which here always starts.
+ */
+
+import test, { after, beforeEach, mock } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { Interface } from "ethers";
+import type { Bee } from "@ethersphere/bee-js";
+import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
+
+const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
+const EVENTS = Array.from({ length: 40 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
+const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
+const body: ManifestV2Body = {
+  format: "woco.manifest.v2", totalSupply: 1, issuer, encoding: "cbor-v1", treeScheme: "oz-simple-v1",
+  metadataRoot: buildEditionTree([{ format: "woco.edition.v1", seriesId: SERIES, edition: 1, metadata: { name: "GA" }, issuer }]).root,
+};
+const DIGEST = bytesToHex0x(manifestV2Digest(body));
+const BLOB = new TextEncoder().encode(JSON.stringify({ signedManifest: signManifestV2(body, ISSUER_KEY) }));
+
+const dir = mkdtempSync(join(tmpdir(), "woco-resale-winding-"));
+mkdirSync(join(dir, ".data"));
+writeFileSync(join(dir, ".data", "onchain-events.json"), JSON.stringify(Object.fromEntries(EVENTS.map((e) => [
+  `${e}|${SERIES}`, { onChainEventId: onChainIdOf(e), chainId: CHAIN, contract: LEDGER2, version: "ledger2" },
+]))));
+process.chdir(dir);
+process.env.WOCO_EVENT_CHAIN_ID = String(CHAIN);
+process.env.BEE_URL = "http://127.0.0.1:1";
+process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
+process.env.PAYMENT_QUOTE_SECRET ??= "5".repeat(64);
+process.env.FEED_PRIVATE_KEY ??= "11".repeat(32);
+process.env.CHECKIN_PASS_SECRET ??= "test-door-pass-secret";
+process.env.STRIPE_SECRET_KEY = "sk_test_not_a_real_key";
+
+const abi = new Interface([
+  "function getEvent(bytes32) view returns (uint64, uint64, address, bytes32)",
+  "function getEventStatus(bytes32) view returns (uint64, bool)",
+  "function getSlotData(bytes32, uint256) view returns (address, address, bytes32)",
+]);
+const ZERO = "0x" + "00".repeat(32);
+const chain = { sold: 50n, owners: new Map<number, string>(), ownersDown: false, asked: 0, onOwner: null as null | (() => void), onEvent: null as null | (() => void) };
+function call(data: string): string | null {
+  const f = abi.getFunction(data.slice(0, 10));
+  if (f?.name === "getEvent") chain.onEvent?.();
+  if (f?.name === "getEvent") return abi.encodeFunctionResult(f, [50n, chain.sold, "0x" + "aa".repeat(20), DIGEST]);
+  if (f?.name === "getEventStatus") return abi.encodeFunctionResult(f, [4_070_995_200n, false]);
+  if (f?.name === "getSlotData" && !chain.ownersDown) {
+    chain.asked++;
+    chain.onOwner?.();
+    const owner = chain.owners.get(Number(abi.decodeFunctionData(f, data)[1]));
+    if (owner) return abi.encodeFunctionResult(f, [owner, owner, ZERO]);
+  }
+  return null;
+}
+const rpc = createServer((req, res) => {
+  let raw = "";
+  req.on("data", (d) => (raw += d));
+  req.on("end", () => {
+    const one = (m: { id: number; method: string; params: Array<{ data: string }> }) => {
+      const result = m.method === "eth_chainId" ? "0xa4b1" : m.method === "eth_blockNumber" ? "0x64" : m.method === "eth_call" ? call(m.params[0]!.data) : null;
+      return result ? { jsonrpc: "2.0", id: m.id, result } : { jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "not here" } };
+    };
+    const q = JSON.parse(raw);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(Array.isArray(q) ? q.map(one) : one(q)));
+  });
+});
+await new Promise<void>((r) => rpc.listen(0, "127.0.0.1", r));
+process.env[`RPC_URL_${CHAIN}`] = `http://127.0.0.1:${(rpc.address() as AddressInfo).port}`;
+after(() => { rpc.closeAllConnections(); rpc.close(); });
+
+const { FEATURES } = await import("@woco/shared");
+const { __setBeeForTests } = await import("../src/config/swarm.js");
+const { stripeRoutes } = await import("../src/routes/stripe.js");
+const { reservations } = await import("../src/routes/reservations.js");
+const { getStripe } = await import("../src/lib/stripe/client.js");
+const record = await import("../src/lib/event/feed-signer-record.js");
+const service = await import("../src/lib/event/service.js");
+const supply = await import("../src/lib/chain/sale-supply.js");
+const accounts = await import("../src/lib/stripe/accounts.js");
+const sales = await import("../src/lib/stripe/ticket-sales.js");
+const listings = await import("../src/lib/resale/store.js");
+const { consume, getReservation, holdFilled, holdsOnReturns, isHeld } = await import("../src/lib/event/reservation-store.js");
+const resales = await import("../src/lib/resale/resales.js");
+const L = await import("../src/lib/resale/list.js");
+const M = await import("../src/lib/resale/match.js");
+const { liveMatchDeps } = await import("../src/lib/resale/match-live.js");
+const { liveListDeps } = await import("../src/lib/resale/live.js");
+const { noRings } = await import("./helpers/key-ring.js");
+const { confirmedNotices } = await import("./helpers/notice.js");
+const { readyAttendeeStore } = await import("./helpers/attendee-store.js");
+
+__setBeeForTests({
+  downloadData: async () => ({ toUtf8: () => new TextDecoder().decode(BLOB), toUint8Array: () => BLOB }),
+  makeFeedReader: () => ({ async downloadPayload() { throw Object.assign(new Error("no feed here"), { status: 404 }); } }),
+} as unknown as Bee);
+globalThis.fetch = (async () => new Response(BLOB)) as unknown as typeof fetch;
+await readyAttendeeStore();
+const app = new Hono();
+app.route("/api/stripe", stripeRoutes);
+app.route("/api/events", reservations);
+
+type Sent = Record<string, any>;
+let sent: Sent[] = [];
+getStripe().checkout.sessions.create = (async (p: Sent) => {
+  sent.push(p);
+  whileStripeWorks?.();
+  return { id: `cs_new_${++made}`, url: "https://checkout.stripe.test/x", expires_at: p.expires_at };
+}) as never;
+let made = 0;
+let whileStripeWorks: null | (() => void) = null;
+/** Sessions closed at Stripe, and what Stripe says about one that can no longer be. */
+let shut: string[] = [];
+let paidAlready: string[] = [];
+getStripe().checkout.sessions.expire = (async (id: string) => {
+  if (paidAlready.includes(id) || shut.includes(id)) throw new Error("not open");
+  shut.push(id);
+}) as never;
+getStripe().checkout.sessions.retrieve = (async (id: string) => ({ status: paidAlready.includes(id) ? "complete" : "expired" })) as never;
+
+const CREATOR = ("0x" + "aa".repeat(20)) as `0x${string}`, KEY = "0a".repeat(32);
+accounts.setStripeAccount(CREATOR, "acct_1", true);
+let reread = () => {};
+const flag = (on: boolean) => ((FEATURES as Record<string, boolean>).resaleAllowed = on);
+
+beforeEach(() => {
+  flag(true);
+  noRings();
+  confirmedNotices();
+  supply.__resetSaleSupplyForTests();
+  Object.assign(chain, { sold: 50n, ownersDown: false, asked: 0, onOwner: null, onEvent: null });
+  sent = [];
+  shut = [];
+  paidAlready = [];
+  whileStripeWorks = null;
+});
+
+let ev = 0;
+function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unknown> = {}): string {
+  const eventId = EVENTS[ev++]!;
+  record.recordEventFeedSigner(eventId, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
+  prime(eventId, over, type);
+  return eventId;
+}
+function prime(eventId: string, over: Record<string, unknown>, type: Record<string, unknown>): void {
+  reread = () => prime(eventId, over, type);
+  service.primeEventCache(eventId, {
+    v: 1, eventId, title: "Gig", description: "", imageHash: "00".repeat(32), startDate: "2098-12-01T00:00:00.000Z", endDate: "2098-12-02T00:00:00.000Z",
+    location: "Pub", creatorAddress: CREATOR, createdAt: "2026-01-01T00:00:00.000Z", encryptionKeyRef: KEY, creatorFeedSigner: "0x" + "f0".repeat(20),
+    series: [{
+      seriesId: SERIES, name: "GA", description: "", totalSupply: 50, onChainEventId: onChainIdOf(eventId), swarmManifestRef: "02".repeat(32), manifestRef: DIGEST,
+      payment: { price: "10", currency: "GBP", stripeEnabled: true }, ...type,
+    }],
+    resale: { stopsMinutesAfterStart: -60 }, ...over,
+  } as unknown as EventFeed);
+}
+
+let k = 0;
+/** A ticket somebody bought at this event an hour ago, put up. */
+function up(eventId: string) {
+  const slot = k++, sessionId = `cs_${slot}`, owner = "0x" + (slot + 1).toString(16).padStart(40, "0");
+  sales.recordSaleStub({ sessionId, paymentIntentId: `pi_${slot}`, connectedAccountId: "acct_1", eventId, seriesId: SERIES, quantity: 1, amountTotal: 1100, unitPriceMinor: 1000, currency: "gbp" });
+  sales.recordSaleSlots(sessionId, onChainIdOf(eventId), `${CHAIN}:${LEDGER2}`, [slot], undefined, undefined, [owner]);
+  sales.getSale(sessionId)!.recordedAt = new Date(Date.now() - 3_600_000).toISOString();
+  chain.owners.set(slot, owner);
+  return listings.openListing({ eventId, seriesId: SERIES, slot, owner, sessionId, unitPriceMinor: 1000, currency: "gbp", by: { kind: "payer" } })!;
+}
+
+let ip = 0;
+async function post(path: string, body: unknown, browser?: string): Promise<{ status: number; json: Record<string, any> }> {
+  const n = ++ip;
+  const res = await app.request(path, {
+    method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `198.51.100.${n}`, "x-client-key": browser ?? `buyer-key-${n}` }, body: JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) as Record<string, any> };
+}
+const hold = async (eventId: string, quantity = 1, browser?: string, replaceReservationId?: string): Promise<string> => {
+  const r = await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity, ...(replaceReservationId ? { replaceReservationId } : {}) }, browser);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  return (r.json.data ?? r.json).reservationId as string;
+};
+const checkout = (eventId: string, reservationId?: string, quantity = 1) =>
+  post("/api/stripe/create-checkout", { eventId, seriesId: SERIES, claimerEmail: "buyer@example.com", quantity, ...(reservationId ? { reservationId } : {}) });
+const total = (p: Sent) => p.line_items.reduce((n: number, l: Sent) => n + l.price_data.unit_amount * l.quantity, 0);
+const _minutes = (p: Sent) => (p.expires_at - Date.now() / 1000) / 60;
+
+const last = () => `cs_new_${made}`;
+
+const MIN = 60_000, T0 = Date.now() + 60 * MIN;
+const at = (l: { eventId: string; slot: number }) => ({ eventId: l.eventId, seriesId: SERIES, edition: l.slot + 1 });
+const withdraw = async (l: ReturnType<typeof up>) => {
+  const { mintResaleToken } = await import("../src/lib/resale/token.js");
+  const r = await L.followLink(liveListDeps, mintResaleToken({ act: "withdraw", listingId: l.id }));
+  assert.ok(r.ok || ["BEING_BOUGHT", "SOLD"].includes(r.code), JSON.stringify(r));
+  return r.ok ? r.data.comesDownBy : r.code;
+};
+const sweep = () => L.closeStaleListings(liveListDeps);
+const state = (l: { id: string }) => { const x = listings.getListing(l.id)!; return x.state === "open" && x.winding ? "coming down" : x.state === "closed" ? x.closedFor : x.state; };
+const over = (eventId: string) => prime(eventId, { resale: undefined }, {});
+const refused = async (eventId: string) => (await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity: 1 })).status === 409;
+
+/** A session as Stripe has it: payable until its time, unless closed. */
+interface Page { id: string; eventId: string; holdId?: string; quantity: number; p: Sent; until: number }
+async function page(eventId: string, holdId?: string, quantity = 1): Promise<Page | null> {
+  const before = sent.length, r = await checkout(eventId, holdId, quantity);
+  if (r.status !== 200) return null;
+  assert.equal(sent.length, before + 1);
+  const p = sent.at(-1)!;
+  return { id: last(), eventId, holdId, quantity, p, until: p.expires_at ? p.expires_at * 1000 : Date.now() + 24 * 60 * MIN };
+}
+const payable = (g: Page) => !shut.includes(g.id) && !paidAlready.includes(g.id) && Date.now() < g.until;
+/** The paid order, as fulfilment does it: what listings cover, then the organiser's own, and the hold let go. Returns the tickets it is short of. */
+async function pay(g: Page): Promise<number> {
+  busy = 0;
+  paidAlready.push(g.id);
+  const m = g.p.metadata as Record<string, string>, amount = total(g.p);
+  sales.recordSaleStub({ sessionId: g.id, paymentIntentId: `pi_${g.id}`, connectedAccountId: "acct_1", eventId: g.eventId, seriesId: SERIES, quantity: g.quantity, amountTotal: amount, unitPriceMinor: 1000, currency: "gbp" });
+  const order = m.resale !== "1" ? null : M.claimForOrder({
+    sessionId: g.id, paymentIntentId: `pi_${g.id}`, account: "acct_1", eventId: g.eventId, seriesId: SERIES, onChainEventId: onChainIdOf(g.eventId),
+    contract: { version: "ledger2", address: LEDGER2, chainId: CHAIN }, quantity: g.quantity, amountTotal: amount, currency: "gbp", to: { email: "b@example.com" },
+    ...(m.reservationId ? { holdId: m.reservationId } : {}), ...(m.resaleBy ? { resaleBy: Date.parse(m.resaleBy) } : {}),
+  }, {
+    ...liveMatchDeps, isSaleOnDisk: () => true, recordOrderRef: () => true, runMove: () => {}, askAgainMs: 1, // The clock stands still here: a ticket never sold for "try again" ends by count, not by time.
+    takingSales: () => busy < 200,
+    sellable: async (l, held) => { const r = await liveMatchDeps.sellable(l, held); if (!r.ok) said.push(r.code); if (!r.ok && r.status === 503) busy++; return r; },
+    startMove: async (r) => {
+      assert.ok(Date.parse(r.notAfter!) > Date.now(), "its deadline is not already past");
+      moved.push(r.slot);
+      resales.moveMade(r.resaleId!, `move-${r.slot}`);
+      return { ok: true, move: { id: `move-${r.slot}` } as never };
+    },
+  }, (n) => m.reservationId && holdFilled(m.reservationId, n));
+  if (order) await order.take("ab".repeat(32));
+  let short = g.quantity - (order?.kept().length ?? 0);
+  if (m.returnsOnly !== "1") while (short > 0 && chain.sold < 50n) { chain.sold++; short--; }
+  supply.__resetSaleSupplyForTests();
+  if (m.reservationId) consume(m.reservationId);
+  return short;
+}
+let moved: number[] = [];
+/** What the selling rules refused, for a failure to be read. */
+let said: string[] = [], busy = 0;
+const clock = async (t: { after(f: () => void): void }, now = T0) => {
+  mock.timers.enable({ apis: ["Date"], now });
+  t.after(() => mock.timers.reset());
+  moved = [];
+};
+/** The feed read again, as it was last: a cached event is read again after ten minutes, and there is no Swarm here. */
+const pass = (min: number) => { mock.timers.tick(min * MIN); reread(); };
+
+test("the seller changes their mind while somebody is paying: that buyer gets it, and nobody new is given it", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+  const by = await withdraw(l);
+  assert.deepEqual([state(l), await refused(id), shut], ["coming down", true, []]);
+  assert.ok(Date.parse(by!) - Date.now() <= 47 * MIN && Date.parse(by!) > Date.now());
+  assert.deepEqual([await pay(g), moved], [0, [l.slot]]);
+});
+
+test("nobody is paying, or the organiser's own cover those who are: down there and then", async (t) => {
+  await clock(t);
+  const alone = liveEvent(), a = up(alone);
+  assert.deepEqual([await withdraw(a), state(a)], [undefined, "WITHDRAWN"]);
+  chain.sold = 40n;
+  const id = liveEvent(), l = up(id);
+  await hold(id);
+  assert.deepEqual([await withdraw(l), state(l)], [undefined, "WITHDRAWN"]);
+});
+
+test("two are up and one is held: the one taken down goes, and the other is the buyer's", async (t) => {
+  await clock(t);
+  const id = liveEvent(), a = up(id), b = up(id), g = (await page(id, await hold(id)))!;
+  assert.deepEqual([await withdraw(a), state(a), state(b)], [undefined, "WITHDRAWN", "open"]);
+  assert.deepEqual([await pay(g), moved], [0, [b.slot]]);
+});
+
+test("resale is switched off, with a hold and no page yet: they may still pay, and it comes down after them", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), held = await hold(id);
+  over(id);
+  assert.equal(await refused(id), true);
+  await sweep();
+  assert.equal(state(l), "open", "one read may be of an older event");
+  await sweep();
+  assert.equal(state(l), "coming down");
+  pass(9);
+  const g = (await page(id, held))!;
+  pass(31);
+  await sweep();
+  assert.deepEqual([payable(g), await pay(g), moved], [true, 0, [l.slot]]);
+});
+
+test("they never pay: it is down once their time is up", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id);
+  await page(id, await hold(id));
+  await withdraw(l);
+  pass(36);
+  await sweep();
+  assert.equal(state(l), "coming down");
+  pass(12);
+  await sweep();
+  assert.equal(state(l), "WITHDRAWN");
+});
+
+test("held a minute before resale stops, paid 40 minutes after: theirs; a second page then is refused with nothing charged", async (t) => {
+  await clock(t);
+  const id = liveEvent({ startDate: new Date(T0 + 61 * MIN).toISOString() }), l = up(id), held = await hold(id);
+  pass(9);
+  const g = (await page(id, held))!;
+  assert.equal(await refused(id), true, "stopped for everybody else");
+  pass(3);
+  const again = await checkout(id, held);
+  assert.deepEqual([again.status, /haven't been charged/.test(again.json.error), sent.length], [409, true, 1]);
+  pass(28);
+  assert.deepEqual([payable(g), await pay(g), moved], [true, 0, [l.slot]]);
+});
+
+test("the seller puts it back up while it is coming down: on sale to everybody again", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id);
+  await hold(id);
+  await withdraw(l);
+  const r = await L.followLink({ ...liveListDeps, sellerCard: async () => "card" }, (await import("../src/lib/resale/token.js")).mintResaleToken({
+    act: "list", eventId: id, seriesId: SERIES, slot: l.slot, owner: l.owner, inbox: "", exp: Date.now() + 15 * MIN }));
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(state(l), "open");
+});
+
+test("paid long after its hold ran out: not the ticket somebody else is paying for", async (t) => {
+  await clock(t);
+  chain.sold = 49n;
+  const id = liveEvent(), l = up(id), late = (await page(id, await hold(id)))!;
+  assert.equal(late.p.expires_at, undefined, "covered by the organiser's own: an ordinary page");
+  pass(11);
+  chain.sold = 50n;
+  supply.__resetSaleSupplyForTests();
+  const g = (await page(id, await hold(id)))!;
+  assert.equal(await pay(late), 1, "refunded, as any order that late is with none left");
+  assert.deepEqual([await pay(g), moved], [0, [l.slot]]);
+});
+
+test("the seller got in, or their payment was sent back: no hold keeps that one", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), held = await hold(id);
+  await withdraw(l);
+  sales.getSale(l.sessionId)!.partialRefund = { at: new Date().toISOString() } as never;
+  assert.deepEqual([(await checkout(id, held)).status, state(l)], [409, "PART_REFUNDED"]);
+});
+
+test("any order of events: a page begun in time, and paid while Stripe lets it be, never ends in a refund", async (t) => {
+  await clock(t);
+  const seeds = Number(process.env.WINDING_SEEDS ?? 60), first = Number(process.env.WINDING_FIRST ?? 1);
+  record.recordEventFeedSigner(EVENTS[39]!, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
+  let paid = 0, wound = 0, refusals = 0, late = 0;
+  const codes: Record<string, number> = {};
+  for (let seed = first; seed < first + seeds; seed++) {
+    let x = seed * 2654435761 >>> 0;
+    const rnd = (n: number) => ((x = Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9 >>> 0) >>> 4) % n;
+    mock.timers.setTime(T0 + (seed - first) * 120 * MIN);
+    chain.sold = BigInt(48 + rnd(3));
+    supply.__resetSaleSupplyForTests();
+    sent = []; shut = []; paidAlready = []; moved = []; said = [];
+    const id = EVENTS[39]!;
+    // One event for all: its records start clean each time.
+    for (const l of listings.liveListings()) if (l.eventId === id) listings.closeListing(l.id, "TEST");
+    const ups = Array.from({ length: 1 + rnd(3) }, () => up(id));
+    const stops = 20 + rnd(60);
+    let isOver = false;
+    const startDate = new Date(Date.now() + (stops + 60) * MIN).toISOString();
+    const setting = (on: boolean) => prime(id, on ? { startDate } : { resale: undefined }, {});
+    setting(true);
+    const stopAt = Date.now() + stops * MIN, trail: string[] = [], holds: Array<{ id: string; q: number }> = [], pages: Page[] = [], asked = new Map<string, number>();
+    for (let step = 0; step < 26; step++) {
+      const what = rnd(9), say = (s: string) => trail.push(`${Math.round((Date.now() - stopAt) / MIN)}:${s}`);
+      const shutNow = isOver || Date.now() >= stopAt;
+      if (what <= 1) {
+        const q = 1 + rnd(2), r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: q });
+        say(`hold ${q} ${r.status}`);
+        if (r.status === 200) {
+          holds.push({ id: (r.json.data ?? r.json).reservationId, q });
+          if (shutNow) assert.ok(holds.reduce((n, h) => n + (isHeld(h.id) ? h.q : 0), 0) <= 50 - Number(chain.sold) + ups.filter((l) => ["open", "coming down"].includes(state(l)!)).length, `seed ${seed}: ${trail}`);
+        }
+      } else if (what <= 3 && holds.length) {
+        const h = holds[rnd(holds.length)]!;
+        if (!isHeld(h.id)) continue;
+        const g = await page(id, h.id, h.q);
+        say(`page ${h.q} ${g ? g.id : "refused"}`);
+        if (g) pages.push(g); else refusals++;
+      } else if (what === 4 && pages.length) {
+        const g = pages[rnd(pages.length)]!;
+        if (!payable(g)) continue;
+        const live = (!!g.holdId && isHeld(g.holdId)) || Date.now() < Date.parse(g.p.metadata.resaleBy ?? ""), short = await pay(g);
+        say(`pay ${g.id} short ${short}`);
+        if (live) { assert.equal(short, 0, `seed ${seed}: a buyer who held it in time is refunded (${said}): ${trail.join(" | ")}`); paid++; } else if (short) late++;
+        for (const c of said.splice(0)) codes[c] = (codes[c] ?? 0) + 1;
+      } else if (what === 5) {
+        const l = ups[rnd(ups.length)]!;
+        if (state(l) !== "open") continue;
+        await withdraw(l);
+        say(`withdraw ${l.slot} ${state(l)}`);
+        if (state(l) === "coming down") { wound++; asked.set(l.id, Date.now()); }
+      } else if (what === 6 && !isOver && rnd(3) === 0) {
+        isOver = true;
+        setting(false);
+        say("off");
+      } else if (what === 7) {
+        await sweep();
+      } else pass(1 + rnd(12));
+    }
+    pass(48);
+    await sweep();
+    await sweep();
+    for (const l of ups) assert.ok(!asked.has(l.id) || !["open", "coming down"].includes(state(l)!), `seed ${seed}: still up: ${trail.join(" | ")}`);
+    assert.equal(new Set(moved).size, moved.length, `seed ${seed}: one ticket sold twice`);
+    assert.equal(holdsOnReturns(id, SERIES).seats, 0, `seed ${seed}`);
+  }
+  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, codes }));
+  assert.ok(seeds < 60 || (paid > 15 && wound > 5 && refusals > 3), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+});

@@ -159,6 +159,7 @@ function world(o: Opts = {}) {
       if (v !== "ok" && v !== "no-end") return { ok: false, status: 409, code: v, error: "" };
       return { ok: true, closesAtMs: clock + 3_600_000, endKnown: v === "ok" } as never;
     },
+    promisedToOthers: () => 0,
     recordOrderRef: (x, ref) => sales.recordSaleSlots(x.sessionId, x.onChainEventId, KEY, [], ref) && sales.isSaleOnDisk(x.sessionId),
     startMove: (r) => startMove(r, moveDeps), runMove: () => void w.queued++, takingSales: () => dead || !w.stopping, now: () => (dead && !done ? 0 : Date.now()), patienceMs: 60, askAgainMs: 3, ...o.over,
   };
@@ -331,12 +332,12 @@ test("the account goes with a resold ticket, and the one minted in another's pla
 });
 
 test("a listing that may not sell is closed for the reason, and the next one is taken", async () => {
-  const w = world({ quantity: 1, up: 3, check: async (i) => (i === 0 ? "CHECKED_IN" : i === 1 ? "RESALE_CLOSED" : "ok") });
+  const w = world({ quantity: 1, up: 3, check: async (i) => (i === 0 ? "CHECKED_IN" : i === 1 ? "PRICE_CHANGED" : "ok") });
   const out = await w.run();
   assert.equal(out.resold, 1);
   await w.finish();
   w.check("third time lucky");
-  assert.deepEqual(w.sellers.map((s) => listings.getListing(s.listing)!.closedFor), ["CHECKED_IN", "RESALE_CLOSED", "SOLD"]);
+  assert.deepEqual(w.sellers.map((s) => listings.getListing(s.listing)!.closedFor), ["CHECKED_IN", "PRICE_CHANGED", "SOLD"]);
 });
 
 test("a ticket that cannot be checked is asked about again, and in the end minted; its listing stays up", async () => {
@@ -672,7 +673,7 @@ test("the buyer's hold stops counting a ticket the moment a seller's takes its p
   assert.deepEqual(seen, [1, 2, "trim", 1], "at once, not when the slow one is settled too");
 });
 
-test("a move's deadline is when the last purchase can end, and one asked for after it takes the listing off sale", async () => {
+test("a move's deadline is when the last purchase can end, and one asked for after it leaves the listing alone", async () => {
   const asked: MoveRequest[] = [];
   const closesAtMs = Date.now() - 49 * 60_000;
   const w = world({ quantity: 1, up: 1, over: {
@@ -681,6 +682,5 @@ test("a move's deadline is when the last purchase can end, and one asked for aft
   } });
   await w.run();
   assert.deepEqual(asked.map((r) => r.notAfter), [new Date(closesAtMs + 50 * 60_000).toISOString()]);
-  assert.equal(listings.openListings().filter((l) => l.eventId === w.eventId).length, 0);
-  assert.equal(listings.newestListing(w.eventId, "s", asked[0]!.slot)!.closedFor, "RESALE_CLOSED");
+  assert.equal(listings.openListings().filter((l) => l.eventId === w.eventId).length, 1, "left for those who held one in time");
 });

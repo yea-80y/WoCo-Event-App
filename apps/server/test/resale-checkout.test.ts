@@ -5,7 +5,7 @@ import { planCheckout, type CheckoutAsk, type CheckoutDeps } from "../src/lib/re
 import type { Wanted } from "../src/lib/resale/fits.js";
 import type { ResaleListing } from "../src/lib/resale/store.js";
 
-const wanted = { eventId: "e", seriesId: "s", onChainEventId: "0x1", contract: { chainId: 1, address: "0x2", version: "ledger2" }, account: "acct_1", unitPriceMinor: 1000, currency: "gbp" } as Wanted;
+const wanted = { eventId: "e", seriesId: "s", onChainEventId: "0x1", contract: { chainId: 1, address: "0x2", version: "ledger2" }, account: "acct_1", unitPriceMinor: 1000, currency: "gbp", newBuyers: true } as Wanted & { newBuyers: boolean };
 const listing = (slot: number) => ({ id: `l${slot}`, slot, owner: `0xA${slot}`, createdAt: slot === 9 ? new Date().toISOString() : "2026-01-01T00:00:00Z" }) as unknown as ResaleListing;
 type Sort = "good" | "refused" | "busy" | "end-unknown" | "moved" | "owner-unread" | "throws" | "hangs";
 
@@ -32,7 +32,7 @@ function world(sorts: Sort[]) {
   };
   return { deps, down, looked: () => looked };
 }
-const ask = (over: Partial<CheckoutAsk> = {}): CheckoutAsk => ({ wanted, quantity: 1, unsold: 0, heldBefore: 0, hasHold: true, holdCountedReturns: true, ...over });
+const ask = (over: Partial<CheckoutAsk> = {}): CheckoutAsk => ({ wanted, quantity: 1, unsold: 0, heldBefore: 0, hasHold: true, holdInTime: true, holdCountedReturns: true, ...over });
 const plan = (a: Partial<CheckoutAsk>, sorts: Sort[]) => planCheckout(ask(a), world(sorts).deps);
 
 test("nothing listed and the hold counted none: the checkout there always was, whatever the stock", async () => {

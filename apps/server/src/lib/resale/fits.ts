@@ -24,3 +24,6 @@ export function fits(l: ResaleListing, w: Wanted, theirs: TicketSale | undefined
     !!theirs && theirs.onChainEventId === w.onChainEventId.toLowerCase() && theirs.contract === contractKey(w.contract) && theirs.connectedAccountId === w.account
   );
 }
+
+/** Those a buyer who holds nothing yet may count on. */
+export const forNewBuyers = (w: { newBuyers: boolean }, listed: ResaleListing[]): ResaleListing[] => (w.newBuyers ? listed.filter((l) => !l.winding) : []);

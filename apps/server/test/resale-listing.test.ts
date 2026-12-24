@@ -85,7 +85,7 @@ function world() {
     linkFor: (t) => { w.links.push(t); return `https://app/#/resale/${t}`; },
     listingsReadable: store.listingsReadable, listingFor: store.listingFor, getListing: store.getListing,
     openListings: store.openListings, newestListing: store.newestListing, pruneListings: store.pruneListings, openListing: store.openListing, closeListing: store.closeListing,
-    sellerCard: async () => { w.cardReads++; if (w.cardDown) throw new Error("stripe"); w.whileCard?.(); return w.card; }, liveListings: store.liveListings, soldForCard: rows.soldForCard, dropCardTags: rows.dropCardTags,
+    setWinding: store.setWinding, settleWinding: async () => {}, holdsOnReturns: () => ({ seats: 0, until: 0 }), sellerCard: async () => { w.cardReads++; if (w.cardDown) throw new Error("stripe"); w.whileCard?.(); return w.card; }, liveListings: store.liveListings, soldForCard: rows.soldForCard, dropCardTags: rows.dropCardTags,
   };
   return { w, deps };
 }
@@ -147,9 +147,9 @@ test("a ticket saved to an account is that account's to sell, never the payer's"
   assert.equal(open(), null);
   assert.ok((await L.listFromAccount(deps, ALICE.toUpperCase().replace("0X", "0x"), at)).ok);
   assert.deepEqual(open()!.by, { kind: "account", account: ALICE });
-  assert.equal(code(L.withdrawFromAccount(deps, BOB, at)), "NOT_YOURS");
+  assert.equal(code(await L.withdrawFromAccount(deps, BOB, at)), "NOT_YOURS");
   assert.ok(open());
-  assert.ok(L.withdrawFromAccount(deps, ALICE, at).ok);
+  assert.ok((await L.withdrawFromAccount(deps, ALICE, at)).ok);
   assert.equal(open(), null);
   w.account = undefined;
   assert.equal(code(await L.listFromAccount(deps, ALICE, at)), "NOT_YOURS", "saved to nobody");
@@ -270,12 +270,12 @@ test("an order has the ticket, and the listing does not say so yet: it is neithe
   const id = open()!.id;
   for (const [fate, answer] of [[{ kind: "buying", buyer: "cs_b" }, "BEING_BOUGHT"], [{ kind: "gone", why: "SOLD" }, "SOLD"], [null, "UNREADABLE"]] as const) {
     const d = { ...deps, fateOfListing: () => fate };
-    assert.equal(code(L.withdrawFromAccount(d, ALICE, at)), answer);
+    assert.equal(code(await L.withdrawFromAccount(d, ALICE, at)), answer);
     assert.equal(code(await L.listFromAccount(d, ALICE, at)), answer);
     assert.equal(await L.closeStaleListings({ ...d, checkedIn: () => new Set([SLOT + 1]) }), 0);
     assert.equal(store.getListing(id)!.state, "open");
   }
-  assert.equal(L.withdrawFromAccount(deps, ALICE, at).ok, true);
+  assert.equal((await L.withdrawFromAccount(deps, ALICE, at)).ok, true);
 });
 
 test("a ticket for sale comes with its closing time, and whether the onchain end was read", async () => {
@@ -370,7 +370,7 @@ test("a stranger learns nothing; whoever holds the code learns nothing of the pa
   assert.equal(code(await L.listFromAccount(deps, BOB, AT)), "NOT_YOURS");
   assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "CHECKED_IN");
   assert.equal(code(await L.listFromAccount({ ...deps, salesReadable: () => false }, BOB, AT)), "UNREADABLE");
-  assert.equal(code(L.withdrawFromAccount({ ...deps, salesReadable: () => false }, ALICE, AT)), "UNREADABLE");
+  assert.equal(code(await L.withdrawFromAccount({ ...deps, salesReadable: () => false }, ALICE, AT)), "UNREADABLE");
   for (const change of [(x: typeof w) => { x.sale.dispute = { state: "open" }; }, (x: typeof w) => { x.sale.partialRefund = { amount: 1 }; }]) {
     const o = world();
     change(o.w);
@@ -418,7 +418,7 @@ test("a ticket being bought: not taken down, not listed again, not swept, and re
   store.__restartForTests();
   assert.ok(store.listingsReadable());
   assert.deepEqual(store.openListings(), [], "never matched twice");
-  assert.equal(code(L.withdrawFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
+  assert.equal(code(await L.withdrawFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
   assert.equal(code(await L.followLink(deps, T.mintResaleToken({ act: "withdraw", listingId: l.id }))), "BEING_BOUGHT");
   assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
   assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]) }), 0);
@@ -445,9 +445,9 @@ test("with a listing file unreadable, a ticket is never said to be down when it 
   const { w, deps } = world();
   w.account = ALICE;
   const blind = { ...deps, listingsReadable: () => false };
-  assert.equal(code(L.withdrawFromAccount(blind, ALICE, AT)), "UNREADABLE");
+  assert.equal(code(await L.withdrawFromAccount(blind, ALICE, AT)), "UNREADABLE");
   assert.equal(code(await L.followLink(blind, T.mintResaleToken({ act: "withdraw", listingId: "gone" }))), "UNREADABLE");
-  assert.ok(L.withdrawFromAccount(deps, ALICE, AT).ok);
+  assert.ok((await L.withdrawFromAccount(deps, ALICE, AT)).ok);
 });
 
 test("the sweep reads each event once, ends listings nobody can check for ever, and forgets old closed ones", async () => {
