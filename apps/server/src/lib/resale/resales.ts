@@ -23,6 +23,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
 import { moveOfResale } from "../ticket-move/store.js";
+import { CARD_WINDOW_MS } from "./card-limit.js";
 import type { ResaleRefund } from "./refund-mark.js";
 
 const DIR = join(process.cwd(), ".data", "resales");
@@ -52,6 +53,8 @@ export interface Resale {
   refundMinor: number;
   /** The buyer's share of their order for this ticket, booking fee included: what they get back if it never reaches them. */
   unwindMinor: number;
+  /** The listing's tag of the seller's card, while this sale counts against it (card-limit.ts). */
+  sellerCard?: string;
   /** The seller's refund waits for this. Always the claim's own time today: a holding period would set it later. */
   refundNotBefore: string;
   state: ResaleState;
@@ -207,8 +210,42 @@ export function resalesOfBuyer(sessionId: string): Resale[] {
 
 export type NewResale = Pick<
   Resale,
-  "listingId" | "eventId" | "seriesId" | "slot" | "seller" | "buyer" | "currency" | "refundMinor" | "unwindMinor"
+  "listingId" | "eventId" | "seriesId" | "slot" | "seller" | "buyer" | "currency" | "refundMinor" | "unwindMinor" | "sellerCard"
 >;
+
+/** The seller has been, or may yet be, paid for this one. */
+const sellersMoney = (r: Resale): boolean => r.state !== "dropped" && r.state !== "buyer-owed" && r.state !== "unwound" && r.owes !== "buyer";
+const ENDED = new Set<ResaleState>(["paid", "unwound", "dropped"]);
+
+/** Tickets of this card that sold inside the window, or are being bought. Null while a row cannot be read. */
+export function soldForCard(tag: string, now = Date.now()): Resale[] | null {
+  if (!resalesReadable()) return null;
+  return [...rows.values()].filter((r) => r.sellerCard === tag && sellersMoney(r) && (!ENDED.has(r.state) || now - Date.parse(r.stateAt) < CARD_WINDOW_MS)).map((r) => ({ ...r }));
+}
+
+/** Take the card's tag off every row it no longer counts on. One whose refund can still come back keeps it until then. */
+export function dropCardTags(now = Date.now()): number {
+  if (!resalesReadable()) return 0;
+  let n = 0;
+  for (const r of [...rows.values()]) {
+    const over = ENDED.has(r.state) || (r.state === "manual" && !!r.resolved);
+    if (!r.sellerCard || !over || (sellersMoney(r) && now - Date.parse(r.stateAt) < CARD_WINDOW_MS)) continue;
+    const { sellerCard: _done, ...next } = r;
+    if (!save(next)) continue;
+    rows.set(r.id, next);
+    n++;
+  }
+  return n;
+}
+
+/** Nobody has this listing's ticket or is being given it. False when the rows cannot be read. */
+export function isClaimable(listingId: string, at: { eventId: string; seriesId: string; slot: number }): boolean {
+  if (fateOfListing(listingId)?.kind !== "free") return false;
+  for (const r of rows.values()) {
+    if ((r.state === "claimed" || r.state === "moving") && r.eventId === at.eventId && r.seriesId === at.seriesId && r.slot === at.slot) return false;
+  }
+  return true;
+}
 
 /**
  * Give a listed ticket to a paid order. Synchronous and on disk before it returns, so it can
@@ -223,10 +260,7 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
   if (input.seller.sessionId === input.buyer.sessionId) return null;
   // The seller is paid from what the buyer paid in: another account never had it.
   if (input.seller.account !== input.buyer.account) return null;
-  if (fateOfListing(input.listingId)?.kind !== "free") return null;
-  for (const r of rows.values()) {
-    if ((r.state === "claimed" || r.state === "moving") && r.eventId === input.eventId && r.seriesId === input.seriesId && r.slot === input.slot) return null;
-  }
+  if (!isClaimable(input.listingId, input)) return null;
   const at = new Date(now).toISOString();
   const r: Resale = {
     v: 1,
@@ -240,6 +274,7 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
     currency: input.currency.toLowerCase(),
     refundMinor,
     unwindMinor,
+    ...(input.sellerCard ? { sellerCard: input.sellerCard } : {}),
     refundNotBefore: at,
     state: "claimed",
     attempts: 0,

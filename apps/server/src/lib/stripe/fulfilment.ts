@@ -291,7 +291,11 @@ export interface FulfilmentDeps {
    * Tickets put up for resale that this order takes, or null for none. Called before the
    * first await, so they are on record before Stripe has its answer.
    */
-  claimResales?(order: PaidOrder): OrderResales | null;
+  claimResales?(order: PaidOrder, filled: (tickets: number) => void): OrderResales | null;
+  /** This many of the hold's tickets are a seller's: they are out of the stock already, so the hold must not count them too. */
+  holdFilled?(reservationId: string, tickets: number): void;
+  /** This order took tickets: close the payment page of anyone they no longer stretch to. Not waited for; never throws. */
+  trimToStock?(eventId: string, seriesId: string): void;
 
   /** Art. 7(1) consent capture — must not throw; fenced anyway. */
   captureCheckoutConsent(input: CaptureConsentInput): void;
@@ -604,12 +608,20 @@ export async function fulfilPaidSession(
           currency: session.currency,
           to: { email: claimerEmail, ...(buyerName ? { buyerName } : {}) },
           ...(accountClaim ? { buyerAccount: accountClaim.parentAddress } : {}),
-        });
+        }, (tickets) => metaReservationId && deps.holdFilled?.(metaReservationId, tickets));
       }
     } catch (err) {
       console.error(`[fulfilment] ${session.id}: resale lookup threw - minting the whole order:`, err);
     }
   }
+  const trimPages = (): void => {
+    try {
+      deps.trimToStock?.(eventId, seriesId);
+    } catch (err) {
+      console.error(`[fulfilment] ${session.id}: open pages not trimmed (continuing):`, err);
+    }
+  };
+  if (resales) trimPages();
 
   // ── 1. Event feed (fenced: a feed hiccup degrades the TICKET EMAIL, not the sale) ──
   //
@@ -995,9 +1007,15 @@ export async function fulfilPaidSession(
       }
     }
     resoldAt = resales.kept();
+    trimPages();
     if (resoldAt.length > 0) console.log(`[fulfilment] ${session.id}: ${resoldAt.length} of ${quantity} from resale`);
   }
   const resold = resoldAt.length;
+  // Sold after the organiser's own sales closed: what no seller's ticket filled is refunded. It asks the
+  // stamp alone, so it holds with resale switched off since, or its records unreadable.
+  if (session.metadata?.returnsOnly === "1" && !stoppedReason && resold < quantity) {
+    stoppedReason = "Sales have closed and the ticket put up for resale was gone";
+  }
 
   // ── 4. Mint (the whole block is fenced: an unexpected throw becomes a
   //       stoppedReason, never an escape past the refund) ──
@@ -1064,6 +1082,24 @@ export async function fulfilPaidSession(
     stoppedReason = "Series is not registered on chain — no mint path";
   }
 
+  // ── 4a. Let go of a general hold (fenced: a store hiccup must not block the refund) ──
+  // At once: what was minted left the stock as it was minted (`noteMintedSlots`), so from here the hold
+  // would count it twice. Until here concurrent /reserve calls saw it held through the slow mint.
+  if (metaReservationId && !seatingPin) {
+    try {
+      const consumed = deps.consumeReservation(metaReservationId);
+      if (consumed) {
+        console.log(
+          `[fulfilment] Consumed reservation ${metaReservationId} (qty=${consumed.quantity}, claimed=${claimedResults.length})`,
+        );
+      }
+    } catch (err) {
+      console.error("[fulfilment] consumeReservation threw (continuing):", err);
+    }
+  }
+  // The hold may have run out long before this was paid, and its tickets been promised since.
+  if (!seatingPin) trimPages();
+
   // ── 4b. The held order box (#546): stored only once tickets exist ──
   // Its ref is the root of the held bytes, known already, so the mint above
   // never waited on this, and a failed store never refunds a paid sale: the
@@ -1083,9 +1119,6 @@ export async function fulfilPaidSession(
   }
 
   // ── 5. Release the seat hold (fenced: a store hiccup must not block the refund) ──
-  // Now release the seat hold — all claims that were going to land have
-  // landed. Doing this here (vs. at webhook entry) means concurrent /reserve
-  // calls saw the correct held count throughout the slow mint phase.
   // A seated hold this sale claimed: minted or unknown keeps its seats taken; nothing
   // minted puts them back on sale at once. One this sale could NOT claim is another
   // session's (or gone): left alone.
@@ -1098,17 +1131,6 @@ export async function fulfilPaidSession(
       deps.settleSeatedHold(metaReservationId, session.id, outcome);
     } catch (err) {
       console.error("[fulfilment] settleSeatedHold threw (continuing):", err);
-    }
-  } else if (metaReservationId && !seatingPin) {
-    try {
-      const consumed = deps.consumeReservation(metaReservationId);
-      if (consumed) {
-        console.log(
-          `[fulfilment] Consumed reservation ${metaReservationId} (qty=${consumed.quantity}, claimed=${claimedResults.length})`,
-        );
-      }
-    } catch (err) {
-      console.error("[fulfilment] consumeReservation threw (continuing):", err);
     }
   }
 

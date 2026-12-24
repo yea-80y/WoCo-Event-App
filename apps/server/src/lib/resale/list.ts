@@ -9,6 +9,8 @@
 import { parseTicketQr } from "@woco/shared";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
 import { errorClass } from "../http/error-class.js";
+import type { TicketSale } from "../stripe/ticket-sales.js";
+import { CARD_LIMIT, CARD_WINDOW_MS, cardUse } from "./card-limit.js";
 import { confirmEmail, listedEmail, type ResaleEmail, type ResaleEmailInput } from "./emails.js";
 import { CorrectedAddressMissing } from "../ticket-hold/contact.js";
 import { listingRefusal, maySell, no, resellable, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
@@ -34,6 +36,11 @@ export interface ListDeps extends EligibleDeps {
   pruneListings(now: number): number;
   openListing(l: NewListing, now: number): ResaleListing | null;
   closeListing(id: string, closedFor: string, now: number): boolean;
+  /** The tag of the card that paid for this sale (card-limit.ts). Throws on transport. */
+  sellerCard(sale: TicketSale): Promise<string>;
+  liveListings(): ResaleListing[];
+  soldForCard(tag: string, now: number): Array<{ listingId: string }> | null;
+  dropCardTags(now: number): number;
   /** Whether an order has this listing's ticket. Null when that cannot be read. */
   fateOfListing(id: string): ListingFate | null;
 }
@@ -94,7 +101,7 @@ const refusalView = (at: { eventId: string; seriesId: string; slot: number }, li
 });
 
 /** Whoever holds a ticket, by its code or in their account, need not be who paid: the payer's money and details are not theirs to read. */
-const PAYERS_BUSINESS = new Set(["DISPUTED", "PART_REFUNDED", "ORDER_ERASED"]);
+const PAYERS_BUSINESS = new Set(["DISPUTED", "PART_REFUNDED", "ORDER_ERASED", "CARD_LIMIT"]);
 const forHolder = (r: Refusal): Refusal => (PAYERS_BUSINESS.has(r.code) ? no(409, "NOT_RESELLABLE", "This ticket can't be resold.") : r);
 
 /** Where a presented ticket stands. */
@@ -163,21 +170,43 @@ function taken(deps: ListDeps, l: ResaleListing): Refusal | null {
   return f.kind === "gone" ? no(409, "SOLD", "This ticket has already been sold.") : null;
 }
 
+const unreadable = () => no(503, "UNREADABLE", "Can't put tickets up for resale right now. Try again shortly.");
+
+/** The ticket as it stands, and the card its refund would go to. The ticket is read again after Stripe answers. */
+async function withCard(deps: ListDeps, eventId: string, seriesId: string, slot: number): Promise<{ ok: true; t: Resellable; card: string } | Refusal> {
+  const before = await resellable(deps, eventId, seriesId, slot);
+  if (!before.ok) return before;
+  let card: string;
+  try {
+    card = await deps.sellerCard(before.sale);
+  } catch (err) {
+    console.error(`[resale] ${before.sale.sessionId}: the card that paid could not be read:`, errorClass(err));
+    return unreadable();
+  }
+  const t = await resellable(deps, eventId, seriesId, slot);
+  if (!t.ok) return t;
+  return t.sale.sessionId === before.sale.sessionId ? { ok: true, t, card } : unreadable();
+}
+
 /** No await between the last check and the record: `t` is still true when the listing is made. */
-function put(deps: ListDeps, t: Resellable, by: ListedBy): ResaleListing | Refusal {
+function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard: string): ResaleListing | Refusal {
   const who = maySell(t, by);
   if (who) return who;
   const already = deps.listingFor(t.eventId, t.seriesId, t.slot);
   const busy = already && taken(deps, already);
   if (busy) return busy;
   if (already && already.owner === t.owner && already.sessionId === t.sale.sessionId && already.unitPriceMinor === t.unitPriceMinor && sameDecider(already.by, by)) return already;
-  if (!deps.listingsReadable()) return no(503, "UNREADABLE", "Can't put tickets up for resale right now. Try again shortly.");
+  const sold = deps.soldForCard(sellerCard, deps.now());
+  if (!deps.listingsReadable() || !sold) return unreadable();
+  if (cardUse(sellerCard, deps.liveListings(), sold, already?.id) >= CARD_LIMIT) {
+    return no(409, "CARD_LIMIT", `Up to ${CARD_LIMIT} tickets bought with one card can be resold in ${CARD_WINDOW_MS / DAY} days, counting the ones up for resale now. Take one down, or try again later.`);
+  }
   if (!listings.allow(t.sale.sessionId, deps.now())) return no(429, "RATE_LIMITED", "This has been put up and taken down too many times today.");
   // Put up by somebody who no longer decides, or for the ticket as it was: it could never sell.
   if (already && !deps.closeListing(already.id, "REPLACED", deps.now())) return no(503, "NOT_RECORDED", "Couldn't put this ticket up. Nothing was changed. Try again shortly.");
   const l = deps.openListing({
     eventId: t.eventId, seriesId: t.seriesId, slot: t.slot, owner: t.owner, sessionId: t.sale.sessionId,
-    unitPriceMinor: t.unitPriceMinor, currency: t.sale.currency, by,
+    unitPriceMinor: t.unitPriceMinor, currency: t.sale.currency, by, sellerCard,
   }, deps.now());
   return l ?? no(503, "NOT_RECORDED", "Couldn't put this ticket up. Try again shortly.");
 }
@@ -197,10 +226,10 @@ export async function listFromAccount(deps: ListDeps, account: string, at: { eve
   // First: any other answer would tell a stranger who came, and whose payment went wrong.
   const notYours = savedTo(deps, account, at);
   if (notYours) return notYours;
-  const t = await resellable(deps, at.eventId, at.seriesId, at.edition - 1);
-  if (!t.ok) return forHolder(t);
-  const l = put(deps, t, { kind: "account", account });
-  return "ok" in l ? l : { ok: true, data: view(t, true) };
+  const r = await withCard(deps, at.eventId, at.seriesId, at.edition - 1);
+  if (!r.ok) return forHolder(r);
+  const t = r.t, l = put(deps, t, { kind: "account", account }, r.card);
+  return "ok" in l ? forHolder(l) : { ok: true, data: view(t, true) };
 }
 
 /** The payer's answer from their inbox. */
@@ -214,15 +243,16 @@ export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: tr
     const down = takeDown(deps, l);
     return down ?? { ok: true, data: { act: "withdraw" } };
   }
-  const t = await resellable(deps, token.eventId, token.seriesId, token.slot);
-  if (!t.ok) return t;
+  const r = await withCard(deps, token.eventId, token.seriesId, token.slot);
+  if (!r.ok) return r;
+  const t = r.t;
   if (t.owner !== token.owner) return no(409, "TICKET_CHANGED", "This ticket has changed since that email. Start again from your newest ticket email.");
   if (inboxOf(t) !== token.inbox) return no(409, "INBOX_CHANGED", "This order's email address has changed since that email. Start again from your ticket.");
   const had = deps.listingFor(t.eventId, t.seriesId, t.slot) !== null;
   // Pressed twice, the listing it made is still up. Once that is down, only a new email puts it back.
   const last = deps.newestListing(t.eventId, t.seriesId, t.slot);
   if (!had && last && Date.parse(last.createdAt) >= token.exp - LIST_TTL_MS) return no(409, "LINK_USED", "This link has been used. Start again from your ticket.");
-  const l = put(deps, t, { kind: "payer" });
+  const l = put(deps, t, { kind: "payer" }, r.card);
   if ("ok" in l) return l;
   const withdraw = mintResaleToken({ act: "withdraw", listingId: l.id });
   // Listed whatever becomes of this email: the page shows the same link.
@@ -263,6 +293,7 @@ export async function closeStaleListings(deps: ListDeps): Promise<number> {
     },
   };
   deps.pruneListings(deps.now());
+  deps.dropCardTags(deps.now());
   for (const l of deps.openListings()) {
     let r = await listingRefusal(once, l).catch(() => null);
     if (deps.now() - Date.parse(l.createdAt) > MAX_LISTED_MS) r = no(409, "EXPIRED", "");

@@ -40,6 +40,8 @@ export interface ResaleListing {
   unitPriceMinor: number;
   currency: string;
   by: ListedBy;
+  /** A keyed tag of the card its refund goes to (card-limit.ts). Gone once closed: the sale's record has it then. */
+  sellerCard?: string;
   /** `matched`: a paid order has it. It can be neither taken down nor sold again, and ends `closed` or `open`. */
   state: "open" | "matched" | "closed";
   /** The order that has it, while `matched`. */
@@ -102,7 +104,7 @@ export function listingsReadable(): boolean {
   return !dirUnreadable && unreadable.size === 0;
 }
 
-export type NewListing = Pick<ResaleListing, "eventId" | "seriesId" | "slot" | "owner" | "sessionId" | "unitPriceMinor" | "currency" | "by">;
+export type NewListing = Pick<ResaleListing, "eventId" | "seriesId" | "slot" | "owner" | "sessionId" | "unitPriceMinor" | "currency" | "by" | "sellerCard">;
 
 /** Put a ticket up. The one already open for it is returned instead of a second. Null when it could not be recorded. */
 export function openListing(input: NewListing, now = Date.now()): ResaleListing | null {
@@ -121,6 +123,7 @@ export function openListing(input: NewListing, now = Date.now()): ResaleListing 
     unitPriceMinor: input.unitPriceMinor,
     currency: input.currency,
     by: input.by.kind === "account" ? { kind: "account", account: input.by.account.toLowerCase() } : { kind: "payer" },
+    ...(input.sellerCard ? { sellerCard: input.sellerCard } : {}),
     state: "open",
     createdAt: at,
     updatedAt: at,
@@ -148,8 +151,8 @@ export function endMatch(id: string, closedFor: string | null, now = Date.now())
   ensureLoaded();
   const l = rows.get(id);
   if (l?.state !== "matched") return false;
-  const { matchedBy: _done, ...rest } = l;
-  const next: ResaleListing = { ...rest, state: closedFor ? "closed" : "open", ...(closedFor ? { closedFor } : {}), updatedAt: new Date(now).toISOString() };
+  const { matchedBy: _done, sellerCard, ...rest } = l;
+  const next: ResaleListing = { ...rest, ...(sellerCard && !closedFor ? { sellerCard } : {}), state: closedFor ? "closed" : "open", ...(closedFor ? { closedFor } : {}), updatedAt: new Date(now).toISOString() };
   if (!save(next)) return false;
   rows.set(id, next);
   return true;
@@ -162,7 +165,8 @@ export function closeListing(id: string, closedFor: string, now = Date.now()): b
   if (!l) return false;
   if (l.state === "closed") return true;
   if (l.state === "matched") return false;
-  const next: ResaleListing = { ...l, state: "closed", closedFor, updatedAt: new Date(now).toISOString() };
+  const { sellerCard: _done, ...rest } = l;
+  const next: ResaleListing = { ...rest, state: "closed", closedFor, updatedAt: new Date(now).toISOString() };
   if (!save(next)) return false;
   rows.set(id, next);
   return true;
@@ -210,13 +214,23 @@ export function pruneListings(now = Date.now()): number {
   return n;
 }
 
+const oldestFirst = (a: ResaleListing, b: ResaleListing): number => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+
 /** Every open listing, oldest first: the order they sell in. */
 export function openListings(): ResaleListing[] {
   ensureLoaded();
   return [...rows.values()]
     .filter((l) => l.state === "open")
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .sort(oldestFirst)
     .map((l) => ({ ...l }));
+}
+
+/** One ticket type's open listings, in the same order. Asked on every page view: only its own are copied. */
+export function openListingsOf(eventId: string, seriesId: string): ResaleListing[] {
+  ensureLoaded();
+  const own: ResaleListing[] = [];
+  for (const l of rows.values()) if (l.state === "open" && l.eventId === eventId && l.seriesId === seriesId) own.push({ ...l });
+  return own.sort(oldestFirst);
 }
 
 /** Every listing that is up or being bought. */

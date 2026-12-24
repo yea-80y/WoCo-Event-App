@@ -3,8 +3,8 @@
  *
  *   claim()  - before the webhook answers: a listing and a row (resales.ts) for each ticket;
  *   take()   - each listing is checked, and its ticket's move started;
- *   kept()   - which of the order's tickets are settled on their rows. Asked once, after
- *              `take`, and final: the order mints and refunds all the others and none of these.
+ *   kept()   - which of the order's tickets are settled on their rows. After `take`
+ *              it is final: the order mints and refunds all the others and none of these.
  *
  * The one thing that must hold: every ticket paid for is counted once. Before `kept`, each row
  * either has a move or was asked to be given up. A row that could not be given up - the disk
@@ -13,11 +13,12 @@
  */
 
 import { positionShare } from "../stripe/order-counts.js";
-import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
+import type { EventContractTarget } from "../chain/event-contract.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
 import type { MoveRequest, StartMove } from "../ticket-move/engine.js";
 import type { Refusal, Resellable } from "./eligible.js";
 import type { NewResale, Resale } from "./resales.js";
+import { fits } from "./fits.js";
 import type { ResaleListing } from "./store.js";
 
 /** How long one order asks again about tickets that cannot be checked right now. */
@@ -86,7 +87,8 @@ interface Unit {
 const LATE: unique symbol = Symbol("late");
 type Late = typeof LATE;
 
-export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | null {
+/** `filled` hears how many of the order's tickets a listing covers, each time it changes: that many of its hold are out of the stock already. */
+export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: number) => void = () => {}): OrderResales | null {
   if (!deps.on() || o.contract.version !== "ledger2" || deps.cancellationGate(o.eventId) !== "open" || !deps.isSaleOnDisk(o.sessionId)) return null;
   const mine = deps.getSale(o.sessionId);
   const unit = mine?.unitPriceMinor;
@@ -98,13 +100,19 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
   const positions = new Map<string, number>();
   /** Asked once each: a listing just refused is open again a moment later. */
   const tried = new Set<string>();
+  const given = new Set<string>();
+  const count = (): void => {
+    try {
+      filled(units.filter((u) => !given.has(u.row.id)).length);
+    } catch (err) {
+      console.error(`[resale] ${o.sessionId}: the hold's count was not updated:`, err);
+    }
+  };
   const claimNext = (position: number): Unit | null => {
     for (const listing of deps.openListings()) {
       if (tried.has(listing.id) || listing.eventId !== o.eventId || listing.seriesId !== o.seriesId) continue;
-      if (listing.unitPriceMinor !== unit || listing.currency.toLowerCase() !== o.currency.toLowerCase()) continue;
       const theirs = deps.getSale(listing.sessionId);
-      // One sale record holds the tickets of one onchain event, and pays from one Stripe account.
-      if (!theirs || theirs.onChainEventId !== o.onChainEventId.toLowerCase() || theirs.contract !== contractKey(o.contract) || theirs.connectedAccountId !== o.account) continue;
+      if (!theirs || !fits(listing, { ...o, unitPriceMinor: unit }, theirs)) continue;
       tried.add(listing.id);
       const row = deps.claimResale({
         listingId: listing.id,
@@ -114,6 +122,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
         seller: { sessionId: theirs.sessionId, paymentIntentId: theirs.paymentIntentId, account: theirs.connectedAccountId },
         buyer: { sessionId: o.sessionId, paymentIntentId: o.paymentIntentId, account: o.account },
         currency: o.currency,
+        ...(listing.sellerCard ? { sellerCard: listing.sellerCard } : {}),
         refundMinor: listing.unitPriceMinor,
         unwindMinor: positionShare(o.amountTotal, o.quantity, position),
       });
@@ -121,6 +130,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
       const u: Unit = { position, row, listing };
       units.push(u);
       positions.set(row.id, position);
+      count();
       // A failed write is put right by settle-listings.ts: the row decides.
       deps.matchListing(listing.id, o.sessionId);
       return u;
@@ -135,9 +145,10 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
   }
   if (units.length === 0) return null;
 
-  const given = new Set<string>();
   const drop = (u: Unit, closeAs?: string): void => {
-    if (deps.dropResale(u.row.id, closeAs)) given.add(u.row.id);
+    if (!deps.dropResale(u.row.id, closeAs)) return;
+    given.add(u.row.id);
+    count();
   };
   const tidy = (): void => {
     try {

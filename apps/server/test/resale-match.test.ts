@@ -57,6 +57,8 @@ interface Opts {
   up?: number;
   oneSeller?: boolean;
   stamped?: boolean;
+  /** Sold after the organiser's own sales closed. */
+  returnsOnly?: boolean;
   wallet?: boolean;
   over?: Partial<MatchDeps>;
   /** Replaces the check of a listing, by its place in the list. */
@@ -81,7 +83,7 @@ function world(o: Opts = {}) {
   const running = new Set<string>(), death = new Promise<"died">((r) => (died = () => r("died")));
   const w = {
     eventId, EV, to: new Map<number, string>(), orders: [] as Array<{ session: string; quantity: number; total: number; emailed: number[]; handedOver: boolean }>, cancelled: false, stopping: false, owner: new Map<number, string>(), charges: new Map<string, { amount: number; refunds: ChargeRefund[] }>(),
-    moved: [] as number[], accounts: [] as Array<[number, string]>, minted: [] as number[][], queued: 0, stored: [] as string[], released: 0, attendees: 0, consents: 0, flagged: 0, orderEmails: 0,
+    moved: [] as number[], accounts: [] as Array<[number, string]>, minted: [] as number[][], queued: 0, hold: [] as Array<string | number>, stored: [] as string[], released: 0, attendees: 0, consents: 0, flagged: 0, orderEmails: 0,
     orderRefunds: [] as Array<number | "full">, pass: async () => {}, tick: (ms: number) => { clock += ms; },
   };
   const left = (pi: string) => { const c = w.charges.get(pi)!; return c.amount - c.refunds.reduce((a, r) => a + r.amount, 0); };
@@ -103,7 +105,7 @@ function world(o: Opts = {}) {
     const owner = "0x" + (id * 100 + i + 1).toString(16).padStart(40, "0");
     w.owner.set(i, owner);
     sales.recordSaleSlots(session, EV, KEY, [i], undefined, undefined, [owner]);
-    const l = listings.openListing({ eventId, seriesId: "s", slot: i, owner, sessionId: session, unitPriceMinor: unit, currency: "gbp", by: { kind: "payer" } }, clock + i)!;
+    const l = listings.openListing({ eventId, seriesId: "s", slot: i, owner, sessionId: session, unitPriceMinor: unit, currency: "gbp", by: { kind: "payer" }, sellerCard: `card${i}` }, clock + i)!;
     sellers.push({ session, slot: i, listing: l.id });
   }
   const buyer = `cs_b${id}`;
@@ -166,7 +168,7 @@ function world(o: Opts = {}) {
     getEvent: async () => { await step(); return { title: "T", startDate: "2099-06-01T20:00:00Z", endDate: "2099-06-02T02:00:00Z", creatorAddress: ORG, series: [{ seriesId: "s", name: "G", totalSupply: 50, onChainEventId: EV }] }; },
     chainEventEndMs: async () => { await step(); return null; }, saleContractFor: () => ({ ok: true, contract }), lookupOnChainEventId: () => EV, registrationSeatingFor: () => null,
     recordHeldPayout: () => {}, flagPayoutRecheck: () => { w.flagged++; }, getOrganiserByStripeAccount: () => ORG,
-    orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
+    orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.hold.push("box"); w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
     generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), onChainBatchMax: 100,
     batchClaimForOnChain: async (_e: string, owners: string[], _r: string, _c: unknown, onSigned?: (tx: { hash: string; nonce: number; from: string }) => void) => {
       await step();
@@ -181,17 +183,17 @@ function world(o: Opts = {}) {
     },
     recordMintSent: sales.recordMintSent, recordSaleSlots: sales.recordSaleSlots, recordTicketsEmailed: sales.recordTicketsEmailed, recordAutoRefund: sales.recordAutoRefund,
     holdingReceiptsOn: () => false, noteHoldingMissed: () => {}, bindTicket: (b: { edition: number; parentAddress: string }) => { w.accounts.push([b.edition - 1, b.parentAddress]); return true; },
-    consumeReservation: () => ({ quantity }), cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
+    consumeReservation: () => { w.hold.push("over"); return { quantity }; }, holdFilled: (_id: string, k: number) => void w.hold.push(k), trimToStock: () => void w.hold.push("trim"), cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
     enqueueCancellationRefund: () => { w.orders[0]!.handedOver = true; w.orderRefunds.push("full"); refund(`pi_${buyer}`, left(`pi_${buyer}`)); },
     createRefund: async (p: { payment_intent: string; amount?: number }) => { await step(); w.orderRefunds.push(p.amount ?? "full"); return refund(p.payment_intent, p.amount ?? left(p.payment_intent)); },
     recordPendingRefund: (p: { error: string }) => { throw new Error(`Stripe refused a refund: ${p.error}`); },
     captureCheckoutConsent: () => { w.consents++; }, recordAttendeeEmail: () => { w.attendees++; }, holdTicketCopy: async () => true, getSiteTheme: async () => null,
     sendTicketEmail: async (e: { tickets: Array<{ edition: number }> }) => { w.orderEmails++; w.orders[0]!.emailed.push(...e.tickets.map((t) => t.edition - 1)); }, sealDoorEntries: async () => true, recordUndeliveredTicket: () => {},
-    claimResales: (order: Parameters<typeof claimForOrder>[0]) => claimForOrder(order, matchDeps),
+    claimResales: (order: Parameters<typeof claimForOrder>[0], count: (k: number) => void) => claimForOrder(order, matchDeps, count),
   } as unknown as FulfilmentDeps;
   const session: FulfilmentSession = {
     id: buyer, amount_total: total, currency: "gbp", payment_intent: `pi_${buyer}`, customer_details: { name: "Bo" },
-    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
+    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, reservationId: "r1", orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.returnsOnly ? { returnsOnly: "1" } : {}), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
   };
   const run = async () => {
     const out = await fulfilPaidSession(session, 1_800_000_000, deps);
@@ -267,6 +269,7 @@ test("one resold, one minted: each its own way, nothing refunded to the buyer, t
   const out = await w.run();
   assert.deepEqual([out.issued, out.resold, out.email, out.refund.kind, isAnEnd(out, false)], [1, 1, "sent", "not-needed", true]);
   assert.deepEqual([w.minted.map((m) => m.length), w.stored.length, w.attendees, w.consents], [[1], 1, 1, 1]);
+  assert.equal(rows.resalesOfBuyer(w.buyer)[0]!.sellerCard, "card0", "the sale counts against the seller's card");
   await w.finish();
   w.check("one of each");
   assert.deepEqual([w.moved, w.refunded(w.buyer), w.refunded(w.sellers[0]!.session)], [[0], 0, 2000]);
@@ -625,4 +628,46 @@ test("anything failing anywhere, with the worker looking in at every step: every
     for (const key of [out.resold ? "resold" : "", out.refund.kind, w.moved.length ? "moved" : "", rows.resalesOfBuyer(w.buyer).some((r) => r.state === "unwound") ? "unwound" : "", rows.resalesOfBuyer(w.buyer).some((r) => r.state === "dropped") ? "dropped" : ""]) if (key) seen[key] = (seen[key] ?? 0) + 1;
   }
   for (const key of ["resold", "moved", "unwound", "dropped", "created", "queued-cancellation"]) assert.ok((seen[key] ?? 0) >= 5, `${key} hardly happened: ${JSON.stringify(seen)}`);
+});
+
+test("sold after the organiser's sales closed: never minted, whatever became of the tickets put up, and every penny accounted for", async () => {
+  const cases: Array<[string, Opts, number]> = [
+    ["all there", { up: 2 }, 2],
+    ["one gone", { up: 1, total: 4101 }, 1],
+    ["none left", { up: 0, total: 4101 }, 0],
+    ["one may not sell", { up: 2, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok") }, 1],
+    ["none can be checked", { up: 2, check: async () => "later" }, 0],
+    ["switched off since", { up: 2, over: { on: () => false } }, 0],
+    ["the records throw", { up: 2, over: { openListings: () => { throw new Error("disk"); } } }, 0],
+    ["the other stamp is missing", { up: 2, stamped: false }, 0],
+  ];
+  for (const [what, o, resold] of cases) {
+    const w = world({ ...o, returnsOnly: true });
+    const out = await w.run();
+    await w.finish();
+    assert.deepEqual([w.minted, out.issued, out.resold ?? 0, isAnEnd(out, false)], [[], 0, resold, true], what);
+    w.check(what);
+  }
+});
+
+test("control: the same orders without that stamp are minted what nobody sold them", async () => {
+  const w = world({ up: 1 });
+  await w.run();
+  assert.deepEqual(w.minted.map((m) => m.length), [1]);
+});
+
+test("the buyer's hold stops counting a ticket the moment a seller's takes its place, and ends before the order box is stored", async () => {
+  const w = world({ quantity: 2, up: 1 });
+  await w.run();
+  assert.deepEqual(w.hold, [1, "trim", "trim", "over", "trim", "box"]);
+  const lost = world({ quantity: 1, up: 1, check: async () => "CHECKED_IN" });
+  await lost.run();
+  assert.deepEqual(lost.hold.slice(0, 5), [1, "trim", 0, "trim", "over"], "given up: it counts again");
+  const slow = world({ quantity: 2, up: 2, check: async (i) => (i === 0 ? "CHECKED_IN" : "later") });
+  let seen: Array<string | number> = [];
+  const running = slow.run();
+  await new Promise((r) => setTimeout(r, 30));
+  seen = [...slow.hold];
+  await running;
+  assert.deepEqual(seen, [1, 2, "trim", 1], "at once, not when the slow one is settled too");
 });

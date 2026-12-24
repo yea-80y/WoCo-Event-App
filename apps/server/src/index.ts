@@ -1152,8 +1152,9 @@ setInterval(() => void resumeResales(), 60_000).unref();
 // A corrected address whose copy could not be made at the time.
 setInterval(() => void repairBuyerContacts(), 10 * 60_000).unref();
 // A listing that may no longer sell (used at the door, refunded, too late) comes down. The
-// sale itself checks again, so this only keeps what sellers are shown right.
-if (FEATURES.resaleAllowed) setInterval(() => void sweepResaleListings(), 10 * 60_000).unref();
+// sale itself checks again, so this only keeps what sellers are shown right. Also what deletes
+// old listings and card tags, so it runs with resale switched off too.
+setInterval(() => void sweepResaleListings(), 10 * 60_000).unref();
 // #883: each event's door roster and door entries go 2 days after its onchain end.
 const sweepRosters = () => {
   sweepExpiredRosters().catch((err) => console.warn("[checkin] roster sweep failed:", (err as Error).message));

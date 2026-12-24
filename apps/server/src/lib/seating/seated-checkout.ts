@@ -27,6 +27,8 @@ import { expireCheckoutSession } from "../stripe/checkout-session-expire.js";
 
 export const PRICES_CHANGED = "Seat prices for this event have changed. Hold your seats again to see the new prices.";
 
+export const TICKETS_PAID = "These tickets have been paid for. They are on the way by email.";
+
 type FeeSettings = Pick<PaymentConfig, "currency" | "feePassedToCustomer" | "buyerFeePercent" | "coverFees">;
 
 /**
@@ -68,13 +70,13 @@ export function seatedCheckoutRefusal(a: {
 }
 
 /**
- * One payable session per seated hold: the one it has is closed at Stripe first
+ * One payable session per hold (seated, or needing a ticket put up for resale): the one it has is closed at Stripe first
  * ("complete" = it was paid, no second sale of the same seats), the new one is created,
  * then bound to the hold in one step - or closed at once if the hold ran out meanwhile,
  * never left payable. `create` throwing is the caller's (nothing was bound). The hold is
  * read afresh here: another tab may have bound a session since the route's gates read it.
  */
-export async function openSeatedSession<S extends { id: string; expires_at?: number | null }>(
+export async function openHeldSession<S extends { id: string; expires_at?: number | null }>(
   holdId: string,
   account: string,
   expiresAtS: number,
@@ -87,11 +89,12 @@ export async function openSeatedSession<S extends { id: string; expires_at?: num
   } = { get: getReservation, expire: expireCheckoutSession, markClosed: markCheckoutClosed, bind: bindCheckout },
 ): Promise<{ ok: true; session: S } | ({ ok: false } & Refusal)> {
   const hold = deps.get(holdId);
-  if (!hold) return { ok: false, ...refusal(410, "Your hold on these seats ran out. Hold them again to continue.", "HOLD_EXPIRED") };
+  const ranOut = { ok: false as const, ...refusal(410, `Your hold on these ${hold && !hold.seats ? "tickets" : "seats"} ran out. Hold them again to continue.`, "HOLD_EXPIRED") };
+  if (!hold) return ranOut;
   const prev = hold.checkout ?? null;
   if (prev && Date.parse(prev.expiresAt) > Date.now()) {
     const closed = await deps.expire(prev);
-    if (closed === "complete") return { ok: false, ...refusal(409, SEATS_PAID, "HOLD_PAID") };
+    if (closed === "complete") return { ok: false, ...refusal(409, hold.seats ? SEATS_PAID : TICKETS_PAID, "HOLD_PAID") };
     if (closed === "error") return { ok: false, ...refusal(503, "We couldn't start a new payment just now. Try again in a moment.") };
     deps.markClosed(hold.id, prev.sessionId);
   }
@@ -99,7 +102,7 @@ export async function openSeatedSession<S extends { id: string; expires_at?: num
   const expiresAtMs = (session.expires_at ?? expiresAtS) * 1000;
   if (!deps.bind(hold.id, prev?.sessionId ?? null, { sessionId: session.id, account, expiresAtMs })) {
     await deps.expire({ sessionId: session.id, account, expiresAt: new Date(expiresAtMs).toISOString(), sessions: 1 });
-    return { ok: false, ...refusal(410, "Your hold on these seats ran out. Hold them again to continue.", "HOLD_EXPIRED") };
+    return ranOut;
   }
   return { ok: true, session };
 }

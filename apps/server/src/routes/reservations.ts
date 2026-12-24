@@ -24,6 +24,8 @@ import { seatedSaleRefusal } from "../lib/seating/seated-sale.js";
 import { reserveSeated, releaseSeated } from "../lib/seating/seated-reserve.js";
 import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
+import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
+import { onlyReturnsOnSale, returnsInStock } from "../lib/resale/stock.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
 import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
@@ -177,7 +179,8 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   // Series sale-window gate (#295) — same refusal create-checkout gives, so a
   // hold is never granted for a tier that cannot become a paid checkout.
   const seriesWindow = checkSeriesSaleWindow(series);
-  if (!seriesWindow.open) {
+  const onlyReturns = onlyReturnsOnSale(event, series, seriesWindow);
+  if (!seriesWindow.open && !onlyReturns) {
     return c.json({ ok: false, error: seriesSaleMessage(seriesWindow.reason) }, 409);
   }
 
@@ -215,6 +218,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   // An event the contract does not know holds nothing. On ledger2 the organiser can
   // cancel through any relay: the status comes in the same read, fails open (the
   // server's cancellation record above is the closed gate), and a cancellation holds nothing.
+  let returns = 0;
   const availableSupplier = async (): Promise<number | null> => {
     const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
     if (supply.kind === "unknown") return null;
@@ -224,7 +228,9 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
       noteChainCancelled(eventId, onChainEventId);
       return 0;
     }
-    return supply.available;
+    // Tickets people have put up are sold first (lib/resale/match.ts), and a hold takes from either.
+    returns = returnsInStock(event, series, onChainEventId, contract);
+    return (onlyReturns ? 0 : supply.available) + returns;
   };
 
   const result = await reserve(
@@ -236,6 +242,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     replaceReservationId,
     clientKey,
     ip,
+    { countedReturns: () => returns > 0, expireSession: expireCheckoutSession },
   );
 
   if (!result.ok) {
@@ -312,9 +319,9 @@ reservations.post("/:eventId/series/:seriesId/reserve/release", async (c) => {
     return c.json({ ok: false, error: "Reservation series mismatch" }, 400);
   }
 
-  // A seated hold may have a Stripe session open: it is closed there before the seats
+  // A hold may have a Stripe session open: it is closed there before its tickets
   // return (one Stripe call, so rate limited like a hold).
-  if (r?.seats) {
+  if (r?.seats || r?.checkout) {
     if (!checkRate(clientIp(c))) return c.json({ ok: false, error: "Rate limit exceeded" }, 429);
     const out = await releaseSeated(reservationId);
     return c.json(out.body, out.status);
