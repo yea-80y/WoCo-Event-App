@@ -889,6 +889,23 @@ test("the live hold is PER SALE: a cancelled event's sale with no refund row yet
   assert.equal(release.liveGateway.cancellationHold!("ev_not_cancelled", "cs_x"), false);
 });
 
+test("a paid sale nobody finished is not paid out until it is, past the ceiling too", async () => {
+  const sales = await import("../src/lib/stripe/ticket-sales.js");
+  sales.recordSaleStub({ sessionId: "cs_unfinished", paymentIntentId: "pi_unfinished", connectedAccountId: ACCT, eventId: "ev_fine", seriesId: "s", quantity: 1, amountTotal: 10_000, currency: "gbp", fulfilling: true });
+  held("cs_unfinished", { eventId: "ev_fine" });
+  held("cs_fine", { eventId: "ev_fine" });
+  const { gateway, payouts } = fakeGateway({ country: "GB" });
+  gateway.unfinishedSale = release.liveGateway.unfinishedSale;
+  const [outcome] = await release.runReleaseSweep(gateway, at("2026-04-10T00:00:00.000Z"));
+  assert.deepEqual(outcome!.deferred, ["cs_unfinished"]);
+  assert.equal(ledger.getEntry("cs_unfinished")?.status, "held");
+  assert.equal(ledger.getEntry("cs_fine")?.status, "released");
+  assert.equal(payouts.length, 1);
+  sales.markFulfilled("cs_unfinished");
+  assert.equal(release.liveGateway.unfinishedSale!("cs_unfinished"), false);
+  assert.equal(release.liveGateway.unfinishedSale!("cs_no_record"), false);
+});
+
 test("the sweep holds a sale whose refund is not settled — neither paid nor voided", async () => {
   held("cs_r", { netAmount: 9_680 });
   const { gateway, payouts } = fakeGateway();

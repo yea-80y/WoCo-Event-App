@@ -35,7 +35,7 @@ import { holdTickets } from "../ticket-hold/store.js";
 import { recordFailure } from "../email/failure-ledger.js";
 import { recordPendingRefund } from "./pending-refunds.js";
 import { noteFeeReturned } from "./first-sales.js";
-import { mintedSeats, recordAutoRefund, recordSaleSlots, orderRefInOtherSale } from "./ticket-sales.js";
+import { mintedSeats, recordAutoRefund, recordMintSent, recordSaleSlots, orderRefInOtherSale } from "./ticket-sales.js";
 import { addRefundRow, cancellationGate } from "../event/cancellations.js";
 import { kickCancellationRefunds } from "./cancellation-refunds.js";
 import { liveCancellationRefundDeps } from "./cancellation-refunds-live.js";
@@ -123,6 +123,7 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
     return claimSeatedHold(reservationId, sessionId, eventId, seriesId, minted);
   },
   batchClaimSeatsOnChain,
+  recordMintSent,
   settleSeatedHold,
   recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo) => {
     recordSaleSlots(sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo);

@@ -651,7 +651,7 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   ROLLBACK: an older build ignores the pending file and overwrites an unreadable listing: repair first. `directory` alarms when the public list is not being rebuilt
   (`DIRECTORY_PUBLISH=off` outside dev), is serving nothing, or 3 rebuilds failed
   ticket-sales.json (#645 part C — sessionId → payment intent + minted slots + what we
-    refunded ourselves. Refunds and chargebacks void tickets THROUGH it. Losing it fails OPEN:
+    refunded ourselves + whether fulfilment finished (`/api/health` `unfinishedSales`, `/api/ops/unfinished-sales`). Refunds and chargebacks void tickets THROUGH it. Losing it fails OPEN:
     every refunded ticket reads valid at the door again. The money side does not depend on
     it (the payout sweep re-reads Stripe). Present-but-unreadable is never overwritten)
   event-cancellations.json (#644 — cancelled events + one refund row per sale. The ONLY

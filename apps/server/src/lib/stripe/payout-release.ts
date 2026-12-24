@@ -77,6 +77,8 @@ import { currentLivemode, liveFirstSaleReads, scanFirstSales } from "./first-sal
 import { OPEN_DISPUTE_STATUSES } from "./dispute-status.js";
 import { cancellationGate, getCancellation, isSaleRefundSettled } from "../event/cancellations.js";
 import { payoutMinimum } from "./payout-minimums.js";
+import { getSale } from "./ticket-sales.js";
+import { isUnfinished } from "./unfinished-sales.js";
 import {
   clearIntent,
   getIntent,
@@ -169,6 +171,8 @@ export interface PayoutGateway {
    * knows nothing of cancellations holds nothing.
    */
   cancellationHold?(eventId: string, sessionId: string): boolean;
+  /** The buyer may have neither ticket nor refund (unfinished-sales.ts): the organiser is not paid for it yet. */
+  unfinishedSale?(sessionId: string): boolean;
   /**
    * True when the event is cancelled, or the cancellation record cannot be read
    * (#644). Per EVENT, unlike `cancellationHold`, which lifts once a sale's
@@ -598,6 +602,11 @@ export const liveGateway: PayoutGateway = {
     return gate === "unknown" || (gate === "cancelled" && !isSaleRefundSettled(eventId, sessionId));
   },
 
+  unfinishedSale(sessionId) {
+    const sale = getSale(sessionId);
+    return !!sale && isUnfinished(sale);
+  },
+
   eventCancelled(eventId) {
     return cancellationGate(eventId) !== "open";
   },
@@ -1006,7 +1015,9 @@ export async function releaseForAccount(
     // refund is settled, and never forced out by the hold ceiling — paying the
     // organiser the balance a buyer's refund is waiting on is the one outcome
     // worse than a late payout. `heldPastCeiling` still counts them.
-    const refundHold = !!entry.eventId && gateway.cancellationHold?.(entry.eventId, entry.sessionId) === true;
+    const refundHold =
+      (!!entry.eventId && gateway.cancellationHold?.(entry.eventId, entry.sessionId) === true) ||
+      gateway.unfinishedSale?.(entry.sessionId) === true;
     if (refundHold) outcome.deferred.push(entry.sessionId);
     const eventDue = nowMs >= new Date(entry.releaseAfter).getTime();
     const ceiling = holdCeilingAt(entry.recordedAt, country);

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-replace-")));
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
-const { allowReplacement, replaceTickets } = await import("../src/lib/ticket-move/replace.js");
+const { allowReplacement, replaceOrder, replaceTickets } = await import("../src/lib/ticket-move/replace.js");
 const { deliverMove, remediedRows, RETRY_EMAIL_MS } = await import("../src/lib/ticket-move/deliver.js");
 const holds = await import("../src/lib/ticket-hold/store.js");
 const store = await import("../src/lib/ticket-move/store.js");
@@ -83,6 +83,18 @@ test("refused, with nothing changed", async () => {
     const r = await ask(deps, body, who);
     assert.equal(!r.ok && r.code, code);
     assert.deepEqual([log.started.length, log.recorded, log.withdrawn], [0, 0, 0], code);
+  }
+});
+
+test("an operator is not held to the organiser's allowances, but to every other rule", async () => {
+  const spent = { ...sale(), resends: [1, 2, 3].map(() => ({ at: "", toHash: "", by: "", accepted: true })) };
+  const by: string[] = [];
+  const { deps, log } = rdeps({ allowReplacement: () => false, recordResend: (_s, e) => { by.push(e.by); return true; } });
+  assert.equal((await replaceOrder(deps, spent, { email: "b@example.com" }, { operator: "ann" })).ok, true);
+  assert.deepEqual([by, log.started.map((r) => r.slot)], [["ops:ann"], [0, 2]]);
+  for (const [code, over] of [["CHECKED_IN", { checkedIn: () => new Set([1]) }], ["SALE_VOID", { isSaleVoid: () => true }], ["SALES_UNREADABLE", { salesReadable: () => false }], ["ORDER_ERASED", { isOrderErased: () => true }]] as Array<[string, Partial<RDeps>]>) {
+    const r = await replaceOrder(rdeps(over).deps, sale(), { email: "b@example.com" }, { operator: "ann" });
+    assert.equal(!r.ok && r.code, code);
   }
 });
 

@@ -81,6 +81,8 @@ import { getSale, recordSaleStub, saleUnitPrice, orderRefInOtherSale } from "../
 import { alreadyApplied, noteApplied, reconcileChargeEvent } from "../lib/stripe/sale-refunds.js";
 import { liveSaleRefundReads } from "../lib/stripe/sale-refunds-live.js";
 import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
+import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
+import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { getReservation, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
@@ -1554,6 +1556,13 @@ stripe.post("/webhook", async (c) => {
         // webhooks can deliver the same event; Stripe also retries on any non-2xx.
         // Consuming the session ID here (synchronously, before returning 200) ensures
         // we process each confirmed payment exactly once.
+        //
+        // Not while this process is stopping: a sale taken now would die with it. Left
+        // unconsumed, so Stripe's next delivery reaches the process that replaces it.
+        if (!takingSales()) {
+          console.warn(`[stripe-webhook] Session ${session.id}: the server is stopping - asking Stripe to retry`);
+          return c.text("Server is restarting", 503);
+        }
         if (!checkAndConsumeSession(session.id)) {
           console.log(`[stripe-webhook] Session ${session.id} already processed — skipping duplicate delivery`);
           break;
@@ -1589,6 +1598,8 @@ stripe.post("/webhook", async (c) => {
               // The payment time fulfilment stamps as `claimedAt` too.
               paidAt: new Date(event.created * 1000).toISOString(),
               ...(verdict.kind === "tampered" ? { tampered: true, autoRefunded: session.amount_total ?? 0 } : {}),
+              // Every session of ours that reaches fulfilment below; it is unmarked at a real end.
+              fulfilling: verdict.kind === "ours" && !(md.shopId && md.orderId),
             });
           } catch (err) {
             console.error(`[stripe-webhook] Session ${session.id}: sale record not written — refunds will not void its tickets:`, err);
@@ -1602,13 +1613,13 @@ stripe.post("/webhook", async (c) => {
             `[stripe-webhook] Session ${session.id} on ${event.account} was ALTERED after creation (${verdict.reason}) — refunding, not fulfilling`,
           );
           if (paymentIntentId && event.account) {
-            void refundTamperedSession({
+            trackFulfilment(session.id, refundTamperedSession({
               sessionId: session.id,
               paymentIntentId,
               account: event.account,
               reason: verdict.reason,
               metadata: session.metadata ?? {},
-            });
+            }));
           }
           break;
         }
@@ -1631,8 +1642,9 @@ stripe.post("/webhook", async (c) => {
         // mint is the result of that confirmation, not a prerequisite.
         // Fulfilment never rejects: every failure is a refund reason, a
         // degraded accessory, or a ledgered email failure (lib/stripe/fulfilment.ts).
-        void fulfilPaidSession(session, event.created, liveFulfilmentDeps, verdict.feeId)
+        const work = fulfilPaidSession(session, event.created, liveFulfilmentDeps, verdict.feeId)
           .then((outcome) => {
+            settleFulfilment(outcome);
             if (outcome.kind === "processed" && (outcome.stoppedReason || outcome.email === "failed")) {
               console.warn(
                 `[stripe-webhook] fulfilment ${session.id}: issued=${outcome.issued}/${outcome.quantity} ` +
@@ -1645,6 +1657,7 @@ stripe.post("/webhook", async (c) => {
             // Cannot happen by contract; if it ever does, the log is the only trace.
             console.error("[stripe-webhook] fulfilPaidSession rejected — INVARIANT BROKEN:", err);
           });
+        trackFulfilment(session.id, work);
       }
       break;
     }
