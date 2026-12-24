@@ -22,6 +22,7 @@ export * from "./event/ticket-hold.js";
 export * from "./event/order-field-kinds.js";
 export * from "./event/order-key.js";
 export * from "./event/cancel-window.js";
+export * from "./event/resale.js";
 export * from "./crypto/index.js";
 export * from "./recovery/types.js";
 export * from "./recovery/guardian-index.js";

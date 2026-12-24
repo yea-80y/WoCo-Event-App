@@ -12,6 +12,7 @@
  * (worker.ts) brings it to the buyer or gives them that ticket's share back.
  */
 
+import { resaleFinalAt } from "@woco/shared";
 import { positionShare } from "../stripe/order-counts.js";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
@@ -212,7 +213,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
             to: o.to,
             ...(accountAt === position ? { account: o.buyerAccount } : {}),
             resaleId: row.id,
-            notAfter: new Date(t.closesAtMs).toISOString(),
+            notAfter: new Date(resaleFinalAt(t.closesAtMs)).toISOString(),
           }).catch(() => null),
           late,
         ]);
@@ -223,7 +224,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
           return;
         }
         if (s && s.reason !== "busy") {
-          next(s.reason === "owner-changed" ? "TICKET_CHANGED" : "NOT_RESELLABLE");
+          next(s.reason === "owner-changed" ? "TICKET_CHANGED" : s.reason === "too-late" ? "RESALE_CLOSED" : "NOT_RESELLABLE");
           continue;
         }
       }

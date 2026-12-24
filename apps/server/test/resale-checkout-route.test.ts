@@ -156,7 +156,7 @@ function prime(eventId: string, over: Record<string, unknown>, type: Record<stri
       seriesId: SERIES, name: "GA", description: "", totalSupply: 50, onChainEventId: onChainIdOf(eventId), swarmManifestRef: "02".repeat(32), manifestRef: DIGEST,
       payment: { price: "10", currency: "GBP", stripeEnabled: true }, ...type,
     }],
-    resale: { hoursBefore: 1 }, ...over,
+    resale: { stopsMinutesAfterStart: -60 }, ...over,
   } as unknown as EventFeed);
 }
 

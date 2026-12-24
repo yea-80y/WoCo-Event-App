@@ -55,7 +55,7 @@ function world() {
       recordedAt: new Date(NOW - 48 * HOUR).toISOString(),
     } as Record<string, unknown> & { sessionId: string },
     owner: KEY,
-    event: { eventId: "e1", title: "Gig", startDate: "2027-01-20T20:00:00Z", endDate: "2027-01-21T02:00:00Z", resale: { hoursBefore: 1 }, series: [{ seriesId: "s1", name: "General", payment: { price: "25.00", currency: "GBP" } }] } as unknown as EventFeed,
+    event: { eventId: "e1", title: "Gig", startDate: "2027-01-20T20:00:00Z", endDate: "2027-01-21T02:00:00Z", resale: { stopsMinutesAfterStart: -60 }, series: [{ seriesId: "s1", name: "General", payment: { price: "25.00", currency: "GBP" } }] } as unknown as EventFeed,
     account: undefined as string | undefined,
     mail: [] as Array<{ to: string; subject: string; html: string; text: string }>,
     links: [] as string[],
@@ -207,16 +207,6 @@ test("a ticket bought as a resale waits a day; one only given a new code does no
   assert.equal(await at({ fromSession: w.sale.sessionId }), "ok");
   assert.equal(await at({ slot: 1 }), "ok");
   assert.equal(await at({ state: "aborted" }), "ok");
-});
-
-test("resale closes an hour before the start at the latest, never after the fixed end", () => {
-  const at = (hoursBefore: unknown, end: number | null = null) => E.resaleClosesAt({ startDate: "2027-01-20T20:00:00Z", resale: { hoursBefore } as never }, end);
-  const start = Date.parse("2027-01-20T20:00:00Z");
-  assert.equal(at(1), start - HOUR);
-  assert.equal(at(24), start - 24 * HOUR);
-  for (const low of [0, -5, 0.5]) assert.equal(at(low), start - HOUR);
-  assert.ok(Number.isNaN(at("2")) && Number.isNaN(at(NaN)) && Number.isNaN(at(undefined)));
-  assert.equal(at(1, start - 10 * HOUR), start - 11 * HOUR, "a start edited past the onchain end");
 });
 
 test("a link: 15 minutes, this ticket only, unforgeable, and the two kinds never stand in for each other", async () => {
