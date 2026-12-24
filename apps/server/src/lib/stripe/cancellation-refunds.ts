@@ -45,7 +45,7 @@ import {
 } from "../event/cancellations.js";
 import { CHARGEBACK_STATUSES } from "./dispute-status.js";
 import { notifyRow, type CancellationNoticeDeps } from "./cancellation-notice.js";
-import { ticketsShare } from "./ticket-sales.js";
+import { ticketsShare } from "./order-counts.js";
 import type { ResaleRefund } from "../resale/refund-mark.js";
 
 export interface CancellationCharge {

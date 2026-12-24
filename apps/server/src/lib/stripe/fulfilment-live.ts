@@ -46,6 +46,8 @@ import { signTicketHolding } from "@woco/shared/holding/receipt";
 import { getHolding, noteHoldingMissed } from "../holding/store.js";
 import { keepHoldingReceipts } from "../holding/keep.js";
 import { recordSaleReceipts } from "./ticket-sales.js";
+import { claimForOrder } from "../resale/match.js";
+import { liveMatchDeps } from "../resale/match-live.js";
 import type { Burner, FulfilmentDeps } from "./fulfilment.js";
 
 /**
@@ -154,6 +156,7 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   recordPendingRefund: (input) => {
     recordPendingRefund(input);
   },
+  claimResales: (order) => claimForOrder(order, liveMatchDeps),
   captureCheckoutConsent,
   recordAttendeeEmail,
   holdTicketCopy: (input) => holdTickets(input, holdKey),

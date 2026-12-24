@@ -16,6 +16,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+let counts: typeof import("../src/lib/stripe/order-counts.js");
 let ts: typeof import("../src/lib/stripe/ticket-sales.js");
 let storeFile: string;
 
@@ -25,6 +26,7 @@ before(async () => {
   mkdirSync(join(dir, ".data"), { recursive: true });
   storeFile = join(dir, ".data", "ticket-sales.json");
   ts = await import("../src/lib/stripe/ticket-sales.js");
+  counts = await import("../src/lib/stripe/order-counts.js");
 });
 
 beforeEach(() => {
@@ -653,9 +655,9 @@ describe("a refund on an order whose ticket was sold on", () => {
 
   test("the parts of an order never add up to less than it cost", () => {
     for (const charged of [1, 999, 1001, 2000, 3100]) for (const q of [1, 2, 3, 7, 10]) for (let n = 0; n <= q; n++) {
-      const a = ts.ticketsShare(charged, q, n), b = ts.ticketsShare(charged, q, q - n);
+      const a = counts.ticketsShare(charged, q, n), b = counts.ticketsShare(charged, q, q - n);
       assert.ok(a + b >= charged && a <= charged && a >= Math.min(charged, (charged * n) / q), `${charged}/${q}/${n}`);
     }
-    assert.deepEqual([ts.ticketsShare(4200, 2, 1), ts.ticketsShare(4200, 2, 2), ts.ticketsShare(4200, 0, 1), ts.ticketsShare(4200, 2, 0)], [2100, 4200, 0, 0]);
+    assert.deepEqual([counts.ticketsShare(4200, 2, 1), counts.ticketsShare(4200, 2, 2), counts.ticketsShare(4200, 0, 1), counts.ticketsShare(4200, 2, 0)], [2100, 4200, 0, 0]);
   });
 });
