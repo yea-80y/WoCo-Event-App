@@ -998,6 +998,11 @@ export async function fulfilPaidSession(
     if (resoldAt.length > 0) console.log(`[fulfilment] ${session.id}: ${resoldAt.length} of ${quantity} from resale`);
   }
   const resold = resoldAt.length;
+  // Sold after the organiser's own sales closed: what no seller's ticket filled is refunded. It asks the
+  // stamp alone, so it holds with resale switched off since, or its records unreadable.
+  if (session.metadata?.returnsOnly === "1" && !stoppedReason && resold < quantity) {
+    stoppedReason = "Sales have closed and the ticket put up for resale was gone";
+  }
 
   // ── 4. Mint (the whole block is fenced: an unexpected throw becomes a
   //       stoppedReason, never an escape past the refund) ──

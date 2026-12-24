@@ -57,6 +57,8 @@ interface Opts {
   up?: number;
   oneSeller?: boolean;
   stamped?: boolean;
+  /** Sold after the organiser's own sales closed. */
+  returnsOnly?: boolean;
   wallet?: boolean;
   over?: Partial<MatchDeps>;
   /** Replaces the check of a listing, by its place in the list. */
@@ -191,7 +193,7 @@ function world(o: Opts = {}) {
   } as unknown as FulfilmentDeps;
   const session: FulfilmentSession = {
     id: buyer, amount_total: total, currency: "gbp", payment_intent: `pi_${buyer}`, customer_details: { name: "Bo" },
-    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
+    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.returnsOnly ? { returnsOnly: "1" } : {}), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
   };
   const run = async () => {
     const out = await fulfilPaidSession(session, 1_800_000_000, deps);
@@ -625,4 +627,30 @@ test("anything failing anywhere, with the worker looking in at every step: every
     for (const key of [out.resold ? "resold" : "", out.refund.kind, w.moved.length ? "moved" : "", rows.resalesOfBuyer(w.buyer).some((r) => r.state === "unwound") ? "unwound" : "", rows.resalesOfBuyer(w.buyer).some((r) => r.state === "dropped") ? "dropped" : ""]) if (key) seen[key] = (seen[key] ?? 0) + 1;
   }
   for (const key of ["resold", "moved", "unwound", "dropped", "created", "queued-cancellation"]) assert.ok((seen[key] ?? 0) >= 5, `${key} hardly happened: ${JSON.stringify(seen)}`);
+});
+
+test("sold after the organiser's sales closed: never minted, whatever became of the tickets put up, and every penny accounted for", async () => {
+  const cases: Array<[string, Opts, number]> = [
+    ["all there", { up: 2 }, 2],
+    ["one gone", { up: 1, total: 4101 }, 1],
+    ["none left", { up: 0, total: 4101 }, 0],
+    ["one may not sell", { up: 2, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok") }, 1],
+    ["none can be checked", { up: 2, check: async () => "later" }, 0],
+    ["switched off since", { up: 2, over: { on: () => false } }, 0],
+    ["the records throw", { up: 2, over: { openListings: () => { throw new Error("disk"); } } }, 0],
+    ["the other stamp is missing", { up: 2, stamped: false }, 0],
+  ];
+  for (const [what, o, resold] of cases) {
+    const w = world({ ...o, returnsOnly: true });
+    const out = await w.run();
+    await w.finish();
+    assert.deepEqual([w.minted, out.issued, out.resold ?? 0, isAnEnd(out, false)], [[], 0, resold, true], what);
+    w.check(what);
+  }
+});
+
+test("control: the same orders without that stamp are minted what nobody sold them", async () => {
+  const w = world({ up: 1 });
+  await w.run();
+  assert.deepEqual(w.minted.map((m) => m.length), [1]);
 });

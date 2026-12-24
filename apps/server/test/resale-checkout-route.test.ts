@@ -16,7 +16,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
-const EVENTS = Array.from({ length: 20 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 40 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -139,7 +139,7 @@ beforeEach(() => {
 });
 
 let ev = 0;
-function liveEvent(over: Record<string, unknown> = {}): string {
+function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unknown> = {}): string {
   const eventId = EVENTS[ev++]!;
   record.recordEventFeedSigner(eventId, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
   service.primeEventCache(eventId, {
@@ -147,7 +147,7 @@ function liveEvent(over: Record<string, unknown> = {}): string {
     location: "Pub", creatorAddress: CREATOR, createdAt: "2026-01-01T00:00:00.000Z", encryptionKeyRef: KEY, creatorFeedSigner: "0x" + "f0".repeat(20),
     series: [{
       seriesId: SERIES, name: "GA", description: "", totalSupply: 50, onChainEventId: onChainIdOf(eventId), swarmManifestRef: "02".repeat(32), manifestRef: DIGEST,
-      payment: { price: "10", currency: "GBP", stripeEnabled: true },
+      payment: { price: "10", currency: "GBP", stripeEnabled: true }, ...type,
     }],
     resale: { hoursBefore: 1 }, ...over,
   } as unknown as EventFeed);
@@ -344,6 +344,7 @@ test("the newest hold has no page yet: nobody else's is closed for it, and it is
   await new Promise((r) => setTimeout(r, 80));
   assert.deepEqual([shut, isHeld(first)], [[], true]);
   assert.equal((await checkout(id, second)).status, 409);
+  assert.equal((await checkout(id, first)).status, 200, "a newer hold takes nothing from an older one");
 });
 
 test("paid before the page could be closed: the order stands", async () => {
@@ -401,4 +402,42 @@ test("letting go of a hold closes its page first", async () => {
   await checkout(id, held);
   assert.equal((await letGo(id, held)).status, 200);
   assert.deepEqual([shut, isHeld(held)], [[last()], false]);
+});
+
+const CLOSED = { saleEnd: "2026-01-01T00:00:00Z" };
+test("the organiser's own sales have closed: only tickets put up are sold, and the order is stamped never to mint", async () => {
+  chain.sold = 40n;
+  const id = liveEvent({}, CLOSED);
+  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1 })).status, 409, "nothing put up");
+  assert.equal((await checkout(id)).status, 409);
+  up(id);
+  assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2 })).json.physicalAvailable], [1], "ten unsold, none of them for sale");
+  const held = await hold(id);
+  assert.equal((await checkout(id, held)).status, 200);
+  assert.deepEqual([sent[0]!.metadata.resale, sent[0]!.metadata.returnsOnly], ["1", "1"]);
+  assert.ok(minutes(sent[0]!) < 33);
+});
+
+test("open sales are never stamped so; the ticket gone since the hold means closed, not one of the organiser's", async () => {
+  chain.sold = 40n;
+  const open = liveEvent();
+  up(open);
+  await checkout(open, await hold(open));
+  assert.equal(sent[0]!.metadata.returnsOnly, undefined);
+  const id = liveEvent({}, CLOSED);
+  const l = up(id), held = await hold(id);
+  listings.closeListing(l.id, "WITHDRAWN");
+  assert.deepEqual([(await checkout(id, held)).status, sent.length], [409, 1]);
+});
+
+test("not on sale yet, an unreadable date, a holders-only ticket, or resale off: closed is closed", async () => {
+  chain.sold = 40n;
+  for (const [what, type] of Object.entries({
+    early: { saleStart: "2097-01-01T00:00:00Z" }, unreadable: { saleEnd: "soon" }, gated: { ...CLOSED, gate: { kind: "x" } }, off: CLOSED,
+  })) {
+    const id = liveEvent({}, type);
+    up(id);
+    flag(what !== "off");
+    assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1 })).status, (await checkout(id)).status, sent.length], [409, 409, 0], what);
+  }
 });

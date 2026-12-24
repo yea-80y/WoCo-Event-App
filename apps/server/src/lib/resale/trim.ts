@@ -7,6 +7,7 @@
 
 import { registrationContractFor, lookupOnChainEventId } from "../event/onchain-registry.js";
 import { heldFor, trimHolds } from "../event/reservation-store.js";
+import { checkSeriesSaleWindow } from "../event/series-window.js";
 import { getEvent } from "../event/service.js";
 import { readSaleSupply, STALE_LIMIT_MS } from "../chain/sale-supply.js";
 import { errorClass } from "../http/error-class.js";
@@ -22,7 +23,7 @@ export async function trimAfterTakeDown(eventId: string, seriesId: string): Prom
     if (!event || !series || !contract || !onChainEventId) return;
     const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
     if (supply.kind !== "found") return;
-    const closed = await trimHolds(eventId, seriesId, () => supply.available + returnsInStock(event, series, onChainEventId, contract), expireCheckoutSession);
+    const closed = await trimHolds(eventId, seriesId, () => (checkSeriesSaleWindow(series).open ? supply.available : 0) + returnsInStock(event, series, onChainEventId, contract), expireCheckoutSession);
     if (closed) console.log(`[resale] ${closed} open payment(s) of ${eventId}/${seriesId} closed: the ticket was taken down`);
   } catch (err) {
     console.error(`[resale] holds of ${eventId}/${seriesId} not trimmed:`, errorClass(err));

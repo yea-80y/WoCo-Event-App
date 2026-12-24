@@ -25,7 +25,7 @@ import { reserveSeated, releaseSeated } from "../lib/seating/seated-reserve.js";
 import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
 import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
-import { returnsInStock } from "../lib/resale/stock.js";
+import { onlyReturnsOnSale, returnsInStock } from "../lib/resale/stock.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
 import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
@@ -179,7 +179,8 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   // Series sale-window gate (#295) — same refusal create-checkout gives, so a
   // hold is never granted for a tier that cannot become a paid checkout.
   const seriesWindow = checkSeriesSaleWindow(series);
-  if (!seriesWindow.open) {
+  const onlyReturns = onlyReturnsOnSale(event, series, seriesWindow);
+  if (!seriesWindow.open && !onlyReturns) {
     return c.json({ ok: false, error: seriesSaleMessage(seriesWindow.reason) }, 409);
   }
 
@@ -229,7 +230,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     }
     // Tickets people have put up are sold first (lib/resale/match.ts), and a hold takes from either.
     returns = returnsInStock(event, series, onChainEventId, contract);
-    return supply.available + returns;
+    return (onlyReturns ? 0 : supply.available) + returns;
   };
 
   const result = await reserve(

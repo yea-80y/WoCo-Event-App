@@ -44,7 +44,7 @@ import {
 } from "@woco/shared";
 import { planCheckout } from "../lib/resale/checkout.js";
 import { liveCheckoutDeps } from "../lib/resale/checkout-live.js";
-import { returnsInStock, wantedFor } from "../lib/resale/stock.js";
+import { onlyReturnsOnSale, returnsInStock, wantedFor } from "../lib/resale/stock.js";
 import { checkSalesWindow, salesClosedMessage } from "../lib/event/sales-window.js";
 import { checkSeriesSaleWindow, seriesSaleMessage } from "../lib/event/series-window.js";
 import { checkoutExpiresAt, seatedCheckoutExpiresAt } from "../lib/event/checkout-expiry.js";
@@ -970,7 +970,8 @@ stripe.post("/create-checkout", async (c) => {
   // imported tier with a lapsed saleEnd stayed purchasable — while the event's
   // own JSON-LD (offers.validFrom/validThrough) told search engines it wasn't.
   const seriesWindow = checkSeriesSaleWindow(series);
-  if (!seriesWindow.open) {
+  const onlyReturns = onlyReturnsOnSale(event, series, seriesWindow);
+  if (!seriesWindow.open && !onlyReturns) {
     console.warn(
       `[stripe/create-checkout] BLOCKED — series window ${seriesWindow.reason}; refusing to charge ` +
       `(eventId=${eventId.slice(0, 8)} series=${seriesId.slice(0, 8)} ` +
@@ -1103,7 +1104,7 @@ stripe.post("/create-checkout", async (c) => {
   }
 
   // Tickets put up for resale, where there are any or this buyer's hold counted some.
-  const unsold = onChain ? Number(onChain.totalSupply) - Number(onChain.nextSlot) : null;
+  const unsold = onlyReturns ? 0 : onChain ? Number(onChain.totalSupply) - Number(onChain.nextSlot) : null;
   const holdLapsed = () => !!reservationId && !isHeld(reservationId);
   const resalePlan = await planCheckout({
     wanted: validatedOnChainEventId && !seating ? wantedFor(event, series, validatedOnChainEventId, mintTarget) : null,
@@ -1318,6 +1319,8 @@ stripe.post("/create-checkout", async (c) => {
       ...(retainMonths !== undefined ? { retainMonths: String(retainMonths) } : {}),
       // Only a session carrying this is given a ticket from a seller (fulfilment.ts step 0b).
       ...(resale ? { resale: "1" } : {}),
+      // Paid or not, whatever is listed by then, this order is never minted a ticket (step 3e).
+      ...(onlyReturns ? { returnsOnly: "1" } : {}),
     };
     // #645: fulfilment acts on this metadata, and under a full Stripe Dashboard
     // the organiser can create sessions and edit metadata on their own account.

@@ -87,7 +87,7 @@ beforeEach(() => {
 
 const feeds = new Map<string, EventFeed>();
 let ev = 0;
-function liveEvent(over: Record<string, unknown> = {}): string {
+function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unknown> = {}): string {
   const eventId = EVENTS[ev++]!;
   record.recordEventFeedSigner(eventId, SIGNER, CREATOR, KEY);
   const event = {
@@ -97,7 +97,7 @@ function liveEvent(over: Record<string, unknown> = {}): string {
     series: [{
       seriesId: SERIES, name: "GA", description: "", totalSupply: 1000,
       onChainEventId: onChainIdOf(eventId), swarmManifestRef: "02".repeat(32), manifestRef: "03".repeat(32),
-      payment: { price: "10", currency: "GBP", stripeEnabled: true },
+      payment: { price: "10", currency: "GBP", stripeEnabled: true }, ...type,
     }],
     resale: { hoursBefore: 1 }, ...over,
   } as unknown as EventFeed;
@@ -225,4 +225,18 @@ test("what is counted is what orders are given, oldest first", () => {
   let given = 0;
   for (const l of listings.openListings()) if (w.unitPriceMinor === l.unitPriceMinor && take(l, ++given)) assert.ok(seen.includes(l.id));
   assert.deepEqual([given, returnsFor(w).length], [3, 0]);
+});
+
+test("the ticket type's own sales have closed: a page is told what is left is resale, and counts only that", async () => {
+  chain = async () => ({ event: { totalSupply: 50n, nextSlot: 45n }, cancelled: false });
+  const id = liveEvent({}, { saleEnd: "2026-01-01T00:00:00Z" });
+  const none = (await claimStatus(id)).json.data;
+  assert.deepEqual([none.available, none.returnsOnly], [5, undefined], "as it always was");
+  up(id);
+  const one = (await claimStatus(id)).json.data;
+  assert.deepEqual([one.available, one.returnsOnly], [1, true]);
+  const open = liveEvent();
+  up(open);
+  const both = (await claimStatus(open)).json.data;
+  assert.deepEqual([both.available, both.returnsOnly], [6, undefined]);
 });

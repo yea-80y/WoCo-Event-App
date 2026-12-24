@@ -8,6 +8,8 @@
 
 import { FEATURES, type EventFeed, type SeriesSummary } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
+import { lookupOnChainEventId, registrationContractFor } from "../event/onchain-registry.js";
+import type { SeriesSaleVerdict } from "../event/series-window.js";
 import { errorClass } from "../http/error-class.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
@@ -30,6 +32,17 @@ export function wantedFor(event: EventFeed, series: SeriesSummary, onChainEventI
 export function returnsFor(w: Wanted): ResaleListing[] {
   if (!listingsReadable() || !isPersisting()) return [];
   return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && isClaimable(l.id, l));
+}
+
+/**
+ * The organiser's own sales of this ticket type have closed, and somebody has one for sale: only
+ * those may be bought, and an order for them never mints (fulfilment.ts step 3e). Every other
+ * reason a ticket type is not on sale stands, and so does a holders-only one.
+ */
+export function onlyReturnsOnSale(event: EventFeed, series: SeriesSummary, window: SeriesSaleVerdict): boolean {
+  if (!FEATURES.resaleAllowed || window.open || window.reason !== "closed" || series.gate) return false;
+  const contract = registrationContractFor(event.eventId, series.seriesId), id = lookupOnChainEventId(event.eventId, series.seriesId);
+  return !!contract && !!id && returnsInStock(event, series, id, contract) > 0;
 }
 
 /** For a page or a hold. A fault in the resale records costs the returns, never a sale of the organiser's own tickets. */
