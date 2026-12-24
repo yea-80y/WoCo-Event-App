@@ -224,6 +224,34 @@ test("an erased order's old ticket is never killed: nothing more is sent, and th
   assert.ok(w.calls.includes("off:nobody"));
 });
 
+test("a resale past its deadline is called off once nothing signed can land, and one that landed stands", async () => {
+  const notAfter = "2020-01-01T00:00:00.000Z";
+  const late = world({ send: ["lands"] });
+  const m = await begin(late.deps, { resaleId: "r1", notAfter });
+  assert.equal((await stepMove(m.id, late.deps))!.state, "aborted");
+  assert.equal(late.w.sends, 0, "nothing is sent after it");
+  assert.equal(store.moveOfResale("r1")!.id, m.id);
+
+  const { w, deps, tick } = world({ send: ["never-lands"] });
+  const open = await begin(deps, { resaleId: "r2", notAfter: new Date(deps.now() + RESEND_AFTER_MS).toISOString() });
+  await stepMove(open.id, deps);
+  tick(RESEND_AFTER_MS);
+  assert.equal((await stepMove(open.id, deps))!.state, "moving", "the one already signed may still land");
+  w.owner = open.toOwner;
+  const end = (await runMove(open.id, deps))!;
+  assert.deepEqual([end.state, w.sends, Number.isNaN(Date.parse(end.movedAt!))], ["delivered", 1, false]);
+});
+
+test("a resale's move is found by its resale: the one that stands, before one called off", async () => {
+  const off = world({ send: [{ refuse: "AlreadyCancelled" }] });
+  const a = await begin(off.deps, { resaleId: "r3" });
+  await stepMove(a.id, off.deps);
+  assert.equal(store.moveOfResale("r3")!.state, "aborted");
+  const b = await begin(world().deps, { resaleId: "r3", slot: a.slot });
+  assert.equal(store.moveOfResale("r3")!.id, b.id);
+  assert.equal(store.moveOfResale("none"), null);
+});
+
 test("a row restored from before the erasure: the record decides, and an unreadable record sends nothing", async () => {
   const to = { email: "b@example.com" };
   const { w, deps } = world();
@@ -318,4 +346,5 @@ test("an unreadable row is left alone, stops new moves and alarms", async () => 
   assert.equal(store.ticketMovesHealth().ok, false);
   assert.equal(readFileSync(bad, "utf-8"), "{ torn");
   assert.ok(files().includes("00000000-0000-4000-8000-000000000000.json"));
+  assert.throws(() => store.moveOfResale("r1"), /cannot be read/);
 });

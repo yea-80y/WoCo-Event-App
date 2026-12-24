@@ -763,6 +763,13 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     sells. `matched` = a paid order has it: only that order ends it. Losing one takes that ticket off sale without its
     seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms.
     Closed ones are deleted after 90 days)
+  resales/ (one file per ticket a paid order took from a listing, fsynced: who has it, and which side is still owed a
+    refund. Losing an open one leaves a seller or a buyer unpaid with nobody knowing. Unreadable = never overwritten, no
+    ticket sells on, payouts and cancelled events' refunds wait; `/api/health` `resales` alarms, also when one needs an
+    operator (`/api/ops/resales`). `PAYMENT_QUOTE_SECRET` signs the mark on these refunds in Stripe: do not rotate it
+    while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
+    ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
+    the open ones first, or roll forward soon)
   attendee-gate-bindings.json (which account each ticket is saved to: the profile unlock, and who may resell it. Losing it
     lets a ticket unlock a second account. Unreadable = never overwritten, nothing can be saved, replaced or put up for
     resale, `/api/health` `gateBindings` alarms)

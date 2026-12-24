@@ -27,6 +27,8 @@ import { gateBindingsHealth } from "./lib/gate/store.js";
 import { resaleRoutes } from "./routes/resale.js";
 import { sweepResaleListings } from "./lib/resale/live.js";
 import { resaleListingsHealth } from "./lib/resale/store.js";
+import { resalesHealth } from "./lib/resale/resales.js";
+import { resumeResales } from "./lib/resale/worker-live.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
 import { startUndeliveredNotices } from "./lib/ticket-hold/organiser-notice-live.js";
 import { admin } from "./routes/admin.js";
@@ -420,6 +422,10 @@ function healthReport() {
     gateBindings: gateBindingsHealth(),
     // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed).
     resaleListings: resaleListingsHealth(),
+    // Resold tickets (lib/resale/resales.ts). Alarms: a ticket between two people for ten minutes,
+    // somebody owed a refund for an hour, one Stripe has held for three days (the organiser's balance
+    // is short), one that needs an operator, or a row present but unreadable (payouts wait).
+    resales: resalesHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
@@ -1139,6 +1145,9 @@ startUndeliveredNotices();
 // A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.
 setTimeout(() => void resumeTicketMoves(), 15_000).unref();
 setInterval(() => void resumeTicketMoves(), 60_000).unref();
+// Whoever is owed for a resold ticket is paid back, whatever the resale switch says by then.
+setTimeout(() => void resumeResales(), 45_000).unref();
+setInterval(() => void resumeResales(), 60_000).unref();
 // A corrected address whose copy could not be made at the time.
 setInterval(() => void repairBuyerContacts(), 10 * 60_000).unref();
 // A listing that may no longer sell (used at the door, refunded, too late) comes down. The

@@ -1,0 +1,454 @@
+/**
+ * Resold tickets after a buyer has paid: the record and the worker that pays one side back.
+ *
+ * Money path. The failure modes are both sides paid, neither paid, one paid twice, the seller
+ * paid for a ticket they used, and somebody owed money with nobody told. Stripe is a fake that
+ * keeps its refunds, so a repeated step meets what the last one did.
+ */
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ChargeRefund, WorkerDeps } from "../src/lib/resale/worker.js";
+import type { TicketMove } from "../src/lib/ticket-move/store.js";
+
+process.chdir(mkdtempSync(join(tmpdir(), "woco-resales-")));
+const store = await import("../src/lib/resale/resales.js");
+const { handOver, runResales, stepResale, MAX_ATTEMPTS, WATCH_MS } = await import("../src/lib/resale/worker.js");
+
+const DIR = join(process.cwd(), ".data", "resales");
+const T0 = Date.parse("2026-12-24T12:00:00.000Z");
+const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+let n = 0;
+beforeEach(() => {
+  mkdirSync(DIR, { recursive: true });
+  for (const f of readdirSync(DIR)) rmSync(join(DIR, f));
+  store.__restartForTests();
+});
+const party = (who: string, i: number) => ({ sessionId: `cs_${who}${i}`, paymentIntentId: `pi_${who}${i}`, account: "acct_1" });
+const input = (over: Partial<import("../src/lib/resale/resales.js").NewResale> = {}) => {
+  const i = ++n;
+  return { listingId: `l${i}`, eventId: "ev", seriesId: "s", slot: i, seller: party("s", i), buyer: party("b", i), currency: "GBP", refundMinor: 2000, unwindMinor: 2100, ...over };
+};
+const claim = (over = {}) => store.claimResale(input(over), T0)!;
+const got = (id: string) => store.getResale(id)!;
+
+interface Pay { amount: number; disputed?: boolean; refunds: ChargeRefund[]; disputes: Array<{ status: string; amount?: number }> }
+function world() {
+  let now = T0, made = 0;
+  const w = {
+    busy: false, sold: true, move: null as null | Partial<TicketMove>, checkins: [] as string[],
+    pays: {} as Record<string, Pay>, asked: [] as Array<{ pi: string; kind: string; amount: number; key: string }>,
+    createAs: "succeeded" as string, createError: null as null | string, lostReply: false, readError: false, told: [] as string[],
+    tick: (ms: number) => { now += ms; },
+    pay: (pi: string): Pay => (w.pays[pi] ??= { amount: 4200, refunds: [], disputes: [] }),
+  };
+  const deps: WorkerDeps = {
+    isBeingFulfilled: () => w.busy,
+    moveOf: () => w.move as TicketMove | null,
+    soldOn: () => w.sold,
+    checkins: () => w.checkins.map((at) => ({ seriesId: "s", edition: 1, at, deviceId: "d", method: "scan" as const })),
+    charge: async (pi) => {
+      if (w.readError) throw new Error("stripe down");
+      return { id: `ch_${pi}`, amount: w.pay(pi).amount, disputed: w.pay(pi).disputes.length > 0 };
+    },
+    refunds: async (ch) => w.pay(ch.slice(3)).refunds.map((r) => ({ ...r })),
+    disputes: async (ch) => w.pay(ch.slice(3)).disputes,
+    refund: async (p, _account, key) => {
+      w.asked.push({ pi: p.paymentIntentId, kind: p.kind, amount: p.amount, key });
+      if (w.createError) throw new Error(w.createError);
+      const f = { id: `re_${++made}`, amount: p.amount, status: w.createAs, mark: { kind: p.kind, resaleId: p.resaleId, verified: true } };
+      w.pay(p.paymentIntentId).refunds.push(f);
+      if (w.lostReply) { w.lostReply = false; throw new Error("socket hang up"); }
+      return { id: f.id, status: f.status };
+    },
+    refunded: async (p) => { w.told.push(p.sessionId); },
+    now: () => now,
+  };
+  return { w, deps };
+}
+const landed = (over: Partial<TicketMove> = {}) => ({ id: "m1", state: "delivered" as const, movedAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(), ...over });
+/** A row whose buyer has the ticket, or never will. */
+async function owedTo(side: "seller" | "buyer") {
+  const { w, deps } = world();
+  const r = claim();
+  w.move = side === "seller" ? landed() : { id: "m1", state: "aborted" };
+  w.readError = true;
+  await stepResale(r.id, deps);
+  w.readError = false;
+  w.tick(5 * MIN);
+  assert.equal(got(r.id).state, side === "seller" ? "owed" : "buyer-owed");
+  return { w, deps, r, pi: r[side].paymentIntentId, pay: w.pay(r[side].paymentIntentId) };
+}
+
+test("sold: the seller gets the ticket's price once, the buyer nothing back", async () => {
+  const { w, deps } = world();
+  const r = claim();
+  w.move = landed();
+  await stepResale(r.id, deps);
+  const end = got(r.id);
+  assert.deepEqual([end.state, end.moveId, end.refund?.amount, end.refund?.to], ["paid", "m1", 2000, "seller"]);
+  assert.deepEqual(w.asked.map((a) => [a.pi, a.kind, a.amount]), [[r.seller.paymentIntentId, "seller", 2000]]);
+  assert.deepEqual(w.told, [r.seller.sessionId]);
+  for (let i = 0; i < 70; i++) { w.tick(DAY); store.__restartForTests(); await runResales(deps); }
+  assert.equal(w.asked.length, 1);
+  assert.equal(got(r.id).nextAt, undefined, "watched for 60 days, then left alone");
+});
+
+test("never moved: the buyer gets their share back, fee included, and the seller nothing", async () => {
+  const { w, deps } = world();
+  const r = claim();
+  w.move = { id: "m1", state: "aborted" };
+  await stepResale(r.id, deps);
+  assert.equal(got(r.id).state, "unwound");
+  assert.deepEqual(w.asked.map((a) => [a.pi, a.kind, a.amount]), [[r.buyer.paymentIntentId, "unwind", 2100]]);
+});
+
+test("nobody is paid while who has the ticket is not known", async () => {
+  for (const [what, set] of [
+    ["the move is still going", (w: ReturnType<typeof world>["w"]) => (w.move = { id: "m1", state: "moving" })],
+    ["landed, but the sale record has not taken it", (w: ReturnType<typeof world>["w"]) => { w.move = landed({ state: "moved" }); w.sold = false; }],
+  ] as const) {
+    const { w, deps } = world();
+    const r = claim();
+    set(w);
+    for (let i = 0; i < 12; i++) { await runResales(deps); w.tick(MIN); }
+    assert.equal(got(r.id).state, "moving", what);
+    assert.equal(w.asked.length, 0, what);
+    assert.equal(store.resalesHealth(T0 + 10 * MIN).ok, false, "and it alarms");
+    w.move = landed(); w.sold = true;
+    await runResales(deps);
+    assert.equal(got(r.id).state, "paid", what);
+  }
+});
+
+test("a move that vanished from the record pays nobody", async () => {
+  const { w, deps } = world();
+  const r = claim();
+  w.move = { id: "m1", state: "moving" };
+  await stepResale(r.id, deps);
+  w.move = null;
+  await stepResale(r.id, deps);
+  assert.deepEqual([got(r.id).state, w.asked.length], ["moving", 0]);
+});
+
+test("a claimed row is the live fulfilment's; once nobody is working on it the buyer is refunded", async () => {
+  const { w, deps } = world();
+  const r = claim();
+  w.busy = true;
+  await stepResale(r.id, deps);
+  assert.equal(got(r.id).state, "claimed");
+  w.busy = false;
+  store.__restartForTests();
+  await stepResale(r.id, deps);
+  assert.deepEqual([got(r.id).state, w.asked[0]!.kind], ["unwound", "unwind"]);
+});
+
+test("a seller let in before the ticket moved is not paid: the buyer is", async () => {
+  for (const [at, state] of [[T0 - MIN, "unwound"], [T0, "unwound"], [NaN, "unwound"], [T0 + MIN, "paid"]] as const) {
+    const { w, deps } = world();
+    const r = claim();
+    w.move = landed();
+    w.checkins = [Number.isNaN(at) ? "yesterday" : new Date(at).toISOString()];
+    await stepResale(r.id, deps);
+    assert.equal(got(r.id).state, state, String(at));
+    assert.equal(w.asked.length, 1);
+  }
+});
+
+test("a crash after Stripe took the refund: it is found, not made again", async () => {
+  for (const side of ["seller", "buyer"] as const) {
+    const { w, deps, r } = await owedTo(side);
+    w.lostReply = true;
+    await stepResale(r.id, deps);
+    assert.equal(got(r.id).refund, undefined);
+    store.__restartForTests();
+    w.tick(HOUR);
+    await runResales(deps);
+    assert.deepEqual([got(r.id).state, got(r.id).refund?.id, w.asked.length], [side === "seller" ? "paid" : "unwound", "re_1", 1]);
+  }
+});
+
+test("a refund naming this resale that does not verify stops for an operator", async () => {
+  const { w, deps, r, pay } = await owedTo("seller");
+  pay.refunds.push({ id: "re_x", amount: 2000, status: "succeeded", mark: { kind: "seller", resaleId: r.id, verified: false } });
+  await stepResale(r.id, deps);
+  assert.deepEqual([got(r.id).state, got(r.id).owes, w.asked.length], ["manual", "seller", 0]);
+});
+
+test("the mark taken off a refund we recorded changes nothing", async () => {
+  const { w, deps, r, pay } = await owedTo("seller");
+  await stepResale(r.id, deps);
+  delete pay.refunds[0]!.mark;
+  w.tick(DAY);
+  await runResales(deps);
+  assert.deepEqual([got(r.id).state, w.asked.length], ["paid", 1]);
+  assert.deepEqual(store.resaleOfRefund("re_1"), { kind: "seller", resaleId: r.id });
+  pay.refunds.length = 0;
+  w.tick(DAY);
+  await runResales(deps);
+  assert.deepEqual([got(r.id).state, w.asked.length], ["manual", 1], "gone from the charge altogether: a person looks");
+});
+
+test("a refund that failed is made once more, then an operator is asked; a closed card at once", async () => {
+  for (const [reason, asked] of [["insufficient_funds", 2], ["unknown", 2], ["expired_or_canceled_card", 1], ["lost_or_stolen_card", 1], ["declined", 1]] as const) {
+    const { w, deps, r, pay } = await owedTo("seller");
+    for (let i = 0; i < 4; i++) {
+      await runResales(deps);
+      for (const f of pay.refunds) Object.assign(f, { status: "failed", failureReason: reason });
+      w.tick(DAY);
+    }
+    assert.deepEqual([got(r.id).state, got(r.id).owes, w.asked.length], ["manual", "seller", asked], reason);
+    assert.equal(new Set(w.asked.map((a) => a.key)).size, asked, "a new key, or Stripe replays the failed one");
+    assert.equal(store.resalesHealth(T0).needsOperator > 0, true);
+  }
+});
+
+test("a mark from before a key change stops us only on a refund that stands", async () => {
+  const { w, deps, r, pay } = await owedTo("seller");
+  await runResales(deps);
+  Object.assign(pay.refunds[0]!, { status: "failed", failureReason: "insufficient_funds" });
+  w.tick(DAY);
+  await runResales(deps);
+  assert.deepEqual([got(r.id).refund?.id, w.asked.length], ["re_2", 2]);
+  for (const f of pay.refunds) f.mark!.verified = false;
+  w.tick(DAY);
+  await runResales(deps);
+  assert.deepEqual([got(r.id).state, w.asked.length], ["paid", 2], "the seller has their money: nobody is told otherwise");
+});
+
+test("somebody else's refund that may still fail is waited for, not taken as paid back", async () => {
+  for (const status of ["pending", "requires_action"]) {
+    for (const [end, asked] of [["failed", [2000]], ["succeeded", [1200]]] as const) {
+      const { w, deps, r, pay } = await owedTo("seller");
+      pay.refunds.push({ id: "re_org", amount: 3000, status });
+      await stepResale(r.id, deps);
+      assert.deepEqual([got(r.id).state, w.asked.length], ["owed", 0]);
+      assert.equal(store.openResales(T0 + 2 * HOUR).find((x) => x.id === r.id)!.needsOperator, true, "and it is not quiet");
+      pay.refunds[0]!.status = end;
+      w.tick(HOUR);
+      await runResales(deps);
+      assert.deepEqual([got(r.id).state, w.asked.map((a) => a.amount)], ["paid", asked]);
+    }
+  }
+  const { w, deps, r, pay } = await owedTo("seller");
+  pay.refunds.push({ id: "re_org", amount: 2200, status: "pending" });
+  await stepResale(r.id, deps);
+  assert.deepEqual([got(r.id).state, w.asked.length], ["paid", 1], "room for both: no need to wait");
+});
+
+test("a chargeback keeps a row quiet only while Stripe can be asked about it", async () => {
+  const { w, deps, r, pay } = await owedTo("seller");
+  const loud = (now: number) => store.openResales(now).find((x) => x.id === r.id)!.needsOperator;
+  pay.disputes = [{ status: "needs_response", amount: 4200 }];
+  await runResales(deps);
+  w.readError = true;
+  w.tick(HOUR);
+  await runResales(deps);
+  assert.equal(loud(T0 + 2 * HOUR), false, "one bad read is not news");
+  assert.equal(loud(T0 + 26 * HOUR), true);
+});
+
+test("a refund we can never make is taken over by an operator, only once it alarms and nobody is at it", async () => {
+  for (const [side, state] of [["seller", "owed"], ["buyer", "buyer-owed"]] as const) {
+    const { w, deps, r } = await owedTo(side);
+    w.readError = true;
+    for (let i = 0; i < 30; i++) { await runResales(deps); w.tick(HOUR); }
+    assert.equal(got(r.id).state, state, "a failed read is never an attempt");
+    assert.equal(handOver(r.id, "op", T0 + 10 * MIN), "none", "too soon");
+    let free = () => {};
+    const slow = stepResale(r.id, { ...deps, charge: () => new Promise((_, no) => { free = () => no(new Error("late")); }) });
+    assert.equal(handOver(r.id, "op", T0 + 30 * HOUR), "running");
+    free();
+    await slow;
+    assert.equal(handOver(r.id, "op", T0 + 30 * HOUR), "ok");
+    assert.deepEqual([got(r.id).state, got(r.id).owes], ["manual", side]);
+    assert.equal(handOver(r.id, "op", T0 + 30 * HOUR), "none", "already theirs");
+  }
+  const moving = claim();
+  store.updateResale(moving.id, { state: "moving", moveId: "m" });
+  assert.equal(handOver(moving.id, "op", T0 + DAY), "none", "who is owed is not known");
+});
+
+test("whether a sale had resale money refunded since a time: that side's sale only, and yes when unreadable", async () => {
+  const { deps, r } = await owedTo("seller");
+  await stepResale(r.id, deps);
+  const at = got(r.id).refund!.at;
+  const since = (id: string, ms: number) => store.resaleRefundedSince(id, new Date(Date.parse(at) + ms).toISOString());
+  assert.deepEqual([since(r.seller.sessionId, -1), since(r.seller.sessionId, 0), since(r.seller.sessionId, 1), since(r.buyer.sessionId, -1)], [true, true, false, false]);
+  writeFileSync(join(DIR, "00000000-0000-4000-8000-000000000001.json"), "{");
+  store.__restartForTests();
+  assert.equal(since("cs_any", 1), true);
+});
+
+test("an open chargeback is waited out, quietly; lost, the bank has paid and we do not", async () => {
+  for (const [end, asked] of [["won", 1], ["lost", 0]] as const) {
+    const { w, deps, r, pay } = await owedTo("seller");
+    pay.disputes = [{ status: "needs_response", amount: 4200 }];
+    await runResales(deps);
+    assert.deepEqual([got(r.id).state, got(r.id).waiting, w.asked.length], ["owed", "dispute", 0]);
+    w.tick(30 * DAY);
+    await runResales(deps);
+    assert.equal(store.openResales(T0 + 30 * DAY + HOUR).find((x) => x.id === r.id)!.needsOperator, false, "however long the bank takes");
+    pay.disputes = [{ status: end, amount: 4200 }];
+    w.tick(HOUR);
+    await runResales(deps);
+    assert.deepEqual([got(r.id).state, w.asked.length, got(r.id).nextAt === undefined], ["paid", asked, end === "lost"]);
+  }
+});
+
+test("never more than is left on the charge", async () => {
+  for (const [before, asked] of [[1000, [2000]], [3000, [1200]], [4200, []]] as const) {
+    const { w, deps, r, pay } = await owedTo("seller");
+    pay.refunds.push({ id: "re_org", amount: before, status: "succeeded" }, { id: "re_dead", amount: 4000, status: "failed" });
+    await stepResale(r.id, deps);
+    assert.deepEqual(w.asked.map((a) => a.amount), asked);
+    assert.equal(got(r.id).state, "paid");
+  }
+});
+
+test("Stripe refusing: asked again ever more slowly, then an operator, whose retry works", async () => {
+  const { w, deps, r } = await owedTo("buyer");
+  w.createError = "api_error";
+  await stepResale(r.id, deps);
+  await runResales(deps);
+  assert.equal(w.asked.length, 1, "not again at once");
+  for (let i = 0; i < 40; i++) { w.tick(HOUR); await runResales(deps); }
+  assert.deepEqual([w.asked.length, got(r.id).state, got(r.id).owes], [MAX_ATTEMPTS, "manual", "buyer"]);
+  w.createError = null;
+  assert.equal(store.decideManual(r.id, { retry: true }), "ok");
+  await stepResale(r.id, deps);
+  assert.equal(got(r.id).state, "unwound");
+  assert.equal(store.decideManual(r.id, { by: "op", reason: "x" }), "none");
+});
+
+test("resolved by an operator: quiet, holding nothing, and never paid by us", async () => {
+  const { w, deps, r } = await owedTo("seller");
+  store.updateResale(r.id, { state: "manual", owes: "seller" });
+  assert.equal(store.resaleReserve("acct_1")!.some((x) => x.sessionId === r.seller.sessionId), true);
+  assert.equal(store.decideManual(r.id, { by: "op", reason: "bank transfer" }), "ok");
+  assert.equal(store.decideManual(r.id, { retry: true }), "none");
+  store.__restartForTests();
+  w.tick(DAY);
+  await runResales(deps);
+  assert.equal(w.asked.length, 0);
+  assert.equal(store.openResales().some((x) => x.id === r.id), false);
+  assert.equal(store.resaleReserve("acct_1")!.some((x) => x.sessionId === r.seller.sessionId), false);
+});
+
+test("a refund an operator made in Stripe is recorded as this resale's", async () => {
+  for (const [side, kind] of [["seller", "seller"], ["buyer", "unwind"]] as const) {
+    const { r } = await owedTo(side);
+    store.updateResale(r.id, { state: "manual", owes: side });
+    assert.equal(store.decideManual(r.id, { by: "op", reason: "by hand", refundId: `re_hand_${side}` }), "ok");
+    store.__restartForTests();
+    assert.deepEqual(store.resaleOfRefund(`re_hand_${side}`), { kind, resaleId: r.id });
+    assert.equal(store.openResales(T0 + 90 * DAY).some((x) => x.id === r.id), false);
+  }
+});
+
+test("a refund Stripe holds for want of money alarms after three days, and stays reserved", async () => {
+  const { w, deps, r, pay } = await owedTo("seller");
+  w.createAs = "pending";
+  await stepResale(r.id, deps);
+  const mine = (now: number) => store.openResales(now).find((x) => x.id === r.id);
+  const reserved = () => store.resaleReserve("acct_1")!.filter((x) => x.sessionId === r.seller.sessionId).map((x) => x.amount);
+  assert.equal(mine(T0 + 2 * DAY)!.needsOperator, false);
+  for (let i = 0; i < 80; i++) { w.tick(HOUR); await runResales(deps); }
+  assert.equal(mine(T0 + 81 * HOUR)!.needsOperator, true, "the clock is the refund's, not the last look's");
+  assert.deepEqual(reserved(), [2000]);
+  pay.refunds[0]!.status = "succeeded";
+  w.tick(HOUR);
+  await runResales(deps);
+  assert.deepEqual([mine(T0 + 90 * HOUR), reserved()], [undefined, []]);
+});
+
+test("what a payout must leave: the buyer's share until it is known who is owed, then that side's", () => {
+  const amounts = (r: { seller: { sessionId: string }; buyer: { sessionId: string } }) =>
+    store.resaleReserve("acct_1")!.filter((x) => [r.seller.sessionId, r.buyer.sessionId].includes(x.sessionId)).map((x) => [x.sessionId[3], x.amount, x.currency]);
+  const r = claim();
+  assert.deepEqual(amounts(r), [["b", 2100, "gbp"]]);
+  store.updateResale(r.id, { state: "moving", moveId: "m" });
+  assert.deepEqual(amounts(r), [["b", 2100, "gbp"]]);
+  store.updateResale(r.id, { state: "owed" });
+  assert.deepEqual(amounts(r), [["s", 2000, "gbp"]]);
+  assert.deepEqual(store.resaleReserve("acct_other"), []);
+});
+
+test("a cancelled event's refund waits only for the side that is not settled", () => {
+  const r = claim();
+  const held = () => [store.resaleHoldsRefund(r.seller.sessionId), store.resaleHoldsRefund(r.buyer.sessionId)];
+  assert.deepEqual(held(), [true, true]);
+  store.updateResale(r.id, { state: "moving", moveId: "m" });
+  assert.deepEqual(held(), [true, true]);
+  store.updateResale(r.id, { state: "owed" });
+  assert.deepEqual(held(), [true, false]);
+  store.updateResale(r.id, { state: "paid" });
+  assert.deepEqual(held(), [false, false]);
+  const b = claim();
+  store.updateResale(b.id, { state: "buyer-owed" });
+  assert.deepEqual([store.resaleHoldsRefund(b.seller.sessionId), store.resaleHoldsRefund(b.buyer.sessionId)], [false, true]);
+});
+
+test("once one side is owed, the other can never come to be", () => {
+  const r = claim();
+  store.updateResale(r.id, { state: "moving", moveId: "m" });
+  store.updateResale(r.id, { state: "owed" });
+  for (const to of ["buyer-owed", "unwound", "dropped", "claimed"] as const) assert.throws(() => store.updateResale(r.id, { state: to }), /cannot go/);
+  assert.throws(() => store.updateResale(r.id, { state: "manual" }), /who it owes/);
+});
+
+test("one listing sells once, and a claim whose numbers make no sense is refused", () => {
+  const a = input();
+  const r = store.claimResale(a, T0)!;
+  assert.equal(store.claimResale({ ...a, buyer: party("b", 999) }, T0), null, "the same listing");
+  assert.equal(store.claimResale({ ...a, listingId: "other", buyer: party("b", 999) }, T0), null, "the same ticket, between two people");
+  store.updateResale(r.id, { state: "dropped" });
+  assert.notEqual(store.claimResale({ ...a, buyer: party("b", 998) }, T0), null, "free again once it fell through");
+  for (const bad of [{ refundMinor: 0 }, { refundMinor: 2200 }, { refundMinor: 10.5 }, { unwindMinor: NaN }]) assert.equal(store.claimResale(input(bad), T0), null);
+  const same = input();
+  assert.equal(store.claimResale({ ...same, buyer: same.seller }, T0), null);
+  assert.equal(store.claimResale({ ...same, buyer: { ...same.buyer, account: "acct_2" } }, T0), null, "the seller's account never had this buyer's money");
+  // An operator paid the buyer back by hand: the seller's ticket may sell again. Paid the seller: it is sold.
+  for (const [owes, again] of [["buyer", true], ["seller", false]] as const) {
+    const b = input();
+    const m = store.claimResale(b, T0)!;
+    if (owes === "seller") store.updateResale(m.id, { state: "moving", moveId: "m" });
+    store.updateResale(m.id, { state: owes === "buyer" ? "buyer-owed" : "owed" });
+    store.updateResale(m.id, { state: "manual", owes });
+    assert.equal(store.claimResale({ ...b, buyer: party("b", 997) }, T0), null, "not while they are still owed");
+    store.decideManual(m.id, { by: "op", reason: "by hand" });
+    assert.equal(!!store.claimResale({ ...b, buyer: party("b", 997) }, T0), again, owes);
+  }
+});
+
+test("a claim that does not reach disk is no claim; a step that does not is not taken", () => {
+  const r = claim();
+  chmodSync(DIR, 0o500);
+  try {
+    assert.equal(store.claimResale(input(), T0), null);
+    assert.throws(() => store.updateResale(r.id, { state: "buyer-owed" }), /persisted/);
+    assert.equal(got(r.id).state, "claimed");
+  } finally {
+    chmodSync(DIR, 0o700);
+  }
+});
+
+test("an unreadable row is kept, sells nothing, holds payouts and refunds, and alarms", async () => {
+  const bad = join(DIR, "00000000-0000-4000-8000-000000000000.json");
+  writeFileSync(bad, "{ torn");
+  store.__restartForTests();
+  assert.equal(store.claimResale(input(), T0), null);
+  assert.equal(store.resaleReserve("acct_1"), null);
+  assert.equal(store.resaleHoldsRefund("cs_any"), true);
+  assert.throws(() => store.resaleOfRefund("re_1"));
+  assert.deepEqual([store.resalesHealth(T0).ok, store.resalesHealth(T0).unreadable], [false, 1]);
+  assert.equal(readFileSync(bad, "utf-8"), "{ torn");
+  rmSync(bad);
+  store.__restartForTests();
+  const { createdAt: _gone, ...edited } = claim();
+  writeFileSync(join(DIR, `${edited.id}.json`), JSON.stringify(edited));
+  store.__restartForTests();
+  assert.equal(store.resalesHealth(T0).unreadable, 1, "a row edited by hand is caught at the door, not in every pass");
+});

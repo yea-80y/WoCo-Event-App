@@ -45,6 +45,12 @@ export interface TicketMove {
   qr?: string;
   /** Who the new ticket goes to. Dropped with `qr`. */
   to?: { email: string; buyerName?: string };
+  /** The resale it is for (resale/resales.ts). Absent = a replacement. */
+  resaleId?: string;
+  /** Not landed by then: called off, once nothing signed for it can execute. */
+  notAfter?: string;
+  /** When we saw the chain had it. The new ticket was in nobody's hands before. */
+  movedAt?: string;
   /** The order was erased while this was open: finish the move, tell nobody. */
   erased?: true;
   /** Done with, but its email failed: the organiser's undelivered list has it. */
@@ -108,7 +114,7 @@ function save(m: TicketMove): boolean {
 export type NewMove = Pick<
   TicketMove,
   "eventId" | "seriesId" | "onChainEventId" | "contract" | "slot" | "fromOwner" | "toOwner" | "fromSession" | "toSession"
-> & { qr: string; to?: TicketMove["to"] };
+> & { qr: string } & Pick<TicketMove, "to" | "resaleId" | "notAfter">;
 
 /**
  * Record a move before anything is sent. Null when it must not start: the slot already
@@ -137,6 +143,8 @@ export function createMove(input: NewMove, now = Date.now()): TicketMove | null 
     toSession: input.toSession,
     qr: input.qr,
     ...(input.to ? { to: input.to } : {}),
+    ...(input.resaleId ? { resaleId: input.resaleId } : {}),
+    ...(input.notAfter ? { notAfter: input.notAfter } : {}),
     txs: [],
     state: "moving",
     createdAt: at,
@@ -148,7 +156,7 @@ export function createMove(input: NewMove, now = Date.now()): TicketMove | null 
 }
 
 /** Change a row. Throws when it did not reach disk; memory then still says what disk says. */
-export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" | "txs" | "qr" | "lastError" | "erased" | "undelivered">>, now = Date.now()): TicketMove {
+export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" | "movedAt" | "txs" | "qr" | "lastError" | "erased" | "undelivered">>, now = Date.now()): TicketMove {
   ensureLoaded();
   const m = rows.get(id);
   if (!m) throw new Error(`no ticket move ${id}`);
@@ -176,6 +184,15 @@ export function openMoves(): TicketMove[] {
 export function liveMoves(): TicketMove[] {
   ensureLoaded();
   return [...rows.values()].filter((m) => m.state !== "aborted").map((m) => ({ ...m }));
+}
+
+/** The move made for a resale: the one that stands, else the last one called off. Throws while a row cannot be read. */
+export function moveOfResale(resaleId: string): TicketMove | null {
+  ensureLoaded();
+  if (dirUnreadable || unreadable.size > 0) throw new Error("ticket moves cannot be read");
+  const all = [...rows.values()].filter((m) => m.resaleId === resaleId);
+  const m = all.find((x) => x.state !== "aborted") ?? all.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  return m ? { ...m } : null;
 }
 
 /** A ticket of this sale is changing hands, or codes, right now. */

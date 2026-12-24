@@ -60,6 +60,8 @@ export interface CancellationRefundDeps {
   saleSessionsFor(eventId: string): Array<{ sessionId: string; paymentIntentId: string; account: string }>;
   /** How many of the sale's tickets other buyers have now, and this one still has. Undefined = no sale record to say. */
   soldOn(sessionId: string): { quantity: number; released: number; live: number } | undefined;
+  /** A ticket of this sale is changing hands, or its resale refund is about to be made: what is owed is not settled. */
+  resaleHoldsRefund(sessionId: string): boolean;
   /** The payment intent's latest charge on `account`; null when it has none. Throws on transport. */
   latestCharge(paymentIntentId: string, account: string): Promise<CancellationCharge | null>;
   /** Every refund on the charge, all pages. Throws on transport. */
@@ -85,6 +87,8 @@ export interface CancellationRefundDeps {
 export const MAX_ATTEMPTS = 24;
 /** Refunds created for one sale before a failing one is abandoned (and alarmed). */
 export const MAX_CREATES = 3;
+
+const WAITS_FOR_RESALE = "waiting for a ticket of this sale that is being resold";
 
 const IN_FLIGHT = new Set(["pending", "succeeded", "requires_action"]);
 const GONE = new Set(["failed", "canceled"]);
@@ -131,6 +135,11 @@ async function processRow(
   now: Date,
 ): Promise<CancelRefundStatus> {
   const set = (patch: Parameters<typeof updateRefundRow>[2]) => updateRefundRow(eventId, row.sessionId, patch, now);
+  if (deps.resaleHoldsRefund(row.sessionId)) {
+    // Its own alarm covers one that never settles (resale/resales.ts).
+    if (row.status !== "done" && row.lastError !== WAITS_FOR_RESALE) set({ lastError: WAITS_FOR_RESALE });
+    return row.status;
+  }
   const voidNow = () => deps.reconcile(row.paymentIntentId, row.account).catch((err) => {
     console.warn(`[cancel-refunds] void of ${row.sessionId} deferred to the webhook:`, errMessage(err));
   });

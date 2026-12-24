@@ -482,6 +482,35 @@ test("an expired unconfirmable intent is abandoned and re-selected with fresh ne
   assert.equal(ledger.getEntry("cs_a")?.status, "released");
 });
 
+test("a payout cut short is not retried while resale refunds need its money", async () => {
+  for (const [reserve, available, paid] of [[0, 9_680, true], [1_000, 10_680, true], [1_000, 10_679, false], [null, 50_000, false]] as const) {
+    resetLedger();
+    held("cs_a");
+    const { gateway, payouts } = fakeGateway({ available, pending: 0 });
+    gateway.resaleReserve = () => reserve;
+    journal("woco-payout-resale", ["cs_a"], 9_680, "2026-02-05T00:00:00.000Z");
+    await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
+    assert.equal(payouts.some((x) => x.idempotencyKey === "woco-payout-resale"), paid, `${reserve} of ${available}`);
+    assert.equal(!intents.getIntent(ACCT, "gbp"), paid, "journalled until it is settled or abandoned");
+  }
+});
+
+test("a payout cut short is not retried once a resale refund was made on one of its sales", async () => {
+  for (const refunded of [false, true]) {
+    resetLedger();
+    held("cs_a");
+    const { gateway, payouts } = fakeGateway({ available: 50_000, pending: 0 });
+    const asked: unknown[] = [];
+    gateway.resaleRefundedSince = (...a) => { asked.push(a); return refunded; };
+    journal("woco-payout-refunded", ["cs_a"], 9_680, "2026-02-05T00:00:00.000Z");
+    await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
+    assert.equal(payouts.some((x) => x.idempotencyKey === "woco-payout-refunded"), !refunded);
+    assert.equal(!intents.getIntent(ACCT, "gbp"), !refunded, "waits to be abandoned, and its sales read afresh");
+    assert.deepEqual(asked[0], ["cs_a", "2026-02-05T00:00:00.000Z"]);
+  }
+  assert.equal(typeof release.liveGateway.resaleRefundedSince, "function");
+});
+
 test("a failed intent lookup freezes the group rather than risking a double pay", async () => {
   held("cs_a");
   const key = "woco-payout-unknown";
@@ -918,6 +947,32 @@ test("a paid sale nobody finished is not paid out until it is, past the ceiling 
     rmSync(file, { force: true });
     sales.__resetForTests();
   }
+});
+
+test("a payout leaves what resale refunds still need, and pays nothing when that is not known", async () => {
+  for (const [reserve, paid] of [[0, ["cs_1", "cs_2"]], [10_000, ["cs_1"]], [10_001, []], [50_000, []], [null, []]] as const) {
+    resetLedger();
+    held("cs_1", {});
+    held("cs_2", { recordedAt: "2026-01-02T00:00:00.000Z" });
+    const { gateway, payouts } = fakeGateway({ nets: { cs_1: 10_000, cs_2: 10_000 }, available: 20_000, pending: 0 });
+    gateway.resaleReserve = () => reserve;
+    const [outcome] = await release.runReleaseSweep(gateway, at("2026-02-05T00:00:00.000Z"));
+    assert.deepEqual([...outcome!.released].sort(), [...paid], String(reserve));
+    assert.equal(payouts.reduce((n, x) => n + x.amount, 0), paid.length * 10_000);
+    assert.equal(!!outcome!.error, reserve === null);
+  }
+});
+
+test("the reserve is this account's, in the currency its money settled in; converted money is not guessed", async () => {
+  const resales = await import("../src/lib/resale/resales.js");
+  const side = (n: string) => ({ sessionId: `cs_r_${n}`, paymentIntentId: `pi_r_${n}`, account: ACCT });
+  const row = resales.claimResale({ listingId: "l1", eventId: "ev", seriesId: "s", slot: 1, seller: side("s"), buyer: side("b"), currency: "eur", refundMinor: 2_000, unwindMinor: 2_100 })!;
+  const reserve = (c: string, account = ACCT) => release.liveGateway.resaleReserve!(account, c);
+  assert.deepEqual([reserve("eur"), reserve("gbp"), reserve("eur", "acct_other")], [2_100, 0, 0]);
+  held("cs_r_b", { currency: "eur", settlementCurrency: "gbp" });
+  assert.deepEqual([reserve("eur"), reserve("gbp"), reserve("usd")], [null, null, 0]);
+  resales.updateResale(row.id, { state: "dropped" });
+  assert.deepEqual([reserve("eur"), reserve("gbp")], [0, 0]);
 });
 
 test("the sweep holds a sale whose refund is not settled — neither paid nor voided", async () => {

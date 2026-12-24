@@ -9,7 +9,7 @@
  *  - the slot's OWNER decides whether a move happened, never a send's result;
  *  - `aborted` needs proof: the contract's own permanent refusal, the old owner still in
  *    place, and every transaction signed for the move unable to execute, all read at one
- *    block. An erased order's move that never happened is called off too. Anything less
+ *    block. One for an erased order, or past its `notAfter`, that never happened is called off too. Anything less
  *    stays open and alarms. A buyer refunded for a ticket that then moves has it for free.
  */
 
@@ -65,6 +65,8 @@ export interface MoveRequest {
   fromSession: string;
   toSession: string;
   to?: TicketMove["to"];
+  resaleId?: string;
+  notAfter?: string;
 }
 
 export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" };
@@ -88,6 +90,8 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
     fromSession: r.fromSession,
     toSession: r.toSession,
     ...(r.to ? { to: r.to } : {}),
+    ...(r.resaleId ? { resaleId: r.resaleId } : {}),
+    ...(r.notAfter ? { notAfter: r.notAfter } : {}),
     qr: `woco://t/${r.eventId}/${r.seriesId}/${edition}/${sig}`,
   }, deps.now());
   return move ? { ok: true, move } : { ok: false, reason: "busy" };
@@ -125,12 +129,14 @@ function note(id: string, message: string, deps: MoveDeps): TicketMove | null {
 
 async function stepMoving(m: TicketMove, deps: MoveDeps): Promise<TicketMove | null> {
   const owner = await deps.slotOwner(m.contract, m.onChainEventId, m.slot);
-  if (owner === m.toOwner) return updateMove(m.id, { state: "moved", lastError: undefined }, deps.now());
+  if (owner === m.toOwner) return updateMove(m.id, { state: "moved", movedAt: new Date(deps.now()).toISOString(), lastError: undefined }, deps.now());
   // A lagging replica, or a move we do not know of. Neither is an answer: keep reading, alarm.
   if (owner !== m.fromOwner) return note(m.id, `slot is owned by ${owner}, which is neither side of this move`, deps);
 
   // Nobody is left to send a new ticket to, so the old one must not be killed.
-  if (m.erased) return (await deps.neverLanded(m)) ? abort(m, "the order was erased", deps) : note(m.id, "erased, but a transaction may still execute", deps);
+  // Too late to change hands: until it does, the old holder can walk in with the ticket.
+  const stop = m.erased ? "the order was erased" : m.notAfter && deps.now() >= Date.parse(m.notAfter) ? "not moved in time" : undefined;
+  if (stop) return (await deps.neverLanded(m)) ? abort(m, stop, deps) : note(m.id, `${stop}, but a transaction may still execute`, deps);
 
   const last = m.txs[m.txs.length - 1];
   if (last && deps.now() - Date.parse(last.at) < RESEND_AFTER_MS && (await deps.txFate(m, last)) !== "gone") return m;

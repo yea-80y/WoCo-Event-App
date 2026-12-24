@@ -54,6 +54,8 @@ import {
 import { liveRefundGateway } from "../lib/stripe/pending-refunds-live.js";
 import { acknowledgePartialRefund, isPersisting, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
 import { listUnfinishedSales, liveUnfinishedSalesHealth, redeliverSale, resolveUnfinishedSale } from "../lib/stripe/unfinished-sales-live.js";
+import { decideManual, openResales, resalesHealth } from "../lib/resale/resales.js";
+import { handOver } from "../lib/resale/worker.js";
 import { reopenVoid } from "../lib/stripe/payout-ledger.js";
 import {
   listOpenUnledgeredSales,
@@ -443,6 +445,37 @@ ops.post("/unfinished-sales/:sessionId/resolve", async (c) => {
   if (r === "not-persisted") return c.json({ ok: false, error: "Could not be recorded" }, 503);
   console.log(`[ops] unfinished sale ${sessionId} resolved by ${by}: ${reason}`);
   return c.json({ ok: true, data: { resolved: true, health: liveUnfinishedSalesHealth() } });
+});
+
+/**
+ * GET /api/ops/resales
+ *
+ * Resold tickets somebody is still owed on, and those that need a person. `owes` on a `manual`
+ * row says who: the seller their ticket's price (`refundMinor`), or the buyer their share
+ * (`unwindMinor`), on that side's payment. `take-over` makes an alarmed `owed` or `buyer-owed` row
+ * `manual`, for one we can never finish (a disconnected account). `retry` is for a Stripe that was
+ * down; after two refunds that failed, or a closed card, it comes straight back: refund it by hand
+ * and resolve it. Look for a refund in Stripe before making one by hand. One paid by hand, in Stripe or otherwise, is RESOLVED, never retried: Stripe
+ * cannot tell us that refund was this one, and it would be paid twice. Refunded in Stripe: give
+ * its `refundId` (re_...), or it reads as the organiser's and counts against the rest of the order.
+ */
+ops.get("/resales", (c) => c.json({ ok: true, data: { health: resalesHealth(), resales: openResales() } }));
+
+/** POST /api/ops/resales/:id/{take-over,retry,resolve} { by, reason, refundId? } - see above. `resolve` moves no money. */
+ops.post("/resales/:id/:what{take-over|retry|resolve}", async (c) => {
+  const { id, what } = c.req.param();
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; reason?: unknown; refundId?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  const reason = opsText(body?.reason, 500);
+  if (!by || !reason) return c.json({ ok: false, error: "`by` and `reason` are required" }, 400);
+  const refundId = opsText(body?.refundId, 100);
+  if (refundId && (what !== "resolve" || !/^(re|pyr)_\w+$/.test(refundId))) return c.json({ ok: false, error: "`refundId` is a Stripe refund id, given to `resolve`" }, 400);
+  const r = what === "take-over" ? handOver(id, by) : decideManual(id, what === "retry" ? { retry: true } : { by, reason, ...(refundId ? { refundId } : {}) });
+  if (r === "none") return c.json({ ok: false, error: "No resale waiting for an operator under that id" }, 404);
+  if (r === "running") return c.json({ ok: false, error: "This refund is being worked on now: try again in a minute" }, 409);
+  if (r === "not-persisted") return c.json({ ok: false, error: "Could not be recorded" }, 503);
+  console.log(`[ops] resale ${id}: ${what} by ${by}: ${reason}`);
+  return c.json({ ok: true, data: { health: resalesHealth() } });
 });
 
 /**

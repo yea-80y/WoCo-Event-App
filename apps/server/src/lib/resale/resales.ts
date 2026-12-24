@@ -1,0 +1,357 @@
+/**
+ * Resold tickets: who bought which ticket from whom, and which of the two is owed money.
+ *
+ *   .data/resales/{id}.json - one file per ticket a paid order took from a listing, fsynced.
+ *
+ *   claimed --> moving --the buyer has it------> owed -------> paid
+ *      |  \        \----it never moved, or the
+ *      |   \             seller got in with it--> buyer-owed -> unwound
+ *      |    \--(restart: nothing was sent)------> buyer-owed
+ *      \------(live fulfilment refunds it)------> dropped
+ *
+ * Exactly one side is paid back: the seller for a ticket the buyer has, the buyer for one
+ * they never got. `owed` or `buyer-owed` that Stripe will not refund becomes `manual`, which
+ * alarms until an operator retries or resolves it. worker.ts moves the money.
+ *
+ * MUST SURVIVE RESTARTS: losing an open row leaves somebody unpaid and nobody knowing. A file
+ * that will not parse is never overwritten; no ticket is sold on until it is restored, payouts
+ * wait, and `/api/health` `resales` alarms.
+ */
+
+import { randomUUID } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { writeJsonAtomic } from "../marketing/persist.js";
+import type { ResaleRefund } from "./refund-mark.js";
+
+const DIR = join(process.cwd(), ".data", "resales");
+const TAG = "resales";
+const FILE_RE = /^[0-9a-f-]{36}\.json$/;
+
+export type ResaleState = "claimed" | "moving" | "owed" | "paid" | "buyer-owed" | "unwound" | "dropped" | "manual";
+export type Side = "seller" | "buyer";
+
+export interface Party {
+  sessionId: string;
+  paymentIntentId: string;
+  account: string;
+}
+
+export interface Resale {
+  v: 1;
+  id: string;
+  listingId: string;
+  eventId: string;
+  seriesId: string;
+  slot: number;
+  seller: Party;
+  buyer: Party;
+  currency: string;
+  /** Minor units, both fixed at the claim. The ticket's price: what the seller gets back. */
+  refundMinor: number;
+  /** The buyer's share of their order for this ticket, booking fee included: what they get back if it never reaches them. */
+  unwindMinor: number;
+  /** The seller's refund waits for this. Always the claim's own time today: a holding period would set it later. */
+  refundNotBefore: string;
+  state: ResaleState;
+  moveId?: string;
+  /** Who a `manual` row still owes. */
+  owes?: Side;
+  /** The refund Stripe has. Absent on an ended row = there was nothing left to refund. */
+  refund?: { id: string; to: Side; amount: number; status: string; at: string };
+  /** Refunds Stripe would not create since the row last changed state. */
+  attempts: number;
+  /** An open chargeback decides first: Stripe refuses a refund until it closes. */
+  waiting?: "dispute";
+  /** When Stripe last said so. */
+  waitingSeen?: string;
+  /** Not looked at again before this. Absent on an ended row = finished with. */
+  nextAt?: string;
+  lastError?: string;
+  /** An operator dealt with a `manual` row another way. */
+  resolved?: { by: string; at: string; reason: string };
+  createdAt: string;
+  /** When it reached `state`. */
+  stateAt: string;
+  updatedAt: string;
+}
+
+/** Nothing else is a step: a row that owes the seller can never come to owe the buyer. */
+const NEXT: Record<ResaleState, ResaleState[]> = {
+  claimed: ["moving", "buyer-owed", "dropped"],
+  moving: ["owed", "buyer-owed"],
+  owed: ["paid", "manual"],
+  // A refund can fail weeks after Stripe took it.
+  paid: ["owed", "manual"],
+  "buyer-owed": ["unwound", "manual"],
+  unwound: ["buyer-owed", "manual"],
+  manual: ["owed", "buyer-owed"],
+  dropped: [],
+};
+
+const STATES = Object.keys(NEXT);
+const rows = new Map<string, Resale>();
+const unreadable = new Set<string>();
+let dirUnreadable = false;
+let loaded = false;
+
+const isParty = (p: Partial<Party> | undefined) =>
+  !!p && typeof p.sessionId === "string" && typeof p.paymentIntentId === "string" && typeof p.account === "string";
+
+function isResale(x: unknown, id: string): x is Resale {
+  const r = x as Partial<Resale> | null;
+  return (
+    !!r && r.v === 1 && r.id === id && typeof r.listingId === "string" && typeof r.eventId === "string" &&
+    typeof r.seriesId === "string" && Number.isSafeInteger(r.slot) && isParty(r.seller) && isParty(r.buyer) &&
+    typeof r.currency === "string" && Number.isSafeInteger(r.refundMinor) && Number.isSafeInteger(r.unwindMinor) &&
+    Number.isSafeInteger(r.attempts) && STATES.includes(r.state as string) && !Number.isNaN(Date.parse(r.stateAt ?? "")) &&
+    !Number.isNaN(Date.parse(r.createdAt ?? "")) &&
+    !Number.isNaN(Date.parse(r.refundNotBefore ?? "")) && (r.state !== "manual" || r.owes === "seller" || r.owes === "buyer")
+  );
+}
+
+function ensureLoaded(): void {
+  if (loaded) return;
+  loaded = true;
+  if (!existsSync(DIR)) return;
+  let names: string[];
+  try {
+    names = readdirSync(DIR).filter((n) => FILE_RE.test(n));
+  } catch (err) {
+    dirUnreadable = true;
+    console.error(`[resales] ${DIR} cannot be listed - no ticket can be sold on until it is restored:`, err);
+    return;
+  }
+  for (const name of names) {
+    const id = name.slice(0, -5);
+    try {
+      const r = JSON.parse(readFileSync(join(DIR, name), "utf-8")) as unknown;
+      if (!isResale(r, id)) throw new Error("unrecognised shape");
+      rows.set(id, r);
+    } catch (err) {
+      unreadable.add(id);
+      console.error(`[resales] ${name} is unreadable and left untouched:`, err);
+    }
+  }
+}
+
+const save = (r: Resale): boolean => writeJsonAtomic(join(DIR, `${r.id}.json`), r, TAG);
+
+/** False while a row on disk cannot be read: it could be about any sale. */
+export function resalesReadable(): boolean {
+  ensureLoaded();
+  return !dirUnreadable && unreadable.size === 0;
+}
+
+/** Nobody has the ticket for certain yet, or somebody is still to be refunded. */
+const UNSETTLED = new Set<ResaleState>(["claimed", "moving", "owed", "buyer-owed"]);
+export const isUnsettled = (r: Pick<Resale, "state">): boolean => UNSETTLED.has(r.state);
+
+export type NewResale = Pick<
+  Resale,
+  "listingId" | "eventId" | "seriesId" | "slot" | "seller" | "buyer" | "currency" | "refundMinor" | "unwindMinor"
+>;
+
+/**
+ * Give a listed ticket to a paid order. Synchronous and on disk before it returns, so it can
+ * run before the webhook answers. Null = it must not be sold: another order has the listing or
+ * the ticket, a row cannot be read, the amounts make no sense, or it did not reach disk.
+ */
+export function claimResale(input: NewResale, now = Date.now()): Resale | null {
+  if (!resalesReadable()) return null;
+  const { refundMinor, unwindMinor } = input;
+  // Never more back to the seller than the buyer paid for it.
+  if (!Number.isSafeInteger(refundMinor) || !Number.isSafeInteger(unwindMinor) || refundMinor <= 0 || unwindMinor < refundMinor) return null;
+  if (input.seller.sessionId === input.buyer.sessionId) return null;
+  // The seller is paid from what the buyer paid in: another account never had it.
+  if (input.seller.account !== input.buyer.account) return null;
+  for (const r of rows.values()) {
+    const fellThrough = r.state === "dropped" || r.state === "unwound" || (!!r.resolved && r.owes === "buyer");
+    if (!fellThrough && r.listingId === input.listingId) return null;
+    if ((r.state === "claimed" || r.state === "moving") && r.eventId === input.eventId && r.seriesId === input.seriesId && r.slot === input.slot) return null;
+  }
+  const at = new Date(now).toISOString();
+  const r: Resale = {
+    v: 1,
+    id: randomUUID(),
+    listingId: input.listingId,
+    eventId: input.eventId,
+    seriesId: input.seriesId,
+    slot: input.slot,
+    seller: { ...input.seller },
+    buyer: { ...input.buyer },
+    currency: input.currency.toLowerCase(),
+    refundMinor,
+    unwindMinor,
+    refundNotBefore: at,
+    state: "claimed",
+    attempts: 0,
+    createdAt: at,
+    stateAt: at,
+    updatedAt: at,
+  };
+  if (!save(r)) return null;
+  rows.set(r.id, r);
+  return { ...r };
+}
+
+type Patch = Partial<Pick<Resale, "state" | "moveId" | "owes" | "refund" | "attempts" | "waiting" | "waitingSeen" | "nextAt" | "lastError" | "resolved">>;
+
+/**
+ * Change a row. Entering a state clears what the last one was waiting for. Throws on a step
+ * that is not one, and when it did not reach disk (memory then still says what disk says).
+ */
+export function updateResale(id: string, patch: Patch, now = Date.now()): Resale {
+  ensureLoaded();
+  const r = rows.get(id);
+  if (!r) throw new Error(`no resale ${id}`);
+  const at = new Date(now).toISOString();
+  const entering = patch.state !== undefined && patch.state !== r.state;
+  if (entering && !NEXT[r.state].includes(patch.state!)) throw new Error(`resale ${id} cannot go from ${r.state} to ${patch.state}`);
+  const next: Resale = {
+    ...r,
+    ...(entering ? { attempts: 0, waiting: undefined, waitingSeen: undefined, nextAt: undefined, lastError: undefined, owes: undefined, stateAt: at } : {}),
+    ...patch,
+    updatedAt: at,
+  };
+  if (next.state === "manual" && !next.owes) throw new Error(`resale ${id}: a manual row must say who it owes`);
+  if (!save(next)) throw new Error("resale could not be persisted");
+  rows.set(id, next);
+  return { ...next };
+}
+
+export function getResale(id: string): Resale | null {
+  ensureLoaded();
+  const r = rows.get(id);
+  return r ? { ...r } : null;
+}
+
+/** The resale a Stripe refund was made for. Throws while a row cannot be read: "none" would be a guess about money. */
+export function resaleOfRefund(refundId: string): { kind: ResaleRefund; resaleId: string } | undefined {
+  if (!resalesReadable()) throw new Error("resales cannot be read");
+  for (const r of rows.values()) {
+    if (r.refund?.id === refundId) return { kind: r.refund.to === "seller" ? "seller" : "unwind", resaleId: r.id };
+  }
+  return undefined;
+}
+
+/**
+ * Whether money went back on this sale for a resale since `sinceIso`: a payout whose sum was
+ * fixed then would pay it again. True while a row cannot be read.
+ */
+export function resaleRefundedSince(sessionId: string, sinceIso: string): boolean {
+  if (!resalesReadable()) return true;
+  for (const r of rows.values()) {
+    if (r.refund && r[r.refund.to].sessionId === sessionId && r.refund.at >= sinceIso) return true;
+  }
+  return false;
+}
+
+const oldestFirst = (a: Resale, b: Resale) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+
+/** Rows with something to do now: unsettled ones, and refunds still being watched. */
+export function dueResales(now = Date.now()): Resale[] {
+  ensureLoaded();
+  return [...rows.values()]
+    .filter((r) => (isUnsettled(r) ? !r.nextAt || Date.parse(r.nextAt) <= now : (r.state === "paid" || r.state === "unwound") && !!r.nextAt && Date.parse(r.nextAt) <= now))
+    .sort(oldestFirst)
+    .map((r) => ({ ...r }));
+}
+
+/**
+ * Whether a cancelled event's refund of this sale must wait: how much of the order is still
+ * theirs is not known, or a refund of ours is about to land on the same payment. A seller
+ * waiting to be paid does not hold up the buyer, nor the other way round.
+ */
+export function resaleHoldsRefund(sessionId: string): boolean {
+  if (!resalesReadable()) return true;
+  for (const r of rows.values()) {
+    if (r.state === "claimed" || r.state === "moving") {
+      if (r.seller.sessionId === sessionId || r.buyer.sessionId === sessionId) return true;
+    } else if (r.state === "owed" ? r.seller.sessionId === sessionId : r.state === "buyer-owed" && r.buyer.sessionId === sessionId) return true;
+  }
+  return false;
+}
+
+const onItsWay = (r: Resale) => (r.state === "paid" || r.state === "unwound") && !!r.refund && r.refund.status !== "succeeded";
+
+/**
+ * Resale refunds that have not left an account's balance yet, by the payment each will come
+ * from: money a payout must not take. Null while a row cannot be read. Until it is known
+ * whether the ticket moved, the buyer's larger share is counted.
+ */
+export function resaleReserve(account: string): Array<{ sessionId: string; currency: string; amount: number }> | null {
+  if (!resalesReadable()) return null;
+  const out: Array<{ sessionId: string; currency: string; amount: number }> = [];
+  for (const r of rows.values()) {
+    if (!(isUnsettled(r) || (r.state === "manual" && !r.resolved) || onItsWay(r))) continue;
+    const side: Side = r.state === "owed" || r.state === "paid" || r.owes === "seller" ? "seller" : "buyer";
+    if (r[side].account !== account) continue;
+    const amount = onItsWay(r) ? r.refund!.amount : side === "seller" ? r.refundMinor : r.unwindMinor;
+    out.push({ sessionId: r[side].sessionId, currency: r.currency, amount });
+  }
+  return out;
+}
+
+/** A ticket still between two people this long after it was bought. */
+export const MOVE_ALARM_MS = 10 * 60_000;
+/** Somebody owed money this long, with no chargeback to wait for. */
+export const OWED_ALARM_MS = 60 * 60_000;
+/** Stripe gives up on a refund the balance cannot cover after 45 days: ask for money well before. */
+export const PENDING_ALARM_MS = 3 * 24 * 60 * 60_000;
+/** An open chargeback keeps a row quiet only while Stripe can still be asked about it. */
+export const DISPUTE_SEEN_MS = 24 * 60 * 60_000;
+
+function needsOperator(r: Resale, now: number): boolean {
+  const age = now - Date.parse(r.stateAt);
+  if (r.state === "manual") return !r.resolved;
+  if (r.state === "claimed" || r.state === "moving") return now - Date.parse(r.createdAt) >= MOVE_ALARM_MS;
+  const waiting = !!r.waiting && now - Date.parse(r.waitingSeen ?? "") < DISPUTE_SEEN_MS;
+  if (isUnsettled(r)) return !waiting && Math.min(age, now - Date.parse(r.refundNotBefore)) >= OWED_ALARM_MS;
+  return onItsWay(r) && now - Date.parse(r.refund!.at) >= PENDING_ALARM_MS;
+}
+
+/** Every row somebody is still owed on, and every one that needs a person. */
+export function openResales(now = Date.now()): Array<Resale & { needsOperator: boolean }> {
+  ensureLoaded();
+  return [...rows.values()]
+    .filter((r) => isUnsettled(r) || onItsWay(r) || needsOperator(r, now))
+    .sort(oldestFirst)
+    .map((r) => ({ ...r, needsOperator: needsOperator(r, now) }));
+}
+
+/** Counts only: this endpoint is public. The ops route has the rows. */
+export function resalesHealth(now = Date.now()) {
+  const open = openResales(now);
+  const alarmed = open.filter((r) => r.needsOperator).length;
+  return { ok: resalesReadable() && alarmed === 0, open: open.length, needsOperator: alarmed, unreadable: unreadable.size, dirUnreadable };
+}
+
+/**
+ * An operator's word on a `manual` row: try Stripe again, or it was dealt with another way. With
+ * the id of a refund they made in Stripe, that refund reads as the resale's, not the organiser's.
+ */
+export function decideManual(id: string, d: { retry: true } | { by: string; reason: string; refundId?: string }, now = Date.now()): "ok" | "none" | "not-persisted" {
+  ensureLoaded();
+  const r = rows.get(id);
+  if (!r || r.state !== "manual" || r.resolved) return "none";
+  const at = new Date(now).toISOString();
+  try {
+    if ("retry" in d) updateResale(id, { state: r.owes === "seller" ? "owed" : "buyer-owed" }, now);
+    else {
+      const refund = d.refundId ? { refund: { id: d.refundId, to: r.owes!, amount: r.owes === "seller" ? r.refundMinor : r.unwindMinor, status: "succeeded", at } } : {};
+      updateResale(id, { resolved: { by: d.by, reason: d.reason, at }, ...refund }, now);
+    }
+    return "ok";
+  } catch {
+    return "not-persisted";
+  }
+}
+
+/** Tests only: forget memory, as a restart would. */
+export function __restartForTests(): void {
+  rows.clear();
+  unreadable.clear();
+  dirUnreadable = false;
+  loaded = false;
+}
