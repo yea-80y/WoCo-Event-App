@@ -5,9 +5,9 @@
  * What must never happen: a buyer with a ticket AND its money, or neither; a seller with both, or neither; one ticket
  * sold to two people; an order with no resold ticket that behaves any differently.
  */
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Wallet } from "ethers";
@@ -28,11 +28,15 @@ const { settleListings } = await import("../src/lib/resale/settle-listings.js");
 const { runResales } = await import("../src/lib/resale/worker.js");
 const moves = await import("../src/lib/ticket-move/store.js");
 const { startMove, runMove } = await import("../src/lib/ticket-move/engine.js");
-const { isAnEnd } = await import("../src/lib/stripe/unfinished-sales.js");
+const { isAnEnd, redeliver } = await import("../src/lib/stripe/unfinished-sales.js");
 
 const LEDGER = "0x" + "c1".repeat(20), KEY = `42161:${LEDGER}`, ACCT = "acct_1", ORG = "0x" + "11".repeat(20), BUYER = "0x" + "22".repeat(20);
 const contract = { chainId: 42161, address: LEDGER, version: "ledger2" as const };
+const { sellable } = await import("../src/lib/resale/eligible.js");
 let n = 0;
+/** A stopped server's order waits here for ever, until the tests are done. */
+let done = false;
+after(() => { done = true; });
 const quiet = { log: console.log, warn: console.warn, error: console.error };
 console.log = console.warn = console.error = () => {};
 /** Each world on records of its own: the workers look at every row there is. */
@@ -60,6 +64,10 @@ interface Opts {
   mint?: "ok" | "fails" | (() => Promise<"ok" | "fails">);
   /** The chain refuses to move this many of the tickets, for good. */
   refuseMoves?: number;
+  /** The real rules for what may sell (eligible.ts), on the real records. */
+  rules?: boolean;
+  /** The server dies at this await. */
+  dieAt?: number;
   /** Run at every await of the order. */
   between?: (w: World) => Promise<void>;
 }
@@ -69,10 +77,11 @@ function world(o: Opts = {}) {
   clean();
   const id = ++n, EV = "0x" + id.toString(16).padStart(64, "0"), eventId = `ev${id}`, unit = 2000;
   const quantity = o.quantity ?? 2, total = o.total ?? quantity * 2100;
-  let clock = Date.now(), slot = 500, calls = new Map<number, number>(), running = true, refuse = o.refuseMoves ?? 0;
+  let clock = Date.now(), slot = 500, calls = new Map<number, number>(), steps = 0, dead = false, died = () => {}, refuse = o.refuseMoves ?? 0;
+  const running = new Set<string>(), death = new Promise<"died">((r) => (died = () => r("died")));
   const w = {
-    eventId, EV, cancelled: false, handedOver: false, stopping: false, owner: new Map<number, string>(), charges: new Map<string, { amount: number; refunds: ChargeRefund[] }>(),
-    emailed: [] as number[], moved: [] as number[], accounts: [] as Array<[number, string]>, minted: [] as number[][], queued: 0, stored: [] as string[], released: 0, attendees: 0, consents: 0, flagged: 0, orderEmails: 0,
+    eventId, EV, to: new Map<number, string>(), orders: [] as Array<{ session: string; quantity: number; total: number; emailed: number[]; handedOver: boolean }>, cancelled: false, stopping: false, owner: new Map<number, string>(), charges: new Map<string, { amount: number; refunds: ChargeRefund[] }>(),
+    moved: [] as number[], accounts: [] as Array<[number, string]>, minted: [] as number[][], queued: 0, stored: [] as string[], released: 0, attendees: 0, consents: 0, flagged: 0, orderEmails: 0,
     orderRefunds: [] as Array<number | "full">, pass: async () => {}, tick: (ms: number) => { clock += ms; },
   };
   const left = (pi: string) => { const c = w.charges.get(pi)!; return c.amount - c.refunds.reduce((a, r) => a + r.amount, 0); };
@@ -99,6 +108,8 @@ function world(o: Opts = {}) {
   }
   const buyer = `cs_b${id}`;
   sale(buyer, quantity, total);
+  w.orders.push({ session: buyer, quantity, total, emailed: [], handedOver: false });
+  running.add(buyer);
 
   const moveDeps: MoveDeps = {
     slotOwner: async (_c, _e, s) => { await step(); return w.owner.get(s)!; },
@@ -110,22 +121,34 @@ function world(o: Opts = {}) {
     },
     txFate: async () => "gone", neverLanded: async (m) => w.owner.get(m.slot) === m.fromOwner, calledOff: () => {}, generateKey: () => Wallet.createRandom(), isOrderErased: () => false,
     settle: async (m) => { if (!sales.moveSaleSlot({ onChainEventId: EV, contract: KEY, slot: m.slot, fromSession: m.fromSession, toSession: m.toSession, toOwner: m.toOwner })) throw new Error("the sales did not take it"); },
-    deliver: async (m) => { w.moved.push(m.slot); if (m.account) w.accounts.push([m.slot, m.account]); return true; },
+    deliver: async (m) => { w.moved.push(m.slot); w.to.set(m.slot, m.toSession); if (m.account) w.accounts.push([m.slot, m.account]); return true; },
     mayMove: rows.mayMove, moveMade: rows.moveMade, now: () => clock, sleep: async (ms) => { clock += ms; },
   };
   const workerDeps: WorkerDeps = {
-    isBeingFulfilled: (s) => running && s === buyer, moveOf: (r) => moves.moveOfResale(r.id), checkins: () => [],
+    isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), checkins: () => [],
     soldOn: (r) => sales.getSale(r.seller.sessionId)?.released?.[String(r.slot)]?.toSession === r.buyer.sessionId,
     charge: async (pi) => ({ id: pi, amount: w.charges.get(pi)!.amount, disputed: false }), refunds: async (c) => w.charges.get(c)!.refunds, disputes: async () => [],
     refund: async (p) => refund(p.paymentIntentId, p.amount, { kind: p.kind, resaleId: p.resaleId, verified: true }), refunded: async () => {}, now: () => clock,
   };
   w.pass = async () => { await runResales(workerDeps); settleListings(); };
-  const step = async () => { await null; if (o.between) await o.between(w); };
+  const step = async () => {
+    await null;
+    if (++steps === o.dieAt) { dead = true; died(); }
+    if (dead) await new Promise(() => {});
+    if (o.between) await o.between(w);
+  };
+  const rules: Parameters<typeof sellable>[0] = {
+    salesReadable: () => true, saleHolding: sales.saleHolding, issuedOwner: sales.issuedOwner, isSaleVoid: sales.isSaleVoid, isOrderErased: () => false, cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
+    getEvent: async () => { await step(); return { startDate: "2099-06-01T20:00:00Z", resale: { hoursBefore: 1 }, series: [{ seriesId: "s", name: "G", payment: { price: "20.00", currency: "GBP" } }] } as never; },
+    contractFor: () => contract, eventEndMs: async () => { await step(); return Date.parse("2099-06-02T02:00:00Z"); }, checkedIn: () => new Set(), bindingOf: () => undefined,
+    ticketMoving: moves.ticketMoving, movesOfSale: moves.movesOfSale, now: () => clock + 3_600_000,
+  };
   const matchDeps: MatchDeps = {
     on: () => true, isSaleOnDisk: sales.isSaleOnDisk, getSale: sales.getSale, cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
     openListings: () => listings.openListings().filter((l) => l.eventId === eventId), claimResale: rows.claimResale, matchListing: listings.matchListing, dropResale: rows.dropResale, resalesOfBuyer: rows.resalesOfBuyer,
     settleListings: () => void settleListings(),
     sellable: async (l) => {
+      if (o.rules) return sellable(rules, l);
       const i = l.slot, call = (calls.get(i) ?? 0) + 1;
       calls.set(i, call);
       await step();
@@ -134,8 +157,8 @@ function world(o: Opts = {}) {
       if (v !== "ok" && v !== "no-end") return { ok: false, status: 409, code: v, error: "" };
       return { ok: true, closesAtMs: clock + 3_600_000, endKnown: v === "ok" } as never;
     },
-    recordOrderRef: (x, ref) => sales.recordSaleSlots(x.sessionId, x.onChainEventId, KEY, [], ref),
-    startMove: (r) => startMove(r, moveDeps), runMove: () => void w.queued++, takingSales: () => !w.stopping, now: () => Date.now(), patienceMs: 60, askAgainMs: 3, ...o.over,
+    recordOrderRef: (x, ref) => sales.recordSaleSlots(x.sessionId, x.onChainEventId, KEY, [], ref) && sales.isSaleOnDisk(x.sessionId),
+    startMove: (r) => startMove(r, moveDeps), runMove: () => void w.queued++, takingSales: () => dead || !w.stopping, now: () => (dead && !done ? 0 : Date.now()), patienceMs: 60, askAgainMs: 3, ...o.over,
   };
   let burner = 0;
   const deps = {
@@ -145,23 +168,25 @@ function world(o: Opts = {}) {
     recordHeldPayout: () => {}, flagPayoutRecheck: () => { w.flagged++; }, getOrganiserByStripeAccount: () => ORG,
     orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
     generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), onChainBatchMax: 100,
-    batchClaimForOnChain: async (_e: string, owners: string[]) => {
+    batchClaimForOnChain: async (_e: string, owners: string[], _r: string, _c: unknown, onSigned?: (tx: { hash: string; nonce: number; from: string }) => void) => {
       await step();
+      onSigned?.({ hash: `0xm${++n}`, nonce: n, from: ORG });
       const how = typeof o.mint === "function" ? await o.mint() : (o.mint ?? "ok");
       if (how === "fails") throw new Error("Insufficient supply");
       const got = owners.map(() => slot++);
       got.forEach((s, i) => w.owner.set(s, owners[i]!));
       w.minted.push(got);
+      await step();
       return got;
     },
     recordMintSent: sales.recordMintSent, recordSaleSlots: sales.recordSaleSlots, recordTicketsEmailed: sales.recordTicketsEmailed, recordAutoRefund: sales.recordAutoRefund,
     holdingReceiptsOn: () => false, noteHoldingMissed: () => {}, bindTicket: (b: { edition: number; parentAddress: string }) => { w.accounts.push([b.edition - 1, b.parentAddress]); return true; },
     consumeReservation: () => ({ quantity }), cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
-    enqueueCancellationRefund: () => { w.handedOver = true; w.orderRefunds.push("full"); refund(`pi_${buyer}`, left(`pi_${buyer}`)); },
+    enqueueCancellationRefund: () => { w.orders[0]!.handedOver = true; w.orderRefunds.push("full"); refund(`pi_${buyer}`, left(`pi_${buyer}`)); },
     createRefund: async (p: { payment_intent: string; amount?: number }) => { await step(); w.orderRefunds.push(p.amount ?? "full"); return refund(p.payment_intent, p.amount ?? left(p.payment_intent)); },
     recordPendingRefund: (p: { error: string }) => { throw new Error(`Stripe refused a refund: ${p.error}`); },
     captureCheckoutConsent: () => { w.consents++; }, recordAttendeeEmail: () => { w.attendees++; }, holdTicketCopy: async () => true, getSiteTheme: async () => null,
-    sendTicketEmail: async (e: { tickets: Array<{ edition: number }> }) => { w.orderEmails++; w.emailed.push(...e.tickets.map((t) => t.edition - 1)); }, sealDoorEntries: async () => true, recordUndeliveredTicket: () => {},
+    sendTicketEmail: async (e: { tickets: Array<{ edition: number }> }) => { w.orderEmails++; w.orders[0]!.emailed.push(...e.tickets.map((t) => t.edition - 1)); }, sealDoorEntries: async () => true, recordUndeliveredTicket: () => {},
     claimResales: (order: Parameters<typeof claimForOrder>[0]) => claimForOrder(order, matchDeps),
   } as unknown as FulfilmentDeps;
   const session: FulfilmentSession = {
@@ -170,13 +195,36 @@ function world(o: Opts = {}) {
   };
   const run = async () => {
     const out = await fulfilPaidSession(session, 1_800_000_000, deps);
-    running = false;
+    running.delete(buyer);
     return out;
+  };
+  /** Somebody else's order, to run beside the first. */
+  const another = (q: number, amount: number) => {
+    const mine = { session: `${buyer}_${w.orders.length}`, quantity: q, total: amount, emailed: [] as number[], handedOver: false }, pi = `pi_${mine.session}`;
+    sale(mine.session, q, amount);
+    w.orders.push(mine);
+    running.add(mine.session);
+    const theirs = { ...deps, consumeReservation: () => ({ quantity: q }),
+      enqueueCancellationRefund: () => { mine.handedOver = true; refund(pi, left(pi)); },
+      sendTicketEmail: async (e: { tickets: Array<{ edition: number }> }) => { mine.emailed.push(...e.tickets.map((t) => t.edition - 1)); } } as unknown as FulfilmentDeps;
+    return async () => {
+      const out = await fulfilPaidSession({ ...session, id: mine.session, payment_intent: pi, amount_total: amount, metadata: { ...session.metadata, quantity: String(q) } }, 1_800_000_000, theirs);
+      running.delete(mine.session);
+      return out;
+    };
+  };
+  /** The order up to where the server died, and the server started again on what reached the disk. False: it got to its end. */
+  const runUntilItDies = async () => {
+    if ((await Promise.race([run(), death])) !== "died") return false;
+    running.clear();
+    for (const x of [rows, listings, moves]) x.__restartForTests();
+    sales.__resetForTests();
+    return true;
   };
   /** Everything the workers would do from here, with the clock moving on. */
   const finish = async () => {
     for (let i = 0; i < 6; i++) {
-      for (const m of moves.openMoves()) await runMove(m.id, moveDeps);
+      for (const m of moves.openMoves()) await runMove(m.id, { ...moveDeps, slotOwner: async (_c, _e, s) => w.owner.get(s)! });
       await w.pass();
       clock += 61 * 60_000;
     }
@@ -184,17 +232,24 @@ function world(o: Opts = {}) {
   const refunded = (s: string) => w.charges.get(`pi_${s}`)!.refunds.reduce((a, r) => a + r.amount, 0);
   /** The rule, for everybody in it. */
   const check = (what: string) => {
-    const got = [...w.emailed, ...w.moved], mine = rows.resalesOfBuyer(buyer);
-    assert.equal(new Set(got).size, got.length, `${what}: one ticket twice`);
+    const all = [...w.orders.flatMap((x) => x.emailed), ...w.moved], everyRow = w.orders.flatMap((x) => rows.resalesOfBuyer(x.session));
+    assert.equal(new Set(all).size, all.length, `${what}: one ticket twice`);
+    for (const x of w.orders) checkOrder(x, what);
+    for (const r of everyRow) assert.ok(["dropped", "paid", "unwound"].includes(r.state), `${what}: a row left ${r.state}`);
+    checkSellers(everyRow, what);
+  };
+  const checkOrder = ({ session: buyer, quantity, total, emailed, handedOver }: (typeof w.orders)[number], what: string) => {
+    const got = [...emailed, ...w.moved.filter((s) => w.to.get(s) === buyer)];
     assert.ok(got.length <= quantity, `${what}: ${got.length} tickets for ${quantity}`);
     const back = refunded(buyer), missing = quantity - got.length;
     // Whichever places went unfilled, their shares: none short, none over.
     const low = missing === 0 ? 0 : Math.floor((total * missing) / quantity) - missing, high = missing === 0 ? 0 : Math.ceil((total * missing) / quantity) + missing;
     // Handed to the event's cancellation: everything back, whatever they hold. One cancelled later
     // than the order's last look is an ordinary sale, which that job finds by itself.
-    if (w.handedOver) assert.equal(back, total, `${what}: cancelled`);
+    if (handedOver) assert.equal(back, total, `${what}: cancelled`);
     else assert.ok(back >= low && back <= high && (missing < quantity || back === total) && (missing > 0 || back === 0), `${what}: ${got.length} of ${quantity} tickets and ${back} of ${total} back`);
-    for (const r of mine) assert.ok(["dropped", "paid", "unwound"].includes(r.state), `${what}: a row left ${r.state}`);
+  };
+  const checkSellers = (mine: ReturnType<typeof rows.resalesOfBuyer>, what: string) => {
     for (const s of sellers) {
       const sold = w.moved.includes(s.slot);
       const paid = w.charges.get(`pi_${s.session}`)!.refunds.filter((r) => mine.some((x) => x.slot === s.slot && x.id === r.mark?.resaleId)).reduce((a, r) => a + r.amount, 0);
@@ -204,7 +259,7 @@ function world(o: Opts = {}) {
       else assert.notEqual(l.state, "matched", `${what}: a listing left in nobody's hands`);
     }
   };
-  return Object.assign(w, { run, finish, check, sellers, buyer, refunded, matchDeps, session, deps });
+  return Object.assign(w, { run, another, runUntilItDies, refund, finish, check, sellers, buyer, refunded, matchDeps, session, deps });
 }
 
 test("one resold, one minted: each its own way, nothing refunded to the buyer, the seller paid the ticket price", async () => {
@@ -366,12 +421,57 @@ test("the server stops while a ticket is being checked: the order gives it up at
   assert.ok(Date.now() - at < 5_000);
 });
 
-test("both tickets of one seller's order, bought together and by two people moments apart", async () => {
-  const w = world({ up: 2, oneSeller: true });
+test("both tickets of one seller's order, bought together", async () => {
+  const w = world({ up: 2, oneSeller: true, rules: true });
   assert.equal((await w.run()).resold, 2);
   await w.finish();
   w.check("together");
   assert.equal(w.refunded(w.sellers[0]!.session), 4000);
+});
+
+test("both tickets of one seller's order, bought by two people at the same moment: each gets one", async () => {
+  const w = world({ quantity: 1, up: 2, oneSeller: true, rules: true });
+  const other = w.another(1, 2150);
+  const [a, b] = await Promise.all([w.run(), other()]);
+  assert.deepEqual([a.resold, b.resold, w.minted.length], [1, 1, 0]);
+  await w.finish();
+  w.check("two buyers");
+  assert.deepEqual([w.to.get(0), w.to.get(1), w.refunded(w.sellers[0]!.session)], [w.orders[0]!.session, w.orders[1]!.session, 4000]);
+});
+
+test("the server dies at any step: the records finish what was begun, and the operator is told what is left to do", async () => {
+  const saw: Record<string, number> = {};
+  const shapes: Array<[string, Opts]> = [
+    ["one of each", { total: 4101 }],
+    ["all resold", { up: 2, total: 4101 }],
+    ["one refused", { quantity: 3, up: 3, total: 6301, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok") }],
+    ["the mint fails", { total: 4101, mint: "fails" }],
+    ["the move is refused", { total: 4101, refuseMoves: 1 }],
+  ];
+  for (const [name, o] of shapes) {
+    for (let at = 1; ; at++) {
+      const what = `${name}, dead at ${at}`, w = world({ ...o, dieAt: at });
+      assert.ok(at < 40, `${what}: never ends`);
+      if (!(await w.runUntilItDies())) break;
+      await w.finish();
+      const sale = sales.getSale(w.buyer)!, order = w.orders[0]!, own = () => w.charges.get(`pi_${w.buyer}`)!.refunds.filter((r) => !r.mark).reduce((a, r) => a + r.amount, 0);
+      assert.equal(sale.fulfilling, true, `${what}: nobody is told`);
+      const r = await redeliver(w.buyer, "op", {
+        getSale: sales.getSale, beingFulfilled: () => false, readMint: async () => (w.minted.length ? { kind: "minted", slots: w.minted.flat() } : { kind: "not-minted" }),
+        resold: (s) => rows.resalesOfBuyer(s).map((x) => ({ slot: x.slot, state: x.state, unwindMinor: x.unwindMinor })), refundedNow: async () => own(), buyerEmail: async () => "b@example.com",
+        recordSlots: (s, slots, sent) => sales.recordSaleSlots(s.sessionId, sent.onChainEventId, sent.contract, slots),
+        replaceOrder: async (_s, _to, _by, only) => { const slots = only ?? w.minted.flat(); order.emailed.push(...slots); return { ok: true, data: { tickets: slots.length, pending: 0, notSent: 0, notStarted: 0, sentTo: "" } as never }; },
+        finished: () => true,
+      });
+      const said = r.ok ? "" : r.error, amount = /refund only (\d+)/.exec(said)?.[1];
+      saw[r.ok ? "ok" : r.code] = (saw[r.ok ? "ok" : r.code] ?? 0) + 1;
+      // The operator does as told.
+      if (!r.ok && r.code === "NOTHING_MINTED") w.refund(`pi_${w.buyer}`, amount ? Number(amount) : order.total);
+      if (!r.ok && r.code === "REFUND_BEGUN" && own() === 0) w.refund(`pi_${w.buyer}`, order.total - rows.resalesOfBuyer(w.buyer).filter((x) => x.state !== "dropped").reduce((a, x) => a + x.unwindMinor, 0));
+      w.check(`${what}, told ${r.ok ? "ok" : r.code}`);
+    }
+  }
+  for (const k of ["ok", "NOTHING_MINTED", "REFUND_BEGUN"]) assert.ok(saw[k], `${k} never happened: ${JSON.stringify(saw)}`);
 });
 
 test("two orders for one ticket: one gets it, the other is minted its own", async () => {
@@ -432,6 +532,17 @@ test("the order cannot be written down: no ticket is moved for it", async () => 
   w.check("no order ref");
 });
 
+test("the order's own record cannot be written: that counts as not recorded", async () => {
+  const { liveMatchDeps } = await import("../src/lib/resale/match-live.js");
+  const w = world(), file = join(process.cwd(), ".data", "ticket-sales.json");
+  const order = { sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" } };
+  assert.equal(liveMatchDeps.recordOrderRef(order, "ab".repeat(32)), true);
+  rmSync(file, { force: true });
+  mkdirSync(join(file, "x"), { recursive: true });
+  assert.equal(liveMatchDeps.recordOrderRef(order, "ab".repeat(32)), false);
+  rmSync(file, { recursive: true });
+});
+
 test("the production wiring is whole, and with the switch off no order takes a listing", async () => {
   const { liveMatchDeps } = await import("../src/lib/resale/match-live.js");
   for (const [name, f] of Object.entries(liveMatchDeps)) assert.equal(typeof f, "function", name);
@@ -456,6 +567,30 @@ test("shares: whatever was filled, the parts are the whole and none is below the
       }
     }
   }
+});
+
+test("two people buying at once, the workers looking in at every step: one ticket, one buyer", async () => {
+  let seed = 11, both = 0, busy = false;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  for (let i = 0; i < 80; i++) {
+    const q = 1 + Math.floor(rnd() * 3), q2 = 1 + Math.floor(rnd() * 3), cancelAt = rnd() < 0.15 ? Math.floor(rnd() * 20) : -1;
+    let k = 0;
+    const w = world({
+      quantity: q, total: q * 2000 + Math.floor(rnd() * 300), up: 1 + Math.floor(rnd() * 4), oneSeller: rnd() < 0.4, rules: true, refuseMoves: rnd() < 0.3 ? 1 : 0, mint: rnd() < 0.3 ? "fails" : "ok",
+      between: async (x) => {
+        if (k++ === cancelAt) x.cancelled = true;
+        if (busy) return;
+        busy = true;
+        try { await x.pass(); } finally { busy = false; }
+      },
+    });
+    const other = w.another(q2, q2 * 2000 + Math.floor(rnd() * 300));
+    const [a, b] = await Promise.all([w.run(), other()]);
+    if (a.resold && b.resold) both++;
+    await w.finish();
+    w.check(`pair ${i}`);
+  }
+  assert.ok(both >= 10, `both took a resold one only ${both} times`);
 });
 
 test("anything failing anywhere, with the worker looking in at every step: everybody ends with one thing", async () => {

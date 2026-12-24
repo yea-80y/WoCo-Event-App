@@ -27,8 +27,8 @@ export const liveMatchDeps: MatchDeps = {
   resalesOfBuyer,
   settleListings: () => void settleListings(),
   sellable: (l) => sellable(liveListDeps, l),
-  // No slots yet: only which order, on which onchain event.
-  recordOrderRef: (o, orderRef) => recordSaleSlots(o.sessionId, o.onChainEventId, contractKey(o.contract), [], orderRef),
+  // No slots yet: only which order, on which onchain event. On disk, or a restart would forget whose the ticket is.
+  recordOrderRef: (o, orderRef) => recordSaleSlots(o.sessionId, o.onChainEventId, contractKey(o.contract), [], orderRef) && isSaleOnDisk(o.sessionId),
   startMove: (r) => startMove(r, liveMoveDeps),
   runMove: (id) => void runMove(id, liveMoveDeps).catch((err) => console.error(`[resale] move ${id}:`, errorClass(err))),
   takingSales,
