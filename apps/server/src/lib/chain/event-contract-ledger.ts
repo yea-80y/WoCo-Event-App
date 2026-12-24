@@ -787,16 +787,22 @@ export async function readSentMint(
   a: { hash: string; nonce: number; from: string; fromBlock: number; eventId: string; contract: string; owners: readonly string[]; chainId: number },
   io: MintResolveIo = liveMintIo(getProvider(a.chainId)),
   fate: typeof sponsorTxFate = sponsorTxFate,
-): Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted" } | { kind: "unknown"; why: string }> {
+): Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }> {
   const look = () =>
     resolveMint({ hash: a.hash, contract: a.contract, eventId: a.eventId, owners: a.owners, fromBlock: a.fromBlock }, io, { boundMs: 0 }).catch((err) => {
       if (err instanceof MintUnresolvedError) return null;
       throw err;
     });
+  const answer = (r: NonNullable<Awaited<ReturnType<typeof look>>>) =>
+    r.kind === "minted" ? { kind: "minted" as const, slots: r.slots } : { kind: "not-minted" as const };
   const first = await look();
-  if (first) return first.kind === "minted" ? { kind: "minted", slots: first.slots } : { kind: "not-minted" };
+  if (first) return answer(first);
   const f = await fate(a.hash, a.nonce, a.from, a.chainId);
-  if (f === "gone") return { kind: "not-minted" };
+  if (f === "gone") {
+    // `gone` can rest on the nonce alone, read from a node ahead of the one asked for the logs.
+    const again = await look();
+    return again ? answer(again) : { kind: "not-minted", why: "its nonce was used by another transaction: confirm on a block explorer before refunding" };
+  }
   return { kind: "unknown", why: f === "open" ? "its transaction may still land" : "its transaction landed but its tickets could not be read" };
 }
 

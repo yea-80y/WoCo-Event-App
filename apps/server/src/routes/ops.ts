@@ -407,19 +407,23 @@ ops.post("/pending-refunds/:sessionId/resolve", async (c) => {
  *
  * Paid sales whose fulfilment never finished - the rows behind `unfinishedSales` on /api/health -
  * with what the chain says about each mint:
- *   recorded / minted      tickets exist and never reached the buyer: redeliver
- *   not-minted / none-sent no ticket exists: refund in Stripe (that closes the row by itself)
- *   unknown                look again shortly
+ *   recorded / minted  tickets exist: redeliver, or with `emailed` they arrived - check the rest, then resolve
+ *   not-minted         no ticket exists: refund in Stripe (that closes the row by itself); read `why` first
+ *   none-sent          no mint on record. The same, once the log has no "is not on record" for the session
+ *   unknown            look again shortly. Still unknown after an hour: refunding is safe, since the keys
+ *                      of those tickets died with the process and nobody can show one
+ * A refund by hand returns WoCo's fee as well, as the automatic one does.
  */
 ops.get("/unfinished-sales", async (c) => {
   return c.json({ ok: true, data: { health: liveUnfinishedSalesHealth(), sales: await listUnfinishedSales() } });
 });
 
+const opsText = (v: unknown, max: number): string => (typeof v === "string" ? v.trim().slice(0, max) : "");
+
 /** POST /api/ops/unfinished-sales/:sessionId/redeliver { by } - new codes, emailed to the address the buyer paid with. */
 ops.post("/unfinished-sales/:sessionId/redeliver", async (c) => {
   const sessionId = c.req.param("sessionId");
-  const body = (await c.req.json().catch(() => null)) as { by?: string } | null;
-  const by = (body?.by || "").trim().slice(0, 100);
+  const by = opsText(((await c.req.json().catch(() => null)) as { by?: unknown } | null)?.by, 100);
   if (!by) return c.json({ ok: false, error: "`by` is required - who actioned this?" }, 400);
   const r = await redeliverSale(sessionId, by);
   console.log(`[ops] unfinished sale ${sessionId} redelivered by ${by}: ${r.ok ? JSON.stringify(r.data) : r.code}`);
@@ -429,9 +433,9 @@ ops.post("/unfinished-sales/:sessionId/redeliver", async (c) => {
 /** POST /api/ops/unfinished-sales/:sessionId/resolve { by, reason } - dealt with another way. Moves no money. */
 ops.post("/unfinished-sales/:sessionId/resolve", async (c) => {
   const sessionId = c.req.param("sessionId");
-  const body = (await c.req.json().catch(() => null)) as { by?: string; reason?: string } | null;
-  const by = (body?.by || "").trim().slice(0, 100);
-  const reason = (body?.reason || "").trim().slice(0, 500);
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; reason?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  const reason = opsText(body?.reason, 500);
   if (!by || !reason) return c.json({ ok: false, error: "`by` and `reason` are required" }, 400);
   const r = resolveUnfinishedSale(sessionId, by, reason);
   if (r === "none") return c.json({ ok: false, error: "No unfinished sale for that session" }, 404);

@@ -223,6 +223,8 @@ export interface FulfilmentDeps {
    * refund event that follows reads as ours, not the organiser's. Must not
    * throw; fenced anyway.
    */
+  /** The ticket email was accepted. Best effort: only the unfinished-sale list reads it. */
+  recordTicketsEmailed?(sessionId: string): void;
   recordAutoRefund(sessionId: string, amount: number): void;
 
   /**
@@ -1341,6 +1343,14 @@ export async function fulfilPaidSession(
           console.error("[fulfilment] could not record the undelivered ticket either:", ledgerErr);
         }
       }
+    }
+  }
+
+  if (email === "sent") {
+    try {
+      deps.recordTicketsEmailed?.(session.id);
+    } catch (err) {
+      console.error("[fulfilment] recordTicketsEmailed threw (continuing):", err);
     }
   }
 
