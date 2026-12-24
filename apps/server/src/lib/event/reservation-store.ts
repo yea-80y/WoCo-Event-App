@@ -534,6 +534,13 @@ export function heldFor(eventId: string, seriesId: string): number {
   return total;
 }
 
+/** Whether this hold still keeps its tickets. */
+export function isHeld(id: string): boolean {
+  ensureLoaded();
+  const r = reservations.get(id);
+  return !!r && isActive(r, Date.now());
+}
+
 /** Seats of others' holds given before this one; with none, every seat held. Who came first keeps their claim on what is left. */
 export function heldBefore(eventId: string, seriesId: string, holdId?: string): number {
   ensureLoaded();

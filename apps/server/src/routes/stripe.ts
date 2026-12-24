@@ -87,7 +87,7 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
-import { getReservation, heldBefore, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
+import { getReservation, heldBefore, isHeld, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
@@ -657,6 +657,8 @@ stripe.post("/create-checkout", async (c) => {
   // sold-out series into a charge-then-auto-refund cycle on demand, and let
   // fulfilment consume a reservation belonging to a different event.
   let reservationId: string | undefined;
+  /** Kept from here on: the hold can lapse while this request reads the chain, and its mark goes with it. */
+  let holdCountedReturns = false;
   if (typeof rawReservationId === "string" && rawReservationId) {
     const r = getReservation(rawReservationId);
     if (!r) {
@@ -675,6 +677,7 @@ stripe.post("/create-checkout", async (c) => {
       return c.json({ ok: false, error: "Reservation expired" }, 410);
     }
     reservationId = r.id;
+    holdCountedReturns = r.returns === true;
   }
 
   if (!eventId || !seriesId) {
@@ -1100,13 +1103,14 @@ stripe.post("/create-checkout", async (c) => {
 
   // Tickets put up for resale, where there are any or this buyer's hold counted some.
   const unsold = onChain ? Number(onChain.totalSupply) - Number(onChain.nextSlot) : null;
+  const holdLapsed = () => !!reservationId && !isHeld(reservationId);
   const resalePlan = await planCheckout({
     wanted: validatedOnChainEventId && !seating ? wantedFor(event, series, validatedOnChainEventId, mintTarget) : null,
     quantity,
     unsold,
     heldBefore: heldBefore(eventId, seriesId, reservationId),
-    hasHold: !!reservationId,
-    holdCountedReturns: !!reservationId && getReservation(reservationId)?.returns === true,
+    hasHold: !!reservationId && !holdLapsed(),
+    holdCountedReturns,
   }, liveCheckoutDeps);
   if (resalePlan.kind === "unknown") {
     return c.json({ ok: false, error: "We couldn't check the last tickets just now. Please try again in a moment." }, 503);
@@ -1119,6 +1123,7 @@ stripe.post("/create-checkout", async (c) => {
   }
   const resale = resalePlan.kind === "checked" && resalePlan.resale;
   const shortStock = resalePlan.kind === "checked" && resalePlan.short;
+  if (shortStock && holdLapsed()) return c.json({ ok: false, error: "Reservation expired" }, 410);
 
   // object-holdings gate on the CARD rail. The gate is a property of the buyer's
   // ACCOUNT (the verified wallet's on-chain holdings), NOT the payment method —
