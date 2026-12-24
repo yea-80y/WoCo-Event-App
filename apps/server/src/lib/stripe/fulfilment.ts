@@ -53,6 +53,8 @@ import type { CaptureConsentInput } from "../marketing/consent-capture.js";
 import { marketingFromMetadata } from "../marketing/checkout-choice.js";
 import type { TicketEmailOpts } from "../../routes/tickets.js";
 import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
+import type { OnMintSigned } from "../chain/event-contract-ledger.js";
+import type { MintSent } from "./ticket-sales.js";
 import type { SaleContract } from "../event/onchain-registry.js";
 import type { SeatedClaim, SeatedHoldSeat } from "../event/reservation-store.js";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
@@ -174,6 +176,7 @@ export interface FulfilmentDeps {
     burners: string[],
     orderRefBytes32: string,
     contract: EventContractTarget,
+    onSigned?: OnMintSigned,
   ): Promise<number[]>;
   /** Contract batch cap — `ON_CHAIN_BATCH_MAX` in production. */
   onChainBatchMax: number;
@@ -194,7 +197,10 @@ export interface FulfilmentDeps {
     seats: number[],
     orderRefBytes32: string,
     contract: EventContractTarget,
+    onSigned?: OnMintSigned,
   ): Promise<Array<{ slot: number; seat: number }>>;
+  /** The mint transaction, before it is sent: how a mint is found if this process stops (unfinished-sales.ts). */
+  recordMintSent(sessionId: string, sent: MintSent): boolean;
   settleSeatedHold(reservationId: string, sessionId: string, outcome: "minted" | "unresolved" | "not-minted"): void;
 
   /**
@@ -217,6 +223,8 @@ export interface FulfilmentDeps {
    * refund event that follows reads as ours, not the organiser's. Must not
    * throw; fenced anyway.
    */
+  /** The ticket email was accepted. Best effort: only the unfinished-sale list reads it. */
+  recordTicketsEmailed?(sessionId: string): void;
   recordAutoRefund(sessionId: string, amount: number): void;
 
   /**
@@ -1338,6 +1346,14 @@ export async function fulfilPaidSession(
     }
   }
 
+  if (email === "sent") {
+    try {
+      deps.recordTicketsEmailed?.(session.id);
+    } catch (err) {
+      console.error("[fulfilment] recordTicketsEmailed threw (continuing):", err);
+    }
+  }
+
   // A guest's secret has done its one job (the email link): drop it. Best effort - the
   // link string itself cannot be wiped in JS, and goes out of scope with this call.
   holdingPlan?.guest?.r.fill(0);
@@ -1525,16 +1541,32 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
   for (let chunkStart = 0; chunkStart < burners.length && !stopped; chunkStart += deps.onChainBatchMax) {
     const chunk = burners.slice(chunkStart, chunkStart + deps.onChainBatchMax);
     const chunkAddresses = chunk.map((w) => w.address);
+    // Never stops a paid sale's mint: without the record, only finding it after a crash is harder.
+    const onSigned: OnMintSigned = (tx) => {
+      try {
+        const kept = deps.recordMintSent(a.sessionId, {
+          ...tx,
+          onChainEventId: a.v2OnChainEventId.toLowerCase(),
+          contract: contractKey(a.mintContract),
+          orderRef: batchOrderRef,
+          owners: chunkAddresses.map((x) => x.toLowerCase()),
+          ...(a.seated ? { seats: a.seated.seats } : {}),
+        });
+        if (!kept) console.error(`[fulfilment/v2] ${a.sessionId}: mint ${tx.hash} is not on record`);
+      } catch (err) {
+        console.error(`[fulfilment/v2] ${a.sessionId}: mint ${tx.hash} is not on record:`, err);
+      }
+    };
     try {
       let chunkSlots: number[];
       let chunkSeats: number[] | undefined;
       if (a.seated) {
-        const minted = await deps.batchClaimSeatsOnChain(a.v2OnChainEventId, chunkAddresses, a.seated.seats, orderRefBytes32, a.mintContract);
+        const minted = await deps.batchClaimSeatsOnChain(a.v2OnChainEventId, chunkAddresses, a.seated.seats, orderRefBytes32, a.mintContract, onSigned);
         chunkSlots = minted.map((m) => m.slot);
         chunkSeats = minted.map((m) => m.seat);
         seatsForBurners.push(...chunkSeats);
       } else {
-        chunkSlots = await deps.batchClaimForOnChain(a.v2OnChainEventId, chunkAddresses, orderRefBytes32, a.mintContract);
+        chunkSlots = await deps.batchClaimForOnChain(a.v2OnChainEventId, chunkAddresses, orderRefBytes32, a.mintContract, onSigned);
       }
       slotsForBurners.push(...chunkSlots);
       // Per chunk, from the contract's own answer: these slots exist on chain

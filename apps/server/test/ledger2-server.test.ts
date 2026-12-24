@@ -19,7 +19,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Interface, Wallet, getAddress } from "ethers";
+import { Interface, Wallet, getAddress, Transaction } from "ethers";
 
 const CHAIN = 31338;
 const SPONSOR_KEY = Wallet.createRandom().privateKey;
@@ -126,6 +126,34 @@ test("on the version-1 ledger the same sale still mints through batchClaimFor", 
   answer = recordMint(sent, iface.encodeErrorResult("SalesClosed", []));
   await assert.rejects(() => batchClaimForOnChain("0x" + "b2".repeat(32), BURNERS, ORDER_REF, LEDGER1));
   assert.deepEqual(sent.map((d) => d.slice(0, 10)), [sel("batchClaimFor")]);
+});
+
+test("a mint hands over its transaction before the node sees it", async () => {
+  const seen: string[] = [];
+  let sentNonce = -1;
+  let signed: { hash: string; nonce: number; from: string; fromBlock: number } | undefined;
+  answer = (m, params) => {
+    switch (m) {
+      case "eth_getTransactionCount": return { result: "0x5" };
+      case "eth_estimateGas": return { result: "0x5208" };
+      case "eth_blockNumber": return { result: "0x9" };
+      case "eth_getBlockByNumber": {
+        const zero = "0x" + "00".repeat(32);
+        return { result: { hash: zero, parentHash: zero, number: "0x9", timestamp: "0x1", nonce: "0x0000000000000000", difficulty: "0x0", gasLimit: "0x1c9c380", gasUsed: "0x0", miner: "0x" + "00".repeat(20), extraData: "0x", baseFeePerGas: "0x1", transactions: [] } };
+      }
+      case "eth_gasPrice": case "eth_maxPriorityFeePerGas": return { result: "0x1" };
+      case "eth_sendRawTransaction":
+        seen.push(signed?.hash ?? "nothing handed over");
+        assert.equal(signed?.hash, Transaction.from((params as string[])[0]!).hash);
+        sentNonce = Transaction.from((params as string[])[0]!).nonce;
+        return { error: { code: -32000, message: "insufficient funds for gas * price + value" } };
+      default: return { result: null };
+    }
+  };
+  await assert.rejects(() => batchClaimForOnChain("0x" + "b7".repeat(32), BURNERS, ORDER_REF, LEDGER2, (tx) => { signed = tx; }), /insufficient funds|gas/i);
+  assert.equal(seen.length, 1);
+  assert.deepEqual([signed!.fromBlock, signed!.from], [9, signed!.from.toLowerCase()]);
+  assert.equal(signed!.nonce, sentNonce, "the nonce it was signed with: how a mint that never landed is told from one that may");
 });
 
 test("the bearer mint sends every burner and the order ref, in order", async () => {

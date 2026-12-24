@@ -1,0 +1,137 @@
+/**
+ * Paid sales whose fulfilment never reached an end: the buyer may have no ticket and no refund.
+ *
+ * The webhook answers Stripe before the mint, so a process that stops half way leaves nobody
+ * to finish. Each ticket sale is marked `fulfilling` when it is recorded and unmarked at a real
+ * end. A mark nobody is working on alarms, and holds that sale's payout. A death before the
+ * payout row is written is also caught by unledgered-sales.ts.
+ *
+ * Nothing is finished automatically: a blind second mint could issue twice, and a blind refund
+ * could pay back a buyer whose tickets exist. The operator reads what the chain says
+ * (`mintVerdict`), then sends new codes (`redeliver`) or refunds in Stripe. A full refund
+ * or a chargeback ends the alarm by itself, through the sale's void.
+ */
+
+import type { FulfilmentOutcome } from "./fulfilment.js";
+import { isSaleVoid, liveSlots, type MintSent, type TicketSale } from "./ticket-sales.js";
+import type { ReplaceResult, Refusal } from "../ticket-move/replace.js";
+
+/** Above the ten minutes a slow mint may take (mint-resolve.ts), so a healthy one never alarms. */
+export const RUNNING_ALARM_MS = 20 * 60_000;
+
+/** Whether this outcome leaves the buyer with tickets, a refund, or a row that already alarms for one. */
+export function isAnEnd(o: FulfilmentOutcome, refundRecorded: boolean): boolean {
+  if (o.issued >= o.quantity) return true;
+  switch (o.refund.kind) {
+    case "created":
+    case "queued-cancellation":
+      return true;
+    case "failed":
+      return refundRecorded;
+    default:
+      return false;
+  }
+}
+
+export const isUnfinished = (sale: TicketSale): boolean => sale.fulfilling === true && !isSaleVoid(sale);
+
+/** Counts and age only: the health endpoint is public. */
+export function unfinishedSalesHealth(
+  marked: TicketSale[],
+  beingFulfilled: (sessionId: string) => boolean,
+  now = Date.now(),
+): { ok: boolean; unfinished: number; oldestMinutes: number } {
+  const stuck = marked.filter((s) => {
+    if (!isUnfinished(s)) return false;
+    return !beingFulfilled(s.sessionId) || now - Date.parse(s.recordedAt) >= RUNNING_ALARM_MS;
+  });
+  const oldest = Math.max(0, ...stuck.map((s) => now - Date.parse(s.recordedAt)));
+  return { ok: stuck.length === 0, unfinished: stuck.length, oldestMinutes: Math.floor(oldest / 60_000) };
+}
+
+export type MintVerdict =
+  /** The sale has its slots on record. */
+  | { kind: "recorded"; slots: number[] }
+  /** Minted on chain, but the process stopped before the sale recorded it. */
+  | { kind: "minted"; slots: number[]; sent: MintSent }
+  /** The transaction reverted, or its nonce went to another: it can never mint. */
+  | { kind: "not-minted"; why?: string }
+  /**
+   * No transaction is on record. It is written down before it is sent, unless that write failed
+   * (the log then says "is not on record") or the contract is older than the ledger.
+   */
+  | { kind: "none-sent" }
+  | { kind: "unknown"; why: string };
+
+export type ReadMint = (sent: MintSent) => Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }>;
+
+export async function mintVerdict(sale: TicketSale, readMint: ReadMint): Promise<MintVerdict> {
+  if (sale.slots.length > 0) return { kind: "recorded", slots: liveSlots(sale) };
+  const sent = sale.mintSent;
+  if (!sent) return { kind: "none-sent" };
+  const r = await readMint(sent).catch(() => ({ kind: "unknown" as const, why: "the chain could not be read" }));
+  return r.kind === "minted" ? { ...r, sent } : r;
+}
+
+export interface RedeliverDeps {
+  getSale(sessionId: string): TicketSale | undefined;
+  beingFulfilled(sessionId: string): boolean;
+  readMint: ReadMint;
+  /** Minor units Stripe has refunded or is refunding on this sale's payment. Throws when unread. */
+  refundedNow(sale: TicketSale): Promise<number>;
+  buyerEmail(sale: TicketSale): Promise<string | null>;
+  recordSlots(sale: TicketSale, slots: number[], sent: MintSent): boolean;
+  replaceOrder(sale: TicketSale, to: string, by: string): Promise<{ ok: true; data: ReplaceResult } | Refusal>;
+  finished(sessionId: string): boolean;
+}
+
+/** `sentTo` stays out: an operator's answer and its log carry no address. */
+export type Redelivery = { ok: true; data: Omit<ReplaceResult, "sentTo"> & { finished: boolean } } | Refusal;
+
+const no = (status: Refusal["status"], code: string, error: string): Refusal => ({ ok: false, status, code, error });
+
+/** Sales being redelivered now: a second press would kill the codes the first one is sending. */
+const redelivering = new Set<string>();
+
+/** New codes for every ticket of an unfinished sale, to the address the buyer paid with. The first codes died unsent. */
+export async function redeliver(sessionId: string, by: string, deps: RedeliverDeps): Promise<Redelivery> {
+  if (redelivering.has(sessionId)) return no(409, "IN_PROGRESS", "New codes for this sale are being made now");
+  redelivering.add(sessionId);
+  try {
+    return await redeliverOnce(sessionId, by, deps);
+  } finally {
+    redelivering.delete(sessionId);
+  }
+}
+
+async function redeliverOnce(sessionId: string, by: string, deps: RedeliverDeps): Promise<Redelivery> {
+  const sale = deps.getSale(sessionId);
+  if (!sale || !isUnfinished(sale)) return no(404, "NOT_UNFINISHED", "No unfinished sale for that session");
+  if (deps.beingFulfilled(sessionId)) return no(409, "STILL_RUNNING", "This sale is still being fulfilled");
+  // Stopped between the email and the end: new codes would kill the ones the buyer holds.
+  if (sale.emailed) return no(409, "ALREADY_SENT", "These tickets were emailed to the buyer: check the rest of the order, then resolve it");
+  // Fulfilment had decided to refund: whether that landed is for Stripe to say, not for a second ticket.
+  if (sale.autoRefunded) return no(409, "REFUND_BEGUN", "A refund was begun for this sale: check it in Stripe");
+  let refunded: number;
+  try {
+    refunded = await deps.refundedNow(sale);
+  } catch {
+    return no(503, "STRIPE_UNREAD", "Whether this sale was refunded could not be read");
+  }
+  if (refunded > 0) return no(409, "REFUNDED", "Money has gone back on this sale: check it in Stripe");
+
+  const v = await mintVerdict(sale, deps.readMint);
+  if (v.kind === "unknown") return no(503, "MINT_UNKNOWN", `Whether this sale minted is not known yet: ${v.why}`);
+  if (v.kind === "not-minted") return no(409, "NOTHING_MINTED", `No ticket was made for this sale: refund it in Stripe${v.why ? ` (${v.why})` : ""}`);
+  if (v.kind === "none-sent") return no(409, "NOTHING_MINTED", 'No mint is on record for this sale: check the log for "is not on record", then refund it in Stripe');
+  if (v.kind === "minted" && !deps.recordSlots(sale, v.slots, v.sent)) return no(503, "NOT_RECORDED", "The minted tickets could not be recorded");
+
+  const to = await deps.buyerEmail(sale).catch(() => null);
+  if (!to) return no(503, "NO_ADDRESS", "The buyer's address could not be read from Stripe");
+  const r = await deps.replaceOrder(sale, to, by);
+  if (!r.ok) return r;
+  // A ticket on its way has its own row and alarm from here on (lib/ticket-move).
+  const finished = r.data.notStarted === 0 && deps.finished(sessionId);
+  const { sentTo: _address, ...counts } = r.data;
+  return { ok: true, data: { ...counts, finished } };
+}

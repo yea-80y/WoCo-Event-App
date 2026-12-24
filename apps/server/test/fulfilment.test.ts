@@ -183,6 +183,7 @@ type Step =
   | "recordPendingRefund"
   | "flagPayoutRecheck"
   | "recordSaleSlots"
+  | "recordMintSent"
   | "recordAutoRefund"
   | "cancellationGate"
   | "enqueueCancellationRefund"
@@ -293,6 +294,7 @@ function fakeDeps(o: FakeOpts = {}) {
   /** The contract each chain-end read went to. */
   const endReadOn: unknown[] = [];
   /** Sale-record writes (#645 part C). */
+  const mintsSent: Array<{ sessionId: string; sent: Parameters<FulfilmentDeps["recordMintSent"]>[1]; minted: number }> = [];
   const saleSlots: Array<{ sessionId: string; onChainEventId: string; contract: string; slots: number[]; orderRef?: string; seats?: number[]; issuedTo?: string[] }> = [];
   /** Seat mints: the seats asked for, burner by burner. */
   const seatMints: number[][] = [];
@@ -443,7 +445,13 @@ function fakeDeps(o: FakeOpts = {}) {
       missed.push({ sessionId, why });
       boom("noteHoldingMissed");
     },
-    batchClaimForOnChain: async (ev, burners, _ref, contract) => {
+    recordMintSent: (sessionId, sent) => {
+      mintsSent.push({ sessionId, sent, minted: minted.length });
+      boom("recordMintSent");
+      return true;
+    },
+    batchClaimForOnChain: async (ev, burners, _ref, contract, onSigned) => {
+      onSigned?.({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12 });
       boom("batchClaimForOnChain");
       const idx = chunkIdx++;
       if (o.revertAtChunk === idx) throw new Error("execution reverted: Insufficient supply");
@@ -471,7 +479,8 @@ function fakeDeps(o: FakeOpts = {}) {
         })),
       };
     },
-    batchClaimSeatsOnChain: async (ev, burners, seats, _ref, contract) => {
+    batchClaimSeatsOnChain: async (ev, burners, seats, _ref, contract, onSigned) => {
+      onSigned?.({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12 });
       boom("batchClaimSeatsOnChain");
       if (o.seated?.mintThrows) throw o.seated.mintThrows;
       minted.push(burners);
@@ -489,6 +498,9 @@ function fakeDeps(o: FakeOpts = {}) {
       // chunk REACHES the record, whether or not the store accepted it.
       saleSlots.push({ sessionId, onChainEventId, contract, slots, orderRef, ...(seats ? { seats } : {}), issuedTo });
       boom("recordSaleSlots");
+    },
+    recordTicketsEmailed: () => {
+      calls.push("recordTicketsEmailed");
     },
     recordAutoRefund: (sessionId, amount) => {
       // Attempt recorded before the throw, like flagPayoutRecheck.
@@ -569,7 +581,7 @@ function fakeDeps(o: FakeOpts = {}) {
     },
   };
 
-  return { deps, calls, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
+  return { deps, calls, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, mintsSent, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
 }
 
 /** Units the refund covers: `full` = everything; a partial is pro-rata per unit. */
@@ -1278,6 +1290,7 @@ describe("every collaborator throws", () => {
     { step: "batchClaimForOnChain", issued: 0, refund: "created", email: "nothing-issued", note: "revert" },
     { step: "bindTicket", issued: 2, refund: "not-needed", email: "sent", note: "the #313 hole — accessory" },
     { step: "recordSaleSlots", issued: 2, refund: "not-needed", email: "sent", note: "a missing record costs a void, never a ticket (#645)" },
+    { step: "recordMintSent", issued: 2, refund: "not-needed", email: "sent", note: "without it a crash is harder to repair, never a lost sale" },
     { step: "consumeReservation", issued: 2, refund: "not-needed", email: "sent", note: "store hiccup" },
     { step: "captureCheckoutConsent", issued: 2, refund: "not-needed", email: "sent", note: "store hiccup" },
     { step: "getSiteTheme", issued: 2, refund: "not-needed", email: "sent", note: "default palette" },
@@ -1415,6 +1428,7 @@ describe("every collaborator throws", () => {
     const outcome = await fulfilPaidSession(session(), PAID_AT, f.deps);
     assert.equal(outcome.email, "failed");
     assert.equal(outcome.issued, 2);
+    assert.ok(!f.calls.includes("recordTicketsEmailed"), "an email that failed is never on record as sent");
   });
 
   test("storeOrderBlob throws on the fallback seal: stops before the mint, refunds", async () => {
@@ -1442,6 +1456,8 @@ test("door entries: one per issued ticket, after the email, with the email and t
   assert.deepEqual(f.doorEntries[0]!.tickets, [{ seriesId: SERIES_ID, edition: 1 }, { seriesId: SERIES_ID, edition: 2 }]);
   assert.deepEqual(f.doorEntries[0]!.who, { email: "buyer@example.com", buyerName: "Ada Lovelace" });
   inOrder(f.calls, "sendTicketEmail", "sealDoorEntries", "never before the email");
+  inOrder(f.calls, "sendTicketEmail", "recordTicketsEmailed", "only once it was accepted");
+  inOrder(f.calls, "recordTicketsEmailed", "sealDoorEntries", "before anything slow that could be cut short");
 });
 
 test("door entries: nothing when no ticket was issued", async () => {
@@ -1524,6 +1540,20 @@ test("never rejects, whichever step throws", async () => {
     const f = fakeDeps({ fail: step, revertAtChunk: step === "createRefund" || step === "flagPayoutRecheck" ? 0 : undefined });
     await assert.doesNotReject(() => fulfilPaidSession(session({ wallet: BUYER_WALLET }), PAID_AT, f.deps), step);
   }
+});
+
+test("the mint is on record before it is sent, with all it takes to find its tickets again", async () => {
+  const { f } = await run({});
+  assert.equal(f.mintsSent.length, 1);
+  const { sessionId, sent, minted } = f.mintsSent[0]!;
+  assert.deepEqual([sessionId, minted], ["cs_test_1", 0], "before, not after");
+  assert.deepEqual(sent, {
+    hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12,
+    onChainEventId: ON_CHAIN_EVENT_ID, contract: RECORDED_CONTRACT_KEY, orderRef: ORDER_REF,
+    owners: f.minted[0]!.map((a) => a.toLowerCase()),
+  });
+  const seated = await run({}, { seated: {} });
+  assert.deepEqual(seated.f.mintsSent[0]?.sent.seats, [10, 11]);
 });
 
 test("the ticket email's palette and Reply-To are asked for with the event, so another organiser's site is refused", async () => {

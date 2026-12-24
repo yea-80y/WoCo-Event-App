@@ -586,6 +586,9 @@ export async function claimForLedger(
   return parseSlotClaimedSlots(receipt.logs, 1)[0];
 }
 
+/** A mint's transaction, handed over after it is signed and before it is sent. Called again if the node refuses it and it is signed anew. */
+export type OnMintSigned = (tx: { hash: string; nonce: number; from: string; fromBlock: number }) => void;
+
 export async function batchClaimForLedger(
   onChainEventId: string,
   burners: string[],
@@ -593,8 +596,9 @@ export async function batchClaimForLedger(
   contractAddress: string,
   sponsorPk: string,
   chainId: number,
+  onSigned?: OnMintSigned,
 ): Promise<number[]> {
-  return (await mintBatchLedger("batchClaimFor", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId)).slots;
+  return (await mintBatchLedger("batchClaimFor", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, onSigned)).slots;
 }
 
 /**
@@ -608,8 +612,9 @@ export async function batchClaimBearerLedger2(
   contractAddress: string,
   sponsorPk: string,
   chainId: number,
+  onSigned?: OnMintSigned,
 ): Promise<number[]> {
-  return (await mintBatchLedger("batchClaimBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId)).slots;
+  return (await mintBatchLedger("batchClaimBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, onSigned)).slots;
 }
 
 /**
@@ -625,9 +630,10 @@ export async function batchClaimSeatsBearerLedger2(
   contractAddress: string,
   sponsorPk: string,
   chainId: number,
+  onSigned?: OnMintSigned,
 ): Promise<SeatSlot[]> {
   if (seats.length !== burners.length) throw new Error("batchClaimSeatsBearer: seats and owners differ in length");
-  const r = await mintBatchLedger("batchClaimSeatsBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, seats);
+  const r = await mintBatchLedger("batchClaimSeatsBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, seats, onSigned);
   return seatsBySlot(r.slots, seats, r.receiptLogs, contractAddress, onChainEventId);
 }
 
@@ -640,6 +646,7 @@ async function mintBatchLedger(
   sponsorPk: string,
   chainId: number,
   seats?: number[],
+  onSigned?: OnMintSigned,
 ): Promise<{ slots: number[]; receiptLogs?: readonly MintLog[] }> {
   if (burners.length === 0) throw new Error(`${method}: empty burners`);
   if ((method === "batchClaimSeatsBearer") !== (seats !== undefined)) throw new Error(`${method}: seats only with the seat mint`);
@@ -666,7 +673,9 @@ async function mintBatchLedger(
       const populated = await wallet.populateTransaction(req);
       const fromBlock = await provider.getBlockNumber();
       const signed = await wallet.signTransaction(populated);
-      return { signed, hash: Transaction.from(signed).hash!, fromBlock };
+      const hash = Transaction.from(signed).hash!;
+      onSigned?.({ hash, nonce: o.nonce, from: wallet.address.toLowerCase(), fromBlock });
+      return { signed, hash, fromBlock };
     },
     sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
     isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
@@ -771,6 +780,30 @@ export async function sponsorTxFate(
   // A node whose head is ahead of its receipts looks the same for an instant (#318).
   await sleep(2000);
   return (await read()) ?? "gone";
+}
+
+/** What became of a mint this server sent before it stopped: one look, no waiting. Its slots are in `owners` order. */
+export async function readSentMint(
+  a: { hash: string; nonce: number; from: string; fromBlock: number; eventId: string; contract: string; owners: readonly string[]; chainId: number },
+  io: MintResolveIo = liveMintIo(getProvider(a.chainId)),
+  fate: typeof sponsorTxFate = sponsorTxFate,
+): Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }> {
+  const look = () =>
+    resolveMint({ hash: a.hash, contract: a.contract, eventId: a.eventId, owners: a.owners, fromBlock: a.fromBlock }, io, { boundMs: 0 }).catch((err) => {
+      if (err instanceof MintUnresolvedError) return null;
+      throw err;
+    });
+  const answer = (r: NonNullable<Awaited<ReturnType<typeof look>>>) =>
+    r.kind === "minted" ? { kind: "minted" as const, slots: r.slots } : { kind: "not-minted" as const };
+  const first = await look();
+  if (first) return answer(first);
+  const f = await fate(a.hash, a.nonce, a.from, a.chainId);
+  if (f === "gone") {
+    // `gone` can rest on the nonce alone, read from a node ahead of the one asked for the logs.
+    const again = await look();
+    return again ? answer(again) : { kind: "not-minted", why: "its nonce was used by another transaction: confirm on a block explorer before refunding" };
+  }
+  return { kind: "unknown", why: f === "open" ? "its transaction may still land" : "its transaction landed but its tickets could not be read" };
 }
 
 const SLOT_OWNER_ABI = new Interface(["function slotOwner(bytes32 eventId, uint256 slot) view returns (address)"]);

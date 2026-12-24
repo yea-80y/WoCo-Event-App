@@ -52,6 +52,23 @@ export interface SaleVoid {
   at: string;
 }
 
+/** What it takes to find a mint again after a restart. Addresses only: the ticket keys are never written. */
+export interface MintSent {
+  hash: string;
+  nonce: number;
+  /** The sponsor that signed it. */
+  from: string;
+  /** The transaction cannot be in an earlier block. */
+  fromBlock: number;
+  onChainEventId: string;
+  /** `contractKey` of the contract. */
+  contract: string;
+  orderRef: string;
+  owners: string[];
+  /** Allocated seating: aligned with `owners`. */
+  seats?: number[];
+}
+
 export interface TicketSale {
   /** Stripe Checkout Session id — one record per sale. */
   sessionId: string;
@@ -76,6 +93,14 @@ export interface TicketSale {
   paidAt?: string;
   /** Ours, altered after creation, refunded in full without fulfilment. */
   tampered?: true;
+  /** Paid, and fulfilment has not reached an end (unfinished-sales.ts). */
+  fulfilling?: true;
+  /** The ticket email was accepted: the buyer holds working codes, whatever came after. */
+  emailed?: true;
+  /** An operator closed it by hand. */
+  fulfilmentResolved?: { by: string; at: string; reason: string };
+  /** The mint transaction, written before it is sent and dropped once its slots are recorded. */
+  mintSent?: MintSent;
   /** The on-chain event fulfilment minted against (lowercase) — the server's own mint target. */
   onChainEventId?: string;
   /** `contractKey` of the contract minted on (#563). */
@@ -241,6 +266,8 @@ export interface SaleStubInput {
   paidAt?: string;
   tampered?: boolean;
   autoRefunded?: number;
+  /** A ticket sale about to be fulfilled. */
+  fulfilling?: boolean;
 }
 
 /**
@@ -281,6 +308,7 @@ export function recordSaleStub(input: SaleStubInput): TicketSale {
     recordedAt: new Date().toISOString(),
     ...(input.paidAt ? { paidAt: input.paidAt } : {}),
     ...(input.tampered ? { tampered: true as const } : {}),
+    ...(input.fulfilling ? { fulfilling: true as const } : {}),
     slots: [],
     ...(input.autoRefunded !== undefined ? { autoRefunded: input.autoRefunded } : {}),
   };
@@ -361,9 +389,47 @@ export function recordSaleSlots(
     if (issuedTo && (sale.issuedTo?.length ?? 0) === sale.slots.length) (sale.issuedTo ??= []).push(issuedTo[i].toLowerCase());
     sale.slots.push(slots[i]);
   }
+  delete sale.mintSent;
   index(sale);
   persist();
   return true;
+}
+
+/** Called before the transaction is sent. A refused send is signed again: the last one is the one that counts. */
+export function recordMintSent(sessionId: string, sent: MintSent): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale) return false;
+  sale.mintSent = sent;
+  return persist();
+}
+
+/** The mailer took this sale's ticket email. */
+export function recordTicketsEmailed(sessionId: string): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale) return false;
+  sale.emailed = true;
+  return persist();
+}
+
+/** Fulfilment reached an end. False when it was not marked, or nothing reached disk. */
+export function markFulfilled(sessionId: string, resolved?: { by: string; reason: string }, now: Date = new Date()): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale?.fulfilling) return false;
+  delete sale.fulfilling;
+  if (resolved) sale.fulfilmentResolved = { ...resolved, at: now.toISOString() };
+  if (persist()) return true;
+  // Still marked on disk, so still marked here.
+  sale.fulfilling = true;
+  delete sale.fulfilmentResolved;
+  return false;
+}
+
+export function salesBeingFulfilled(): TicketSale[] {
+  ensureLoaded();
+  return Object.values(store).filter((s) => s.fulfilling);
 }
 
 /**

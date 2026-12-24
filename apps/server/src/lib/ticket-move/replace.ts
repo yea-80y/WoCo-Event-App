@@ -92,7 +92,23 @@ export async function replaceTickets(
 
   if (!deps.salesReadable()) return no(503, "SALES_UNREADABLE", "Can't check this order right now - try again shortly.");
   const sale = deps.saleHolding(eventId, seriesId, (edition as number) - 1);
-  if (!sale?.onChainEventId) return no(404, "NO_SALE", "There is no order on record for this ticket.");
+  if (!sale) return no(404, "NO_SALE", "There is no order on record for this ticket.");
+  return replaceOrder(deps, sale, { email: to, ...(buyerName ? { buyerName } : {}) }, { organiser: parent.toLowerCase() });
+}
+
+/**
+ * The order's part of the above. An operator (an unfinished sale, `stripe/unfinished-sales.ts`)
+ * is not held to the organiser's allowances; every other rule is the same.
+ */
+export async function replaceOrder(
+  deps: ReplaceDeps,
+  sale: TicketSale,
+  { email: to, buyerName }: { email: string; buyerName?: string },
+  who: { organiser: string } | { operator: string },
+): Promise<{ ok: true; data: ReplaceResult } | Refusal> {
+  const { eventId, seriesId, onChainEventId } = sale;
+  if (!eventId || !seriesId || !onChainEventId) return no(404, "NO_SALE", "There is no order on record for this ticket.");
+  if (!deps.salesReadable()) return no(503, "SALES_UNREADABLE", "Can't check this order right now - try again shortly.");
   if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
   if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order was erased on request.");
   // Its own tickets may still be on their way out, with the codes this would kill.
@@ -104,7 +120,7 @@ export async function replaceTickets(
   if (cancelled === "unknown") return no(503, "CANCELLATIONS_UNREADABLE", "Can't check this event right now - try again shortly.");
   const contract = deps.contractFor(eventId, seriesId);
   if (contract?.version !== "ledger2") return no(409, "NOT_REPLACEABLE", "Tickets for this event can't be replaced.");
-  const endMs = await deps.eventEndMs(contract, sale.onChainEventId);
+  const endMs = await deps.eventEndMs(contract, onChainEventId);
   if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 
   const slots = liveSlots(sale);
@@ -118,26 +134,26 @@ export async function replaceTickets(
   if (deps.isGloballySuppressed(toHash)) return no(409, "ADDRESS_SUPPRESSED", "That address has bounced or complained before. Ask the buyer for another one.");
 
   // One allowance with resends: how many addresses one buyer's tickets may be sent to.
-  if ((sale.resends ?? []).filter((r) => r.accepted).length >= RESENDS_PER_SALE) {
+  if ("organiser" in who && (sale.resends ?? []).filter((r) => r.accepted).length >= RESENDS_PER_SALE) {
     return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
   }
   if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
   if (deps.hasOpenMove(sale.sessionId)) return no(409, "IN_PROGRESS", "New tickets are already being made for this order. Check again in a few minutes.");
   // Again, with no await before the place is taken: an erasure holds the same place (attendee-batch/erase.ts).
   if (deps.isOrderErased(sale)) return no(409, "ORDER_ERASED", "This order was erased on request.");
-  if (!deps.allowReplacement(parent, slots.length, deps.now())) return no(429, "RATE_LIMITED", "Too many orders sent again - try again later.");
+  if ("organiser" in who && !deps.allowReplacement(who.organiser, slots.length, deps.now())) return no(429, "RATE_LIMITED", "Too many orders sent again - try again later.");
   inFlight.add(sale.sessionId);
   try {
     // Accepted before anything starts: from then on an erasure request must find the order by this address.
     const at = new Date(deps.now()).toISOString();
-    if (!deps.recordResend(sale.sessionId, { at, toHash, by: parent.toLowerCase(), accepted: true })) {
+    if (!deps.recordResend(sale.sessionId, { at, toHash, by: "organiser" in who ? who.organiser : `ops:${who.operator}`, accepted: true })) {
       return no(503, "NOT_RECORDED", "Can't record this right now - nothing was changed. Try again shortly.");
     }
     const started: string[] = [];
     let refused: "contract" | "owner-changed" | "busy" | "unread" | null = null;
     for (const [i, slot] of slots.entries()) {
       const s = await deps.start({
-        eventId, seriesId, onChainEventId: sale.onChainEventId, contract, slot, expectedOwner: owners[i]!,
+        eventId, seriesId, onChainEventId, contract, slot, expectedOwner: owners[i]!,
         fromSession: sale.sessionId, toSession: sale.sessionId, to: { email: to, ...(buyerName ? { buyerName } : {}) },
       }).catch(() => ({ ok: false as const, reason: "unread" as const }));
       if (s.ok) started.push(s.move.id);

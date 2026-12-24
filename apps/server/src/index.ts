@@ -94,6 +94,8 @@ import { listingStateHealth } from "./lib/event/listing-state.js";
 import { startPayoutReleaseJob, payoutSweepHealth, payoutSweepRunning } from "./lib/stripe/payout-release.js";
 import { firstSalesHealth } from "./lib/stripe/first-sales.js";
 import { startPendingRefundRetryJob, pendingRefundsHealth } from "./lib/stripe/pending-refunds.js";
+import { stopTakingSales, waitForFulfilments } from "./lib/stripe/in-flight.js";
+import { liveUnfinishedSalesHealth } from "./lib/stripe/unfinished-sales-live.js";
 import { checkoutProvenanceHealth } from "./lib/stripe/checkout-provenance.js";
 import { siteRuntimeReleases, SITE_RUNTIME_REFRESH_MS } from "./lib/site/runtime-release.js";
 import { missingWebhookSecrets, stripeKeyMode } from "./lib/stripe/key-mode.js";
@@ -386,6 +388,9 @@ function healthReport() {
     // yet — and until it lands the organiser is still scheduled to be paid for
     // it. Counts only; the ops route has the entries.
     pendingRefunds: pendingRefundsHealth(),
+    // Paid sales nobody is finishing: the process stopped between the payment and the ticket,
+    // so the buyer may have neither ticket nor refund. The ops route has the sales.
+    unfinishedSales: liveUnfinishedSalesHealth(),
     // #645: a tampered session (ours, altered after creation) is an alarm, and so
     // is a sale left unverifiable for 10 minutes (#666, `stuck`); foreign sessions
     // are an organiser's own sales and are only counted.
@@ -1242,10 +1247,12 @@ setTimeout(() => {
  * as the belt to this braces — it has to produce the same outcome for a kill -9,
  * an OOM or a power cut, where no handler ever runs.
  */
+const SHUTDOWN_SALES_MS = 45_000;
 let shuttingDown = false;
 function shutdown(signal: string): void {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopTakingSales();
   console.log(`[shutdown] ${signal} — stopping the broadcast worker`);
   // First: no new chunks, and abort whatever is in flight. `finishJob` fires
   // each job's AbortController, so a send stops at its next group rather than
@@ -1253,12 +1260,20 @@ function shutdown(signal: string): void {
   stopDrainWorker();
   for (const job of recordShutdown()) settleReservation(job);
   flushPacing();
-  // The requests still in flight note what they stored as they finish; the list's
-  // last write is sealed after them, so the exit waits for it (the backstop bounds it).
-  server.close(() => void flushStoredAddresses().finally(() => process.exit(0)));
-  // Backstop: never hang past the container's grace period holding open a
-  // keep-alive connection. The records above are already on disk by here.
-  setTimeout(() => process.exit(0), 5_000).unref();
+  // Before the wait too: the container may be killed during it.
+  void flushStoredAddresses();
+  // A paid sale is finished before the exit: Stripe has its 200 and nothing would run it again.
+  // The container's grace period must be longer than this for the whole wait to happen
+  // (`stop_grace_period`); cut short, the sale is on the `unfinishedSales` alarm.
+  void waitForFulfilments(SHUTDOWN_SALES_MS).then((left) => {
+    if (left) console.error(`[shutdown] ${left} paid sale(s) still not finished - see /api/ops/unfinished-sales`);
+    // The requests still in flight note what they stored as they finish; the list's
+    // last write is sealed after them, so the exit waits for it (the backstop bounds it).
+    server.close(() => void flushStoredAddresses().finally(() => process.exit(0)));
+    // Backstop: never hang past the container's grace period holding open a
+    // keep-alive connection. The records above are already on disk by here.
+    setTimeout(() => process.exit(0), 5_000).unref();
+  });
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
