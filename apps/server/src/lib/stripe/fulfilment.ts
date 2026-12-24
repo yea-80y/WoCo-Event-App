@@ -287,13 +287,13 @@ export interface FulfilmentDeps {
     error: string;
   }): void;
 
-  /** Art. 7(1) consent capture — must not throw; fenced anyway. */
   /**
    * Tickets put up for resale that this order takes, or null for none. Called before the
    * first await, so they are on record before Stripe has its answer.
    */
   claimResales?(order: PaidOrder): OrderResales | null;
 
+  /** Art. 7(1) consent capture — must not throw; fenced anyway. */
   captureCheckoutConsent(input: CaptureConsentInput): void;
 
   /**
@@ -1172,7 +1172,7 @@ export async function fulfilPaidSession(
       };
       // Only set `amount` for partial refunds: an order that got nothing omits it,
       // so Stripe refunds the full intent.
-      // Never for an order with a resold ticket: that one's share is not ours to send back.
+      // An order with a resold ticket always names one: that ticket's share is not ours to send back.
       if (resold > 0 || (!empty && refundAmount > 0)) {
         refundParams.amount = refundAmount;
       }

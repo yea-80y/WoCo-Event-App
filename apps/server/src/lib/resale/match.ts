@@ -150,7 +150,14 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
     for (const u of units) if (!given.has(u.row.id)) drop(u);
     tidy();
   };
-  const cancelled = () => deps.cancellationGate(o.eventId) === "cancelled";
+  // Unreadable is no answer, as in the order itself (fulfilment.ts 3b).
+  const cancelled = (): boolean => {
+    try {
+      return deps.cancellationGate(o.eventId) === "cancelled";
+    } catch {
+      return false;
+    }
+  };
   const moves: string[] = [];
   let accountAt: number | null = null;
 

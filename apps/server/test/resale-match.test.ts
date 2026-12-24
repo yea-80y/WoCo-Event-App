@@ -342,6 +342,16 @@ test("the event is cancelled while a ticket is being checked: nothing is minted,
   }
 });
 
+test("whether it is cancelled stops being readable: the order still ends", async () => {
+  let asked = 0;
+  const w = world({ over: { cancellationGate: () => { if (asked++) throw new Error("torn"); return "open"; } } });
+  const out = await w.run();
+  assert.equal(out.issued + (out.resold ?? 0), 2);
+  await w.finish();
+  w.check("unreadable");
+  assert.ok(asked > 2);
+});
+
 test("cancelled before anything: no listing is touched", async () => {
   const w = world();
   w.cancelled = true;
