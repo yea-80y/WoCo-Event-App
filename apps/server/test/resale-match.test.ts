@@ -518,6 +518,15 @@ test("claiming breaks off half way: what was claimed is still counted", async ()
   w.check("half way");
 });
 
+test("one listing cannot be claimed: the next one is tried", async () => {
+  const w = world({ quantity: 1, up: 2 }), claim = w.matchDeps.claimResale;
+  w.matchDeps.claimResale = (r) => (r.slot === 0 ? null : claim(r));
+  assert.equal((await w.run()).resold, 1);
+  await w.finish();
+  w.check("next one");
+  assert.deepEqual(w.moved, [1]);
+});
+
 test("the disk fails for the listing's own file: the ticket still sells once", async () => {
   const w = world({ over: { matchListing: () => false } });
   await w.run();
