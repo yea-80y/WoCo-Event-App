@@ -556,7 +556,9 @@ broadcasts; the organiser resumes from the builder. Check for running jobs befor
 deploying then is acceptable (the organiser's resume is one press and exact), just deliberate.
 
 `.data/` FILES THAT MUST SURVIVE RESTARTS (loaded on startup — don't delete):
-  consumed-tx-hashes.json · revoked-sessions.json · consumed-stripe-sessions.json
+  consumed-tx-hashes.json · revoked-sessions.json
+  consumed-stripe-sessions.json (which paid sessions were taken: losing it lets a redelivered payment mint
+    again. Unreadable = never overwritten, card sales pause, `/api/health` `stripeSessions` alarm)
   reservations/ (holds, ONE FILE PER HOLD since 2026-12-07; the old single `reservations.json` is no longer
     read and can be removed. `seated/`: money-path state - the mint takes its seats from it and nowhere else,
     so a lost one refunds a paid seat; fsynced; a file that will not load is never touched and pauses seated

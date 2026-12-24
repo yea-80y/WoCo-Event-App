@@ -95,6 +95,7 @@ import { startPayoutReleaseJob, payoutSweepHealth, payoutSweepRunning } from "./
 import { firstSalesHealth } from "./lib/stripe/first-sales.js";
 import { startPendingRefundRetryJob, pendingRefundsHealth } from "./lib/stripe/pending-refunds.js";
 import { stopTakingSales, waitForFulfilments } from "./lib/stripe/in-flight.js";
+import { sessionRegistryHealth } from "./lib/stripe/session-registry.js";
 import { liveUnfinishedSalesHealth } from "./lib/stripe/unfinished-sales-live.js";
 import { checkoutProvenanceHealth } from "./lib/stripe/checkout-provenance.js";
 import { siteRuntimeReleases, SITE_RUNTIME_REFRESH_MS } from "./lib/site/runtime-release.js";
@@ -391,6 +392,9 @@ function healthReport() {
     // Paid sales nobody is finishing: the process stopped between the payment and the ticket,
     // so the buyer may have neither ticket nor refund. The ops route has the sales.
     unfinishedSales: liveUnfinishedSalesHealth(),
+    // Which paid sessions were already taken. Alarm: the file is present but unreadable (checkout
+    // refuses, and Stripe redelivers paid sessions until it is restored).
+    stripeSessions: sessionRegistryHealth(),
     // #645: a tampered session (ours, altered after creation) is an alarm, and so
     // is a sale left unverifiable for 10 minutes (#666, `stuck`); foreign sessions
     // are an organiser's own sales and are only counted.

@@ -73,7 +73,7 @@ import { authoritativeOrderKeyRef, eventKeys, isStaleOrderKey, type EventKeys } 
 import { sellableKeys } from "../lib/keyring/sale-keys.js";
 import { noticeRefusal, noticeVerdictOf, organiserNoticeRead } from "../lib/legal/notice-gate.js";
 import { marketingMetadata, marketingWordingHash } from "../lib/marketing/checkout-choice.js";
-import { checkAndConsumeSession } from "../lib/stripe/session-registry.js";
+import { checkAndConsumeSession, sessionRegistryReadable } from "../lib/stripe/session-registry.js";
 import { signCheckoutTag, classifyPaidSession, noteProvenanceVerdict } from "../lib/stripe/checkout-provenance.js";
 import { liveProvenanceReads, refundTamperedSession } from "../lib/stripe/checkout-provenance-live.js";
 import { fulfilPaidSession } from "../lib/stripe/fulfilment.js";
@@ -719,6 +719,11 @@ stripe.post("/create-checkout", async (c) => {
   const storeRefusal = attendeeCheckoutRefusal();
   if (storeRefusal) {
     console.error(`[stripe/create-checkout] refused: ${storeRefusal}`);
+    return c.json({ ok: false, error: SALES_PAUSED }, 503);
+  }
+  // The webhook could not fulfil it: do not take the money.
+  if (!sessionRegistryReadable()) {
+    console.error("[stripe/create-checkout] refused: the consumed-session record is unreadable");
     return c.json({ ok: false, error: SALES_PAUSED }, 503);
   }
 
@@ -1562,6 +1567,10 @@ stripe.post("/webhook", async (c) => {
         if (!takingSales()) {
           console.warn(`[stripe-webhook] Session ${session.id}: the server is stopping - asking Stripe to retry`);
           return c.text("Server is restarting", 503);
+        }
+        if (!sessionRegistryReadable()) {
+          console.error(`[stripe-webhook] Session ${session.id}: cannot tell whether it was processed already - asking Stripe to retry`);
+          return c.text("Session record unavailable", 503);
         }
         if (!checkAndConsumeSession(session.id)) {
           console.log(`[stripe-webhook] Session ${session.id} already processed — skipping duplicate delivery`);

@@ -121,7 +121,9 @@ Base/Optimism/Mainnet/Sepolia:
   `STRIPE_WEBHOOK_SECRET` is the connect-account signing secret. Route tries both.
   `constructEvent` uses the SDK's default 5-minute tolerance: Stripe signs every delivery
   attempt afresh, retries included. Session ID replay prevention (`.data/consumed-stripe-sessions.json`)
-  ensures each `checkout.session.completed` is processed exactly once.
+  ensures each `checkout.session.completed` is processed exactly once. Present but unreadable, it is
+  never overwritten: checkout refuses, the webhook answers 503 (Stripe redelivers for up to 3 days)
+  and `/api/health` `stripeSessions` alarms until it is restored and the server restarted.
 - A configured secret always demands a signature. Unsigned events are accepted only by a
   non-production server with a TEST-mode key and no secret set (#1000) - a live key never takes
   one, even if `NODE_ENV` is lost, and a live key without both secrets refuses to boot. An event
