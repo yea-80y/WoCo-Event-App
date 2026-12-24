@@ -51,18 +51,28 @@ export interface StripeRefundView {
   metadata?: Record<string, string> | null;
 }
 
-function read(r: StripeRefundView): { kind: ResaleRefund; resaleId: string } | undefined {
+/** What a refund says it is. Only a `verified` one is to be believed. */
+export interface ResaleMark {
+  kind: ResaleRefund;
+  resaleId: string;
+  verified: boolean;
+}
+
+export function resaleMarkOn(r: StripeRefundView): ResaleMark | undefined {
   const paymentIntentId = typeof r.payment_intent === "string" ? r.payment_intent : r.payment_intent?.id;
+  let unproved: ResaleMark | undefined;
   for (const kind of ["seller", "unwind"] as const) {
     const value = r.metadata?.[KEYS[kind]];
     const cut = value?.lastIndexOf(".") ?? -1;
-    if (!value || cut < 1 || !paymentIntentId) continue;
+    if (!value || cut < 1) continue;
     const resaleId = value.slice(0, cut);
     const got = Buffer.from(value.slice(cut + 1));
-    const expected = Buffer.from(tag({ kind, resaleId, paymentIntentId, amount: r.amount }));
-    if (got.length === expected.length && timingSafeEqual(got, expected)) return { kind, resaleId };
+    const expected = Buffer.from(paymentIntentId ? tag({ kind, resaleId, paymentIntentId, amount: r.amount }) : "");
+    const verified = expected.length > 0 && got.length === expected.length && timingSafeEqual(got, expected);
+    if (verified) return { kind, resaleId, verified };
+    unproved ??= { kind, resaleId, verified };
   }
-  return undefined;
+  return unproved;
 }
 
 const ENDED = new Set(["failed", "canceled"]);
@@ -74,8 +84,8 @@ const ENDED = new Set(["failed", "canceled"]);
 export function resaleRefunds(refunds: StripeRefundView[]): Array<ResaleRefund | undefined> {
   const seen = new Set<string>();
   return refunds.map((r) => {
-    const m = read(r);
-    if (!m) return undefined;
+    const m = resaleMarkOn(r);
+    if (!m?.verified) return undefined;
     if (r.status && ENDED.has(r.status)) return m.kind;
     const id = `${m.kind}|${m.resaleId}`;
     if (seen.has(id)) return undefined;
