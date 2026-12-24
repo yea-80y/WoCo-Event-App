@@ -6,6 +6,7 @@
 import { getStripe } from "./client.js";
 import { liveProvenanceReads, readLatestCharge } from "./checkout-provenance-live.js";
 import { resaleRefunds, type StripeRefundView } from "../resale/refund-mark.js";
+import { resaleOfRefund } from "../resale/resales.js";
 import type { SaleRefundReads } from "./sale-refunds.js";
 
 export const liveSaleRefundReads: SaleRefundReads = {
@@ -17,7 +18,7 @@ export const liveSaleRefundReads: SaleRefundReads = {
     for await (const r of getStripe().refunds.list({ charge: chargeId, limit: 100 }, { stripeAccount: account })) {
       all.push(r);
     }
-    const resale = resaleRefunds(all);
+    const resale = resaleRefunds(all, resaleOfRefund);
     return all.map((r, i) => ({ amount: r.amount, status: r.status, resale: resale[i] }));
   },
 

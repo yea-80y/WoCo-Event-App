@@ -212,6 +212,7 @@ describe("inside the refund pass", () => {
     return {
       saleSessionsFor: (eventId: string) => (eventId === EV ? Object.keys(charges).map((pi, i) => ({ sessionId: `cs_${i}`, paymentIntentId: pi, account: "acct_1" })) : []),
       soldOn: () => undefined,
+      resaleHoldsRefund: () => false,
       async latestCharge(pi: string) {
         return { id: `ch_${pi}`, amount: charges[pi]!.amount, currency: "gbp", disputed: false };
       },

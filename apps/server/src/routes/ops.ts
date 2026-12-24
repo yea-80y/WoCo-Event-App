@@ -54,6 +54,7 @@ import {
 import { liveRefundGateway } from "../lib/stripe/pending-refunds-live.js";
 import { acknowledgePartialRefund, isPersisting, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
 import { listUnfinishedSales, liveUnfinishedSalesHealth, redeliverSale, resolveUnfinishedSale } from "../lib/stripe/unfinished-sales-live.js";
+import { decideManual, openResales, resalesHealth } from "../lib/resale/resales.js";
 import { reopenVoid } from "../lib/stripe/payout-ledger.js";
 import {
   listOpenUnledgeredSales,
@@ -443,6 +444,31 @@ ops.post("/unfinished-sales/:sessionId/resolve", async (c) => {
   if (r === "not-persisted") return c.json({ ok: false, error: "Could not be recorded" }, 503);
   console.log(`[ops] unfinished sale ${sessionId} resolved by ${by}: ${reason}`);
   return c.json({ ok: true, data: { resolved: true, health: liveUnfinishedSalesHealth() } });
+});
+
+/**
+ * GET /api/ops/resales
+ *
+ * Resold tickets somebody is still owed on, and those that need a person. `owes` on a `manual`
+ * row says who: the seller their ticket's price (`refundMinor`), or the buyer their share
+ * (`unwindMinor`), on that side's payment. `retry` is for a Stripe that was down or an account
+ * now topped up. One paid by hand, in Stripe or otherwise, is RESOLVED, never retried: Stripe
+ * cannot tell us that refund was this one, and it would be paid twice.
+ */
+ops.get("/resales", (c) => c.json({ ok: true, data: { health: resalesHealth(), resales: openResales() } }));
+
+/** POST /api/ops/resales/:id/{retry,resolve} { by, reason } - see above. `resolve` moves no money. */
+ops.post("/resales/:id/:what{retry|resolve}", async (c) => {
+  const { id, what } = c.req.param();
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; reason?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  const reason = opsText(body?.reason, 500);
+  if (!by || !reason) return c.json({ ok: false, error: "`by` and `reason` are required" }, 400);
+  const r = decideManual(id, what === "retry" ? { retry: true } : { by, reason });
+  if (r === "none") return c.json({ ok: false, error: "No resale waiting for an operator under that id" }, 404);
+  if (r === "not-persisted") return c.json({ ok: false, error: "Could not be recorded" }, 503);
+  console.log(`[ops] resale ${id}: ${what} by ${by}: ${reason}`);
+  return c.json({ ok: true, data: { health: resalesHealth() } });
 });
 
 /**

@@ -16,8 +16,8 @@
  *
  * That is NOT harmless for a real one: taken off by the organiser, or signed under a
  * `PAYMENT_QUOTE_SECRET` since rotated, a seller's refund counts against the tickets they still
- * hold - voiding one, or underpaying them at a cancellation. So whatever creates these refunds
- * must also keep their ids, and readers must take either as proof.
+ * hold - voiding one, or underpaying them at a cancellation. So resales.ts keeps the id of each
+ * refund made, and the live readers take either as proof.
  *
  * Never put `sessionId` in this metadata: the unfilled-ticket retry (pending-refunds.ts)
  * takes a refund carrying it for its own.
@@ -50,6 +50,7 @@ export function resaleRefundMetadata(m: MarkedRefund): Record<string, string> {
 }
 
 export interface StripeRefundView {
+  id?: string;
   amount: number;
   status: string | null;
   payment_intent?: string | { id: string } | null;
@@ -85,14 +86,23 @@ const ENDED = new Set(["failed", "canceled"]);
 /**
  * Which refunds of ONE charge are a resale's, in the order given. A retry after a failed refund
  * carries the same resale, so a refund that ended does not use up its resale's one place.
+ * `onRecord`: the resale a refund id was recorded for. It needs no mark, and beats a copy of one.
  */
-export function resaleRefunds(refunds: StripeRefundView[]): Array<ResaleRefund | undefined> {
+export function resaleRefunds(
+  refunds: StripeRefundView[],
+  onRecord: (refundId: string) => { kind: ResaleRefund; resaleId: string } | undefined,
+): Array<ResaleRefund | undefined> {
+  const place = (m: { kind: ResaleRefund; resaleId: string }) => `${m.kind}|${m.resaleId}`;
+  const ended = (r: StripeRefundView) => !!r.status && ENDED.has(r.status);
+  const recorded = refunds.map((r) => (r.id ? onRecord(r.id) : undefined));
   const seen = new Set<string>();
-  return refunds.map((r) => {
+  recorded.forEach((m, i) => m && !ended(refunds[i]!) && seen.add(place(m)));
+  return refunds.map((r, i) => {
+    if (recorded[i]) return recorded[i]!.kind;
     const m = resaleMarkOn(r);
     if (!m?.verified) return undefined;
-    if (r.status && ENDED.has(r.status)) return m.kind;
-    const id = `${m.kind}|${m.resaleId}`;
+    if (ended(r)) return m.kind;
+    const id = place(m);
     if (seen.has(id)) return undefined;
     seen.add(id);
     return m.kind;

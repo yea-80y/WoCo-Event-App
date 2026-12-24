@@ -63,6 +63,7 @@ function fakeDeps(o: {
   const reconciled: string[] = [];
   const deps: import("../src/lib/stripe/cancellation-refunds.js").CancellationRefundDeps = {
     saleSessionsFor: (eventId) => (eventId === EV ? o.sales : []),
+    resaleHoldsRefund: () => false,
     soldOn: (sessionId) => {
       const s = o.soldOn?.[sessionId];
       return s && { live: s.quantity - s.released, ...s };
@@ -610,6 +611,20 @@ describe("tickets this buyer sold on", () => {
     cancel();
     await job.runCancellationPass(f.deps);
     assert.deepEqual(f.created.map((c) => c.params.amount), [2100]);
+  });
+
+  test("a ticket of this sale changing hands: nothing is asked of Stripe until it settles", async () => {
+    const f = fakeDeps({ sales: [SALE], charges: { pi_1: { amount: 4200, refunds: [] } } });
+    let waits = true;
+    f.deps.resaleHoldsRefund = () => waits;
+    cancel();
+    await job.runCancellationPass(f.deps);
+    assert.deepEqual([f.created.length, row().status], [0, "pending"]);
+    assert.match(row().lastError!, /resold/);
+    assert.equal(store.isSaleRefundSettled(EV, "cs_1"), false, "and its takings are not paid out");
+    waits = false;
+    await job.runCancellationPass(f.deps);
+    assert.deepEqual([f.created.length, row().status, row().lastError], [1, "done", undefined]);
   });
 
   test("no penny is left over: 3 for 31.00, one never filled, two sold on", async () => {

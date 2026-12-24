@@ -77,6 +77,7 @@ import { currentLivemode, liveFirstSaleReads, scanFirstSales } from "./first-sal
 import { OPEN_DISPUTE_STATUSES } from "./dispute-status.js";
 import { cancellationGate, getCancellation, isSaleRefundSettled } from "../event/cancellations.js";
 import { payoutMinimum } from "./payout-minimums.js";
+import { resaleReserve } from "../resale/resales.js";
 import { getSale, isPersisting } from "./ticket-sales.js";
 import { isUnfinished } from "./unfinished-sales.js";
 import {
@@ -173,6 +174,12 @@ export interface PayoutGateway {
   cancellationHold?(eventId: string, sessionId: string): boolean;
   /** The buyer may have neither ticket nor refund (unfinished-sales.ts): the organiser is not paid for it yet. */
   unfinishedSale?(sessionId: string): boolean;
+  /**
+   * Resale refunds this account still has to make from this balance: a payout leaves them
+   * alone, or the refund waits on an empty balance until Stripe gives up on it. `null` when
+   * that cannot be said, and nothing is paid. Zero I/O.
+   */
+  resaleReserve?(stripeAccountId: string, currency: string): number | null;
   /**
    * True when the event is cancelled, or the cancellation record cannot be read
    * (#644). Per EVENT, unlike `cancellationHold`, which lifts once a sale's
@@ -607,6 +614,19 @@ export const liveGateway: PayoutGateway = {
     if (!isPersisting()) return true;
     const sale = getSale(sessionId);
     return !!sale && isUnfinished(sale);
+  },
+
+  resaleReserve(stripeAccountId, currency) {
+    const rows = resaleReserve(stripeAccountId);
+    if (!rows) return null;
+    let total = 0;
+    for (const r of rows) {
+      const settledIn = getEntry(r.sessionId)?.settlementCurrency ?? r.currency;
+      // Converted when it was charged: what it takes from this balance is not our figure.
+      if (settledIn !== r.currency && (settledIn === currency || r.currency === currency)) return null;
+      if (settledIn === currency) total += r.amount;
+    }
+    return total;
   },
 
   eventCancelled(eventId) {
@@ -1070,6 +1090,16 @@ export async function releaseForAccount(
     return outcome;
   }
 
+  const reserve = gateway.resaleReserve?.(stripeAccountId, currency) ?? (gateway.resaleReserve ? null : 0);
+  if (reserve === null) {
+    outcome.error = "resale refunds still to be made are not known";
+    outcome.deferred.push(...positives.map((p) => p.entry.sessionId));
+    keepRefusalPaging(outcome, key);
+    return outcome;
+  }
+  /** What a payout may take. */
+  const free = bal.available - reserve;
+
   // The balance against the ledger (#781 part 2). Every held sale's net is in the
   // balance, available or pending, so what is left over is money that moved
   // outside any sale: below zero, a chargeback or refund after an earlier payout,
@@ -1128,8 +1158,8 @@ export async function releaseForAccount(
   // takings (#781). Then due sales oldest-first while they still fit inside the
   // settled balance — anything that doesn't fit stays held (funds in `pending`
   // haven't settled yet; that is normal, not an error). A settled surplus last.
-  const { chosen, rest, total: salesTotal } = selectForPayout(debts, positives, bal.available, Math.min(0, rho));
-  const surplusPaid = surplusDue > 0 ? Math.max(0, Math.min(surplusDue, bal.available - salesTotal)) : 0;
+  const { chosen, rest, total: salesTotal } = selectForPayout(debts, positives, free, Math.min(0, rho));
+  const surplusPaid = surplusDue > 0 ? Math.max(0, Math.min(surplusDue, free - salesTotal)) : 0;
   const total = salesTotal + surplusPaid;
   const releasable = chosen.length > 0 || surplusPaid > 0;
   const paying = total > 0 && releasable;
@@ -1149,7 +1179,7 @@ export async function releaseForAccount(
     if (positives.length > 0) {
       console.log(
         `[payout-release] ${stripeAccountId} ${currency}: ${positives.length} due but ` +
-          `available=${bal.available} — deferring to next sweep`,
+          `available=${bal.available}${reserve ? `, ${reserve} kept for resale refunds` : ""} — deferring to next sweep`,
       );
     }
     return outcome;

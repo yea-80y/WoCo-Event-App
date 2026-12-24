@@ -81,9 +81,10 @@ function stepTicket(r: Resale, deps: WorkerDeps): Resale {
   if (!move) return note(r, "the ticket move is not on record", deps);
   if (move.state === "aborted") return updateResale(r.id, { state: "buyer-owed" }, deps.now());
   if (move.state === "moving" || !deps.soldOn(r)) return r;
-  // The new code is sent only after the move is seen to land, so anyone let in before that was the seller.
+  // The new code is sent only after the move is seen to land, so anyone let in before that was
+  // the seller. An admission whose time cannot be read counts as before: the seller is not paid on it.
   const landed = Date.parse(move.movedAt ?? move.updatedAt);
-  if (deps.checkins(r).some((c) => Date.parse(c.at) <= landed)) {
+  if (deps.checkins(r).some((c) => !(Date.parse(c.at) > landed))) {
     console.warn(`[resale] ${r.id}: the seller was let in before the ticket moved - the buyer is refunded, not the seller`);
     return updateResale(r.id, { state: "buyer-owed" }, deps.now());
   }
@@ -130,7 +131,7 @@ async function stepMoney(r: Resale, side: Side, deps: WorkerDeps): Promise<Resal
     const settled = live.status === "succeeded";
     const since = r.refund?.id === live.id ? r.refund.at : at(0);
     const watch = settled && deps.now() - Date.parse(since) >= WATCH_MS ? undefined : at(settled ? DAY : 60 * MIN);
-    return updateResale(r.id, { state: PAID[side], refund: { id: live.id, amount: live.amount, status: live.status!, at: since }, nextAt: watch, lastError: undefined }, deps.now());
+    return updateResale(r.id, { state: PAID[side], refund: { id: live.id, to: side, amount: live.amount, status: live.status!, at: since }, nextAt: watch, lastError: undefined }, deps.now());
   }
   if (r.refund && r.state === PAID[side] && !mine.length) return manual(`refund ${r.refund.id} is not on the charge`);
 
@@ -162,7 +163,7 @@ async function stepMoney(r: Resale, side: Side, deps: WorkerDeps): Promise<Resal
   // Taken, whatever its status: the next look says how it went, a failed one included.
   const done = updateResale(r.id, {
     state: PAID[side],
-    refund: { id: made.id, amount, status: made.status ?? "pending", at: at(0) },
+    refund: { id: made.id, to: side, amount, status: made.status ?? "pending", at: at(0) },
     nextAt: at(made.status === "succeeded" ? DAY : MIN),
   }, deps.now());
   await deps.refunded(r[side]).catch((err) => console.warn(`[resale] ${r.id}: the sale is brought up to date by the webhook instead:`, errorClass(err)));

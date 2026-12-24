@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import type { ResaleRefund } from "./refund-mark.js";
 
 const DIR = join(process.cwd(), ".data", "resales");
 const TAG = "resales";
@@ -57,7 +58,7 @@ export interface Resale {
   /** Who a `manual` row still owes. */
   owes?: Side;
   /** The refund Stripe has. Absent on an ended row = there was nothing left to refund. */
-  refund?: { id: string; amount: number; status: string; at: string };
+  refund?: { id: string; to: Side; amount: number; status: string; at: string };
   /** Refunds Stripe would not create since the row last changed state. */
   attempts: number;
   /** An open chargeback decides first: Stripe refuses a refund until it closes. */
@@ -219,6 +220,15 @@ export function getResale(id: string): Resale | null {
   return r ? { ...r } : null;
 }
 
+/** The resale a Stripe refund was made for. Throws while a row cannot be read: "none" would be a guess about money. */
+export function resaleOfRefund(refundId: string): { kind: ResaleRefund; resaleId: string } | undefined {
+  if (!resalesReadable()) throw new Error("resales cannot be read");
+  for (const r of rows.values()) {
+    if (r.refund?.id === refundId) return { kind: r.refund.to === "seller" ? "seller" : "unwind", resaleId: r.id };
+  }
+  return undefined;
+}
+
 const oldestFirst = (a: Resale, b: Resale) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
 /** Rows with something to do now: unsettled ones, and refunds still being watched. */
@@ -294,6 +304,19 @@ export function resalesHealth(now = Date.now()) {
   const open = openResales(now);
   const alarmed = open.filter((r) => r.needsOperator).length;
   return { ok: resalesReadable() && alarmed === 0, open: open.length, needsOperator: alarmed, unreadable: unreadable.size, dirUnreadable };
+}
+
+/** An operator's word on a `manual` row: try Stripe again, or it was dealt with another way. */
+export function decideManual(id: string, d: { retry: true } | { by: string; reason: string }, now = Date.now()): "ok" | "none" | "not-persisted" {
+  ensureLoaded();
+  const r = rows.get(id);
+  if (!r || r.state !== "manual" || r.resolved) return "none";
+  try {
+    updateResale(id, "retry" in d ? { state: r.owes === "seller" ? "owed" : "buyer-owed" } : { resolved: { by: d.by, reason: d.reason, at: new Date(now).toISOString() } }, now);
+    return "ok";
+  } catch {
+    return "not-persisted";
+  }
 }
 
 /** Tests only: forget memory, as a restart would. */
