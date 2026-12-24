@@ -7,6 +7,11 @@
  * already-claimed ticket and trigger an erroneous auto-refund.
  *
  * In-memory Set backed by a JSON file so state survives restarts.
+ *
+ * A file that EXISTS but cannot be read is never overwritten, and no session is taken until it
+ * is restored: reading it as empty would fulfil an old payment again on a late redelivery (a
+ * second set of tickets), and the next sale would then write over the only copy. Stripe
+ * redelivers what is refused meanwhile for up to 3 days.
  */
 
 import { readFileSync } from "node:fs";
@@ -18,18 +23,36 @@ const REGISTRY_FILE = join(DATA_DIR, "consumed-stripe-sessions.json");
 
 const consumed = new Set<string>();
 let loaded = false;
+let unreadable = false;
 
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
   try {
-    const raw = readFileSync(REGISTRY_FILE, "utf-8");
-    const arr = JSON.parse(raw) as string[];
-    for (const id of arr) consumed.add(id);
+    const arr = JSON.parse(readFileSync(REGISTRY_FILE, "utf-8")) as unknown;
+    if (!Array.isArray(arr) || arr.some((id) => typeof id !== "string")) throw new Error("not a list of session ids");
+    for (const id of arr as string[]) consumed.add(id);
     console.log(`[stripe-session-registry] Loaded ${consumed.size} consumed session IDs from disk`);
-  } catch {
-    // File doesn't exist yet — first run
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return; // First run.
+    unreadable = true;
+    console.error(
+      `[stripe-session-registry] ${REGISTRY_FILE} exists but cannot be read - it will NOT be overwritten; ` +
+        "card sales are paused until it is restored and the server restarted:",
+      err,
+    );
   }
+}
+
+/** False while the file cannot be read: no payment may be taken or fulfilled. */
+export function sessionRegistryReadable(): boolean {
+  ensureLoaded();
+  return !unreadable;
+}
+
+export function sessionRegistryHealth(): { ok: boolean; unreadable: boolean } {
+  const ok = sessionRegistryReadable();
+  return { ok, unreadable: !ok };
 }
 
 function persistToDisk(): void {
@@ -40,9 +63,10 @@ function persistToDisk(): void {
  * Atomically check and consume a Stripe session ID.
  * Returns true if this is the first time we've seen this session (proceed).
  * Returns false if we've already processed it (skip — duplicate delivery).
+ * Throws while the file is unreadable: neither answer is known. Ask `sessionRegistryReadable` first.
  */
 export function checkAndConsumeSession(sessionId: string): boolean {
-  ensureLoaded();
+  if (!sessionRegistryReadable()) throw new Error("consumed-session record is unreadable");
   if (consumed.has(sessionId)) {
     return false;
   }
