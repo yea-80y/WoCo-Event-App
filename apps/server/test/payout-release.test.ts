@@ -495,6 +495,22 @@ test("a payout cut short is not retried while resale refunds need its money", as
   }
 });
 
+test("a payout cut short is not retried once a resale refund was made on one of its sales", async () => {
+  for (const refunded of [false, true]) {
+    resetLedger();
+    held("cs_a");
+    const { gateway, payouts } = fakeGateway({ available: 50_000, pending: 0 });
+    const asked: unknown[] = [];
+    gateway.resaleRefundedSince = (...a) => { asked.push(a); return refunded; };
+    journal("woco-payout-refunded", ["cs_a"], 9_680, "2026-02-05T00:00:00.000Z");
+    await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
+    assert.equal(payouts.some((x) => x.idempotencyKey === "woco-payout-refunded"), !refunded);
+    assert.equal(!intents.getIntent(ACCT, "gbp"), !refunded, "waits to be abandoned, and its sales read afresh");
+    assert.deepEqual(asked[0], ["cs_a", "2026-02-05T00:00:00.000Z"]);
+  }
+  assert.equal(typeof release.liveGateway.resaleRefundedSince, "function");
+});
+
 test("a failed intent lookup freezes the group rather than risking a double pay", async () => {
   held("cs_a");
   const key = "woco-payout-unknown";

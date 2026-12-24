@@ -77,7 +77,7 @@ import { currentLivemode, liveFirstSaleReads, scanFirstSales } from "./first-sal
 import { OPEN_DISPUTE_STATUSES } from "./dispute-status.js";
 import { cancellationGate, getCancellation, isSaleRefundSettled } from "../event/cancellations.js";
 import { payoutMinimum } from "./payout-minimums.js";
-import { resaleReserve } from "../resale/resales.js";
+import { resaleRefundedSince, resaleReserve } from "../resale/resales.js";
 import { getSale, isPersisting } from "./ticket-sales.js";
 import { isUnfinished } from "./unfinished-sales.js";
 import {
@@ -180,6 +180,8 @@ export interface PayoutGateway {
    * that cannot be said, and nothing is paid. Zero I/O.
    */
   resaleReserve?(stripeAccountId: string, currency: string): number | null;
+  /** True when a resale refund was made on this sale since `sinceIso`, or that cannot be read: a sum fixed then is stale. */
+  resaleRefundedSince?(sessionId: string, sinceIso: string): boolean;
   /**
    * True when the event is cancelled, or the cancellation record cannot be read
    * (#644). Per EVENT, unlike `cancellationHold`, which lifts once a sale's
@@ -629,6 +631,8 @@ export const liveGateway: PayoutGateway = {
     return total;
   },
 
+  resaleRefundedSince,
+
   eventCancelled(eventId) {
     return cancellationGate(eventId) !== "open";
   },
@@ -789,6 +793,12 @@ async function settlePendingIntent(
         `[payout-release] Intent ${intent.idempotencyKey} not replayed: ${cancelled.length} sale(s) belong to a ` +
           `cancelled event (or the cancellation record is unreadable). The group waits until the intent can be abandoned.`,
       );
+      return false;
+    }
+    // The same for a resale refund already made: the balance no longer shows it as owed.
+    if (intent.sessionIds.some((id) => gateway.resaleRefundedSince?.(id, intent.createdAt))) {
+      outcome.deferred.push(...intent.sessionIds);
+      console.warn(`[payout-release] Intent ${intent.idempotencyKey} not replayed: a resale refund was made on one of its sales since`);
       return false;
     }
     // Under Stripe's minimum, a replay can only be refused, so none is sent. The

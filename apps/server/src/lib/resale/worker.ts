@@ -8,8 +8,9 @@
  *    provably never will. Not known = nobody is paid, and it alarms;
  *  - a seller who got in with the ticket before it moved keeps what they used, not the money;
  *  - a refund carrying this resale's mark is THE refund: a second is made only after that one
- *    failed. One that names this resale but does not verify stops for an operator;
- *  - never more than is left on the charge.
+ *    failed. One that stands and names this resale but does not verify stops for an operator;
+ *  - never more than is left on the charge, and never less because of somebody else's refund
+ *    that may still fail.
  */
 
 import type { CheckinRecord } from "@woco/shared";
@@ -17,7 +18,7 @@ import { errorClass } from "../http/error-class.js";
 import { CHARGEBACK_STATUSES } from "../stripe/dispute-status.js";
 import type { TicketMove } from "../ticket-move/store.js";
 import type { ResaleMark, ResaleRefund } from "./refund-mark.js";
-import { dueResales, getResale, updateResale, type Resale, type Side } from "./resales.js";
+import { dueResales, getResale, openResales, updateResale, type Resale, type Side } from "./resales.js";
 
 export interface ChargeRefund {
   id: string;
@@ -122,11 +123,12 @@ async function stepMoney(r: Resale, side: Side, deps: WorkerDeps): Promise<Resal
     return note(r, `Stripe could not be read: ${message(err)}`, deps, 5 * MIN);
   }
 
+  const standing = (f: ChargeRefund) => !!f.status && IN_FLIGHT.has(f.status);
   const mine = refunds.filter((f) => f.id === r.refund?.id || (f.mark?.kind === KIND[side] && f.mark.resaleId === r.id));
   // Another refund with this mark could be a copy, or ours from before a key change. Either way
-  // a second refund would be a guess.
-  if (mine.some((f) => !f.mark?.verified && f.id !== r.refund?.id)) return manual("a refund names this resale but its mark does not verify");
-  const live = mine.find((f) => f.status && IN_FLIGHT.has(f.status));
+  // a second refund would be a guess. One that failed holds no money and decides nothing.
+  if (mine.some((f) => standing(f) && !f.mark?.verified && f.id !== r.refund?.id)) return manual("a refund names this resale but its mark does not verify");
+  const live = mine.find(standing);
   if (live) {
     const settled = live.status === "succeeded";
     const since = r.refund?.id === live.id ? r.refund.at : at(0);
@@ -138,13 +140,18 @@ async function stepMoney(r: Resale, side: Side, deps: WorkerDeps): Promise<Resal
   // Nothing of ours stands. A watched refund that failed owes them again.
   if (r.state === PAID[side]) r = updateResale(r.id, { state: OWED[side] }, deps.now());
   if (disputes.some((d) => OPEN_CHARGEBACK.has(d.status))) {
-    return updateResale(r.id, { waiting: "dispute", nextAt: at(60 * MIN), lastError: undefined }, deps.now());
+    return updateResale(r.id, { waiting: "dispute", waitingSeen: at(0), nextAt: at(60 * MIN), lastError: undefined }, deps.now());
   }
 
   const lost = disputes.filter((d) => d.status === "lost").reduce((a, d) => a + (d.amount ?? charge.amount), 0);
-  const left = charge.amount - sum(refunds.filter((f) => f.status && IN_FLIGHT.has(f.status))) - lost;
+  const left = charge.amount - sum(refunds.filter(standing)) - lost;
+  const due = side === "seller" ? r.refundMinor : r.unwindMinor;
+  // Short because of a refund that has not gone through: if it fails, they are owed the rest.
+  if (left < due && refunds.some((f) => standing(f) && f.status !== "succeeded")) {
+    return updateResale(r.id, { waiting: undefined, lastError: "another refund on this payment has not gone through yet", nextAt: at(60 * MIN) }, deps.now());
+  }
   // Short, or nothing at all, only when the payer has the rest back already.
-  const amount = Math.min(side === "seller" ? r.refundMinor : r.unwindMinor, left);
+  const amount = Math.min(due, left);
   if (amount <= 0) return updateResale(r.id, { state: PAID[side], refund: undefined }, deps.now());
 
   const gone = mine.find((f) => CARD_GONE.has(f.failureReason ?? ""));
@@ -195,6 +202,22 @@ export async function stepResale(id: string, deps: WorkerDeps): Promise<Resale |
     }
   } finally {
     running.delete(id);
+  }
+}
+
+/**
+ * An operator takes over a refund we keep failing to make (their Stripe account was disconnected,
+ * say). Only one that alarms, and never while a pass may be asking Stripe for it.
+ */
+export function handOver(id: string, by: string, now = Date.now()): "ok" | "none" | "running" | "not-persisted" {
+  const r = openResales(now).find((x) => x.id === id);
+  if (!r?.needsOperator || (r.state !== "owed" && r.state !== "buyer-owed")) return "none";
+  if (running.has(id)) return "running";
+  try {
+    updateResale(id, { state: "manual", owes: r.state === "owed" ? "seller" : "buyer", lastError: `taken over by ${by}: ${r.lastError ?? "no error on record"}`.slice(0, 400) }, now);
+    return "ok";
+  } catch {
+    return "not-persisted";
   }
 }
 

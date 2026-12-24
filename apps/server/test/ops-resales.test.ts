@@ -29,6 +29,18 @@ test("only an operator; it lists what is owed and to whom", async () => {
   assert.deepEqual(data.resales.map((r) => [r.id, r.owes, r.needsOperator]), [[id, "buyer", true]]);
 });
 
+test("a refund that can never be made is taken over, then resolved", async () => {
+  const r = store.claimResale({ listingId: `l${++n}`, eventId: "ev", seriesId: "s", slot: n, seller: side(`s${n}`), buyer: side(`b${n}`), currency: "gbp", refundMinor: 2000, unwindMinor: 2100 }, Date.now() - 3 * 60 * 60_000)!;
+  const why = { by: "op", reason: "account disconnected" };
+  assert.equal((await call(`/resales/${r.id}/take-over`, why)).status, 404, "nobody is owed yet");
+  store.updateResale(r.id, { state: "buyer-owed" }, Date.now() - 2 * 60 * 60_000);
+  assert.equal((await call(`/resales/${r.id}/resolve`, why)).status, 404, "still ours");
+  assert.equal((await call(`/resales/${r.id}/take-over`, { ...why, refundId: "re_1" })).status, 400);
+  assert.equal((await call(`/resales/${r.id}/take-over`, why)).status, 200);
+  assert.deepEqual([store.getResale(r.id)!.state, store.getResale(r.id)!.owes], ["manual", "buyer"]);
+  assert.equal((await call(`/resales/${r.id}/resolve`, why)).status, 200);
+});
+
 test("retry and resolve say who and why, act once, and refuse what they cannot use", async () => {
   const id = stuck();
   const why = { by: "op", reason: "r" };

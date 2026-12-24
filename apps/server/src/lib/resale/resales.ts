@@ -11,7 +11,7 @@
  *
  * Exactly one side is paid back: the seller for a ticket the buyer has, the buyer for one
  * they never got. `owed` or `buyer-owed` that Stripe will not refund becomes `manual`, which
- * alarms until an operator retries or resolves it. The money itself is payback.ts.
+ * alarms until an operator retries or resolves it. worker.ts moves the money.
  *
  * MUST SURVIVE RESTARTS: losing an open row leaves somebody unpaid and nobody knowing. A file
  * that will not parse is never overwritten; no ticket is sold on until it is restored, payouts
@@ -63,6 +63,8 @@ export interface Resale {
   attempts: number;
   /** An open chargeback decides first: Stripe refuses a refund until it closes. */
   waiting?: "dispute";
+  /** When Stripe last said so. */
+  waitingSeen?: string;
   /** Not looked at again before this. Absent on an ended row = finished with. */
   nextAt?: string;
   lastError?: string;
@@ -103,6 +105,7 @@ function isResale(x: unknown, id: string): x is Resale {
     typeof r.seriesId === "string" && Number.isSafeInteger(r.slot) && isParty(r.seller) && isParty(r.buyer) &&
     typeof r.currency === "string" && Number.isSafeInteger(r.refundMinor) && Number.isSafeInteger(r.unwindMinor) &&
     Number.isSafeInteger(r.attempts) && STATES.includes(r.state as string) && !Number.isNaN(Date.parse(r.stateAt ?? "")) &&
+    !Number.isNaN(Date.parse(r.createdAt ?? "")) &&
     !Number.isNaN(Date.parse(r.refundNotBefore ?? "")) && (r.state !== "manual" || r.owes === "seller" || r.owes === "buyer")
   );
 }
@@ -160,8 +163,11 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
   // Never more back to the seller than the buyer paid for it.
   if (!Number.isSafeInteger(refundMinor) || !Number.isSafeInteger(unwindMinor) || refundMinor <= 0 || unwindMinor < refundMinor) return null;
   if (input.seller.sessionId === input.buyer.sessionId) return null;
+  // The seller is paid from what the buyer paid in: another account never had it.
+  if (input.seller.account !== input.buyer.account) return null;
   for (const r of rows.values()) {
-    if (r.state !== "dropped" && r.state !== "unwound" && r.listingId === input.listingId) return null;
+    const fellThrough = r.state === "dropped" || r.state === "unwound" || (!!r.resolved && r.owes === "buyer");
+    if (!fellThrough && r.listingId === input.listingId) return null;
     if ((r.state === "claimed" || r.state === "moving") && r.eventId === input.eventId && r.seriesId === input.seriesId && r.slot === input.slot) return null;
   }
   const at = new Date(now).toISOString();
@@ -189,7 +195,7 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
   return { ...r };
 }
 
-type Patch = Partial<Pick<Resale, "state" | "moveId" | "owes" | "refund" | "attempts" | "waiting" | "nextAt" | "lastError" | "resolved">>;
+type Patch = Partial<Pick<Resale, "state" | "moveId" | "owes" | "refund" | "attempts" | "waiting" | "waitingSeen" | "nextAt" | "lastError" | "resolved">>;
 
 /**
  * Change a row. Entering a state clears what the last one was waiting for. Throws on a step
@@ -204,7 +210,7 @@ export function updateResale(id: string, patch: Patch, now = Date.now()): Resale
   if (entering && !NEXT[r.state].includes(patch.state!)) throw new Error(`resale ${id} cannot go from ${r.state} to ${patch.state}`);
   const next: Resale = {
     ...r,
-    ...(entering ? { attempts: 0, waiting: undefined, nextAt: undefined, lastError: undefined, owes: undefined, stateAt: at } : {}),
+    ...(entering ? { attempts: 0, waiting: undefined, waitingSeen: undefined, nextAt: undefined, lastError: undefined, owes: undefined, stateAt: at } : {}),
     ...patch,
     updatedAt: at,
   };
@@ -227,6 +233,18 @@ export function resaleOfRefund(refundId: string): { kind: ResaleRefund; resaleId
     if (r.refund?.id === refundId) return { kind: r.refund.to === "seller" ? "seller" : "unwind", resaleId: r.id };
   }
   return undefined;
+}
+
+/**
+ * Whether money went back on this sale for a resale since `sinceIso`: a payout whose sum was
+ * fixed then would pay it again. True while a row cannot be read.
+ */
+export function resaleRefundedSince(sessionId: string, sinceIso: string): boolean {
+  if (!resalesReadable()) return true;
+  for (const r of rows.values()) {
+    if (r.refund && r[r.refund.to].sessionId === sessionId && r.refund.at >= sinceIso) return true;
+  }
+  return false;
 }
 
 const oldestFirst = (a: Resale, b: Resale) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
@@ -281,12 +299,15 @@ export const MOVE_ALARM_MS = 10 * 60_000;
 export const OWED_ALARM_MS = 60 * 60_000;
 /** Stripe gives up on a refund the balance cannot cover after 45 days: ask for money well before. */
 export const PENDING_ALARM_MS = 3 * 24 * 60 * 60_000;
+/** An open chargeback keeps a row quiet only while Stripe can still be asked about it. */
+export const DISPUTE_SEEN_MS = 24 * 60 * 60_000;
 
 function needsOperator(r: Resale, now: number): boolean {
   const age = now - Date.parse(r.stateAt);
   if (r.state === "manual") return !r.resolved;
   if (r.state === "claimed" || r.state === "moving") return now - Date.parse(r.createdAt) >= MOVE_ALARM_MS;
-  if (isUnsettled(r)) return !r.waiting && Math.min(age, now - Date.parse(r.refundNotBefore)) >= OWED_ALARM_MS;
+  const waiting = !!r.waiting && now - Date.parse(r.waitingSeen ?? "") < DISPUTE_SEEN_MS;
+  if (isUnsettled(r)) return !waiting && Math.min(age, now - Date.parse(r.refundNotBefore)) >= OWED_ALARM_MS;
   return onItsWay(r) && now - Date.parse(r.refund!.at) >= PENDING_ALARM_MS;
 }
 
