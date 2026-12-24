@@ -306,13 +306,21 @@ export function resalesHealth(now = Date.now()) {
   return { ok: resalesReadable() && alarmed === 0, open: open.length, needsOperator: alarmed, unreadable: unreadable.size, dirUnreadable };
 }
 
-/** An operator's word on a `manual` row: try Stripe again, or it was dealt with another way. */
-export function decideManual(id: string, d: { retry: true } | { by: string; reason: string }, now = Date.now()): "ok" | "none" | "not-persisted" {
+/**
+ * An operator's word on a `manual` row: try Stripe again, or it was dealt with another way. With
+ * the id of a refund they made in Stripe, that refund reads as the resale's, not the organiser's.
+ */
+export function decideManual(id: string, d: { retry: true } | { by: string; reason: string; refundId?: string }, now = Date.now()): "ok" | "none" | "not-persisted" {
   ensureLoaded();
   const r = rows.get(id);
   if (!r || r.state !== "manual" || r.resolved) return "none";
+  const at = new Date(now).toISOString();
   try {
-    updateResale(id, "retry" in d ? { state: r.owes === "seller" ? "owed" : "buyer-owed" } : { resolved: { by: d.by, reason: d.reason, at: new Date(now).toISOString() } }, now);
+    if ("retry" in d) updateResale(id, { state: r.owes === "seller" ? "owed" : "buyer-owed" }, now);
+    else {
+      const refund = d.refundId ? { refund: { id: d.refundId, to: r.owes!, amount: r.owes === "seller" ? r.refundMinor : r.unwindMinor, status: "succeeded", at } } : {};
+      updateResale(id, { resolved: { by: d.by, reason: d.reason, at }, ...refund }, now);
+    }
     return "ok";
   } catch {
     return "not-persisted";

@@ -716,6 +716,10 @@ function reconRowFor(intent: PayoutIntent): ReconRow | undefined {
  * Returns true when the group may continue to normal selection, false when it
  * must stop this sweep (outcome.error explains why).
  */
+/** Null = not known. A gateway that knows nothing of resales keeps nothing back. */
+const reserveFor = (gateway: PayoutGateway, stripeAccountId: string, currency: string): number | null =>
+  gateway.resaleReserve ? gateway.resaleReserve(stripeAccountId, currency) : 0;
+
 async function settlePendingIntent(
   intent: PayoutIntent,
   gateway: PayoutGateway,
@@ -795,6 +799,17 @@ async function settlePendingIntent(
       holdForMinimum(outcome, minimum, intent.sessionIds);
       outcome.deferred.push(...intent.sessionIds);
       return false;
+    }
+    // A resale refund that came to be owed since the set was chosen comes first. The
+    // group waits, as for a cancellation: the refund goes out, or the intent is abandoned.
+    const reserve = reserveFor(gateway, intent.stripeAccountId, intent.currency);
+    if (reserve !== 0) {
+      const bal = reserve === null ? null : await gateway.balance(intent.stripeAccountId, intent.currency);
+      if (reserve === null || !bal || intent.amount > bal.available - reserve) {
+        outcome.deferred.push(...intent.sessionIds);
+        console.warn(`[payout-release] Intent ${intent.idempotencyKey} not replayed: resale refunds need the balance first`);
+        return false;
+      }
     }
     // Definitively absent and the idempotency key is still live: replay the
     // journalled request verbatim. If a concurrent duplicate somehow exists,
@@ -1090,7 +1105,7 @@ export async function releaseForAccount(
     return outcome;
   }
 
-  const reserve = gateway.resaleReserve?.(stripeAccountId, currency) ?? (gateway.resaleReserve ? null : 0);
+  const reserve = reserveFor(gateway, stripeAccountId, currency);
   if (reserve === null) {
     outcome.error = "resale refunds still to be made are not known";
     outcome.deferred.push(...positives.map((p) => p.entry.sessionId));

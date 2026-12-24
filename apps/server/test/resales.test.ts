@@ -258,6 +258,17 @@ test("resolved by an operator: quiet, holding nothing, and never paid by us", as
   assert.equal(store.resaleReserve("acct_1")!.some((x) => x.sessionId === r.seller.sessionId), false);
 });
 
+test("a refund an operator made in Stripe is recorded as this resale's", async () => {
+  for (const [side, kind] of [["seller", "seller"], ["buyer", "unwind"]] as const) {
+    const { r } = await owedTo(side);
+    store.updateResale(r.id, { state: "manual", owes: side });
+    assert.equal(store.decideManual(r.id, { by: "op", reason: "by hand", refundId: `re_hand_${side}` }), "ok");
+    store.__restartForTests();
+    assert.deepEqual(store.resaleOfRefund(`re_hand_${side}`), { kind, resaleId: r.id });
+    assert.equal(store.openResales(T0 + 90 * DAY).some((x) => x.id === r.id), false);
+  }
+});
+
 test("a refund Stripe holds for want of money alarms after three days, and stays reserved", async () => {
   const { w, deps, r, pay } = await owedTo("seller");
   w.createAs = "pending";

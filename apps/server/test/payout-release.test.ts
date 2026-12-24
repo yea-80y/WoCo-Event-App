@@ -482,6 +482,19 @@ test("an expired unconfirmable intent is abandoned and re-selected with fresh ne
   assert.equal(ledger.getEntry("cs_a")?.status, "released");
 });
 
+test("a payout cut short is not retried while resale refunds need its money", async () => {
+  for (const [reserve, available, paid] of [[0, 9_680, true], [1_000, 10_680, true], [1_000, 10_679, false], [null, 50_000, false]] as const) {
+    resetLedger();
+    held("cs_a");
+    const { gateway, payouts } = fakeGateway({ available, pending: 0 });
+    gateway.resaleReserve = () => reserve;
+    journal("woco-payout-resale", ["cs_a"], 9_680, "2026-02-05T00:00:00.000Z");
+    await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
+    assert.equal(payouts.some((x) => x.idempotencyKey === "woco-payout-resale"), paid, `${reserve} of ${available}`);
+    assert.equal(!intents.getIntent(ACCT, "gbp"), paid, "journalled until it is settled or abandoned");
+  }
+});
+
 test("a failed intent lookup freezes the group rather than risking a double pay", async () => {
   held("cs_a");
   const key = "woco-payout-unknown";
