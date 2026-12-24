@@ -26,7 +26,7 @@ import { ticketMovesHealth } from "./lib/ticket-move/store.js";
 import { gateBindingsHealth } from "./lib/gate/store.js";
 import { resaleRoutes } from "./routes/resale.js";
 import { sweepResaleListings } from "./lib/resale/live.js";
-import { resaleListingsHealth } from "./lib/resale/store.js";
+import { listingsHealth } from "./lib/resale/settle-listings.js";
 import { resalesHealth } from "./lib/resale/resales.js";
 import { resumeResales } from "./lib/resale/worker-live.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
@@ -420,8 +420,9 @@ function healthReport() {
     buyerContacts: buyerContactsHealth(),
     // Which account each ticket is saved to. Alarm: the file is present but unreadable (nothing can be saved).
     gateBindings: gateBindingsHealth(),
-    // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed).
-    resaleListings: resaleListingsHealth(),
+    // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed),
+    // or one marked as being bought whose resale record is lost.
+    resaleListings: listingsHealth(),
     // Resold tickets (lib/resale/resales.ts). Alarms: a ticket between two people for ten minutes,
     // somebody owed a refund for an hour, one Stripe has held for three days (the organiser's balance
     // is short), one that needs an operator, or a row present but unreadable (payouts wait).

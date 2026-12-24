@@ -36,7 +36,7 @@ export function liveUnfinishedSalesHealth() {
 
 function resoldParts(sessionId: string) {
   try {
-    return resalesOfBuyer(sessionId).map((r) => ({ id: r.id, slot: r.slot, state: r.state }));
+    return resalesOfBuyer(sessionId).map((r) => ({ id: r.id, slot: r.slot, state: r.state, unwindMinor: r.unwindMinor }));
   } catch {
     return null;
   }

@@ -142,7 +142,7 @@ test("minted but never recorded: the slots are taken from the chain, and new cod
 test("part resold, part minted: the mint is judged alone, and only its tickets get new codes", async () => {
   const s = stub({ quantity: 3 });
   sales.recordMintSent(s.sessionId, sent());
-  const resold = [{ slot: 90, state: "paid" }, { slot: 91, state: "dropped" }];
+  const resold = [{ slot: 90, state: "paid", unwindMinor: 2101 }, { slot: 91, state: "dropped", unwindMinor: 2101 }];
   s.slots.push(90); // it arrived by its own move
   assert.equal((await mintVerdict(s, async () => ({ kind: "minted", slots: [31, 32] }), resold)).kind, "minted", "a resold ticket on the sale is not a mint");
   const { deps, log } = rig({ resold: () => resold });
@@ -152,15 +152,21 @@ test("part resold, part minted: the mint is judged alone, and only its tickets g
 });
 
 test("all resold: nothing was to be minted, so there is nothing to send and the alarm ends", async () => {
-  const resold = [{ slot: 95, state: "moving" }, { slot: 96, state: "unwound" }];
+  const resold = [{ slot: 95, state: "moving", unwindMinor: 2101 }, { slot: 96, state: "unwound", unwindMinor: 2101 }];
   const s = stub();
   const { deps, log } = rig({ resold: () => resold });
   assert.deepEqual(await redeliver(s.sessionId, "op", deps), { ok: true, data: { tickets: 0, pending: 0, notSent: 0, notStarted: 0, finished: true } });
   assert.deepEqual([log.replaced.length, s.fulfilling], [0, undefined]);
   const part = stub();
-  const one = rig({ resold: () => [resold[0]!, { slot: 97, state: "dropped" }] });
+  const one = rig({ resold: () => [resold[0]!, { slot: 97, state: "dropped", unwindMinor: 2101 }] });
   const r = await redeliver(part.sessionId, "op", one.deps);
   assert.equal(!r.ok && r.code, "NOTHING_MINTED", "the other ticket was never made");
+  assert.match(r.ok ? "" : r.error, /refund only 2099 \(minor units\) of 4200/, "the buyer may hold the resold one");
+  part.mintSent = sent();
+  const never = await redeliver(part.sessionId, "op", { ...one.deps, readMint: async () => ({ kind: "not-minted" }) });
+  assert.match(never.ok ? "" : never.error, /refund only 2099/);
+  const plain = await redeliver(stub().sessionId, "op", rig().deps);
+  assert.match(plain.ok ? "" : plain.error, /then refund it in Stripe$/);
   const blind = await redeliver(part.sessionId, "op", rig({ resold: () => { throw new Error("torn"); } }).deps);
   assert.equal(!blind.ok && blind.code, "RESALES_UNREAD");
 });
