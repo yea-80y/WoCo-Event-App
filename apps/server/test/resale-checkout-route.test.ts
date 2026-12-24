@@ -46,9 +46,10 @@ const abi = new Interface([
   "function getSlotData(bytes32, uint256) view returns (address, address, bytes32)",
 ]);
 const ZERO = "0x" + "00".repeat(32);
-const chain = { sold: 50n, owners: new Map<number, string>(), ownersDown: false, asked: 0, onOwner: null as null | (() => void) };
+const chain = { sold: 50n, owners: new Map<number, string>(), ownersDown: false, asked: 0, onOwner: null as null | (() => void), onEvent: null as null | (() => void) };
 function call(data: string): string | null {
   const f = abi.getFunction(data.slice(0, 10));
+  if (f?.name === "getEvent") chain.onEvent?.();
   if (f?.name === "getEvent") return abi.encodeFunctionResult(f, [50n, chain.sold, "0x" + "aa".repeat(20), DIGEST]);
   if (f?.name === "getEventStatus") return abi.encodeFunctionResult(f, [4_070_995_200n, false]);
   if (f?.name === "getSlotData" && !chain.ownersDown) {
@@ -131,7 +132,7 @@ beforeEach(() => {
   noRings();
   confirmedNotices();
   supply.__resetSaleSupplyForTests();
-  Object.assign(chain, { sold: 50n, ownersDown: false, asked: 0, onOwner: null });
+  Object.assign(chain, { sold: 50n, ownersDown: false, asked: 0, onOwner: null, onEvent: null });
   sent = [];
   shut = [];
   paidAlready = [];
@@ -142,6 +143,10 @@ let ev = 0;
 function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unknown> = {}): string {
   const eventId = EVENTS[ev++]!;
   record.recordEventFeedSigner(eventId, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
+  prime(eventId, over, type);
+  return eventId;
+}
+function prime(eventId: string, over: Record<string, unknown>, type: Record<string, unknown>): void {
   service.primeEventCache(eventId, {
     v: 1, eventId, title: "Gig", description: "", imageHash: "00".repeat(32), startDate: "2098-12-01T00:00:00.000Z", endDate: "2098-12-02T00:00:00.000Z",
     location: "Pub", creatorAddress: CREATOR, createdAt: "2026-01-01T00:00:00.000Z", encryptionKeyRef: KEY, creatorFeedSigner: "0x" + "f0".repeat(20),
@@ -151,7 +156,6 @@ function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unkn
     }],
     resale: { hoursBefore: 1 }, ...over,
   } as unknown as EventFeed);
-  return eventId;
 }
 
 let k = 0;
@@ -440,4 +444,14 @@ test("not on sale yet, an unreadable date, a holders-only ticket, or resale off:
     flag(what !== "off");
     assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1 })).status, (await checkout(id)).status, sent.length], [409, 409, 0], what);
   }
+});
+
+test("a hold from before the sales closed, and the ticket put up goes while the chain is read: refused, not charged", async () => {
+  chain.sold = 40n;
+  const id = liveEvent(), held = await hold(id);
+  prime(id, {}, CLOSED);
+  const l = up(id);
+  chain.onEvent = () => void listings.closeListing(l.id, "WITHDRAWN");
+  const r = await checkout(id, held);
+  assert.deepEqual([r.status, sent.length], [409, 0]);
 });

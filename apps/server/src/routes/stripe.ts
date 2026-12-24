@@ -1112,7 +1112,8 @@ stripe.post("/create-checkout", async (c) => {
     unsold,
     heldBefore: heldBefore(eventId, seriesId, reservationId),
     hasHold: !!reservationId && !holdLapsed(),
-    holdCountedReturns,
+    // Closed to all but returns: never the ordinary checkout, whatever this buyer holds.
+    holdCountedReturns: holdCountedReturns || onlyReturns,
   }, liveCheckoutDeps);
   if (resalePlan.kind === "unknown") {
     return c.json({ ok: false, error: "We couldn't check the last tickets just now. Please try again in a moment." }, 503);
