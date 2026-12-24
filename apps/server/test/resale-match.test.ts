@@ -105,7 +105,7 @@ function world(o: Opts = {}) {
     const owner = "0x" + (id * 100 + i + 1).toString(16).padStart(40, "0");
     w.owner.set(i, owner);
     sales.recordSaleSlots(session, EV, KEY, [i], undefined, undefined, [owner]);
-    const l = listings.openListing({ eventId, seriesId: "s", slot: i, owner, sessionId: session, unitPriceMinor: unit, currency: "gbp", by: { kind: "payer" } }, clock + i)!;
+    const l = listings.openListing({ eventId, seriesId: "s", slot: i, owner, sessionId: session, unitPriceMinor: unit, currency: "gbp", by: { kind: "payer" }, sellerCard: `card${i}` }, clock + i)!;
     sellers.push({ session, slot: i, listing: l.id });
   }
   const buyer = `cs_b${id}`;
@@ -269,6 +269,7 @@ test("one resold, one minted: each its own way, nothing refunded to the buyer, t
   const out = await w.run();
   assert.deepEqual([out.issued, out.resold, out.email, out.refund.kind, isAnEnd(out, false)], [1, 1, "sent", "not-needed", true]);
   assert.deepEqual([w.minted.map((m) => m.length), w.stored.length, w.attendees, w.consents], [[1], 1, 1, 1]);
+  assert.equal(rows.resalesOfBuyer(w.buyer)[0]!.sellerCard, "card0", "the sale counts against the seller's card");
   await w.finish();
   w.check("one of each");
   assert.deepEqual([w.moved, w.refunded(w.buyer), w.refunded(w.sellers[0]!.session)], [[0], 0, 2000]);

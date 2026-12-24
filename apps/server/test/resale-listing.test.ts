@@ -612,3 +612,15 @@ test("a ticket being bought is one ticket, though the listing and the sale both 
   assert.equal(C.cardUse("t", [{ id: "a", sellerCard: "t" }, { id: "b", sellerCard: "u" }], [{ listingId: "a" }, { listingId: "c" }]), 2);
   assert.equal(C.cardUse("t", [{ id: "a", sellerCard: "t" }], [], "a"), 0, "the one being replaced");
 });
+
+test("a sale the seller was paid for counts for 30 days, and keeps its tag no longer", () => {
+  const r = sold("t3", 9_002), DAYS = 24 * HOUR;
+  rows.updateResale(r.id, { state: "moving", moveId: "m1" }, NOW);
+  rows.updateResale(r.id, { state: "owed" }, NOW);
+  rows.updateResale(r.id, { state: "paid", refund: { id: "re_1", to: "seller", amount: 2500, status: "succeeded", at: new Date(NOW).toISOString() } }, NOW);
+  assert.equal(rows.soldForCard("t3", NOW + 29 * DAYS)!.length, 1);
+  assert.equal(rows.dropCardTags(NOW + 29 * DAYS), 0);
+  assert.equal(rows.soldForCard("t3", NOW + 31 * DAYS)!.length, 0);
+  assert.equal(rows.dropCardTags(NOW + 31 * DAYS), 1);
+  assert.equal(rows.getResale(r.id)!.sellerCard, undefined);
+});
