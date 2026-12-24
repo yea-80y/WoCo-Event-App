@@ -15,14 +15,16 @@ import { bindingOf, bindingsReadable } from "../gate/store.js";
 import { errorClass } from "../http/error-class.js";
 import { isGloballySuppressed } from "../marketing/suppression-store.js";
 import { allowedAppUrls } from "../site/deploy-config.js";
+import { getStripe } from "../stripe/client.js";
 import { maskEmail } from "../stripe/checkout-status.js";
 import { isPersisting, issuedOwner, isSaleVoid, saleHolding } from "../stripe/ticket-sales.js";
 import { buyerEmailNow } from "../ticket-hold/contact-live.js";
 import { movesOfSale, ticketMoving } from "../ticket-move/store.js";
 import { closeStaleListings, type ListDeps } from "./list.js";
-import { fateOfListing } from "./resales.js";
+import { cardTag } from "./card-limit.js";
+import { dropCardTags, fateOfListing, soldForCard } from "./resales.js";
 import { trimAfterTakeDown } from "./trim.js";
-import { closeListing, getListing, listingFor, listingsReadable, newestListing, openListing, openListings, pruneListings } from "./store.js";
+import { closeListing, getListing, listingFor, listingsReadable, liveListings, newestListing, openListing, openListings, pruneListings } from "./store.js";
 
 export const liveListDeps: ListDeps = {
   // An unreadable attendee ledger would call an erased order live.
@@ -65,6 +67,16 @@ export const liveListDeps: ListDeps = {
     return done;
   },
   fateOfListing,
+  sellerCard: async (sale) => {
+    const pi = await getStripe().paymentIntents.retrieve(sale.paymentIntentId, { expand: ["latest_charge"] }, { stripeAccount: sale.connectedAccountId });
+    const charge = typeof pi.latest_charge === "object" ? pi.latest_charge : null;
+    if (!charge) throw new Error("no charge on the payment");
+    const fingerprint = charge.payment_method_details?.card?.fingerprint;
+    return cardTag(sale.connectedAccountId, fingerprint ? { fingerprint } : { paymentIntentId: sale.paymentIntentId });
+  },
+  liveListings,
+  soldForCard,
+  dropCardTags,
   now: () => Date.now(),
 };
 

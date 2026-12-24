@@ -113,6 +113,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
         seller: { sessionId: theirs.sessionId, paymentIntentId: theirs.paymentIntentId, account: theirs.connectedAccountId },
         buyer: { sessionId: o.sessionId, paymentIntentId: o.paymentIntentId, account: o.account },
         currency: o.currency,
+        ...(listing.sellerCard ? { sellerCard: listing.sellerCard } : {}),
         refundMinor: listing.unitPriceMinor,
         unwindMinor: positionShare(o.amountTotal, o.quantity, position),
       });
