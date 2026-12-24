@@ -35,7 +35,7 @@ const SALE: TicketSale = {
   slots: [0, 1],
 };
 
-interface Refund { amount: number; status: string | null }
+interface Refund { amount: number; status: string | null; resale?: "seller" | "unwind" }
 
 function fakeReads(o: {
   charge?: LatestCharge | null;
@@ -336,4 +336,20 @@ describe("event dedupe", () => {
     assert.equal(alreadyApplied("evt_1"), true);
     assert.equal(alreadyApplied("evt_1", Date.now() + 5 * 24 * 60 * 60_000), false, "forgotten past Stripe's retry horizon");
   });
+});
+
+test("the resale's refunds are told apart by Stripe's own mark, and only those under way count", async () => {
+  const { resaleRefundOf, RESALE_SELLER_MARK, RESALE_UNWIND_MARK } = await import("../src/lib/resale/refund-mark.js");
+  const { reads } = fakeReads({ refunds: [
+    { amount: 500, status: "succeeded", resale: resaleRefundOf({ [RESALE_SELLER_MARK]: "r1" }) },
+    { amount: 500, status: "failed", resale: resaleRefundOf({ [RESALE_SELLER_MARK]: "r1" }) },
+    { amount: 300, status: "pending", resale: resaleRefundOf({ [RESALE_UNWIND_MARK]: "r2" }) },
+    { amount: 100, status: "succeeded", resale: resaleRefundOf({ sessionId: "cs_1" }) },
+    { amount: 50, status: "succeeded", resale: resaleRefundOf(null) },
+  ] });
+  const seen: unknown[] = [];
+  const { store } = fakeStore(SALE);
+  const wrapped: SaleRefundStore = { ...store, applyRefundState: (id, refunded, charged, resale) => { seen.push([refunded, charged, resale]); return store.applyRefundState(id, refunded, charged, resale); } };
+  await reconcileChargeEvent({ paymentIntentId: "pi_1", account: "acct_1" }, reads, wrapped);
+  assert.deepEqual(seen, [[950, 2000, { seller: 500, unwind: 300 }]]);
 });

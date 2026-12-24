@@ -58,7 +58,8 @@ export interface CancelRefundRow {
   /** Refunds this job has created for the sale (a failed one is re-created). */
   created: number;
   refundId?: string;
-  /** Minor units: the charge, and what is refunded or in flight, as last read. */
+  /** Minor units: the charge less any tickets this buyer sold on (0 = they sold them all), and
+   *  what is refunded or in flight for the rest, as last read. */
   charged?: number;
   refunded?: number;
   currency?: string;

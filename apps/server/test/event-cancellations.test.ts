@@ -44,7 +44,7 @@ const EV = "ev-cancel-1";
 
 interface FakeCharge {
   amount: number;
-  refunds: Array<{ amount: number; status: string; pendingReason?: string | null }>;
+  refunds: Array<{ amount: number; status: string; pendingReason?: string | null; resale?: "seller" | "unwind" }>;
   disputes?: Array<{ status: string }>;
 }
 
@@ -56,11 +56,14 @@ function fakeDeps(o: {
   /** Make createRefund reject with this code. */
   createError?: string;
   readError?: boolean;
+  /** Tickets sold on, by session. */
+  soldOn?: Record<string, { quantity: number; released: number }>;
 }) {
   const created: Array<{ params: Record<string, unknown>; account: string; key: string }> = [];
   const reconciled: string[] = [];
   const deps: import("../src/lib/stripe/cancellation-refunds.js").CancellationRefundDeps = {
     saleSessionsFor: (eventId) => (eventId === EV ? o.sales : []),
+    soldOn: (sessionId) => o.soldOn?.[sessionId],
     async latestCharge(pi) {
       if (o.readError) throw Object.assign(new Error("stripe down"), { name: "StripeConnectionError" });
       const ch = o.charges[pi];
@@ -520,5 +523,94 @@ describe("site listings (events-full)", () => {
     });
     assert.deepEqual(out.index.events.map((e: { eventId: string }) => e.eventId), ["ev_open"]);
     assert.deepEqual(out.events.map((e: { eventId: string }) => e.eventId), ["ev_open"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A buyer who sold tickets on (resale)
+// ---------------------------------------------------------------------------
+
+describe("tickets this buyer sold on", () => {
+  type R = FakeCharge["refunds"][number];
+  const seller = (amount: number, status = "succeeded"): R => ({ amount, status, resale: "seller" });
+  /** One cancellation pass over one sale; what was asked of Stripe, and the row after it. */
+  async function pass(amount: number, quantity: number, released: number, refunds: R[], disputes?: FakeCharge["disputes"]) {
+    const f = fakeDeps({ sales: [SALE], charges: { pi_1: { amount, refunds, disputes } }, soldOn: { cs_1: { quantity, released } } });
+    cancel();
+    await job.runCancellationPass(f.deps);
+    return { ...f, asked: f.created.map((c) => c.params.amount) };
+  }
+
+  test("only the tickets still theirs are refunded, each with its booking fee", async () => {
+    // 2 x (20.00 + 1.00), one sold on for 20.00: 21.00, not the 22.00 left on the charge.
+    const f = await pass(4200, 2, 1, [seller(2000)]);
+    assert.deepEqual(f.asked, [2100]);
+    assert.deepEqual([row().status, row().charged, row().refunded], ["done", 2100, 2100]);
+    await job.runCancellationPass(f.deps, new Date(Date.now() + 2 * 86_400_000));
+    assert.equal(f.created.length, 1, "nothing more on the daily re-read");
+  });
+
+  test("everything sold on: nothing is owed and no email promises a refund", async () => {
+    const { noticeDue } = await import("../src/lib/stripe/cancellation-notice.js");
+    const f = await pass(4200, 2, 2, [seller(2000), seller(2000)]);
+    assert.deepEqual(f.asked, []);
+    assert.deepEqual([row().status, row().charged], ["done", 0]);
+    assert.equal(noticeDue(row()), null);
+  });
+
+  test("an open chargeback on a sale whose tickets were all sold on promises nothing either", async () => {
+    const { noticeDue } = await import("../src/lib/stripe/cancellation-notice.js");
+    await pass(2100, 1, 1, [seller(2000)], [{ status: "needs_response" }]);
+    assert.equal(row().status, "disputed");
+    assert.equal(noticeDue(row()), null);
+  });
+
+  test("a resale refund on its way is not mistaken for the cancellation's", async () => {
+    const f = await pass(4200, 2, 1, [seller(2000, "pending"), seller(2000, "failed")]);
+    assert.deepEqual(f.asked, [2100]);
+    assert.equal(row().status, "done");
+    assert.match(f.created[0]!.key, /-2100-0$/, "its failed try is not one of ours");
+  });
+
+  test("a refund still on its way holds the sale open only when it is this order's own", async () => {
+    await pass(2100, 1, 1, [seller(2000, "pending")]);
+    assert.equal(row().status, "done", "the resale's refund is the resale's to follow");
+    store.__resetForTests();
+    rmSync(storeFile, { force: true });
+    await pass(2100, 1, 0, [{ amount: 2100, status: "pending", resale: "unwind" }]);
+    assert.equal(row().status, "pending");
+  });
+
+  test("no penny is left over: 3 for 31.00, one never filled, two sold on", async () => {
+    const f = await pass(3100, 3, 2, [{ amount: 1033, status: "succeeded" }, seller(1000), seller(1000)]);
+    assert.deepEqual(f.asked, []);
+  });
+
+  test("a part we owed for an unfilled ticket and never sent is still paid", async () => {
+    const f = await pass(3100, 3, 2, [seller(1000), seller(1000)]);
+    assert.deepEqual(f.asked, [1033]);
+  });
+
+  test("a share already returned for a ticket they never got counts as theirs", async () => {
+    // 2 x 10.50; one resold ticket could not be moved to this buyer and its 10.50 went back.
+    const f = await pass(2100, 2, 0, [{ amount: 1050, status: "succeeded", resale: "unwind" }]);
+    assert.deepEqual(f.asked, [1050]);
+  });
+
+  test("the organiser's own part refund comes off, and a request never exceeds what is left", async () => {
+    assert.deepEqual((await pass(4200, 2, 1, [seller(2000), { amount: 1000, status: "succeeded" }])).asked, [1100]);
+    store.__resetForTests();
+    rmSync(storeFile, { force: true });
+    // A resale refund above the ticket's share: only 1.50 is left on the charge.
+    assert.deepEqual((await pass(4200, 2, 1, [seller(4050)])).asked, [150]);
+  });
+
+  test("Stripe shows a resale our record does not: nothing is guessed, and it becomes an alarm", async () => {
+    const f = await pass(4200, 2, 0, [seller(2000)]);
+    assert.deepEqual(f.asked, []);
+    assert.equal(row().status, "failed");
+    for (let i = 0; i < job.MAX_ATTEMPTS; i++) await job.runCancellationPass(f.deps);
+    assert.equal(row().status, "abandoned");
+    assert.deepEqual(f.asked, []);
   });
 });

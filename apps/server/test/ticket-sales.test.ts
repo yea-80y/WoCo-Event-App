@@ -589,3 +589,73 @@ describe("one sale per order ref (#661)", () => {
     assert.equal(ts.getSale("cs_1")!.orderRef, REF);
   });
 });
+
+describe("a refund on an order whose ticket was sold on", () => {
+  /** `cs_1` bought `quantity` for `amount`, all minted; the first `sold` of them moved to cs_2. */
+  function order(quantity: number, amount: number, sold: number, minted = quantity) {
+    stub({ quantity, amountTotal: amount });
+    const slots = Array.from({ length: minted }, (_, i) => i);
+    ts.recordSaleSlots("cs_1", EV, CONTRACT, slots);
+    stub({ sessionId: "cs_2", paymentIntentId: "pi_2", quantity: Math.max(sold, 1), amountTotal: 2100 });
+    for (let slot = 0; slot < sold; slot++) {
+      assert.ok(ts.moveSaleSlot({ onChainEventId: EV, contract: CONTRACT, slot, fromSession: "cs_1", toSession: "cs_2", toOwner: "0x" + "b2".repeat(20) }));
+    }
+  }
+  const none = { seller: 0, unwind: 0 };
+
+  test("the resale's own refund voids nothing and raises no alarm", () => {
+    order(2, 4200, 1);
+    const r = ts.applyRefundState("cs_1", 2000, 4200, { seller: 2000, unwind: 0 })!;
+    assert.deepEqual([r.voided, r.partialAlarm], [false, false]);
+    assert.equal(ts.getSale("cs_1")!.partialRefund, undefined, "its other ticket can still be resold");
+    assert.deepEqual(ts.voidedSlots(EV, CONTRACT), []);
+  });
+
+  test("the organiser refunding part of it still alarms, for their part only", () => {
+    order(2, 4200, 1);
+    assert.equal(ts.applyRefundState("cs_1", 2500, 4200, { seller: 2000, unwind: 0 })!.partialAlarm, true);
+    assert.equal(ts.getSale("cs_1")!.partialRefund!.amount, 500);
+    assert.deepEqual(ts.voidedSlots(EV, CONTRACT), []);
+  });
+
+  test("everything paid for the ticket still here is refunded: it is void, the one sold on is not", () => {
+    order(2, 4200, 1);
+    assert.equal(ts.applyRefundState("cs_1", 4099, 4200, { seller: 2000, unwind: 0 })!.voided, false);
+    assert.equal(ts.applyRefundState("cs_1", 4100, 4200, { seller: 2000, unwind: 0 })!.voided, true);
+    assert.deepEqual(ts.voidedSlots(EV, CONTRACT), [1]);
+    assert.equal(ts.applyRefundState("cs_1", 2000, 4200, { seller: 2000, unwind: 0 })!.unvoided, true, "that refund failed");
+  });
+
+  test("a one-ticket order refunded to the last penny leaves the new buyer's ticket valid", () => {
+    order(1, 2000, 1);
+    ts.applyRefundState("cs_1", 2000, 2000, { seller: 2000, unwind: 0 });
+    assert.deepEqual(ts.voidedSlots(EV, CONTRACT), []);
+    assert.equal(ts.isSaleVoid(ts.getSale("cs_2")!), false);
+  });
+
+  test("every ticket sold on and nothing else refunded is not a refunded order", () => {
+    order(2, 4200, 2);
+    assert.equal(ts.applyRefundState("cs_1", 4000, 4200, { seller: 4000, unwind: 0 })!.voided, false);
+    assert.equal(ts.isSaleVoid(ts.getSale("cs_1")!), false);
+  });
+
+  test("a part returned for a ticket never received is ours, not the organiser's", () => {
+    order(2, 2100, 0, 1);
+    assert.equal(ts.applyRefundState("cs_1", 1050, 2100, { seller: 0, unwind: 1050 })!.partialAlarm, false);
+    assert.equal(ts.applyRefundState("cs_1", 1550, 2100, { seller: 0, unwind: 1050 })!.partialAlarm, true);
+  });
+
+  test("nothing sold on: only the whole charge voids", () => {
+    order(2, 4200, 0);
+    assert.equal(ts.applyRefundState("cs_1", 4199, 4200, none)!.voided, false);
+    assert.equal(ts.applyRefundState("cs_1", 4200, 4200, none)!.voided, true);
+  });
+
+  test("the parts of an order never add up to less than it cost", () => {
+    for (const charged of [1, 999, 1001, 2000, 3100]) for (const q of [1, 2, 3, 7, 10]) for (let n = 0; n <= q; n++) {
+      const a = ts.ticketsShare(charged, q, n), b = ts.ticketsShare(charged, q, q - n);
+      assert.ok(a + b >= charged && a <= charged && a >= Math.min(charged, (charged * n) / q), `${charged}/${q}/${n}`);
+    }
+    assert.deepEqual([ts.ticketsShare(4200, 2, 1), ts.ticketsShare(4200, 2, 2), ts.ticketsShare(4200, 0, 1), ts.ticketsShare(4200, 2, 0)], [2100, 4200, 0, 0]);
+  });
+});
