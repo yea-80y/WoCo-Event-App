@@ -189,7 +189,7 @@ function world(o: Opts = {}) {
     recordPendingRefund: (p: { error: string }) => { throw new Error(`Stripe refused a refund: ${p.error}`); },
     captureCheckoutConsent: () => { w.consents++; }, recordAttendeeEmail: () => { w.attendees++; }, holdTicketCopy: async () => true, getSiteTheme: async () => null,
     sendTicketEmail: async (e: { tickets: Array<{ edition: number }> }) => { w.orderEmails++; w.orders[0]!.emailed.push(...e.tickets.map((t) => t.edition - 1)); }, sealDoorEntries: async () => true, recordUndeliveredTicket: () => {},
-    claimResales: (order: Parameters<typeof claimForOrder>[0]) => claimForOrder(order, matchDeps),
+    claimResales: (order: Parameters<typeof claimForOrder>[0], count: (k: number) => void) => claimForOrder(order, matchDeps, count),
   } as unknown as FulfilmentDeps;
   const session: FulfilmentSession = {
     id: buyer, amount_total: total, currency: "gbp", payment_intent: `pi_${buyer}`, customer_details: { name: "Bo" },
@@ -659,8 +659,15 @@ test("control: the same orders without that stamp are minted what nobody sold th
 test("the buyer's hold stops counting a ticket the moment a seller's takes its place, and ends before the order box is stored", async () => {
   const w = world({ quantity: 2, up: 1 });
   await w.run();
-  assert.deepEqual(w.hold, [1, "trim", 1, "trim", "over", "trim", "box"]);
+  assert.deepEqual(w.hold, [1, "trim", "trim", "over", "trim", "box"]);
   const lost = world({ quantity: 1, up: 1, check: async () => "CHECKED_IN" });
   await lost.run();
   assert.deepEqual(lost.hold.slice(0, 5), [1, "trim", 0, "trim", "over"], "given up: it counts again");
+  const slow = world({ quantity: 2, up: 2, check: async (i) => (i === 0 ? "CHECKED_IN" : "later") });
+  let seen: Array<string | number> = [];
+  const running = slow.run();
+  await new Promise((r) => setTimeout(r, 30));
+  seen = [...slow.hold];
+  await running;
+  assert.deepEqual(seen, [1, 2, "trim", 1], "at once, not when the slow one is settled too");
 });

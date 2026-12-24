@@ -254,3 +254,22 @@ test("a paid hold does not count the tickets a seller gave it", async () => {
   store.holdFilled(r.reservation.id, 0);
   assert.equal(store.heldFor(EV, SE), 4, "given up again");
 });
+
+test("a new page opened while the old one was being closed is closed as well", async () => {
+  const [id] = await paying(1);
+  const shut: string[] = [];
+  await store.trimHolds(EV, SE, () => 0, async (c) => {
+    shut.push(c.sessionId);
+    if (c.sessionId === "cs_0") store.bindCheckout(id!, "cs_0", { sessionId: "cs_new", account: "acct_1", expiresAtMs: Date.now() + 30 * min });
+    return "expired";
+  });
+  assert.deepEqual([shut, store.isHeld(id!)], [["cs_0", "cs_new"], false]);
+});
+
+test("a restart forgets what a seller's ticket covered: the hold counts whole", async () => {
+  const r = await reserve({ qty: 2 });
+  assert.ok(r.ok);
+  store.holdFilled(r.reservation.id, 1);
+  store.__resetReservationsForTests();
+  assert.equal(store.heldFor(EV, SE), 2);
+});

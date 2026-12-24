@@ -159,7 +159,7 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   },
   holdFilled,
   trimToStock: (eventId, seriesId) => void trimToStock(eventId, seriesId),
-  claimResales: (order) => claimForOrder(order, liveMatchDeps),
+  claimResales: (order, filled) => claimForOrder(order, liveMatchDeps, filled),
   captureCheckoutConsent,
   recordAttendeeEmail,
   holdTicketCopy: (input) => holdTickets(input, holdKey),

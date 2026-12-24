@@ -1122,6 +1122,7 @@ export function anyPaying(eventId: string, seriesId: string): boolean {
  */
 export async function trimHolds(eventId: string, seriesId: string, stock: () => number, expireSession: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<number> {
   ensureLoaded();
+  // By page, not by hold: one may get a new page while its old one is being closed.
   const asked = new Set<string>(), paid = new Set<string>();
   let ended = 0;
   for (;;) {
@@ -1133,11 +1134,11 @@ export async function trimHolds(eventId: string, seriesId: string, stock: () => 
       if (over <= 0) break;
       if (paid.has(r.id)) continue;
       over -= seatsOf(r);
-      if (sessionOpen(r, now) && !asked.has(r.id)) go.push(r);
+      if (sessionOpen(r, now) && !asked.has(r.checkout!.sessionId)) go.push(r);
     }
     if (go.length === 0) return ended;
     await Promise.all(go.map(async (r) => {
-      asked.add(r.id);
+      asked.add(r.checkout!.sessionId);
       const out = await closeThenEnd(r, "no-ticket", expireSession);
       if (out === "kept") paid.add(r.id);
       if (out !== "ended") return;
@@ -1313,6 +1314,7 @@ export async function __sweepForTests(): Promise<void> {
 export function __resetReservationsForTests(): void {
   reservations.clear();
   kinds.clear();
+  filled.clear();
   byClient.clear();
   byIp.clear();
   relaySeats.clear();

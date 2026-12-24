@@ -291,7 +291,7 @@ export interface FulfilmentDeps {
    * Tickets put up for resale that this order takes, or null for none. Called before the
    * first await, so they are on record before Stripe has its answer.
    */
-  claimResales?(order: PaidOrder): OrderResales | null;
+  claimResales?(order: PaidOrder, filled: (tickets: number) => void): OrderResales | null;
   /** This many of the hold's tickets are a seller's: they are out of the stock already, so the hold must not count them too. */
   holdFilled?(reservationId: string, tickets: number): void;
   /** This order took tickets: close the payment page of anyone they no longer stretch to. Not waited for; never throws. */
@@ -608,22 +608,20 @@ export async function fulfilPaidSession(
           currency: session.currency,
           to: { email: claimerEmail, ...(buyerName ? { buyerName } : {}) },
           ...(accountClaim ? { buyerAccount: accountClaim.parentAddress } : {}),
-        });
+        }, (tickets) => metaReservationId && deps.holdFilled?.(metaReservationId, tickets));
       }
     } catch (err) {
       console.error(`[fulfilment] ${session.id}: resale lookup threw - minting the whole order:`, err);
     }
   }
-  const noteFilled = (): void => {
-    if (!resales) return;
+  const trimPages = (): void => {
     try {
-      if (metaReservationId) deps.holdFilled?.(metaReservationId, resales.kept().length);
       deps.trimToStock?.(eventId, seriesId);
     } catch (err) {
-      console.error(`[fulfilment] ${session.id}: the hold's count was not updated (continuing):`, err);
+      console.error(`[fulfilment] ${session.id}: open pages not trimmed (continuing):`, err);
     }
   };
-  noteFilled();
+  if (resales) trimPages();
 
   // ── 1. Event feed (fenced: a feed hiccup degrades the TICKET EMAIL, not the sale) ──
   //
@@ -1009,7 +1007,7 @@ export async function fulfilPaidSession(
       }
     }
     resoldAt = resales.kept();
-    noteFilled();
+    trimPages();
     if (resoldAt.length > 0) console.log(`[fulfilment] ${session.id}: ${resoldAt.length} of ${quantity} from resale`);
   }
   const resold = resoldAt.length;
@@ -1100,7 +1098,7 @@ export async function fulfilPaidSession(
     }
   }
   // The hold may have run out long before this was paid, and its tickets been promised since.
-  if (!seatingPin) deps.trimToStock?.(eventId, seriesId);
+  if (!seatingPin) trimPages();
 
   // ── 4b. The held order box (#546): stored only once tickets exist ──
   // Its ref is the root of the held bytes, known already, so the mint above
