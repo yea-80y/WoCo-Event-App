@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { cardOrderAmountsMulti, COVER_FEE_RATES } from "@woco/shared";
 import { isSeatHoldLost, SEAT_HOLD_LOST_CODES } from "@woco/shared/seating/reserve";
 import {
-  holdFeeKey, openSeatedSession, PRICES_CHANGED, seatedCheckoutLines, seatedCheckoutRefusal, seatedPriceRefusal,
+  holdFeeKey, openHeldSession, PRICES_CHANGED, seatedCheckoutLines, seatedCheckoutRefusal, seatedPriceRefusal,
 } from "../src/lib/seating/seated-checkout.js";
 import type { Reservation } from "../src/lib/event/reservation-store.js";
 
@@ -53,7 +53,7 @@ test("every refusal that ends a hold's use is one the pages treat as 'hold again
     gate(null)?.body.code,
     gate(heldHold({ checkout: { sessionId: "cs_3", account: "acct_1", expiresAt: later(20), sessions: 3 } }))?.body.code,
     gate(heldHold(), { feedPayment: { ...PAY, currency: "EUR" } })?.body.code,
-    (await openSeatedSession("h1", "acct_1", 0, created, sessionDeps("expired", false).deps) as { body: { code?: string } }).body.code,
+    (await openHeldSession("h1", "acct_1", 0, created, sessionDeps("expired", false).deps) as { body: { code?: string } }).body.code,
   ];
   for (const c of codes) assert.ok(isSeatHoldLost(c), String(c));
   assert.equal(isSeatHoldLost("HOLD_PAID"), false, "paid: nothing to hold again");
@@ -77,20 +77,20 @@ const withSession = () => heldHold({ checkout: { sessionId: "cs_old", account: "
 
 test("a hold's open session is closed (and marked ours) before a new one opens; the new one is bound to it", async () => {
   const d = sessionDeps("expired", true, withSession());
-  const r = await openSeatedSession("h1", "acct_1", 0, created, d.deps);
+  const r = await openHeldSession("h1", "acct_1", 0, created, d.deps);
   assert.ok(r.ok);
   assert.deepEqual(d.calls, ["get:h1", "expire:cs_old", "closed:h1:cs_old", "bind:h1:cs_old:cs_new"]);
   const first = sessionDeps();
-  assert.ok((await openSeatedSession("h1", "acct_1", 0, created, first.deps)).ok);
+  assert.ok((await openHeldSession("h1", "acct_1", 0, created, first.deps)).ok);
   assert.deepEqual(first.calls, ["get:h1", "bind:h1:null:cs_new"], "no session yet: nothing to close");
 });
 
 test("the session another tab bound since the route's read is the one closed (the hold is read afresh)", async () => {
   // The route read the hold with no session; by now a sibling tab bound cs_old.
   const d = sessionDeps("expired", true, withSession());
-  assert.ok((await openSeatedSession("h1", "acct_1", 0, created, d.deps)).ok);
+  assert.ok((await openHeldSession("h1", "acct_1", 0, created, d.deps)).ok);
   assert.ok(d.calls.includes("bind:h1:cs_old:cs_new"));
-  const gone = await openSeatedSession("h1", "acct_1", 0, created, sessionDeps("expired", true, null).deps);
+  const gone = await openHeldSession("h1", "acct_1", 0, created, sessionDeps("expired", true, null).deps);
   assert.ok(!gone.ok);
   assert.equal(gone.body.code, "HOLD_EXPIRED");
 });
@@ -99,11 +99,11 @@ test("the old session was paid: no second session; Stripe unreachable: none eith
   let made = 0;
   const make = async () => { made++; return created(); };
   const paidDeps = sessionDeps("complete", true, withSession());
-  const paid = await openSeatedSession("h1", "acct_1", 0, make, paidDeps.deps);
+  const paid = await openHeldSession("h1", "acct_1", 0, make, paidDeps.deps);
   assert.ok(!paid.ok);
   assert.equal(paid.body.code, "HOLD_PAID");
   assert.ok(!paidDeps.calls.some((c) => c.startsWith("closed:")), "a paid session is not marked closed");
-  const down = await openSeatedSession("h1", "acct_1", 0, make, sessionDeps("error", true, withSession()).deps);
+  const down = await openHeldSession("h1", "acct_1", 0, make, sessionDeps("error", true, withSession()).deps);
   assert.ok(!down.ok);
   assert.equal(down.status, 503);
   assert.equal(made, 0);
@@ -111,7 +111,7 @@ test("the old session was paid: no second session; Stripe unreachable: none eith
 
 test("a hold that ran out before the bind: the new session is closed at once, never left payable", async () => {
   const d = sessionDeps("expired", false);
-  const r = await openSeatedSession("h1", "acct_1", 0, created, d.deps);
+  const r = await openHeldSession("h1", "acct_1", 0, created, d.deps);
   assert.ok(!r.ok);
   assert.equal(r.status, 410);
   assert.deepEqual(d.calls, ["get:h1", "bind:h1:null:cs_new", "expire:cs_new"]);

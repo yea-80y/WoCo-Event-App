@@ -21,6 +21,7 @@ import { buyerEmailNow } from "../ticket-hold/contact-live.js";
 import { movesOfSale, ticketMoving } from "../ticket-move/store.js";
 import { closeStaleListings, type ListDeps } from "./list.js";
 import { fateOfListing } from "./resales.js";
+import { trimAfterTakeDown } from "./trim.js";
 import { closeListing, getListing, listingFor, listingsReadable, newestListing, openListing, openListings, pruneListings } from "./store.js";
 
 export const liveListDeps: ListDeps = {
@@ -58,7 +59,11 @@ export const liveListDeps: ListDeps = {
   newestListing,
   pruneListings,
   openListing,
-  closeListing,
+  closeListing: (id, closedFor, now) => {
+    const l = getListing(id), done = closeListing(id, closedFor, now);
+    if (done && l) void trimAfterTakeDown(l.eventId, l.seriesId);
+    return done;
+  },
   fateOfListing,
   now: () => Date.now(),
 };

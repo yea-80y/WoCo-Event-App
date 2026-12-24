@@ -24,6 +24,7 @@ import { seatedSaleRefusal } from "../lib/seating/seated-sale.js";
 import { reserveSeated, releaseSeated } from "../lib/seating/seated-reserve.js";
 import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
+import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
 import { returnsInStock } from "../lib/resale/stock.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
@@ -240,7 +241,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     replaceReservationId,
     clientKey,
     ip,
-    () => returns > 0,
+    { countedReturns: () => returns > 0, expireSession: expireCheckoutSession },
   );
 
   if (!result.ok) {
@@ -317,9 +318,9 @@ reservations.post("/:eventId/series/:seriesId/reserve/release", async (c) => {
     return c.json({ ok: false, error: "Reservation series mismatch" }, 400);
   }
 
-  // A seated hold may have a Stripe session open: it is closed there before the seats
+  // A hold may have a Stripe session open: it is closed there before its tickets
   // return (one Stripe call, so rate limited like a hold).
-  if (r?.seats) {
+  if (r?.seats || r?.checkout) {
     if (!checkRate(clientIp(c))) return c.json({ ok: false, error: "Rate limit exceeded" }, 429);
     const out = await releaseSeated(reservationId);
     return c.json(out.body, out.status);

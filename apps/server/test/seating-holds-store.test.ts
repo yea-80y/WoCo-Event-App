@@ -141,7 +141,7 @@ test("a newer session bound while Stripe closed the old one keeps the hold: it c
   assert.equal(r.status, 503);
   assert.deepEqual(store.heldSeatsFor(EV, SE), [3, 4]);
   seed([seatedRecord("paying2", [5], { checkout: { sessionId: "cs_old2", account: "acct_1", expiresAt: at(30 * min), sessions: 1 } })]);
-  const out = await store.releaseSeatedHold("paying2", async () => {
+  const out = await store.releasePayingHold("paying2", async () => {
     store.bindCheckout("paying2", "cs_old2", { sessionId: "cs_new2", account: "acct_1", expiresAtMs: Date.now() + 32 * min });
     return "expired";
   });
@@ -356,11 +356,11 @@ test("checkout.session.expired ends only the hold waiting on that session", () =
 
 test("the buyer's release closes an open Stripe page first; a paid one is not released", async () => {
   seed([bound("open", [3]), bound("done", [4])]);
-  assert.equal(await store.releaseSeatedHold("open", async () => "expired"), "released");
-  assert.equal(await store.releaseSeatedHold("done", async () => "complete"), "paid");
-  assert.equal(await store.releaseSeatedHold("done", async () => "error"), "error");
+  assert.equal(await store.releasePayingHold("open", async () => "expired"), "released");
+  assert.equal(await store.releasePayingHold("done", async () => "complete"), "paid");
+  assert.equal(await store.releasePayingHold("done", async () => "error"), "error");
   assert.deepEqual(store.heldSeatsFor(EV, SE), [4]);
-  assert.equal(await store.releaseSeatedHold("open", neverExpire), "released", "idempotent");
+  assert.equal(await store.releasePayingHold("open", neverExpire), "released", "idempotent");
 });
 
 test("an unreadable seated hold file is never overwritten, pauses seated holds, and alarms", async () => {

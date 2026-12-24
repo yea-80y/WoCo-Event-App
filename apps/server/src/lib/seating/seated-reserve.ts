@@ -13,7 +13,7 @@ import { contractKey, type EventContractTarget } from "../chain/event-contract.j
 import { lookupOnChainEventId } from "../event/onchain-registry.js";
 import { noteChainCancelled } from "../event/ledger2-sale-status.js";
 import {
-  releaseSeatedHold,
+  releasePayingHold,
   reserveSeats,
   type HoldCheckout,
   type Reservation,
@@ -171,8 +171,8 @@ export function seatedHoldView(h: Reservation, payment: Pick<PaymentConfig, "cur
 
 /** The buyer lets go of a seated hold: its open Stripe page is closed first. */
 export async function releaseSeated(id: string, expireSession: SeatedReserveDeps["expireSession"] = liveDeps.expireSession): Promise<Reply> {
-  const out = await releaseSeatedHold(id, expireSession);
+  const out = await releasePayingHold(id, expireSession);
   if (out === "released") return { status: 200, body: { ok: true } };
-  if (out === "paid") return refuse(409, "These seats have been paid for");
-  return refuse(503, "We couldn't release these seats just now. Try again in a moment.");
+  if (out === "paid") return refuse(409, "These have been paid for");
+  return refuse(503, "We couldn't let go of these just now. Try again in a moment.");
 }

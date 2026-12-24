@@ -44,7 +44,7 @@ import {
 } from "@woco/shared";
 import { planCheckout } from "../lib/resale/checkout.js";
 import { liveCheckoutDeps } from "../lib/resale/checkout-live.js";
-import { wantedFor } from "../lib/resale/stock.js";
+import { returnsInStock, wantedFor } from "../lib/resale/stock.js";
 import { checkSalesWindow, salesClosedMessage } from "../lib/event/sales-window.js";
 import { checkSeriesSaleWindow, seriesSaleMessage } from "../lib/event/series-window.js";
 import { checkoutExpiresAt, seatedCheckoutExpiresAt } from "../lib/event/checkout-expiry.js";
@@ -87,8 +87,9 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
-import { getReservation, heldBefore, isHeld, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
-import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
+import { getReservation, heldBefore, isHeld, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
+import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
+import { openHeldSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
 import { dropExpiredHoldingRequest, recordHoldingRequest } from "../lib/holding/store.js";
@@ -1124,6 +1125,11 @@ stripe.post("/create-checkout", async (c) => {
   const resale = resalePlan.kind === "checked" && resalePlan.resale;
   const shortStock = resalePlan.kind === "checked" && resalePlan.short;
   if (shortStock && holdLapsed()) return c.json({ ok: false, error: "Reservation expired" }, 410);
+  // Such an order's hold runs as long as its payment page, one page at a time; and once it has one, always.
+  const payingHold = seatedHold ?? (shortStock || (reservationId && getReservation(reservationId)?.checkout) ? getReservation(reservationId!) : null);
+  if (!seatedHold && (payingHold?.checkout?.sessions ?? 0) >= MAX_SESSIONS_PER_HOLD) {
+    return c.json({ ok: false, error: "Choose your tickets again to continue.", code: "HOLD_AGAIN" }, 409);
+  }
 
   // object-holdings gate on the CARD rail. The gate is a property of the buyer's
   // ACCOUNT (the verified wallet's on-chain holdings), NOT the payment method —
@@ -1243,7 +1249,7 @@ stripe.post("/create-checkout", async (c) => {
   // Stripe's 24 h default (event end is 24 h+ away, so the default is tighter).
   // A seated session gets Stripe's shortest life: its hold runs as long as it does.
   // So does one that needs a ticket somebody put up: that can be taken down again.
-  const expiresAt = seatedHold || shortStock ? seatedCheckoutExpiresAt(Date.now()) : checkoutExpiresAt(event, Date.now(), chainEndMs);
+  const expiresAt = payingHold || shortStock ? seatedCheckoutExpiresAt(Date.now()) : checkoutExpiresAt(event, Date.now(), chainEndMs);
 
   try {
     const s = getStripe();
@@ -1382,12 +1388,17 @@ stripe.post("/create-checkout", async (c) => {
       },
       { stripeAccount: organiserRecord.stripeAccountId },
     );
-    // A seated hold has one payable session at a time (seated-checkout.ts).
+    // A hold that lives as long as its session has one payable at a time (seated-checkout.ts).
     let session: Awaited<ReturnType<typeof createSession>>;
-    if (seatedHold) {
-      const opened = await openSeatedSession(seatedHold.id, organiserRecord.stripeAccountId, expiresAt!, createSession);
+    if (payingHold) {
+      const opened = await openHeldSession(payingHold.id, organiserRecord.stripeAccountId, expiresAt!, createSession);
       if (!opened.ok) return c.json(opened.body, opened.status);
       session = opened.session;
+      // Taken down while Stripe was making the page: nothing was bound for the take-down to close.
+      if (shortStock && unsold !== null && unsold - heldBefore(eventId, seriesId, payingHold.id) + returnsInStock(event, series, series.onChainEventId, mintTarget) < quantity) {
+        await releasePayingHold(payingHold.id, expireCheckoutSession);
+        return c.json({ ok: false, error: "Sold out" }, 409);
+      }
     } else {
       session = await createSession();
     }

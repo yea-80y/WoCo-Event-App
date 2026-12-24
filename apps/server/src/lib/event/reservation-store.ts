@@ -141,12 +141,12 @@ export interface Reservation {
   seatInfo?: SeatedHoldSeat[];
   /** The fee settings the hold's amounts were worked out under (`holdFeeKey`): checkout refuses others. */
   feeKey?: string;
-  /** The Stripe Checkout Session currently paying for this seated hold (one at a time). */
+  /** The Stripe Checkout Session currently paying for this hold (one at a time): a seated one, or one that needs a ticket put up for resale. */
   checkout?: HoldCheckout;
   /** Fulfilment has claimed the hold for a paid session and is minting it. */
   fulfilling?: { sessionId: string; at: string };
   /** How a seated hold ended before its time, when it did. */
-  releasedBy?: "buyer" | "replaced" | "session-expired" | "not-minted";
+  releasedBy?: "buyer" | "replaced" | "session-expired" | "not-minted" | "no-ticket";
   /** It carried a session and ran out by time, not by Stripe's expiry event (`/api/health`). */
   ttlLapsed?: true;
 }
@@ -176,9 +176,9 @@ export interface HoldCheckout {
   closed?: true;
 }
 
-/** A seated hold stays this long past its session's expiry: a payment in flight, a late webhook. */
+/** A hold with a session stays this long past its session's expiry: a payment in flight, a late webhook. */
 export const SEATED_HOLD_GRACE_MS = 5 * 60 * 1000;
-/** Checkouts one seated hold may have. Each new one closes the last at Stripe first. */
+/** Checkouts one hold may have. Each new one closes the last at Stripe first. */
 export const MAX_SESSIONS_PER_HOLD = 3;
 /**
  * How long fulfilment keeps a claimed hold in force while it mints: a mint can take up to
@@ -440,8 +440,8 @@ function sweep(): void {
     }
   }
   persist(...marked);
-  // A general hold never outlives RESERVATION_TTL_MS from its last write, so an
-  // unreadable one older than that cannot be holding anything.
+  // An unreadable general hold holds nothing. One older than an ordinary hold's life is removed:
+  // had it a payment page open, that order is checked again when it is paid.
   for (const [name, mtime] of unreadableGeneral) {
     if (now - mtime > RESERVATION_TTL_MS + RESERVATION_GC_INTERVAL_MS) {
       unreadableGeneral.delete(name);
@@ -724,8 +724,12 @@ export async function reserve(
   replaceReservationId?: string,
   clientKey?: string,
   ip?: string,
-  /** Whether the supply just read counted tickets put up for resale. Asked after it, with no await. */
-  countedReturns?: () => boolean,
+  resale?: {
+    /** Whether the supply just read counted tickets put up for resale. Asked after it, with no await. */
+    countedReturns(): boolean;
+    /** Closes a payment page at Stripe: a hold that has one open is never let go before it. */
+    expireSession(c: HoldCheckout): Promise<SessionExpiry>;
+  },
 ): Promise<ReserveResult | ReserveError> {
   ensureLoaded();
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > RESERVATION_MAX_QTY) {
@@ -735,9 +739,22 @@ export async function reserve(
   return withSeriesLock(eventId, seriesId, async () => {
     // Holds this call ends: written on EVERY way out, before any new hold.
     const ended: Reservation[] = [];
+    // This buyer's holds with a payment page open. The same order again gets its hold back; otherwise
+    // the page is closed at Stripe first. One that turns out paid stays, and the loops below pass it by.
+    const own = [...(clientKey ? byClient.get(clientKey) ?? NONE : NONE), ...(replaceReservationId ? [reservations.get(replaceReservationId)] : [])];
+    const paying = [...new Set(own)].filter((r): r is Reservation => !!r && r.eventId === eventId && r.seriesId === seriesId && !r.consumedAt && sessionOpen(r, Date.now()));
+    if (paying.length) {
+      const same = replaceReservationId ? undefined : paying.find((r) => r.quantity === quantity && canPayAgain(r) && isActive(r, Date.now()));
+      if (same) return { ok: true, reservation: same, reused: true };
+      for (const r of paying) {
+        const out = resale ? await closeThenEnd(r, "replaced", resale.expireSession) : "error";
+        persist(r);
+        if (out === "error") return { ok: false, error: "SupplyUnknown" };
+      }
+    }
     if (replaceReservationId) {
       const prior = reservations.get(replaceReservationId);
-      if (prior && prior.eventId === eventId && prior.seriesId === seriesId && !prior.consumedAt) {
+      if (prior && prior.eventId === eventId && prior.seriesId === seriesId && !prior.consumedAt && !sessionOpen(prior, Date.now())) {
         prior.expiresAt = new Date().toISOString();
         ended.push(prior);
       }
@@ -759,6 +776,7 @@ export async function reserve(
           r.clientKey === clientKey &&
           !r.consumedAt &&
           expiryMs(r) > now &&
+          canPayAgain(r) &&
           r.quantity === quantity
         ) {
           if (!existing || new Date(r.createdAt).getTime() > new Date(existing.createdAt).getTime()) {
@@ -785,6 +803,7 @@ export async function reserve(
           r.seriesId === seriesId &&
           r.clientKey === clientKey &&
           !r.consumedAt &&
+          !sessionOpen(r, nowMs) &&
           expiryMs(r) > nowMs
         ) {
           r.expiresAt = nowIso;
@@ -838,7 +857,7 @@ export async function reserve(
       expiresAt: expires.toISOString(),
       ...(clientKey ? { clientKey } : {}),
       ...(ip ? { ip } : {}),
-      ...(countedReturns?.() ? { returns: true as const } : {}),
+      ...(resale?.countedReturns() ? { returns: true as const } : {}),
     };
     insert(r, "general");
     persist(...ended, r);
@@ -848,7 +867,8 @@ export async function reserve(
 
 /**
  * Best-effort release. Idempotent — releasing an unknown / already-released
- * / already-consumed reservation is not an error.
+ * / already-consumed reservation is not an error. A hold with a payment page open
+ * goes through `releasePayingHold`.
  */
 export function release(reservationId: string): void {
   ensureLoaded();
@@ -913,10 +933,12 @@ export const SEATS_PAID = "These seats have been paid for. Your tickets are on t
 const sessionOpen = (r: Reservation, now: number): boolean =>
   !!r.checkout && Date.parse(r.checkout.expiresAt) > now;
 
+const canPayAgain = (r: Reservation): boolean => (r.checkout?.sessions ?? 0) < MAX_SESSIONS_PER_HOLD;
+
 const sameSeats = (a: readonly number[], b: readonly number[]): boolean =>
   a.length === b.length && a.every((k, i) => k === b[i]);
 
-/** End a seated hold. Every caller has closed its session at Stripe, or it had none open. */
+/** End a hold. Every caller has closed its session at Stripe, or it had none open. */
 function endHold(r: Reservation, by: NonNullable<Reservation["releasedBy"]>): void {
   const now = new Date().toISOString();
   delete r.fulfilling;
@@ -1058,7 +1080,29 @@ export async function reserveSeats(a: {
 }
 
 /**
- * Bind a new Stripe session to a seated hold, in one synchronous step: only while the
+ * Fewer tickets than holds: the newest holds that no longer fit end, their payment page closed at
+ * Stripe first. One without a page open is left: checkout looks at the stock again (lib/resale/checkout.ts).
+ * `stock` is asked under the series lock. Returns how many were ended.
+ */
+export function trimHolds(eventId: string, seriesId: string, stock: () => number, expireSession: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<number> {
+  ensureLoaded();
+  return withSeriesLock(eventId, seriesId, async () => {
+    let over = heldFor(eventId, seriesId) - stock();
+    let ended = 0;
+    const newestFirst = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && isActive(r, Date.now())).reverse();
+    for (const r of newestFirst) {
+      if (over <= 0) break;
+      over -= r.quantity;
+      if (!sessionOpen(r, Date.now()) || (await closeThenEnd(r, "no-ticket", expireSession)) !== "ended") continue;
+      persist(r);
+      ended++;
+    }
+    return ended;
+  });
+}
+
+/**
+ * Bind a new Stripe session to a hold, in one synchronous step: only while the
  * hold is live, unpaid, and still bound to `prevSessionId` (the session the caller closed
  * at Stripe, or null for the first). Its clock then runs to the session's expiry plus
  * SEATED_HOLD_GRACE_MS. False: the caller closes the new session at Stripe.
@@ -1071,7 +1115,7 @@ export function bindCheckout(
   ensureLoaded();
   const r = reservations.get(id);
   const now = Date.now();
-  if (!r || !r.seats || r.consumedAt || r.fulfilling || !isActive(r, now)) return false;
+  if (!r || r.consumedAt || r.fulfilling || !isActive(r, now)) return false;
   if ((r.checkout?.sessionId ?? null) !== prevSessionId) return false;
   const sessions = (r.checkout?.sessions ?? 0) + 1;
   if (sessions > MAX_SESSIONS_PER_HOLD) return false;
@@ -1165,8 +1209,8 @@ export function releaseForExpiredSession(sessionId: string): boolean {
   return false;
 }
 
-/** The buyer lets go of a seated hold: its open session closed at Stripe first. Idempotent. */
-export async function releaseSeatedHold(
+/** The buyer lets go of a hold that can have a payment page open: its open session closed at Stripe first. Idempotent. */
+export async function releasePayingHold(
   id: string,
   expireSession: (c: HoldCheckout) => Promise<SessionExpiry>,
 ): Promise<"released" | "paid" | "error"> {
