@@ -35,6 +35,7 @@ import {
   type SitePalette,
 } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
+import { orderCounts } from "./order-counts.js";
 import { holdingPublicValues } from "@woco/shared/holding/derive";
 import {
   recoverTicketHoldingSigner,
@@ -822,6 +823,8 @@ export async function fulfilPaidSession(
   let stoppedReason: string | null = bindingStopReason ?? seatedStop;
   /** Whether the signed-in buyer's first ticket landed in their account (#582). */
   let accountClaimBound = false;
+  /** Tickets of this order that come from somebody selling theirs: none yet (resaleAllowed). */
+  const resold = 0;
   /** The seat mint's outcome is unknown (it may yet land): its hold is kept off sale. */
   let mintUnresolved = false;
 
@@ -930,18 +933,16 @@ export async function fulfilPaidSession(
     // void below with zero claims, exactly as a SalesClosed revert would have.
   } else if (isV2 && mintContract) {
     try {
+      const orderRef = await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths });
       const minted = await mintV2({
         deps,
         sessionId: session.id,
         eventId,
         seriesId,
-        quantity,
+        quantity: orderCounts(quantity, resold, 0).toMint,
         v2OnChainEventId,
         mintContract,
-        prefetchedOrderRef,
-        encryptedOrder,
-        emailHash,
-        retainMonths,
+        orderRef,
         accountClaim,
         claimedResults,
         ...(seated ? { seated } : {}),
@@ -1041,7 +1042,7 @@ export async function fulfilPaidSession(
   // pro-rata against amount_total. Refunding the whole intent here would
   // claw back £176 from a buyer who already received 7 of 8 emailed tickets.
   // If ZERO tickets claimed, refund the whole intent as before.
-  const unfilled = quantity - claimedResults.length;
+  const { unfilled, empty } = orderCounts(quantity, resold, claimedResults.length);
   let refund: RefundOutcome = { kind: "not-needed" };
   const piId = paymentIntentId(session);
   if (refundByCancellation) {
@@ -1090,9 +1091,9 @@ export async function fulfilPaidSession(
         refund_application_fee: true,
         metadata: refundMetadata,
       };
-      // Only set `amount` for partial refunds. When claimedResults.length === 0
-      // we omit it so Stripe refunds the full intent — same as the old behaviour.
-      if (claimedResults.length > 0 && refundAmount > 0) {
+      // Only set `amount` for partial refunds: an order that got nothing omits it,
+      // so Stripe refunds the full intent.
+      if (!empty && refundAmount > 0) {
         refundParams.amount = refundAmount;
       }
       // Recorded as an ATTEMPT, before Stripe is called: if the call throws, the
@@ -1116,7 +1117,7 @@ export async function fulfilPaidSession(
         // next payout (#781). Flagged so the sweep reads it now rather than at the
         // event's date. Partial refunds need no flag: the sale is still due on
         // its date and the sweep reads its real balance transactions then.
-        if (claimedResults.length === 0) {
+        if (empty) {
           try {
             deps.flagPayoutRecheck(session.id);
           } catch (err) {
@@ -1397,13 +1398,8 @@ interface MintV2Args {
   v2OnChainEventId: string;
   /** From the registration record (#563) — never the feed, never today's env default. */
   mintContract: EventContractTarget;
-  prefetchedOrderRef: string | undefined;
-
-  encryptedOrder: SealedBoxV2 | undefined;
-  /** The buyer's email HMAC, recorded with the fallback order so it can be found (#546). */
-  emailHash: string | undefined;
-  /** Checkout's snapshot of the notice's period (#547), recorded with the fallback order. */
-  retainMonths: number | undefined;
+  /** From `resolveOrderRef`; undefined = nothing to seal the order to, so no mint. */
+  orderRef: string | undefined;
   accountClaim: { parentAddress: string } | undefined;
   /** Filled in place: one entry per slot actually minted AND signed. */
   claimedResults: ClaimedTicket[];
@@ -1477,6 +1473,39 @@ interface SeatedMint {
 type ClaimedTicket = { edition: number; qrContent: string; seatLabel?: string; seat?: TicketSeat };
 
 /**
+ * The one order box every ticket of the order names: the buyer's own, or the minimal one made
+ * here (same buyer, same form). Undefined when neither exists.
+ */
+async function resolveOrderRef(
+  deps: FulfilmentDeps,
+  a: {
+    eventId: string;
+    seriesId: string;
+    prefetchedOrderRef: string | undefined;
+    encryptedOrder: SealedBoxV2 | undefined;
+    /** The buyer's email HMAC, recorded with the fallback order so it can be found (#546). */
+    emailHash: string | undefined;
+    /** Checkout's snapshot of the notice's period (#547), recorded with the fallback order. */
+    retainMonths: number | undefined;
+  },
+): Promise<string | undefined> {
+  if (a.prefetchedOrderRef || !a.encryptedOrder) return a.prefetchedOrderRef;
+  try {
+    const ref = await deps.storeOrderBlob(JSON.stringify(a.encryptedOrder), {
+      eventId: a.eventId,
+      seriesId: a.seriesId,
+      ...(a.emailHash ? { emailHash: a.emailHash } : {}),
+      ...(a.retainMonths !== undefined ? { retainMonths: a.retainMonths } : {}),
+    });
+    console.log(`[fulfilment/v2] Fallback order uploaded: ${ref}`);
+    return ref;
+  } catch (err) {
+    console.warn("[fulfilment/v2] Fallback order upload failed:", err);
+    return undefined;
+  }
+}
+
+/**
  * The on-chain rail. Every KNOWN failure sets a stop reason and returns — the
  * caller turns that into a refund. Only an unknown throw escapes, and the
  * caller fences that too.
@@ -1488,22 +1517,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
   const { deps, eventId, seriesId, quantity, claimedResults } = a;
   let unresolved = false;
 
-  // Resolve the orderRef once for the whole batch (all tickets share one
-  // encrypted order blob — same buyer, same form submission).
-  let batchOrderRef: string | undefined = a.prefetchedOrderRef;
-  if (!batchOrderRef && a.encryptedOrder) {
-    try {
-      batchOrderRef = await deps.storeOrderBlob(JSON.stringify(a.encryptedOrder), {
-        eventId,
-        seriesId,
-        ...(a.emailHash ? { emailHash: a.emailHash } : {}),
-        ...(a.retainMonths !== undefined ? { retainMonths: a.retainMonths } : {}),
-      });
-      console.log(`[fulfilment/v2] Fallback order uploaded: ${batchOrderRef}`);
-    } catch (err) {
-      console.warn("[fulfilment/v2] Fallback order upload failed:", err);
-    }
-  }
+  const batchOrderRef = a.orderRef;
 
   // No manifest read here, on purpose (#368): the series manifest blob used to
   // be fetched for the object-body refs the QR once carried. The QR is a ticket
