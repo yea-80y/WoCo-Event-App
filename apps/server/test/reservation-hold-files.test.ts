@@ -206,6 +206,7 @@ test("a hold on its payment page comes back after a restart, still bound to it",
   assert.equal(await store.trimHolds(EV, SE, () => 0, async (c) => { shut.push(c.sessionId); return "expired"; }), 1);
   store.__resetReservationsForTests();
   assert.deepEqual([shut, store.isHeld(r.reservation.id)], [["cs_1"], false], "and one that ended stays ended");
+  assert.equal(store.reservationsHealth().unreadableFiles.general, 0, "and is not taken for a damaged file");
 });
 
 test("who came first is the same after a restart", () => {
