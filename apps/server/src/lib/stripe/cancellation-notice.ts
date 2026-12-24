@@ -36,6 +36,8 @@ const DELAYED = new Set(["pending-funds", "failed", "abandoned", "disputed"]);
 export function noticeDue(row: CancelRefundRow): NoticeVariant | null {
   const n = row.notice ?? {};
   if (n.issuedAt || n.unreachable || (n.failures ?? 0) >= MAX_NOTICE_FAILURES) return null;
+  // Every ticket was sold on: nothing is owed, and whoever has them now is told on their own sale.
+  if (row.charged === 0) return null;
   // A `pending` row that has not been read, or whose last read failed (or met
   // a refund made elsewhere), has learned nothing about THIS refund yet. The
   // `lastError` half matters after a re-open: the row keeps its old `charged`.

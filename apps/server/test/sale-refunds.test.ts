@@ -35,7 +35,7 @@ const SALE: TicketSale = {
   slots: [0, 1],
 };
 
-interface Refund { amount: number; status: string | null }
+interface Refund { amount: number; status: string | null; resale?: "seller" | "unwind" }
 
 function fakeReads(o: {
   charge?: LatestCharge | null;
@@ -336,4 +336,18 @@ describe("event dedupe", () => {
     assert.equal(alreadyApplied("evt_1"), true);
     assert.equal(alreadyApplied("evt_1", Date.now() + 5 * 24 * 60 * 60_000), false, "forgotten past Stripe's retry horizon");
   });
+});
+
+test("the resale's refunds are counted apart, and only those under way", async () => {
+  const { reads } = fakeReads({ refunds: [
+    { amount: 500, status: "succeeded", resale: "seller" },
+    { amount: 500, status: "failed", resale: "seller" },
+    { amount: 300, status: "pending", resale: "unwind" },
+    { amount: 150, status: "succeeded" },
+  ] });
+  const seen: unknown[] = [];
+  const { store } = fakeStore(SALE);
+  const wrapped: SaleRefundStore = { ...store, applyRefundState: (id, refunded, charged, resale) => { seen.push([refunded, charged, resale]); return store.applyRefundState(id, refunded, charged, resale); } };
+  await reconcileChargeEvent({ paymentIntentId: "pi_1", account: "acct_1" }, reads, wrapped);
+  assert.deepEqual(seen, [[950, 2000, { seller: 500, unwind: 300 }]]);
 });

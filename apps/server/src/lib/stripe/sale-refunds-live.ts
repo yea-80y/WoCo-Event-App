@@ -5,18 +5,20 @@
 
 import { getStripe } from "./client.js";
 import { liveProvenanceReads, readLatestCharge } from "./checkout-provenance-live.js";
+import { resaleRefunds, type StripeRefundView } from "../resale/refund-mark.js";
 import type { SaleRefundReads } from "./sale-refunds.js";
 
 export const liveSaleRefundReads: SaleRefundReads = {
   latestCharge: readLatestCharge,
 
   async refundsForCharge(chargeId, account) {
-    const out: Array<{ amount: number; status: string | null }> = [];
+    const all: StripeRefundView[] = [];
     // Every page: a total that missed a page could read a full refund as partial.
     for await (const r of getStripe().refunds.list({ charge: chargeId, limit: 100 }, { stripeAccount: account })) {
-      out.push({ amount: r.amount, status: r.status });
+      all.push(r);
     }
-    return out;
+    const resale = resaleRefunds(all);
+    return all.map((r, i) => ({ amount: r.amount, status: r.status, resale: resale[i] }));
   },
 
   retrievePlatformFee: liveProvenanceReads.retrievePlatformFee,

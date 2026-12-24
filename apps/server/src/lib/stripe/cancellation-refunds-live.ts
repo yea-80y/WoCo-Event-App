@@ -9,7 +9,8 @@ import { readLatestCharge } from "./checkout-provenance-live.js";
 import { noteFeeReturned } from "./first-sales.js";
 import { liveSaleRefundReads } from "./sale-refunds-live.js";
 import { reconcileChargeEvent } from "./sale-refunds.js";
-import { listSalesForEvent } from "./ticket-sales.js";
+import { getSale, listSalesForEvent, liveSlots, releasedCount } from "./ticket-sales.js";
+import { resaleRefunds, type StripeRefundView } from "../resale/refund-mark.js";
 import { listEntriesForEvent } from "./payout-ledger.js";
 import type { CancellationRefundDeps } from "./cancellation-refunds.js";
 import { setRefundNotice } from "../event/cancellations.js";
@@ -36,17 +37,23 @@ export const liveCancellationRefundDeps: CancellationRefundDeps = {
     return [...out.values()];
   },
 
+  soldOn(sessionId) {
+    const sale = getSale(sessionId);
+    return sale ? { quantity: sale.quantity, released: releasedCount(sale), live: liveSlots(sale).length } : undefined;
+  },
+
   async latestCharge(paymentIntentId, account) {
     const charge = await readLatestCharge(paymentIntentId, account);
     return charge ? { id: charge.id, amount: charge.amount, currency: charge.currency ?? "", disputed: charge.disputed } : null;
   },
 
   async refundsForCharge(chargeId, account) {
-    const out: Array<{ amount: number; status: string | null; pendingReason?: string | null }> = [];
+    const all: Array<StripeRefundView & { pending_reason?: string | null }> = [];
     for await (const r of getStripe().refunds.list({ charge: chargeId, limit: 100 }, { stripeAccount: account })) {
-      out.push({ amount: r.amount, status: r.status, pendingReason: r.pending_reason ?? null });
+      all.push(r);
     }
-    return out;
+    const resale = resaleRefunds(all);
+    return all.map((r, i) => ({ amount: r.amount, status: r.status, pendingReason: r.pending_reason ?? null, resale: resale[i] }));
   },
 
   async disputesForCharge(chargeId, account) {

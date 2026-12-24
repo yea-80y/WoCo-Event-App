@@ -569,6 +569,20 @@ export function liveSlots(sale: Pick<TicketSale, "slots" | "released">): number[
   return sale.released ? sale.slots.filter((s) => !sale.released![String(s)]) : sale.slots;
 }
 
+/** How many of this sale's tickets another buyer has now. */
+export function releasedCount(sale: Pick<TicketSale, "slots" | "released">): number {
+  return sale.slots.length - liveSlots(sale).length;
+}
+
+/**
+ * What `n` tickets of an order cost, booking fee included. Rounded UP, so the parts of an
+ * order never leave a penny over that a cancellation would then refund with an email.
+ */
+export function ticketsShare(charged: number, quantity: number, n: number): number {
+  if (n <= 0 || quantity <= 0) return 0;
+  return Math.min(charged, Math.ceil((charged * n) / quantity));
+}
+
 /**
  * A ticket moved to a new key (lib/ticket-move). Between two sales, the slot leaves one and
  * joins the other in a single write, so no reader ever finds it in both or in neither;
@@ -655,14 +669,21 @@ export interface RefundStateChange {
  * out-of-order event cannot move a sale anywhere a fresh read would not.
  *
  *   refunded >= charged            -> every slot void (covers cancellation)
- *   autoRefunded < refunded < charged -> partial: void nothing, flag + alarm
+ *   ours < refunded < charged      -> partial: void nothing, flag + alarm
  *                                     (ticket sales only — a sale with an eventId)
- *   refunded <= autoRefunded       -> our own refund only: nothing to do
+ *   refunded <= ours               -> our own refund only: nothing to do
+ *
+ * RESALE. `resale.seller` is the part of `refunded` paid for tickets that moved to another
+ * buyer, `resale.unwind` the part for resold tickets this buyer never got (refund-mark.ts).
+ * Neither is the organiser refunding this order. Once a ticket was sold on, "full" means
+ * everything paid for the tickets still here: the booking fee of one sold on is never
+ * returned, so the charge itself would never be reached and the rest never voided.
  */
 export function applyRefundState(
   sessionId: string,
   refunded: number,
   charged: number,
+  resale: { seller: number; unwind: number } = { seller: 0, unwind: 0 },
   now: Date = new Date(),
 ): RefundStateChange | null {
   ensureLoaded();
@@ -670,7 +691,13 @@ export function applyRefundState(
   if (!sale) return null;
   const at = now.toISOString();
   const wasVoid = !!sale.voids?.refund;
-  const full = charged > 0 && refunded >= charged;
+  const released = releasedCount(sale);
+  /** Refunded for the tickets that are, or should have been, this buyer's. */
+  const forThisOrder = refunded - resale.seller;
+  const full =
+    charged > 0 &&
+    (refunded >= charged ||
+      (released > 0 && liveSlots(sale).length > 0 && forThisOrder >= charged - ticketsShare(charged, sale.quantity, released)));
 
   sale.refunded = refunded;
   sale.refundCheckedAt = at;
@@ -684,9 +711,9 @@ export function applyRefundState(
 
   // Only a ticket sale can be partly refunded in a way the door cares about; a
   // shop order or a tampered session (no eventId) never raises the flag.
-  const ours = sale.autoRefunded ?? 0;
-  if (!full && refunded > ours && sale.eventId) {
-    if (sale.partialRefund?.amount !== refunded) sale.partialRefund = { amount: refunded, seenAt: at };
+  const ours = (sale.autoRefunded ?? 0) + resale.unwind;
+  if (!full && forThisOrder > ours && sale.eventId) {
+    if (sale.partialRefund?.amount !== forThisOrder) sale.partialRefund = { amount: forThisOrder, seenAt: at };
   } else {
     delete sale.partialRefund;
   }

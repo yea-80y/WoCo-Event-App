@@ -57,6 +57,7 @@ import {
 } from "./ticket-sales.js";
 import { CHARGEBACK_STATUSES, INQUIRY_STATUSES, NEEDS_RESPONSE_STATUSES } from "./dispute-status.js";
 import { flagForRecheck } from "./payout-ledger.js";
+import type { ResaleRefund } from "../resale/refund-mark.js";
 
 export interface LatestCharge {
   id: string;
@@ -76,7 +77,7 @@ export interface SaleRefundReads {
   /** The payment intent's latest charge on `account`; null when it has none. */
   latestCharge(paymentIntentId: string, account: string): Promise<LatestCharge | null>;
   /** Every refund on the charge, all pages. */
-  refundsForCharge(chargeId: string, account: string): Promise<Array<{ amount: number; status: string | null }>>;
+  refundsForCharge(chargeId: string, account: string): Promise<Array<{ amount: number; status: string | null; resale?: ResaleRefund }>>;
   /** Our fee by id, platform key; null when it is not this platform's. */
   retrievePlatformFee(feeId: string): Promise<{ amount: number; account: string } | null>;
   /** Every dispute on the charge, all pages. */
@@ -85,7 +86,7 @@ export interface SaleRefundReads {
 
 export interface SaleRefundStore {
   getSaleByPaymentIntent(paymentIntentId: string): TicketSale | undefined;
-  applyRefundState(sessionId: string, refunded: number, charged: number): RefundStateChange | null;
+  applyRefundState(sessionId: string, refunded: number, charged: number, resale: { seller: number; unwind: number }): RefundStateChange | null;
   applyDisputeState(sessionId: string, reading: DisputeReading): DisputeStateChange | null;
   /** False while the record file is unreadable: a state applied now would not survive a restart. */
   persisting(): boolean;
@@ -237,11 +238,15 @@ async function reconcileOnce(
   // triggered the read does not matter.
   let charge: LatestCharge | null;
   let refunded: number;
+  let resale: { seller: number; unwind: number };
   let reading: DisputeReading | null = null;
   try {
     charge = await reads.latestCharge(input.paymentIntentId, input.account);
     if (!charge) return { kind: "retry", reason: "recorded sale has no charge" };
-    refunded = refundedTotal(await reads.refundsForCharge(charge.id, input.account));
+    const refunds = await reads.refundsForCharge(charge.id, input.account);
+    refunded = refundedTotal(refunds);
+    const marked = (kind: ResaleRefund) => refundedTotal(refunds.filter((r) => r.resale === kind));
+    resale = { seller: marked("seller"), unwind: marked("unwind") };
     if (input.dispute || charge.disputed) {
       reading = readDisputes(await reads.disputesForCharge(charge.id, input.account));
     }
@@ -249,7 +254,7 @@ async function reconcileOnce(
     return { kind: "retry", reason: errName(err) };
   }
 
-  const change = store.applyRefundState(sale.sessionId, refunded, charge.amount);
+  const change = store.applyRefundState(sale.sessionId, refunded, charge.amount, resale);
   if (!change) return { kind: "retry", reason: "sale record vanished" };
   // Applied in memory but not on disk (a full disk, a failed write): answer as
   // not applied, so Stripe redelivers and the next attempt writes it again.

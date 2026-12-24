@@ -9,7 +9,8 @@
  *   open chargeback            -> `disputed` (Stripe refuses a refund while it
  *                                 runs; re-checked every pass, never abandoned)
  *   lost chargeback            -> `done` (the bank already returned the money)
- *   remaining = charged - (pending + succeeded + requires_action refunds)
+ *   owed      = charged - what the tickets this buyer sold on cost, fee included
+ *   remaining = owed - (pending + succeeded + requires_action refunds, a resale's left out)
  *   remaining <= 0             -> done / pending-funds / requires-action / pending
  *   remaining  > 0             -> create a refund for EXACTLY `remaining`
  *
@@ -18,6 +19,10 @@
  * key carries the amount and the number of refunds that already failed, so a
  * replay within 24 h returns the same refund, a changed remainder is a new
  * request, and a refund that FAILED is re-created rather than replayed.
+ *
+ * A ticket sold on is no longer this buyer's: they had its price back at the resale, and
+ * whoever holds it now is refunded on their own sale. Without this the seller would be sent
+ * its booking fee too, with an email saying a refund is coming.
  *
  * The buyer gets the whole charge back (owner decision 2026-09-26, #644). Our
  * application fee follows the cancellation's `feeReturned`, captured once.
@@ -40,6 +45,8 @@ import {
 } from "../event/cancellations.js";
 import { CHARGEBACK_STATUSES } from "./dispute-status.js";
 import { notifyRow, type CancellationNoticeDeps } from "./cancellation-notice.js";
+import { ticketsShare } from "./ticket-sales.js";
+import type { ResaleRefund } from "../resale/refund-mark.js";
 
 export interface CancellationCharge {
   id: string;
@@ -51,13 +58,15 @@ export interface CancellationCharge {
 export interface CancellationRefundDeps {
   /** Every sale this server knows for the event (sale record ∪ payout ledger). */
   saleSessionsFor(eventId: string): Array<{ sessionId: string; paymentIntentId: string; account: string }>;
+  /** How many of the sale's tickets other buyers have now, and this one still has. Undefined = no sale record to say. */
+  soldOn(sessionId: string): { quantity: number; released: number; live: number } | undefined;
   /** The payment intent's latest charge on `account`; null when it has none. Throws on transport. */
   latestCharge(paymentIntentId: string, account: string): Promise<CancellationCharge | null>;
   /** Every refund on the charge, all pages. Throws on transport. */
   refundsForCharge(
     chargeId: string,
     account: string,
-  ): Promise<Array<{ amount: number; status: string | null; pendingReason?: string | null }>>;
+  ): Promise<RefundView[]>;
   /** Every dispute on the charge, all pages. Throws on transport. */
   disputesForCharge(chargeId: string, account: string): Promise<Array<{ status: string; amount?: number }>>;
   /** Rejects with the Stripe error (its `code` is read). */
@@ -87,7 +96,7 @@ export function cancellationIdempotencyKey(sessionId: string, amount: number, fa
   return `woco-cancel-${sessionId}-${amount}-${failedBefore}`;
 }
 
-type RefundView = { amount: number; status: string | null; pendingReason?: string | null };
+type RefundView = { amount: number; status: string | null; pendingReason?: string | null; resale?: ResaleRefund };
 
 /** What a sale's refunds say, when nothing is left to create. */
 function settledStatus(refunds: RefundView[]): CancelRefundStatus {
@@ -130,6 +139,8 @@ async function processRow(
   let refunds: RefundView[];
   /** What LOST chargebacks already returned through the bank (all of it when no amount is known). */
   let lostAmount = 0;
+  /** What the tickets still this buyer's cost. */
+  const stillTheirs = (sold: ReturnType<typeof deps.soldOn>, amount: number) => amount - ticketsShare(amount, sold?.quantity ?? 0, sold?.released ?? 0);
   try {
     charge = await deps.latestCharge(row.paymentIntentId, row.account);
     if (!charge) {
@@ -139,7 +150,7 @@ async function processRow(
     if (charge.disputed) {
       const disputes = await deps.disputesForCharge(charge.id, row.account);
       if (disputes.some((d) => OPEN_CHARGEBACK.has(d.status))) {
-        set({ status: "disputed", charged: charge.amount, currency: charge.currency, lastError: undefined });
+        set({ status: "disputed", charged: stillTheirs(deps.soldOn(row.sessionId), charge.amount), currency: charge.currency, lastError: undefined });
         return "disputed";
       }
       for (const d of disputes) if (d.status === "lost") lostAmount += d.amount ?? charge.amount;
@@ -151,23 +162,42 @@ async function processRow(
     return row.status;
   }
 
-  const inFlight = refunds.filter((r) => r.status && IN_FLIGHT.has(r.status)).reduce((a, r) => a + r.amount, 0);
-  const failedBefore = refunds.filter((r) => r.status && GONE.has(r.status)).length;
+  // Read after Stripe: a ticket sold on meanwhile is then in our record by the time its refund shows.
+  const soldOn = deps.soldOn(row.sessionId);
+  const owed = stillTheirs(soldOn, charge.amount);
+  const going = refunds.filter((r) => r.status && IN_FLIGHT.has(r.status));
+  const total = (rs: RefundView[]) => rs.reduce((a, r) => a + r.amount, 0);
+  const forResale = going.filter((r) => r.resale === "seller");
+  if (forResale.length > (soldOn?.released ?? 0)) {
+    // Stripe shows a ticket sold on that our record does not (lost, or unreadable): what is
+    // left to refund is not known, and a guess pays for a ticket this buyer sold.
+    const attempts = row.attempts + 1;
+    const status: CancelRefundStatus = attempts >= MAX_ATTEMPTS ? "abandoned" : "failed";
+    set({ status, attempts, lastError: "a ticket of this sale was resold and the sale record does not show it" });
+    return status;
+  }
+  const theirs = refunds.filter((r) => r.resale !== "seller");
+  const inFlight = total(going) - total(forResale);
+  const failedBefore = theirs.filter((r) => r.status && GONE.has(r.status)).length;
   // A chargeback on PART of an order returned only its amount: the rest is
   // still the buyer's to get back.
-  const remaining = charge.amount - inFlight - lostAmount;
+  // Never more than is left on the charge, which Stripe would refuse.
+  const remaining = Math.min(owed, charge.amount - total(forResale)) - inFlight - lostAmount;
   const wasDone = row.status === "done";
 
   if (remaining <= 0) {
-    const status = settledStatus(refunds);
-    set({ status, charged: charge.amount, refunded: Math.min(charge.amount, inFlight + lostAmount), currency: charge.currency, lastError: undefined });
+    const status = settledStatus(theirs);
+    // Sold every ticket they got, and the unfilled part went back at the purchase: this
+    // cancellation owes them nothing, and no email may say it does.
+    const nothing = !!soldOn && soldOn.released > 0 && soldOn.live === 0 && row.created === 0;
+    set({ status, charged: nothing ? 0 : owed, refunded: nothing ? 0 : Math.min(owed, inFlight + lostAmount), currency: charge.currency, lastError: undefined });
     // Voided on arrival at done, not again on each daily re-read of a done row.
     if (status === "done" && !wasDone) await voidNow();
     return status;
   }
 
   if (row.created >= MAX_CREATES) {
-    set({ status: "abandoned", charged: charge.amount, refunded: inFlight, currency: charge.currency, lastError: `${row.created} refunds created and ${remaining} still not refunded` });
+    set({ status: "abandoned", charged: owed, refunded: inFlight, currency: charge.currency, lastError: `${row.created} refunds created and ${remaining} still not refunded` });
     return "abandoned";
   }
 
@@ -182,7 +212,7 @@ async function processRow(
       status,
       created: row.created + 1,
       refundId: refund.id,
-      charged: charge.amount,
+      charged: owed,
       refunded: inFlight + remaining,
       currency: charge.currency,
       lastError: undefined,
@@ -204,7 +234,7 @@ async function processRow(
       // `abandoned` and the alarm rather than a silent loop.
       const attempts = row.attempts + 1;
       const status: CancelRefundStatus = attempts >= MAX_ATTEMPTS ? "abandoned" : "disputed";
-      set({ status, attempts, charged: charge.amount, currency: charge.currency, lastError: code });
+      set({ status, attempts, charged: owed, currency: charge.currency, lastError: code });
       return status;
     }
     const attempts = row.attempts + 1;
