@@ -210,13 +210,23 @@ export function pruneListings(now = Date.now()): number {
   return n;
 }
 
+const oldestFirst = (a: ResaleListing, b: ResaleListing): number => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+
 /** Every open listing, oldest first: the order they sell in. */
 export function openListings(): ResaleListing[] {
   ensureLoaded();
   return [...rows.values()]
     .filter((l) => l.state === "open")
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .sort(oldestFirst)
     .map((l) => ({ ...l }));
+}
+
+/** One ticket type's open listings, in the same order. Asked on every page view: only its own are copied. */
+export function openListingsOf(eventId: string, seriesId: string): ResaleListing[] {
+  ensureLoaded();
+  const own: ResaleListing[] = [];
+  for (const l of rows.values()) if (l.state === "open" && l.eventId === eventId && l.seriesId === seriesId) own.push({ ...l });
+  return own.sort(oldestFirst);
 }
 
 /** Every listing that is up or being bought. */

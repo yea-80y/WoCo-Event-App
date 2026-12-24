@@ -210,6 +210,15 @@ export type NewResale = Pick<
   "listingId" | "eventId" | "seriesId" | "slot" | "seller" | "buyer" | "currency" | "refundMinor" | "unwindMinor"
 >;
 
+/** Nobody has this listing's ticket or is being given it. False when the rows cannot be read. */
+export function isClaimable(listingId: string, at: { eventId: string; seriesId: string; slot: number }): boolean {
+  if (fateOfListing(listingId)?.kind !== "free") return false;
+  for (const r of rows.values()) {
+    if ((r.state === "claimed" || r.state === "moving") && r.eventId === at.eventId && r.seriesId === at.seriesId && r.slot === at.slot) return false;
+  }
+  return true;
+}
+
 /**
  * Give a listed ticket to a paid order. Synchronous and on disk before it returns, so it can
  * run before the webhook answers. Null = it must not be sold: another order has the listing or
@@ -223,10 +232,7 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
   if (input.seller.sessionId === input.buyer.sessionId) return null;
   // The seller is paid from what the buyer paid in: another account never had it.
   if (input.seller.account !== input.buyer.account) return null;
-  if (fateOfListing(input.listingId)?.kind !== "free") return null;
-  for (const r of rows.values()) {
-    if ((r.state === "claimed" || r.state === "moving") && r.eventId === input.eventId && r.seriesId === input.seriesId && r.slot === input.slot) return null;
-  }
+  if (!isClaimable(input.listingId, input)) return null;
   const at = new Date(now).toISOString();
   const r: Resale = {
     v: 1,

@@ -13,11 +13,12 @@
  */
 
 import { positionShare } from "../stripe/order-counts.js";
-import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
+import type { EventContractTarget } from "../chain/event-contract.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
 import type { MoveRequest, StartMove } from "../ticket-move/engine.js";
 import type { Refusal, Resellable } from "./eligible.js";
 import type { NewResale, Resale } from "./resales.js";
+import { fits } from "./fits.js";
 import type { ResaleListing } from "./store.js";
 
 /** How long one order asks again about tickets that cannot be checked right now. */
@@ -101,10 +102,8 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | nul
   const claimNext = (position: number): Unit | null => {
     for (const listing of deps.openListings()) {
       if (tried.has(listing.id) || listing.eventId !== o.eventId || listing.seriesId !== o.seriesId) continue;
-      if (listing.unitPriceMinor !== unit || listing.currency.toLowerCase() !== o.currency.toLowerCase()) continue;
       const theirs = deps.getSale(listing.sessionId);
-      // One sale record holds the tickets of one onchain event, and pays from one Stripe account.
-      if (!theirs || theirs.onChainEventId !== o.onChainEventId.toLowerCase() || theirs.contract !== contractKey(o.contract) || theirs.connectedAccountId !== o.account) continue;
+      if (!theirs || !fits(listing, { ...o, unitPriceMinor: unit }, theirs)) continue;
       tried.add(listing.id);
       const row = deps.claimResale({
         listingId: listing.id,

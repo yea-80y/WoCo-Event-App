@@ -24,6 +24,7 @@ import { seatedSaleRefusal } from "../lib/seating/seated-sale.js";
 import { reserveSeated, releaseSeated } from "../lib/seating/seated-reserve.js";
 import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
+import { returnsInStock } from "../lib/resale/stock.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
 import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
@@ -224,7 +225,8 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
       noteChainCancelled(eventId, onChainEventId);
       return 0;
     }
-    return supply.available;
+    // Tickets people have put up are sold first (lib/resale/match.ts), and a hold takes from either.
+    return supply.available + returnsInStock(event, series, onChainEventId, contract);
   };
 
   const result = await reserve(
