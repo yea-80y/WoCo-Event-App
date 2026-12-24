@@ -77,7 +77,7 @@ import { currentLivemode, liveFirstSaleReads, scanFirstSales } from "./first-sal
 import { OPEN_DISPUTE_STATUSES } from "./dispute-status.js";
 import { cancellationGate, getCancellation, isSaleRefundSettled } from "../event/cancellations.js";
 import { payoutMinimum } from "./payout-minimums.js";
-import { getSale } from "./ticket-sales.js";
+import { getSale, isPersisting } from "./ticket-sales.js";
 import { isUnfinished } from "./unfinished-sales.js";
 import {
   clearIntent,
@@ -603,6 +603,8 @@ export const liveGateway: PayoutGateway = {
   },
 
   unfinishedSale(sessionId) {
+    // Unreadable: any sale may be one. Held, as for an unreadable cancellation record.
+    if (!isPersisting()) return true;
     const sale = getSale(sessionId);
     return !!sale && isUnfinished(sale);
   },

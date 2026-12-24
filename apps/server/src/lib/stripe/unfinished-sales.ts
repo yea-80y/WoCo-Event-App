@@ -21,7 +21,6 @@ export const RUNNING_ALARM_MS = 20 * 60_000;
 
 /** Whether this outcome leaves the buyer with tickets, a refund, or a row that already alarms for one. */
 export function isAnEnd(o: FulfilmentOutcome, refundRecorded: boolean): boolean {
-  if (o.kind !== "processed") return false;
   if (o.issued >= o.quantity) return true;
   switch (o.refund.kind) {
     case "created":

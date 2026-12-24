@@ -7,7 +7,7 @@ import { buyerEmailNow } from "../ticket-hold/contact-live.js";
 import { getStripe } from "./client.js";
 import { isBeingFulfilled } from "./in-flight.js";
 import { getPendingRefund } from "./pending-refunds.js";
-import { getSale, markFulfilled, recordSaleSlots, salesBeingFulfilled, type MintSent } from "./ticket-sales.js";
+import { getSale, isPersisting, markFulfilled, recordSaleSlots, salesBeingFulfilled, type MintSent } from "./ticket-sales.js";
 import type { FulfilmentOutcome } from "./fulfilment.js";
 import { isAnEnd, isUnfinished, mintVerdict, redeliver, unfinishedSalesHealth, type Redelivery } from "./unfinished-sales.js";
 
@@ -26,7 +26,11 @@ export function settleFulfilment(outcome: FulfilmentOutcome): void {
   if (!markFulfilled(outcome.sessionId)) console.error(`[unfinished-sales] ${outcome.sessionId}: finished, but that could not be recorded`);
 }
 
-export const liveUnfinishedSalesHealth = () => unfinishedSalesHealth(salesBeingFulfilled(), isBeingFulfilled);
+export function liveUnfinishedSalesHealth() {
+  const h = unfinishedSalesHealth(salesBeingFulfilled(), isBeingFulfilled);
+  // With the sale file unreadable, none found is not none.
+  return isPersisting() ? h : { ...h, ok: false };
+}
 
 /** For the operator. Stripe ids, amounts and slots only; no buyer data lives in the sale record. */
 export async function listUnfinishedSales() {

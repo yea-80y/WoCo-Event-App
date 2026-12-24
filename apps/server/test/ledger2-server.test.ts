@@ -130,6 +130,7 @@ test("on the version-1 ledger the same sale still mints through batchClaimFor", 
 
 test("a mint hands over its transaction before the node sees it", async () => {
   const seen: string[] = [];
+  let sentNonce = -1;
   let signed: { hash: string; nonce: number; from: string; fromBlock: number } | undefined;
   answer = (m, params) => {
     switch (m) {
@@ -144,13 +145,15 @@ test("a mint hands over its transaction before the node sees it", async () => {
       case "eth_sendRawTransaction":
         seen.push(signed?.hash ?? "nothing handed over");
         assert.equal(signed?.hash, Transaction.from((params as string[])[0]!).hash);
+        sentNonce = Transaction.from((params as string[])[0]!).nonce;
         return { error: { code: -32000, message: "insufficient funds for gas * price + value" } };
       default: return { result: null };
     }
   };
   await assert.rejects(() => batchClaimForOnChain("0x" + "b7".repeat(32), BURNERS, ORDER_REF, LEDGER2, (tx) => { signed = tx; }), /insufficient funds|gas/i);
   assert.equal(seen.length, 1);
-  assert.deepEqual([signed!.nonce, signed!.fromBlock, signed!.from], [5, 9, signed!.from.toLowerCase()]);
+  assert.deepEqual([signed!.fromBlock, signed!.from], [9, signed!.from.toLowerCase()]);
+  assert.equal(signed!.nonce, sentNonce, "the nonce it was signed with: how a mint that never landed is told from one that may");
 });
 
 test("the bearer mint sends every burner and the order ref, in order", async () => {

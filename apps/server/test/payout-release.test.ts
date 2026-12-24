@@ -904,6 +904,20 @@ test("a paid sale nobody finished is not paid out until it is, past the ceiling 
   sales.markFulfilled("cs_unfinished");
   assert.equal(release.liveGateway.unfinishedSale!("cs_unfinished"), false);
   assert.equal(release.liveGateway.unfinishedSale!("cs_no_record"), false);
+
+  const { writeFileSync } = await import("node:fs");
+  const { liveUnfinishedSalesHealth } = await import("../src/lib/stripe/unfinished-sales-live.js");
+  const file = join(process.cwd(), ".data", "ticket-sales.json");
+  assert.equal(liveUnfinishedSalesHealth().ok, true);
+  writeFileSync(file, "{ torn");
+  sales.__resetForTests();
+  try {
+    assert.equal(release.liveGateway.unfinishedSale!("cs_no_record"), true, "sales unreadable: nothing is paid on a guess");
+    assert.equal(liveUnfinishedSalesHealth().ok, false);
+  } finally {
+    rmSync(file, { force: true });
+    sales.__resetForTests();
+  }
 });
 
 test("the sweep holds a sale whose refund is not settled — neither paid nor voided", async () => {
