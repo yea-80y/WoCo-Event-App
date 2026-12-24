@@ -43,6 +43,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { OrderContact } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
+import { ticketsShare } from "./order-counts.js";
 import { writeJsonAtomic } from "../marketing/persist.js";
 
 const DATA_DIR = join(process.cwd(), ".data");
@@ -250,7 +251,17 @@ export function isPersisting(): boolean {
 /** False when nothing reached disk: the file is unreadable, or the write failed. */
 function persist(): boolean {
   if (fileUnreadable) return false;
-  return writeJsonAtomic(STORE_FILE, store, "ticket-sales", { pretty: true });
+  behind = !writeJsonAtomic(STORE_FILE, store, "ticket-sales", { pretty: true });
+  return !behind;
+}
+
+/** The last write failed: memory holds something a restart would forget. */
+let behind = false;
+
+/** Whether this sale would survive a restart as it now stands. */
+export function isSaleOnDisk(sessionId: string): boolean {
+  ensureLoaded();
+  return !!store[sessionId] && fileUnreadable === null && !behind;
 }
 
 export interface SaleStubInput {
@@ -572,15 +583,6 @@ export function liveSlots(sale: Pick<TicketSale, "slots" | "released">): number[
 /** How many of this sale's tickets another buyer has now. */
 export function releasedCount(sale: Pick<TicketSale, "slots" | "released">): number {
   return sale.slots.length - liveSlots(sale).length;
-}
-
-/**
- * What `n` tickets of an order cost, booking fee included. Rounded UP, so the parts of an
- * order never leave a penny over that a cancellation would then refund with an email.
- */
-export function ticketsShare(charged: number, quantity: number, n: number): number {
-  if (n <= 0 || quantity <= 0) return 0;
-  return Math.min(charged, Math.ceil((charged * n) / quantity));
 }
 
 /**

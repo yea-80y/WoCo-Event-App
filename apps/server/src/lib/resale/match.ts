@@ -1,0 +1,258 @@
+/**
+ * Gives a paid order the tickets that people have put up for resale, before any are minted.
+ *
+ *   claim()  - before the webhook answers: a listing and a row (resales.ts) for each ticket;
+ *   take()   - each listing is checked, and its ticket's move started;
+ *   kept()   - which of the order's tickets are settled on their rows. Asked once, after
+ *              `take`, and final: the order mints and refunds all the others and none of these.
+ *
+ * The one thing that must hold: every ticket paid for is counted once. Before `kept`, each row
+ * either has a move or was asked to be given up. A row that could not be given up - the disk
+ * failed, or its move was written at the last moment - counts as kept, and the worker
+ * (worker.ts) brings it to the buyer or gives them that ticket's share back.
+ */
+
+import { positionShare } from "../stripe/order-counts.js";
+import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
+import type { TicketSale } from "../stripe/ticket-sales.js";
+import type { MoveRequest, StartMove } from "../ticket-move/engine.js";
+import type { Refusal, Resellable } from "./eligible.js";
+import type { NewResale, Resale } from "./resales.js";
+import type { ResaleListing } from "./store.js";
+
+/** How long one order asks again about tickets that cannot be checked right now. */
+export const PATIENCE_MS = 20_000;
+const ASK_AGAIN_MS = 1_000;
+
+export interface PaidOrder {
+  sessionId: string;
+  paymentIntentId: string;
+  account: string;
+  eventId: string;
+  seriesId: string;
+  onChainEventId: string;
+  contract: EventContractTarget;
+  quantity: number;
+  amountTotal: number;
+  currency: string;
+  to: { email: string; buyerName?: string };
+  /** The signed-in buyer's account, for one ticket of the order. */
+  buyerAccount?: string;
+}
+
+export interface MatchDeps {
+  on(): boolean;
+  /** The sale is on record and would survive a restart. */
+  isSaleOnDisk(sessionId: string): boolean;
+  getSale(sessionId: string): TicketSale | undefined;
+  cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
+  openListings(): ResaleListing[];
+  claimResale(r: NewResale): Resale | null;
+  matchListing(id: string, sessionId: string): boolean;
+  dropResale(id: string, closeAs?: string): boolean;
+  /** Every row of this order. Throws when they cannot be read. */
+  resalesOfBuyer(sessionId: string): Resale[];
+  settleListings(): void;
+  sellable(l: ResaleListing): Promise<Resellable | Refusal>;
+  /** The order's box, on the sale: a moved ticket's erasure check reads it there. */
+  recordOrderRef(o: PaidOrder, orderRef: string): boolean;
+  startMove(r: MoveRequest): Promise<StartMove>;
+  /** Carry a move on without waiting for it. */
+  runMove(id: string): void;
+  /** False once this process is stopping. */
+  takingSales(): boolean;
+  now(): number;
+  patienceMs?: number;
+  askAgainMs?: number;
+}
+
+/** One order's resold tickets. Nothing here throws. */
+export interface OrderResales {
+  /** `cancelled`: the event was called off meanwhile, and the order must stop. */
+  take(orderRef: string): Promise<"done" | "cancelled">;
+  giveUp(): void;
+  /** Positions in the order (from 0) that are settled on their rows. */
+  kept(): number[];
+  /** The buyer's account goes with one of the resold tickets, not a minted one. */
+  carriesAccount(): boolean;
+}
+
+interface Unit {
+  position: number;
+  row: Resale;
+  listing: ResaleListing;
+}
+
+const LATE: unique symbol = Symbol("late");
+type Late = typeof LATE;
+
+export function claimForOrder(o: PaidOrder, deps: MatchDeps): OrderResales | null {
+  if (!deps.on() || o.contract.version !== "ledger2" || deps.cancellationGate(o.eventId) !== "open" || !deps.isSaleOnDisk(o.sessionId)) return null;
+  const mine = deps.getSale(o.sessionId);
+  const unit = mine?.unitPriceMinor;
+  if (!mine || !unit || mine.paymentIntentId !== o.paymentIntentId || mine.connectedAccountId !== o.account) return null;
+
+  /** Every row claimed, on the list the moment it exists: one left off would be minted as well. */
+  const units: Unit[] = [];
+  /** Which place in the order each row stands for, given up or not. */
+  const positions = new Map<string, number>();
+  /** Asked once each: a listing just refused is open again a moment later. */
+  const tried = new Set<string>();
+  const claimNext = (position: number): Unit | null => {
+    for (const listing of deps.openListings()) {
+      if (tried.has(listing.id) || listing.eventId !== o.eventId || listing.seriesId !== o.seriesId) continue;
+      if (listing.unitPriceMinor !== unit || listing.currency.toLowerCase() !== o.currency.toLowerCase()) continue;
+      const theirs = deps.getSale(listing.sessionId);
+      // One sale record holds the tickets of one onchain event, and pays from one Stripe account.
+      if (!theirs || theirs.onChainEventId !== o.onChainEventId.toLowerCase() || theirs.contract !== contractKey(o.contract) || theirs.connectedAccountId !== o.account) continue;
+      tried.add(listing.id);
+      const row = deps.claimResale({
+        listingId: listing.id,
+        eventId: o.eventId,
+        seriesId: o.seriesId,
+        slot: listing.slot,
+        seller: { sessionId: theirs.sessionId, paymentIntentId: theirs.paymentIntentId, account: theirs.connectedAccountId },
+        buyer: { sessionId: o.sessionId, paymentIntentId: o.paymentIntentId, account: o.account },
+        currency: o.currency,
+        refundMinor: listing.unitPriceMinor,
+        unwindMinor: positionShare(o.amountTotal, o.quantity, position),
+      });
+      if (!row) continue;
+      const u: Unit = { position, row, listing };
+      units.push(u);
+      positions.set(row.id, position);
+      // A failed write is put right by settle-listings.ts: the row decides.
+      deps.matchListing(listing.id, o.sessionId);
+      return u;
+    }
+    return null;
+  };
+
+  try {
+    for (let i = 0; i < o.quantity; i++) if (!claimNext(i)) break;
+  } catch (err) {
+    console.error(`[resale] ${o.sessionId}: claimed ${units.length} of ${o.quantity}, then:`, err);
+  }
+  if (units.length === 0) return null;
+
+  const given = new Set<string>();
+  const drop = (u: Unit, closeAs?: string): void => {
+    if (deps.dropResale(u.row.id, closeAs)) given.add(u.row.id);
+  };
+  const tidy = (): void => {
+    try {
+      deps.settleListings();
+    } catch (err) {
+      console.error(`[resale] ${o.sessionId}: listings not settled, the worker will:`, err);
+    }
+  };
+  const giveUp = (): void => {
+    for (const u of units) if (!given.has(u.row.id)) drop(u);
+    tidy();
+  };
+  const cancelled = () => deps.cancellationGate(o.eventId) === "cancelled";
+  const moves: string[] = [];
+  let accountAt: number | null = null;
+
+  const recorded = (orderRef: string): boolean => {
+    try {
+      return deps.recordOrderRef(o, orderRef);
+    } catch {
+      return false;
+    }
+  };
+
+  /** Bring one ticket as far as its move, or give it up. */
+  async function bring(first: Unit, late: Promise<Late>, isLate: () => boolean): Promise<void> {
+    let u: Unit | null = first;
+    const next = (closeAs: string): void => {
+      drop(u!, closeAs);
+      // Not given up = still this ticket's place in the order: nothing may take it as well.
+      u = given.has(u!.row.id) ? claimNext(u!.position) : null;
+    };
+    while (u) {
+      const { row, listing, position }: Unit = u;
+      const t = await Promise.race([deps.sellable(listing).catch(() => null), late]);
+      if (t === LATE || cancelled()) return drop(u);
+      if (t && !t.ok && t.status !== 503) {
+        if (t.code === "EVENT_CANCELLED") return drop(u);
+        next(t.code);
+        continue;
+      }
+      // Without the onchain end nobody can say when it is too late to change hands.
+      if (t?.ok && t.endKnown) {
+        const s = await Promise.race([
+          deps.startMove({
+            eventId: o.eventId,
+            seriesId: o.seriesId,
+            onChainEventId: o.onChainEventId,
+            contract: o.contract,
+            slot: listing.slot,
+            expectedOwner: listing.owner,
+            fromSession: listing.sessionId,
+            toSession: o.sessionId,
+            to: o.to,
+            ...(accountAt === position ? { account: o.buyerAccount } : {}),
+            resaleId: row.id,
+            notAfter: new Date(t.closesAtMs).toISOString(),
+          }).catch(() => null),
+          late,
+        ]);
+        // Its move may be a moment from being written. Whichever of the two is on record first stands.
+        if (s === LATE) return drop(u);
+        if (s?.ok) {
+          moves.push(s.move.id);
+          return;
+        }
+        if (s && s.reason !== "busy") {
+          next(s.reason === "owner-changed" ? "TICKET_CHANGED" : "NOT_RESELLABLE");
+          continue;
+        }
+      }
+      if (isLate()) return drop(u);
+      await Promise.race([new Promise((r) => setTimeout(r, deps.askAgainMs ?? ASK_AGAIN_MS)), late]);
+    }
+  }
+
+  return {
+    async take(orderRef) {
+      if (cancelled()) {
+        giveUp();
+        return "cancelled";
+      }
+      if (!recorded(orderRef)) {
+        console.error(`[resale] ${o.sessionId}: the order could not be recorded - no resold ticket for it`);
+        giveUp();
+        return "done";
+      }
+      // With a ticket still to mint, the account goes with that one, as in any other order.
+      if (o.buyerAccount && units.length === o.quantity) accountAt = units[0]!.position;
+      const until = deps.now() + (deps.patienceMs ?? PATIENCE_MS);
+      const isLate = () => deps.now() >= until || !deps.takingSales();
+      let watch: ReturnType<typeof setInterval> | undefined;
+      const late = new Promise<Late>((r) => (watch = setInterval(() => isLate() && r(LATE), Math.min(100, deps.askAgainMs ?? 100))));
+      await Promise.all(
+        [...units].map((u) =>
+          bring(u, late, isLate).catch((err) => {
+            console.error(`[resale] ${o.sessionId}: a resold ticket could not be brought:`, err);
+            for (const x of units) if (x.position === u.position) drop(x);
+          }),
+        ),
+      );
+      clearInterval(watch);
+      tidy();
+      for (const id of moves) deps.runMove(id);
+      return cancelled() ? "cancelled" : "done";
+    },
+    giveUp,
+    kept() {
+      try {
+        return deps.resalesOfBuyer(o.sessionId).filter((r) => r.state !== "dropped").map((r) => positions.get(r.id)!).sort((a, b) => a - b);
+      } catch (err) {
+        console.error(`[resale] ${o.sessionId}: rows unreadable, going by what this order did:`, err);
+        return units.filter((u) => !given.has(u.row.id)).map((u) => u.position).sort((a, b) => a - b);
+      }
+    },
+    carriesAccount: () => units.some((u) => u.position === accountAt && !given.has(u.row.id)),
+  };
+}

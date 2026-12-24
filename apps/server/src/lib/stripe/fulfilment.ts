@@ -35,7 +35,8 @@ import {
   type SitePalette,
 } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
-import { orderCounts } from "./order-counts.js";
+import { orderCounts, unfilledShare } from "./order-counts.js";
+import type { OrderResales, PaidOrder } from "../resale/match.js";
 import { holdingPublicValues } from "@woco/shared/holding/derive";
 import {
   recoverTicketHoldingSigner,
@@ -287,6 +288,12 @@ export interface FulfilmentDeps {
   }): void;
 
   /** Art. 7(1) consent capture — must not throw; fenced anyway. */
+  /**
+   * Tickets put up for resale that this order takes, or null for none. Called before the
+   * first await, so they are on record before Stripe has its answer.
+   */
+  claimResales?(order: PaidOrder): OrderResales | null;
+
   captureCheckoutConsent(input: CaptureConsentInput): void;
 
   /**
@@ -358,7 +365,9 @@ export type EmailOutcome =
    *  account at mint; there is no email to deliver. */
   | "no-address"
   /** Zero tickets issued — nothing to deliver. */
-  | "nothing-issued";
+  | "nothing-issued"
+  /** Every ticket was a resold one: each is emailed when it has moved (lib/ticket-move). */
+  | "moved-only";
 
 export type RefundOutcome =
   /** Every paid ticket was issued. */
@@ -381,6 +390,8 @@ export interface FulfilmentOutcome {
   quantity: number;
   /** Tickets actually minted and handed to the email step. */
   issued: number;
+  /** Tickets taken from resale listings, which end on their own records. Absent = none. */
+  resold?: number;
   /** Why fulfilment stopped short of `quantity`, when it did. */
   stoppedReason: string | null;
   refund: RefundOutcome;
@@ -555,6 +566,48 @@ export async function fulfilPaidSession(
     } else if (!deps.isOrderStored(prefetchedOrderRef)) {
       console.warn(`[fulfilment] ${session.id}: no held or stored order for ${prefetchedOrderRef.slice(0, 10)}… — sealing the minimal order`);
       prefetchedOrderRef = undefined;
+    }
+  }
+
+  // Stripe gives us the buyer's name from `customer_details` (filled by the
+  // user at checkout when card billing is collected). Baked into the ticket-card
+  // PNG and shown on the page, and sealed for the door below.
+  const buyerName = session.customer_details?.name?.trim() || undefined;
+
+  // ── 0b. Tickets people put up for resale, before any await ──
+  // Only a session checkout stamped for it, and only on the registration it was sold on:
+  // everything that would stop the sale without a read is asked first.
+  let resales: OrderResales | null = null;
+  const resalePi = paymentIntentId(session);
+  if (
+    session.metadata?.resale === "1" && deps.claimResales && !seatingPin && claimerEmail &&
+    resalePi && metaConnectedAccountId && session.amount_total && session.currency
+  ) {
+    try {
+      const target = deps.saleContractFor(eventId, seriesId);
+      const recorded = deps.lookupOnChainEventId(eventId, seriesId);
+      if (
+        target.ok && recorded &&
+        (!metaOnChainEventId || metaOnChainEventId.toLowerCase() === recorded.toLowerCase()) &&
+        (!metaOnChainContract || metaOnChainContract.toLowerCase() === contractKey(target.contract))
+      ) {
+        resales = deps.claimResales({
+          sessionId: session.id,
+          paymentIntentId: resalePi,
+          account: metaConnectedAccountId,
+          eventId,
+          seriesId,
+          onChainEventId: recorded,
+          contract: target.contract,
+          quantity,
+          amountTotal: session.amount_total,
+          currency: session.currency,
+          to: { email: claimerEmail, ...(buyerName ? { buyerName } : {}) },
+          ...(accountClaim ? { buyerAccount: accountClaim.parentAddress } : {}),
+        });
+      }
+    } catch (err) {
+      console.error(`[fulfilment] ${session.id}: resale lookup threw - minting the whole order:`, err);
     }
   }
 
@@ -823,8 +876,6 @@ export async function fulfilPaidSession(
   let stoppedReason: string | null = bindingStopReason ?? seatedStop;
   /** Whether the signed-in buyer's first ticket landed in their account (#582). */
   let accountClaimBound = false;
-  /** Tickets of this order that come from somebody selling theirs: none yet (resaleAllowed). */
-  const resold = 0;
   /** The seat mint's outcome is unknown (it may yet land): its hold is kept off sale. */
   let mintUnresolved = false;
 
@@ -873,6 +924,24 @@ export async function fulfilPaidSession(
   // refunded by the cancellation's own job (same fee policy as every other sale
   // of the event); if it cannot be handed over, the auto-refund below runs.
   let refundByCancellation = false;
+  const stopForCancellation = (): void => {
+    stoppedReason = "Event cancelled — refunded with every other sale";
+    const piForCancel = paymentIntentId(session);
+    if (piForCancel && metaConnectedAccountId) {
+      try {
+        deps.enqueueCancellationRefund({
+          eventId,
+          sessionId: session.id,
+          paymentIntentId: piForCancel,
+          account: metaConnectedAccountId,
+        });
+        refundByCancellation = true;
+      } catch (err) {
+        console.error("[fulfilment] could not hand the sale to the cancellation — auto-refunding instead:", err);
+      }
+    }
+    console.warn(`[fulfilment] ${session.id}: event ${eventId.slice(0, 8)} is cancelled — not minting`);
+  };
   if (!stoppedReason) {
     let gate: "open" | "cancelled" | "unknown" = "open";
     try {
@@ -880,24 +949,7 @@ export async function fulfilPaidSession(
     } catch (err) {
       console.error("[fulfilment] cancellation check threw — continuing to mint:", err);
     }
-    if (gate === "cancelled") {
-      stoppedReason = "Event cancelled — refunded with every other sale";
-      const piForCancel = paymentIntentId(session);
-      if (piForCancel && metaConnectedAccountId) {
-        try {
-          deps.enqueueCancellationRefund({
-            eventId,
-            sessionId: session.id,
-            paymentIntentId: piForCancel,
-            account: metaConnectedAccountId,
-          });
-          refundByCancellation = true;
-        } catch (err) {
-          console.error("[fulfilment] could not hand the sale to the cancellation — auto-refunding instead:", err);
-        }
-      }
-      console.warn(`[fulfilment] ${session.id}: event ${eventId.slice(0, 8)} is cancelled — not minting`);
-    }
+    if (gate === "cancelled") stopForCancellation();
   }
 
   // ── 3c. No order key on record (issue 896) ──
@@ -926,14 +978,37 @@ export async function fulfilPaidSession(
     }
   }
 
+  // ── 3e. The resold tickets ──
+  // `resoldAt` is final: the order mints and refunds every other ticket, and none of these.
+  let resoldAt: number[] = [];
+  let earlyOrderRef: string | undefined;
+  if (resales) {
+    if (stoppedReason || !isV2 || !mintContract) {
+      resales.giveUp();
+    } else {
+      earlyOrderRef = await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths });
+      if (!earlyOrderRef) {
+        stoppedReason = "No orderRef available for on-chain claim";
+        resales.giveUp();
+      } else if ((await resales.take(earlyOrderRef)) === "cancelled") {
+        stopForCancellation();
+      }
+    }
+    resoldAt = resales.kept();
+    if (resoldAt.length > 0) console.log(`[fulfilment] ${session.id}: ${resoldAt.length} of ${quantity} from resale`);
+  }
+  const resold = resoldAt.length;
+
   // ── 4. Mint (the whole block is fenced: an unexpected throw becomes a
   //       stoppedReason, never an escape past the refund) ──
   if (stoppedReason) {
     // Sales re-check refused the mint — fall through to the refund + payout
     // void below with zero claims, exactly as a SalesClosed revert would have.
+  } else if (resold === quantity) {
+    // Every ticket is somebody's that was up for resale: nothing to mint.
   } else if (isV2 && mintContract) {
     try {
-      const orderRef = await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths });
+      const orderRef = earlyOrderRef ?? await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths });
       const minted = await mintV2({
         deps,
         sessionId: session.id,
@@ -943,7 +1018,8 @@ export async function fulfilPaidSession(
         v2OnChainEventId,
         mintContract,
         orderRef,
-        accountClaim,
+        // One ticket of an order is saved to the account, and a resold one has it already.
+        accountClaim: resales?.carriesAccount() ? undefined : accountClaim,
         claimedResults,
         ...(seated ? { seated } : {}),
         ...(holdingPlan ? { holding: holdingPlan } : {}),
@@ -995,7 +1071,7 @@ export async function fulfilPaidSession(
   // serves it from the hold meanwhile. A sale that issued NO ticket is being
   // refunded: its box is dropped, never stored - that buyer did not buy.
   if (heldOrderRef) {
-    if (claimedResults.length > 0) {
+    if (claimedResults.length + resold > 0) {
       try {
         await deps.storeHeldOrder(heldOrderRef);
       } catch (err) {
@@ -1060,8 +1136,10 @@ export async function fulfilPaidSession(
       // unit. Round so we never refund more than was paid. A "cover the fees"
       // booking fee is one order-level line, so each unfilled ticket refunds
       // an even share of it - approximate by design.
-      const refundAmount =
-        amountTotal > 0 && quantity > 0
+      // With resold tickets, by position: their shares are refunded on their own records.
+      const refundAmount = resold > 0
+        ? unfilledShare(amountTotal, quantity, resoldAt, claimedResults.length)
+        : amountTotal > 0 && quantity > 0
           ? Math.min(amountTotal, Math.round((amountTotal / quantity) * unfilled))
           : 0;
       const refundMetadata: Record<string, string> = {
@@ -1075,6 +1153,7 @@ export async function fulfilPaidSession(
         quantityPaid: String(quantity),
         quantityClaimed: String(claimedResults.length),
         quantityUnfilled: String(unfilled),
+        ...(resold > 0 ? { quantityResold: String(resold) } : {}),
       };
       const refundParams: Stripe.RefundCreateParams = {
         payment_intent: piId,
@@ -1093,7 +1172,8 @@ export async function fulfilPaidSession(
       };
       // Only set `amount` for partial refunds: an order that got nothing omits it,
       // so Stripe refunds the full intent.
-      if (!empty && refundAmount > 0) {
+      // Never for an order with a resold ticket: that one's share is not ours to send back.
+      if (resold > 0 || (!empty && refundAmount > 0)) {
         refundParams.amount = refundAmount;
       }
       // Recorded as an ATTEMPT, before Stripe is called: if the call throws, the
@@ -1171,7 +1251,7 @@ export async function fulfilPaidSession(
 
   // No organiser (the feed was unreadable) still goes to capture, which counts a
   // yes it cannot record rather than let it vanish.
-  if (marketing && claimedResults.length > 0 && emailHash) {
+  if (marketing && claimedResults.length + resold > 0 && emailHash) {
     try {
       deps.captureCheckoutConsent({
         emailHash,
@@ -1187,11 +1267,6 @@ export async function fulfilPaidSession(
       console.error("[fulfilment] consent capture threw (continuing to email):", err);
     }
   }
-
-  // Stripe gives us the buyer's name from `customer_details` (filled by the
-  // user at checkout when card billing is collected). Baked into the ticket-card
-  // PNG and shown on the page, and sealed for the door below.
-  const buyerName = session.customer_details?.name?.trim() || undefined;
 
   // ── 7d. Keep the receipts (accessories: fenced, never a refund, never a missed email) ──
   // Before the email, so a guest's link can name the box. Only a guest's link goes in
@@ -1252,7 +1327,7 @@ export async function fulfilPaidSession(
   // ── 8. Deliver ──
   let email: EmailOutcome;
   if (claimedResults.length === 0) {
-    email = "nothing-issued";
+    email = resold > 0 ? "moved-only" : "nothing-issued";
   } else if (!claimerEmail) {
     email = "no-address";
   } else {
@@ -1378,6 +1453,7 @@ export async function fulfilPaidSession(
     kind: "processed",
     quantity,
     issued: claimedResults.length,
+    ...(resold > 0 ? { resold } : {}),
     stoppedReason,
     refund,
     email,

@@ -21,7 +21,8 @@ export const RUNNING_ALARM_MS = 20 * 60_000;
 
 /** Whether this outcome leaves the buyer with tickets, a refund, or a row that already alarms for one. */
 export function isAnEnd(o: FulfilmentOutcome, refundRecorded: boolean): boolean {
-  if (o.issued >= o.quantity) return true;
+  // A resold ticket has its own record, and its own alarm.
+  if (o.issued + (o.resold ?? 0) >= o.quantity) return true;
   switch (o.refund.kind) {
     case "created":
     case "queued-cancellation":
