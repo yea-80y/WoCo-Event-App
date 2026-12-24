@@ -66,7 +66,7 @@ test("the webhook leaves a paid session for Stripe to redeliver", async () => {
   const hook = await app.request("/api/stripe/webhook", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id: "evt_1", type: "checkout.session.completed", created: 1_800_000_000, account: "acct_1", data: { object: session } }),
+    body: JSON.stringify({ id: "evt_1", type: "checkout.session.completed", created: 1_800_000_000, account: "acct_1", data: Object.fromEntries([["object", session]]) }),
   });
   assert.equal(hook.status, 503);
   assert.equal(await hook.text(), "Session record unavailable");

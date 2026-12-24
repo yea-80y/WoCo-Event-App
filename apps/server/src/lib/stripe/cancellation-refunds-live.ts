@@ -9,7 +9,7 @@ import { readLatestCharge } from "./checkout-provenance-live.js";
 import { noteFeeReturned } from "./first-sales.js";
 import { liveSaleRefundReads } from "./sale-refunds-live.js";
 import { reconcileChargeEvent } from "./sale-refunds.js";
-import { getSale, listSalesForEvent, releasedCount } from "./ticket-sales.js";
+import { getSale, listSalesForEvent, liveSlots, releasedCount } from "./ticket-sales.js";
 import { resaleRefunds, type StripeRefundView } from "../resale/refund-mark.js";
 import { listEntriesForEvent } from "./payout-ledger.js";
 import type { CancellationRefundDeps } from "./cancellation-refunds.js";
@@ -39,7 +39,7 @@ export const liveCancellationRefundDeps: CancellationRefundDeps = {
 
   soldOn(sessionId) {
     const sale = getSale(sessionId);
-    return sale ? { quantity: sale.quantity, released: releasedCount(sale) } : undefined;
+    return sale ? { quantity: sale.quantity, released: releasedCount(sale), live: liveSlots(sale).length } : undefined;
   },
 
   async latestCharge(paymentIntentId, account) {

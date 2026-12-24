@@ -12,7 +12,12 @@
  * their own refund would hide it from the part-refund alarm, or block a buyer's cancellation
  * refund. The tag covers the resale, the payment and the amount, and one resale counts once
  * per payment, so a mark copied to another refund says nothing. A mark that does not verify
- * is an ordinary refund. Rotating `PAYMENT_QUOTE_SECRET` turns every mark into one.
+ * is read as an ordinary refund.
+ *
+ * That is NOT harmless for a real one: taken off by the organiser, or signed under a
+ * `PAYMENT_QUOTE_SECRET` since rotated, a seller's refund counts against the tickets they still
+ * hold - voiding one, or underpaying them at a cancellation. So whatever creates these refunds
+ * must also keep their ids, and readers must take either as proof.
  *
  * Never put `sessionId` in this metadata: the unfilled-ticket retry (pending-refunds.ts)
  * takes a refund carrying it for its own.
