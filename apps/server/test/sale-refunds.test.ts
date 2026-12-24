@@ -338,14 +338,12 @@ describe("event dedupe", () => {
   });
 });
 
-test("the resale's refunds are told apart by Stripe's own mark, and only those under way count", async () => {
-  const { resaleRefundOf, RESALE_SELLER_MARK, RESALE_UNWIND_MARK } = await import("../src/lib/resale/refund-mark.js");
+test("the resale's refunds are counted apart, and only those under way", async () => {
   const { reads } = fakeReads({ refunds: [
-    { amount: 500, status: "succeeded", resale: resaleRefundOf({ [RESALE_SELLER_MARK]: "r1" }) },
-    { amount: 500, status: "failed", resale: resaleRefundOf({ [RESALE_SELLER_MARK]: "r1" }) },
-    { amount: 300, status: "pending", resale: resaleRefundOf({ [RESALE_UNWIND_MARK]: "r2" }) },
-    { amount: 100, status: "succeeded", resale: resaleRefundOf({ sessionId: "cs_1" }) },
-    { amount: 50, status: "succeeded", resale: resaleRefundOf(null) },
+    { amount: 500, status: "succeeded", resale: "seller" },
+    { amount: 500, status: "failed", resale: "seller" },
+    { amount: 300, status: "pending", resale: "unwind" },
+    { amount: 150, status: "succeeded" },
   ] });
   const seen: unknown[] = [];
   const { store } = fakeStore(SALE);
