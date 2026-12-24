@@ -95,7 +95,11 @@ test("a mint is read once: found, impossible, or not known yet", async () => {
   // Logs in the other order: slot i must be owner i's.
   assert.deepEqual(await readSentMint(q, io({ getLogs: async () => [log(8, B), log(7, A)] }), never), { kind: "minted", slots: [7, 8] });
   assert.deepEqual(await readSentMint(q, io({ getReceipt: async () => ({ status: 0, logs: [] }) }), never), { kind: "not-minted" });
-  assert.deepEqual(await readSentMint(q, io(), fate("gone")), { kind: "not-minted" });
+  const gone = await readSentMint(q, io(), fate("gone"));
+  assert.ok(gone.kind === "not-minted" && /explorer/.test(gone.why ?? ""), "the nonce alone says so: the operator is told to check");
+  // The nonce came from a node ahead of the one with the logs, which has caught up by the second look.
+  let looks = 0;
+  assert.deepEqual(await readSentMint(q, io({ getLogs: async () => (looks++ ? [log(7, A), log(8, B)] : []) }), fate("gone")), { kind: "minted", slots: [7, 8] });
   assert.equal((await readSentMint(q, io(), fate("open"))).kind, "unknown");
   assert.equal((await readSentMint(q, io(), fate("landed"))).kind, "unknown", "landed and unread is never 'not minted'");
   assert.equal((await readSentMint(q, io({ getLogs: async () => [log(7, A)] }), fate("open"))).kind, "unknown", "one ticket of two is not an answer");
@@ -147,6 +151,7 @@ test("no new code while money may have gone back, or when it is not known that a
   const cases: Array<[string, Partial<Deps>, ((s: ReturnType<typeof stub>) => void)?]> = [
     ["STILL_RUNNING", { beingFulfilled: () => true }],
     ["REFUND_BEGUN", {}, (s) => sales.recordAutoRefund(s.sessionId, 4200)],
+    ["ALREADY_SENT", {}, (s) => void sales.recordTicketsEmailed(s.sessionId)],
     ["REFUNDED", { refundedNow: async () => 1 }],
     ["STRIPE_UNREAD", { refundedNow: async () => { throw new Error("down"); } }],
     ["MINT_UNKNOWN", { readMint: async () => ({ kind: "unknown", why: "open" }) }],
@@ -166,6 +171,44 @@ test("no new code while money may have gone back, or when it is not known that a
     const r = await redeliver(s.sessionId, "op", deps);
     assert.equal(!r.ok && r.code, code);
     assert.deepEqual([log.replaced.length, log.finished], [0, 0], code);
+  }
+});
+
+test("two presses give one set of codes, and a later one finds nothing to do", async () => {
+  const s = stub();
+  sales.recordMintSent(s.sessionId, sent());
+  let go!: () => void;
+  const { deps, log } = rig({ refundedNow: () => new Promise((r) => (go = () => r(0))) });
+  const first = redeliver(s.sessionId, "op", deps);
+  const second = await redeliver(s.sessionId, "op", deps);
+  assert.equal(!second.ok && second.code, "IN_PROGRESS");
+  go();
+  assert.equal((await first).ok, true);
+  const third = await redeliver(s.sessionId, "op", deps);
+  assert.equal(!third.ok && third.code, "NOT_UNFINISHED");
+  assert.equal(log.replaced.length, 1);
+});
+
+test("stopped after any step and started again: it alarms, and the operator is told the right thing", async () => {
+  const mint = (s: { sessionId: string }) => void sales.recordMintSent(s.sessionId, sent());
+  const slots = (s: { sessionId: string }) => void sales.recordSaleSlots(s.sessionId, EV, `42161:${LEDGER}`, [41, 42], undefined, undefined, [A, B]);
+  const steps: Array<[string, Array<(s: { sessionId: string }) => void>, string, string]> = [
+    ["paid", [], "none-sent", "NOTHING_MINTED"],
+    ["mint sent", [mint], "minted", "ok"],
+    ["slots recorded", [mint, slots], "recorded", "ok"],
+    ["emailed", [mint, slots, (s) => void sales.recordTicketsEmailed(s.sessionId)], "recorded", "ALREADY_SENT"],
+    ["refund begun", [(s) => sales.recordAutoRefund(s.sessionId, 4200)], "none-sent", "REFUND_BEGUN"],
+  ];
+  for (const [step, done, verdict, answer] of steps) {
+    const { sessionId } = stub();
+    for (const f of done) f({ sessionId });
+    sales.__resetForTests(); // the restart: only the disk is left
+    const s = sales.getSale(sessionId)!;
+    const { deps } = rig();
+    assert.equal(unfinishedSalesHealth([s], flight.isBeingFulfilled).ok, false, step);
+    assert.equal((await mintVerdict(s, deps.readMint)).kind, verdict, step);
+    const r = await redeliver(sessionId, "op", deps);
+    assert.equal(r.ok ? "ok" : r.code, answer, step);
   }
 });
 

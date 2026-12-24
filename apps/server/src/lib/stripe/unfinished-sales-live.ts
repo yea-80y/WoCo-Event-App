@@ -50,9 +50,10 @@ export async function listUnfinishedSales() {
         recordedAt: s.recordedAt,
         beingFulfilled: isBeingFulfilled(s.sessionId),
         refundBegun: s.autoRefunded ?? 0,
+        emailed: s.emailed === true,
         mint: v.kind,
         ...("slots" in v ? { slots: v.slots } : {}),
-        ...(v.kind === "unknown" ? { why: v.why } : {}),
+        ...("why" in v && v.why ? { why: v.why } : {}),
         ...(s.mintSent ? { mintTx: s.mintSent.hash } : {}),
       };
     }),

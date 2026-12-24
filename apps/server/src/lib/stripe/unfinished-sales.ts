@@ -55,12 +55,15 @@ export type MintVerdict =
   /** Minted on chain, but the process stopped before the sale recorded it. */
   | { kind: "minted"; slots: number[]; sent: MintSent }
   /** The transaction reverted, or its nonce went to another: it can never mint. */
-  | { kind: "not-minted" }
-  /** No transaction is on record. It is written down before it is sent, unless that write itself failed. */
+  | { kind: "not-minted"; why?: string }
+  /**
+   * No transaction is on record. It is written down before it is sent, unless that write failed
+   * (the log then says "is not on record") or the contract is older than the ledger.
+   */
   | { kind: "none-sent" }
   | { kind: "unknown"; why: string };
 
-export type ReadMint = (sent: MintSent) => Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted" } | { kind: "unknown"; why: string }>;
+export type ReadMint = (sent: MintSent) => Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }>;
 
 export async function mintVerdict(sale: TicketSale, readMint: ReadMint): Promise<MintVerdict> {
   if (sale.slots.length > 0) return { kind: "recorded", slots: liveSlots(sale) };
@@ -87,11 +90,26 @@ export type Redelivery = { ok: true; data: Omit<ReplaceResult, "sentTo"> & { fin
 
 const no = (status: Refusal["status"], code: string, error: string): Refusal => ({ ok: false, status, code, error });
 
+/** Sales being redelivered now: a second press would kill the codes the first one is sending. */
+const redelivering = new Set<string>();
+
 /** New codes for every ticket of an unfinished sale, to the address the buyer paid with. The first codes died unsent. */
 export async function redeliver(sessionId: string, by: string, deps: RedeliverDeps): Promise<Redelivery> {
+  if (redelivering.has(sessionId)) return no(409, "IN_PROGRESS", "New codes for this sale are being made now");
+  redelivering.add(sessionId);
+  try {
+    return await redeliverOnce(sessionId, by, deps);
+  } finally {
+    redelivering.delete(sessionId);
+  }
+}
+
+async function redeliverOnce(sessionId: string, by: string, deps: RedeliverDeps): Promise<Redelivery> {
   const sale = deps.getSale(sessionId);
   if (!sale || !isUnfinished(sale)) return no(404, "NOT_UNFINISHED", "No unfinished sale for that session");
   if (deps.beingFulfilled(sessionId)) return no(409, "STILL_RUNNING", "This sale is still being fulfilled");
+  // Stopped between the email and the end: new codes would kill the ones the buyer holds.
+  if (sale.emailed) return no(409, "ALREADY_SENT", "These tickets were emailed to the buyer: check the rest of the order, then resolve it");
   // Fulfilment had decided to refund: whether that landed is for Stripe to say, not for a second ticket.
   if (sale.autoRefunded) return no(409, "REFUND_BEGUN", "A refund was begun for this sale: check it in Stripe");
   let refunded: number;
@@ -104,7 +122,8 @@ export async function redeliver(sessionId: string, by: string, deps: RedeliverDe
 
   const v = await mintVerdict(sale, deps.readMint);
   if (v.kind === "unknown") return no(503, "MINT_UNKNOWN", `Whether this sale minted is not known yet: ${v.why}`);
-  if (v.kind === "not-minted" || v.kind === "none-sent") return no(409, "NOTHING_MINTED", "No ticket was made for this sale: refund it in Stripe");
+  if (v.kind === "not-minted") return no(409, "NOTHING_MINTED", `No ticket was made for this sale: refund it in Stripe${v.why ? ` (${v.why})` : ""}`);
+  if (v.kind === "none-sent") return no(409, "NOTHING_MINTED", 'No mint is on record for this sale: check the log for "is not on record", then refund it in Stripe');
   if (v.kind === "minted" && !deps.recordSlots(sale, v.slots, v.sent)) return no(503, "NOT_RECORDED", "The minted tickets could not be recorded");
 
   const to = await deps.buyerEmail(sale).catch(() => null);
