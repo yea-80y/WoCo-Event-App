@@ -436,7 +436,8 @@ test("a ticket is given up or moved, never both", () => {
   assert.equal(store.mayMove(r.id), true);
   assert.equal(store.dropResale(r.id, "CHECKED_IN"), true);
   assert.deepEqual([got(r.id).state, got(r.id).closeAs, store.mayMove(r.id)], ["dropped", "CHECKED_IN", false]);
-  assert.equal(store.dropResale(r.id), true, "again is the same answer");
+  assert.equal(store.dropResale(r.id, "SOLD"), true, "again is the same answer");
+  assert.equal(got(r.id).closeAs, "CHECKED_IN", "and the reason stays the one it was given up for");
   // The move was written, and the row did not hear of it yet.
   const m = claim();
   const move = moveFor(m);
