@@ -155,7 +155,7 @@ Base/Optimism/Mainnet/Sepolia:
   alarms (`/api/health` `unfinishedSales`) and holds that sale's payout.
   `GET /api/ops/unfinished-sales` says what the chain has for each: tickets exist ->
   `.../:sessionId/redeliver` sends the buyer new codes (ledger2 only); none exist -> refund it in
-  Stripe, which closes it; `.../resolve` closes one dealt with another way. On SIGTERM the server takes
+  Stripe with our fee returned, which closes it; `.../resolve` closes one dealt with another way. On SIGTERM the server takes
   no new sale (503, so Stripe retries) and waits up to 45 s for those in hand; the container's
   `stop_grace_period` must be longer, or the wait is cut short.
 - Refunds made OUTSIDE fulfilment void the tickets (#645 part C). `.data/ticket-sales.json`

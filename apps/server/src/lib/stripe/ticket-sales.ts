@@ -95,6 +95,8 @@ export interface TicketSale {
   tampered?: true;
   /** Paid, and fulfilment has not reached an end (unfinished-sales.ts). */
   fulfilling?: true;
+  /** The ticket email was accepted: the buyer holds working codes, whatever came after. */
+  emailed?: true;
   /** An operator closed it by hand. */
   fulfilmentResolved?: { by: string; at: string; reason: string };
   /** The mint transaction, written before it is sent and dropped once its slots are recorded. */
@@ -399,6 +401,15 @@ export function recordMintSent(sessionId: string, sent: MintSent): boolean {
   const sale = store[sessionId];
   if (!sale) return false;
   sale.mintSent = sent;
+  return persist();
+}
+
+/** The mailer took this sale's ticket email. */
+export function recordTicketsEmailed(sessionId: string): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale) return false;
+  sale.emailed = true;
   return persist();
 }
 

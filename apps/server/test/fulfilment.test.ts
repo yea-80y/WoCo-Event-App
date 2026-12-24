@@ -499,6 +499,9 @@ function fakeDeps(o: FakeOpts = {}) {
       saleSlots.push({ sessionId, onChainEventId, contract, slots, orderRef, ...(seats ? { seats } : {}), issuedTo });
       boom("recordSaleSlots");
     },
+    recordTicketsEmailed: () => {
+      calls.push("recordTicketsEmailed");
+    },
     recordAutoRefund: (sessionId, amount) => {
       // Attempt recorded before the throw, like flagPayoutRecheck.
       autoRefunds.push({ sessionId, amount });
@@ -1425,6 +1428,7 @@ describe("every collaborator throws", () => {
     const outcome = await fulfilPaidSession(session(), PAID_AT, f.deps);
     assert.equal(outcome.email, "failed");
     assert.equal(outcome.issued, 2);
+    assert.ok(!f.calls.includes("recordTicketsEmailed"), "an email that failed is never on record as sent");
   });
 
   test("storeOrderBlob throws on the fallback seal: stops before the mint, refunds", async () => {
@@ -1452,6 +1456,8 @@ test("door entries: one per issued ticket, after the email, with the email and t
   assert.deepEqual(f.doorEntries[0]!.tickets, [{ seriesId: SERIES_ID, edition: 1 }, { seriesId: SERIES_ID, edition: 2 }]);
   assert.deepEqual(f.doorEntries[0]!.who, { email: "buyer@example.com", buyerName: "Ada Lovelace" });
   inOrder(f.calls, "sendTicketEmail", "sealDoorEntries", "never before the email");
+  inOrder(f.calls, "sendTicketEmail", "recordTicketsEmailed", "only once it was accepted");
+  inOrder(f.calls, "recordTicketsEmailed", "sealDoorEntries", "before anything slow that could be cut short");
 });
 
 test("door entries: nothing when no ticket was issued", async () => {
