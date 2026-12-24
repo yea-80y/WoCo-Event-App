@@ -559,8 +559,7 @@ test("the holder of a ticket somebody else paid for is not told about that card"
   w.account = ALICE;
   for (let i = 0; i < 10; i++) upBy(w.card, i);
   const r = await L.listFromAccount(deps, ALICE, { eventId: "e1", seriesId: "s1", edition: SLOT + 1 });
-  assert.equal(code(r), "CARD_LIMIT");
-  assert.doesNotMatch((r as { error: string }).error, /card|10|30/);
+  assert.deepEqual([code(r), (r as { error: string }).error], ["NOT_RESELLABLE", "This ticket can't be resold."], "as for anything else that is the payer's business");
 });
 
 test("Stripe down, or the ticket changed while it was asked: nothing goes up", async () => {

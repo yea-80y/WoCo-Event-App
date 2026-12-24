@@ -23,7 +23,7 @@ import { movesOfSale, ticketMoving } from "../ticket-move/store.js";
 import { closeStaleListings, type ListDeps } from "./list.js";
 import { cardTag } from "./card-limit.js";
 import { dropCardTags, fateOfListing, soldForCard } from "./resales.js";
-import { trimAfterTakeDown } from "./trim.js";
+import { trimToStock } from "./trim.js";
 import { closeListing, getListing, listingFor, listingsReadable, liveListings, newestListing, openListing, openListings, pruneListings } from "./store.js";
 
 export const liveListDeps: ListDeps = {
@@ -63,7 +63,7 @@ export const liveListDeps: ListDeps = {
   openListing,
   closeListing: (id, closedFor, now) => {
     const l = getListing(id), done = closeListing(id, closedFor, now);
-    if (done && l) void trimAfterTakeDown(l.eventId, l.seriesId);
+    if (done && l) void trimToStock(l.eventId, l.seriesId);
     return done;
   },
   fateOfListing,
@@ -72,6 +72,8 @@ export const liveListDeps: ListDeps = {
     const charge = typeof pi.latest_charge === "object" ? pi.latest_charge : null;
     if (!charge) throw new Error("no charge on the payment");
     const fingerprint = charge.payment_method_details?.card?.fingerprint;
+    // Without one the limit does nothing for this payment: worth knowing if it happens a lot.
+    if (!fingerprint) console.warn(`[resale] ${sale.sessionId}: Stripe gave no card fingerprint, counted by payment`);
     return cardTag(sale.connectedAccountId, fingerprint ? { fingerprint } : { paymentIntentId: sale.paymentIntentId });
   },
   liveListings,

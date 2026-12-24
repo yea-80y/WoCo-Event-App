@@ -1718,14 +1718,14 @@ stripe.post("/webhook", async (c) => {
     }
 
     case "checkout.session.expired": {
-      // A seated hold waits on its session: once Stripe says the session can never be
+      // A seated hold, or one that needs a ticket put up for resale, waits on its session: once Stripe says the session can never be
       // paid, its seats go back on sale at once rather than at the hold's own time. The
       // authority is the session id the hold recorded when it was bound, never this
-      // event's metadata, so no provenance read is needed; any other session (general
-      // admission, a shop order, an organiser's own) changes nothing.
+      // event's metadata, so no provenance read is needed; any other session (an
+      // ordinary order, a shop order, an organiser's own) changes nothing.
       const session = event.data.object as import("stripe").Stripe.Checkout.Session;
       if (releaseForExpiredSession(session.id)) {
-        console.log(`[stripe-webhook] ${session.id} expired - its seat hold is released`);
+        console.log(`[stripe-webhook] ${session.id} expired - its hold is released`);
       }
       // A signed-in buyer's receipt request for it: never payable now (spec-receipt-note 5.3).
       if (FEATURES.holdingReceiptsAllowed && dropExpiredHoldingRequest(session.id)) {

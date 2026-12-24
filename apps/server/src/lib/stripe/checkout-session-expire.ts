@@ -1,5 +1,5 @@
 /**
- * Close a seated hold's Checkout Session at Stripe before its seats go back on sale
+ * Close a hold's Checkout Session at Stripe before its seats go back on sale
  * (docs/SEATING.md "Selling a seat"). Stripe's expire call works only on an `open`
  * session, after which it cannot be completed; on any failure the session is read
  * back, because "already expired" is a success here and "complete" is a sale.
@@ -14,9 +14,12 @@ export interface SessionApi {
   status(sessionId: string, account: string): Promise<string | null | undefined>;
 }
 
+/** Buyers may be waiting behind this, and the library's own limit is 80 s. */
+const QUICK = { timeout: 5_000, maxNetworkRetries: 0 };
+
 const liveApi: SessionApi = {
-  expire: (id, account) => getStripe().checkout.sessions.expire(id, {}, { stripeAccount: account }),
-  status: async (id, account) => (await getStripe().checkout.sessions.retrieve(id, {}, { stripeAccount: account })).status,
+  expire: (id, account) => getStripe().checkout.sessions.expire(id, {}, { stripeAccount: account, ...QUICK }),
+  status: async (id, account) => (await getStripe().checkout.sessions.retrieve(id, {}, { stripeAccount: account, ...QUICK })).status,
 };
 
 export async function expireCheckoutSession(c: HoldCheckout, api: SessionApi = liveApi): Promise<SessionExpiry> {

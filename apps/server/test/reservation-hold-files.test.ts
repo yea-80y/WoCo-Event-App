@@ -193,3 +193,63 @@ test("a directory that cannot be listed: nothing written or removed, seated sale
   }
   assert.deepEqual(readdirSync(generalDir), ["kept.json"]);
 });
+
+test("a hold on its payment page comes back after a restart, still bound to it", async () => {
+  const r = await reserve();
+  assert.ok(r.ok);
+  const ends = Date.now() + 30 * min;
+  assert.equal(store.bindCheckout(r.reservation.id, null, { sessionId: "cs_1", account: "acct_1", expiresAtMs: ends }), true);
+  store.__resetReservationsForTests();
+  assert.equal(store.isHeld(r.reservation.id), true);
+  assert.equal(store.getReservation(r.reservation.id)!.checkout?.sessionId, "cs_1");
+  const shut: string[] = [];
+  assert.equal(await store.trimHolds(EV, SE, () => 0, async (c) => { shut.push(c.sessionId); return "expired"; }), 1);
+  store.__resetReservationsForTests();
+  assert.deepEqual([shut, store.isHeld(r.reservation.id)], [["cs_1"], false], "and one that ended stays ended");
+});
+
+test("who came first is the same after a restart", () => {
+  mkdirSync(generalDir, { recursive: true });
+  // Named so that the directory lists them the wrong way round.
+  const ids = ["z-first", "m-second", "a-third"];
+  ids.forEach((id, i) => writeFileSync(fileOf(id), JSON.stringify({ ...general(id), createdAt: at(i - 5) })));
+  store.__resetReservationsForTests();
+  assert.deepEqual(ids.map((id) => store.heldBefore(EV, SE, id)), [0, 1, 2]);
+});
+
+const paying = async (n: number) => {
+  const ids: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const r = await reserve();
+    assert.ok(r.ok);
+    store.bindCheckout(r.reservation.id, null, { sessionId: `cs_${i}`, account: "acct_1", expiresAtMs: Date.now() + 30 * min });
+    ids.push(r.reservation.id);
+  }
+  return ids;
+};
+
+test("the newest turns out paid: it keeps its ticket and the next newest goes", async () => {
+  const ids = await paying(3);
+  await store.trimHolds(EV, SE, () => 2, async (c) => (c.sessionId === "cs_2" ? "complete" : "expired"));
+  assert.deepEqual(ids.map((id) => store.isHeld(id)), [true, false, true]);
+});
+
+test("Stripe slow or down: nobody else's hold waits for it, and nothing is let go", async () => {
+  const ids = await paying(2);
+  let answer!: (v: "error") => void;
+  const trimming = store.trimHolds(EV, SE, () => 1, () => new Promise((r) => (answer = r)));
+  const other = await Promise.race([reserve(), new Promise((r) => setTimeout(() => r("waited"), 300))]);
+  assert.notEqual(other, "waited");
+  answer("error");
+  assert.equal(await trimming, 0);
+  assert.deepEqual(ids.map((id) => store.isHeld(id)), [true, true]);
+});
+
+test("a paid hold does not count the tickets a seller gave it", async () => {
+  const r = await reserve({ qty: 3 }), next = await reserve();
+  assert.ok(r.ok && next.ok);
+  store.holdFilled(r.reservation.id, 2);
+  assert.deepEqual([store.heldFor(EV, SE), store.heldBefore(EV, SE, next.reservation.id)], [2, 1]);
+  store.holdFilled(r.reservation.id, 0);
+  assert.equal(store.heldFor(EV, SE), 4, "given up again");
+});

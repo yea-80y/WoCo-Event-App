@@ -89,7 +89,9 @@ const supply = await import("../src/lib/chain/sale-supply.js");
 const accounts = await import("../src/lib/stripe/accounts.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
 const listings = await import("../src/lib/resale/store.js");
-const { getReservation, isHeld, release, releaseForExpiredSession } = await import("../src/lib/event/reservation-store.js");
+const { getReservation, holdFilled, isHeld, release, releaseForExpiredSession } = await import("../src/lib/event/reservation-store.js");
+const resales = await import("../src/lib/resale/resales.js");
+const { trimToStock } = await import("../src/lib/resale/trim.js");
 const { liveListDeps } = await import("../src/lib/resale/live.js");
 const { noRings } = await import("./helpers/key-ring.js");
 const { confirmedNotices } = await import("./helpers/notice.js");
@@ -454,4 +456,36 @@ test("a hold from before the sales closed, and the ticket put up goes while the 
   chain.onEvent = () => void listings.closeListing(l.id, "WITHDRAWN");
   const r = await checkout(id, held);
   assert.deepEqual([r.status, sent.length], [409, 0]);
+});
+
+/** A paid order has this ticket. */
+function takenBy(eventId: string, l: ReturnType<typeof up>, held: string, holdSays = true) {
+  const row = resales.claimResale({
+    listingId: l.id, eventId, seriesId: SERIES, slot: l.slot, currency: "gbp", refundMinor: 1000, unwindMinor: 1000,
+    seller: { sessionId: l.sessionId, paymentIntentId: `pi_${l.slot}`, account: "acct_1" }, buyer: { sessionId: `cs_b${l.slot}`, paymentIntentId: `pi_b${l.slot}`, account: "acct_1" },
+  });
+  assert.ok(row);
+  listings.matchListing(l.id, `cs_b${l.slot}`);
+  if (holdSays) holdFilled(held, 1);
+}
+
+test("two tickets, two buyers, the first one's order being filled: the second still gets theirs", async () => {
+  const id = liveEvent();
+  const l = up(id);
+  up(id);
+  const first = await hold(id), second = await hold(id);
+  await checkout(id, first);
+  takenBy(id, l, first);
+  assert.equal((await checkout(id, second)).status, 200);
+  await trimToStock(id, SERIES);
+  assert.deepEqual([shut, isHeld(second)], [[], true]);
+});
+
+test("a ticket taken by an order whose hold ran out long ago: the page it no longer stretches to is closed", async () => {
+  const id = liveEvent();
+  const l = up(id), held = await hold(id);
+  await checkout(id, held);
+  takenBy(id, l, held, false);
+  await trimToStock(id, SERIES);
+  assert.deepEqual([shut, isHeld(held)], [[last()], false]);
 });

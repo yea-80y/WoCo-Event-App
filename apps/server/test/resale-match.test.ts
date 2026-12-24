@@ -83,7 +83,7 @@ function world(o: Opts = {}) {
   const running = new Set<string>(), death = new Promise<"died">((r) => (died = () => r("died")));
   const w = {
     eventId, EV, to: new Map<number, string>(), orders: [] as Array<{ session: string; quantity: number; total: number; emailed: number[]; handedOver: boolean }>, cancelled: false, stopping: false, owner: new Map<number, string>(), charges: new Map<string, { amount: number; refunds: ChargeRefund[] }>(),
-    moved: [] as number[], accounts: [] as Array<[number, string]>, minted: [] as number[][], queued: 0, stored: [] as string[], released: 0, attendees: 0, consents: 0, flagged: 0, orderEmails: 0,
+    moved: [] as number[], accounts: [] as Array<[number, string]>, minted: [] as number[][], queued: 0, hold: [] as Array<string | number>, stored: [] as string[], released: 0, attendees: 0, consents: 0, flagged: 0, orderEmails: 0,
     orderRefunds: [] as Array<number | "full">, pass: async () => {}, tick: (ms: number) => { clock += ms; },
   };
   const left = (pi: string) => { const c = w.charges.get(pi)!; return c.amount - c.refunds.reduce((a, r) => a + r.amount, 0); };
@@ -168,7 +168,7 @@ function world(o: Opts = {}) {
     getEvent: async () => { await step(); return { title: "T", startDate: "2099-06-01T20:00:00Z", endDate: "2099-06-02T02:00:00Z", creatorAddress: ORG, series: [{ seriesId: "s", name: "G", totalSupply: 50, onChainEventId: EV }] }; },
     chainEventEndMs: async () => { await step(); return null; }, saleContractFor: () => ({ ok: true, contract }), lookupOnChainEventId: () => EV, registrationSeatingFor: () => null,
     recordHeldPayout: () => {}, flagPayoutRecheck: () => { w.flagged++; }, getOrganiserByStripeAccount: () => ORG,
-    orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
+    orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.hold.push("box"); w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
     generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), onChainBatchMax: 100,
     batchClaimForOnChain: async (_e: string, owners: string[], _r: string, _c: unknown, onSigned?: (tx: { hash: string; nonce: number; from: string }) => void) => {
       await step();
@@ -183,7 +183,7 @@ function world(o: Opts = {}) {
     },
     recordMintSent: sales.recordMintSent, recordSaleSlots: sales.recordSaleSlots, recordTicketsEmailed: sales.recordTicketsEmailed, recordAutoRefund: sales.recordAutoRefund,
     holdingReceiptsOn: () => false, noteHoldingMissed: () => {}, bindTicket: (b: { edition: number; parentAddress: string }) => { w.accounts.push([b.edition - 1, b.parentAddress]); return true; },
-    consumeReservation: () => ({ quantity }), cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
+    consumeReservation: () => { w.hold.push("over"); return { quantity }; }, holdFilled: (_id: string, k: number) => void w.hold.push(k), trimToStock: () => void w.hold.push("trim"), cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
     enqueueCancellationRefund: () => { w.orders[0]!.handedOver = true; w.orderRefunds.push("full"); refund(`pi_${buyer}`, left(`pi_${buyer}`)); },
     createRefund: async (p: { payment_intent: string; amount?: number }) => { await step(); w.orderRefunds.push(p.amount ?? "full"); return refund(p.payment_intent, p.amount ?? left(p.payment_intent)); },
     recordPendingRefund: (p: { error: string }) => { throw new Error(`Stripe refused a refund: ${p.error}`); },
@@ -193,7 +193,7 @@ function world(o: Opts = {}) {
   } as unknown as FulfilmentDeps;
   const session: FulfilmentSession = {
     id: buyer, amount_total: total, currency: "gbp", payment_intent: `pi_${buyer}`, customer_details: { name: "Bo" },
-    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.returnsOnly ? { returnsOnly: "1" } : {}), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
+    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, reservationId: "r1", orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.returnsOnly ? { returnsOnly: "1" } : {}), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
   };
   const run = async () => {
     const out = await fulfilPaidSession(session, 1_800_000_000, deps);
@@ -654,4 +654,13 @@ test("control: the same orders without that stamp are minted what nobody sold th
   const w = world({ up: 1 });
   await w.run();
   assert.deepEqual(w.minted.map((m) => m.length), [1]);
+});
+
+test("the buyer's hold stops counting a ticket the moment a seller's takes its place, and ends before the order box is stored", async () => {
+  const w = world({ quantity: 2, up: 1 });
+  await w.run();
+  assert.deepEqual(w.hold, [1, "trim", 1, "trim", "over", "trim", "box"]);
+  const lost = world({ quantity: 1, up: 1, check: async () => "CHECKED_IN" });
+  await lost.run();
+  assert.deepEqual(lost.hold.slice(0, 5), [1, "trim", 0, "trim", "over"], "given up: it counts again");
 });

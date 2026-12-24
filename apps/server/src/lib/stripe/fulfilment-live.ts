@@ -24,7 +24,7 @@ import { fetchOrderKey } from "@woco/shared";
 import { BEE_URL } from "../../config/swarm.js";
 import { batchClaimForOnChain, batchClaimSeatsOnChain, generateBurner, ON_CHAIN_BATCH_MAX } from "../chain/sponsor-wallet.js";
 import { bindTicket } from "../gate/store.js";
-import { claimSeatedHold, consume as consumeReservation, settleSeatedHold } from "../event/reservation-store.js";
+import { claimSeatedHold, consume as consumeReservation, holdFilled, settleSeatedHold } from "../event/reservation-store.js";
 import { captureCheckoutConsent } from "../marketing/consent-capture.js";
 import { recordAttendeeEmail } from "../event/attendee-index.js";
 import { resolveSiteEventSigner } from "../site/service.js";
@@ -46,6 +46,7 @@ import { signTicketHolding } from "@woco/shared/holding/receipt";
 import { getHolding, noteHoldingMissed } from "../holding/store.js";
 import { keepHoldingReceipts } from "../holding/keep.js";
 import { recordSaleReceipts } from "./ticket-sales.js";
+import { trimToStock } from "../resale/trim.js";
 import { claimForOrder } from "../resale/match.js";
 import { liveMatchDeps } from "../resale/match-live.js";
 import type { Burner, FulfilmentDeps } from "./fulfilment.js";
@@ -156,6 +157,8 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   recordPendingRefund: (input) => {
     recordPendingRefund(input);
   },
+  holdFilled,
+  trimToStock: (eventId, seriesId) => void trimToStock(eventId, seriesId),
   claimResales: (order) => claimForOrder(order, liveMatchDeps),
   captureCheckoutConsent,
   recordAttendeeEmail,

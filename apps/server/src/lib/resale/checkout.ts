@@ -15,6 +15,8 @@ import type { ResaleListing } from "./store.js";
 
 /** Bad listings looked past before giving up on finding more. */
 const SPARE = 3;
+/** A listing this old names an owner every node has seen. */
+const SETTLED_MS = 10 * 60_000;
 /** A buyer is waiting. What is not known by then was not found. */
 export const CHECK_MS = 2_000;
 
@@ -60,7 +62,9 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   const listed = a.wanted ? deps.returnsFor(a.wanted) : [];
   if (listed.length === 0 && !a.holdCountedReturns) return { kind: "ordinary" };
 
-  const looked = listed.slice(0, a.quantity + SPARE);
+  // Those who came first may need listed tickets too: enough for them and for this order.
+  const need = Math.max(a.quantity, a.quantity + a.heldBefore - (a.unsold ?? a.heldBefore));
+  const looked = listed.slice(0, need + SPARE);
   const found: Found[] = looked.map(() => "unread");
   let over = false;
   const look = async (l: ResaleListing, i: number): Promise<void> => {
@@ -73,7 +77,10 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
       found[i] = "no";
       deps.takeDown(l, t.code);
     } else if (t?.ok && t.endKnown && owner !== null) {
-      found[i] = owner.toLowerCase() === l.owner.toLowerCase() ? "good" : "no";
+      const same = owner.toLowerCase() === l.owner.toLowerCase();
+      found[i] = same ? "good" : "no";
+      // Left up it would be shown as stock for good. A new one may only be ahead of the node we asked.
+      if (!same && Date.now() - Date.parse(l.createdAt) > SETTLED_MS) deps.takeDown(l, "TICKET_CHANGED");
     }
   };
   let timer: NodeJS.Timeout | undefined;

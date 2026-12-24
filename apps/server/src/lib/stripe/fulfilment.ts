@@ -292,6 +292,10 @@ export interface FulfilmentDeps {
    * first await, so they are on record before Stripe has its answer.
    */
   claimResales?(order: PaidOrder): OrderResales | null;
+  /** This many of the hold's tickets are a seller's: they are out of the stock already, so the hold must not count them too. */
+  holdFilled?(reservationId: string, tickets: number): void;
+  /** This order took tickets: close the payment page of anyone they no longer stretch to. Not waited for; never throws. */
+  trimToStock?(eventId: string, seriesId: string): void;
 
   /** Art. 7(1) consent capture — must not throw; fenced anyway. */
   captureCheckoutConsent(input: CaptureConsentInput): void;
@@ -610,6 +614,16 @@ export async function fulfilPaidSession(
       console.error(`[fulfilment] ${session.id}: resale lookup threw - minting the whole order:`, err);
     }
   }
+  const noteFilled = (): void => {
+    if (!resales) return;
+    try {
+      if (metaReservationId) deps.holdFilled?.(metaReservationId, resales.kept().length);
+      deps.trimToStock?.(eventId, seriesId);
+    } catch (err) {
+      console.error(`[fulfilment] ${session.id}: the hold's count was not updated (continuing):`, err);
+    }
+  };
+  noteFilled();
 
   // ── 1. Event feed (fenced: a feed hiccup degrades the TICKET EMAIL, not the sale) ──
   //
@@ -995,6 +1009,7 @@ export async function fulfilPaidSession(
       }
     }
     resoldAt = resales.kept();
+    noteFilled();
     if (resoldAt.length > 0) console.log(`[fulfilment] ${session.id}: ${resoldAt.length} of ${quantity} from resale`);
   }
   const resold = resoldAt.length;
@@ -1069,6 +1084,24 @@ export async function fulfilPaidSession(
     stoppedReason = "Series is not registered on chain — no mint path";
   }
 
+  // ── 4a. Let go of a general hold (fenced: a store hiccup must not block the refund) ──
+  // At once: what was minted left the stock as it was minted (`noteMintedSlots`), so from here the hold
+  // would count it twice. Until here concurrent /reserve calls saw it held through the slow mint.
+  if (metaReservationId && !seatingPin) {
+    try {
+      const consumed = deps.consumeReservation(metaReservationId);
+      if (consumed) {
+        console.log(
+          `[fulfilment] Consumed reservation ${metaReservationId} (qty=${consumed.quantity}, claimed=${claimedResults.length})`,
+        );
+      }
+    } catch (err) {
+      console.error("[fulfilment] consumeReservation threw (continuing):", err);
+    }
+  }
+  // The hold may have run out long before this was paid, and its tickets been promised since.
+  if (!seatingPin) deps.trimToStock?.(eventId, seriesId);
+
   // ── 4b. The held order box (#546): stored only once tickets exist ──
   // Its ref is the root of the held bytes, known already, so the mint above
   // never waited on this, and a failed store never refunds a paid sale: the
@@ -1088,9 +1121,6 @@ export async function fulfilPaidSession(
   }
 
   // ── 5. Release the seat hold (fenced: a store hiccup must not block the refund) ──
-  // Now release the seat hold — all claims that were going to land have
-  // landed. Doing this here (vs. at webhook entry) means concurrent /reserve
-  // calls saw the correct held count throughout the slow mint phase.
   // A seated hold this sale claimed: minted or unknown keeps its seats taken; nothing
   // minted puts them back on sale at once. One this sale could NOT claim is another
   // session's (or gone): left alone.
@@ -1103,17 +1133,6 @@ export async function fulfilPaidSession(
       deps.settleSeatedHold(metaReservationId, session.id, outcome);
     } catch (err) {
       console.error("[fulfilment] settleSeatedHold threw (continuing):", err);
-    }
-  } else if (metaReservationId && !seatingPin) {
-    try {
-      const consumed = deps.consumeReservation(metaReservationId);
-      if (consumed) {
-        console.log(
-          `[fulfilment] Consumed reservation ${metaReservationId} (qty=${consumed.quantity}, claimed=${claimedResults.length})`,
-        );
-      }
-    } catch (err) {
-      console.error("[fulfilment] consumeReservation threw (continuing):", err);
     }
   }
 

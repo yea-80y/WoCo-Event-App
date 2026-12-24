@@ -13,8 +13,9 @@
  *   .data/reservations/seated/{id}.json   money-path state: fsynced; a file that
  *     will not load is never touched and pauses seated sales (we cannot tell
  *     which seats it names).
- *   .data/reservations/general/{id}.json  not fsynced (a power cut may leave one
- *     empty or old; losing a 10-minute hold costs at worst one refund). A file
+ *   .data/reservations/general/{id}.json  fsynced only once it has a payment page
+ *     (a ticket put up for resale is behind it); otherwise a power cut may leave one
+ *     empty or old, and losing a 10-minute hold costs at worst one refund. A file
  *     that will not load is skipped, counted, and removed once older than any hold.
  * A hold's directory is fixed when it is made, never read from its fields.
  * `.data/reservations.json` (the old single file) is no longer read.
@@ -216,11 +217,11 @@ function validCheckout(v: unknown): v is HoldCheckout {
 }
 
 /**
- * Each seated field loads only if well formed, and a bad one is dropped alone: the hold
+ * Each optional field loads only if well formed, and a bad one is dropped alone: the hold
  * keeps counting (and its seats stay held), but checkout and fulfilment, which need the
  * pin, the prices and the session, refuse it - a refund, never a guess.
  */
-function sanitiseSeated(r: Reservation): void {
+function sanitise(r: Reservation): void {
   if ("seats" in r && !validSeats(r.seats, r.quantity)) delete r.seats;
   if ("planDigest" in r && !(typeof r.planDigest === "string" && DIGEST_RE.test(r.planDigest))) delete r.planDigest;
   if ("seatInfo" in r && !validSeatInfo(r.seatInfo, r.seats?.length ?? -1)) delete r.seatInfo;
@@ -274,7 +275,8 @@ const unreadableSeated = new Set<string>();
 const unreadableGeneral = new Map<string, number>();
 
 const isId = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
-const SEATED_FIELDS = ["seats", "planDigest", "seatInfo", "feeKey", "checkout", "fulfilling", "releasedBy", "ttlLapsed"] as const;
+/** Never on a general hold. A payment page and how the hold ended can be on either (`bindCheckout`, `closeThenEnd`). */
+const SEATED_FIELDS = ["seats", "planDigest", "seatInfo", "feeKey", "fulfilling", "ttlLapsed"] as const;
 
 /** The fields every hold needs, typed as the store uses them. A record without them is unreadable. */
 function wellFormed(v: unknown, id: string, kind: HoldKind): v is Reservation {
@@ -302,6 +304,7 @@ function loadKind(kind: HoldKind): void {
     console.error(`[reservations] ${dir} cannot be listed — nothing will be written or removed; seated sales are paused:`, err);
     return;
   }
+  const found: Reservation[] = [];
   for (const name of names) {
     if (!HOLD_FILE_RE.test(name)) continue;
     const id = name.slice(0, -".json".length);
@@ -310,8 +313,8 @@ function loadKind(kind: HoldKind): void {
       const r = JSON.parse(readFileSync(path, "utf-8")) as unknown;
       if (!wellFormed(r, id, kind)) throw new Error("not a hold record");
       // A malformed seat list loses the list, never the hold (it still counts by quantity).
-      if (kind === "seated") sanitiseSeated(r);
-      insert(r, kind);
+      sanitise(r);
+      found.push(r);
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
       if (kind === "seated") {
@@ -325,6 +328,9 @@ function loadKind(kind: HoldKind): void {
       }
     }
   }
+  // The map's order is who came first (`heldBefore`, `trimHolds`); a directory's is not.
+  found.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
+  for (const r of found) insert(r, kind);
 }
 
 function ensureLoaded(): void {
@@ -366,15 +372,15 @@ function unindex(r: Reservation): void {
 
 /**
  * Write these holds' files, in order (callers put holds they ended before a new one:
- * a crash in between then over-holds, never loses a hold). A general hold is written
- * without fsync. Never writes a hold the store no longer has.
+ * a crash in between then over-holds, never loses a hold). A general hold with no
+ * payment page is written without fsync. Never writes a hold the store no longer has.
  */
 function persist(...rs: Reservation[]): void {
   if (dirUnreadable) return;
   for (const r of rs) {
     const kind = kinds.get(r.id);
     if (!kind || reservations.get(r.id) !== r) continue;
-    writeJsonAtomic(join(kindDir(kind), `${r.id}.json`), r, "reservations", { durable: kind === "seated" });
+    writeJsonAtomic(join(kindDir(kind), `${r.id}.json`), r, "reservations", { durable: kind === "seated" || !!r.checkout });
   }
 }
 
@@ -411,6 +417,7 @@ function drop(id: string): void {
   if (r) unindex(r);
   reservations.delete(id);
   kinds.delete(id);
+  filled.delete(id);
   if (kind) queueUnlink(join(kindDir(kind), `${id}.json`));
 }
 
@@ -472,6 +479,24 @@ function expiryMs(r: Reservation): number {
   return ms;
 }
 
+/**
+ * Tickets of a paid hold that already have a seller's ticket put to them. That listing left the
+ * stock when the order took it, so counting its seat here as well would tell the next buyer
+ * "sold out" for as long as the order takes. Memory only: lost, the hold counts whole again.
+ */
+const filled = new Map<string, number>();
+
+/** Fulfilment's, as it takes and gives up listed tickets. */
+export function holdFilled(id: string, tickets: number): void {
+  ensureLoaded();
+  if (!reservations.has(id)) return;
+  if (tickets > 0) filled.set(id, tickets);
+  else filled.delete(id);
+}
+
+/** Seats this hold still needs from the stock. */
+const seatsOf = (r: Reservation): number => Math.max(0, r.quantity - (filled.get(r.id) ?? 0));
+
 /** Per-series mutex: serialises reserve/consume/release for a single series. */
 const seriesLocks = new Map<string, Promise<void>>();
 /**
@@ -528,7 +553,7 @@ export function heldFor(eventId: string, seriesId: string): number {
   let total = 0;
   for (const r of reservations.values()) {
     if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) {
-      total += r.quantity;
+      total += seatsOf(r);
     }
   }
   return total;
@@ -549,7 +574,7 @@ export function heldBefore(eventId: string, seriesId: string, holdId?: string): 
   // In the map in the order they were given: two in one millisecond still have an order.
   for (const r of reservations.values()) {
     if (mine && r.id === mine.id) break;
-    if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) total += r.quantity;
+    if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) total += seatsOf(r);
   }
   return total;
 }
@@ -1079,26 +1104,47 @@ export async function reserveSeats(a: {
   });
 }
 
+/** Whether any hold here has a payment page open: only those can be trimmed. */
+export function anyPaying(eventId: string, seriesId: string): boolean {
+  ensureLoaded();
+  const now = Date.now();
+  for (const r of reservations.values()) if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now) && sessionOpen(r, now)) return true;
+  return false;
+}
+
 /**
  * Fewer tickets than holds: the newest holds that no longer fit end, their payment page closed at
  * Stripe first. One without a page open is left: checkout looks at the stock again (lib/resale/checkout.ts).
- * `stock` is asked under the series lock. Returns how many were ended.
+ * One that turns out paid keeps its ticket, so the next newest goes instead. Returns how many were ended.
+ *
+ * NOT under the series lock: every other buyer would wait for Stripe. Who goes is worked out in one
+ * synchronous step, and `closeThenEnd` looks at the hold again after Stripe answers.
  */
-export function trimHolds(eventId: string, seriesId: string, stock: () => number, expireSession: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<number> {
+export async function trimHolds(eventId: string, seriesId: string, stock: () => number, expireSession: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<number> {
   ensureLoaded();
-  return withSeriesLock(eventId, seriesId, async () => {
+  const asked = new Set<string>(), paid = new Set<string>();
+  let ended = 0;
+  for (;;) {
+    const now = Date.now();
     let over = heldFor(eventId, seriesId) - stock();
-    let ended = 0;
-    const newestFirst = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && isActive(r, Date.now())).reverse();
+    const go: Reservation[] = [];
+    const newestFirst = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && isActive(r, now) && seatsOf(r) > 0).reverse();
     for (const r of newestFirst) {
       if (over <= 0) break;
-      over -= r.quantity;
-      if (!sessionOpen(r, Date.now()) || (await closeThenEnd(r, "no-ticket", expireSession)) !== "ended") continue;
+      if (paid.has(r.id)) continue;
+      over -= seatsOf(r);
+      if (sessionOpen(r, now) && !asked.has(r.id)) go.push(r);
+    }
+    if (go.length === 0) return ended;
+    await Promise.all(go.map(async (r) => {
+      asked.add(r.id);
+      const out = await closeThenEnd(r, "no-ticket", expireSession);
+      if (out === "kept") paid.add(r.id);
+      if (out !== "ended") return;
       persist(r);
       ended++;
-    }
-    return ended;
-  });
+    }));
+  }
 }
 
 /**

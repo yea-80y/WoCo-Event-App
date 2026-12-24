@@ -562,7 +562,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   reservations/ (holds, ONE FILE PER HOLD since 2026-12-07; the old single `reservations.json` is no longer
     read and can be removed. `seated/`: money-path state - the mint takes its seats from it and nowhere else,
     so a lost one refunds a paid seat; fsynced; a file that will not load is never touched and pauses seated
-    sales (`/api/health` `reservations` alarms). `general/`: not fsynced; a file that will not load is skipped,
+    sales (`/api/health` `reservations` alarms). `general/`: fsynced only while a
+    payment page is bound to it (an order that needs a ticket put up for resale: it then lasts as long as the page); a file that will not load is skipped,
     counted, and removed once older than any hold; dropped at the first sweep after the hold ends. An
     unlistable directory: nothing written or removed, seated sales paused. ROLLBACK: an older build reads
     `reservations.json` instead - the holds open at that moment are lost (general: at worst a refund))

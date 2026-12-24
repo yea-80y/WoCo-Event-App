@@ -6,7 +6,7 @@ import type { Wanted } from "../src/lib/resale/fits.js";
 import type { ResaleListing } from "../src/lib/resale/store.js";
 
 const wanted = { eventId: "e", seriesId: "s", onChainEventId: "0x1", contract: { chainId: 1, address: "0x2", version: "ledger2" }, account: "acct_1", unitPriceMinor: 1000, currency: "gbp" } as Wanted;
-const listing = (slot: number) => ({ id: `l${slot}`, slot, owner: `0xA${slot}` }) as unknown as ResaleListing;
+const listing = (slot: number) => ({ id: `l${slot}`, slot, owner: `0xA${slot}`, createdAt: slot === 9 ? new Date().toISOString() : "2026-01-01T00:00:00Z" }) as unknown as ResaleListing;
 type Sort = "good" | "refused" | "busy" | "end-unknown" | "moved" | "owner-unread" | "throws" | "hangs";
 
 function world(sorts: Sort[]) {
@@ -73,7 +73,7 @@ test("a definite no comes off sale there and then; what was not read says nothin
     assert.deepEqual(v.down, [], s);
   }
   const m = world(["moved"]);
-  assert.deepEqual([await planCheckout(ask(), m.deps), m.down], [{ kind: "sold-out" }, []], "another holder on chain");
+  assert.deepEqual([await planCheckout(ask(), m.deps), m.down], [{ kind: "sold-out" }, ["l0:TICKET_CHANGED"]], "another holder on chain");
 });
 
 test("one that hangs costs the others nothing", async () => {
@@ -89,4 +89,20 @@ test("it looks at a few more than it needs, and never says sold out with some un
 test("unreadable stock stops no sale", async () => {
   assert.deepEqual(await plan({ unsold: null }, ["good"]), { kind: "checked", resale: true, short: true });
   assert.deepEqual(await plan({ unsold: null }, ["busy"]), { kind: "checked", resale: false, short: true });
+});
+
+test("those who came first need listed tickets too: enough are looked at for them and for this order", async () => {
+  const w = world(Array(6).fill("good"));
+  assert.deepEqual(await planCheckout(ask({ heldBefore: 4 }), w.deps), { kind: "checked", resale: true, short: true });
+  assert.deepEqual(await plan({ heldBefore: 6 }, Array(6).fill("good")), { kind: "sold-out" });
+  const many = world(Array(20).fill("good"));
+  await planCheckout(ask({ unsold: 10, heldBefore: 12, quantity: 2 }), many.deps);
+  assert.equal(many.looked(), 7, "own tickets go to them first");
+});
+
+test("a listing just made may be ahead of the node asked: not sold, and not taken down", async () => {
+  const w = world(Array(10).fill("moved"));
+  await planCheckout(ask({ quantity: 10 }), w.deps);
+  assert.equal(w.down.length, 9);
+  assert.equal(w.down.some((d) => d.startsWith("l9:")), false);
 });

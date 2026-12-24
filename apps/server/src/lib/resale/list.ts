@@ -101,7 +101,7 @@ const refusalView = (at: { eventId: string; seriesId: string; slot: number }, li
 });
 
 /** Whoever holds a ticket, by its code or in their account, need not be who paid: the payer's money and details are not theirs to read. */
-const PAYERS_BUSINESS = new Set(["DISPUTED", "PART_REFUNDED", "ORDER_ERASED"]);
+const PAYERS_BUSINESS = new Set(["DISPUTED", "PART_REFUNDED", "ORDER_ERASED", "CARD_LIMIT"]);
 const forHolder = (r: Refusal): Refusal => (PAYERS_BUSINESS.has(r.code) ? no(409, "NOT_RESELLABLE", "This ticket can't be resold.") : r);
 
 /** Where a presented ticket stands. */
@@ -199,10 +199,7 @@ function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard: string): R
   const sold = deps.soldForCard(sellerCard, deps.now());
   if (!deps.listingsReadable() || !sold) return unreadable();
   if (cardUse(sellerCard, deps.liveListings(), sold, already?.id) >= CARD_LIMIT) {
-    // An account that was given the ticket is not told what the payer's card has done.
-    return no(409, "CARD_LIMIT", by.kind === "payer"
-      ? `Up to ${CARD_LIMIT} tickets bought with one card can be resold in ${CARD_WINDOW_MS / DAY} days, counting the ones up for resale now. Take one down, or try again later.`
-      : "This ticket can't be put up for resale right now. Try again in a few days.");
+    return no(409, "CARD_LIMIT", `Up to ${CARD_LIMIT} tickets bought with one card can be resold in ${CARD_WINDOW_MS / DAY} days, counting the ones up for resale now. Take one down, or try again later.`);
   }
   if (!listings.allow(t.sale.sessionId, deps.now())) return no(429, "RATE_LIMITED", "This has been put up and taken down too many times today.");
   // Put up by somebody who no longer decides, or for the ticket as it was: it could never sell.
@@ -232,7 +229,7 @@ export async function listFromAccount(deps: ListDeps, account: string, at: { eve
   const r = await withCard(deps, at.eventId, at.seriesId, at.edition - 1);
   if (!r.ok) return forHolder(r);
   const t = r.t, l = put(deps, t, { kind: "account", account }, r.card);
-  return "ok" in l ? l : { ok: true, data: view(t, true) };
+  return "ok" in l ? forHolder(l) : { ok: true, data: view(t, true) };
 }
 
 /** The payer's answer from their inbox. */

@@ -1,6 +1,7 @@
 /** Production wiring for checkout.ts, apart from its rules so their tests import no env, disk or network. */
 
 import { getSlotDataAt } from "../chain/event-contract.js";
+import { errorClass } from "../http/error-class.js";
 import type { CheckoutDeps } from "./checkout.js";
 import { sellable } from "./eligible.js";
 import { liveListDeps } from "./live.js";
@@ -9,7 +10,15 @@ import { returnsFor } from "./stock.js";
 import { getListing } from "./store.js";
 
 export const liveCheckoutDeps: CheckoutDeps = {
-  returnsFor,
+  // A fault in the resale records costs the returns, never a sale of the organiser's own tickets.
+  returnsFor: (w) => {
+    try {
+      return returnsFor(w);
+    } catch (err) {
+      console.error(`[resale] returns of ${w.eventId}/${w.seriesId} not read:`, errorClass(err));
+      return [];
+    }
+  },
   sellable: (l) => sellable(liveListDeps, l),
   slotOwner: async (c, onChainEventId, slot) => (await getSlotDataAt(c, onChainEventId, slot)).owner,
   takeDown: (l, code) => {
