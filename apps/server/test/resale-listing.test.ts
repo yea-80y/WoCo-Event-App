@@ -285,6 +285,8 @@ test("a ticket for sale comes with its closing time, and whether the onchain end
   const l = open()!;
   const t = await E.sellable(deps, l);
   assert.deepEqual(t.ok && [new Date(t.closesAtMs).toISOString(), t.endKnown, t.owner], ["2027-01-20T19:00:00.000Z", true, KEY]);
+  const sooner = await E.sellable({ ...deps, eventEndMs: async () => Date.parse("2027-01-20T19:30:00Z") }, l);
+  assert.equal(sooner.ok && new Date(sooner.closesAtMs).toISOString(), "2027-01-20T18:30:00.000Z", "the fixed onchain end wins where it is sooner");
   const unread = await E.sellable({ ...deps, eventEndMs: async () => null }, l);
   assert.equal(unread.ok && unread.endKnown, false);
   w.account = BOB;
