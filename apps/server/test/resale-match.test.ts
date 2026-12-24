@@ -257,6 +257,21 @@ test("a move called off while the mint runs, then the mint fails: the parts add 
   }
 });
 
+test("the second ticket's share is its own, not a rounded half: sent back first, it leaves the order's refund whole", async () => {
+  let w!: World;
+  w = world({ total: 4101, up: 2, refuseMoves: 1, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok"), mint: async () => { await w.finish(); return "fails"; } });
+  await w.run();
+  assert.deepEqual([w.orderRefunds, w.refunded(w.buyer)], [[2051], 4101]);
+  w.check("second place");
+});
+
+test("the account goes with a resold ticket, and the one minted in another's place is not saved as well", async () => {
+  const w = world({ up: 2, wallet: true, check: async (i) => (i === 1 ? "CHECKED_IN" : "ok") });
+  assert.deepEqual([(await w.run()).issued, w.accounts], [1, []]);
+  await w.finish();
+  assert.deepEqual(w.accounts, [[0, BUYER]]);
+});
+
 test("a listing that may not sell is closed for the reason, and the next one is taken", async () => {
   const w = world({ quantity: 1, up: 3, check: async (i) => (i === 0 ? "CHECKED_IN" : i === 1 ? "RESALE_CLOSED" : "ok") });
   const out = await w.run();
