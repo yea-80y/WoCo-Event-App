@@ -7,6 +7,8 @@
  * paid and the ticket has moved. It names the ticket's address at the time, so one whose
  * code has since changed can never sell under an old listing.
  *
+ * Whether somebody is buying it is for resales.ts to say; `matched` only follows (settle-listings.ts).
+ *
  * MUST SURVIVE RESTARTS: losing one takes a ticket off sale without its seller knowing. A
  * file that will not parse is never overwritten; no ticket can be listed until it is
  * restored (it could be that ticket's), and `/api/health` `resaleListings` alarms.
@@ -128,12 +130,38 @@ export function openListing(input: NewListing, now = Date.now()): ResaleListing 
   return { ...l };
 }
 
-/** Take a listing down. False when that did not reach disk: it is then still open. */
+/** A paid order has it. False when that did not reach disk; settle-listings.ts tries again. */
+export function matchListing(id: string, sessionId: string, now = Date.now()): boolean {
+  ensureLoaded();
+  const l = rows.get(id);
+  if (!l || l.state === "closed") return false;
+  if (l.state === "matched" && l.matchedBy?.sessionId === sessionId) return true;
+  const at = new Date(now).toISOString();
+  const next: ResaleListing = { ...l, state: "matched", matchedBy: { sessionId, at }, updatedAt: at };
+  if (!save(next)) return false;
+  rows.set(id, next);
+  return true;
+}
+
+/** That order is done with it: back up, or closed for a reason. Only settle-listings.ts, which asks the rows first. */
+export function endMatch(id: string, closedFor: string | null, now = Date.now()): boolean {
+  ensureLoaded();
+  const l = rows.get(id);
+  if (l?.state !== "matched") return false;
+  const { matchedBy: _done, ...rest } = l;
+  const next: ResaleListing = { ...rest, state: closedFor ? "closed" : "open", ...(closedFor ? { closedFor } : {}), updatedAt: new Date(now).toISOString() };
+  if (!save(next)) return false;
+  rows.set(id, next);
+  return true;
+}
+
+/** Take a listing down. False when it is being bought, or that did not reach disk: it is then still up. */
 export function closeListing(id: string, closedFor: string, now = Date.now()): boolean {
   ensureLoaded();
   const l = rows.get(id);
   if (!l) return false;
   if (l.state === "closed") return true;
+  if (l.state === "matched") return false;
   const next: ResaleListing = { ...l, state: "closed", closedFor, updatedAt: new Date(now).toISOString() };
   if (!save(next)) return false;
   rows.set(id, next);
@@ -189,6 +217,12 @@ export function openListings(): ResaleListing[] {
     .filter((l) => l.state === "open")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     .map((l) => ({ ...l }));
+}
+
+/** Every listing that is up or being bought. */
+export function liveListings(): ResaleListing[] {
+  ensureLoaded();
+  return [...rows.values()].filter((l) => l.state !== "closed").map((l) => ({ ...l }));
 }
 
 export function resaleListingsHealth() {

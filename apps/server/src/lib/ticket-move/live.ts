@@ -18,10 +18,11 @@ import { hashEmail } from "../event/claim-service.js";
 import { chainEventEndMsAt } from "../event/end-date-guard.js";
 import { registrationContractFor } from "../event/onchain-registry.js";
 import { getEvent } from "../event/service.js";
-import { bindingsReadable, releaseMovedTicket } from "../gate/store.js";
+import { bindingOf, bindingsReadable, bindTicket, releaseMovedTicket } from "../gate/store.js";
 import { eventKeys } from "../keyring/event-keys.js";
 import { sellableKeys } from "../keyring/sale-keys.js";
 import { isGloballySuppressed, suppressionStoreHealth } from "../marketing/suppression-store.js";
+import { mayMove, moveMade } from "../resale/resales.js";
 import { currentTicketSeats } from "../seating/ticket-seats.js";
 import { alreadyLedgered } from "../stripe/fulfilment.js";
 import { holdKey } from "../stripe/fulfilment-live.js";
@@ -79,7 +80,7 @@ function recordUndelivered(m: TicketMove, to: string, title: string, error: stri
   });
 }
 
-const deliverDeps: DeliverDeps = {
+export const deliverDeps: DeliverDeps = {
   orderKeyRef: async (eventId) => {
     const k = sellableKeys(await eventKeys(eventId));
     return k.ok ? k.keys.orderKeyRef : null;
@@ -99,6 +100,16 @@ const deliverDeps: DeliverDeps = {
     }
   },
   replaceDoorEntries: (eventId, tickets, who) => replaceDoorEntries(eventId, tickets, who),
+  saveToAccount: (m) => {
+    const at = [m.eventId, m.seriesId, m.slot + 1] as const;
+    try {
+      bindTicket({ eventId: at[0], seriesId: at[1], edition: at[2], parentAddress: m.account!, paid: true, route: "claim", owner: m.toOwner });
+      return bindingOf(...at)?.parentAddress === m.account;
+    } catch (err) {
+      console.error(`[ticket-move] ${m.id}: not saved to the buyer's account, the email offers it:`, errorClass(err));
+      return false;
+    }
+  },
   recordAttendeeEmail: (eventId, email) => {
     recordAttendeeEmail(eventId, hashEmail(email), new Date().toISOString());
   },
@@ -124,6 +135,8 @@ export const liveMoveDeps: MoveDeps = {
   },
   settle: (m) => settleMove(m, settleDeps),
   deliver: (m) => deliverMove(m, deliverDeps),
+  mayMove,
+  moveMade,
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };

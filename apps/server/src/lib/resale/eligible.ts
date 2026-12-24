@@ -42,7 +42,8 @@ export interface EligibleDeps {
   /** Throws when it cannot be read. */
   checkedIn(eventId: string, seriesId: string): Set<number>;
   bindingOf(eventId: string, seriesId: string, edition: number): GateBinding | undefined;
-  hasOpenMove(sessionId: string): boolean;
+  /** This ticket is getting a new holder or code, or its order new codes. Another ticket of the order being sold is no matter. */
+  ticketMoving(sessionId: string, slot: number): boolean;
   /** Every move that brought a ticket to this sale. */
   movesOfSale(sessionId: string): TicketMove[];
   now(): number;
@@ -69,6 +70,8 @@ export interface Resellable {
   /** The account the ticket is saved to; absent = the payer decides. */
   account?: string;
   closesAtMs: number;
+  /** Whether the event's onchain end was read: without it a ticket may be put up, and not sold. */
+  endKnown: boolean;
 }
 
 /** When resale closes: the organiser's hours before the start, and never after the event's fixed onchain end. NaN = no usable start. */
@@ -125,7 +128,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
     return no(409, "PRICE_CHANGED", "This ticket's price has changed since it was bought.");
   }
   const now = deps.now();
-  if (deps.hasOpenMove(sale.sessionId) || now - Date.parse(sale.recordedAt) < SETTLE_MS) {
+  if (deps.ticketMoving(sale.sessionId, slot) || now - Date.parse(sale.recordedAt) < SETTLE_MS) {
     return no(503, "TOO_NEW", "This ticket is still being delivered. Try again in a few minutes.");
   }
   if (deps.movesOfSale(sale.sessionId).some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
@@ -140,7 +143,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   if (inside.has(slot + 1)) return no(409, "CHECKED_IN", "This ticket has already been used to get in.");
 
   const account = deps.bindingOf(eventId, seriesId, slot + 1)?.parentAddress.toLowerCase();
-  return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs };
+  return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs, endKnown: endMs !== null };
 }
 
 /** Whether `by` is the one who decides about this ticket. */
@@ -149,12 +152,18 @@ export function maySell(t: Resellable, by: ListedBy): Refusal | null {
   return t.account ? no(409, "SAVED_TO_ACCOUNT", "This ticket is saved to a WoCo account. Only that account can resell it.") : null;
 }
 
-/** Why an open listing may not sell now, or null. The seller must still be the one who decides, and the ticket the same one. */
-export async function listingRefusal(deps: EligibleDeps, l: ResaleListing): Promise<Refusal | null> {
+/** A listing's ticket as it may be sold now, or why not. The seller must still be the one who decides, and the ticket the same one. */
+export async function sellable(deps: EligibleDeps, l: ResaleListing): Promise<Resellable | Refusal> {
   const t = await resellable(deps, l.eventId, l.seriesId, l.slot);
   if (!t.ok) return t;
   if (t.owner !== l.owner || t.sale.sessionId !== l.sessionId || t.unitPriceMinor !== l.unitPriceMinor) {
     return no(409, "TICKET_CHANGED", "This ticket has changed since it was put up.");
   }
-  return maySell(t, l.by);
+  return maySell(t, l.by) ?? t;
+}
+
+/** Why an open listing may not sell now, or null. */
+export async function listingRefusal(deps: EligibleDeps, l: ResaleListing): Promise<Refusal | null> {
+  const t = await sellable(deps, l);
+  return t.ok ? null : t;
 }

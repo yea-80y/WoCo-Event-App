@@ -15,6 +15,9 @@ import type { TicketMove } from "../src/lib/ticket-move/store.js";
 
 process.chdir(mkdtempSync(join(tmpdir(), "woco-resales-")));
 const store = await import("../src/lib/resale/resales.js");
+const listings = await import("../src/lib/resale/store.js");
+const { settleListings } = await import("../src/lib/resale/settle-listings.js");
+const moves = await import("../src/lib/ticket-move/store.js");
 const { handOver, runResales, stepResale, MAX_ATTEMPTS, WATCH_MS } = await import("../src/lib/resale/worker.js");
 
 const DIR = join(process.cwd(), ".data", "resales");
@@ -410,17 +413,132 @@ test("one listing sells once, and a claim whose numbers make no sense is refused
   const same = input();
   assert.equal(store.claimResale({ ...same, buyer: same.seller }, T0), null);
   assert.equal(store.claimResale({ ...same, buyer: { ...same.buyer, account: "acct_2" } }, T0), null, "the seller's account never had this buyer's money");
-  // An operator paid the buyer back by hand: the seller's ticket may sell again. Paid the seller: it is sold.
+  // The seller still has the ticket: it may sell again while the first buyer waits for their money. The seller owed: it is sold.
   for (const [owes, again] of [["buyer", true], ["seller", false]] as const) {
     const b = input();
     const m = store.claimResale(b, T0)!;
     if (owes === "seller") store.updateResale(m.id, { state: "moving", moveId: "m" });
     store.updateResale(m.id, { state: owes === "buyer" ? "buyer-owed" : "owed" });
     store.updateResale(m.id, { state: "manual", owes });
-    assert.equal(store.claimResale({ ...b, buyer: party("b", 997) }, T0), null, "not while they are still owed");
     store.decideManual(m.id, { by: "op", reason: "by hand" });
     assert.equal(!!store.claimResale({ ...b, buyer: party("b", 997) }, T0), again, owes);
   }
+});
+
+const moveFor = (r: { id: string; slot: number }, over: Partial<import("../src/lib/ticket-move/store.js").NewMove> = {}) =>
+  moves.createMove({
+    eventId: "ev", seriesId: "s", onChainEventId: "0x" + "ab".repeat(32), contract: { chainId: 1, address: "0xc", version: "ledger2" }, slot: r.slot,
+    fromOwner: "0xa", toOwner: "0xb", fromSession: "cs_s", toSession: "cs_b", qr: "q", resaleId: r.id, ...over,
+  }, T0)!;
+
+test("a ticket is given up or moved, never both", () => {
+  const r = claim();
+  assert.equal(store.mayMove(r.id), true);
+  assert.equal(store.dropResale(r.id, "CHECKED_IN"), true);
+  assert.deepEqual([got(r.id).state, got(r.id).closeAs, store.mayMove(r.id)], ["dropped", "CHECKED_IN", false]);
+  assert.equal(store.dropResale(r.id), true, "again is the same answer");
+  // The move was written, and the row did not hear of it yet.
+  const m = claim();
+  const move = moveFor(m);
+  assert.deepEqual([store.mayMove(m.id), store.dropResale(m.id), got(m.id).state], [false, false, "claimed"]);
+  assert.throws(() => store.updateResale(m.id, { state: "dropped" }), /cannot be dropped/);
+  store.moveMade(m.id, move.id);
+  assert.deepEqual([got(m.id).state, got(m.id).moveId], ["moving", move.id]);
+  // The worker ended it first.
+  const w = claim();
+  store.updateResale(w.id, { state: "buyer-owed" });
+  assert.deepEqual([store.mayMove(w.id), store.dropResale(w.id)], [false, false]);
+  assert.deepEqual([store.mayMove("none"), store.dropResale("none")], [false, false]);
+});
+
+test("a drop that does not reach disk is no drop", () => {
+  const r = claim();
+  chmodSync(DIR, 0o500);
+  try {
+    assert.equal(store.dropResale(r.id), false);
+    assert.doesNotThrow(() => store.moveMade(r.id, "m"));
+  } finally {
+    chmodSync(DIR, 0o700);
+  }
+  assert.equal(got(r.id).state, "claimed");
+});
+
+test("the rows decide what becomes of a listing, whatever its own file says", () => {
+  const put = (slot: number) => listings.openListing({ eventId: "ev", seriesId: "s", slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
+  const cases: Array<[string, (r: ReturnType<typeof claim>) => void, string, string | undefined]> = [
+    ["bought now", () => {}, "matched", undefined],
+    ["on the move", (r) => { store.moveMade(r.id, moveFor(r).id); }, "matched", undefined],
+    ["given up", (r) => { store.dropResale(r.id); }, "open", undefined],
+    ["given up for good", (r) => { store.dropResale(r.id, "CHECKED_IN"); }, "closed", "CHECKED_IN"],
+    ["sold", (r) => { store.updateResale(r.id, { state: "moving", moveId: "m" }); store.updateResale(r.id, { state: "owed" }); }, "closed", "SOLD"],
+    ["sold, an operator pays", (r) => { store.updateResale(r.id, { state: "moving", moveId: "m" }); store.updateResale(r.id, { state: "owed" }); store.updateResale(r.id, { state: "manual", owes: "seller" }); }, "closed", "SOLD"],
+    ["never sent: the buyer is owed", (r) => { store.updateResale(r.id, { state: "buyer-owed" }); }, "open", undefined],
+    ["called off, buyer refunded", (r) => { const m = moveFor(r); store.moveMade(r.id, m.id); moves.updateMove(m.id, { state: "aborted" }); store.updateResale(r.id, { state: "buyer-owed" }); store.updateResale(r.id, { state: "unwound" }); }, "open", undefined],
+    ["moved, but the seller had used it", (r) => { const m = moveFor(r); store.moveMade(r.id, m.id); moves.updateMove(m.id, { state: "delivered" }); store.updateResale(r.id, { state: "buyer-owed" }); }, "closed", "CHECKED_IN"],
+    ["its move is lost", (r) => { store.updateResale(r.id, { state: "moving", moveId: "gone" }); store.updateResale(r.id, { state: "buyer-owed" }); }, "closed", "CHECKED_IN"],
+  ];
+  for (const written of [true, false]) {
+    for (const [what, step, state, why] of cases) {
+      const i = input();
+      const l = put(i.slot);
+      const r = store.claimResale({ ...i, listingId: l.id }, T0)!;
+      if (written) assert.equal(listings.matchListing(l.id, i.buyer.sessionId), true);
+      step(r);
+      listings.__restartForTests();
+      settleListings();
+      const now = listings.getListing(l.id)!;
+      // The order's own reason is on its match: without one the sweep finds the reason again.
+      const lost = !written && what === "given up for good";
+      assert.deepEqual([now.state, now.closedFor], lost ? ["open", undefined] : [state, why], `${what}, match ${written ? "written" : "lost"}`);
+      assert.equal(now.matchedBy?.sessionId, state === "matched" ? i.buyer.sessionId : undefined);
+      assert.equal(settleListings(), 0, "settled is settled");
+      const again = store.claimResale({ ...i, listingId: l.id, buyer: party("b", 900 + n) }, T0);
+      assert.equal(!!again, what.startsWith("given up") || what.startsWith("never") || what.startsWith("called"), `${what}: sells again?`);
+    }
+  }
+});
+
+test("a listing whose first buyer fell through follows the second", () => {
+  const i = input();
+  const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
+  store.dropResale(store.claimResale({ ...i, listingId: l.id }, T0)!.id, "CHECKED_IN");
+  listings.matchListing(l.id, i.buyer.sessionId);
+  const second = party("b", 990 + n);
+  store.claimResale({ ...i, listingId: l.id, buyer: second }, T0);
+  settleListings();
+  assert.deepEqual([listings.getListing(l.id)!.state, listings.getListing(l.id)!.matchedBy!.sessionId], ["matched", second.sessionId]);
+  assert.equal(listings.closeListing(l.id, "WITHDRAWN"), false, "being bought: only its order ends it");
+});
+
+test("being bought, and the resale's record is gone: the ticket stays off sale", () => {
+  const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: input().slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
+  listings.matchListing(l.id, "cs_lost");
+  assert.equal(settleListings(), 0);
+  assert.equal(listings.getListing(l.id)!.state, "matched");
+});
+
+test("nothing is settled on a record that cannot be read", () => {
+  const i = input();
+  const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
+  listings.matchListing(l.id, "cs_x");
+  const bad = join(DIR, "00000000-0000-4000-8000-000000000002.json");
+  writeFileSync(bad, "{");
+  store.__restartForTests();
+  assert.deepEqual([settleListings(), store.fateOfListing(l.id), listings.getListing(l.id)!.state], [0, null, "matched"]);
+  assert.throws(() => store.resalesOfBuyer("cs_x"));
+  rmSync(bad);
+  store.__restartForTests();
+  // The moves decide whether a refunded buyer's ticket is the seller's again.
+  const r = store.claimResale({ ...i, listingId: l.id, buyer: { ...i.buyer, sessionId: "cs_x" } }, T0)!;
+  store.updateResale(r.id, { state: "buyer-owed" });
+  const badMove = join(process.cwd(), ".data", "ticket-moves", "00000000-0000-4000-8000-000000000003.json");
+  writeFileSync(badMove, "{");
+  moves.__restartForTests();
+  assert.deepEqual([settleListings(), store.fateOfListing(l.id), listings.getListing(l.id)!.state, store.mayMove(r.id)], [0, null, "matched", false]);
+  rmSync(badMove);
+  moves.__restartForTests();
+  assert.equal(settleListings(), 1);
+  assert.deepEqual(store.resalesOfBuyer("cs_x").map((x) => x.id), [r.id]);
 });
 
 test("a claim that does not reach disk is no claim; a step that does not is not taken", () => {

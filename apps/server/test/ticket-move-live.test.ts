@@ -47,6 +47,18 @@ const row = (over = {}) => ({
   fromOwner: A, toOwner: B, fromSession: "cs_1", toSession: "cs_1", to: { email: "b@example.com" }, txs: [{ hash: "0x1", nonce: 7, from: A, at: "" }], ...over,
 }) as never;
 
+test("a ticket is saved to its buyer's account once, and never over somebody else's", async () => {
+  const gate = await import("../src/lib/gate/store.js");
+  const m = (over = {}) => row({ eventId: "ev-acct", account: A, ...over });
+  const { saveToAccount } = live.deliverDeps;
+  assert.equal(saveToAccount(m()), true);
+  const b = gate.bindingOf("ev-acct", "s", 4)!;
+  assert.deepEqual([b.parentAddress, b.owner, b.paid, b.route], [A, B, true, "claim"]);
+  assert.equal(saveToAccount(m()), true, "a retry finds it there");
+  assert.equal(saveToAccount(m({ account: B })), false, "somebody else has it");
+  assert.equal(gate.bindingOf("ev-acct", "s", 4)!.parentAddress, A);
+});
+
 test("a move that landed is never taken for one that did not: the OLD owner is the one compared", async () => {
   slotOwner = A;
   assert.equal(await live.liveMoveDeps.neverLanded(row()), true);

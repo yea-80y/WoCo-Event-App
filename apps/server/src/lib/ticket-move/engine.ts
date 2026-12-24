@@ -50,6 +50,10 @@ export interface MoveDeps {
   deliver(m: TicketMove): Promise<Delivery>;
   /** The move will never happen: the old ticket still works, and nobody new was told. */
   calledOff(m: TicketMove): void;
+  /** Whether a resale's ticket may move at this moment. Asked with no await before the row is written. */
+  mayMove(resaleId: string): boolean;
+  /** Its move is on disk. Never throws. */
+  moveMade(resaleId: string, moveId: string): void;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
@@ -65,11 +69,12 @@ export interface MoveRequest {
   fromSession: string;
   toSession: string;
   to?: TicketMove["to"];
+  account?: string;
   resaleId?: string;
   notAfter?: string;
 }
 
-export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" };
+export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" | "resale-over" };
 
 /** Sign the new ticket and record the move. Nothing is sent: `runMove` or the worker does that. */
 export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMove> {
@@ -79,6 +84,8 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
   const key = deps.generateKey();
   const edition = r.slot + 1;
   const sig = await key.signMessage(buildTicketCanonicalMessage({ onChainEventId: r.onChainEventId, seriesId: r.seriesId, edition }));
+  // The reads above can outlast the order's patience: given up meanwhile, it was minted or refunded instead.
+  if (r.resaleId && !deps.mayMove(r.resaleId)) return { ok: false, reason: "resale-over" };
   const move = createMove({
     eventId: r.eventId,
     seriesId: r.seriesId,
@@ -90,10 +97,12 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
     fromSession: r.fromSession,
     toSession: r.toSession,
     ...(r.to ? { to: r.to } : {}),
+    ...(r.account ? { account: r.account } : {}),
     ...(r.resaleId ? { resaleId: r.resaleId } : {}),
     ...(r.notAfter ? { notAfter: r.notAfter } : {}),
     qr: `woco://t/${r.eventId}/${r.seriesId}/${edition}/${sig}`,
   }, deps.now());
+  if (move && r.resaleId) deps.moveMade(r.resaleId, move.id);
   return move ? { ok: true, move } : { ok: false, reason: "busy" };
 }
 

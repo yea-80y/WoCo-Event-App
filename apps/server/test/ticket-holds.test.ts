@@ -71,24 +71,38 @@ test("each ticket is sealed to the organiser's key and opens only under its own 
   assert.ok(!readFileSync(holdFile(sid(1)), "utf-8").includes(SIG), "no QR in the clear on disk");
 });
 
-test("write-once: a sale keeps its first copy, with no second key read", async () => {
+test("a ticket keeps its first copy, with no second key read", async () => {
   const first = readFileSync(holdFile(sid(1)), "utf-8");
   store._dropTicketHoldCacheForTests();
   const reads = keyReads.length;
-  assert.equal(await store.holdTickets(input(sid(1), [7]), fetchKey), true);
+  assert.equal(await store.holdTickets({ ...input(sid(1), [2]), tickets: [{ edition: 2, qrContent: "another" }] }, fetchKey), true);
   assert.equal(readFileSync(holdFile(sid(1)), "utf-8"), first);
   assert.equal(keyReads.length, reads, "a retried webhook costs no bee read");
 });
 
-test("two holds of one sale at once: the first to finish wins, the other writes nothing", async () => {
+test("two holds of one sale at once: every ticket is kept, the first copy of each", async () => {
   const slowKey = async (ref: string) => {
     await new Promise((r) => setTimeout(r, 30));
     return fetchKey(ref);
   };
-  const [a, b] = await Promise.all([store.holdTickets(input(sid(2), [1]), fetchKey), store.holdTickets(input(sid(2), [9]), slowKey)]);
+  const [a, b] = await Promise.all([store.holdTickets(input(sid(2), [1, 3]), fetchKey), store.holdTickets({ ...input(sid(2)), tickets: [{ edition: 9, qrContent: qr(9) }, { edition: 1, qrContent: "late" }] }, slowKey)]);
   assert.equal(a && b, true);
   store._dropTicketHoldCacheForTests();
-  assert.deepEqual(store.getTicketHold(sid(2))!.tickets.map((t) => t.edition), [1]);
+  assert.deepEqual(store.getTicketHold(sid(2))!.tickets.map((t) => t.edition), [1, 3, 9]);
+  assert.equal(store.getTicketHold(sid(2))!.tickets[0]!.qrHash, store.ticketQrHash(qr(1)));
+});
+
+test("a resold ticket of the order held first does not cost the minted ones their copy", async () => {
+  const { tickets: _t, ...sale } = input(sid(6));
+  assert.equal(await store.holdMovedTicket({ ...sale, ticket: { edition: 40, qrContent: qr(40) } }, fetchKey), true);
+  assert.equal(await store.holdTickets(input(sid(6), [51, 52]), fetchKey), true);
+  store._dropTicketHoldCacheForTests();
+  assert.deepEqual(store.getTicketHold(sid(6))!.tickets.map((t) => [t.edition, t.qrHash]), [40, 51, 52].map((e) => [e, store.ticketQrHash(qr(e))]));
+  // Another key now: the file's copies stay as they are, and the answer is honest.
+  const before = readFileSync(holdFile(sid(6)), "utf-8");
+  assert.equal(await store.holdTickets({ ...input(sid(6), [60]), orderKeyRef: "cd".repeat(32) }, async () => ORGANISER.publicKey), false);
+  assert.equal(readFileSync(holdFile(sid(6)), "utf-8"), before);
+  store.deleteTicketHold(sid(6));
 });
 
 test("a copy present but unreadable is never overwritten, and alarms", async () => {

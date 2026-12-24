@@ -122,9 +122,9 @@ function rig(over: Partial<Deps> = {}) {
   const log = { replaced: [] as unknown[], finished: 0 };
   const deps: Deps = {
     getSale: sales.getSale, beingFulfilled: () => false, readMint: async () => ({ kind: "minted", slots: [31, 32] }),
-    refundedNow: async () => 0, buyerEmail: async () => "buyer@example.com",
+    resold: () => [], refundedNow: async () => 0, buyerEmail: async () => "buyer@example.com",
     recordSlots: (s, slots, m) => sales.recordSaleSlots(s.sessionId, m.onChainEventId, m.contract, slots, m.orderRef, m.seats, m.owners),
-    replaceOrder: async (s, to, by) => { log.replaced.push([s.sessionId, to, by]); return { ok: true, data: { sentTo: to, tickets: 2, pending: 0, notSent: 0, notStarted: 0 } }; },
+    replaceOrder: async (s, to, by, only) => { log.replaced.push([s.sessionId, to, by, ...(only ? [only] : [])]); return { ok: true, data: { sentTo: to, tickets: 2, pending: 0, notSent: 0, notStarted: 0 } }; },
     finished: (id) => { log.finished++; return sales.markFulfilled(id); }, ...over,
   };
   return { deps, log };
@@ -137,6 +137,32 @@ test("minted but never recorded: the slots are taken from the chain, and new cod
   assert.deepEqual(await redeliver(s.sessionId, "op", deps), { ok: true, data: { tickets: 2, pending: 0, notSent: 0, notStarted: 0, finished: true } });
   assert.deepEqual([s.slots, s.issuedTo, s.orderRef, s.fulfilling], [[31, 32], [A, B], "ef".repeat(32), undefined]);
   assert.deepEqual(log.replaced, [[s.sessionId, "buyer@example.com", "op"]]);
+});
+
+test("part resold, part minted: the mint is judged alone, and only its tickets get new codes", async () => {
+  const s = stub({ quantity: 3 });
+  sales.recordMintSent(s.sessionId, sent());
+  const resold = [{ slot: 90, state: "paid" }, { slot: 91, state: "dropped" }];
+  s.slots.push(90); // it arrived by its own move
+  assert.equal((await mintVerdict(s, async () => ({ kind: "minted", slots: [31, 32] }), resold)).kind, "minted", "a resold ticket on the sale is not a mint");
+  const { deps, log } = rig({ resold: () => resold });
+  assert.equal((await redeliver(s.sessionId, "op", deps)).ok, true);
+  assert.deepEqual(log.replaced, [[s.sessionId, "buyer@example.com", "op", [31, 32]]]);
+  assert.deepEqual(await mintVerdict(s, deps.readMint, resold), { kind: "recorded", slots: [31, 32] });
+});
+
+test("all resold: nothing was to be minted, so there is nothing to send and the alarm ends", async () => {
+  const resold = [{ slot: 95, state: "moving" }, { slot: 96, state: "unwound" }];
+  const s = stub();
+  const { deps, log } = rig({ resold: () => resold });
+  assert.deepEqual(await redeliver(s.sessionId, "op", deps), { ok: true, data: { tickets: 0, pending: 0, notSent: 0, notStarted: 0, finished: true } });
+  assert.deepEqual([log.replaced.length, s.fulfilling], [0, undefined]);
+  const part = stub();
+  const one = rig({ resold: () => [resold[0]!, { slot: 97, state: "dropped" }] });
+  const r = await redeliver(part.sessionId, "op", one.deps);
+  assert.equal(!r.ok && r.code, "NOTHING_MINTED", "the other ticket was never made");
+  const blind = await redeliver(part.sessionId, "op", rig({ resold: () => { throw new Error("torn"); } }).deps);
+  assert.equal(!blind.ok && blind.code, "RESALES_UNREAD");
 });
 
 test("a ticket that could not be given a code keeps the sale on the alarm", async () => {

@@ -105,6 +105,8 @@ export async function replaceOrder(
   sale: TicketSale,
   { email: to, buyerName }: { email: string; buyerName?: string },
   who: { organiser: string } | { operator: string },
+  /** These tickets of the order and no others. */
+  only?: readonly number[],
 ): Promise<{ ok: true; data: ReplaceResult } | Refusal> {
   const { eventId, seriesId, onChainEventId } = sale;
   if (!eventId || !seriesId || !onChainEventId) return no(404, "NO_SALE", "There is no order on record for this ticket.");
@@ -123,7 +125,7 @@ export async function replaceOrder(
   const endMs = await deps.eventEndMs(contract, onChainEventId);
   if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 
-  const slots = liveSlots(sale);
+  const slots = liveSlots(sale).filter((s) => !only || only.includes(s));
   const inside = deps.checkedIn(eventId, seriesId);
   if (slots.some((s) => inside.has(s + 1))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");
   const owners = slots.map((s) => deps.issuedOwner(eventId, seriesId, s));
@@ -150,7 +152,7 @@ export async function replaceOrder(
       return no(503, "NOT_RECORDED", "Can't record this right now - nothing was changed. Try again shortly.");
     }
     const started: string[] = [];
-    let refused: "contract" | "owner-changed" | "busy" | "unread" | null = null;
+    let refused: Extract<StartMove, { ok: false }>["reason"] | "unread" | null = null;
     for (const [i, slot] of slots.entries()) {
       const s = await deps.start({
         eventId, seriesId, onChainEventId, contract, slot, expectedOwner: owners[i]!,
