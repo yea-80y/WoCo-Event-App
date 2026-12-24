@@ -278,17 +278,28 @@ export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: tr
 /** `comesDownBy`: somebody holds it and may be paying. It is off sale to everybody else, and gone by then unless they buy it. */
 type Down = { ok: true; data: { comesDownBy?: string } };
 
-async function takeDown(deps: ListDeps, l: ResaleListing): Promise<Down | Refusal> {
+async function takeDown(deps: ListDeps, l: ResaleListing, why = "WITHDRAWN"): Promise<Down | Refusal> {
   const state = (now: ResaleListing): Down | Refusal | null =>
     now.state === "closed" ? (now.closedFor === "SOLD" ? no(409, "SOLD", "This ticket has already been sold.") : { ok: true, data: {} }) : taken(deps, now);
   const before = state(l);
   if (before) return before;
   const failed = no(503, "NOT_RECORDED", "Couldn't take this ticket down. Try again shortly.");
-  if (deps.holdsOnReturns(l.eventId, l.seriesId).seats === 0) return deps.closeListing(l.id, "WITHDRAWN", deps.now()) ? { ok: true, data: {} } : failed;
-  if (!deps.setWinding(l.id, "WITHDRAWN", deps.now())) return failed;
+  if (deps.holdsOnReturns(l.eventId, l.seriesId).seats === 0) return deps.closeListing(l.id, why, deps.now()) ? { ok: true, data: {} } : failed;
+  if (!deps.setWinding(l.id, why, deps.now())) return failed;
   await deps.settleWinding(l.eventId, l.seriesId);
   const after = deps.getListing(l.id);
   return (after && state(after)) ?? { ok: true, data: { comesDownBy: new Date(deps.holdsOnReturns(l.eventId, l.seriesId).until).toISOString() } };
+}
+
+/**
+ * This ticket is about to be saved to an account or given a new code, and its listing dies with that.
+ * False = somebody is buying it, or is holding it and may be: not now.
+ */
+export async function offSaleFor(deps: ListDeps, at: { eventId: string; seriesId: string; slot: number }, why: string): Promise<boolean> {
+  const l = deps.listingFor(at.eventId, at.seriesId, at.slot);
+  if (!l) return true;
+  const down = await takeDown(deps, l, why);
+  return down.ok && !down.data.comesDownBy;
 }
 
 /** Whoever holds the ticket may take it down, whoever put it up. */

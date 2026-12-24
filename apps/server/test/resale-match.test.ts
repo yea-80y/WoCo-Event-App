@@ -684,3 +684,10 @@ test("a move's deadline is when the last purchase can end, and one asked for aft
   assert.deepEqual(asked.map((r) => r.notAfter), [new Date(closesAtMs + 50 * 60_000).toISOString()]);
   assert.equal(listings.openListings().filter((l) => l.eventId === w.eventId).length, 1, "left for those who held one in time");
 });
+
+test("resale is over for this order: it asks for no other listing, and leaves them all up", async () => {
+  let asked = 0;
+  const w = world({ quantity: 1, up: 3, check: async () => { asked++; return "RESALE_CLOSED"; } });
+  await w.run();
+  assert.deepEqual([asked, listings.openListings().filter((l) => l.eventId === w.eventId).length], [1, 3]);
+});

@@ -33,6 +33,8 @@ import { errorClass } from "../http/error-class.js";
 import { sendTicketEmail } from "../../routes/tickets.js";
 import { deliverMove, remediedRows, type DeliverDeps } from "./deliver.js";
 import { resumeMoves, runMove, startMove, type MoveDeps } from "./engine.js";
+import { liveListDeps } from "../resale/live.js";
+import { offSaleFor } from "../resale/list.js";
 import { allowReplacement, type ReplaceDeps } from "./replace.js";
 import { hasOpenMove, movesOfSale, type TicketMove } from "./store.js";
 import { settleMove, type SettleDeps } from "./settle.js";
@@ -145,6 +147,7 @@ export const liveMoveDeps: MoveDeps = {
 const REQUEST_WAIT_MS = 20_000;
 
 export const liveReplaceDeps: ReplaceDeps = {
+  offSale: (at) => offSaleFor(liveListDeps, at, "REPLACED"),
   eventKeys,
   // An unreadable attendee ledger would call an erased order live. Unreadable bindings would
   // stop the move half way: the old holder's account could not let go of the ticket.

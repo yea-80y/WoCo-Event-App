@@ -142,6 +142,8 @@ beforeEach(() => {
   shut = [];
   paidAlready = [];
   whileStripeWorks = null;
+  // A sweep reads the event of every listing that is up, and only the current test's can be read here.
+  for (const l of listings.openListings()) listings.closeListing(l.id, "TEST");
 });
 
 let ev = 0;
@@ -297,6 +299,77 @@ test("resale is switched off, with a hold and no page yet: they may still pay, a
   pass(31);
   await sweep();
   assert.deepEqual([payable(g), await pay(g), moved], [true, 0, [l.slot]]);
+});
+
+test("switched off with one of two held: the other is no new buyer's", async (t) => {
+  await clock(t);
+  const id = liveEvent();
+  up(id), up(id);
+  await hold(id);
+  over(id);
+  assert.equal(await refused(id), true);
+});
+
+test("coming down, and the hold is too old for another page: refused, though resale is open", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), held = await hold(id);
+  await page(id, held);
+  await withdraw(l);
+  pass(12);
+  const r = await checkout(id, held);
+  assert.deepEqual([r.status, /haven't been charged/.test(r.json.error)], [409, true]);
+});
+
+test("the seller's time is up and the sweep has not run: an order that held nothing is not given it", async (t) => {
+  await clock(t);
+  chain.sold = 49n;
+  const id = liveEvent(), l = up(id), late = (await page(id, await hold(id)))!;
+  pass(11);
+  chain.sold = 50n;
+  supply.__resetSaleSupplyForTests();
+  await hold(id);
+  await withdraw(l);
+  pass(11);
+  assert.equal(holdsOnReturns(id, SERIES).seats, 0);
+  assert.deepEqual([await pay(late), state(l), moved], [1, "coming down", []]);
+});
+
+test("a hold given on the organiser's own tickets keeps nobody's up; those staying up sell first", async (t) => {
+  await clock(t);
+  chain.sold = 40n;
+  const id = liveEvent();
+  await hold(id);
+  const a = up(id), b = up(id);
+  assert.equal(holdsOnReturns(id, SERIES).seats, 0);
+  listings.setWinding(a.id, "WITHDRAWN");
+  assert.deepEqual(listings.openListingsOf(id, SERIES).map((l) => l.id), [b.id, a.id]);
+});
+
+test("an order has it and only its record says so yet: not taken down under it", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id);
+  listings.setWinding(l.id, "WITHDRAWN");
+  assert.ok(resales.claimResale({ listingId: l.id, eventId: id, seriesId: SERIES, slot: l.slot, seller: { sessionId: l.sessionId, paymentIntentId: `pi_${l.slot}`, account: "acct_1" }, buyer: { sessionId: "cs_x", paymentIntentId: "pi_x", account: "acct_1" }, currency: "gbp", refundMinor: 1000, unwindMinor: 1100 }));
+  await liveListDeps.settleWinding(id, SERIES);
+  assert.equal(state(l), "coming down");
+});
+
+test("saved to an account, or given a new code: at once when nobody is paying, not while somebody is", async (t) => {
+  await clock(t);
+  const id = liveEvent(), a = up(id), off = (l: typeof a) => L.offSaleFor(liveListDeps, l, "SAVED_TO_ACCOUNT");
+  assert.deepEqual([await off(a), state(a), await off(a)], [true, "SAVED_TO_ACCOUNT", true]);
+  const b = up(id), g = (await page(id, await hold(id)))!;
+  assert.deepEqual([await off(b), state(b)], [false, "coming down"]);
+  assert.deepEqual([await pay(g), await off(b), moved], [0, false, [b.slot]]);
+});
+
+test("when a move may no longer begin", () => {
+  const stop = T0, h = 60 * MIN;
+  assert.equal(M.moveBy({ closesAtMs: stop }, null), stop + 50 * MIN);
+  assert.equal(M.moveBy({ closesAtMs: stop - 9 * h }, stop), stop + 3 * MIN, "stopped early: the buyer's own time");
+  assert.equal(M.moveBy({ closesAtMs: NaN }, stop), stop + 3 * MIN, "switched off");
+  assert.equal(M.moveBy({ closesAtMs: stop }, stop - h), stop + 50 * MIN);
+  assert.equal(M.moveBy({ closesAtMs: stop, endMs: stop + 20 * MIN }, stop), stop + 15 * MIN, "never into the event's end");
 });
 
 test("they never pay: it is down once their time is up", async (t) => {

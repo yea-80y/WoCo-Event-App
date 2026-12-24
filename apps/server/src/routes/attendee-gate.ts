@@ -29,6 +29,8 @@ import { checkAttendeeGate } from "../lib/gate/check.js";
 import { verifyGateToken } from "../lib/gate/token.js";
 import { bindTicket, bindingsReadable, getBindingsForParent, isTicketConsumed } from "../lib/gate/store.js";
 import { clientIp } from "../lib/http/client-ip.js";
+import { liveListDeps } from "../lib/resale/live.js";
+import { offSaleFor } from "../lib/resale/list.js";
 import { isPersisting, issuedOwner } from "../lib/stripe/ticket-sales.js";
 import { lookupOnChainEventId, registrationSeatingFor } from "../lib/event/onchain-registry.js";
 import { currentTicketSeats } from "../lib/seating/ticket-seats.js";
@@ -177,8 +179,11 @@ attendeeGate.post("/redeem", requireAuth, async (c) => {
   }
 
   const { eventId, seriesId, edition, emailHash, owner } = verdict.payload;
-  // The last await before the bind, so no move can land between the check and it.
+  // No await after these two, so no move can land between the check and the bind.
   const paid = await seriesIsPaid(eventId, seriesId);
+  if (!(await offSaleFor(liveListDeps, { eventId, seriesId, slot: edition - 1 }, "SAVED_TO_ACCOUNT"))) {
+    return c.json({ ok: false, error: "Someone is buying this ticket right now. If they don't finish, you can save it within the hour" }, 409);
+  }
   const moved = movedRefusal(verdict.payload);
   if (moved) return c.json({ ok: false, error: moved.error }, moved.status);
 

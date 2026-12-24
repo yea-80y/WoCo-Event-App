@@ -7,7 +7,7 @@ import type { ResaleListing } from "../src/lib/resale/store.js";
 
 const wanted = { eventId: "e", seriesId: "s", onChainEventId: "0x1", contract: { chainId: 1, address: "0x2", version: "ledger2" }, account: "acct_1", unitPriceMinor: 1000, currency: "gbp", newBuyers: true } as Wanted & { newBuyers: boolean };
 const listing = (slot: number) => ({ id: `l${slot}`, slot, owner: `0xA${slot}`, createdAt: slot === 9 ? new Date().toISOString() : "2026-01-01T00:00:00Z" }) as unknown as ResaleListing;
-type Sort = "good" | "refused" | "busy" | "end-unknown" | "moved" | "owner-unread" | "throws" | "hangs";
+type Sort = "good" | "over" | "refused" | "busy" | "end-unknown" | "moved" | "owner-unread" | "throws" | "hangs";
 
 function world(sorts: Sort[]) {
   const down: string[] = [];
@@ -19,6 +19,7 @@ function world(sorts: Sort[]) {
       const s = sorts[l.slot]!;
       if (s === "throws") throw new Error("x");
       if (s === "hangs") return new Promise(() => {});
+      if (s === "over") return { ok: false, status: 409, code: "RESALE_CLOSED", error: "" };
       if (s === "refused") return { ok: false, status: 409, code: "CHECKED_IN", error: "" };
       if (s === "busy") return { ok: false, status: 503, code: "TRY_AGAIN", error: "" };
       return { ok: true, endKnown: s !== "end-unknown" } as never;
@@ -74,6 +75,11 @@ test("a definite no comes off sale there and then; what was not read says nothin
   }
   const m = world(["moved"]);
   assert.deepEqual([await planCheckout(ask(), m.deps), m.down], [{ kind: "sold-out" }, ["l0:TICKET_CHANGED"]], "another holder on chain");
+});
+
+test("resale is over: not sold here, and left up for those who held one in time", async () => {
+  const w = world(["over"]);
+  assert.deepEqual([await planCheckout(ask(), w.deps), w.down], [{ kind: "sold-out" }, []]);
 });
 
 test("one that hangs costs the others nothing", async () => {
