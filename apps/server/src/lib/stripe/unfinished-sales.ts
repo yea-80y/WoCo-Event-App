@@ -52,6 +52,8 @@ export function unfinishedSalesHealth(
 export type MintVerdict =
   /** The sale has its slots on record. */
   | { kind: "recorded"; slots: number[] }
+  /** Every ticket of the order came from a resale: each has its own record and alarm (lib/resale). */
+  | { kind: "nothing-to-mint" }
   /** Minted on chain, but the process stopped before the sale recorded it. */
   | { kind: "minted"; slots: number[]; sent: MintSent }
   /** The transaction reverted, or its nonce went to another: it can never mint. */
@@ -65,8 +67,28 @@ export type MintVerdict =
 
 export type ReadMint = (sent: MintSent) => Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }>;
 
-export async function mintVerdict(sale: TicketSale, readMint: ReadMint): Promise<MintVerdict> {
-  if (sale.slots.length > 0) return { kind: "recorded", slots: liveSlots(sale) };
+/** Which of an order's tickets came from a resale, and so were never to be minted. */
+export type ResoldPart = {
+  slot: number;
+  state: string;
+  /** What this ticket cost the buyer, in minor units: refunded on its own record if it never comes. */
+  unwindMinor: number;
+};
+const kept = (resold: readonly ResoldPart[]) => resold.filter((r) => r.state !== "dropped");
+
+/** What to send back when nothing was minted. A resold ticket may be in the buyer's hands: refunding it all would void that one too. */
+function refundWhat(sale: TicketSale, resold: readonly ResoldPart[]): string {
+  const theirs = kept(resold);
+  if (theirs.length === 0) return "refund it in Stripe";
+  const due = sale.amountTotal - theirs.reduce((n, r) => n + r.unwindMinor, 0);
+  return `refund only ${due} (minor units) of ${sale.amountTotal} in Stripe, then resolve it: ${theirs.length} of its ${sale.quantity} tickets were resold ones, which are delivered or refunded on their own records`;
+}
+
+/** The part of the sale that was to be minted, alone: a resold ticket on the record says nothing about it. */
+export async function mintVerdict(sale: TicketSale, readMint: ReadMint, resold: readonly ResoldPart[] = []): Promise<MintVerdict> {
+  const moved = new Set(kept(resold).map((r) => r.slot));
+  if (moved.size > 0 && moved.size >= sale.quantity) return { kind: "nothing-to-mint" };
+  if (sale.slots.some((s) => !moved.has(s))) return { kind: "recorded", slots: liveSlots(sale).filter((s) => !moved.has(s)) };
   const sent = sale.mintSent;
   if (!sent) return { kind: "none-sent" };
   const r = await readMint(sent).catch(() => ({ kind: "unknown" as const, why: "the chain could not be read" }));
@@ -77,11 +99,13 @@ export interface RedeliverDeps {
   getSale(sessionId: string): TicketSale | undefined;
   beingFulfilled(sessionId: string): boolean;
   readMint: ReadMint;
-  /** Minor units Stripe has refunded or is refunding on this sale's payment. Throws when unread. */
+  /** The tickets this order took from resale listings. Throws when unread. */
+  resold(sessionId: string): ResoldPart[];
+  /** Minor units Stripe has refunded or is refunding on this sale's payment, our own for a resold ticket that never came left out. Throws when unread. */
   refundedNow(sale: TicketSale): Promise<number>;
   buyerEmail(sale: TicketSale): Promise<string | null>;
   recordSlots(sale: TicketSale, slots: number[], sent: MintSent): boolean;
-  replaceOrder(sale: TicketSale, to: string, by: string): Promise<{ ok: true; data: ReplaceResult } | Refusal>;
+  replaceOrder(sale: TicketSale, to: string, by: string, only?: readonly number[]): Promise<{ ok: true; data: ReplaceResult } | Refusal>;
   finished(sessionId: string): boolean;
 }
 
@@ -120,15 +144,23 @@ async function redeliverOnce(sessionId: string, by: string, deps: RedeliverDeps)
   }
   if (refunded > 0) return no(409, "REFUNDED", "Money has gone back on this sale: check it in Stripe");
 
-  const v = await mintVerdict(sale, deps.readMint);
+  let resold: ResoldPart[];
+  try {
+    resold = deps.resold(sessionId);
+  } catch {
+    return no(503, "RESALES_UNREAD", "Which of these tickets were resold ones could not be read");
+  }
+  const v = await mintVerdict(sale, deps.readMint, resold);
+  if (v.kind === "nothing-to-mint") return { ok: true, data: { tickets: 0, pending: 0, notSent: 0, notStarted: 0, finished: deps.finished(sessionId) } };
   if (v.kind === "unknown") return no(503, "MINT_UNKNOWN", `Whether this sale minted is not known yet: ${v.why}`);
-  if (v.kind === "not-minted") return no(409, "NOTHING_MINTED", `No ticket was made for this sale: refund it in Stripe${v.why ? ` (${v.why})` : ""}`);
-  if (v.kind === "none-sent") return no(409, "NOTHING_MINTED", 'No mint is on record for this sale: check the log for "is not on record", then refund it in Stripe');
+  if (v.kind === "not-minted") return no(409, "NOTHING_MINTED", `No ticket was made for this sale: ${refundWhat(sale, resold)}${v.why ? ` (${v.why})` : ""}`);
+  if (v.kind === "none-sent") return no(409, "NOTHING_MINTED", `No mint is on record for this sale: check the log for "is not on record", then ${refundWhat(sale, resold)}`);
   if (v.kind === "minted" && !deps.recordSlots(sale, v.slots, v.sent)) return no(503, "NOT_RECORDED", "The minted tickets could not be recorded");
 
   const to = await deps.buyerEmail(sale).catch(() => null);
   if (!to) return no(503, "NO_ADDRESS", "The buyer's address could not be read from Stripe");
-  const r = await deps.replaceOrder(sale, to, by);
+  // A resold ticket is sent by its own move: a second code would kill the one on its way.
+  const r = kept(resold).length > 0 ? await deps.replaceOrder(sale, to, by, v.slots) : await deps.replaceOrder(sale, to, by);
   if (!r.ok) return r;
   // A ticket on its way has its own row and alarm from here on (lib/ticket-move).
   const finished = r.data.notStarted === 0 && deps.finished(sessionId);

@@ -36,7 +36,7 @@ type SendMode = "lands" | "lost-reply-lands" | "never-lands" | "crash-after-sign
 
 function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" | "open"> } = {}) {
   let clock = Date.now();
-  const w = { owner: SELLER, sends: 0, settled: 0, delivered: [] as string[], calls: [] as string[], fates: { ...o.fates } as Record<string, "landed" | "gone" | "open">, deliverOk: true as boolean | "undelivered", settleFails: 0 };
+  const w = { owner: SELLER, sends: 0, settled: 0, delivered: [] as string[], calls: [] as string[], fates: { ...o.fates } as Record<string, "landed" | "gone" | "open">, deliverOk: true as boolean | "undelivered", settleFails: 0, mayMove: true };
   const deps: MoveDeps = {
     async slotOwner() { w.calls.push("owner"); return w.owner; },
     async send(m, onSigned) {
@@ -60,6 +60,8 @@ function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" 
     generateKey: () => Wallet.createRandom(),
     async settle() { w.calls.push("settle"); if (w.settleFails-- > 0) throw new Error("disk full"); w.settled++; },
     async deliver(m) { w.calls.push("deliver"); if (w.deliverOk) w.delivered.push(m.qr!); return w.deliverOk; },
+    mayMove: () => w.mayMove,
+    moveMade: (id, move) => { w.calls.push(`made:${id}:${move}`); },
     now: () => clock,
     async sleep(ms) { clock += ms; },
   };
@@ -303,6 +305,31 @@ test("a resend waits while a ticket of the order changes hands, whichever side t
   const { deps } = world({ send: ["never-lands"] });
   await begin(deps, { fromSession: "cs_a", toSession: "cs_b" });
   assert.deepEqual(["cs_a", "cs_b", "cs_c"].map(store.hasOpenMove), [true, true, false]);
+});
+
+test("tickets of one order sell side by side; a ticket on the move, or an order getting new codes, waits", async () => {
+  const { deps } = world({ send: ["never-lands"] });
+  const m = await begin(deps, { fromSession: "cs_sib", toSession: "cs_new" });
+  assert.deepEqual([store.ticketMoving("cs_sib", m.slot), store.ticketMoving("cs_new", m.slot), store.ticketMoving("cs_sib", m.slot + 100), store.ticketMoving("cs_else", m.slot)], [true, true, false, false]);
+  await begin(deps, { fromSession: "cs_repl", toSession: "cs_repl" });
+  assert.equal(store.ticketMoving("cs_repl", 9_999), true);
+});
+
+test("a resale given up while its move was being prepared never moves; one that starts is marked in the same step", async () => {
+  const { w, deps } = world();
+  const owner = deps.slotOwner;
+  const slot = nextSlot;
+  assert.deepEqual(await startMove(request({ resaleId: "r1" }), { ...deps, slotOwner: async (...a) => { const o = await owner(...a); w.mayMove = false; return o; } }), { ok: false, reason: "resale-over" });
+  assert.equal(store.openMoves().some((m) => m.slot === slot), false);
+  w.mayMove = true;
+  const m = await begin(deps, { resaleId: "r2", account: "0xABC", to: { email: "b@example.com" } });
+  assert.deepEqual(w.calls.filter((c) => c.startsWith("made:")), [`made:r2:${m.id}`]);
+  assert.equal(m.account, "0xabc");
+  const end = await runMove(m.id, deps);
+  assert.deepEqual([end!.state, end!.to, end!.account], ["delivered", undefined, undefined], "the account goes with the address");
+  w.mayMove = false;
+  w.owner = SELLER;
+  assert.equal((await startMove(request(), deps)).ok, true, "a replacement is nobody's resale");
 });
 
 test("the caller and the worker at once send one transaction", async () => {

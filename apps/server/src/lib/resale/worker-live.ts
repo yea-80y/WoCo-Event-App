@@ -12,6 +12,7 @@ import { liveSaleRefundReads } from "../stripe/sale-refunds-live.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
 import { moveOfResale } from "../ticket-move/store.js";
 import { resaleMarkOn, resaleRefundMetadata } from "./refund-mark.js";
+import { settleListings } from "./settle-listings.js";
 import { runResales, type WorkerDeps } from "./worker.js";
 
 export const liveWorkerDeps: WorkerDeps = {
@@ -67,6 +68,7 @@ export async function resumeResales(): Promise<void> {
   running = true;
   try {
     await runResales(liveWorkerDeps);
+    settleListings();
   } catch (err) {
     console.error("[resale] pass failed:", errorClass(err));
   } finally {

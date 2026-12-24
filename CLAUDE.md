@@ -761,7 +761,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     an old copy of a file whose sale has a later ticket move: it would resend a dead code)
   resale-listings/ (one file per ticket put up for resale, fsynced. An offer, never a hold: the seller's ticket works until it
     sells. `matched` = a paid order has it: only that order ends it. Losing one takes that ticket off sale without its
-    seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms.
+    seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms, also when a
+    `matched` one has no `resales/` record (lost: it stays off sale).
     Closed ones are deleted after 90 days)
   resales/ (one file per ticket a paid order took from a listing, fsynced: who has it, and which side is still owed a
     refund. Losing an open one leaves a seller or a buyer unpaid with nobody knowing. Unreadable = never overwritten, no

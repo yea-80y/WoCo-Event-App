@@ -45,6 +45,8 @@ export interface TicketMove {
   qr?: string;
   /** Who the new ticket goes to. Dropped with `qr`. */
   to?: { email: string; buyerName?: string };
+  /** The account it is saved to once it arrives: the buyer's, for one ticket of their order. Dropped with `to`. */
+  account?: string;
   /** The resale it is for (resale/resales.ts). Absent = a replacement. */
   resaleId?: string;
   /** Not landed by then: called off, once nothing signed for it can execute. */
@@ -114,7 +116,7 @@ function save(m: TicketMove): boolean {
 export type NewMove = Pick<
   TicketMove,
   "eventId" | "seriesId" | "onChainEventId" | "contract" | "slot" | "fromOwner" | "toOwner" | "fromSession" | "toSession"
-> & { qr: string } & Pick<TicketMove, "to" | "resaleId" | "notAfter">;
+> & { qr: string } & Pick<TicketMove, "to" | "account" | "resaleId" | "notAfter">;
 
 /**
  * Record a move before anything is sent. Null when it must not start: the slot already
@@ -143,6 +145,7 @@ export function createMove(input: NewMove, now = Date.now()): TicketMove | null 
     toSession: input.toSession,
     qr: input.qr,
     ...(input.to ? { to: input.to } : {}),
+    ...(input.account ? { account: input.account.toLowerCase() } : {}),
     ...(input.resaleId ? { resaleId: input.resaleId } : {}),
     ...(input.notAfter ? { notAfter: input.notAfter } : {}),
     txs: [],
@@ -162,7 +165,10 @@ export function updateMove(id: string, change: Partial<Pick<TicketMove, "state" 
   if (!m) throw new Error(`no ticket move ${id}`);
   const next: TicketMove = { ...m, ...change, updatedAt: new Date(now).toISOString() };
   if (next.qr === undefined) delete next.qr;
-  if (!isOpen(next) || next.erased) delete next.to;
+  if (!isOpen(next) || next.erased) {
+    delete next.to;
+    delete next.account;
+  }
   if (next.lastError === undefined) delete next.lastError;
   if (!save(next)) throw new Error("ticket move could not be persisted");
   rows.set(id, next);
@@ -198,6 +204,10 @@ export function moveOfResale(resaleId: string): TicketMove | null {
 /** A ticket of this sale is changing hands, or codes, right now. */
 export const hasOpenMove = (sessionId: string): boolean =>
   openMoves().some((m) => m.fromSession === sessionId || m.toSession === sessionId);
+
+/** This ticket is changing hands or codes, or its whole order is being given new codes. */
+export const ticketMoving = (sessionId: string, slot: number): boolean =>
+  openMoves().some((m) => (m.fromSession === sessionId || m.toSession === sessionId) && (m.slot === slot || m.fromSession === m.toSession));
 
 /** Every move that brought a ticket to this sale, open or done. */
 export function movesOfSale(sessionId: string): TicketMove[] {

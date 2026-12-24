@@ -69,7 +69,8 @@ function world() {
     eventEndMs: async () => Date.parse("2027-01-21T02:00:00Z"),
     checkedIn: () => new Set(),
     bindingOf: () => (w.account ? ({ parentAddress: w.account }) as never : undefined),
-    hasOpenMove: () => false,
+    ticketMoving: () => false,
+    fateOfListing: () => ({ kind: "free" }),
     movesOfSale: () => [],
     now: () => w.now,
     ticketSigner: (t) => { try { return verifyMessage(buildTicketCanonicalMessage(t), t.sig).toLowerCase(); } catch { return null; } },
@@ -174,7 +175,7 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
     ["NOT_RESELLABLE", 409, (w) => { delete w.sale.unitPriceMinor; }],
     ["PRICE_CHANGED", 409, (w) => { w.event.series[0].payment!.price = "30.00"; }],
     ["PRICE_CHANGED", 409, (w) => { w.event.series[0].payment!.currency = "EUR" as never; }],
-    ["TOO_NEW", 503, (_w, d) => { d.hasOpenMove = () => true; }],
+    ["TOO_NEW", 503, (_w, d) => { d.ticketMoving = () => true; }],
     ["TOO_NEW", 503, (w) => { w.sale.recordedAt = new Date(NOW - 60_000).toISOString(); }],
     ["UNREADABLE", 503, (_w, d) => { d.checkedIn = () => { throw new Error("x"); }; }],
     ["CHECKED_IN", 409, (_w, d) => { d.checkedIn = () => new Set([5]); }],
@@ -264,6 +265,35 @@ test("a listing comes down when it may no longer sell, and stays when that could
     change();
     assert.equal(code((await E.listingRefusal(deps, store.getListing(id)!))!), "TICKET_CHANGED");
   }
+});
+
+test("an order has the ticket, and the listing does not say so yet: it is neither taken down, swept nor put up again", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  const at = { eventId: "e1", seriesId: "s1", edition: SLOT + 1 };
+  assert.equal((await L.listFromAccount(deps, ALICE, at)).ok, true);
+  const id = open()!.id;
+  for (const [fate, answer] of [[{ kind: "buying", buyer: "cs_b" }, "BEING_BOUGHT"], [{ kind: "gone", why: "SOLD" }, "SOLD"], [null, "UNREADABLE"]] as const) {
+    const d = { ...deps, fateOfListing: () => fate };
+    assert.equal(code(L.withdrawFromAccount(d, ALICE, at)), answer);
+    assert.equal(code(await L.listFromAccount(d, ALICE, at)), answer);
+    assert.equal(await L.closeStaleListings({ ...d, checkedIn: () => new Set([SLOT + 1]) }), 0);
+    assert.equal(store.getListing(id)!.state, "open");
+  }
+  assert.equal(L.withdrawFromAccount(deps, ALICE, at).ok, true);
+});
+
+test("a ticket for sale comes with its closing time, and whether the onchain end was read", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  await L.listFromAccount(deps, ALICE, { eventId: "e1", seriesId: "s1", edition: SLOT + 1 });
+  const l = open()!;
+  const t = await E.sellable(deps, l);
+  assert.deepEqual(t.ok && [new Date(t.closesAtMs).toISOString(), t.endKnown, t.owner], ["2027-01-20T19:00:00.000Z", true, KEY]);
+  const unread = await E.sellable({ ...deps, eventEndMs: async () => null }, l);
+  assert.equal(unread.ok && unread.endKnown, false);
+  w.account = BOB;
+  assert.equal(code(await E.sellable(deps, l)), "NOT_YOURS");
 });
 
 test("the store: survives a restart, oldest first, and an unreadable file stops new listings but is left alone", async () => {

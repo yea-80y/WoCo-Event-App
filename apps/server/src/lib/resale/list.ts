@@ -12,6 +12,7 @@ import { errorClass } from "../http/error-class.js";
 import { confirmEmail, listedEmail, type ResaleEmail, type ResaleEmailInput } from "./emails.js";
 import { CorrectedAddressMissing } from "../ticket-hold/contact.js";
 import { listingRefusal, maySell, no, resellable, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
+import type { ListingFate } from "./resales.js";
 import type { ListedBy, NewListing, ResaleListing } from "./store.js";
 import { LIST_TTL_MS, mintResaleToken, readResaleToken } from "./token.js";
 
@@ -33,6 +34,8 @@ export interface ListDeps extends EligibleDeps {
   pruneListings(now: number): number;
   openListing(l: NewListing, now: number): ResaleListing | null;
   closeListing(id: string, closedFor: string, now: number): boolean;
+  /** Whether an order has this listing's ticket. Null when that cannot be read. */
+  fateOfListing(id: string): ListingFate | null;
 }
 
 const DAY = 24 * 60 * 60_000;
@@ -152,12 +155,21 @@ const inboxOf = (t: Resellable) => t.sale.contact?.toHash ?? "";
 
 const sameDecider = (a: ListedBy, b: ListedBy) => a.kind === "payer" ? b.kind === "payer" : b.kind === "account" && a.account.toLowerCase() === b.account.toLowerCase();
 
+/** Whether an order has it: its record decides, whatever the listing says yet. */
+function taken(deps: ListDeps, l: ResaleListing): Refusal | null {
+  const f = deps.fateOfListing(l.id);
+  if (!f) return no(503, "UNREADABLE", "Can't check this ticket right now. Try again shortly.");
+  if (l.state === "matched" || f.kind === "buying") return no(409, "BEING_BOUGHT", "Someone is buying this ticket right now.");
+  return f.kind === "gone" ? no(409, "SOLD", "This ticket has already been sold.") : null;
+}
+
 /** No await between the last check and the record: `t` is still true when the listing is made. */
 function put(deps: ListDeps, t: Resellable, by: ListedBy): ResaleListing | Refusal {
   const who = maySell(t, by);
   if (who) return who;
   const already = deps.listingFor(t.eventId, t.seriesId, t.slot);
-  if (already?.state === "matched") return no(409, "BEING_BOUGHT", "Someone is buying this ticket right now.");
+  const busy = already && taken(deps, already);
+  if (busy) return busy;
   if (already && already.owner === t.owner && already.sessionId === t.sale.sessionId && already.unitPriceMinor === t.unitPriceMinor && sameDecider(already.by, by)) return already;
   if (!deps.listingsReadable()) return no(503, "UNREADABLE", "Can't put tickets up for resale right now. Try again shortly.");
   if (!listings.allow(t.sale.sessionId, deps.now())) return no(429, "RATE_LIMITED", "This has been put up and taken down too many times today.");
@@ -224,7 +236,8 @@ export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: tr
 
 function takeDown(deps: ListDeps, l: ResaleListing): Refusal | null {
   if (l.state === "closed") return l.closedFor === "SOLD" ? no(409, "SOLD", "This ticket has already been sold.") : null;
-  if (l.state === "matched") return no(409, "BEING_BOUGHT", "Someone is buying this ticket right now.");
+  const busy = taken(deps, l);
+  if (busy) return busy;
   return deps.closeListing(l.id, "WITHDRAWN", deps.now()) ? null : no(503, "NOT_RECORDED", "Couldn't take this ticket down. Try again shortly.");
 }
 
@@ -254,7 +267,7 @@ export async function closeStaleListings(deps: ListDeps): Promise<number> {
     let r = await listingRefusal(once, l).catch(() => null);
     if (deps.now() - Date.parse(l.createdAt) > MAX_LISTED_MS) r = no(409, "EXPIRED", "");
     // Taken by an order while this looked: that order decides now.
-    if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open") continue;
+    if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open" || deps.fateOfListing(l.id)?.kind !== "free") continue;
     if (deps.closeListing(l.id, r.code, deps.now())) closed++;
   }
   return closed;

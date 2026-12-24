@@ -98,6 +98,12 @@ test("an operator is not held to the organiser's allowances, but to every other 
   }
 });
 
+test("an operator can name the tickets: the rest of the order is left as it is", async () => {
+  const { deps, log } = rdeps({ checkedIn: () => new Set([1]) });
+  assert.equal((await replaceOrder(deps, sale(), { email: "b@example.com" }, { operator: "ann" }, [2, 1])).ok, true);
+  assert.deepEqual(log.started.map((r) => r.slot), [2], "nor does another ticket's check-in matter");
+});
+
 test("a ticket already let in that belongs to someone else now does not stop this order", async () => {
   assert.equal((await ask(rdeps({ checkedIn: () => new Set([2]) }).deps)).ok, true);
 });
@@ -152,12 +158,27 @@ function ddeps(over: Partial<DDeps> = {}) {
     recordUndelivered: () => { w.calls.push("undelivered"); },
     resolveFailures: () => { w.calls.push("resolve"); },
     replaceDoorEntries: async (_e, t, who) => { w.calls.push(`door:${t[0].edition}:${who.email}:${who.buyerName}`); },
+    saveToAccount: (m) => { w.calls.push(`account:${m.account}`); return true; },
     recordAttendeeEmail: (_e, email) => { w.calls.push(`attendee:${email}`); },
     correctContact: async (s, email) => { w.calls.push(`contact:${s}:${email}`); },
     now: () => w.clock, ...over,
   };
   return { w, deps };
 }
+
+test("bought with an account: saved there before the email, which offers it only when that failed", async () => {
+  const { w, deps } = ddeps();
+  assert.equal(await deliverMove(move({ account: ME }), deps), true);
+  assert.ok(w.calls.indexOf(`account:${ME}`) >= 0 && w.calls.indexOf(`account:${ME}`) < w.calls.indexOf("mail"));
+  assert.equal(w.mail[0].profileCta, false);
+  const failed = ddeps({ saveToAccount: () => false });
+  await deliverMove(move({ account: ME }), failed.deps);
+  assert.equal(failed.w.mail[0].profileCta, true);
+  const guest = ddeps();
+  await deliverMove(move(), guest.deps);
+  assert.equal(guest.w.mail[0].profileCta, true);
+  assert.ok(!guest.w.calls.some((c) => c.startsWith("account:")), "nobody's account");
+});
 
 test("the copy is kept before the email goes; the door list names the new holder", async () => {
   const { w, deps } = ddeps();

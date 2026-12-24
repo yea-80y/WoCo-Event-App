@@ -18,8 +18,9 @@ import { allowedAppUrls } from "../site/deploy-config.js";
 import { maskEmail } from "../stripe/checkout-status.js";
 import { isPersisting, issuedOwner, isSaleVoid, saleHolding } from "../stripe/ticket-sales.js";
 import { buyerEmailNow } from "../ticket-hold/contact-live.js";
-import { hasOpenMove, movesOfSale } from "../ticket-move/store.js";
+import { movesOfSale, ticketMoving } from "../ticket-move/store.js";
 import { closeStaleListings, type ListDeps } from "./list.js";
+import { fateOfListing } from "./resales.js";
 import { closeListing, getListing, listingFor, listingsReadable, newestListing, openListing, openListings, pruneListings } from "./store.js";
 
 export const liveListDeps: ListDeps = {
@@ -35,7 +36,7 @@ export const liveListDeps: ListDeps = {
   eventEndMs: chainEventEndMsAt,
   checkedIn: (eventId, seriesId) => new Set(readCheckins(eventId).filter((r) => r.seriesId === seriesId).map((r) => r.edition)),
   bindingOf,
-  hasOpenMove,
+  ticketMoving,
   movesOfSale,
   ticketSigner: ({ onChainEventId, seriesId, edition, sig }) => {
     try {
@@ -58,6 +59,7 @@ export const liveListDeps: ListDeps = {
   pruneListings,
   openListing,
   closeListing,
+  fateOfListing,
   now: () => Date.now(),
 };
 

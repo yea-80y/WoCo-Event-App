@@ -130,10 +130,11 @@ function readHold(sessionId: string): TicketHold | null {
 
 /**
  * Seal one sale's tickets for its organiser, before their email goes. Never throws -
- * the copy is the remedy for a bounce, never the sale. Write-once: a sale that already
- * has a copy (a retried webhook) keeps it, and an unreadable one is left for an operator.
+ * the copy is the remedy for a bounce, never the sale. A ticket that already has a copy
+ * keeps it (a retried webhook, or a resold ticket of the order that came first), and an
+ * unreadable file is left for an operator.
  *
- * @returns whether this sale now has a readable copy.
+ * @returns whether each of these tickets now has a readable copy.
  */
 export async function holdTickets(
   input: HoldTicketsInput,
@@ -144,17 +145,28 @@ export async function holdTickets(
     if (!SESSION_RE.test(input.sessionId) || !REF_RE.test(input.orderKeyRef) || input.tickets.length === 0) {
       throw new Error("malformed hold input");
     }
-    if (getTicketHold(input.sessionId)) return true;
+    const missing = () => {
+      const have = new Set((getTicketHold(input.sessionId)?.tickets ?? []).map((t) => t.edition));
+      return input.tickets.filter((t) => !have.has(t.edition));
+    };
+    const wanted = missing();
+    if (wanted.length === 0) return true;
     const key = await fetchOrderKey(input.orderKeyRef);
     const { sealBoxJson, ticketHoldSealContext } = await import("@woco/shared/crypto/sealed-box");
-    const tickets: TicketHold["tickets"] = [];
-    for (const t of input.tickets) {
+    const sealed: TicketHold["tickets"] = [];
+    for (const t of wanted) {
       const plain: TicketHoldPlaintext = { v: 1, sessionId: input.sessionId, seriesId: input.seriesId, edition: t.edition, qrContent: t.qrContent };
       const ctx = ticketHoldSealContext(input.eventId, input.seriesId, t.edition, input.sessionId);
-      tickets.push({ edition: t.edition, qrHash: ticketQrHash(t.qrContent), box: await sealBoxJson(key, plain, ctx) });
+      sealed.push({ edition: t.edition, qrHash: ticketQrHash(t.qrContent), box: await sealBoxJson(key, plain, ctx) });
     }
-    // Read again after the awaits: another write of this sale wins, never two.
-    if (getTicketHold(input.sessionId)) return true;
+    // Read again after the awaits: a copy made meanwhile wins, never two of one ticket.
+    const still = new Set(missing().map((t) => t.edition));
+    if (still.size === 0) return true;
+    const cur = getTicketHold(input.sessionId);
+    // One file, one order key.
+    if (cur && cur.orderKeyRef !== input.orderKeyRef) throw new Error("the organiser's order key changed");
+    const added = sealed.filter((t) => still.has(t.edition));
+    const tickets = [...(cur?.tickets ?? []), ...added].sort((a, b) => a.edition - b.edition);
     const hold: TicketHold = {
       v: 1,
       sessionId: input.sessionId,
@@ -166,7 +178,7 @@ export async function holdTickets(
     };
     if (!writeJsonAtomic(fileOf(input.sessionId), hold, TAG)) throw new Error("held tickets could not be persisted");
     remember(input.sessionId, hold);
-    health.held += tickets.length;
+    health.held += added.length;
     return true;
   } catch (err) {
     health.failed++;

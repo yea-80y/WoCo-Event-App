@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { moveOfResale } from "../ticket-move/store.js";
 import type { ResaleRefund } from "./refund-mark.js";
 
 const DIR = join(process.cwd(), ".data", "resales");
@@ -55,6 +56,8 @@ export interface Resale {
   refundNotBefore: string;
   state: ResaleState;
   moveId?: string;
+  /** Why a `dropped` row's listing may not sell to anybody; absent = it goes back up. */
+  closeAs?: string;
   /** Who a `manual` row still owes. */
   owes?: Side;
   /** The refund Stripe has. Absent on an ended row = there was nothing left to refund. */
@@ -147,6 +150,61 @@ export function resalesReadable(): boolean {
 const UNSETTLED = new Set<ResaleState>(["claimed", "moving", "owed", "buyer-owed"]);
 export const isUnsettled = (r: Pick<Resale, "state">): boolean => UNSETTLED.has(r.state);
 
+/** The ticket never left the seller: no move was made for this row, or it was called off for good. Throws when that cannot be read. */
+function neverMoved(r: Resale): boolean {
+  const m = moveOfResale(r.id);
+  return m ? m.state === "aborted" : !r.moveId;
+}
+
+/**
+ * What has become of a listing's ticket. `free`: nobody has it, or whoever did never got it;
+ * with `why`, an order that gave it up found that it may not sell to anybody.
+ */
+export type ListingFate = { kind: "free"; why?: string } | { kind: "buying"; buyer: string } | { kind: "gone"; why: string };
+
+function fateOf(r: Resale): ListingFate {
+  if (r.state === "dropped") return { kind: "free", ...(r.closeAs ? { why: r.closeAs } : {}) };
+  if (r.state === "claimed" || r.state === "moving") return { kind: "buying", buyer: r.buyer.sessionId };
+  if (r.state === "owed" || r.state === "paid" || r.owes === "seller") return { kind: "gone", why: "SOLD" };
+  // The buyer's money goes back. The ticket is the seller's to sell again, unless it moved: they had used it.
+  return neverMoved(r) ? { kind: "free" } : { kind: "gone", why: "CHECKED_IN" };
+}
+
+/** The rows' word on every listing that has one, which is final: the listing's own state follows it. Null while it cannot be read. */
+export function listingFates(): Map<string, ListingFate> | null {
+  if (!resalesReadable()) return null;
+  const out = new Map<string, ListingFate>();
+  try {
+    for (const r of rows.values()) {
+      const was = out.get(r.listingId), f = fateOf(r);
+      // Several orders may have given it up: one reason among them is enough.
+      if (!was || (was.kind === "free" && (f.kind !== "free" || !was.why))) out.set(r.listingId, f);
+    }
+  } catch {
+    return null;
+  }
+  return out;
+}
+
+export function fateOfListing(listingId: string): ListingFate | null {
+  if (!resalesReadable()) return null;
+  try {
+    for (const r of rows.values()) {
+      const f = r.listingId === listingId ? fateOf(r) : null;
+      if (f && f.kind !== "free") return f;
+    }
+  } catch {
+    return null;
+  }
+  return { kind: "free" };
+}
+
+/** The tickets this order took from listings, `dropped` ones included. Throws while a row cannot be read. */
+export function resalesOfBuyer(sessionId: string): Resale[] {
+  if (!resalesReadable()) throw new Error("resales cannot be read");
+  return [...rows.values()].filter((r) => r.buyer.sessionId === sessionId).sort(oldestFirst).map((r) => ({ ...r }));
+}
+
 export type NewResale = Pick<
   Resale,
   "listingId" | "eventId" | "seriesId" | "slot" | "seller" | "buyer" | "currency" | "refundMinor" | "unwindMinor"
@@ -165,9 +223,8 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
   if (input.seller.sessionId === input.buyer.sessionId) return null;
   // The seller is paid from what the buyer paid in: another account never had it.
   if (input.seller.account !== input.buyer.account) return null;
+  if (fateOfListing(input.listingId)?.kind !== "free") return null;
   for (const r of rows.values()) {
-    const fellThrough = r.state === "dropped" || r.state === "unwound" || (!!r.resolved && r.owes === "buyer");
-    if (!fellThrough && r.listingId === input.listingId) return null;
     if ((r.state === "claimed" || r.state === "moving") && r.eventId === input.eventId && r.seriesId === input.seriesId && r.slot === input.slot) return null;
   }
   const at = new Date(now).toISOString();
@@ -195,7 +252,7 @@ export function claimResale(input: NewResale, now = Date.now()): Resale | null {
   return { ...r };
 }
 
-type Patch = Partial<Pick<Resale, "state" | "moveId" | "owes" | "refund" | "attempts" | "waiting" | "waitingSeen" | "nextAt" | "lastError" | "resolved">>;
+type Patch = Partial<Pick<Resale, "state" | "moveId" | "closeAs" | "owes" | "refund" | "attempts" | "waiting" | "waitingSeen" | "nextAt" | "lastError" | "resolved">>;
 
 /**
  * Change a row. Entering a state clears what the last one was waiting for. Throws on a step
@@ -208,6 +265,8 @@ export function updateResale(id: string, patch: Patch, now = Date.now()): Resale
   const at = new Date(now).toISOString();
   const entering = patch.state !== undefined && patch.state !== r.state;
   if (entering && !NEXT[r.state].includes(patch.state!)) throw new Error(`resale ${id} cannot go from ${r.state} to ${patch.state}`);
+  // Its order pays for the ticket another way from here: a ticket on the move is past that.
+  if (entering && patch.state === "dropped" && moveOfResale(id)) throw new Error(`resale ${id} has a move and cannot be dropped`);
   const next: Resale = {
     ...r,
     ...(entering ? { attempts: 0, waiting: undefined, waitingSeen: undefined, nextAt: undefined, lastError: undefined, owes: undefined, stateAt: at } : {}),
@@ -218,6 +277,42 @@ export function updateResale(id: string, patch: Patch, now = Date.now()): Resale
   if (!save(next)) throw new Error("resale could not be persisted");
   rows.set(id, next);
   return { ...next };
+}
+
+/**
+ * Give a ticket up before anything was sent for it: its order mints or refunds that one itself.
+ * False = NOT given up (it has a move, somebody else ended it, or it did not reach disk): it is
+ * then never minted or refunded by the order.
+ */
+export function dropResale(id: string, closeAs?: string, now = Date.now()): boolean {
+  ensureLoaded();
+  if (rows.get(id)?.state === "dropped") return true;
+  try {
+    updateResale(id, { state: "dropped", ...(closeAs ? { closeAs } : {}) }, now);
+    return true;
+  } catch (err) {
+    console.warn(`[resales] ${id} not dropped:`, (err as Error).message);
+    return false;
+  }
+}
+
+/** Whether a move may be made for it NOW. Asked with no await before the move is written: a dropped ticket must never move. */
+export function mayMove(id: string): boolean {
+  ensureLoaded();
+  try {
+    return rows.get(id)?.state === "claimed" && !moveOfResale(id);
+  } catch {
+    return false;
+  }
+}
+
+/** Its move is on disk. A failed write here is found by the worker, from the move. */
+export function moveMade(id: string, moveId: string, now = Date.now()): void {
+  try {
+    updateResale(id, { state: "moving", moveId }, now);
+  } catch (err) {
+    console.error(`[resales] ${id}: its move ${moveId} is not on the row yet:`, (err as Error).message);
+  }
 }
 
 export function getResale(id: string): Resale | null {

@@ -29,6 +29,8 @@ export interface DeliverDeps {
   /** Close the failed emails this ticket's arrival remedies (`remediedRows`). */
   resolveFailures(m: TicketMove, to: string): void;
   replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
+  /** Save the ticket to the account it was bought with. Whether it is saved there now; never throws. */
+  saveToAccount(m: TicketMove): boolean;
   recordAttendeeEmail(eventId: string, email: string): void;
   /** Later messages about the order go to this address too. Never throws. */
   correctContact(sessionId: string, email: string): Promise<void>;
@@ -86,6 +88,8 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
   }
 
   const title = ev?.title || "Your ticket";
+  // After settling, which made the seller's account let go of it.
+  const saved = !!m.account && deps.saveToAccount(m);
   let sent = true;
   try {
     await deps.sendTicketEmail({
@@ -101,7 +105,7 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
       ...(buyerName ? { buyerName } : {}),
       imageHash: ev?.imageHash || undefined,
       imageGateway: ev?.gatewayUrl || undefined,
-      profileCta: true,
+      profileCta: !saved,
       failureContext: { stripeSessionId: m.toSession, eventId: m.eventId, ticketMove: m.id },
     });
   } catch (err) {
