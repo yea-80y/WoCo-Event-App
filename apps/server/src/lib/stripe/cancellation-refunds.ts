@@ -58,8 +58,8 @@ export interface CancellationCharge {
 export interface CancellationRefundDeps {
   /** Every sale this server knows for the event (sale record ∪ payout ledger). */
   saleSessionsFor(eventId: string): Array<{ sessionId: string; paymentIntentId: string; account: string }>;
-  /** How many of the sale's tickets other buyers have now. Undefined = no sale record to say. */
-  soldOn(sessionId: string): { quantity: number; released: number } | undefined;
+  /** How many of the sale's tickets other buyers have now, and this one still has. Undefined = no sale record to say. */
+  soldOn(sessionId: string): { quantity: number; released: number; live: number } | undefined;
   /** The payment intent's latest charge on `account`; null when it has none. Throws on transport. */
   latestCharge(paymentIntentId: string, account: string): Promise<CancellationCharge | null>;
   /** Every refund on the charge, all pages. Throws on transport. */
@@ -139,20 +139,18 @@ async function processRow(
   let refunds: RefundView[];
   /** What LOST chargebacks already returned through the bank (all of it when no amount is known). */
   let lostAmount = 0;
-  const soldOn = deps.soldOn(row.sessionId);
   /** What the tickets still this buyer's cost. */
-  let owed = 0;
+  const stillTheirs = (sold: ReturnType<typeof deps.soldOn>, amount: number) => amount - ticketsShare(amount, sold?.quantity ?? 0, sold?.released ?? 0);
   try {
     charge = await deps.latestCharge(row.paymentIntentId, row.account);
     if (!charge) {
       set({ status: "failed", attempts: row.attempts + 1, lastError: "payment intent has no charge" });
       return "failed";
     }
-    owed = charge.amount - ticketsShare(charge.amount, soldOn?.quantity ?? 0, soldOn?.released ?? 0);
     if (charge.disputed) {
       const disputes = await deps.disputesForCharge(charge.id, row.account);
       if (disputes.some((d) => OPEN_CHARGEBACK.has(d.status))) {
-        set({ status: "disputed", charged: owed, currency: charge.currency, lastError: undefined });
+        set({ status: "disputed", charged: stillTheirs(deps.soldOn(row.sessionId), charge.amount), currency: charge.currency, lastError: undefined });
         return "disputed";
       }
       for (const d of disputes) if (d.status === "lost") lostAmount += d.amount ?? charge.amount;
@@ -164,6 +162,9 @@ async function processRow(
     return row.status;
   }
 
+  // Read after Stripe: a ticket sold on meanwhile is then in our record by the time its refund shows.
+  const soldOn = deps.soldOn(row.sessionId);
+  const owed = stillTheirs(soldOn, charge.amount);
   const going = refunds.filter((r) => r.status && IN_FLIGHT.has(r.status));
   const total = (rs: RefundView[]) => rs.reduce((a, r) => a + r.amount, 0);
   const forResale = going.filter((r) => r.resale === "seller");
@@ -186,7 +187,10 @@ async function processRow(
 
   if (remaining <= 0) {
     const status = settledStatus(theirs);
-    set({ status, charged: owed, refunded: Math.min(owed, inFlight + lostAmount), currency: charge.currency, lastError: undefined });
+    // Sold every ticket they got, and the unfilled part went back at the purchase: this
+    // cancellation owes them nothing, and no email may say it does.
+    const nothing = !!soldOn && soldOn.released > 0 && soldOn.live === 0 && row.created === 0;
+    set({ status, charged: nothing ? 0 : owed, refunded: nothing ? 0 : Math.min(owed, inFlight + lostAmount), currency: charge.currency, lastError: undefined });
     // Voided on arrival at done, not again on each daily re-read of a done row.
     if (status === "done" && !wasDone) await voidNow();
     return status;

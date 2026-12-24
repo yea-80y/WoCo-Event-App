@@ -57,13 +57,16 @@ function fakeDeps(o: {
   createError?: string;
   readError?: boolean;
   /** Tickets sold on, by session. */
-  soldOn?: Record<string, { quantity: number; released: number }>;
+  soldOn?: Record<string, { quantity: number; released: number; live?: number }>;
 }) {
   const created: Array<{ params: Record<string, unknown>; account: string; key: string }> = [];
   const reconciled: string[] = [];
   const deps: import("../src/lib/stripe/cancellation-refunds.js").CancellationRefundDeps = {
     saleSessionsFor: (eventId) => (eventId === EV ? o.sales : []),
-    soldOn: (sessionId) => o.soldOn?.[sessionId],
+    soldOn: (sessionId) => {
+      const s = o.soldOn?.[sessionId];
+      return s && { live: s.quantity - s.released, ...s };
+    },
     async latestCharge(pi) {
       if (o.readError) throw Object.assign(new Error("stripe down"), { name: "StripeConnectionError" });
       const ch = o.charges[pi];
@@ -534,8 +537,8 @@ describe("tickets this buyer sold on", () => {
   type R = FakeCharge["refunds"][number];
   const seller = (amount: number, status = "succeeded"): R => ({ amount, status, resale: "seller" });
   /** One cancellation pass over one sale; what was asked of Stripe, and the row after it. */
-  async function pass(amount: number, quantity: number, released: number, refunds: R[], disputes?: FakeCharge["disputes"]) {
-    const f = fakeDeps({ sales: [SALE], charges: { pi_1: { amount, refunds, disputes } }, soldOn: { cs_1: { quantity, released } } });
+  async function pass(amount: number, quantity: number, released: number, refunds: R[], disputes?: FakeCharge["disputes"], live = quantity - released) {
+    const f = fakeDeps({ sales: [SALE], charges: { pi_1: { amount, refunds, disputes } }, soldOn: { cs_1: { quantity, released, live } } });
     cancel();
     await job.runCancellationPass(f.deps);
     return { ...f, asked: f.created.map((c) => c.params.amount) };
@@ -579,6 +582,34 @@ describe("tickets this buyer sold on", () => {
     rmSync(storeFile, { force: true });
     await pass(2100, 1, 0, [{ amount: 2100, status: "pending", resale: "unwind" }]);
     assert.equal(row().status, "pending");
+  });
+
+  test("an unfilled part refunded at the purchase is not announced as this cancellation's refund", async () => {
+    const { noticeDue } = await import("../src/lib/stripe/cancellation-notice.js");
+    const f = await pass(3100, 3, 2, [{ amount: 1033, status: "succeeded" }, seller(1000), seller(1000)], undefined, 0);
+    assert.deepEqual(f.asked, []);
+    assert.deepEqual([row().status, row().charged, row().refunded], ["done", 0, 0]);
+    assert.equal(noticeDue(row()), null);
+  });
+
+  test("an unfilled part never refunded is, and that one is announced", async () => {
+    const { noticeDue } = await import("../src/lib/stripe/cancellation-notice.js");
+    const f = await pass(3100, 3, 2, [seller(1000), seller(1000)], undefined, 0);
+    assert.deepEqual(f.asked, [1033]);
+    assert.equal(noticeDue(row()), "issued");
+    await job.runCancellationPass(f.deps, new Date(Date.now() + 2 * 86_400_000));
+    assert.equal(row().charged, 1033, "a later re-read does not take it back");
+  });
+
+  test("a ticket sold on while Stripe is being read is not read as a lost record", async () => {
+    const f = fakeDeps({ sales: [SALE], charges: { pi_1: { amount: 4200, refunds: [seller(2000)] } } });
+    let released = 0;
+    f.deps.soldOn = () => ({ quantity: 2, released, live: 2 - released });
+    const read = f.deps.refundsForCharge;
+    f.deps.refundsForCharge = async (...a) => ((released = 1), read(...a));
+    cancel();
+    await job.runCancellationPass(f.deps);
+    assert.deepEqual(f.created.map((c) => c.params.amount), [2100]);
   });
 
   test("no penny is left over: 3 for 31.00, one never filled, two sold on", async () => {
