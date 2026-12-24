@@ -156,11 +156,14 @@ function neverMoved(r: Resale): boolean {
   return m ? m.state === "aborted" : !r.moveId;
 }
 
-/** What has become of a listing's ticket. `free`: nobody has it, or whoever did never got it. */
-export type ListingFate = { kind: "free" } | { kind: "buying"; buyer: string } | { kind: "gone"; why: string };
+/**
+ * What has become of a listing's ticket. `free`: nobody has it, or whoever did never got it;
+ * with `why`, an order that gave it up found that it may not sell to anybody.
+ */
+export type ListingFate = { kind: "free"; why?: string } | { kind: "buying"; buyer: string } | { kind: "gone"; why: string };
 
 function fateOf(r: Resale): ListingFate {
-  if (r.state === "dropped") return { kind: "free" };
+  if (r.state === "dropped") return { kind: "free", ...(r.closeAs ? { why: r.closeAs } : {}) };
   if (r.state === "claimed" || r.state === "moving") return { kind: "buying", buyer: r.buyer.sessionId };
   if (r.state === "owed" || r.state === "paid" || r.owes === "seller") return { kind: "gone", why: "SOLD" };
   // The buyer's money goes back. The ticket is the seller's to sell again, unless it moved: they had used it.
@@ -172,7 +175,11 @@ export function listingFates(): Map<string, ListingFate> | null {
   if (!resalesReadable()) return null;
   const out = new Map<string, ListingFate>();
   try {
-    for (const r of rows.values()) if (!out.has(r.listingId) || out.get(r.listingId)!.kind === "free") out.set(r.listingId, fateOf(r));
+    for (const r of rows.values()) {
+      const was = out.get(r.listingId), f = fateOf(r);
+      // Several orders may have given it up: one reason among them is enough.
+      if (!was || (was.kind === "free" && (f.kind !== "free" || !was.why))) out.set(r.listingId, f);
+    }
   } catch {
     return null;
   }

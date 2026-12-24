@@ -68,8 +68,21 @@ export type MintVerdict =
 export type ReadMint = (sent: MintSent) => Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }>;
 
 /** Which of an order's tickets came from a resale, and so were never to be minted. */
-export type ResoldPart = { slot: number; state: string };
+export type ResoldPart = {
+  slot: number;
+  state: string;
+  /** What this ticket cost the buyer, in minor units: refunded on its own record if it never comes. */
+  unwindMinor: number;
+};
 const kept = (resold: readonly ResoldPart[]) => resold.filter((r) => r.state !== "dropped");
+
+/** What to send back when nothing was minted. A resold ticket may be in the buyer's hands: refunding it all would void that one too. */
+function refundWhat(sale: TicketSale, resold: readonly ResoldPart[]): string {
+  const theirs = kept(resold);
+  if (theirs.length === 0) return "refund it in Stripe";
+  const due = sale.amountTotal - theirs.reduce((n, r) => n + r.unwindMinor, 0);
+  return `refund only ${due} (minor units) of ${sale.amountTotal} in Stripe, then resolve it: ${theirs.length} of its ${sale.quantity} tickets were resold ones, which are delivered or refunded on their own records`;
+}
 
 /** The part of the sale that was to be minted, alone: a resold ticket on the record says nothing about it. */
 export async function mintVerdict(sale: TicketSale, readMint: ReadMint, resold: readonly ResoldPart[] = []): Promise<MintVerdict> {
@@ -140,8 +153,8 @@ async function redeliverOnce(sessionId: string, by: string, deps: RedeliverDeps)
   const v = await mintVerdict(sale, deps.readMint, resold);
   if (v.kind === "nothing-to-mint") return { ok: true, data: { tickets: 0, pending: 0, notSent: 0, notStarted: 0, finished: deps.finished(sessionId) } };
   if (v.kind === "unknown") return no(503, "MINT_UNKNOWN", `Whether this sale minted is not known yet: ${v.why}`);
-  if (v.kind === "not-minted") return no(409, "NOTHING_MINTED", `No ticket was made for this sale: refund it in Stripe${v.why ? ` (${v.why})` : ""}`);
-  if (v.kind === "none-sent") return no(409, "NOTHING_MINTED", 'No mint is on record for this sale: check the log for "is not on record", then refund it in Stripe');
+  if (v.kind === "not-minted") return no(409, "NOTHING_MINTED", `No ticket was made for this sale: ${refundWhat(sale, resold)}${v.why ? ` (${v.why})` : ""}`);
+  if (v.kind === "none-sent") return no(409, "NOTHING_MINTED", `No mint is on record for this sale: check the log for "is not on record", then ${refundWhat(sale, resold)}`);
   if (v.kind === "minted" && !deps.recordSlots(sale, v.slots, v.sent)) return no(503, "NOT_RECORDED", "The minted tickets could not be recorded");
 
   const to = await deps.buyerEmail(sale).catch(() => null);

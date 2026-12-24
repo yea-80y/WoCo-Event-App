@@ -6,17 +6,13 @@
  *   the buyer has it    -> closed
  *   it fell through     -> open again, or closed for the reason it may not sell
  *   matched, and no row -> left alone: the row comes first, so its file was lost, and the
- *                          ticket may be the buyer's by now
+ *                          ticket may be the buyer's by now. Health alarms
  *
  * Safe to run at any time, and with no await inside: nothing is claimed or taken down meanwhile.
  */
 
-import { listingFates, resalesOfBuyer } from "./resales.js";
-import { closeListing, endMatch, listingsReadable, liveListings, matchListing, type ResaleListing } from "./store.js";
-
-/** Why the ticket may not sell to anybody, as the order that gave it up found. */
-const closeAs = (l: ResaleListing): string | null =>
-  resalesOfBuyer(l.matchedBy!.sessionId).filter((r) => r.listingId === l.id).pop()?.closeAs ?? null;
+import { listingFates } from "./resales.js";
+import { closeListing, endMatch, listingsReadable, liveListings, matchListing, resaleListingsHealth } from "./store.js";
 
 const reported = new Set<string>();
 
@@ -37,8 +33,18 @@ export function settleListings(now = Date.now()): number {
     let done = false;
     if (f.kind === "buying") done = l.matchedBy?.sessionId !== f.buyer && matchListing(l.id, f.buyer, now);
     else if (f.kind === "gone") done = l.state === "matched" ? endMatch(l.id, f.why, now) : closeListing(l.id, f.why, now);
-    else if (l.state === "matched") done = endMatch(l.id, closeAs(l), now);
+    else if (l.state === "matched") done = endMatch(l.id, f.why ?? null, now);
+    else if (f.why) done = closeListing(l.id, f.why, now);
     if (done) changed++;
   }
   return changed;
+}
+
+/** With the listings whose resale record is lost: nothing here can end those, and their seller cannot take them down. */
+export function listingsHealth() {
+  const h = resaleListingsHealth();
+  const fates = listingFates();
+  // Unreadable rows raise their own alarm (`resales`).
+  const lost = fates ? liveListings().filter((l) => l.state === "matched" && !fates.has(l.id)).length : 0;
+  return { ...h, ok: h.ok && lost === 0, lost };
 }

@@ -16,7 +16,7 @@ import type { TicketMove } from "../src/lib/ticket-move/store.js";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-resales-")));
 const store = await import("../src/lib/resale/resales.js");
 const listings = await import("../src/lib/resale/store.js");
-const { settleListings } = await import("../src/lib/resale/settle-listings.js");
+const { listingsHealth, settleListings } = await import("../src/lib/resale/settle-listings.js");
 const moves = await import("../src/lib/ticket-move/store.js");
 const { handOver, runResales, stepResale, MAX_ATTEMPTS, WATCH_MS } = await import("../src/lib/resale/worker.js");
 
@@ -488,9 +488,7 @@ test("the rows decide what becomes of a listing, whatever its own file says", ()
       listings.__restartForTests();
       settleListings();
       const now = listings.getListing(l.id)!;
-      // The order's own reason is on its match: without one the sweep finds the reason again.
-      const lost = !written && what === "given up for good";
-      assert.deepEqual([now.state, now.closedFor], lost ? ["open", undefined] : [state, why], `${what}, match ${written ? "written" : "lost"}`);
+      assert.deepEqual([now.state, now.closedFor], [state, why], `${what}, match ${written ? "written" : "lost"}`);
       assert.equal(now.matchedBy?.sessionId, state === "matched" ? i.buyer.sessionId : undefined);
       assert.equal(settleListings(), 0, "settled is settled");
       const again = store.claimResale({ ...i, listingId: l.id, buyer: party("b", 900 + n) }, T0);
@@ -516,6 +514,20 @@ test("being bought, and the resale's record is gone: the ticket stays off sale",
   listings.matchListing(l.id, "cs_lost");
   assert.equal(settleListings(), 0);
   assert.equal(listings.getListing(l.id)!.state, "matched");
+  const { ok, lost } = listingsHealth();
+  assert.equal(ok, false, "and somebody is told");
+  listings.endMatch(l.id, "TEST");
+  assert.equal(listingsHealth().lost, lost - 1);
+});
+
+test("a listing closes for the reason one order found, whichever order its own file names", () => {
+  const i = input();
+  const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
+  store.dropResale(store.claimResale({ ...i, listingId: l.id }, T0)!.id);
+  listings.matchListing(l.id, i.buyer.sessionId);
+  store.dropResale(store.claimResale({ ...i, listingId: l.id, buyer: party("b", 980 + n) }, T0)!.id, "CHECKED_IN");
+  settleListings();
+  assert.deepEqual([listings.getListing(l.id)!.state, listings.getListing(l.id)!.closedFor], ["closed", "CHECKED_IN"]);
 });
 
 test("nothing is settled on a record that cannot be read", () => {
