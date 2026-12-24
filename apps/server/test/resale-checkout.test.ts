@@ -106,3 +106,11 @@ test("a listing just made may be ahead of the node asked: not sold, and not take
   assert.equal(w.down.length, 9);
   assert.equal(w.down.some((d) => d.startsWith("l9:")), false);
 });
+
+test("records that cannot be read: try again, never sold out, and no effect where the organiser's own cover it", async () => {
+  const broken = { ...world([]).deps, returnsFor: () => null };
+  const plan = (o: Partial<CheckoutAsk>) => planCheckout(ask(o), broken).then((p) => p.kind);
+  assert.equal(await plan({ unsold: 0, hasHold: true, holdCountedReturns: true }), "unknown");
+  assert.equal(await plan({ unsold: 5, hasHold: true, holdCountedReturns: true }), "checked");
+  assert.equal(await plan({ unsold: 0, holdCountedReturns: false }), "ordinary");
+});

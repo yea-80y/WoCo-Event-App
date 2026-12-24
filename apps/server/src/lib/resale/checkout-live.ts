@@ -2,21 +2,21 @@
 
 import { getSlotDataAt } from "../chain/event-contract.js";
 import { errorClass } from "../http/error-class.js";
+import { isPersisting } from "../stripe/ticket-sales.js";
 import type { CheckoutDeps } from "./checkout.js";
 import { sellable } from "./eligible.js";
 import { liveListDeps } from "./live.js";
 import { fateOfListing } from "./resales.js";
 import { returnsFor } from "./stock.js";
-import { getListing } from "./store.js";
+import { getListing, listingsReadable } from "./store.js";
 
 export const liveCheckoutDeps: CheckoutDeps = {
-  // A fault in the resale records costs the returns, never a sale of the organiser's own tickets.
   returnsFor: (w) => {
     try {
-      return returnsFor(w);
+      return listingsReadable() && isPersisting() ? returnsFor(w) : null;
     } catch (err) {
       console.error(`[resale] returns of ${w.eventId}/${w.seriesId} not read:`, errorClass(err));
-      return [];
+      return null;
     }
   },
   sellable: (l) => sellable(liveListDeps, l),

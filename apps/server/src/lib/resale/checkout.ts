@@ -21,7 +21,8 @@ const SETTLED_MS = 10 * 60_000;
 export const CHECK_MS = 2_000;
 
 export interface CheckoutDeps {
-  returnsFor(w: Wanted): ResaleListing[];
+  /** Null = the records cannot be read. */
+  returnsFor(w: Wanted): ResaleListing[] | null;
   sellable(l: ResaleListing): Promise<Resellable | Refusal>;
   slotOwner(c: EventContractTarget, onChainEventId: string, slot: number): Promise<string>;
   /** Off sale for this reason, unless an order took it meanwhile. */
@@ -59,7 +60,8 @@ export type CheckoutPlan =
 type Found = "good" | "no" | "unread";
 
 export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<CheckoutPlan> {
-  const listed = a.wanted ? deps.returnsFor(a.wanted) : [];
+  const read = a.wanted ? deps.returnsFor(a.wanted) : [];
+  const listed = read ?? [];
   if (listed.length === 0 && !a.holdCountedReturns) return { kind: "ordinary" };
 
   // Those who came first may need listed tickets too: enough for them and for this order.
@@ -95,7 +97,7 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   // Unreadable supply stops no sale, as without resale: the mint is the last word.
   if (a.unsold === null) return { kind: "checked", resale: good > 0, short: true };
   const own = a.unsold - a.heldBefore;
-  if (own + good < a.quantity) return { kind: found.includes("unread") || listed.length > looked.length ? "unknown" : "sold-out" };
+  if (own + good < a.quantity) return { kind: read === null || found.includes("unread") || listed.length > looked.length ? "unknown" : "sold-out" };
   if (own < a.quantity && !a.hasHold) return { kind: "needs-hold" };
   return { kind: "checked", resale: good > 0, short: own < a.quantity };
 }

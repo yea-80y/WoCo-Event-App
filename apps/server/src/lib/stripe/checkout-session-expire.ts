@@ -23,6 +23,10 @@ const liveApi: SessionApi = {
 };
 
 export async function expireCheckoutSession(c: HoldCheckout, api: SessionApi = liveApi): Promise<SessionExpiry> {
+  return attempt(c, api, true);
+}
+
+async function attempt(c: HoldCheckout, api: SessionApi, again: boolean): Promise<SessionExpiry> {
   try {
     await api.expire(c.sessionId, c.account);
     return "expired";
@@ -31,6 +35,8 @@ export async function expireCheckoutSession(c: HoldCheckout, api: SessionApi = l
       const status = await api.status(c.sessionId, c.account);
       if (status === "expired") return "expired";
       if (status === "complete") return "complete";
+      // Stripe answers, and the page is open: a close that lands after we gave up on it would end the buyer's hold.
+      if (status === "open" && again) return attempt(c, api, false);
     } catch {
       // Unreachable twice: say so, release nothing.
     }
