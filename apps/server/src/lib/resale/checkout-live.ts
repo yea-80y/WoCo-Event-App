@@ -1,0 +1,19 @@
+/** Production wiring for checkout.ts, apart from its rules so their tests import no env, disk or network. */
+
+import { getSlotDataAt } from "../chain/event-contract.js";
+import type { CheckoutDeps } from "./checkout.js";
+import { sellable } from "./eligible.js";
+import { liveListDeps } from "./live.js";
+import { fateOfListing } from "./resales.js";
+import { returnsFor } from "./stock.js";
+import { closeListing, getListing } from "./store.js";
+
+export const liveCheckoutDeps: CheckoutDeps = {
+  returnsFor,
+  sellable: (l) => sellable(liveListDeps, l),
+  slotOwner: async (c, onChainEventId, slot) => (await getSlotDataAt(c, onChainEventId, slot)).owner,
+  takeDown: (l, code) => {
+    // A cancelled event's listings come down with it, in the sweep.
+    if (getListing(l.id)?.state === "open" && fateOfListing(l.id)?.kind === "free") closeListing(l.id, code);
+  },
+};

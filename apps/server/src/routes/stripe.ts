@@ -42,6 +42,9 @@ import {
   platformFeeMinor,
   sameMarketingWording,
 } from "@woco/shared";
+import { planCheckout } from "../lib/resale/checkout.js";
+import { liveCheckoutDeps } from "../lib/resale/checkout-live.js";
+import { wantedFor } from "../lib/resale/stock.js";
 import { checkSalesWindow, salesClosedMessage } from "../lib/event/sales-window.js";
 import { checkSeriesSaleWindow, seriesSaleMessage } from "../lib/event/series-window.js";
 import { checkoutExpiresAt, seatedCheckoutExpiresAt } from "../lib/event/checkout-expiry.js";
@@ -84,7 +87,7 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
-import { getReservation, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
+import { getReservation, heldBefore, releaseForExpiredSession, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
 import { openSeatedSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
 import { parseHoldingRequest } from "@woco/shared/holding/request";
@@ -1095,10 +1098,27 @@ stripe.post("/create-checkout", async (c) => {
     }
   }
 
-  if (!skipAvailability && onChain
-      && Number(onChain.totalSupply) - Number(onChain.nextSlot) < quantity) {
+  // Tickets put up for resale, where there are any or this buyer's hold counted some.
+  const unsold = onChain ? Number(onChain.totalSupply) - Number(onChain.nextSlot) : null;
+  const resalePlan = await planCheckout({
+    wanted: validatedOnChainEventId && !seating ? wantedFor(event, series, validatedOnChainEventId, mintTarget) : null,
+    quantity,
+    unsold,
+    heldBefore: heldBefore(eventId, seriesId, reservationId),
+    hasHold: !!reservationId,
+    holdCountedReturns: !!reservationId && getReservation(reservationId)?.returns === true,
+  }, liveCheckoutDeps);
+  if (resalePlan.kind === "unknown") {
+    return c.json({ ok: false, error: "We couldn't check the last tickets just now. Please try again in a moment." }, 503);
+  }
+  if (resalePlan.kind === "needs-hold") {
+    return c.json({ ok: false, error: "These are the last tickets. Please go back and choose them again so we can hold them for you.", code: "HOLD_REQUIRED" }, 409);
+  }
+  if (resalePlan.kind === "sold-out" || (resalePlan.kind === "ordinary" && !skipAvailability && unsold !== null && unsold < quantity)) {
     return c.json({ ok: false, error: "Sold out" }, 409);
   }
+  const resale = resalePlan.kind === "checked" && resalePlan.resale;
+  const shortStock = resalePlan.kind === "checked" && resalePlan.short;
 
   // object-holdings gate on the CARD rail. The gate is a property of the buyer's
   // ACCOUNT (the verified wallet's on-chain holdings), NOT the payment method —
@@ -1217,7 +1237,8 @@ stripe.post("/create-checkout", async (c) => {
   // #300: the session must not outlive the event it sells for. Undefined keeps
   // Stripe's 24 h default (event end is 24 h+ away, so the default is tighter).
   // A seated session gets Stripe's shortest life: its hold runs as long as it does.
-  const expiresAt = seatedHold ? seatedCheckoutExpiresAt(Date.now()) : checkoutExpiresAt(event, Date.now(), chainEndMs);
+  // So does one that needs a ticket somebody put up: that can be taken down again.
+  const expiresAt = seatedHold || shortStock ? seatedCheckoutExpiresAt(Date.now()) : checkoutExpiresAt(event, Date.now(), chainEndMs);
 
   try {
     const s = getStripe();
@@ -1284,6 +1305,8 @@ stripe.post("/create-checkout", async (c) => {
       // Months after the event this order's answers are kept (#547), carried
       // fulfilment -> hold -> ledger. Under the integrity tag like every key here.
       ...(retainMonths !== undefined ? { retainMonths: String(retainMonths) } : {}),
+      // Only a session carrying this is given a ticket from a seller (fulfilment.ts step 0b).
+      ...(resale ? { resale: "1" } : {}),
     };
     // #645: fulfilment acts on this metadata, and under a full Stripe Dashboard
     // the organiser can create sessions and edit metadata on their own account.
@@ -1328,6 +1351,9 @@ stripe.post("/create-checkout", async (c) => {
               }]
             : []),
         ],
+        // The seller is refunded in cash for what this card pays: ask the cardholder's bank to
+        // confirm it. The bank decides whether the buyer sees a step; not every wallet has one.
+        ...(resale ? { payment_method_options: { card: { request_three_d_secure: "any" as const } } } : {}),
         payment_intent_data: {
           application_fee_amount: totalApplicationFee,
           // No transfer_data — direct charge settles on the connected account.

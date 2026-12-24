@@ -216,6 +216,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   // An event the contract does not know holds nothing. On ledger2 the organiser can
   // cancel through any relay: the status comes in the same read, fails open (the
   // server's cancellation record above is the closed gate), and a cancellation holds nothing.
+  let returns = 0;
   const availableSupplier = async (): Promise<number | null> => {
     const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
     if (supply.kind === "unknown") return null;
@@ -226,7 +227,8 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
       return 0;
     }
     // Tickets people have put up are sold first (lib/resale/match.ts), and a hold takes from either.
-    return supply.available + returnsInStock(event, series, onChainEventId, contract);
+    returns = returnsInStock(event, series, onChainEventId, contract);
+    return supply.available + returns;
   };
 
   const result = await reserve(
@@ -238,6 +240,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     replaceReservationId,
     clientKey,
     ip,
+    () => returns > 0,
   );
 
   if (!result.ok) {

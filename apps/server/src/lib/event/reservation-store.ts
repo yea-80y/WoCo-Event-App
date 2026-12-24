@@ -128,6 +128,8 @@ export interface Reservation {
    * flood-control hint.
    */
   ip?: string;
+  /** Tickets put up for resale were counted when this was given: checkout looks again that they are there (lib/resale/checkout.ts). */
+  returns?: true;
   /**
    * Allocated seating: the seat indices this hold names (docs/SEATING.md), ascending,
    * each once, `quantity` of them. Only a seated hold has it (`reserveSeats`).
@@ -532,6 +534,19 @@ export function heldFor(eventId: string, seriesId: string): number {
   return total;
 }
 
+/** Seats of others' holds given before this one; with none, every seat held. Who came first keeps their claim on what is left. */
+export function heldBefore(eventId: string, seriesId: string, holdId?: string): number {
+  ensureLoaded();
+  const now = Date.now(), mine = holdId ? reservations.get(holdId) : undefined;
+  let total = 0;
+  // In the map in the order they were given: two in one millisecond still have an order.
+  for (const r of reservations.values()) {
+    if (mine && r.id === mine.id) break;
+    if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) total += r.quantity;
+  }
+  return total;
+}
+
 /**
  * Seats of a seated series the server would refuse that the chain may not show yet,
  * ascending (the live holds route, docs/SEATING.md "Buyer experience"): every active
@@ -702,6 +717,8 @@ export async function reserve(
   replaceReservationId?: string,
   clientKey?: string,
   ip?: string,
+  /** Whether the supply just read counted tickets put up for resale. Asked after it, with no await. */
+  countedReturns?: () => boolean,
 ): Promise<ReserveResult | ReserveError> {
   ensureLoaded();
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > RESERVATION_MAX_QTY) {
@@ -814,6 +831,7 @@ export async function reserve(
       expiresAt: expires.toISOString(),
       ...(clientKey ? { clientKey } : {}),
       ...(ip ? { ip } : {}),
+      ...(countedReturns?.() ? { returns: true as const } : {}),
     };
     insert(r, "general");
     persist(...ended, r);
