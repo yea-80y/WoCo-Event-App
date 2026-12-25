@@ -568,6 +568,20 @@ test("switched off and on again: what was coming down for that is up again; what
   assert.deepEqual([state(a), state(b)], ["open", "coming down"]);
 });
 
+test("its seller takes it down while the sweep is looking: that is why it comes down, and resale opening again does not put it back", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id);
+  await hold(id);
+  over(id);
+  await sweep();
+  let during = async () => { during = async () => {}; await withdraw(l); };
+  await L.closeStaleListings({ ...liveListDeps, eventEndMs: async (...a) => { await during(); return liveListDeps.eventEndMs(...a); }, getEvent: async (e) => { await during(); return liveListDeps.getEvent(e); } });
+  assert.equal(listings.getListing(l.id)!.winding?.why, "WITHDRAWN");
+  prime(id, {}, {});
+  await sweep();
+  assert.equal(state(l), "coming down");
+});
+
 test("an order on an ordinary page and one on the listed ticket, paid in one moment after resale stops: both are served", async (t) => {
   await clock(t);
   chain.sold = 49n;

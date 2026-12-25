@@ -338,7 +338,8 @@ export async function closeStaleListings(deps: ListDeps): Promise<number> {
     if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open" || deps.fateOfListing(l.id)?.kind !== "free") continue;
     if (isOver(r.code)) {
       overNow.add(l.id);
-      if (over.has(l.id) && !l.winding) deps.setWinding(l.id, r.code, deps.now());
+      // Its seller may have taken it down while this looked, and that reason outlasts resale opening again.
+      if (over.has(l.id) && !deps.getListing(l.id)?.winding) deps.setWinding(l.id, r.code, deps.now());
     } else if (deps.closeListing(l.id, r.code, deps.now())) closed++;
   }
   over = overNow;
