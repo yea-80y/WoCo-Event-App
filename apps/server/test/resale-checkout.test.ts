@@ -33,7 +33,7 @@ function world(sorts: Sort[]) {
   };
   return { deps, down, looked: () => looked };
 }
-const ask = (over: Partial<CheckoutAsk> = {}): CheckoutAsk => ({ wanted, quantity: 1, unsold: 0, heldBefore: 0, hasHold: true, holdInTime: true, holdCountedReturns: true, ...over });
+const ask = (over: Partial<CheckoutAsk> = {}): CheckoutAsk => ({ wanted, quantity: 1, unsold: 0, heldBefore: 0, hasHold: true, hold: { at: 0, onReturns: true }, holdCountedReturns: true, ...over });
 const plan = (a: Partial<CheckoutAsk>, sorts: Sort[]) => planCheckout(ask(a), world(sorts).deps);
 
 test("nothing listed and the hold counted none: the checkout there always was, whatever the stock", async () => {

@@ -431,6 +431,7 @@ function sweep(): void {
     // Held by fulfilment past its time: never swept from under the mint.
     if (isActive(r, now)) continue;
     if (kinds.get(id) !== "seated") {
+      if (unanswered(r, now)) continue;
       drop(id);
       removed++;
       continue;
@@ -563,17 +564,54 @@ export function heldFor(eventId: string, seriesId: string): number {
 /** The longest a hold and one payment page begun while it was fresh can last. */
 export const HELD_ORDER_MS = RESERVATION_TTL_MS + (CHECKOUT_EXPIRES_MIN_S + CHECKOUT_EXPIRES_SKEW_S) * 1000 + SEATED_HOLD_GRACE_MS;
 
-/** Live holds that counted tickets put up for resale: the seats they still need, and when the last can have ended (epoch ms). */
-export function holdsOnReturns(eventId: string, seriesId: string): { seats: number; until: number } {
+/** Stripe gives up telling us of a payment after three days. */
+export const UNANSWERED_KEEP_MS = 3 * 24 * 60 * 60_000;
+
+/** A general hold whose payment page ran out by time, and nobody has said whether it was paid: the news may only be late. */
+function unanswered(r: Reservation, now: number): boolean {
+  return !!r.checkout && !r.checkout.closed && !r.seats && !r.consumedAt && !r.releasedBy && !isActive(r, now) && expiryMs(r) + UNANSWERED_KEEP_MS > now;
+}
+
+/** It counted tickets put up for resale when given, or was short without them when its payment page was made. */
+const onReturns = (r: Reservation): boolean => !r.seats && (!!r.returns || !!r.checkout);
+
+/**
+ * Holds that may still end in a sale needing a ticket put up for resale: the seats they need, and when
+ * the last can have ended (epoch ms). `givenBy`: only those given by
+ * then; `except`: not this one; `paying`: only those whose page was made because the organiser's own were short.
+ */
+export function holdsOnReturns(eventId: string, seriesId: string, only: { givenBy?: number; except?: string; paying?: boolean } = {}): { seats: number; until: number } {
   ensureLoaded();
   const now = Date.now();
   let seats = 0, until = now;
   for (const r of reservations.values()) {
-    if (!r.returns || r.eventId !== eventId || r.seriesId !== seriesId || !isActive(r, now) || seatsOf(r) === 0) continue;
+    if (!onReturns(r) || r.eventId !== eventId || r.seriesId !== seriesId || r.id === only.except || seatsOf(r) === 0) continue;
+    if (only.paying && !r.checkout) continue;
+    if (only.givenBy !== undefined && Date.parse(r.createdAt) > only.givenBy) continue;
+    const late = unanswered(r, now);
+    if (!late && !isActive(r, now)) continue;
     seats += seatsOf(r);
-    until = Math.max(until, expiryMs(r), Date.parse(r.createdAt) + HELD_ORDER_MS);
+    until = Math.max(until, late ? now + RESERVATION_TTL_MS : expiryMs(r), Date.parse(r.createdAt) + HELD_ORDER_MS);
   }
   return { seats, until };
+}
+
+/** Whether this buyer's hold is live and may count on tickets put up for resale. */
+export function heldOnReturns(id: string): boolean {
+  const r = isHeld(id) ? reservations.get(id) : undefined;
+  return !!r && onReturns(r);
+}
+
+/** Ask Stripe about payment pages that ran out with no word: one that was never paid lets go. */
+export async function askUnanswered(eventId: string, seriesId: string, ask: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<void> {
+  ensureLoaded();
+  const now = Date.now();
+  const late = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && unanswered(r, now));
+  await Promise.all(late.map(async (r) => {
+    if ((await ask(r.checkout!)) !== "expired" || r.consumedAt || r.releasedBy) return;
+    endHold(r, "session-expired");
+    persist(r);
+  }));
 }
 
 /** Whether this hold still keeps its tickets. */

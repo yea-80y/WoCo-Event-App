@@ -110,8 +110,12 @@ test("redeem checks the ticket after its last await, right before it binds", () 
   const src = readFileSync(new URL("../src/routes/attendee-gate.ts", import.meta.url), "utf8");
   const redeem = src.slice(src.indexOf('attendeeGate.post("/redeem"'));
   inOrder(redeem, "await seriesIsPaid(", "movedRefusal(verdict.payload)");
-  inOrder(redeem, "movedRefusal(verdict.payload)", "bindTicket({");
-  assert.doesNotMatch(redeem.slice(redeem.indexOf("movedRefusal("), redeem.indexOf("bindTicket({")), /await/);
+  // Both refusals before the listing is touched: a link that may not save the ticket may not take it off sale.
+  inOrder(redeem, "movedRefusal(verdict.payload)", "offSaleFor(");
+  inOrder(redeem, "bindingOf(eventId, seriesId, edition)", "offSaleFor(");
+  const last = redeem.slice(0, redeem.indexOf("bindTicket({"));
+  assert.ok(last.lastIndexOf("movedRefusal(") > last.indexOf("offSaleFor("));
+  assert.doesNotMatch(last.slice(last.lastIndexOf("movedRefusal(")), /await/);
 });
 
 test("the emailed link names the address on record, and a purchase binding the key it minted to", () => {

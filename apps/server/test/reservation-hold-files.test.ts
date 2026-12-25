@@ -107,6 +107,21 @@ test("an ended general hold goes at the first sweep, file and all; a seated one 
   assert.ok(existsSync(join(seatedDir, "seated-1.json")));
 });
 
+test("a payment page that ran out with no word from Stripe: its hold is kept three days, and no longer", async () => {
+  const checkout = { sessionId: "cs_1", account: "acct_1", expiresAt: at(-10 * min), sessions: 1 }, ended = { expiresAt: at(-5 * min) };
+  mkdirSync(generalDir, { recursive: true });
+  const kept = { a: { checkout, ...ended } };
+  const gone = { b: ended, c: { checkout: { ...checkout, closed: true }, ...ended }, d: { checkout, ...ended, releasedBy: "session-expired" }, e: { checkout, expiresAt: at(-store.UNANSWERED_KEEP_MS - min) } };
+  for (const [id, over] of Object.entries({ ...kept, ...gone })) writeFileSync(fileOf(id), JSON.stringify(general(id, over)));
+  await store.__sweepForTests();
+  assert.deepEqual(["a", "b", "c", "d", "e"].filter((id) => store.getReservation(id)), ["a"]);
+  assert.deepEqual([store.heldFor(EV, SE), store.holdsOnReturns(EV, SE).seats], [0, 1], "it keeps no stock from anybody");
+  await store.askUnanswered(EV, SE, async () => "complete");
+  assert.equal(store.holdsOnReturns(EV, SE).seats, 1);
+  await store.askUnanswered(EV, SE, async () => "expired");
+  assert.equal(store.holdsOnReturns(EV, SE).seats, 0);
+});
+
 test("a general file that will not load is skipped, counted, green, and goes once older than any hold", async () => {
   mkdirSync(generalDir, { recursive: true });
   const old = join(generalDir, "old-bad.json");

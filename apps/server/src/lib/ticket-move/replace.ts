@@ -141,6 +141,9 @@ export async function replaceOrder(
   if ("organiser" in who && (sale.resends ?? []).filter((r) => r.accepted).length >= RESENDS_PER_SALE) {
     return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
   }
+  // Before any listing is touched, and again after: an order that cannot be replaced now keeps its tickets on sale.
+  if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
+  if (deps.hasOpenMove(sale.sessionId)) return no(409, "IN_PROGRESS", "New tickets are already being made for this order. Check again in a few minutes.");
   for (const slot of slots) {
     if (!(await deps.offSale({ eventId, seriesId, slot }))) return no(409, "BEING_BOUGHT", "A ticket in this order is up for resale and someone is buying it right now. Try again within the hour.");
   }

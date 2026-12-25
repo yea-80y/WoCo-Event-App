@@ -10,7 +10,7 @@
 
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { isOver, type Refusal, type Resellable } from "./eligible.js";
-import { forNewBuyers, type Wanted } from "./fits.js";
+import { forHold, forNewBuyers, type Hold, type Wanted } from "./fits.js";
 import type { ResaleListing } from "./store.js";
 
 /** Bad listings looked past before giving up on finding more. */
@@ -39,8 +39,8 @@ export interface CheckoutAsk {
   /** Seats held by others who came first. */
   heldBefore: number;
   hasHold: boolean;
-  /** The buyer's hold is fresh enough for one more payment page: it may count on tickets no new buyer can (winding.ts). */
-  holdInTime: boolean;
+  /** The buyer's hold, while it is fresh enough for one more payment page: it may count on tickets no new buyer can (winding.ts). */
+  hold: Hold | null;
   /** The buyer's hold counted returns when it was given. */
   holdCountedReturns: boolean;
 }
@@ -64,8 +64,8 @@ type Found = "good" | "no" | "unread";
 
 export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<CheckoutPlan> {
   const read = a.wanted ? deps.returnsFor(a.wanted) : [];
-  const all = read ?? [], held = a.hasHold && a.holdInTime;
-  const listed = held || !a.wanted ? all : forNewBuyers(a.wanted, all);
+  const all = read ?? [], hold = a.hasHold ? a.hold : null;
+  const listed = !a.wanted ? all : hold ? forHold(a.wanted, all, hold) : forNewBuyers(a.wanted, all);
   if (listed.length === 0 && !a.holdCountedReturns) return { kind: "ordinary" };
 
   // Those who came first may need listed tickets too: enough for them and for this order.
@@ -75,7 +75,7 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   let over = false;
   const look = async (l: ResaleListing, i: number): Promise<void> => {
     const [t, owner] = await Promise.all([
-      deps.sellable(l, held).catch(() => null),
+      deps.sellable(l, !!hold?.onReturns).catch(() => null),
       deps.slotOwner(a.wanted!.contract, a.wanted!.onChainEventId, l.slot).catch(() => null),
     ]);
     if (over) return;

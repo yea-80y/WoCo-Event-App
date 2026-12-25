@@ -330,8 +330,10 @@ export async function closeStaleListings(deps: ListDeps): Promise<number> {
   deps.dropCardTags(deps.now());
   const overNow = new Set<string>();
   for (const l of deps.openListings()) {
-    let r = await listingRefusal(once, l).catch(() => null);
+    let r = await listingRefusal(once, l).catch(() => no(503, "UNREADABLE", ""));
     if (deps.now() - Date.parse(l.createdAt) > MAX_LISTED_MS) r = no(409, "EXPIRED", "");
+    // Resale is open again, so this one is too - unless its seller took it down meanwhile.
+    if (!r && isOver(deps.getListing(l.id)?.winding?.why ?? "")) deps.setWinding(l.id, null, deps.now());
     // Taken by an order while this looked: that order decides now.
     if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open" || deps.fateOfListing(l.id)?.kind !== "free") continue;
     if (isOver(r.code)) {

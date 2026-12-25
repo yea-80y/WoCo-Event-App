@@ -87,6 +87,13 @@ test("refused, with nothing changed", async () => {
   }
 });
 
+test("an order that is already getting new codes keeps its tickets on sale", async () => {
+  let taken = 0;
+  const { deps } = rdeps({ hasOpenMove: () => true, offSale: async () => { taken++; return true; } });
+  const r = await ask(deps);
+  assert.deepEqual([!r.ok && r.code, taken], ["IN_PROGRESS", 0]);
+});
+
 test("an operator is not held to the organiser's allowances, but to every other rule", async () => {
   const spent = { ...sale(), resends: [1, 2, 3].map(() => ({ at: "", toHash: "", by: "", accepted: true })) };
   const by: string[] = [];

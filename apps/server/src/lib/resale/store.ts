@@ -68,7 +68,7 @@ function isListing(x: unknown, id: string): x is ResaleListing {
     !!l && l.v === 1 && l.id === id && typeof l.eventId === "string" && typeof l.seriesId === "string" &&
     Number.isSafeInteger(l.slot) && typeof l.owner === "string" && typeof l.sessionId === "string" &&
     Number.isSafeInteger(l.unitPriceMinor) && typeof l.currency === "string" && typeof l.createdAt === "string" && !Number.isNaN(Date.parse(l.updatedAt ?? "")) &&
-    (l.winding === undefined || typeof l.winding?.why === "string") &&
+    (l.winding === undefined || (typeof l.winding?.why === "string" && !Number.isNaN(Date.parse(l.winding.at ?? "")))) &&
     (l.by?.kind === "payer" || (l.by?.kind === "account" && typeof l.by.account === "string")) &&
     (l.state === "open" || l.state === "closed" || (l.state === "matched" && typeof l.matchedBy?.sessionId === "string"))
   );
@@ -157,7 +157,8 @@ export function setWinding(id: string, why: string | null, now = Date.now()): bo
   if (l.winding?.why === (why ?? undefined)) return true;
   const { winding: _was, ...rest } = l;
   const at = new Date(now).toISOString();
-  const next: ResaleListing = { ...rest, ...(why ? { winding: { why, at } } : {}), updatedAt: at };
+  // A second reason does not let in those who held since the first.
+  const next: ResaleListing = { ...rest, ...(why ? { winding: { why, at: l.winding?.at ?? at } } : {}), updatedAt: at };
   if (!save(next)) return false;
   rows.set(id, next);
   return true;
