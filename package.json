@@ -34,7 +34,7 @@
     "deploy:scanner": "npm run build:scanner && npm run upload:scanner"
   },
   "devDependencies": {
-    "@ethersphere/bee-js": "^11.2.0",
+    "@ethersphere/bee-js": "^14.0.0",
     "axios": "^1.22.0",
     "dotenv": "^18.0.10",
     "tar": "^8.1.7",
