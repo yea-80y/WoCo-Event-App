@@ -136,6 +136,7 @@ DEV COMMANDS:
   Also optional, all with defaults baked in (#421/#522/#420/#598/#662 health alarms; a bad value is
   ignored and reported as `configError`, never fatal): `PAYMASTER_DEPOSIT_MIN_ETH`,
   `POSTAGE_TTL_MIN_SECONDS`, `POSTAGE_UTILIZATION_MAX_PCT`, `BEE_CHAIN_LAG_MAX_BLOCKS`,
+  `BEE_CHEQUEBOOK_MIN_XBZZ` (our bee's chequebook, default 0.1, #1073),
   `ENS_MAINNET_RPC_URL`, `ENS_EXPIRY_MIN_DAYS`, `SUB_ENS_SPONSOR_MIN_ETH`,
   `TICKET_SPONSOR_MIN_ETH` (ticket sponsor gas, default 0.0005, #706),
   `TICKET_MINT_ALLOWANCE_MIN` (ledger sponsor mint-cap headroom, default 10), `TICKET_MINT_ALARM_PCT`
