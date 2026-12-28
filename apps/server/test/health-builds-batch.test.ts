@@ -118,6 +118,13 @@ test("a stamp read that fails (not a 404) is unknown, not red", async () => {
   assert.equal(section.builds.ok, null);
 });
 
+test("the live app's page gets longer than other reads: our bee's feed lookup alone took ~5 s (2026-12-28)", () => {
+  assert.ok(probes.APP_INDEX_TIMEOUT_MS >= 15_000, "4.96 s and 5.01 s were measured: 5 s timed out most minutes");
+  const src = readFileSync(new URL("../src/lib/health/probes.ts", import.meta.url), "utf8");
+  const reader = /appIndexHtml: async \(\) => \{[\s\S]*?\n  \},/.exec(src)?.[0] ?? "";
+  assert.match(reader, /AbortSignal\.timeout\(APP_INDEX_TIMEOUT_MS\)/);
+});
+
 test("the deploy writes the batch it used into the app's index.html", () => {
   const src = readFileSync(new URL("../../../scripts/upload-to-swarm-feed.cjs", import.meta.url), "utf8");
   assert.ok(src.includes('`<meta name="woco-build-batch" content="${BUILD_BATCH_ID.toLowerCase()}">`'));

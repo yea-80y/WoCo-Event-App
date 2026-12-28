@@ -86,6 +86,13 @@ export const ETHERNA_PROBE_INTERVAL_MS = 5 * 60_000;
  */
 export const ENS_EXPIRY_PROBE_INTERVAL_MS = 6 * 60 * 60_000;
 const TIMEOUT_MS = 5_000;
+/**
+ * The live app's index.html is read through its FEED manifest, and our bee's feed
+ * lookup is slow by itself: 4.96 s and 5.01 s measured on 2026-12-28 (the same build
+ * by its own reference: 4 ms). Under TIMEOUT_MS the builds-batch check timed out most
+ * minutes and could never go red. One read a minute, so a long wait costs nothing.
+ */
+export const APP_INDEX_TIMEOUT_MS = 20_000;
 
 /** The ZeroDev ceiling the server CANNOT see, named so nobody infers it can. */
 const PAYMASTER_NOTE =
@@ -373,7 +380,7 @@ export const liveReaders: HealthReaders = {
   appIndexHtml: async () => {
     const apex = getApexContenthash();
     if (!apex) return null;
-    const res = await fetch(`${BEE_URL}/bzz/${apex}/`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const res = await fetch(`${BEE_URL}/bzz/${apex}/`, { signal: AbortSignal.timeout(APP_INDEX_TIMEOUT_MS) });
     if (!res.ok) throw new HttpStatusError(res.status, "app index.html");
     return res.text();
   },

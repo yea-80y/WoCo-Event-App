@@ -80,6 +80,31 @@ test("an unreadable probe (ok: null) is never logged", () => {
   assert.deepEqual(lines, ["[alarm] all green at start"]);
 });
 
+test("a red check whose probe stops reading says UNKNOWN, never GREEN, and its real outcome still gets a line", () => {
+  // 2026-12-28: the builds-batch check went from red to "timed out" and the journal said GREEN.
+  const unreadable = () => ({
+    ...report(),
+    postage: { ok: null, bee: { ok: null, checks: { ttl: { ok: null }, utilization: { ok: true } } } },
+  });
+  const lines: string[] = [];
+  const note = createAlarmLog((l) => lines.push(l));
+  note(report({ ttl: false }), 0);
+  note(unreadable(), 3 * 60_000);
+  note(unreadable(), 4 * 60_000);
+  note(report({ ttl: false }), 5 * 60_000);
+  note(unreadable(), 6 * 60_000);
+  note(report(), 9 * 60_000);
+  note(report({ ttl: false }), 10 * 60_000);
+  assert.deepEqual(lines, [
+    "[alarm] red at start: postage.bee.checks.ttl",
+    "[alarm] UNKNOWN postage.bee.checks.ttl - was red, its check cannot read now: not a recovery",
+    "[alarm] RED postage.bee.checks.ttl - read again, still red",
+    "[alarm] UNKNOWN postage.bee.checks.ttl - was red, its check cannot read now: not a recovery",
+    "[alarm] GREEN postage.bee.checks.ttl after 9 min",
+    "[alarm] RED postage.bee.checks.ttl",
+  ]);
+});
+
 test("the server feeds the watcher the same report the monitor reads", () => {
   const src = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
   assert.match(src, /noteAlarms\(healthReport\(\)\)/);
