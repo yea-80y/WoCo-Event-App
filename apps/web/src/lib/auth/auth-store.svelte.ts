@@ -5599,14 +5599,16 @@ async function setupAccountRecovery(
     }
   }
 
-  // Best-effort: record the user's sub-ENS label so recovery can show a
-  // human-readable name ("nabil.woco.eth") instead of a hex address. Non-fatal —
-  // a user with no name still recovers fine (auto-find shows the address).
+  // Best-effort: record the user's profile name so recovery can show a
+  // human-readable name ("nabil.woco.eth") instead of a hex address - the
+  // profile name, never whichever name a list holds first (a site's or an
+  // event's). Non-fatal: a user with no name still recovers fine (auto-find
+  // shows the address).
   let label: string | undefined;
   try {
-    const { getOwnedSubEns } = await import("../api/sub-ens.js");
-    const owned = await getOwnedSubEns();
-    label = owned.ok ? owned.data?.names?.[0]?.label : undefined;
+    const { ownProfileName } = await import("../sub-ens/own-names-source.js");
+    const own = await ownProfileName();
+    label = own.status === "ok" ? own.label ?? undefined : undefined;
   } catch {
     /* name lookup is a display nicety, never block setup on it */
   }

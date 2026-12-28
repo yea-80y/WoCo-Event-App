@@ -93,8 +93,14 @@
     try {
       // `releaseName` runs `prepareRelease` itself — calling it here too would
       // read the registry twice and sign against a second, different expiry.
-      const { releaseName } = await import("../../sub-ens/release.js");
-      const { via } = await releaseName(label, await buildRails());
+      const [{ releaseName }, { releaseOwnName }] = await Promise.all([
+        import("../../sub-ens/release.js"),
+        import("../../sub-ens/claim-name.js"),
+      ]);
+      const rails = await buildRails();
+      // Under Safe the name leaves the account's own list once the release has gone through; a failed
+      // release leaves the list alone, and a failed removal never fails the release (the tidy collects it).
+      const { via } = await releaseOwnName(label, () => releaseName(label, rails));
       sponsored = via === "relay";
       phase = "done";
       ondiscarded?.(label);

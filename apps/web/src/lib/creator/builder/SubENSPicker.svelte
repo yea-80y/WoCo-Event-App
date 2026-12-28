@@ -1,7 +1,9 @@
 <script lang="ts">
   import { auth, MAIN_PASSKEY_REQUIRED_MESSAGE } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
-  import { checkSubEnsLabel, claimSubEnsLabel, getOwnedSubEns, type OwnedSubEnsName } from "../../api/sub-ens.js";
+  import { checkSubEnsLabel, type OwnedSubEnsName } from "../../api/sub-ens.js";
+  import { addOwnName, claimName } from "../../sub-ens/claim-name.js";
+  import { ownNamePointer, ownNames } from "../../sub-ens/own-names-source.js";
   import { gate } from "../../attendee/gate/gate.svelte.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
   import { canOrganise } from "../../auth/organiser-account.js";
@@ -124,9 +126,10 @@
   async function loadOwned() {
     if (ownedState === 'loading' || ownedState === 'ready') return;
     ownedState = 'loading';
-    const res = await getOwnedSubEns();
-    if (res.ok && res.data) {
-      ownedNames = res.data.names;
+    // One fresh read per picker, never a cached row: nothing is offered from a list that was not read (Fable 12-15, Q5).
+    const res = await ownNames().catch(() => null);
+    if (res?.status === 'ok') {
+      ownedNames = res.rows;
       const offerable = singleName ? ownedNames : bindableNames(ownedNames);
       ownedState = offerable.length === 0 ? 'empty' : 'ready';
     } else {
@@ -248,14 +251,15 @@
       // A THROWN read (network down, a non-JSON reply) must count like a failed
       // one: uncaught, it would end the loop with the "updating" note still on
       // screen and nothing left to clear it.
-      const res = await getOwnedSubEns().catch(() => null);
+      // Just this one name's pointer: under Safe one chain read, no list (Fable 12-15, Q6.2).
+      const res = await ownNamePointer(label).catch(() => null);
       if (cancelled) return;
       attempts += 1;
       // A read that FAILED is not evidence the name points nowhere — leave the
       // last known answer standing, so a network blip can't retract a link that
       // works. It still costs an attempt, or a broken endpoint polls forever.
-      if (res && res.ok && res.data) {
-        found = res.data.names.find((n) => n.label === label)?.contentHash ?? null;
+      if (res?.status === 'ok') {
+        found = res.contentHash;
         nameContentHash = found;
       }
       hashAttempts = attempts;
@@ -354,9 +358,11 @@
       // The WoCo sponsor wallet mints for EVERY login kind (#489). Passkey users
       // used to mint themselves through a permit + scoped session key; that rail
       // is one more thing to keep working on a chain move, and it bought the user
-      // nothing the sponsor path does not already give them.
+      // nothing the sponsor path does not already give them. Under Safe the name
+      // goes on the account's own list first, and is minted only once it is
+      // there (rule C, `claimName`); a retry after the unlock finds it listed.
       const attempt = async () =>
-        claimSubEnsLabel({ label });
+        claimName(label);
       let res = await attempt();
       // Attendee gate: names need an unlocked account (rule: server
       // lib/gate/check.ts). Open the unlock flow and retry once.
@@ -393,7 +399,16 @@
     claimError = '';
     const label = rawInput.toLowerCase().trim();
     try {
+      // The hook first: its passkey sheet must open from the tap itself, before any network read.
       await onbeforeclaim?.(label);
+      // Held but maybe not listed (claimed on another device mid-change, or left off a list started
+      // again): back on the account's own list before the name is handed over, once the chain says it
+      // is this account's (Fable 12-15, Q4). Under the Kernel there is no list, and this answers at once.
+      const added = await addOwnName(label);
+      if (!added.ok) {
+        claimError = added.error;
+        return;
+      }
       claimedLabel = label;
       renaming = false;
       onclaim?.(label);

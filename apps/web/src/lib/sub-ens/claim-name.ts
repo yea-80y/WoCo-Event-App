@@ -12,6 +12,8 @@
  * Every save also tidies (rule P, `tidyNames`), from one chain read of what is listed, taken inside the
  * save; nothing is written only to tidy. A release takes its name off the list only once the release
  * has gone through, and a failed removal never fails the release: the tidy collects the name later.
+ * What the list holds is `names-list.ts`'s rule, the same one "Your domains" reads by; a list it calls
+ * stuck refuses every save until it reads again or the person starts it again (`restartOwnNames`).
  *
  * Under the Kernel stack the server's list is the truth (`getOwnedSubEns`): nothing is written here.
  */
@@ -28,12 +30,12 @@ import {
   tidyNames,
   withName,
   withoutName,
-  type NamesEntry,
 } from "@woco/shared/sub-ens/names-record";
 import type { SubEnsClaimResult } from "../api/sub-ens.js";
-import { ShownError, shownMessage } from "../shown-error.js";
+import { shownMessage } from "../shown-error.js";
 import type { ContentFeedResult, ContentFeedSigner } from "../swarm/content-feed.js";
 import { readNameRecords, type NameRead } from "./name-records.js";
+import { NAMES_WALK_BACK, NamesListNotReadable, NamesListStuck, namesListOf } from "./names-list.js";
 import { liveNamesFeedIO, type NamesFeedIO } from "./names-record-io.js";
 import { SUB_ENS_CHAIN_ID } from "./rpc.js";
 
@@ -54,21 +56,24 @@ export interface NamesWriteDeps {
 
 export type NameSaveResult =
   | { ok: true }
-  /** `full`: the list is at its bound. `not-held`: the chain says another holder, or none. `unchecked`: the chain could not be read. */
-  | { ok: false; why: "invalid" | "full" | "not-held" | "unchecked" | "not-saved"; error: string };
+  /**
+   * `full`: the list is at its bound. `not-held`: the chain says another holder, or none. `unchecked`: the
+   * chain could not be read. `stuck`: the list's newest versions read as lost (`names-list.ts`) - "Your
+   * domains" offers to start it again.
+   */
+  | { ok: false; why: "invalid" | "full" | "not-held" | "unchecked" | "stuck" | "not-saved"; error: string };
 
 const FULL = `Your names list is full (${NAMES_RECORD_MAX} names). Release a name you no longer use, then try again.`;
 const NOT_HELD = "That name isn't held by this account.";
 const UNCHECKED = "Couldn't check that name just now - try again in a moment.";
-const UNREADABLE = "Your names list could not be read - nothing was changed.";
+const NAMES_UNCHECKED = "Couldn't check your names just now - nothing was changed. Try again in a moment.";
 const CLAIM_NOT_SAVED = "Couldn't save the name to your list, so nothing was claimed - try again in a moment.";
 const ADD_NOT_SAVED = "Couldn't save your names list - try again in a moment.";
-
-/** A head jammed by a race is built past from the newest version before it that reads; this many are tried. */
-const WALK_BACK = 16;
+const STUCK = "Your names list can't be read just now - nothing was changed. Try again in a moment; if it keeps happening, Your domains can start your list again.";
 
 class ListFullError extends Error {}
 class NothingToChange extends Error {}
+class ListReadsAgain extends Error {}
 
 /**
  * Claim `label` for the signed-in account. Same answer as the mint (`claimSubEnsLabel`); under the Safe
@@ -118,7 +123,7 @@ async function saveName(
   const name = label.toLowerCase();
   const invalid = validateLabel(name);
   if (invalid !== null) return { ok: false, why: "invalid", error: invalid };
-  const refused = (why: "full" | "not-held" | "unchecked" | "not-saved", error: string): NameSaveResult => ({ ok: false, why, error });
+  const refused = (why: "full" | "not-held" | "unchecked" | "stuck" | "not-saved", error: string): NameSaveResult => ({ ok: false, why, error });
 
   const account = (await deps.account())?.toLowerCase();
   if (!account) return refused("not-saved", opts.notSaved);
@@ -135,7 +140,7 @@ async function saveName(
     return await deps.io.exclusive(signer.address, async (): Promise<NameSaveResult> => {
       const base = await deps.io.readBase(signer.address, topic);
       const listed = base.read.status === "absent" ? [] : base.read.status === "found" ? parseNamesRecord(base.read.value) : null;
-      if (base.read.status === "found" && listed === null) throw new ShownError(UNREADABLE);
+      if (base.read.status === "found" && listed === null) throw new NamesListNotReadable();
       // A clean thorough head that has it: that IS the read-back.
       const already = base.read.status === "found" && base.read.scanClean && listed !== null && isListed(listed, name);
       if (already && !opts.requireHeld) return { ok: true };
@@ -154,7 +159,7 @@ async function saveName(
         base,
         // Built again on every attempt, from that attempt's head: another device's name stays.
         build: async (read) => {
-          const entries = await entriesOf(read, signer.address, topic, deps.io);
+          const entries = await namesListOf(read, signer.address, topic, deps.io);
           const tidied = chain && verdicts ? tidyNames(entries, verdicts, chain.blockTime, name) : entries;
           const next = withName(tidied, name);
           if (next === "full") throw new ListFullError();
@@ -165,6 +170,7 @@ async function saveName(
     });
   } catch (e) {
     if (e instanceof ListFullError) return refused("full", FULL);
+    if (e instanceof NamesListStuck) return refused("stuck", STUCK);
     return refused("not-saved", shownMessage(e, opts.notSaved));
   }
 }
@@ -188,7 +194,7 @@ async function removeName(label: string, deps: NamesWriteDeps): Promise<void> {
         topic,
         base,
         build: async (read) => {
-          const before = await entriesOf(read, signer.address, topic, deps.io);
+          const before = await namesListOf(read, signer.address, topic, deps.io);
           const without = withoutName(before, name);
           const next = chain ? tidyNames(without, namesVerdicts(chain.records, account), chain.blockTime) : without;
           // The head this attempt read may not list it either (the first read was inconclusive): no version
@@ -203,37 +209,95 @@ async function removeName(label: string, deps: NamesWriteDeps): Promise<void> {
   });
 }
 
+export type NamesRestartResult =
+  | { status: "restarted"; kept: number }
+  /** The list reads after all: nothing was written. */
+  | { status: "reads" }
+  | { status: "refused"; error: string };
+
 /**
- * A version jammed by a race (as holding's `spentByRace`, Fable 12-18): every chunk found and
- * signature-checked, and they do not make one value. A page that reads ABSENT is not one - a lost
- * chunk or a false 404 can cause it, and that version may hold names whose saves were confirmed.
+ * "Start my list again": only for a list that is STUCK (`names-list.ts`), and only as the person's own
+ * choice - a stuck head may be one false 404, and names only it lists then leave the list (they stay the
+ * account's on the chain, and "Add a name you hold" puts each back). The new version lists every name an
+ * earlier readable version lists that the chain says this account holds, newest versions first, up to the
+ * bound. The profile name needs no place on it (`ownNames` always checks it). A chain that could not be
+ * read, or a list that reads, a value that is not a list, or a read that could not answer: nothing written.
  */
-function spentByRace(read: ContentFeedResult<unknown>): boolean {
-  return read.status === "unavailable" && read.unusableAt !== undefined && (read.spentBy === "length" || read.spentBy === "not-json");
+export async function restartOwnNames(deps: NamesWriteDeps = liveNamesWriteDeps()): Promise<NamesRestartResult> {
+  if (!deps.safe) return { status: "reads" };
+  const account = (await deps.account())?.toLowerCase();
+  if (!account) return { status: "refused", error: ADD_NOT_SAVED };
+  let signer: ContentFeedSigner | null;
+  try {
+    signer = await deps.signer();
+  } catch (e) {
+    return { status: "refused", error: shownMessage(e, ADD_NOT_SAVED) };
+  }
+  if (!signer) return { status: "refused", error: ADD_NOT_SAVED };
+  const topic = namesRecordTopic(deps.chainId, deps.registry, account);
+
+  try {
+    return await deps.io.exclusive(signer.address, async (): Promise<NamesRestartResult> => {
+      const base = await deps.io.readBase(signer.address, topic);
+      const stuckAt = await stuckHead(base.read, signer.address, topic, deps.io);
+      if (stuckAt === null) return { status: "reads" };
+      const labels = await salvageLabels(stuckAt, signer.address, topic, deps.io);
+      const chain = labels.length > 0 ? await deps.readChain(labels) : { records: [], blockTime: 0 };
+      if (!chain) return { status: "refused", error: NAMES_UNCHECKED };
+      const held = chain.records.filter((r) => r.owner === account).map((r) => ({ label: r.label }));
+      const written = await deps.io.write({
+        signer,
+        topic,
+        base,
+        build: async (read) => {
+          // Another device's save may have landed since: a list that reads is never started again.
+          if ((await stuckHead(read, signer.address, topic, deps.io)) === null) throw new ListReadsAgain();
+          return namesRecordBody(held);
+        },
+      });
+      return written === "verified" ? { status: "restarted", kept: held.length } : { status: "refused", error: ADD_NOT_SAVED };
+    });
+  } catch (e) {
+    if (e instanceof ListReadsAgain) return { status: "reads" };
+    return { status: "refused", error: shownMessage(e, ADD_NOT_SAVED) };
+  }
+}
+
+/** The version a stuck list's walk starts from, or null when the list reads. Throws for anything else. */
+async function stuckHead(read: ContentFeedResult<unknown>, owner: string, topic: string, io: NamesFeedIO): Promise<number | null> {
+  try {
+    await namesListOf(read, owner, topic, io);
+    return null;
+  } catch (e) {
+    if (e instanceof NamesListStuck && read.status === "unavailable" && read.unusableAt !== undefined) return read.unusableAt;
+    throw e;
+  }
 }
 
 /**
- * The list a save builds on. A head jammed by a race is built past from the newest version before it
- * that reads; versions jammed the same way are stepped over. Anything uncertain stops the save rather
- * than build on less than the list held: a head or version spent any other way, a version that reads
- * absent below one that exists, or no readable version within WALK_BACK. Nothing to build on only below
- * version 0. A list that is not one is never written over.
+ * Every label the readable versions below `head` list, within the walk, newest versions first, up to the bound.
+ * Only versions that are gone are stepped over - absent, or spent (`length`, `not-json`, `missing-page`). One that
+ * could not answer, or holds what this build does not read, refuses the restart: it may hold names, and writing
+ * past it would drop them (Fable 12-28, 1).
  */
-async function entriesOf(read: ContentFeedResult<unknown>, owner: string, topic: string, io: NamesFeedIO): Promise<NamesEntry[]> {
-  if (read.status === "absent") return [];
-  if (read.status === "found") {
-    const entries = parseNamesRecord(read.value);
-    if (entries === null) throw new ShownError(UNREADABLE);
-    return entries;
+async function salvageLabels(head: number, owner: string, topic: string, io: NamesFeedIO): Promise<string[]> {
+  const labels = new Set<string>();
+  for (let v = head - 1; v >= 0 && head - v <= NAMES_WALK_BACK; v--) {
+    const r = await io.readAt(owner, topic, v);
+    if (r.status === "absent") continue;
+    if (r.status === "unavailable") {
+      if (r.unusableAt === undefined) throw new Error("names list: an older version could not be read");
+      if (r.spentBy === "page-count") throw new NamesListNotReadable();
+      continue;
+    }
+    const entries = parseNamesRecord(r.value);
+    if (entries === null) throw new NamesListNotReadable();
+    for (const e of entries) {
+      if (labels.size >= NAMES_RECORD_MAX) return [...labels];
+      labels.add(e.label);
+    }
   }
-  if (!spentByRace(read) || read.unusableAt === undefined) throw new Error("names list: head not readable");
-  for (let v = read.unusableAt - 1; v >= 0; v--) {
-    if (read.unusableAt - v > WALK_BACK) throw new Error("names list: no readable version near the head");
-    const older = await io.readAt(owner, topic, v);
-    if (older.status === "found") return entriesOf(older, owner, topic, io);
-    if (!spentByRace(older)) throw new Error("names list: an older version could not be read");
-  }
-  return [];
+  return [...labels];
 }
 
 export function liveNamesWriteDeps(): NamesWriteDeps {

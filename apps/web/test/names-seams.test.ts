@@ -17,8 +17,9 @@ import {
   namesRecordTopic,
   type NamesEntry,
 } from "@woco/shared/sub-ens/names-record";
-import { addOwnName, claimName, releaseOwnName, type NamesWriteDeps } from "../src/lib/sub-ens/claim-name.js";
-import { ownNames, type OwnNamesDeps } from "../src/lib/sub-ens/own-names-source.js";
+import { addOwnName, claimName, releaseOwnName, restartOwnNames, type NamesWriteDeps } from "../src/lib/sub-ens/claim-name.js";
+import { ownNamePointer, ownNames, ownProfileName, type OwnNamesDeps } from "../src/lib/sub-ens/own-names-source.js";
+import { NAMES_COPY_STUCK, NAMES_COPY_UNREAD, NAMES_LIST_UNREADABLE, namesListToCopy } from "../src/lib/sub-ens/names-list.js";
 import { liveNamesFeedIO, type NamesFeedIO } from "../src/lib/sub-ens/names-record-io.js";
 import type { NameRead } from "../src/lib/sub-ens/name-records.js";
 import type { ContentFeedResult, ContentFeedWriteBase } from "../src/lib/swarm/content-feed.js";
@@ -49,11 +50,19 @@ class FakeFeed implements NamesFeedIO {
   dirty = false;
   /** Only this many more head reads are inconclusive. */
   dirtyFor = 0;
+  /** Reads of one exact version answer "could not read" (the network, not the feed). */
+  readAtDown = false;
+  /** Only these versions answer "could not read". */
+  readonly readAtDownAt = new Set<number>();
+  /** Reads of one exact version throw. */
+  readAtThrows = false;
   /** What the read-back says about our save. */
   saveResult: "verified" | "unconfirmed" = "verified";
   /** Another device's list, landing at the version our first attempt aims at. */
   race: unknown = null;
   writes = 0;
+  /** Saves begun, written or not. */
+  attempts = 0;
   inLock = false;
   readonly outsideLock: string[] = [];
 
@@ -83,6 +92,8 @@ class FakeFeed implements NamesFeedIO {
   }
 
   async readAt(_owner: string, _topic: string, version: number): Promise<ContentFeedResult<unknown>> {
+    if (this.readAtThrows) throw new Error("offline");
+    if (this.readAtDown || this.readAtDownAt.has(version)) return { status: "unavailable", reason: "down" };
     const spentBy = this.spent.get(version);
     if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: version, spentBy };
     if (version >= this.versions.length || this.lost.has(version)) return { status: "absent" };
@@ -92,6 +103,7 @@ class FakeFeed implements NamesFeedIO {
   /** As `writeAtNextVersion`: build on the attempt's head; a lost version re-reads and builds again. */
   async write({ base, build }: Parameters<NamesFeedIO["write"]>[0]) {
     if (!this.inLock) this.outsideLock.push("write");
+    this.attempts++;
     let b = base;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (b.nextVersion === null) b = this.base();
@@ -127,6 +139,8 @@ class FakeFeed implements NamesFeedIO {
 /** The chain: who holds each name, and the block time a read answers with. */
 class FakeChain {
   readonly holders = new Map<string, string>();
+  /** The Swarm reference each name points at. */
+  readonly hashes = new Map<string, string>();
   time = T;
   down = false;
   readonly asked: string[][] = [];
@@ -135,7 +149,7 @@ class FakeChain {
     if (this.down) return null;
     return {
       blockTime: this.time,
-      records: [...new Set(labels)].map((label) => ({ label, owner: this.holders.get(label) ?? null, points: false, swarmHash: null })),
+      records: [...new Set(labels)].map((label) => ({ label, owner: this.holders.get(label) ?? null, points: this.hashes.has(label), swarmHash: this.hashes.get(label) ?? null })),
     };
   };
 }
@@ -307,7 +321,6 @@ test("a list jammed all the way down to version 0 is built from nothing", async 
 /** Each leaves the save less than the list held: refused, nothing written, nothing minted (Fable 12-18, 1). */
 const UNCERTAIN: [string, (feed: FakeFeed) => void][] = [
   ["a head with a page that reads absent", (f) => f.spent.set(1, "missing-page")],
-  ["a head whose manifest this code never writes", (f) => f.spent.set(1, "page-count")],
   ["a version that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.lost.add(1), f.spent.set(2, "length"))],
   ["a version with a page that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.spent.set(1, "missing-page"), f.spent.set(2, "length"))],
 ];
@@ -318,8 +331,18 @@ for (const [what, setUp] of UNCERTAIN) {
     setUp(feed);
     const res = await claimName("punkpub", deps);
     assert.equal(res.ok, false);
-    assert.match(res.error!, /nothing was claimed/);
+    // Not "try again" alone: it may never read, and "Your domains" offers to start the list again.
+    assert.match(res.error!, /nothing was changed[\s\S]*start your list again/);
     assert.deepEqual(minted, []);
+    assert.equal(feed.writes, 0);
+  });
+  test(`add: ${what} refuses as stuck - nothing written`, async () => {
+    const { feed, chain, deps } = world();
+    feed.versions.push(list({ label: "spare" }), list({ label: "spare" }, { label: "confirmed" }));
+    chain.holders.set("punkpub", ACCOUNT);
+    setUp(feed);
+    const res = await addOwnName("punkpub", deps);
+    assert.equal(res.ok === false && res.why, "stuck");
     assert.equal(feed.writes, 0);
   });
 }
@@ -331,7 +354,8 @@ test("C: no readable version within the walk stops the save, though version 0 wa
     feed.versions.push(list({ label: "spare" }, { label: `name-${v}` }));
     feed.spent.set(v, "length");
   }
-  assert.equal((await claimName("punkpub", deps)).ok, false);
+  const res = await claimName("punkpub", deps);
+  assert.match(res.ok ? "" : res.error ?? "", /start your list again/);
   assert.deepEqual(minted, []);
   assert.equal(feed.writes, 0);
   // Sixteen below the head is still in reach.
@@ -508,7 +532,7 @@ test("list: unknown - never 'no names' - when anything could not be read", async
 test("list: with no signer address on this device nothing is read at all", async () => {
   const w = listWorld();
   let reads = 0;
-  w.deps.io = { readBase: async (...a) => { reads++; return w.feed.readBase(...a); } };
+  w.deps.io = { readBase: async (...a) => { reads++; return w.feed.readBase(...a); }, readAt: async (...a) => { reads++; return w.feed.readAt(...a); } };
   w.deps.signerAddress = async () => null;
   assert.deepEqual(await ownNames(w.deps), { status: "unknown" });
   assert.equal(reads, 0);
@@ -555,4 +579,292 @@ test("list: under the Kernel stack the rows are the server's; a failed answer is
   assert.deepEqual(await ownNames(deps), { status: "unknown" });
   deps.server = async () => { throw new Error("offline"); };
   assert.deepEqual(await ownNames(deps), { status: "unknown" });
+});
+
+test("list: a head jammed by a race is read past, by the rule a save builds on", async () => {
+  const { feed, chain, deps } = listWorld();
+  feed.versions.push(list({ label: "mine" }), list({ label: "mine" }, { label: "raced" }));
+  feed.spent.set(1, "length");
+  chain.holders.set("mine", ACCOUNT);
+  chain.holders.set("raced", ACCOUNT);
+  assert.deepEqual(await ownNames(deps), { status: "ok", rows: [{ label: "mine", ensName: "mine.woco.eth", role: "free" }] });
+});
+
+test("list: newest versions that read as lost are unknown AND stuck - the screen offers to start the list again", async () => {
+  for (const [what, setUp] of UNCERTAIN) {
+    const w = listWorld();
+    w.feed.versions.push(list({ label: "spare" }), list({ label: "spare" }, { label: "confirmed" }));
+    setUp(w.feed);
+    assert.deepEqual(await ownNames(w.deps), { status: "unknown", stuck: true }, what);
+  }
+});
+
+test("an older version the network could not read is 'try again', never stuck: no start-again offered, nothing written", async () => {
+  const jammed = (f: FakeFeed) => {
+    f.versions.push(list({ label: "mine" }), list({ label: "mine" }, { label: "raced" }));
+    f.spent.set(1, "length");
+    f.readAtDown = true;
+  };
+  const l = listWorld();
+  jammed(l.feed);
+  assert.deepEqual(await ownNames(l.deps), { status: "unknown" });
+
+  const c = world();
+  jammed(c.feed);
+  const claimed = await claimName("punkpub", c.deps);
+  assert.equal(claimed.ok, false);
+  assert.doesNotMatch(claimed.error ?? "", /start your list again/);
+  assert.deepEqual(c.minted, []);
+
+  const a = world();
+  jammed(a.feed);
+  a.chain.holders.set("punkpub", ACCOUNT);
+  const added = await addOwnName("punkpub", a.deps);
+  assert.equal(added.ok === false && added.why, "not-saved");
+
+  const r = world();
+  jammed(r.feed);
+  assert.equal((await restartOwnNames(r.deps)).status, "refused");
+  assert.equal(r.feed.writes, 0);
+
+  const copy = new FakeFeed();
+  jammed(copy);
+  await assert.rejects(namesListToCopy(copy, SIGNER.address, TOPIC), (e: Error) => e.message === NAMES_COPY_UNREAD);
+});
+
+// --- starting the list again ----------------------------------------------------------------------
+
+/** Stuck at its head: version 2's page reads absent, so the newest list cannot be known. */
+function stuckWorld() {
+  const w = world();
+  w.feed.versions.push(list({ label: "old-one" }), list({ label: "old-one" }, { label: "theirs" }, { label: "mine" }), list({ label: "lost-one" }));
+  w.feed.spent.set(2, "missing-page");
+  w.chain.holders.set("old-one", ACCOUNT);
+  w.chain.holders.set("mine", ACCOUNT);
+  w.chain.holders.set("theirs", OTHER);
+  return w;
+}
+
+test("restart: a stuck list starts again with each name an older version lists that the chain says is held - nothing minted", async () => {
+  const { feed, chain, minted, deps } = stuckWorld();
+  assert.deepEqual(await restartOwnNames(deps), { status: "restarted", kept: 2 });
+  assert.deepEqual(feed.latest(), [{ label: "old-one" }, { label: "mine" }]);
+  assert.deepEqual(chain.asked, [["old-one", "theirs", "mine"]]);
+  assert.deepEqual(minted, []);
+  assert.deepEqual(feed.outsideLock, []);
+  // And saves work again.
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["old-one", "mine", "punkpub"]);
+});
+
+test("restart: a list that reads - absent, clean, or past a race - is never started again", async () => {
+  const cases: Record<string, (f: FakeFeed) => void> = {
+    absent: () => {},
+    clean: (f) => f.versions.push(list({ label: "mine" })),
+    "past a race": (f) => (f.versions.push(list({ label: "mine" }), list({ label: "raced" })), f.spent.set(1, "length")),
+  };
+  for (const [what, setUp] of Object.entries(cases)) {
+    const { feed, deps } = world();
+    setUp(feed);
+    assert.deepEqual(await restartOwnNames(deps), { status: "reads" }, what);
+    assert.equal(feed.attempts, 0, `${what}: not even a save begun`);
+  }
+});
+
+test("restart: another device's save that lands first is kept - the list reads again, nothing written over it", async () => {
+  const { feed, deps } = stuckWorld();
+  const theirs = list({ label: "mine" }, { label: "from-the-other-device" });
+  feed.race = theirs;
+  assert.deepEqual(await restartOwnNames(deps), { status: "reads" });
+  assert.equal(feed.writes, 0);
+  assert.deepEqual(feed.versions.at(-1), theirs);
+});
+
+test("restart: an older version that could not answer, or would not, refuses it - nothing written (Fable 12-28, 1)", async () => {
+  const cases: [string, (f: FakeFeed) => void, RegExp][] = [
+    // Version 1 is the newest readable one, and lists "mine": stepping over it would drop that name.
+    ["the newest readable version could not be read", (f) => f.readAtDownAt.add(1), /Couldn't save your names list/],
+    ["no version in reach could answer", (f) => { f.readAtDown = true; }, /Couldn't save your names list/],
+    ["a read that throws", (f) => { f.readAtThrows = true; }, /Couldn't save your names list/],
+    ["a version in a format this build does not read", (f) => { f.versions[1] = { format: "woco.names.v2", names: [] }; }, /could not be read - nothing was changed/],
+    ["a version whose manifest this code never writes", (f) => f.spent.set(1, "page-count"), /could not be read - nothing was changed/],
+  ];
+  for (const [what, setUp, words] of cases) {
+    const { feed, chain, deps } = stuckWorld();
+    setUp(feed);
+    const res = await restartOwnNames(deps);
+    assert.equal(res.status, "refused", what);
+    assert.match(res.status === "refused" ? res.error : "", words, what);
+    assert.equal(feed.attempts, 0, `${what}: no save begun`);
+    assert.deepEqual(chain.asked, [], `${what}: nothing asked of the chain`);
+  }
+  // Gone versions ARE stepped over: absent, and spent by a race or a page that reads absent.
+  for (const gone of ["absent", "length", "missing-page"] as const) {
+    const { feed, deps } = stuckWorld();
+    if (gone === "absent") feed.lost.add(0);
+    else feed.spent.set(0, gone);
+    assert.equal((await restartOwnNames(deps)).status, "restarted", gone);
+    assert.deepEqual(feed.latest(), [{ label: "old-one" }, { label: "mine" }], gone);
+  }
+});
+
+test("a manifest this code never writes is another build's list: not stuck, never offered to start again or written over", async () => {
+  const setUp = (f: FakeFeed) => {
+    f.versions.push(list({ label: "mine" }), list({ label: "mine" }, { label: "two" }));
+    f.spent.set(1, "page-count");
+  };
+  const l = listWorld();
+  setUp(l.feed);
+  assert.deepEqual(await ownNames(l.deps), { status: "unknown" });
+
+  const c = world();
+  setUp(c.feed);
+  const claimed = await claimName("punkpub", c.deps);
+  assert.equal(claimed.ok ? "" : claimed.error, NAMES_LIST_UNREADABLE);
+  assert.deepEqual(c.minted, []);
+
+  const r = world();
+  setUp(r.feed);
+  assert.deepEqual(await restartOwnNames(r.deps), { status: "refused", error: NAMES_LIST_UNREADABLE });
+  assert.equal(r.feed.attempts, 0);
+
+  const copy = new FakeFeed();
+  setUp(copy);
+  await assert.rejects(namesListToCopy(copy, SIGNER.address, TOPIC), (e: Error) => e.message === NAMES_COPY_UNREAD);
+
+  // Below a race-jammed head too.
+  const below = listWorld();
+  below.feed.versions.push(list({ label: "mine" }), list({ label: "mine" }), list({ label: "raced" }));
+  below.feed.spent.set(1, "page-count");
+  below.feed.spent.set(2, "length");
+  assert.deepEqual(await ownNames(below.deps), { status: "unknown" });
+});
+
+test("restart: a chain that could not be read, a list in another format, or an unread head - nothing written", async () => {
+  const down = stuckWorld();
+  down.chain.down = true;
+  const res = await restartOwnNames(down.deps);
+  assert.equal(res.status, "refused");
+  assert.match(res.status === "refused" ? res.error : "", /Couldn't check your names/);
+  assert.equal(down.feed.writes, 0);
+
+  const other = world();
+  other.feed.versions.push({ format: "woco.names.v2" });
+  assert.deepEqual(await restartOwnNames(other.deps), { status: "refused", error: NAMES_LIST_UNREADABLE });
+  assert.equal(other.feed.writes, 0);
+
+  const unread = world();
+  unread.feed.down = true;
+  assert.equal((await restartOwnNames(unread.deps)).status, "refused");
+  assert.equal(unread.feed.writes, 0);
+});
+
+// --- the copy a passkey removal makes -------------------------------------------------------------
+
+test("copy rule: a clean head moves AS READ (even a format this build cannot parse); a race jam moves the list it stands for", async () => {
+  const newer = new FakeFeed();
+  newer.versions.push({ format: "woco.names.v2", names: [] });
+  assert.deepEqual(await namesListToCopy(newer, SIGNER.address, TOPIC), { status: "found", value: { format: "woco.names.v2", names: [] } });
+
+  const jam = new FakeFeed();
+  jam.versions.push(list({ label: "mine", gone: 5 }), list({ label: "raced" }));
+  jam.spent.set(1, "length");
+  assert.deepEqual(await namesListToCopy(jam, SIGNER.address, TOPIC), { status: "found", value: list({ label: "mine", gone: 5 }) });
+
+  assert.deepEqual(await namesListToCopy(new FakeFeed(), SIGNER.address, TOPIC), { status: "absent" });
+});
+
+test("the stuck words send the person to Try again before starting the list again (Fable 12-28, 3)", () => {
+  assert.match(NAMES_COPY_STUCK, /nothing was changed\. Try again[\s\S]*if it keeps happening, start your list again/);
+});
+
+test("copy rule: unread, inconclusive or stuck throws words for the person, so the removal stops", async () => {
+  const cases: [string, (f: FakeFeed) => void, string][] = [
+    ["unread", (f) => { f.down = true; }, NAMES_COPY_UNREAD],
+    ["inconclusive", (f) => { f.dirty = true; }, NAMES_COPY_UNREAD],
+    ["stuck", (f) => f.spent.set(1, "missing-page"), NAMES_COPY_STUCK],
+    ["race jam over a lost version", (f) => (f.lost.add(0), f.spent.set(1, "length")), NAMES_COPY_STUCK],
+  ];
+  for (const [what, setUp, words] of cases) {
+    const f = new FakeFeed();
+    f.versions.push(list({ label: "mine" }), list({ label: "mine" }, { label: "two" }));
+    setUp(f);
+    await assert.rejects(namesListToCopy(f, SIGNER.address, TOPIC), (e: Error) => e.message === words, what);
+  }
+  const throwing = { readBase: async () => { throw new Error("offline"); }, readAt: async () => { throw new Error("offline"); } };
+  await assert.rejects(namesListToCopy(throwing, SIGNER.address, TOPIC), (e: Error) => e.message === NAMES_COPY_UNREAD);
+});
+
+// --- the profile name alone (the member home) ------------------------------------------------------
+
+test("profile name: under Safe the profile's label and ONE chain read of it, no list; another holder's is none", async () => {
+  const w = listWorld();
+  let reads = 0;
+  w.deps.io = { readBase: async () => { reads++; throw new Error("no list read"); }, readAt: async () => { reads++; throw new Error("no list read"); } };
+  w.setProfile({ status: "found", label: "me-myself" });
+  w.chain.holders.set("me-myself", ACCOUNT);
+  assert.deepEqual(await ownProfileName(w.deps), { status: "ok", label: "me-myself" });
+  assert.deepEqual(w.chain.asked, [["me-myself"]]);
+  assert.equal(reads, 0);
+  w.chain.holders.set("me-myself", OTHER);
+  assert.deepEqual(await ownProfileName(w.deps), { status: "ok", label: null });
+
+  const none = listWorld();
+  assert.deepEqual(await ownProfileName(none.deps), { status: "ok", label: null });
+  assert.deepEqual(none.chain.asked, [], "no label, no chain read");
+});
+
+test("profile name: unknown when the profile, the chain, the signer or the account could not be read", async () => {
+  const cases: Record<string, (w: ReturnType<typeof listWorld>) => void> = {
+    "profile unread": (w) => w.setProfile({ status: "unknown" }),
+    "chain unread": (w) => { w.setProfile({ status: "found", label: "me-myself" }); w.chain.down = true; },
+    "no signer on this device": (w) => { w.deps.signerAddress = async () => null; },
+    "signed out": (w) => { w.deps.account = async () => null; },
+  };
+  for (const [what, arrange] of Object.entries(cases)) {
+    const w = listWorld();
+    arrange(w);
+    assert.deepEqual(await ownProfileName(w.deps), { status: "unknown" }, what);
+  }
+});
+
+test("profile name: under the Kernel it is the server's row with the profile role", async () => {
+  const { deps } = listWorld();
+  deps.safe = false;
+  deps.server = async () => ({ ok: true, data: { names: [{ label: "site", ensName: "site.woco.eth", role: "url" }, { label: "me", ensName: "me.woco.eth", role: "profile" }] } });
+  assert.deepEqual(await ownProfileName(deps), { status: "ok", label: "me" });
+  deps.server = async () => ({ ok: true, data: { names: [{ label: "site", ensName: "site.woco.eth", role: "url" }] } });
+  assert.deepEqual(await ownProfileName(deps), { status: "ok", label: null }, "never the first name whatever its role");
+  deps.server = async () => ({ ok: false, error: "down" });
+  assert.deepEqual(await ownProfileName(deps), { status: "unknown" });
+});
+
+// --- one name's pointer (the picker's poll) --------------------------------------------------------
+
+test("pointer: under Safe ONE chain read of that one name and no list; another holder's name points nowhere for us", async () => {
+  const { chain, deps } = listWorld();
+  let reads = 0;
+  deps.io = { readBase: async () => { reads++; throw new Error("no list read"); }, readAt: async () => { reads++; throw new Error("no list read"); } };
+  chain.holders.set("mine", ACCOUNT);
+  chain.hashes.set("mine", "ab".repeat(32));
+  assert.deepEqual(await ownNamePointer("Mine", deps), { status: "ok", contentHash: "ab".repeat(32) });
+  assert.deepEqual(chain.asked, [["mine"]]);
+  assert.equal(reads, 0);
+  chain.holders.set("mine", OTHER);
+  assert.deepEqual(await ownNamePointer("mine", deps), { status: "ok", contentHash: null });
+  chain.down = true;
+  assert.deepEqual(await ownNamePointer("mine", deps), { status: "unknown" });
+  chain.down = false;
+  deps.account = async () => null;
+  assert.deepEqual(await ownNamePointer("mine", deps), { status: "unknown" });
+});
+
+test("pointer: under the Kernel it is the server's row; a failed answer is unknown", async () => {
+  const { deps } = listWorld();
+  deps.safe = false;
+  deps.server = async () => ({ ok: true, data: { names: [{ label: "old", ensName: "old.woco.eth", contentHash: "cd".repeat(32) }] } });
+  assert.deepEqual(await ownNamePointer("OLD", deps), { status: "ok", contentHash: "cd".repeat(32) });
+  assert.deepEqual(await ownNamePointer("other", deps), { status: "ok", contentHash: null });
+  deps.server = async () => ({ ok: false, error: "down" });
+  assert.deepEqual(await ownNamePointer("old", deps), { status: "unknown" });
 });

@@ -10,7 +10,7 @@
  * real modules on first use, and a test passes fakes, so these steps run under node (Fable
  * sign-off 12-07 S2: source pins did not catch R1).
  */
-import { ETHERNA_GATEWAY_URL, FEATURES, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
+import { ETHERNA_GATEWAY_URL, FEATURES, SUB_ENS_DEPLOYMENTS, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
 import type { ApiResponse, EventFeed, Site, SiteEventEntry } from "@woco/shared";
 import { buildEnv } from "../build-env.js";
 import { bindWritesTo, holdWritesBy } from "../swarm/write-hold.js";
@@ -35,6 +35,7 @@ import {
 } from "./rotate.js";
 import type { OrganiserKeyMove } from "../auth/co-owner-calls.js";
 import type { SafeAccountKeyMove } from "../auth/safe-account.js";
+import type { NamesListCopy } from "../sub-ens/names-list.js";
 
 /**
  * A removal on a Safe account (5b4b): the account's own chain on Base for its anchor and owners, ledger v3's
@@ -90,7 +91,7 @@ export interface RotationHost {
 }
 
 /** Which feeds of the account: where each is stamped, and the node its reads ask. */
-export type OwnFeedFamily = "event" | "site" | "profile" | "notice";
+export type OwnFeedFamily = "event" | "site" | "profile" | "notice" | "names";
 
 export type OwnFeedRead<T> = { status: "found"; value: T; scanClean: boolean } | { status: "absent" } | { status: "unavailable" };
 
@@ -105,6 +106,8 @@ export interface RotationIO {
   /** The account's websites from its directory; null when unread. */
   sites(): Promise<{ siteId: string; siteFeedSigner?: string | null }[] | null>;
   readFeed<T>(signer: string, topic: string, family: OwnFeedFamily, opts: { thorough: boolean }): Promise<OwnFeedRead<T>>;
+  /** The account's names list under `signer`, as a removal carries it (`namesListToCopy`): throws, with words, when it must not pass. */
+  namesToCopy(signer: string, topic: string): Promise<NamesListCopy>;
   /** Paced: a removal can pass the relay's budget of a minute. `knownVersion`: written there with no probe. */
   writeFeed(args: { signerPrivKey: string; topic: string; data: unknown; family: Exclude<OwnFeedFamily, "event">; knownVersion?: number }): Promise<void>;
   /** An event feed under the next generation's signer and order key; paced. */
@@ -461,6 +464,23 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
           if (notice.status === "found") await io.writeFeed({ signerPrivKey: keys.feedSigner.privKey, topic, data: notice.value, family: "notice", knownVersion: known });
         },
       });
+      // The account's names list (Safe only: under the Kernel the server's scan is the list, and none is ever
+      // written). After the flip it is the only record of which names are the account's (plan G1), so it moves
+      // under the events' rule: anything uncertain stops the removal (Fable 12-15, Q3).
+      if (safe) {
+        const [{ namesRecordTopic }, { SUB_ENS_CHAIN_ID }] = await Promise.all([
+          import("@woco/shared/sub-ens/names-record"),
+          import("../sub-ens/rpc.js"),
+        ]);
+        const topic = namesRecordTopic(SUB_ENS_CHAIN_ID, SUB_ENS_DEPLOYMENTS[SUB_ENS_CHAIN_ID].registry, parent);
+        units.push({
+          label: "names list",
+          run: async () => {
+            const list = await io.namesToCopy(old, topic);
+            if (list.status === "found") await io.writeFeed({ signerPrivKey: keys.feedSigner.privKey, topic, data: list.value, family: "names", knownVersion: known });
+          },
+        });
+      }
       return units;
     },
 
@@ -676,7 +696,7 @@ export function liveRotationIO(): RotationIO {
   const routeOf = async (family: OwnFeedFamily, write = false) => {
     const { FEED_ROUTES, feedRouteFor } = await import("../swarm/gateways.js");
     if (family === "site" && write) return feedRouteFor(ETHERNA_GATEWAY_URL);
-    return { event: FEED_ROUTES.event, site: FEED_ROUTES.site, profile: FEED_ROUTES.profile, notice: FEED_ROUTES.privacyNotice }[family];
+    return { event: FEED_ROUTES.event, site: FEED_ROUTES.site, profile: FEED_ROUTES.profile, notice: FEED_ROUTES.privacyNotice, names: FEED_ROUTES.names }[family];
   };
   return {
     apiUrl: buildEnv(() => import.meta.env.VITE_API_URL) ?? "http://localhost:3001",
@@ -697,6 +717,10 @@ export function liveRotationIO(): RotationIO {
       const res = await readContentFeedResult<T>(signer, topic, { route, thorough: opts.thorough, ...(family === "notice" ? { skipLegacy: true } : {}) });
       if (res.status === "found") return { status: "found", value: res.value, scanClean: res.scanClean };
       return res.status === "absent" ? { status: "absent" } : { status: "unavailable" };
+    },
+    namesToCopy: async (signer, topic) => {
+      const [{ namesListToCopy }, { liveNamesFeedIO }] = await Promise.all([import("../sub-ens/names-list.js"), import("../sub-ens/names-record-io.js")]);
+      return namesListToCopy(liveNamesFeedIO, signer, topic);
     },
     writeFeed: async ({ signerPrivKey, topic, data, family, knownVersion }) => {
       const [{ writeContentFeed }, route] = await Promise.all([import("../swarm/content-feed.js"), routeOf(family, true)]);
