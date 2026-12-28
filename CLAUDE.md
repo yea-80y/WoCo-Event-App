@@ -613,7 +613,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   stripe-unledgered-charges.json (#805 — WoCo charges with no ledger row; each holds its account's
     surplus. Losing it costs one full rescan of our fees and re-opens operator resolutions; never pays)
   pending-refunds.json (#367 — auto-refunds Stripe refused to create; losing it = a buyer
-    charged with no ticket and no refund, and no alarm; `/api/health` `pendingRefunds`)
+    charged with no ticket and no refund, and no alarm. `/api/health` `pendingRefunds` is red while
+    any refund is owed; unreadable = never overwritten, red. It had no `ok` until 2026-12-28, so it never paged)
   referral-payout-journal.json (#12 — referral payouts made + withholds, append-only. Losing it
     forgets every payout, so the next statement offers to pay them all again. Unreadable = never
     overwritten, payouts refused, `/api/health` `referralEarnings` alarm. docs/REFERRAL_EARNINGS.md)
