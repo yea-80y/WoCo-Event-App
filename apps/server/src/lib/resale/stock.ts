@@ -6,14 +6,13 @@
  * or the seller's event to be read again is checked at checkout and before the ticket moves.
  */
 
-import { FEATURES, type EventFeed, type SeriesSummary } from "@woco/shared";
+import { FEATURES, resaleStopsAt, type EventFeed, type SeriesSummary } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { lookupOnChainEventId, registrationContractFor } from "../event/onchain-registry.js";
 import type { SeriesSaleVerdict } from "../event/series-window.js";
 import { errorClass } from "../http/error-class.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
-import { resaleClosesAt } from "./eligible.js";
 import { fits, type Wanted } from "./fits.js";
 import { isClaimable } from "./resales.js";
 import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js";
@@ -21,7 +20,7 @@ import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js
 /** What an order for this ticket type would ask for, or null where resale does not apply. */
 export function wantedFor(event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget, now = Date.now()): Wanted | null {
   if (!FEATURES.resaleAllowed || !event.resale || series.seating || contract.version !== "ledger2" || !series.payment) return null;
-  if (!(now < resaleClosesAt(event, null))) return null;
+  if (!(now < resaleStopsAt(event, null))) return null;
   const account = getStripeAccount(event.creatorAddress)?.stripeAccountId;
   const unitPriceMinor = Math.round(Number(series.payment.price) * 100);
   if (!account || !(unitPriceMinor > 0)) return null;

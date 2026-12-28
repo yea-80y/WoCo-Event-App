@@ -99,7 +99,7 @@ function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unkn
       onChainEventId: onChainIdOf(eventId), swarmManifestRef: "02".repeat(32), manifestRef: "03".repeat(32),
       payment: { price: "10", currency: "GBP", stripeEnabled: true }, ...type,
     }],
-    resale: { hoursBefore: 1 }, ...over,
+    resale: { stopsMinutesAfterStart: -60 }, ...over,
   } as unknown as EventFeed;
   service.primeEventCache(eventId, event);
   feeds.set(eventId, event);
