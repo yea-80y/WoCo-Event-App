@@ -48,7 +48,16 @@ const IP = "46.225.174.72"; // DNS_TARGET.ipv4 (service.ts)
 let app: Hono;
 let proxied: Hono;
 let svc: typeof import("../src/lib/domains/service.js");
-let dnsMap: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[]; txt?: string[] }> = {};
+let dnsMap: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[]; txt?: string[]; ns?: string[] }> = {};
+// Pauses the next nameserver lookup of one zone (the provider lookup inside registerDomain) until opened.
+let nsGate: { host: string; entered: () => void; wait: Promise<void> } | null = null;
+function pauseNs(host: string) {
+  let entered!: () => void;
+  let open!: () => void;
+  const inside = new Promise<void>((r) => { entered = r; });
+  nsGate = { host, entered, wait: new Promise<void>((r) => { open = r; }) };
+  return { inside, open };
+}
 let probeAnswer = (_h: string) => true;
 let probeCalls: string[] = [];
 const notices: string[] = [];
@@ -62,6 +71,15 @@ const reader: DnsReader = {
   a: async (h) => dnsMap[h]?.a ?? [],
   aaaa: async (h) => dnsMap[h]?.aaaa ?? [],
   txt: async (h) => dnsMap[h]?.txt ?? [],
+  ns: async (h) => {
+    const gate = nsGate;
+    if (gate && gate.host === h) {
+      nsGate = null;
+      gate.entered();
+      await gate.wait;
+    }
+    return dnsMap[h]?.ns ?? [];
+  },
 };
 
 const entry = (hostname: string, over: Record<string, unknown> = {}) => ({
@@ -101,8 +119,13 @@ before(async () => {
       // Another account with the www as its address and the root redirecting to it.
       entry("www.casc.test", { ownerAddress: OTHER }),
       entry("casc.test", { ownerAddress: OTHER, redirectTo: "www.casc.test" }),
+      // Another account holds only the www; nobody ever connected the root.
+      entry("www.solo.test", { ownerAddress: OTHER }),
+      // This organiser's, for the disconnect-ordering case.
+      entry("rm.test"),
     ],
     released: [
+      { hostname: "lastme.test", ownerAddress: ORG, releasedAt: AT },
       // Disconnected by another account (records may still point here), and by this organiser.
       { hostname: "gone.test", ownerAddress: OTHER, releasedAt: AT },
       { hostname: "www.gone.test", ownerAddress: OTHER, releasedAt: AT },
@@ -360,6 +383,77 @@ test("a www proven from another account that had it as its address takes its roo
   assert.equal(await svc.getDomainByHostname("casc.test"), null, "it would redirect to a name its account lost");
   assert.equal(await svc.claimNeed("casc.test", ORG), "proof");
   assert.equal(await svc.claimNeed("casc.test", OTHER), "free", "its last holder can reconnect it");
+});
+
+test("a www proven from another account connects the www alone: the proof never pairs the root above it", async () => {
+  dnsMap = {};
+  const refused = await connect("www.solo.test");
+  assert.equal(refused.status, 409);
+  dnsMap = { "_woco-verify.www.solo.test": { txt: [refused.json.data.proof.value] } };
+  const proven = await connect("www.solo.test");
+  assert.equal(proven.status, 200);
+  assert.equal(proven.json.data.partner, null);
+  assert.equal(await svc.getDomainByHostname("solo.test"), null);
+});
+
+test("a connect's verdict still holds when its write lands: another account's connect and disconnect wait their turn", async () => {
+  // This organiser held lastme.test last, so its connect is free; another account can prove the name.
+  const claim = await svc.proofRecordFor("lastme.test", OTHER);
+  dnsMap = { "_woco-verify.lastme.test": { txt: [claim.value] } };
+  const { inside, open } = pauseNs("lastme.test");
+  const mine = connect("lastme.test");
+  await inside; // paused inside registerDomain, after the "free" verdict
+  const theirs = svc.withDomainLock("lastme.test", async () => {
+    assert.equal(await svc.hasDomainProof("lastme.test", OTHER), true);
+    await svc.releaseFromOtherAccount("lastme.test", OTHER);
+    await svc.registerDomain("lastme.test", { siteId: "their-site" }, MANIFEST, BUILD, OTHER);
+    await svc.removeDomain("lastme.test", OTHER);
+  });
+  await Promise.race([theirs, new Promise((r) => setTimeout(r, 150))]);
+  open();
+  assert.equal((await mine).status, 200);
+  await theirs;
+  // In order: this organiser connected it, then the other account proved it, took it and let it go.
+  assert.equal(await svc.getDomainByHostname("lastme.test"), null);
+  assert.equal(await svc.getDomainByHostname("www.lastme.test"), null);
+  assert.equal(await svc.claimNeed("lastme.test", ORG), "proof");
+});
+
+test("a disconnect waits for a connect of the same domain already under way, and lands after it", async () => {
+  dnsMap = {};
+  const { inside, open } = pauseNs("rm.test");
+  const connecting = connect("rm.test");
+  await inside;
+  const removing = post(ORGANISER, "/api/domains/remove", { hostname: "rm.test" });
+  await Promise.race([removing, new Promise((r) => setTimeout(r, 150))]);
+  open();
+  assert.equal((await connecting).status, 200);
+  assert.equal((await removing).status, 200);
+  assert.equal(await svc.getDomainByHostname("rm.test"), null);
+});
+
+test("ownership changes under one domain run one at a time, other domains alongside", async () => {
+  const order: string[] = [];
+  let openFirst!: () => void;
+  const first = svc.withDomainLock("a.lock.test", async () => { await new Promise<void>((r) => { openFirst = r; }); order.push("first"); });
+  const second = svc.withDomainLock("www.lock.test", async () => { order.push("second"); });
+  const elsewhere = svc.withDomainLock("other-lock.test", async () => { order.push("elsewhere"); });
+  await elsewhere;
+  assert.deepEqual(order, ["elsewhere"]);
+  openFirst();
+  await Promise.all([first, second]);
+  assert.deepEqual(order, ["elsewhere", "first", "second"]);
+  // A failed step releases the lock, also to a caller already waiting behind it.
+  let openFailing!: () => void;
+  const failing = svc.withDomainLock("lock.test", async () => {
+    await new Promise<void>((r) => { openFailing = r; });
+    throw new Error("boom");
+  });
+  const waiting = svc.withDomainLock("lock.test", async () => "after");
+  await new Promise((r) => setTimeout(r, 10));
+  openFailing();
+  await assert.rejects(failing, /boom/);
+  assert.equal(await Promise.race([waiting, new Promise((r) => setTimeout(() => r("stuck"), 500))]), "after");
 });
 
 test("an expired claim proves nothing, and the next ask gives a fresh value", async () => {

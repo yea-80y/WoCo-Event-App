@@ -19,6 +19,7 @@ import {
   hasDomainProof,
   proofReason,
   proofRecordFor,
+  withDomainLock,
   DomainTakenError,
   releaseFromOtherAccount,
   CNAME_TARGET,
@@ -105,68 +106,76 @@ domains.post("/", requireAuth, async (c) => {
 
     const plan = planDomain(normalized, DNS_TARGET);
     const owner = parentAddress.toLowerCase();
-    // Another account holds this domain or held it last, so its records may already point here: whoever connects it
-    // proves they control its DNS first (proof.ts), or a record left behind shows their page.
-    let proven = false;
-    if ((await claimNeed(plan.primary, owner)) === "proof") {
-      if (!(await hasDomainProof(plan.primary, owner))) {
-        const why = await proofReason(plan.primary);
-        return c.json({
-          ok: false,
-          error: why === "held"
-            ? "This domain is connected to another WoCo account. If it's yours, add the record below to prove it."
-            : why === "released"
-              ? "This domain was connected to another WoCo account before. If it's yours, add the record below to prove it."
-              : "Another WoCo account uses a name on this domain. If the domain is yours, add the record below to prove it.",
-          code: "DOMAIN_PROOF_REQUIRED",
-          data: { proof: await proofRecordFor(plan.primary, owner) },
-        }, 409);
+    // One connect or disconnect at a time under this registrable domain (service.ts withDomainLock): every verdict
+    // below still holds when its write lands, however long the DNS reads in between take.
+    return await withDomainLock(plan.primary, async () => {
+      // The partner's verdict as it stands BEFORE this request moves anything: a proof of the www that ends another
+      // account's hold must not then make the root read as free (a proof flows down, never up).
+      const partnerNeed = plan.partner ? await claimNeed(plan.partner, owner) : null;
+
+      // Another account holds this domain or held it last, so its records may already point here: whoever connects it
+      // proves they control its DNS first (proof.ts), or a record left behind shows their page.
+      let proven = false;
+      if ((await claimNeed(plan.primary, owner)) === "proof") {
+        if (!(await hasDomainProof(plan.primary, owner))) {
+          const why = await proofReason(plan.primary);
+          return c.json({
+            ok: false,
+            error: why === "held"
+              ? "This domain is connected to another WoCo account. If it's yours, add the record below to prove it."
+              : why === "released"
+                ? "This domain was connected to another WoCo account before. If it's yours, add the record below to prove it."
+                : "Another WoCo account uses a name on this domain. If the domain is yours, add the record below to prove it.",
+            code: "DOMAIN_PROOF_REQUIRED",
+            data: { proof: await proofRecordFor(plan.primary, owner) },
+          }, 409);
+        }
+        await releaseFromOtherAccount(plan.primary, owner);
+        proven = true;
       }
-      await releaseFromOtherAccount(plan.primary, owner);
-      proven = true;
-    }
 
-    const entry = await registerDomain(
-      plan.primary,
-      target,
-      content.feedManifestHash,
-      content.contentHash,
-      parentAddress,
-    );
+      const entry = await registerDomain(
+        plan.primary,
+        target,
+        content.feedManifestHash,
+        content.contentHash,
+        parentAddress,
+      );
 
-    // A root domain and its www go together, one sending visitors to the other. Never taken from
-    // another of this account's pages, and from another account (holding it, or last to) only with
-    // this request's proof of the ROOT: its DNS zone holds its www. A proof flows down, never up -
-    // a www's record does not show who controls the root.
-    let partner: DomainEntry | null = null;
-    if (plan.partner) {
-      const existing = await getDomainByHostname(plan.partner);
-      const samePage = existing && ("siteId" in target ? existing.siteId === target.siteId : existing.eventId === target.eventId);
-      const provenBelow = proven && plan.partner.endsWith(`.${plan.primary}`);
-      const free = existing && existing.ownerAddress === owner
-        ? existing.redirectTo !== undefined || !!samePage
-        : provenBelow || (!existing && (await claimNeed(plan.partner, owner)) === "free");
-      if (free) {
-        try {
-          if (existing && existing.ownerAddress !== owner) await releaseFromOtherAccount(plan.partner, owner);
-          partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {
-            redirectTo: plan.primary,
-          });
-        } catch (err) {
-          // The address itself is connected: say so, without its partner, rather than report the whole connect failed.
-          console.warn("[domains] partner not connected:", err instanceof Error ? err.name : "unknown");
+      // A root domain and its www go together, one sending visitors to the other. Never taken from
+      // another of this account's pages, and from another account (holding it, or last to) only with
+      // this request's proof of the ROOT: its DNS zone holds its www. A proof flows down, never up -
+      // a www's record does not show who controls the root.
+      let partner: DomainEntry | null = null;
+      if (plan.partner) {
+        const existing = await getDomainByHostname(plan.partner);
+        const samePage = existing && ("siteId" in target ? existing.siteId === target.siteId : existing.eventId === target.eventId);
+        const provenBelow = proven && plan.partner.endsWith(`.${plan.primary}`);
+        const free = existing && existing.ownerAddress === owner
+          ? existing.redirectTo !== undefined || !!samePage
+          : provenBelow || (!existing && partnerNeed === "free");
+        if (free) {
+          try {
+            if (existing && existing.ownerAddress !== owner) await releaseFromOtherAccount(plan.partner, owner);
+            partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {
+              redirectTo: plan.primary,
+            });
+          } catch (err) {
+            // The address itself is connected: say so, without its partner, rather than report the whole connect failed.
+            console.warn("[domains] partner not connected:", err instanceof Error ? err.name : "unknown");
+          }
         }
       }
-    }
 
-    return c.json({
-      ok: true,
-      data: {
-        ...entry,
-        cnameTarget: CNAME_TARGET,
-        dns: DNS_TARGET,
-        partner,
-      },
+      return c.json({
+        ok: true,
+        data: {
+          ...entry,
+          cnameTarget: CNAME_TARGET,
+          dns: DNS_TARGET,
+          partner,
+        },
+      });
     });
   } catch (err) {
     if (err instanceof DomainTakenError) return c.json({ ok: false, error: err.message, code: "DOMAIN_TAKEN" }, 409);
@@ -280,7 +289,7 @@ domains.post("/remove", requireAuth, async (c) => {
     return c.json({ ok: false, error: "hostname is required" }, 400);
   }
 
-  const removed = await removeDomain(hostname, parentAddress);
+  const removed = await withDomainLock(hostname, () => removeDomain(hostname, parentAddress));
   if (!removed) {
     return c.json({ ok: false, error: "Domain not found or not owned by you" }, 404);
   }

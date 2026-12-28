@@ -14,6 +14,8 @@ export interface DnsReader {
   aaaa(hostname: string): Promise<string[]>;
   /** Each TXT record as one string (its chunks joined). */
   txt(hostname: string): Promise<string[]>;
+  /** The zone's nameservers (which provider runs its DNS). */
+  ns(hostname: string): Promise<string[]>;
 }
 
 /** No record of that type, or no such name: an answer. Anything else (a timeout, a refusal) is not. */
@@ -28,7 +30,7 @@ async function orEmpty(read: () => Promise<string[]>): Promise<string[]> {
   }
 }
 
-type Resolver = Pick<typeof dns, "resolveCname" | "resolve4" | "resolve6" | "resolveTxt">;
+type Resolver = Pick<typeof dns, "resolveCname" | "resolve4" | "resolve6" | "resolveTxt" | "resolveNs">;
 
 /** "No such record" reads as none; any other failure (a timeout, a refused query) throws, so it is never an answer. */
 export function dnsReaderFrom(r: Resolver): DnsReader {
@@ -38,6 +40,7 @@ export function dnsReaderFrom(r: Resolver): DnsReader {
     aaaa: (h) => orEmpty(() => r.resolve6(h)),
     // A TXT record longer than 255 bytes arrives in chunks.
     txt: (h) => orEmpty(async () => (await r.resolveTxt(h)).map((chunks) => chunks.join(""))),
+    ns: (h) => orEmpty(() => r.resolveNs(h)),
   };
 }
 

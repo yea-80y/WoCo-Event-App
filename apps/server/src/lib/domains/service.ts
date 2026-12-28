@@ -1,6 +1,5 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import dns from "node:dns/promises";
 import { writeJsonAtomic } from "../marketing/persist.js";
 import { servedBuild } from "./deploy-record.js";
 import {
@@ -181,7 +180,7 @@ export async function detectProvider(hostname: string): Promise<{
 }> {
   try {
     const root = rootDomain(hostname);
-    const nsRecords = await dns.resolveNs(root);
+    const nsRecords = await checkDeps.reader.ns(root);
     const normalized = nsRecords.map((n) => n.toLowerCase().replace(/\.$/, ""));
     for (const { test, provider } of NS_PATTERNS) {
       if (normalized.some(test)) {
@@ -470,6 +469,30 @@ export async function claimNeed(hostname: string, ownerAddress: string): Promise
   const root = registrableDomain(hostname);
   const neighbours = [...store.domains, ...(store.released ?? [])].filter((d) => registrableDomain(d.hostname) === root);
   return neighbours.some((d) => d.ownerAddress !== owner) ? "proof" : "free";
+}
+
+const domainLocks = new Map<string, Promise<void>>();
+
+/**
+ * Who may hold a name is decided across its whole registrable domain (claimNeed), and a connect checks then writes
+ * across DNS reads (the proof's TXT, the provider's NS). So every connect and disconnect under one registrable domain
+ * runs alone, in arrival order: a verdict read at the start still holds when its write lands. Not re-entrant: the
+ * service functions inside never take it themselves.
+ */
+export async function withDomainLock<T>(hostname: string, fn: () => Promise<T>): Promise<T> {
+  const key = registrableDomain(hostname.toLowerCase().trim());
+  const prev = domainLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((r) => { release = r; });
+  const tail = prev.then(() => mine);
+  domainLocks.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (domainLocks.get(key) === tail) domainLocks.delete(key);
+  }
 }
 
 export const MAX_OPEN_CLAIMS = 20;

@@ -22,6 +22,7 @@ function reader(map: Record<string, { cname?: string[]; a?: string[]; aaaa?: str
     a: async (h) => map[h]?.a ?? [],
     aaaa: async (h) => map[h]?.aaaa ?? [],
     txt: async (h) => map[h]?.txt ?? [],
+    ns: async () => [],
   };
 }
 
@@ -70,6 +71,7 @@ test("a DNS read that fails is not an answer", async () => {
     a: async () => [],
     aaaa: async () => [],
     txt: async () => [],
+    ns: async () => [],
   };
   assert.deepEqual(await diagnoseDns("mybar.com", TARGET, failing), { ok: false, unreadable: true });
 });
@@ -102,7 +104,9 @@ test("the system reader: no such record reads as none, a timeout throws, a long 
     resolve4: fail("ENOTFOUND") as never,
     resolve6: fail("ETIMEOUT") as never,
     resolveTxt: (async () => [["woco-verify=", "abc"], ["v=spf1 -all"]]) as never,
+    resolveNs: (async () => ["ns1.example.net"]) as never,
   });
+  assert.deepEqual(await r.ns("mybar.com"), ["ns1.example.net"]);
   assert.deepEqual(await r.cname("mybar.com"), []);
   assert.deepEqual(await r.a("mybar.com"), []);
   await assert.rejects(r.aaaa("mybar.com"), /ETIMEOUT/);
