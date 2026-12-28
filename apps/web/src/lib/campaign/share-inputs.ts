@@ -59,14 +59,17 @@ export async function loadShareInputs(
       : undefined,
   ]);
 
-  const fresh = await readNameRecords(labels());
+  const asked = labels();
+  // No names, nothing to ask: the paint above already said so.
+  if (asked.length === 0) return;
+  const fresh = await readNameRecords(asked);
   // An unread chain leaves what the cache painted, so an RPC blip withdraws no code.
   if (!fresh) return;
-  for (const record of fresh) {
+  for (const record of fresh.records) {
     cacheSet(recordKey(record.label), record, RECORD_TTL_SECONDS);
     // First-hand chain answer: lets every other name on screen paint without its own check.
     rememberOwner(record.label, record.owner);
   }
-  records = fresh;
+  records = fresh.records;
   emit();
 }

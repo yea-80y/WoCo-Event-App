@@ -3,10 +3,9 @@
  *
  * A site or event-page name points at a FEED MANIFEST its holder signed once at
  * bind; the feed behind it answers to the holder's own key, so the holder could
- * push any collection to it. The passkey RP ID is `woco.eth.limo` and, in a
- * browser whose Public Suffix List predates 2026-09-01, any page under it can ask
- * for the user's passkey, so nothing a holder authored may ever be served at a
- * name. The CCIP gateway therefore never signs the holder's pointer: it signs the
+ * push any collection to it. Nothing a holder authored is ever served at a name
+ * (the WoCo-built rule; why, and why it is under review: ens-gateway/ccip.ts above
+ * `contenthashPolicy`). The CCIP gateway therefore never signs the holder's pointer: it signs the
  * immutable collection this ledger says the server last deployed for that feed
  * (ens-gateway/ccip.ts `contenthashPolicy`), and the app for anything else.
  *

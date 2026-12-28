@@ -1,0 +1,558 @@
+/**
+ * The two entry points for the account's names (Fable 12-15): claiming, adding and releasing
+ * (`sub-ens/claim-name.ts`, rule C) and listing (`sub-ens/own-names-source.ts`), against a fake
+ * feed, a fake chain and a fake mint.
+ *
+ * Rule C: a name is minted only once the list provably holds it. The list: never "ok" when it is
+ * not known.
+ */
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import {
+  NAMES_RECORD_FORMAT,
+  NAMES_RECORD_MAX,
+  NAME_GONE_GRACE_SECONDS,
+  namesRecordTopic,
+  type NamesEntry,
+} from "@woco/shared/sub-ens/names-record";
+import { addOwnName, claimName, releaseOwnName, type NamesWriteDeps } from "../src/lib/sub-ens/claim-name.js";
+import { ownNames, type OwnNamesDeps } from "../src/lib/sub-ens/own-names-source.js";
+import { liveNamesFeedIO, type NamesFeedIO } from "../src/lib/sub-ens/names-record-io.js";
+import type { NameRead } from "../src/lib/sub-ens/name-records.js";
+import type { ContentFeedResult, ContentFeedWriteBase } from "../src/lib/swarm/content-feed.js";
+import type { SpentBy } from "@woco/shared";
+import type { FeedRoute } from "../src/lib/swarm/gateways.js";
+import { ShownError } from "../src/lib/shown-error.js";
+
+const CHAIN = 8453 as const;
+const REGISTRY = SUB_ENS_DEPLOYMENTS[CHAIN].registry;
+const ACCOUNT = "0xabcdef0000000000000000000000000000000001";
+const OTHER = "0x00000000000000000000000000000000000000b2";
+/** Hex letters in it, so a test can write it in another case. */
+const SIGNER = { privKey: `0x${"11".repeat(32)}`, address: "0x51500000000000000000000000000000000abcde" };
+const TOPIC = namesRecordTopic(CHAIN, REGISTRY, ACCOUNT);
+const T = 1_797_607_157;
+
+const list = (...names: NamesEntry[]) => ({ format: NAMES_RECORD_FORMAT, names });
+
+/** The list's feed: one value per version; a version may be spent (will never read, and why) or read absent. */
+class FakeFeed implements NamesFeedIO {
+  readonly versions: unknown[] = [];
+  readonly spent = new Map<number, SpentBy>();
+  /** Versions below the head that read absent (a lost chunk, a false 404). */
+  readonly lost = new Set<number>();
+  /** The head read answers "could not read". */
+  down = false;
+  /** The head read's scan was inconclusive. */
+  dirty = false;
+  /** Only this many more head reads are inconclusive. */
+  dirtyFor = 0;
+  /** What the read-back says about our save. */
+  saveResult: "verified" | "unconfirmed" = "verified";
+  /** Another device's list, landing at the version our first attempt aims at. */
+  race: unknown = null;
+  writes = 0;
+  inLock = false;
+  readonly outsideLock: string[] = [];
+
+  private head(): ContentFeedResult<unknown> {
+    if (this.down) return { status: "unavailable", reason: "down" };
+    const top = this.versions.length - 1;
+    if (top < 0) return { status: "absent" };
+    const spentBy = this.spent.get(top);
+    if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: top, spentBy };
+    const dirtyOnce = this.dirtyFor > 0;
+    if (dirtyOnce) this.dirtyFor--;
+    return { status: "found", value: this.versions[top], version: top, scanClean: !this.dirty && !dirtyOnce };
+  }
+
+  private base(): ContentFeedWriteBase<unknown> {
+    const read = this.head();
+    const nextVersion = read.status === "absent" ? 0 : read.status === "found" ? (read.scanClean ? read.version + 1 : null)
+      : read.unusableAt !== undefined ? read.unusableAt + 1 : null;
+    return { read, nextVersion, owner: SIGNER.address.slice(2), topic: TOPIC, route: {} as FeedRoute };
+  }
+
+  async readBase(owner: string, topic: string) {
+    if (!this.inLock) this.outsideLock.push("readBase");
+    assert.equal(owner, SIGNER.address);
+    assert.equal(topic, TOPIC);
+    return this.base();
+  }
+
+  async readAt(_owner: string, _topic: string, version: number): Promise<ContentFeedResult<unknown>> {
+    const spentBy = this.spent.get(version);
+    if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: version, spentBy };
+    if (version >= this.versions.length || this.lost.has(version)) return { status: "absent" };
+    return { status: "found", value: this.versions[version], version, scanClean: true };
+  }
+
+  /** As `writeAtNextVersion`: build on the attempt's head; a lost version re-reads and builds again. */
+  async write({ base, build }: Parameters<NamesFeedIO["write"]>[0]) {
+    if (!this.inLock) this.outsideLock.push("write");
+    let b = base;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (b.nextVersion === null) b = this.base();
+      if (b.nextVersion === null) throw new Error("inconclusive");
+      const value = JSON.parse(JSON.stringify(await build(b.read)));
+      if (this.race !== null) {
+        this.versions[b.nextVersion] = this.race;
+        this.race = null;
+        b = this.base();
+        continue;
+      }
+      this.versions[b.nextVersion] = value;
+      this.writes++;
+      return this.saveResult;
+    }
+    throw new Error("superseded");
+  }
+
+  async exclusive<T>(_signer: string, job: () => Promise<T>) {
+    this.inLock = true;
+    try {
+      return await job();
+    } finally {
+      this.inLock = false;
+    }
+  }
+
+  latest(): NamesEntry[] {
+    return (this.versions.at(-1) as { names: NamesEntry[] }).names;
+  }
+}
+
+/** The chain: who holds each name, and the block time a read answers with. */
+class FakeChain {
+  readonly holders = new Map<string, string>();
+  time = T;
+  down = false;
+  readonly asked: string[][] = [];
+  read = async (labels: readonly string[]): Promise<NameRead | null> => {
+    this.asked.push([...labels]);
+    if (this.down) return null;
+    return {
+      blockTime: this.time,
+      records: [...new Set(labels)].map((label) => ({ label, owner: this.holders.get(label) ?? null, points: false, swarmHash: null })),
+    };
+  };
+}
+
+function world(opts: { signer?: () => Promise<typeof SIGNER | null>; safe?: boolean } = {}) {
+  const feed = new FakeFeed();
+  const chain = new FakeChain();
+  const minted: string[] = [];
+  const deps: NamesWriteDeps = {
+    safe: opts.safe ?? true,
+    chainId: CHAIN,
+    registry: REGISTRY,
+    account: async () => ACCOUNT,
+    signer: opts.signer ?? (async () => SIGNER),
+    io: feed,
+    readChain: chain.read,
+    claim: async (label) => {
+      minted.push(label);
+      // What the mint sees: the list as it stands then.
+      return { ok: true, data: { label, ensName: `${label}.woco.eth`, txHash: "0xabc" } };
+    },
+  };
+  return { feed, chain, minted, deps };
+}
+
+// --- rule C ---------------------------------------------------------------------------------------
+
+test("C: a claim saves the name, reads it back, then mints - in that order", async () => {
+  const { feed, minted, deps } = world();
+  let listedAtMint: NamesEntry[] | null = null;
+  const claim = deps.claim;
+  deps.claim = async (label) => {
+    listedAtMint = feed.latest();
+    return claim(label);
+  };
+  const res = await claimName("PunkPub", deps);
+  assert.equal(res.ok, true);
+  assert.deepEqual(minted, ["PunkPub"]);
+  assert.deepEqual(listedAtMint, [{ label: "punkpub" }]);
+  assert.deepEqual(feed.outsideLock, []);
+});
+
+test("C: nothing is minted when the save could not be confirmed", async () => {
+  const { feed, minted, deps } = world();
+  feed.saveResult = "unconfirmed";
+  const res = await claimName("punkpub", deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error!, /nothing was claimed/);
+  assert.deepEqual(minted, []);
+});
+
+test("C: nothing is minted when the list cannot be read", async () => {
+  const { feed, minted, deps } = world();
+  feed.down = true;
+  assert.equal((await claimName("punkpub", deps)).ok, false);
+  feed.down = false;
+  feed.versions.push(list({ label: "spare" }));
+  feed.dirty = true;
+  assert.equal((await claimName("punkpub", deps)).ok, false);
+  assert.deepEqual(minted, []);
+  assert.equal(feed.writes, 0);
+});
+
+test("C: nothing is minted while writes are held, and the hold's own message is shown", async () => {
+  const { minted, deps } = world({
+    signer: async () => {
+      throw new ShownError("Your account is being secured - try again in a few minutes.");
+    },
+  });
+  const res = await claimName("punkpub", deps);
+  assert.equal(res.error, "Your account is being secured - try again in a few minutes.");
+  assert.deepEqual(minted, []);
+});
+
+test("C: nothing is minted with no signer, or signed out", async () => {
+  const noSigner = world({ signer: async () => null });
+  assert.equal((await claimName("punkpub", noSigner.deps)).ok, false);
+  assert.deepEqual(noSigner.minted, []);
+  const out = world();
+  out.deps.account = async () => null;
+  assert.equal((await claimName("punkpub", out.deps)).ok, false);
+  assert.deepEqual(out.minted, []);
+});
+
+test("C: a name already listed on a clean head is minted with no write", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push(list({ label: "punkpub" }));
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.equal(feed.writes, 0);
+  assert.deepEqual(minted, ["punkpub"]);
+});
+
+test("C: a head from an inconclusive scan is not proof the name is listed", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push(list({ label: "punkpub" }));
+  feed.dirty = true;
+  assert.equal((await claimName("punkpub", deps)).ok, false);
+  assert.deepEqual(minted, []);
+});
+
+test("C: a race won by a list this app cannot read is not written over", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  feed.race = { format: "woco.names.v2", names: [] };
+  assert.equal((await claimName("punkpub", deps)).ok, false);
+  assert.deepEqual(feed.versions.at(-1), { format: "woco.names.v2", names: [] });
+  assert.deepEqual(minted, []);
+});
+
+test("C: a marked name is not 'listed': the claim writes it unmarked first", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "punkpub", gone: T }));
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest(), [{ label: "punkpub" }]);
+});
+
+test("C: a list in a format this app cannot read is never written over, and nothing is minted", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push({ format: "woco.names.v2", names: [{ label: "punkpub", owner: "future" }] });
+  const res = await claimName("punkpub", deps);
+  assert.equal(res.ok, false);
+  assert.equal(feed.writes, 0);
+  assert.deepEqual(minted, []);
+});
+
+test("C: a full list refuses the claim and mints nothing", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push(list(...Array.from({ length: NAMES_RECORD_MAX }, (_, i) => ({ label: `name-${i}` }))));
+  const res = await claimName("one-more", deps);
+  assert.equal(res.ok, false);
+  assert.match(res.error!, /full/);
+  assert.deepEqual(minted, []);
+});
+
+test("a lost race builds again on the winner's list and keeps its name", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  feed.race = list({ label: "spare" }, { label: "from-phone" });
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "from-phone", "punkpub"]);
+});
+
+test("a head jammed by a race is built past from the newest version before it", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "spare" }), list({ label: "spare" }, { label: "torn" }));
+  feed.spent.set(1, "length");
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "punkpub"]);
+});
+
+test("versions jammed by a race are stepped over, down to the newest that reads", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "spare" }), list({ label: "x" }), list({ label: "y" }));
+  feed.spent.set(1, "not-json");
+  feed.spent.set(2, "length");
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "punkpub"]);
+});
+
+test("a list jammed all the way down to version 0 is built from nothing", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "x" }), list({ label: "y" }));
+  feed.spent.set(0, "length");
+  feed.spent.set(1, "length");
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest(), [{ label: "punkpub" }]);
+});
+
+/** Each leaves the save less than the list held: refused, nothing written, nothing minted (Fable 12-18, 1). */
+const UNCERTAIN: [string, (feed: FakeFeed) => void][] = [
+  ["a head with a page that reads absent", (f) => f.spent.set(1, "missing-page")],
+  ["a head whose manifest this code never writes", (f) => f.spent.set(1, "page-count")],
+  ["a version that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.lost.add(1), f.spent.set(2, "length"))],
+  ["a version with a page that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.spent.set(1, "missing-page"), f.spent.set(2, "length"))],
+];
+for (const [what, setUp] of UNCERTAIN) {
+  test(`C: ${what} stops the save - nothing written, nothing minted`, async () => {
+    const { feed, minted, deps } = world();
+    feed.versions.push(list({ label: "spare" }), list({ label: "spare" }, { label: "confirmed" }));
+    setUp(feed);
+    const res = await claimName("punkpub", deps);
+    assert.equal(res.ok, false);
+    assert.match(res.error!, /nothing was claimed/);
+    assert.deepEqual(minted, []);
+    assert.equal(feed.writes, 0);
+  });
+}
+
+test("C: no readable version within the walk stops the save, though version 0 was never reached", async () => {
+  const { feed, minted, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  for (let v = 1; v <= 17; v++) {
+    feed.versions.push(list({ label: "spare" }, { label: `name-${v}` }));
+    feed.spent.set(v, "length");
+  }
+  assert.equal((await claimName("punkpub", deps)).ok, false);
+  assert.deepEqual(minted, []);
+  assert.equal(feed.writes, 0);
+  // Sixteen below the head is still in reach.
+  feed.spent.delete(1);
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare", "name-1", "punkpub"]);
+});
+
+test("the save tidies from the chain read it took: marks, then drops after a day, never the name added", async () => {
+  const { feed, chain, deps } = world();
+  feed.versions.push(list({ label: "released" }, { label: "long-gone", gone: T - NAME_GONE_GRACE_SECONDS }, { label: "mine", gone: T - 10 }));
+  chain.holders.set("mine", ACCOUNT);
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest(), [{ label: "released", gone: T }, { label: "mine" }, { label: "punkpub" }]);
+  assert.deepEqual(chain.asked, [["released", "long-gone", "mine", "punkpub"]]);
+});
+
+test("a chain that could not be read tidies nothing, and the claim still goes ahead", async () => {
+  const { feed, chain, minted, deps } = world();
+  feed.versions.push(list({ label: "long-gone", gone: T - 5 * NAME_GONE_GRACE_SECONDS }));
+  chain.down = true;
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(feed.latest(), [{ label: "long-gone", gone: T - 5 * NAME_GONE_GRACE_SECONDS }, { label: "punkpub" }]);
+  assert.deepEqual(minted, ["punkpub"]);
+});
+
+test("under the Kernel stack a claim is the mint alone", async () => {
+  const { feed, minted, deps } = world({ safe: false });
+  assert.equal((await claimName("punkpub", deps)).ok, true);
+  assert.deepEqual(minted, ["punkpub"]);
+  assert.equal(feed.writes, 0);
+});
+
+test("saves for one signer take turns in this browser (the live lock)", async () => {
+  const order: string[] = [];
+  const job = (name: string) => async () => {
+    order.push(`${name} in`);
+    await new Promise((r) => setTimeout(r, 20));
+    order.push(`${name} out`);
+  };
+  await Promise.all([
+    liveNamesFeedIO.exclusive(SIGNER.address, job("a")),
+    liveNamesFeedIO.exclusive(SIGNER.address.toUpperCase().replace("0X", "0x"), job("b")),
+  ]);
+  assert.deepEqual(order, ["a in", "a out", "b in", "b out"]);
+});
+
+// --- adding a name you hold -----------------------------------------------------------------------
+
+test("add: only a name the chain says this account holds", async () => {
+  const { feed, chain, deps } = world();
+  chain.holders.set("theirs", OTHER);
+  chain.holders.set("mine", ACCOUNT);
+  assert.deepEqual(await addOwnName("theirs", deps), { ok: false, why: "not-held", error: "That name isn't held by this account." });
+  assert.equal((await addOwnName("nobody-has", deps)).ok, false);
+  assert.equal(feed.writes, 0);
+  assert.deepEqual(await addOwnName("Mine", deps), { ok: true });
+  assert.deepEqual(feed.latest(), [{ label: "mine" }]);
+});
+
+test("add: a chain that could not be read refuses", async () => {
+  const { feed, chain, deps } = world();
+  chain.down = true;
+  const res = await addOwnName("mine", deps);
+  assert.equal(res.ok, false);
+  assert.equal(res.ok === false && res.why, "unchecked");
+  assert.equal(feed.writes, 0);
+});
+
+test("add: a name already listed and held needs no write", async () => {
+  const { feed, chain, deps } = world();
+  feed.versions.push(list({ label: "mine" }));
+  chain.holders.set("mine", ACCOUNT);
+  assert.deepEqual(await addOwnName("mine", deps), { ok: true });
+  assert.equal(feed.writes, 0);
+});
+
+// --- release --------------------------------------------------------------------------------------
+
+test("release: the name leaves the list only after the release went through", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "punkpub" }, { label: "spare" }));
+  const seen: NamesEntry[][] = [];
+  const txHash = await releaseOwnName("punkpub", async () => {
+    seen.push(feed.latest());
+    return "0xrelease";
+  }, deps);
+  assert.equal(txHash, "0xrelease");
+  assert.deepEqual(seen, [[{ label: "punkpub" }, { label: "spare" }]]);
+  assert.deepEqual(feed.latest().map((e) => e.label), ["spare"]);
+});
+
+test("release: a release that failed leaves the list alone", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "punkpub" }));
+  await assert.rejects(releaseOwnName("punkpub", async () => { throw new Error("relay refused"); }, deps), /relay refused/);
+  assert.equal(feed.versions.length, 1);
+});
+
+test("release: a name the list turns out not to hold writes no version that changes nothing", async () => {
+  const { feed, chain, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  chain.holders.set("spare", ACCOUNT);
+  // The first read cannot say; the save's own re-read is clean and has no "punkpub".
+  feed.dirtyFor = 1;
+  assert.equal(await releaseOwnName("punkpub", async () => "0xrelease", deps), "0xrelease");
+  assert.equal(feed.writes, 0);
+  assert.equal(feed.versions.length, 1);
+});
+
+test("release: a tidy still rides the removal when it changes something", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "spare" }));
+  feed.dirtyFor = 1;
+  await releaseOwnName("punkpub", async () => "0xrelease", deps);
+  assert.deepEqual(feed.latest(), [{ label: "spare", gone: T }]);
+});
+
+test("release: a removal that failed does not fail the release", async () => {
+  const { feed, deps } = world();
+  feed.versions.push(list({ label: "punkpub" }));
+  feed.down = true;
+  assert.equal(await releaseOwnName("punkpub", async () => "0xrelease", deps), "0xrelease");
+});
+
+// --- the list -------------------------------------------------------------------------------------
+
+function listWorld() {
+  const feed = new FakeFeed();
+  const chain = new FakeChain();
+  let profile: { status: "found"; label: string | null } | { status: "unknown" } = { status: "found", label: null };
+  const deps: OwnNamesDeps = {
+    safe: true,
+    chainId: CHAIN,
+    registry: REGISTRY,
+    account: async () => ACCOUNT,
+    signerAddress: async () => SIGNER.address,
+    io: feed,
+    readProfileLabel: async () => profile,
+    readChain: chain.read,
+    server: async () => {
+      throw new Error("the server was asked");
+    },
+  };
+  return { feed, chain, deps, setProfile: (p: typeof profile) => { profile = p; } };
+}
+
+test("list: the names the chain says this account holds, never the server", async () => {
+  const { feed, chain, deps } = listWorld();
+  feed.versions.push(list({ label: "mine" }, { label: "theirs" }, { label: "gone", gone: T }));
+  chain.holders.set("mine", ACCOUNT);
+  chain.holders.set("theirs", OTHER);
+  const res = await ownNames(deps);
+  assert.deepEqual(res, { status: "ok", rows: [{ label: "mine", ensName: "mine.woco.eth", role: "free" }] });
+});
+
+test("list: unknown - never 'no names' - when anything could not be read", async () => {
+  const cases: Record<string, (w: ReturnType<typeof listWorld>) => void> = {
+    "list unread": (w) => { w.feed.down = true; },
+    "inconclusive scan": (w) => { w.feed.versions.push(list({ label: "mine" })); w.feed.dirty = true; },
+    "list in another format": (w) => { w.feed.versions.push({ format: "woco.names.v2" }); },
+    "chain unread": (w) => { w.feed.versions.push(list({ label: "mine" })); w.chain.down = true; },
+    "profile unread": (w) => { w.setProfile({ status: "unknown" }); },
+    "no signer on this device": (w) => { w.deps.signerAddress = async () => null; },
+    "signed out": (w) => { w.deps.account = async () => null; },
+  };
+  for (const [what, arrange] of Object.entries(cases)) {
+    const w = listWorld();
+    arrange(w);
+    assert.deepEqual(await ownNames(w.deps), { status: "unknown" }, what);
+  }
+});
+
+test("list: with no signer address on this device nothing is read at all", async () => {
+  const w = listWorld();
+  let reads = 0;
+  w.deps.io = { readBase: async (...a) => { reads++; return w.feed.readBase(...a); } };
+  w.deps.signerAddress = async () => null;
+  assert.deepEqual(await ownNames(w.deps), { status: "unknown" });
+  assert.equal(reads, 0);
+});
+
+test("list: no list and no profile name is ok with no rows, and asks the chain nothing", async () => {
+  const { chain, deps } = listWorld();
+  assert.deepEqual(await ownNames(deps), { status: "ok", rows: [] });
+  assert.deepEqual(chain.asked, []);
+});
+
+test("list: the profile name is a row with no list, when the chain says this account holds it", async () => {
+  const held = listWorld();
+  held.setProfile({ status: "found", label: "me-myself" });
+  held.chain.holders.set("me-myself", ACCOUNT);
+  assert.deepEqual(await ownNames(held.deps), { status: "ok", rows: [{ label: "me-myself", ensName: "me-myself.woco.eth", role: "profile" }] });
+
+  const theirs = listWorld();
+  theirs.setProfile({ status: "found", label: "me-myself" });
+  theirs.chain.holders.set("me-myself", OTHER);
+  assert.deepEqual(await ownNames(theirs.deps), { status: "ok", rows: [] });
+});
+
+test("list: the profile name and the list go in ONE chain read", async () => {
+  const { feed, chain, deps, setProfile } = listWorld();
+  feed.versions.push(list({ label: "mine" }, { label: "me-myself" }));
+  setProfile({ status: "found", label: "me-myself" });
+  await ownNames(deps);
+  assert.deepEqual(chain.asked, [["mine", "me-myself"]]);
+});
+
+test("list: under the Kernel stack the rows are the server's; a failed answer is unknown", async () => {
+  const { deps } = listWorld();
+  deps.safe = false;
+  deps.server = async () => ({ ok: true, data: { names: [{ label: "old", ensName: "old.woco.eth", role: "url", contentHash: "ab".repeat(32) }, { label: "bare", ensName: "bare.woco.eth" }] } });
+  assert.deepEqual(await ownNames(deps), {
+    status: "ok",
+    rows: [
+      { label: "old", ensName: "old.woco.eth", role: "url", contentHash: "ab".repeat(32) },
+      { label: "bare", ensName: "bare.woco.eth", role: "free" },
+    ],
+  });
+  deps.server = async () => ({ ok: false, error: "down" });
+  assert.deepEqual(await ownNames(deps), { status: "unknown" });
+  deps.server = async () => { throw new Error("offline"); };
+  assert.deepEqual(await ownNames(deps), { status: "unknown" });
+});

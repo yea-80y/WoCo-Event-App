@@ -91,11 +91,14 @@ export type ContenthashAnswer = "depth" | "empty" | "apex" | "built" | "foreign"
 export const SCANNER_LABEL = "scan";
 
 /**
- * The WoCo-built rule. The passkey RP ID is `woco.eth.limo`, and a browser whose
- * Public Suffix List predates 2026-09-01 lets any page under it ask for the user's
- * passkey - whose PRF output IS the account. So no holder-authored page may ever
- * be served at a name, and this gateway, the one road to a signature, never signs
- * the holder's pointer as it stands:
+ * The WoCo-built rule: no holder-authored page is ever served at a name, so this
+ * gateway, the one road to a signature, never signs the holder's pointer as it
+ * stands. It was made while the passkey RP ID was `woco.eth.limo`, when a browser
+ * whose Public Suffix List predates 2026-09-01 let any page under it ask for the
+ * user's passkey - whose PRF output IS the account. The RP ID has been
+ * `auth.woco.eth.limo` since 2026-10-21, a sibling of every sub-name that no holder
+ * page can claim (`@woco/shared/auth/passkey-rp`). Whether the rule is still needed
+ * is an open decision; until it is taken, the rule stands:
  *
  *   - deeper than one label below the parent: nothing (a holder can mint
  *     `x.alice.woco.eth` and write its records, so depth is a rule of its own);

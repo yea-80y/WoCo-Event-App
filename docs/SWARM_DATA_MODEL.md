@@ -142,6 +142,10 @@ woco-multisite-{siteId}              per-site pointer → latest content hash (f
 woco-site-{eventId}                  per-event-page pointer, owned by the organiser's
                                      feed signer (#614)
 woco/object/collection/{address}     a user's collection
+woco/names/v1/{chainId}/{registry}/{account}
+                                     the WoCo names the account holds, as hints the chain
+                                     checks (`sub-ens/names-record.ts`); scope in the topic
+                                     so two registries never share a list
 ```
 
 The two `woco-*` pointers are real bee sequence feeds, so a gateway can resolve them via
@@ -322,8 +326,8 @@ platform feed. Never from a request.
 **Which store a content-feed read asks** comes from one table shared by client and server,
 `packages/shared/src/swarm/feed-routes.ts` (#657): an `etherna` family asks our bee and Etherna, a
 `woco` family our bee alone. `event` and `site` are discovery rows that ask both, because where one
-was stamped is recorded only inside it. Today the profile, event, site, manifest, social,
-referral and recovery families are `etherna` (#689, #740-#742); the campaign issuer, credits,
+was stamped is recorded only inside it. Today the profile, privacy notice, event, site, manifest, social,
+referral, recovery, holding and names families are `etherna` (#689, #740-#742); the campaign issuer, credits,
 cert and evidence families stay `woco`. A store that cannot answer makes the read `unavailable`,
 never `absent`. `/api/health` `feedRoutes` shows the table the running server uses; moving a family
 is one line there, with the server deployed before the frontend.

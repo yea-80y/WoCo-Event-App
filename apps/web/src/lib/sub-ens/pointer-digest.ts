@@ -29,6 +29,15 @@ export function swarmContenthash(swarmHash: string): Hex0x {
   return `${SWARM_CONTENTHASH_PREFIX}${clean}` as Hex0x;
 }
 
+/** The 64-hex Swarm reference a contenthash names, or null for an empty or non-Swarm record. Exact length: a
+ *  trailing byte is not a Swarm record. The server's twin is `decodeSwarmContenthash` (lib/sub-ens). */
+export function swarmHashOf(contenthash: string): string | null {
+  const clean = `0x${(contenthash || "").replace(/^0x/i, "").toLowerCase()}`;
+  if (!clean.startsWith(SWARM_CONTENTHASH_PREFIX)) return null;
+  const hash = clean.slice(SWARM_CONTENTHASH_PREFIX.length);
+  return /^[0-9a-f]{64}$/.test(hash) ? hash : null;
+}
+
 export interface PointerTypedData {
   domain: { name: string; version: string; chainId: number; verifyingContract: Hex0x };
   types: { SetContenthash: { name: string; type: string }[] };
