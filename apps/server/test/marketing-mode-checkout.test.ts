@@ -63,6 +63,7 @@ const { readyAttendeeStore } = await import("./helpers/attendee-store.js");
 const { noRings } = await import("./helpers/key-ring.js");
 const { marketingMetadata, marketingFromMetadata, marketingWordingHash } = await import("../src/lib/marketing/checkout-choice.js");
 const { signCheckoutTag, verifyCheckoutTag } = await import("../src/lib/stripe/checkout-provenance.js");
+const supply = await import("../src/lib/chain/sale-supply.js");
 
 __setBeeForTests({
   makeFeedReader() {
@@ -70,6 +71,9 @@ __setBeeForTests({
   },
 } as unknown as Bee);
 globalThis.fetch = (() => { throw new Error("unexpected outbound fetch"); }) as unknown as typeof fetch;
+// claim-status reads the ticket supply from the chain, and that read does not go through
+// fetch: unstubbed, it reached a real RPC with a 3 s limit and failed CI at random (#1203).
+supply.__setSaleSupplyReaderForTests(async () => ({ event: { totalSupply: 10n, nextSlot: 0n }, cancelled: false }));
 
 const app = new Hono();
 app.route("/api/stripe", stripeRoutes);
