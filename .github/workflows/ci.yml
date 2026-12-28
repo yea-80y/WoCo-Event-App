@@ -104,3 +104,18 @@ jobs:
 
       - name: Build embed
         run: npm run build:embed
+
+      # `npm ci` installs from the lockfile without rewriting it, so a lockfile that
+      # disagrees with a package.json passes every step above. Dependabot merged one
+      # twice (#1203, #1226: "^0.8.1" for an exact pin): the next `npm install` rewrote
+      # it, main went dirty, and deploy-server.mjs refuses a dirty tree. Last, so a bad
+      # lockfile never hides the test results. Uses .nvmrc's npm (11.19.1 on 2026-12-28;
+      # the laptop's npm 12.2.3 wrote the same file that day): if they ever disagree,
+      # this fails on main too - move them together.
+      - name: Lockfile is what npm install writes
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          if ! git diff --exit-code -- package-lock.json; then
+            echo "::error file=package-lock.json::npm install rewrites package-lock.json (diff above): run npm install and commit the result"
+            exit 1
+          fi
