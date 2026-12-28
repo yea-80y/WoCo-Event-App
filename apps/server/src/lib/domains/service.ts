@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import dns from "node:dns/promises";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { servedBuild } from "./deploy-record.js";
 
 const DOMAINS_FILE = join(process.cwd(), ".data", "domains.json");
 
@@ -18,7 +19,10 @@ export interface DomainEntry {
   siteId?: string;
   /** Swarm feed manifest hash (from site deploy) */
   feedManifestHash: string;
-  /** Direct content hash (latest deploy) */
+  /**
+   * The build at bind (and after each site deploy), for display only. What the domain SERVES is the deploy
+   * record behind `feedManifestHash` (deploy-record.ts `servedBuild`), never this field.
+   */
   contentHash: string;
   /** Organiser's Ethereum address (lowercase) */
   ownerAddress: string;
@@ -306,22 +310,34 @@ export async function markDomainVerified(hostname: string): Promise<void> {
   await saveDomains();
 }
 
-/** Called after a successful site re-deploy to update contentHash for all registered domains. */
-export async function updateDomainsForSite(
-  siteId: string,
+/**
+ * Called after a deploy has RECORDED its build (name-targets.ts): the page's domains move to its feed manifest,
+ * which a passkey removal changes (a new signer is a new feed). Moved before the record exists, a domain would
+ * have nothing to serve.
+ */
+async function updateDomainsFor(
+  matches: (d: DomainEntry) => boolean,
   contentHash: string,
   feedManifestHash: string,
 ): Promise<void> {
   const store = await loadDomains();
   let changed = false;
   for (const d of store.domains) {
-    if (d.siteId === siteId) {
+    if (matches(d)) {
       d.contentHash = contentHash;
       d.feedManifestHash = feedManifestHash;
       changed = true;
     }
   }
   if (changed) await saveDomains();
+}
+
+export function updateDomainsForSite(siteId: string, contentHash: string, feedManifestHash: string): Promise<void> {
+  return updateDomainsFor((d) => d.siteId === siteId, contentHash, feedManifestHash);
+}
+
+export function updateDomainsForEvent(eventId: string, contentHash: string, feedManifestHash: string): Promise<void> {
+  return updateDomainsFor((d) => d.eventId === eventId, contentHash, feedManifestHash);
 }
 
 export async function removeDomain(
@@ -350,8 +366,10 @@ export async function resolveDomain(
 ): Promise<{ contentHash: string; feedManifestHash: string } | null> {
   const entry = await getDomainByHostname(hostname);
   if (!entry || !entry.verified || entry.deactivated) return null;
+  const build = servedBuild(entry);
+  if (!build) return null;
   return {
-    contentHash: entry.contentHash,
+    contentHash: build,
     feedManifestHash: entry.feedManifestHash,
   };
 }

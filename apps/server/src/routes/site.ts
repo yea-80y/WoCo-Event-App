@@ -32,6 +32,7 @@ import { resolveFeedNextIndex } from "../lib/swarm/feeds.js";
 import { beginDeploy, CLIENT_POINTER_HOLD_MS, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE } from "../lib/site/deploy-guard.js";
 import { checkSiteSubEns, type SiteDeploySubEns } from "../lib/sub-ens/site-pointer.js";
 import { recordNameTarget } from "../lib/sub-ens/name-targets.js";
+import { updateDomainsForEvent } from "../lib/domains/service.js";
 import {
   admitClientEventPage,
   decodeClientCollection,
@@ -321,6 +322,12 @@ site.post("/deploy", requireAuth, async (c) => {
       // The page's name shows THIS build, whatever the feed later says (name-targets.ts).
       // Not recorded = the name still shows the previous build, so the response says so.
       nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash });
+      // The page's custom domains follow its feed manifest, which a passkey removal changes
+      // (fire-and-forget; only once recorded - a domain shows the record, deploy-record.ts).
+      if (nameRecorded) {
+        updateDomainsForEvent(eventId, contentHash, feedManifestHash).catch((e) =>
+          console.warn("[site/deploy] domain auto-update failed:", e));
+      }
     }
 
     // Does the name already follow this feed? Read-only chain state, so the

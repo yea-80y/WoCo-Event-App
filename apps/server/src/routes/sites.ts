@@ -1249,10 +1249,14 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
       subEns = await checkSiteSubEns(site.subEnsLabel, parentAddress, feedManifestHash, feedOwnerSigner ? "client" : "platform");
     }
 
-    // Auto-update any custom domains registered for this site (fire-and-forget).
-    updateDomainsForSite(siteId, contentHash, feedManifestHash).catch((e) =>
-      console.warn("[sites/deploy] domain auto-update failed:", e)
-    );
+    // The site's custom domains follow its feed manifest (fire-and-forget). Only once this
+    // build is recorded: a domain shows the record (lib/domains/deploy-record.ts), and moved
+    // to a manifest without one it would show nothing.
+    if (feedManifestHash && nameRecorded) {
+      updateDomainsForSite(siteId, contentHash, feedManifestHash).catch((e) =>
+        console.warn("[sites/deploy] domain auto-update failed:", e)
+      );
+    }
 
     // Update creator directory with feedHash + deployedUrl (fire-and-forget).
     upsertCreatorSite(parentAddress, {

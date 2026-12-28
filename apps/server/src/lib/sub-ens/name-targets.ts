@@ -143,6 +143,17 @@ export function lookupNameTarget(feedManifestHash: string): string | null {
 }
 
 /**
+ * The whole record behind a feed manifest, or null (none, or the store is unreadable). Custom domains bind to it and
+ * serve its `latestRef`, the same rule as names (lib/domains/deploy-record.ts). Zero I/O after load.
+ */
+export function nameTargetFor(feedManifestHash: string): NameTarget | null {
+  ensureLoaded();
+  if (fileUnreadable) return null;
+  const t = targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase());
+  return t ? { ...t } : null;
+}
+
+/**
  * Whether this server's latest deploy behind `feedManifestHash` was made by `owner` (the verified parent). The name
  * relay's wider budget for an account's own feeds keys on it (`routes/sub-ens.ts`). Zero I/O after load.
  */

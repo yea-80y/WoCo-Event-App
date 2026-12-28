@@ -3,6 +3,8 @@ import type { AppEnv } from "../types.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getEventForOwner } from "../lib/event/service.js";
 import { decideSiteBind } from "../lib/domains/site-ownership.js";
+import { decideDomainContent } from "../lib/domains/deploy-record.js";
+import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 import {
   registerDomain,
   verifyDomain,
@@ -26,9 +28,11 @@ function validateHostname(hostname: string): string | null {
 
 /**
  * POST /api/domains — register a custom domain for an event site or multi-page site
- * Body: { hostname, contentHash, feedManifestHash, eventId? } | { hostname, contentHash, feedManifestHash, siteId? }
- * Auth required. BOTH branches verify the caller owns the target (#216) — the
- * siteId branch used to assert ownership rather than check it.
+ * Body: { hostname, feedManifestHash, eventId? } | { hostname, feedManifestHash, siteId? }
+ * Auth required, and a Stripe-verified organiser. BOTH branches verify the caller
+ * owns the target (#216) — the siteId branch used to assert ownership rather than
+ * check it. The feed manifest must carry this server's deploy record for that page
+ * by this caller: its build is what the domain shows (lib/domains/deploy-record.ts).
  */
 domains.post("/", requireAuth, async (c) => {
   const parentAddress = c.get("parentAddress");
@@ -36,13 +40,14 @@ domains.post("/", requireAuth, async (c) => {
 
   try {
     const hostname = body.hostname as string;
-    const contentHash = body.contentHash as string;
-    const feedManifestHash = (body.feedManifestHash as string) ?? "";
-    const eventId = body.eventId as string | undefined;
-    const siteId = body.siteId as string | undefined;
+    // A `contentHash` in the body is ignored: the domain shows what the last deploy
+    // recorded (lib/domains/deploy-record.ts), never a hash the request names.
+    const feedManifestHash = body.feedManifestHash;
+    const eventId = typeof body.eventId === "string" && body.eventId ? body.eventId : undefined;
+    const siteId = typeof body.siteId === "string" && body.siteId ? body.siteId : undefined;
 
-    if (!hostname || !contentHash) {
-      return c.json({ ok: false, error: "hostname and contentHash are required" }, 400);
+    if (!hostname) {
+      return c.json({ ok: false, error: "hostname is required" }, 400);
     }
     if (!eventId && !siteId) {
       return c.json({ ok: false, error: "eventId or siteId is required" }, 400);
@@ -50,6 +55,22 @@ domains.post("/", requireAuth, async (c) => {
 
     const hostnameErr = validateHostname(hostname);
     if (hostnameErr) return c.json({ ok: false, error: hostnameErr }, 400);
+
+    // Same rule as websites (owner 2026-12-15): a domain is part of the website.
+    const refusal = await refuseUnlessVerifiedOrganiser(
+      parentAddress,
+      "Custom domains are for Stripe-verified organisers. Complete identity verification in Dashboard → Payments, then try again.",
+    );
+    if (refusal) return c.json(refusal, 403);
+
+    // Local and cheap, so before the ownership read: only a page this account
+    // deployed here can be shown at a domain.
+    const content = decideDomainContent(
+      feedManifestHash,
+      siteId ? { kind: "site", id: siteId } : { kind: "event", id: eventId! },
+      parentAddress,
+    );
+    if (!content.ok) return c.json({ ok: false, error: content.error, code: content.code }, content.status);
 
     let target: { eventId: string } | { siteId: string };
 
@@ -74,8 +95,8 @@ domains.post("/", requireAuth, async (c) => {
     const entry = await registerDomain(
       hostname,
       target,
-      feedManifestHash,
-      contentHash,
+      content.feedManifestHash,
+      content.contentHash,
       parentAddress,
     );
 

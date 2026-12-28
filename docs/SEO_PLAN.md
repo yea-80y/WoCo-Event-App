@@ -71,8 +71,12 @@ assumption in the plumbing, so organiser copy quality is not the binding constra
   (public), CNAME verification poller, `DomainLinker` UI, contentHash auto-update on deploy.
   Also in the code (2026-05-23, "replace Cloudflare Worker with Caddy on-demand TLS proxy"):
   a host-header proxy middleware (`apps/server/src/middleware/custom-domain.ts`) that serves a
-  linked domain's latest `contentHash` through the gateway, and `GET /api/domains/can-issue-cert`
+  linked domain's page through the gateway, and `GET /api/domains/can-issue-cert`
   for an on-demand-TLS front. No TLS front appears in the tracked compose files; #67 is open.
+  **2026-12-28:** a domain serves only the build this server's last deploy of its page recorded
+  (`.data/name-targets.json`, the rule names follow; `lib/domains/deploy-record.ts`), never a hash
+  from the bind request, and binding needs a Stripe-verified organiser. Event-page domains now
+  follow each republish, so the "contentHash refresh" below is done.
 - eth.limo IS crawlable, and ⚠️ **more permissive than originally recorded.** The claim that
   `robots.txt` "disallows only `/wiki/` paths" was **false**. Fetched 2026-07-27,
   `https://eth.limo/robots.txt` is in full:

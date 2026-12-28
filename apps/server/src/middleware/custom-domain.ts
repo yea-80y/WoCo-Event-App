@@ -1,5 +1,6 @@
 import type { MiddlewareHandler } from "hono";
 import { getDomainByHostname, markDomainVerified } from "../lib/domains/service.js";
+import { servedBuild } from "../lib/domains/deploy-record.js";
 import { PROXY_URL } from "../config/swarm.js";
 
 const WOCO_HOSTS = new Set([
@@ -24,8 +25,12 @@ export const customDomainProxy: MiddlewareHandler = async (c, next) => {
     await markDomainVerified(host);
   }
 
+  // The last deploy's build, never a hash stored from a request (lib/domains/deploy-record.ts).
+  const build = servedBuild(entry);
+  if (!build) return c.text("This website is not available right now.", 503);
+
   const url = new URL(c.req.url);
-  const target = `${PROXY_URL}/bzz/${entry.contentHash}${url.pathname}${url.search}`;
+  const target = `${PROXY_URL}/bzz/${build}${url.pathname}${url.search}`;
 
   try {
     const resp = await fetch(target, {
