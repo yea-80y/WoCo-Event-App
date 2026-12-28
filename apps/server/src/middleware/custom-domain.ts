@@ -1,6 +1,7 @@
 import type { MiddlewareHandler } from "hono";
-import { getDomainByHostname, markDomainVerified } from "../lib/domains/service.js";
+import { getDomainByHostname, type DomainEntry } from "../lib/domains/service.js";
 import { servedBuild } from "../lib/domains/deploy-record.js";
+import { PROBE_PATH, answerProbe } from "../lib/domains/serving-check.js";
 import { PROXY_URL } from "../config/swarm.js";
 
 const WOCO_HOSTS = new Set([
@@ -9,6 +10,9 @@ const WOCO_HOSTS = new Set([
   "localhost",
   "127.0.0.1",
 ]);
+
+/** Our TLS front answers certificate challenges itself; never redirect them. */
+const ACME_PATH = "/.well-known/acme-challenge/";
 
 export const customDomainProxy: MiddlewareHandler = async (c, next) => {
   const host = (c.req.header("host") ?? "").split(":")[0].toLowerCase();
@@ -20,16 +24,39 @@ export const customDomainProxy: MiddlewareHandler = async (c, next) => {
   const entry = await getDomainByHostname(host);
   if (!entry || entry.deactivated) return next();
 
-  // DNS pointing to us = proof of ownership; mark verified on first traffic
-  if (!entry.verified) {
-    await markDomainVerified(host);
+  const url = new URL(c.req.url);
+
+  // The end-to-end check's request (serving-check.ts): only a token this process issued passes.
+  if (url.pathname.startsWith(PROBE_PATH)) {
+    const ok = answerProbe(host, url.pathname.slice(PROBE_PATH.length));
+    c.header("Cache-Control", "no-store");
+    return ok ? c.json({ ok: true, hostname: host }) : c.text("Not found", 404);
+  }
+
+  const challenge = url.pathname.startsWith(ACME_PATH);
+
+  // A www (or root) partner sends visitors to the address its owner chose, once that one
+  // works; until then it shows the same page itself.
+  let page: DomainEntry = entry;
+  if (entry.redirectTo) {
+    const primary = await getDomainByHostname(entry.redirectTo);
+    if (!primary || primary.ownerAddress !== entry.ownerAddress || primary.deactivated) {
+      return c.text("This website is not available right now.", 503);
+    }
+    if (primary.live && !challenge) return c.redirect(`https://${primary.hostname}${url.pathname}${url.search}`, 301);
+    page = primary;
+  }
+
+  // Once live (its certificate works), plain HTTP moves to HTTPS. Our TLS front sets the
+  // header from the connection and drops a client's copy; absent = no redirect.
+  if (entry.live && c.req.header("x-forwarded-proto") === "http" && !challenge) {
+    return c.redirect(`https://${host}${url.pathname}${url.search}`, 301);
   }
 
   // The last deploy's build, never a hash stored from a request (lib/domains/deploy-record.ts).
-  const build = servedBuild(entry);
+  const build = servedBuild(page);
   if (!build) return c.text("This website is not available right now.", 503);
 
-  const url = new URL(c.req.url);
   const target = `${PROXY_URL}/bzz/${build}${url.pathname}${url.search}`;
 
   try {

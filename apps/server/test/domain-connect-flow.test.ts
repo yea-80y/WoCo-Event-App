@@ -1,0 +1,300 @@
+/**
+ * Connecting a custom domain end to end on the server: a root domain and its www go together, the www sends
+ * visitors to the chosen address once that works, plain HTTP moves to HTTPS once live, the owner hears once when it
+ * goes live, and disconnecting takes the www with it.
+ *
+ * MUTATION: pair nothing, take a partner from another account or another page, redirect before the primary is live,
+ * redirect HTTP before a domain is live (or on a certificate challenge), email twice or for the www, let a stranger
+ * run checks, leave the www behind on disconnect, or let a timed-out read wipe a live domain, and a case goes red.
+ */
+
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { TypedDataEncoder, Wallet } from "ethers";
+import { enableFeature } from "./helpers/features.js";
+import type { DnsReader } from "../src/lib/domains/dns-check.js";
+
+enableFeature("walletLoginAllowed");
+
+const HOST = "test.woco.local";
+process.env.POSTAGE_BATCH_ID = "aa".repeat(32);
+process.env.BEE_URL = "http://127.0.0.1:9";
+process.env.PROXY_URL = "http://proxy.test";
+process.env.ALLOWED_HOSTS = HOST;
+process.env.EMAIL_HASH_SECRET = "test-secret-domain-connect";
+delete process.env.STRIPE_SECRET_KEY;
+
+const ORGANISER = Wallet.createRandom();
+const STRANGER = Wallet.createRandom();
+const ORG = ORGANISER.address.toLowerCase();
+const OTHER = "0x" + "c3".repeat(20);
+const SITE = "site-a";
+const OTHER_SITE = "site-b";
+const MANIFEST = "4c".repeat(32);
+const OTHER_MANIFEST = "5d".repeat(32);
+const BUILD = "2e".repeat(32);
+const AT = "2026-12-28T00:00:00Z";
+const IP = "46.225.174.72"; // DNS_TARGET.ipv4 (service.ts)
+
+let app: Hono;
+let proxied: Hono;
+let svc: typeof import("../src/lib/domains/service.js");
+let dnsMap: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[] }> = {};
+let probeAnswer = (_h: string) => true;
+let probeCalls: string[] = [];
+const notices: string[] = [];
+let SESSION_DOMAIN: typeof import("@woco/shared").SESSION_DOMAIN;
+let SESSION_TYPES: typeof import("@woco/shared").SESSION_TYPES;
+let SESSION_PURPOSE: typeof import("@woco/shared").SESSION_PURPOSE;
+let SESSION_EXPIRY_MS: typeof import("@woco/shared").SESSION_EXPIRY_MS;
+
+const reader: DnsReader = {
+  cname: async (h) => dnsMap[h]?.cname ?? [],
+  a: async (h) => dnsMap[h]?.a ?? [],
+  aaaa: async (h) => dnsMap[h]?.aaaa ?? [],
+};
+
+const entry = (hostname: string, over: Record<string, unknown> = {}) => ({
+  hostname, siteId: SITE, feedManifestHash: MANIFEST, contentHash: BUILD, ownerAddress: ORG,
+  verified: false, createdAt: AT, ...over,
+});
+
+before(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "woco-domain-connect-"));
+  process.chdir(dir);
+  mkdirSync(join(dir, ".data"));
+  writeFileSync(join(dir, ".data", "name-targets.json"), JSON.stringify({
+    [MANIFEST]: { kind: "site", id: SITE, owner: ORG, latestRef: BUILD, at: AT },
+    [OTHER_MANIFEST]: { kind: "site", id: OTHER_SITE, owner: ORG, latestRef: BUILD, at: AT },
+  }));
+  writeFileSync(join(dir, ".data", "domains.json"), JSON.stringify({
+    v: 1,
+    domains: [
+      entry("live.test", { verified: true, live: true }),
+      entry("www.live.test", { verified: true, live: true, redirectTo: "live.test" }),
+      entry("wait.test"),
+      entry("www.wait.test", { verified: true, live: true, redirectTo: "wait.test" }),
+      // Another account's www, and another of this organiser's pages: never taken as a partner.
+      entry("www.theirs.test", { ownerAddress: OTHER }),
+      entry("www.mine.test", { siteId: OTHER_SITE, feedManifestHash: OTHER_MANIFEST }),
+      entry("taken.test", { ownerAddress: OTHER }),
+    ],
+  }));
+  svc = await import("../src/lib/domains/service.js");
+  svc.__setCheckDepsForTest({
+    reader,
+    probe: async (h) => { probeCalls.push(h); return probeAnswer(h); },
+    now: () => new Date("2026-12-28T20:00:00Z"),
+  });
+  svc.setDomainLiveNotifier(async (e) => { notices.push(e.hostname); });
+  const { setStripeAccount } = await import("../src/lib/stripe/accounts.js");
+  setStripeAccount(ORG, "acct_connect1", true);
+  ({ SESSION_DOMAIN, SESSION_TYPES, SESSION_PURPOSE, SESSION_EXPIRY_MS } = await import("@woco/shared"));
+  // Site ownership is a Swarm read with its own tests (domain-site-ownership.test.ts).
+  const { domains, __setSiteBindForTest } = await import("../src/routes/domains.js");
+  __setSiteBindForTest(async () => ({ ok: true }));
+  const { customDomainProxy } = await import("../src/middleware/custom-domain.js");
+  app = new Hono();
+  app.route("/api/domains", domains);
+  proxied = new Hono();
+  proxied.use("*", customDomainProxy);
+  proxied.get("*", (c) => c.text("not a custom domain", 404));
+});
+
+const sha256Hex = (text: string) => createHash("sha256").update(text, "utf-8").digest("hex");
+
+async function post(parent: Wallet, path: string, body: unknown) {
+  const session = Wallet.createRandom();
+  const nonce = randomUUID();
+  const message = {
+    host: HOST, parent: parent.address, session: session.address, purpose: SESSION_PURPOSE, nonce,
+    issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + SESSION_EXPIRY_MS).toISOString(),
+    sessionProof: await session.signMessage(`${HOST}:${nonce}`), clientCodeHash: "0x" + "00".repeat(32),
+    statement: `Authorize ${session.address} as session key for ${HOST}`,
+  };
+  const parentSig = await parent.signTypedData(SESSION_DOMAIN, SESSION_TYPES as unknown as Parameters<typeof TypedDataEncoder.hash>[1], message);
+  const text = JSON.stringify(body);
+  const timestamp = String(Date.now());
+  const reqNonce = randomUUID();
+  const challenge = ["woco-session-v1", "POST", path, timestamp, reqNonce, sha256Hex(text)].join("\n");
+  const resp = await app.request(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Session-Address": session.address,
+      "X-Session-Delegation": Buffer.from(JSON.stringify({ message, parentSig }), "utf-8").toString("base64"),
+      "X-Session-Sig": await session.signMessage(challenge),
+      "X-Session-Nonce": reqNonce,
+      "X-Session-Timestamp": timestamp,
+    },
+    body: text,
+  });
+  return { status: resp.status, json: (await resp.json()) as Record<string, any> };
+}
+
+async function visit(host: string, path = "/about?x=1", headers: Record<string, string> = {}) {
+  const real = globalThis.fetch;
+  let fetched: string | null = null;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    fetched = String(input instanceof Request ? input.url : input);
+    return new Response("site", { status: 200 });
+  }) as typeof fetch;
+  try {
+    const resp = await proxied.request(`http://${host}${path}`, { headers: { host, ...headers } });
+    return { status: resp.status, location: resp.headers.get("location"), fetched };
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+// ── Serving ──────────────────────────────────────────────────────────────────
+
+test("the www sends visitors to the chosen address once that one is live, path and query kept", async () => {
+  const r = await visit("www.live.test");
+  assert.equal(r.status, 301);
+  assert.equal(r.location, "https://live.test/about?x=1");
+});
+
+test("until the chosen address is live, its www shows the page itself", async () => {
+  const r = await visit("www.wait.test");
+  assert.equal(r.status, 200);
+  assert.equal(r.fetched, `http://proxy.test/bzz/${BUILD}/about?x=1`);
+});
+
+test("plain HTTP moves to HTTPS once a domain is live - never before, never without the header, never a challenge", async () => {
+  const live = await visit("live.test", "/about?x=1", { "x-forwarded-proto": "http" });
+  assert.equal(live.status, 301);
+  assert.equal(live.location, "https://live.test/about?x=1");
+  assert.equal((await visit("live.test", "/about", { "x-forwarded-proto": "https" })).status, 200);
+  assert.equal((await visit("live.test", "/about")).status, 200, "no header: no redirect");
+  assert.equal((await visit("wait.test", "/about", { "x-forwarded-proto": "http" })).status, 200, "not live yet");
+  assert.equal((await visit("live.test", "/.well-known/acme-challenge/abc", { "x-forwarded-proto": "http" })).status, 200);
+});
+
+// ── Connecting ───────────────────────────────────────────────────────────────
+
+test("connecting a root domain connects its www too, sending visitors to the root", async () => {
+  const r = await post(ORGANISER, "/api/domains", { hostname: "https://MyBar.test/", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data.hostname, "mybar.test");
+  assert.equal(r.json.data.partner.hostname, "www.mybar.test");
+  assert.equal(r.json.data.partner.redirectTo, "mybar.test");
+  assert.deepEqual(r.json.data.dns, { ipv4: IP, cnameTarget: "sites.woco-net.com" });
+  assert.equal((await svc.getDomainByHostname("www.mybar.test"))?.redirectTo, "mybar.test");
+});
+
+test("a subdomain connects alone", async () => {
+  const r = await post(ORGANISER, "/api/domains", { hostname: "tickets.mybar.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.data.partner, null);
+});
+
+test("a www is never taken from another account or from another of the organiser's pages", async () => {
+  const theirs = await post(ORGANISER, "/api/domains", { hostname: "theirs.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(theirs.status, 200);
+  assert.equal(theirs.json.data.partner, null);
+  assert.equal((await svc.getDomainByHostname("www.theirs.test"))?.ownerAddress, OTHER);
+  const mine = await post(ORGANISER, "/api/domains", { hostname: "mine.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(mine.json.data.partner, null);
+  assert.equal((await svc.getDomainByHostname("www.mine.test"))?.siteId, OTHER_SITE);
+  assert.equal((await svc.getDomainByHostname("www.mine.test"))?.redirectTo, undefined);
+});
+
+test("a domain another account connected is refused in plain words; ours and reserved names are refused too", async () => {
+  const taken = await post(ORGANISER, "/api/domains", { hostname: "taken.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(taken.status, 409);
+  assert.equal(taken.json.code, "DOMAIN_TAKEN");
+  const ours = await post(ORGANISER, "/api/domains", { hostname: "sites.woco-net.com", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(ours.status, 400);
+});
+
+// ── Checking ─────────────────────────────────────────────────────────────────
+
+test("a check records what it found; the owner hears once, when it first goes live, never for the www", async () => {
+  dnsMap = { "mybar.test": { a: [IP] }, "www.mybar.test": { cname: ["sites.woco-net.com"] } };
+  probeAnswer = () => false;
+  const securing = await post(ORGANISER, "/api/domains/verify", { hostname: "mybar.test" });
+  assert.equal(securing.status, 200);
+  assert.equal(securing.json.data.problem, "securing");
+  assert.equal(securing.json.data.live, false);
+  assert.deepEqual(notices, []);
+
+  probeAnswer = () => true;
+  await svc.runDomainCheck("mybar.test", { force: true });
+  await svc.runDomainCheck("www.mybar.test", { force: true });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(notices, ["mybar.test"]);
+  const stored = await svc.getDomainByHostname("mybar.test");
+  assert.equal(stored?.live, true);
+  assert.equal(stored?.liveAt, "2026-12-28T20:00:00.000Z");
+  await svc.runDomainCheck("mybar.test", { force: true });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(notices, ["mybar.test"], "once");
+});
+
+test("the builder's check answers for the www too", async () => {
+  const r = await post(ORGANISER, "/api/domains/verify", { hostname: "mybar.test" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.data.partners.map((p: { hostname: string; live: boolean }) => [p.hostname, p.live]), [["www.mybar.test", true]]);
+});
+
+test("repeated checks within the window are one check", async () => {
+  dnsMap = { "tickets.mybar.test": { cname: ["sites.woco-net.com"] } };
+  probeCalls = [];
+  await svc.runDomainCheck("tickets.mybar.test");
+  await svc.runDomainCheck("tickets.mybar.test");
+  await svc.runDomainCheck("tickets.mybar.test");
+  assert.deepEqual(probeCalls, ["tickets.mybar.test"]);
+});
+
+test("a domain pointed away stops reading live; a timed-out read changes nothing", async () => {
+  const realReader = { ...reader };
+  dnsMap = { "mybar.test": { a: ["198.51.100.1"] } };
+  const away = await svc.runDomainCheck("mybar.test", { force: true });
+  assert.equal(away?.live, false);
+  assert.equal(away?.problem, "points-elsewhere");
+  dnsMap = { "mybar.test": { a: [IP] } };
+  probeAnswer = () => true;
+  await svc.runDomainCheck("mybar.test", { force: true });
+  svc.__setCheckDepsForTest({
+    reader: { ...realReader, cname: async () => { throw Object.assign(new Error("t"), { code: "ETIMEOUT" }); } },
+    probe: async () => true,
+    now: () => new Date(),
+  });
+  const timedOut = await svc.runDomainCheck("mybar.test", { force: true });
+  assert.equal(timedOut?.unreadable, true);
+  assert.equal((await svc.getDomainByHostname("mybar.test"))?.live, true);
+  svc.__setCheckDepsForTest({ reader, probe: async (h) => { probeCalls.push(h); return probeAnswer(h); }, now: () => new Date("2026-12-28T20:00:00Z") });
+});
+
+test("only the owner can run checks on a domain", async () => {
+  const r = await post(STRANGER, "/api/domains/verify", { hostname: "mybar.test" });
+  assert.equal(r.status, 404);
+});
+
+test("the poller checks every active domain, live ones too", async () => {
+  const { pollDomainsOnce } = await import("../src/lib/domains/poller.js");
+  dnsMap = { "live.test": { a: [IP] } };
+  probeAnswer = () => true;
+  const before = (await svc.getDomainByHostname("live.test"))?.checkedAt;
+  assert.equal(before, undefined);
+  await pollDomainsOnce();
+  assert.equal((await svc.getDomainByHostname("live.test"))?.checkedAt, "2026-12-28T20:00:00.000Z");
+  assert.equal((await svc.getDomainByHostname("wait.test"))?.problem, "no-record");
+});
+
+// ── Disconnecting ────────────────────────────────────────────────────────────
+
+test("disconnecting a domain takes its www with it, and nothing else", async () => {
+  const r = await post(ORGANISER, "/api/domains/remove", { hostname: "mybar.test" });
+  assert.equal(r.status, 200);
+  assert.equal(await svc.getDomainByHostname("mybar.test"), null);
+  assert.equal(await svc.getDomainByHostname("www.mybar.test"), null);
+  assert.ok(await svc.getDomainByHostname("tickets.mybar.test"));
+  assert.ok(await svc.getDomainByHostname("www.theirs.test"));
+});

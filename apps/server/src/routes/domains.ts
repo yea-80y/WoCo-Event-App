@@ -7,23 +7,26 @@ import { decideDomainContent } from "../lib/domains/deploy-record.js";
 import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 import {
   registerDomain,
-  verifyDomain,
+  runDomainCheck,
+  getDomainByHostname,
+  getPartnersOf,
   getDomainsForEvent,
   getDomainsForSite,
   getDomainsForOwner,
   removeDomain,
   resolveDomain,
   CNAME_TARGET,
+  DNS_TARGET,
+  type DomainEntry,
 } from "../lib/domains/service.js";
+import { normaliseHostname, planDomain, type DomainCheck } from "@woco/shared/site/custom-domain";
 
 const domains = new Hono<AppEnv>();
 
-const HOSTNAME_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
-
-function validateHostname(hostname: string): string | null {
-  const h = hostname.toLowerCase().trim();
-  if (!HOSTNAME_RE.test(h)) return "Invalid hostname format";
-  return null;
+/** The site-ownership read (a Swarm read); tests swap it, the decision itself has its own tests. */
+let siteBind = decideSiteBind;
+export function __setSiteBindForTest(fn: typeof decideSiteBind): void {
+  siteBind = fn;
 }
 
 /**
@@ -53,8 +56,10 @@ domains.post("/", requireAuth, async (c) => {
       return c.json({ ok: false, error: "eventId or siteId is required" }, 400);
     }
 
-    const hostnameErr = validateHostname(hostname);
-    if (hostnameErr) return c.json({ ok: false, error: hostnameErr }, 400);
+    const normalized = typeof hostname === "string" ? normaliseHostname(hostname) : null;
+    if (!normalized) {
+      return c.json({ ok: false, error: "That isn't a domain you can connect - try one like tickets.yourvenue.com." }, 400);
+    }
 
     // Same rule as websites (owner 2026-12-15): a domain is part of the website.
     const refusal = await refuseUnlessVerifiedOrganiser(
@@ -77,7 +82,7 @@ domains.post("/", requireAuth, async (c) => {
     if (siteId) {
       // Site path: verify the caller owns the site. Without this, a hostname the
       // caller legitimately controls could be pointed at anyone's siteId (#216).
-      const decision = await decideSiteBind(siteId, parentAddress);
+      const decision = await siteBind(siteId, parentAddress);
       if (!decision.ok) {
         return c.json({ ok: false, error: decision.error, ...(decision.code ? { code: decision.code } : {}) }, decision.status);
       }
@@ -92,19 +97,41 @@ domains.post("/", requireAuth, async (c) => {
       target = { eventId: eventId! };
     }
 
+    const plan = planDomain(normalized, DNS_TARGET);
+    const taken = await getDomainByHostname(plan.primary);
+    if (taken && taken.ownerAddress !== parentAddress.toLowerCase()) {
+      return c.json({ ok: false, error: "This domain is already connected to another WoCo account.", code: "DOMAIN_TAKEN" }, 409);
+    }
+
     const entry = await registerDomain(
-      hostname,
+      plan.primary,
       target,
       content.feedManifestHash,
       content.contentHash,
       parentAddress,
     );
 
+    // A root domain and its www go together, one sending visitors to the other. Never
+    // taken from another account, nor from another of this account's pages.
+    let partner: DomainEntry | null = null;
+    if (plan.partner) {
+      const existing = await getDomainByHostname(plan.partner);
+      const samePage = existing && ("siteId" in target ? existing.siteId === target.siteId : existing.eventId === target.eventId);
+      const free = !existing || (existing.ownerAddress === parentAddress.toLowerCase() && (existing.redirectTo !== undefined || samePage));
+      if (free) {
+        partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {
+          redirectTo: plan.primary,
+        });
+      }
+    }
+
     return c.json({
       ok: true,
       data: {
         ...entry,
         cnameTarget: CNAME_TARGET,
+        dns: DNS_TARGET,
+        partner,
       },
     });
   } catch (err) {
@@ -113,20 +140,40 @@ domains.post("/", requireAuth, async (c) => {
   }
 });
 
+/** For an app build from before the shared domain card (2026-12-28), which reads `error` when `verified` is false. */
+function legacyMessage(check: DomainCheck): string | undefined {
+  if (check.verified) return undefined;
+  if (check.unreadable) return "We couldn't check DNS just now - try again in a minute.";
+  if (check.problem === "points-elsewhere") return `${check.hostname} still points somewhere else (${check.found?.join(", ")}).`;
+  if (check.problem === "extra-address") return `${check.hostname} has another address too (${check.found?.join(", ")}) - delete it.`;
+  if (check.problem === "ipv6-elsewhere") return `${check.hostname} has an IPv6 (AAAA) record (${check.found?.join(", ")}) - delete it.`;
+  return "We can't see the record yet - changes usually show within 15 minutes, sometimes a few hours.";
+}
+
 /**
  * POST /api/domains/verify — check DNS for a registered domain
  * Body: { hostname }
  */
 domains.post("/verify", requireAuth, async (c) => {
+  const parentAddress = c.get("parentAddress");
   const body = c.get("body") as Record<string, unknown>;
-  const hostname = body.hostname as string;
+  const hostname = typeof body.hostname === "string" ? body.hostname.toLowerCase().trim() : "";
 
   if (!hostname) {
     return c.json({ ok: false, error: "hostname is required" }, 400);
   }
+  // The owner's own domains only: each check is a DNS round and a TLS handshake.
+  const entry = await getDomainByHostname(hostname);
+  if (!entry || entry.ownerAddress !== parentAddress.toLowerCase()) {
+    return c.json({ ok: false, error: "This domain isn't connected to your account." }, 404);
+  }
 
-  const result = await verifyDomain(hostname);
-  return c.json({ ok: true, data: result });
+  const result = await runDomainCheck(hostname);
+  if (!result) return c.json({ ok: false, error: "This domain isn't connected to your account." }, 404);
+  const partners = (await Promise.all((await getPartnersOf(hostname)).map((p) => runDomainCheck(p.hostname))))
+    .filter((p): p is DomainCheck => p !== null);
+  const error = legacyMessage(result);
+  return c.json({ ok: true, data: { ...result, ...(error ? { error } : {}), partners } });
 });
 
 /**
@@ -135,7 +182,7 @@ domains.post("/verify", requireAuth, async (c) => {
 domains.post("/mine", requireAuth, async (c) => {
   const parentAddress = c.get("parentAddress");
   const entries = await getDomainsForOwner(parentAddress);
-  return c.json({ ok: true, data: entries });
+  return c.json({ ok: true, data: entries.map((e) => ({ ...e, dns: DNS_TARGET })) });
 });
 
 /**
@@ -144,7 +191,7 @@ domains.post("/mine", requireAuth, async (c) => {
 domains.get("/event/:eventId", async (c) => {
   const eventId = c.req.param("eventId");
   const entries = await getDomainsForEvent(eventId);
-  return c.json({ ok: true, data: entries });
+  return c.json({ ok: true, data: entries.map((e) => ({ ...e, dns: DNS_TARGET })) });
 });
 
 /**
@@ -153,8 +200,11 @@ domains.get("/event/:eventId", async (c) => {
 domains.get("/site/:siteId", async (c) => {
   const siteId = c.req.param("siteId");
   const entries = await getDomainsForSite(siteId);
-  return c.json({ ok: true, data: entries });
+  return c.json({ ok: true, data: entries.map((e) => ({ ...e, dns: DNS_TARGET })) });
 });
+
+/** GET /api/domains/dns-target — where an organiser's records point (public; the card shows them before connecting). */
+domains.get("/dns-target", (c) => c.json({ ok: true, data: DNS_TARGET }));
 
 /**
  * GET /api/domains/can-issue-cert?domain=hostname
