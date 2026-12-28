@@ -26,7 +26,7 @@ export interface EventNameDeps {
 const CHUNK_TIMEOUT_MS = 5000;
 
 /** Live reads. Owned names are read once per call of this (one composer visit):
- *  the server answers them with a full on-chain scan. */
+ *  each read is a list read and a chain read (`ownNames`). */
 export function liveEventNameDeps(): EventNameDeps {
   let owned: Promise<OwnedSubEnsName[]> | null = null;
   return {
@@ -37,10 +37,11 @@ export function liveEventNameDeps(): EventNameDeps {
 
 const liveDeps: EventNameDeps = {
   async ownedNames() {
-    // Lazy: the API module pulls in the auth store, which the pure parts never need.
-    const { getOwnedSubEns } = await import("../api/sub-ens.js");
-    const res = await getOwnedSubEns();
-    return res.ok && res.data ? res.data.names : [];
+    // Lazy: the list seam pulls in the auth store, which the pure parts never need. A list that could not be
+    // checked gives no link: the email goes out with the app's link, never a guessed name.
+    const { ownNames } = await import("./own-names-source.js");
+    const res = await ownNames();
+    return res.status === "ok" ? res.rows : [];
   },
   async chunk(hash) {
     const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${hash}`, { signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS) });

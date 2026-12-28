@@ -151,6 +151,14 @@ woco/names/v1/{chainId}/{registry}/{account}
 The two `woco-*` pointers are real bee sequence feeds, so a gateway can resolve them via
 `/bzz/{feedManifest}` - that is what a name or a custom domain follows.
 
+The names list is read by one rule (`apps/web/src/lib/sub-ens/names-list.ts`) for saves, "Your
+domains" and a passkey removal's copy. A head jammed by two saves at one version is read past from
+the newest version before it that reads. A list whose newest versions read as lost (a page absent,
+nothing readable within 16 versions) is STUCK: every save refuses, and "Your domains" offers Try
+again and "Start my list again", which keeps each name an older readable version lists that the
+chain says the account holds. A list in a format, or a manifest, this build does not read is never
+written over and never started again.
+
 Topic components are restricted to `[0-9a-z-]{1,64}`, and this is a **collision guard, not input
 hygiene**. Topics are path-shaped and a paged one ends in `/p{N}` — so a component containing
 `/` reaches across that separator: series `abc/p1` at page 0 builds the same string as series

@@ -30,7 +30,6 @@
   import NamePointerPrompt from "../../components/sub-ens/NamePointerPrompt.svelte";
   import StripeConnectModal from "../dashboard/StripeConnectModal.svelte";
   import { getStripeAccountStatus } from "../../api/stripe.js";
-  import { getOwnedSubEns } from "../../api/sub-ens.js";
   import { rememberOwner } from "../../sub-ens/verify-name.js";
   import { createNameCheck } from "../../sub-ens/name-check.svelte.js";
   import { describeSubEnsError, subEnsErrorDetail, subEnsErrorFrom } from "../../sub-ens/errors.js";
@@ -253,10 +252,11 @@
         if (!ok || _prevAddr !== addr) return;
       }
 
-      getOwnedSubEns().then((res) => {
-        if (_prevAddr !== addr || !res.ok || !res.data) return;
+      // A list that could not be checked leaves the names off the cards (a label, never an action).
+      import('../../sub-ens/own-names-source.js').then((m) => m.ownNames()).then((res) => {
+        if (_prevAddr !== addr || res.status !== 'ok') return;
         siteNames = Object.fromEntries(
-          res.data.names
+          res.rows
             .filter((n) => n.contentHash && n.role !== 'profile')
             .map((n) => [n.contentHash!.toLowerCase(), n.label]),
         );

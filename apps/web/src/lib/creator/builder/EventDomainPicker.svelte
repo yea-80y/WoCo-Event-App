@@ -11,7 +11,7 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
-  import { checkSubEnsLabel, getOwnedSubEns, type OwnedSubEnsName } from "../../api/sub-ens.js";
+  import { checkSubEnsLabel, type OwnedSubEnsName } from "../../api/sub-ens.js";
   import { gate } from "../../attendee/gate/gate.svelte.js";
   import { nameLockFrom } from "../../attendee/gate/name-lock.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
@@ -107,9 +107,10 @@
   async function loadOwned() {
     if (ownedState === "loading" || ownedState === "ready") return;
     ownedState = "loading";
-    const res = await getOwnedSubEns();
-    if (res.ok && res.data) {
-      ownedNames = res.data.names;
+    // "Couldn't check" is the error state, never "no domains": nothing is offered from a list that was not read.
+    const res = await import("../../sub-ens/own-names-source.js").then((m) => m.ownNames()).catch(() => null);
+    if (res?.status === "ok") {
+      ownedNames = res.rows;
       const offerable = bindableNames(ownedNames);
       ownedState = offerable.length === 0 ? "empty" : "ready";
       if (offerable.length === 1) selectedExisting = offerable[0]!.label;

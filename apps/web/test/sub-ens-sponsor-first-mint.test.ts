@@ -33,8 +33,13 @@ function code(rel: string): string {
 for (const rel of MINT_SITES) {
   const name = rel.split("/").pop();
 
+  // Through the one claim seam (Fable 12-15, rule C), whose mint is the sponsor's.
   test(`${name} mints through the sponsor path`, () => {
-    assert.match(code(rel), /claimSubEnsLabel\(/, "no sponsor mint call left in this screen");
+    assert.match(code(rel), /\bclaimName\(/, "no mint call left in this screen");
   });
 
 }
+
+test("the claim seam's mint is the sponsor's claim route", () => {
+  assert.match(code("../src/lib/sub-ens/claim-name.ts"), /claim: async \(label\) => \(await import\("\.\.\/api\/sub-ens\.js"\)\)\.claimSubEnsLabel\(\{ label \}\),/);
+});
