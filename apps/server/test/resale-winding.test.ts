@@ -186,13 +186,15 @@ async function post(path: string, body: unknown, browser?: string): Promise<{ st
   });
   return { status: res.status, json: (await res.json()) as Record<string, any> };
 }
-const hold = async (eventId: string, quantity = 1, browser?: string, replaceReservationId?: string): Promise<string> => {
-  const r = await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity, ...(replaceReservationId ? { replaceReservationId } : {}) }, browser);
+const hold = async (eventId: string, quantity = 1, resale = true): Promise<string> => {
+  const r = await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity, ...(resale ? { resale } : {}) });
   assert.equal(r.status, 200, JSON.stringify(r.json));
   return (r.json.data ?? r.json).reservationId as string;
 };
-const checkout = (eventId: string, reservationId?: string, quantity = 1) =>
-  post("/api/stripe/create-checkout", { eventId, seriesId: SERIES, claimerEmail: "buyer@example.com", quantity, ...(reservationId ? { reservationId } : {}) });
+/** One of the organiser's own. */
+const own = (eventId: string, quantity = 1) => hold(eventId, quantity, false);
+const checkout = (eventId: string, reservationId?: string, quantity = 1, resale = true) =>
+  post("/api/stripe/create-checkout", { eventId, seriesId: SERIES, claimerEmail: "buyer@example.com", quantity, ...(resale ? { resale } : {}), ...(reservationId ? { reservationId } : {}) });
 const total = (p: Sent) => p.line_items.reduce((n: number, l: Sent) => n + l.price_data.unit_amount * l.quantity, 0);
 const _minutes = (p: Sent) => (p.expires_at - Date.now() / 1000) / 60;
 
@@ -209,23 +211,24 @@ const withdraw = async (l: ReturnType<typeof up>) => {
 const sweep = () => L.closeStaleListings(liveListDeps);
 const state = (l: { id: string }) => { const x = listings.getListing(l.id)!; return x.state === "open" && x.winding ? "coming down" : x.state === "closed" ? x.closedFor : x.state; };
 const over = (eventId: string) => prime(eventId, { resale: undefined }, {});
-const refused = async (eventId: string) => (await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity: 1 })).status === 409;
+const refused = async (eventId: string) => (await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity: 1, resale: true })).status === 409;
 
 /** A session as Stripe has it: payable until its time, unless closed. */
 interface Page { id: string; eventId: string; holdId?: string; quantity: number; p: Sent; until: number }
-async function page(eventId: string, holdId?: string, quantity = 1): Promise<Page | null> {
-  const before = sent.length, r = await checkout(eventId, holdId, quantity);
+async function page(eventId: string, holdId?: string, quantity = 1, resale = true): Promise<Page | null> {
+  const before = sent.length, r = await checkout(eventId, holdId, quantity, resale);
   if (r.status !== 200) return null;
   assert.equal(sent.length, before + 1);
   const p = sent.at(-1)!;
   return { id: last(), eventId, holdId, quantity, p, until: p.expires_at ? p.expires_at * 1000 : Date.now() + 24 * 60 * MIN };
 }
-/** The organiser's own tickets covered it when its page was made. */
-const ordinary = (g: Page) => g.p.metadata.resaleBy === undefined;
+const ownPage = (eventId: string, holdId: string, quantity = 1) => page(eventId, holdId, quantity, false);
+/** For one of the organiser's own. */
+const ordinary = (g: Page) => g.p.metadata.resale !== "1";
 const payable = (g: Page) => !shut.includes(g.id) && !paidAlready.includes(g.id) && Date.now() < g.until;
 /** When Stripe took the money. The order may reach us much later. */
 const charge = (g: Page): void => void paidAlready.push(g.id);
-/** The paid order, as fulfilment does it: what listings cover, then the organiser's own, and the hold let go. Returns the tickets it is short of. */
+/** The paid order, as fulfilment does it: a resale order from the listings only, another minted, and the hold let go. Returns the tickets it is short of. */
 async function pay(g: Page): Promise<number> {
   busy = 0;
   if (!paidAlready.includes(g.id)) charge(g);
@@ -237,7 +240,7 @@ async function pay(g: Page): Promise<number> {
   const order = m.resale !== "1" ? null : M.claimForOrder({
     sessionId: g.id, paymentIntentId: `pi_${g.id}`, account: "acct_1", eventId: g.eventId, seriesId: SERIES, onChainEventId: onChainIdOf(g.eventId),
     contract: { version: "ledger2", address: LEDGER2, chainId: CHAIN }, quantity: g.quantity, amountTotal: amount, currency: "gbp", to: { email: "b@example.com" },
-    ...(m.reservationId ? { holdId: m.reservationId } : {}), ...(m.resaleHeldAt ? { heldAt: Date.parse(m.resaleHeldAt) } : {}), ...(m.resaleBy ? { resaleBy: Date.parse(m.resaleBy) } : {}),
+    ...(m.reservationId ? { holdId: m.reservationId } : {}), heldAt: Date.parse(m.resaleHeldAt!), resaleBy: Date.parse(m.resaleBy!),
   }, {
     ...liveMatchDeps, isSaleOnDisk: () => true, recordOrderRef: () => true, runMove: () => {}, askAgainMs: 1, // The clock stands still here: a ticket never sold for "try again" ends by count, not by time.
     takingSales: () => busy < 200,
@@ -252,7 +255,7 @@ async function pay(g: Page): Promise<number> {
   }, (n) => m.reservationId && holdFilled(m.reservationId, n, g.id));
   if (order) await order.take("ab".repeat(32));
   let short = g.quantity - (order?.kept().length ?? 0);
-  if (m.returnsOnly !== "1") while (short > 0 && chain.sold < 50n) { chain.sold++; short--; }
+  if (!order) while (short > 0 && chain.sold < 50n) { chain.sold++; short--; }
   supply.__resetSaleSupplyForTests();
   if (m.reservationId) consume(m.reservationId, g.id);
   endPaid(g.id);
@@ -335,26 +338,12 @@ test("coming down, and the hold is too old for another page: refused, though res
   assert.deepEqual([r.status, /haven't been charged/.test(r.json.error)], [409, true]);
 });
 
-test("the seller's time is up and the sweep has not run: an order that held nothing is not given it", async (t) => {
-  await clock(t);
-  chain.sold = 49n;
-  const id = liveEvent(), l = up(id), late = (await page(id, await hold(id)))!;
-  pass(11);
-  chain.sold = 50n;
-  supply.__resetSaleSupplyForTests();
-  await hold(id);
-  await withdraw(l);
-  pass(11);
-  assert.equal(holdsOnReturns(id, SERIES).seats, 0);
-  assert.deepEqual([await pay(late), state(l), moved], [1, "coming down", []]);
-});
-
-test("a hold given on the organiser's own tickets keeps nobody's up; those staying up sell first", async (t) => {
+test("a hold of the organiser's own keeps nobody's up; those staying up sell first", async (t) => {
   await clock(t);
   chain.sold = 40n;
   const id = liveEvent();
-  await hold(id);
   const a = up(id), b = up(id);
+  await own(id);
   assert.equal(holdsOnReturns(id, SERIES).seats, 0);
   listings.setWinding(a.id, "WITHDRAWN");
   assert.deepEqual(listings.openListingsOf(id, SERIES).map((l) => l.id), [b.id, a.id]);
@@ -380,7 +369,6 @@ test("saved to an account, or given a new code: at once when nobody is paying, n
 
 test("when a move may no longer begin", () => {
   const stop = T0, h = 60 * MIN;
-  assert.equal(M.moveBy({ closesAtMs: stop }, null), stop + 50 * MIN);
   assert.equal(M.moveBy({ closesAtMs: stop - 9 * h }, stop), stop + 3 * MIN, "stopped early: the buyer's own time");
   assert.equal(M.moveBy({ closesAtMs: NaN }, stop), stop + 3 * MIN, "switched off");
   assert.equal(M.moveBy({ closesAtMs: stop }, stop - h), stop + 50 * MIN);
@@ -427,12 +415,8 @@ test("the seller puts it back up while it is coming down: on sale to everybody a
 
 test("past its ten minutes, and somebody else wants the last one: its page is closed before they are given it", async (t) => {
   await clock(t);
-  chain.sold = 49n;
   const id = liveEvent(), l = up(id), late = (await page(id, await hold(id)))!;
-  assert.equal(ordinary(late), true, "covered by the organiser's own");
   pass(11);
-  chain.sold = 50n;
-  supply.__resetSaleSupplyForTests();
   const g = (await page(id, await hold(id)))!;
   assert.deepEqual([shut, payable(late)], [[late.id], false], "nothing to refund: it can no longer be paid");
   assert.deepEqual([await pay(g), moved], [0, [l.slot]]);
@@ -446,11 +430,10 @@ test("the seller got in, or their payment was sent back: no hold keeps that one"
   assert.deepEqual([(await checkout(id, held)).status, state(l)], [409, "PART_REFUNDED"]);
 });
 
-/** Two buyers at the last of the organiser's own and one listed: the first on an ordinary page, the second on the listed ticket. */
+/** Two buyers at the last of the organiser's own and one listed: a slow one on the organiser's, another on the listed ticket. */
 async function slowPayer() {
   chain.sold = 49n;
-  const id = liveEvent(), l = up(id), slow = (await page(id, await hold(id)))!, g = (await page(id, await hold(id)))!;
-  assert.deepEqual([ordinary(slow), ordinary(g)], [true, false]);
+  const id = liveEvent(), l = up(id), slow = (await ownPage(id, await own(id)))!, g = (await page(id, await hold(id)))!;
   pass(11);
   return { id, l, slow, g };
 }
@@ -465,31 +448,30 @@ for (const [how, end] of [["withdrawn", withdraw], ["switched off", async (_l: u
   });
 }
 
-test("coming down: nobody who comes after counts on it, whatever else is held or unsold", async (t) => {
+test("coming down: nobody who comes after counts on it, and a hold of the organiser's own does not keep it up", async (t) => {
   await clock(t);
   chain.sold = 49n;
   const id = liveEvent(), l = up(id);
-  await hold(id, 2);
+  await hold(id);
   await withdraw(l);
   assert.equal(await refused(id), true);
   pass(11);
-  const first = await hold(id);
-  assert.equal(await refused(id), true, "one of the organiser's own is left, and it is held");
+  const first = await own(id);
+  assert.equal(await refused(id), true, "one of the organiser's own is left, and it is not a resale one");
   await sweep();
-  assert.equal(state(l), "WITHDRAWN", "the new hold does not keep it up");
-  assert.deepEqual([await pay((await page(id, first))!), moved], [0, []]);
+  assert.equal(state(l), "WITHDRAWN");
+  assert.deepEqual([await pay((await ownPage(id, first))!), moved], [0, []]);
 });
 
 test("coming down: a buyer who came after, on another listed ticket, does not keep it up", async (t) => {
   await clock(t);
-  chain.sold = 49n;
   const id = liveEvent(), l = up(id);
-  await hold(id, 2);
+  await hold(id);
   await withdraw(l);
   pass(11);
   up(id);
-  await hold(id, 2);
-  assert.equal(holdsOnReturns(id, SERIES).seats, 2);
+  await hold(id);
+  assert.equal(holdsOnReturns(id, SERIES).seats, 1);
   await sweep();
   assert.equal(state(l), "WITHDRAWN");
 });
@@ -499,7 +481,7 @@ test("past the closing time, before any sweep: nobody new counts on it", async (
   chain.sold = 49n;
   const id = liveEvent({ startDate: new Date(T0 + 65 * MIN).toISOString() });
   up(id);
-  await hold(id);
+  await own(id);
   pass(6);
   assert.equal(await refused(id), true);
 });
@@ -533,20 +515,15 @@ test("a page that ran out unpaid, and Stripe cannot be asked: it stays until Str
   assert.equal(state(l), "WITHDRAWN");
 });
 
-test("held on the organiser's own, then put on a listed ticket at checkout: that page keeps it", async (t) => {
+test("held on the organiser's own, which then sell out: refused, never moved to a listed ticket", async (t) => {
   await clock(t);
-  for (const how of ["withdrawn", "closed"]) {
-    chain.sold = 49n;
-    supply.__resetSaleSupplyForTests();
-    const id = liveEvent(how === "closed" ? { startDate: new Date(Date.now() + 65 * MIN).toISOString() } : {}), held = await hold(id), l = up(id);
-    assert.equal(getReservation(held)?.returns, undefined);
-    chain.sold = 50n;
-    supply.__resetSaleSupplyForTests();
-    const g = (await page(id, held))!;
-    if (how === "withdrawn") await withdraw(l);
-    else { pass(6); await sweep(); await sweep(); }
-    assert.deepEqual([state(l), payable(g), await pay(g), moved.at(-1)], ["coming down", true, 0, l.slot], how);
-  }
+  chain.sold = 49n;
+  const id = liveEvent(), held = await own(id), l = up(id);
+  chain.sold = 50n;
+  supply.__resetSaleSupplyForTests();
+  assert.equal(await ownPage(id, held), null);
+  await withdraw(l);
+  assert.equal(state(l), "WITHDRAWN", "nor does it keep one up");
 });
 
 test("a listing file cannot be read: none that a buyer needs comes down", async (t) => {
@@ -594,7 +571,7 @@ test("an order on an ordinary page and one on the listed ticket, paid in one mom
   chain.sold = 49n;
   const id = liveEvent({ startDate: new Date(T0 + 65 * MIN).toISOString() });
   up(id);
-  const x = (await page(id, await hold(id)))!, b = (await page(id, await hold(id)))!;
+  const x = (await ownPage(id, await own(id)))!, b = (await page(id, await hold(id)))!;
   pass(6);
   assert.deepEqual([await Promise.all([pay(x), pay(b)]), moved.length], [[0, 0], 1]);
 });
@@ -622,49 +599,26 @@ test("a trim leaves alone the page of somebody paying for one that is coming dow
 
 test("held on one listed ticket, which then goes: not given another that was already coming down", async (t) => {
   await clock(t);
-  chain.sold = 49n;
   const id = liveEvent(), l = up(id);
-  await hold(id, 2);
+  await hold(id);
   await withdraw(l);
   pass(5);
   const m = up(id);
   pass(6);
-  const held = await hold(id, 2);
+  const held = await hold(id);
   listings.closeListing(m.id, "TEST");
   assert.equal(state(l), "coming down");
-  assert.equal((await checkout(id, held, 2)).status, 409);
+  assert.equal((await checkout(id, held)).status, 409);
 });
 
-test("on an ordinary page with a live hold: the ticket coming down is theirs when a slow buyer took the organiser's last", async (t) => {
-  await clock(t);
-  chain.sold = 49n;
-  const id = liveEvent(), slow = (await page(id, await hold(id)))!;
-  pass(11);
-  const l = up(id), x = (await page(id, await hold(id)))!;
-  // The slow buyer's still counts, so the organiser's last is not there for this one.
-  assert.deepEqual([ordinary(slow), ordinary(x)], [true, false]);
-  await withdraw(l);
-  assert.deepEqual([await pay(slow), await pay(x), moved], [0, 0, [l.slot]]);
-});
-
-test("the organiser's own cover this order, and another buyer's page needs the listed ones: left for them", async (t) => {
+test("an order for the organiser's own and one for those put up: each gets its own", async (t) => {
   await clock(t);
   chain.sold = 48n;
   const id = liveEvent();
   up(id), up(id);
-  const x = (await page(id, await hold(id, 2), 2))!, b = (await page(id, await hold(id, 2), 2))!;
+  const x = (await ownPage(id, await own(id, 2), 2))!, b = (await page(id, await hold(id, 2), 2))!;
   assert.deepEqual([ordinary(x), ordinary(b)], [true, false]);
   assert.deepEqual([await pay(x), moved.length, await pay(b), moved.length], [0, 0, 0, 2]);
-});
-
-test("the same, with the listed ones needed by two buyers, one each", async (t) => {
-  await clock(t);
-  chain.sold = 49n;
-  const id = liveEvent();
-  up(id), up(id);
-  const x = (await page(id, await hold(id)))!, b = (await page(id, await hold(id)))!, c = (await page(id, await hold(id)))!;
-  assert.deepEqual([ordinary(x), ordinary(b), ordinary(c)], [true, false, false]);
-  assert.deepEqual([await pay(x), moved.length, await pay(b), await pay(c), moved.length], [0, 0, 0, 0, 2]);
 });
 
 test("taken off sale for a second reason: it began to come down at the first", () => {
@@ -695,13 +649,14 @@ test("the organiser's own sales have closed, and the listed ticket is coming dow
 test("two coming down and two held, one of whom may only have the second: neither goes", async (t) => {
   await clock(t);
   chain.sold = 49n;
-  const id = liveEvent(), slow = (await page(id, await hold(id)))!;
+  const id = liveEvent(), slow = (await ownPage(id, await own(id)))!;
   pass(11);
   const w = up(id), h1 = await hold(id);
   pass(1);
   await withdraw(w);
   pass(1);
-  const l = up(id), h2 = await hold(id), g2 = (await page(id, h2))!, g1 = (await page(id, h1))!;
+  const l = up(id), other = up(id), h2 = await hold(id), g2 = (await page(id, h2))!, g1 = (await page(id, h1))!;
+  listings.closeListing(other.id, "TEST");
   pass(1);
   await withdraw(l);
   assert.deepEqual([state(w), state(l)], ["coming down", "coming down"]);
@@ -712,7 +667,7 @@ test("paid in time and heard of late: given the one kept for them, which nobody 
   await clock(t);
   chain.sold = 49n;
   const id = liveEvent(), w = up(id);
-  await hold(id);
+  await own(id);
   const g = (await page(id, await hold(id)))!;
   pass(1);
   await withdraw(w);
@@ -721,7 +676,8 @@ test("paid in time and heard of late: given the one kept for them, which nobody 
   pass(9);
   await sweep();
   const l = up(id);
-  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2 })).status, 409, "the paid one still counts");
+  assert.equal(await refused(id), true, "the paid one still counts");
+  up(id);
   const later = (await page(id, await hold(id)))!;
   assert.deepEqual([await pay(g), await pay(later), moved], [0, 0, [w.slot, l.slot]]);
 });
@@ -813,7 +769,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     const startDate = new Date(Date.now() + (stops + 60) * MIN).toISOString();
     const setting = (on: boolean) => prime(id, on ? { startDate } : { resale: undefined }, {});
     setting(true);
-    const stopAt = Date.now() + stops * MIN, trail: string[] = [], holds: Array<{ id: string; q: number }> = [], pages: Page[] = [], asked = new Map<string, number>();
+    const stopAt = Date.now() + stops * MIN, trail: string[] = [], holds: Array<{ id: string; q: number; resale: boolean }> = [], pages: Page[] = [], asked = new Map<string, number>();
     const say = (s: string) => trail.push(`${Math.round((Date.now() - stopAt) / MIN)}:${s}`);
     // By step, not by the clock: it stands still between two of them.
     const served = async (g: Page) => {
@@ -839,17 +795,19 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
       const what = rnd(9);
       const shutNow = isOver || Date.now() >= stopAt;
       if (what <= 1) {
-        const q = 1 + rnd(2), r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: q });
-        say(`hold ${q} ${r.status}`);
+        const q = 1 + rnd(2), resale = rnd(3) > 0, r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: q, ...(resale ? { resale } : {}) });
+        say(`hold ${resale ? "resale" : "own"} ${q} ${r.status}`);
         if (r.status === 200) {
-          holds.push({ id: (r.json.data ?? r.json).reservationId, q });
+          holds.push({ id: (r.json.data ?? r.json).reservationId, q, resale });
           givenAt.set(holds.at(-1)!.id, Date.now());
-          if (shutNow) assert.ok(holds.reduce((n, h) => n + (isHeld(h.id) ? h.q : 0), 0) <= 50 - Number(chain.sold) + ups.filter((l) => ["open", "coming down"].includes(state(l)!)).length, `seed ${seed}: ${trail}`);
+          assert.ok(!resale || !shutNow, `seed ${seed}: held a resale one after resale stopped: ${trail}`);
+          const taken = holds.reduce((n, h) => n + (h.resale === resale && isHeld(h.id) ? h.q : 0), 0), stock = resale ? ups.filter((l) => ["open", "coming down"].includes(state(l)!)).length : 50 - Number(chain.sold);
+          assert.ok(taken <= stock, `seed ${seed}: ${taken} held of ${stock}: ${trail}`);
         }
       } else if (what <= 3 && holds.length) {
         const h = holds[rnd(holds.length)]!;
         if (!isHeld(h.id)) continue;
-        const g = await page(id, h.id, h.q);
+        const g = await page(id, h.id, h.q, h.resale);
         say(`page ${h.q} ${g ? g.id : "refused"}`);
         if (g) pages.push(g); else refusals++;
       } else if (what === 4 && pages.length) {

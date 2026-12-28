@@ -107,7 +107,7 @@ function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unkn
 }
 
 let ipSeq = 0;
-async function reserve(eventId: string, quantity = 1): Promise<{ status: number; json: Record<string, unknown> }> {
+async function reserve(eventId: string, quantity = 1, resale = true): Promise<{ status: number; json: Record<string, unknown> }> {
   const n = ++ipSeq;
   const res = await app.request(`/api/events/${eventId}/series/${SERIES}/reserve`, {
     method: "POST",
@@ -116,7 +116,7 @@ async function reserve(eventId: string, quantity = 1): Promise<{ status: number;
       "cf-connecting-ip": `198.51.${(n >> 8) & 255}.${n & 255}`,
       "x-client-key": `buyer-key-${n}`,
     },
-    body: JSON.stringify({ quantity }),
+    body: JSON.stringify({ quantity, ...(resale ? { resale } : {}) }),
   });
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
@@ -138,26 +138,42 @@ const buyer = (n: number) => ({ sessionId: `cs_b${n}`, paymentIntentId: `pi_b${n
 const take = (l: NonNullable<ReturnType<typeof up>>, n = 1) => rows.claimResale({
   listingId: l.id, eventId: l.eventId, seriesId: l.seriesId, slot: l.slot, seller: { sessionId: l.sessionId, paymentIntentId: `pi_${l.slot}`, account: "acct_1" }, buyer: buyer(n), currency: "gbp", refundMinor: 1000, unwindMinor: 1100,
 })!;
-const available = async (eventId: string) => (await claimStatus(eventId)).json.data.available;
+const available = async (eventId: string) => (await claimStatus(eventId)).json.data.resale?.available ?? 0;
 
 test("sold out, then one ticket is put up: it shows as available and one buyer can hold it", async () => {
   const id = liveEvent();
   assert.deepEqual([await available(id), (await reserve(id)).status], [0, 409]);
   up(id);
   const seen = (await claimStatus(id)).json.data;
-  assert.deepEqual([seen.available, seen.claimed, seen.totalSupply], [1, 50, 50], "still sold as far as the counts go");
+  assert.deepEqual([seen.available, seen.resale, seen.claimed, seen.totalSupply], [0, { available: 1 }, 50, 50], "still sold as far as the counts go");
+  assert.equal((await reserve(id, 1, false)).status, 409, "never one of the organiser's own");
   assert.equal((await reserve(id)).status, 200);
   const second = await reserve(id);
   assert.deepEqual([second.status, second.json.available, second.json.physicalAvailable], [409, 0, 1], "held by somebody, not sold out");
   assert.equal(await available(id), 1, "a page never reads a hold as sold out");
 });
 
-test("a hold may take some of each", async () => {
+test("the organiser's own and those put up are two stocks: counted, held and sold out apart", async () => {
   chain = async () => ({ event: { totalSupply: 50n, nextSlot: 49n }, cancelled: false });
   const id = liveEvent();
   up(id);
-  assert.equal(await available(id), 2);
-  assert.deepEqual([(await reserve(id, 3)).status, (await reserve(id, 2)).status, (await reserve(id)).status], [409, 200, 409]);
+  const seen = (await claimStatus(id)).json.data;
+  assert.deepEqual([seen.available, seen.resale], [1, { available: 1 }]);
+  for (const resale of [true, false]) {
+    assert.deepEqual([(await reserve(id, 2, resale)).status, (await reserve(id, 1, resale)).status, (await reserve(id, 1, resale)).status], [409, 200, 409], `resale ${resale}`);
+  }
+  assert.equal((await claimStatus(id)).json.data.held, 1, "the organiser's own only");
+});
+
+test("a request that does not say which is for the organiser's own, whatever else it says", async () => {
+  const id = liveEvent();
+  up(id);
+  for (const resale of [undefined, false, "true", 1, null]) {
+    const res = await app.request(`/api/events/${id}/series/${SERIES}/reserve`, {
+      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `203.0.113.${++ipSeq % 250}`, "x-client-key": `odd-key-${ipSeq}` }, body: JSON.stringify({ quantity: 1, resale }),
+    });
+    assert.equal(res.status, 409, String(resale));
+  }
 });
 
 test("switched off, on a ticket type that cannot resell, or too late: only the organiser's own tickets", async () => {
@@ -206,11 +222,11 @@ test("the resale records cannot be read: the organiser's own tickets still sell,
   for (const d of ["resales", "resale-listings"]) {
     const id = liveEvent();
     up(id);
-    assert.equal(await available(id), 2);
+    assert.equal(await available(id), 1);
     mkdirSync(join(process.cwd(), ".data", d), { recursive: true });
     writeFileSync(join(process.cwd(), ".data", d, "00000000-0000-4000-8000-00000000000f.json"), "{ torn");
     for (const x of [rows, listings]) x.__restartForTests();
-    assert.deepEqual([await available(id), (await reserve(id)).status], [1, 200], d);
+    assert.deepEqual([await available(id), (await claimStatus(id)).json.data.available, (await reserve(id)).status, (await reserve(id, 1, false)).status], [0, 1, 503, 200], d);
     rmSync(join(process.cwd(), ".data", d, "00000000-0000-4000-8000-00000000000f.json"));
     for (const x of [rows, listings]) x.__restartForTests();
   }
@@ -227,16 +243,15 @@ test("what is counted is what orders are given, oldest first", () => {
   assert.deepEqual([given, returnsFor(w).length], [3, 0]);
 });
 
-test("the ticket type's own sales have closed: a page is told what is left is resale, and counts only that", async () => {
+test("the ticket type's own sales have closed: those put up are still on sale, on their own line", async () => {
   chain = async () => ({ event: { totalSupply: 50n, nextSlot: 45n }, cancelled: false });
   const id = liveEvent({}, { saleEnd: "2026-01-01T00:00:00Z" });
-  const none = (await claimStatus(id)).json.data;
-  assert.deepEqual([none.available, none.returnsOnly], [5, undefined], "as it always was");
+  assert.equal(await available(id), 0);
   up(id);
-  const one = (await claimStatus(id)).json.data;
-  assert.deepEqual([one.available, one.returnsOnly], [1, true]);
-  const open = liveEvent();
-  up(open);
-  const both = (await claimStatus(open)).json.data;
-  assert.deepEqual([both.available, both.returnsOnly], [6, undefined]);
+  assert.deepEqual([await available(id), (await reserve(id, 1, false)).status, (await reserve(id)).status], [1, 409, 200]);
+  for (const type of [{ saleStart: "2098-01-01T00:00:00Z" }, { gate: { kind: "x" } }]) {
+    const no = liveEvent({}, type);
+    up(no);
+    assert.deepEqual([await available(no), (await reserve(no)).status], [0, 409], JSON.stringify(type));
+  }
 });

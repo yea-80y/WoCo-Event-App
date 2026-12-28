@@ -49,8 +49,8 @@ beforeEach(() => {
 });
 
 let seq = 0;
-const reserve = (opts: { qty?: number; key?: string; replace?: string; supply?: () => Promise<number | null> } = {}) =>
-  store.reserve(EV, SE, opts.qty ?? 1, opts.supply ?? plenty, 30, opts.replace, opts.key ?? `client-key-${++seq}`, `203.0.113.${seq % 250}`);
+const reserve = (opts: { qty?: number; key?: string; replace?: string; supply?: () => Promise<number | null>; resale?: boolean } = {}) =>
+  store.reserve(EV, SE, opts.qty ?? 1, opts.supply ?? plenty, 30, opts.replace, opts.key ?? `client-key-${++seq}`, `203.0.113.${seq % 250}`, opts.resale ? { pool: "resale", expireSession: async () => "expired" } : undefined);
 
 const fileOf = (id: string) => join(generalDir, `${id}.json`);
 const onDisk = (id: string) => JSON.parse(readFileSync(fileOf(id), "utf-8"));
@@ -85,7 +85,7 @@ test("a refused hold still writes the holds it ended", async () => {
 test("an unknown supply refuses as SupplyUnknown and holds nothing", async () => {
   const r = await reserve({ supply: async () => null });
   assert.deepEqual(r, { ok: false, error: "SupplyUnknown" });
-  assert.equal(store.heldFor(EV, SE), 0);
+  assert.equal(store.heldFor(EV, SE, "own"), 0);
   assert.equal(existsSync(generalDir) ? readdirSync(generalDir).length : 0, 0);
 });
 
@@ -108,18 +108,18 @@ test("an ended general hold goes at the first sweep, file and all; a seated one 
 });
 
 test("a payment page that ran out with no word from Stripe: its hold is kept three days, and no longer", async () => {
-  const checkout = { sessionId: "cs_1", account: "acct_1", expiresAt: at(-10 * min), sessions: 1, short: true }, ended = { expiresAt: at(-5 * min) };
+  const checkout = { sessionId: "cs_1", account: "acct_1", expiresAt: at(-10 * min), sessions: 1 }, ended = { expiresAt: at(-5 * min), pool: "resale" };
   mkdirSync(generalDir, { recursive: true });
   const kept = { a: { checkout, ...ended } };
-  const gone = { b: ended, c: { checkout: { ...checkout, closed: true }, ...ended }, d: { checkout, ...ended, releasedBy: "session-expired" }, e: { checkout, expiresAt: at(-store.UNANSWERED_KEEP_MS - min) } };
+  const gone = { b: ended, c: { checkout: { ...checkout, closed: true }, ...ended }, d: { checkout, ...ended, releasedBy: "session-expired" }, e: { checkout, expiresAt: at(-store.UNANSWERED_KEEP_MS - min), pool: "resale" } };
   for (const [id, over] of Object.entries({ ...kept, ...gone })) writeFileSync(fileOf(id), JSON.stringify(general(id, over)));
   await store.__sweepForTests();
   assert.deepEqual(["a", "b", "c", "d", "e"].filter((id) => store.getReservation(id)), ["a"]);
-  assert.deepEqual([store.heldFor(EV, SE), store.holdsOnReturns(EV, SE).seats], [1, 1], "it may have been paid");
+  assert.deepEqual([store.heldFor(EV, SE, "resale"), store.holdsOnReturns(EV, SE).seats], [1, 1], "it may have been paid");
   await store.askUnanswered(async () => "expired", { eventId: EV, seriesId: "another-type" });
-  assert.equal(store.heldFor(EV, SE), 1, "only the ticket type asked about");
+  assert.equal(store.heldFor(EV, SE, "resale"), 1, "only the ticket type asked about");
   await store.askUnanswered(async () => "expired", { eventId: EV, seriesId: SE });
-  assert.deepEqual([store.heldFor(EV, SE), store.holdsOnReturns(EV, SE).seats], [0, 0]);
+  assert.deepEqual([store.heldFor(EV, SE, "resale"), store.holdsOnReturns(EV, SE).seats], [0, 0]);
 });
 
 test("a page that ran out and WAS paid: its ticket stays its buyer's until the order is done, and Stripe is not asked again", async () => {
@@ -131,7 +131,7 @@ test("a page that ran out and WAS paid: its ticket stays its buyer's until the o
   assert.equal(await store.releasePayingHold(id!, async () => (asked++, "expired")), "paid");
   assert.deepEqual([asked, store.isHeld(id!), store.releaseForExpiredSession("cs_other")], [1, true, false]);
   store.consume(id!, "cs_0");
-  assert.equal(store.heldFor(EV, SE), 0);
+  assert.equal(store.heldFor(EV, SE, "own"), 0);
 });
 
 test("a paid order that came to nothing lets its hold go; one for a page since replaced leaves the hold alone", async () => {
@@ -144,7 +144,7 @@ test("a paid order that came to nothing lets its hold go; one for a page since r
   const [other] = await paying(1);
   assert.equal(store.consume(other!, "cs_old_page"), null);
   store.holdFilled(other!, 1, "cs_old_page");
-  assert.equal(store.heldFor(EV, SE), 1);
+  assert.equal(store.heldFor(EV, SE, "resale"), 1);
 });
 
 test("a page with no hold that could not be closed is tried again each minute until it is", async () => {
@@ -168,7 +168,7 @@ test("one organiser's Stripe account refuses everything: every other's pages are
   for (let i = 0; i < 40; i++) late(`a${i}`, `acct_gone${i % 8}`);
   late("z", "acct_fine");
   await store.tidyPages(async (c) => (c.account === "acct_fine" ? "expired" : "error"));
-  assert.deepEqual([store.isHeld("z"), store.heldFor(EV, SE)], [false, 40]);
+  assert.deepEqual([store.isHeld("z"), store.heldFor(EV, SE, "own")], [false, 40]);
 });
 
 test("a hold that ended never comes back: not by its page being closed for the next, nor by that next page", async () => {
@@ -202,7 +202,7 @@ test("health: red while a page nobody answered for, or a payment nobody took up,
 
 test("payment pages that ran out with no word: all are asked about, but not one after another while Stripe is down", async () => {
   mkdirSync(generalDir, { recursive: true });
-  for (let i = 0; i < 12; i++) writeFileSync(fileOf(`h${i}`), JSON.stringify(general(`h${i}`, { checkout: { sessionId: `cs_${i}`, account: "acct_1", expiresAt: at(-10 * min), sessions: 1, short: true }, expiresAt: at(-5 * min) })));
+  for (let i = 0; i < 12; i++) writeFileSync(fileOf(`h${i}`), JSON.stringify(general(`h${i}`, { checkout: { sessionId: `cs_${i}`, account: "acct_1", expiresAt: at(-10 * min), sessions: 1 }, expiresAt: at(-5 * min), pool: "resale" })));
   let asked = 0;
   await store.askUnanswered(async () => (asked++, "error"));
   assert.deepEqual([asked, store.holdsOnReturns(EV, SE).seats], [5, 12]);
@@ -216,7 +216,7 @@ test("a hold that ran out unanswered is not replaced before Stripe is asked", as
   writeFileSync(fileOf("a"), JSON.stringify(general("a", { checkout: { sessionId: "cs_1", account: "acct_1", expiresAt: at(-65 * min), sessions: 1 }, expiresAt: ended })));
   assert.deepEqual(await reserve({ replace: "a" }), { ok: false, error: "SupplyUnknown" }, "no way to ask was given");
   assert.equal(store.getReservation("a")!.expiresAt, ended);
-  const pages = (said: "error" | "expired") => ({ countedReturns: () => false, expireSession: async () => said });
+  const pages = (said: "error" | "expired") => ({ pool: "own" as const, expireSession: async () => said });
   const again = (said: "error" | "expired") => store.reserve(EV, SE, 1, async () => 100, 100, "a", undefined, undefined, pages(said));
   assert.deepEqual(await again("error"), { ok: false, error: "SupplyUnknown" });
   assert.equal((await again("expired")).ok, true);
@@ -257,7 +257,7 @@ test("leftovers of a crashed write and the old single file are not read", () => 
   writeFileSync(join(generalDir, "tmp-left.json.tmp"), JSON.stringify(general("tmp-left")));
   writeFileSync(join(dataDir, "reservations.json"), JSON.stringify([general("legacy", { quantity: 4 })]));
   store.__resetReservationsForTests();
-  assert.equal(store.heldFor(EV, SE), 0);
+  assert.equal(store.heldFor(EV, SE, "own"), 0);
   assert.equal(store.getReservation("legacy"), null);
   assert.ok(existsSync(join(dataDir, "reservations.json")), "left where it is");
 });
@@ -265,9 +265,9 @@ test("leftovers of a crashed write and the old single file are not read", () => 
 test("an ended hold stops counting at once: the memoised expiry follows the value", async () => {
   const r = await reserve({ qty: 3 });
   assert.ok(r.ok);
-  assert.equal(store.heldFor(EV, SE), 3);
+  assert.equal(store.heldFor(EV, SE, "own"), 3);
   store.release(r.reservation.id);
-  assert.equal(store.heldFor(EV, SE), 0);
+  assert.equal(store.heldFor(EV, SE, "own"), 0);
 });
 
 test("holds loaded from disk are found by browser and by address; a dropped one is not", async () => {
@@ -311,10 +311,10 @@ test("a directory that cannot be listed: nothing written or removed, seated sale
 });
 
 test("a hold on its payment page comes back after a restart, still bound to it", async () => {
-  const r = await reserve();
+  const r = await reserve({ resale: true });
   assert.ok(r.ok);
   const ends = Date.now() + 30 * min;
-  assert.equal(store.bindCheckout(r.reservation.id, null, { sessionId: "cs_1", account: "acct_1", expiresAtMs: ends, short: true }), true);
+  assert.equal(store.bindCheckout(r.reservation.id, null, { sessionId: "cs_1", account: "acct_1", expiresAtMs: ends }), true);
   store.__resetReservationsForTests();
   assert.equal(store.isHeld(r.reservation.id), true);
   assert.equal(store.getReservation(r.reservation.id)!.checkout?.sessionId, "cs_1");
@@ -331,16 +331,16 @@ test("who came first is the same after a restart", () => {
   const ids = ["z-first", "m-second", "a-third"];
   ids.forEach((id, i) => writeFileSync(fileOf(id), JSON.stringify({ ...general(id), createdAt: at(i - 5) })));
   store.__resetReservationsForTests();
-  assert.deepEqual(ids.map((id) => store.heldBefore(EV, SE, id)), [0, 1, 2]);
+  assert.deepEqual(ids.map((id) => store.heldBefore(EV, SE, "own", id)), [0, 1, 2]);
 });
 
-/** Holds with a payment page each, which the organiser's own tickets did not cover. */
-const paying = async (n: number, short = true) => {
+/** Holds with a payment page each. */
+const paying = async (n: number, resale = true) => {
   const ids: string[] = [];
   for (let i = 0; i < n; i++) {
-    const r = await reserve();
+    const r = await reserve({ resale });
     assert.ok(r.ok);
-    store.bindCheckout(r.reservation.id, null, { sessionId: `cs_${i}`, account: "acct_1", expiresAtMs: Date.now() + 30 * min, ...(short ? { short } : {}) });
+    store.bindCheckout(r.reservation.id, null, { sessionId: `cs_${i}`, account: "acct_1", expiresAtMs: Date.now() + 30 * min });
     ids.push(r.reservation.id);
   }
   return ids;
@@ -372,17 +372,63 @@ test("a sale that died half way keeps its ticket through a restart, twenty minut
   assert.deepEqual([store.isHeld(dead!), store.isHeld(waiting!)], [false, true]);
 });
 
-test("a listed ticket is gone: no page the organiser's own tickets covered is closed for it", async () => {
+test("a listed ticket is gone: no page for the organiser's own is closed for it", async () => {
   const [plain] = await paying(1, false);
   assert.equal(await store.trimHolds(EV, SE, () => 0, async () => "expired"), 0);
   assert.equal(store.isHeld(plain!), true);
 });
 
-test("one ticket for two, and the newer buyer is covered by the organiser's own: the one who is not goes, though they came first", async () => {
-  const [short] = await paying(1);
-  const [covered] = await paying(1, false);
-  assert.equal(await store.trimHolds(EV, SE, () => 1, async () => "expired"), 1);
-  assert.deepEqual([store.isHeld(short!), store.isHeld(covered!)], [false, true]);
+test("one listed ticket and one buyer of each kind: nobody is closed; the listed one gone, only its own buyer is", async () => {
+  const [resale] = await paying(1);
+  const [own] = await paying(1, false);
+  assert.equal(await store.trimHolds(EV, SE, () => 1, async () => "expired"), 0);
+  assert.equal(await store.trimHolds(EV, SE, () => 0, async () => "expired"), 1);
+  assert.deepEqual([store.isHeld(resale!), store.isHeld(own!)], [false, true]);
+});
+
+test("the two stocks are counted apart, first come first served within each, and the same after a restart", async () => {
+  const ids: string[] = [];
+  for (const resale of [false, true, false, true]) {
+    const r = await reserve({ resale, qty: resale ? 2 : 1 });
+    assert.ok(r.ok);
+    ids.push(r.reservation.id);
+    await new Promise((f) => setTimeout(f, 3)); // Their order after a restart is by the clock.
+  }
+  for (const when of ["now", "after a restart"]) {
+    assert.deepEqual([store.heldFor(EV, SE, "own"), store.heldFor(EV, SE, "resale"), store.heldFor(EV, SE, "both")], [2, 4, 6], when);
+    assert.deepEqual([store.heldBefore(EV, SE, "own", ids[2]!), store.heldBefore(EV, SE, "resale", ids[3]!)], [1, 2], when);
+    assert.equal(store.holdsOnReturns(EV, SE).seats, 4, when);
+    store.__resetReservationsForTests();
+  }
+  assert.equal(onDisk(ids[0]!).pool, undefined, "an ordinary hold's file is as it always was");
+  assert.equal(onDisk(ids[1]!).pool, "resale");
+});
+
+test("a full stock of one kind refuses nobody the other", async () => {
+  assert.ok((await reserve({ supply: async () => 1 })).ok);
+  assert.equal((await reserve({ supply: async () => 1 })).ok, false);
+  assert.ok((await reserve({ resale: true, supply: async () => 1 })).ok);
+  assert.equal((await reserve({ resale: true, supply: async () => 1 })).ok, false);
+});
+
+test("one browser, a hold of each kind: neither replaces the other, by its key or by naming it", async () => {
+  const own = await reserve({ key: "one-browser" }), resale = await reserve({ key: "one-browser", resale: true });
+  assert.ok(own.ok && resale.ok);
+  assert.notEqual(own.reservation.id, resale.reservation.id);
+  const more = await reserve({ key: "one-browser", resale: true, qty: 2, replace: own.reservation.id });
+  assert.ok(more.ok);
+  assert.deepEqual([own, resale, more].map((r) => r.ok && store.isHeld(r.reservation.id)), [true, false, true], "its own kind's only");
+  const same = await reserve({ key: "one-browser" });
+  assert.ok(same.ok && same.reused && same.reservation.id === own.reservation.id);
+});
+
+test("a hold's file that names a stock there is not is no hold, and stops nothing else", () => {
+  mkdirSync(generalDir, { recursive: true });
+  for (const [i, pool] of ["own", "x", 1, null].entries()) writeFileSync(fileOf(`bad${i}`), JSON.stringify(general(`bad${i}`, { pool })));
+  writeFileSync(fileOf("good"), JSON.stringify(general("good", { pool: "resale" })));
+  store.__resetReservationsForTests();
+  assert.deepEqual([store.heldFor(EV, SE, "both"), store.heldFor(EV, SE, "resale")], [1, 1]);
+  assert.equal(store.reservationsHealth().unreadableFiles.general, 4);
 });
 
 test("Stripe slow or down: nobody else's hold waits for it, and nothing is let go", async () => {
@@ -400,9 +446,9 @@ test("a paid hold does not count the tickets a seller gave it", async () => {
   const r = await reserve({ qty: 3 }), next = await reserve();
   assert.ok(r.ok && next.ok);
   store.holdFilled(r.reservation.id, 2);
-  assert.deepEqual([store.heldFor(EV, SE), store.heldBefore(EV, SE, next.reservation.id)], [2, 1]);
+  assert.deepEqual([store.heldFor(EV, SE, "own"), store.heldBefore(EV, SE, "own", next.reservation.id)], [2, 1]);
   store.holdFilled(r.reservation.id, 0);
-  assert.equal(store.heldFor(EV, SE), 4, "given up again");
+  assert.equal(store.heldFor(EV, SE, "own"), 4, "given up again");
 });
 
 test("a new page opened while the old one was being closed is closed as well", async () => {
@@ -421,5 +467,5 @@ test("a restart forgets what a seller's ticket covered: the hold counts whole", 
   assert.ok(r.ok);
   store.holdFilled(r.reservation.id, 1);
   store.__resetReservationsForTests();
-  assert.equal(store.heldFor(EV, SE), 2);
+  assert.equal(store.heldFor(EV, SE, "own"), 2);
 });

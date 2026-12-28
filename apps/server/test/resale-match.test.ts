@@ -33,6 +33,8 @@ const { isAnEnd, redeliver } = await import("../src/lib/stripe/unfinished-sales.
 const LEDGER = "0x" + "c1".repeat(20), KEY = `42161:${LEDGER}`, ACCT = "acct_1", ORG = "0x" + "11".repeat(20), BUYER = "0x" + "22".repeat(20);
 const contract = { chainId: 42161, address: LEDGER, version: "ledger2" as const };
 const { sellable } = await import("../src/lib/resale/eligible.js");
+/** When every buyer here was given their hold, and until about when they could pay. */
+const HELD = Date.now(), BY = HELD + 40 * 60_000;
 let n = 0;
 /** A stopped server's order waits here for ever, until the tests are done. */
 let done = false;
@@ -57,8 +59,6 @@ interface Opts {
   up?: number;
   oneSeller?: boolean;
   stamped?: boolean;
-  /** Sold after the organiser's own sales closed. */
-  returnsOnly?: boolean;
   wallet?: boolean;
   over?: Partial<MatchDeps>;
   /** Replaces the check of a listing, by its place in the list. */
@@ -194,7 +194,7 @@ function world(o: Opts = {}) {
   } as unknown as FulfilmentDeps;
   const session: FulfilmentSession = {
     id: buyer, amount_total: total, currency: "gbp", payment_intent: `pi_${buyer}`, customer_details: { name: "Bo" },
-    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, reservationId: "r1", orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1" }), ...(o.returnsOnly ? { returnsOnly: "1" } : {}), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
+    metadata: { eventId, seriesId: "s", quantity: String(quantity), connectedAccountId: ACCT, onChainEventId: EV, onChainContract: KEY, reservationId: "r1", orderRef: "ef".repeat(32), claimerEmail: "b@example.com", marketingMode: "consent", marketingTicked: "1", marketingVersion: "1", marketingSurface: "order-form", ...(o.stamped === false ? {} : { resale: "1", resaleHeldAt: new Date(HELD).toISOString(), resaleBy: new Date(BY).toISOString() }), ...(o.wallet ? { claimerAddress: BUYER } : {}) },
   };
   const run = async () => {
     const out = await fulfilPaidSession(session, 1_800_000_000, deps);
@@ -265,15 +265,15 @@ function world(o: Opts = {}) {
   return Object.assign(w, { run, another, runUntilItDies, refund, finish, check, sellers, buyer, refunded, matchDeps, session, deps });
 }
 
-test("one resold, one minted: each its own way, nothing refunded to the buyer, the seller paid the ticket price", async () => {
-  const w = world();
+test("one of two was there: that one is theirs, the other's share goes back, and nothing is ever minted", async () => {
+  const w = world({ total: 4101 });
   const out = await w.run();
-  assert.deepEqual([out.issued, out.resold, out.email, out.refund.kind, isAnEnd(out, false)], [1, 1, "sent", "not-needed", true]);
-  assert.deepEqual([w.minted.map((m) => m.length), w.stored.length, w.attendees, w.consents], [[1], 1, 1, 1]);
+  assert.deepEqual([out.issued, out.resold, isAnEnd(out, false)], [0, 1, true]);
+  assert.deepEqual([w.minted, w.stored.length, w.consents, w.orderRefunds], [[], 1, 1, [positionShare(4101, 2, 1)]]);
   assert.equal(rows.resalesOfBuyer(w.buyer)[0]!.sellerCard, "card0", "the sale counts against the seller's card");
   await w.finish();
-  w.check("one of each");
-  assert.deepEqual([w.moved, w.refunded(w.buyer), w.refunded(w.sellers[0]!.session)], [[0], 0, 2000]);
+  w.check("one of two");
+  assert.deepEqual([w.moved, w.refunded(w.sellers[0]!.session)], [[0], 2000]);
 });
 
 test("all resold: nothing is minted and no order email goes, yet the order is kept", async () => {
@@ -287,28 +287,37 @@ test("all resold: nothing is minted and no order email goes, yet the order is ke
   assert.deepEqual(listings.getListing(w.sellers[2]!.listing)!.state, "open", "oldest first, and no more than were bought");
 });
 
-test("with a ticket minted, that one is saved to the account and no other", async () => {
-  const w = world({ quantity: 3, wallet: true });
-  await w.run();
+test("an order without the stamp is minted its tickets as ever, whatever is put up", async () => {
+  const w = world({ up: 2, stamped: false, wallet: true });
+  const out = await w.run();
+  assert.deepEqual([out.issued, out.resold, w.minted.map((m) => m.length), w.accounts], [2, undefined, [2], [[500, BUYER]]]);
+  assert.equal(listings.openListings().filter((l) => l.eventId === w.eventId).length, 2);
   await w.finish();
-  assert.deepEqual(w.accounts, [[500, BUYER]]);
+  w.check("ordinary");
 });
 
-test("the mint fails beside a resold ticket: only the other share goes back, never the whole order", async () => {
-  for (const total of [4101, 4200]) {
-    const w = world({ total, mint: "fails" });
-    const out = await w.run();
-    assert.deepEqual([out.issued, out.resold, isAnEnd(out, false), w.flagged], [0, 1, true, 0]);
-    assert.deepEqual(w.orderRefunds, [positionShare(total, 2, 1)]);
+test("its hold gone and somebody else holding the ticket: left for them; with its own hold live, it is theirs", async () => {
+  for (const [live, resold] of [[false, undefined], [true, 1]] as const) {
+    const w = world({ quantity: 1, over: { holdLive: () => live, promisedToOthers: () => [{ at: HELD, seats: 1 }] as never } });
+    assert.equal((await w.run()).resold, resold);
     await w.finish();
-    w.check(`total ${total}`);
+    w.check(`live ${live}`);
   }
 });
 
-test("a move called off while the mint runs, then the mint fails: the parts add up to what was paid", async () => {
+test("a stamp without its times: refunded, not guessed at", async () => {
+  for (const k of ["resaleHeldAt", "resaleBy"]) {
+    const w = world({ up: 2 });
+    delete (w.session.metadata as Record<string, string>)[k];
+    assert.deepEqual([(await w.run()).resold, w.minted], [undefined, []], k);
+    await w.finish();
+    w.check(k);
+  }
+});
+
+test("a move called off after the order's own refund: the parts add up to what was paid", async () => {
   for (const [quantity, total] of [[2, 4101], [3, 6100], [3, 6001], [4, 8003]] as const) {
-    let w!: World;
-    w = world({ quantity, total, refuseMoves: 1, mint: async () => { await w.finish(); return "fails"; } });
+    const w = world({ quantity, total, refuseMoves: 1 });
     await w.run();
     await w.finish();
     assert.deepEqual([w.moved, w.refunded(w.buyer)], [[], total]);
@@ -316,19 +325,26 @@ test("a move called off while the mint runs, then the mint fails: the parts add 
   }
 });
 
-test("the second ticket's share is its own, not a rounded half: sent back first, it leaves the order's refund whole", async () => {
-  let w!: World;
-  w = world({ total: 4101, up: 2, refuseMoves: 1, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok"), mint: async () => { await w.finish(); return "fails"; } });
+test("the second ticket's share is its own, not a rounded half: sent back too, it leaves the order's refund whole", async () => {
+  const w = world({ total: 4101, up: 2, refuseMoves: 1, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok") });
   await w.run();
+  await w.finish();
   assert.deepEqual([w.orderRefunds, w.refunded(w.buyer)], [[2051], 4101]);
   w.check("second place");
 });
 
-test("the account goes with a resold ticket, and the one minted in another's place is not saved as well", async () => {
-  const w = world({ up: 2, wallet: true, check: async (i) => (i === 1 ? "CHECKED_IN" : "ok") });
-  assert.deepEqual([(await w.run()).issued, w.accounts], [1, []]);
+test("one of two falls through, whichever and however: the account goes with the one that did sell, and with one only", async () => {
+  for (const bad of [0, 1]) {
+    const w = world({ up: 2, wallet: true, check: async (i) => (i === bad ? "CHECKED_IN" : "ok") });
+    await w.run();
+    await w.finish();
+    assert.deepEqual(w.accounts, [[1 - bad, BUYER]], `not checked in: ${1 - bad}`);
+  }
+  const w = world({ up: 2, wallet: true }), start = w.matchDeps.startMove;
+  w.matchDeps.startMove = async (r) => (r.slot === 0 ? { ok: false, reason: "owner-changed" } : (await new Promise((f) => setTimeout(f, 15)), start(r)));
+  await w.run();
   await w.finish();
-  assert.deepEqual(w.accounts, [[0, BUYER]]);
+  assert.ok(w.accounts.length <= 1);
 });
 
 test("a listing that may not sell is closed for the reason, and the next one is taken", async () => {
@@ -340,20 +356,20 @@ test("a listing that may not sell is closed for the reason, and the next one is 
   assert.deepEqual(w.sellers.map((s) => listings.getListing(s.listing)!.closedFor), ["CHECKED_IN", "PRICE_CHANGED", "SOLD"]);
 });
 
-test("a ticket that cannot be checked is asked about again, and in the end minted; its listing stays up", async () => {
+test("a ticket that cannot be checked is asked about again, and in the end refunded; its listing stays up", async () => {
   const w = world({ over: { patienceMs: 5_000 }, check: async (_i, call) => (call < 3 ? "later" : "ok") });
   assert.equal((await w.run()).resold, 1);
   for (const answer of ["later", "no-end"]) {
     const never = world({ check: async () => answer });
     const out = await never.run();
-    assert.deepEqual([out.issued, out.resold, never.orderRefunds], [2, undefined, []], answer);
+    assert.deepEqual([out.issued, out.resold, never.orderRefunds], [0, undefined, ["full"]], answer);
     await never.finish();
     never.check(answer);
     assert.equal(listings.getListing(never.sellers[0]!.listing)!.state, "open");
   }
 });
 
-test("the chain read hangs past the order's patience: minted instead, and the move can no longer start", async () => {
+test("the chain read hangs past the order's patience: refunded instead, and the move can no longer start", async () => {
   let go!: () => void;
   const hang = new Promise<void>((r) => (go = r));
   let late: Promise<unknown> | undefined;
@@ -361,7 +377,7 @@ test("the chain read hangs past the order's patience: minted instead, and the mo
   const start = w.matchDeps.startMove;
   w.matchDeps.startMove = (r) => (late = hang.then(() => start(r))) as never;
   const out = await w.run();
-  assert.deepEqual([out.issued, out.resold], [2, undefined]);
+  assert.deepEqual([out.issued, out.resold], [0, undefined]);
   go();
   assert.deepEqual(await late, { ok: false, reason: "resale-over" });
   assert.equal(moves.openMoves().length, 0);
@@ -369,26 +385,24 @@ test("the chain read hangs past the order's patience: minted instead, and the mo
   w.check("late");
 });
 
-test("a move written at the last moment stands: it is not minted as well", async () => {
+test("a move written at the last moment stands: it is not refunded as well", async () => {
   const w = world();
   const start = w.matchDeps.startMove;
   // On record, and its answer never comes.
   w.matchDeps.startMove = async (r) => { await start(r); return new Promise(() => {}); };
   const out = await w.run();
-  assert.deepEqual([out.issued, out.resold], [1, 1]);
+  assert.deepEqual([out.issued, out.resold], [0, 1]);
   await w.finish();
   w.check("last moment");
 });
 
-test("a ticket that could not be given up is neither minted nor refunded by the order: the worker sends its share back", async () => {
-  for (const mint of ["ok", "fails"] as const) {
-    const w = world({ total: 4101, mint, over: { startMove: async () => { throw new Error("rpc"); }, dropResale: () => false } });
-    const out = await w.run();
-    assert.deepEqual([out.issued, out.resold], [mint === "ok" ? 1 : 0, 1]);
-    await w.finish();
-    w.check(`unwritable, mint ${mint}`);
-    assert.equal(w.refunded(w.buyer), mint === "ok" ? positionShare(4101, 2, 0) : 4101);
-  }
+test("a ticket that could not be given up is not refunded by the order: the worker sends its share back", async () => {
+  const w = world({ total: 4101, over: { startMove: async () => { throw new Error("rpc"); }, dropResale: () => false } });
+  const out = await w.run();
+  assert.deepEqual([out.issued, out.resold, w.orderRefunds], [0, 1, [positionShare(4101, 2, 1)]]);
+  await w.finish();
+  w.check("unwritable");
+  assert.equal(w.refunded(w.buyer), 4101);
 });
 
 test("the event is cancelled while a ticket is being checked: nothing is minted, and nothing moves", async () => {
@@ -405,7 +419,7 @@ test("whether it is cancelled stops being readable: the order still ends", async
   let asked = 0;
   const w = world({ over: { cancellationGate: () => { if (asked++) throw new Error("torn"); return "open"; } } });
   const out = await w.run();
-  assert.equal(out.issued + (out.resold ?? 0), 2);
+  assert.equal(out.issued, 0);
   await w.finish();
   w.check("unreadable");
   assert.ok(asked > 2);
@@ -418,10 +432,10 @@ test("cancelled before anything: no listing is touched", async () => {
   assert.deepEqual([rows.resalesOfBuyer(w.buyer), w.orderRefunds], [[], ["full"]]);
 });
 
-test("the server stops while a ticket is being checked: the order gives it up at once and mints", async () => {
+test("the server stops while a ticket is being checked: the order gives it up at once", async () => {
   const w = world({ over: { patienceMs: 60_000 }, check: async (_i, _c, x) => { x.stopping = true; return "later"; } });
   const at = Date.now();
-  assert.equal((await w.run()).issued, 2);
+  assert.equal((await w.run()).resold, undefined);
   assert.ok(Date.now() - at < 5_000);
 });
 
@@ -449,7 +463,9 @@ test("the server dies at any step: the records finish what was begun, and the op
     ["one of each", { total: 4101 }],
     ["all resold", { up: 2, total: 4101 }],
     ["one refused", { quantity: 3, up: 3, total: 6301, check: async (i) => (i === 0 ? "CHECKED_IN" : "ok") }],
-    ["the mint fails", { total: 4101, mint: "fails" }],
+    ["none left", { total: 4101, up: 0 }],
+    ["ordinary", { total: 4101, stamped: false }],
+    ["ordinary, and the mint fails", { total: 4101, stamped: false, mint: "fails" }],
     ["the move is refused", { total: 4101, refuseMoves: 1 }],
   ];
   for (const [name, o] of shapes) {
@@ -478,15 +494,15 @@ test("the server dies at any step: the records finish what was begun, and the op
   for (const k of ["ok", "NOTHING_MINTED", "REFUND_BEGUN"]) assert.ok(saw[k], `${k} never happened: ${JSON.stringify(saw)}`);
 });
 
-test("two orders for one ticket: one gets it, the other is minted its own", async () => {
+test("two orders for one ticket: one gets it, the other its money back", async () => {
   const w = world({ quantity: 1 });
-  const first = claimForOrder({ sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" } }, w.matchDeps);
+  const first = claimForOrder({ sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" }, heldAt: HELD, resaleBy: BY }, w.matchDeps);
   assert.ok(first);
   const second = { ...w.session, id: `${w.buyer}x`, payment_intent: `pi_${w.buyer}x` };
   w.charges.set(`pi_${w.buyer}x`, { amount: 2100, refunds: [] });
   sales.recordSaleStub({ sessionId: second.id, paymentIntentId: second.payment_intent, connectedAccountId: ACCT, eventId: w.eventId, seriesId: "s", quantity: 1, amountTotal: 2100, unitPriceMinor: 2000, currency: "gbp" });
   const out = await fulfilPaidSession(second, 1_800_000_000, w.deps);
-  assert.deepEqual([out.issued, out.resold], [1, undefined]);
+  assert.deepEqual([out.issued, out.resold, w.refunded(second.id)], [0, undefined, 2100]);
 });
 
 test("not taken: unstamped, switched off, another price, account, contract or event, or a sale a restart would forget", async () => {
@@ -517,7 +533,7 @@ test("claiming breaks off half way: what was claimed is still counted", async ()
   const get = w.matchDeps.getSale;
   w.matchDeps.getSale = (s) => { if (s === w.sellers[1]!.session && ++calls) throw new Error("torn"); return get(s); };
   const out = await w.run();
-  assert.deepEqual([calls, out.issued, out.resold], [1, 1, 1]);
+  assert.deepEqual([calls, out.issued, out.resold], [1, 0, 1]);
   await w.finish();
   w.check("half way");
 });
@@ -540,7 +556,7 @@ test("the disk fails for the listing's own file: the ticket still sells once", a
 
 test("the order cannot be written down: no ticket is moved for it", async () => {
   const w = world({ over: { recordOrderRef: () => false } });
-  assert.deepEqual([(await w.run()).issued, moves.openMoves().length], [2, 0]);
+  assert.deepEqual([(await w.run()).resold, moves.openMoves().length], [undefined, 0]);
   await w.finish();
   w.check("no order ref");
 });
@@ -548,7 +564,7 @@ test("the order cannot be written down: no ticket is moved for it", async () => 
 test("the order's own record cannot be written: that counts as not recorded", async () => {
   const { liveMatchDeps } = await import("../src/lib/resale/match-live.js");
   const w = world(), file = join(process.cwd(), ".data", "ticket-sales.json");
-  const order = { sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" } };
+  const order = { sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" }, heldAt: HELD, resaleBy: BY };
   assert.equal(liveMatchDeps.recordOrderRef(order, "ab".repeat(32)), true);
   rmSync(file, { force: true });
   mkdirSync(join(file, "x"), { recursive: true });
@@ -561,7 +577,7 @@ test("the production wiring is whole, and with the switch off no order takes a l
   for (const [name, f] of Object.entries(liveMatchDeps)) assert.equal(typeof f, "function", name);
   const w = world();
   const { liveFulfilmentDeps } = await import("../src/lib/stripe/fulfilment-live.js");
-  const order = { sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" } };
+  const order = { sessionId: w.buyer, paymentIntentId: `pi_${w.buyer}`, account: ACCT, eventId: w.eventId, seriesId: "s", onChainEventId: w.EV, contract, quantity: 1, amountTotal: 2100, currency: "gbp", to: { email: "x" }, heldAt: HELD, resaleBy: BY };
   assert.equal(liveMatchDeps.on(), false);
   assert.equal(liveFulfilmentDeps.claimResales!(order), null);
   assert.ok(claimForOrder(order, { ...liveMatchDeps, on: () => true }), "the switch is all that stopped it");
@@ -631,7 +647,7 @@ test("anything failing anywhere, with the worker looking in at every step: every
   for (const key of ["resold", "moved", "unwound", "dropped", "created", "queued-cancellation"]) assert.ok((seen[key] ?? 0) >= 5, `${key} hardly happened: ${JSON.stringify(seen)}`);
 });
 
-test("sold after the organiser's sales closed: never minted, whatever became of the tickets put up, and every penny accounted for", async () => {
+test("a resale order is never minted, whatever became of the tickets put up, and every penny accounted for", async () => {
   const cases: Array<[string, Opts, number]> = [
     ["all there", { up: 2 }, 2],
     ["one gone", { up: 1, total: 4101 }, 1],
@@ -640,10 +656,9 @@ test("sold after the organiser's sales closed: never minted, whatever became of 
     ["none can be checked", { up: 2, check: async () => "later" }, 0],
     ["switched off since", { up: 2, over: { on: () => false } }, 0],
     ["the records throw", { up: 2, over: { openListings: () => { throw new Error("disk"); } } }, 0],
-    ["the other stamp is missing", { up: 2, stamped: false }, 0],
   ];
   for (const [what, o, resold] of cases) {
-    const w = world({ ...o, returnsOnly: true });
+    const w = world(o);
     const out = await w.run();
     await w.finish();
     assert.deepEqual([w.minted, out.issued, out.resold ?? 0, isAnEnd(out, false)], [[], 0, resold, true], what);
@@ -651,37 +666,34 @@ test("sold after the organiser's sales closed: never minted, whatever became of 
   }
 });
 
-test("control: the same orders without that stamp are minted what nobody sold them", async () => {
-  const w = world({ up: 1 });
-  await w.run();
-  assert.deepEqual(w.minted.map((m) => m.length), [1]);
-});
-
-test("the buyer's hold stops counting a ticket the moment a seller's takes its place, and ends before the order box is stored", async () => {
+test("the buyer's hold stops counting a ticket the moment a seller's takes its place, and ends with the order", async () => {
   const w = world({ quantity: 2, up: 1 });
   await w.run();
-  assert.deepEqual(w.hold, [1, "trim", "trim", 2, "over", "trim", "box"], "the minted one as well, once it is minted");
+  assert.deepEqual([w.hold[0], w.hold.includes("over")], [1, true]);
   const lost = world({ quantity: 1, up: 1, check: async () => "CHECKED_IN" });
   await lost.run();
-  assert.deepEqual(lost.hold.slice(0, 5), [1, "trim", 0, "trim", 1], "given up: it counts again, until its own is minted");
+  assert.deepEqual(lost.hold.slice(0, 3), [1, "trim", 0], "given up: it counts again");
   const slow = world({ quantity: 2, up: 2, check: async (i) => (i === 0 ? "CHECKED_IN" : "later") });
-  let seen: Array<string | number> = [];
   const running = slow.run();
   await new Promise((r) => setTimeout(r, 30));
-  seen = [...slow.hold];
+  const seen = [...slow.hold];
   await running;
   assert.deepEqual(seen, [1, 2, "trim", 1], "at once, not when the slow one is settled too");
 });
 
 test("a move's deadline is when the last purchase can end, and one asked for after it leaves the listing alone", async () => {
   const asked: MoveRequest[] = [];
-  const closesAtMs = Date.now() - 49 * 60_000;
+  let closesAtMs = 0;
   const w = world({ quantity: 1, up: 1, over: {
     sellable: async () => ({ ok: true, closesAtMs, endKnown: true }) as never,
     startMove: async (r) => { asked.push(r); return { ok: false, reason: "too-late" }; },
   } });
-  await w.run();
-  assert.deepEqual(asked.map((r) => r.notAfter), [new Date(closesAtMs + 50 * 60_000).toISOString()]);
+  for (const [closed, last] of [[Date.now(), Date.now() + 50 * 60_000], [Date.now() - 49 * 60_000, BY + 3 * 60_000]] as const) {
+    closesAtMs = closed;
+    asked.length = 0;
+    await w.run();
+    assert.deepEqual(asked.map((r) => r.notAfter), [new Date(last).toISOString()]);
+  }
   assert.equal(listings.openListings().filter((l) => l.eventId === w.eventId).length, 1, "left for those who held one in time");
 });
 

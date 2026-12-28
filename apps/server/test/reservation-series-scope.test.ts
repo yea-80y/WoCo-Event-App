@@ -50,8 +50,8 @@ test("heldFor does not count a colliding series id at another event", async () =
   );
   assert.ok(held.ok);
 
-  assert.equal(store.heldFor(attacker, SHARED), 10, "the attacker's own event sees its holds");
-  assert.equal(store.heldFor(victim, SHARED), 0, "the victim's event must see none of them");
+  assert.equal(store.heldFor(attacker, SHARED, "own"), 10, "the attacker's own event sees its holds");
+  assert.equal(store.heldFor(victim, SHARED, "own"), 0, "the victim's event must see none of them");
 });
 
 test("a colliding event cannot shrink the victim's availability — the #377 attack", async () => {
@@ -66,7 +66,7 @@ test("a colliding event cannot shrink the victim's availability — the #377 att
     );
     assert.ok(r.ok, "attacker hold should succeed on their own event");
   }
-  assert.equal(store.heldFor(attacker, SHARED), 30);
+  assert.equal(store.heldFor(attacker, SHARED, "own"), 30);
 
   // The victim's series has 10 real seats. Pre-#377, `heldFor(SHARED)` returned
   // 30, so realAvailable was max(0, 10 - 30) = 0 and this returned
@@ -118,8 +118,8 @@ test("the clientKey dedup does not reach across events", async () => {
   assert.equal(b.ok ? b.reservation.eventId : null, eventB);
 
   // Both survive: neither expired the other.
-  assert.equal(store.heldFor(eventA, SHARED), 4);
-  assert.equal(store.heldFor(eventB, SHARED), 4);
+  assert.equal(store.heldFor(eventA, SHARED, "own"), 4);
+  assert.equal(store.heldFor(eventB, SHARED, "own"), 4);
 });
 
 test("a hold at one event is not expired by a same-clientKey hold at another", async () => {
@@ -143,7 +143,7 @@ test("a hold at one event is not expired by a same-clientKey hold at another", a
 
   const stillThere = store.getReservation(aId);
   assert.ok(stillThere, "event A's reservation must still exist");
-  assert.equal(store.heldFor(eventA, SHARED), 3, "event A's hold must survive untouched");
+  assert.equal(store.heldFor(eventA, SHARED, "own"), 3, "event A's hold must survive untouched");
 });
 
 test("replacing a reservation cannot target one belonging to another event", async () => {
@@ -162,5 +162,5 @@ test("replacing a reservation cannot target one belonging to another event", asy
   );
   assert.ok(b.ok);
 
-  assert.equal(store.heldFor(eventA, SHARED), 5, "event A's hold must not have been expired");
+  assert.equal(store.heldFor(eventA, SHARED, "own"), 5, "event A's hold must not have been expired");
 });

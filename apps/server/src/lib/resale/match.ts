@@ -1,10 +1,10 @@
 /**
- * Gives a paid order the tickets that people have put up for resale, before any are minted.
+ * Gives a paid resale order the tickets that people have put up. It is never minted one: what no listing fills is refunded.
  *
  *   claim()  - before the webhook answers: a listing and a row (resales.ts) for each ticket;
  *   take()   - each listing is checked, and its ticket's move started;
  *   kept()   - which of the order's tickets are settled on their rows. After `take`
- *              it is final: the order mints and refunds all the others and none of these.
+ *              it is final: the order refunds all the others and none of these.
  *
  * The one thing that must hold: every ticket paid for is counted once. Before `kept`, each row
  * either has a move or was asked to be given up. A row that could not be given up - the disk
@@ -42,10 +42,10 @@ export interface PaidOrder {
   buyerAccount?: string;
   /** Its hold. */
   holdId?: string;
-  /** Epoch ms. When that hold was given: it counted on tickets put up for resale, and keeps them whatever has happened to resale since (winding.ts). */
-  heldAt?: number;
-  /** Epoch ms. The order's payment page could be paid only until shortly before this. */
-  resaleBy?: number;
+  /** Epoch ms. When that hold was given: it keeps its tickets whatever has happened to resale since (winding.ts). */
+  heldAt: number;
+  /** Epoch ms. The order's payment page could be paid only until shortly before this, however late we hear. */
+  resaleBy: number;
 }
 
 export interface MatchDeps {
@@ -61,10 +61,10 @@ export interface MatchDeps {
   /** Every row of this order. Throws when they cannot be read. */
   resalesOfBuyer(sessionId: string): Resale[];
   settleListings(): void;
-  /** Its hold counted on tickets put up for resale, and is live. */
+  /** Its hold is live. */
   holdLive(o: PaidOrder): boolean;
-  /** Others' holds that may need a listed ticket: when each was given (epoch ms), and how many. `paying`: only those with a page that cannot do without one. */
-  promisedToOthers(o: PaidOrder, paying: boolean): Array<{ at: number; seats: number }>;
+  /** Others' holds that may need a listed ticket: when each was given (epoch ms), and how many. */
+  promisedToOthers(o: PaidOrder): Array<{ at: number; seats: number }>;
   sellable(l: ResaleListing, held: boolean): Promise<Resellable | Refusal>;
   /** The order's box, on the sale: a moved ticket's erasure check reads it there. */
   recordOrderRef(o: PaidOrder, orderRef: string): boolean;
@@ -85,8 +85,6 @@ export interface OrderResales {
   giveUp(): void;
   /** Positions in the order (from 0) that are settled on their rows. */
   kept(): number[];
-  /** The buyer's account goes with one of the resold tickets, not a minted one. */
-  carriesAccount(): boolean;
 }
 
 interface Unit {
@@ -100,10 +98,10 @@ const PAID_LATE_MS = 3 * 60_000;
 /** The ledger refuses a move once the event has ended. */
 const BEFORE_END_MS = 5 * 60_000;
 
-/** When this ticket's move may no longer begin. `resaleBy`: for a buyer who held it in time. */
-export function moveBy(t: { closesAtMs: number; endMs?: number }, resaleBy: number | null): number {
-  const final = resaleFinalAt(t.closesAtMs), by = resaleBy === null ? NaN : resaleBy + PAID_LATE_MS;
-  const last = Number.isNaN(by) ? final : Number.isNaN(final) ? by : Math.max(final, by);
+/** When this ticket's move may no longer begin. `resaleBy`: its buyer held it in time, and could pay until about then. */
+export function moveBy(t: { closesAtMs: number; endMs?: number }, resaleBy: number): number {
+  const final = resaleFinalAt(t.closesAtMs), by = resaleBy + PAID_LATE_MS;
+  const last = Number.isNaN(final) ? by : Math.max(final, by);
   return Math.min(last, (t.endMs ?? Infinity) - BEFORE_END_MS);
 }
 
@@ -118,10 +116,8 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
   if (!mine || !unit || mine.paymentIntentId !== o.paymentIntentId || mine.connectedAccountId !== o.account) return null;
 
   const live = deps.holdLive(o);
-  // A page with a time could only be paid within it, however late we hear. An ordinary one goes by its hold.
-  const heldAt = o.heldAt !== undefined && (o.resaleBy !== undefined || live) ? o.heldAt : null, held = heldAt !== null;
-  const mayHave = (l: ResaleListing): boolean => (held ? heldBeforeWinding(l, heldAt) : !l.winding);
-  /** Every row claimed, on the list the moment it exists: one left off would be minted as well. */
+  const mayHave = (l: ResaleListing): boolean => heldBeforeWinding(l, o.heldAt);
+  /** Every row claimed, on the list the moment it exists: one left off would be refunded as well. */
   const units: Unit[] = [];
   /** Which place in the order each row stands for, given up or not. */
   const positions = new Map<string, number>();
@@ -142,9 +138,8 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
       return theirs && fits(l, { ...o, unitPriceMinor: unit }, theirs) ? theirs : null;
     };
     const listed = deps.openListings().filter(mayHave);
-    // Paid with no hold left: never the ticket somebody else is paying for now. With one that the organiser's
-    // own covered: not where a buyer whom they did not cover needs it.
-    const others = live && o.resaleBy !== undefined ? [] : deps.promisedToOthers(o, live);
+    // Paid with no hold left: never the ticket somebody else holds now.
+    const others = live ? [] : deps.promisedToOthers(o);
     const free = others.length > 0 ? listed.filter(saleOf) : [];
     const seatsSince = (at: number): number => others.reduce((n, h) => n + (h.at >= at ? h.seats : 0), 0);
     /** Without it, too few are left for those who may have it, or for them and whoever came after them. */
@@ -212,6 +207,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
     }
   };
   const moves: string[] = [];
+  /** The place in the order whose ticket is saved to the buyer's account: the first to get as far as its move. */
   let accountAt: number | null = null;
 
   const recorded = (orderRef: string): boolean => {
@@ -232,7 +228,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
     };
     while (u) {
       const { row, listing, position }: Unit = u;
-      const t = await Promise.race([deps.sellable(listing, held).catch(() => null), late]);
+      const t = await Promise.race([deps.sellable(listing, true).catch(() => null), late]);
       if (t === LATE || cancelled()) return drop(u);
       if (t && !t.ok && t.status !== 503) {
         // Resale is over for this order, and so for every other listing: they stay for those it is not over for.
@@ -242,6 +238,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
       }
       // Without the onchain end nobody can say when it is too late to change hands.
       if (t?.ok && t.endKnown) {
+        accountAt ??= position;
         const s = await Promise.race([
           deps.startMove({
             eventId: o.eventId,
@@ -253,9 +250,9 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
             fromSession: listing.sessionId,
             toSession: o.sessionId,
             to: o.to,
-            ...(accountAt === position ? { account: o.buyerAccount } : {}),
+            ...(o.buyerAccount && accountAt === position ? { account: o.buyerAccount } : {}),
             resaleId: row.id,
-            notAfter: new Date(moveBy(t, held ? Math.max(o.resaleBy ?? 0, deps.now()) : null)).toISOString(),
+            notAfter: new Date(moveBy(t, Math.max(o.resaleBy, deps.now()))).toISOString(),
           }).catch(() => null),
           late,
         ]);
@@ -265,6 +262,8 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
           moves.push(s.move.id);
           return;
         }
+        // Refused for certain, so no ticket has the account yet: the next may.
+        if (s && s.reason !== "busy" && accountAt === position) accountAt = null;
         if (s?.reason === "too-late") return drop(u);
         if (s && s.reason !== "busy") {
           next(s.reason === "owner-changed" ? "TICKET_CHANGED" : "NOT_RESELLABLE");
@@ -287,8 +286,6 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
         giveUp();
         return "done";
       }
-      // With a ticket still to mint, the account goes with that one, as in any other order.
-      if (o.buyerAccount && units.length === o.quantity) accountAt = units[0]!.position;
       const until = deps.now() + (deps.patienceMs ?? PATIENCE_MS);
       const isLate = () => deps.now() >= until || !deps.takingSales();
       let watch: ReturnType<typeof setInterval> | undefined;
@@ -315,6 +312,5 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
         return units.filter((u) => !given.has(u.row.id)).map((u) => u.position).sort((a, b) => a - b);
       }
     },
-    carriesAccount: () => units.some((u) => u.position === accountAt && !given.has(u.row.id)),
   };
 }

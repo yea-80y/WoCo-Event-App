@@ -33,35 +33,31 @@ function world(sorts: Sort[]) {
   };
   return { deps, down, looked: () => looked };
 }
-const ask = (over: Partial<CheckoutAsk> = {}): CheckoutAsk => ({ wanted, quantity: 1, unsold: 0, heldBefore: 0, hasHold: true, hold: { at: 0, onReturns: true }, holdCountedReturns: true, ...over });
+const ask = (over: Partial<CheckoutAsk> = {}): CheckoutAsk => ({ wanted, quantity: 1, heldBefore: 0, heldAt: 0, ...over });
 const plan = (a: Partial<CheckoutAsk>, sorts: Sort[]) => planCheckout(ask(a), world(sorts).deps);
 
-test("nothing listed and the hold counted none: the checkout there always was, whatever the stock", async () => {
-  for (const unsold of [null, 0, 5]) assert.deepEqual(await plan({ unsold, holdCountedReturns: false }, []), { kind: "ordinary" });
-  assert.deepEqual(await plan({ wanted: null, holdCountedReturns: false }, ["good"]), { kind: "ordinary" });
-});
-
-test("the only return went away after the hold: sold out before a card is charged", async () => {
+test("one is listed and it is its seller's to sell: ok; none, or resale not on for it: sold out", async () => {
+  assert.deepEqual(await plan({}, ["good"]), { kind: "ok" });
   assert.deepEqual(await plan({}, []), { kind: "sold-out" });
-  assert.deepEqual(await plan({ wanted: null }, []), { kind: "sold-out" }, "switched off meanwhile");
-  assert.deepEqual(await plan({ unsold: 1 }, []), { kind: "checked", resale: false, short: false }, "the organiser's own ticket covers it");
-});
-
-test("a return covers what the organiser's own tickets do not", async () => {
-  assert.deepEqual(await plan({}, ["good"]), { kind: "checked", resale: true, short: true });
-  assert.deepEqual(await plan({ unsold: 1, quantity: 2 }, ["good"]), { kind: "checked", resale: true, short: true });
-  assert.deepEqual(await plan({ unsold: 5 }, ["good"]), { kind: "checked", resale: true, short: false });
+  assert.deepEqual(await plan({ quantity: 2 }, ["good"]), { kind: "sold-out" }, "never part of an order");
+  assert.deepEqual(await plan({ wanted: null }, ["good"]), { kind: "sold-out" }, "switched off meanwhile");
 });
 
 test("those who came first keep what is left", async () => {
   assert.deepEqual(await plan({ heldBefore: 1 }, ["good"]), { kind: "sold-out" });
-  assert.deepEqual(await plan({ heldBefore: 1 }, ["good", "good"]), { kind: "checked", resale: true, short: true });
-  assert.deepEqual(await plan({ unsold: 1, heldBefore: 1 }, ["good"]), { kind: "checked", resale: true, short: true });
+  assert.deepEqual(await plan({ heldBefore: 1 }, ["good", "good"]), { kind: "ok" });
 });
 
-test("without a hold only the organiser's own tickets can be bought", async () => {
-  assert.deepEqual(await plan({ hasHold: false, holdCountedReturns: false }, ["good"]), { kind: "needs-hold" });
-  assert.deepEqual(await plan({ hasHold: false, holdCountedReturns: false, unsold: 1 }, ["good"]), { kind: "checked", resale: true, short: false });
+test("coming down, or resale stopped: a hold given in time may pay, one too old for another page is told resale has closed", async () => {
+  const at = Date.parse("2026-02-01T00:00:00Z"), w = world(["good"]);
+  const winding = { ...w.deps, returnsFor: () => [{ ...listing(0), winding: { why: "WITHDRAWN", at: new Date(at).toISOString() } } as ResaleListing] };
+  const ends = (heldAt: number | null, deps: CheckoutDeps, newBuyers = true) => planCheckout(ask({ heldAt, wanted: { ...wanted, newBuyers } }), deps);
+  assert.deepEqual(await ends(at - 1, winding), { kind: "ok" });
+  assert.deepEqual(await ends(at + 1, winding), { kind: "sold-out", over: true }, "came after it began to come down");
+  assert.deepEqual(await ends(null, winding), { kind: "sold-out", over: true });
+  assert.deepEqual(await ends(at, w.deps, false), { kind: "ok" });
+  assert.deepEqual(await ends(null, w.deps, false), { kind: "sold-out", over: true });
+  assert.deepEqual(await ends(null, w.deps), { kind: "ok" }, "still on sale to anybody");
 });
 
 test("a definite no comes off sale there and then; what was not read says nothing about the ticket", async () => {
@@ -83,7 +79,7 @@ test("resale is over: not sold here, and left up for those who held one in time"
 });
 
 test("one that hangs costs the others nothing", async () => {
-  assert.deepEqual(await plan({}, ["hangs", "good"]), { kind: "checked", resale: true, short: true });
+  assert.deepEqual(await plan({}, ["hangs", "good"]), { kind: "ok" });
 });
 
 test("it looks at a few more than it needs, and never says sold out with some unlooked at", async () => {
@@ -92,18 +88,10 @@ test("it looks at a few more than it needs, and never says sold out with some un
   assert.equal(w.looked(), 5);
 });
 
-test("unreadable stock stops no sale", async () => {
-  assert.deepEqual(await plan({ unsold: null }, ["good"]), { kind: "checked", resale: true, short: true });
-  assert.deepEqual(await plan({ unsold: null }, ["busy"]), { kind: "checked", resale: false, short: true });
-});
-
 test("those who came first need listed tickets too: enough are looked at for them and for this order", async () => {
   const w = world(Array(6).fill("good"));
-  assert.deepEqual(await planCheckout(ask({ heldBefore: 4 }), w.deps), { kind: "checked", resale: true, short: true });
+  assert.deepEqual(await planCheckout(ask({ heldBefore: 4 }), w.deps), { kind: "ok" });
   assert.deepEqual(await plan({ heldBefore: 6 }, Array(6).fill("good")), { kind: "sold-out" });
-  const many = world(Array(20).fill("good"));
-  await planCheckout(ask({ unsold: 10, heldBefore: 12, quantity: 2 }), many.deps);
-  assert.equal(many.looked(), 7, "own tickets go to them first");
 });
 
 test("a listing just made may be ahead of the node asked: not sold, and not taken down", async () => {
@@ -113,10 +101,6 @@ test("a listing just made may be ahead of the node asked: not sold, and not take
   assert.equal(w.down.some((d) => d.startsWith("l9:")), false);
 });
 
-test("records that cannot be read: try again, never sold out, and no effect where the organiser's own cover it", async () => {
-  const broken = { ...world([]).deps, returnsFor: () => null };
-  const plan = (o: Partial<CheckoutAsk>) => planCheckout(ask(o), broken).then((p) => p.kind);
-  assert.equal(await plan({ unsold: 0, hasHold: true, holdCountedReturns: true }), "unknown");
-  assert.equal(await plan({ unsold: 5, hasHold: true, holdCountedReturns: true }), "checked");
-  assert.equal(await plan({ unsold: 0, holdCountedReturns: false }), "ordinary");
+test("records that cannot be read: try again, never sold out", async () => {
+  assert.deepEqual(await planCheckout(ask(), { ...world([]).deps, returnsFor: () => null }), { kind: "unknown" });
 });
