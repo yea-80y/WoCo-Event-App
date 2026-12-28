@@ -98,7 +98,10 @@ getStripe().checkout.sessions.create = (async (p: Sent) => {
   sent.push(p);
   return { id: `cs_new_${++made}`, url: "https://checkout.stripe.test/x", expires_at: p.expires_at };
 }) as never;
+let beforeExpire = async (): Promise<void> => {}, expireCalls = 0;
 getStripe().checkout.sessions.expire = (async (id: string) => {
+  expireCalls++;
+  await beforeExpire();
   if (stripeDown) throw new Error("unreachable");
   if (paid.includes(id) || shut.includes(id)) throw new Error("not open");
   shut.push(id);
@@ -293,9 +296,44 @@ test("many buyers after one abandoned ticket: one gets it, Stripe is asked once"
   const id = liveEvent();
   await page(id, buyer());
   pass(11);
+  const before = expireCalls;
+  beforeExpire = () => new Promise((r) => setTimeout(r, 20));
   const all = await Promise.all(Array.from({ length: 20 }, () => ask(id, buyer())));
+  beforeExpire = async () => {};
   assert.equal(all.filter((r) => r.status === 200).length, 1);
-  assert.equal(shut.length, 1);
+  assert.deepEqual([shut.length, expireCalls - before], [1, 1]);
+});
+
+test("the first buyer pays again just as the next is given the ticket: one of them has it, never both", async () => {
+  for (let k = 0; k < 12; k++) {
+    chain.sold = 49n;
+    const id = liveEvent(), first = buyer(), held = await hold(id, first);
+    await checkout(id, first, held);
+    pass(11);
+    // Stripe answers each of the two in its own time.
+    let turn = 0;
+    beforeExpire = () => new Promise((r) => setTimeout(r, [0, 5, 15][(k + turn++) % 3]));
+    const before = sent.length, next = buyer();
+    const [again, other] = await Promise.all([
+      new Promise((r) => setTimeout(r, k % 4)).then(() => checkout(id, first, held)),
+      new Promise((r) => setTimeout(r, (k >> 2) * 3)).then(() => ask(id, next)),
+    ]);
+    beforeExpire = async () => {};
+    const open = again.status === 200 && !shut.includes(`cs_new_${made}`);
+    assert.ok(!(open && other.status === 200), `${k}: both have it`);
+    assert.ok(store.heldFor(id, SERIES) <= 1, `${k}: ${sent.length - before} pages`);
+  }
+});
+
+test("the next page cannot be made: a hold past its ten minutes keeps the ticket two minutes, not ten more", async () => {
+  const id = liveEvent(), who = buyer(), held = await hold(id, who);
+  await checkout(id, who, held);
+  pass(12);
+  createFails = true;
+  assert.equal((await checkout(id, who, held)).status, 500);
+  createFails = false;
+  pass(3);
+  assert.equal((await ask(id, buyer())).status, 200);
 });
 
 test("a network's abandoned pages stop counting against it, up to three times its limit", async () => {

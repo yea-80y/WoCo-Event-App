@@ -155,6 +155,36 @@ test("a page with no hold that could not be closed is tried again each minute un
   assert.deepEqual(said, ["cs_orphan", "cs_orphan"]);
 });
 
+test("one that has run out by itself is forgotten, unasked", async () => {
+  let asked = 0;
+  store.noteOrphanPage({ sessionId: "cs_old", account: "acct_1", expiresAt: at(-min), sessions: 1 });
+  await store.tidyPages(async () => (asked++, "error"));
+  assert.equal(asked, 0);
+});
+
+test("one organiser's Stripe account refuses everything: every other's pages are still asked about", async () => {
+  mkdirSync(generalDir, { recursive: true });
+  const late = (id: string, account: string) => writeFileSync(fileOf(id), JSON.stringify(general(id, { checkout: { sessionId: `cs_${id}`, account, expiresAt: at(-10 * min), sessions: 1 }, expiresAt: at(-5 * min) })));
+  for (let i = 0; i < 40; i++) late(`a${i}`, `acct_gone${i % 8}`);
+  late("z", "acct_fine");
+  await store.tidyPages(async (c) => (c.account === "acct_fine" ? "expired" : "error"));
+  assert.deepEqual([store.isHeld("z"), store.heldFor(EV, SE)], [false, 40]);
+});
+
+test("a hold that ended never comes back: not by its page being closed for the next, nor by that next page", async () => {
+  const [id] = await paying(1);
+  assert.equal(await store.releasePayingHold(id!, async () => "expired"), "released");
+  store.markCheckoutClosed(id!, "cs_0");
+  assert.equal(store.isHeld(id!), false);
+  assert.equal(store.bindCheckout(id!, "cs_0", { sessionId: "cs_next", account: "acct_1", expiresAtMs: Date.now() + 30 * min }), false);
+});
+
+test("a hold that was paid gets no other page", async () => {
+  const [id] = await paying(1);
+  store.markPaid("cs_0");
+  assert.equal(store.bindCheckout(id!, "cs_0", { sessionId: "cs_next", account: "acct_1", expiresAtMs: Date.now() + 30 * min }), false);
+});
+
 test("health: red while a page nobody answered for, or a payment nobody took up, keeps a ticket off sale", async () => {
   mkdirSync(generalDir, { recursive: true });
   const page = (over: Record<string, unknown>) => ({ checkout: { sessionId: "cs_1", account: "acct_1", expiresAt: at(-60 * min), sessions: 1, ...over }, expiresAt: at(-55 * min) });
@@ -326,6 +356,13 @@ test("a listed ticket is gone: no page the organiser's own tickets covered is cl
   const [plain] = await paying(1, false);
   assert.equal(await store.trimHolds(EV, SE, () => 0, async () => "expired"), 0);
   assert.equal(store.isHeld(plain!), true);
+});
+
+test("one ticket for two, and the newer buyer is covered by the organiser's own: the one who is not goes, though they came first", async () => {
+  const [short] = await paying(1);
+  const [covered] = await paying(1, false);
+  assert.equal(await store.trimHolds(EV, SE, () => 1, async () => "expired"), 1);
+  assert.deepEqual([store.isHeld(short!), store.isHeld(covered!)], [false, true]);
 });
 
 test("Stripe slow or down: nobody else's hold waits for it, and nothing is let go", async () => {

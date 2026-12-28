@@ -85,6 +85,13 @@ test("a hold's open session is closed (and marked ours) before a new one opens; 
   assert.deepEqual(first.calls, ["get:h1", "bind:h1:null:cs_new"], "no session yet: nothing to close");
 });
 
+test("a general hold's page that has run out is still asked about: it may have been paid, and the news be late", async () => {
+  const ranOut = { sessionId: "cs_old", account: "acct_1", expiresAt: later(-3), sessions: 1 };
+  const d = sessionDeps("complete", true, heldHold({ seats: undefined, checkout: ranOut }));
+  const r = await openHeldSession("h1", "acct_1", 0, created, false, d.deps);
+  assert.deepEqual([r.ok, d.calls], [false, ["get:h1", "expire:cs_old"]]);
+});
+
 test("the session another tab bound since the route's read is the one closed (the hold is read afresh)", async () => {
   // The route read the hold with no session; by now a sibling tab bound cs_old.
   const d = sessionDeps("expired", true, withSession());

@@ -641,12 +641,24 @@ export function heldOnReturns(id: string): boolean {
 export async function askUnanswered(ask: (c: HoldCheckout) => Promise<SessionExpiry>, only?: { eventId: string; seriesId: string }): Promise<void> {
   ensureLoaded();
   const now = Date.now();
-  const late = [...reservations.values()].filter((r) => (!only || (r.eventId === only.eventId && r.seriesId === only.seriesId)) && unanswered(r, now));
-  // A seller may be waiting: a few at a time, and no more once Stripe answers none of them.
-  for (let i = 0; i < late.length; i += ASK_AT_ONCE) {
-    const said = await Promise.all(late.slice(i, i + ASK_AT_ONCE).map((r) => closeOnce(r, "lapsed", ask)));
-    if (said.every((s) => s === "error")) return;
+  const late = new Map<string, Reservation[]>();
+  for (const r of reservations.values()) {
+    if ((only && (r.eventId !== only.eventId || r.seriesId !== only.seriesId)) || !unanswered(r, now)) continue;
+    const account = r.checkout!.account;
+    late.set(account, [...(late.get(account) ?? []), r]);
   }
+  // A seller may be waiting: a few at a time, and no more of an account once Stripe answers none of them.
+  // By account: one organiser's that Stripe refuses must not keep every other's from being asked about.
+  const accounts = [...late.values()];
+  const worker = async (): Promise<void> => {
+    for (let mine = accounts.shift(); mine; mine = accounts.shift()) {
+      for (let i = 0; i < mine.length; i += ASK_AT_ONCE) {
+        const said = await Promise.all(mine.slice(i, i + ASK_AT_ONCE).map((r) => closeOnce(r, "lapsed", ask)));
+        if (said.every((s) => s === "error")) break;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: ASK_AT_ONCE }, worker));
 }
 
 /** Pages that belong to no hold and could not be closed: still payable, so tried again. Memory only; each dies by itself within the hour. */
@@ -659,7 +671,11 @@ export function noteOrphanPage(c: HoldCheckout): void {
 
 /** Every minute: pages nobody has answered for, anywhere, and pages that belong to no hold. */
 export async function tidyPages(expire: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<void> {
-  for (const c of [...orphans.values()].slice(0, ASK_AT_ONCE)) if ((await expire(c)) !== "error") orphans.delete(c.sessionId);
+  for (const c of [...orphans.values()].slice(0, ASK_AT_ONCE)) {
+    orphans.delete(c.sessionId);
+    // Past its time it can no longer be paid. One that could not be closed goes to the back.
+    if (Date.parse(c.expiresAt) > Date.now() && (await expire(c)) === "error") orphans.set(c.sessionId, c);
+  }
   await askUnanswered(expire);
 }
 
@@ -1377,7 +1393,7 @@ export function bindCheckout(
   ensureLoaded();
   const r = reservations.get(id);
   const now = Date.now();
-  if (!r || r.consumedAt || r.fulfilling || r.checkout?.paid || !isActive(r, now)) return false;
+  if (!r || r.consumedAt || r.fulfilling || r.releasedBy || r.checkout?.paid || !isActive(r, now)) return false;
   if ((r.checkout?.sessionId ?? null) !== prevSessionId) return false;
   const sessions = (r.checkout?.sessions ?? 0) + 1;
   if (sessions > MAX_SESSIONS_PER_HOLD) return false;
@@ -1452,7 +1468,8 @@ export function settleSeatedHold(id: string, sessionId: string, outcome: "minted
 export function markCheckoutClosed(id: string, sessionId: string): void {
   ensureLoaded();
   const r = reservations.get(id);
-  if (!r?.checkout || r.checkout.sessionId !== sessionId || r.consumedAt || r.fulfilling || r.checkout.paid) return;
+  // Ended while Stripe was asked: its tickets may be somebody else's by now, so it never comes back.
+  if (!r?.checkout || r.checkout.sessionId !== sessionId || r.consumedAt || r.fulfilling || r.checkout.paid || r.releasedBy) return;
   const now = Date.now();
   r.checkout = { ...r.checkout, expiresAt: new Date(Math.min(Date.parse(r.checkout.expiresAt), now)).toISOString(), closed: true };
   r.expiresAt = new Date(r.seats ? Math.min(Date.parse(r.expiresAt), now + RESERVATION_TTL_MS) : Math.max(firmUntil(r), now + NEXT_PAGE_MS)).toISOString();
