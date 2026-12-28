@@ -1,6 +1,7 @@
 /**
  * Pure verdicts for the `/api/health` postage, paymaster, ENS-parent, sub-ENS
- * minting and ticket minting alarms (#421, #522, #420, #598, #662).
+ * minting, ticket minting and bee chequebook alarms (#421, #522, #420, #598,
+ * #662, #1073).
  *
  * No network, no clock of its own, no env reads beyond the one function that
  * exists to read env. Everything here is a function of its arguments, so the
@@ -39,6 +40,7 @@ export interface ThresholdConfig {
   subEnsMinting: { sponsorMinEth: string; configError?: string };
   ticketMinting: { minMintable: number; alarmPct: number; sponsorMinEth: string; configError?: string };
   ledger2Relay: { minEth: string; configError?: string };
+  beeChequebook: { minXbzz: string; configError?: string };
 }
 
 export const DEFAULT_PAYMASTER_MIN_ETH = "0.0005";
@@ -95,9 +97,21 @@ export const DEFAULT_TICKET_SPONSOR_MIN_ETH = "0.0005";
  * cannot change those on chain (the server's own cancellation still stops sales).
  */
 export const DEFAULT_LEDGER2_RELAY_MIN_ETH = "0.0005";
+/**
+ * Our bee's chequebook floor (#1073), in xBZZ. The bee pays other Swarm nodes for
+ * bandwidth from it; empty, they stop serving it, chunk reads fail with 500 and
+ * publishes wait on STORAGE_BUSY. It ran dry unnoticed twice (2026-11-01, two days;
+ * 2026-12-22, six days). Measured spend: ~0.013 xBZZ/day idle, ~0.02 per deploy,
+ * ~0.018/day over December - so 0.1 is about five days of warning.
+ */
+export const DEFAULT_BEE_CHEQUEBOOK_MIN_XBZZ = "0.1";
+/** xBZZ has 16 decimals: 1 xBZZ = 1e16 PLUR, the unit bee answers in. */
+export const XBZZ_DECIMALS = 16;
 
 /** A decimal ETH amount, no exponent, at most 18 decimals — `parseEther` fodder. */
 const DECIMAL_ETH = /^\d+(\.\d{1,18})?$/;
+/** The same for xBZZ: at most 16 decimals, so it converts to PLUR exactly. */
+const DECIMAL_XBZZ = /^\d+(\.\d{1,16})?$/;
 
 function envInt(
   env: NodeJS.ProcessEnv,
@@ -141,6 +155,14 @@ function envEth(env: NodeJS.ProcessEnv, name: string, fallback: string, invalid:
   return fallback;
 }
 
+function envXbzz(env: NodeJS.ProcessEnv, name: string, fallback: string, invalid: string[]): string {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  if (DECIMAL_XBZZ.test(raw.trim()) && Number(raw) > 0) return raw.trim();
+  invalid.push(name);
+  return fallback;
+}
+
 export function readThresholdsFromEnv(env: NodeJS.ProcessEnv): ThresholdConfig {
   const pmInvalid: string[] = [];
   const minEth = envEth(env, "PAYMASTER_DEPOSIT_MIN_ETH", DEFAULT_PAYMASTER_MIN_ETH, pmInvalid);
@@ -164,7 +186,11 @@ export function readThresholdsFromEnv(env: NodeJS.ProcessEnv): ThresholdConfig {
   const relayInvalid: string[] = [];
   const relayMinEth = envEth(env, "LEDGER2_RELAY_MIN_ETH", DEFAULT_LEDGER2_RELAY_MIN_ETH, relayInvalid);
 
+  const chequebookInvalid: string[] = [];
+  const minXbzz = envXbzz(env, "BEE_CHEQUEBOOK_MIN_XBZZ", DEFAULT_BEE_CHEQUEBOOK_MIN_XBZZ, chequebookInvalid);
+
   return {
+    beeChequebook: { minXbzz, configError: configError(chequebookInvalid) },
     ledger2Relay: { minEth: relayMinEth, configError: configError(relayInvalid) },
     paymaster: { minEth, configError: configError(pmInvalid) },
     postage: { ttlMinSeconds, utilizationMaxPct, chainLagMaxBlocks, configError: configError(postInvalid) },
@@ -193,6 +219,33 @@ export function evaluatePaymaster(r: {
   }
   if (r.depositWei < r.minWei) {
     return { ok: false, reason: "EntryPoint deposit below minimum — Kernel userOps will start failing" };
+  }
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------------------
+// Bee chequebook
+// ---------------------------------------------------------------------------
+
+/**
+ * `availableBalance`, not `totalBalance`: total still counts cheques the bee has
+ * written to peers and they have not cashed, and bee refuses to write a cheque past
+ * available - which is the "out of funds" that stopped reads. On 2026-12-28 total
+ * read 1.27 xBZZ while available was 0.0000007.
+ */
+export function evaluateChequebook(r: {
+  availablePlur: bigint | null;
+  minPlur: bigint;
+  reason?: string | null;
+}): Check {
+  if (r.availablePlur === null) {
+    return { ok: null, reason: r.reason || "bee chequebook balance could not be read" };
+  }
+  if (r.availablePlur < r.minPlur) {
+    return {
+      ok: false,
+      reason: "bee chequebook below minimum: top it up from the node wallet before peers stop serving our bee",
+    };
   }
   return { ok: true };
 }

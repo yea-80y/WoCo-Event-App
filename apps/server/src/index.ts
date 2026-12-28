@@ -137,6 +137,7 @@ import {
   startHealthProbes,
   paymasterHealth,
   postageHealth,
+  beeChequebookHealth,
   subEnsParentHealth,
   subEnsMintingHealth,
   ticketMintingHealth,
@@ -544,6 +545,12 @@ function healthReport() {
     // question from stale state. `null` anywhere means the probe could not read,
     // which is deliberately NOT the same as healthy. Batch ids are truncated.
     postage: postageHealth(),
+    // Our bee's chequebook (#1073): what it pays other Swarm nodes with for
+    // bandwidth. Red below BEE_CHEQUEBOOK_MIN_XBZZ (default 0.1). It ran dry
+    // unnoticed twice, and then peers stop serving our bee: chunk reads 500,
+    // publishes wait on STORAGE_BUSY, gateway reads slow down. `availableXbzz` is
+    // the spendable part; `totalXbzz` also counts cheques peers have not cashed.
+    beeChequebook: beeChequebookHealth(),
     // The self-hosted CCIP-Read gateway (#419). `signer` must equal
     // L1Resolver.signer() on L1 — if this address changes and the resolver is
     // not updated, every *.woco.eth name stops resolving.
