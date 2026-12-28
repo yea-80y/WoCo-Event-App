@@ -702,7 +702,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm)
   domains.json (custom domains; also who last held each disconnected name and the open TXT-proof claims. Losing
     it disconnects every domain AND forgets the holders: a record left pointing here could then be claimed by
-    any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects)
+    any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects.
+    Unreadable = never overwritten, every domain request and custom-domain page fails until restored)
   device-grants.json (#746 — each account's added passkeys: owner-signed grants, signed removals
     and every nonce used. Losing it signs every added device out (re-add from the main passkey);
     nothing leaks or is granted. Losing the NONCES lets an old removal or grant be replayed.

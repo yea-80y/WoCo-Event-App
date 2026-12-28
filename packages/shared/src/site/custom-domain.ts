@@ -124,9 +124,10 @@ export function planDomain(hostname: string, target: DomainDnsTarget): DomainPla
 }
 
 /**
- * The TXT record that proves control of a domain's DNS, asked for only when another WoCo account holds the domain or
- * last held it (a record left pointing here would otherwise show whoever connects it next). The value names the
- * account (the server derives it), so a proof made for one account never moves a domain to another.
+ * The TXT record that proves control of a domain's DNS, asked for only when another WoCo account holds the name,
+ * last held it, or uses another name under the same domain (a record left pointing here would otherwise show
+ * whoever connects it next). The value is random, one per claim, kept by the server for that account and spent once
+ * the name changes hands, so a record left in a zone never moves the domain again later.
  */
 export const DOMAIN_PROOF_LABEL = "_woco-verify";
 

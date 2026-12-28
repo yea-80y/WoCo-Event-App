@@ -59,6 +59,14 @@ export interface DomainEntry {
   notifiedAt?: string;
 }
 
+/** Another account connected the hostname first (a race the connect route's checks lost): a 409, not a 500. */
+export class DomainTakenError extends Error {
+  constructor() {
+    super("This domain is already connected to another WoCo account.");
+    this.name = "DomainTakenError";
+  }
+}
+
 /** Who last held a disconnected domain. Its records may still point here, so another account must prove control. */
 interface ReleasedDomain {
   hostname: string;
@@ -88,19 +96,33 @@ interface DomainsStore {
 // ---------------------------------------------------------------------------
 
 let cache: DomainsStore = { v: 1, domains: [] };
-let loaded = false;
+let loading: Promise<DomainsStore> | null = null;
 
-async function loadDomains(): Promise<DomainsStore> {
-  if (loaded) return cache;
-  try {
-    const raw = await fs.readFile(DOMAINS_FILE, "utf-8");
-    cache = JSON.parse(raw);
-    loaded = true;
-  } catch {
-    cache = { v: 1, domains: [] };
-    loaded = true;
-  }
-  return cache;
+/**
+ * Missing = no domains yet. Unreadable = every domain request fails (throws) and nothing is written: the file also
+ * says who last held each disconnected name, and an empty store saved over it would let a record left pointing here
+ * be claimed without the proof. One load shared by concurrent first callers, so none of them edits a copy that is
+ * then thrown away; a failed load is retried on the next request (once the file is restored).
+ */
+function loadDomains(): Promise<DomainsStore> {
+  loading ??= (async () => {
+    let raw: string;
+    try {
+      raw = await fs.readFile(DOMAINS_FILE, "utf-8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      cache = { v: 1, domains: [] };
+      return cache;
+    }
+    const parsed = JSON.parse(raw) as DomainsStore;
+    if (!parsed || !Array.isArray(parsed.domains)) throw new Error("custom-domain registry is unreadable");
+    cache = parsed;
+    return cache;
+  })().catch((err) => {
+    loading = null;
+    throw err;
+  });
+  return loading;
 }
 
 async function saveDomains(): Promise<void> {
@@ -189,16 +211,18 @@ export async function registerDomain(
 
   const { onCloudflare, provider } = await detectProvider(normalized);
 
-  // Connected again: whoever holds it now is who a later claim must prove against, and every open claim's
-  // value is spent (a record left in the zone must not move the domain again later).
-  if (store.released) store.released = store.released.filter((r) => r.hostname !== normalized);
-  if (store.challenges) store.challenges = store.challenges.filter((c) => c.hostname !== normalized);
-
+  const owner = ownerAddress.toLowerCase();
   const existing = store.domains.find((d) => d.hostname === normalized);
+  if (existing && existing.ownerAddress !== owner) throw new DomainTakenError();
+
+  // Whoever holds it now is who a later claim must prove against. Open claims are spent only when the name
+  // changes hands (a record left in the zone must not move it again later); the holder connecting it again, or
+  // moving it to another page, leaves another account's claim in progress alone.
+  const lastHolder = existing?.ownerAddress ?? store.released?.find((r) => r.hostname === normalized)?.ownerAddress;
+  if (store.released) store.released = store.released.filter((r) => r.hostname !== normalized);
+  if (lastHolder !== owner && store.challenges) store.challenges = store.challenges.filter((c) => c.hostname !== normalized);
+
   if (existing) {
-    if (existing.ownerAddress !== ownerAddress.toLowerCase()) {
-      throw new Error("Domain already registered by another organiser");
-    }
     // Its records and certificate belong to the hostname, not the page: whether it
     // is verified or live carries over a move to another page.
     if (opts.redirectTo) existing.redirectTo = opts.redirectTo;
@@ -297,6 +321,9 @@ export function runDomainCheck(hostname: string, opts: { force?: boolean } = {})
     const entry = await getDomainByHostname(normalized);
     if (!entry) return null;
     const result = await checkDomain(entry, DNS_TARGET, checkDeps);
+    // Disconnected (or moved to another account) while the check ran: its answer, and any "live" email, belong to
+    // nobody now.
+    if (!(await loadDomains()).domains.includes(entry)) return null;
     // A DNS read that timed out is not an answer: keep what we last knew.
     if (result.unreadable) {
       const kept = { ...statusOf(entry), unreadable: true };
@@ -445,7 +472,17 @@ export async function claimNeed(hostname: string, ownerAddress: string): Promise
   return neighbours.some((d) => d.ownerAddress !== owner) ? "proof" : "free";
 }
 
-/** The record this account adds to prove control of `hostname`: the same one until it expires or anyone connects it. */
+export const MAX_OPEN_CLAIMS = 20;
+
+/** Why a proof is asked for, for the message: the name is held, was held, or another account uses its domain. */
+export async function proofReason(hostname: string): Promise<"held" | "released" | "neighbour"> {
+  const store = await loadDomains();
+  if (store.domains.some((d) => d.hostname === hostname)) return "held";
+  if (store.released?.some((r) => r.hostname === hostname)) return "released";
+  return "neighbour";
+}
+
+/** The record this account adds to prove control of `hostname`: the same one until it expires or it changes hands. */
 export async function proofRecordFor(hostname: string, ownerAddress: string, now = Date.now()): Promise<DomainRecord> {
   const store = await loadDomains();
   const owner = ownerAddress.toLowerCase();
@@ -455,7 +492,11 @@ export async function proofRecordFor(hostname: string, ownerAddress: string, now
     claim = { hostname, ownerAddress: owner, value: newProofValue(), expiresAt: new Date(now + PROOF_TTL_MS).toISOString() };
     open.push(claim);
   }
-  store.challenges = open;
+  // A bounded store: an account's oldest open claims make room past MAX_OPEN_CLAIMS (an organiser proves a few
+  // names at a time, never dozens).
+  const mine = open.filter((c) => c.ownerAddress === owner).sort((x, y) => x.expiresAt.localeCompare(y.expiresAt));
+  const drop = new Set(mine.slice(0, Math.max(0, mine.length - MAX_OPEN_CLAIMS)));
+  store.challenges = open.filter((c) => !drop.has(c));
   await saveDomains();
   return proofRecord(hostname, claim.value);
 }
@@ -469,7 +510,12 @@ export async function hasDomainProof(hostname: string, ownerAddress: string, now
   return txtHasValue(hostname, claim.value, checkDeps.reader);
 }
 
-/** A proven claim: the other account's hold on `hostname` (and its www or root) ends. */
+/**
+ * A proven claim: the other account's hold on `hostname` ends, with its partners (removeDomain). So when the other
+ * account had the www as its address and the root redirecting to it, a proof of the www alone also disconnects that
+ * root: it would redirect to a name the account no longer holds. The root is NOT moved to the prover (a proof flows
+ * down only); its last holder can reconnect it freely.
+ */
 export async function releaseFromOtherAccount(hostname: string, ownerAddress: string): Promise<void> {
   const entry = await getDomainByHostname(hostname);
   if (entry && entry.ownerAddress !== ownerAddress.toLowerCase()) await removeDomain(hostname, entry.ownerAddress);

@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { getDomainByHostname, type DomainEntry } from "../lib/domains/service.js";
 import { servedBuild } from "../lib/domains/deploy-record.js";
 import { PROBE_PATH, answerProbe } from "../lib/domains/serving-check.js";
@@ -14,6 +14,16 @@ const WOCO_HOSTS = new Set([
 /** Our TLS front answers certificate challenges itself; never redirect them. */
 const ACME_PATH = "/.well-known/acme-challenge/";
 
+/**
+ * A 301 for search engines, but cached for an hour, not for good: a browser keeps an uncached 301
+ * indefinitely, so an organiser who swaps which of a root and its www is the address would leave
+ * returning visitors in a loop only clearing their cache fixes.
+ */
+function permanentRedirect(c: Context, location: string) {
+  c.header("Cache-Control", "max-age=3600");
+  return c.redirect(location, 301);
+}
+
 export const customDomainProxy: MiddlewareHandler = async (c, next) => {
   const host = (c.req.header("host") ?? "").split(":")[0].toLowerCase();
 
@@ -21,7 +31,14 @@ export const customDomainProxy: MiddlewareHandler = async (c, next) => {
     return next();
   }
 
-  const entry = await getDomainByHostname(host);
+  let entry: DomainEntry | null;
+  try {
+    entry = await getDomainByHostname(host);
+  } catch {
+    // The registry is unreadable (service.ts): no host can be told apart from a custom domain, so none is served.
+    c.header("Retry-After", "60");
+    return c.text("Temporarily unavailable", 503);
+  }
   if (!entry || entry.deactivated) return next();
 
   const url = new URL(c.req.url);
@@ -43,14 +60,22 @@ export const customDomainProxy: MiddlewareHandler = async (c, next) => {
     if (!primary || primary.ownerAddress !== entry.ownerAddress || primary.deactivated) {
       return c.text("This website is not available right now.", 503);
     }
-    if (primary.live && !challenge) return c.redirect(`https://${primary.hostname}${url.pathname}${url.search}`, 301);
+    // A primary that itself redirects (a root and its www connected both ways round by two requests at once)
+    // would loop: show the page instead.
+    if (primary.live && !primary.redirectTo && !challenge) {
+      return permanentRedirect(c, `https://${primary.hostname}${url.pathname}${url.search}`);
+    }
     page = primary;
   }
 
   // Once live (its certificate works), plain HTTP moves to HTTPS. Our TLS front sets the
-  // header from the connection and drops a client's copy; absent = no redirect.
-  if (entry.live && c.req.header("x-forwarded-proto") === "http" && !challenge) {
-    return c.redirect(`https://${host}${url.pathname}${url.search}`, 301);
+  // header from the connection and drops a client's copy; absent = no redirect. Behind
+  // Cloudflare's "Flexible" mode every request reaches us over plain HTTP although the
+  // visitor is on HTTPS: CF-Visitor says how the visitor reached Cloudflare, so trust it to
+  // skip the redirect (a client sending it can only skip its own redirect).
+  const visitorOnHttps = (c.req.header("cf-visitor") ?? "").includes('"scheme":"https"');
+  if (entry.live && c.req.header("x-forwarded-proto") === "http" && !visitorOnHttps && !challenge) {
+    return permanentRedirect(c, `https://${host}${url.pathname}${url.search}`);
   }
 
   // The last deploy's build, never a hash stored from a request (lib/domains/deploy-record.ts).

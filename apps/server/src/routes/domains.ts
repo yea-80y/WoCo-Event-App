@@ -17,7 +17,9 @@ import {
   resolveDomain,
   claimNeed,
   hasDomainProof,
+  proofReason,
   proofRecordFor,
+  DomainTakenError,
   releaseFromOtherAccount,
   CNAME_TARGET,
   DNS_TARGET,
@@ -108,12 +110,14 @@ domains.post("/", requireAuth, async (c) => {
     let proven = false;
     if ((await claimNeed(plan.primary, owner)) === "proof") {
       if (!(await hasDomainProof(plan.primary, owner))) {
-        const held = await getDomainByHostname(plan.primary);
+        const why = await proofReason(plan.primary);
         return c.json({
           ok: false,
-          error: held
+          error: why === "held"
             ? "This domain is connected to another WoCo account. If it's yours, add the record below to prove it."
-            : "This domain was connected to another WoCo account before. If it's yours, add the record below to prove it.",
+            : why === "released"
+              ? "This domain was connected to another WoCo account before. If it's yours, add the record below to prove it."
+              : "Another WoCo account uses a name on this domain. If the domain is yours, add the record below to prove it.",
           code: "DOMAIN_PROOF_REQUIRED",
           data: { proof: await proofRecordFor(plan.primary, owner) },
         }, 409);
@@ -143,10 +147,15 @@ domains.post("/", requireAuth, async (c) => {
         ? existing.redirectTo !== undefined || !!samePage
         : provenBelow || (!existing && (await claimNeed(plan.partner, owner)) === "free");
       if (free) {
-        if (existing && existing.ownerAddress !== owner) await releaseFromOtherAccount(plan.partner, owner);
-        partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {
-          redirectTo: plan.primary,
-        });
+        try {
+          if (existing && existing.ownerAddress !== owner) await releaseFromOtherAccount(plan.partner, owner);
+          partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {
+            redirectTo: plan.primary,
+          });
+        } catch (err) {
+          // The address itself is connected: say so, without its partner, rather than report the whole connect failed.
+          console.warn("[domains] partner not connected:", err instanceof Error ? err.name : "unknown");
+        }
       }
     }
 
@@ -160,6 +169,7 @@ domains.post("/", requireAuth, async (c) => {
       },
     });
   } catch (err) {
+    if (err instanceof DomainTakenError) return c.json({ ok: false, error: err.message, code: "DOMAIN_TAKEN" }, 409);
     const msg = err instanceof Error ? err.message : "Registration failed";
     return c.json({ ok: false, error: msg }, 500);
   }
@@ -264,9 +274,9 @@ domains.get("/resolve/:hostname", async (c) => {
 domains.post("/remove", requireAuth, async (c) => {
   const parentAddress = c.get("parentAddress");
   const body = c.get("body") as Record<string, unknown>;
-  const hostname = body.hostname as string;
+  const hostname = body.hostname;
 
-  if (!hostname) {
+  if (typeof hostname !== "string" || !hostname) {
     return c.json({ ok: false, error: "hostname is required" }, 400);
   }
 

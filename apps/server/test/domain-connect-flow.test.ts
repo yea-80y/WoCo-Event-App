@@ -95,6 +95,12 @@ before(async () => {
       entry("cross.test", { verified: true, live: true }),
       entry("www.cross.test", { ownerAddress: OTHER, redirectTo: "cross.test" }),
       entry("shop.mixed.test", { ownerAddress: OTHER }),
+      // A root and its www each naming the other (two connects at once): never a redirect loop.
+      entry("loopa.test", { verified: true, live: true, redirectTo: "www.loopa.test" }),
+      entry("www.loopa.test", { verified: true, live: true, redirectTo: "loopa.test" }),
+      // Another account with the www as its address and the root redirecting to it.
+      entry("www.casc.test", { ownerAddress: OTHER }),
+      entry("casc.test", { ownerAddress: OTHER, redirectTo: "www.casc.test" }),
     ],
     released: [
       // Disconnected by another account (records may still point here), and by this organiser.
@@ -168,7 +174,7 @@ async function visit(host: string, path = "/about?x=1", headers: Record<string, 
   }) as typeof fetch;
   try {
     const resp = await proxied.request(`http://${host}${path}`, { headers: { host, ...headers } });
-    return { status: resp.status, location: resp.headers.get("location"), fetched };
+    return { status: resp.status, location: resp.headers.get("location"), cache: resp.headers.get("cache-control"), fetched };
   } finally {
     globalThis.fetch = real;
   }
@@ -180,6 +186,13 @@ test("the www sends visitors to the chosen address once that one is live, path a
   const r = await visit("www.live.test");
   assert.equal(r.status, 301);
   assert.equal(r.location, "https://live.test/about?x=1");
+  assert.equal(r.cache, "max-age=3600", "an uncached 301 is kept by browsers for good");
+});
+
+test("a root and its www naming each other show the page instead of looping", async () => {
+  const r = await visit("loopa.test");
+  assert.equal(r.status, 200);
+  assert.equal(r.fetched, `http://proxy.test/bzz/${BUILD}/about?x=1`);
 });
 
 test("until the chosen address is live, its www shows the page itself", async () => {
@@ -192,7 +205,13 @@ test("plain HTTP moves to HTTPS once a domain is live - never before, never with
   const live = await visit("live.test", "/about?x=1", { "x-forwarded-proto": "http" });
   assert.equal(live.status, 301);
   assert.equal(live.location, "https://live.test/about?x=1");
+  assert.equal(live.cache, "max-age=3600");
   assert.equal((await visit("live.test", "/about", { "x-forwarded-proto": "https" })).status, 200);
+  // Cloudflare "Flexible": the visitor is on HTTPS, Cloudflare reaches us over HTTP. A redirect would loop.
+  const flexible = await visit("live.test", "/about", { "x-forwarded-proto": "http", "cf-visitor": '{"scheme":"https"}' });
+  assert.equal(flexible.status, 200);
+  const cfPlain = await visit("live.test", "/about", { "x-forwarded-proto": "http", "cf-visitor": '{"scheme":"http"}' });
+  assert.equal(cfPlain.status, 301, "a visitor on plain HTTP through Cloudflare still moves to HTTPS");
   assert.equal((await visit("live.test", "/about")).status, 200, "no header: no redirect");
   assert.equal((await visit("wait.test", "/about", { "x-forwarded-proto": "http" })).status, 200, "not live yet");
   assert.equal((await visit("live.test", "/.well-known/acme-challenge/abc", { "x-forwarded-proto": "http" })).status, 200);
@@ -277,6 +296,72 @@ test("a domain another account holds moves only with a TXT record proving this a
   assert.notEqual(again.json.data.proof.value, proof.value);
 });
 
+test("the holder connecting its own name again never spends another account's claim; a change of hands does", async () => {
+  dnsMap = {};
+  assert.equal((await connect("keep.test")).status, 200);
+  const claim = await svc.proofRecordFor("keep.test", OTHER);
+  dnsMap = { "_woco-verify.keep.test": { txt: [claim.value] } };
+  assert.equal(await svc.hasDomainProof("keep.test", OTHER), true);
+  // Again, and moved to another page: the claim stands (re-posting cannot block the domain's owner).
+  assert.equal((await connect("keep.test")).status, 200);
+  assert.equal((await post(ORGANISER, "/api/domains", { hostname: "keep.test", siteId: OTHER_SITE, feedManifestHash: OTHER_MANIFEST })).status, 200);
+  assert.equal(await svc.hasDomainProof("keep.test", OTHER), true);
+  // Disconnected and reconnected by its last holder: still stands.
+  assert.equal(await svc.removeDomain("keep.test", ORG), true);
+  assert.equal((await connect("keep.test")).status, 200);
+  assert.equal(await svc.hasDomainProof("keep.test", OTHER), true);
+  // Changing hands spends it.
+  await svc.releaseFromOtherAccount("keep.test", OTHER);
+  await svc.registerDomain("keep.test", { siteId: "their-site" }, MANIFEST, BUILD, OTHER);
+  assert.equal(await svc.hasDomainProof("keep.test", OTHER), false);
+  // And a register that loses to another account's hold is a plain "taken", never a silent overwrite.
+  await assert.rejects(svc.registerDomain("keep.test", { siteId: SITE }, MANIFEST, BUILD, ORG), { name: "DomainTakenError" });
+});
+
+test("an account's open claims are bounded: the oldest make room", async () => {
+  const base = Date.parse("2026-12-28T12:00:00Z");
+  const values: string[] = [];
+  for (let i = 0; i < svc.MAX_OPEN_CLAIMS + 5; i++) {
+    values.push((await svc.proofRecordFor(`c${i}.cap${i}.test`, STRANGER.address, base + i * 1000)).value);
+  }
+  const at = base + 60_000;
+  dnsMap = { "_woco-verify.c0.cap0.test": { txt: [values[0]] }, [`_woco-verify.c${values.length - 1}.cap${values.length - 1}.test`]: { txt: [values[values.length - 1]] } };
+  assert.equal(await svc.hasDomainProof("c0.cap0.test", STRANGER.address, at), false, "the oldest went");
+  assert.equal(await svc.hasDomainProof(`c${values.length - 1}.cap${values.length - 1}.test`, STRANGER.address, at), true);
+});
+
+test("a check that finishes after its domain was disconnected records nothing and emails nobody", async () => {
+  dnsMap = { "race.test": { a: [IP] } };
+  assert.equal((await connect("race.test")).status, 200);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  svc.__setCheckDepsForTest({ reader, probe: async () => { await gate; return true; }, now: () => new Date("2026-12-28T20:00:00Z") });
+  try {
+    const running = svc.runDomainCheck("race.test", { force: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(await svc.removeDomain("race.test", ORG), true);
+    release();
+    assert.equal(await running, null);
+    assert.ok(!notices.includes("race.test"));
+    assert.equal(await svc.getDomainByHostname("race.test"), null);
+  } finally {
+    svc.__setCheckDepsForTest({ reader, probe: async (h) => { probeCalls.push(h); return probeAnswer(h); }, now: () => new Date("2026-12-28T20:00:00Z") });
+  }
+});
+
+test("a www proven from another account that had it as its address takes its root out too, never to the prover", async () => {
+  dnsMap = {};
+  const refused = await connect("www.casc.test");
+  assert.equal(refused.status, 409);
+  dnsMap = { "_woco-verify.www.casc.test": { txt: [refused.json.data.proof.value] } };
+  const proven = await connect("www.casc.test");
+  assert.equal(proven.status, 200);
+  assert.equal(proven.json.data.partner, null);
+  assert.equal(await svc.getDomainByHostname("casc.test"), null, "it would redirect to a name its account lost");
+  assert.equal(await svc.claimNeed("casc.test", ORG), "proof");
+  assert.equal(await svc.claimNeed("casc.test", OTHER), "free", "its last holder can reconnect it");
+});
+
 test("an expired claim proves nothing, and the next ask gives a fresh value", async () => {
   const first = await svc.proofRecordFor("expiry.test", ORG, Date.parse("2026-12-01T00:00:00Z"));
   dnsMap = { "_woco-verify.expiry.test": { txt: [first.value] } };
@@ -320,6 +405,7 @@ test("any name under a domain another account uses (or left a name in) needs the
     const r = await connect(hostname);
     assert.equal(r.status, 409, hostname);
     assert.equal(r.json.code, "DOMAIN_PROOF_REQUIRED", hostname);
+    assert.match(r.json.error, /Another WoCo account uses a name on this domain/, hostname);
   }
   assert.equal((await svc.getDomainByHostname("www.theirs.test"))?.ownerAddress, OTHER);
   assert.equal(await svc.claimNeed("fresh.test", ORG), "free");
@@ -440,6 +526,10 @@ test("disconnecting a domain takes its www with it, and nothing else", async () 
   assert.equal(await svc.claimNeed("www.mybar.test", OTHER), "proof");
   assert.equal(await svc.claimNeed("mybar.test", ORG), "free");
   assert.equal(await svc.claimNeed("never-connected.test", OTHER), "free");
+});
+
+test("a disconnect without a hostname string is a 400", async () => {
+  assert.equal((await post(ORGANISER, "/api/domains/remove", { hostname: 5 })).status, 400);
 });
 
 test("disconnecting never removes another account's name that points at the domain", async () => {

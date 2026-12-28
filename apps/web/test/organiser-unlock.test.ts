@@ -48,7 +48,8 @@ const GATED: Array<[file: string, signature: string, action: string]> = [
   ["creator/dashboard/CheckinPanel.svelte", "async function showPass", "doorPassSecretB64url("],
   ["creator/builder/tabs/EventsTab.svelte", "async function persistToggle", "await write()"],
   ["creator/sites/SiteEventsManager.svelte", "async function toggle", "SiteEvent(siteId"],
-  ["creator/builder/DomainLinker.svelte", "async function connect", "registerSiteDomain("],
+  // The one domain card for websites and event pages (SiteBuilder uses it too, since 2026-12-28).
+  ["creator/builder/DomainLinker.svelte", "async function connect", "connectDomain("],
   ["creator/builder/DomainLinker.svelte", "async function disconnect", "removeDomain("],
   ["creator/audience/SendingDomainPanel.svelte", "async function connect", "createSendingDomain("],
   ["creator/audience/SendingDomainPanel.svelte", "async function disconnect", "removeSendingDomain("],
@@ -60,7 +61,6 @@ const GATED: Array<[file: string, signature: string, action: string]> = [
   // The claim tap on a published site, the same confirm (its name is pointed straight after).
   ["creator/builder/MultiSiteBuilder.svelte", "async function armClaimPointer", "// Declined"],
   ["creator/SiteBuilder.svelte", "async function handleDeploy", "deployToSwarm()"],
-  ["creator/SiteBuilder.svelte", "async function handleRegisterDomain", "registerDomain("],
 ];
 
 for (const [file, signature, action] of GATED) {
