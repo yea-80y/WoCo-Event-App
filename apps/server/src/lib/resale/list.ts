@@ -13,7 +13,7 @@ import type { TicketSale } from "../stripe/ticket-sales.js";
 import { CARD_LIMIT, CARD_WINDOW_MS, cardUse } from "./card-limit.js";
 import { confirmEmail, listedEmail, type ResaleEmail, type ResaleEmailInput } from "./emails.js";
 import { CorrectedAddressMissing } from "../ticket-hold/contact.js";
-import { listingRefusal, maySell, no, resellable, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
+import { isOver, listingRefusal, maySell, no, resellable, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
 import type { ListingFate } from "./resales.js";
 import type { ListedBy, NewListing, ResaleListing } from "./store.js";
 import { LIST_TTL_MS, mintResaleToken, readResaleToken } from "./token.js";
@@ -36,6 +36,12 @@ export interface ListDeps extends EligibleDeps {
   pruneListings(now: number): number;
   openListing(l: NewListing, now: number): ResaleListing | null;
   closeListing(id: string, closedFor: string, now: number): boolean;
+  /** Coming down, or (null) staying up after all. */
+  setWinding(id: string, why: string | null, now: number): boolean;
+  /** Take down those coming down that no buyer's hold needs. */
+  settleWinding(eventId: string, seriesId: string): Promise<void>;
+  /** Seats held by buyers who were given listed tickets, and when the last of those holds can have ended. */
+  holdsOnReturns(eventId: string, seriesId: string): { seats: number; until: number };
   /** The tag of the card that paid for this sale (card-limit.ts). Throws on transport. */
   sellerCard(sale: TicketSale): Promise<string>;
   liveListings(): ResaleListing[];
@@ -62,6 +68,8 @@ export interface TicketResale {
   edition: number;
   /** Up for resale now. */
   listed: boolean;
+  /** Its seller took it down, and somebody was already paying: still `listed`, for them alone. */
+  comingDown?: true;
   /** Why it cannot be put up; absent when it can. */
   refusal?: { code: string; error: string };
   /** `email` = the purchase inbox is asked first. */
@@ -113,8 +121,8 @@ export async function ticketStatus(deps: ListDeps, qr: unknown): Promise<{ ok: t
 
 async function standing(deps: ListDeps, at: { eventId: string; seriesId: string; slot: number }): Promise<TicketResale> {
   const t = await resellable(deps, at.eventId, at.seriesId, at.slot);
-  const listed = deps.listingFor(at.eventId, at.seriesId, at.slot) !== null;
-  return t.ok ? view(t, listed) : refusalView(at, listed, forHolder(t));
+  const l = deps.listingFor(at.eventId, at.seriesId, at.slot), listed = l !== null;
+  return { ...(t.ok ? view(t, listed) : refusalView(at, listed, forHolder(t))), ...(l?.winding ? { comingDown: true as const } : {}) };
 }
 
 /** Tickets saved to this account. */
@@ -136,7 +144,8 @@ export async function requestListing(deps: ListDeps, qr: unknown): Promise<{ ok:
   if (!t.ok) return forHolder(t);
   const who = maySell(t, { kind: "payer" });
   if (who) return who;
-  if (deps.listingFor(t.eventId, t.seriesId, t.slot)) return no(409, "ALREADY_LISTED", "This ticket is already up for resale.");
+  const l = deps.listingFor(t.eventId, t.seriesId, t.slot);
+  if (l && (!l.winding || l.state !== "open")) return no(409, "ALREADY_LISTED", "This ticket is already up for resale.");
   let to: string | null;
   try {
     to = await deps.buyerEmail(t.sale.sessionId, t.sale.connectedAccountId);
@@ -195,7 +204,10 @@ function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard: string): R
   const already = deps.listingFor(t.eventId, t.seriesId, t.slot);
   const busy = already && taken(deps, already);
   if (busy) return busy;
-  if (already && already.owner === t.owner && already.sessionId === t.sale.sessionId && already.unitPriceMinor === t.unitPriceMinor && sameDecider(already.by, by)) return already;
+  if (already && already.owner === t.owner && already.sessionId === t.sale.sessionId && already.unitPriceMinor === t.unitPriceMinor && sameDecider(already.by, by)) {
+    // They changed their mind again.
+    return !already.winding || deps.setWinding(already.id, null, deps.now()) ? already : no(503, "NOT_RECORDED", "Couldn't put this ticket up. Try again shortly.");
+  }
   const sold = deps.soldForCard(sellerCard, deps.now());
   if (!deps.listingsReadable() || !sold) return unreadable();
   if (cardUse(sellerCard, deps.liveListings(), sold, already?.id) >= CARD_LIMIT) {
@@ -233,25 +245,25 @@ export async function listFromAccount(deps: ListDeps, account: string, at: { eve
 }
 
 /** The payer's answer from their inbox. */
-export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: true; data: { act: "list" | "withdraw"; ticket?: TicketResale; withdraw?: string } } | Refusal> {
+export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: true; data: { act: "list" | "withdraw"; ticket?: TicketResale; withdraw?: string; comesDownBy?: string } } | Refusal> {
   const token = readResaleToken(raw, deps.now());
   if (token === "expired") return no(410, "EXPIRED", "This link has expired. Start again from your ticket.");
   if (!token) return no(400, "BAD_LINK", "This link isn't valid.");
   if (token.act === "withdraw") {
     const l = deps.getListing(token.listingId);
     if (!l) return noListing(deps) ?? no(404, "NO_LISTING", "This ticket isn't up for resale.");
-    const down = takeDown(deps, l);
-    return down ?? { ok: true, data: { act: "withdraw" } };
+    const down = await takeDown(deps, l);
+    return down.ok ? { ok: true, data: { act: "withdraw", ...down.data } } : down;
   }
   const r = await withCard(deps, token.eventId, token.seriesId, token.slot);
   if (!r.ok) return r;
   const t = r.t;
   if (t.owner !== token.owner) return no(409, "TICKET_CHANGED", "This ticket has changed since that email. Start again from your newest ticket email.");
   if (inboxOf(t) !== token.inbox) return no(409, "INBOX_CHANGED", "This order's email address has changed since that email. Start again from your ticket.");
-  const had = deps.listingFor(t.eventId, t.seriesId, t.slot) !== null;
-  // Pressed twice, the listing it made is still up. Once that is down, only a new email puts it back.
+  const now = deps.listingFor(t.eventId, t.seriesId, t.slot), had = now !== null && !now.winding;
+  // Pressed twice, the listing it made is still up. Once that is down, or coming down, only a new email puts it back.
   const last = deps.newestListing(t.eventId, t.seriesId, t.slot);
-  if (!had && last && Date.parse(last.createdAt) >= token.exp - LIST_TTL_MS) return no(409, "LINK_USED", "This link has been used. Start again from your ticket.");
+  if (!had && last && Date.parse(last.upAt ?? last.createdAt) >= token.exp - LIST_TTL_MS) return no(409, "LINK_USED", "This link has been used. Start again from your ticket.");
   const l = put(deps, t, { kind: "payer" }, r.card);
   if ("ok" in l) return l;
   const withdraw = mintResaleToken({ act: "withdraw", listingId: l.id });
@@ -264,20 +276,43 @@ export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: tr
   return { ok: true, data: { act: "list", ticket: view(t, true), withdraw } };
 }
 
-function takeDown(deps: ListDeps, l: ResaleListing): Refusal | null {
-  if (l.state === "closed") return l.closedFor === "SOLD" ? no(409, "SOLD", "This ticket has already been sold.") : null;
-  const busy = taken(deps, l);
-  if (busy) return busy;
-  return deps.closeListing(l.id, "WITHDRAWN", deps.now()) ? null : no(503, "NOT_RECORDED", "Couldn't take this ticket down. Try again shortly.");
+/** `comesDownBy`: somebody holds it and may be paying. It is off sale to everybody else, and gone by then unless they buy it. */
+type Down = { ok: true; data: { comesDownBy?: string } };
+
+async function takeDown(deps: ListDeps, l: ResaleListing, why = "WITHDRAWN"): Promise<Down | Refusal> {
+  const state = (now: ResaleListing): Down | Refusal | null =>
+    now.state === "closed" ? (now.closedFor === "SOLD" ? no(409, "SOLD", "This ticket has already been sold.") : { ok: true, data: {} }) : taken(deps, now);
+  const before = state(l);
+  if (before) return before;
+  const failed = no(503, "NOT_RECORDED", "Couldn't take this ticket down. Try again shortly.");
+  if (deps.holdsOnReturns(l.eventId, l.seriesId).seats === 0) return deps.closeListing(l.id, why, deps.now()) ? { ok: true, data: {} } : failed;
+  if (!deps.setWinding(l.id, why, deps.now())) return failed;
+  await deps.settleWinding(l.eventId, l.seriesId);
+  const after = deps.getListing(l.id);
+  return (after && state(after)) ?? { ok: true, data: { comesDownBy: new Date(deps.holdsOnReturns(l.eventId, l.seriesId).until).toISOString() } };
+}
+
+/**
+ * This ticket is about to be saved to an account or given a new code, and its listing dies with that.
+ * False = somebody is buying it, or is holding it and may be: not now.
+ */
+export async function offSaleFor(deps: ListDeps, at: { eventId: string; seriesId: string; slot: number }, why: string): Promise<boolean> {
+  const l = deps.listingFor(at.eventId, at.seriesId, at.slot);
+  if (!l) return true;
+  const down = await takeDown(deps, l, why);
+  return down.ok && !down.data.comesDownBy;
 }
 
 /** Whoever holds the ticket may take it down, whoever put it up. */
-export function withdrawFromAccount(deps: ListDeps, account: string, at: { eventId: string; seriesId: string; edition: number }): { ok: true } | Refusal {
+export async function withdrawFromAccount(deps: ListDeps, account: string, at: { eventId: string; seriesId: string; edition: number }): Promise<Down | Refusal> {
   const notYours = savedTo(deps, account, at);
   if (notYours) return notYours;
   const l = deps.listingFor(at.eventId, at.seriesId, at.edition - 1);
-  return (l ? takeDown(deps, l) : noListing(deps)) ?? { ok: true };
+  return l ? takeDown(deps, l) : noListing(deps) ?? { ok: true, data: {} };
 }
+
+/** Listings of events whose resale read as over in the last pass. One read can be of an older version of the event. */
+let over = new Set<string>();
 
 /** Take down every listing that may no longer sell. One that could not be checked is left for the next pass. */
 export async function closeStaleListings(deps: ListDeps): Promise<number> {
@@ -294,12 +329,23 @@ export async function closeStaleListings(deps: ListDeps): Promise<number> {
   };
   deps.pruneListings(deps.now());
   deps.dropCardTags(deps.now());
+  const overNow = new Set<string>();
   for (const l of deps.openListings()) {
-    let r = await listingRefusal(once, l).catch(() => null);
+    let r = await listingRefusal(once, l).catch(() => no(503, "UNREADABLE", ""));
     if (deps.now() - Date.parse(l.createdAt) > MAX_LISTED_MS) r = no(409, "EXPIRED", "");
+    // Resale is open again, so this one is too - unless its seller took it down meanwhile.
+    if (!r && isOver(deps.getListing(l.id)?.winding?.why ?? "")) deps.setWinding(l.id, null, deps.now());
     // Taken by an order while this looked: that order decides now.
     if (!r || r.status === 503 || deps.getListing(l.id)?.state !== "open" || deps.fateOfListing(l.id)?.kind !== "free") continue;
-    if (deps.closeListing(l.id, r.code, deps.now())) closed++;
+    if (isOver(r.code)) {
+      overNow.add(l.id);
+      // Its seller may have taken it down while this looked, and that reason outlasts resale opening again.
+      if (over.has(l.id) && !deps.getListing(l.id)?.winding) deps.setWinding(l.id, r.code, deps.now());
+    } else if (deps.closeListing(l.id, r.code, deps.now())) closed++;
   }
+  over = overNow;
+  const coming = deps.openListings().filter((l) => l.winding);
+  for (const at of new Map(coming.map((l) => [`${l.eventId}|${l.seriesId}`, l])).values()) await deps.settleWinding(at.eventId, at.seriesId);
+  closed += coming.filter((l) => deps.getListing(l.id)?.state === "closed").length;
   return closed;
 }

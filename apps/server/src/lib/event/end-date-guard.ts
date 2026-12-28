@@ -67,11 +67,12 @@ function remember(memo: Map<string, EndMemo>, k: string, endMs: number, movable:
 function recall(memo: Map<string, EndMemo>, k: string, now: number): number | undefined {
   const hit = memo.get(k);
   if (!hit) return undefined;
-  if (now >= hit.until) {
-    memo.delete(k);
-    return undefined;
-  }
-  return hit.endMs;
+  return now >= hit.until ? undefined : hit.endMs;
+}
+
+/** The last end read, however old, with no read of its own; undefined = never read here. */
+export function lastKnownChainEndMs(contract: EventContractTarget, onChainEventId: string): number | undefined {
+  return _endMemoAt.get(`${contractKey(contract)}:${onChainEventId.toLowerCase()}`)?.endMs;
 }
 
 /** Our relay moved this registration's cutoff: forget the old one everywhere. */

@@ -19,7 +19,7 @@ export const liveCheckoutDeps: CheckoutDeps = {
       return null;
     }
   },
-  sellable: (l) => sellable(liveListDeps, l),
+  sellable: (l, held) => sellable(liveListDeps, l, held),
   slotOwner: async (c, onChainEventId, slot) => (await getSlotDataAt(c, onChainEventId, slot)).owner,
   takeDown: (l, code) => {
     // A cancelled event's listings come down with it, in the sweep.

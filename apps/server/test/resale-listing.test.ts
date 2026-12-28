@@ -2,7 +2,7 @@
  * Putting a ticket up for resale (lib/resale/, routes/resale.ts), with the real listing
  * store, tokens and ticket signatures.
  *
- * MUTATION: let a link list twice or outlive a correction of the inbox, tell a stranger more than "not yours", take an
+ * MUTATION: let a link list twice (also while its ticket is coming down) or outlive a correction of the inbox, tell a stranger more than "not yours", take an
  * unreadable record for a no, take down or resell a ticket somebody is buying, or let the payer list a ticket saved to an account, let the ticket's code alone
  * list it, put the confirmation link in a reply, drop a check in eligible.ts, or close a
  * listing on a 503, and a case below goes red.
@@ -85,7 +85,7 @@ function world() {
     linkFor: (t) => { w.links.push(t); return `https://app/#/resale/${t}`; },
     listingsReadable: store.listingsReadable, listingFor: store.listingFor, getListing: store.getListing,
     openListings: store.openListings, newestListing: store.newestListing, pruneListings: store.pruneListings, openListing: store.openListing, closeListing: store.closeListing,
-    sellerCard: async () => { w.cardReads++; if (w.cardDown) throw new Error("stripe"); w.whileCard?.(); return w.card; }, liveListings: store.liveListings, soldForCard: rows.soldForCard, dropCardTags: rows.dropCardTags,
+    setWinding: store.setWinding, settleWinding: async () => {}, holdsOnReturns: () => ({ seats: 0, until: 0 }), sellerCard: async () => { w.cardReads++; if (w.cardDown) throw new Error("stripe"); w.whileCard?.(); return w.card; }, liveListings: store.liveListings, soldForCard: rows.soldForCard, dropCardTags: rows.dropCardTags,
   };
   return { w, deps };
 }
@@ -147,9 +147,9 @@ test("a ticket saved to an account is that account's to sell, never the payer's"
   assert.equal(open(), null);
   assert.ok((await L.listFromAccount(deps, ALICE.toUpperCase().replace("0X", "0x"), at)).ok);
   assert.deepEqual(open()!.by, { kind: "account", account: ALICE });
-  assert.equal(code(L.withdrawFromAccount(deps, BOB, at)), "NOT_YOURS");
+  assert.equal(code(await L.withdrawFromAccount(deps, BOB, at)), "NOT_YOURS");
   assert.ok(open());
-  assert.ok(L.withdrawFromAccount(deps, ALICE, at).ok);
+  assert.ok((await L.withdrawFromAccount(deps, ALICE, at)).ok);
   assert.equal(open(), null);
   w.account = undefined;
   assert.equal(code(await L.listFromAccount(deps, ALICE, at)), "NOT_YOURS", "saved to nobody");
@@ -270,12 +270,12 @@ test("an order has the ticket, and the listing does not say so yet: it is neithe
   const id = open()!.id;
   for (const [fate, answer] of [[{ kind: "buying", buyer: "cs_b" }, "BEING_BOUGHT"], [{ kind: "gone", why: "SOLD" }, "SOLD"], [null, "UNREADABLE"]] as const) {
     const d = { ...deps, fateOfListing: () => fate };
-    assert.equal(code(L.withdrawFromAccount(d, ALICE, at)), answer);
+    assert.equal(code(await L.withdrawFromAccount(d, ALICE, at)), answer);
     assert.equal(code(await L.listFromAccount(d, ALICE, at)), answer);
     assert.equal(await L.closeStaleListings({ ...d, checkedIn: () => new Set([SLOT + 1]) }), 0);
     assert.equal(store.getListing(id)!.state, "open");
   }
-  assert.equal(L.withdrawFromAccount(deps, ALICE, at).ok, true);
+  assert.equal((await L.withdrawFromAccount(deps, ALICE, at)).ok, true);
 });
 
 test("a ticket for sale comes with its closing time, and whether the onchain end was read", async () => {
@@ -348,6 +348,53 @@ test("a link lists once: after a withdrawal only a new email puts the ticket bac
   assert.ok((await L.followLink(deps, w.links.at(-1))).ok);
 });
 
+test("a link lists once while a withdrawn ticket is still coming down for a buyer: the used one never puts it back, a new email does", async () => {
+  const { w, deps } = world();
+  let seats = 1;
+  deps.holdsOnReturns = () => ({ seats, until: w.now + 60 * 60_000 });
+  const qr = await qrOf();
+  await L.requestListing(deps, qr);
+  assert.equal(code(await L.followLink(deps, w.links[0])), "ok");
+  const withdraw = async () => {
+    w.now += 60_000;
+    assert.equal(code(await L.withdrawFromAccount({ ...deps, bindingOf: () => ({ parentAddress: ALICE }) as never }, ALICE, AT)), "ok");
+  };
+  await withdraw();
+  assert.equal(open()!.winding?.why, "WITHDRAWN");
+  w.now += 60_000;
+  assert.equal(code(await L.followLink(deps, w.links[0])), "LINK_USED");
+  assert.equal(open()!.winding?.why, "WITHDRAWN", "still coming down");
+
+  assert.equal(code(await L.requestListing(deps, qr)), "ok", "a new email may be asked for");
+  const again = w.links.at(-1)!, id = open()!.id;
+  w.now += 60_000;
+  assert.equal(code(await L.followLink(deps, again)), "ok");
+  assert.ok(open()!.id === id && !open()!.winding, "the same listing, up again");
+  assert.equal(code(await L.followLink(deps, again)), "ok", "pressed twice, still up");
+  assert.equal(code(await L.requestListing(deps, qr)), "ALREADY_LISTED");
+
+  await withdraw();
+  assert.equal(code(await L.followLink(deps, again)), "LINK_USED", "nor does the second link work twice");
+  store.closeListing(id, "WITHDRAWN", w.now);
+  assert.equal(code(await L.followLink(deps, again)), "LINK_USED", "nor once it has come down");
+});
+
+test("a new email asked for while a ticket is coming down still works if it comes down first", async () => {
+  const { w, deps } = world();
+  deps.holdsOnReturns = () => ({ seats: 1, until: w.now + 60 * 60_000 });
+  const qr = await qrOf();
+  await L.requestListing(deps, qr);
+  const up = await L.followLink(deps, w.links[0]);
+  assert.ok(up.ok);
+  w.now += 60_000;
+  await L.followLink(deps, up.data.withdraw);
+  w.now += 60_000;
+  assert.equal(code(await L.requestListing(deps, qr)), "ok");
+  w.now += 60_000;
+  store.closeListing(open()!.id, "WITHDRAWN", w.now);
+  assert.equal(code(await L.followLink(deps, w.links.at(-1))), "ok");
+});
+
 test("a link sent before the inbox was corrected lists nothing", async () => {
   const { w, deps } = world();
   await L.requestListing(deps, await qrOf());
@@ -370,7 +417,7 @@ test("a stranger learns nothing; whoever holds the code learns nothing of the pa
   assert.equal(code(await L.listFromAccount(deps, BOB, AT)), "NOT_YOURS");
   assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "CHECKED_IN");
   assert.equal(code(await L.listFromAccount({ ...deps, salesReadable: () => false }, BOB, AT)), "UNREADABLE");
-  assert.equal(code(L.withdrawFromAccount({ ...deps, salesReadable: () => false }, ALICE, AT)), "UNREADABLE");
+  assert.equal(code(await L.withdrawFromAccount({ ...deps, salesReadable: () => false }, ALICE, AT)), "UNREADABLE");
   for (const change of [(x: typeof w) => { x.sale.dispute = { state: "open" }; }, (x: typeof w) => { x.sale.partialRefund = { amount: 1 }; }]) {
     const o = world();
     change(o.w);
@@ -418,7 +465,7 @@ test("a ticket being bought: not taken down, not listed again, not swept, and re
   store.__restartForTests();
   assert.ok(store.listingsReadable());
   assert.deepEqual(store.openListings(), [], "never matched twice");
-  assert.equal(code(L.withdrawFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
+  assert.equal(code(await L.withdrawFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
   assert.equal(code(await L.followLink(deps, T.mintResaleToken({ act: "withdraw", listingId: l.id }))), "BEING_BOUGHT");
   assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
   assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]) }), 0);
@@ -445,9 +492,9 @@ test("with a listing file unreadable, a ticket is never said to be down when it 
   const { w, deps } = world();
   w.account = ALICE;
   const blind = { ...deps, listingsReadable: () => false };
-  assert.equal(code(L.withdrawFromAccount(blind, ALICE, AT)), "UNREADABLE");
+  assert.equal(code(await L.withdrawFromAccount(blind, ALICE, AT)), "UNREADABLE");
   assert.equal(code(await L.followLink(blind, T.mintResaleToken({ act: "withdraw", listingId: "gone" }))), "UNREADABLE");
-  assert.ok(L.withdrawFromAccount(deps, ALICE, AT).ok);
+  assert.ok((await L.withdrawFromAccount(deps, ALICE, AT)).ok);
 });
 
 test("the sweep reads each event once, ends listings nobody can check for ever, and forgets old closed ones", async () => {

@@ -44,7 +44,8 @@ import {
 } from "@woco/shared";
 import { planCheckout } from "../lib/resale/checkout.js";
 import { liveCheckoutDeps } from "../lib/resale/checkout-live.js";
-import { onlyReturnsOnSale, returnsInStock, wantedFor } from "../lib/resale/stock.js";
+import type { Hold } from "../lib/resale/fits.js";
+import { onlyReturnsOnSale, returnsHeld, wantedFor } from "../lib/resale/stock.js";
 import { checkSalesWindow, salesClosedMessage } from "../lib/event/sales-window.js";
 import { checkSeriesSaleWindow, seriesSaleMessage } from "../lib/event/series-window.js";
 import { checkoutExpiresAt, seatedCheckoutExpiresAt } from "../lib/event/checkout-expiry.js";
@@ -87,7 +88,7 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
-import { getReservation, heldBefore, isHeld, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, reservationsPersisting, type Reservation } from "../lib/event/reservation-store.js";
+import { getReservation, heldBefore, heldOnReturns, isHeld, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
 import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
 import { openHeldSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
@@ -660,6 +661,7 @@ stripe.post("/create-checkout", async (c) => {
   let reservationId: string | undefined;
   /** Kept from here on: the hold can lapse while this request reads the chain, and its mark goes with it. */
   let holdCountedReturns = false;
+  let hold: Hold | null = null;
   if (typeof rawReservationId === "string" && rawReservationId) {
     const r = getReservation(rawReservationId);
     if (!r) {
@@ -679,6 +681,7 @@ stripe.post("/create-checkout", async (c) => {
     }
     reservationId = r.id;
     holdCountedReturns = r.returns === true;
+    hold = { at: Date.parse(r.createdAt), onReturns: heldOnReturns(r.id) };
   }
 
   if (!eventId || !seriesId) {
@@ -970,7 +973,7 @@ stripe.post("/create-checkout", async (c) => {
   // imported tier with a lapsed saleEnd stayed purchasable — while the event's
   // own JSON-LD (offers.validFrom/validThrough) told search engines it wasn't.
   const seriesWindow = checkSeriesSaleWindow(series);
-  const onlyReturns = onlyReturnsOnSale(event, series, seriesWindow);
+  const onlyReturns = onlyReturnsOnSale(event, series, seriesWindow, !!hold?.onReturns);
   if (!seriesWindow.open && !onlyReturns) {
     console.warn(
       `[stripe/create-checkout] BLOCKED — series window ${seriesWindow.reason}; refusing to charge ` +
@@ -1112,6 +1115,7 @@ stripe.post("/create-checkout", async (c) => {
     unsold,
     heldBefore: heldBefore(eventId, seriesId, reservationId),
     hasHold: !!reservationId && !holdLapsed(),
+    hold: hold && Date.now() < hold.at + RESERVATION_TTL_MS ? hold : null,
     // Closed to all but returns: never the ordinary checkout, whatever this buyer holds.
     holdCountedReturns: holdCountedReturns || onlyReturns,
   }, liveCheckoutDeps);
@@ -1120,6 +1124,9 @@ stripe.post("/create-checkout", async (c) => {
   }
   if (resalePlan.kind === "needs-hold") {
     return c.json({ ok: false, error: "These are the last tickets. Please go back and choose them again so we can hold them for you.", code: "HOLD_REQUIRED" }, 409);
+  }
+  if (resalePlan.kind === "sold-out" && resalePlan.over) {
+    return c.json({ ok: false, error: "Resale has closed for these tickets. You haven't been charged." }, 409);
   }
   if (resalePlan.kind === "sold-out" || (resalePlan.kind === "ordinary" && !skipAvailability && unsold !== null && unsold < quantity)) {
     return c.json({ ok: false, error: "Sold out" }, 409);
@@ -1320,6 +1327,9 @@ stripe.post("/create-checkout", async (c) => {
       ...(retainMonths !== undefined ? { retainMonths: String(retainMonths) } : {}),
       // Only a session carrying this is given a ticket from a seller (fulfilment.ts step 0b).
       ...(resale ? { resale: "1" } : {}),
+      // Held in time: the ticket is this buyer's, whatever happens to resale (lib/resale/winding.ts).
+      ...(resale && hold && (payingHold || hold.onReturns) ? { resaleHeldAt: new Date(hold.at).toISOString() } : {}),
+      ...(resale && payingHold ? { resaleBy: new Date(expiresAt! * 1000 + SEATED_HOLD_GRACE_MS).toISOString() } : {}),
       // Paid or not, whatever is listed by then, this order is never minted a ticket (step 3e).
       ...(onlyReturns ? { returnsOnly: "1" } : {}),
     };
@@ -1399,7 +1409,7 @@ stripe.post("/create-checkout", async (c) => {
       if (!opened.ok) return c.json(opened.body, opened.status);
       session = opened.session;
       // Taken down while Stripe was making the page: nothing was bound for the take-down to close.
-      if (shortStock && unsold !== null && unsold - heldBefore(eventId, seriesId, payingHold.id) + returnsInStock(event, series, series.onChainEventId, mintTarget) < quantity) {
+      if (shortStock && unsold !== null && unsold - heldBefore(eventId, seriesId, payingHold.id) + returnsHeld(event, series, series.onChainEventId, mintTarget) < quantity) {
         await releasePayingHold(payingHold.id, expireCheckoutSession);
         return c.json({ ok: false, error: "Sold out" }, 409);
       }
