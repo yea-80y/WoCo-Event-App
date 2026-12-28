@@ -1,10 +1,11 @@
 import type { PointerRequest, UserProfile, UpdateProfileRequest } from "@woco/shared";
 import { profileBindOutcome, type ProfileBindOutcome, type ProfileBindWarning } from "../sub-ens/pointer-policy.js";
 import { profileDataContentTopic, profileAvatarContentTopic, mergeProfileText } from "@woco/shared";
+import { ownProfileLabelOf, type OwnProfileLabel } from "../sub-ens/own-names.js";
 import { authPost, authGet, get } from "./client.js";
 import { apiError } from "./errors.js";
 import { auth } from "../auth/auth-store.svelte.js";
-import { readContentFeed } from "../swarm/content-feed.js";
+import { readContentFeed, readContentFeedResult } from "../swarm/content-feed.js";
 import { FEED_ROUTES } from "../swarm/gateways.js";
 import { retryOnceIfInconclusive, type LateRetry } from "../swarm/late-retry.js";
 import { writeProfileAvatar, writeProfileData } from "./profile-save.js";
@@ -87,6 +88,19 @@ async function readClientProfile(address: string, signer: string): Promise<UserP
     else profile = { v: 1, address: addr, avatarRef: avatar.avatarRef, updatedAt: new Date().toISOString() };
   }
   return profile;
+}
+
+/**
+ * The name in `address`'s own profile, read from its feed under `signer` thoroughly: the profile name
+ * "Your domains" checks on the chain (`sub-ens/own-names-source.ts`). A profile that could not be read,
+ * or read only from an inconclusive scan, is "unknown", never "no name" (`ownProfileLabelOf`).
+ */
+export async function readOwnProfileLabel(address: string, signer: string): Promise<OwnProfileLabel> {
+  const read = await readContentFeedResult<UserProfile>(signer, profileDataContentTopic(address), {
+    route: FEED_ROUTES.profile,
+    thorough: true,
+  }).catch(() => null);
+  return ownProfileLabelOf(read);
 }
 
 // ---------------------------------------------------------------------------

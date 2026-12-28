@@ -2,10 +2,12 @@
  * The WoCo-built rule: a sub-name may only ever show a collection WoCo itself built,
  * or the app (ens-gateway/ccip.ts `contenthashPolicy`, sub-ens/name-targets.ts).
  *
- * Why it is a security rule: the passkey RP ID is `woco.eth.limo`, and a browser
- * whose Public Suffix List predates 2026-09-01 (Chrome 152 measured on 2026-10-09)
- * lets any page under it ask for the user's passkey - whose PRF output IS the
- * account. The holder controls the pointer and the feed behind it, so the gateway,
+ * Why it was made a security rule: while the passkey RP ID was `woco.eth.limo`, a
+ * browser whose Public Suffix List predates 2026-09-01 (Chrome 152 measured on
+ * 2026-10-09) let any page under it ask for the user's passkey - whose PRF output IS
+ * the account. The RP ID has been `auth.woco.eth.limo` since 2026-10-21, which no
+ * sub-name can claim; whether the rule is still needed is open (ens-gateway/ccip.ts).
+ * Until then: the holder controls the pointer and the feed behind it, so the gateway,
  * the only road to a signature for `*.woco.eth`, must never sign what they wrote.
  *
  * MUTATIONS (each turns this file red):

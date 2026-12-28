@@ -1,7 +1,7 @@
 /**
  * viem's chain objects (each with its Multicall3) for the chains the browser reads: the
  * public RPC table's. Named imports only - `await import("viem/chains")` pulls every chain
- * definition viem ships into the chunk (`kernel-account.ts`, `name-records.ts`). One map
+ * definition viem ships into the chunk (`kernel-account.ts`). One map
  * for every reader: `read-rpc.ts` loads it lazily, the dashboard's order reader directly.
  */
 import type { Chain } from "viem";

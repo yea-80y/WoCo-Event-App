@@ -40,6 +40,7 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:holding:collected:": ["parent", "+ parent"],
   "woco:holding:save:": ["parent", "+ owner (web lock name)"],
   "woco:manifest:": ["parent", "+ owner (web lock name)"],
+  "woco:names:save:": ["parent", "+ owner (web lock name: saves of one names list take turns)"],
   "woco:onboarding:": ["parent", "+ parent"],
   "woco:organiser:": ["parent", "+ parent"],
   "woco:passkeys:seen:": ["parent", "+ parent"],
