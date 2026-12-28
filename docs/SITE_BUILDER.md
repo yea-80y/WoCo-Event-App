@@ -129,10 +129,13 @@ The read still matters for the rest: one that cannot answer refuses (503) rather
 a write be built on a state nobody could read (#181), and the event and domain routes answer
 404 for a site that was never published.
 
-**Who may save, upload a logo or deploy:** a Stripe-verified organiser, or an owner with their
-own live Etherna batch - checked on every gateway, before anything is stored
-(`websiteStorageRefusal()`, owner decision 2026-10-02). The router's free-hosting check alone
-covered only the Etherna fallback, which left the WoCo gateway path open. The builder always
+**Who may save, upload a logo, deploy or add an event to a site:** a Stripe-verified organiser -
+checked on every gateway, before anything is stored or read (`websiteStorageRefusal()`, owner
+decision 2026-10-02). Taking an event off a site stays open, like removing a contact. The
+router's free-hosting check alone covered only the Etherna fallback, which left the WoCo gateway
+path open. An owner's own live Etherna batch used to let an unverified account past; since
+2026-12-15 it does not, and the builder itself opens only for a verified organiser
+(`BuilderStripeGate.svelte`, the same up-front prompt as the event form). The builder always
 targets the Etherna gateway; the gateway picker is gone (#617, #618).
 
 ---

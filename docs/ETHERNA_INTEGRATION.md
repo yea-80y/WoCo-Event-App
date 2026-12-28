@@ -46,7 +46,7 @@ Outside the table:
 
 **Which Etherna batch** (`lib/etherna/batch-router.ts`): the owner's own live batch, else the
 shared `ETHERNA_PLATFORM_BATCH`. A website on the platform batch is free hosting and needs a
-Stripe-verified organiser; every website write also needs that or the owner's own batch. A dead
+Stripe-verified organiser; every website write needs that too, own batch or not (2026-12-15). A dead
 platform batch refuses the write (503, #610) instead of stamping into a void; a merely low one
 is an alarm (`/api/health` `postage`). An expired user batch counts as no batch.
 

@@ -32,7 +32,7 @@ function rdeps(over: Partial<RDeps> = {}) {
     cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, checkedIn: () => new Set(),
     hashEmail: (e) => `h:${e}`, suppressionUnreadable: () => false, isGloballySuppressed: () => false,
     allowReplacement: () => true,
-    hasOpenMove: () => false,
+    hasOpenMove: () => false, offSale: async () => true,
     recordResend: (_s, e) => { assert.equal(e.accepted, true); log.recorded++; return true; },
     withdrawResend: () => { log.withdrawn++; return true; },
     start: async (r) => { log.started.push(r); return { ok: true, move: { id: `m${r.slot}` } as Move }; },
@@ -75,6 +75,7 @@ test("refused, with nothing changed", async () => {
     ["ADDRESS_SUPPRESSED", { isGloballySuppressed: () => true }],
     ["RESEND_LIMIT", { saleHolding: () => ({ ...sale(), resends: [1, 2, 3].map(() => ({ at: "", toHash: "", by: "", accepted: true })) }) }],
     ["IN_PROGRESS", { hasOpenMove: () => true }],
+    ["BEING_BOUGHT", { offSale: async () => false }],
     ["RATE_LIMITED", { allowReplacement: () => false }],
     ["NOT_RECORDED", { recordResend: () => false }],
   ];
@@ -84,6 +85,13 @@ test("refused, with nothing changed", async () => {
     assert.equal(!r.ok && r.code, code);
     assert.deepEqual([log.started.length, log.recorded, log.withdrawn], [0, 0, 0], code);
   }
+});
+
+test("an order that is already getting new codes keeps its tickets on sale", async () => {
+  let taken = 0;
+  const { deps } = rdeps({ hasOpenMove: () => true, offSale: async () => { taken++; return true; } });
+  const r = await ask(deps);
+  assert.deepEqual([!r.ok && r.code, taken], ["IN_PROGRESS", 0]);
 });
 
 test("an operator is not held to the organiser's allowances, but to every other rule", async () => {

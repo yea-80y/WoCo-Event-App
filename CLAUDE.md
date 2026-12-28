@@ -391,9 +391,10 @@ PUBLISH FLOW (two-step):
    (`node scripts/publish-site-runtime.cjs`), not a server deploy
 
 AUTH: all write endpoints require the same EIP-712 session delegation used by events. Owner
-is stamped server-side from the verified parentAddress. Save, logo upload and deploy also need a Stripe-verified
-organiser or the owner's own live Etherna batch, on EVERY gateway (2026-10-02 — the router's
-free-hosting check alone covered only the Etherna fallback).
+is stamped server-side from the verified parentAddress. Save, logo upload, deploy and adding an event also need a Stripe-verified
+organiser, on EVERY gateway (2026-10-02 — the router's free-hosting check alone covered only the Etherna
+fallback). An own Etherna batch no longer lets an account past (2026-12-15), and the builder itself opens
+only for a verified organiser (`builder/BuilderStripeGate.svelte`).
 
 SITE IDS PROVE THEIR OWNER: `s2-{nonce}-{tag}`, the tag derived from the owner's account address
 (`@woco/shared` `site/site-id.ts`, format FROZEN). Every site write checks the id against the verified
@@ -565,7 +566,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     so a lost one refunds a paid seat; fsynced; a file that will not load is never touched and pauses seated
     sales (`/api/health` `reservations` alarms). `general/`: fsynced only while a
     payment page is bound to it (an order that needs a ticket put up for resale: it then lasts as long as the page); a file that will not load is skipped,
-    counted, and removed once older than any hold; dropped at the first sweep after the hold ends. An
+    counted, and removed once older than any hold; dropped at the first sweep after the hold ends, or 3 days on when nobody has said
+    whether its payment page was paid. An
     unlistable directory: nothing written or removed, seated sales paused. ROLLBACK: an older build reads
     `reservations.json` instead - the holds open at that moment are lost (general: at worst a refund))
   onchain-events.json (#424 — eventId+seriesId → the on-chain event THIS server
@@ -762,7 +764,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     tickets reissue-only. Unreadable = never overwritten, `/api/health` `email.ticketHolds` alarm. Never restore
     an old copy of a file whose sale has a later ticket move: it would resend a dead code)
   resale-listings/ (one file per ticket put up for resale, fsynced. An offer, never a hold: the seller's ticket works until it
-    sells. `matched` = a paid order has it: only that order ends it. Losing one takes that ticket off sale without its
+    sells. `matched` = a paid order has it: only that order ends it. `winding` = coming down, up only for buyers
+    who held before. Losing one takes that ticket off sale without its
     seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms, also when a
     `matched` one has no `resales/` record (lost: it stays off sale).
     Closed ones are deleted after 90 days)

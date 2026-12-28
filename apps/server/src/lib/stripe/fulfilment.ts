@@ -608,6 +608,9 @@ export async function fulfilPaidSession(
           currency: session.currency,
           to: { email: claimerEmail, ...(buyerName ? { buyerName } : {}) },
           ...(accountClaim ? { buyerAccount: accountClaim.parentAddress } : {}),
+          ...(metaReservationId ? { holdId: metaReservationId } : {}),
+          ...(session.metadata.resaleHeldAt ? { heldAt: Date.parse(session.metadata.resaleHeldAt) } : {}),
+          ...(session.metadata.resaleBy ? { resaleBy: Date.parse(session.metadata.resaleBy) } : {}),
         }, (tickets) => metaReservationId && deps.holdFilled?.(metaReservationId, tickets));
       }
     } catch (err) {

@@ -33,6 +33,8 @@ export interface ReplaceDeps {
   /** The organiser's hourly and daily allowance; taken when it answers yes. */
   allowReplacement(parent: string, tickets: number, now: number): boolean;
   hasOpenMove(sessionId: string): boolean;
+  /** This ticket is not up for resale any more. False: a buyer has it, or is holding it. */
+  offSale(at: { eventId: string; seriesId: string; slot: number }): Promise<boolean>;
   recordResend(sessionId: string, entry: { at: string; toHash: string; by: string; accepted: boolean }): boolean;
   /** Nothing began: it no longer counts against the order's allowance. */
   withdrawResend(sessionId: string, at: string): boolean;
@@ -138,6 +140,12 @@ export async function replaceOrder(
   // One allowance with resends: how many addresses one buyer's tickets may be sent to.
   if ("organiser" in who && (sale.resends ?? []).filter((r) => r.accepted).length >= RESENDS_PER_SALE) {
     return no(429, "RESEND_LIMIT", `This order has been sent again ${RESENDS_PER_SALE} times. Contact WoCo support.`);
+  }
+  // Before any listing is touched, and again after: an order that cannot be replaced now keeps its tickets on sale.
+  if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
+  if (deps.hasOpenMove(sale.sessionId)) return no(409, "IN_PROGRESS", "New tickets are already being made for this order. Check again in a few minutes.");
+  for (const slot of slots) {
+    if (!(await deps.offSale({ eventId, seriesId, slot }))) return no(409, "BEING_BOUGHT", "A ticket in this order is up for resale and someone is buying it right now. Try again within the hour.");
   }
   if (inFlight.has(sale.sessionId)) return no(409, "IN_PROGRESS", "This order is being replaced already.");
   if (deps.hasOpenMove(sale.sessionId)) return no(409, "IN_PROGRESS", "New tickets are already being made for this order. Check again in a few minutes.");

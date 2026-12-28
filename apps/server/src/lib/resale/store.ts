@@ -46,6 +46,10 @@ export interface ResaleListing {
   state: "open" | "matched" | "closed";
   /** The order that has it, while `matched`. */
   matchedBy?: { sessionId: string; at: string };
+  /** Coming down, kept only for buyers who already hold it (winding.ts). `why` is what it will be closed for. */
+  winding?: { why: string; at: string };
+  /** When it went back up after coming down; none = it has been up since `createdAt`. */
+  upAt?: string;
   /** `WITHDRAWN`, or the refusal code that ended it (eligible.ts). */
   closedFor?: string;
   createdAt: string;
@@ -66,6 +70,7 @@ function isListing(x: unknown, id: string): x is ResaleListing {
     !!l && l.v === 1 && l.id === id && typeof l.eventId === "string" && typeof l.seriesId === "string" &&
     Number.isSafeInteger(l.slot) && typeof l.owner === "string" && typeof l.sessionId === "string" &&
     Number.isSafeInteger(l.unitPriceMinor) && typeof l.currency === "string" && typeof l.createdAt === "string" && !Number.isNaN(Date.parse(l.updatedAt ?? "")) &&
+    (l.winding === undefined || (typeof l.winding?.why === "string" && !Number.isNaN(Date.parse(l.winding.at ?? "")))) &&
     (l.by?.kind === "payer" || (l.by?.kind === "account" && typeof l.by.account === "string")) &&
     (l.state === "open" || l.state === "closed" || (l.state === "matched" && typeof l.matchedBy?.sessionId === "string"))
   );
@@ -146,13 +151,28 @@ export function matchListing(id: string, sessionId: string, now = Date.now()): b
   return true;
 }
 
+/** Mark one that is up as coming down, or (null) as staying up after all. */
+export function setWinding(id: string, why: string | null, now = Date.now()): boolean {
+  ensureLoaded();
+  const l = rows.get(id);
+  if (l?.state !== "open") return false;
+  if (l.winding?.why === (why ?? undefined)) return true;
+  const { winding: _was, ...rest } = l;
+  const at = new Date(now).toISOString();
+  // A second reason does not let in those who held since the first.
+  const next: ResaleListing = { ...rest, ...(why ? { winding: { why, at: l.winding?.at ?? at } } : { upAt: at }), updatedAt: at };
+  if (!save(next)) return false;
+  rows.set(id, next);
+  return true;
+}
+
 /** That order is done with it: back up, or closed for a reason. Only settle-listings.ts, which asks the rows first. */
 export function endMatch(id: string, closedFor: string | null, now = Date.now()): boolean {
   ensureLoaded();
   const l = rows.get(id);
   if (l?.state !== "matched") return false;
-  const { matchedBy: _done, sellerCard, ...rest } = l;
-  const next: ResaleListing = { ...rest, ...(sellerCard && !closedFor ? { sellerCard } : {}), state: closedFor ? "closed" : "open", ...(closedFor ? { closedFor } : {}), updatedAt: new Date(now).toISOString() };
+  const { matchedBy: _done, sellerCard, winding, ...rest } = l;
+  const next: ResaleListing = { ...rest, ...(sellerCard && !closedFor ? { sellerCard } : {}), ...(winding && !closedFor ? { winding } : {}), state: closedFor ? "closed" : "open", ...(closedFor ? { closedFor } : {}), updatedAt: new Date(now).toISOString() };
   if (!save(next)) return false;
   rows.set(id, next);
   return true;
@@ -165,7 +185,7 @@ export function closeListing(id: string, closedFor: string, now = Date.now()): b
   if (!l) return false;
   if (l.state === "closed") return true;
   if (l.state === "matched") return false;
-  const { sellerCard: _done, ...rest } = l;
+  const { sellerCard: _done, winding: _was, ...rest } = l;
   const next: ResaleListing = { ...rest, state: "closed", closedFor, updatedAt: new Date(now).toISOString() };
   if (!save(next)) return false;
   rows.set(id, next);
@@ -214,9 +234,9 @@ export function pruneListings(now = Date.now()): number {
   return n;
 }
 
-const oldestFirst = (a: ResaleListing, b: ResaleListing): number => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+const oldestFirst = (a: ResaleListing, b: ResaleListing): number => Number(!!a.winding) - Number(!!b.winding) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
-/** Every open listing, oldest first: the order they sell in. */
+/** Every open listing, oldest first, those coming down last: the order they sell in. */
 export function openListings(): ResaleListing[] {
   ensureLoaded();
   return [...rows.values()]

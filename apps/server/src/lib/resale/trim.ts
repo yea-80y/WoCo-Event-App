@@ -12,18 +12,30 @@ import { getEvent } from "../event/service.js";
 import { readSaleSupply, STALE_LIMIT_MS } from "../chain/sale-supply.js";
 import { errorClass } from "../http/error-class.js";
 import { expireCheckoutSession } from "../stripe/checkout-session-expire.js";
-import { returnsInStock } from "./stock.js";
+import { returnsHeld } from "./stock.js";
+
+/** The ticket type as it is on sale. Null when any of it cannot be read. */
+export async function readSale(eventId: string, seriesId: string) {
+  const contract = registrationContractFor(eventId, seriesId), onChainEventId = lookupOnChainEventId(eventId, seriesId);
+  const event = await getEvent(eventId);
+  const series = event?.series.find((s) => s.seriesId === seriesId);
+  return event && series && contract && onChainEventId ? { event, series, contract, onChainEventId } : null;
+}
+
+async function readOwnStock(eventId: string, seriesId: string) {
+  const s = await readSale(eventId, seriesId);
+  if (!s) return null;
+  const { series, contract, onChainEventId } = s;
+  const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
+  return supply.kind === "found" ? { ...s, own: () => (checkSeriesSaleWindow(series).open ? supply.available : 0) } : null;
+}
 
 export async function trimToStock(eventId: string, seriesId: string): Promise<void> {
   try {
     if (!anyPaying(eventId, seriesId) || registrationSeatingFor(eventId, seriesId)) return;
-    const contract = registrationContractFor(eventId, seriesId), onChainEventId = lookupOnChainEventId(eventId, seriesId);
-    const event = await getEvent(eventId);
-    const series = event?.series.find((s) => s.seriesId === seriesId);
-    if (!event || !series || !contract || !onChainEventId) return;
-    const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
-    if (supply.kind !== "found") return;
-    const closed = await trimHolds(eventId, seriesId, () => (checkSeriesSaleWindow(series).open ? supply.available : 0) + returnsInStock(event, series, onChainEventId, contract), expireCheckoutSession);
+    const s = await readOwnStock(eventId, seriesId);
+    if (!s) return;
+    const closed = await trimHolds(eventId, seriesId, () => s.own() + returnsHeld(s.event, s.series, s.onChainEventId, s.contract), expireCheckoutSession);
     if (closed) console.log(`[resale] ${closed} open payment(s) of ${eventId}/${seriesId} closed: no ticket is left for them`);
   } catch (err) {
     console.error(`[resale] holds of ${eventId}/${seriesId} not trimmed:`, errorClass(err));

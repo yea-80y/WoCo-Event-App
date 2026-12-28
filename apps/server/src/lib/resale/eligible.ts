@@ -72,11 +72,13 @@ export interface Resellable {
   closesAtMs: number;
   /** Whether the event's onchain end was read: without it a ticket may be put up, and not sold. */
   endKnown: boolean;
+  endMs?: number;
 }
 
 const later = (what: string) => no(503, "UNREADABLE", `Can't check ${what} right now. Try again shortly.`);
 
-export async function resellable(deps: EligibleDeps, eventId: string, seriesId: string, slot: number): Promise<Resellable | Refusal> {
+/** `held`: for a buyer who held it in time. That resale has closed or been switched off since is then no matter, and `closesAtMs` may be past or NaN. */
+export async function resellable(deps: EligibleDeps, eventId: string, seriesId: string, slot: number, held = false): Promise<Resellable | Refusal> {
   if (!deps.salesReadable()) return later("this ticket");
   const cancelled = deps.cancellationGate(eventId);
   if (cancelled === "cancelled") return no(409, "EVENT_CANCELLED", "This event is cancelled.");
@@ -84,7 +86,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
 
   const event = await deps.getEvent(eventId).catch(() => null);
   if (!event) return later("this event");
-  if (!event.resale) return no(409, "RESALE_OFF", "The organiser doesn't allow resale for this event.");
+  if (!held && !event.resale) return no(409, "RESALE_OFF", "The organiser doesn't allow resale for this event.");
   const series = event.series.find((s) => s.seriesId === seriesId);
   if (!series) return no(404, "NO_TICKET", "We can't find this ticket.");
   const contract = deps.contractFor(eventId, seriesId);
@@ -101,7 +103,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
     return later("this event");
   }
   const closesAtMs = resaleStopsAt(event, endMs);
-  if (!(deps.now() < closesAtMs)) return no(409, "RESALE_CLOSED", "Resale has closed for this event.");
+  if (!held && !(deps.now() < closesAtMs)) return no(409, "RESALE_CLOSED", "Resale has closed for this event.");
 
   // Everything below is read with no await in between: the ticket cannot change under it.
   const sale = deps.saleHolding(eventId, seriesId, slot);
@@ -135,8 +137,11 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   if (inside.has(slot + 1)) return no(409, "CHECKED_IN", "This ticket has already been used to get in.");
 
   const account = deps.bindingOf(eventId, seriesId, slot + 1)?.parentAddress.toLowerCase();
-  return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs, endKnown: endMs !== null };
+  return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs, endKnown: endMs !== null, ...(endMs !== null ? { endMs } : {}) };
 }
+
+/** Resale is over for everybody but those who held a ticket in time: the sweep takes its listing down when they are done (winding.ts). */
+export const isOver = (code: string): boolean => code === "RESALE_OFF" || code === "RESALE_CLOSED";
 
 /** Whether `by` is the one who decides about this ticket. */
 export function maySell(t: Resellable, by: ListedBy): Refusal | null {
@@ -145,8 +150,8 @@ export function maySell(t: Resellable, by: ListedBy): Refusal | null {
 }
 
 /** A listing's ticket as it may be sold now, or why not. The seller must still be the one who decides, and the ticket the same one. */
-export async function sellable(deps: EligibleDeps, l: ResaleListing): Promise<Resellable | Refusal> {
-  const t = await resellable(deps, l.eventId, l.seriesId, l.slot);
+export async function sellable(deps: EligibleDeps, l: ResaleListing, held = false): Promise<Resellable | Refusal> {
+  const t = await resellable(deps, l.eventId, l.seriesId, l.slot, held);
   if (!t.ok) return t;
   if (t.owner !== l.owner || t.sale.sessionId !== l.sessionId || t.unitPriceMinor !== l.unitPriceMinor) {
     return no(409, "TICKET_CHANGED", "This ticket has changed since it was put up.");

@@ -13,6 +13,7 @@
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import type { MySiteRecord } from './types.js';
   import MySitesScreen from './MySitesScreen.svelte';
+  import BuilderStripeGate from './BuilderStripeGate.svelte';
   import LivePreviewPane from './LivePreviewPane.svelte';
   import TemplateTab from "./tabs/TemplateTab.svelte";
   import BrandTab from "./tabs/BrandTab.svelte";
@@ -111,6 +112,16 @@
   /** Swarm hash -> the WoCo name pointed at it, so a My Sites card shows its address (#576). */
   let siteNames  = $state<Record<string, string>>({});
   let screen     = $state<'my-sites' | 'builder'>('my-sites');
+  /** The builder opens only for a Stripe-verified organiser (BuilderStripeGate).
+   *  Each answer is kept under the account the gate was opened for, so a verdict
+   *  for one account can never open the builder for the next ('' = signed out,
+   *  which the gate always answers false). Missing = still checking. */
+  const gateAccount = $derived(auth.isConnected && auth.parent ? auth.parent.toLowerCase() : '');
+  let stripeVerdicts = $state<Record<string, boolean | null>>({});
+  const stripeVerified = $derived(stripeVerdicts[gateAccount] ?? null);
+  function recordStripeVerdict(account: string, verified: boolean | null): void {
+    stripeVerdicts[account] = verified;
+  }
   let tab        = $state<'template' | 'brand' | 'pages' | 'nav' | 'events' | 'shop' | 'domain'>('brand');
 
   type PublishState = 'idle' | 'publishing' | 'done' | 'error';
@@ -228,7 +239,7 @@
 
     if (!addr) {
       mySites = [];
-      screen = 'builder'; // stay in builder — no auth needed for draft/preview
+      screen = 'builder'; // nothing to list; the Stripe gate covers the screen until sign-in
       return;
     }
 
@@ -901,6 +912,11 @@
   {#if !auth.ready}
     <!-- Auth restoring from IndexedDB — avoid flashing the sign-in screen -->
     <div class="auth-loading" aria-label="Loading…"></div>
+
+  {:else if stripeVerified !== true}
+    {#key gateAccount}
+      <BuilderStripeGate account={gateAccount} onverdict={recordStripeVerdict} />
+    {/key}
 
   {:else if screen === 'my-sites'}
     <MySitesScreen
