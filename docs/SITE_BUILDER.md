@@ -134,9 +134,15 @@ checked on every gateway, before anything is stored or read (`websiteStorageRefu
 decision 2026-10-02). Taking an event off a site stays open, like removing a contact. The
 router's free-hosting check alone covered only the Etherna fallback, which left the WoCo gateway
 path open. An owner's own live Etherna batch used to let an unverified account past; since
-2026-12-15 it does not, and the builder itself opens only for a verified organiser
-(`BuilderStripeGate.svelte`, the same up-front prompt as the event form). The builder always
-targets the Etherna gateway; the gateway picker is gone (#617, #618).
+2026-12-15 it does not. The builder always targets the Etherna gateway; the gateway picker is
+gone (#617, #618).
+
+**Designing needs neither Stripe nor an account** (owner 2026-12-28, replacing the 2026-12-15 lock
+on the builder). Until a verified organiser publishes, WoCo stores nothing: each design is its own
+entry in the browser, filed per account (`builder/site-drafts.ts`), and added photos wait in
+IndexedDB under a `held:` reference (`builder/held-photos.svelte.ts`). A design made signed out goes
+to the account that signs in next. Publish asks for Stripe before any passkey sheet, uploads the
+held photos, then saves. `BuilderStripeGate.svelte` is a notice while they design, not a lock.
 
 ---
 

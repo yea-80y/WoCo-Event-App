@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ImageSection } from '@woco/shared';
+  import { siteImageUrl } from '../site-image-url.js';
 
   interface Props {
     section: ImageSection;
@@ -9,7 +10,7 @@
   let { section, gatewayUrl }: Props = $props();
 
   const src = $derived(
-    section.ref ? `${gatewayUrl}/bytes/${section.ref}` : ''
+    section.ref ? siteImageUrl(gatewayUrl, section.ref) : ''
   );
 
   let loadFailed = $state(false);

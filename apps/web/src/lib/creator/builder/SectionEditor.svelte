@@ -21,6 +21,7 @@
     supportedProviderNames,
   } from "../../components/site/sections/embed-src.js";
   import { uploadSiteImage } from "../../api/sites.js";
+  import { builderImageUrl, holdPhoto } from "./held-photos.svelte.js";
   import { retrySameImageUrl } from "../../components/site/image-fallback.js";
   import { getMyShops, getShop } from "../../api/shops.js";
   import { compressImage, imgPreset } from "../../utils.js";
@@ -29,9 +30,11 @@
     section: Section;
     onpatch: (patch: Record<string, unknown>) => void;
     gatewayUrl?: string;
+    /** Upload a photo as it is added; otherwise it waits on this device for Publish. */
+    canUpload?: boolean;
   }
 
-  let { section, onpatch, gatewayUrl }: Props = $props();
+  let { section, onpatch, gatewayUrl, canUpload = false }: Props = $props();
 
   const WOCO_GATEWAY = import.meta.env.VITE_GATEWAY_URL ?? 'https://gateway.woco-net.com';
   // Use selected deploy gateway so images uploaded to Etherna preview correctly.
@@ -66,6 +69,17 @@
       .catch(() => { shopCategories = []; });
   });
 
+  /** The reference to put in the site for a photo just picked. */
+  async function addPhoto(file: File): Promise<string> {
+    const base64 = await compressImage(file, imgPreset.siteImage);
+    if (!canUpload) return holdPhoto(base64);
+    const res = await uploadSiteImage(base64, gatewayUrl);
+    // Stripe no longer verified since the builder asked: keep the photo, Publish says what is needed.
+    if (res.code === 'STRIPE_VERIFICATION_REQUIRED') return holdPhoto(base64);
+    if (!res.ok || !res.data) throw new Error(res.error ?? 'Upload failed');
+    return res.data.imageRef;
+  }
+
   // ── Gallery upload state ──────────────────────────────────────────────────
   let galleryUploadState = $state<'idle' | 'uploading' | 'error'>('idle');
   let galleryUploadError = $state('');
@@ -82,18 +96,12 @@
     galleryUploadState = 'uploading';
     galleryUploadError = '';
     try {
-      const base64 = await compressImage(file, imgPreset.siteImage);
-      const res = await uploadSiteImage(base64, gatewayUrl);
-      if (res.ok && res.data) {
-        const s = section as GallerySection;
-        onpatch({ images: [...s.images, { ref: res.data.imageRef, alt: '' }] });
-        galleryUploadState = 'idle';
-      } else {
-        galleryUploadError = res.error ?? 'Upload failed';
-        galleryUploadState = 'error';
-      }
-    } catch {
-      galleryUploadError = 'Upload failed — check connection';
+      const ref = await addPhoto(file);
+      const s = section as GallerySection;
+      onpatch({ images: [...s.images, { ref, alt: '' }] });
+      galleryUploadState = 'idle';
+    } catch (err) {
+      galleryUploadError = err instanceof Error && err.message ? err.message : 'Upload failed — check connection';
       galleryUploadState = 'error';
     }
   }
@@ -124,17 +132,11 @@
     imageUploadState = 'uploading';
     imageUploadError = '';
     try {
-      const base64 = await compressImage(file, imgPreset.siteImage);
-      const res = await uploadSiteImage(base64, gatewayUrl);
-      if (res.ok && res.data) {
-        onpatch({ ref: res.data.imageRef });
-        imageUploadState = 'idle';
-      } else {
-        imageUploadError = res.error ?? 'Upload failed';
-        imageUploadState = 'error';
-      }
-    } catch {
-      imageUploadError = 'Upload failed — check connection';
+      const ref = await addPhoto(file);
+      onpatch({ ref });
+      imageUploadState = 'idle';
+    } catch (err) {
+      imageUploadError = err instanceof Error && err.message ? err.message : 'Upload failed — check connection';
       imageUploadState = 'error';
     }
   }
@@ -231,7 +233,7 @@
     <div class="gallery-editor">
       {#each s.images as img, i}
         <div class="gallery-item">
-          <img class="gallery-thumb" src="{GATEWAY_URL}/bytes/{img.ref}" alt={img.alt || ''} loading="lazy" onerror={retrySameImageUrl} />
+          <img class="gallery-thumb" src={builderImageUrl(GATEWAY_URL, img.ref)} alt={img.alt || ''} loading="lazy" onerror={retrySameImageUrl} />
           <input
             class="input gallery-alt-input"
             type="text"
@@ -270,7 +272,7 @@
     <div class="image-editor">
       {#if s.ref}
         <div class="image-preview-wrap">
-          <img class="image-preview" src="{GATEWAY_URL}/bytes/{s.ref}" alt={s.alt || ''} loading="lazy" onerror={retrySameImageUrl} />
+          <img class="image-preview" src={builderImageUrl(GATEWAY_URL, s.ref)} alt={s.alt || ''} loading="lazy" onerror={retrySameImageUrl} />
           <button class="image-replace-btn btn-ghost" onclick={() => { onpatch({ ref: '' }); imageUploadState = 'idle'; }}>
             Replace image
           </button>

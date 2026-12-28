@@ -16,9 +16,11 @@
     onclose?: () => void;
     /** Called when Stripe is fully connected — parent can enable the toggle */
     onconnected?: () => void;
+    /** Why Stripe is being asked for here; the default is an event's. */
+    reason?: string;
   }
 
-  let { open = $bindable(false), onclose, onconnected }: Props = $props();
+  let { open = $bindable(false), onclose, onconnected, reason = "This event is not yet set up to accept payments." }: Props = $props();
 
   let status = $state<StripeAccountStatus | null>(null);
   let loading = $state(true);
@@ -366,7 +368,7 @@
           <div class="modal-state">
             <p class="state-title">Accept Payments</p>
             <p class="state-desc">
-              This event is not yet set up to accept payments.
+              {reason}
             </p>
             <p class="state-desc" style="margin-top: 0.125rem;">
               We use <strong style="color: var(--text);">Stripe</strong> to process payments. Connect or create a Stripe account to start accepting payments. It usually takes less than 5 minutes.

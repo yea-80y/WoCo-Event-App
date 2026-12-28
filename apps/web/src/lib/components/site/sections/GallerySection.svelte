@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { GallerySection as GallerySectionType } from '@woco/shared';
+  import { siteImageUrl } from '../site-image-url.js';
   import { retrySameImageUrl } from '../image-fallback.js';
 
   interface Props {
@@ -19,7 +20,7 @@
       <div class="grid">
         {#each section.images as img}
           <img
-            src="{gatewayUrl}/bytes/{img.ref}"
+            src={siteImageUrl(gatewayUrl, img.ref)}
             alt={img.alt}
             loading="lazy"
             onerror={retrySameImageUrl}

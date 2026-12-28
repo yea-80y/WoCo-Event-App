@@ -25,11 +25,17 @@
     /** Override the prompt copy (defaults are the event-creation wording). */
     title?: string;
     sub?: string;
+    /** Instead of the signed-out line. */
+    signedOutSub?: string;
+    /** The set-up window's opening line. */
+    reason?: string;
   }
   let {
     verified = $bindable(null),
     title = "Verify Stripe to accept card payments",
     sub,
+    signedOutSub = "Sign in, then connect Stripe — it verifies who you are.",
+    reason,
   }: Props = $props();
 
   let modalOpen = $state(false);
@@ -95,7 +101,7 @@
             Your session ended, so your Stripe status can't be checked — sign in
             again to see where you stand.
           {:else if !auth.isConnected}
-            Sign in, then connect Stripe — it verifies who you are.
+            {signedOutSub}
           {:else if sub}
             {sub}
           {:else}
@@ -113,7 +119,7 @@
   </div>
 
   {#if modalOpen}
-    <StripeConnectModal bind:open={modalOpen} onconnected={onConnected} />
+    <StripeConnectModal bind:open={modalOpen} {reason} onconnected={onConnected} />
   {/if}
 {/if}
 
