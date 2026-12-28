@@ -77,6 +77,16 @@ assumption in the plumbing, so organiser copy quality is not the binding constra
   (`.data/name-targets.json`, the rule names follow; `lib/domains/deploy-record.ts`), never a hash
   from the bind request, and binding needs a Stripe-verified organiser. Event-page domains now
   follow each republish, so the "contentHash refresh" below is done.
+  **2026-12-28 (UX):** one domain card for websites and event pages (`builder/DomainLinker.svelte`).
+  Records follow the standard (checked against Shopify's help): a root domain = one A record + its
+  www as a CNAME, connected together, the www 301-ing to the chosen address once that one is live;
+  a subdomain = one CNAME. "Live" = our own request over HTTPS for the domain passes (cert checked
+  for it, `lib/domains/serving-check.ts`), not just DNS. Plain HTTP 301s to HTTPS once live. The
+  poller checks every active domain every 15 min and emails the organiser once when it goes live
+  (Stripe account email, kept nowhere). A domain another account holds or last held, or any name
+  under a domain another account uses, connects only with a TXT proof (`_woco-verify.<host>`,
+  random per claim, 7 days, spent on connect; a root's proof covers its www, never the reverse):
+  records left pointing here after a disconnect would otherwise show whoever claimed the name next.
 - eth.limo IS crawlable, and ⚠️ **more permissive than originally recorded.** The claim that
   `robots.txt` "disallows only `/wiki/` paths" was **false**. Fetched 2026-07-27,
   `https://eth.limo/robots.txt` is in full:
