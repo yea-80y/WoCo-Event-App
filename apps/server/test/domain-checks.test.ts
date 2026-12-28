@@ -16,11 +16,12 @@ import { answerProbe, issueProbeToken, probeServing, PROBE_PATH } from "../src/l
 
 const TARGET = { ipv4: "203.0.113.7", cnameTarget: "sites.example.net" };
 
-function reader(map: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[] }>): DnsReader {
+function reader(map: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[]; txt?: string[] }>): DnsReader {
   return {
     cname: async (h) => map[h]?.cname ?? [],
     a: async (h) => map[h]?.a ?? [],
     aaaa: async (h) => map[h]?.aaaa ?? [],
+    txt: async (h) => map[h]?.txt ?? [],
   };
 }
 
@@ -68,8 +69,32 @@ test("a DNS read that fails is not an answer", async () => {
     cname: async () => { throw Object.assign(new Error("timeout"), { code: "ETIMEOUT" }); },
     a: async () => [],
     aaaa: async () => [],
+    txt: async () => [],
   };
   assert.deepEqual(await diagnoseDns("mybar.com", TARGET, failing), { ok: false, unreadable: true });
+});
+
+// ── Proof of control ─────────────────────────────────────────────────────────
+
+test("the proof names one account and one hostname, sits under the domain, and a failed read is no proof", async () => {
+  const { proofValue, proofRecordFor, hasProof } = await import("../src/lib/domains/proof.js");
+  const A = "0x" + "a1".repeat(20);
+  const B = "0x" + "b2".repeat(20);
+  const v = proofValue(A, "mybar.com");
+  assert.match(v, /^woco-verify=[0-9a-f]{32}$/);
+  assert.equal(proofValue(A.toUpperCase().replace("0X", "0x"), "mybar.com"), v);
+  assert.notEqual(proofValue(B, "mybar.com"), v);
+  assert.notEqual(proofValue(A, "www.mybar.com"), v);
+
+  assert.deepEqual(proofRecordFor(A, "mybar.com"), { hostname: "_woco-verify.mybar.com", type: "TXT", name: "_woco-verify", value: v });
+  assert.equal(proofRecordFor(A, "tickets.mybar.com").name, "_woco-verify.tickets");
+  assert.equal(proofRecordFor(A, "thevenue.co.uk").name, "_woco-verify");
+
+  assert.equal(await hasProof("mybar.com", A, reader({ "_woco-verify.mybar.com": { txt: ["other", v] } })), true);
+  assert.equal(await hasProof("mybar.com", B, reader({ "_woco-verify.mybar.com": { txt: [v] } })), false);
+  assert.equal(await hasProof("mybar.com", A, reader({ "mybar.com": { txt: [v] } })), false, "only under _woco-verify");
+  const failing = { ...reader({}), txt: async () => { throw new Error("SERVFAIL"); } };
+  assert.equal(await hasProof("mybar.com", A, failing), false);
 });
 
 // ── The whole check ──────────────────────────────────────────────────────────

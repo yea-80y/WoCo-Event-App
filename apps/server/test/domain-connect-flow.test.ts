@@ -3,7 +3,11 @@
  * visitors to the chosen address once that works, plain HTTP moves to HTTPS once live, the owner hears once when it
  * goes live, and disconnecting takes the www with it.
  *
+ * A domain another account holds, or disconnected (its records may still point here), moves only with a TXT record
+ * proving control of its DNS (proof.ts).
+ *
  * MUTATION: pair nothing, take a partner from another account or another page, redirect before the primary is live,
+ * skip the proof (or accept another account's, or forget who disconnected a domain),
  * redirect HTTP before a domain is live (or on a certificate challenge), email twice or for the www, let a stranger
  * run checks, leave the www behind on disconnect, or let a timed-out read wipe a live domain, and a case goes red.
  */
@@ -44,7 +48,7 @@ const IP = "46.225.174.72"; // DNS_TARGET.ipv4 (service.ts)
 let app: Hono;
 let proxied: Hono;
 let svc: typeof import("../src/lib/domains/service.js");
-let dnsMap: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[] }> = {};
+let dnsMap: Record<string, { cname?: string[]; a?: string[]; aaaa?: string[]; txt?: string[] }> = {};
 let probeAnswer = (_h: string) => true;
 let probeCalls: string[] = [];
 const notices: string[] = [];
@@ -57,6 +61,7 @@ const reader: DnsReader = {
   cname: async (h) => dnsMap[h]?.cname ?? [],
   a: async (h) => dnsMap[h]?.a ?? [],
   aaaa: async (h) => dnsMap[h]?.aaaa ?? [],
+  txt: async (h) => dnsMap[h]?.txt ?? [],
 };
 
 const entry = (hostname: string, over: Record<string, unknown> = {}) => ({
@@ -83,6 +88,14 @@ before(async () => {
       entry("www.theirs.test", { ownerAddress: OTHER }),
       entry("www.mine.test", { siteId: OTHER_SITE, feedManifestHash: OTHER_MANIFEST }),
       entry("taken.test", { ownerAddress: OTHER }),
+      entry("www.taken.test", { ownerAddress: OTHER, redirectTo: "taken.test" }),
+    ],
+    released: [
+      // Disconnected by another account (records may still point here), and by this organiser.
+      { hostname: "gone.test", ownerAddress: OTHER, releasedAt: AT },
+      { hostname: "www.gone.test", ownerAddress: OTHER, releasedAt: AT },
+      { hostname: "www.half.test", ownerAddress: OTHER, releasedAt: AT },
+      { hostname: "left.test", ownerAddress: ORG, releasedAt: AT },
     ],
   }));
   svc = await import("../src/lib/domains/service.js");
@@ -205,10 +218,59 @@ test("a www is never taken from another account or from another of the organiser
   assert.equal((await svc.getDomainByHostname("www.mine.test"))?.redirectTo, undefined);
 });
 
-test("a domain another account connected is refused in plain words; ours and reserved names are refused too", async () => {
-  const taken = await post(ORGANISER, "/api/domains", { hostname: "taken.test", siteId: SITE, feedManifestHash: MANIFEST });
-  assert.equal(taken.status, 409);
-  assert.equal(taken.json.code, "DOMAIN_TAKEN");
+test("a domain another account holds moves only with a TXT record proving this account controls its DNS", async () => {
+  const { proofValue } = await import("../src/lib/domains/proof.js");
+  const ask = () => post(ORGANISER, "/api/domains", { hostname: "taken.test", siteId: SITE, feedManifestHash: MANIFEST });
+  const refused = await ask();
+  assert.equal(refused.status, 409);
+  assert.equal(refused.json.code, "DOMAIN_PROOF_REQUIRED");
+  assert.match(refused.json.error, /connected to another WoCo account/);
+  assert.deepEqual(refused.json.data.proof, {
+    hostname: "_woco-verify.taken.test", type: "TXT", name: "_woco-verify", value: proofValue(ORG, "taken.test"),
+  });
+  // Another account's proof is no proof for this one.
+  dnsMap = { "_woco-verify.taken.test": { txt: [proofValue(OTHER, "taken.test")] } };
+  assert.equal((await ask()).status, 409);
+  assert.equal((await svc.getDomainByHostname("taken.test"))?.ownerAddress, OTHER);
+
+  dnsMap = { "_woco-verify.taken.test": { txt: ["v=spf1 -all", ` ${proofValue(ORG, "taken.test")} `] } };
+  const moved = await ask();
+  assert.equal(moved.status, 200);
+  assert.equal((await svc.getDomainByHostname("taken.test"))?.ownerAddress, ORG);
+  // The root's DNS holds its www: the other account's www comes along, sending visitors here.
+  assert.equal(moved.json.data.partner?.hostname, "www.taken.test");
+  assert.equal((await svc.getDomainByHostname("www.taken.test"))?.ownerAddress, ORG);
+  // ...and the account it left now needs the proof to take it back.
+  assert.equal(await svc.claimNeed("taken.test", OTHER), "proof");
+});
+
+test("a domain another account disconnected needs the proof too (its records may still point here); our own does not", async () => {
+  const { proofValue } = await import("../src/lib/domains/proof.js");
+  dnsMap = {};
+  const gone = await post(ORGANISER, "/api/domains", { hostname: "gone.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(gone.status, 409);
+  assert.equal(gone.json.code, "DOMAIN_PROOF_REQUIRED");
+  assert.match(gone.json.error, /was connected to another WoCo account before/);
+  assert.equal(await svc.getDomainByHostname("gone.test"), null);
+
+  dnsMap = { "_woco-verify.gone.test": { txt: [proofValue(ORG, "gone.test")] } };
+  const proven = await post(ORGANISER, "/api/domains", { hostname: "gone.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(proven.status, 200);
+  assert.equal(proven.json.data.partner?.hostname, "www.gone.test");
+  assert.equal(await svc.claimNeed("gone.test", ORG), "free");
+
+  // A root nobody held connects freely, but never brings a www another account left behind.
+  dnsMap = {};
+  const half = await post(ORGANISER, "/api/domains", { hostname: "half.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(half.status, 200);
+  assert.equal(half.json.data.partner, null);
+  assert.equal(await svc.getDomainByHostname("www.half.test"), null);
+
+  const left = await post(ORGANISER, "/api/domains", { hostname: "left.test", siteId: SITE, feedManifestHash: MANIFEST });
+  assert.equal(left.status, 200);
+});
+
+test("ours and reserved names are refused", async () => {
   const ours = await post(ORGANISER, "/api/domains", { hostname: "sites.woco-net.com", siteId: SITE, feedManifestHash: MANIFEST });
   assert.equal(ours.status, 400);
 });
@@ -297,4 +359,9 @@ test("disconnecting a domain takes its www with it, and nothing else", async () 
   assert.equal(await svc.getDomainByHostname("www.mybar.test"), null);
   assert.ok(await svc.getDomainByHostname("tickets.mybar.test"));
   assert.ok(await svc.getDomainByHostname("www.theirs.test"));
+  // Its records may still point here: another account now has to prove control to connect either name.
+  assert.equal(await svc.claimNeed("mybar.test", OTHER), "proof");
+  assert.equal(await svc.claimNeed("www.mybar.test", OTHER), "proof");
+  assert.equal(await svc.claimNeed("mybar.test", ORG), "free");
+  assert.equal(await svc.claimNeed("never-connected.test", OTHER), "free");
 });

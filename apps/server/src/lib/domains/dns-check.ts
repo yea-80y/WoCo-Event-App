@@ -12,6 +12,8 @@ export interface DnsReader {
   cname(hostname: string): Promise<string[]>;
   a(hostname: string): Promise<string[]>;
   aaaa(hostname: string): Promise<string[]>;
+  /** Each TXT record as one string (its chunks joined). */
+  txt(hostname: string): Promise<string[]>;
 }
 
 /** No record of that type, or no such name: an answer. Anything else (a timeout, a refusal) is not. */
@@ -30,6 +32,7 @@ export const systemDns: DnsReader = {
   cname: (h) => orEmpty(() => dns.resolveCname(h)),
   a: (h) => orEmpty(() => dns.resolve4(h)),
   aaaa: (h) => orEmpty(() => dns.resolve6(h)),
+  txt: (h) => orEmpty(async () => (await dns.resolveTxt(h)).map((chunks) => chunks.join(""))),
 };
 
 export type DnsDiagnosis =

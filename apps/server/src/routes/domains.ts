@@ -15,10 +15,14 @@ import {
   getDomainsForOwner,
   removeDomain,
   resolveDomain,
+  claimNeed,
+  hasDomainProof,
+  releaseFromOtherAccount,
   CNAME_TARGET,
   DNS_TARGET,
   type DomainEntry,
 } from "../lib/domains/service.js";
+import { proofRecordFor } from "../lib/domains/proof.js";
 import { normaliseHostname, planDomain, type DomainCheck } from "@woco/shared/site/custom-domain";
 
 const domains = new Hono<AppEnv>();
@@ -98,9 +102,24 @@ domains.post("/", requireAuth, async (c) => {
     }
 
     const plan = planDomain(normalized, DNS_TARGET);
-    const taken = await getDomainByHostname(plan.primary);
-    if (taken && taken.ownerAddress !== parentAddress.toLowerCase()) {
-      return c.json({ ok: false, error: "This domain is already connected to another WoCo account.", code: "DOMAIN_TAKEN" }, 409);
+    const owner = parentAddress.toLowerCase();
+    // Another account holds this domain or held it last, so its records may already point here: whoever connects it
+    // proves they control its DNS first (proof.ts), or a record left behind shows their page.
+    let proven = false;
+    if ((await claimNeed(plan.primary, owner)) === "proof") {
+      if (!(await hasDomainProof(plan.primary, owner))) {
+        const held = await getDomainByHostname(plan.primary);
+        return c.json({
+          ok: false,
+          error: held
+            ? "This domain is connected to another WoCo account. If it's yours, add the record below to prove it."
+            : "This domain was connected to another WoCo account before. If it's yours, add the record below to prove it.",
+          code: "DOMAIN_PROOF_REQUIRED",
+          data: { proof: proofRecordFor(owner, plan.primary) },
+        }, 409);
+      }
+      await releaseFromOtherAccount(plan.primary, owner);
+      proven = true;
     }
 
     const entry = await registerDomain(
@@ -111,14 +130,18 @@ domains.post("/", requireAuth, async (c) => {
       parentAddress,
     );
 
-    // A root domain and its www go together, one sending visitors to the other. Never
-    // taken from another account, nor from another of this account's pages.
+    // A root domain and its www go together, one sending visitors to the other. Never taken from
+    // another of this account's pages, and from another account (holding it, or last to) only with
+    // this request's proof: the root's DNS zone holds its www.
     let partner: DomainEntry | null = null;
     if (plan.partner) {
       const existing = await getDomainByHostname(plan.partner);
       const samePage = existing && ("siteId" in target ? existing.siteId === target.siteId : existing.eventId === target.eventId);
-      const free = !existing || (existing.ownerAddress === parentAddress.toLowerCase() && (existing.redirectTo !== undefined || samePage));
+      const free = existing && existing.ownerAddress === owner
+        ? existing.redirectTo !== undefined || !!samePage
+        : proven || (!existing && (await claimNeed(plan.partner, owner)) === "free");
       if (free) {
+        if (existing && existing.ownerAddress !== owner) await releaseFromOtherAccount(plan.partner, owner);
         partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {
           redirectTo: plan.primary,
         });

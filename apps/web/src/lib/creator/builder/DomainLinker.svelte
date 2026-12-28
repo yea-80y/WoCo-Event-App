@@ -10,7 +10,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { normaliseHostname, planDomain, type DomainCheck, type DomainDnsTarget, type DomainRecord } from '@woco/shared/site/custom-domain';
   import {
-    checkDomainNow, connectDomain, getDnsTarget, getPageDomains, removeDomain,
+    checkDomainNow, connectDomain, DomainProofRequired, getDnsTarget, getPageDomains, removeDomain,
     type DomainEntry, type DomainPage,
   } from '../../api/domains.js';
   import { getProviderInstructions } from './domain-instructions.js';
@@ -43,6 +43,9 @@
   let busy = $state<'connect' | 'check' | 'remove' | null>(null);
   let confirmRemove = $state(false);
   let copied = $state<string | null>(null);
+  /** Another account holds (or last held) the domain: the record that proves it is this organiser's. */
+  let proof = $state<{ record: DomainRecord; message: string } | null>(null);
+  const proofShown = $derived(proof && proof.record.hostname === `_woco-verify.${normaliseHostname(input) ?? ''}` ? proof : null);
 
   let pollUntil = $state(0);
   let polling = $state(false);
@@ -186,9 +189,16 @@
           error = `${res.hostname} is connected, but ${old.hostname} could not be disconnected. Connect it again and choose Disconnect.`;
         }
       }
+      proof = null;
       startPolling();
     } catch (e) {
-      inputError = e instanceof Error ? e.message : 'We couldn\'t connect that domain - try again.';
+      if (e instanceof DomainProofRequired) {
+        // Asked again with the record still missing: same record, so say why nothing moved.
+        const again = proof?.record.value === e.proof.value;
+        proof = { record: e.proof, message: again ? 'We can\'t see that record yet. New records usually show up within a few minutes - try again shortly.' : e.message };
+      } else {
+        inputError = e instanceof Error ? e.message : 'We couldn\'t connect that domain - try again.';
+      }
     } finally {
       busy = null;
     }
@@ -275,13 +285,17 @@
         aria-describedby={inputError ? `dc-err-${page.id}` : `dc-hint-${page.id}`}
       />
       <button class="btn btn--primary" type="submit" disabled={busy === 'connect' || !input.trim()}>
-        {busy === 'connect' ? 'Connecting…' : 'Connect'}
+        {busy === 'connect' ? 'Connecting…' : proofShown ? 'Check and connect' : 'Connect'}
       </button>
     </form>
     {#if inputError}
       <p class="note note--error" id="dc-err-{page.id}">{inputError}</p>
+    {:else if proofShown}
+      <div class="note note--info" role="status" id="dc-hint-{page.id}"><strong>Prove this domain is yours.</strong> {proofShown.message}</div>
+      {@render recordTable([proofShown.record], false)}
+      <p class="hint">Add it where your domain's records are managed, then press Check and connect. You can delete it once the domain is connected.</p>
     {:else if editing && primary}
-      <p class="hint" id="dc-hint-{page.id}">Switching stops <span class="mono">{primary.hostname}</span> showing this {noun}.</p>
+      <p class="hint" id="dc-hint-{page.id}">Switching stops <span class="mono">{primary.hostname}</span> showing this {noun}. Delete its records at your domain provider afterwards.</p>
     {:else}
       <p class="hint" id="dc-hint-{page.id}">Next you add one or two records where your domain is managed. We show you exactly what to copy, and check them for you.</p>
     {/if}
@@ -359,7 +373,7 @@
       <button class="btn btn--quiet" onclick={beginEdit} disabled={busy !== null}>Use a different domain</button>
       {#if confirmRemove}
         <span class="confirm">
-          Disconnect {primary.hostname}{partner ? ` and ${partner.hostname}` : ''}? Visitors there will see an error.
+          Disconnect {primary.hostname}{partner ? ` and ${partner.hostname}` : ''}? Visitors there will see an error - delete the records at your domain provider too.
           <button class="btn btn--danger" onclick={() => disconnect(primary!.hostname)} disabled={busy === 'remove'}>
             {busy === 'remove' ? 'Disconnecting…' : 'Disconnect'}
           </button>
@@ -383,7 +397,7 @@
   {/if}
 </section>
 
-{#snippet recordTable(rows: DomainRecord[])}
+{#snippet recordTable(rows: DomainRecord[], withState = true)}
   <div class="records" role="table" aria-label="Records to add">
     <div class="rec rec--head" role="row">
       <span role="columnheader">Type</span><span role="columnheader">Name</span><span role="columnheader">Value</span><span role="columnheader" class="sr">Status</span>
@@ -405,9 +419,13 @@
             {copied === `${r.hostname}-value` ? 'Copied' : 'Copy'}
           </button>
         </span>
-        <span role="cell" class="rec-state rec-state--{recordState(r)}">
-          {recordState(r) === 'ok' ? 'Found' : 'Not yet'}
-        </span>
+        {#if withState}
+          <span role="cell" class="rec-state rec-state--{recordState(r)}">
+            {recordState(r) === 'ok' ? 'Found' : 'Not yet'}
+          </span>
+        {:else}
+          <span role="cell"></span>
+        {/if}
       </div>
     {/each}
   </div>

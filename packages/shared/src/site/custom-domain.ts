@@ -19,7 +19,7 @@ export interface DomainDnsTarget {
 /** One record to add at the organiser's DNS provider. `name` is relative to the domain ("@" = the domain itself). */
 export interface DomainRecord {
   hostname: string;
-  type: "A" | "CNAME";
+  type: "A" | "CNAME" | "TXT";
   name: string;
   value: string;
 }
@@ -121,4 +121,17 @@ export function planDomain(hostname: string, target: DomainDnsTarget): DomainPla
     partner: null,
     records: [{ hostname, type: "CNAME", name: hostname.slice(0, -(root.length + 1)), value: target.cnameTarget }],
   };
+}
+
+/**
+ * The TXT record that proves control of a domain's DNS, asked for only when another WoCo account holds the domain or
+ * last held it (a record left pointing here would otherwise show whoever connects it next). The value names the
+ * account (the server derives it), so a proof made for one account never moves a domain to another.
+ */
+export const DOMAIN_PROOF_LABEL = "_woco-verify";
+
+export function proofRecord(hostname: string, value: string): DomainRecord {
+  const root = registrableDomain(hostname);
+  const name = hostname === root ? DOMAIN_PROOF_LABEL : `${DOMAIN_PROOF_LABEL}.${hostname.slice(0, -(root.length + 1))}`;
+  return { hostname: `${DOMAIN_PROOF_LABEL}.${hostname}`, type: "TXT", name, value };
 }

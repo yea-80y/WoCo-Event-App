@@ -5,6 +5,7 @@ import { writeJsonAtomic } from "../marketing/persist.js";
 import { servedBuild } from "./deploy-record.js";
 import { registrableDomain, type DomainCheck, type DomainDnsTarget, type DomainProblem } from "@woco/shared/site/custom-domain";
 import { checkDomain, productionCheckDeps, type CheckDeps } from "./check.js";
+import { hasProof } from "./proof.js";
 
 const DOMAINS_FILE = join(process.cwd(), ".data", "domains.json");
 
@@ -56,9 +57,18 @@ export interface DomainEntry {
   notifiedAt?: string;
 }
 
+/** Who last held a disconnected domain. Its records may still point here, so another account must prove control. */
+interface ReleasedDomain {
+  hostname: string;
+  ownerAddress: string;
+  releasedAt: string;
+}
+
 interface DomainsStore {
   v: 1;
   domains: DomainEntry[];
+  /** One per hostname, kept until someone connects it again: a record left pointing here can last for years. */
+  released?: ReleasedDomain[];
 }
 
 // ---------------------------------------------------------------------------
@@ -166,6 +176,9 @@ export async function registerDomain(
   const normalized = hostname.toLowerCase().trim();
 
   const { onCloudflare, provider } = await detectProvider(normalized);
+
+  // Connected again: whoever holds it now is who a later claim must prove against.
+  if (store.released) store.released = store.released.filter((r) => r.hostname !== normalized);
 
   const existing = store.domains.find((d) => d.hostname === normalized);
   if (existing) {
@@ -388,12 +401,41 @@ export async function removeDomain(
   const idx = store.domains.findIndex((d) => d.hostname === normalized && d.ownerAddress === owner);
   if (idx === -1) return false;
   // Its www (or root) goes with it: left behind, it would send visitors to a domain that shows nothing.
-  store.domains = store.domains.filter(
-    (d) => d.hostname !== normalized && !(d.redirectTo === normalized && d.ownerAddress === owner),
-  );
+  const goes = (d: DomainEntry) => d.hostname === normalized || (d.redirectTo === normalized && d.ownerAddress === owner);
+  const gone = store.domains.filter(goes);
+  store.domains = store.domains.filter((d) => !goes(d));
+  const at = new Date().toISOString();
+  const names = new Set(gone.map((d) => d.hostname));
+  store.released = [
+    ...(store.released ?? []).filter((r) => !names.has(r.hostname)),
+    ...gone.map((d) => ({ hostname: d.hostname, ownerAddress: d.ownerAddress, releasedAt: at })),
+  ];
   await saveDomains();
-  lastCheck.delete(normalized);
+  for (const h of names) lastCheck.delete(h);
   return true;
+}
+
+/**
+ * Whether `ownerAddress` may connect `hostname` as it is ("free"), or must first prove control of its DNS ("proof",
+ * proof.ts): another account holds it, or held it last and its records may still point here.
+ */
+export async function claimNeed(hostname: string, ownerAddress: string): Promise<"free" | "proof"> {
+  const store = await loadDomains();
+  const owner = ownerAddress.toLowerCase();
+  const holder = store.domains.find((d) => d.hostname === hostname)?.ownerAddress
+    ?? store.released?.find((r) => r.hostname === hostname)?.ownerAddress;
+  return holder === undefined || holder === owner ? "free" : "proof";
+}
+
+/** True when the domain's DNS carries this account's proof record now. */
+export function hasDomainProof(hostname: string, ownerAddress: string): Promise<boolean> {
+  return hasProof(hostname, ownerAddress, checkDeps.reader);
+}
+
+/** A proven claim: the other account's hold on `hostname` (and its www or root) ends. */
+export async function releaseFromOtherAccount(hostname: string, ownerAddress: string): Promise<void> {
+  const entry = await getDomainByHostname(hostname);
+  if (entry && entry.ownerAddress !== ownerAddress.toLowerCase()) await removeDomain(hostname, entry.ownerAddress);
 }
 
 /**

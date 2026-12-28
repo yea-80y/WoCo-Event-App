@@ -83,6 +83,9 @@ test("switching domain disconnects the old one unless it became the new one's ww
   assert.match(connect, /await removeDomain\(old\.hostname\)/);
   assert.ok(connect.indexOf("connectDomain(") < connect.indexOf("removeDomain("), "the new domain connects before the old one goes");
   assert.match(connect, /ensureOrganiserUnlock\(\)/);
+  // A domain another account holds or held: the proof record is shown, never a bare error.
+  assert.match(connect, /e instanceof DomainProofRequired/);
+  assert.match(card, /\{@render recordTable\(\[proofShown\.record\], false\)\}/);
   assert.doesNotMatch(card, /#[0-9a-fA-F]{3,8}\b(?![\w-])/, "design tokens only");
   assert.doesNotMatch(card, /46\.225\.174\.72|sites\.woco-net\.com/);
 

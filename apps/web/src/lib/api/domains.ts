@@ -1,4 +1,4 @@
-import type { DomainCheck, DomainDnsTarget, DomainProblem } from "@woco/shared/site/custom-domain";
+import type { DomainCheck, DomainDnsTarget, DomainProblem, DomainRecord } from "@woco/shared/site/custom-domain";
 import { authPost, get } from "./client.js";
 
 export interface DomainEntry {
@@ -35,14 +35,25 @@ export interface ConnectedDomain extends DomainEntry {
   partner: DomainEntry | null;
 }
 
+/** Another account holds the domain or held it last: the TXT record that proves this account controls its DNS. */
+export class DomainProofRequired extends Error {
+  constructor(message: string, readonly proof: DomainRecord) {
+    super(message);
+    this.name = "DomainProofRequired";
+  }
+}
+
 /** Connect `hostname` to the page whose last publish is behind `feedManifestHash` (the server checks that publish). */
 export async function connectDomain(hostname: string, page: DomainPage, feedManifestHash: string): Promise<ConnectedDomain> {
-  const resp = await authPost<ConnectedDomain>("/api/domains", {
+  const resp = await authPost<ConnectedDomain | { proof: DomainRecord }>("/api/domains", {
     hostname,
     ...(page.kind === "site" ? { siteId: page.id } : { eventId: page.id }),
     feedManifestHash,
   });
-  if (!resp.data) throw new Error(resp.error || "We couldn't connect that domain - try again.");
+  if (resp.code === "DOMAIN_PROOF_REQUIRED" && resp.data && "proof" in resp.data) {
+    throw new DomainProofRequired(resp.error || "Prove this domain is yours, then connect again.", resp.data.proof);
+  }
+  if (!resp.ok || !resp.data || !("hostname" in resp.data)) throw new Error(resp.error || "We couldn't connect that domain - try again.");
   return resp.data;
 }
 
