@@ -28,12 +28,20 @@ async function orEmpty(read: () => Promise<string[]>): Promise<string[]> {
   }
 }
 
-export const systemDns: DnsReader = {
-  cname: (h) => orEmpty(() => dns.resolveCname(h)),
-  a: (h) => orEmpty(() => dns.resolve4(h)),
-  aaaa: (h) => orEmpty(() => dns.resolve6(h)),
-  txt: (h) => orEmpty(async () => (await dns.resolveTxt(h)).map((chunks) => chunks.join(""))),
-};
+type Resolver = Pick<typeof dns, "resolveCname" | "resolve4" | "resolve6" | "resolveTxt">;
+
+/** "No such record" reads as none; any other failure (a timeout, a refused query) throws, so it is never an answer. */
+export function dnsReaderFrom(r: Resolver): DnsReader {
+  return {
+    cname: (h) => orEmpty(() => r.resolveCname(h)),
+    a: (h) => orEmpty(() => r.resolve4(h)),
+    aaaa: (h) => orEmpty(() => r.resolve6(h)),
+    // A TXT record longer than 255 bytes arrives in chunks.
+    txt: (h) => orEmpty(async () => (await r.resolveTxt(h)).map((chunks) => chunks.join(""))),
+  };
+}
+
+export const systemDns: DnsReader = dnsReaderFrom(dns);
 
 export type DnsDiagnosis =
   | { ok: true }

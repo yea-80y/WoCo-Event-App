@@ -700,6 +700,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
     fails SAFE: every such name shows the app and every custom domain shows nothing until republished.
     Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm)
+  domains.json (custom domains; also who last held each disconnected name and the open TXT-proof claims. Losing
+    it disconnects every domain AND forgets the holders: a record left pointing here could then be claimed by
+    any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects)
   device-grants.json (#746 — each account's added passkeys: owner-signed grants, signed removals
     and every nonce used. Losing it signs every added device out (re-add from the main passkey);
     nothing leaks or is granted. Losing the NONCES lets an old removal or grant be replayed.

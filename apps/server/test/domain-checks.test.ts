@@ -76,25 +76,37 @@ test("a DNS read that fails is not an answer", async () => {
 
 // ── Proof of control ─────────────────────────────────────────────────────────
 
-test("the proof names one account and one hostname, sits under the domain, and a failed read is no proof", async () => {
-  const { proofValue, proofRecordFor, hasProof } = await import("../src/lib/domains/proof.js");
-  const A = "0x" + "a1".repeat(20);
-  const B = "0x" + "b2".repeat(20);
-  const v = proofValue(A, "mybar.com");
+test("a proof value is random per claim, read only under _woco-verify, and a failed read is no proof", async () => {
+  const { newProofValue, txtHasValue } = await import("../src/lib/domains/proof.js");
+  const { proofRecord } = await import("@woco/shared/site/custom-domain");
+  const v = newProofValue();
   assert.match(v, /^woco-verify=[0-9a-f]{32}$/);
-  assert.equal(proofValue(A.toUpperCase().replace("0X", "0x"), "mybar.com"), v);
-  assert.notEqual(proofValue(B, "mybar.com"), v);
-  assert.notEqual(proofValue(A, "www.mybar.com"), v);
+  assert.notEqual(newProofValue(), v);
 
-  assert.deepEqual(proofRecordFor(A, "mybar.com"), { hostname: "_woco-verify.mybar.com", type: "TXT", name: "_woco-verify", value: v });
-  assert.equal(proofRecordFor(A, "tickets.mybar.com").name, "_woco-verify.tickets");
-  assert.equal(proofRecordFor(A, "thevenue.co.uk").name, "_woco-verify");
+  assert.deepEqual(proofRecord("mybar.com", v), { hostname: "_woco-verify.mybar.com", type: "TXT", name: "_woco-verify", value: v });
+  assert.equal(proofRecord("tickets.mybar.com", v).name, "_woco-verify.tickets");
+  assert.equal(proofRecord("thevenue.co.uk", v).name, "_woco-verify");
 
-  assert.equal(await hasProof("mybar.com", A, reader({ "_woco-verify.mybar.com": { txt: ["other", v] } })), true);
-  assert.equal(await hasProof("mybar.com", B, reader({ "_woco-verify.mybar.com": { txt: [v] } })), false);
-  assert.equal(await hasProof("mybar.com", A, reader({ "mybar.com": { txt: [v] } })), false, "only under _woco-verify");
+  assert.equal(await txtHasValue("mybar.com", v, reader({ "_woco-verify.mybar.com": { txt: ["other", ` ${v} `] } })), true);
+  assert.equal(await txtHasValue("mybar.com", v, reader({ "_woco-verify.mybar.com": { txt: [newProofValue()] } })), false);
+  assert.equal(await txtHasValue("mybar.com", v, reader({ "mybar.com": { txt: [v] } })), false, "only under _woco-verify");
   const failing = { ...reader({}), txt: async () => { throw new Error("SERVFAIL"); } };
-  assert.equal(await hasProof("mybar.com", A, failing), false);
+  assert.equal(await txtHasValue("mybar.com", v, failing), false);
+});
+
+test("the system reader: no such record reads as none, a timeout throws, a long TXT record's chunks join", async () => {
+  const { dnsReaderFrom } = await import("../src/lib/domains/dns-check.js");
+  const fail = (code: string) => async () => { throw Object.assign(new Error(code), { code }); };
+  const r = dnsReaderFrom({
+    resolveCname: fail("ENODATA") as never,
+    resolve4: fail("ENOTFOUND") as never,
+    resolve6: fail("ETIMEOUT") as never,
+    resolveTxt: (async () => [["woco-verify=", "abc"], ["v=spf1 -all"]]) as never,
+  });
+  assert.deepEqual(await r.cname("mybar.com"), []);
+  assert.deepEqual(await r.a("mybar.com"), []);
+  await assert.rejects(r.aaaa("mybar.com"), /ETIMEOUT/);
+  assert.deepEqual(await r.txt("_woco-verify.mybar.com"), ["woco-verify=abc", "v=spf1 -all"]);
 });
 
 // ── The whole check ──────────────────────────────────────────────────────────
@@ -196,4 +208,17 @@ test("the probe asks OUR address for the domain by name, and passes only on this
   assert.equal(await probeServing("mybar.com", "203.0.113.7", async () => ({ status: 404, body: "" })), false);
   assert.equal(await probeServing("mybar.com", "203.0.113.7", async () => null), false, "TLS refused (wrong certificate)");
   assert.equal(await probeServing("mybar.com", "203.0.113.7", async () => ({ status: 200, body: "<html>" })), false);
+  const errorPage = async () => ({ status: 503, body: JSON.stringify({ ok: true, hostname: "mybar.com" }) });
+  assert.equal(await probeServing("mybar.com", "203.0.113.7", errorPage), false, "only a 200 passes");
+});
+
+test("the probe's request goes to our address with the domain as SNI and Host, so the certificate is checked for it", async () => {
+  const { probeRequestOptions } = await import("../src/lib/domains/serving-check.js");
+  const o = probeRequestOptions("203.0.113.7", "mybar.com", "/.well-known/woco-domain/t", 20_000);
+  assert.equal(o.host, "203.0.113.7");
+  assert.equal(o.port, 443);
+  assert.equal(o.servername, "mybar.com");
+  assert.deepEqual(o.headers, { Host: "mybar.com" });
+  assert.equal(o.method, "GET");
+  assert.equal(o.timeout, 20_000);
 });

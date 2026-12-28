@@ -1,29 +1,28 @@
 /**
- * Proving control of a domain's DNS, the way Vercel and GitHub Pages do: a TXT record under the domain naming the
- * account. Asked for only when another account holds the domain or last held it (service.ts `claimNeed`): records
- * left pointing here after a disconnect would otherwise show whoever connects the domain next ("dangling DNS").
+ * Proving control of a domain's DNS, the way Vercel and GitHub Pages do: a TXT record at _woco-verify.<domain>.
+ * Asked for only when another account holds the domain, last held it, or uses a name under the same domain
+ * (service.ts `claimNeed`): records left pointing here after a disconnect would otherwise show whoever connects
+ * the domain next ("dangling DNS").
  *
- * The value is derived, not stored: sha256 of the account and the hostname. Anyone can compute it, but only whoever
- * controls the domain's DNS can publish it, and it names one account, so it moves the domain to that account only.
+ * The value is random, one per claim (service.ts keeps it with its expiry and drops it once the domain is
+ * connected), so a record left in a zone after a domain changed hands proves nothing later.
  */
-import { createHash } from "node:crypto";
-import { DOMAIN_PROOF_LABEL, proofRecord, type DomainRecord } from "@woco/shared/site/custom-domain";
+import { randomBytes } from "node:crypto";
+import { DOMAIN_PROOF_LABEL } from "@woco/shared/site/custom-domain";
 import type { DnsReader } from "./dns-check.js";
 
-export function proofValue(ownerAddress: string, hostname: string): string {
-  const digest = createHash("sha256").update(`woco-domain-proof-v1\n${ownerAddress.toLowerCase()}\n${hostname}`).digest("hex");
-  return `woco-verify=${digest.slice(0, 32)}`;
-}
+/** How long one claim's value stays valid: long enough for a slow DNS provider, never for good. */
+export const PROOF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export function proofRecordFor(ownerAddress: string, hostname: string): DomainRecord {
-  return proofRecord(hostname, proofValue(ownerAddress, hostname));
+export function newProofValue(): string {
+  return `woco-verify=${randomBytes(16).toString("hex")}`;
 }
 
 /** True only when the record is there now. A DNS read that fails is no proof. */
-export async function hasProof(hostname: string, ownerAddress: string, reader: DnsReader): Promise<boolean> {
+export async function txtHasValue(hostname: string, value: string, reader: DnsReader): Promise<boolean> {
   try {
     const txt = await reader.txt(`${DOMAIN_PROOF_LABEL}.${hostname}`);
-    return txt.map((t) => t.trim()).includes(proofValue(ownerAddress, hostname));
+    return txt.map((t) => t.trim()).includes(value);
   } catch {
     return false;
   }

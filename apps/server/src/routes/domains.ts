@@ -17,12 +17,12 @@ import {
   resolveDomain,
   claimNeed,
   hasDomainProof,
+  proofRecordFor,
   releaseFromOtherAccount,
   CNAME_TARGET,
   DNS_TARGET,
   type DomainEntry,
 } from "../lib/domains/service.js";
-import { proofRecordFor } from "../lib/domains/proof.js";
 import { normaliseHostname, planDomain, type DomainCheck } from "@woco/shared/site/custom-domain";
 
 const domains = new Hono<AppEnv>();
@@ -115,7 +115,7 @@ domains.post("/", requireAuth, async (c) => {
             ? "This domain is connected to another WoCo account. If it's yours, add the record below to prove it."
             : "This domain was connected to another WoCo account before. If it's yours, add the record below to prove it.",
           code: "DOMAIN_PROOF_REQUIRED",
-          data: { proof: proofRecordFor(owner, plan.primary) },
+          data: { proof: await proofRecordFor(plan.primary, owner) },
         }, 409);
       }
       await releaseFromOtherAccount(plan.primary, owner);
@@ -132,14 +132,16 @@ domains.post("/", requireAuth, async (c) => {
 
     // A root domain and its www go together, one sending visitors to the other. Never taken from
     // another of this account's pages, and from another account (holding it, or last to) only with
-    // this request's proof: the root's DNS zone holds its www.
+    // this request's proof of the ROOT: its DNS zone holds its www. A proof flows down, never up -
+    // a www's record does not show who controls the root.
     let partner: DomainEntry | null = null;
     if (plan.partner) {
       const existing = await getDomainByHostname(plan.partner);
       const samePage = existing && ("siteId" in target ? existing.siteId === target.siteId : existing.eventId === target.eventId);
+      const provenBelow = proven && plan.partner.endsWith(`.${plan.primary}`);
       const free = existing && existing.ownerAddress === owner
         ? existing.redirectTo !== undefined || !!samePage
-        : proven || (!existing && (await claimNeed(plan.partner, owner)) === "free");
+        : provenBelow || (!existing && (await claimNeed(plan.partner, owner)) === "free");
       if (free) {
         if (existing && existing.ownerAddress !== owner) await releaseFromOtherAccount(plan.partner, owner);
         partner = await registerDomain(plan.partner, target, content.feedManifestHash, content.contentHash, parentAddress, {

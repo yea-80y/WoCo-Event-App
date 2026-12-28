@@ -3,9 +3,11 @@ import { join } from "node:path";
 import dns from "node:dns/promises";
 import { writeJsonAtomic } from "../marketing/persist.js";
 import { servedBuild } from "./deploy-record.js";
-import { registrableDomain, type DomainCheck, type DomainDnsTarget, type DomainProblem } from "@woco/shared/site/custom-domain";
+import {
+  proofRecord, registrableDomain, type DomainCheck, type DomainDnsTarget, type DomainProblem, type DomainRecord,
+} from "@woco/shared/site/custom-domain";
 import { checkDomain, productionCheckDeps, type CheckDeps } from "./check.js";
-import { hasProof } from "./proof.js";
+import { newProofValue, PROOF_TTL_MS, txtHasValue } from "./proof.js";
 
 const DOMAINS_FILE = join(process.cwd(), ".data", "domains.json");
 
@@ -64,11 +66,21 @@ interface ReleasedDomain {
   releasedAt: string;
 }
 
+/** The TXT value one account was asked to publish to prove control of a hostname (proof.ts). */
+interface ProofChallenge {
+  hostname: string;
+  ownerAddress: string;
+  value: string;
+  expiresAt: string;
+}
+
 interface DomainsStore {
   v: 1;
   domains: DomainEntry[];
   /** One per hostname, kept until someone connects it again: a record left pointing here can last for years. */
   released?: ReleasedDomain[];
+  /** Open claims, dropped when they expire or when anyone connects the hostname. */
+  challenges?: ProofChallenge[];
 }
 
 // ---------------------------------------------------------------------------
@@ -177,8 +189,10 @@ export async function registerDomain(
 
   const { onCloudflare, provider } = await detectProvider(normalized);
 
-  // Connected again: whoever holds it now is who a later claim must prove against.
+  // Connected again: whoever holds it now is who a later claim must prove against, and every open claim's
+  // value is spent (a record left in the zone must not move the domain again later).
   if (store.released) store.released = store.released.filter((r) => r.hostname !== normalized);
+  if (store.challenges) store.challenges = store.challenges.filter((c) => c.hostname !== normalized);
 
   const existing = store.domains.find((d) => d.hostname === normalized);
   if (existing) {
@@ -417,19 +431,42 @@ export async function removeDomain(
 
 /**
  * Whether `ownerAddress` may connect `hostname` as it is ("free"), or must first prove control of its DNS ("proof",
- * proof.ts): another account holds it, or held it last and its records may still point here.
+ * proof.ts): another account holds it, or held it last (its records may still point here), or - for a name nobody
+ * held - holds or held another name under the same domain (a wildcard or a record set up ahead may point here).
  */
 export async function claimNeed(hostname: string, ownerAddress: string): Promise<"free" | "proof"> {
   const store = await loadDomains();
   const owner = ownerAddress.toLowerCase();
   const holder = store.domains.find((d) => d.hostname === hostname)?.ownerAddress
     ?? store.released?.find((r) => r.hostname === hostname)?.ownerAddress;
-  return holder === undefined || holder === owner ? "free" : "proof";
+  if (holder !== undefined) return holder === owner ? "free" : "proof";
+  const root = registrableDomain(hostname);
+  const neighbours = [...store.domains, ...(store.released ?? [])].filter((d) => registrableDomain(d.hostname) === root);
+  return neighbours.some((d) => d.ownerAddress !== owner) ? "proof" : "free";
 }
 
-/** True when the domain's DNS carries this account's proof record now. */
-export function hasDomainProof(hostname: string, ownerAddress: string): Promise<boolean> {
-  return hasProof(hostname, ownerAddress, checkDeps.reader);
+/** The record this account adds to prove control of `hostname`: the same one until it expires or anyone connects it. */
+export async function proofRecordFor(hostname: string, ownerAddress: string, now = Date.now()): Promise<DomainRecord> {
+  const store = await loadDomains();
+  const owner = ownerAddress.toLowerCase();
+  const open = (store.challenges ?? []).filter((c) => Date.parse(c.expiresAt) > now);
+  let claim = open.find((c) => c.hostname === hostname && c.ownerAddress === owner);
+  if (!claim) {
+    claim = { hostname, ownerAddress: owner, value: newProofValue(), expiresAt: new Date(now + PROOF_TTL_MS).toISOString() };
+    open.push(claim);
+  }
+  store.challenges = open;
+  await saveDomains();
+  return proofRecord(hostname, claim.value);
+}
+
+/** True when the domain's DNS carries the value this account was given, and it has not expired. */
+export async function hasDomainProof(hostname: string, ownerAddress: string, now = Date.now()): Promise<boolean> {
+  const store = await loadDomains();
+  const owner = ownerAddress.toLowerCase();
+  const claim = store.challenges?.find((c) => c.hostname === hostname && c.ownerAddress === owner);
+  if (!claim || Date.parse(claim.expiresAt) <= now) return false;
+  return txtHasValue(hostname, claim.value, checkDeps.reader);
 }
 
 /** A proven claim: the other account's hold on `hostname` (and its www or root) ends. */

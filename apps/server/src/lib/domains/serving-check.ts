@@ -39,10 +39,19 @@ export function answerProbe(hostname: string, token: string, now = Date.now()): 
 
 export type ProbeRequest = (opts: { ip: string; hostname: string; path: string; timeoutMs: number }) => Promise<{ status: number; body: string } | null>;
 
+/**
+ * Our own address only (never wherever the domain's DNS leads, so no request to a host a stranger picks), with the
+ * domain as SNI and Host: Node then checks the certificate against the domain, so a pass means visitors get a
+ * working secure connection for it.
+ */
+export function probeRequestOptions(ip: string, hostname: string, path: string, timeoutMs: number): https.RequestOptions {
+  return { host: ip, port: 443, servername: hostname, path, method: "GET", headers: { Host: hostname }, timeout: timeoutMs };
+}
+
 const httpsGet: ProbeRequest = ({ ip, hostname, path, timeoutMs }) =>
   new Promise((resolve) => {
     const req = https.request(
-      { host: ip, port: 443, servername: hostname, path, method: "GET", headers: { Host: hostname }, timeout: timeoutMs },
+      probeRequestOptions(ip, hostname, path, timeoutMs),
       (res) => {
         let body = "";
         res.setEncoding("utf8");
