@@ -10,9 +10,9 @@
  * process.cwd(), so the suite chdirs into a temp dir BEFORE importing it.
  */
 
-import { test, before, beforeEach, describe } from "node:test";
+import { test, before, beforeEach, describe, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,7 +30,9 @@ beforeEach(() => {
   // Memory and file reset TOGETHER: the module reloads from disk on first use,
   // so clearing one without the other would leak a row between tests.
   pr.__resetForTests();
-  rmSync(storeFile, { force: true });
+  // recursive: some tests put a directory where the file or its temp file goes.
+  rmSync(storeFile, { force: true, recursive: true });
+  rmSync(`${storeFile}.tmp`, { force: true, recursive: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -254,5 +256,156 @@ describe("job", () => {
     assert.equal(pr.pendingRefundsHealth().running, true);
     pr.__resetForTests();
     assert.equal(pr.pendingRefundsHealth().running, false);
+  });
+
+  test("the tick saves a record whose write failed, even with nothing left to retry", async () => {
+    mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    try {
+      mkdirSync(`${storeFile}.tmp`, { recursive: true }); // the write's temp file cannot be made
+      record();
+      assert.equal(pr.pendingRefundsHealth().unsaved, true);
+      rmSync(`${storeFile}.tmp`, { recursive: true });
+      pr.startPendingRefundRetryJob(fakeGateway({ existing: { pi_1: "re_1" } }).gateway);
+      mock.timers.tick(60_000);
+      assert.equal(pr.pendingRefundsHealth().unsaved, false, "the first tick wrote it");
+      assert.equal(JSON.parse(readFileSync(storeFile, "utf-8")).cs_1.paymentIntentId, "pi_1");
+    } finally {
+      pr.__resetForTests();
+      mock.timers.reset();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Health verdict: the alarm has to be able to page (2026-12-28)
+// ---------------------------------------------------------------------------
+
+/** What the uptime monitor sees for this section alone. */
+async function gate(h: unknown) {
+  const { alarmGate } = await import("../src/lib/health/alarm-gate.js");
+  return alarmGate({ pendingRefunds: h }, "pendingRefunds").status;
+}
+
+describe("health verdict", () => {
+  test("nothing owed: ok, and the alarms gate answers 200", async () => {
+    const h = pr.pendingRefundsHealth();
+    assert.equal(h.ok, true);
+    assert.equal(h.reason, undefined);
+    assert.equal(h.unreadable, false, "no file is not an unreadable file");
+    assert.equal(h.unsaved, false);
+    assert.equal(await gate(h), 200);
+  });
+
+  test("a refund still being retried is red, and the alarms gate pages on it (503)", async () => {
+    record();
+    const h = pr.pendingRefundsHealth();
+    assert.equal(h.ok, false);
+    assert.match(h.reason ?? "", /^1 refund\(s\) still being retried/);
+    assert.equal(await gate(h), 503);
+  });
+
+  test("a refund given up on stays red; the operator's resolve clears it", async () => {
+    record();
+    await pr.retryPendingRefunds(fakeGateway({ createError: { code: "charge_disputed", message: "disputed" } }).gateway);
+    let h = pr.pendingRefundsHealth();
+    assert.equal(h.abandoned, 1);
+    assert.equal(h.pending, 0);
+    assert.equal(h.ok, false);
+    assert.match(h.reason ?? "", /^1 refund\(s\) given up on: an operator must refund the buyer/);
+    assert.equal(await gate(h), 503);
+    pr.resolvePendingRefund("cs_1", "operator");
+    h = pr.pendingRefundsHealth();
+    assert.equal(h.ok, true);
+    assert.equal(await gate(h), 200);
+  });
+
+  test("a refund that landed on retry is green again", async () => {
+    record();
+    await pr.retryPendingRefunds(fakeGateway({ existing: { pi_1: "re_1" } }).gateway);
+    assert.equal(pr.pendingRefundsHealth().ok, true);
+  });
+
+  test("the reason carries counts only: the endpoint is public", () => {
+    record({ sessionId: "cs_secret_1", paymentIntentId: "pi_secret_1", connectedAccountId: "acct_secret_1" });
+    record({ sessionId: "cs_secret_2", paymentIntentId: "pi_secret_2" });
+    const h = pr.pendingRefundsHealth();
+    assert.match(h.reason ?? "", /^2 refund\(s\)/);
+    assert.doesNotMatch(JSON.stringify(h), /secret/);
+  });
+
+  test("the most urgent reason wins: unreadable, then unsaved, then given up, then retrying", () => {
+    const v = pr.pendingRefundsVerdict;
+    const all = { unreadable: true, unsaved: true, pending: 1, abandoned: 1 };
+    assert.match(v(all).reason ?? "", /would not load/);
+    assert.match(v({ ...all, unreadable: false }).reason ?? "", /not on disk yet/);
+    assert.match(v({ ...all, unreadable: false, unsaved: false }).reason ?? "", /given up on/);
+    assert.match(v({ ...all, unreadable: false, unsaved: false, abandoned: 0 }).reason ?? "", /still being retried/);
+    assert.deepEqual(v({ unreadable: false, unsaved: false, pending: 0, abandoned: 0 }), { ok: true });
+  });
+});
+
+describe("a file that will not load", () => {
+  test("is never written over: a refund recorded meanwhile stays in memory, and everything pages", async () => {
+    mkdirSync(join(storeFile, ".."), { recursive: true });
+    writeFileSync(storeFile, '{"cs_old": {"status": "pend');
+    pr.__resetForTests(); // the next use loads from disk
+    let h = pr.pendingRefundsHealth();
+    assert.equal(h.unreadable, true);
+    assert.equal(h.ok, false);
+    assert.match(h.reason ?? "", /would not load/);
+    assert.equal(await gate(h), 503);
+
+    record();
+    assert.equal(readFileSync(storeFile, "utf-8"), '{"cs_old": {"status": "pend', "the damaged file is untouched");
+    assert.deepEqual(pr.listPendingRefunds().map((e) => e.sessionId), ["cs_1"], "kept in memory");
+    h = pr.pendingRefundsHealth();
+    assert.equal(h.unsaved, true);
+    assert.match(h.reason ?? "", /would not load/, "the cause comes first");
+
+    pr.saveIfUnsaved();
+    assert.equal(readFileSync(storeFile, "utf-8"), '{"cs_old": {"status": "pend', "nor by the tick's save");
+    const { persistHealth } = await import("../src/lib/marketing/persist.js");
+    assert.ok(persistHealth().failing.some((f) => f.store === "pending-refunds"), "compliancePersistence sees the refusal too");
+  });
+
+  test("every shape that is not a store reads as unreadable, never as empty", () => {
+    for (const text of ["[]", "null", "42", '"x"', "", "not json"]) {
+      pr.__resetForTests();
+      mkdirSync(join(storeFile, ".."), { recursive: true });
+      writeFileSync(storeFile, text);
+      assert.equal(pr.pendingRefundsHealth().unreadable, true, JSON.stringify(text));
+    }
+  });
+
+  test("a read error other than a missing file is unreadable too", () => {
+    mkdirSync(storeFile, { recursive: true }); // EISDIR
+    pr.__resetForTests();
+    assert.equal(pr.pendingRefundsHealth().unreadable, true);
+  });
+
+  test("a store that loads is used as before", () => {
+    record();
+    pr.__resetForTests();
+    const h = pr.pendingRefundsHealth();
+    assert.equal(h.unreadable, false);
+    assert.equal(h.pending, 1);
+  });
+});
+
+describe("a write that failed", () => {
+  test("pages until a later write succeeds", () => {
+    mkdirSync(`${storeFile}.tmp`, { recursive: true }); // the write's temp file cannot be made
+    record();
+    let h = pr.pendingRefundsHealth();
+    assert.equal(h.unsaved, true);
+    assert.match(h.reason ?? "", /not on disk yet: do not restart/);
+    assert.equal(existsSync(storeFile), false);
+
+    rmSync(`${storeFile}.tmp`, { recursive: true });
+    pr.saveIfUnsaved();
+    h = pr.pendingRefundsHealth();
+    assert.equal(h.unsaved, false);
+    assert.equal(JSON.parse(readFileSync(storeFile, "utf-8")).cs_1.status, "pending");
+    assert.match(h.reason ?? "", /still being retried/, "still owed, but on disk now");
   });
 });
