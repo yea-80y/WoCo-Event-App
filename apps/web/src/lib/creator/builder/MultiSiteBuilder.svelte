@@ -1211,7 +1211,7 @@
 
 <StripeConnectModal
   bind:open={stripeModalOpen}
-  reason={tab === 'domain' ? undefined : "Publishing a website needs a verified Stripe account. Your design is safe on this device."}
+  reason={tab === 'domain' ? undefined : "Publishing a website needs a verified Stripe account. Your design is saved on this device."}
   onconnected={() => { stripeConnected = true; stripeModalOpen = false; recordStripeVerdict(gateAccount, true); }}
   onclose={() => { stripeModalOpen = false; }}
 />

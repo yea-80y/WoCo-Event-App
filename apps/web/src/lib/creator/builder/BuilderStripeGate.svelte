@@ -38,7 +38,7 @@
     bind:verified
     title="Design your website now. Verify Stripe to publish it."
     sub="Your design is saved on this device only until then. Verifying is free and takes about five minutes."
-    reason="Publishing a website needs a verified Stripe account. Your design is safe on this device."
+    reason="Publishing a website needs a verified Stripe account. Your design is saved on this device."
     signedOutSub="Your design is saved on this device only. Sign in and verify Stripe when you're ready to publish."
   />
 </div>
