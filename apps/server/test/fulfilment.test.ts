@@ -278,7 +278,7 @@ function fakeDeps(o: FakeOpts = {}) {
   const bindings: Array<Record<string, unknown>> = [];
   const consents: Array<Record<string, unknown>> = [];
   const attendees: Array<{ eventId: string; emailHash: string; at: string }> = [];
-  const consumed: string[] = [];
+  const consumed: string[] = [], consumedBy: unknown[] = [];
   const minted: string[][] = [];
   /** Every order key the fallback seal fetched (issue 896). */
   const keyReads: string[] = [];
@@ -521,9 +521,10 @@ function fakeDeps(o: FakeOpts = {}) {
       boom("enqueueCancellationRefund");
       cancellationQueue.push(input);
     },
-    consumeReservation: (id) => {
+    consumeReservation: (id, by) => {
       boom("consumeReservation");
       consumed.push(id);
+      consumedBy.push(by);
       return { quantity: 2 };
     },
     createRefund: async (params, account, key) => {
@@ -581,7 +582,7 @@ function fakeDeps(o: FakeOpts = {}) {
     },
   };
 
-  return { deps, calls, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, mintsSent, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
+  return { deps, calls, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, mintsSent, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
 }
 
 /** Units the refund covers: `full` = everything; a partial is pro-rata per unit. */
@@ -718,6 +719,7 @@ describe("happy path", () => {
     assert.equal(f.bindings[0].edition, 1);
     assert.equal(f.bindings[0].parentAddress, BUYER_WALLET);
     assert.deepEqual(f.consumed, ["res-1"]);
+    assert.deepEqual(f.consumedBy, ["cs_test_1"], "by the page that was paid, no other");
     // The server-vouched parent is the ONLY identity on the binding (#518): the
     // self-declared ed25519 key that used to ride alongside it is gone.
     assert.deepEqual(

@@ -50,11 +50,9 @@ export function checkSalesWindow(
 
 /**
  * The instant sales end for an event, in epoch ms — `endDate` when present and
- * non-empty, `startDate` otherwise; `NaN` when neither parses. Extracted so
- * this gate and create-checkout's `expires_at` clamp (#300, checkout-expiry.ts)
- * can never disagree about when an event's sales end.
+ * non-empty, `startDate` otherwise; `NaN` when neither parses.
  */
-export function salesEndMs(event: { startDate?: string; endDate?: string }): number {
+function salesEndMs(event: { startDate?: string; endDate?: string }): number {
   const raw =
     event.endDate && event.endDate.length > 0 ? event.endDate : event.startDate;
   return raw ? new Date(raw).getTime() : NaN;

@@ -244,21 +244,21 @@ test("the chain says somebody else holds it: refused; the chain cannot be asked:
   assert.doesNotMatch(r.json.error, /sold out/i);
 });
 
-test("without a hold: told to choose again, and refused outright while somebody holds it", async () => {
+test("without a hold: given one there and then, and refused while somebody holds it", async () => {
   const id = liveEvent();
   up(id);
+  assert.equal((await checkout(id)).status, 200);
+  assert.equal(isHeld(sent[0]!.metadata.reservationId), true);
   const r = await checkout(id);
-  assert.deepEqual([r.status, r.json.code, sent.length], [409, "HOLD_REQUIRED", 0]);
-  await hold(id);
-  assert.deepEqual([(await checkout(id)).json.error, sent.length], ["Sold out", 0]);
+  assert.deepEqual([r.status, /Other buyers are holding/.test(r.json.error), sent.length], [409, true, 1]);
 });
 
-test("the organiser still has tickets: stamped, but the session keeps its usual life", async () => {
+test("the organiser still has tickets: stamped, but not as one that needs a listed ticket", async () => {
   chain.sold = 40n;
   const id = liveEvent();
   up(id);
   assert.equal((await checkout(id, await hold(id))).status, 200);
-  assert.deepEqual([sent[0]!.metadata.resale, sent[0]!.expires_at], ["1", undefined]);
+  assert.deepEqual([sent[0]!.metadata.resale, sent[0]!.metadata.resaleBy, minutes(sent[0]!) < 33], ["1", undefined, true]);
 });
 
 test("nothing put up, or resale off: what Stripe is asked for does not mention it, field for field", async () => {
@@ -267,7 +267,9 @@ test("nothing put up, or resale off: what Stripe is asked for does not mention i
   const ask = async () => {
     sent = [];
     assert.equal((await checkout(id)).status, 200);
-    return JSON.stringify(sent[0]);
+    // Each its own hold and moment, and the tag over them.
+    const { expires_at: _at, client_reference_id: _tag, metadata: { reservationId: _hold, ...metadata }, ...rest } = sent[0]!;
+    return JSON.stringify({ ...rest, metadata });
   };
   const none = await ask();
   up(id);
@@ -275,7 +277,7 @@ test("nothing put up, or resale off: what Stripe is asked for does not mention i
   flag(false);
   const off = await ask();
   assert.equal(off, none);
-  assert.doesNotMatch(none, /resale|request_three_d_secure|expires_at/);
+  assert.doesNotMatch(none, /resale|request_three_d_secure/);
   assert.match(on, /request_three_d_secure/);
 });
 
@@ -296,7 +298,7 @@ const lasts = (id: string) => (Date.parse(getReservation(id)!.expiresAt) - Date.
 const settled = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
 const last = () => `cs_new_${made}`;
 
-test("the hold lasts as long as the payment page, and ends with it", async () => {
+test("the hold lasts as long as the payment page, and ends with it", async (t) => {
   const id = liveEvent();
   up(id);
   const held = await hold(id);
@@ -304,19 +306,19 @@ test("the hold lasts as long as the payment page, and ends with it", async () =>
   await checkout(id, held);
   assert.ok(lasts(held) > 35 && lasts(held) < 38, String(lasts(held)));
   assert.equal(getReservation(held)!.checkout!.sessionId, last());
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 33 * 60_000 });
   assert.equal(releaseForExpiredSession(last()), true);
   assert.equal(isHeld(held), false);
 });
 
-test("an ordinary order's hold is as it was: ten minutes, no session on it", async () => {
+test("an ordinary order's hold has its page too, and is not one that needs a listed ticket", async () => {
   chain.sold = 40n;
   const id = liveEvent();
   const held = await hold(id);
   await checkout(id, held);
-  assert.ok(lasts(held) < 11);
-  assert.equal(getReservation(held)!.checkout, undefined);
+  assert.deepEqual([getReservation(held)!.checkout?.sessionId, getReservation(held)!.checkout?.short], [last(), undefined]);
   await letGo(id, held);
-  assert.deepEqual([isHeld(held), shut], [false, []]);
+  assert.deepEqual([isHeld(held), shut], [false, [last()]]);
 });
 
 test("the seller takes it down while the buyer is on the payment page: the page is closed", async () => {

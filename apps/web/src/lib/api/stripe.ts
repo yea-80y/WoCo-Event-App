@@ -4,6 +4,7 @@
 
 import { authPost, authGet, authDelete, apiBase } from "./client.js";
 import { sendCheckout } from "./checkout-request.js";
+import { getClientKey } from "./reservations.js";
 import { auth } from "../auth/auth-store.svelte.js";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { MarketingChoice } from "@woco/shared";
@@ -208,6 +209,7 @@ export async function createCheckoutSession(params: {
     ? (window as typeof window & { SITE_CONFIG?: { site?: { siteId?: string } } }).SITE_CONFIG?.site?.siteId
     : undefined;
 
+  const clientKey = getClientKey();
   const body = {
     eventId: params.eventId,
     seriesId: params.seriesId,
@@ -219,6 +221,8 @@ export async function createCheckoutSession(params: {
     ...(params.encryptedOrder ? { encryptedOrder: params.encryptedOrder } : {}),
     ...(params.encryptedOrder && params.encryptionKeyRef ? { encryptionKeyRef: params.encryptionKeyRef } : {}),
     ...(params.reservationId ? { reservationId: params.reservationId } : {}),
+    // A hold whose answer this page never got is still this buyer's.
+    ...(clientKey ? { clientKey } : {}),
     ...(params.marketing ? { marketing: params.marketing } : {}),
     ...(params.holding && params.linkAccount ? { holding: params.holding } : {}),
     ...(siteId ? { siteId } : {}),

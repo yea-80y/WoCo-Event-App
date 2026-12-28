@@ -341,7 +341,7 @@ test("a listing that may not sell is closed for the reason, and the next one is 
 });
 
 test("a ticket that cannot be checked is asked about again, and in the end minted; its listing stays up", async () => {
-  const w = world({ check: async (_i, call) => (call < 3 ? "later" : "ok") });
+  const w = world({ over: { patienceMs: 5_000 }, check: async (_i, call) => (call < 3 ? "later" : "ok") });
   assert.equal((await w.run()).resold, 1);
   for (const answer of ["later", "no-end"]) {
     const never = world({ check: async () => answer });
@@ -660,10 +660,10 @@ test("control: the same orders without that stamp are minted what nobody sold th
 test("the buyer's hold stops counting a ticket the moment a seller's takes its place, and ends before the order box is stored", async () => {
   const w = world({ quantity: 2, up: 1 });
   await w.run();
-  assert.deepEqual(w.hold, [1, "trim", "trim", "over", "trim", "box"]);
+  assert.deepEqual(w.hold, [1, "trim", "trim", 2, "over", "trim", "box"], "the minted one as well, once it is minted");
   const lost = world({ quantity: 1, up: 1, check: async () => "CHECKED_IN" });
   await lost.run();
-  assert.deepEqual(lost.hold.slice(0, 5), [1, "trim", 0, "trim", "over"], "given up: it counts again");
+  assert.deepEqual(lost.hold.slice(0, 5), [1, "trim", 0, "trim", 1], "given up: it counts again, until its own is minted");
   const slow = world({ quantity: 2, up: 2, check: async (i) => (i === 0 ? "CHECKED_IN" : "later") });
   let seen: Array<string | number> = [];
   const running = slow.run();

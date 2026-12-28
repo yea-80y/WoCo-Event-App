@@ -4,8 +4,7 @@
  * Properties pinned: the immutable chain end is read ONCE and memoized (the
  * sale-time backstop must cost zero RPCs after warm-up); an EXTENSION past any
  * registered series' chain end refuses with the organiser-facing message; an
- * unverifiable chain refuses the extension rather than allowing it; and the
- * checkout-expiry clamp treats the chain end as a CAP on the editable feed end.
+ * unverifiable chain refuses the extension rather than allowing it.
  */
 
 import { test, beforeEach } from "node:test";
@@ -16,7 +15,6 @@ import {
   END_DATE_PAST_SALES_CLOSE,
   _resetChainEndMemoForTests,
 } from "../src/lib/event/end-date-guard.js";
-import { checkoutExpiresAt, CHECKOUT_EXPIRES_MIN_S, CHECKOUT_EXPIRES_SKEW_S } from "../src/lib/event/checkout-expiry.js";
 
 const CHAIN = 421614;
 const END_SEC = 1_900_000_000;
@@ -87,50 +85,6 @@ test("an unreadable chain refuses the extension — never allows unverifiable", 
   });
   assert.equal(v.ok, false);
   assert.ok(!v.ok && v.error.startsWith("Could not verify when ticket sales close"));
-});
-
-// ── checkout-expiry chain cap ────────────────────────────────────────────────
-
-const NOW_MS = new Date("2026-08-22T12:00:00Z").getTime();
-const NOW_S = Math.floor(NOW_MS / 1000);
-const HOUR_S = 3600;
-const iso = (sFromNow: number) => new Date(NOW_MS + sFromNow * 1000).toISOString();
-
-test("a chain end below the feed end caps the session — an extended endDate cannot stretch it", async () => {
-  const got = checkoutExpiresAt(
-    { startDate: iso(-HOUR_S), endDate: iso(20 * HOUR_S) }, // feed says 20h (extended)
-    NOW_MS,
-    NOW_MS + 2 * HOUR_S * 1000, // chain says 2h
-  );
-  assert.equal(got, NOW_S + 2 * HOUR_S);
-});
-
-test("a chain end above the feed end changes nothing — the tighter bound wins", async () => {
-  const got = checkoutExpiresAt(
-    { startDate: iso(-HOUR_S), endDate: iso(2 * HOUR_S) },
-    NOW_MS,
-    NOW_MS + 20 * HOUR_S * 1000,
-  );
-  assert.equal(got, NOW_S + 2 * HOUR_S);
-});
-
-test("an unparseable feed with a known chain end still clamps to the chain", async () => {
-  const got = checkoutExpiresAt({ startDate: "garbage" }, NOW_MS, NOW_MS + 3 * HOUR_S * 1000);
-  assert.equal(got, NOW_S + 3 * HOUR_S);
-});
-
-test("a chain end inside Stripe's floor clamps up to the floor + skew, never refuses", async () => {
-  const got = checkoutExpiresAt(
-    { startDate: iso(-HOUR_S), endDate: iso(20 * HOUR_S) },
-    NOW_MS,
-    NOW_MS + 5 * 60 * 1000, // chain end 5 min away
-  );
-  assert.equal(got, NOW_S + CHECKOUT_EXPIRES_MIN_S + CHECKOUT_EXPIRES_SKEW_S);
-});
-
-test("no chain end (null) preserves the feed-only behaviour", async () => {
-  const got = checkoutExpiresAt({ startDate: iso(-HOUR_S), endDate: iso(2 * HOUR_S) }, NOW_MS, null);
-  assert.equal(got, NOW_S + 2 * HOUR_S);
 });
 
 // ── #563: the money path reads the end on the contract the registration lives on ──

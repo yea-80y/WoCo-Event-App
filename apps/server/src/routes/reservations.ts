@@ -8,11 +8,10 @@ import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { eventKeys, type EventKeys } from "../lib/keyring/event-keys.js";
 import { sellableKeys } from "../lib/keyring/sale-keys.js";
 import { noticeRefusal, organiserNoticeVerdict } from "../lib/legal/notice-gate.js";
-import { noteHoldRefused, readSaleSupply, STALE_LIMIT_MS } from "../lib/chain/sale-supply.js";
-import { noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
 import { registrationSeatingFor, saleContractFor } from "../lib/event/onchain-registry.js";
+import { clientKeyOf, holdRefusal, holdTickets } from "../lib/event/general-hold.js";
 import {
-  reserve,
+  firmUntil,
   release,
   getReservation,
   RESERVATION_MAX_QTY,
@@ -24,14 +23,9 @@ import { seatedSaleRefusal } from "../lib/seating/seated-sale.js";
 import { reserveSeated, releaseSeated } from "../lib/seating/seated-reserve.js";
 import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
-import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
-import { onlyReturnsOnSale, returnsInStock } from "../lib/resale/stock.js";
+import { onlyReturnsOnSale } from "../lib/resale/stock.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
-import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
-
-/** The ticket supply could not be read in time: the buyer tries again, it is not a sell-out. */
-const SALES_PAUSED = "Ticket sales are paused for a moment. Please try again shortly.";
 import { MAX_PLAN_SEATS } from "@woco/shared/seating/layout";
 import { parseSeatedReserve, seatedReserveRefusal, type SeatedReserveRequest } from "@woco/shared/seating/reserve";
 
@@ -131,14 +125,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   // window when sessionStorage was cleared (closed tab, new tab, refresh
   // edge cases). Header preferred over body so it's set once at the API
   // client level. Length-bounded to prevent abuse.
-  const headerClientKey = c.req.header("x-client-key");
-  const clientKey =
-    typeof headerClientKey === "string" &&
-    headerClientKey.length >= 8 &&
-    headerClientKey.length <= 64 &&
-    /^[A-Za-z0-9_-]+$/.test(headerClientKey)
-      ? headerClientKey
-      : undefined;
+  const clientKey = clientKeyOf(c.req.header("x-client-key"));
 
   // Validate the event/series exist before touching the store. Site carrier (see
   // claims.ts) resolves a client-signed, not-WoCo-listed event's authentic SOC.
@@ -195,92 +182,28 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   }
   const contract = sale.contract;
 
-  // How many seats one network may hold unpaid at THIS event (#223), sized from
-  // the declared supply on the event record already loaded above, with this series
-  // at no more than the live supply the read below sees (a ledger2 cut). The store
-  // evaluates it after that read, synchronously - see the invariant note at the check.
-  const seatCap = seatCapForReserve(event.series, seriesId);
-
   if (seating && seatReq) {
     const r = await reserveSeated({
-      eventId, seriesId, seats: seatReq.seats, planDigest: seating.planDigest, series, contract, seatCap,
+      eventId, seriesId, seats: seatReq.seats, planDigest: seating.planDigest, series, contract,
+      seatCap: seatCapForReserve(event.series, seriesId),
       feedSigner: keyVerdict.keys.feedSigner,
       replaceReservationId, clientKey, ip,
     });
     return c.json(r.body, r.status);
   }
 
-  // Closure that the reservation store uses, inside the series lock, to ask "what is
-  // available right now?" - the contract is the only supply ledger. Through the shared
-  // read (`lib/chain/sale-supply.ts`): one chain read per event for every buyer, our
-  // own mints counted the moment they land. No value young enough and no read = null:
-  // refused as paused, never as sold out, and never a hold against seats we can't count.
-  // An event the contract does not know holds nothing. On ledger2 the organiser can
-  // cancel through any relay: the status comes in the same read, fails open (the
-  // server's cancellation record above is the closed gate), and a cancellation holds nothing.
-  let returns = 0;
-  const availableSupplier = async (): Promise<number | null> => {
-    const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
-    if (supply.kind === "unknown") return null;
-    if (supply.kind === "not-found") return 0;
-    seatCap.sawLiveSupply(supply.totalSupply);
-    if (supply.cancelled) {
-      noteChainCancelled(eventId, onChainEventId);
-      return 0;
-    }
-    // Tickets people have put up are sold first (lib/resale/match.ts), and a hold takes from either.
-    returns = returnsInStock(event, series, onChainEventId, contract);
-    return (onlyReturns ? 0 : supply.available) + returns;
-  };
-
-  const result = await reserve(
-    eventId,
-    seriesId,
-    quantity,
-    availableSupplier,
-    seatCap.cap,
-    replaceReservationId,
-    clientKey,
-    ip,
-    { countedReturns: () => returns > 0, expireSession: expireCheckoutSession },
-  );
-
+  const result = await holdTickets({ eventId, seriesId, event, series, contract, onChainEventId, onlyReturns, quantity, replaceReservationId, clientKey, ip });
   if (!result.ok) {
-    if (result.error === "InsufficientSeats") {
-      return c.json(
-        {
-          ok: false,
-          error: "Insufficient seats",
-          available: result.available ?? 0,
-          physicalAvailable: result.physicalAvailable ?? 0,
-        },
-        409,
-      );
-    }
-    if (result.error === "SupplyUnknown") {
-      // Clients stop on this code rather than pay without a hold (`SUPPLY_UNKNOWN`).
-      noteHoldRefused();
-      return c.json({ ok: false, code: SUPPLY_UNKNOWN, error: SALES_PAUSED }, 503);
-    }
-    if (result.error === "IpCapExceeded") {
-      return c.json(
-        {
-          ok: false,
-          error:
-            "Too many seats are already being held from your network. " +
-            "Complete a pending purchase, or try again in a few minutes.",
-        },
-        429,
-      );
-    }
-    return c.json({ ok: false, error: "Invalid request" }, 400);
+    const refused = holdRefusal(result);
+    return c.json(refused.body, refused.status);
   }
 
   return c.json({
     ok: true,
     data: {
       reservationId: result.reservation.id,
-      expiresAt: result.reservation.expiresAt,
+      // What the page counts down: its payment page may last longer, but only while nobody else wants the tickets.
+      expiresAt: new Date(firmUntil(result.reservation)).toISOString(),
       quantity: result.reservation.quantity,
     },
   });

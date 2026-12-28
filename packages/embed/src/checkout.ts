@@ -125,6 +125,8 @@ export interface CheckoutBodyInputs {
   /** The order key `encryptedOrder` was sealed to (#186) - checked by the server. */
   encryptionKeyRef?: string;
   reservationId?: string;
+  /** This browser's key, as the hold calls send it: a hold whose answer was lost is still its own. */
+  clientKey?: string;
 }
 
 /**
@@ -145,6 +147,7 @@ export function buildCheckoutBody(i: CheckoutBodyInputs): Record<string, unknown
   if (i.encryptedOrder) body.encryptedOrder = i.encryptedOrder;
   if (i.encryptedOrder && i.encryptionKeyRef) body.encryptionKeyRef = i.encryptionKeyRef;
   if (i.reservationId) body.reservationId = i.reservationId;
+  if (i.clientKey) body.clientKey = i.clientKey;
   return body;
 }
 

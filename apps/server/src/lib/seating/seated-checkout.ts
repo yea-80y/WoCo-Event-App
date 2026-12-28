@@ -15,7 +15,9 @@ import {
   bindCheckout,
   getReservation,
   markCheckoutClosed,
+  markPaid,
   MAX_SESSIONS_PER_HOLD,
+  noteOrphanPage,
   SEAT_SALES_PAUSED,
   SEATS_PAID,
   type HoldCheckout,
@@ -70,38 +72,45 @@ export function seatedCheckoutRefusal(a: {
 }
 
 /**
- * One payable session per hold (seated, or needing a ticket put up for resale): the one it has is closed at Stripe first
+ * One payable session per hold: the one it has is closed at Stripe first
  * ("complete" = it was paid, no second sale of the same seats), the new one is created,
  * then bound to the hold in one step - or closed at once if the hold ran out meanwhile,
  * never left payable. `create` throwing is the caller's (nothing was bound). The hold is
  * read afresh here: another tab may have bound a session since the route's gates read it.
+ * `short`: the organiser's own tickets do not cover this order (`HoldCheckout.short`).
  */
 export async function openHeldSession<S extends { id: string; expires_at?: number | null }>(
   holdId: string,
   account: string,
   expiresAtS: number,
   create: () => Promise<S>,
+  short: boolean,
   deps: {
     get(id: string): Reservation | null;
     expire(c: HoldCheckout): Promise<SessionExpiry>;
     markClosed(id: string, sessionId: string): void;
     bind: typeof bindCheckout;
-  } = { get: getReservation, expire: expireCheckoutSession, markClosed: markCheckoutClosed, bind: bindCheckout },
+    markPaid?(sessionId: string): void;
+    orphan?(c: HoldCheckout): void;
+  } = { get: getReservation, expire: expireCheckoutSession, markClosed: markCheckoutClosed, bind: bindCheckout, markPaid, orphan: noteOrphanPage },
 ): Promise<{ ok: true; session: S } | ({ ok: false } & Refusal)> {
   const hold = deps.get(holdId);
   const ranOut = { ok: false as const, ...refusal(410, `Your hold on these ${hold && !hold.seats ? "tickets" : "seats"} ran out. Hold them again to continue.`, "HOLD_EXPIRED") };
   if (!hold) return ranOut;
   const prev = hold.checkout ?? null;
-  if (prev && Date.parse(prev.expiresAt) > Date.now()) {
-    const closed = await deps.expire(prev);
+  // A general hold's page may have been paid before it ran out, and the news be late.
+  if (prev && (Date.parse(prev.expiresAt) > Date.now() || (!hold.seats && !prev.closed))) {
+    const closed = prev.paid ? "complete" : await deps.expire(prev);
+    if (closed === "complete") deps.markPaid?.(prev.sessionId);
     if (closed === "complete") return { ok: false, ...refusal(409, hold.seats ? SEATS_PAID : TICKETS_PAID, "HOLD_PAID") };
     if (closed === "error") return { ok: false, ...refusal(503, "We couldn't start a new payment just now. Try again in a moment.") };
     deps.markClosed(hold.id, prev.sessionId);
   }
   const session = await create();
   const expiresAtMs = (session.expires_at ?? expiresAtS) * 1000;
-  if (!deps.bind(hold.id, prev?.sessionId ?? null, { sessionId: session.id, account, expiresAtMs })) {
-    await deps.expire({ sessionId: session.id, account, expiresAt: new Date(expiresAtMs).toISOString(), sessions: 1 });
+  if (!deps.bind(hold.id, prev?.sessionId ?? null, { sessionId: session.id, account, expiresAtMs, ...(short ? { short } : {}) })) {
+    const orphan: HoldCheckout = { sessionId: session.id, account, expiresAt: new Date(expiresAtMs).toISOString(), sessions: 1 };
+    if ((await deps.expire(orphan)) === "error") deps.orphan?.(orphan);
     return ranOut;
   }
   return { ok: true, session };

@@ -89,7 +89,7 @@ const supply = await import("../src/lib/chain/sale-supply.js");
 const accounts = await import("../src/lib/stripe/accounts.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
 const listings = await import("../src/lib/resale/store.js");
-const { askUnanswered, consume, getReservation, holdFilled, holdsOnReturns, isHeld } = await import("../src/lib/event/reservation-store.js");
+const { askUnanswered, consume, endPaid, getReservation, holdFilled, holdsOnReturns, isHeld, markPaid } = await import("../src/lib/event/reservation-store.js");
 const resales = await import("../src/lib/resale/resales.js");
 const L = await import("../src/lib/resale/list.js");
 const M = await import("../src/lib/resale/match.js");
@@ -220,6 +220,8 @@ async function page(eventId: string, holdId?: string, quantity = 1): Promise<Pag
   const p = sent.at(-1)!;
   return { id: last(), eventId, holdId, quantity, p, until: p.expires_at ? p.expires_at * 1000 : Date.now() + 24 * 60 * MIN };
 }
+/** The organiser's own tickets covered it when its page was made. */
+const ordinary = (g: Page) => g.p.metadata.resaleBy === undefined;
 const payable = (g: Page) => !shut.includes(g.id) && !paidAlready.includes(g.id) && Date.now() < g.until;
 /** When Stripe took the money. The order may reach us much later. */
 const charge = (g: Page): void => void paidAlready.push(g.id);
@@ -227,6 +229,9 @@ const charge = (g: Page): void => void paidAlready.push(g.id);
 async function pay(g: Page): Promise<number> {
   busy = 0;
   if (!paidAlready.includes(g.id)) charge(g);
+  // As the webhook does, before and as fulfilment takes it.
+  markPaid(g.id);
+  markPaid(g.id, true);
   const m = g.p.metadata as Record<string, string>, amount = total(g.p);
   sales.recordSaleStub({ sessionId: g.id, paymentIntentId: `pi_${g.id}`, connectedAccountId: "acct_1", eventId: g.eventId, seriesId: SERIES, quantity: g.quantity, amountTotal: amount, unitPriceMinor: 1000, currency: "gbp" });
   const order = m.resale !== "1" ? null : M.claimForOrder({
@@ -244,12 +249,13 @@ async function pay(g: Page): Promise<number> {
       resales.moveMade(r.resaleId!, `move-${r.slot}`);
       return { ok: true, move: { id: `move-${r.slot}` } as never };
     },
-  }, (n) => m.reservationId && holdFilled(m.reservationId, n));
+  }, (n) => m.reservationId && holdFilled(m.reservationId, n, g.id));
   if (order) await order.take("ab".repeat(32));
   let short = g.quantity - (order?.kept().length ?? 0);
   if (m.returnsOnly !== "1") while (short > 0 && chain.sold < 50n) { chain.sold++; short--; }
   supply.__resetSaleSupplyForTests();
-  if (m.reservationId) consume(m.reservationId);
+  if (m.reservationId) consume(m.reservationId, g.id);
+  endPaid(g.id);
   return short;
 }
 let onMove: null | ((slot: number, g: Page) => void) = null;
@@ -419,16 +425,16 @@ test("the seller puts it back up while it is coming down: on sale to everybody a
   assert.equal(state(l), "open");
 });
 
-test("paid long after its hold ran out: not the ticket somebody else is paying for", async (t) => {
+test("past its ten minutes, and somebody else wants the last one: its page is closed before they are given it", async (t) => {
   await clock(t);
   chain.sold = 49n;
   const id = liveEvent(), l = up(id), late = (await page(id, await hold(id)))!;
-  assert.equal(late.p.expires_at, undefined, "covered by the organiser's own: an ordinary page");
+  assert.equal(ordinary(late), true, "covered by the organiser's own");
   pass(11);
   chain.sold = 50n;
   supply.__resetSaleSupplyForTests();
   const g = (await page(id, await hold(id)))!;
-  assert.equal(await pay(late), 1, "refunded, as any order that late is with none left");
+  assert.deepEqual([shut, payable(late)], [[late.id], false], "nothing to refund: it can no longer be paid");
   assert.deepEqual([await pay(g), moved], [0, [l.slot]]);
 });
 
@@ -444,7 +450,7 @@ test("the seller got in, or their payment was sent back: no hold keeps that one"
 async function slowPayer() {
   chain.sold = 49n;
   const id = liveEvent(), l = up(id), slow = (await page(id, await hold(id)))!, g = (await page(id, await hold(id)))!;
-  assert.deepEqual([slow.p.expires_at, typeof g.p.metadata.resaleBy], [undefined, "string"]);
+  assert.deepEqual([ordinary(slow), ordinary(g)], [true, false]);
   pass(11);
   return { id, l, slow, g };
 }
@@ -635,7 +641,8 @@ test("on an ordinary page with a live hold: the ticket coming down is theirs whe
   const id = liveEvent(), slow = (await page(id, await hold(id)))!;
   pass(11);
   const l = up(id), x = (await page(id, await hold(id)))!;
-  assert.equal(x.p.expires_at, undefined);
+  // The slow buyer's still counts, so the organiser's last is not there for this one.
+  assert.deepEqual([ordinary(slow), ordinary(x)], [true, false]);
   await withdraw(l);
   assert.deepEqual([await pay(slow), await pay(x), moved], [0, 0, [l.slot]]);
 });
@@ -646,7 +653,7 @@ test("the organiser's own cover this order, and another buyer's page needs the l
   const id = liveEvent();
   up(id), up(id);
   const x = (await page(id, await hold(id, 2), 2))!, b = (await page(id, await hold(id, 2), 2))!;
-  assert.deepEqual([x.p.expires_at, typeof b.p.expires_at], [undefined, "number"]);
+  assert.deepEqual([ordinary(x), ordinary(b)], [true, false]);
   assert.deepEqual([await pay(x), moved.length, await pay(b), moved.length], [0, 0, 0, 2]);
 });
 
@@ -656,7 +663,7 @@ test("the same, with the listed ones needed by two buyers, one each", async (t) 
   const id = liveEvent();
   up(id), up(id);
   const x = (await page(id, await hold(id)))!, b = (await page(id, await hold(id)))!, c = (await page(id, await hold(id)))!;
-  assert.deepEqual([x.p.expires_at, typeof b.p.expires_at, typeof c.p.expires_at], [undefined, "number", "number"]);
+  assert.deepEqual([ordinary(x), ordinary(b), ordinary(c)], [true, false, false]);
   assert.deepEqual([await pay(x), moved.length, await pay(b), await pay(c), moved.length], [0, 0, 0, 0, 2]);
 });
 
@@ -713,7 +720,9 @@ test("paid in time and heard of late: given the one kept for them, which nobody 
   charge(g);
   pass(9);
   await sweep();
-  const l = up(id), later = (await page(id, await hold(id, 2), 2))!;
+  const l = up(id);
+  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2 })).status, 409, "the paid one still counts");
+  const later = (await page(id, await hold(id)))!;
   assert.deepEqual([await pay(g), await pay(later), moved], [0, 0, [w.slot, l.slot]]);
 });
 
@@ -778,7 +787,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
   const seeds = Number(process.env.WINDING_SEEDS ?? 60), first = Number(process.env.WINDING_FIRST ?? 1);
   assert.ok(seeds <= 300, "the clock runs on from seed to seed: past this the order storage has expired, and nothing is sold");
   record.recordEventFeedSigner(EVENTS[59]!, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
-  let paid = 0, wound = 0, refusals = 0, late = 0, ordinary = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0;
+  let paid = 0, wound = 0, refusals = 0, late = 0, plain = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0;
   let due: Array<{ g: Page; at: number; paidAt: number }> = [];
   onMove = (slot, g) => {
     const l = listings.listingFor(g.eventId, SERIES, slot);
@@ -786,7 +795,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     windingSold++;
     assert.ok(givenAt.get(g.holdId!)! <= Date.parse(l.winding.at), "a ticket coming down went to somebody who came after");
   };
-  const givenAt = new Map<string, number>(), used = new Set<string>();
+  const givenAt = new Map<string, number>();
   const codes: Record<string, number> = {};
   for (let seed = first; seed < first + seeds; seed++) {
     let x = seed * 2654435761 >>> 0;
@@ -807,32 +816,23 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     const stopAt = Date.now() + stops * MIN, trail: string[] = [], holds: Array<{ id: string; q: number }> = [], pages: Page[] = [], asked = new Map<string, number>();
     const say = (s: string) => trail.push(`${Math.round((Date.now() - stopAt) / MIN)}:${s}`);
     // By step, not by the clock: it stands still between two of them.
-    let strayOwn = 0, overIn = Infinity, tardy = false;
-    const givenIn = new Map<string, number>(), downIn = new Map<string, number>();
-    const served = async (g: Page, inTime: boolean) => {
-      used.add(g.holdId!);
-      const before = chain.sold, short = await pay(g);
+    const served = async (g: Page) => {
+      const short = await pay(g);
       say(`pay ${g.id} short ${short}`);
-      if (!inTime) strayOwn += Number(chain.sold - before);
-      if (inTime && short) {
-        // Somebody whose hold was over paid on an old ordinary page and took one of the organiser's own: that can
-        // happen with no resale at all. It is no excuse while a listed ticket this buyer could have had is unsold.
-        const held = givenIn.get(g.holdId!)!, theirs = ups.filter((l) => !moved.includes(l.slot) && held < (downIn.get(l.id) ?? Infinity) && held < overIn && givenAt.get(g.holdId!)! < stopAt);
-        // Nor for more of them than were taken so.
-        assert.ok(tardy || (strayOwn >= short && theirs.length === 0), `seed ${seed}: a buyer who held it in time is refunded (${said}): ${trail.join(" | ")}`);
-        strayOwn -= short;
-        ordinary++;
-      } else if (inTime) paid++; else if (short) late++;
+      // No excuse, however long ago its ten minutes ran out or the money was taken: a page that can be paid has its tickets.
+      assert.equal(short, 0, `seed ${seed}: a buyer whose payment Stripe took is refunded (${said}): ${trail.join(" | ")}`);
+      paid++;
+      if (Date.now() > givenAt.get(g.holdId!)! + 10 * MIN) late++;
+      if (ordinary(g)) plain++;
       for (const c of said.splice(0)) codes[c] = (codes[c] ?? 0) + 1;
     };
     const news = async () => {
       const now = due.filter((d) => d.at <= Date.now());
       due = due.filter((d) => d.at > Date.now());
       slowNews += now.length;
-      // Heard of after its hold let go of the stock: one given meanwhile may have been given the same ticket.
-      for (const d of now) if (Date.now() > d.g.until + 5 * MIN) { veryLate++; if ([...givenAt.values()].some((g) => g >= d.g.until + 5 * MIN && g <= Date.now())) tardy = true; }
+      for (const d of now) if (Date.now() > d.g.until + 5 * MIN) veryLate++;
       // Two may reach us in the same moment.
-      await Promise.all(now.map((d) => served(d.g, true)));
+      await Promise.all(now.map((d) => served(d.g)));
     };
     for (let step = 0; step < 26; step++) {
       await news();
@@ -844,7 +844,6 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
         if (r.status === 200) {
           holds.push({ id: (r.json.data ?? r.json).reservationId, q });
           givenAt.set(holds.at(-1)!.id, Date.now());
-          givenIn.set(holds.at(-1)!.id, step);
           if (shutNow) assert.ok(holds.reduce((n, h) => n + (isHeld(h.id) ? h.q : 0), 0) <= 50 - Number(chain.sold) + ups.filter((l) => ["open", "coming down"].includes(state(l)!)).length, `seed ${seed}: ${trail}`);
         }
       } else if (what <= 3 && holds.length) {
@@ -856,24 +855,19 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
       } else if (what === 4 && pages.length) {
         const g = pages[rnd(pages.length)]!;
         if (!payable(g)) continue;
-        // By the clock alone, never by asking the code: a page with a time was held for as long as it was open, another for
-        // the hold's ten minutes. A hold is one order: a second page of it, paid as well, is held for nobody.
-        const bound = g.p.expires_at !== undefined, inTime = bound || (Date.now() < givenAt.get(g.holdId!)! + 10 * MIN && !used.has(g.holdId!));
-        if (bound && rnd(2)) {
+        if (rnd(2)) {
           charge(g);
           due.push({ g, at: Date.now() + (rnd(3) ? rnd(5) : 20 + rnd(60)) * MIN });
           say(`charged ${g.id}`);
-        } else await served(g, inTime);
+        } else await served(g);
       } else if (what === 5) {
         const l = ups[rnd(ups.length)]!;
         if (state(l) !== "open") continue;
-        downIn.set(l.id, step);
         await withdraw(l);
         say(`withdraw ${l.slot} ${state(l)}`);
         if (state(l) === "coming down") { wound++; asked.set(l.id, Date.now()); }
       } else if (what === 6 && !isOver && rnd(3) === 0) {
         isOver = true;
-        overIn = step;
         setting(false);
         say("off");
       } else if (what === 7 && holds.length && rnd(6) === 0) {
@@ -881,7 +875,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
         const h = holds[rnd(holds.length)]!, r = await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: h.id });
         say(`let go ${r.status}`);
         assert.ok(r.status !== 200 || !due.some((d) => d.g.holdId === h.id), `seed ${seed}: let go of a paid one: ${trail.join(" | ")}`);
-        if (r.status === 200) { used.add(h.id); letGo++; }
+        if (r.status === 200) letGo++;
       } else if (what === 7) {
         await sweep();
       } else {
@@ -894,9 +888,9 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     await sweep();
     for (const l of ups) assert.ok(!asked.has(l.id) || !["open", "coming down"].includes(state(l)!), `seed ${seed}: still up: ${trail.join(" | ")}`);
     assert.equal(new Set(moved).size, moved.length, `seed ${seed}: one ticket sold twice`);
-    await askUnanswered(id, SERIES, async () => "expired");
+    await askUnanswered(async () => "expired", { eventId: id, seriesId: SERIES });
     assert.equal(holdsOnReturns(id, SERIES).seats, 0, `seed ${seed}`);
   }
-  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, ordinary, slowNews, windingSold, veryLate, letGo, codes }));
-  assert.ok(seeds < 60 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, plain, slowNews, windingSold, veryLate, letGo, codes }));
+  assert.ok(seeds < 60 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 5), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
 });

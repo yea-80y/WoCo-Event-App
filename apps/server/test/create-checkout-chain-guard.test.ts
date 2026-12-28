@@ -179,6 +179,8 @@ test("after a chain flip, no seat hold is granted for a registration on the old 
 
 test("control: on its own chain the hold counts seats on that chain", async () => {
   process.env.WOCO_EVENT_CHAIN_ID = String(OLD_CHAIN);
+  // Checkout read the same supply above, and one that just failed is not read again at once.
+  (await import("../src/lib/chain/sale-supply.js")).__resetSaleSupplyForTests();
   rpcRequests = 0;
   await reserve("203.0.113.43");
   assert.ok(rpcRequests > 0, "the stub is not the chain the reserve step reads — the test above proves nothing");
