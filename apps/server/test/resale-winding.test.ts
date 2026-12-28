@@ -412,6 +412,7 @@ test("the seller puts it back up while it is coming down: on sale to everybody a
   const id = liveEvent(), l = up(id);
   await hold(id);
   await withdraw(l);
+  pass(1);
   const r = await L.followLink({ ...liveListDeps, sellerCard: async () => "card" }, (await import("../src/lib/resale/token.js")).mintResaleToken({
     act: "list", eventId: id, seriesId: SERIES, slot: l.slot, owner: l.owner, inbox: "", exp: Date.now() + 15 * MIN }));
   assert.ok(r.ok, JSON.stringify(r));

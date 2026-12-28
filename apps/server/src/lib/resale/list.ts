@@ -144,7 +144,8 @@ export async function requestListing(deps: ListDeps, qr: unknown): Promise<{ ok:
   if (!t.ok) return forHolder(t);
   const who = maySell(t, { kind: "payer" });
   if (who) return who;
-  if (deps.listingFor(t.eventId, t.seriesId, t.slot)) return no(409, "ALREADY_LISTED", "This ticket is already up for resale.");
+  const l = deps.listingFor(t.eventId, t.seriesId, t.slot);
+  if (l && (!l.winding || l.state !== "open")) return no(409, "ALREADY_LISTED", "This ticket is already up for resale.");
   let to: string | null;
   try {
     to = await deps.buyerEmail(t.sale.sessionId, t.sale.connectedAccountId);
@@ -259,10 +260,10 @@ export async function followLink(deps: ListDeps, raw: unknown): Promise<{ ok: tr
   const t = r.t;
   if (t.owner !== token.owner) return no(409, "TICKET_CHANGED", "This ticket has changed since that email. Start again from your newest ticket email.");
   if (inboxOf(t) !== token.inbox) return no(409, "INBOX_CHANGED", "This order's email address has changed since that email. Start again from your ticket.");
-  const had = deps.listingFor(t.eventId, t.seriesId, t.slot) !== null;
-  // Pressed twice, the listing it made is still up. Once that is down, only a new email puts it back.
+  const now = deps.listingFor(t.eventId, t.seriesId, t.slot), had = now !== null && !now.winding;
+  // Pressed twice, the listing it made is still up. Once that is down, or coming down, only a new email puts it back.
   const last = deps.newestListing(t.eventId, t.seriesId, t.slot);
-  if (!had && last && Date.parse(last.createdAt) >= token.exp - LIST_TTL_MS) return no(409, "LINK_USED", "This link has been used. Start again from your ticket.");
+  if (!had && last && Date.parse(last.upAt ?? last.createdAt) >= token.exp - LIST_TTL_MS) return no(409, "LINK_USED", "This link has been used. Start again from your ticket.");
   const l = put(deps, t, { kind: "payer" }, r.card);
   if ("ok" in l) return l;
   const withdraw = mintResaleToken({ act: "withdraw", listingId: l.id });

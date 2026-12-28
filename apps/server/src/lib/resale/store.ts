@@ -48,6 +48,8 @@ export interface ResaleListing {
   matchedBy?: { sessionId: string; at: string };
   /** Coming down, kept only for buyers who already hold it (winding.ts). `why` is what it will be closed for. */
   winding?: { why: string; at: string };
+  /** When it went back up after coming down; none = it has been up since `createdAt`. */
+  upAt?: string;
   /** `WITHDRAWN`, or the refusal code that ended it (eligible.ts). */
   closedFor?: string;
   createdAt: string;
@@ -158,7 +160,7 @@ export function setWinding(id: string, why: string | null, now = Date.now()): bo
   const { winding: _was, ...rest } = l;
   const at = new Date(now).toISOString();
   // A second reason does not let in those who held since the first.
-  const next: ResaleListing = { ...rest, ...(why ? { winding: { why, at: l.winding?.at ?? at } } : {}), updatedAt: at };
+  const next: ResaleListing = { ...rest, ...(why ? { winding: { why, at: l.winding?.at ?? at } } : { upAt: at }), updatedAt: at };
   if (!save(next)) return false;
   rows.set(id, next);
   return true;

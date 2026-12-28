@@ -2,7 +2,7 @@
  * Putting a ticket up for resale (lib/resale/, routes/resale.ts), with the real listing
  * store, tokens and ticket signatures.
  *
- * MUTATION: let a link list twice or outlive a correction of the inbox, tell a stranger more than "not yours", take an
+ * MUTATION: let a link list twice (also while its ticket is coming down) or outlive a correction of the inbox, tell a stranger more than "not yours", take an
  * unreadable record for a no, take down or resell a ticket somebody is buying, or let the payer list a ticket saved to an account, let the ticket's code alone
  * list it, put the confirmation link in a reply, drop a check in eligible.ts, or close a
  * listing on a 503, and a case below goes red.
@@ -346,6 +346,53 @@ test("a link lists once: after a withdrawal only a new email puts the ticket bac
   assert.equal(open(), null);
   await L.requestListing(deps, await qrOf());
   assert.ok((await L.followLink(deps, w.links.at(-1))).ok);
+});
+
+test("a link lists once while a withdrawn ticket is still coming down for a buyer: the used one never puts it back, a new email does", async () => {
+  const { w, deps } = world();
+  let seats = 1;
+  deps.holdsOnReturns = () => ({ seats, until: w.now + 60 * 60_000 });
+  const qr = await qrOf();
+  await L.requestListing(deps, qr);
+  assert.equal(code(await L.followLink(deps, w.links[0])), "ok");
+  const withdraw = async () => {
+    w.now += 60_000;
+    assert.equal(code(await L.withdrawFromAccount({ ...deps, bindingOf: () => ({ parentAddress: ALICE }) as never }, ALICE, AT)), "ok");
+  };
+  await withdraw();
+  assert.equal(open()!.winding?.why, "WITHDRAWN");
+  w.now += 60_000;
+  assert.equal(code(await L.followLink(deps, w.links[0])), "LINK_USED");
+  assert.equal(open()!.winding?.why, "WITHDRAWN", "still coming down");
+
+  assert.equal(code(await L.requestListing(deps, qr)), "ok", "a new email may be asked for");
+  const again = w.links.at(-1)!, id = open()!.id;
+  w.now += 60_000;
+  assert.equal(code(await L.followLink(deps, again)), "ok");
+  assert.ok(open()!.id === id && !open()!.winding, "the same listing, up again");
+  assert.equal(code(await L.followLink(deps, again)), "ok", "pressed twice, still up");
+  assert.equal(code(await L.requestListing(deps, qr)), "ALREADY_LISTED");
+
+  await withdraw();
+  assert.equal(code(await L.followLink(deps, again)), "LINK_USED", "nor does the second link work twice");
+  store.closeListing(id, "WITHDRAWN", w.now);
+  assert.equal(code(await L.followLink(deps, again)), "LINK_USED", "nor once it has come down");
+});
+
+test("a new email asked for while a ticket is coming down still works if it comes down first", async () => {
+  const { w, deps } = world();
+  deps.holdsOnReturns = () => ({ seats: 1, until: w.now + 60 * 60_000 });
+  const qr = await qrOf();
+  await L.requestListing(deps, qr);
+  const up = await L.followLink(deps, w.links[0]);
+  assert.ok(up.ok);
+  w.now += 60_000;
+  await L.followLink(deps, up.data.withdraw);
+  w.now += 60_000;
+  assert.equal(code(await L.requestListing(deps, qr)), "ok");
+  w.now += 60_000;
+  store.closeListing(open()!.id, "WITHDRAWN", w.now);
+  assert.equal(code(await L.followLink(deps, w.links.at(-1))), "ok");
 });
 
 test("a link sent before the inbox was corrected lists nothing", async () => {
