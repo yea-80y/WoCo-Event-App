@@ -346,11 +346,13 @@ test("a network's abandoned pages stop counting against it, up to three times it
   assert.equal((await ask(id, buyer())).status, 200);
 });
 
-/** Stripe's notice of a paid session, as it is delivered. */
-const notice = (sessionId: string, paymentIntent: string | null) => app.request("/api/stripe/webhook", {
+/** An event as Stripe delivers it. */
+const delivered = (type: string, session: Sent) => app.request("/api/stripe/webhook", {
   method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify({ id: `evt_${sessionId}`, type: "checkout.session.completed", created: 1, account: "acct_1", data: { object: { id: sessionId, payment_status: "paid", payment_intent: paymentIntent, metadata: {} } } }),
+  body: JSON.stringify({ id: `evt_${type}_${session.id}`, type, created: 1, account: "acct_1", data: { "object": session } }),
 });
+/** Its notice of a paid session. */
+const notice = (sessionId: string, paymentIntent: string | null) => delivered("checkout.session.completed", { id: sessionId, payment_status: "paid", payment_intent: paymentIntent, metadata: {} });
 
 test("paid, and Stripe cannot yet say more: the ticket is nobody else's while the notice is sent again", async () => {
   const id = liveEvent(), a = await page(id, buyer());
@@ -368,10 +370,7 @@ test("paid, and it turns out not to be a sale of ours: the ticket goes back on s
 });
 
 /** Stripe's notice that a page ran out or was closed. */
-const expiredNotice = (sessionId: string) => app.request("/api/stripe/webhook", {
-  method: "POST", headers: { "content-type": "application/json" },
-  body: JSON.stringify({ id: `evt_x_${sessionId}`, type: "checkout.session.expired", created: 1, account: "acct_1", data: { object: { id: sessionId, status: "expired", metadata: {} } } }),
-});
+const expiredNotice = (sessionId: string) => delivered("checkout.session.expired", { id: sessionId, status: "expired", metadata: {} });
 
 test("pays again inside the ten minutes, and Stripe's notice of the closed page is heard before its answer: the ticket stays theirs", async () => {
   const id = liveEvent(), who = buyer(), held = await hold(id, who);
@@ -476,11 +475,8 @@ const ourNotice = async (sid: string, p: Sent, metadata: Record<string, string>,
   getStripe().applicationFees.retrieve = (async () => ({ amount: fee, account: "acct_1" })) as never;
   const refunds: string[] = [];
   getStripe().refunds.create = (async (r: Sent) => { refunds.push(r.payment_intent); return { id: "re_1" }; }) as never;
-  const res = await app.request("/api/stripe/webhook", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id: `evt_o_${sid}`, type: "checkout.session.completed", created: 1, account: "acct_1", data: { object: {
-      id: sid, payment_status: "paid", payment_intent: `pi_${sid}`, currency: "gbp", amount_subtotal: amount, amount_total: amount, client_reference_id: tag, metadata,
-    } } }),
+  const res = await delivered("checkout.session.completed", {
+    id: sid, payment_status: "paid", payment_intent: `pi_${sid}`, currency: "gbp", amount_subtotal: amount, amount_total: amount, client_reference_id: tag, metadata,
   });
   await new Promise((r) => setTimeout(r, 50));
   return { status: res.status, refunds, amount, fee };
