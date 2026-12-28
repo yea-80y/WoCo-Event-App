@@ -74,7 +74,7 @@ export interface MoveRequest {
   notAfter?: string;
 }
 
-export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" | "resale-over" };
+export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" | "resale-over" | "too-late" };
 
 /** Sign the new ticket and record the move. Nothing is sent: `runMove` or the worker does that. */
 export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMove> {
@@ -86,6 +86,7 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
   const sig = await key.signMessage(buildTicketCanonicalMessage({ onChainEventId: r.onChainEventId, seriesId: r.seriesId, edition }));
   // The reads above can outlast the order's patience: given up meanwhile, it was minted or refunded instead.
   if (r.resaleId && !deps.mayMove(r.resaleId)) return { ok: false, reason: "resale-over" };
+  if (r.notAfter && !(deps.now() < Date.parse(r.notAfter))) return { ok: false, reason: "too-late" };
   const move = createMove({
     eventId: r.eventId,
     seriesId: r.seriesId,

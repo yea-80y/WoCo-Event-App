@@ -7,7 +7,7 @@
  * one: the payer, confirmed through the purchase inbox (confirm.ts). Whoever sells, the
  * money goes back to the card that paid.
  *
- * WHEN. Any time, sold out or not, until `hoursBefore` the start.
+ * WHEN. Any time, sold out or not, until the organiser's closing time (@woco/shared event/resale.ts).
  *
  * PRICE. What the seller paid for the ticket. Prices are locked once published, so that is
  * the ticket type's price now; if the organiser's signed event ever says otherwise, no.
@@ -15,7 +15,7 @@
  * `status` 503 = could not be checked now: nothing about the ticket has been decided.
  */
 
-import { RESALE_MIN_HOURS_BEFORE, type EventFeed } from "@woco/shared";
+import { resaleStopsAt, type EventFeed } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { GateBinding } from "../gate/store.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
@@ -74,14 +74,6 @@ export interface Resellable {
   endKnown: boolean;
 }
 
-/** When resale closes: the organiser's hours before the start, and never after the event's fixed onchain end. NaN = no usable start. */
-export function resaleClosesAt(event: Pick<EventFeed, "startDate" | "resale">, endMs: number | null): number {
-  const asked = event.resale?.hoursBefore;
-  const hours = typeof asked === "number" && Number.isFinite(asked) ? Math.max(asked, RESALE_MIN_HOURS_BEFORE) : NaN;
-  const byStart = Date.parse(event.startDate) - hours * HOUR_MS;
-  return endMs === null ? byStart : Math.min(byStart, endMs - RESALE_MIN_HOURS_BEFORE * HOUR_MS);
-}
-
 const later = (what: string) => no(503, "UNREADABLE", `Can't check ${what} right now. Try again shortly.`);
 
 export async function resellable(deps: EligibleDeps, eventId: string, seriesId: string, slot: number): Promise<Resellable | Refusal> {
@@ -108,7 +100,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   } catch {
     return later("this event");
   }
-  const closesAtMs = resaleClosesAt(event, endMs);
+  const closesAtMs = resaleStopsAt(event, endMs);
   if (!(deps.now() < closesAtMs)) return no(409, "RESALE_CLOSED", "Resale has closed for this event.");
 
   // Everything below is read with no await in between: the ticket cannot change under it.

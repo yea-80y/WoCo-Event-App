@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { Wallet } from "ethers";
 import type { FulfilmentDeps, FulfilmentSession } from "../src/lib/stripe/fulfilment.js";
 import type { MatchDeps } from "../src/lib/resale/match.js";
-import type { MoveDeps } from "../src/lib/ticket-move/engine.js";
+import type { MoveDeps, MoveRequest } from "../src/lib/ticket-move/engine.js";
 import type { ChargeRefund, WorkerDeps } from "../src/lib/resale/worker.js";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-resale-match-")));
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
@@ -141,7 +141,7 @@ function world(o: Opts = {}) {
   };
   const rules: Parameters<typeof sellable>[0] = {
     salesReadable: () => true, saleHolding: sales.saleHolding, issuedOwner: sales.issuedOwner, isSaleVoid: sales.isSaleVoid, isOrderErased: () => false, cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
-    getEvent: async () => { await step(); return { startDate: "2099-06-01T20:00:00Z", resale: { hoursBefore: 1 }, series: [{ seriesId: "s", name: "G", payment: { price: "20.00", currency: "GBP" } }] } as never; },
+    getEvent: async () => { await step(); return { startDate: "2099-06-01T20:00:00Z", resale: { stopsMinutesAfterStart: -60 }, series: [{ seriesId: "s", name: "G", payment: { price: "20.00", currency: "GBP" } }] } as never; },
     contractFor: () => contract, eventEndMs: async () => { await step(); return Date.parse("2099-06-02T02:00:00Z"); }, checkedIn: () => new Set(), bindingOf: () => undefined,
     ticketMoving: moves.ticketMoving, movesOfSale: moves.movesOfSale, now: () => clock + 3_600_000,
   };
@@ -670,4 +670,17 @@ test("the buyer's hold stops counting a ticket the moment a seller's takes its p
   seen = [...slow.hold];
   await running;
   assert.deepEqual(seen, [1, 2, "trim", 1], "at once, not when the slow one is settled too");
+});
+
+test("a move's deadline is when the last purchase can end, and one asked for after it takes the listing off sale", async () => {
+  const asked: MoveRequest[] = [];
+  const closesAtMs = Date.now() - 49 * 60_000;
+  const w = world({ quantity: 1, up: 1, over: {
+    sellable: async () => ({ ok: true, closesAtMs, endKnown: true }) as never,
+    startMove: async (r) => { asked.push(r); return { ok: false, reason: "too-late" }; },
+  } });
+  await w.run();
+  assert.deepEqual(asked.map((r) => r.notAfter), [new Date(closesAtMs + 50 * 60_000).toISOString()]);
+  assert.equal(listings.openListings().filter((l) => l.eventId === w.eventId).length, 0);
+  assert.equal(listings.newestListing(w.eventId, "s", asked[0]!.slot)!.closedFor, "RESALE_CLOSED");
 });

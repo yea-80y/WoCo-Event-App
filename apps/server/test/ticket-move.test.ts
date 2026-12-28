@@ -227,9 +227,12 @@ test("an erased order's old ticket is never killed: nothing more is sent, and th
 });
 
 test("a resale past its deadline is called off once nothing signed can land, and one that landed stands", async () => {
-  const notAfter = "2020-01-01T00:00:00.000Z";
   const late = world({ send: ["lands"] });
+  const notAfter = new Date(late.deps.now() + 1000).toISOString();
   const m = await begin(late.deps, { resaleId: "r1", notAfter });
+  late.tick(1000);
+  assert.deepEqual(await startMove(request({ slot: m.slot + 1, resaleId: "r9", notAfter }), late.deps), { ok: false, reason: "too-late" });
+  assert.equal(store.moveOfResale("r9"), null, "and none is begun after it");
   assert.equal((await stepMove(m.id, late.deps))!.state, "aborted");
   assert.equal(late.w.sends, 0, "nothing is sent after it");
   assert.equal(store.moveOfResale("r1")!.id, m.id);
