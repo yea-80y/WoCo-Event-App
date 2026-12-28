@@ -25,7 +25,7 @@ export async function trimToStock(eventId: string, seriesId: string): Promise<vo
     if (!anyPaying(eventId, seriesId) || registrationSeatingFor(eventId, seriesId)) return;
     const s = await readSale(eventId, seriesId);
     if (!s) return;
-    const closed = await trimHolds(eventId, seriesId, () => returnsHeld(s.event, s.series, s.onChainEventId, s.contract), expireCheckoutSession);
+    const closed = await trimHolds(eventId, seriesId, () => returnsHeld(s.event, s.series, s.onChainEventId, s.contract) ?? 0, expireCheckoutSession);
     if (closed) console.log(`[resale] ${closed} open payment(s) of ${eventId}/${seriesId} closed: no ticket is left for them`);
   } catch (err) {
     console.error(`[resale] holds of ${eventId}/${seriesId} not trimmed:`, errorClass(err));

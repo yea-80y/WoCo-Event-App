@@ -611,15 +611,15 @@ function unanswered(r: Reservation, now: number): boolean {
 
 /**
  * Resale holds that may still end in a sale: the seats they need, when the last can have ended
- * (epoch ms), and each by itself. `givenBy`: only those given by then; `except`: not this one.
+ * (epoch ms), and each by itself. `givenBy`: only those given by then.
  */
-export function holdsOnReturns(eventId: string, seriesId: string, only: { givenBy?: number; except?: string } = {}): { seats: number; until: number; holds: Array<{ at: number; seats: number }> } {
+export function holdsOnReturns(eventId: string, seriesId: string, only: { givenBy?: number } = {}): { seats: number; until: number; holds: Array<{ at: number; seats: number }> } {
   ensureLoaded();
   const now = Date.now();
   const holds: Array<{ at: number; seats: number }> = [];
   let seats = 0, until = now;
   for (const r of reservations.values()) {
-    if (poolOf(r) !== "resale" || r.eventId !== eventId || r.seriesId !== seriesId || r.id === only.except || seatsOf(r) === 0) continue;
+    if (poolOf(r) !== "resale" || r.eventId !== eventId || r.seriesId !== seriesId || seatsOf(r) === 0) continue;
     if (only.givenBy !== undefined && Date.parse(r.createdAt) > only.givenBy) continue;
     if (!isActive(r, now)) continue;
     // Its page is over: it ends when Stripe answers, or when the paid order is done.

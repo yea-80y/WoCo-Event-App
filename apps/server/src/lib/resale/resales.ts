@@ -315,7 +315,7 @@ export function updateResale(id: string, patch: Patch, now = Date.now()): Resale
 }
 
 /**
- * Give a ticket up before anything was sent for it: its order mints or refunds that one itself.
+ * Give a ticket up before anything was sent for it: its order takes another or refunds that one itself.
  * False = NOT given up (it has a move, somebody else ended it, or it did not reach disk): it is
  * then never minted or refunded by the order.
  */

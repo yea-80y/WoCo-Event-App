@@ -305,6 +305,16 @@ test("its hold gone and somebody else holding the ticket: left for them; with it
   }
 });
 
+test("its hold gone and two others waiting: a ticket is theirs while either would go without, and no longer", async () => {
+  const later = HELD + 60_000;
+  for (const [up, resold] of [[2, undefined], [3, 1]] as const) {
+    const w = world({ quantity: 1, up, over: { holdLive: () => false, promisedToOthers: () => [{ at: HELD, seats: 1 }, { at: later, seats: 1 }] as never } });
+    assert.equal((await w.run()).resold, resold, `${up} up`);
+    await w.finish();
+    w.check(`${up} up`);
+  }
+});
+
 test("a stamp without its times: refunded, not guessed at", async () => {
   for (const k of ["resaleHeldAt", "resaleBy"]) {
     const w = world({ up: 2 });

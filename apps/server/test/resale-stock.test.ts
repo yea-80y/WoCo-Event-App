@@ -38,7 +38,7 @@ const accounts = await import("../src/lib/stripe/accounts.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
 const listings = await import("../src/lib/resale/store.js");
 const rows = await import("../src/lib/resale/resales.js");
-const { returnsFor, wantedFor } = await import("../src/lib/resale/stock.js");
+const { returnsFor, returnsHeld, wantedFor } = await import("../src/lib/resale/stock.js");
 const { noRings } = await import("./helpers/key-ring.js");
 
 __setBeeForTests({
@@ -254,4 +254,17 @@ test("the ticket type's own sales have closed: those put up are still on sale, o
     up(no);
     assert.deepEqual([await available(no), (await reserve(no)).status], [0, 409], JSON.stringify(type));
   }
+});
+
+test("one coming down is kept for resale buyers who held before, never because of a hold on the organiser's own", async () => {
+  chain = async () => ({ event: { totalSupply: 50n, nextSlot: 40n }, cancelled: false });
+  const id = liveEvent(), l = up(id), event = feeds.get(id)!;
+  const held = () => returnsHeld(event, event.series[0]!, onChainIdOf(id), contract);
+  assert.equal((await reserve(id, 1, false)).status, 200);
+  assert.ok(listings.setWinding(l.id, "WITHDRAWN", Date.now() + 1000));
+  assert.equal(held(), 0);
+  const other = liveEvent(), m = up(other), e2 = feeds.get(other)!;
+  assert.equal((await reserve(other)).status, 200);
+  assert.ok(listings.setWinding(m.id, "WITHDRAWN", Date.now() + 1000));
+  assert.equal(returnsHeld(e2, e2.series[0]!, onChainIdOf(other), contract), 1);
 });

@@ -25,8 +25,11 @@ export function fits(l: ResaleListing, w: Wanted, theirs: TicketSale | undefined
   );
 }
 
+/** When it began to come down. One that has not, though resale is over, is for every hold there is. */
+export const goneFrom = (l: ResaleListing): number => (l.winding ? Date.parse(l.winding.at) : Infinity);
+
 /** One coming down is only for those who held before it began to. */
-export const heldBeforeWinding = (l: ResaleListing, at: number): boolean => !l.winding || at <= Date.parse(l.winding.at);
+export const heldBeforeWinding = (l: ResaleListing, at: number): boolean => at <= goneFrom(l);
 
 /** Those a buyer who holds nothing yet may count on. */
 export const forNewBuyers = (w: { newBuyers: boolean }, listed: ResaleListing[]): ResaleListing[] => (w.newBuyers ? listed.filter((l) => !l.winding) : []);

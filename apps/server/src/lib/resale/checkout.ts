@@ -6,7 +6,7 @@
 
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { isOver, type Refusal, type Resellable } from "./eligible.js";
-import { forNewBuyers, heldBeforeWinding, type Wanted } from "./fits.js";
+import { forNewBuyers, goneFrom, heldBeforeWinding, type Wanted } from "./fits.js";
 import type { ResaleListing } from "./store.js";
 
 /** Bad listings looked past before giving up on finding more. */
@@ -32,6 +32,8 @@ export interface CheckoutAsk {
   quantity: number;
   /** Seats of resale holds given before this buyer's. */
   heldBefore: number;
+  /** Seats of resale holds given by then (epoch ms). */
+  heldBy(at: number): number;
   /** When this buyer's hold was given (epoch ms), while it is fresh enough for one more payment page: it may count on tickets no new buyer can (winding.ts). */
   heldAt: number | null;
 }
@@ -51,9 +53,10 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   const read = deps.returnsFor(wanted), all = read ?? [];
   const listed = heldAt === null ? forNewBuyers(wanted, all) : all.filter((l) => heldBeforeWinding(l, heldAt));
 
-  // Those who came first need theirs too: enough for them and for this order.
-  const need = a.quantity + a.heldBefore;
-  const looked = listed.slice(0, need + SPARE);
+  // Those who came first need theirs too. What only they may have serves them first, the one fewest may have before the others (stock.ts).
+  const most = a.quantity + a.heldBefore;
+  const theirs = a.heldBefore > 0 ? all.filter((l) => l.winding && !listed.includes(l)).sort((x, y) => goneFrom(x) - goneFrom(y)) : [];
+  const mine = listed.slice(0, most + SPARE), looked = [...mine, ...theirs];
   const found: Found[] = looked.map(() => "unread");
   let over = false;
   const look = async (l: ResaleListing, i: number): Promise<void> => {
@@ -80,7 +83,11 @@ export async function planCheckout(a: CheckoutAsk, deps: CheckoutDeps): Promise<
   clearTimeout(timer);
   over = true;
 
-  if (found.filter((f) => f === "good").length >= need) return { kind: "ok" };
-  if (read === null || found.includes("unread") || listed.length > looked.length) return { kind: "unknown" };
-  return all.length >= need && all.length > listed.length ? { kind: "sold-out", over: true } : { kind: "sold-out" };
+  let served = 0;
+  theirs.forEach((l, i) => {
+    if (found[mine.length + i] === "good" && served < Math.min(a.heldBefore, a.heldBy(goneFrom(l)))) served++;
+  });
+  if (found.slice(0, mine.length).filter((f) => f === "good").length >= most - served) return { kind: "ok" };
+  if (read === null || found.includes("unread") || listed.length > mine.length) return { kind: "unknown" };
+  return heldAt === null && all.length >= most && all.length > listed.length ? { kind: "sold-out", over: true } : { kind: "sold-out" };
 }

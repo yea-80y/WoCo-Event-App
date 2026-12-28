@@ -18,7 +18,7 @@ import { seriesSaleMessage, type SeriesSaleVerdict } from "../event/series-windo
 import { errorClass } from "../http/error-class.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
-import { fits, forNewBuyers, type Wanted } from "./fits.js";
+import { fits, forNewBuyers, goneFrom, type Wanted } from "./fits.js";
 import { isClaimable, resalesReadable } from "./resales.js";
 import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js";
 
@@ -50,19 +50,16 @@ export function resaleRefusal(series: SeriesSummary, window: SeriesSaleVerdict, 
 }
 
 /** For a page or a new hold: those a new buyer may count on. */
-export const returnsInStock = (...a: Of): number => counted(a, () => 0);
+export const returnsInStock = (...a: Of): number => counted(a, () => 0) ?? 0;
 
-/** When it began to come down. One that has not, though resale is over, is for every hold there is. */
-const goneFrom = (l: ResaleListing): number => (l.winding ? Date.parse(l.winding.at) : Infinity);
-
-/** For the holds there are: those coming down too, as many as were held before they began to. */
-export const returnsHeld = (...a: Of): number => counted(a, (l) => heldFor(l.eventId, l.seriesId, "resale", goneFrom(l)));
+/** For the holds there are: those coming down too, as many as were held before they began to. Null = not known. */
+export const returnsHeld = (...a: Of): number | null => counted(a, (l) => heldFor(l.eventId, l.seriesId, "resale", goneFrom(l)));
 
 type Of = [event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget];
 
-/** A fault in the resale records reads as none for sale. */
-function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number): number {
+function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number): number | null {
   try {
+    if (!resaleReadable()) return null;
     const w = wantedFor(event, series, onChainEventId, contract);
     if (!w) return 0;
     const all = returnsFor(w), fresh = forNewBuyers(w, all), rest = all.filter((l) => !fresh.includes(l));
@@ -73,6 +70,6 @@ function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: 
     return fresh.length + served;
   } catch (err) {
     console.error(`[resale] returns of ${event.eventId}/${series.seriesId} not counted:`, errorClass(err));
-    return 0;
+    return null;
   }
 }

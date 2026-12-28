@@ -304,3 +304,8 @@ test("no contract resolvable for the registration BLOCKS — unverifiable is nev
   });
   assert.equal(reads.length, 0);
 });
+
+test("a buyer holding a ticket put up for resale stops the delete too: both stocks are asked about", async () => {
+  const { deps } = harness({ heldFor: (_e, _s, pool) => (pool === "both" ? 1 : 0) });
+  await assert.rejects(assertNoOrders(EVENT_ID, [series()], deps), DeleteBlockedError);
+});

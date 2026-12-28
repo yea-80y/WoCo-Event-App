@@ -89,7 +89,7 @@ const supply = await import("../src/lib/chain/sale-supply.js");
 const accounts = await import("../src/lib/stripe/accounts.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
 const listings = await import("../src/lib/resale/store.js");
-const { askUnanswered, consume, endPaid, getReservation, holdFilled, holdsOnReturns, isHeld, markPaid, releasePayingHold } = await import("../src/lib/event/reservation-store.js");
+const { askUnanswered, consume, endPaid, getReservation, heldBefore, holdFilled, holdsOnReturns, isHeld, markPaid, releasePayingHold } = await import("../src/lib/event/reservation-store.js");
 const resales = await import("../src/lib/resale/resales.js");
 const L = await import("../src/lib/resale/list.js");
 const M = await import("../src/lib/resale/match.js");
@@ -215,8 +215,11 @@ const refused = async (eventId: string) => (await post(`/api/events/${eventId}/s
 
 /** A session as Stripe has it: payable until its time, unless closed. */
 interface Page { id: string; eventId: string; holdId?: string; quantity: number; p: Sent; until: number }
+/** What the last page was refused with. */
+let why = "";
 async function page(eventId: string, holdId?: string, quantity = 1, resale = true): Promise<Page | null> {
   const before = sent.length, r = await checkout(eventId, holdId, quantity, resale);
+  why = r.json.error ?? "";
   if (r.status !== 200) return null;
   assert.equal(sent.length, before + 1);
   const p = sent.at(-1)!;
@@ -765,7 +768,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
   const seeds = Number(process.env.WINDING_SEEDS ?? 60), first = Number(process.env.WINDING_FIRST ?? 1);
   assert.ok(seeds <= 300, "the clock runs on from seed to seed: past this the order storage has expired, and nothing is sold");
   record.recordEventFeedSigner(EVENTS[59]!, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
-  let paid = 0, wound = 0, refusals = 0, late = 0, plain = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0;
+  let paid = 0, wound = 0, refusals = 0, late = 0, plain = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0, gone = 0;
   let due: Array<{ g: Page; at: number; paidAt: number }> = [];
   onMove = (slot, g) => {
     const l = listings.listingFor(g.eventId, SERIES, slot);
@@ -775,6 +778,12 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
   };
   const givenAt = new Map<string, number>();
   const codes: Record<string, number> = {};
+  const { readSale } = await import("../src/lib/resale/trim.js"), { returnsHeld } = await import("../src/lib/resale/stock.js");
+  /** Tickets left for this hold once those before it have theirs; with none named, those no hold needs. */
+  const spare = async (holdId?: string) => {
+    const s = (await readSale(EVENTS[59]!, SERIES))!;
+    return returnsHeld(s.event, s.series, s.onChainEventId, s.contract)! - heldBefore(EVENTS[59]!, SERIES, "resale", holdId);
+  };
   for (let seed = first; seed < first + seeds; seed++) {
     let x = seed * 2654435761 >>> 0;
     const rnd = (n: number) => ((x = Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9 >>> 0) >>> 4) % n;
@@ -814,7 +823,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     };
     for (let step = 0; step < 26; step++) {
       await news();
-      const what = rnd(9);
+      const what = rnd(10);
       const shutNow = isOver || Date.now() >= stopAt;
       if (what <= 1) {
         const q = 1 + rnd(2), resale = rnd(3) > 0, r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: q, ...(resale ? { resale } : {}) });
@@ -829,8 +838,10 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
       } else if (what <= 3 && holds.length) {
         const h = holds[rnd(holds.length)]!;
         if (!isHeld(h.id)) continue;
+        const left = h.resale ? await spare(h.id) : 0;
         const g = await page(id, h.id, h.q, h.resale);
-        say(`page ${h.q} ${g ? g.id : "refused"}`);
+        say(`page ${h.q} ${g ? g.id : `refused ${why}`}`);
+        assert.ok(g || !h.resale || !/^(Sold out|Resale)/.test(why) || Date.now() >= givenAt.get(h.id)! + 10 * MIN || left < h.q, `seed ${seed}: refused (${why}) with ${left} for it: ${trail.join(" | ")}`);
         if (g) pages.push(g); else refusals++;
       } else if (what === 4 && pages.length) {
         const g = pages[rnd(pages.length)]!;
@@ -858,6 +869,11 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
         if (r.status === 200) letGo++;
       } else if (what === 7) {
         await sweep();
+      } else if (what === 8) {
+        // One more is put up, or one that nobody needs turns out not to be its seller's to sell.
+        const l = ups.find((l) => state(l) === "open");
+        if (rnd(2) && !shutNow) { ups.push(up(id)); say("one more"); }
+        else if (l && (await spare()) > 0) { liveListDeps.closeListing(l.id, "TICKET_CHANGED", Date.now()); say(`gone ${l.slot}`); gone++; }
       } else {
         for (let left = 1 + rnd(12); left > 0; left--) { pass(1); await news(); }
       }
@@ -871,6 +887,33 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     await askUnanswered(async () => "expired", { eventId: id, seriesId: SERIES });
     assert.equal(holdsOnReturns(id, SERIES).seats, 0, `seed ${seed}`);
   }
-  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, plain, slowNews, windingSold, veryLate, letGo, codes }));
-  assert.ok(seeds < 60 || first !== 1 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 5), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, plain, slowNews, windingSold, veryLate, letGo, gone, codes }));
+  assert.ok(seeds < 60 || first !== 1 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 3 && gone > 3), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+});
+
+test("the first buyer has one that is coming down: the next, who may only have the other, gets their payment page too", async (t) => {
+  await clock(t);
+  const { trimToStock } = await import("../src/lib/resale/trim.js");
+  const id = liveEvent(), kept = up(id), first = (await page(id, await hold(id)))!;
+  await withdraw(kept);
+  pass(1);
+  const other = up(id), bad = up(id), second = await hold(id);
+  liveListDeps.closeListing(bad.id, "TICKET_CHANGED", Date.now());
+  await trimToStock(id, SERIES);
+  assert.deepEqual([state(kept), state(other), isHeld(second), shut], ["coming down", "open", true, []]);
+  const g = await page(id, second);
+  assert.ok(g, "there is one for each of them");
+  assert.deepEqual([await pay(g), await pay(first), moved], [0, 0, [other.slot, kept.slot]]);
+});
+
+test("paid, its hold gone: one too late for it still serves the buyer who may have it, so this order gets the other", async (t) => {
+  await clock(t);
+  const id = liveEvent(), kept = up(id), first = await hold(id);
+  await withdraw(kept);
+  pass(1);
+  const other = up(id), bad = up(id), g = (await page(id, await hold(id)))!;
+  liveListDeps.closeListing(bad.id, "TICKET_CHANGED", Date.now());
+  await releasePayingHold(g.holdId!, async () => "expired");
+  assert.ok(isHeld(first));
+  assert.deepEqual([await pay(g), moved], [0, [other.slot]]);
 });

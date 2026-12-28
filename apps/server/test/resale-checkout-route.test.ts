@@ -5,7 +5,7 @@
 
 import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -399,6 +399,20 @@ test("paid before the page could be closed: the order stands", async () => {
   await new Promise((r) => setTimeout(r, 80));
   assert.deepEqual([shut, isHeld(held)], [[], true]);
   assert.equal((await letGo(id, held)).status, 409);
+});
+
+test("the listings cannot be read once the page is made: try again with the same hold, never sold out", async () => {
+  const id = liveEvent();
+  up(id);
+  const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true }), hold = (r.json.data ?? r.json).reservationId as string, bad = join(process.cwd(), ".data", "resale-listings", `${EVENTS[0]!.replace(/^e/, "0")}.json`);
+  whileStripeWorks = () => { writeFileSync(bad, "{x"); listings.__restartForTests(); };
+  const out = await checkout(id, hold);
+  rmSync(bad);
+  listings.__restartForTests();
+  whileStripeWorks = null;
+  assert.deepEqual([out.status, out.json.url, isHeld(hold)], [503, undefined, true], JSON.stringify(out.json));
+  assert.equal((await checkout(id, hold)).status, 200);
+  assert.deepEqual(shut, ["cs_new_" + (made - 1)], "one page at a time can be paid");
 });
 
 test("taken down while Stripe was making the page: closed at once, and no address is given out", async () => {

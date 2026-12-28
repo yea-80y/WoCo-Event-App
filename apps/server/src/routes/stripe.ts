@@ -88,7 +88,7 @@ import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
-import { endPaid, getReservation, heldBefore, isHeld, markPaid, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
+import { endPaid, getReservation, heldBefore, heldFor, isHeld, markPaid, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
 import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
 import { openHeldSession, seatedCheckoutLines, seatedCheckoutRefusal } from "../lib/seating/seated-checkout.js";
 import { FEATURES } from "@woco/shared";
@@ -1148,6 +1148,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
       wanted: validatedOnChainEventId && !seating ? wantedFor(event, series, validatedOnChainEventId, mintTarget) : null,
       quantity,
       heldBefore: heldBefore(eventId, seriesId, "resale", reservationId),
+      heldBy: (at) => heldFor(eventId, seriesId, "resale", at),
       heldAt: isHeld(reservationId) && Date.now() < heldAt + RESERVATION_TTL_MS ? heldAt : null,
     }, liveCheckoutDeps);
     if (plan.kind === "unknown") {
@@ -1427,7 +1428,10 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
     if (!opened.ok) return c.json(opened.body, opened.status);
     const session = opened.session;
     // Taken down while Stripe was making the page: nothing was bound for the take-down to close.
-    if (resale && returnsHeld(event, series, series.onChainEventId, mintTarget) - heldBefore(eventId, seriesId, "resale", payingHold.id) < quantity) {
+    const left = resale ? returnsHeld(event, series, series.onChainEventId, mintTarget) : 0;
+    // Its page is never shown, and the next try closes it: the hold is kept.
+    if (left === null) return c.json({ ok: false, error: "We couldn't check the last tickets just now. Please try again in a moment." }, 503);
+    if (resale && left - heldBefore(eventId, seriesId, "resale", payingHold.id) < quantity) {
       await releasePayingHold(payingHold.id, expireCheckoutSession);
       return c.json({ ok: false, error: "Sold out" }, 409);
     }

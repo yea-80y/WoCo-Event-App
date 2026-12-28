@@ -469,3 +469,13 @@ test("a restart forgets what a seller's ticket covered: the hold counts whole", 
   store.__resetReservationsForTests();
   assert.equal(store.heldFor(EV, SE, "own"), 2);
 });
+
+test("what a capacity cut must leave room for: the holds on the stock asked about, and when the last of them ends", async () => {
+  mkdirSync(generalDir, { recursive: true });
+  for (const [id, over] of Object.entries({ a: { quantity: 2 }, b: { quantity: 3, pool: "resale", expiresAt: at(20 * min) }, c: { expiresAt: at(-min) } })) writeFileSync(fileOf(id), JSON.stringify(general(id, over)));
+  store.__resetReservationsForTests();
+  const ends = (id: string) => Date.parse(onDisk(id).expiresAt);
+  assert.deepEqual([store.holdsFor(EV, SE, "own"), store.holdsFor(EV, SE, "resale")], [{ held: 2, expiresBy: ends("a") }, { held: 3, expiresBy: ends("b") }]);
+  const { liveLedger2RelayDeps } = await import("../src/lib/event/ledger2-relay-live.js");
+  assert.equal(liveLedger2RelayDeps.holds(EV, SE).held, 2, "the organiser's own only");
+});

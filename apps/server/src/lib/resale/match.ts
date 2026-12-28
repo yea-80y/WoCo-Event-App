@@ -140,7 +140,8 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
     const listed = deps.openListings().filter(mayHave);
     // Paid with no hold left: never the ticket somebody else holds now.
     const others = live ? [] : deps.promisedToOthers(o);
-    const free = others.length > 0 ? listed.filter(saleOf) : [];
+    // Every one there is, those this order came too late for too: they serve the others.
+    const free = others.length > 0 ? deps.openListings().filter(saleOf) : [];
     const seatsSince = (at: number): number => others.reduce((n, h) => n + (h.at >= at ? h.seats : 0), 0);
     /** Without it, too few are left for those who may have it, or for them and whoever came after them. */
     const needed = (l: ResaleListing): boolean =>
