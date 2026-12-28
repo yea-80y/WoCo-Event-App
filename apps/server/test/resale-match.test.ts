@@ -361,11 +361,14 @@ test("one of two falls through, whichever and however: the account goes with the
     await w.finish();
     assert.deepEqual(w.accounts, [[1 - bad, BUYER]], `not checked in: ${1 - bad}`);
   }
-  const w = world({ up: 2, wallet: true }), start = w.matchDeps.startMove;
-  w.matchDeps.startMove = async (r) => (r.slot === 0 ? { ok: false, reason: "owner-changed" } : (await new Promise((f) => setTimeout(f, 15)), start(r)));
-  await w.run();
-  await w.finish();
-  assert.ok(w.accounts.length <= 1);
+  // Refused only as its move begins, before the other is as far, or after.
+  for (const [slow, saved] of [[1, [[1, BUYER]]], [0, [[1, BUYER]]]] as const) {
+    const w = world({ up: 2, wallet: true, check: async (i) => (i === slow ? (await new Promise((f) => setTimeout(f, 15)), "ok") : "ok") }), start = w.matchDeps.startMove;
+    w.matchDeps.startMove = async (r) => (r.slot === 0 ? { ok: false, reason: "owner-changed" } : start(r));
+    await w.run();
+    await w.finish();
+    assert.deepEqual(w.accounts, saved, `slow: ${slow}`);
+  }
 });
 
 test("a listing that may not sell is closed for the reason, and the next one is taken", async () => {
