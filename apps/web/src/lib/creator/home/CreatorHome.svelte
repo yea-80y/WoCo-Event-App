@@ -13,8 +13,10 @@
   import { getStripeAccountStatus } from "../../api/stripe.js";
   import { getMarketingListSummary } from "../../api/marketing.js";
   import { isSessionInvalid } from "../../api/errors.js";
-  import { getOwnedSubEns, type OwnedSubEnsName } from "../../api/sub-ens.js";
+  import type { OwnedSubEnsName } from "../../api/sub-ens.js";
   import { profileLabel } from "../../sub-ens/roles.js";
+  import { NAMES_LIST_IS_OWN, ownNames } from "../../sub-ens/own-names-source.js";
+  import { addOwnName, restartOwnNames } from "../../sub-ens/claim-name.js";
   import { gate } from "../../attendee/gate/gate.svelte.js";
   import OwnedNamesList from "../builder/OwnedNamesList.svelte";
   import DiscardNameDialog from "../builder/DiscardNameDialog.svelte";
@@ -72,6 +74,11 @@
   let shopsFailed = $state(false);
   let ownedNames = $state<OwnedSubEnsName[]>([]);
   let loadingNames = $state(true);
+  // The list could not be checked, or reads as lost: never shown as "no domains" (Fable 12-15, Q5).
+  let namesProblem = $state<null | "unknown" | "stuck">(null);
+  let namesBusy = $state(false);
+  let namesError = $state("");
+  let addLabel = $state("");
   // Discarding is offered only where it can actually work: the registry checks
   // the holder's signature, and a smart-account holder cannot answer for itself
   // on a chain it does not exist on yet (#489). `releaseRails` owns that rule.
@@ -140,6 +147,9 @@
     sites = [];
     shops = [];
     ownedNames = [];
+    namesProblem = null;
+    namesError = "";
+    addLabel = "";
     backupInventory = [];
     backupsUnknown = false;
     loadingEvents = false;
@@ -155,6 +165,66 @@
     nameUnlocked = LOADING;
     audienceCount = LOADING;
     audienceAsked = false;
+  }
+
+  /** "Your domains": the names the chain says this account holds (`ownNames`); a read that could not answer says so. */
+  function loadNames(token: number): void {
+    loadingNames = true;
+    const failed = (stuck: boolean) => {
+      ownedNames = [];
+      namesProblem = stuck ? "stuck" : "unknown";
+      hasProfileName = UNAVAILABLE;
+    };
+    ownNames().then((res) => {
+      if (token !== loadToken) return;
+      if (res.status === "ok") {
+        ownedNames = res.rows;
+        namesProblem = null;
+        hasProfileName = known(profileLabel(res.rows) !== null);
+      } else failed(res.stuck === true);
+    }).catch(() => {
+      if (token === loadToken) failed(false);
+    }).finally(() => {
+      if (token === loadToken) loadingNames = false;
+    });
+  }
+
+  /** "Add a name you hold": back on the list only when the chain says this account holds it. */
+  async function addHeldName(): Promise<void> {
+    const label = addLabel.trim().toLowerCase().replace(/\.woco\.eth$/, "");
+    if (!label || namesBusy) return;
+    const token = loadToken;
+    namesBusy = true;
+    namesError = "";
+    try {
+      const res = await addOwnName(label);
+      if (token !== loadToken) return;
+      if (res.ok) {
+        addLabel = "";
+        loadNames(token);
+      } else {
+        namesError = res.error;
+        if (res.why === "stuck") namesProblem = "stuck";
+      }
+    } finally {
+      namesBusy = false;
+    }
+  }
+
+  /** "Start my list again": the person's choice, offered only for a list that reads as lost. */
+  async function restartNames(): Promise<void> {
+    if (namesBusy) return;
+    const token = loadToken;
+    namesBusy = true;
+    namesError = "";
+    try {
+      const res = await restartOwnNames();
+      if (token !== loadToken) return;
+      if (res.status === "refused") namesError = res.error;
+      else loadNames(token);
+    } finally {
+      namesBusy = false;
+    }
   }
 
   async function loadFor(addr: string): Promise<void> {
@@ -248,18 +318,9 @@
     // The privacy notice: nothing sells until it is confirmed. Prompt-free.
     readNoticeStatus(token);
 
-    // Owned .woco.eth names (authoritative on-chain read) — independent of the
-    // events/sites panels so it paints as soon as it resolves.
-    getOwnedSubEns().then(res => {
-      if (token !== loadToken) return;
-      ownedNames = res.ok && res.data ? res.data.names : [];
-      hasProfileName = res.ok && res.data ? known(profileLabel(res.data.names) !== null) : UNAVAILABLE;
-      loadingNames = false;
-    }).catch(() => {
-      if (token !== loadToken) return;
-      hasProfileName = UNAVAILABLE;
-      loadingNames = false;
-    });
+    // Owned .woco.eth names — independent of the events/sites panels so it
+    // paints as soon as it resolves.
+    loadNames(token);
 
     // Prompt-free: reads the stored feed-signer blob, no signature. Only
     // meaningful for the kinds that can install guardian recovery.
@@ -685,6 +746,22 @@
 
           {#if loadingNames}
             <div class="panel-empty">Loading…</div>
+          {:else if namesProblem === "stuck"}
+            <div class="names-stuck">
+              <p class="names-stuck-title">Your list of domains can't be read.</p>
+              <p class="panel-note">
+                Starting it again keeps every domain we can still find that's yours. Any we can't, you can add back
+                afterwards - they stay yours either way.
+              </p>
+              <button class="inline-link" onclick={restartNames} disabled={namesBusy}>
+                {namesBusy ? "Starting again…" : "Start my list again"}
+              </button>
+            </div>
+          {:else if namesProblem === "unknown"}
+            <div class="panel-empty">
+              <span>Couldn't check your domains just now.</span>
+              <button class="inline-link" onclick={() => loadNames(loadToken)}>Try again</button>
+            </div>
           {:else if ownedNames.length === 0}
             <div class="panel-empty">
               <span>No <span class="mono">.woco.eth</span> domains yet.</span>
@@ -701,6 +778,31 @@
             {#if !discardPlan.available && discardPlan.reason}
               <p class="panel-note">{discardPlan.reason}</p>
             {/if}
+          {/if}
+          {#if NAMES_LIST_IS_OWN && !loadingNames && namesProblem === null}
+            <!-- A domain this account holds that the list misses (claimed on another device mid-change, or left
+                 off a list started again): back on the list once the chain says it is this account's. -->
+            <form class="name-add" onsubmit={(e) => { e.preventDefault(); void addHeldName(); }}>
+              <label class="panel-note" for="name-add-input">Hold a domain that isn't listed? Add it here.</label>
+              <div class="name-add-row">
+                <input
+                  id="name-add-input"
+                  class="name-add-input mono"
+                  bind:value={addLabel}
+                  placeholder="yourname"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                />
+                <span class="mono name-add-suffix">.woco.eth</span>
+                <button type="submit" class="inline-link" disabled={namesBusy || !addLabel.trim()}>
+                  {namesBusy ? "Adding…" : "Add"}
+                </button>
+              </div>
+            </form>
+          {/if}
+          {#if namesError}
+            <p class="panel-note panel-note--error" role="alert">{namesError}</p>
           {/if}
         </div>
       </div>
@@ -934,6 +1036,45 @@
     transition: color var(--transition);
   }
   .inline-link:hover { color: var(--accent-hover); }
+  .inline-link:disabled { opacity: 0.55; cursor: default; }
+
+  .panel-note--error { color: var(--error); }
+  .names-stuck {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    padding: 1rem 0.5rem;
+  }
+  .names-stuck-title {
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--text);
+  }
+  .names-stuck .panel-note { margin: 0; }
+  .name-add {
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+  }
+  .name-add label { display: block; margin: 0 0 0.375rem; }
+  .name-add-row {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+  }
+  .name-add-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.375rem 0.5rem;
+    font-size: 0.8125rem;
+    color: var(--text);
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .name-add-input:focus { outline: none; border-color: var(--accent); }
+  .name-add-suffix { font-size: 0.8125rem; color: var(--text-muted); }
 
   /* ── Account safety panel ──────────────────────────────────────── */
 

@@ -18,7 +18,7 @@ import {
   type NamesEntry,
 } from "@woco/shared/sub-ens/names-record";
 import { addOwnName, claimName, releaseOwnName, restartOwnNames, type NamesWriteDeps } from "../src/lib/sub-ens/claim-name.js";
-import { ownNamePointer, ownNames, type OwnNamesDeps } from "../src/lib/sub-ens/own-names-source.js";
+import { ownNamePointer, ownNames, ownProfileName, type OwnNamesDeps } from "../src/lib/sub-ens/own-names-source.js";
 import { NAMES_COPY_STUCK, NAMES_COPY_UNREAD, NAMES_LIST_UNREADABLE, namesListToCopy } from "../src/lib/sub-ens/names-list.js";
 import { liveNamesFeedIO, type NamesFeedIO } from "../src/lib/sub-ens/names-record-io.js";
 import type { NameRead } from "../src/lib/sub-ens/name-records.js";
@@ -686,6 +686,50 @@ test("copy rule: unread, inconclusive or stuck throws words for the person, so t
   }
   const throwing = { readBase: async () => { throw new Error("offline"); }, readAt: async () => { throw new Error("offline"); } };
   await assert.rejects(namesListToCopy(throwing, SIGNER.address, TOPIC), (e: Error) => e.message === NAMES_COPY_UNREAD);
+});
+
+// --- the profile name alone (the member home) ------------------------------------------------------
+
+test("profile name: under Safe the profile's label and ONE chain read of it, no list; another holder's is none", async () => {
+  const w = listWorld();
+  let reads = 0;
+  w.deps.io = { readBase: async () => { reads++; throw new Error("no list read"); }, readAt: async () => { reads++; throw new Error("no list read"); } };
+  w.setProfile({ status: "found", label: "me-myself" });
+  w.chain.holders.set("me-myself", ACCOUNT);
+  assert.deepEqual(await ownProfileName(w.deps), { status: "ok", label: "me-myself" });
+  assert.deepEqual(w.chain.asked, [["me-myself"]]);
+  assert.equal(reads, 0);
+  w.chain.holders.set("me-myself", OTHER);
+  assert.deepEqual(await ownProfileName(w.deps), { status: "ok", label: null });
+
+  const none = listWorld();
+  assert.deepEqual(await ownProfileName(none.deps), { status: "ok", label: null });
+  assert.deepEqual(none.chain.asked, [], "no label, no chain read");
+});
+
+test("profile name: unknown when the profile, the chain, the signer or the account could not be read", async () => {
+  const cases: Record<string, (w: ReturnType<typeof listWorld>) => void> = {
+    "profile unread": (w) => w.setProfile({ status: "unknown" }),
+    "chain unread": (w) => { w.setProfile({ status: "found", label: "me-myself" }); w.chain.down = true; },
+    "no signer on this device": (w) => { w.deps.signerAddress = async () => null; },
+    "signed out": (w) => { w.deps.account = async () => null; },
+  };
+  for (const [what, arrange] of Object.entries(cases)) {
+    const w = listWorld();
+    arrange(w);
+    assert.deepEqual(await ownProfileName(w.deps), { status: "unknown" }, what);
+  }
+});
+
+test("profile name: under the Kernel it is the server's row with the profile role", async () => {
+  const { deps } = listWorld();
+  deps.safe = false;
+  deps.server = async () => ({ ok: true, data: { names: [{ label: "site", ensName: "site.woco.eth", role: "url" }, { label: "me", ensName: "me.woco.eth", role: "profile" }] } });
+  assert.deepEqual(await ownProfileName(deps), { status: "ok", label: "me" });
+  deps.server = async () => ({ ok: true, data: { names: [{ label: "site", ensName: "site.woco.eth", role: "url" }] } });
+  assert.deepEqual(await ownProfileName(deps), { status: "ok", label: null }, "never the first name whatever its role");
+  deps.server = async () => ({ ok: false, error: "down" });
+  assert.deepEqual(await ownProfileName(deps), { status: "unknown" });
 });
 
 // --- one name's pointer (the picker's poll) --------------------------------------------------------

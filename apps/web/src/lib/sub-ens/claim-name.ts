@@ -123,7 +123,7 @@ async function saveName(
   const name = label.toLowerCase();
   const invalid = validateLabel(name);
   if (invalid !== null) return { ok: false, why: "invalid", error: invalid };
-  const refused = (why: "full" | "not-held" | "unchecked" | "not-saved", error: string): NameSaveResult => ({ ok: false, why, error });
+  const refused = (why: "full" | "not-held" | "unchecked" | "stuck" | "not-saved", error: string): NameSaveResult => ({ ok: false, why, error });
 
   const account = (await deps.account())?.toLowerCase();
   if (!account) return refused("not-saved", opts.notSaved);

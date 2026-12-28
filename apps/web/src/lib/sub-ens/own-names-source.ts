@@ -43,7 +43,7 @@ export interface OwnNamesDeps {
   server(): Promise<ApiResponse<{ names: OwnedSubEnsName[] }>>;
 }
 
-const UNKNOWN: OwnNamesResult = { status: "unknown" };
+const UNKNOWN = { status: "unknown" } as const;
 
 export async function ownNames(deps: OwnNamesDeps = liveOwnNamesDeps()): Promise<OwnNamesResult> {
   if (!deps.safe) {
@@ -79,6 +79,31 @@ export async function ownNames(deps: OwnNamesDeps = liveOwnNamesDeps()): Promise
   return { status: "ok", rows: ownNameRows({ account, records: chain.records, profileLabel: profile.label }) };
 }
 
+export type OwnProfileName = { status: "ok"; label: string | null } | { status: "unknown" };
+
+/**
+ * The account's profile name alone, for a screen that shows only that (the member home): under Safe the
+ * label in its own profile and one chain read of that one name - no list read; null when it has none or
+ * the chain says another account holds it. Under the Kernel, the server's row with the profile role.
+ */
+export async function ownProfileName(deps: OwnNamesDeps = liveOwnNamesDeps()): Promise<OwnProfileName> {
+  if (!deps.safe) {
+    const res = await deps.server().catch(() => null);
+    if (!res?.ok || !res.data) return UNKNOWN;
+    return { status: "ok", label: res.data.names.find((n) => n.role === "profile")?.label ?? null };
+  }
+  const account = (await deps.account())?.toLowerCase();
+  const signer = await deps.signerAddress();
+  if (!account || !signer) return UNKNOWN;
+  const profile = await deps.readProfileLabel(account, signer).catch(() => UNKNOWN);
+  if (profile.status !== "found") return UNKNOWN;
+  if (!profile.label) return { status: "ok", label: null };
+  const chain = await deps.readChain([profile.label]);
+  if (!chain) return UNKNOWN;
+  const rows = ownNameRows({ account, records: chain.records, profileLabel: profile.label });
+  return { status: "ok", label: rows.find((r) => r.role === "profile")?.label ?? null };
+}
+
 export type OwnNamePointer = { status: "ok"; contentHash: string | null } | { status: "unknown" };
 
 /**
@@ -101,10 +126,13 @@ export async function ownNamePointer(label: string, deps: OwnNamesDeps = liveOwn
   return { status: "ok", contentHash: record.owner === account ? record.swarmHash : null };
 }
 
+/** True when the list is the account's own (the Safe stack): only then may a screen offer "Add a name you hold". */
+export const NAMES_LIST_IS_OWN: boolean = ACCOUNT_STACK === "safe";
+
 export function liveOwnNamesDeps(): OwnNamesDeps {
   const auth = async () => (await import("../auth/auth-store.svelte.js")).auth;
   return {
-    safe: ACCOUNT_STACK === "safe",
+    safe: NAMES_LIST_IS_OWN,
     chainId: SUB_ENS_CHAIN_ID,
     registry: SUB_ENS_DEPLOYMENTS[SUB_ENS_CHAIN_ID].registry,
     account: async () => (await auth()).parent ?? null,

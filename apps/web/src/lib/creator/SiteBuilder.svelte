@@ -16,7 +16,8 @@
   import EventDomainPicker, { type EventDomainIntent } from "./builder/EventDomainPicker.svelte";
   import BackupNudge from "../components/recovery/BackupNudge.svelte";
   import { addSiteEvent, deployEventPage, type DeployEventPageResult } from "../api/sites.js";
-  import { claimSubEnsLabel, stampEventSubEns } from "../api/sub-ens.js";
+  import { stampEventSubEns } from "../api/sub-ens.js";
+  import { claimName } from "../sub-ens/claim-name.js";
   import NamePointerPrompt from "../components/sub-ens/NamePointerPrompt.svelte";
   import { describeSubEnsError, subEnsErrorDetail, subEnsErrorFrom } from "../sub-ens/errors.js";
   import { ApiError } from "../api/errors.js";
@@ -318,7 +319,8 @@
     }
     subEnsPhase = "pending";
     try {
-      const res = await claimSubEnsLabel({ label: intent.label });
+      // Under Safe the name goes on the account's own list first, minted only once it is there (rule C).
+      const res = await claimName(intent.label);
       if (!res.ok) {
         const d = describeSubEnsError({ error: res.error, data: (res as { data?: { windowResetsAt?: number } }).data });
         const detail = subEnsErrorDetail(d);

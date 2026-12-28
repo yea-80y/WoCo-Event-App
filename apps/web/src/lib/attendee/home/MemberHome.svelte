@@ -22,7 +22,6 @@
   import { inviteSheet } from "../../campaign/invite-sheet.svelte.js";
   import type { ReferrerIndexRead } from "../../campaign/records.js";
   import { organiserRole } from "../../auth/organiser-role.svelte.js";
-  import { profileLabel } from "../../sub-ens/roles.js";
   import PassportTicket from "../passport/PassportTicket.svelte";
   import { passportState } from "../passport/passport-state.svelte.js";
   import { inviteStatusText, nameStateFrom, organisesFromUnlock } from "./member-state.js";
@@ -52,9 +51,9 @@
     if (!parent || !auth.hasSession) return;
     let current = true;
     if (!untrack(() => gate.status)) void gate.refresh();
-    import("../../api/sub-ens.js")
-      .then((m) => m.getOwnedSubEns())
-      .then((resp) => { if (current) profileName = profileLabel(resp.data?.names ?? []); })
+    import("../../sub-ens/own-names-source.js")
+      .then((m) => m.ownProfileName())
+      .then((res) => { if (current && res.status === "ok") profileName = res.label; })
       .catch(() => { /* the name block falls back to the unlock status */ });
     return () => { current = false; };
   });

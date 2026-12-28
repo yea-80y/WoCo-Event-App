@@ -94,7 +94,7 @@ test("the claim-form gate keeps the same fail-open and elapsed-wait rules", () =
 // SOURCE SCAN: the property is an ORDER inside the picker's mint path and a
 // wiring on the profile page - neither observable without rendering Svelte.
 // MUTATION: drop `onbeforemint={guardRename}`, or move the onbeforemint call
-// below `claimSubEnsLabel`, and this goes red.
+// below `claimName` (the one claim seam, which mints), and this goes red.
 
 const src = (rel: string): string => {
   const text = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf-8");
@@ -109,7 +109,7 @@ test("the picker asks onbeforemint after sign-in and before the mint, and stops 
   const body = picker.slice(start, picker.indexOf("\n  }\n", start));
   const session = body.indexOf("auth.ensureSession()");
   const gate = body.indexOf("if (!(await onbeforemint(");
-  const mint = body.indexOf("claimSubEnsLabel(");
+  const mint = body.indexOf("claimName(");
   assert.ok(session >= 0 && gate > session, "after sign-in: a passkey sheet must open from the tap");
   assert.ok(mint > gate, "before the mint: the mint is irreversible");
 });
