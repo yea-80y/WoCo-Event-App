@@ -704,8 +704,9 @@ a removal left out gets keys from another by code ("Give it keys" - the code car
 box key, and only a passkey already on the list is given them).
 
 **Removal** (`keyring/rotate.ts` + `rotate-live.ts`): S' kept as a pending rotation (a closed tab
-resumes with the same one) -> events, site configs and profile copied to the new signer, read thorough
-and clean from Swarm -> ring stored -> ONE op: passkeys off the list AND the anchor on the new ring ->
+resumes with the same one) -> events, site configs, profile, privacy notice and (Safe only) the names
+list copied to the new signer, read thorough and clean from Swarm; a names list that cannot be read
+stops the removal like an unreadable event -> ring stored -> ONE op: passkeys off the list AND the anchor on the new ring ->
 this device adopts -> server told, sites and event pages redeployed and their WoCo names re-pointed
 (only on values this device signed), contact list re-sealed, device records removed, likes and follows
 re-made. A failure before the flip changes nothing; after it, the rest resumes at the next unlock.

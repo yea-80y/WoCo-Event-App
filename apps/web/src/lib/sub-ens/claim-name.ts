@@ -274,13 +274,25 @@ async function stuckHead(read: ContentFeedResult<unknown>, owner: string, topic:
   }
 }
 
-/** Every label the readable versions below `head` list, within the walk, newest versions first, up to the bound. */
+/**
+ * Every label the readable versions below `head` list, within the walk, newest versions first, up to the bound.
+ * Only versions that are gone are stepped over - absent, or spent (`length`, `not-json`, `missing-page`). One that
+ * could not answer, or holds what this build does not read, refuses the restart: it may hold names, and writing
+ * past it would drop them (Fable 12-28, 1).
+ */
 async function salvageLabels(head: number, owner: string, topic: string, io: NamesFeedIO): Promise<string[]> {
   const labels = new Set<string>();
   for (let v = head - 1; v >= 0 && head - v <= NAMES_WALK_BACK; v--) {
-    const r = await io.readAt(owner, topic, v).catch(() => null);
-    const entries = r?.status === "found" ? parseNamesRecord(r.value) : null;
-    for (const e of entries ?? []) {
+    const r = await io.readAt(owner, topic, v);
+    if (r.status === "absent") continue;
+    if (r.status === "unavailable") {
+      if (r.unusableAt === undefined) throw new Error("names list: an older version could not be read");
+      if (r.spentBy === "page-count") throw new NamesListNotReadable();
+      continue;
+    }
+    const entries = parseNamesRecord(r.value);
+    if (entries === null) throw new NamesListNotReadable();
+    for (const e of entries) {
       if (labels.size >= NAMES_RECORD_MAX) return [...labels];
       labels.add(e.label);
     }

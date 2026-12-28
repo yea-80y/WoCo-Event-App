@@ -126,7 +126,7 @@
   async function loadOwned() {
     if (ownedState === 'loading' || ownedState === 'ready') return;
     ownedState = 'loading';
-    // A fresh read each time the list opens: nothing is offered from a list that was not read (Fable 12-15, Q5).
+    // One fresh read per picker, never a cached row: nothing is offered from a list that was not read (Fable 12-15, Q5).
     const res = await ownNames().catch(() => null);
     if (res?.status === 'ok') {
       ownedNames = res.rows;

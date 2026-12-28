@@ -52,6 +52,10 @@ class FakeFeed implements NamesFeedIO {
   dirtyFor = 0;
   /** Reads of one exact version answer "could not read" (the network, not the feed). */
   readAtDown = false;
+  /** Only these versions answer "could not read". */
+  readonly readAtDownAt = new Set<number>();
+  /** Reads of one exact version throw. */
+  readAtThrows = false;
   /** What the read-back says about our save. */
   saveResult: "verified" | "unconfirmed" = "verified";
   /** Another device's list, landing at the version our first attempt aims at. */
@@ -88,7 +92,8 @@ class FakeFeed implements NamesFeedIO {
   }
 
   async readAt(_owner: string, _topic: string, version: number): Promise<ContentFeedResult<unknown>> {
-    if (this.readAtDown) return { status: "unavailable", reason: "down" };
+    if (this.readAtThrows) throw new Error("offline");
+    if (this.readAtDown || this.readAtDownAt.has(version)) return { status: "unavailable", reason: "down" };
     const spentBy = this.spent.get(version);
     if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: version, spentBy };
     if (version >= this.versions.length || this.lost.has(version)) return { status: "absent" };
@@ -316,7 +321,6 @@ test("a list jammed all the way down to version 0 is built from nothing", async 
 /** Each leaves the save less than the list held: refused, nothing written, nothing minted (Fable 12-18, 1). */
 const UNCERTAIN: [string, (feed: FakeFeed) => void][] = [
   ["a head with a page that reads absent", (f) => f.spent.set(1, "missing-page")],
-  ["a head whose manifest this code never writes", (f) => f.spent.set(1, "page-count")],
   ["a version that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.lost.add(1), f.spent.set(2, "length"))],
   ["a version with a page that reads absent below a jammed head", (f) => (f.versions.push(list({ label: "z" })), f.spent.set(1, "missing-page"), f.spent.set(2, "length"))],
 ];
@@ -676,6 +680,66 @@ test("restart: another device's save that lands first is kept - the list reads a
   assert.deepEqual(feed.versions.at(-1), theirs);
 });
 
+test("restart: an older version that could not answer, or would not, refuses it - nothing written (Fable 12-28, 1)", async () => {
+  const cases: [string, (f: FakeFeed) => void, RegExp][] = [
+    // Version 1 is the newest readable one, and lists "mine": stepping over it would drop that name.
+    ["the newest readable version could not be read", (f) => f.readAtDownAt.add(1), /Couldn't save your names list/],
+    ["no version in reach could answer", (f) => { f.readAtDown = true; }, /Couldn't save your names list/],
+    ["a read that throws", (f) => { f.readAtThrows = true; }, /Couldn't save your names list/],
+    ["a version in a format this build does not read", (f) => { f.versions[1] = { format: "woco.names.v2", names: [] }; }, /could not be read - nothing was changed/],
+    ["a version whose manifest this code never writes", (f) => f.spent.set(1, "page-count"), /could not be read - nothing was changed/],
+  ];
+  for (const [what, setUp, words] of cases) {
+    const { feed, chain, deps } = stuckWorld();
+    setUp(feed);
+    const res = await restartOwnNames(deps);
+    assert.equal(res.status, "refused", what);
+    assert.match(res.status === "refused" ? res.error : "", words, what);
+    assert.equal(feed.attempts, 0, `${what}: no save begun`);
+    assert.deepEqual(chain.asked, [], `${what}: nothing asked of the chain`);
+  }
+  // Gone versions ARE stepped over: absent, and spent by a race or a page that reads absent.
+  for (const gone of ["absent", "length", "missing-page"] as const) {
+    const { feed, deps } = stuckWorld();
+    if (gone === "absent") feed.lost.add(0);
+    else feed.spent.set(0, gone);
+    assert.equal((await restartOwnNames(deps)).status, "restarted", gone);
+    assert.deepEqual(feed.latest(), [{ label: "old-one" }, { label: "mine" }], gone);
+  }
+});
+
+test("a manifest this code never writes is another build's list: not stuck, never offered to start again or written over", async () => {
+  const setUp = (f: FakeFeed) => {
+    f.versions.push(list({ label: "mine" }), list({ label: "mine" }, { label: "two" }));
+    f.spent.set(1, "page-count");
+  };
+  const l = listWorld();
+  setUp(l.feed);
+  assert.deepEqual(await ownNames(l.deps), { status: "unknown" });
+
+  const c = world();
+  setUp(c.feed);
+  const claimed = await claimName("punkpub", c.deps);
+  assert.equal(claimed.ok ? "" : claimed.error, NAMES_LIST_UNREADABLE);
+  assert.deepEqual(c.minted, []);
+
+  const r = world();
+  setUp(r.feed);
+  assert.deepEqual(await restartOwnNames(r.deps), { status: "refused", error: NAMES_LIST_UNREADABLE });
+  assert.equal(r.feed.attempts, 0);
+
+  const copy = new FakeFeed();
+  setUp(copy);
+  await assert.rejects(namesListToCopy(copy, SIGNER.address, TOPIC), (e: Error) => e.message === NAMES_COPY_UNREAD);
+
+  // Below a race-jammed head too.
+  const below = listWorld();
+  below.feed.versions.push(list({ label: "mine" }), list({ label: "mine" }), list({ label: "raced" }));
+  below.feed.spent.set(1, "page-count");
+  below.feed.spent.set(2, "length");
+  assert.deepEqual(await ownNames(below.deps), { status: "unknown" });
+});
+
 test("restart: a chain that could not be read, a list in another format, or an unread head - nothing written", async () => {
   const down = stuckWorld();
   down.chain.down = true;
@@ -708,6 +772,10 @@ test("copy rule: a clean head moves AS READ (even a format this build cannot par
   assert.deepEqual(await namesListToCopy(jam, SIGNER.address, TOPIC), { status: "found", value: list({ label: "mine", gone: 5 }) });
 
   assert.deepEqual(await namesListToCopy(new FakeFeed(), SIGNER.address, TOPIC), { status: "absent" });
+});
+
+test("the stuck words send the person to Try again before starting the list again (Fable 12-28, 3)", () => {
+  assert.match(NAMES_COPY_STUCK, /nothing was changed\. Try again[\s\S]*if it keeps happening, start your list again/);
 });
 
 test("copy rule: unread, inconclusive or stuck throws words for the person, so the removal stops", async () => {

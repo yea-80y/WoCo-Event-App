@@ -4,10 +4,11 @@
  *
  * A head jammed by a race (two saves at one version, every chunk found and signed, not one value) is read
  * past from the newest version before it that reads; versions jammed the same way are stepped over.
- * Anything uncertain is never taken for less than the list held (Fable 12-18, 1): a head or version spent
- * any other way, a version that reads absent below one that exists, or no readable version within
- * `NAMES_WALK_BACK` is STUCK - it may pass (one false 404), or a page may be lost for good, which only the
- * person's "start my list again" ends. A value that is not a list this build reads is never written over.
+ * Anything uncertain is never taken for less than the list held (Fable 12-18, 1): a head or version with
+ * a page that reads absent, a version that reads absent below one that exists, or no readable version
+ * within `NAMES_WALK_BACK` is STUCK - it may pass (one false 404), or a page may be lost for good, which
+ * only the person's "start my list again" ends. A value, or a manifest (`page-count`), that this build
+ * does not read is NOT stuck: it is another build's list, never written over and never started again.
  */
 
 import { namesRecordBody, parseNamesRecord, type NamesEntry } from "@woco/shared/sub-ens/names-record";
@@ -59,12 +60,15 @@ export async function namesListOf(
     return entries;
   }
   if (read.unusableAt === undefined) throw new Error("names list: head not readable");
+  // A manifest this code never writes: another build's list, never offered to be started again.
+  if (read.spentBy === "page-count") throw new NamesListNotReadable();
   if (!spentByRace(read)) throw new NamesListStuck(`head v${read.unusableAt} spent by ${read.spentBy ?? "unknown"}`);
   for (let v = read.unusableAt - 1; v >= 0; v--) {
     if (read.unusableAt - v > NAMES_WALK_BACK) throw new NamesListStuck("no readable version near the head");
     const older = await io.readAt(owner, topic, v);
     if (older.status === "found") return namesListOf(older, owner, topic, io);
     if (older.status === "unavailable" && older.unusableAt === undefined) throw new Error("names list: an older version could not be read");
+    if (older.status === "unavailable" && older.spentBy === "page-count") throw new NamesListNotReadable();
     if (!spentByRace(older)) throw new NamesListStuck(`v${v} ${older.status === "absent" ? "reads absent" : `spent by ${older.spentBy ?? "unknown"}`}`);
   }
   return [];
@@ -74,7 +78,7 @@ export type NamesListCopy = { status: "absent" } | { status: "found"; value: unk
 
 export const NAMES_COPY_UNREAD = "Couldn't read your names list to move it - nothing was changed. Try again.";
 export const NAMES_COPY_STUCK =
-  "Your names list can't be read, so it can't move to your new keys - nothing was changed. Start your list again under Your domains, then try again.";
+  "Your names list can't be read just now, so it can't move to your new keys - nothing was changed. Try again in a moment; if it keeps happening, start your list again under Your domains.";
 
 /**
  * The list a passkey removal carries to the new signer (Fable 12-15, Q3): a clean head's value AS READ (a

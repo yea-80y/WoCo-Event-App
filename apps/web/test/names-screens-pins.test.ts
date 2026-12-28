@@ -29,8 +29,9 @@ function inOrder(text: string, parts: string[], why: string): void {
 test("Your domains: a list that could not be checked, or is stuck, is said so - before 'No domains yet' is ever reached", () => {
   const home = code("creator/home/CreatorHome.svelte");
   inOrder(home, ['{#if loadingNames}', '{:else if namesProblem === "stuck"}', "Try again", "Start my list again", '{:else if namesProblem === "unknown"}', "Couldn't check your domains", "{:else if ownedNames.length === 0}"], "the panel's branches");
-  // The load: a result that is not "ok" is a problem, never an empty list shown as such.
-  inOrder(home, ['if (res.status === "ok") {', "ownedNames = res.rows;", "} else failed(res.stuck === true);"], "the load");
+  // The load: a result that is not "ok" is a problem, never an empty list shown as such; and a fresh read
+  // clears an earlier add's or restart's words (Fable 12-28, 2).
+  inOrder(home, ["function loadNames(token: number): void {", 'namesError = "";', "ownNames().then(", 'if (res.status === "ok") {', "ownedNames = res.rows;", "} else failed(res.stuck === true);"], "the load");
 });
 
 test("Your domains: the add box only where the list is the account's own (Safe), and only over a list that read", () => {

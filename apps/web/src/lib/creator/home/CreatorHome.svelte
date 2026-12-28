@@ -170,6 +170,8 @@
   /** "Your domains": the names the chain says this account holds (`ownNames`); a read that could not answer says so. */
   function loadNames(token: number): void {
     loadingNames = true;
+    // A fresh read answers for itself: an earlier add's or restart's words do not outlive it.
+    namesError = "";
     const failed = (stuck: boolean) => {
       ownedNames = [];
       namesProblem = stuck ? "stuck" : "unknown";
@@ -750,7 +752,7 @@
             <div class="names-stuck">
               <p class="names-stuck-title">Your list of domains can't be read just now.</p>
               <p class="panel-note">
-                This often clears by itself, so try again first. If it keeps happening, start your list again: it
+                This can clear by itself, so try again first. If it keeps happening, start your list again: it
                 keeps every domain we can still find that's yours, and you can add any others back afterwards - your
                 domains stay yours either way.
               </p>
