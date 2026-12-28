@@ -748,14 +748,18 @@
             <div class="panel-empty">Loading…</div>
           {:else if namesProblem === "stuck"}
             <div class="names-stuck">
-              <p class="names-stuck-title">Your list of domains can't be read.</p>
+              <p class="names-stuck-title">Your list of domains can't be read just now.</p>
               <p class="panel-note">
-                Starting it again keeps every domain we can still find that's yours. Any we can't, you can add back
-                afterwards - they stay yours either way.
+                This often clears by itself, so try again first. If it keeps happening, start your list again: it
+                keeps every domain we can still find that's yours, and you can add any others back afterwards - your
+                domains stay yours either way.
               </p>
-              <button class="inline-link" onclick={restartNames} disabled={namesBusy}>
-                {namesBusy ? "Starting again…" : "Start my list again"}
-              </button>
+              <div class="names-stuck-actions">
+                <button class="inline-link" onclick={() => loadNames(loadToken)} disabled={namesBusy}>Try again</button>
+                <button class="inline-link" onclick={restartNames} disabled={namesBusy}>
+                  {namesBusy ? "Starting again…" : "Start my list again"}
+                </button>
+              </div>
             </div>
           {:else if namesProblem === "unknown"}
             <div class="panel-empty">
@@ -1052,6 +1056,7 @@
     color: var(--text);
   }
   .names-stuck .panel-note { margin: 0; }
+  .names-stuck-actions { display: flex; gap: 1rem; }
   .name-add {
     margin-top: 0.75rem;
     padding-top: 0.75rem;

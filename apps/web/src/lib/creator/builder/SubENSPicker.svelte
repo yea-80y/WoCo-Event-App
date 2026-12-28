@@ -399,15 +399,16 @@
     claimError = '';
     const label = rawInput.toLowerCase().trim();
     try {
+      // The hook first: its passkey sheet must open from the tap itself, before any network read.
+      await onbeforeclaim?.(label);
       // Held but maybe not listed (claimed on another device mid-change, or left off a list started
-      // again): back on the account's own list first, once the chain says it is this account's
-      // (Fable 12-15, Q4). Under the Kernel there is no list, and this answers at once.
+      // again): back on the account's own list before the name is handed over, once the chain says it
+      // is this account's (Fable 12-15, Q4). Under the Kernel there is no list, and this answers at once.
       const added = await addOwnName(label);
       if (!added.ok) {
         claimError = added.error;
         return;
       }
-      await onbeforeclaim?.(label);
       claimedLabel = label;
       renaming = false;
       onclaim?.(label);

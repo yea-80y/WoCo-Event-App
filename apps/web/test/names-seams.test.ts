@@ -50,6 +50,8 @@ class FakeFeed implements NamesFeedIO {
   dirty = false;
   /** Only this many more head reads are inconclusive. */
   dirtyFor = 0;
+  /** Reads of one exact version answer "could not read" (the network, not the feed). */
+  readAtDown = false;
   /** What the read-back says about our save. */
   saveResult: "verified" | "unconfirmed" = "verified";
   /** Another device's list, landing at the version our first attempt aims at. */
@@ -84,6 +86,7 @@ class FakeFeed implements NamesFeedIO {
   }
 
   async readAt(_owner: string, _topic: string, version: number): Promise<ContentFeedResult<unknown>> {
+    if (this.readAtDown) return { status: "unavailable", reason: "down" };
     const spentBy = this.spent.get(version);
     if (spentBy) return { status: "unavailable", reason: "spent", unusableAt: version, spentBy };
     if (version >= this.versions.length || this.lost.has(version)) return { status: "absent" };
@@ -587,6 +590,39 @@ test("list: newest versions that read as lost are unknown AND stuck - the screen
     setUp(w.feed);
     assert.deepEqual(await ownNames(w.deps), { status: "unknown", stuck: true }, what);
   }
+});
+
+test("an older version the network could not read is 'try again', never stuck: no start-again offered, nothing written", async () => {
+  const jammed = (f: FakeFeed) => {
+    f.versions.push(list({ label: "mine" }), list({ label: "mine" }, { label: "raced" }));
+    f.spent.set(1, "length");
+    f.readAtDown = true;
+  };
+  const l = listWorld();
+  jammed(l.feed);
+  assert.deepEqual(await ownNames(l.deps), { status: "unknown" });
+
+  const c = world();
+  jammed(c.feed);
+  const claimed = await claimName("punkpub", c.deps);
+  assert.equal(claimed.ok, false);
+  assert.doesNotMatch(claimed.error ?? "", /start your list again/);
+  assert.deepEqual(c.minted, []);
+
+  const a = world();
+  jammed(a.feed);
+  a.chain.holders.set("punkpub", ACCOUNT);
+  const added = await addOwnName("punkpub", a.deps);
+  assert.equal(added.ok === false && added.why, "not-saved");
+
+  const r = world();
+  jammed(r.feed);
+  assert.equal((await restartOwnNames(r.deps)).status, "refused");
+  assert.equal(r.feed.writes, 0);
+
+  const copy = new FakeFeed();
+  jammed(copy);
+  await assert.rejects(namesListToCopy(copy, SIGNER.address, TOPIC), (e: Error) => e.message === NAMES_COPY_UNREAD);
 });
 
 // --- starting the list again ----------------------------------------------------------------------
