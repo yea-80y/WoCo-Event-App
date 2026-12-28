@@ -215,7 +215,8 @@ test("switched off between the hold and the checkout: the same", async () => {
   up(id);
   const held = await hold(id);
   flag(false);
-  assert.deepEqual([(await checkout(id, held)).status, sent.length], [409, 0]);
+  const r = await checkout(id, held);
+  assert.deepEqual([r.status, r.json.error, sent.length], [409, "Resale isn't available for these tickets.", 0]);
 });
 
 test("the hold lapses while the ticket is being looked at: refused, not charged as an ordinary one", async () => {

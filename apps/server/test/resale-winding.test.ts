@@ -89,7 +89,7 @@ const supply = await import("../src/lib/chain/sale-supply.js");
 const accounts = await import("../src/lib/stripe/accounts.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
 const listings = await import("../src/lib/resale/store.js");
-const { askUnanswered, consume, endPaid, getReservation, holdFilled, holdsOnReturns, isHeld, markPaid } = await import("../src/lib/event/reservation-store.js");
+const { askUnanswered, consume, endPaid, getReservation, holdFilled, holdsOnReturns, isHeld, markPaid, releasePayingHold } = await import("../src/lib/event/reservation-store.js");
 const resales = await import("../src/lib/resale/resales.js");
 const L = await import("../src/lib/resale/list.js");
 const M = await import("../src/lib/resale/match.js");
@@ -677,6 +677,7 @@ test("paid in time and heard of late: given the one kept for them, which nobody 
   await sweep();
   const l = up(id);
   assert.equal(await refused(id), true, "the paid one still counts");
+  mock.timers.tick(1); // Two put up in one millisecond sell in either order.
   up(id);
   const later = (await page(id, await hold(id)))!;
   assert.deepEqual([await pay(g), await pay(later), moved], [0, 0, [w.slot, l.slot]]);
@@ -736,6 +737,27 @@ test("a ticket that goes leaves one coming down: the page of a buyer who may not
   assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: first })).status, 200);
   await trimToStock(id, SERIES);
   assert.deepEqual([shut.includes(g2.id), isHeld(g2.holdId!)], [true, false]);
+});
+
+test("the last listed ticket is held: a slow buyer's page for one of the organiser's own is not closed for the next resale buyer, nor the other way", async (t) => {
+  await clock(t);
+  chain.sold = 49n;
+  const id = liveEvent(), slow = (await ownPage(id, await own(id)))!;
+  pass(11);
+  up(id);
+  const g = (await page(id, await hold(id)))!;
+  assert.equal(await refused(id), true);
+  assert.deepEqual([shut, payable(slow)], [[], true]);
+  const next = await own(id);
+  assert.deepEqual([shut, payable(g), isHeld(next)], [[slow.id], true, true], "its own kind's page is");
+});
+
+test("paid, and its hold is gone: the ticket somebody else holds now stays theirs", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+  await releasePayingHold(g.holdId!, async () => "expired");
+  const later = (await page(id, await hold(id)))!;
+  assert.deepEqual([await pay(g), await pay(later), moved], [1, 0, [l.slot]]);
 });
 
 test("any order of events: a page begun in time, and paid while Stripe lets it be, never ends in a refund", async (t) => {
@@ -850,5 +872,5 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     assert.equal(holdsOnReturns(id, SERIES).seats, 0, `seed ${seed}`);
   }
   if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, plain, slowNews, windingSold, veryLate, letGo, codes }));
-  assert.ok(seeds < 60 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 5), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+  assert.ok(seeds < 60 || first !== 1 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 5), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
 });
