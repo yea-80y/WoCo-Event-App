@@ -42,7 +42,7 @@
   },
   "overrides": {
     "@ethersphere/bee-js": {
-      "axios": "0.34.0"
+      "axios": "0.36.0"
     },
     "@segment/analytics-next": {
       "js-cookie": "^3.0.7"
