@@ -242,7 +242,7 @@ test("concurrent reserves on DIFFERENT series of one event cannot exceed the cap
 
   const granted = results.filter((r) => r.ok).length;
   assert.equal(granted, 1, "exactly one of two racing 6-seat holds may win under a cap of 10");
-  assert.ok(store.heldSeatsByIp(IP, EVENT_A) <= 10, "the cap must never be breached by a race");
+  assert.ok(store.heldSeatsByIp(IP, EVENT_A).firm <= 10, "the cap must never be breached by a race");
 });
 
 // ---------------------------------------------------------------------------

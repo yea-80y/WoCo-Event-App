@@ -97,7 +97,10 @@ in the editor, at publish and by the server.
 ```
  1. RESERVE   POST /api/events/:id/series/:sid/reserve
               An atomic 10-minute hold. `available` is physical remaining;
-              /reserve subtracts held seats when it allocates.
+              /reserve subtracts held seats when it allocates. A hold on a
+              payment page lasts past its ten minutes only until somebody
+              else wants the ticket: the page is closed at Stripe first, and
+              one already paid keeps it.
 
  1b. SEAL     While the buyer fills in the form, their browser seals it to the
               organiser's X-Wing key and sends the box to
@@ -112,8 +115,9 @@ in the editor, at publish and by the server.
               charge on the organiser's connected account. The server stamps
               eventId, seriesId and the VALIDATED on-chain event id into the
               session metadata, and an HMAC over everything fulfilment acts on
-              into `client_reference_id`. Refused for a cancelled event, or
-              when the sponsor's hourly mint cap cannot cover the order.
+              into `client_reference_id`. A buyer who comes without a hold is
+              given one here, by the same rules. Refused for a cancelled event,
+              or when the sponsor's hourly mint cap cannot cover the order.
 
  3. WEBHOOK   Stripe → fulfilment (apps/server/src/lib/stripe/fulfilment.ts),
               only for a session whose provenance (OUR application fee) and

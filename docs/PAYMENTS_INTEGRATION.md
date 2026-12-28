@@ -218,9 +218,19 @@ Rationale in git history + the `project_stripe_ux` memory. Load-bearing facts on
   (`/api/health` `saleSupply` red while 3 holds were refused within 5 minutes).
   `X-Client-Key` header (CORS-allowed) dedups a browser's holds; seats held per IP per event are
   capped by `perIpSeatCapForEvent()` (`lib/event/seat-cap.ts`, scales with declared supply,
-  ceiling 30, #223), plus 30 reserve calls/min/IP.
+  ceiling 30, #223), those on a page past its ten minutes at three times that, plus 30 reserve calls/min/IP.
+  A hold is bound to its payment page (`lib/event/reservation-store.ts`), and the page has
+  Stripe's shortest life (32 min). The ten minutes are the buyer's alone. After them the hold still
+  counts, but a `/reserve` that finds too few tickets closes the oldest such pages at Stripe first
+  (never under the series mutex; at most 6 s), and only then gives the tickets away. A page Stripe
+  says is paid keeps them; Stripe unreachable = 503 `SUPPLY_UNKNOWN`, nothing given away. A page
+  that runs out is asked about each minute (`tidyPages`), so a lost `checkout.session.expired` or a
+  late payment notice never sells a ticket twice. `/api/health` `reservations` is red when one goes
+  unanswered for 10 min, or paid for 30 min with no sale begun.
+  Create-checkout makes the hold itself for a buyer who came without one (`lib/event/general-hold.ts`;
+  the body's `clientKey` finds one whose answer was lost), under the same per-network limit (429).
   Webhook late-consumes AFTER all batch claims commit (else heldFor→0 mid-batch lets others
-  grab the slots). Partial refund = unfilled portion pro-rata.
+  grab the slots); each lot minted stops counting in the hold as it lands. Partial refund = unfilled portion pro-rata.
   Same-clientKey re-reserve returns existing hold (TTL preserved — can't extend a lock by
   reopening). Server returns `available` (effective) + `physicalAvailable` so UI splits
   "sold out" vs "held by others". No release on tab close (TTL is the window).

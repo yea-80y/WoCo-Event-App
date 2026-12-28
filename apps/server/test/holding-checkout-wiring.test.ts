@@ -28,7 +28,7 @@ test("parsed against the order's quantity", () => {
 });
 
 test("after Stripe created the session, so it is keyed by that session", () => {
-  const create = src.lastIndexOf("session = await createSession();", start);
+  const create = src.lastIndexOf("const session = opened.session;", start);
   assert.ok(create > 0 && create < start);
   assert.ok(src.indexOf("return c.json({ ok: true, url: session.url });", start) > start);
 });

@@ -23,7 +23,7 @@ export async function settleWinding(eventId: string, seriesId: string): Promise<
     // First the one the fewest holds may have: whoever may have it may have any that is left.
     const coming = () => openListingsOf(eventId, seriesId).filter((l) => l.winding).sort((a, b) => a.winding!.at.localeCompare(b.winding!.at));
     if (coming().length === 0) return;
-    await askUnanswered(eventId, seriesId, expireCheckoutSession);
+    await askUnanswered(expireCheckoutSession, { eventId, seriesId });
     const s = holdsOnReturns(eventId, seriesId).seats > 0 ? await readSale(eventId, seriesId).catch(() => null) : null;
     // Counted and closed with no await between: nobody is given one of them meanwhile.
     const w = s && listingsReadable() && isPersisting() ? wantedFor(s.event, s.series, s.onChainEventId, s.contract) : null;

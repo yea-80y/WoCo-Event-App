@@ -31,7 +31,7 @@ export interface ReservationData {
  */
 const CLIENT_KEY_STORAGE = "woco:client-id";
 
-function getClientKey(): string | null {
+export function getClientKey(): string | null {
   if (typeof window === "undefined") return null;
   try {
     let key = window.localStorage.getItem(CLIENT_KEY_STORAGE);

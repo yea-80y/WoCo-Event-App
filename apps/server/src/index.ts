@@ -103,7 +103,8 @@ import { checkoutProvenanceHealth } from "./lib/stripe/checkout-provenance.js";
 import { siteRuntimeReleases, SITE_RUNTIME_REFRESH_MS } from "./lib/site/runtime-release.js";
 import { missingWebhookSecrets, stripeKeyMode } from "./lib/stripe/key-mode.js";
 import { ticketSalesHealth } from "./lib/stripe/ticket-sales.js";
-import { reservationsHealth } from "./lib/event/reservation-store.js";
+import { reservationsHealth, tidyPages } from "./lib/event/reservation-store.js";
+import { expireCheckoutSession } from "./lib/stripe/checkout-session-expire.js";
 import { saleSupplyHealth } from "./lib/chain/sale-supply.js";
 import { seatAssignMismatches } from "./lib/chain/mint-resolve.js";
 
@@ -1156,6 +1157,15 @@ setInterval(() => void resumeTicketMoves(), 60_000).unref();
 // Whoever is owed for a resold ticket is paid back, whatever the resale switch says by then.
 setTimeout(() => void resumeResales(), 45_000).unref();
 setInterval(() => void resumeResales(), 60_000).unref();
+// A payment page that ran out with no word from Stripe keeps its ticket off sale until Stripe is asked.
+let tidyingPages = false;
+setInterval(() => {
+  if (tidyingPages) return;
+  tidyingPages = true;
+  void tidyPages(expireCheckoutSession)
+    .catch((err) => console.error("[reservations] open pages not checked:", err instanceof Error ? err.message : String(err)))
+    .finally(() => { tidyingPages = false; });
+}, 60_000).unref();
 // A corrected address whose copy could not be made at the time.
 setInterval(() => void repairBuyerContacts(), 10 * 60_000).unref();
 // A listing that may no longer sell (used at the door, refunded, too late) comes down. The

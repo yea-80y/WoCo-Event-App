@@ -1306,6 +1306,7 @@ export class WocoTickets extends HTMLElement {
         encryptedOrder,
         ...(encryptedOrder && sealedTo ? { encryptionKeyRef: sealedTo } : {}),
         reservationId,
+        clientKey: this.clientKey() ?? undefined,
       });
 
       const resp = await this.api.post<never>("/api/stripe/create-checkout", body);

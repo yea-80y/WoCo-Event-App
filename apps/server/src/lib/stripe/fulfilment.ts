@@ -251,7 +251,7 @@ export interface FulfilmentDeps {
   bindTicket(binding: Omit<GateBinding, "boundAt" | "parentAddress"> & { parentAddress: string }): boolean;
 
   /** Seat hold — `null` when unknown or already consumed. */
-  consumeReservation(reservationId: string): { quantity: number } | null;
+  consumeReservation(reservationId: string, sessionId: string): { quantity: number } | null;
 
   /**
    * Whether the event was cancelled (#644), from the server's own record. Zero
@@ -292,8 +292,8 @@ export interface FulfilmentDeps {
    * first await, so they are on record before Stripe has its answer.
    */
   claimResales?(order: PaidOrder, filled: (tickets: number) => void): OrderResales | null;
-  /** This many of the hold's tickets are a seller's: they are out of the stock already, so the hold must not count them too. */
-  holdFilled?(reservationId: string, tickets: number): void;
+  /** This many of the hold's tickets are a seller's, or minted: they are out of the stock already, so the hold must not count them too. */
+  holdFilled?(reservationId: string, tickets: number, sessionId: string): void;
   /** This order took tickets: close the payment page of anyone they no longer stretch to. Not waited for; never throws. */
   trimToStock?(eventId: string, seriesId: string): void;
 
@@ -582,6 +582,12 @@ export async function fulfilPaidSession(
   // Only a session checkout stamped for it, and only on the registration it was sold on:
   // everything that would stop the sale without a read is asked first.
   let resales: OrderResales | null = null;
+  /** Tickets of this order out of the stock already, by where they came from. A seated hold's are its seats, counted until it settles. */
+  const found = { sellers: 0, minted: 0 };
+  const noteFound = (now: Partial<typeof found>): void => {
+    Object.assign(found, now);
+    if (metaReservationId && !seatingPin) deps.holdFilled?.(metaReservationId, found.sellers + found.minted, session.id);
+  };
   const resalePi = paymentIntentId(session);
   if (
     session.metadata?.resale === "1" && deps.claimResales && !seatingPin && claimerEmail &&
@@ -611,7 +617,7 @@ export async function fulfilPaidSession(
           ...(metaReservationId ? { holdId: metaReservationId } : {}),
           ...(session.metadata.resaleHeldAt ? { heldAt: Date.parse(session.metadata.resaleHeldAt) } : {}),
           ...(session.metadata.resaleBy ? { resaleBy: Date.parse(session.metadata.resaleBy) } : {}),
-        }, (tickets) => metaReservationId && deps.holdFilled?.(metaReservationId, tickets));
+        }, (sellers) => noteFound({ sellers }));
       }
     } catch (err) {
       console.error(`[fulfilment] ${session.id}: resale lookup threw - minting the whole order:`, err);
@@ -1045,6 +1051,13 @@ export async function fulfilPaidSession(
         ...(seated ? { seated } : {}),
         ...(holdingPlan ? { holding: holdingPlan } : {}),
         receipts: holdingReceipts,
+        onMinted: (minted) => {
+          try {
+            noteFound({ minted });
+          } catch (err) {
+            console.error("[fulfilment] the hold's count was not updated (continuing):", err);
+          }
+        },
         setStopped: (reason) => {
           stoppedReason = reason;
         },
@@ -1090,7 +1103,7 @@ export async function fulfilPaidSession(
   // would count it twice. Until here concurrent /reserve calls saw it held through the slow mint.
   if (metaReservationId && !seatingPin) {
     try {
-      const consumed = deps.consumeReservation(metaReservationId);
+      const consumed = deps.consumeReservation(metaReservationId, session.id);
       if (consumed) {
         console.log(
           `[fulfilment] Consumed reservation ${metaReservationId} (qty=${consumed.quantity}, claimed=${claimedResults.length})`,
@@ -1510,6 +1523,8 @@ interface MintV2Args {
   holding?: HoldingPlan;
   /** Filled in place: one receipt per slot signed and checked, in slot order. */
   receipts: SignedReceipt[];
+  /** Hears how many are minted so far, as each lot lands: they have left the stock. Must not throw. */
+  onMinted(tickets: number): void;
   setStopped(reason: string): void;
 }
 
@@ -1684,6 +1699,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
         chunkSlots = await deps.batchClaimForOnChain(a.v2OnChainEventId, chunkAddresses, orderRefBytes32, a.mintContract, onSigned);
       }
       slotsForBurners.push(...chunkSlots);
+      a.onMinted(slotsForBurners.length);
       // Per chunk, from the contract's own answer: these slots exist on chain
       // whatever happens to the rest of the batch, so a refund must reach them.
       try {
