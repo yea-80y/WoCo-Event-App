@@ -13,7 +13,10 @@ import { eventContentTopic, profileAvatarContentTopic, profileDataContentTopic }
 import { siteConfigTopic } from "@woco/shared/site/topics";
 import { organiserNoticeContentTopic } from "@woco/shared/legal/organiser-notice";
 import { listSealContext, sealBoxJsonCompressed } from "@woco/shared/crypto/sealed-box";
-import { liveRotationSteps, type OwnFeedFamily, type RotationHost, type RotationIO } from "../src/lib/keyring/rotate-live.ts";
+import { SUB_ENS_DEFAULT_CHAIN_ID, SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import { namesRecordTopic } from "@woco/shared/sub-ens/names-record";
+import { liveRotationSteps, type OwnFeedFamily, type RotationHost, type RotationIO, type SafeRotationHost } from "../src/lib/keyring/rotate-live.ts";
+import { NAMES_COPY_UNREAD } from "../src/lib/sub-ens/names-list.ts";
 import { RemovalStoppedError, type AfterContext, type CopyFound, type NewKeys } from "../src/lib/keyring/rotate.ts";
 import type { PasskeyKeys } from "../src/lib/keyring/members.ts";
 import type { SocialDeps } from "../src/lib/auth/upgrade-to-passkey.ts";
@@ -37,6 +40,7 @@ const at = (signer: string, topic: string) => `${signer.toLowerCase()}|${topic}`
 function fakes(over: { io?: Partial<RotationIO>; host?: Partial<RotationHost>; gen?: number } = {}) {
   const log: string[] = [];
   const feeds: Feeds = new Map();
+  const written: { family: string; topic: string; data: unknown }[] = [];
   const leavingAsked: number[] = [];
   const gen = over.gen ?? 0;
   const host: RotationHost = {
@@ -75,8 +79,15 @@ function fakes(over: { io?: Partial<RotationIO>; host?: Partial<RotationHost>; g
       if (!f) return { status: "absent" } as const;
       return { status: "found", value: f.value as T, scanClean: f.scanClean ?? true } as const;
     },
+    namesToCopy: async (signer, topic) => {
+      log.push(`names:${signer.toLowerCase()}`);
+      const f = feeds.get(at(signer, topic));
+      if (f === "unavailable") throw new Error(NAMES_COPY_UNREAD);
+      return f ? { status: "found", value: f.value } : { status: "absent" };
+    },
     writeFeed: async (a) => {
       log.push(`write:${a.family}:${a.knownVersion ?? "probe"}`);
+      written.push({ family: a.family, topic: a.topic, data: a.data });
     },
     writeEvent: async (feed, signer, orderKeyRef, knownVersion) => {
       log.push(`writeEvent:${feed.eventId}:${knownVersion ?? "probe"}:${feed.deleted ? "deleted" : "live"}:${feed.creatorFeedSigner === signer.address}:${orderKeyRef}:${(feed as { encryptionKeyRef?: string }).encryptionKeyRef ?? "none"}`);
@@ -116,7 +127,7 @@ function fakes(over: { io?: Partial<RotationIO>; host?: Partial<RotationHost>; g
     social: async () => ({ readLive: async () => [], readStatement: async () => null, write: async () => true }),
     ...over.io,
   };
-  return { host, io, log, feeds, leavingAsked, steps: liveRotationSteps(host, io) };
+  return { host, io, log, feeds, written, leavingAsked, steps: liveRotationSteps(host, io) };
 }
 
 const ctx = (o: Partial<AfterContext> = {}): AfterContext => ({ going: ["0x" + "c3".repeat(20)], ring: RING, prevRing: "a0".repeat(32), gen: 1, flipBlock: 0, ...o });
@@ -225,6 +236,46 @@ test("copy: profile and avatar read leniently, the privacy notice thoroughly - a
   unread.feeds.set(at(OLD0.address, organiserNoticeContentTopic(PARENT)), "unavailable");
   const units = await unread.steps.copyUnits(await unread.steps.keysOf(NEW), { fresh: true });
   await assert.rejects(units.at(-1)!.run(), /privacy notice/);
+});
+
+// The names list (Fable 12-15, Q3; tests 23-24): Safe only, moved as read, anything uncertain stops the removal.
+const NAMES_TOPIC = namesRecordTopic(SUB_ENS_DEFAULT_CHAIN_ID, SUB_ENS_DEPLOYMENTS[SUB_ENS_DEFAULT_CHAIN_ID].registry, PARENT);
+const onSafe = { host: { safe: {} as SafeRotationHost } };
+
+test("copy: the names list moves under the new signer as read, at version 0 when fresh - Safe only", async () => {
+  const f = fakes(onSafe);
+  const list = { format: "woco.names.v1", names: [{ label: "punkpub" }, { label: "later", gone: 5 }] };
+  f.feeds.set(at(OLD0.address, NAMES_TOPIC), { value: list });
+  await copy(f, true);
+  assert.ok(f.log.includes(`names:${OLD0.address.toLowerCase()}`), "read under the signer being left");
+  assert.ok(f.log.includes("write:names:0"));
+  assert.deepEqual(f.written.filter((w) => w.family === "names"), [{ family: "names", topic: NAMES_TOPIC, data: list }]);
+  // Not fresh: the write probes, as every other unit's.
+  const again = fakes(onSafe);
+  again.feeds.set(at(OLD0.address, NAMES_TOPIC), { value: list });
+  await copy(again, false);
+  assert.ok(again.log.includes("write:names:probe"));
+
+  // The Kernel: the server's scan is the list, none is ever written - no unit, no read.
+  const kernel = fakes();
+  kernel.feeds.set(at(OLD0.address, NAMES_TOPIC), { value: list });
+  const units = await kernel.steps.copyUnits(await kernel.steps.keysOf(NEW), { fresh: true });
+  assert.equal(units.some((u) => u.label === "names list"), false);
+  await copy(kernel, true);
+  assert.equal(kernel.log.some((l) => l.startsWith("names:") || l.startsWith("write:names")), false);
+});
+
+test("copy: no names list writes nothing; one that could not be read stops the removal with words, nothing written", async () => {
+  const none = fakes(onSafe);
+  await copy(none, true);
+  assert.ok(none.log.includes(`names:${OLD0.address.toLowerCase()}`));
+  assert.equal(none.written.some((w) => w.family === "names"), false);
+
+  const unread = fakes(onSafe);
+  unread.feeds.set(at(OLD0.address, NAMES_TOPIC), "unavailable");
+  const units = await unread.steps.copyUnits(await unread.steps.keysOf(NEW), { fresh: true });
+  await assert.rejects(units.find((u) => u.label === "names list")!.run(), (e: Error) => e.message === NAMES_COPY_UNREAD);
+  assert.equal(unread.written.some((w) => w.family === "names"), false);
 });
 
 test("F1: the copy and the write hold use the generation being left - the device's own + 1 - never 'current'", async () => {
@@ -648,7 +699,9 @@ test("live I/O: every removal write is paced - feeds, events, websites' and page
 
 test("live I/O: settings write on Etherna as the builder's, reads ask each family's node; the hold names the owner", () => {
   assert.match(liveIO, /if \(family === "site" && write\) return feedRouteFor\(ETHERNA_GATEWAY_URL\);/);
-  assert.match(liveIO, /\{ event: FEED_ROUTES\.event, site: FEED_ROUTES\.site, profile: FEED_ROUTES\.profile, notice: FEED_ROUTES\.privacyNotice \}\[family\]/);
+  assert.match(liveIO, /\{ event: FEED_ROUTES\.event, site: FEED_ROUTES\.site, profile: FEED_ROUTES\.profile, notice: FEED_ROUTES\.privacyNotice, names: FEED_ROUTES\.names \}\[family\]/);
+  // The names list is read by the names rule (a race-jammed head read past, a stuck one refused), on its own route.
+  assert.match(liveIO, /namesToCopy: async \(signer, topic\) => \{[\s\S]*?return namesListToCopy\(liveNamesFeedIO, signer, topic\);/);
   assert.match(liveIO, /holdWrites: \(owner\) => holdWritesBy\(owner\),/);
   assert.match(liveIO, /siteGateway: ETHERNA_GATEWAY_URL,/);
   // No settings re-write when moving a website: the pointer only.
