@@ -315,6 +315,17 @@ test("its hold gone and two others waiting: a ticket is theirs while either woul
   }
 });
 
+test("the first waiting has two only they may have: the only other one is still the second's", async () => {
+  const later = HELD + 60_000;
+  for (const [up, resold] of [[3, undefined], [4, 1]] as const) {
+    const w = world({ quantity: 1, up, over: { holdLive: () => false, promisedToOthers: () => [{ at: HELD - 60_000, seats: 1 }, { at: later, seats: 1 }] as never } });
+    for (const s of w.sellers.slice(0, 2)) assert.ok(listings.setWinding(s.listing, "WITHDRAWN", HELD - 30_000));
+    assert.equal((await w.run()).resold, resold, `${up} up`);
+    await w.finish();
+    w.check(`${up} up`);
+  }
+});
+
 test("a stamp without its times: refunded, not guessed at", async () => {
   for (const k of ["resaleHeldAt", "resaleBy"]) {
     const w = world({ up: 2 });

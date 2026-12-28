@@ -117,6 +117,8 @@ test("what only those who came first may have serves them first, if it is still 
   assert.deepEqual(await plan([10], ["good", "good"], [20]), { kind: "sold-out" }, "they came too late for it as well");
   assert.deepEqual(await plan([10, 11], ["good", "good", "good"], [0, 20]), { kind: "sold-out" }, "two only the first may have serve one");
   assert.deepEqual(await plan([30, 10], ["good", "good", "good"], [0, 20]), { kind: "ok" }, "each to one who may have it");
+  assert.deepEqual(await plan([200, 201], ["good", "good", "good"], [0], { heldAt: null, heldBy: () => 2 }), { kind: "ok" });
+  assert.deepEqual(await plan([200, 201], ["good", "good", "good"], [0], { heldAt: null, heldBy: () => 2, quantity: 2 }), { kind: "sold-out", over: true }, "this buyer's own hold is served by none of them");
   assert.deepEqual(await plan([10], ["refused", "good"], [0]), { kind: "sold-out" }, "gone: they need the other");
   assert.deepEqual(await plan([10], ["busy", "good"], [0]), { kind: "unknown" });
   assert.deepEqual(await plan([200], ["good", "good"], [0], { heldAt: null }), { kind: "ok" }, "a hold too old to count on it");
