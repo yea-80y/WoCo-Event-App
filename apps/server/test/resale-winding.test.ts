@@ -17,7 +17,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
-const EVENTS = Array.from({ length: 40 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 60 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -649,6 +649,16 @@ test("the organiser's own cover this order, and another buyer's page needs the l
   assert.deepEqual([await pay(x), moved.length, await pay(b), moved.length], [0, 0, 0, 2]);
 });
 
+test("the same, with the listed ones needed by two buyers, one each", async (t) => {
+  await clock(t);
+  chain.sold = 49n;
+  const id = liveEvent();
+  up(id), up(id);
+  const x = (await page(id, await hold(id)))!, b = (await page(id, await hold(id)))!, c = (await page(id, await hold(id)))!;
+  assert.deepEqual([x.p.expires_at, typeof b.p.expires_at, typeof c.p.expires_at], [undefined, "number", "number"]);
+  assert.deepEqual([await pay(x), moved.length, await pay(b), await pay(c), moved.length], [0, 0, 0, 0, 2]);
+});
+
 test("taken off sale for a second reason: it began to come down at the first", () => {
   const l = up(liveEvent()), first = Date.now();
   assert.ok(listings.setWinding(l.id, "RESALE_OFF", first) && listings.setWinding(l.id, "WITHDRAWN", first + MIN));
@@ -674,12 +684,101 @@ test("the organiser's own sales have closed, and the listed ticket is coming dow
   assert.deepEqual([await pay(g), moved], [0, [l.slot]]);
 });
 
+test("two coming down and two held, one of whom may only have the second: neither goes", async (t) => {
+  await clock(t);
+  chain.sold = 49n;
+  const id = liveEvent(), slow = (await page(id, await hold(id)))!;
+  pass(11);
+  const w = up(id), h1 = await hold(id);
+  pass(1);
+  await withdraw(w);
+  pass(1);
+  const l = up(id), h2 = await hold(id), g2 = (await page(id, h2))!, g1 = (await page(id, h1))!;
+  pass(1);
+  await withdraw(l);
+  assert.deepEqual([state(w), state(l)], ["coming down", "coming down"]);
+  assert.deepEqual([await pay(slow), await pay(g2), await pay(g1), moved], [0, 0, 0, [l.slot, w.slot]]);
+});
+
+test("paid in time and heard of late: given the one kept for them, which nobody after them may have", async (t) => {
+  await clock(t);
+  chain.sold = 49n;
+  const id = liveEvent(), w = up(id);
+  await hold(id);
+  const g = (await page(id, await hold(id)))!;
+  pass(1);
+  await withdraw(w);
+  pass(30);
+  charge(g);
+  pass(9);
+  await sweep();
+  const l = up(id), later = (await page(id, await hold(id, 2), 2))!;
+  assert.deepEqual([await pay(g), await pay(later), moved], [0, 0, [w.slot, l.slot]]);
+});
+
+test("their page has run out and it was paid: letting go of the hold is refused, and the ticket stays theirs", async (t) => {
+  await clock(t);
+  const id = liveEvent(), w = up(id), held = await hold(id), g = (await page(id, held))!;
+  pass(1);
+  await withdraw(w);
+  pass(30);
+  charge(g);
+  pass(9);
+  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: held })).status, 409);
+  await sweep();
+  assert.deepEqual([state(w), await pay(g), moved], ["coming down", 0, [w.slot]]);
+});
+
+test("a page that ran out unpaid: the hold is let go of, and nothing is kept for it", async (t) => {
+  await clock(t);
+  const id = liveEvent(), w = up(id), held = await hold(id);
+  await page(id, held);
+  await withdraw(w);
+  pass(40);
+  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: held })).status, 200);
+  assert.equal(holdsOnReturns(id, SERIES).seats, 0);
+});
+
+test("two coming down, and a buyer who may have either: given the first, the other is somebody's only one", async (t) => {
+  await clock(t);
+  const { trimToStock } = await import("../src/lib/resale/trim.js");
+  const id = liveEvent(), b = up(id);
+  pass(1);
+  const a = up(id), h1 = await hold(id), gone = await hold(id);
+  await withdraw(a);
+  await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: gone });
+  pass(1);
+  const c = up(id), h2 = await hold(id), g1 = (await page(id, h1))!, g2 = (await page(id, h2))!;
+  listings.closeListing(c.id, "TEST");
+  await withdraw(b);
+  assert.deepEqual([state(a), state(b)], ["coming down", "coming down"]);
+  await trimToStock(id, SERIES);
+  assert.deepEqual(shut, [], "there is one for each of them");
+  assert.deepEqual([await pay(g1), await pay(g2), moved], [0, 0, [a.slot, b.slot]]);
+});
+
+test("a ticket that goes leaves one coming down: the page of a buyer who may not have that one is closed", async (t) => {
+  await clock(t);
+  const { trimToStock } = await import("../src/lib/resale/trim.js");
+  const id = liveEvent(), w = up(id), g1 = (await page(id, await hold(id)))!;
+  await withdraw(w);
+  pass(1);
+  const others = [up(id), up(id)], g2 = (await page(id, await hold(id)))!;
+  // The first lets go, and those that covered the second go too.
+  const first = g1.holdId!;
+  for (const l of others) listings.closeListing(l.id, "TEST");
+  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: first })).status, 200);
+  await trimToStock(id, SERIES);
+  assert.deepEqual([shut.includes(g2.id), isHeld(g2.holdId!)], [true, false]);
+});
+
 test("any order of events: a page begun in time, and paid while Stripe lets it be, never ends in a refund", async (t) => {
   await clock(t);
   const seeds = Number(process.env.WINDING_SEEDS ?? 60), first = Number(process.env.WINDING_FIRST ?? 1);
-  record.recordEventFeedSigner(EVENTS[39]!, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
-  let paid = 0, wound = 0, refusals = 0, late = 0, ordinary = 0, slowNews = 0, windingSold = 0;
-  let due: Array<{ g: Page; at: number }> = [];
+  assert.ok(seeds <= 300, "the clock runs on from seed to seed: past this the order storage has expired, and nothing is sold");
+  record.recordEventFeedSigner(EVENTS[59]!, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
+  let paid = 0, wound = 0, refusals = 0, late = 0, ordinary = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0;
+  let due: Array<{ g: Page; at: number; paidAt: number }> = [];
   onMove = (slot, g) => {
     const l = listings.listingFor(g.eventId, SERIES, slot);
     if (!l?.winding) return;
@@ -695,7 +794,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     chain.sold = BigInt(48 + rnd(3));
     supply.__resetSaleSupplyForTests();
     sent = []; shut = []; paidAlready = []; moved = []; said = []; due = [];
-    const id = EVENTS[39]!;
+    const id = EVENTS[59]!;
     // One event for all: its records start clean each time.
     for (const l of listings.liveListings()) if (l.eventId === id) listings.closeListing(l.id, "TEST");
     const ups = Array.from({ length: 1 + rnd(3) }, () => up(id));
@@ -707,18 +806,20 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     const stopAt = Date.now() + stops * MIN, trail: string[] = [], holds: Array<{ id: string; q: number }> = [], pages: Page[] = [], asked = new Map<string, number>();
     const say = (s: string) => trail.push(`${Math.round((Date.now() - stopAt) / MIN)}:${s}`);
     // By step, not by the clock: it stands still between two of them.
-    let strays = 0, overIn = Infinity;
+    let strayOwn = 0, overIn = Infinity, tardy = false;
     const givenIn = new Map<string, number>(), downIn = new Map<string, number>();
     const served = async (g: Page, inTime: boolean) => {
       used.add(g.holdId!);
-      const short = await pay(g);
+      const before = chain.sold, short = await pay(g);
       say(`pay ${g.id} short ${short}`);
-      if (!inTime) strays++;
+      if (!inTime) strayOwn += Number(chain.sold - before);
       if (inTime && short) {
         // Somebody whose hold was over paid on an old ordinary page and took one of the organiser's own: that can
         // happen with no resale at all. It is no excuse while a listed ticket this buyer could have had is unsold.
         const held = givenIn.get(g.holdId!)!, theirs = ups.filter((l) => !moved.includes(l.slot) && held < (downIn.get(l.id) ?? Infinity) && held < overIn && givenAt.get(g.holdId!)! < stopAt);
-        assert.ok(strays > 0 && theirs.length === 0, `seed ${seed}: a buyer who held it in time is refunded (${said}): ${trail.join(" | ")}`);
+        // Nor for more of them than were taken so.
+        assert.ok(tardy || (strayOwn >= short && theirs.length === 0), `seed ${seed}: a buyer who held it in time is refunded (${said}): ${trail.join(" | ")}`);
+        strayOwn -= short;
         ordinary++;
       } else if (inTime) paid++; else if (short) late++;
       for (const c of said.splice(0)) codes[c] = (codes[c] ?? 0) + 1;
@@ -727,6 +828,8 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
       const now = due.filter((d) => d.at <= Date.now());
       due = due.filter((d) => d.at > Date.now());
       slowNews += now.length;
+      // Heard of after its hold let go of the stock: one given meanwhile may have been given the same ticket.
+      for (const d of now) if (Date.now() > d.g.until + 5 * MIN) { veryLate++; if ([...givenAt.values()].some((g) => g >= d.g.until + 5 * MIN && g <= Date.now())) tardy = true; }
       // Two may reach us in the same moment.
       await Promise.all(now.map((d) => served(d.g, true)));
     };
@@ -757,7 +860,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
         const bound = g.p.expires_at !== undefined, inTime = bound || (Date.now() < givenAt.get(g.holdId!)! + 10 * MIN && !used.has(g.holdId!));
         if (bound && rnd(2)) {
           charge(g);
-          due.push({ g, at: Date.now() + rnd(5) * MIN });
+          due.push({ g, at: Date.now() + (rnd(3) ? rnd(5) : 20 + rnd(60)) * MIN });
           say(`charged ${g.id}`);
         } else await served(g, inTime);
       } else if (what === 5) {
@@ -772,14 +875,19 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
         overIn = step;
         setting(false);
         say("off");
+      } else if (what === 7 && holds.length && rnd(6) === 0) {
+        // Lets go of it: refused once paid, however long ago the page ran out.
+        const h = holds[rnd(holds.length)]!, r = await post(`/api/events/${id}/series/${SERIES}/reserve/release`, { reservationId: h.id });
+        say(`let go ${r.status}`);
+        assert.ok(r.status !== 200 || !due.some((d) => d.g.holdId === h.id), `seed ${seed}: let go of a paid one: ${trail.join(" | ")}`);
+        if (r.status === 200) { used.add(h.id); letGo++; }
       } else if (what === 7) {
         await sweep();
       } else {
-        // No news is later than the five minutes a hold outlasts its page.
         for (let left = 1 + rnd(12); left > 0; left--) { pass(1); await news(); }
       }
     }
-    for (let i = 0; i < 5; i++) { pass(1); await news(); }
+    while (due.length) { pass(1); await news(); }
     pass(48);
     await sweep();
     await sweep();
@@ -788,6 +896,6 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     await askUnanswered(id, SERIES, async () => "expired");
     assert.equal(holdsOnReturns(id, SERIES).seats, 0, `seed ${seed}`);
   }
-  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, ordinary, slowNews, windingSold, codes }));
-  assert.ok(seeds < 60 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, ordinary, slowNews, windingSold, veryLate, letGo, codes }));
+  assert.ok(seeds < 60 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
 });

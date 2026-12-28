@@ -50,20 +50,27 @@ export function onlyReturnsOnSale(event: EventFeed, series: SeriesSummary, windo
 }
 
 /** For a page or a new hold: those a new buyer may count on. */
-export const returnsInStock = (...a: Of): number => counted(a, 0);
+export const returnsInStock = (...a: Of): number => counted(a, () => 0);
 
-/** For the holds there are: those coming down too, as many as there are seats held. */
-export const returnsHeld = (...a: Of): number => counted(a, heldFor(a[0].eventId, a[1].seriesId));
+/** When it began to come down. One that has not, though resale is over, is for every hold there is. */
+const goneFrom = (l: ResaleListing): number => (l.winding ? Date.parse(l.winding.at) : Infinity);
+
+/** For the holds there are: those coming down too, as many as were held before they began to. */
+export const returnsHeld = (...a: Of): number => counted(a, (l) => heldFor(l.eventId, l.seriesId, goneFrom(l)));
 
 type Of = [event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget];
 
 /** A fault in the resale records costs the returns, never a sale of the organiser's own tickets. */
-function counted([event, series, onChainEventId, contract]: Of, comingDown: number): number {
+function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number): number {
   try {
     const w = wantedFor(event, series, onChainEventId, contract);
     if (!w) return 0;
-    const all = returnsFor(w), fresh = forNewBuyers(w, all).length;
-    return fresh + Math.min(all.length - fresh, comingDown);
+    const all = returnsFor(w), fresh = forNewBuyers(w, all), rest = all.filter((l) => !fresh.includes(l));
+    // Each to a seat that may have it, the one fewest may have first.
+    rest.sort((a, b) => (goneFrom(a) < goneFrom(b) ? -1 : 1));
+    let served = 0;
+    for (const l of rest) if (served < heldBefore(l)) served++;
+    return fresh.length + served;
   } catch (err) {
     console.error(`[resale] returns of ${event.eventId}/${series.seriesId} not counted:`, errorClass(err));
     return 0;

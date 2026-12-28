@@ -28,7 +28,7 @@ export const liveMatchDeps: MatchDeps = {
   resalesOfBuyer,
   settleListings: () => void settleListings(),
   holdLive: (o) => !!o.holdId && heldOnReturns(o.holdId),
-  promisedToOthers: (o, paying) => holdsOnReturns(o.eventId, o.seriesId, { except: o.holdId, paying }).seats,
+  promisedToOthers: (o, paying) => holdsOnReturns(o.eventId, o.seriesId, { except: o.holdId, paying }).holds,
   sellable: (l, held) => sellable(liveListDeps, l, held),
   // No slots yet: only which order, on which onchain event. On disk, or a restart would forget whose the ticket is.
   recordOrderRef: (o, orderRef) => recordSaleSlots(o.sessionId, o.onChainEventId, contractKey(o.contract), [], orderRef) && isSaleOnDisk(o.sessionId),

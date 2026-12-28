@@ -27,7 +27,7 @@ export async function settleWinding(eventId: string, seriesId: string): Promise<
     const s = holdsOnReturns(eventId, seriesId).seats > 0 ? await readSale(eventId, seriesId).catch(() => null) : null;
     // Counted and closed with no await between: nobody is given one of them meanwhile.
     const w = s && listingsReadable() && isPersisting() ? wantedFor(s.event, s.series, s.onChainEventId, s.contract) : null;
-    const left = w && new Map(returnsFor(w).map((l) => [l.id, !!l.winding]));
+    const left = w && new Set(returnsFor(w).map((l) => l.id));
     const all = holdsOnReturns(eventId, seriesId).seats;
     for (const l of coming()) {
       // An order has it: that order's record decides (settle-listings.ts).
@@ -35,10 +35,12 @@ export async function settleWinding(eventId: string, seriesId: string): Promise<
       const need = holdsOnReturns(eventId, seriesId, { givenBy: Date.parse(l.winding!.at) }).seats;
       if (need > 0) {
         if (!left) continue;
-        const windingLeft = [...left.values()].filter(Boolean).length;
-        if (left.has(l.id) && left.size - 1 < all && windingLeft - 1 < need) continue;
+        // Against every hold, not only those who may have this one: later ones may need the rest.
+        if (left.has(l.id) && left.size - 1 < all) continue;
       }
-      if (closeListing(l.id, l.winding!.why)) left?.delete(l.id);
+      closeListing(l.id, l.winding!.why);
+      // Written or not: nobody is told to count on it.
+      left?.delete(l.id);
     }
   } catch (err) {
     console.error(`[resale] listings of ${eventId}/${seriesId} not taken down yet:`, errorClass(err));

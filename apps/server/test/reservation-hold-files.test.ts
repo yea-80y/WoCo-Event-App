@@ -122,6 +122,24 @@ test("a payment page that ran out with no word from Stripe: its hold is kept thr
   assert.equal(store.holdsOnReturns(EV, SE).seats, 0);
 });
 
+test("payment pages that ran out with no word: all are asked about, but not one after another while Stripe is down", async () => {
+  mkdirSync(generalDir, { recursive: true });
+  for (let i = 0; i < 12; i++) writeFileSync(fileOf(`h${i}`), JSON.stringify(general(`h${i}`, { checkout: { sessionId: `cs_${i}`, account: "acct_1", expiresAt: at(-10 * min), sessions: 1 }, expiresAt: at(-5 * min) })));
+  let asked = 0;
+  await store.askUnanswered(EV, SE, async () => (asked++, "error"));
+  assert.deepEqual([asked, store.holdsOnReturns(EV, SE).seats], [5, 12]);
+  await store.askUnanswered(EV, SE, async () => "expired");
+  assert.equal(store.holdsOnReturns(EV, SE).seats, 0);
+});
+
+test("a hold that ran out unanswered is replaced: its three days do not start again", async () => {
+  const ended = at(-60 * min);
+  mkdirSync(generalDir, { recursive: true });
+  writeFileSync(fileOf("a"), JSON.stringify(general("a", { checkout: { sessionId: "cs_1", account: "acct_1", expiresAt: at(-65 * min), sessions: 1 }, expiresAt: ended })));
+  assert.equal((await reserve({ replace: "a" })).ok, true);
+  assert.equal(store.getReservation("a")!.expiresAt, ended);
+});
+
 test("a general file that will not load is skipped, counted, green, and goes once older than any hold", async () => {
   mkdirSync(generalDir, { recursive: true });
   const old = join(generalDir, "old-bad.json");

@@ -63,8 +63,8 @@ export interface MatchDeps {
   settleListings(): void;
   /** Its hold counted on tickets put up for resale, and is live. */
   holdLive(o: PaidOrder): boolean;
-  /** Listed tickets that others hold and may be paying for. `paying`: only those with a page that cannot do without one. */
-  promisedToOthers(o: PaidOrder, paying: boolean): number;
+  /** Others' holds that may need a listed ticket: when each was given (epoch ms), and how many. `paying`: only those with a page that cannot do without one. */
+  promisedToOthers(o: PaidOrder, paying: boolean): Array<{ at: number; seats: number }>;
   sellable(l: ResaleListing, held: boolean): Promise<Resellable | Refusal>;
   /** The order's box, on the sale: a moved ticket's erasure check reads it there. */
   recordOrderRef(o: PaidOrder, orderRef: string): boolean;
@@ -144,12 +144,17 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
     const listed = deps.openListings().filter(mayHave);
     // Paid with no hold left: never the ticket somebody else is paying for now. With one that the organiser's
     // own covered: not where a buyer whom they did not cover needs it.
-    const promised = live && o.resaleBy !== undefined ? 0 : deps.promisedToOthers(o, live);
-    if (promised > 0 && listed.filter(saleOf).length <= promised) return null;
-    // One coming down is up only for buyers like this one; the others serve those who came after.
-    for (const listing of [...listed.filter((l) => l.winding), ...listed.filter((l) => !l.winding)]) {
+    const others = live && o.resaleBy !== undefined ? [] : deps.promisedToOthers(o, live);
+    const free = others.length > 0 ? listed.filter(saleOf) : [];
+    const seatsSince = (at: number): number => others.reduce((n, h) => n + (h.at >= at ? h.seats : 0), 0);
+    /** Without it, too few are left for those who may have it, or for them and whoever came after them. */
+    const needed = (l: ResaleListing): boolean =>
+      others.some((h) => heldBeforeWinding(l, h.at) && seatsSince(h.at) > free.filter((f) => heldBeforeWinding(f, h.at)).length - 1);
+    // One coming down is up only for buyers like this one, the first of them for the fewest; the others serve those who came after.
+    const down = listed.filter((l) => l.winding).sort((a, b) => a.winding!.at.localeCompare(b.winding!.at));
+    for (const listing of [...down, ...listed.filter((l) => !l.winding)]) {
       const theirs = saleOf(listing);
-      if (!theirs) continue;
+      if (!theirs || needed(listing)) continue;
       tried.add(listing.id);
       const row = deps.claimResale({
         listingId: listing.id,

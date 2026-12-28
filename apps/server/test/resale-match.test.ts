@@ -159,7 +159,7 @@ function world(o: Opts = {}) {
       if (v !== "ok" && v !== "no-end") return { ok: false, status: 409, code: v, error: "" };
       return { ok: true, closesAtMs: clock + 3_600_000, endKnown: v === "ok" } as never;
     },
-    holdLive: () => false, promisedToOthers: () => 0,
+    holdLive: () => false, promisedToOthers: () => [],
     recordOrderRef: (x, ref) => sales.recordSaleSlots(x.sessionId, x.onChainEventId, KEY, [], ref) && sales.isSaleOnDisk(x.sessionId),
     startMove: (r) => startMove(r, moveDeps), runMove: () => void w.queued++, takingSales: () => dead || !w.stopping, now: () => (dead && !done ? 0 : Date.now()), patienceMs: 60, askAgainMs: 3, ...o.over,
   };
