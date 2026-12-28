@@ -3,10 +3,12 @@
  * closed to an account that has not been verified (owner decision 2026-10-02:
  * nothing an unverified account does may cost the platform money).
  *
- *   - website save, logo upload and go-live need a Stripe-verified organiser,
- *     or the account's own live Etherna batch, on EVERY gateway. Go-live was
- *     checked only on the Etherna fallback; naming the WoCo gateway (or none)
- *     skipped the check and stored a whole site bundle.
+ *   - website save, logo upload, go-live and adding an event to a site need a
+ *     Stripe-verified organiser, on EVERY gateway. Go-live was checked only on the Etherna fallback; naming
+ *     the WoCo gateway (or none) skipped the check and stored a whole site
+ *     bundle. An account's own live Etherna batch used to let it past too; since
+ *     2026-12-15 it does not (a website belongs to an account WoCo must be able
+ *     to protect with a recovery code, which needs the same unlock).
  *   - a contact list may only GROW for a verified organiser. Removing contacts
  *     stays open to anyone with a list, so erasure never depends on Stripe.
  *   - raw uploads and issuer statements need the name unlock (no screen uses
@@ -160,18 +162,29 @@ test("an unverified account cannot save, upload a logo for, or put live a websit
     assert.ok(needsStripe(await post(fresh, "/api/sites/upload-image", { ...IMAGE, gatewayUrl })), `logo via "${gatewayUrl}"`);
     assert.ok(needsStripe(await post(fresh, "/api/sites/doors-site-1/deploy", { gatewayUrl })), `go-live via "${gatewayUrl}"`);
   }
+  assert.ok(needsStripe(await post(fresh, "/api/sites/doors-site-1/events", { eventId: "doors-event-1" })), "add an event");
 });
 
-test("a verified organiser, or an account with its own batch, gets past the check", async () => {
-  for (const a of [await verified(), await account(OWN_BATCH)]) {
-    for (const [path, body] of [
-      ["/api/sites", { ...SITE("doors-site-2"), gatewayUrl: "" }],
-      ["/api/sites/upload-image", { ...IMAGE, gatewayUrl: "" }],
-      ["/api/sites/doors-site-2/deploy", { gatewayUrl: "" }],
-    ] as const) {
-      assert.ok(!needsStripe(await post(a, path, body)), `${path} refused a paying or verified account`);
-    }
+test("a verified organiser gets past the check", async () => {
+  const a = await verified();
+  for (const [path, body] of [
+    ["/api/sites", { ...SITE("doors-site-2"), gatewayUrl: "" }],
+    ["/api/sites/upload-image", { ...IMAGE, gatewayUrl: "" }],
+    ["/api/sites/doors-site-2/deploy", { gatewayUrl: "" }],
+    ["/api/sites/doors-site-2/events", { eventId: "doors-event-2" }],
+  ] as const) {
+    assert.ok(!needsStripe(await post(a, path, body)), `${path} refused a verified organiser`);
   }
+});
+
+test("an account with its own live batch but no Stripe verification is refused like any other", async () => {
+  const a = await account(OWN_BATCH);
+  for (const gatewayUrl of [ETHERNA, "", "https://gateway.woco-net.com"]) {
+    assert.ok(needsStripe(await post(a, "/api/sites", { ...SITE("doors-site-3"), gatewayUrl })), `save via "${gatewayUrl}"`);
+    assert.ok(needsStripe(await post(a, "/api/sites/upload-image", { ...IMAGE, gatewayUrl })), `logo via "${gatewayUrl}"`);
+    assert.ok(needsStripe(await post(a, "/api/sites/doors-site-3/deploy", { gatewayUrl })), `go-live via "${gatewayUrl}"`);
+  }
+  assert.ok(needsStripe(await post(a, "/api/sites/doors-site-3/events", { eventId: "doors-event-3" })), "add an event");
 });
 
 // ── Contact lists ──────────────────────────────────────────────────────────
