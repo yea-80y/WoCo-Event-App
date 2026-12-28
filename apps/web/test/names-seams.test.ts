@@ -57,6 +57,8 @@ class FakeFeed implements NamesFeedIO {
   /** Another device's list, landing at the version our first attempt aims at. */
   race: unknown = null;
   writes = 0;
+  /** Saves begun, written or not. */
+  attempts = 0;
   inLock = false;
   readonly outsideLock: string[] = [];
 
@@ -96,6 +98,7 @@ class FakeFeed implements NamesFeedIO {
   /** As `writeAtNextVersion`: build on the attempt's head; a lost version re-reads and builds again. */
   async write({ base, build }: Parameters<NamesFeedIO["write"]>[0]) {
     if (!this.inLock) this.outsideLock.push("write");
+    this.attempts++;
     let b = base;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (b.nextVersion === null) b = this.base();
@@ -660,7 +663,7 @@ test("restart: a list that reads - absent, clean, or past a race - is never star
     const { feed, deps } = world();
     setUp(feed);
     assert.deepEqual(await restartOwnNames(deps), { status: "reads" }, what);
-    assert.equal(feed.writes, 0, what);
+    assert.equal(feed.attempts, 0, `${what}: not even a save begun`);
   }
 });
 
