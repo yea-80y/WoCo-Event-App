@@ -1,6 +1,7 @@
 /**
  * The probes behind the `/api/health` postage, paymaster, ENS-parent, sub-ENS
- * minting and ticket minting sections (#421, #522, #420, #598, #662).
+ * minting, ticket minting and bee chequebook sections (#421, #522, #420, #598,
+ * #662, #1073).
  *
  * WHY A TIMER AND NOT A READ-THROUGH. `/api/health` is polled by uptime checks
  * and read by hand during an incident; it must answer instantly and must never
@@ -15,7 +16,7 @@
  */
 
 import { refreshKeyRingAnchor } from "../keyring/current-ring.js";
-import { JsonRpcProvider, Contract, formatEther, id, isError, keccak256, parseEther } from "ethers";
+import { JsonRpcProvider, Contract, formatEther, formatUnits, id, isError, keccak256, parseEther, parseUnits } from "ethers";
 import {
   FEATURES,
   ENS_BASE_REGISTRAR_MAINNET,
@@ -54,6 +55,8 @@ import {
   type Verdict,
   combine,
   evaluateChainLag,
+  evaluateChequebook,
+  XBZZ_DECIMALS,
   evaluateEnsExpiry,
   evaluatePaymaster,
   evaluateCswFactory,
@@ -194,6 +197,9 @@ let cswFactoryReading = empty<string>();
 
 let ticketMintReading = empty<TicketMintPolicy>();
 let ticketSponsorReading = empty<bigint>();
+
+/** Our bee's chequebook (#1073), in PLUR: what it pays other Swarm nodes with. */
+let chequebookReading = empty<{ available: bigint; total: bigint }>();
 
 /**
  * The busiest mint windows of the last week (#672), keyed by window end, so a
@@ -1182,6 +1188,75 @@ function stampSection(reading: Reading<StampReading & { immutable: boolean | nul
   };
 }
 
+/**
+ * PLUR as bee sends it, a decimal string. Parsed to bigint, never Number: the
+ * balances pass 2^53 (1.77e16 PLUR on 2026-12-28), where a Number drops digits.
+ */
+const PLUR = /^\d{1,40}$/;
+
+function parseChequebook(raw: Record<string, unknown>): { available: bigint; total: bigint } | null {
+  const available = raw.availableBalance;
+  const total = raw.totalBalance;
+  if (typeof available !== "string" || !PLUR.test(available)) return null;
+  if (typeof total !== "string" || !PLUR.test(total)) return null;
+  return { available: BigInt(available), total: BigInt(total) };
+}
+
+export const readBeeChequebook = (): Promise<Record<string, unknown>> =>
+  beeGet("/chequebook/balance", "bee chequebook");
+
+export async function refreshBeeChequebook(
+  read: () => Promise<Record<string, unknown>> = readBeeChequebook,
+  log: Logger = console.warn,
+): Promise<void> {
+  try {
+    const parsed = parseChequebook(await read());
+    chequebookReading = parsed
+      ? { at: Date.now(), value: parsed, error: null, detail: null }
+      : { at: Date.now(), value: null, error: "chequebook response was missing fields", detail: null };
+  } catch (err) {
+    chequebookReading = failed(err);
+  }
+  noteVerdict("beeChequebook", beeChequebookHealth(), log, chequebookReading.detail);
+}
+
+const CHEQUEBOOK_NOTE =
+  "What our bee pays other Swarm nodes with for bandwidth. Empty: they stop serving it, reads fail and publishes stall. Top up with bee's POST /chequebook/deposit, from the node wallet that also pays postage top-ups.";
+
+export interface BeeChequebookSection extends Check {
+  stale: boolean;
+  checkedAt: string | null;
+  /** What the bee can still pay with: the verdict is on this. */
+  availableXbzz: string | null;
+  /** Also counts cheques peers have not cashed yet - not spendable. */
+  totalXbzz: string | null;
+  minXbzz: string;
+  configError?: string;
+  error?: string;
+  note: string;
+}
+
+export function beeChequebookHealth(now: number = Date.now()): BeeChequebookSection {
+  const { beeChequebook: cfg } = readThresholdsFromEnv(process.env);
+  const value = chequebookReading.value;
+  const verdict = evaluateChequebook({
+    availablePlur: value === null ? null : value.available,
+    minPlur: parseUnits(cfg.minXbzz, XBZZ_DECIMALS),
+    reason: chequebookReading.error,
+  });
+  return {
+    ...verdict,
+    stale: isStale(chequebookReading.at, now, PROBE_INTERVAL_MS),
+    checkedAt: chequebookReading.at === null ? null : new Date(chequebookReading.at).toISOString(),
+    availableXbzz: value === null ? null : formatUnits(value.available, XBZZ_DECIMALS),
+    totalXbzz: value === null ? null : formatUnits(value.total, XBZZ_DECIMALS),
+    minXbzz: cfg.minXbzz,
+    ...(cfg.configError ? { configError: cfg.configError } : {}),
+    ...(chequebookReading.error ? { error: chequebookReading.error } : {}),
+    note: CHEQUEBOOK_NOTE,
+  };
+}
+
 export function postageHealth(now: number = Date.now()): PostageSection {
   const { postage: cfg } = readThresholdsFromEnv(process.env);
   const thresholds = {
@@ -1546,6 +1621,7 @@ export function startHealthProbes(): void {
     void refreshTicketMinting().catch((err) => console.warn("[health] ticket minting probe threw:", err));
     void refreshLedger2Relay().catch((err) => console.warn("[health] ledger2 relay probe threw:", err));
     void refreshKeyRingAnchor().catch((err) => console.warn("[health] key-ring anchor probe threw:", err));
+    void refreshBeeChequebook().catch((err) => console.warn("[health] bee chequebook probe threw:", err));
     void refreshPostage(liveReaders, console.warn, etherna).catch((err) =>
       console.warn("[health] postage probe threw:", err),
     );
@@ -1556,7 +1632,7 @@ export function startHealthProbes(): void {
   tick();
   timer = setInterval(tick, PROBE_INTERVAL_MS);
   timer.unref?.();
-  console.log("[health] postage + paymaster + ENS parent + sub-ENS minting + ticket minting probes started");
+  console.log("[health] postage + paymaster + ENS parent + sub-ENS minting + ticket minting + bee chequebook probes started");
 }
 
 /** Tests only. */
@@ -1582,6 +1658,7 @@ export function __resetHealthProbes(): void {
   cswFactoryReading = empty<string>();
   ticketMintReading = empty<TicketMintPolicy>();
   ticketSponsorReading = empty<bigint>();
+  chequebookReading = empty<{ available: bigint; total: bigint }>();
   mintPeaks = { contract: null, windows: new Map() };
   lastVerdict.clear();
   provider = null;
