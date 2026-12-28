@@ -1127,11 +1127,7 @@
           />
         {/if}
         <DomainTab feedHash={feedHash} onpublish={handlePublish}>
-          <DomainLinker
-            siteId={site.siteId}
-            contentHash={deployedHash}
-            feedManifestHash={feedHash}
-          />
+          <DomainLinker page={{ kind: 'site', id: site.siteId }} feedManifestHash={feedHash} />
         </DomainTab>
       {/if}
     </div>

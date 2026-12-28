@@ -1,3 +1,4 @@
+import type { DomainCheck, DomainDnsTarget, DomainProblem } from "@woco/shared/site/custom-domain";
 import { authPost, get } from "./client.js";
 
 export interface DomainEntry {
@@ -15,49 +16,41 @@ export interface DomainEntry {
   provider?: string;
   trialExpiresAt?: string;
   deactivated?: boolean;
+  /** A root domain's www (or a www's root), sending visitors to this hostname. */
+  redirectTo?: string;
+  live?: boolean;
+  liveAt?: string;
+  problem?: DomainProblem;
+  found?: string[];
+  checkedAt?: string;
+  /** Where records point, from the server (never a copy in the app). */
+  dns?: DomainDnsTarget;
 }
 
-export async function registerDomain(
-  hostname: string,
-  eventId: string,
-  contentHash: string,
-  feedManifestHash?: string,
-): Promise<DomainEntry> {
-  const resp = await authPost<DomainEntry>("/api/domains", {
+export type DomainPage = { kind: "site"; id: string } | { kind: "event"; id: string };
+
+export interface ConnectedDomain extends DomainEntry {
+  dns: DomainDnsTarget;
+  /** The www (or root) connected with it, or null when that name is someone else's or another page's. */
+  partner: DomainEntry | null;
+}
+
+/** Connect `hostname` to the page whose last publish is behind `feedManifestHash` (the server checks that publish). */
+export async function connectDomain(hostname: string, page: DomainPage, feedManifestHash: string): Promise<ConnectedDomain> {
+  const resp = await authPost<ConnectedDomain>("/api/domains", {
     hostname,
-    eventId,
-    contentHash,
-    feedManifestHash: feedManifestHash ?? "",
+    ...(page.kind === "site" ? { siteId: page.id } : { eventId: page.id }),
+    feedManifestHash,
   });
-  if (!resp.data) throw new Error(resp.error || "Failed to register domain");
+  if (!resp.data) throw new Error(resp.error || "We couldn't connect that domain - try again.");
   return resp.data;
 }
 
-export async function registerSiteDomain(
-  hostname: string,
-  siteId: string,
-  contentHash: string,
-  feedManifestHash?: string,
-): Promise<DomainEntry> {
-  const resp = await authPost<DomainEntry>("/api/domains", {
-    hostname,
-    siteId,
-    contentHash,
-    feedManifestHash: feedManifestHash ?? "",
-  });
-  if (!resp.data) throw new Error(resp.error || "Failed to register domain");
-  return resp.data;
-}
-
-export async function verifyDomainDns(
-  hostname: string,
-): Promise<{ verified: boolean; error?: string }> {
-  const resp = await authPost<{ verified: boolean; error?: string }>(
-    "/api/domains/verify",
-    { hostname },
-  );
-  if (!resp.data) throw new Error(resp.error || "Verification failed");
-  return resp.data;
+/** Check a domain now (and its www). The server answers each hostname at most every 10 seconds. */
+export async function checkDomainNow(hostname: string): Promise<DomainCheck & { partners: DomainCheck[] }> {
+  const resp = await authPost<DomainCheck & { partners?: DomainCheck[] }>("/api/domains/verify", { hostname });
+  if (!resp.data) throw new Error(resp.error || "We couldn't check just now.");
+  return { ...resp.data, partners: resp.data.partners ?? [] };
 }
 
 /**
@@ -72,14 +65,17 @@ export async function getMyDomains(): Promise<DomainEntry[]> {
   return resp.data;
 }
 
-export async function getEventDomains(eventId: string): Promise<DomainEntry[]> {
-  const resp = await get<DomainEntry[]>(`/api/domains/event/${eventId}`);
-  return resp.data ?? [];
+/** The page's domains. Throws when the list cannot be read: an empty list is an answer, a failed read is not. */
+export async function getPageDomains(page: DomainPage): Promise<DomainEntry[]> {
+  const resp = await get<DomainEntry[]>(`/api/domains/${page.kind}/${encodeURIComponent(page.id)}`);
+  if (!resp.ok || !resp.data) throw new Error(resp.error || "Could not load this page's domains");
+  return resp.data;
 }
 
-export async function getSiteDomains(siteId: string): Promise<DomainEntry[]> {
-  const resp = await get<DomainEntry[]>(`/api/domains/site/${siteId}`);
-  return resp.data ?? [];
+export async function getDnsTarget(): Promise<DomainDnsTarget> {
+  const resp = await get<DomainDnsTarget>("/api/domains/dns-target");
+  if (!resp.data) throw new Error(resp.error || "Could not load the domain settings");
+  return resp.data;
 }
 
 export async function removeDomain(hostname: string): Promise<void> {
