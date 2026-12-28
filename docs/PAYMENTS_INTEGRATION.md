@@ -147,8 +147,9 @@ Base/Optimism/Mainnet/Sepolia:
   mailer or the renderer failed. `test/fulfilment.test.ts` makes every collaborator throw
   and asserts that property. An auto-refund that Stripe refuses to create is recorded in
   `.data/pending-refunds.json` and retried every 10 min under the same idempotency key
-  (`lib/stripe/pending-refunds.ts`, #367); `/api/health` `pendingRefunds` alarms until it
-  lands, and `/api/ops/pending-refunds` lists / retries / resolves.
+  (`lib/stripe/pending-refunds.ts`, #367); `/api/health` `pendingRefunds` is `ok: false` (pages the
+  uptime monitor) until it lands or an operator resolves it, and while its file will not load or a write
+  failed. `/api/ops/pending-refunds` lists / retries / resolves.
 - A sale the process never finished (`lib/stripe/unfinished-sales.ts`). Stripe has its 200 before
   the mint, so nothing runs a sale again after a crash. Each ticket sale is marked `fulfilling` until
   a real end, and its mint transaction is written down before it is sent. A mark nobody is working on
