@@ -587,8 +587,8 @@ stripe.post("/create-checkout", async (c) => {
   try {
     return await createCheckout(c, made);
   } finally {
-    // Refused after all: the hold was only for this payment page.
-    if (made.holdId) {
+    // Refused after all: the hold was only for this payment page. One on it now is another request's, from the same browser.
+    if (made.holdId && !getReservation(made.holdId)?.checkout) {
       void releasePayingHold(made.holdId, expireCheckoutSession).catch((err) =>
         console.error("[stripe/create-checkout] a hold made here was not let go:", err instanceof Error ? err.message : String(err)));
     }
@@ -1441,7 +1441,6 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
       await releasePayingHold(payingHold.id, expireCheckoutSession);
       return c.json({ ok: false, error: "Sold out" }, 409);
     }
-    delete made.holdId;
     const stripeMs = performance.now() - tStripe;
 
     // Ticket receipts (woco-ops/spec-receipt-note-20261123.md 5.1): a signed-in buyer's

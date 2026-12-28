@@ -1365,9 +1365,9 @@ export async function trimHolds(eventId: string, seriesId: string, stock: () => 
     for (const r of newestFirst) {
       if (over <= 0) break;
       // The organiser's own ticket is behind this page, and it will be paid or not: somebody else has to go.
-      if (paid.has(r.id) || (hasPage(r) && !r.checkout!.short && !r.checkout!.paid)) continue;
+      if (paid.has(r.id) || r.checkout?.paid || (hasPage(r) && !r.checkout!.short)) continue;
       over -= seatsOf(r);
-      if (r.checkout?.short && !r.checkout.paid && sessionOpen(r, now) && !asked.has(r.checkout!.sessionId)) go.push(r);
+      if (r.checkout?.short && sessionOpen(r, now) && !asked.has(r.checkout!.sessionId)) go.push(r);
     }
     if (go.length === 0) return ended;
     await Promise.all(go.map(async (r) => {
@@ -1481,7 +1481,12 @@ export function releaseForExpiredSession(sessionId: string): boolean {
   ensureLoaded();
   for (const r of reservations.values()) {
     if (r.checkout?.sessionId !== sessionId) continue;
-    if (r.consumedAt || r.fulfilling || r.releasedBy || r.checkout.closed) return false;
+    if (r.consumedAt || r.fulfilling || r.releasedBy || r.checkout.closed || r.checkout.paid) return false;
+    // No page runs out inside the ten minutes: we closed this one, for the buyer's next. The ticket is still theirs.
+    if (!r.seats && firmUntil(r) > Date.now()) {
+      markCheckoutClosed(r.id, sessionId);
+      return false;
+    }
     endHold(r, "session-expired");
     persist(r);
     return true;

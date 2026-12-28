@@ -352,6 +352,26 @@ test("the newest turns out paid: it keeps its ticket and the next newest goes", 
   assert.deepEqual(ids.map((id) => store.isHeld(id)), [true, false, true]);
 });
 
+test("the newest is already known to be paid: the next newest goes in its place", async () => {
+  const ids = await paying(3);
+  store.markPaid("cs_2");
+  assert.equal(await store.trimHolds(EV, SE, () => 2, async () => "expired"), 1);
+  assert.deepEqual(ids.map((id) => store.isHeld(id)), [true, false, true]);
+});
+
+test("a sale that died half way keeps its ticket through a restart, twenty minutes and no longer; one only paid keeps it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const [dead, waiting] = await paying(2, false);
+  store.markPaid("cs_0");
+  store.markPaid("cs_0", true);
+  store.markPaid("cs_1");
+  store.__resetReservationsForTests();
+  t.mock.timers.tick(19 * min);
+  assert.deepEqual([store.isHeld(dead!), store.isHeld(waiting!)], [true, true]);
+  t.mock.timers.tick(2 * min);
+  assert.deepEqual([store.isHeld(dead!), store.isHeld(waiting!)], [false, true]);
+});
+
 test("a listed ticket is gone: no page the organiser's own tickets covered is closed for it", async () => {
   const [plain] = await paying(1, false);
   assert.equal(await store.trimHolds(EV, SE, () => 0, async () => "expired"), 0);

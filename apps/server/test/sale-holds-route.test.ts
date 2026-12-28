@@ -16,7 +16,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001", MIN = 60_000;
-const EVENTS = Array.from({ length: 40 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 80 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -77,6 +77,7 @@ const service = await import("../src/lib/event/service.js");
 const supply = await import("../src/lib/chain/sale-supply.js");
 const accounts = await import("../src/lib/stripe/accounts.js");
 const store = await import("../src/lib/event/reservation-store.js");
+const { signCheckoutTag } = await import("../src/lib/stripe/checkout-provenance.js");
 const { noRings } = await import("./helpers/key-ring.js");
 const { confirmedNotices } = await import("./helpers/notice.js");
 const { readyAttendeeStore } = await import("./helpers/attendee-store.js");
@@ -127,7 +128,8 @@ beforeEach(() => {
 
 let ev = 0;
 function liveEvent(): string {
-  const eventId = EVENTS[ev++]!;
+  const eventId = EVENTS[ev++];
+  assert.ok(eventId, "every test has an event of its own");
   record.recordEventFeedSigner(eventId, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
   reread = () => service.primeEventCache(eventId, {
     v: 1, eventId, title: "Gig", description: "", imageHash: "00".repeat(32), startDate: "2098-12-01T00:00:00.000Z", endDate: "2098-12-02T00:00:00.000Z",
@@ -365,6 +367,141 @@ test("paid, and it turns out not to be a sale of ours: the ticket goes back on s
   assert.equal((await ask(id, buyer())).status, 200);
 });
 
+/** Stripe's notice that a page ran out or was closed. */
+const expiredNotice = (sessionId: string) => app.request("/api/stripe/webhook", {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: `evt_x_${sessionId}`, type: "checkout.session.expired", created: 1, account: "acct_1", data: { object: { id: sessionId, status: "expired", metadata: {} } } }),
+});
+
+test("pays again inside the ten minutes, and Stripe's notice of the closed page is heard before its answer: the ticket stays theirs", async () => {
+  const id = liveEvent(), who = buyer(), held = await hold(id, who);
+  await checkout(id, who, held);
+  const old = `cs_new_${made}`;
+  pass(1);
+  beforeExpire = async () => void (await expiredNotice(old));
+  const again = await checkout(id, who, held);
+  beforeExpire = async () => {};
+  assert.equal(again.status, 200, JSON.stringify(again.json));
+  assert.deepEqual([shut, store.getReservation(held)!.checkout!.sessionId], [[old], `cs_new_${made}`]);
+  assert.equal((await ask(id, buyer())).status, 409);
+});
+
+test("the old page was closed but Stripe's answer was lost: its notice takes nothing from the buyer's ten minutes, and no more", async () => {
+  const id = liveEvent(), who = buyer(), held = await hold(id, who);
+  await checkout(id, who, held);
+  const old = `cs_new_${made}`;
+  pass(1);
+  beforeExpire = async () => { shut.push(old); stripeDown = true; };
+  assert.equal((await checkout(id, who, held)).status, 503);
+  beforeExpire = async () => {};
+  stripeDown = false;
+  await expiredNotice(old);
+  assert.equal((await ask(id, buyer())).status, 409);
+  assert.ok(minutesLeft(store.getReservation(held)!.expiresAt) <= 9);
+  assert.equal((await checkout(id, who, held)).status, 200);
+});
+
+test("the page ran out unpaid: Stripe's notice puts the ticket back on sale", async () => {
+  const id = liveEvent(), a = await page(id, buyer());
+  pass(33);
+  stripeDown = true;
+  assert.equal((await expiredNotice(a)).status, 200);
+  assert.equal((await ask(id, buyer())).status, 200);
+});
+
+test("a notice that a page ran out never lets go of one known to be paid", async () => {
+  const id = liveEvent(), a = await page(id, buyer());
+  store.markPaid(a);
+  pass(33);
+  await expiredNotice(a);
+  assert.equal((await ask(id, buyer())).status, 409);
+});
+
+/** Both presses reach us with no hold; the first one's page is slow to be made. */
+const pressedTwice = async (id: string, who: Who) => {
+  const create = getStripe().checkout.sessions.create as unknown as (p: Sent) => Promise<unknown>;
+  let calls = 0;
+  getStripe().checkout.sessions.create = (async (p: Sent) => {
+    if (++calls === 1) await new Promise((r) => setTimeout(r, 40));
+    return create(p);
+  }) as never;
+  try {
+    const both = await Promise.all([checkout(id, who), checkout(id, who)]);
+    await new Promise((r) => setTimeout(r, 30));
+    return both.map((r) => r.status).sort();
+  } finally {
+    getStripe().checkout.sessions.create = create as never;
+  }
+};
+
+test("pay pressed twice at once with no hold: the page the buyer was sent to stays open", async () => {
+  const id = liveEvent();
+  assert.deepEqual(await pressedTwice(id, buyer()), [200, 410]);
+  assert.deepEqual([store.heldFor(id, SERIES), shut], [1, [`cs_new_${made}`]], "only the one nobody was sent to is closed");
+});
+
+test("a page nobody was sent to that Stripe did not close is asked about again", async () => {
+  const id = liveEvent();
+  stripeDown = true;
+  await pressedTwice(id, buyer());
+  stripeDown = false;
+  const asked: string[] = [];
+  await store.tidyPages(async (c) => { asked.push(c.sessionId); return "expired"; });
+  assert.deepEqual(asked, [`cs_new_${made}`]);
+});
+
+test("a hold the buyer already had is not let go when the payment page cannot be made", async () => {
+  const id = liveEvent(), who = buyer(), held = await hold(id, who);
+  createFails = true;
+  assert.equal((await checkout(id, who)).status, 500);
+  createFails = false;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([store.isHeld(held), (await ask(id, buyer())).status], [true, 409]);
+});
+
+test("a network at its limit cannot have other buyers' pages closed", async () => {
+  chain.sold = 39n;
+  const id = liveEvent(), ip = "203.0.113.11";
+  await page(id, buyer());
+  pass(11);
+  await hold(id, buyer(ip), 10);
+  assert.equal((await ask(id, buyer(ip))).status, 429);
+  assert.deepEqual(shut, []);
+});
+
+/** A paid notice for a page we made: our fee on the charge, and the session as Stripe holds it. */
+const ourNotice = async (sid: string, p: Sent, metadata: Record<string, string>, tag: string) => {
+  const fee = p.payment_intent_data.application_fee_amount, amount = p.line_items.reduce((k: number, l: Sent) => k + l.price_data.unit_amount * l.quantity, 0);
+  getStripe().paymentIntents.retrieve = (async () => ({ latest_charge: { id: "ch_1", amount, currency: "gbp", application_fee_amount: fee, application_fee: "fee_1", disputed: false } })) as never;
+  getStripe().applicationFees.retrieve = (async () => ({ amount: fee, account: "acct_1" })) as never;
+  const refunds: string[] = [];
+  getStripe().refunds.create = (async (r: Sent) => { refunds.push(r.payment_intent); return { id: "re_1" }; }) as never;
+  const res = await app.request("/api/stripe/webhook", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: `evt_o_${sid}`, type: "checkout.session.completed", created: 1, account: "acct_1", data: { object: {
+      id: sid, payment_status: "paid", payment_intent: `pi_${sid}`, currency: "gbp", amount_subtotal: amount, amount_total: amount, client_reference_id: tag, metadata,
+    } } }),
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  return { status: res.status, refunds, amount, fee };
+};
+
+test("ours, but altered after we made it: refunded, and the ticket goes back on sale", async () => {
+  const id = liveEvent(), a = await page(id, buyer()), p = sent.at(-1)!;
+  const r = await ourNotice(a, p, { ...p.metadata, quantity: "9" }, p.client_reference_id);
+  assert.deepEqual([r.status, r.refunds], [200, [`pi_${a}`]]);
+  assert.equal((await ask(id, buyer())).status, 200);
+});
+
+test("an order that ends before it comes to its hold does not keep the ticket", async () => {
+  const id = liveEvent(), a = await page(id, buyer()), p = sent.at(-1)!;
+  // Names no event: there is nothing for it to make.
+  const amount = p.line_items.reduce((k: number, l: Sent) => k + l.price_data.unit_amount * l.quantity, 0);
+  const tag = signCheckoutTag({ account: "acct_1", currency: "gbp", amountSubtotal: amount, amountTotal: amount, applicationFee: p.payment_intent_data.application_fee_amount, metadata: { quantity: "1" } });
+  assert.equal((await ourNotice(a, p, { quantity: "1" }, tag)).status, 200);
+  assert.equal((await ask(id, buyer())).status, 200);
+});
+
 test("any order of events: no payment without its tickets, nobody's ten minutes cut short, nobody kept waiting longer", async () => {
   const seeds = Number(process.env.HOLD_SEEDS ?? 60), first = Number(process.env.HOLD_FIRST ?? 1);
   const seen = { paid: 0, late: 0, veryLate: 0, reclaimed: 0, waits: 0, cancels: 0, noHold: 0, soldOut: 0, back: 0 };
@@ -376,8 +513,8 @@ test("any order of events: no payment without its tickets, nobody's ten minutes 
     for (const h of [...given.keys()]) given.delete(h);
     chain.sold = BigInt(46 + rnd(4));
     sent = [], shut = [], paid = [], stripeDown = false;
-    const id = EVENTS[39]!;
-    if (seed === first) { ev = 39; liveEvent(); }
+    const id = EVENTS.at(-1)!;
+    if (seed === first) { ev = EVENTS.length - 1; liveEvent(); }
     type P = { sid: string; hold: string; q: number; until: number };
     const people = Array.from({ length: 6 }, () => ({ who: buyer(), hold: null as string | null, q: 1 }));
     const pages: P[] = [];

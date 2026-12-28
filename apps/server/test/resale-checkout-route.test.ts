@@ -298,7 +298,7 @@ const lasts = (id: string) => (Date.parse(getReservation(id)!.expiresAt) - Date.
 const settled = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
 const last = () => `cs_new_${made}`;
 
-test("the hold lasts as long as the payment page, and ends with it", async () => {
+test("the hold lasts as long as the payment page, and ends with it", async (t) => {
   const id = liveEvent();
   up(id);
   const held = await hold(id);
@@ -306,6 +306,7 @@ test("the hold lasts as long as the payment page, and ends with it", async () =>
   await checkout(id, held);
   assert.ok(lasts(held) > 35 && lasts(held) < 38, String(lasts(held)));
   assert.equal(getReservation(held)!.checkout!.sessionId, last());
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 33 * 60_000 });
   assert.equal(releaseForExpiredSession(last()), true);
   assert.equal(isHeld(held), false);
 });
