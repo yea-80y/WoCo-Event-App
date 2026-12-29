@@ -7,7 +7,8 @@
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { ensureIssuingKey } from "../../auth/issuing-key.js";
   import { confirmForOrganiserKey, organiserKeyBinding } from "../../auth/organiser-key.js";
-  import { requireOwnKeyOnChain } from "../../ledger2/registered-key.js";
+  import { ledgerWithAccountKeys } from "../../keyring/organiser-event-scan.js";
+  import { requireOwnKeyOnChain, withCheckedIds } from "../../ledger2/registered-key.js";
   import { buildEventManifests } from "../../object/event-builder.js";
   import { createEventStreaming, registerSeriesOnChain, signEventFeedSoc, type PublishProgress } from "../../api/events.js";
   import { eventContentTopic } from "@woco/shared";
@@ -85,6 +86,8 @@
   let lastSocVersion: number | null = null;
   /** Set once any SOC write is attempted — after that, version 0 can no longer be assumed free. */
   let socEverAttempted = false;
+  /** By series: the onchain id whose key was read back. The signed feed names no other. Null = this ledger is not checked. */
+  let checkedIds: Map<string, string> | null = null;
 
   // Authoritative date validation (the input `min` attrs are only a soft guard).
   // A past end date silently blocks ticket sales — the event reads as already
@@ -371,6 +374,7 @@
       pendingFeed = result.eventFeed;
       pendingSigner = feedSigner;
       lastSocVersion = null;
+      checkedIds = null;
 
       if (!(await registerAndFinalise())) return;
       finishPublish(eventId);
@@ -398,13 +402,22 @@
 
     phase = "chain";
     // The organiser key (ledger2): proof that the key which will hold this event's terms
-    // is this account's. Made once per publish; a server still on the earlier ledger
-    // ignores it, so a failure here only matters once ledger2 is live, and the server
-    // then says so.
-    const keyBinding = await organiserKeyBinding().catch((e) => {
+    // is this account's. Made once per publish. Where the ledger keeps one key per account
+    // nothing is registered without it: the event's key could not be compared with ours.
+    // On any other ledger the server says when it needs one.
+    const accountKeys = !!(await ledgerWithAccountKeys());
+    if (accountKeys) checkedIds ??= new Map();
+    let keyBinding: import("@woco/shared").OrganiserKeyBindingV1 | undefined;
+    try {
+      keyBinding = await organiserKeyBinding();
+    } catch (e) {
       console.warn("[publish] organiser key binding unavailable:", e);
-      return undefined;
-    });
+      if (accountKeys) {
+        error = `Couldn't finish setting up your tickets: ${e instanceof Error ? e.message : String(e)}`;
+        await writeUnfinished(feedSigner);
+        return false;
+      }
+    }
     for (const s of series) {
       if (!s.payment) continue; // free series are not registered on-chain
 
@@ -416,7 +429,10 @@
         // if the final SOC misses onChainEventId, Stripe falls back to the legacy
         // Swarm claim path.
         const { onChainEventId, eventFeed } = await registerSeriesOnChain(eventId, s.seriesId, keyBinding);
-        if (keyBinding?.ownerSig) await requireOwnKeyOnChain(onChainEventId, { organiser: auth.parent!, key: keyBinding.key });
+        if (accountKeys) {
+          await requireOwnKeyOnChain(onChainEventId, { organiser: auth.parent!, key: keyBinding!.key });
+          checkedIds!.set(s.seriesId, onChainEventId);
+        }
         if (eventFeed) {
           pendingFeed = eventFeed;
         } else if (pendingFeed) {
@@ -425,12 +441,7 @@
         }
       } catch (e) {
         error = `Couldn't finish setting up "${s.name}" tickets: ${e instanceof Error ? e.message : String(e)}`;
-        // The deferred SOC hasn't been written yet — without it the event is
-        // unreadable once the server cache expires. Best-effort write with what we
-        // have, so the event page still works and the failure is retryable.
-        if (pendingFeed && feedSigner) {
-          await writeEventSoc(pendingFeed, feedSigner).catch(() => {});
-        }
+        await writeUnfinished(feedSigner);
         return false;
       }
     }
@@ -460,6 +471,15 @@
   }
 
   /**
+   * A registration failed before the event's SOC was written, and without one the event is
+   * unreadable once the server cache expires. Best-effort write with what we have, so the
+   * event page still works and the failure is retryable.
+   */
+  async function writeUnfinished(feedSigner: ContentFeedSigner | null): Promise<void> {
+    if (pendingFeed && feedSigner) await writeEventSoc(pendingFeed, feedSigner).catch(() => {});
+  }
+
+  /**
    * Write the event's SOC at a version we can prove is free.
    *
    * A SOC write to an address that already exists is SILENTLY deduped — the old
@@ -474,7 +494,7 @@
   async function writeEventSoc(feed: EventFeed, signer: ContentFeedSigner): Promise<void> {
     const next = lastSocVersion === null ? (socEverAttempted ? undefined : 0) : lastSocVersion + 1;
     socEverAttempted = true;
-    lastSocVersion = await signEventFeedSoc(feed, signer, next);
+    lastSocVersion = await signEventFeedSoc(checkedIds ? withCheckedIds(feed, checkedIds) : feed, signer, next);
   }
 
   function finishPublish(eventId: string) {

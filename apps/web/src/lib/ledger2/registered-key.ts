@@ -4,6 +4,7 @@
  * event names holds its terms and its tickets.
  */
 
+import type { EventFeed } from "@woco/shared";
 import { ShownError } from "../shown-error.js";
 
 export const NOT_YOUR_KEY = "these tickets are controlled by a key that isn't yours. Please don't share this event, and contact support.";
@@ -28,6 +29,20 @@ export async function requireOwnKey(
     throw new ShownError(NOT_YOUR_KEY);
   }
   console.warn("[publish] could not read the event's key onchain just now");
+}
+
+/**
+ * `feed` naming only the onchain ids in `checked` (by series id). The organiser signs the server's copy of the feed,
+ * and that copy could name an event other than the one whose key was read back.
+ */
+export function withCheckedIds(feed: EventFeed, checked: ReadonlyMap<string, string>): EventFeed {
+  return {
+    ...feed,
+    series: feed.series.map(({ onChainEventId: _named, ...s }) => {
+      const id = checked.get(s.seriesId);
+      return id ? { ...s, onChainEventId: id } : s;
+    }),
+  };
 }
 
 /** `requireOwnKey` for `onChainEventId` on this build's ledger. */

@@ -43,7 +43,9 @@ test("publish makes the binding once and passes it to every series it registers"
   const publish = code("lib/creator/events/PublishButton.svelte");
   assert.match(publish, /import \{ confirmForOrganiserKey, organiserKeyBinding \} from "\.\.\/\.\.\/auth\/organiser-key\.js"/);
   const reg = publish.slice(publish.indexOf("async function registerAndFinalise"));
-  assert.match(reg, /const keyBinding = await organiserKeyBinding\(\)/);
+  const made = [...reg.matchAll(/keyBinding = await organiserKeyBinding\(\);/g)];
+  assert.equal(made.length, 1);
+  assert.ok(made[0]!.index < reg.indexOf("for (const s of series)"), "made again for every series");
   const calls = [...publish.matchAll(/registerSeriesOnChain\(([^)]*)\)/g)].map((m) => m[1]!);
   assert.ok(calls.length > 0, "no registration call found");
   for (const args of calls) assert.match(args, /keyBinding/, `a registration without the binding: ${args}`);
@@ -62,10 +64,31 @@ test("the owner's confirm is asked for at the tap, on both ways into a registrat
 
 test("the event's key is read back from the chain before its id goes into the feed", () => {
   const publish = code("lib/creator/events/PublishButton.svelte");
-  const reg = publish.slice(publish.indexOf("async function registerAndFinalise"));
-  const check = reg.indexOf("if (keyBinding?.ownerSig) await requireOwnKeyOnChain(onChainEventId, { organiser: auth.parent!, key: keyBinding.key });");
+  const reg = publish.slice(publish.indexOf("async function registerAndFinalise"), publish.indexOf("async function writeUnfinished"));
+  // Decided by this build's ledger, never by whether a binding could be made.
+  assert.match(reg, /const accountKeys = !!\(await ledgerWithAccountKeys\(\)\);\s*if \(accountKeys\) checkedIds \?\?= new Map\(\);/);
+  assert.match(
+    reg,
+    /if \(accountKeys\) \{\s*await requireOwnKeyOnChain\(onChainEventId, \{ organiser: auth\.parent!, key: keyBinding!\.key \}\);\s*checkedIds!\.set\(s\.seriesId, onChainEventId\);\s*\}/,
+  );
+  const check = reg.indexOf("await requireOwnKeyOnChain(");
   assert.ok(check > reg.indexOf("await registerSeriesOnChain("), "not read back");
   assert.ok(check < reg.indexOf("pendingFeed = eventFeed"), "the feed names the event before its key was checked");
+});
+
+test("one key per account: nothing is registered when the binding could not be made", () => {
+  const publish = code("lib/creator/events/PublishButton.svelte");
+  const reg = publish.slice(publish.indexOf("async function registerAndFinalise"), publish.indexOf("async function writeUnfinished"));
+  const refused = reg.slice(reg.indexOf("keyBinding = await organiserKeyBinding();"), reg.indexOf("for (const s of series)"));
+  assert.match(refused, /catch \(e\) \{[^}]*if \(accountKeys\) \{\s*error = [^;]+;\s*await writeUnfinished\(feedSigner\);\s*return false;\s*\}/);
+});
+
+test("every feed this screen signs passes the check of its ids, which starts empty for a new event", () => {
+  const publish = code("lib/creator/events/PublishButton.svelte");
+  const signs = [...publish.matchAll(/signEventFeedSoc\(([^;]*)\);/g)].map((m) => m[1]!);
+  assert.deepEqual(signs, ["checkedIds ? withCheckedIds(feed, checkedIds) : feed, signer, next"]);
+  assert.match(publish, /pendingEventId = eventId;[^}]*checkedIds = null;\s*if \(!\(await registerAndFinalise\(\)\)\) return;/);
+  assert.equal([...publish.matchAll(/checkedIds = /g)].length, 1, "cleared somewhere else");
 });
 
 test("the owner's confirm ends with the key in hand or stops; the signature itself never opens a sheet", () => {

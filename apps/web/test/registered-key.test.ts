@@ -1,7 +1,8 @@
 /** After a registration on ledger version 3: the event has to be this account's, under this account's key. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NOT_YOUR_KEY, requireOwnKey, type RegisteredRead } from "../src/lib/ledger2/registered-key.js";
+import type { EventFeed } from "@woco/shared";
+import { NOT_YOUR_KEY, requireOwnKey, withCheckedIds, type RegisteredRead } from "../src/lib/ledger2/registered-key.js";
 import { ShownError } from "../src/lib/shown-error.js";
 
 const ME = "0x" + "a1".repeat(20);
@@ -43,4 +44,18 @@ test("a node behind, or down, is asked again; three tries unread go on", async (
   assert.deepEqual(await check([null, { organiser: ME, organiserKey: OTHER }]), { ok: false, reads: 2, waits: [1000] });
   assert.deepEqual(await check([new Error("down"), null, { organiser: ME, organiserKey: OTHER }]), { ok: false, reads: 3, waits: [1000, 2000] });
   assert.deepEqual(await check([null]), { ok: true, reads: 3, waits: [1000, 2000] });
+});
+
+test("the feed that is signed names only ids that were read back", () => {
+  const feed = {
+    eventId: "e", title: "Night",
+    series: [{ seriesId: "a", name: "A", onChainEventId: "0xother" }, { seriesId: "b", name: "B", onChainEventId: "0xplanted" }, { seriesId: "c", name: "C" }],
+  } as unknown as EventFeed;
+  const signed = withCheckedIds(feed, new Map([["a", "0xa"], ["c", "0xc"]]));
+  assert.deepEqual(signed, {
+    eventId: "e", title: "Night",
+    series: [{ seriesId: "a", name: "A", onChainEventId: "0xa" }, { seriesId: "b", name: "B" }, { seriesId: "c", name: "C", onChainEventId: "0xc" }],
+  });
+  assert.equal(feed.series[1]!.onChainEventId, "0xplanted", "the caller's copy was changed");
+  assert.ok(withCheckedIds(feed, new Map()).series.every((x) => !("onChainEventId" in x)));
 });
