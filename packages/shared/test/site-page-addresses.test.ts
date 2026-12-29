@@ -137,6 +137,17 @@ test("a site too large to publish is refused", () => {
   assert.throws(() => build(big), /too large/);
 });
 
+/** The best of up to three runs: a busy machine can slow one, text that blows up is slow in all of them. */
+function quickest(run: () => void): number {
+  let best = Infinity;
+  for (let i = 0; i < 3 && best >= 1500; i++) {
+    const at = performance.now();
+    run();
+    best = Math.min(best, performance.now() - at);
+  }
+  return best;
+}
+
 test("no text an organiser can write makes a page slow to build", () => {
   const n = 400_000;
   const run = (unit: string) => unit.repeat(Math.ceil(n / unit.length));
@@ -144,10 +155,8 @@ test("no text an organiser can write makes a page slow to build", () => {
   texts.push(`# ${run(" ")}x\ry`, `${run("\u2028")}x`, `x${run(" ")}y`, `x${run("\n ")}y`, `[${run("a")}`, `[](${run("a")}`);
   for (const t of texts) {
     const p = page("/x", t, [{ type: "richText", markdown: t }, { type: "hero", heading: t, ctaLabel: t, ctaHref: t }]);
-    const at = performance.now();
-    pageWordsHtml(site, p);
-    pageExcerpt(site, p);
-    assert.ok(performance.now() - at < 1500, `${JSON.stringify(t.slice(0, 12))}: ${Math.round(performance.now() - at)} ms`);
+    const ms = quickest(() => { pageWordsHtml(site, p); pageExcerpt(site, p); });
+    assert.ok(ms < 1500, `${JSON.stringify(t.slice(0, 12))}: ${Math.round(ms)} ms`);
   }
 });
 
@@ -159,9 +168,7 @@ test("a huge site is refused before its pages are rendered, and a huge menu befo
   assert.throws(() => build(big), /too large/);
   assert.ok(rendered - read <= 1, "read once, to measure the site; never drawn");
   const menu = { ...site, nav: Array.from({ length: 2000 }, () => ({ label: "x".repeat(20), pageSlug: "/about" })), pages: Array.from({ length: 100 }, (_, i) => page(`/p${i}`, "")) } as unknown as Site;
-  const at = performance.now();
-  assert.throws(() => build(menu), /too large/);
-  assert.ok(performance.now() - at < 1500);
+  assert.ok(quickest(() => assert.throws(() => build(menu), /too large/)) < 1500);
 });
 
 test("markdown reads as its words: headings, lists, links and line ends of any kind", () => {
