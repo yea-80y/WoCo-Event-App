@@ -13,8 +13,9 @@
  *
  * `gen` is a freshness tag, not a proof: the server cannot tell that the key derives from
  * S_gen, and any session of the account can bind any key it holds at the current gen.
- * That is the threat it is for - an honest device behind - since the session already IS
- * the account. Never lean on it as evidence of which secret signed.
+ * That is the threat it is for: an honest device behind. Never lean on it as evidence of
+ * which secret signed. Where the key holds more than one event's terms (version 3), an
+ * owner of the account signs for it too, and `account-key-rule.ts` checks that.
  */
 
 import { verifyOrganiserKeyBinding } from "@woco/shared";

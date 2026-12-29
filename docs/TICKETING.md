@@ -505,8 +505,11 @@ table, `@woco/shared/ticket/ledger-traits`; nothing compares a version's name
   same operation as a passkey removal) each event follows the key its registration named, and only one
   of those is ever recorded as spent. So the server registers every event of an account under the same
   key (`lib/event/account-key-rule.ts`): the account's key read at `safe` and `latest`, or, while none
-  is set, the key our own earlier registrations gave it (`lib/chain/registration-keys.ts`). Anything
-  unreadable refuses. When the platform's sponsor key is replaced, its old address goes in
+  is set, the key our own earlier registrations gave it (`lib/chain/registration-keys.ts`). Until the
+  account names its key onchain, one of its OWNERS must also sign for it (`organiserKeyBinding.ownerSig`,
+  `buildOrganiserKeyOwnerMessage`, format FROZEN): that key holds the event's terms and tickets, and a
+  signed-in session alone must not choose it. The browser asks for the owner's confirm at the publish
+  tap and reads the event's key back from the chain after registering. Anything unreadable refuses. When the platform's sponsor key is replaced, its old address goes in
   `PAST_SPONSORS` there in the same change, or its events drop out of that check.
 - **The registered end** is the organiser's own date or a refusal, on the chain's clock, at most 730
   days ahead (`lib/event/registration-end.ts`). Version 2 raises a passed end to an hour from now.

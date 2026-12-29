@@ -6,7 +6,8 @@
   import { auth } from "../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { ensureIssuingKey } from "../../auth/issuing-key.js";
-  import { organiserKeyBinding } from "../../auth/organiser-key.js";
+  import { confirmForOrganiserKey, organiserKeyBinding } from "../../auth/organiser-key.js";
+  import { requireOwnKeyOnChain } from "../../ledger2/registered-key.js";
   import { buildEventManifests } from "../../object/event-builder.js";
   import { createEventStreaming, registerSeriesOnChain, signEventFeedSoc, type PublishProgress } from "../../api/events.js";
   import { eventContentTopic } from "@woco/shared";
@@ -198,6 +199,7 @@
         error = "Account setup cancelled";
         return;
       }
+      if (hasPaidSeries) await confirmForOrganiserKey();
       step = "Checking your privacy notice…";
       if (!(await noticeLetsPublish())) return;
       progress = 4;
@@ -414,6 +416,7 @@
         // if the final SOC misses onChainEventId, Stripe falls back to the legacy
         // Swarm claim path.
         const { onChainEventId, eventFeed } = await registerSeriesOnChain(eventId, s.seriesId, keyBinding);
+        if (keyBinding?.ownerSig) await requireOwnKeyOnChain(onChainEventId, { organiser: auth.parent!, key: keyBinding.key });
         if (eventFeed) {
           pendingFeed = eventFeed;
         } else if (pendingFeed) {
@@ -503,6 +506,7 @@
     error = null;
     try {
       const eventId = pendingEventId;
+      await confirmForOrganiserKey();
       if (await registerAndFinalise()) finishPublish(eventId);
     } catch (e) {
       error = e instanceof Error ? e.message : "Unexpected error";
