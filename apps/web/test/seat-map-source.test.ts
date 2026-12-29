@@ -19,9 +19,8 @@ test("Arbitrum (this build's ledger chain): today's ledger and endpoint", () => 
   });
 });
 
-test("one chain for ledger and endpoint: a chain with no ledger has no source", () => {
-  // No ledger on Base until 5c: never the Arbitrum ledger through a Base endpoint.
-  assert.equal(seatLedgerSource(8453), null);
+test("one chain for ledger and endpoint: Base's own ledger, never Arbitrum's; a chain with none has no source", () => {
+  assert.equal(seatLedgerSource(8453)?.ledger.address, "0x8f5794fe12067930d7de07da5d0e71d5d98d30b8");
   assert.equal(seatLedgerSource(1), null);
 });
 
