@@ -12,12 +12,14 @@ import { join } from "node:path";
 import { SlidingWindowLimiter } from "../src/lib/http/rate-limit.js";
 
 let MINT_BUDGET: (typeof import("../src/routes/objects.js"))["MINT_BUDGET"];
+let objects: typeof import("../src/routes/objects.js");
 
 before(async () => {
   // Stores the route imports resolve .data/ against cwd.
   const serverDir = process.cwd();
   process.chdir(mkdtempSync(join(tmpdir(), "woco-object-mint-budget-")));
-  ({ MINT_BUDGET } = await import(join(serverDir, "src/routes/objects.ts")));
+  objects = await import(join(serverDir, "src/routes/objects.ts"));
+  ({ MINT_BUDGET } = objects);
 });
 
 const DAY = 24 * 60 * 60_000;
@@ -88,4 +90,14 @@ test("the client-input checks are one function, used by the route and by issuanc
   const src = readFileSync(new URL("../src/lib/object/issuance.ts", import.meta.url), "utf-8");
   const fn = src.slice(src.indexOf("export async function issueObjectType"));
   assert.match(fn, /validateObjectIssuance\(\{/, "issueObjectType must run the same checks");
+});
+
+test("the public holdings lookup is bounded per IP: one can read a whole event's slots", async () => {
+  const ask = async (ip: string, q = "holder=0x1&onChainEventId=0x2&manifestRef=3&chainId=999999") =>
+    (await objects.objectsRouter.request(`/holdings?${q}`, { headers: { "cf-connecting-ip": ip } })).status;
+  const [perMinute] = objects.HOLDINGS_READS;
+  for (let i = 0; i < 3; i++) assert.equal(await ask("203.0.113.7", "holder=0x1"), 400, "a malformed one is not counted");
+  for (let i = 0; i < perMinute.limit; i++) assert.equal(await ask("203.0.113.7"), 502, "no contract on that chain");
+  assert.equal(await ask("203.0.113.7"), 429);
+  assert.equal(await ask("203.0.113.8"), 502, "another caller is not held back");
 });

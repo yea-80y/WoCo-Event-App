@@ -87,6 +87,14 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
     },
   },
   {
+    store: "ledger3-mint/keys",
+    drive: async () => {
+      process.env.LEDGER3_MINT_SEED_SECRET = "5e".repeat(32);
+      const m = await import("../src/lib/ledger3-mint/keys.js");
+      m.orderKeys({ id: "cs_test_storemodes01", contract: { chainId: 8453, address: OWNER }, onChainEventId: BYTES32, quantity: 1 });
+    },
+  },
+  {
     store: "auth/revocation",
     drive: async () => {
       const m = await import("../src/lib/auth/revocation.js");

@@ -67,14 +67,8 @@ export async function getOnChainHolding(q: HoldingQuery): Promise<ObjectHolding>
     case "ledger3": {
       // Read from the slots, not the claim logs: version 3 replaces and hands over tickets
       // without a new claim, so its logs miss a holder as well as keeping an old one.
-      const { getOnChainEventAt } = await import("../chain/event-contract.js");
-      const { readSlotOwners } = await import("../checkin/slot-state.js");
-      const target = { chainId: q.chainId, address: c.address.toLowerCase(), version: c.version };
-      const event = await getOnChainEventAt(target, q.onChainEventId);
-      // Throws unless every owner was read now: this decides access, so never the door's cache.
-      const owners = await readSlotOwners(target, q.onChainEventId, event ? Number(event.nextSlot) : 0);
-      const holder = q.holder.toLowerCase();
-      slots = owners.flatMap((o, i) => (o === holder ? [i] : []));
+      const { slotsHeldNowLedger } = await import("../chain/event-contract-ledger.js");
+      slots = await slotsHeldNowLedger(q.onChainEventId, q.holder.toLowerCase(), c.address, q.chainId);
       break;
     }
     case "v2":

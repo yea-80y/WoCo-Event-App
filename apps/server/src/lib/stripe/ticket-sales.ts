@@ -189,9 +189,11 @@ function index(sale: TicketSale): void {
  * refused for them even when a lagging chain read still shows them free. Refunded sales
  * stay in: their seats stay taken on chain until reissue.
  */
-export function mintedSeats(onChainEventId: string, contract: string): ReadonlySet<number> {
+export function mintedSeats(onChainEventId: string, contract: string, exceptSession?: string): ReadonlySet<number> {
   ensureLoaded();
-  return seatsMinted.get(mintedKey(onChainEventId, contract)) ?? new Set();
+  const all = seatsMinted.get(mintedKey(onChainEventId, contract)) ?? new Set<number>();
+  const own = exceptSession ? store[exceptSession]?.seats : undefined;
+  return own?.length ? new Set([...all].filter((s) => !own.includes(s))) : all;
 }
 
 function ensureLoaded(): void {

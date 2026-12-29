@@ -1,6 +1,7 @@
 /** Production wiring for unfinished sales, apart from `unfinished-sales.ts` so its tests import no env or network. */
 
 import { readSentMint } from "../chain/event-contract-ledger.js";
+import { resumable, whatBecameOf } from "../ledger3-mint/look.js";
 import { liveReplaceDeps } from "../ticket-move/live.js";
 import { replaceOrder } from "../ticket-move/replace.js";
 import { buyerEmailNow } from "../ticket-hold/contact-live.js";
@@ -9,14 +10,15 @@ import { resaleOfRefund, resalesOfBuyer } from "../resale/resales.js";
 import { getStripe } from "./client.js";
 import { isBeingFulfilled } from "./in-flight.js";
 import { getPendingRefund } from "./pending-refunds.js";
-import { getSale, isPersisting, markFulfilled, recordSaleSlots, salesBeingFulfilled } from "./ticket-sales.js";
+import { getSale, isPersisting, markFulfilled, recordSaleSlots, salesBeingFulfilled, type TicketSale } from "./ticket-sales.js";
 import { contractKey } from "../chain/event-contract.js";
 import { paidOrder, type PaidOrder } from "./paid-orders.js";
 import { mintQuery, paidOrderProblems, resolvePaidOrder } from "./paid-orders-live.js";
 import type { FulfilmentOutcome } from "./fulfilment.js";
 import { isAnEnd, isUnfinished, mintVerdict, redeliver, unfinishedSalesHealth, type Redelivery } from "./unfinished-sales.js";
 
-const readMint = (order: PaidOrder) => readSentMint(mintQuery(order));
+// Where an organiser can replace a ticket on their own, "not with its first key" is not "never minted".
+const readMint = (order: PaidOrder) => (resumable({ kind: "record", order }) ? whatBecameOf(order, getSale(order.id)?.slots ?? []) : readSentMint(mintQuery(order)));
 
 /** Fulfilment returned: the mark goes only at a real end. */
 export function settleFulfilment(outcome: FulfilmentOutcome): void {
@@ -74,6 +76,16 @@ export async function listUnfinishedSales() {
   );
 }
 
+/** Minor units Stripe has refunded or is refunding on this sale's payment. Throws when unread: a missed webhook must not send tickets for money that went back. */
+export async function refundedNow(sale: TicketSale): Promise<number> {
+  const all = [];
+  for await (const r of getStripe().refunds.list({ payment_intent: sale.paymentIntentId, limit: 100 }, { stripeAccount: sale.connectedAccountId })) {
+    all.push(r);
+  }
+  const kinds = resaleRefunds(all, resaleOfRefund);
+  return all.reduce((n, r, i) => (r.status === "failed" || r.status === "canceled" || kinds[i] === "unwind" ? n : n + r.amount), 0);
+}
+
 export const redeliverSale = (sessionId: string, by: string): Promise<Redelivery> =>
   redeliver(sessionId, by, {
     getSale,
@@ -81,14 +93,7 @@ export const redeliverSale = (sessionId: string, by: string): Promise<Redelivery
     paidOrder,
     readMint,
     resold: resalesOfBuyer,
-    refundedNow: async (sale) => {
-      const all = [];
-      for await (const r of getStripe().refunds.list({ payment_intent: sale.paymentIntentId, limit: 100 }, { stripeAccount: sale.connectedAccountId })) {
-        all.push(r);
-      }
-      const kinds = resaleRefunds(all, resaleOfRefund);
-      return all.reduce((n, r, i) => (r.status === "failed" || r.status === "canceled" || kinds[i] === "unwind" ? n : n + r.amount), 0);
-    },
+    refundedNow,
     buyerEmail: (sale) => buyerEmailNow(sale.sessionId, sale.connectedAccountId),
     recordSlots: (sale, slots, { mint }) =>
       recordSaleSlots(sale.sessionId, mint.onChainEventId, contractKey(mint.contract), slots, mint.orderRef, mint.seats, mint.owners),

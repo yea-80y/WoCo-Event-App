@@ -183,6 +183,7 @@ type Step =
   | "storeHeldOrder"
   | "releaseHeldOrder"
   | "generateBurner"
+  | "orderBurners"
   | "signMessage"
   | "batchClaimForOnChain"
   | "bindTicket"
@@ -242,6 +243,10 @@ interface FakeOpts {
   sale?: ReturnType<FulfilmentDeps["saleContractFor"]>;
   /** What the order's record answers: signed before (at the start, or only by the time it is begun); how many writes fail first. */
   taken?: "start" | "begin";
+  /** What the chain says of an order signed for before. Default: not known. */
+  before?: Awaited<ReturnType<FulfilmentDeps["signedBefore"]>> | Error;
+  /** The order's keys cannot be made again, though it had some. */
+  keysLost?: boolean;
   notWritten?: number;
   /** Contract batch cap. Default 100. */
   batchMax?: number;
@@ -255,7 +260,11 @@ interface FakeOpts {
   cancellation?: "open" | "cancelled" | "unknown";
   /** Mint calls (either kind) that fail with nothing sent, and order-box stores that throw, before one works. */
   notSent?: number;
+  /** Why not: the sponsor's hourly cap, which lifts this long after the start. */
+  capLiftsMs?: number;
   storeThrows?: number;
+  /** Times the order's ticket keys cannot be kept before they can, and whether that may be asked again. */
+  keysFail?: { times: number; again: boolean };
   /** Run at each wait between tries. */
   onSleep?: (n: number) => void;
   stopping?: () => boolean;
@@ -319,6 +328,7 @@ function fakeDeps(o: FakeOpts = {}) {
   const begun: Array<{ sessionId: string; mint: Parameters<FulfilmentDeps["beginPaidOrder"]>[1]; times: { startedAt: number; sendBy: number } }> = [];
   const signedFor: Array<{ sessionId: string; hash: string; minted: number }> = [];
   const closed: string[] = [];
+  const mustExistAsked: Array<boolean | undefined> = [];
   let writesToFail = o.notWritten ?? 0;
   const saleSlots: Array<{ sessionId: string; onChainEventId: string; contract: string; slots: number[]; orderRef?: string; seats?: number[]; issuedTo?: string[] }> = [];
   /** Seat mints: the seats asked for, burner by burner. */
@@ -346,10 +356,14 @@ function fakeDeps(o: FakeOpts = {}) {
 
   let notSent = o.notSent ?? 0, storeThrows = o.storeThrows ?? 0;
   let clock = 0;
+  let keysFail = o.keysFail?.times ?? 0;
+  const keyOrders: Array<Parameters<FulfilmentDeps["orderBurners"]>[0]> = [];
   const sleeps: number[] = [], burnersTried: string[][] = [];
   const mintTry = (burners: string[]) => {
     burnersTried.push(burners);
-    if (notSent-- > 0) throw new MintNotSentError(new Error("could not reach the node"));
+    if (notSent-- > 0) {
+      throw new MintNotSentError(o.capLiftsMs === undefined ? new Error("could not reach the node") : Object.assign(new Error("the hourly cap"), { retryAt: o.capLiftsMs / 1000 }));
+    }
   };
 
   const boom = (step: Step) => {
@@ -439,6 +453,17 @@ function fakeDeps(o: FakeOpts = {}) {
       return true;
     },
     isOrderStored: () => o.orderStored ?? true,
+    orderBurners: (order, mustExist) => {
+      boom("orderBurners");
+      keyOrders.push(order);
+      mustExistAsked.push(mustExist);
+      if (o.keysLost) throw Object.assign(new Error("the order's ticket keys are gone"), { again: false, begun: true });
+      if (keysFail > 0) {
+        keysFail--;
+        throw Object.assign(new Error("the order's ticket keys could not be saved"), { again: o.keysFail!.again });
+      }
+      return Array.from({ length: order.quantity }, (_, i) => ({ address: `0xkept${i}`, signMessage: async () => { if (o.fail === "signMessage" && i === (o.signFailAt ?? 0)) throw new Error("signMessage exploded"); return `kept${i}`; }, signHolding: () => { throw new Error("no receipt here"); } }));
+    },
     generateBurner: () => {
       boom("generateBurner");
       const n = burnerSeq++;
@@ -489,7 +514,13 @@ function fakeDeps(o: FakeOpts = {}) {
     },
     orderTaken: () => {
       boom("orderTaken");
-      return o.taken === "start";
+      // As the real record: what was signed in this run counts too.
+      return o.taken === "start" || o.before !== undefined || signedFor.length > 0;
+    },
+    signedBefore: async () => {
+      boom("signedBefore");
+      if (o.before instanceof Error) throw o.before;
+      return o.before ?? null;
     },
     beginPaidOrder: (sessionId, mint, times) => {
       boom("beginPaidOrder");
@@ -642,7 +673,7 @@ function fakeDeps(o: FakeOpts = {}) {
     },
   };
 
-  return { deps, calls, sleeps, burnersTried, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, begun, signedFor, closed, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
+  return { deps, calls, sleeps, burnersTried, keyOrders, mustExistAsked, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, begun, signedFor, closed, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
 }
 
 /** Units the refund covers: `full` = everything; a partial is pro-rata per unit. */
@@ -682,7 +713,7 @@ function assertInvariant(
       assert.equal(f.cancellationQueue.length, 1, "handed to the cancellation exactly once");
       assert.equal(f.refunds.length, 0, "no auto-refund beside the cancellation's");
     } else if (outcome.refund.kind === "left-open") {
-      assert.equal(f.refunds.length + f.minted.length, 0, "left as it was found");
+      assert.equal(f.refunds.length + f.pendingRefunds.length, 0, "left as it was found");
     } else if (outcome.refund.kind === "refunded-elsewhere") {
       assert.equal(f.refunds.length, 0, "no refund beside somebody else's");
     } else if (outcome.refund.kind === "failed") {
@@ -722,6 +753,7 @@ function assertInvariant(
   // 4. Every minted chunk reaches the sale record, under this session, keyed
   //    to the event and contract it was minted against (#645: voids key on the
   //    slot, so a slot that never reached the record can never be voided).
+  if (!f.minted.length && f.saleSlots.length) return assert.equal(f.saleSlots.length, 1, "an earlier run's mint, written once");
   assert.equal(f.saleSlots.length, f.minted.length, "one sale-record write per minted chunk");
   f.saleSlots.forEach((r, i) => {
     assert.equal(r.sessionId, s.id);
@@ -1730,10 +1762,12 @@ describe("allocated seating (docs/SEATING.md S4)", () => {
   });
 });
 
-test("#12: the webhook hands fulfilment the fee its provenance check proved the sale by", async () => {
+test("#12: the webhook hands fulfilment the fee its provenance check proved the sale by, and so does a finished order", async () => {
   const { readFileSync } = await import("node:fs");
-  const route = readFileSync(new URL("../src/routes/stripe.ts", import.meta.url), "utf8");
-  assert.match(route, /fulfilPaidSession\(session, event\.created, liveFulfilmentDeps, verdict\.feeId\)/);
+  const src = (f: string) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+  assert.match(src("routes/stripe.ts"), /runFulfilment\(session, event\.created, verdict\.feeId\)/);
+  assert.match(src("lib/ledger3-mint/finish-live.ts"), /runFulfilment\(session, [^\n]+, verdict\.feeId\)/);
+  assert.match(src("lib/stripe/run-fulfilment.ts"), /fulfilPaidSession\(session, paidAtSecs, liveFulfilmentDeps, feeId\)/);
 });
 
 // ---------------------------------------------------------------------------
@@ -1938,6 +1972,156 @@ describe("trying again", () => {
     assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
   });
 
+  // Version 3: a lost key could not be replaced by us, so the order's keys are ones that can be made again.
+  const V3 = { ...RECORDED_CONTRACT, chainId: 8453, version: "ledger3" as const };
+  const onV3 = { sale: { ok: true as const, contract: V3 } };
+
+  test("version 3 mints and signs with the order's kept keys, asked for once with all that names the mint", async () => {
+    for (const seated of [undefined, {}]) {
+      const { f, outcome } = await run({}, { ...onV3, ...(seated ? { seated } : {}) });
+      assert.equal(outcome.issued, 2);
+      assert.deepEqual(f.keyOrders, [{ id: "cs_test_1", contract: V3, onChainEventId: ON_CHAIN_EVENT_ID, quantity: 2 }]);
+      assert.deepEqual(f.minted, [["0xkept0", "0xkept1"]]);
+      assert.deepEqual(f.emails[0]!.tickets.map((t) => t.qrContent.split("/").pop()), ["kept0", "kept1"]);
+      assert.ok(!f.calls.includes("generateBurner"));
+      assert.ok(f.calls.indexOf("orderBurners") < f.calls.indexOf("beginPaidOrder") && f.calls.includes("beginPaidOrder"));
+    }
+    for (const version of ["v2", "ledger", "ledger2"] as const) {
+      const { f } = await run({}, { sale: { ok: true, contract: { ...V3, version } } });
+      assert.ok(!f.calls.includes("orderBurners"), version);
+    }
+  });
+
+  test("version 3: keys that cannot be kept yet are asked for again, and nothing is sent before", async () => {
+    const { f, outcome } = await run({}, { ...onV3, keysFail: { times: 2, again: true } });
+    assert.equal(outcome.issued, 2);
+    assert.deepEqual(f.sleeps, PAID_RETRY_WAITS_MS.slice(0, 2));
+    assert.equal(f.signedFor.length, 1);
+    assert.equal(f.refunds.length, 0);
+  });
+
+  test("version 3: no keys, no mint - refunded once, at once where waiting cannot help", async () => {
+    for (const again of [true, false]) {
+      const { f, outcome } = await run({}, { ...onV3, seated: {}, keysFail: { times: Infinity, again } });
+      assert.equal(outcome.issued, 0);
+      assert.equal(outcome.stoppedReason, "the order's ticket keys could not be saved");
+      assert.equal(f.burnersTried.length, 0);
+      assert.equal(f.refunds.length, 1);
+      assert.equal(f.sleeps.length > 0, again);
+      assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+    }
+  });
+
+  // ── finishing an order an earlier run signed for (lib/ledger3-mint/finish.ts) ──
+  const OLD_REF = "0d".repeat(32);
+  const MINT = { contract: V3, onChainEventId: ON_CHAIN_EVENT_ID, orderRef: OLD_REF, owners: ["0xkept0", "0xkept1"] };
+  const MINTED = { kind: "minted" as const, slots: [41, 44], mint: MINT };
+
+  test("version 3, stopped after its mint: the same tickets are signed and sent, nothing is minted, whatever would stop a new sale", async () => {
+    const noKey = { kind: "record", creator: ORGANISER, feedSigner: FEED_SIGNER, orderKeyRef: null } as const;
+    const stops: Array<[string, FakeOpts]> = [
+      ["nothing in the way", {}],
+      ["the event has ended", { chainEndMs: Date.parse(PAST) }],
+      ["no order key on record", { keys: noKey }],
+      ["registered elsewhere since", { sale: { ok: true, contract: { ...V3, address: "0x" + "99".repeat(20) } } }],
+      ["another event on record", { recorded: "0x" + "98".repeat(32) }],
+      ["no contract to sell on", { sale: { ok: false, reason: "unavailable" } as never }],
+      ["its box cannot be stored", { storeThrows: Infinity }],
+      ["more than one mint takes", { batchMax: 1 }],
+      ["the server is stopping", { stopping: () => true }],
+    ];
+    for (const [what, opts] of stops) {
+      const { f, outcome } = await run({}, { ...onV3, before: MINTED, ...opts });
+      assert.deepEqual([outcome.issued, outcome.refund.kind, outcome.email, outcome.stoppedReason], [2, "not-needed", "sent", null], what);
+      assert.deepEqual(f.emails[0]!.tickets.map((t) => [t.edition, t.qrContent.split("/").pop()]), [[42, "kept0"], [45, "kept1"]], what);
+      assert.equal(f.minted.length + f.signedFor.length + f.begun.length, 0, what);
+      assert.deepEqual(f.saleSlots, [{ sessionId: "cs_test_1", onChainEventId: ON_CHAIN_EVENT_ID, contract: `8453:${V3.address.toLowerCase()}`, slots: [41, 44], orderRef: OLD_REF, issuedTo: MINT.owners }], what);
+      assert.deepEqual([f.closed, f.mustExistAsked], [["minted"], [true]], what);
+      assert.deepEqual(f.doorEntries[0]!.tickets.map((t) => t.edition), [42, 45], what);
+    }
+  });
+
+  test("version 3, minted: the order box it was minted with is the one it keeps, and no other is stored", async () => {
+    for (const opts of [{}, { storeThrows: Infinity }] satisfies FakeOpts[]) {
+      const { f, outcome } = await run({ orderRef: null }, { ...onV3, before: MINTED, event: eventFeed({ encryptionKeyRef: ORDER_KEY_REF }), ...opts });
+      assert.deepEqual([outcome.issued, outcome.refund.kind, outcome.stoppedReason], [2, "not-needed", null]);
+      assert.equal(f.calls.filter((c: string) => c === "storeOrderBlob").length, 0);
+      assert.equal(f.saleSlots[0]!.orderRef, OLD_REF);
+    }
+  });
+
+  test("version 3, seats: finished with the seats on its record, and their names while the hold still has them", async () => {
+    const before = { ...MINTED, mint: { ...MINT, seats: [11, 10] } };
+    const { f, outcome } = await run({}, { ...onV3, seated: {}, before });
+    assert.equal(outcome.issued, 2);
+    assert.deepEqual(f.emails[0]!.tickets.map((t) => t.seat?.seat), [11, 10]);
+    assert.deepEqual([f.saleSlots[0]!.seats, f.settles.map((s) => s.outcome)], [[11, 10], ["minted"]]);
+    const gone = await run({}, { ...onV3, seated: { claim: { ok: false, reason: "the hold is gone" } }, before });
+    assert.deepEqual([gone.outcome.issued, gone.outcome.refund.kind, gone.f.settles.length], [2, "not-needed", 0]);
+  });
+
+  test("version 3, minted, and its event cancelled since: its slots are on record, no ticket is sent, the cancellation refunds it", async () => {
+    for (const also of [{}, { chainEndMs: Date.parse(PAST) }, { seated: { claim: { ok: false as const, reason: "gone" } } }]) {
+      const { f, outcome } = await run({}, { ...onV3, before: MINTED, cancellation: "cancelled", ...also });
+      assert.deepEqual([outcome.issued, outcome.refund.kind, f.emails.length], [0, "queued-cancellation", 0]);
+      assert.deepEqual([f.saleSlots.map((s) => s.slots), f.closed], [[[41, 44]], ["minted"]]);
+    }
+  });
+
+  test("version 3, proved never minted: refunded once, its record closed, its hold let go", async () => {
+    const { f, outcome } = await run({}, { ...onV3, seated: {}, before: { kind: "not-minted" } });
+    assert.deepEqual([outcome.issued, outcome.refund.kind, outcome.stoppedReason], [0, "created", "Its mint never reached the chain"]);
+    assert.deepEqual([f.refunds.length, f.minted.length, f.keyOrders.length, f.closed], [1, 0, 0, ["not-minted"]]);
+    assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+    const cancelled = await run({}, { ...onV3, before: { kind: "not-minted" }, cancellation: "cancelled" });
+    assert.deepEqual([cancelled.outcome.refund.kind, cancelled.f.saleSlots.length], ["queued-cancellation", 0]);
+  });
+
+  test("signed before and not known, or not readable: nothing at all is touched", async () => {
+    for (const before of [undefined, new Error("rpc")]) {
+      const { f, outcome } = await run({}, { ...onV3, taken: "start", ...(before ? { before } : {}) });
+      assert.deepEqual([outcome.refund.kind, outcome.issued], ["left-open", 0]);
+      assert.deepEqual(f.calls, ["orderTaken", "signedBefore"]);
+    }
+  });
+
+  test("version 3, minted, but the keys made now are not the ones it was minted to: nothing sent, nothing refunded", async () => {
+    for (const opts of [
+      { before: { ...MINTED, mint: { ...MINT, owners: ["0xkept1", "0xkept0"] } } },
+      { before: { ...MINTED, slots: [41], mint: { ...MINT, owners: ["0xkept0"] } } },
+      { before: MINTED, keysLost: true },
+    ] satisfies FakeOpts[]) {
+      const { f, outcome } = await run({}, { ...onV3, ...opts });
+      assert.deepEqual([outcome.refund.kind, outcome.issued, f.emails.length, f.saleSlots.length, f.closed.length], ["left-open", 0, 0, 0, 0]);
+    }
+  });
+
+  test("version 3, keys lost before anything was found signed: left open, never refunded, its seats kept", async () => {
+    const { f, outcome } = await run({}, { ...onV3, seated: {}, keysLost: true });
+    assert.deepEqual([outcome.refund.kind, f.settles.map((s) => s.outcome), f.minted.length], ["left-open", ["unresolved"], 0]);
+  });
+
+  test("version 3: once signed, a mint that fails is left for the finish; on every other version it ends now", async () => {
+    const lost = Object.assign(new Error("no answer"), { name: "MintUnresolvedError" });
+    for (const opts of [{ revertAtChunk: 0 }, { seated: { mintThrows: lost } }, { seated: { mintThrows: new Error("execution reverted") } }] satisfies FakeOpts[]) {
+      const { f, outcome } = await run({}, { ...onV3, ...opts });
+      assert.deepEqual([outcome.refund.kind, outcome.issued, f.closed.length], ["left-open", 0, 0]);
+      if ("seated" in opts) assert.deepEqual(f.settles.map((s) => s.outcome), ["unresolved"]);
+      const old = await run({}, opts);
+      assert.deepEqual([old.outcome.refund.kind, old.f.closed.length], ["created", 1]);
+    }
+    // Refused before anything was signed is a certain no.
+    const { outcome } = await run({}, { ...onV3, notSent: Infinity });
+    assert.equal(outcome.refund.kind, "created");
+  });
+
+  test("version 3: a fault between the mint and the codes sends no half order; the finish sends it whole", async () => {
+    const { f, outcome } = await run({}, { ...onV3, fail: "signMessage", signFailAt: 1 });
+    assert.deepEqual([outcome.refund.kind, outcome.issued, f.emails.length, f.saleSlots.length], ["left-open", 0, 0, 1]);
+    const again = await run({}, { ...onV3, before: { ...MINTED, slots: f.saleSlots[0]!.slots } });
+    assert.equal(again.outcome.issued, 2);
+  });
+
   test("the tries and the reading of a sent mint both fit in the time its hold is kept", () => {
     assert.ok(PAID_RETRY_MS <= PAID_LAST_SEND_MS);
     assert.ok(PAID_LAST_SEND_MS + MINT_RESOLVE_BOUND_MS < FULFIL_PIN_MS);
@@ -2004,6 +2188,13 @@ describe("trying again", () => {
     assertInvariant(outcome, s, f);
     assert.equal(f.minted.length, 0);
     assert.equal(outcome.refund.kind, "refunded-elsewhere");
+  });
+
+  test("the hourly cap: waited for when it lifts before the last try, refunded at once when it does not", async () => {
+    const soon = await run({}, { notSent: 3, capLiftsMs: PAID_RETRY_MS - 1_000 });
+    assert.deepEqual([soon.outcome.issued, soon.f.sleeps.length], [2, 3]);
+    const late = await run({}, { notSent: 3, capLiftsMs: PAID_RETRY_MS });
+    assert.deepEqual([late.outcome.stoppedReason, late.outcome.refund.kind, late.f.sleeps.length], ["the hourly cap", "created", 0]);
   });
 
   test("the time spent before the mint, and inside a try, counts against the bound", async () => {
