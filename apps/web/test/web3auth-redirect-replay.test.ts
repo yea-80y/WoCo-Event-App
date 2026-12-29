@@ -9,10 +9,11 @@
  * (`authConnector.connectWithSocialLogin`: `customState.nonce` +
  * `customState.loginParams = JSON.stringify(loginParams)`, the latter carrying the
  * email as `extraLoginOptions.login_hint`) and reads on the way back
- * (`Auth.init`: `postLoginInitiatedMessage(JSON.parse(params.loginParams),
- * params.nonce)`). Web3Auth's hosted pages are not reachable from CI, so the
+ * (`Auth.init`: `postLoginInitiatedMessage(parseRedirectLoginParams(params.loginParams),
+ * params.nonce)`, auth 12). Web3Auth's hosted pages are not reachable from CI, so the
  * extra fields here (numbers, objects, an empty namespace) stand in for anything
- * else the hosted page may add.
+ * else the hosted page may add - which auth 12's allowlist of redirect keys drops,
+ * from the raw return and from ours alike.
  *
  * What this proves: our hand-off gives the frame exactly what the SDK reading the
  * raw return URL would - so a finish that fails after it fails inside the SDK /
@@ -164,8 +165,8 @@ const connectorAuth = () =>
     authConnectionConfig: [],
   });
 
-/** The URL our finish builds the SDK at, from the URL the page was loaded at. */
-function finishUrlFor(returnUrl: string): string {
+/** What our boot capture holds for a return loaded at `returnUrl`. */
+function capturedFrom(returnUrl: string) {
   const tab = new Map<string, string>();
   const storage = { getItem: (k: string) => tab.get(k) ?? null, setItem: (k: string, v: string) => void tab.set(k, v), removeItem: (k: string) => void tab.delete(k) };
   writeRedirectMarker(storage, "#/event/abc", 1_000);
@@ -173,19 +174,24 @@ function finishUrlFor(returnUrl: string): string {
   const out = captureRedirectReturn({ pathname: u.pathname, search: u.search, hash: u.hash }, storage, 2_000);
   assert.equal(out.kind, "finish");
   if (out.kind !== "finish") throw new Error("unreachable");
-  return new URL(urlForFinish(u.pathname, "", out.pending), u.origin).href;
+  return out.pending;
+}
+
+/** The URL our finish builds the SDK at, from the URL the page was loaded at. */
+function finishUrlFor(returnUrl: string): string {
+  const u = new URL(returnUrl);
+  return new URL(urlForFinish(u.pathname, "", capturedFrom(returnUrl)), u.origin).href;
 }
 
 async function initAt(url: string, reply: FrameReply) {
   const page = installPage(url, reply);
   try {
-    const outcome = await connectorAuth()
-      .init()
-      .then(
-        () => ({ ok: true as const }),
-        (e: unknown) => ({ ok: false as const, error: e }),
-      );
-    return { ...page, outcome };
+    const auth = connectorAuth();
+    const outcome = await auth.init().then(
+      () => ({ ok: true as const }),
+      (e: unknown) => ({ ok: false as const, error: e }),
+    );
+    return { ...page, outcome, sessionId: auth.sessionId };
   } finally {
     uninstallPage();
   }
@@ -217,15 +223,22 @@ test("replay: when Web3Auth's frame refuses, Auth.init rejects with ITS reason (
   assert.equal(r.location.hash, "");
 });
 
-test("replay: a return with no loginParams fails inside Auth.init before the frame is asked (JSON.parse of undefined)", async () => {
-  const hash = `#b64Params=${b64url({ nonce: NONCE })}`;
-  const r = await initAt(finishUrlFor(`https://woco.eth.limo/${hash}`), { type: "silent" });
-  assert.equal(r.outcome.ok, false);
-  assert.equal((r.outcome as { error: Error }).error.name, "SyntaxError");
-  assert.equal(loginInitiated(r.sent), undefined);
+test("replay: a return with no loginParams never reaches the frame and opens no session (auth 12 skips it; before, init threw)", async () => {
+  // The same from the raw return and from ours, for no loginParams and for ones that
+  // are not a login. finishWeb3AuthRedirectSignIn refuses a finish with no live
+  // session ("the sign-in result did not open a session", web3auth-account.ts).
+  for (const extra of [{}, { loginParams: "not json" }, { loginParams: JSON.stringify({ loginHint: "x" }) }]) {
+    const hash = `#b64Params=${b64url({ nonce: NONCE, ...extra })}`;
+    for (const url of [`https://woco.eth.limo/${hash}`, finishUrlFor(`https://woco.eth.limo/${hash}`)]) {
+      const r = await initAt(url, { type: "silent" });
+      assert.equal(r.outcome.ok, true, JSON.stringify(extra));
+      assert.equal(loginInitiated(r.sent), undefined, "the frame is never asked");
+      assert.ok(!r.sessionId, "no session");
+    }
+  }
 });
 
-test("replay: the SDK's own parser reads EVERY field, with its type, the same from our finish URL as from the raw return", () => {
+test("replay: the SDK's own parser reads the same from our finish URL as from the raw return; our capture drops nothing", () => {
   const read = (url: string) => {
     installPage(url, { type: "silent" });
     try {
@@ -237,6 +250,13 @@ test("replay: the SDK's own parser reads EVERY field, with its type, the same fr
   const raw = read(`https://woco.eth.limo/${RETURN_HASH}`);
   const ours = read(finishUrlFor(`https://woco.eth.limo/${RETURN_HASH}`));
   assert.deepEqual(ours, raw);
-  assert.equal(typeof ours.version, "number", "non-string values are handed over as they came");
-  assert.deepEqual(ours.whiteLabel, { mode: "dark" });
+  // auth 12 keeps only its own redirect keys, from either URL alike.
+  assert.deepEqual(Object.keys(ours).sort(), ["loginParams", "nonce", "sessionNamespace"]);
+  // Our side still hands every field over with its type (#860): what the SDK keeps
+  // is its choice, never a loss of ours.
+  const held = capturedFrom(`https://woco.eth.limo/${RETURN_HASH}`).params;
+  assert.equal(held.version, 11, "non-string values are handed over as they came");
+  assert.deepEqual(held.whiteLabel, { mode: "dark" });
+  assert.equal(held.appState, "");
+  assert.equal(held.sessionNamespace, "");
 });

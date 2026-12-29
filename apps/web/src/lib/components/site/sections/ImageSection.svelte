@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ImageSection } from '@woco/shared';
-  import { siteImageUrl } from '../site-image-url.js';
+  import { siteImageUrl } from '../site-image-url.svelte.js';
 
   interface Props {
     section: ImageSection;

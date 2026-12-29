@@ -42,8 +42,10 @@ export const WEB3AUTH_SESSION_SECONDS = 86400;
 /**
  * Options the free plan refuses on sapphire_mainnet: Web3Auth's sign-in frame counts
  * any of these in `whiteLabel` as whitelabelling (its I6 check, auth.web3auth.io v11,
- * read 2026-10-22) and the plan check rejects it. Mode, corner styles and method
- * order are not on the list, and neither is our CSS (app.css).
+ * read 2026-10-22; the same list on v12, which @web3auth/auth 12 opens, read 2026-12-29)
+ * and the plan check rejects it. Mode, corner styles and method order are not on the
+ * list, and neither is our CSS (app.css). Nor is `mfaSettings`, which 11.5 forwards to
+ * the frame: the frame flags it only when given, and we never give it.
  */
 export const WEB3AUTH_PAID_WHITELABEL_KEYS = ["appName", "appUrl", "logoDark", "logoLight", "theme", "tncLink", "privacyPolicy"] as const;
 

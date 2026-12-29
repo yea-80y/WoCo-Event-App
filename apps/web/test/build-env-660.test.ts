@@ -79,17 +79,19 @@ const TORUS = /[\\/]@toruslabs[\\/]base-controllers[\\/]dist[\\/]lib\.esm[\\/]ut
 
 test("a listed dependency's env read is cut, byte-length preserved", () => {
   const id = "/x/node_modules/@toruslabs/base-controllers/dist/lib.esm/utils/utils.js";
-  const src = "// (import.meta.env)\nif ((a = import.meta.env) !== null && a[v]) return (b = import.meta.env)[v];";
+  // base-controllers 11's shape, verbatim.
+  const src = 'if (typeof import.meta !== "undefined" && import.meta.env?.[variable]) return import.meta.env?.[variable];';
   const out = withoutDependencyEnvRead(id, src);
   assert.ok(out && "code" in out);
   assert.doesNotMatch(out.code, /import\.meta\.env/);
   assert.equal(out.code.length, src.length, "columns shift and the source map lies");
-  assert.match(out.code, /\(a = undefined\s+\) !== null/);
+  assert.match(out.code, /&& undefined\s+\?\.\[variable\]\) return undefined\s+\?\.\[variable\];$/);
+  assert.equal(new Function("variable", out.code.replace('typeof import.meta !== "undefined" && ', ""))("VITE_X"), undefined);
 });
 
 test("a listed dependency that changed shape fails the build instead of being trusted", () => {
   const id = "/x/node_modules/@toruslabs/base-controllers/dist/lib.esm/utils/utils.js";
-  for (const src of ["import.meta.env import.meta.env", "import.meta.env ".repeat(4)]) {
+  for (const src of ["import.meta.env", "import.meta.env ".repeat(3), "import.meta.env ".repeat(4)]) {
     const out = withoutDependencyEnvRead(id, src);
     assert.ok(out && "error" in out, `accepted ${src.split("import.meta.env").length - 1} reads`);
   }

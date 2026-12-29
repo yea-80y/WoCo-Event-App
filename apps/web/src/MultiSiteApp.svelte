@@ -6,14 +6,37 @@
   import EventPage from './lib/components/site/EventPage.svelte';
   import ShopOrderScreen from './lib/attendee/shop/ShopOrderScreen.svelte';
   import OrganiserNotice from './lib/legal/OrganiserNotice.svelte';
+  import { addFontFaces, fontStack } from './lib/components/site/layout/fonts.js';
+  import type { SiteEdit } from './lib/components/site/layout/site-edit.js';
   import { accentInk } from './lib/utils/accent-ink.js';
   import { setTitle } from './lib/seo/head.js';
-  import { siteImageUrl } from './lib/components/site/site-image-url.js';
+  import { siteImageUrl, takePreviewPhotos } from './lib/components/site/site-image-url.svelte.js';
   // True when config arrives via the builder preview channel (localStorage
   // handoff or postMessage) rather than the baked-at-deploy SITE_CONFIG. Only
   // preview contexts keep listening for config messages — a deployed site must
   // never let another window rewrite its content via postMessage.
   let previewMode = false;
+
+  // Hand editing: only a preview the builder framed for it (`?edit`), never a published site.
+  let editing = $state(false);
+  let layer: ReturnType<typeof import('./lib/components/site/layout/edit-layer.js').startEditLayer> | null = null;
+  async function startEditing(builder: Window, origin: string): Promise<void> {
+    if (editing || builder !== window.parent || !new URLSearchParams(location.search).has('edit')) return;
+    editing = true;
+    const { startEditLayer } = await import('./lib/components/site/layout/edit-layer.js');
+    layer = startEditLayer((edit: SiteEdit) => builder.postMessage({ type: 'woco-edit', edit }, origin));
+    builder.postMessage({ type: 'woco-edit-ready' }, origin);
+  }
+
+  /**
+   * A preview is drawn by whichever page opened it, so only the design is taken from that page:
+   * which server to call and where the app lives stay this build's own.
+   */
+  function previewConfig(c: SiteRuntimeConfig): SiteRuntimeConfig {
+    const { apiUrl: _api, wocoAppUrl: _app, gatewayUrl: from, ...rest } = c;
+    const known = typeof from === 'string' && /^https?:\/\/[\w.:-]+$/.test(from);
+    return { ...rest, ...(known ? { gatewayUrl: from } : {}) } as SiteRuntimeConfig;
+  }
 
   // Try to get config from localStorage (same-origin case).
   // Returns null if nothing is found — postMessage handler will fill it in.
@@ -26,8 +49,9 @@
     const preview = localStorage.getItem('woco:site-preview');
     if (preview) {
       try {
-        const c = JSON.parse(preview) as SiteRuntimeConfig;
-        if (c?.site) return c;
+        const c = previewConfig(JSON.parse(preview) as SiteRuntimeConfig);
+        // Sections read it as they mount, before the effect below sets it.
+        if (c?.site) return (window.SITE_CONFIG = c);
       } catch {}
     }
     return null;
@@ -44,7 +68,7 @@
   function logoUrl(): string | null {
     const ref = site?.theme?.logoSwarmRef;
     if (!ref || /^0+$/.test(ref)) return null;
-    return siteImageUrl(gatewayUrl, ref);
+    return siteImageUrl(gatewayUrl, ref) || null;
   }
 
   type Route =
@@ -111,12 +135,9 @@
     root.style.setProperty('--error', '#ef4444');
     root.style.setProperty('--transition', '0.15s ease');
 
-    const fontMap: Record<string, string> = {
-      system: "system-ui, -apple-system, sans-serif",
-      serif:  "Georgia, 'Times New Roman', serif",
-      display: "'Playfair Display', Georgia, serif",
-    };
-    root.style.setProperty('--font-family', fontMap[fontFamily] ?? fontMap.system);
+    addFontFaces();
+    root.style.setProperty('--font-family', fontStack(fontFamily));
+    root.style.setProperty('--font-heading', fontStack(site.theme.headingFont ?? fontFamily));
 
     const radiusMap: Record<string, string> = { sm: '4px', md: '8px', lg: '12px' };
     const r = radiusMap[radius] ?? '4px';
@@ -178,11 +199,19 @@
     // re-pushes on every edit, which is what makes the inline canvas live.
     let pollId: ReturnType<typeof setInterval> | null = null;
     const handler = (e: MessageEvent) => {
+      // Only the builder that framed or opened this preview says what it draws.
+      if (!e.source || (e.source !== window.parent && e.source !== window.opener)) return;
+      if (e.data?.type === 'woco-edit-view') { layer?.view(e.data); return; }
+      if (e.data?.type === 'woco-edit-note') { layer?.say(String(e.data.text ?? '')); return; }
       if (e.data?.type === 'woco-preview' && e.data.data) {
         try {
-          const c = JSON.parse(e.data.data) as SiteRuntimeConfig;
+          const c = previewConfig(JSON.parse(e.data.data) as SiteRuntimeConfig);
           if (c?.site) {
+            takePreviewPhotos(e.data.photos);
+            window.SITE_CONFIG = c; // sections read it as they mount, before the effect below
             config = c;
+            void startEditing(e.source as Window, e.origin);
+            requestAnimationFrame(() => layer?.redrawn());
             logoFailed = false; // a new/replaced logo deserves a fresh try
             if (pollId) { clearInterval(pollId); pollId = null; }
           }
@@ -191,9 +220,10 @@
     };
     window.addEventListener('message', handler);
 
-    if (!site) {
-      // No localStorage handoff — handshake with whichever window owns us:
-      // the builder tab that opened us, or the builder page framing us.
+    {
+      // Handshake with whichever window owns us: the builder tab that opened us, or the
+      // builder page framing us. Asked even after a localStorage handoff, which carries the
+      // site but not the pictures that are still only on this device.
       const requestConfig = () => {
         const target = window.opener && !window.opener.closed
           ? window.opener as Window
@@ -203,6 +233,7 @@
         }
       };
       requestConfig();
+      if (site) return () => window.removeEventListener('message', handler);
       // Retry a few times in case the opener was navigating; give up after ~6s.
       let tries = 0;
       pollId = setInterval(() => {
@@ -455,7 +486,13 @@
       {#if page}
         <main>
           {#each page.sections as section (section.id)}
-            <SectionRenderer {section} {site} {gatewayUrl} {apiUrl} />
+            {#if editing}
+              <div data-section={section.id} data-section-type={section.type}>
+                <SectionRenderer {section} {site} {gatewayUrl} {apiUrl} editing />
+              </div>
+            {:else}
+              <SectionRenderer {section} {site} {gatewayUrl} {apiUrl} />
+            {/if}
           {/each}
         </main>
       {:else}

@@ -20,11 +20,11 @@
     resolveEmbed,
     supportedProviderNames,
   } from "../../components/site/sections/embed-src.js";
-  import { uploadSiteImage } from "../../api/sites.js";
-  import { builderImageUrl, holdPhoto } from "./held-photos.svelte.js";
+  import { addSitePhoto } from "./add-photo.js";
+  import { builderImageUrl } from "./held-photos.svelte.js";
+  import LayoutPanel from "./LayoutPanel.svelte";
   import { retrySameImageUrl } from "../../components/site/image-fallback.js";
   import { getMyShops, getShop } from "../../api/shops.js";
-  import { compressImage, imgPreset } from "../../utils.js";
 
   interface Props {
     section: Section;
@@ -69,16 +69,7 @@
       .catch(() => { shopCategories = []; });
   });
 
-  /** The reference to put in the site for a photo just picked. */
-  async function addPhoto(file: File): Promise<string> {
-    const base64 = await compressImage(file, imgPreset.siteImage);
-    if (!canUpload) return holdPhoto(base64);
-    const res = await uploadSiteImage(base64, gatewayUrl);
-    // Stripe no longer verified since the builder asked: keep the photo, Publish says what is needed.
-    if (res.code === 'STRIPE_VERIFICATION_REQUIRED') return holdPhoto(base64);
-    if (!res.ok || !res.data) throw new Error(res.error ?? 'Upload failed');
-    return res.data.imageRef;
-  }
+  const addPhoto = (file: File) => addSitePhoto(file, { canUpload, gatewayUrl });
 
   // ── Gallery upload state ──────────────────────────────────────────────────
   let galleryUploadState = $state<'idle' | 'uploading' | 'error'>('idle');
@@ -187,7 +178,9 @@
     <hr class="editor-divider" />
   {/if}
 
-  {#if section.type === 'hero'}
+  {#if section.type === 'layout'}
+    <LayoutPanel {section} {onpatch} {addPhoto} />
+  {:else if section.type === 'hero'}
     {@const s = section as HeroSection}
     <label class="field-row">
       <span class="field-label">Heading</span>

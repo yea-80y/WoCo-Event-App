@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { siteImageUrl } from '../site-image-url.js';
-  import { safeHref, safeSwarmRef, type HeroSection as HeroSectionType } from '@woco/shared';
+  import { safeImageUrl } from '../site-image-url.svelte.js';
+  import { safeHref, type HeroSection as HeroSectionType } from '@woco/shared';
 
   interface Props {
     section: HeroSectionType;
@@ -11,15 +11,14 @@
 
   // Organiser input: a link that is not an ordinary one renders as no button at all.
   const ctaHref = $derived(safeHref(section.ctaHref));
-  // A blob: address (the builder's preview) holds no character that could leave the url().
-  const bgRef = $derived(/^blob:[\w:/.-]+$/.test(section.bgImageRef ?? '') ? section.bgImageRef! : safeSwarmRef(section.bgImageRef));
-  const bgStyle = $derived(bgRef ? `background-image: url(${siteImageUrl(gatewayUrl, bgRef)})` : '');
+  const bgUrl = $derived(safeImageUrl(gatewayUrl, section.bgImageRef));
+  const bgStyle = $derived(bgUrl ? `background-image: url(${bgUrl})` : '');
 </script>
 
 <section
   class="hero"
   style={bgStyle}
-  class:has-bg={!!bgRef}
+  class:has-bg={!!bgUrl}
   class:heading-only={!section.subheading && !(section.ctaLabel && ctaHref)}
 >
   <div class="inner">

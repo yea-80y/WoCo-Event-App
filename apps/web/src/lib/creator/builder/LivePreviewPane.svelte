@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import type { SiteEdit } from '../../components/site/layout/site-edit.js';
+  import { EDIT_PAGE, previewOrigin } from './preview-windows.js';
   /**
    * Live site canvas — renders the real multisite runtime (multi-site.html) in
    * an iframe and re-pushes the builder's config snapshot on every (debounced)
@@ -9,6 +12,12 @@
   interface Props {
     /** JSON SiteRuntimeConfig snapshot — debounced upstream. */
     data: string;
+    /** Pictures still only on this device, by the reference standing for each. */
+    photos?: Record<string, Blob>;
+    /** A change made by hand on the page. */
+    onedit?: (edit: SiteEdit, say: (text: string) => void) => void;
+    /** The page open in the editor; the preview goes to it. */
+    page?: string;
     /** Fullscreen overlay (small screens) instead of a docked panel. */
     overlay?: boolean;
     onclose?: () => void;
@@ -17,7 +26,7 @@
     /** Collapse the docked pane (desktop split view only). */
     onminimize?: () => void;
   }
-  let { data, overlay = false, onclose, onopenfull, onminimize }: Props = $props();
+  let { data, photos = {}, onedit, page, overlay = false, onclose, onopenfull, onminimize }: Props = $props();
 
   let iframeEl = $state<HTMLIFrameElement | undefined>();
   let loaded = $state(false);
@@ -36,10 +45,25 @@
     stageH > 0 ? Math.max(240, Math.round((stageH - GUTTER * 2) / scale)) : 800
   );
 
+  const post = (message: Record<string, unknown>) => iframeEl?.contentWindow?.postMessage(message, previewOrigin());
+  let ready = $state(false); // the frame's editing controls are up
+
+  onMount(() => {
+    const handler = (e: MessageEvent) => {
+      if (!iframeEl || e.source !== iframeEl.contentWindow || e.origin !== previewOrigin()) return;
+      if (e.data?.type === 'woco-edit-ready') ready = true;
+      if (e.data?.type === 'woco-edit' && e.data.edit) onedit?.(e.data.edit as SiteEdit, (text) => post({ type: 'woco-edit-note', text }));
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  });
+  $effect(() => { if (ready) post({ type: 'woco-edit-view', scale: overlay ? 1 : scale }); });
+  $effect(() => { if (ready && page) post({ type: 'woco-edit-view', page }); });
+
   // Push the latest snapshot whenever it changes, once the iframe is ready.
   $effect(() => {
     if (!loaded || !data) return;
-    iframeEl?.contentWindow?.postMessage({ type: 'woco-preview', data }, '*');
+    iframeEl?.contentWindow?.postMessage({ type: 'woco-preview', data, photos }, previewOrigin());
   });
 </script>
 
@@ -102,7 +126,7 @@
       <iframe
         class="frame frame-fill"
         bind:this={iframeEl}
-        src="./multi-site.html"
+        src={EDIT_PAGE}
         title="Live site preview"
         onload={() => (loaded = true)}
       ></iframe>
@@ -111,7 +135,7 @@
         <iframe
           class="frame"
           bind:this={iframeEl}
-          src="./multi-site.html"
+          src={EDIT_PAGE}
           title="Live site preview"
           style="width: {frameW}px; height: {frameH}px; transform: scale({scale});"
           onload={() => (loaded = true)}

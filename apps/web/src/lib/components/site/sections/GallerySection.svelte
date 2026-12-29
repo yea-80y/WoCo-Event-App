@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { GallerySection as GallerySectionType } from '@woco/shared';
-  import { siteImageUrl } from '../site-image-url.js';
+  import { siteImageUrl } from '../site-image-url.svelte.js';
   import { retrySameImageUrl } from '../image-fallback.js';
 
   interface Props {
