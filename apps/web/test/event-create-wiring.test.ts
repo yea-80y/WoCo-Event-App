@@ -70,8 +70,11 @@ for (const file of CREATORS) {
     for (const prop of shared) {
       const v = boundVar(editor, prop);
       assert.ok(v, `${file}: <EventEditor> must bind:${prop} - unbound, the editor's value never leaves it`);
-      const expr = passedExpr(button, prop);
-      assert.ok(expr, `${file}: <PublishButton> must be given ${prop}`);
+      const passed = passedExpr(button, prop);
+      assert.ok(passed, `${file}: <PublishButton> must be given ${prop}`);
+      // One step back through a value worked out from it, e.g. `seriesToPublish`.
+      const derived = /^\w+$/.test(passed) ? new RegExp(`const ${passed} = \\$derived\\((.*)\\);`).exec(src) : null;
+      const expr = derived?.[1] ?? passed;
       assert.match(expr, new RegExp(`\\b${v.replace(/\$/g, "\\$")}\\b`), `${file}: ${prop} must be the variable the editor writes (${v})`);
     }
   });

@@ -86,6 +86,8 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:dismissed-broadcast": ["neutral", "the composer"],
   "woco:test-send-email": ["neutral", "the composer"],
   "woco:import-prefill": ["neutral", "the event form"],
+  "woco:event-draft:": ["neutral", "the event form; + account + draft id"],
+  "woco:event-link-done:": ["neutral", "the event form; + account + draft id"],
   "woco:builder-canvas-collapsed": ["neutral", "the builder"],
   "woco:last-site-id": ["neutral", "the builder"],
   "woco:preview-timestamp": ["neutral", "the builder's preview"],

@@ -5,8 +5,9 @@
   import { ETHERNA_GATEWAY_URL } from "../../swarm/gateways.js";
   import StripeVerifyGate from "./StripeVerifyGate.svelte";
   import SubENSPicker from "../builder/SubENSPicker.svelte";
-  import ImportUrlPanel, { type ImportPreview, type ImportTier } from "./ImportUrlPanel.svelte";
+  import ImportUrlPanel, { type ImportPreview } from "./ImportUrlPanel.svelte";
   import { localInputFromNow } from "./date.js";
+  import { newTier, tierFromImport, type TierGroup } from "./ticket-tiers.js";
   import { onMount } from "svelte";
   import { navigate } from "../../router/router.svelte.js";
   import { newSeatedDraft, publishableSeries, type Admission, type SeatedDraft } from "../seating/seated-draft.js";
@@ -49,7 +50,7 @@
   let collectEmail = $state(true);
   let collectInfo = $state(false);
   let orderFields = $state<OrderField[]>([]);
-  let importedTiers = $state<ImportTier[] | null>(null);
+  let tiers = $state<TierGroup[]>([newTier()]);
 
   function applyImport(p: ImportPreview) {
     if (p.name)        title       = p.name;
@@ -57,7 +58,7 @@
     if (p.description) description = p.description;
     if (p.startDate)   startDate   = p.startDate;
     if (p.location)    location    = p.location;
-    if (p.tiers && p.tiers.length > 0) importedTiers = p.tiers;
+    if (p.tiers && p.tiers.length > 0) tiers = p.tiers.map(tierFromImport);
   }
 
   // Auto-apply prefill if user came here via EventsTab "Create event from this →"
@@ -114,7 +115,7 @@
     bind:collectEmail
     bind:collectInfo
     bind:cryptoRecipientMissing
-    bind:importedTiers
+    bind:tiers
     bind:geo
     bind:tags
     bind:admission

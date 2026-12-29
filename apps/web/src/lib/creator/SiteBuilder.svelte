@@ -1,16 +1,26 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { ETHERNA_GATEWAY_URL } from "../swarm/gateways.js";
   import { CANONICAL_APP_ORIGIN } from "../sub-ens/host-label.js";
-  import { eventPageFeedTopic, subEnsWebUrl, type ClaimMode, type EventGeo, type EventTag, type OrderField, type PaymentConfig } from "@woco/shared";
+  import { eventHasPlace, eventPageFeedTopic, subEnsWebUrl, type ClaimMode, type EventGeo, type EventTag, type OrderField, type PaymentConfig } from "@woco/shared";
   import { auth } from "../auth/auth-store.svelte.js";
   import { loginRequest } from "../auth/login-request.svelte.js";
   import { authPost } from "../api/client.js";
-  import { router } from "../router/router.svelte.js";
+  import { navigate, router } from "../router/router.svelte.js";
   import EventEditor from "./events/EventEditor.svelte";
   import PublishButton from "./events/PublishButton.svelte";
   import StripeVerifyGate from "./events/StripeVerifyGate.svelte";
-  import ImportUrlPanel, { type ImportPreview, type ImportTier } from "./events/ImportUrlPanel.svelte";
+  import ImportUrlPanel, { type ImportPreview } from "./events/ImportUrlPanel.svelte";
+  import EventDraftList from "./events/EventDraftList.svelte";
+  import PreparedEventCheck from "./events/PreparedEventCheck.svelte";
+  import { readEventLink } from "@woco/shared/event/event-link";
+  import { blankEventForm, deviceTimeZone, draftFromLink, eventFacts, factsComplete } from "./events/prepared-event.js";
+  import {
+    claimDeviceEventDrafts, dropEventDraft, eventPublishedFrom, forgetUnusedDraftPhotos, keepDraftPhoto, listEventDrafts,
+    markLinkPublished, readDraftPhoto, readEventDraft, saveEventDraft, worthKeeping,
+    type EventDraft, type EventFormState, type LinkOrigin,
+  } from "./events/event-drafts.js";
+  import { tierFromImport, type TierGroup } from "./events/ticket-tiers.js";
   import AdvancedSetup from "./builder/AdvancedSetup.svelte";
   import SiteSelector from "./builder/SiteSelector.svelte";
   import EventDomainPicker, { type EventDomainIntent } from "./builder/EventDomainPicker.svelte";
@@ -22,7 +32,7 @@
   import { describeSubEnsError, subEnsErrorDetail, subEnsErrorFrom } from "../sub-ens/errors.js";
   import { ApiError } from "../api/errors.js";
   import DomainLinker from "./builder/DomainLinker.svelte";
-  import { newSeatedDraft, publishableSeries, type Admission, type SeatedDraft } from "./seating/seated-draft.js";
+  import { publishableSeries, type Admission, type SeatedDraft } from "./seating/seated-draft.js";
 
   const apiUrl = import.meta.env.VITE_API_URL ?? "";
   const advanced = $derived(router.params.advanced === "1");
@@ -42,34 +52,68 @@
     payment?: PaymentConfig;
   };
 
-  let eventTitle = $state("");
-  let eventTagline = $state("");
-  let eventDescription = $state("");
-  let eventStartDate = $state("");
-  let eventEndDate = $state("");
-  let eventLocation = $state("");
+  // ── The event being made, kept on this device until it is published ──────────
+  /** Whose drafts these are: the account on screen, "" = signed out. */
+  const account = $derived(auth.isConnected && auth.parent ? auth.parent.toLowerCase() : "");
+  let draftOwner = $state(untrack(() => account));
+  claimDeviceEventDrafts(untrack(() => draftOwner));
+
+  /** What the address asked for: an event written into a link, or one started here before. */
+  function askedFor(): { draft: EventDraft | null; refused: string } {
+    const { link, draft } = router.params;
+    if (link) {
+      const reading = readEventLink(link);
+      if ("refused" in reading) return { draft: null, refused: reading.refused };
+      const made = draftFromLink(reading.event);
+      // The same link again is the same event, with whatever has been changed in it since.
+      return { draft: readEventDraft(draftOwner, made.id) ?? made, refused: "" };
+    }
+    if (draft) {
+      const kept = readEventDraft(draftOwner, draft);
+      return { draft: kept, refused: kept ? "" : "That event is not kept on this device any more. If it was published, it is in your events." };
+    }
+    return { draft: null, refused: "" };
+  }
+  const asked = untrack(askedFor);
+  const form = asked.draft?.form ?? blankEventForm();
+  let draftId = $state(asked.draft?.id ?? crypto.randomUUID());
+  /** Set when the event was filled in from a link: the organiser confirms it before publishing. */
+  let linkOrigin = $state<LinkOrigin | null>(asked.draft?.link ?? null);
+  /** Shown before sign-in only when there is an event to show. */
+  let hasEvent = $state(!!asked.draft);
+  let publishedBefore = $state(untrack(() => (linkOrigin ? eventPublishedFrom(draftOwner, draftId) : null)));
+  let draftUnsaved = $state(false);
+  let draftsVersion = $state(0);
+
+  let eventTitle = $state(form.title);
+  let eventTagline = $state(form.tagline);
+  let eventDescription = $state(form.description);
+  let eventStartDate = $state(form.startDate);
+  let eventEndDate = $state(form.endDate);
+  // Until a place is picked the search starts from the link's words: the picker clears the line itself.
+  let eventLocation = $state(form.geo ? form.location : asked.draft?.link?.place || form.location);
   // The place search's coordinates drive the "near me" filter on Discover.
-  let eventGeo = $state<EventGeo | undefined>(undefined);
-  let eventTags = $state<EventTag[]>([]);
+  let eventGeo = $state<EventGeo | undefined>(form.geo);
+  let eventTags = $state<EventTag[]>(form.tags);
   let eventImageDataUrl = $state<string | null>(null);
+  let eventTiers = $state<TierGroup[]>(form.tiers);
   let eventSeries = $state<SeriesDraft[]>([]);
-  let eventOrderFields = $state<OrderField[]>([]);
-  let claimMode = $state<ClaimMode>("email");
-  let collectEmail = $state(true);
-  let collectInfo = $state(false);
+  let eventOrderFields = $state<OrderField[]>(form.orderFields);
+  let claimMode = $state<ClaimMode>(form.claimMode);
+  let collectEmail = $state(form.collectEmail);
+  let collectInfo = $state(form.collectInfo);
   let cryptoRecipientMissing = $state(false);
   // null = checking · false = unverified · true = Stripe charges_enabled. Only
   // gates publish when the event takes card payments (crypto-only is not gated on
   // Stripe — see docs/EVENT_CREATION_ANTI_ABUSE.md).
   let stripeVerified = $state<boolean | null>(null);
   // The two routes (docs/SEATING.md): both drafts kept, only the chosen one published.
-  let admission = $state<Admission>("general");
-  let seatedDraft = $state<SeatedDraft>(newSeatedDraft("GBP"));
-  let standingToo = $state(false);
+  let admission = $state<Admission>(form.admission);
+  let seatedDraft = $state<SeatedDraft>(form.seated);
+  let standingToo = $state(form.standingToo);
   // Seats always sell by card.
   const anyCardEnabled = $derived(admission === "seated" || eventSeries.some((s) => s.payment?.stripeEnabled === true));
   let createdEventId = $state<string | null>(null);
-  let importedTiers = $state<ImportTier[] | null>(null);
 
   function applyImport(p: ImportPreview) {
     if (p.name)        eventTitle       = p.name;
@@ -77,12 +121,126 @@
     if (p.description) eventDescription = p.description;
     if (p.startDate)   eventStartDate   = p.startDate;
     if (p.location)    eventLocation    = p.location;
-    if (p.tiers && p.tiers.length > 0) importedTiers = p.tiers;
+    if (p.tiers && p.tiers.length > 0) eventTiers = p.tiers.map(tierFromImport);
   }
+
+  // "Create event from this" in the website builder leaves the details here for the form.
+  onMount(() => {
+    try {
+      const raw = sessionStorage.getItem("woco:import-prefill");
+      if (!raw) return;
+      sessionStorage.removeItem("woco:import-prefill");
+      applyImport(JSON.parse(raw) as ImportPreview);
+    } catch { /* unreadable: the form opens empty */ }
+  });
+
+  const formNow = (): EventFormState => ({
+    title: eventTitle, tagline: eventTagline, description: eventDescription, startDate: eventStartDate, endDate: eventEndDate,
+    location: eventLocation, geo: eventGeo, tags: eventTags, tiers: eventTiers, orderFields: eventOrderFields,
+    claimMode, collectEmail, collectInfo, admission, seated: seatedDraft, standingToo,
+  });
+
+  // The photo is too big for the draft's own entry, so the entry names it and it is kept beside.
+  let photoKey = $state(asked.draft?.photo ?? "");
+  let photoKept: string | null = null;
+  /** The photo now on the form still has to be written down (after the entry that names it). */
+  $effect(() => {
+    const photo = eventImageDataUrl;
+    if (photo === photoKept || step !== 1) return;
+    photoKept = photo;
+    const key = photo ? crypto.randomUUID() : "";
+    photoKey = key;
+    if (photo) keepDraftPhoto(key, photo).catch(() => { draftUnsaved = true; });
+  });
+  onMount(async () => {
+    const key = photoKey;
+    const photo = key ? await readDraftPhoto(key) : null;
+    if (photo && !eventImageDataUrl && photoKey === key) eventImageDataUrl = photoKept = photo;
+    await forgetUnusedDraftPhotos();
+  });
+
+  $effect(() => {
+    const now = $state.snapshot(formNow()) as EventFormState;
+    if (step !== 1 || publishedBefore) return;
+    if (!worthKeeping(now, photoKey)) return dropEventDraft(draftOwner, draftId);
+    draftUnsaved = !saveEventDraft(draftOwner, {
+      v: 1, id: draftId, updatedAt: Date.now(), form: now,
+      ...(photoKey ? { photo: photoKey } : {}),
+      ...(linkOrigin ? { link: $state.snapshot(linkOrigin) } : {}),
+    });
+  });
+
+  const otherDrafts = $derived.by(() => {
+    void draftsVersion;
+    return listEventDrafts(draftOwner).filter((d) => d.id !== draftId);
+  });
+  function deleteDraft(d: EventDraft) {
+    dropEventDraft(draftOwner, d.id);
+    draftsVersion++;
+  }
+
+  // Signing in keeps the event on screen and files it under the account. Any other change of
+  // account clears it: it is in the drafts of the one that left.
+  let editorRun = $state(0);
+  $effect(() => {
+    const now = account;
+    untrack(() => {
+      if (now === draftOwner) return;
+      const signedIn = draftOwner === "";
+      claimDeviceEventDrafts(now);
+      draftOwner = now;
+      stripeVerified = null;
+      if (signedIn) {
+        publishedBefore = linkOrigin ? eventPublishedFrom(now, draftId) : null;
+      } else if (step === 1) {
+        clearForm();
+      }
+    });
+  });
+  function clearForm() {
+    const blank = blankEventForm();
+    draftId = crypto.randomUUID();
+    linkOrigin = null;
+    hasEvent = false;
+    publishedBefore = null;
+    confirmedFacts = "";
+    eventTitle = blank.title;
+    eventTagline = blank.tagline;
+    eventDescription = blank.description;
+    eventStartDate = blank.startDate;
+    eventEndDate = blank.endDate;
+    eventLocation = blank.location;
+    eventGeo = undefined;
+    eventTags = blank.tags;
+    eventTiers = blank.tiers;
+    eventOrderFields = blank.orderFields;
+    claimMode = blank.claimMode;
+    collectEmail = blank.collectEmail;
+    collectInfo = blank.collectInfo;
+    admission = blank.admission;
+    seatedDraft = blank.seated;
+    standingToo = blank.standingToo;
+    eventImageDataUrl = photoKept = null;
+    photoKey = "";
+    editorRun++;
+  }
+
+  // ── What an event from a link must have confirmed before it is published ─────
+  const seriesToPublish = $derived(publishableSeries(admission, $state.snapshot(seatedDraft) as SeatedDraft, standingToo, eventSeries));
+  const facts = $derived(eventFacts({
+    title: eventTitle, startDate: eventStartDate, endDate: eventEndDate, location: eventLocation, hasPlace: eventHasPlace(eventGeo),
+    series: seriesToPublish, timeZone: linkOrigin?.timeZone || deviceTimeZone(),
+  }));
+  /** The exact list that was ticked: a change to anything on it asks again. */
+  let confirmedFacts = $state("");
+  const confirmed = $derived(factsComplete(facts) && confirmedFacts === JSON.stringify(facts));
 
   function onEventPublished(eventId: string) {
     createdEventId = eventId;
     step = 2;
+    dropEventDraft(draftOwner, draftId);
+    if (linkOrigin) markLinkPublished(draftOwner, draftId, eventId);
+    void forgetUnusedDraftPhotos();
   }
 
   // Step 2 — deploy targets
@@ -472,66 +630,122 @@
         you can change it.
       </p>
 
-      {#if !auth.isConnected}
+      {#if asked.refused}
+        <p class="link-refused" role="alert">{asked.refused}</p>
+      {/if}
+      {#if otherDrafts.length > 0}
+        <EventDraftList drafts={otherDrafts} ondelete={deleteDraft} />
+      {/if}
+
+      {#if publishedBefore}
+        <div class="auth-prompt">
+          <p>You have already published an event from this link.</p>
+          <div class="published-before">
+            <button class="btn btn--primary" onclick={() => navigate(`/creator/events/${publishedBefore}`)}>See that event</button>
+            <button class="btn btn--ghost" onclick={() => { publishedBefore = null; }}>Make another from it</button>
+          </div>
+        </div>
+      {:else if !auth.isConnected && !hasEvent}
         <div class="auth-prompt">
           <p>Sign in to create the event.</p>
           <button class="btn-primary" onclick={() => loginRequest.request()}>Sign in</button>
         </div>
+        <ImportUrlPanel linkOnly />
       {:else}
         <div class="event-form">
-          {#if anyCardEnabled}
+          {#if linkOrigin}
+            <div class="from-link">
+              <p><strong>This event was filled in from a link.</strong> Nothing is published until you do it. Read it through, add a photo and pick the venue.</p>
+              {#if linkOrigin.unread.length > 0}
+                <ul>
+                  {#each linkOrigin.unread as note, i (i)}<li>{note}</li>{/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
+
+          {#if auth.isConnected && anyCardEnabled}
             <StripeVerifyGate bind:verified={stripeVerified} />
           {/if}
 
-          <ImportUrlPanel onapply={applyImport} />
+          {#if !linkOrigin}
+            <ImportUrlPanel onapply={applyImport} linkOnly={!auth.isConnected} />
+          {/if}
 
-          <EventEditor
-            bind:title={eventTitle}
-            bind:tagline={eventTagline}
-            bind:description={eventDescription}
-            bind:startDate={eventStartDate}
-            bind:endDate={eventEndDate}
-            bind:location={eventLocation}
-            bind:geo={eventGeo}
-            bind:tags={eventTags}
-            bind:imageDataUrl={eventImageDataUrl}
-            bind:series={eventSeries}
-            bind:orderFields={eventOrderFields}
-            bind:claimMode
-            bind:collectEmail
-            bind:collectInfo
-            bind:cryptoRecipientMissing
-            bind:importedTiers
-            bind:admission
-            bind:seated={seatedDraft}
-            bind:standingToo
-          />
+          {#key editorRun}
+            <EventEditor
+              bind:title={eventTitle}
+              bind:tagline={eventTagline}
+              bind:description={eventDescription}
+              bind:startDate={eventStartDate}
+              bind:endDate={eventEndDate}
+              bind:location={eventLocation}
+              bind:geo={eventGeo}
+              bind:tags={eventTags}
+              bind:imageDataUrl={eventImageDataUrl}
+              bind:series={eventSeries}
+              bind:orderFields={eventOrderFields}
+              bind:claimMode
+              bind:collectEmail
+              bind:collectInfo
+              bind:cryptoRecipientMissing
+              bind:tiers={eventTiers}
+              bind:admission
+              bind:seated={seatedDraft}
+              bind:standingToo
+            />
+          {/key}
 
-          <PublishButton
-            title={eventTitle}
-            tagline={eventTagline}
-            description={eventDescription}
-            startDate={eventStartDate}
-            endDate={eventEndDate}
-            location={eventLocation}
-            geo={eventGeo}
-            tags={eventTags}
-            imageDataUrl={eventImageDataUrl}
-            series={publishableSeries(admission, $state.snapshot(seatedDraft), standingToo, eventSeries)}
-            orderFields={collectInfo ? eventOrderFields : undefined}
-            {claimMode}
-            {apiUrl}
-            {gatewayUrl}
-            skipAutoList
-            label="Create event →"
-            disabled={cryptoRecipientMissing || (anyCardEnabled && stripeVerified !== true)}
-            disabledReason={anyCardEnabled && stripeVerified !== true
-              ? "Verify your Stripe account above to accept card payments — or turn card payments off."
-              : cryptoRecipientMissing
-                ? "Connect a wallet for crypto payouts above, or disable crypto on all tiers."
-                : undefined}
-            onpublished={onEventPublished}
-          />
+          {#if draftUnsaved}
+            <p class="link-refused" role="alert">This browser could not keep a copy of your event. Publish before you close this page, or it is lost.</p>
+          {/if}
+
+          {#if linkOrigin}
+            <PreparedEventCheck
+              {facts}
+              linkPlace={linkOrigin.place}
+              zoneFromLink={!!linkOrigin.timeZone}
+              linkCurrency={linkOrigin.currency}
+              {confirmed}
+              onconfirm={(yes) => { confirmedFacts = yes ? JSON.stringify(facts) : ""; }}
+            />
+          {/if}
+
+          {#if !auth.isConnected}
+            <div class="auth-prompt">
+              <p>Sign in to publish. Your event is kept on this device in the meantime.</p>
+              <button class="btn-primary" onclick={() => loginRequest.request()}>Sign in</button>
+            </div>
+          {:else}
+
+            <PublishButton
+              title={eventTitle}
+              tagline={eventTagline}
+              description={eventDescription}
+              startDate={eventStartDate}
+              endDate={eventEndDate}
+              location={eventLocation}
+              geo={eventGeo}
+              tags={eventTags}
+              imageDataUrl={eventImageDataUrl}
+              series={seriesToPublish}
+              orderFields={collectInfo ? eventOrderFields : undefined}
+              {claimMode}
+              {apiUrl}
+              {gatewayUrl}
+              skipAutoList
+              label="Create event →"
+              disabled={cryptoRecipientMissing || (anyCardEnabled && stripeVerified !== true) || (!!linkOrigin && !confirmed)}
+              disabledReason={anyCardEnabled && stripeVerified !== true
+                ? "Verify your Stripe account above to accept card payments — or turn card payments off."
+                : cryptoRecipientMissing
+                  ? "Connect a wallet for crypto payouts above, or disable crypto on all tiers."
+                  : linkOrigin && !confirmed
+                    ? "Check the details above and tick the box to publish."
+                    : undefined}
+              onpublished={onEventPublished}
+            />
+          {/if}
         </div>
       {/if}
     </div>
@@ -881,6 +1095,12 @@
   .auth-prompt p { margin: 0 0 1rem; }
 
   .event-form { display: flex; flex-direction: column; gap: 1.125rem; }
+  .published-before { display: flex; flex-wrap: wrap; gap: 0.625rem; justify-content: center; }
+  .from-link { padding: 0.875rem 1rem; border: 1px solid var(--border-hover); border-radius: var(--radius-md); background: var(--bg-surface); font-size: 0.9375rem; line-height: 1.5; color: var(--text-secondary); }
+  .from-link p { margin: 0; }
+  .from-link strong { color: var(--text); font-weight: 600; }
+  .from-link ul { margin: 0.625rem 0 0; padding-left: 1.125rem; color: var(--warning); font-size: 0.875rem; }
+  .link-refused { margin: 0; font-size: 0.875rem; line-height: 1.5; color: var(--error); }
 
   /* ── Success banner ───────────────────────────────────────────────────────── */
   .success-banner {

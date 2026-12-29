@@ -6,7 +6,7 @@
   import OrderFieldsEditor from "./OrderFieldsEditor.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import GenreTagPicker from "./GenreTagPicker.svelte";
-  import type { ImportTier } from "./ImportUrlPanel.svelte";
+  import type { TierGroup } from "./ticket-tiers.js";
   import { localInputFromNow } from "./date.js";
   import AdmissionChoice from "../seating/AdmissionChoice.svelte";
   import type { Admission, SeatedDraft } from "../seating/seated-draft.js";
@@ -36,7 +36,8 @@
     collectEmail: boolean;
     collectInfo: boolean;
     cryptoRecipientMissing: boolean;
-    importedTiers?: ImportTier[] | null;
+    /** The ticket types as edited; `series` is what they publish as. */
+    tiers: TierGroup[];
     geo?: EventGeo;
     tags?: EventTag[];
     /** Which route (docs/SEATING.md). Offered only with seatedEventsAllowed and a `seated` draft. */
@@ -64,7 +65,7 @@
     collectEmail = $bindable(),
     collectInfo = $bindable(),
     cryptoRecipientMissing = $bindable(),
-    importedTiers = $bindable(null),
+    tiers = $bindable(),
     geo = $bindable(undefined),
     tags = $bindable([]),
   }: Props = $props();
@@ -143,10 +144,10 @@
     Also sell standing or unreserved tickets
   </label>
   {#if standingToo}
-    <TicketSeriesEditor bind:series bind:cryptoRecipientMissing bind:importedTiers {startDate} {endDate} />
+    <TicketSeriesEditor bind:series bind:cryptoRecipientMissing bind:tiers {startDate} {endDate} />
   {/if}
 {:else}
-  <TicketSeriesEditor bind:series bind:cryptoRecipientMissing bind:importedTiers {startDate} {endDate} />
+  <TicketSeriesEditor bind:series bind:cryptoRecipientMissing bind:tiers {startDate} {endDate} />
 {/if}
 
 {#if FEATURES.cryptoPaymentsAllowed}
