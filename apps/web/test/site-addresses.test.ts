@@ -1,6 +1,6 @@
 /**
  * A published site at every kind of address: a domain's root, a gateway path, and pages opened
- * one level deeper than they are stored. The browser run is woco-ops' own; this holds the rules.
+ * one level deeper than they are stored. Which screen an address opens: site-route.test.ts.
  * MUTATION: take the root from the address's last slash, leave a link as `./` or `#/`, let the
  * script run in the builder's preview, or give the script and site-links.ts different roots.
  */
