@@ -4,7 +4,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { doorsReason, doorsSealed, removalLeaves } from "../../src/keyring/doors.js";
+import { doorsDurable, doorsReason, doorsSealed, removalLeaves } from "../../src/keyring/doors.js";
 
 const P = "0x" + "a1".repeat(20);
 const P1 = P;
@@ -126,6 +126,73 @@ test("removalLeaves compares in any case", () => {
   const up = (a: string) => a.toUpperCase().replace("0X", "0x");
   assert.equal(removalLeaves(read([up(E), up(P1)], [up(P1)], 1, up(E)), [P1], up(P1)), "refused");
   assert.equal(removalLeaves(read([E, P1], [P1], 0, up(E)), [up(P1)], P1), "ok");
+});
+
+// doorsDurable (two doors PR 1; plan check 12-29 Q2 + Q6). C is a recovery code's door key.
+const C = "0x" + "c0".repeat(20);
+type Kind = "code" | "not-code" | "unread";
+const durable = (
+  owners: string[],
+  ringEntries: string[] | null,
+  ringGen: number,
+  creator: string | null,
+  kinds: Record<string, Kind>,
+) => ({ ...read(owners, ringEntries, ringGen, creator), kinds });
+
+test("doorsDurable: a code counts only when listed, in the ring, and its record reads code", () => {
+  for (const role of ["organiser", "attendee"] as const) {
+    assert.equal(doorsDurable(durable([P1, C], [P1, C], 1, P1, { [P1]: "not-code", [C]: "code" }), role), "yes", role);
+    // A record without a ring entry: the code never took the keys.
+    assert.equal(doorsDurable(durable([P1, C], [P1], 1, P1, { [P1]: "not-code", [C]: "code" }), role), "no", role);
+    // A ring entry without a record: typing the code heals it.
+    assert.equal(doorsDurable(durable([P1, C], [P1, C], 1, P1, { [P1]: "not-code", [C]: "not-code" }), role), "no", role);
+    // An entry for a code no longer listed (removed, rotation owed) is not a way in.
+    assert.equal(doorsDurable(durable([P1], [P1, C], 1, P1, { [P1]: "not-code", [C]: "code" }), role), "no", role);
+    // A code that is the only door left still counts: the passkey that broke was removed.
+    assert.equal(doorsDurable(durable([C], [C], 2, P1, { [C]: "code" }), role), "yes", role);
+    // One passkey, no ring.
+    assert.equal(doorsDurable(durable([P1], null, 0, P1, { [P1]: "not-code" }), role), "no", role);
+    // Two passkeys: not two ways in until the sealed source record says they are independent.
+    assert.equal(doorsDurable(durable([P1, P2], [P1, P2], 1, P1, { [P1]: "not-code", [P2]: "not-code" }), role), "no", role);
+  }
+});
+
+test("doorsDurable: what could not be read is 'unread', never yes and never a plain no", () => {
+  for (const role of ["organiser", "attendee"] as const) {
+    assert.equal(doorsDurable(null, role), "unread", role);
+    assert.equal(doorsDurable(durable([P1, C], [P1, C], 1, P1, { [P1]: "not-code", [C]: "unread" }), role), "unread", role);
+    // An owner missing from the map counts as unread.
+    assert.equal(doorsDurable(durable([P1, C], [P1, C], 1, P1, { [P1]: "not-code" }), role), "unread", role);
+    // A code found wins over another door that could not be read.
+    assert.equal(doorsDurable(durable([P1, C], [P1, C], 1, P1, { [P1]: "unread", [C]: "code" }), role), "yes", role);
+    // An unread owner with no ring entry cannot be a way in, so it does not make the answer unread.
+    assert.equal(doorsDurable(durable([P1, C], [P1], 1, P1, { [P1]: "not-code", [C]: "unread" }), role), "no", role);
+  }
+});
+
+test("doorsDurable (Q6): an attendee's email sign-in beside a passkey counts at generation 0 only; never for an organiser", () => {
+  const kinds = { [E]: "not-code", [P1]: "not-code" } as const;
+  assert.equal(doorsDurable(durable([E, P1], [P1], 0, E, kinds), "attendee"), "yes");
+  assert.equal(doorsDurable(durable([E, P1], [P1], 0, E, kinds), "organiser"), "no");
+  // Past generation 0 the email key opens nothing.
+  assert.equal(doorsDurable(durable([E, P1], [P1], 1, E, kinds), "attendee"), "no");
+  // Email only: one way in.
+  assert.equal(doorsDurable(durable([E], null, 0, E, { [E]: "not-code" }), "attendee"), "no");
+  assert.equal(doorsDurable(durable([E], [], 0, E, { [E]: "not-code" }), "attendee"), "no");
+  // The creator no longer listed (email sign-in switched off).
+  assert.equal(doorsDurable(durable([P1], [P1], 0, E, { [P1]: "not-code" }), "attendee"), "no");
+  // The creator with its own ring entry is a passkey, not an email sign-in: not a second way in by itself.
+  assert.equal(doorsDurable(durable([P1, P2], [P1], 0, P1, { [P1]: "not-code", [P2]: "not-code" }), "attendee"), "no");
+  // No creator known.
+  assert.equal(doorsDurable(durable([E, P1], [P1], 0, null, kinds), "attendee"), "no");
+  // The email clause does not need the kind reads: an unread passkey record does not hide it.
+  assert.equal(doorsDurable(durable([E, P1], [P1], 0, E, { [E]: "unread", [P1]: "unread" }), "attendee"), "yes");
+});
+
+test("doorsDurable compares in any case", () => {
+  const up = (a: string) => a.toUpperCase().replace("0X", "0x");
+  assert.equal(doorsDurable(durable([up(P1), up(C)], [P1, C], 1, P1, { [up(C)]: "code", [P1]: "not-code" }), "organiser"), "yes");
+  assert.equal(doorsDurable(durable([up(E), P1], [up(P1)], 0, up(E), { [E]: "not-code", [P1]: "not-code" }), "attendee"), "yes");
 });
 
 test("addresses compare in any case", () => {
