@@ -388,6 +388,7 @@
       return;
     }
     if (edit.op === 'photo') {
+      if (!(edit.file instanceof File)) return;
       const forSite = site.siteId;
       try {
         const ref = await addSitePhoto(edit.file, { canUpload: stripeVerified === true, gatewayUrl });

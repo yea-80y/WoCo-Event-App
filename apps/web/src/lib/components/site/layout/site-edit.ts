@@ -1,4 +1,5 @@
-import { copyLayout, layoutId, type LayoutRow, type LayoutSection, type Section, type Site } from "@woco/shared";
+import { copyLayout, eachSiteImage, layoutId, type LayoutRow, type LayoutSection, type Section, type Site } from "@woco/shared";
+import { cleanRows } from "./clean-rows.js";
 
 /**
  * What the preview may ask of the builder. The builder owns the design: the preview draws what
@@ -45,14 +46,17 @@ export function findPart(site: Site, itemId: string) {
 /** Makes the change in `site`; returns the id of a section it added. A section that has gone is left alone. */
 export function applySiteEdit(site: Site, edit: SiteEdit, newId: () => string): string | null {
   if (edit.op === "rows") {
+    if (!edit.rows || typeof edit.rows !== "object") return null;
+    const held = new Set<string>();
+    eachSiteImage(site, (ref) => { held.add(ref); });
     for (const page of site.pages) for (const s of page.sections) {
-      if (s.type === "layout" && Object.hasOwn(edit.rows, s.id) && Array.isArray(edit.rows[s.id])) s.rows = edit.rows[s.id];
+      if (s.type === "layout" && Object.hasOwn(edit.rows, s.id) && Array.isArray(edit.rows[s.id])) s.rows = cleanRows(edit.rows[s.id], (ref) => held.has(ref));
     }
     return null;
   }
   if (edit.op === "order") {
     const page = site.pages.find((p) => p.slug === edit.slug);
-    if (!page) return null;
+    if (!page || !Array.isArray(edit.ids)) return null;
     const at = (id: string) => { const i = edit.ids.indexOf(id); return i < 0 ? edit.ids.length : i; };
     page.sections = [...page.sections].sort((a, b) => at(a.id) - at(b.id));
     return null;

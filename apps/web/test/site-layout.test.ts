@@ -1,7 +1,7 @@
 /**
  * The flexible block and hand editing: what a change does to the design, undo, and that every
  * image a site holds is found (it is uploaded at Publish and served by the gateway from that list).
- * MUTATION: drop any place from eachSiteImage, keep ids on a copied block, apply an edit to the
+ * MUTATION: drop any place from eachSiteImage, skip cleanRows, keep ids on a copied block, apply an edit to the
  * wrong section, or let an unknown colour through - each fails here.
  */
 import assert from "node:assert/strict";
@@ -20,6 +20,46 @@ const ids = (s: Site, page = 0) => s.pages[page].sections.map((x) => x.id);
 const partIds = (l: LayoutSection) => l.rows.flatMap((r) => [r.id, ...r.columns.flatMap((c) => [c.id, ...c.items.map((i) => i.id)])]);
 let n = 0;
 const newId = () => `new${++n}`;
+
+test("an edit from the preview is rebuilt from known fields, safe links and photos the design holds", () => {
+  const s = site({ ...block("a"), bgImageRef: "held:mine" });
+  const items = [
+    { id: "b1", kind: "button", label: "Go", href: "javascript:alert(1)", onclick: "x", colour: "red;}", font: "nope", tilt: 900 },
+    { id: "b1", kind: "button", label: "Site", href: "example.com/a", colour: "#ff0000", wide: true },
+    { id: "p1", kind: "image", ref: "held:mine" }, { id: "p2", kind: "image", ref: "f".repeat(64), alt: 5 },
+    { id: "x", kind: "script", text: "x" }, { id: "y", kind: "constructor" }, null, { id: "h", kind: "heading", text: { a: 1 }, size: "vast" },
+  ];
+  applySiteEdit(s, { op: "rows", rows: { a: [{ id: "r", evil: 1, columns: [{ id: "c", width: 99, bg: "accent", items }] }, "no"] } } as never, newId);
+  const [row, extra] = (s.pages[0].sections[0] as LayoutSection).rows;
+  assert.equal(extra, undefined);
+  assert.deepEqual(Object.keys(row).sort(), ["columns", "id"]);
+  assert.equal(row.columns[0].width, 12);
+  assert.equal(row.columns[0].bg, "accent");
+  const [bad, good, mine, foreign, heading, ...rest] = row.columns[0].items as unknown as Record<string, unknown>[];
+  assert.deepEqual(bad, { id: "b1", kind: "button", label: "Go", href: "", tilt: 8 });
+  assert.notEqual(good.id, "b1");
+  assert.deepEqual({ ...good, id: "" }, { id: "", kind: "button", label: "Site", href: "https://example.com/a", colour: "#ff0000", wide: true });
+  assert.equal(mine.ref, "held:mine");
+  assert.deepEqual(foreign, { id: "p2", kind: "image", ref: "", alt: "", shape: "natural" });
+  assert.deepEqual(heading, { id: "h", kind: "heading", text: "", size: "lg" });
+  assert.deepEqual(rest, []);
+});
+
+test("the starter block, and every field the format names, survive an edit unchanged", () => {
+  const s = site(block("a"));
+  const full = [{ id: "r", gap: "lg", columns: [{ id: "c", width: 5.5, align: "center", valign: "bottom", bg: "#112233", pad: "sm", border: true, corners: "rounded", items: [
+    { id: "1", kind: "heading", text: "H", size: "huge", font: "anton", weight: "black", colour: "accent", upper: true, outline: true, tight: true, tilt: -3 },
+    { id: "2", kind: "text", text: "T", size: "sm", font: "lora", colour: "muted", upper: true },
+    { id: "3", kind: "image", ref: "", alt: "A", shape: "circle", corners: "rounded", tilt: 2 },
+    { id: "4", kind: "button", label: "B", href: "#/x", look: "outline", shape: "pill", size: "lg", shadow: "hard", font: "syne", colour: "card", upper: true, wide: true, tilt: 1 },
+    { id: "5", kind: "line", colour: "text", thick: 8 },
+    { id: "6", kind: "ticker", words: ["a", "b"], between: "star", size: "xl", font: "bungee", colour: "bg", accent: "border", upper: true },
+    { id: "7", kind: "space", size: "lg" },
+  ] }] }];
+  const rows = [...(s.pages[0].sections[0] as LayoutSection).rows, ...full];
+  applySiteEdit(s, { op: "rows", rows: { a: JSON.parse(JSON.stringify(rows)) } } as never, newId);
+  assert.deepEqual((s.pages[0].sections[0] as LayoutSection).rows, rows);
+});
 
 test("a drag changes the blocks it names and nothing else", () => {
   const s = site(block("a"), { id: "text", type: "richText", markdown: "x" }, block("b"));
