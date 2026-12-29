@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Section, Site } from '@woco/shared';
+  import LayoutSection from '../layout/LayoutSection.svelte';
   import HeroSection from './HeroSection.svelte';
   import RichTextSection from './RichTextSection.svelte';
   import GallerySection from './GallerySection.svelte';
@@ -17,9 +18,11 @@
     site: Site;
     gatewayUrl: string;
     apiUrl: string;
+    /** In the builder's preview. */
+    editing?: boolean;
   }
 
-  let { section, site, gatewayUrl, apiUrl }: Props = $props();
+  let { section, site, gatewayUrl, apiUrl, editing = false }: Props = $props();
 
   // CSS variables injected on the wrapper control vertical padding inside each
   // section component via var(--sec-pt) / var(--sec-pb). Hero manages its own
@@ -36,7 +39,9 @@
   const CARD_SECTIONS = new Set(['richText', 'openingHours', 'contactForm', 'embed']);
 </script>
 
-{#if section.type === 'hero'}
+{#if section.type === 'layout'}
+  <LayoutSection {section} {gatewayUrl} {editing} />
+{:else if section.type === 'hero'}
   <HeroSection {section} {gatewayUrl} />
 {:else}
   <div

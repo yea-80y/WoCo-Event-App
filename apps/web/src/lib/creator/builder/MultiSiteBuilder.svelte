@@ -15,6 +15,9 @@
   import MySitesScreen from './MySitesScreen.svelte';
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from './site-drafts.js';
+  import { applySiteEdit, findPart, type SiteEdit } from '../../components/site/layout/site-edit.js';
+  import { addSitePhoto } from './add-photo.js';
+  import { History } from './history.js';
   import { isOwnPreview, openPreviewTab, previewOrigin } from './preview-windows.js';
   import { forgetUnusedPhotos, isHeld, loadHeldPhotos, previewPhotos, uploadHeldPhotos } from './held-photos.svelte.js';
   import LivePreviewPane from './LivePreviewPane.svelte';
@@ -348,6 +351,61 @@
   });
 
   // ── Live canvas ───────────────────────────────────────────────────────────────
+  // Undo covers the whole design: pages, menu and brand, whichever panel or drag changed them.
+  const history = new History();
+  let historyOf = '';
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+  const designText = () => JSON.stringify({ theme: site.theme, nav: site.nav, pages: site.pages });
+  function markHistory(): void { canUndo = history.canUndo; canRedo = history.canRedo; }
+  function stepBack(redo = false): void {
+    if (historyOf !== site.siteId) return;
+    const was = redo ? history.redo(designText()) : history.undo(designText());
+    if (was) Object.assign(site, JSON.parse(was));
+    markHistory();
+    showNow();
+  }
+  /** Sends the preview the design as it is now, without waiting for typing to pause. */
+  function showNow(): void { previewData = lastPreviewData = buildPreviewData(); }
+
+  /** Ctrl+Z in a text box is that box's own undo. */
+  function onUndoKey(e: KeyboardEvent): void {
+    if (screen !== 'builder' || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+    if ((e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]')) return;
+    e.preventDefault();
+    stepBack(e.shiftKey);
+  }
+
+  let openPage = $state<string | undefined>();
+  let openSection = $state<{ id: string } | null>(null);
+  async function onSiteEdit(edit: SiteEdit, say: (text: string) => void): Promise<void> {
+    if (edit.op === 'undo' || edit.op === 'redo') return stepBack(edit.op === 'redo');
+    if (edit.op === 'open') {
+      if (edit.show) mobilePreviewOpen = false;
+      else if (mobilePreviewOpen) return;
+      tab = 'pages';
+      openSection = { id: edit.id };
+      return;
+    }
+    if (edit.op === 'photo') {
+      const forSite = site.siteId;
+      try {
+        const ref = await addSitePhoto(edit.file, { canUpload: stripeVerified === true, gatewayUrl });
+        const part = site.siteId === forSite ? findPart(site, edit.item) : null;
+        if (part?.kind !== 'image') return;
+        part.ref = ref;
+        part.alt ||= edit.file.name.replace(/\.[^.]+$/, '').slice(0, 160);
+        showNow();
+      } catch (err) {
+        say(err instanceof Error && err.message ? err.message : 'Could not add that photo');
+      }
+      return;
+    }
+    const made = applySiteEdit(site, edit, () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`);
+    if (made && !mobilePreviewOpen) { tab = 'pages'; openSection = { id: made }; }
+    showNow();
+  }
+
   // Debounced snapshot pushed to the inline preview iframe on every edit. The
   // synchronous buildPreviewData() call is what establishes deep reactivity on
   // the whole draft; only the assignment is deferred.
@@ -378,7 +436,11 @@
   $effect(() => {
     if (screen !== 'builder') return;
     const snap = buildPreviewData();
+    const id = site.siteId;
+    const design = designText();
     const t = setTimeout(() => {
+      if (historyOf !== id) { historyOf = id; history.start(design); } else history.record(design);
+      markHistory();
       previewData = snap;
       lastPreviewData = snap;
     }, 180);
@@ -944,6 +1006,8 @@
   });
 </script>
 
+<svelte:window onkeydown={onUndoKey} />
+
 <div class="builder" class:canvas-collapsed={canvasCollapsed}>
   {#if !auth.ready}
     <!-- Auth restoring from IndexedDB — avoid flashing the sign-in screen -->
@@ -1011,13 +1075,19 @@
       </div>
 
       <div class="tab-bar-right">
+        <button class="step-btn" disabled={!canUndo} onclick={() => stepBack()} title="Undo (Ctrl+Z)" aria-label="Undo">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M5 2.5L2 5.5l3 3M2.5 5.5H8a3.5 3.5 0 010 7H5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="step-btn" disabled={!canRedo} onclick={() => stepBack(true)} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M9 2.5l3 3-3 3M11.5 5.5H6a3.5 3.5 0 000 7h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
         <button
           class="preview-btn"
           onclick={() => { if (canvasWide) openPreview(); else mobilePreviewOpen = true; }}
           title="Draft preview — only visible to you. Publish to get a shareable link."
         >
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M6 2H2v10h10V8M9 2h3v3M8 6l4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span class="preview-label">Preview</span>
+          <span class="preview-label">{canvasWide ? 'Preview' : 'Edit on page'}</span>
         </button>
         <button
           class="publish-btn"
@@ -1118,7 +1188,7 @@
       {:else if tab === 'brand'}
         <BrandTab bind:site {gatewayUrl} />
       {:else if tab === 'pages'}
-        <PagesTab bind:site {gatewayUrl} canUpload={stripeVerified === true} />
+        <PagesTab bind:site {gatewayUrl} canUpload={stripeVerified === true} bind:page={openPage} open={openSection} />
       {:else if tab === 'nav'}
         <NavTab bind:site />
       {:else if tab === 'events'}
@@ -1180,6 +1250,8 @@
         <LivePreviewPane
           data={previewData}
           photos={canvasPhotos}
+          onedit={onSiteEdit}
+          page={openPage}
           onopenfull={openPreview}
           onminimize={() => setCanvasCollapsed(true)}
         />
@@ -1202,6 +1274,8 @@
     overlay
     data={previewData}
     photos={canvasPhotos}
+    onedit={onSiteEdit}
+    page={openPage}
     onclose={() => (mobilePreviewOpen = false)}
     onopenfull={openPreview}
   />
@@ -1451,6 +1525,20 @@
     gap: 0.5rem;
     flex-shrink: 0;
   }
+
+  .step-btn {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius-sm);
+  }
+
+  .step-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+  .step-btn:disabled { opacity: 0.35; cursor: default; }
 
   .preview-btn {
     display: flex;

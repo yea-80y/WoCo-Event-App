@@ -5,6 +5,8 @@
  * sites - so the window must also be one this builder framed or opened.
  */
 export const PREVIEW_PAGE = "./multi-site.html";
+/** The preview beside the editor, which can be edited by hand. */
+export const EDIT_PAGE = `${PREVIEW_PAGE}?edit=1`;
 
 const opened = new Set<unknown>();
 

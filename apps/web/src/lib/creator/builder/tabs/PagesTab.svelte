@@ -1,16 +1,22 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import type { Site, Section, SectionType, Page } from "@woco/shared";
   import { FEATURES } from "@woco/shared";
   import SectionEditor from "../SectionEditor.svelte";
+  import { copySection, starterLayout } from "../../../components/site/layout/site-edit.js";
 
   interface Props {
     site: Site;
     gatewayUrl?: string;
     /** A Stripe-verified organiser's photos upload as they are added; anyone else's wait for Publish. */
     canUpload?: boolean;
+    /** The page shown here, by address. */
+    page?: string;
+    /** A section picked on the preview: its settings open. */
+    open?: { id: string } | null;
   }
 
-  let { site = $bindable(), gatewayUrl, canUpload = false }: Props = $props();
+  let { site = $bindable(), gatewayUrl, canUpload = false, page = $bindable(), open = null }: Props = $props();
 
   // ── State ─────────────────────────────────────────────────────────────────────
   let selectedPageIdx = $state(0);
@@ -18,6 +24,20 @@
   let addPageTitle = $state('');
   let showSectionPicker = $state(false);
   let expandedSectionId = $state<string | null>(null);
+
+  // The preview follows the page chosen here, and a section picked there opens here.
+  $effect(() => { page = selectedPage?.slug; });
+  $effect(() => {
+    const id = open?.id;
+    if (!id) return;
+    untrack(() => {
+      const at = site.pages.findIndex((p) => p.sections.some((s) => s.id === id));
+      if (at < 0) return;
+      selectedPageIdx = at;
+      expandedSectionId = id;
+      void tick().then(() => document.getElementById(`section-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+    });
+  });
 
   // ── Helpers ───────────────────────────────────────────────────────────────────
   function uid(): string {
@@ -66,6 +86,7 @@
   function createDefaultSection(type: SectionType): Section {
     const id = uid();
     switch (type) {
+      case 'layout':       return starterLayout(id);
       case 'hero':         return { id, type, heading: 'New section' };
       case 'richText':     return { id, type, markdown: '' };
       case 'gallery':      return { id, type, images: [] };
@@ -98,8 +119,7 @@
 
   function dupSection(i: number) {
     const secs = site.pages[pi].sections;
-    const copy = JSON.parse(JSON.stringify(secs[i])) as Section;
-    copy.id = uid();
+    const copy = copySection($state.snapshot(secs[i]) as Section, uid());
     secs.splice(i + 1, 0, copy);
     expandedSectionId = copy.id;
   }
@@ -162,6 +182,7 @@
   }
 
   const SECTION_TYPES: SectionTypeMeta[] = [
+    { type: 'layout',        icon: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="2" width="8" height="12" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="11" y="2" width="4" height="5" rx="1" stroke="currentColor" stroke-width="1.3"/><rect x="11" y="9" width="4" height="5" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>', label: 'Your own layout', desc: 'Drag photos, words and buttons anywhere', color: '#3b82f6' },
     { type: 'hero',          icon: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="3" width="14" height="10" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M3 8.5h5M3 11h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><rect x="1" y="3" width="6" height="3.5" rx="1" fill="currentColor" opacity=".18"/></svg>', label: 'Hero banner',    desc: 'Full-width intro with heading + CTA',   color: '#7c6cf0' },
     { type: 'richText',      icon: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2 4h12M2 7h12M2 10h8M2 13h5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>', label: 'Rich text',      desc: 'Markdown content block',               color: '#5c9e46' },
     { type: 'image',         icon: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="1" y="2" width="14" height="12" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M1 10.5l4-3.5 3.5 2.5 2.5-2L15 10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" opacity=".6"/><circle cx="5.5" cy="6" r="1.5" fill="currentColor" opacity=".4"/></svg>', label: 'Single image',   desc: 'One photo — full width or contained',  color: '#2090c0' },
@@ -191,6 +212,7 @@
 
   function sectionSummary(sec: Section): string {
     switch (sec.type) {
+      case 'layout':       { const n = sec.rows.flatMap((r) => r.columns).length; return `${n} column${n !== 1 ? 's' : ''}`; }
       case 'hero':         return sec.heading?.slice(0, 40) ?? '';
       case 'richText':     return sec.markdown?.slice(0, 40) ?? '';
       case 'image':        return sec.ref ? `${sec.layout} · ${sec.alt || '(no alt)'}` : '(no image yet)';
@@ -286,6 +308,7 @@
             {@const meta = sectionMeta(sec.type)}
             <div
               class="section-card"
+              id="section-{sec.id}"
               class:expanded={expandedSectionId === sec.id}
               class:dragging={dragIndex === i}
               class:drop-target={dropIndex === i && dragIndex !== null && dragIndex !== i}
