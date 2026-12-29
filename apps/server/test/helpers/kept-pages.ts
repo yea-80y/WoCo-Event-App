@@ -21,7 +21,7 @@ enableFeature("walletLoginAllowed");
 const HOST = "test.woco.local";
 export const MIN = 60_000;
 export const HOUR = 60 * MIN;
-export const b2h = (b: Uint8Array) => Buffer.from(b).toString("hex");
+const b2h = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
 /** Server-written feeds: topic hex -> page, or a fault. */
 export const feeds = new Map<string, Record<string, unknown> | "error">();
@@ -43,13 +43,13 @@ export let details: typeof import("../../src/lib/event/event-details.js");
 export let saved: typeof import("../../src/lib/event/organiser-saved.js");
 export let service: typeof import("../../src/lib/event/service.js");
 let memoHooks: typeof import("../../src/lib/swarm/display-read-memo.js").__displayReadMemoTestHooks;
-export let ring: typeof import("../../src/lib/keyring/current-ring.js");
+let ring: typeof import("../../src/lib/keyring/current-ring.js");
 export let recordEventFeedSigner: typeof import("../../src/lib/event/feed-signer-record.js").recordEventFeedSigner;
 let setStripeAccount: typeof import("../../src/lib/stripe/accounts.js").setStripeAccount;
 export let rememberWrittenEventsIndex: typeof import("../../src/lib/site/events-index.js").rememberWrittenEventsIndex;
 export let app: Hono;
 let dir: string;
-export const anchors = new Map<string, string>();
+const anchors = new Map<string, string>();
 
 const net: Server = createServer((req, res) => {
   const url = new URL(req.url ?? "", "http://x");
@@ -194,6 +194,23 @@ export function site(o: Organiser, eventIds: string[]): string {
   const siteId = shared.newOwnedSiteId(o.account.address);
   feeds.set(indexTopic(siteId), indexOf(siteId, o, eventIds));
   return siteId;
+}
+
+/** The organiser removes a passkey: their account gets a new key ring, and this server learns of it. */
+export async function passkeyRemoved(o: Organiser): Promise<void> {
+  const { newAccountSecret } = await import("@woco/shared/keyring/account-secret");
+  const { buildKeyRing, encodeKeyRing, boxKeyRefOf, NO_RING } = await import("@woco/shared/keyring/ring");
+  const { passkeyBoxKeypair } = await import("@woco/shared/keyring/passkey-box");
+  const { signBoxKeyStatement } = await import("@woco/shared/keyring/box-key");
+  const { bytesTreeChunks, bytesTreeRoot } = await import("@woco/shared/swarm/bytes-tree");
+  const parent = o.account.address.toLowerCase();
+  const priv = new Uint8Array(32).fill(9);
+  const box = passkeyBoxKeypair(new Uint8Array(32).fill(4));
+  const statement = signBoxKeyStatement({ parent, coOwner: new Wallet(`0x${b2h(priv)}`).address.toLowerCase(), boxKeyRef: boxKeyRefOf(box.publicKey), issuedAt: 1 }, priv);
+  const bytes = encodeKeyRing(await buildKeyRing({ parent, gen: 1, prev: NO_RING, secret: newAccountSecret(), prior: [newAccountSecret()], members: [{ statement, boxPublicKey: box.publicKey }] }));
+  for (const c of bytesTreeChunks(bytes)) chunks.set(c.address, c.chunk);
+  anchors.set(parent, `0x${bytesTreeRoot(bytes)}`);
+  assert.equal((await ring.currentRing(parent, { fresh: true })).status, "ring");
 }
 
 /** What this server published last, as its record on disk says. Read again at the next question. */

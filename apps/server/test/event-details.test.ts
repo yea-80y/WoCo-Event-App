@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
-  HOUR, MIN, chunks, details, event, eventReads, faulty, openEvent, organiser, publishedPages, save, saved, service, shared, signed, until, withoutSwarm, world,
+  HOUR, MIN, chunks, details, event, eventReads, faulty, openEvent, organiser, passkeyRemoved, publishedPages, save, saved, service, shared, signed, until, withoutSwarm, world,
 } from "./helpers/kept-pages.js";
 
 /** As if written elsewhere: nothing tells this server. */
@@ -54,6 +54,8 @@ test("an edit the organiser signs in the browser shows at once, even after one r
 test("a save, and an event this server changes, drop that organiser's or that event's copy and no other", async () => {
   const [o, other] = [organiser(), organiser()];
   const [mine, sibling, theirs] = [await event(o), await event(o), await event(other)];
+  // Both have saved something, so any copy dropped below is read from Swarm and not from the cache under it.
+  for (const who of [o, other]) saved.organiserSaved(who.account.address.toLowerCase());
   await Promise.all([mine, sibling, theirs].map((id) => openEvent(id)));
   const owner = (id: string) => (id === theirs ? other : o);
   /** Which of them the next visitors make this server read. */
@@ -68,6 +70,15 @@ test("a save, and an event this server changes, drop that organiser's or that ev
   assert.deepEqual(await readAgain(), [true, false, false]);
 });
 
+test("a passkey removed (a new key ring) drops the organiser's copies: the old keys' event is not shown", async () => {
+  const [o, other] = [organiser(), organiser()];
+  const [mine, theirs] = [await event(o), await event(other)];
+  await Promise.all([openEvent(mine), openEvent(theirs)]);
+  await passkeyRemoved(o);
+  assert.equal((await openEvent(mine)).status, 404, "nothing is signed under the new keys yet");
+  await withoutSwarm(async () => assert.equal((await openEvent(theirs)).status, 200));
+});
+
 test("details being read when the organiser saves are not kept", async () => {
   const o = organiser();
   const eventId = await event(o);
@@ -76,10 +87,10 @@ test("details being read when the organiser saves are not kept", async () => {
   const reading = openEvent(eventId);
   await until(() => eventReads(o, eventId) > 0, "the read under way");
   saved.organiserSaved(o.account.address.toLowerCase());
-  await changedElsewhere(o, eventId, "New date");
   release();
   world.held = null;
-  await reading;
+  assert.equal((await reading).title, "First title", "it still answers whoever asked");
+  await changedElsewhere(o, eventId, "New date");
   assert.equal((await openEvent(eventId)).title, "New date");
 });
 

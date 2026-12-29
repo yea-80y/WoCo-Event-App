@@ -9,9 +9,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { Wallet } from "ethers";
 import {
-  HOUR, MIN, anchors, b2h, chunks, event, faulty, feeds, indexOf, indexTopic, list, organiser, publishedPages, reads, ring, save, saved, service, shared, signed, site, until, visit, withoutSwarm, world,
+  HOUR, MIN, chunks, event, faulty, feeds, indexOf, indexTopic, list, organiser, passkeyRemoved, publishedPages, reads, save, saved, service, shared, signed, site, until, visit, withoutSwarm, world,
 } from "./helpers/kept-pages.js";
 
 test("a copy older than 5 minutes is answered at once and read again behind; after a day the visitor waits", async () => {
@@ -131,22 +130,10 @@ test("a changed list is read again by itself, so the next visitor finds it ready
 });
 
 test("a passkey removed (a new key ring) drops the organiser's lists", async () => {
-  const { newAccountSecret } = await import("@woco/shared/keyring/account-secret");
-  const { buildKeyRing, encodeKeyRing, boxKeyRefOf, NO_RING } = await import("@woco/shared/keyring/ring");
-  const { passkeyBoxKeypair } = await import("@woco/shared/keyring/passkey-box");
-  const { signBoxKeyStatement } = await import("@woco/shared/keyring/box-key");
-  const { bytesTreeChunks, bytesTreeRoot } = await import("@woco/shared/swarm/bytes-tree");
   const o = organiser();
   const siteId = site(o, [await event(o)]);
   await visit(siteId);
-  const parent = o.account.address.toLowerCase();
-  const priv = new Uint8Array(32).fill(9);
-  const box = passkeyBoxKeypair(new Uint8Array(32).fill(4));
-  const statement = signBoxKeyStatement({ parent, coOwner: new Wallet(`0x${b2h(priv)}`).address.toLowerCase(), boxKeyRef: boxKeyRefOf(box.publicKey), issuedAt: 1 }, priv);
-  const bytes = encodeKeyRing(await buildKeyRing({ parent, gen: 1, prev: NO_RING, secret: newAccountSecret(), prior: [newAccountSecret()], members: [{ statement, boxPublicKey: box.publicKey }] }));
-  for (const c of bytesTreeChunks(bytes)) chunks.set(c.address, c.chunk);
-  anchors.set(parent, `0x${bytesTreeRoot(bytes)}`);
-  assert.equal((await ring.currentRing(parent, { fresh: true })).status, "ring");
+  await passkeyRemoved(o);
   await visit(siteId);
   assert.equal(reads(siteId), 2);
 });
