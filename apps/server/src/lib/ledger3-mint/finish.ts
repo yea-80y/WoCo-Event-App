@@ -47,7 +47,7 @@ export interface FinishDeps {
   /** At a `safe` block. Throws when it could not be read. */
   safe(o: PaidOrder, slots: readonly number[]): Promise<boolean>;
   /** The event's end on the chain, null when it has none there. Throws when it could not be read. */
-  endMs(k: OpenMintKeys): Promise<number | null>;
+  endMs(e: Pick<OpenMintKeys, "chainId" | "ledger" | "onChainEventId">): Promise<number | null>;
   forget(id: string): boolean;
   now(): number;
 }
@@ -72,6 +72,12 @@ export async function finishOrder(id: string, d: FinishDeps): Promise<Finish> {
     if (seen.kind === "unknown") {
       await d.sendAgain(o, sale);
       return { kind: "waiting", why: seen.why };
+    }
+    if (seen.kind === "minted") {
+      const { contract, onChainEventId } = o.mint;
+      const end = await d.endMs({ chainId: contract.chainId, ledger: contract.address, onChainEventId });
+      // A ticket for an event that is over is worth nothing to its buyer: not sent as if all were well.
+      if (end !== null && d.now() >= end) return { kind: "waiting", why: "its tickets were never sent and the event is over: a person has to settle it with the buyer" };
     }
     // Money that went back without us hearing of it: no tickets for it, and no second refund.
     if ((await d.refundedNow(sale)) > 0) return { kind: "waiting", why: "some of its payment was given back in Stripe: a person has to look at it" };

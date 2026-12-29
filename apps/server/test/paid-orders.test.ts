@@ -346,7 +346,9 @@ test("a ticket the organiser replaced without us hearing of it is known by the o
   const unread = id();
   assert.deepEqual(await sweep(unread, { final: dead, slots: [7, 8], mintedFor: async () => { throw new Error("rpc"); } }), { asked: 1, there: true, wrong: undefined }, "unread is not an answer");
   // Asked only where the first keys no longer have it.
-  await sweep(id(), { final: landed([7, 8]), slots: [7, 8], mintedFor: async () => assert.fail("asked") });
+  let asked = 0;
+  await sweep(id(), { final: landed([7, 8]), slots: [7, 8], mintedFor: async () => { asked++; return true; } });
+  assert.equal(asked, 0);
 });
 
 test("resolve silences only what is wrong: a mint that lands afterwards still alarms", async () => {

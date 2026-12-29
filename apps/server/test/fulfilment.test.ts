@@ -2037,6 +2037,15 @@ describe("trying again", () => {
     }
   });
 
+  test("version 3, minted: the order box it was minted with is the one it keeps, and no other is stored", async () => {
+    for (const opts of [{}, { storeThrows: Infinity }] satisfies FakeOpts[]) {
+      const { f, outcome } = await run({ orderRef: null }, { ...onV3, before: MINTED, event: eventFeed({ encryptionKeyRef: ORDER_KEY_REF }), ...opts });
+      assert.deepEqual([outcome.issued, outcome.refund.kind, outcome.stoppedReason], [2, "not-needed", null]);
+      assert.equal(f.calls.filter((c: string) => c === "storeOrderBlob").length, 0);
+      assert.equal(f.saleSlots[0]!.orderRef, OLD_REF);
+    }
+  });
+
   test("version 3, seats: finished with the seats on its record, and their names while the hold still has them", async () => {
     const before = { ...MINTED, mint: { ...MINT, seats: [11, 10] } };
     const { f, outcome } = await run({}, { ...onV3, seated: {}, before });

@@ -533,8 +533,8 @@ charge (`mintBuilt`, `/api/health` `ticketMinting.checks.mintBuilt`). What a ver
   nothing here refunds it earlier than that proof, a mint that failed in front of us included. The
   organiser can replace a ticket without this server hearing of it, so "its key holds nothing" is never
   read as "never minted": a ticket keeps the order reference it was minted with, and that is looked for
-  (`look.ts`). Such an order, one whose keys cannot be made again and one whose refund was begun are
-  left to an operator. An order stopped before anything was signed is too.
+  (`look.ts`). Such an order, one whose keys cannot be made again, one whose refund was begun and one
+  whose event ended before its tickets went out are left to an operator. An order stopped before anything was signed is too.
 - **The value its keys come from is deleted** once the sale is over and its tickets are at a `safe` block,
   or nothing of it can land; at the latest a day after its record closed, or two days after the event.
 - **Every mint names a receipt fingerprint.** Ours is one fixed public value, `NO_RECEIPT_ROOT`

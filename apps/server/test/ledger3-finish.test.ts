@@ -161,7 +161,7 @@ test("an order whose mint is known, either way, is run again; one that is not kn
   for (const seen of [undefined, { kind: "not-minted" }] as Array<Look | undefined>) {
     const { d, did } = setUp(seen ? { seen } : {});
     assert.deepEqual(await finishOrder("cs_1", d), { kind: "done" });
-    assert.deepEqual(did, ["look", "refunds", "fulfil"]);
+    assert.deepEqual(did, seen ? ["look", "refunds", "fulfil"] : ["look", "end", "refunds", "fulfil"]);
   }
   const { d, did } = setUp({ seen: { kind: "unknown", why: "open" } });
   assert.deepEqual(await finishOrder("cs_1", d), { kind: "waiting", why: "open" });
@@ -210,9 +210,24 @@ test("money that went back in Stripe without us hearing of it: no tickets and no
     for (const refundedNow of [async () => 1, async () => { throw new Error("stripe"); }]) {
       const { d, did } = setUp({ refundedNow, ...(seen ? { seen } : {}) });
       assert.equal((await finishOrder("cs_1", d))!.kind, "waiting");
-      assert.deepEqual(did, ["look"]);
+      assert.deepEqual(did, seen ? ["look"] : ["look", "end"]);
     }
   }
+});
+
+test("found minted only after the event is over: no ticket is sent as if all were well; never minted is still refunded", async () => {
+  const asked: unknown[] = [];
+  const end = (ms: number | null) => ({ endMs: async (e: unknown) => { asked.push(e); return ms; } });
+  for (const [ms, kind] of [[NOW, "waiting"], [NOW - 1, "waiting"], [NOW + 1, "done"], [null, "done"]] as const) {
+    const { d, did } = setUp(end(ms));
+    assert.equal((await finishOrder("cs_1", d))!.kind, kind, String(ms));
+    assert.equal(did.includes("fulfil"), kind === "done");
+  }
+  assert.deepEqual(asked[0], { chainId: 8453, ledger: LEDGER, onChainEventId: EVENT });
+  const unread = setUp({ endMs: async () => { throw new Error("rpc"); } });
+  assert.equal((await finishOrder("cs_1", unread.d))!.kind, "waiting");
+  assert.ok(!unread.did.includes("fulfil"));
+  assert.deepEqual(await finishOrder("cs_1", setUp({ ...end(NOW - 1), seen: { kind: "not-minted" } }).d), { kind: "done" });
 });
 
 test("a run that throws, or that reaches no end, waits for the next pass and is taken up again", async () => {
@@ -239,6 +254,7 @@ test("delivered: forgotten once its tickets are at a safe block, not before", as
 test("kept while its sale is unfinished, unknown, or its record unreadable", async () => {
   assert.deepEqual(await forgets({ seen: { kind: "unknown", why: "open" } }), ["look", "send"]);
   assert.deepEqual(await forgets({ ...over, s: undefined }), []);
+  assert.deepEqual(await forgets({ ...over, s: undefined, o: null }), [], "nothing on record is not a sale that is over");
   assert.deepEqual(await forgets({ ...over, order: () => ({ kind: "unreadable" }) as OrderOnRecord }), []);
   assert.deepEqual(await forgets({ ...over, beingFulfilled: () => true }), []);
   let busy = 0;
@@ -273,7 +289,9 @@ test("one that fails does not stop the rest, and a pass already running is not j
   const gate = new Promise<void>((r) => (go = r));
   const { d, did } = setUp({ ...over, keys: () => keys, order: (id) => { if (id === "cs_bad") throw new Error("disk"); return { kind: "record", order: order() }; }, safe: async () => { await gate; return true; }, forget: (id) => { gone.push(id); return true; } });
   const first = finishPass(d);
-  await finishPass(setUp(over).d);
+  const joined = setUp(over);
+  await finishPass(joined.d);
+  assert.deepEqual(joined.did, []);
   go();
   await first;
   assert.deepEqual([gone, did], [["cs_1"], []]);
