@@ -26,6 +26,7 @@ import { assertCurrentKeys, eventKeys, feedSignerFor, withAuthoritativeOrderKey 
 import { onKeyRingGeneration } from "../keyring/current-ring.js";
 import { cardFromFeed, getEventsSnapshot, scheduleSnapshotRebuild } from "./directory-snapshot.js";
 import {
+  readFeedPage,
   readFeedPageWithRetry,
   writeFeedPage,
   encodeJsonFeed,
@@ -1061,8 +1062,8 @@ async function getEventRead(
    * - a re-sign relayed since does not invalidate it - so only an entry the
    * server authored itself is used, and the SOC read skips the version cache.
    */
-  opts: { fresh?: boolean } = {},
-): Promise<{ feed: EventFeed | null; cacheable: boolean; settled: boolean }> {
+  opts: { fresh?: boolean; /** One try at the platform feed, not {@link readFeedPageWithRetry}'s 13 s of them. */ once?: boolean } = {},
+): Promise<{ feed: EventFeed | null; cacheable: boolean; settled: boolean; deleted?: true }> {
   const now = Date.now();
   const cached = _eventCache.get(eventId);
   const keys = await eventKeys(eventId);
@@ -1104,14 +1105,14 @@ async function getEventRead(
     } else if (soc.status === "unavailable") socUnavailable = true;
   }
   if (!feed) {
-    const page = await readFeedPageWithRetry(topicEvent(eventId));
+    const page = await (opts.once ? readFeedPage(topicEvent(eventId)) : readFeedPageWithRetry(topicEvent(eventId)));
     feed = page ? decodeEventFeed(page, eventId) : null;
   }
   // A recorded event whose feed names another creator is not found (#670): the
   // feed's creator is who gets paid, and the organiser signs the feed.
   feed = acceptEventFeed(eventId, feed);
   // Tombstoned (deleted) events read as not-found on every path — money included.
-  if (feed?.deleted) return { feed: null, cacheable, settled: cacheable && !socUnavailable };
+  if (feed?.deleted) return { feed: null, cacheable, settled: cacheable && !socUnavailable, deleted: true };
   if (feed) {
     if (cacheable) {
       _eventCache.set(eventId, {
@@ -1328,10 +1329,32 @@ export async function getEventBySigner(eventId: string, signer: string): Promise
   return applyOnChainEventIds(feed);
 }
 
+/** Told each event this server creates, changes or confirms on chain: for anything kept that is built from it. */
+let eventChanged: (eventId: string) => void = () => {};
+export function onEventChanged(fn: (eventId: string) => void): void {
+  eventChanged = fn;
+}
+
 /** Invalidate the event cache after a publish/update so the next read is fresh. */
 export function invalidateEventCache(eventId: string): void {
   _eventCache.delete(eventId);
   eventDisplayMemo.invalidatePrefix(eventDisplayKeyPrefix(eventId));
+  eventChanged(eventId);
+}
+
+/**
+ * One event of a website's list ({@link getEvent}'s read). `whole: false` = it could not be
+ * read for certain, or is missing with nothing to say it was deleted: a list without it may
+ * be shown but not kept. `fresh`: its organiser signed something a moment ago, so a copy
+ * read before that may be one version behind. Tried once: the whole list waits for it.
+ */
+export async function getEventForSiteList(
+  eventId: string,
+  signerHint: string | undefined,
+  opts: { fresh: boolean },
+): Promise<{ feed: EventFeed | null; whole: boolean }> {
+  const { feed, settled, deleted } = await getEventRead(eventId, signerHint, { ...opts, once: true });
+  return { feed, whole: settled && (feed !== null || deleted === true) };
 }
 
 /**
@@ -1380,6 +1403,7 @@ export function primeEventCache(eventId: string, feed: EventFeed): void {
   // Create and chain-confirm come here, not through invalidateEventCache: a display entry
   // from before them would lack the series' onChainEventId.
   eventDisplayMemo.invalidatePrefix(eventDisplayKeyPrefix(eventId));
+  eventChanged(eventId);
 }
 
 export async function listEvents(): Promise<EventDirectoryEntry[]> {

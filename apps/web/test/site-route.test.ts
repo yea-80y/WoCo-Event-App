@@ -141,13 +141,13 @@ test("an event found late is shown only to a visitor still waiting for it", () =
 
 test("the live list: the one event with the code, asked for by this site's id and remembered by its code", async () => {
   siteId = `${siteId}/x?y`;
-  answer({ ok: true, data: { events: listed(NEAR, A) } });
+  answer({ ok: true, data: { index: { events: listed(NEAR, A) } } });
   assert.equal(await findEvent("1a2b3c4d", siteId, "https://api.example"), A);
-  assert.deepEqual(asked, [`https://api.example/api/sites/${encodeURIComponent(siteId)}/events`]);
+  assert.deepEqual(asked, [`https://api.example/api/sites/${encodeURIComponent(siteId)}/events-full`], "the list the server keeps ready");
   assert.equal(knownEvent("1a2b3c4d", siteId), A, "remembered for this visit");
   assert.equal(knownEvent("9f8e7d6c", siteId), null, "and for no other code");
   for (const ids of [[], [NEAR], [A, TWIN]]) {
-    answer({ ok: true, data: { events: listed(...ids) } });
+    answer({ ok: true, data: { index: { events: listed(...ids) } } });
     assert.equal(await findEvent("1a2b3c4d", siteId, "https://api.example"), null, ids.join());
   }
 });
