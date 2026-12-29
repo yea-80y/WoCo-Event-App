@@ -18,7 +18,7 @@ const read = (query: string): PreparedEvent => {
   assert.ok("event" in r, "refused" in r ? r.refused : "");
   return r.event;
 };
-const MADRID = "title=Night&start=2027-07-10T22:00&end=2027-07-11T04:00&tz=Europe/Madrid&venue=Sala%20Apolo&city=Barcelona&country=ES&ticket=Early~12.50~100&ticket=Standard~18&currency=EUR";
+const MADRID = "title=Night&start=2027-07-10T22:00&end=2027-07-11T04:00&tz=Europe/Madrid&venue=Sala%20Apolo&city=Barcelona&country=ES&ticket=Early~12.50~100&ticket=Standard~18~&currency=EUR";
 
 const card = (price: string, currency = "GBP", extra: object = {}) =>
   ({ price, currency, feePassedToCustomer: false, cryptoEnabled: false, acceptedChains: [], stripeEnabled: true, ...extra }) as never;
@@ -62,6 +62,23 @@ test("an hour the clocks skip is left blank and said, never moved", () => {
   assert.match(d.link!.unread[0]!, /start time does not exist/);
 });
 
+test("an hour this device's own clock repeats is left blank and said, never moved", () => {
+  // 21:30 in New York is 01:30 in London on the night its clocks go back: the date box would mean the first 01:30.
+  const link = "title=Night&start=2027-10-30T21:30&tz=America/New_York";
+  deviceIn("Europe/London");
+  const d = draftFromLink(read(link));
+  assert.equal(d.form.startDate, "");
+  assert.match(d.link!.unread.join(), /start time falls in the hour this device's own clock goes through twice/);
+  deviceIn("America/New_York");
+  assert.deepEqual([draftFromLink(read(link)).form.startDate, draftFromLink(read(link)).link!.unread], ["2027-10-30T21:30", []]);
+});
+
+test("a price that would show as one amount and charge another is not shown as a price", () => {
+  const shown = (price: string) => facts({ series: [{ name: "S", totalSupply: 5, payment: card(price) }] }).tickets[0]!.price;
+  for (const odd of ["1.115", "1e2", " 5", "5.", "0x10"]) assert.equal(shown(odd), "", odd);
+  assert.deepEqual([shown("5"), shown("12.5"), shown("12.50")], ["£5.00", "£12.50", "£12.50"]);
+});
+
 test("what the link leaves out stays empty, and only a name, price and number are taken for a ticket", () => {
   const d = draftFromLink(read(MADRID), 7);
   assert.equal(d.updatedAt, 7);
@@ -82,7 +99,7 @@ test("what the link leaves out stays empty, and only a name, price and number ar
 test("the same event is the same draft however its link is written; another event is another", () => {
   const id = linkDraftId(read(MADRID));
   assert.match(id, /^link-[0-9a-f]{24}$/);
-  assert.equal(linkDraftId(read(`utm_source=x&${MADRID.split("&").reverse().join("&").replace(/(ticket=Standard~18)&(ticket=Early~12.50~100)/, "$2&$1")}`)), id);
+  assert.equal(linkDraftId(read(`utm_source=x&${MADRID.split("&").reverse().join("&").replace(/(ticket=Standard~18~)&(ticket=Early~12.50~100)/, "$2&$1")}`)), id);
   assert.equal(linkDraftId(read(`${MADRID}&payout=0xabc`)), id);
   const noCountry = MADRID.replace("&country=ES", "");
   assert.equal(linkDraftId(read(`${noCountry}&country=Narnia`)), linkDraftId(read(noCountry)), "a note about the link is not the event");

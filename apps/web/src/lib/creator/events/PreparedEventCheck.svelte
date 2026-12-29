@@ -67,7 +67,7 @@
           <li>
             <strong class={{ missing: !t.name }}>{t.name || "No name yet"}</strong>
             <span class={{ missing: !t.quantity }}>{t.quantity ? `${t.quantity} for sale` : "No number of tickets yet"}</span>
-            <span class={{ missing: !t.price }}>{t.price ? `${t.price} each` : "No price yet"}</span>
+            <span class={{ missing: !t.price }}>{t.price ? `${t.price} each` : "No price that can be charged yet"}</span>
             {#if t.buyerPays}<span class="aside">Buyers pay {t.buyerPays} with the booking fee</span>{/if}
           </li>
         {:else}
@@ -77,7 +77,7 @@
     </dd>
 
     <dt>Refunds</dt>
-    <dd>If you cancel the event, every buyer is refunded in full. Any other refund is your decision.</dd>
+    <dd>If you cancel the event, every buyer is refunded in full. Any other refund is your decision. Refunds come out of your takings, and WoCo's fee is not returned.</dd>
   </dl>
 
   {#if !complete}<p class="warn">Fill in what is marked above, then you can confirm it.</p>{/if}

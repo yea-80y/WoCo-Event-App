@@ -6,7 +6,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import { countryName, headlinePrice, CURRENCY_SYMBOLS, type PaymentConfig } from "@woco/shared";
-import type { PreparedEvent } from "@woco/shared/event/event-link";
+import { EVENT_LINK_DEFAULT_CURRENCY, type PreparedEvent } from "@woco/shared/event/event-link";
 import { instantAt, wallClockAt } from "@woco/shared/event/zoned-time";
 import { EVENT_TIME_ZONE } from "@woco/shared/ticket/card";
 import type { SeatedSeries } from "../seating/seated-draft.js";
@@ -36,7 +36,12 @@ export function draftFromLink(event: PreparedEvent, now = Date.now()): EventDraf
   const pickerValue = (wall: string, which: string): string => {
     if (!wall || !event.timeZone) return wall;
     const at = instantAt(wall, event.timeZone);
-    if (at) return toLocalInput(at);
+    const value = at && toLocalInput(at);
+    if (value && new Date(value).getTime() === at.getTime()) return value;
+    if (value) {
+      unread.push(`The ${which} time falls in the hour this device's own clock goes through twice, which the date box cannot show, so it is blank. Set it from a device on the venue's time.`);
+      return "";
+    }
     unread.push(`The ${which} time does not exist on that day at the venue (the clocks go forward), so it is blank.`);
     return "";
   };
@@ -53,7 +58,7 @@ export function draftFromLink(event: PreparedEvent, now = Date.now()): EventDraf
       startDate: pickerValue(event.start, "start"),
       endDate: pickerValue(event.end, "end"),
       location: place,
-      tiers: (event.tickets.length ? event.tickets : [{ name: newTier().tierName, price: "", quantity: null }]).map((t) => tierFromLink(t, event.currency || "GBP")),
+      tiers: (event.tickets.length ? event.tickets : [{ name: newTier().tierName, price: "", quantity: null }]).map((t) => tierFromLink(t, event.currency || EVENT_LINK_DEFAULT_CURRENCY)),
     },
     link: { timeZone: event.timeZone, place, currency: event.currency, unread },
   };
@@ -100,8 +105,9 @@ function clockInWords(wall: string): string {
   return `${day.replace(",", "")}, ${wall.slice(11)}`;
 }
 
+/** "" for a price written any other way: 1.115 would show as one penny and charge another. */
 const money = (currency: string, price: string): string =>
-  price && Number.isFinite(Number(price)) ? `${CURRENCY_SYMBOLS[currency] ?? `${currency} `}${Number(price).toFixed(2)}` : "";
+  /^\d{1,9}(?:\.\d{1,2})?$/.test(price) ? `${CURRENCY_SYMBOLS[currency] ?? `${currency} `}${Number(price).toFixed(2)}` : "";
 
 function ticketFacts(series: readonly FactSeries[]): TicketFact[] {
   return series.flatMap((s): TicketFact[] => {
