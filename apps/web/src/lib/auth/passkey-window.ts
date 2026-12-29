@@ -156,7 +156,9 @@ export function runPasskeyWindow(
       if (heard.kind === "error") return settle(() => reject(new PasskeyWindowErrorReply(heard.error)));
       settle(() => {
         try {
-          if (!win.closed) win.close();
+          // Except after a new recovery code: its window stays until the person taps Done, the step that lets
+          // Safari and Firefox offer to save the code (auth-window/code-screens.ts).
+          if (!win.closed && request.action !== "code-make") win.close();
         } catch {
           // The window closes itself; this is only a tidy-up.
         }
@@ -297,7 +299,7 @@ export interface PasskeySheet {
 
 export async function passkeyWindow(
   action: PasskeyWindowAction,
-  params: Pick<PasskeyWindowRequest, "credentialId" | "fallback" | "exclude" | "createdOn"> = {},
+  params: Pick<PasskeyWindowRequest, "credentialId" | "fallback" | "exclude" | "createdOn" | "account" | "first"> = {},
   deps: { host?: WindowHost; sheet?: PasskeySheet; origin?: string } = {},
 ): Promise<PasskeyWindowResult> {
   const host = deps.host ?? browserHost;

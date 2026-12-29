@@ -16,23 +16,29 @@ import {
   PASSKEY_WINDOW_REQUEST_MS,
   PASSKEY_WINDOW_VERSION,
   acceptPasskeyWindowRequest,
+  isCodeAction,
   type PasskeyWindowError,
   type PasskeyWindowReply,
   type PasskeyWindowRequest,
 } from "@woco/shared/auth/passkey-window-protocol";
 import { WindowCeremonyError, runCeremony } from "./ceremonies";
+import { startCodeMake, startCodeRecover, type CodeScreenDeps } from "./code-screens";
 
 declare const __AUTH_SELF_ORIGIN__: string;
 declare const __AUTH_RP_ID__: string;
 declare const __AUTH_OPENERS__: readonly string[];
 
-const COPY: Record<PasskeyWindowRequest["action"], { title: string; line: string }> = {
-  signin: { title: "Sign in to WoCo", line: "wants you to sign in with your passkey." },
-  restore: { title: "Sign in to WoCo", line: "wants you to confirm it's you with your passkey." },
-  create: { title: "Create your WoCo passkey", line: "wants to create a passkey for your account." },
-  add: { title: "Add a passkey", line: "wants to add a passkey for your account on this device." },
-  "backup-create": { title: "Create a backup passkey", line: "wants to create a backup passkey for your account." },
-  "backup-get": { title: "Use your backup passkey", line: "wants your backup passkey to recover your account." },
+type CeremonyAction = Exclude<PasskeyWindowRequest["action"], "code-make" | "code-recover">;
+
+/** The passkey ceremonies' words (the code actions' are in code-screens.ts). `end`: what the window says once it has
+ *  answered - an action that is not a sign-in still has a step in WoCo. */
+const COPY: Record<CeremonyAction, { title: string; line: string; end: string }> = {
+  signin: { title: "Sign in to WoCo", line: "wants you to sign in with your passkey.", end: "You're signed in. Go back to the WoCo tab to carry on." },
+  restore: { title: "Sign in to WoCo", line: "wants you to confirm it's you with your passkey.", end: "Done. Go back to the WoCo tab to carry on." },
+  create: { title: "Create your WoCo passkey", line: "wants to create a passkey for your account.", end: "Go back to the WoCo tab to finish." },
+  add: { title: "Add a passkey", line: "wants to add a passkey for your account on this device.", end: "Go back to the WoCo tab to finish." },
+  "backup-create": { title: "Create a backup passkey", line: "wants to create a backup passkey for your account.", end: "Go back to the WoCo tab to finish." },
+  "backup-get": { title: "Use your backup passkey", line: "wants your backup passkey to recover your account.", end: "Go back to the WoCo tab to carry on." },
 };
 
 const el = (id: string) => document.getElementById(id) as HTMLElement;
@@ -58,6 +64,12 @@ function say(text: string, opts: { title?: string; buttons?: boolean } = {}): vo
 
 /** Close, or - where a script cannot close this tab - say how to get back. */
 function finish(text: string): void {
+  // Nothing more is answered from here, and nothing of a code stays on a tab that cannot close (Fable PR 2 R1: after
+  // Cancel, the code screens used to stay live and could still post the keys).
+  running = true;
+  for (const id of ["show", "next", "entry", "back"]) el(id).hidden = true;
+  el("codetext").textContent = "";
+  (el("pass") as HTMLInputElement).value = "";
   window.close();
   setTimeout(() => {
     say(text, { title: "Return to WoCo" });
@@ -81,6 +93,47 @@ function zero(result: unknown): void {
   if (keys) for (const k of Object.values(keys)) k.fill(0);
 }
 
+/** The browser's password save: Chrome and Edge only; elsewhere the entry form is what offers to save (plan check Q4). */
+function passwordSaver(): CodeScreenDeps["savePassword"] {
+  const Credential = (globalThis as { PasswordCredential?: new (data: { id: string; password: string; name: string }) => Credential }).PasswordCredential;
+  const credentials = navigator.credentials as (CredentialsContainer & { store?: (c: Credential) => Promise<unknown> }) | undefined;
+  if (typeof Credential !== "function" || typeof credentials?.store !== "function") return null;
+  return (id, password, name) => credentials.store!(new Credential({ id, password, name }));
+}
+
+/** Start a code action's screens: no passkey ceremony, and the submit of the code is the tap that answers. */
+function startCode(req: PasskeyWindowRequest): void {
+  note.hidden = true;
+  const clipboard = (navigator as { clipboard?: { writeText(t: string): Promise<void> } }).clipboard;
+  const deps: CodeScreenDeps = {
+    el,
+    say: (text, t) => {
+      if (t) title.textContent = t;
+      asker.textContent = "";
+      line.textContent = text;
+    },
+    answer: (result) => {
+      // One answer a window, whoever asks: not after Cancel, not twice.
+      if (running) return false;
+      running = true;
+      reply(req.nonce, { ok: true, result });
+      return true;
+    },
+    // The window's ONE pointed link, written in full so the build rule (`KIT_POINT`) pins all of it: the kit element,
+    // at an in-memory plain-text file, which can go nowhere and is not a page (Fable PR 2 R2).
+    pointKit: (text) => {
+      (document.getElementById("kit") as HTMLAnchorElement).href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    },
+    savePassword: passwordSaver(),
+    copy: clipboard ? (text) => clipboard.writeText(text) : null,
+    today: () => new Date().toISOString().slice(0, 10),
+    finish,
+  };
+  // Cancel stays until the code is checked: it answers as a cancelled ceremony.
+  if (req.action === "code-make") startCodeMake(req, deps);
+  else startCodeRecover(req, deps);
+}
+
 function onMessage(ev: MessageEvent): void {
   const r = acceptPasskeyWindowRequest(
     { origin: ev.origin, source: ev.source, data: ev.data },
@@ -96,6 +149,7 @@ function onMessage(ev: MessageEvent): void {
     return;
   }
   accepted = r;
+  if (isCodeAction(r.action)) return startCode(r);
   const copy = COPY[r.action];
   title.textContent = copy.title;
   asker.textContent = new URL(target!).host;
@@ -127,7 +181,8 @@ function tapAgain(): Promise<void> {
 
 async function onContinue(): Promise<void> {
   const req = accepted;
-  if (!req || running || !target) return;
+  // A code action has its own buttons; Continue is a passkey ceremony's.
+  if (!req || running || !target || isCodeAction(req.action)) return;
   running = true;
   go.disabled = cancel.disabled = true;
   say("Follow your device's prompt.");
@@ -138,7 +193,7 @@ async function onContinue(): Promise<void> {
     } finally {
       zero(result);
     }
-    finish("You're signed in. Go back to the WoCo tab to carry on.");
+    finish(COPY[req.action].end);
   } catch (e) {
     const error: PasskeyWindowError =
       e instanceof WindowCeremonyError ? e.reply : { name: "Unexpected", detail: String((e as Error)?.message ?? e).slice(0, 200) };

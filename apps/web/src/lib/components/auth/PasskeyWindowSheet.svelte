@@ -14,6 +14,8 @@
     add: "Add a passkey",
     "backup-create": "Create a backup passkey",
     "backup-get": "Use your backup passkey",
+    "code-make": "Make your recovery code",
+    "code-recover": "Use your recovery code",
   };
 
   // On the page = able to answer a request; without this the request refuses at once.
@@ -44,7 +46,11 @@
       {#if pending.blocked}
         <p class="body blocked">Your browser blocked the passkey window. Allow pop-ups for this site, or tap Continue again.</p>
       {:else}
-        <p class="body">WoCo opens a small window to use your passkey.</p>
+        <p class="body">
+          {pending.action === "code-make" || pending.action === "code-recover"
+            ? "WoCo opens a small window for your recovery code. WoCo never sees the code."
+            : "WoCo opens a small window to use your passkey."}
+        </p>
       {/if}
       <div class="actions">
         <button class="cancel-btn" onclick={() => passkeyWindowSheet.dismiss()}>Cancel</button>
