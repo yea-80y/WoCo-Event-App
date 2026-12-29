@@ -173,6 +173,7 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
     ["RESALE_CLOSED", 409, (w) => { w.event.startDate = "soon"; }],
     ["NO_TICKET", 404, (_w, d) => { d.saleHolding = () => undefined; }],
     ["SALE_VOID", 409, (w) => { w.sale.voided = true; }],
+    ["SALE_VOID", 409, (w) => { (w.sale as { takenBack?: number[] }).takenBack = [SLOT]; }],
     ["DISPUTED", 409, (w) => { w.sale.dispute = { state: "open" }; }],
     ["PART_REFUNDED", 409, (w) => { w.sale.partialRefund = { amount: 1, seenAt: "t" }; }],
     ["ORDER_ERASED", 409, (_w, d) => { d.isOrderErased = () => true; }],

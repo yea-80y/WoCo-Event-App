@@ -43,7 +43,7 @@ import {
   type EncryptedRoster,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { reissuedOwner, reissuedOwners } from "../lib/stripe/ticket-sales.js";
+import { isTicketVoid, reissuedOwner, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
 import { openMoveOf } from "../lib/ticket-move/store.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
@@ -504,6 +504,11 @@ checkin.post("/:eventId/claim", async (c) => {
     now = openMoveOf(c.req.param("eventId"), body.seriesId, slot)?.toOwner ?? reissuedOwner(c.req.param("eventId"), body.seriesId, slot);
     if (now !== undefined && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
       return c.json({ ok: false, error: "This ticket has a new code - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
+    }
+    // Refunded since the phone's list was made: the same answer has it fetch the list, which says so.
+    const sale = saleHolding(c.req.param("eventId"), body.seriesId, slot);
+    if (sale && isTicketVoid(sale, slot)) {
+      return c.json({ ok: false, error: "This ticket was refunded - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
     }
   }
   const record: CheckinRecord = {

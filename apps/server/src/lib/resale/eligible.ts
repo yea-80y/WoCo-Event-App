@@ -110,7 +110,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const sale = deps.saleHolding(eventId, seriesId, slot);
   const owner = deps.issuedOwner(eventId, seriesId, slot);
   if (!sale || !owner) return no(404, "NO_TICKET", "We can't find this ticket.");
-  if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back.");
+  if (deps.isSaleVoid(sale) || sale.takenBack?.includes(slot)) return no(409, "SALE_VOID", "This order was refunded or charged back.");
   if (sale.dispute && sale.dispute.state !== "closed") return no(409, "DISPUTED", "There is an open question with the bank about this payment.");
   // What is left of the payment no longer says what each ticket is worth.
   if (sale.partialRefund) return no(409, "PART_REFUNDED", "Part of this order was already refunded. Ask the organiser.");

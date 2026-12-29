@@ -130,3 +130,17 @@ test("the door's list of changed codes is the one by one answer, for every ticke
   for (const slot of [1, 2, 3]) assert.equal(all.get(checkins.ticketKey({ seriesId: SERIES, edition: slot + 1 })), sales.reissuedOwner(eventId, SERIES, slot));
   assert.equal(all.size, 2);
 });
+
+test("a ticket taken back lets nobody in, and only that ticket: the door's list, the claim, the disk", async () => {
+  const cs = sold(4);
+  assert.ok(sales.recordSaleSlots(cs, "0x" + String(n).padStart(64, "0"), KEY, [4, 5], "ab".repeat(32), undefined, [OLD, OLD]));
+  finish(4, cs, startOf(4, cs).id);
+  assert.equal(sales.takeBackTicket(cs, 9), false, "not a ticket of this sale");
+  assert.equal(sales.takeBackTicket("cs_nobody", 4), false);
+  assert.ok(sales.takeBackTicket(cs, 4));
+  assert.ok(sales.takeBackTicket(cs, 4), "again");
+  assert.deepEqual(sales.getSale(cs)!.takenBack, [4]);
+  assert.deepEqual(sales.voidedSlots("0x" + String(n).padStart(64, "0"), KEY), [4]);
+  assert.equal(await scan(5, NEW), "ticket-moved");
+  assert.equal(await scan(6, OLD), "admitted");
+});

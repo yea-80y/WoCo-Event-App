@@ -103,6 +103,8 @@ export interface TicketSale {
    * this sale delivered. The slot's owner now is the ledger's `slotOwner`, never this.
    */
   issuedTo?: string[];
+  /** Tickets of this sale taken back while the rest stands: a resale whose seller had got in, its buyer refunded. Void at the door. */
+  takenBack?: number[];
   /**
    * Slots of this sale whose ticket has since moved to another sale: slot -> that sale.
    * They stay in `slots` (this sale did mint or receive them) but are no longer this
@@ -641,6 +643,17 @@ export function isSaleVoid(sale: TicketSale): boolean {
   return !!(sale.voids?.refund || sale.voids?.dispute);
 }
 
+export const isTicketVoid = (sale: TicketSale, slot: number): boolean => isSaleVoid(sale) || !!sale.takenBack?.includes(slot);
+
+/** This ticket lets nobody in any more; the rest of the sale is untouched. Safe to repeat. False unless it is on disk. */
+export function takeBackTicket(sessionId: string, slot: number): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale || !liveSlots(sale).includes(slot)) return false;
+  if (!sale.takenBack?.includes(slot)) sale.takenBack = [...(sale.takenBack ?? []), slot];
+  return persist();
+}
+
 /** The state the refund handler moved a sale to. */
 export interface RefundStateChange {
   voided: boolean;
@@ -812,8 +825,8 @@ export function voidedSlots(onChainEventId: string, contract: string): number[] 
   const key = contract.toLowerCase();
   const out = new Set<number>();
   for (const sale of Object.values(store)) {
-    if (sale.onChainEventId !== id || sale.contract !== key || !isSaleVoid(sale)) continue;
-    for (const slot of liveSlots(sale)) out.add(slot);
+    if (sale.onChainEventId !== id || sale.contract !== key) continue;
+    for (const slot of liveSlots(sale)) if (isTicketVoid(sale, slot)) out.add(slot);
   }
   return [...out].sort((a, b) => a - b);
 }

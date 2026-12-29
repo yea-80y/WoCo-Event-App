@@ -105,7 +105,7 @@ test("the list is learned from every pack, and the pack, the sync and the dashbo
     "remembered as soon as the event resolves, before anything can fail");
   assert.match(pack, /checkins: ofEventSeries\(eventId, countedCheckins\(eventId, reissuedOwners\(eventId, ticketKey\)\)\)/);
   const status = src.slice(src.indexOf('"/:id/checkin-status"'), src.indexOf("// Scanner endpoints"));
-  assert.match(status, /readCheckins\(eventId\)\.filter\(\(r\) => own\.has\(r\.seriesId\)\)/);
+  assert.match(status, /countedCheckins\(eventId, reissuedOwners\(eventId, ticketKey\)\)\.filter\(\(r\) => own\.has\(r\.seriesId\)\)/);
 });
 
 test("another event's records are never reported as conflicts at this door", async () => {

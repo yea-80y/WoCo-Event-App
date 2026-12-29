@@ -43,7 +43,7 @@ function world() {
   const w = {
     busy: false, sold: true, move: null as null | Partial<TicketMove>, checkins: [] as Array<string | { at: string; owner: string }>,
     pays: {} as Record<string, Pay>, asked: [] as Array<{ pi: string; kind: string; amount: number; key: string }>,
-    createAs: "succeeded" as string, createError: null as null | string, lostReply: false, readError: false, told: [] as string[],
+    createAs: "succeeded" as string, createError: null as null | string, lostReply: false, readError: false, takeBackOk: true, takenBack: [] as string[], told: [] as string[],
     tick: (ms: number) => { now += ms; },
     pay: (pi: string): Pay => (w.pays[pi] ??= { amount: 4200, refunds: [], disputes: [] }),
   };
@@ -51,6 +51,7 @@ function world() {
     isBeingFulfilled: () => w.busy,
     moveOf: () => w.move as TicketMove | null,
     soldOn: () => w.sold,
+    takeBack: (r) => { if (w.takeBackOk) w.takenBack.push(`${r.buyer.sessionId}:${r.slot}:${w.asked.length}`); return w.takeBackOk; },
     checkins: () => w.checkins.map((c) => ({ seriesId: "s", edition: 1, ...(typeof c === "string" ? { at: c } : c), deviceId: "d", method: "scan" as const })),
     charge: async (pi) => {
       if (w.readError) throw new Error("stripe down");
@@ -174,7 +175,22 @@ test("whose code was let in decides, not the phone's clock", async () => {
     w.checkins = [seen];
     await stepResale(r.id, deps);
     assert.equal(got(r.id).state, state, name);
+    assert.deepEqual(w.takenBack, state === "unwound" ? [`${r.buyer.sessionId}:${r.slot}:0`] : [], "a refunded buyer's ticket is dead before the money goes");
   }
+});
+
+test("a ticket that could not be taken back is not refunded yet", async () => {
+  const { w, deps } = world();
+  const r = claim();
+  w.move = landed();
+  w.checkins = [new Date(T0 - MIN).toISOString()];
+  w.takeBackOk = false;
+  await stepResale(r.id, deps);
+  assert.equal(got(r.id).state, "moving");
+  assert.equal(w.asked.length, 0);
+  w.takeBackOk = true;
+  await stepResale(r.id, deps);
+  assert.equal(got(r.id).state, "unwound");
 });
 
 test("a crash after Stripe took the refund: it is found, not made again", async () => {

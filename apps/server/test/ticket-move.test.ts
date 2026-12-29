@@ -84,7 +84,8 @@ test("a ticket somebody is in on is not moved; one let in on an earlier code is"
   assert.equal(store.openMoves().length, before, "nothing is on disk");
   w.letIn = "0x" + "0d".repeat(20);
   await runMove((await begin(deps)).id, deps);
-  await assert.rejects(startMove(request(), { ...deps, isLetIn: () => { throw new Error("unreadable"); } }));
+  w.owner = SELLER;
+  await assert.rejects(startMove(request(), { ...deps, isLetIn: () => { throw new Error("unreadable"); } }), /unreadable/);
 });
 
 test("a ticket let in while the move is being prepared is not moved", async () => {

@@ -62,6 +62,7 @@ test("refused, with nothing changed", async () => {
     ["SALES_UNREADABLE", { salesReadable: () => false }],
     ["NO_SALE", { saleHolding: () => undefined }],
     ["SALE_VOID", { isSaleVoid: () => true }],
+    ["SALE_VOID", { saleHolding: () => ({ ...sale(), takenBack: [...sale().slots] }) }],
     ["ORDER_ERASED", { isOrderErased: () => true }],
     ["TOO_NEW", { saleHolding: () => ({ ...sale(), recordedAt: new Date(1_000 - 4 * 60_000).toISOString() }) }],
     ["HAS_RECEIPT", { saleHolding: () => ({ ...sale(), receipts: { "0": "d" } }) }],
@@ -314,4 +315,12 @@ test("an order erased while the checks ran is not replaced", async () => {
 
 test("no copy when the key cannot be fetched", async () => {
   assert.equal(await holds.holdMovedTicket({ ...base, sessionId: "cs_test_" + "b".repeat(20), ticket: { edition: 1, qrContent: "x" } }, async () => { throw new Error("bee"); }), false);
+});
+
+test("a ticket taken back gets no new code; the rest of its order does", async () => {
+  const s = sale();
+  const { deps } = rdeps({ saleHolding: () => ({ ...s, takenBack: [s.slots[0]!] }) });
+  const r = await ask(deps);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.data.tickets, 1, "of the two it still holds");
 });

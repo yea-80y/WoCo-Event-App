@@ -128,7 +128,8 @@ export async function replaceOrder(
   const endMs = await deps.eventEndMs(contract, onChainEventId);
   if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 
-  const slots = liveSlots(sale).filter((s) => !only || only.includes(s));
+  const slots = liveSlots(sale).filter((s) => (!only || only.includes(s)) && !sale.takenBack?.includes(s));
+  if (slots.length === 0) return no(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
   const owners = slots.map((s) => deps.issuedOwner(eventId, seriesId, s));
   if (owners.some((o) => !o)) return no(409, "NOT_REPLACEABLE", "This order is too old to replace. Contact WoCo support.");
   if (slots.some((s, i) => deps.isLetIn(eventId, seriesId, s + 1, owners[i]!))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");

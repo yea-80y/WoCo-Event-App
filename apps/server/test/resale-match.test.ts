@@ -130,7 +130,7 @@ function world(o: Opts = {}) {
     mayMove: rows.mayMove, isLetIn: () => false, moveMade: rows.moveMade, now: () => clock, sleep: async (ms) => { clock += ms; },
   };
   const workerDeps: WorkerDeps = {
-    isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), checkins: () => [],
+    isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), checkins: () => [], takeBack: () => true,
     soldOn: (r) => sales.getSale(r.seller.sessionId)?.released?.[String(r.slot)]?.toSession === r.buyer.sessionId,
     charge: async (pi) => ({ id: pi, amount: w.charges.get(pi)!.amount, disputed: false }), refunds: async (c) => w.charges.get(c)!.refunds, disputes: async () => [],
     refund: async (p) => refund(p.paymentIntentId, p.amount, { kind: p.kind, resaleId: p.resaleId, verified: true }), refunded: async () => {}, now: () => clock,
