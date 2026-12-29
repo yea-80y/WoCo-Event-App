@@ -165,7 +165,7 @@ test("a link's questions become the form's own, and the list says what buyers ar
   assert.equal(orderFieldsRefusal(d.form.orderFields), null, "the server takes them as they are");
   const email = { id: ORDER_EMAIL_FIELD_ID, type: "email" as const, label: "Email", required: true };
   assert.deepEqual(facts({ orderFields: [email, ...d.form.orderFields] }).questions,
-    ["Your phone number - must be answered", "T-shirt (S, M)", "I am over 18 - must be answered", "Any allergies?"]);
+    ["Your phone number - must be answered", "T-shirt (S / M)", "I am over 18 - must be answered", "Any allergies?"]);
 });
 
 test("the list says what a buyer pays when a booking fee goes on top", () => {

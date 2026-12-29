@@ -189,7 +189,7 @@ function prices(payment: PaymentConfig | undefined): Pick<TicketFact, "price" | 
 
 function questionFact(f: OrderField): string {
   const asked = f.label.trim() || "A question with no words yet";
-  const choices = f.type === "select" && f.options?.length ? ` (${f.options.join(", ")})` : "";
+  const choices = f.type === "select" && f.options?.length ? ` (${f.options.join(" / ")})` : "";
   return `${asked}${choices}${f.required ? " - must be answered" : ""}`;
 }
 

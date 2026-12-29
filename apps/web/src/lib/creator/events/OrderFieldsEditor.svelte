@@ -162,6 +162,7 @@
 
   .toggle-row {
     display: flex;
+    flex-direction: row;
     align-items: center;
     gap: 0.5rem;
     cursor: pointer;
