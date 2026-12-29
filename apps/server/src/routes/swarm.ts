@@ -28,6 +28,8 @@ import {
 } from "../lib/swarm/soc-relay-limits.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
+import { servesAsPage } from "../lib/swarm/page-shaped.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
 
 /**
  * Generic client-signed Single-Owner-Chunk write rail (Phase A of
@@ -67,6 +69,23 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   }
   if (b.gatewayUrl !== undefined && typeof b.gatewayUrl !== "string") {
     return c.json({ ok: false, error: "Invalid gatewayUrl" }, 400);
+  }
+  // A stored SOC is listed on our gateway. Bee's /bzz reads a SOC root whole, taking its first
+  // 8 bytes as the span (it never unwraps one: bee 2.8.3 file/joiner), which is within reach of
+  // a writer who picks the identifier, the payload and the signature's nonce. A feed resolved
+  // at /bzz serves the chunk the SOC wraps, the payload. Every payload WoCo writes is JSON or a
+  // feed page, and neither reading of one can match.
+  const hex = (v: string, bytes?: number) => {
+    const h = v.replace(/^0x/, "");
+    return /^(?:[0-9a-fA-F]{2})*$/.test(h) && (bytes === undefined || h.length === bytes * 2) ? hexToBytes(h) : null;
+  };
+  const payload = hex(b.payload);
+  const [identifier, signature, span] = [hex(b.identifier, 32), hex(b.signature, 65), hex(b.span, 8)];
+  const asSoc = payload && identifier && signature && span
+    ? Uint8Array.from([...identifier.subarray(8), ...signature, ...span, ...payload])
+    : null;
+  if ((payload && servesAsPage(payload)) || (asSoc && servesAsPage(asSoc))) {
+    return c.json({ ok: false, error: "This payload would be served as a website; this route stores data only" }, 400);
   }
 
   // After the shape check (so a malformed flood is a 400, not a charge) and
@@ -176,6 +195,11 @@ swarmRoutes.post("/bytes", jsonBodyLimit(BYTES_RELAY_MAX_BODY_BYTES), requireAut
   }
   if (bytes.length < 1 || bytes.length > MAX_STAMP_BYTES) {
     return c.json({ ok: false, error: `Payload must be 1..${MAX_STAMP_BYTES} bytes` }, 400);
+  }
+  // A save stamped on WoCo in an Etherna outage is whitelisted on our gateway (bytes.ts), which
+  // would then serve a manifest-shaped one as a page on its shared origin.
+  if (servesAsPage(bytes)) {
+    return c.json({ ok: false, error: "These bytes would be served as a website; this route stores data only" }, 400);
   }
 
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();

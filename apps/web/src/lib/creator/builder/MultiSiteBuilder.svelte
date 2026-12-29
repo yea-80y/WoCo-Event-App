@@ -46,7 +46,7 @@
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
   }
 
-  const PREVIEW_KEY   = 'woco:site-preview';
+  const OLD_PREVIEW_KEY = 'woco:site-preview';
   const LAST_SITE_KEY = 'woco:last-site-id';
   const FEED_HASH_KEY = 'woco:site-feed-hash';
 
@@ -325,12 +325,12 @@
 
   function openPreview() {
     if (typeof window === 'undefined') return;
-    const data = buildPreviewData();
-    lastPreviewData = data;
-    // localStorage fast-path (same-origin only).
+    lastPreviewData = buildPreviewData();
+    // The design goes to the preview by message only: a published site never reads it from
+    // storage. Clears what an older build left there, an unpublished draft included.
     try {
-      localStorage.setItem(PREVIEW_KEY, data);
-      localStorage.setItem('woco:preview-timestamp', String(Date.now()));
+      localStorage.removeItem(OLD_PREVIEW_KEY);
+      localStorage.removeItem('woco:preview-timestamp');
     } catch {}
     openPreviewTab();
     // No timed postMessage — preview tab requests on ready (handler in onMount).
