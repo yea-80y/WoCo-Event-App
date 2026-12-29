@@ -717,7 +717,8 @@ test("a move's deadline is when the last purchase can end, and one asked for aft
     sellable: async () => ({ ok: true, closesAtMs, endKnown: true }) as never,
     startMove: async (r) => { asked.push(r); return { ok: false, reason: "too-late" }; },
   } });
-  for (const [closed, last] of [[Date.now(), Date.now() + 50 * 60_000], [Date.now() - 49 * 60_000, BY + 3 * 60_000]] as const) {
+  const now = Date.now();
+  for (const [closed, last] of [[now, now + 50 * 60_000], [now - 49 * 60_000, BY + 3 * 60_000]] as const) {
     closesAtMs = closed;
     asked.length = 0;
     await w.run();
