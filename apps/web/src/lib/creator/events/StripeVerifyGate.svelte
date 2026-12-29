@@ -47,13 +47,16 @@
 
   async function refresh() {
     if (!auth.isConnected) { verified = false; return; }
+    // A slow answer about the last account must not speak for the one signed in now.
+    const asked = auth.parent;
     try {
       const s = await getStripeAccountStatus();
+      if (auth.parent !== asked) return;
       sessionDead = isSessionInvalid(s);
       verified = !!(s.ok && s.onboardingComplete);
     } catch {
       // Non-fatal: the server's live charges_enabled check still gates publish.
-      verified = false;
+      if (auth.parent === asked) verified = false;
     }
   }
 

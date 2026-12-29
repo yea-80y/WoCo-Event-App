@@ -34,10 +34,9 @@
   const loadShopEditor = () => import("./lib/creator/shops/ShopEditor.svelte");
   const loadShopPosShell = () => import("./lib/creator/shops/ShopPosShell.svelte");
 
+  const IN_APP_CREATOR = !!import.meta.env.VITE_ENABLE_INAPP_CREATOR;
   $effect(() => {
-    if (router.route === "create" && !import.meta.env.VITE_ENABLE_INAPP_CREATOR) {
-      navigate("/site-builder");
-    }
+    if (router.route === "create" && !IN_APP_CREATOR) navigate("/site-builder");
   });
 
   // Opted-in ticket buyers join the organiser's list while they use WoCo
@@ -160,7 +159,8 @@
   {:else if router.route === "creator-home"}
     <CreatorHome />
   {:else if router.route === "create"}
-    <EventForm />
+    <!-- Nothing while the redirect runs: this form would take the details meant for the next one. -->
+    {#if IN_APP_CREATOR}<EventForm />{/if}
   {:else if router.route === "dashboard-index"}
     <DashboardIndex />
   {:else if router.route === "dashboard"}
@@ -170,7 +170,14 @@
   {:else if router.route === "site-events"}
     <SiteEventsManager siteId={router.params.siteId} />
   {:else if router.route === "site-builder"}
-    <SiteBuilder />
+    <!-- Not before the sign-in is restored: whose started events these are decides what a link or draft opens. -->
+    {#if auth.ready}
+      <!-- Another link or draft is another event: a fresh form, never one poured over the last. A draft asked for by name is
+           looked up again once someone signs in: it may be theirs. -->
+      {#key `${router.params.link ?? ""}|${router.params.draft ?? ""}|${router.params.draft ? (auth.parent ?? "") : ""}`}
+        <SiteBuilder />
+      {/key}
+    {/if}
   {:else if router.route === "build"}
     <MultiSiteBuilder />
   {:else if router.route === "my-shops"}

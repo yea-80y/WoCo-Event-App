@@ -1,4 +1,5 @@
 import { eachSiteImage, type Site } from "@woco/shared";
+import { photoStore } from "./photo-store.js";
 
 /**
  * Photos added to a website before they can be uploaded. The server takes a site photo only
@@ -8,30 +9,13 @@ import { eachSiteImage, type Site } from "@woco/shared";
  * device except inside the builder's own preview.
  */
 const PREFIX = "held:";
-const DB = "woco-held-photos";
-const STORE = "photos";
+const store = photoStore("woco-held-photos");
 
 export const isHeld = (ref: string | null | undefined): ref is string => typeof ref === "string" && ref.startsWith(PREFIX);
 
 /** Held reference -> an address this page can draw. */
 const urls = $state<Record<string, string>>({});
 const blobs = new Map<string, Blob>();
-
-function store<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open(DB, 1);
-    open.onupgradeneeded = () => open.result.createObjectStore(STORE);
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const tx = db.transaction(STORE, mode);
-      const req = run(tx.objectStore(STORE));
-      // Resolved on the commit: a full disk fails the transaction after the request succeeded.
-      tx.oncomplete = () => { db.close(); resolve(req.result); };
-      tx.onabort = () => { db.close(); reject(tx.error ?? req.error); };
-    };
-  });
-}
 
 function show(ref: string, blob: Blob): void {
   blobs.set(ref, blob);

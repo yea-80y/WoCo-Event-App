@@ -4,6 +4,7 @@ import { nodePolyfills } from 'vite-plugin-node-polyfills'
 import { cspInject } from './vite-plugins/csp'
 import { noEnvObject } from './vite-plugins/no-env-object'
 import { preloadApp } from './vite-plugins/preload-app'
+import { aiTxt } from './vite-plugins/ai-txt'
 import { resolveWeb3AuthNetwork, WEB3AUTH_NETWORK_ENV_VAR } from './src/lib/auth/web3auth-network'
 import { CHAIN_RPC_ENV_VAR, chainRpcOverrideOrigins } from './src/lib/chain/rpc-override'
 
@@ -47,6 +48,7 @@ export default defineConfig(({ command, mode }) => {
       cspInject({ connect: chainRpcOrigins }),
       noEnvObject(),
       preloadApp(),
+      aiTxt(),
     ],
     optimizeDeps: {
       // @web3auth/modal dynamically loads its sibling packages (no-modal, auth,
