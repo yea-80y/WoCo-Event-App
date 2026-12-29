@@ -47,7 +47,8 @@ export interface DisplayReadMemo<T> {
   invalidate(key: string): void;
   /** `invalidate` for every key that starts with `prefix`. */
   invalidatePrefix(prefix: string): void;
-  /** Drops every memoized entry `match` picks. A read in flight has no data to match yet, so every
+  /** Drops every memoized entry `match` picks, and one it throws on: what is kept is other people's data,
+   *  and one bad entry must not fail the save that called this. A read in flight has no data to match yet, so every
    *  one is detached, or only those whose key `mayMatch` picks. Returns the keys of both. */
   invalidateWhere(match: (data: T, key: string) => boolean, mayMatch?: (key: string) => boolean): string[];
 }
@@ -111,7 +112,14 @@ export function createDisplayReadMemo<T>(opts: DisplayReadMemoOptions<T>): Displ
       for (const key of [...inFlight.keys()]) if (key.startsWith(prefix)) inFlight.delete(key);
     },
     invalidateWhere(match, mayMatch = () => true) {
-      const dropped = [...memo].filter(([key, m]) => match(m.data, key)).map(([key]) => key);
+      const picked = (data: T, key: string) => {
+        try {
+          return match(data, key);
+        } catch {
+          return true;
+        }
+      };
+      const dropped = [...memo].filter(([key, m]) => picked(m.data, key)).map(([key]) => key);
       const detached = [...inFlight.keys()].filter(mayMatch);
       for (const key of dropped) memo.delete(key);
       for (const key of detached) inFlight.delete(key);

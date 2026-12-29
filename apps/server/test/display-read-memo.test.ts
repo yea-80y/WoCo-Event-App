@@ -262,6 +262,15 @@ test("briefly: a refresh that lost something keeps the whole answer held, and is
   assert.equal(calls.n, 4);
 });
 
+test("invalidateWhere drops an entry its match cannot judge, and still judges the rest", async () => {
+  const m = memo();
+  for (const k of ["a", "bad", "z"]) await m.read(k, async () => ({ status: "ok", data: [k] }));
+  assert.deepEqual(m.invalidateWhere((data) => {
+    if (data[0] === "bad") throw new TypeError("not text");
+    return data[0] === "z";
+  }), ["bad", "z"]);
+});
+
 test("invalidateWhere says which keys it dropped, and detaches only the reads in flight that may match", async () => {
   const m = memo();
   await m.read("a", async () => ({ status: "ok", data: ["x"] }));

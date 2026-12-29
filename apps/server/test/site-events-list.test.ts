@@ -287,6 +287,23 @@ test("a save by someone else, and a like, leave the list alone", async () => {
   assert.equal(reads(siteId), 1, "a like changes no event");
 });
 
+test("an event that does not say who made it fails nobody's save", async () => {
+  const [o, other] = [organiser(), organiser()];
+  for (const creatorAddress of [undefined, null, 5, {}]) {
+    const odd = randomUUID(); // never created on this server, so there is no record to check its feed against
+    const soc = await signed(o, odd, { creatorAddress });
+    chunks.set(soc.address, soc.raw);
+    const [bad, good] = [site(o, [odd]), site(other, [await event(other)])];
+    assert.equal((await visit(bad)).titles?.length, 1, "it is on the page, so the list holds it");
+    await visit(good);
+    const mine = await signed(other, randomUUID(), {});
+    assert.equal((await save(other, mine.body)).status, 200, `creatorAddress ${JSON.stringify(creatorAddress)}`);
+    await visit(good);
+    await visit(bad);
+    assert.deepEqual([reads(good), reads(bad)], [2, 1], "the saver's list is read again, the odd one is left alone");
+  }
+});
+
 test("a list being read when its organiser saves is not kept", async () => {
   const [o, other] = [organiser(), organiser()];
   const [siteId, otherSite] = [site(o, [await event(o)]), site(other, [await event(other)])];

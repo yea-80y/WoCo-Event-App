@@ -111,9 +111,15 @@ export function organiserSaved(account: string): void {
   dropSitesOf(account);
 }
 
+/** A feed is whatever its organiser signed: the field may be missing or not text. */
+function madeBy(event: EventFeed, account: string): boolean {
+  const named: unknown = event.creatorAddress;
+  return typeof named === "string" && named.toLowerCase() === account;
+}
+
 function dropSitesOf(account: string): void {
   rereadSoon(lists.invalidateWhere(
-    (list) => list.events.some((e) => e.creatorAddress.toLowerCase() === account),
+    (list) => list.events.some((e) => madeBy(e, account)),
     (siteId) => ownedBy(siteId, account),
   ));
 }
