@@ -230,6 +230,7 @@ const { resetSponsorNonce } = await import("../src/lib/chain/sponsor-nonce.js");
 const { chainFault, forgetPassed, mintProofHealth, mintProofHealth: proofHealth } = await import("../src/lib/chain/mint-proof.js");
 const { __restartForTests, beginPaidOrder, paidOrdersOnRecord } = await import("../src/lib/stripe/paid-orders.js");
 const { mintJournal } = await import("../src/lib/stripe/paid-orders-live.js");
+const { __forgetAccountsForTests, checkSponsorAccounts, sponsorAccountHealth } = await import("../src/lib/chain/sponsor-account.js");
 const SPONSOR = computeAddress(KEY);
 /** Past the hour a wrong answer is remembered for. */
 const later = () => Date.now() + 61 * 60_000;
@@ -298,6 +299,34 @@ test("the wallet is out of gas, then topped up: the same bytes go through", asyn
   rules = [{ mine: false, say: { code: -32000, message: "insufficient funds for gas * price + value" } }];
   assert.deepEqual(await order(), [2, 3]);
   assert.deepEqual([held(), signed.length], [[1, 1], 1]);
+});
+
+test("refused for gas: the wallet's alarm is told all the same, as a later copy may be taken", async () => {
+  __forgetAccountsForTests();
+  rules = [{ mine: false, say: { code: -32000, message: "insufficient funds for gas * price + value" } }];
+  const p = order();
+  while (seen.length === 0) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 200));
+  for (const t of [0, 3 * 60_000]) await checkSponsorAccounts(async () => 7, () => t);
+  assert.deepEqual(sponsorAccountHealth(), { ok: false, stuckAt: 7 });
+  await p;
+});
+
+test("a copy the node may have been given keeps the reading open ten minutes from THAT copy", async () => {
+  rules = [{ mine: false }, { mine: false, say: { code: -32000, message: "already known" } }];
+  const began = Date.now(), t = Date.now;
+  const p = order(began + 60_000).then((s) => s, (e: Error) => e.name);
+  while (seen.length < 2) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 300));
+  // Past ten minutes from the first, not yet from the second. The clock stands still there.
+  Date.now = () => began + 10 * 60_000 + 3_000;
+  try {
+    assert.equal(await Promise.race([p, new Promise((r) => setTimeout(r, 6_000, "still reading"))]), "still reading");
+    mine(told[0]![1] as string);
+    assert.deepEqual(await p, [2, 3]);
+  } finally {
+    Date.now = t;
+  }
 });
 
 test("nothing is sent again after the last moment to send", async () => {

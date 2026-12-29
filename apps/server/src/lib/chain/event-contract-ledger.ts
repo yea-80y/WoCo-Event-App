@@ -1,7 +1,7 @@
 import { FetchRequest, JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError } from "ethers";
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
-import { broadcastMint, MINT_RESOLVE_BOUND_MS, MINT_RESOLVE_POLL_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, sendAgain, settleMint, type MintLog, type MintResolveIo, type SeatSlot, type SeenAt } from "./mint-resolve.js";
+import { broadcastMint, MINT_RESOLVE_POLL_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, sendAgain, settleMint, type MintLog, type MintResolveIo, type SeatSlot, type SeenAt } from "./mint-resolve.js";
 import { chainFault, checkNodeForProofs, isAfter, newestBlock, numbersPassed, proveMint, readAt, rpcOf, watchForTwice, type MintProof, type Rpc } from "./mint-proof.js";
 import { noteSponsorSent } from "./sponsor-account.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
@@ -742,16 +742,24 @@ async function mintBatchLedger(
     const tx = signedTx as (typeof txs)[number] | null;
     if (!tx) throw new Error(`${method}: sent without a signed transaction`);
     txs.push(tx);
-    if (sent.kind !== "refused") noteSponsorSent(chainId, from, tx.nonce);
+    // Refused too: a later copy of it may be taken, and the restart counts it the same way.
+    noteSponsorSent(chainId, from, tx.nonce);
     // Whatever the node said, it was handed one: from here only the chain answers.
     if (sent.kind !== "sent") {
       console.warn(`[sponsor ledger] ${method} send of ${tx.hash} failed after broadcast began - reading the chain: ${chainFault(sent.err)}`);
     }
 
     const prove = () => proveMint({ chainId, contract: contractAddress, eventId: onChainEventId, owners: burners, txs }, rpc);
+    const began = Date.now();
+    const said = new Set<string>();
     const again = sendAgain({
       now: io.now,
-      send: () => provider.send("eth_sendRawTransaction", [raw]),
+      send: () => provider.send("eth_sendRawTransaction", [raw]).catch((err: unknown) => {
+        const why = chainFault(err);
+        if (!said.has(why)) console.warn(`[sponsor ledger] ${method} ${tx.hash} sent again: ${why}`);
+        said.add(why);
+        throw err;
+      }),
       isUsed: isNonceError,
       isRefusal,
     }, { sendBy });
@@ -785,7 +793,7 @@ async function mintBatchLedger(
     if (outcome.kind === "not-minted") {
       // It may have reverted BECAUSE an earlier one landed after all (a reorg after its proof).
       const earlier = txs.length > 1 ? await proveUntil(prove, again.readUntil()) : null;
-      if (txs.length > 1 && !earlier) throw new MintUnresolvedError(tx.hash, burners, MINT_RESOLVE_BOUND_MS);
+      if (txs.length > 1 && !earlier) throw new MintUnresolvedError(tx.hash, burners, Date.now() - began);
       if (earlier?.kind !== "minted") throw new Error(`ledger ${method} did not mint: ${outcome.why}`);
       outcome = earlier;
     }

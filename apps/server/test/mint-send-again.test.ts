@@ -95,29 +95,40 @@ test("the wallet's next transaction has not run for two minutes: red, naming the
   noteSponsorSent(1, A.toUpperCase().replace("0X", "0x"), 9, 0);
   noteSponsorSent(1, A, 8, 0);
   await chainAt(7, 1_000);
-  assert.deepEqual(sponsorAccountHealth(2 * MIN), { ok: true, stuckAt: null });
-  assert.deepEqual(sponsorAccountHealth(2 * MIN + 1_001), { ok: false, stuckAt: 7 });
+  await chainAt(7, 2 * MIN + 1_000);
+  assert.deepEqual(sponsorAccountHealth(), { ok: true, stuckAt: null });
+  await chainAt(7, 2 * MIN + 1_001);
+  assert.deepEqual(sponsorAccountHealth(), { ok: false, stuckAt: 7 });
   await chainAt(8, 3 * MIN);
-  assert.equal(sponsorAccountHealth(5 * MIN).ok, true, "it moves: its two minutes start again");
-  assert.deepEqual(sponsorAccountHealth(5 * MIN + 1), { ok: false, stuckAt: 8 });
-  await chainAt(9, 5 * MIN);
-  assert.deepEqual(sponsorAccountHealth(8 * MIN), { ok: false, stuckAt: 9 }, "the last one sent has not run either");
-  await chainAt(10, 9 * MIN);
-  assert.equal(sponsorAccountHealth(60 * MIN).ok, true, "all of them ran");
+  await chainAt(8, 5 * MIN);
+  assert.equal(sponsorAccountHealth().ok, true, "it moves: its two minutes start again");
+  await chainAt(8, 5 * MIN + 1);
+  assert.deepEqual(sponsorAccountHealth(), { ok: false, stuckAt: 8 });
+  await chainAt(9, 6 * MIN);
+  await chainAt(9, 9 * MIN);
+  assert.deepEqual(sponsorAccountHealth(), { ok: false, stuckAt: 9 }, "the last one sent has not run either");
+  await chainAt(10, 10 * MIN);
+  assert.equal(sponsorAccountHealth().ok, true, "all of them ran");
   // Idle for an hour is not waiting for an hour.
-  noteSponsorSent(1, A, 10, 61 * MIN);
-  assert.equal(sponsorAccountHealth(62 * MIN).ok, true);
-  assert.deepEqual(sponsorAccountHealth(64 * MIN), { ok: false, stuckAt: 10 });
+  noteSponsorSent(1, A, 10, 70 * MIN);
+  await chainAt(10, 71 * MIN);
+  assert.equal(sponsorAccountHealth().ok, true);
+  await chainAt(10, 73 * MIN);
+  assert.deepEqual(sponsorAccountHealth(), { ok: false, stuckAt: 10 });
 });
 
 test("a node behind does not take a number back, and one that cannot be read says nothing", async () => {
+  const down = (t: number) => checkSponsorAccounts(async () => { throw new Error("down"); }, () => t);
   noteSponsorSent(1, A, 7, 0);
-  await checkSponsorAccounts(async () => { throw new Error("down"); }, () => 0);
-  assert.equal(sponsorAccountHealth(60 * MIN).ok, true);
-  noteSponsorSent(1, A, 9, 0);
-  await chainAt(8, 0);
-  await chainAt(5, MIN);
-  assert.deepEqual(sponsorAccountHealth(2 * MIN + 1), { ok: false, stuckAt: 8 }, "nor does it start the two minutes again");
+  await down(60 * MIN);
+  assert.equal(sponsorAccountHealth().ok, true);
+  await chainAt(8, 60 * MIN);
+  // Known, then handed another, then nobody can ask: it may have run at once.
+  noteSponsorSent(1, A, 9, 61 * MIN);
+  await down(70 * MIN);
+  assert.equal(sponsorAccountHealth().ok, true, "an outage is not a stuck wallet");
+  await chainAt(5, 71 * MIN);
+  assert.deepEqual(sponsorAccountHealth(), { ok: false, stuckAt: 8 }, "read again: not moved, and a node behind does not say 5");
 });
 
 test("health carries it, what was sent before a restart counts, and the mint's node answers within 30 s", () => {
@@ -128,5 +139,4 @@ test("health carries it, what was sent before a restart counts, and the mint's n
   assert.match(live, /checkSponsorAccounts\(accountCount\)/);
   const ledger = read("lib/chain/event-contract-ledger.ts");
   assert.match(ledger, /req\.timeout = 30_000;\n\s+p = new JsonRpcProvider\(req\);/);
-  assert.match(ledger, /if \(sent\.kind !== "refused"\) noteSponsorSent\(chainId, from, tx\.nonce\);/);
 });

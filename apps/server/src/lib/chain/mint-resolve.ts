@@ -279,6 +279,7 @@ export function sendAgain(
             if (io.isUsed(err) || !io.isRefusal(err)) handed = lastMoment();
           },
         )
+        .catch(() => {})
         .finally(() => { waiting = false; });
     },
     readUntil: () => (waiting ? lastMoment() : handed) + (o.boundMs ?? MINT_RESOLVE_BOUND_MS),

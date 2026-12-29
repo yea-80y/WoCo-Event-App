@@ -15,6 +15,8 @@ interface Account {
   /** The chain's own count, the highest seen: a node behind may say less. It is the number everything waits for. Null = never read. */
   count: number | null;
   since: number;
+  /** When it was last read: a chain nobody could ask is not a stuck one. */
+  read: number;
 }
 const accounts = new Map<string, Account>();
 
@@ -23,7 +25,7 @@ export function noteSponsorSent(chainId: number, address: string, nonce: number,
   const key = `${chainId}:${address.toLowerCase()}`;
   const a = accounts.get(key);
   if (!a) {
-    accounts.set(key, { chainId, address, sent: nonce, count: null, since: now });
+    accounts.set(key, { chainId, address, sent: nonce, count: null, since: now, read: 0 });
     return;
   }
   // Nothing was waiting: the wait begins now.
@@ -37,9 +39,10 @@ export async function checkSponsorAccounts(countOf: (chainId: number, address: s
     if (a.count !== null && a.count > a.sent) continue;
     try {
       const count = await countOf(a.chainId, a.address);
+      a.read = now();
       if (a.count === null || count > a.count) {
         a.count = count;
-        a.since = now();
+        a.since = a.read;
       }
     } catch (err) {
       console.warn(`[sponsor-account] chain ${a.chainId}: its count could not be read:`, chainFault(err));
@@ -48,8 +51,8 @@ export async function checkSponsorAccounts(countOf: (chainId: number, address: s
 }
 
 /** `stuckAt`: the number the chain is waiting for. Account numbers are public on the chain. */
-export function sponsorAccountHealth(now = Date.now()): { ok: boolean; stuckAt: number | null } {
-  const stuck = [...accounts.values()].find((a) => a.count !== null && a.count <= a.sent && now - a.since > STUCK_MS);
+export function sponsorAccountHealth(): { ok: boolean; stuckAt: number | null } {
+  const stuck = [...accounts.values()].find((a) => a.count !== null && a.count <= a.sent && a.read - a.since > STUCK_MS);
   return { ok: !stuck, stuckAt: stuck ? stuck.count : null };
 }
 
