@@ -16,7 +16,7 @@
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
   import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
-  import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, outsideLinks, siteFromLink, type Place } from './prepared-site.js';
+  import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
   import LinkSiteNote from './LinkSiteNote.svelte';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
@@ -272,7 +272,7 @@
   // person changes it or goes back to their list, so a page that keeps sending links here
   // cannot fill the browser with them.
   /** Addresses from the link that its buttons still lead to and nobody has agreed to. */
-  const outsideToCheck = $derived(fromLink ? outsideLinks(site).filter((l) => fromLink!.outside.includes(l.href)) : []);
+  const outsideToCheck = $derived(linksToAgree(site, fromLink));
   let addressesUrged = $state(false);
   const linkToDo = $derived(fromLink ? leftToDo(site, siteEvents) : []);
   /** The website this account already made from the link on screen. */
@@ -318,6 +318,7 @@
   }
 
   function openMadeSite(siteId: string) {
+    if (publishPressed) return;
     leaveLink();
     void handleOpenSite(mySites.find((r) => r.siteId === siteId) ?? { siteId, brandName: site.theme.brandName || 'Your website', accentColor: site.theme.palette.accent, updatedAt: Date.now() });
   }
@@ -383,7 +384,7 @@
   let openedLink = '';
   // Stays below the account's effect, which clears the screen: a link opens under the account it is for.
   $effect(() => {
-    if (!auth.ready || publishState === 'publishing') return;
+    if (!auth.ready || publishPressed) return;
     void _prevAddr;
     const asked = link ?? '';
     untrack(() => {
@@ -685,12 +686,28 @@
     return false;
   }
 
+  /**
+   * From the press of Publish to its end, its sign-in and checks included. The publish reads
+   * the design on screen as it goes, so no other may take its place until it is over.
+   */
+  let publishPressed = $state(false);
+  async function pressPublish() {
+    if (publishPressed) return;
+    publishPressed = true;
+    try {
+      await handlePublish();
+    } finally {
+      publishPressed = false;
+    }
+  }
+
   async function handlePublish() {
     if (publishState === 'publishing' || subEnsPointing || publishArming) return;
     if (outsideToCheck.length > 0) {
       addressesUrged = true;
       return;
     }
+    const pressedSite = site.siteId;
     // Known unverified: Stripe before any passkey sheet. Nothing is read here - a wait
     // would cost the tap its sheet - and the set-up window asks Stripe again itself.
     if (auth.isConnected && auth.hasSession && stripeVerified === false) {
@@ -731,6 +748,8 @@
     }
     if (stripeVerified !== true && !(await stripeLetsPublish())) return;
     if (!(await noticeLetsPublish())) return;
+    // A change of account meanwhile puts another design on screen.
+    if (site.siteId !== pressedSite || outsideToCheck.length > 0) return;
 
     publishState = 'publishing';
     publishError = '';
@@ -1105,8 +1124,7 @@
   }
 
   function goToMySites() {
-    // A publish reads the design on screen until it ends: no other may take its place.
-    if (publishState === 'publishing') return;
+    if (publishPressed) return;
     // A design from a link is theirs once they go back to their list, changed or not.
     if (fromLink && savedAs) {
       draftUnsaved = !saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink));
@@ -1127,7 +1145,7 @@
   }
 
   function resetWithTemplate(templateId: TemplateId) {
-    if (publishState === 'publishing') return;
+    if (publishPressed) return;
     if (!confirm('Replace current draft with template defaults?')) return;
     // Agreed to above; a published site keeps its own copy on WoCo.
     dropDraft(draftOwner, site.siteId);
@@ -1206,7 +1224,7 @@
     <!-- Builder header -->
     <div class="tab-bar" bind:clientHeight={tabBarH}>
       <div class="tab-bar-left">
-        <button class="back-btn" onclick={goToMySites} disabled={publishState === 'publishing'} title={publishState === 'publishing' ? 'Wait for the publish to finish' : 'Back to My Sites'}>
+        <button class="back-btn" onclick={goToMySites} disabled={publishPressed} title={publishPressed ? 'Wait for the publish to finish' : 'Back to My Sites'}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M9 2L4 7l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="back-label">Sites</span>
         </button>
@@ -1260,7 +1278,7 @@
           class:publishing={publishState === 'publishing'}
           class:done={publishState === 'done'}
           class:error={publishState === 'error'}
-          onclick={handlePublish}
+          onclick={pressPublish}
           disabled={publishState === 'publishing' || subEnsPointing}
         >
           {#if publishState === 'publishing'}
@@ -1297,7 +1315,7 @@
       </div>
     {/if}
 
-    {#if fromLink}
+    {#if fromLink && (!fromLink.hidden || outsideToCheck.length > 0)}
       <LinkSiteNote
         todo={linkToDo}
         outside={outsideToCheck}
@@ -1307,7 +1325,7 @@
         onshow={showPlace}
         onagree={() => { if (fromLink) fromLink.outside = []; }}
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
-        onhide={() => { fromLink = null; }}
+        onhide={() => { if (fromLink) fromLink.hidden = true; }}
       />
     {/if}
 
@@ -1316,8 +1334,8 @@
         status={noticePrompt}
         what="site"
         checking={noticeChecking}
-        onrecheck={() => void handlePublish()}
-        onpublishanyway={() => { publishBeforeNotice = true; noticePrompt = null; void handlePublish(); }}
+        onrecheck={() => void pressPublish()}
+        onpublishanyway={() => { publishBeforeNotice = true; noticePrompt = null; void pressPublish(); }}
       />
     {/if}
 
@@ -1419,7 +1437,7 @@
             onstripesetup={() => { stripeModalOpen = true; }}
           />
         {/if}
-        <DomainTab feedHash={feedHash} onpublish={handlePublish}>
+        <DomainTab feedHash={feedHash} onpublish={pressPublish}>
           <DomainLinker page={{ kind: 'site', id: site.siteId }} feedManifestHash={feedHash} />
         </DomainTab>
       {/if}

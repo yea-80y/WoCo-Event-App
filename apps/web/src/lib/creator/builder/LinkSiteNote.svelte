@@ -4,7 +4,7 @@
    * WoCo does not know who wrote the link, so an address its buttons lead to is agreed to here
    * before the first Publish; the rest is a list of what only the person can fill in.
    */
-  import type { OutsideLink, Place, ToDo } from "./prepared-site.js";
+  import { addressOwner, type OutsideLink, type Place, type ToDo } from "./prepared-site.js";
 
   interface Props {
     todo: ToDo[];
@@ -24,16 +24,6 @@
 
   let addresses = $state<HTMLElement | undefined>();
   $effect(() => { if (urge) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
-
-  /** The part of an address that says whose it is. */
-  function host(href: string): string {
-    try {
-      const url = new URL(href);
-      return url.host || url.pathname;
-    } catch {
-      return href;
-    }
-  }
 </script>
 
 <section class="note" aria-labelledby="link-note-heading">
@@ -60,7 +50,7 @@
       <h3>These buttons leave your website</h3>
       <ul>
         {#each outside as link}
-          <li><span>“{link.label}” goes to <strong>{host(link.href)}</strong><span class="full">{link.href}</span></span></li>
+          <li><span>“{link.label}” goes to <strong>{addressOwner(link.href)}</strong><span class="full">{link.href}</span></span></li>
         {/each}
       </ul>
       {#if urge}<p class="warn" role="alert">Check these addresses before you publish.</p>{/if}

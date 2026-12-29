@@ -55,18 +55,24 @@ test("addresses that came with a link stop Publish until they are agreed to", ()
   const publish = body("handlePublish");
   const gate = publish.indexOf("if (outsideToCheck.length > 0) {");
   assert.ok(gate > 0 && !publish.slice(0, gate).includes("await "), "before anything else happens");
-  assert.match(builder, /outsideLinks\(site\)\.filter\(\(l\) => fromLink!\.outside\.includes\(l\.href\)\)/);
+  assert.match(builder, /const outsideToCheck = \$derived\(linksToAgree\(site, fromLink\)\);/);
+  const again = publish.indexOf("if (site.siteId !== pressedSite || outsideToCheck.length > 0) return;");
+  const begins = publish.indexOf("publishState = 'publishing';");
+  assert.ok(again > publish.lastIndexOf("await ", begins) && again < begins, "and once more when nothing is left to wait for");
+  assert.match(builder, /\{#if fromLink && \(!fromLink\.hidden \|\| outsideToCheck\.length > 0\)\}/);
   assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = \[\]; \}\}/);
   assert.match(code("src/lib/creator/builder/LinkSiteNote.svelte"), /\{#if outside\.length === 0\}<button type="button" class="hide"/, "the list cannot be put away with them open");
 });
 
 test("no other design takes the screen while one is being published", () => {
-  for (const name of ["goToMySites", "resetWithTemplate"]) {
+  assert.match(body("pressPublish"), /if \(publishPressed\) return;\s*publishPressed = true;\s*try \{\s*await handlePublish\(\);\s*\} finally \{\s*publishPressed = false;/);
+  assert.equal(builder.split("handlePublish").length, 3, "every button goes through the press");
+  for (const name of ["goToMySites", "resetWithTemplate", "openMadeSite"]) {
     const src = body(name);
-    const stop = src.indexOf("if (publishState === 'publishing') return;");
+    const stop = src.indexOf("if (publishPressed) return;");
     assert.ok(stop > 0 && src.slice(src.indexOf("{") + 1, stop).trim() === "", name);
   }
-  assert.match(builder, /if \(!auth\.ready \|\| publishState === 'publishing'\) return;\s*void _prevAddr;/, "a link waits too");
+  assert.match(builder, /if \(!auth\.ready \|\| publishPressed\) return;\s*void _prevAddr;/, "a link waits too");
 });
 
 test("both paste boxes read a link through the shared reader and follow it as an address", () => {

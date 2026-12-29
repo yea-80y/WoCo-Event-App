@@ -39,6 +39,7 @@ export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.
 export const linkOriginOf = (prepared: PreparedSite, site: Site): SiteLinkOrigin => ({
   unread: prepared.unread,
   outside: [...new Set(outsideLinks(site).map((l) => l.href))],
+  hidden: false,
 });
 
 function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string }> {
@@ -57,6 +58,26 @@ export function outsideLinks(site: Site): OutsideLink[] {
     if (s.type === "hero" && s.ctaHref && !s.ctaHref.startsWith("#")) out.push({ label: s.ctaLabel ?? "", href: s.ctaHref });
   }
   return out.filter((l, i) => out.findIndex((o) => o.href === l.href && o.label === l.label) === i);
+}
+
+/** The part of an address that says whose it is. */
+export function addressOwner(href: string): string {
+  try {
+    const url = new URL(href);
+    return url.host || url.pathname;
+  } catch {
+    return href;
+  }
+}
+
+/**
+ * The buttons that still lead somewhere the link chose and nobody has agreed to. Told by whose
+ * address it is, not by the whole of it, which editing on the page may write another way.
+ */
+export function linksToAgree(site: Site, origin: SiteLinkOrigin | null): OutsideLink[] {
+  if (!origin || origin.outside.length === 0) return [];
+  const asked = new Set(origin.outside.map(addressOwner));
+  return outsideLinks(site).filter((l) => asked.has(addressOwner(l.href)));
 }
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */

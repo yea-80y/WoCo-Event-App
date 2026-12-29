@@ -349,7 +349,9 @@ export function readSiteLink(query: string): SiteLinkReading {
     if (here) return kept.some((p) => p.slug === here) ? `#${here}` : "";
     if (/^[#/]/.test(to)) return "";
     // "example.com" means the website.
-    return safeHref(to) ?? (/^[\w-]+(\.[\w-]+)+([/?]|$)/.test(to) ? safeHref(`https://${to}`) ?? "" : "");
+    const found = safeHref(to) ?? (/^[\w-]+(\.[\w-]+)+([/?]|$)/.test(to) ? safeHref(`https://${to}`) : null);
+    // Written out in full an address can be many times longer than it was given.
+    return found && found.length <= L.address ? found : "";
   };
   for (const { item, to } of buttons) {
     item.href = addressFor(to);

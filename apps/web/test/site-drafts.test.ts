@@ -95,7 +95,7 @@ test("a design made signed out goes to the account that signs in, and stops bein
 });
 
 test("the same link opened on the account and signed out: both designs are kept, neither poured over the other", () => {
-  const origin = { unread: ["map=1"], outside: ["https://a.example/"] };
+  const origin = { unread: ["map=1"], outside: ["https://a.example/"], hidden: true };
   saveDraft(A, site("link-1", "the account's"), [], 5, origin);
   saveDraft("", site("link-1", "on screen"), [], 9, origin);
   claimDeviceDrafts(A);
@@ -119,7 +119,7 @@ test("with no room to keep both, signing in changes neither", () => {
 });
 
 test("a draft keeps what its link still has to be checked for, and only a whole record of it", () => {
-  const origin = { unread: ["map=1"], outside: ["https://a.example/"] };
+  const origin = { unread: ["map=1"], outside: ["https://a.example/"], hidden: false };
   saveDraft(A, site("l"), [], 1, origin);
   assert.deepEqual(readDraft(A, "l")!.link, origin);
   saveDraft(A, site("l"), [], 2, null);

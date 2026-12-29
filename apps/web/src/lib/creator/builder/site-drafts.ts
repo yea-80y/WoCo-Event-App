@@ -20,6 +20,8 @@ export interface SiteLinkOrigin {
   unread: string[];
   /** Addresses outside the site that came with it and nobody has agreed to yet. */
   outside: string[];
+  /** The list was put away; an address still to be agreed to brings it back. */
+  hidden: boolean;
 }
 
 /** "" = signed out. */
@@ -37,7 +39,7 @@ function parse(raw: string | null): SiteDraft | null {
     if (!d?.site?.siteId || !Array.isArray(d.site.pages)) return null;
     const { link, ...rest } = d;
     const whole = !!link && Array.isArray(link.unread) && Array.isArray(link.outside);
-    return { ...rest, events: d.events ?? [], ...(whole ? { link } : {}) };
+    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true } } : {}) };
   } catch {
     return null;
   }

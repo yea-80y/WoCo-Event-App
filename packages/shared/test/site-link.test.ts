@@ -247,6 +247,12 @@ test("a link with no design in it, or too long, is refused before anything else"
   assert.ok("site" in readSiteLink(`text=${"x".repeat(MAX_SITE_LINK_CHARS - 5)}`));
 });
 
+test("an address that grows past the limit once written out in full is not used", () => {
+  const to = (path: string) => (items(read(q(["button", `Go~https://a.example/${path}`]))).find((i) => i.kind === "button") as LayoutButton).href;
+  assert.equal(to("x".repeat(400)), `https://a.example/${"x".repeat(400)}`);
+  assert.equal(to("\u00e9".repeat(400)), "");
+});
+
 test("the longest hostile link is read in no time", () => {
   const fill = (unit: string, head = "") => (head + unit.repeat(MAX_SITE_LINK_CHARS)).slice(0, MAX_SITE_LINK_CHARS);
   const hostile = [

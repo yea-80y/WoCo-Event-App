@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import type { LayoutSection, Site } from "@woco/shared";
 import { SITE_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
 import { SITE_LINK_LIMITS, readSiteLink, type PreparedSite } from "@woco/shared/site/site-link";
-import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
+import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
 import { cleanRows } from "../src/lib/components/site/layout/clean-rows.js";
 
 const read = (query: string): PreparedSite => {
@@ -84,6 +84,25 @@ test("every button that leaves the site is named once, and pages of the site are
   assert.deepEqual(linkOriginOf(read(query), site).outside, ["https://a.example/x", "https://b.example/", "mailto:a@b.example"]);
   site.pages[0]!.sections.push({ id: "h", type: "hero", heading: "x", ctaLabel: "Go", ctaHref: "https://c.example/" });
   assert.equal(outsideLinks(site).at(-1)!.href, "https://c.example/");
+});
+
+test("an address is agreed to by whose it is, so writing it another way does not get past", () => {
+  const query = "name=A&page=/~Home&button=Follow~https://a.example/x&button=Mail~mailto:a@b.example";
+  const site = design(query);
+  const origin = linkOriginOf(read(query), site);
+  assert.equal(linksToAgree(site, origin).length, 2);
+  const set = (label: string, href: string) => {
+    for (const s of site.pages[0]!.sections) if (s.type === "layout") for (const r of s.rows) for (const c of r.columns) for (const i of c.items) if (i.kind === "button" && i.label === label) i.href = href;
+  };
+  set("Follow", "https://a.example/x?cut");
+  assert.deepEqual(linksToAgree(site, origin).map((l) => l.label), ["Follow", "Mail"]);
+  set("Follow", "https://mine.example/");
+  set("Mail", "mailto:me@mine.example");
+  assert.deepEqual(linksToAgree(site, origin), [], "an address the person put there is theirs");
+  set("Follow", "https://a.example/x");
+  assert.equal(linksToAgree(site, origin).length, 1, "undoing that asks again");
+  assert.deepEqual(linksToAgree(site, { ...origin, outside: [] }), []);
+  assert.deepEqual(linksToAgree(site, null), []);
 });
 
 test("what the link could not have is carried along to be shown", () => {
