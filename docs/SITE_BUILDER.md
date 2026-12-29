@@ -245,6 +245,11 @@ organiser's keys. **A new way to change an event must do the same.** A list miss
 could not be read never replaces a whole one, and a list that cannot be read is a 503, never "no
 events". Cancelled events are filtered on every answer; tickets left are never in it.
 
+**A single event's details** (`GET /api/events/:id`, what an event page asks for) are kept the same
+way and dropped by the same changes (`lib/event/event-details.ts`), for every event whose organiser
+this server recorded at create. Both are read a minute after a start and twice a day after, for
+everything published, so a page nobody has opened for days is still answered at once.
+
 A deployed site does therefore reach the API for *events* — the pages themselves need no server,
 but a live event list is live data.
 

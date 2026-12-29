@@ -7,8 +7,7 @@
  * the answer. A day is safe only because everything that changes a list drops its copy here:
  *  - the site's index, which only this server writes (`siteEventsChanged`);
  *  - an event this server creates, edits, deletes or confirms on chain (`onEventChanged`);
- *  - an event its organiser signs in the browser and sends through `/api/swarm/soc`
- *    (`organiserSaved`), which may be a moment after the server's own part of the edit;
+ *  - an event its organiser signs in the browser (`onOrganiserSaved`);
  *  - the organiser's keys (#186: a passkey removed).
  * A dropped copy is read again a few seconds later, so the next visitor finds it ready.
  *
@@ -19,9 +18,10 @@
 import { Topic } from "@ethersphere/bee-js";
 import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, siteIdOwnedBy, type EventFeed, type SiteEventsIndex } from "@woco/shared";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
-import { getEventForSiteList, onEventChanged } from "../event/service.js";
+import { onOrganiserSaved, savedRecently } from "../event/organiser-saved.js";
+import { getEventOnce, onEventChanged } from "../event/service.js";
 import { onKeyRingGeneration } from "../keyring/current-ring.js";
-import { publishedSiteIds } from "../sub-ens/name-targets.js";
+import { publishedIds } from "../sub-ens/name-targets.js";
 import { createDisplayReadMemo, type DisplayRead } from "../swarm/display-read-memo.js";
 import { decodeJsonFeed, readFeedPageStrict } from "../swarm/feeds.js";
 import { freshWrittenEventsIndex } from "./events-index.js";
@@ -33,8 +33,6 @@ export interface SiteEventsList {
 }
 
 const MIN = 60_000;
-/** Longer than the event cache keeps a copy read just before the organiser signed (10 min). */
-const SAVED_RECENTLY_MS = 15 * MIN;
 /** After the last change: an edit is several saves, and the last one is the one to read. */
 let rereadAfterMs = 4_000;
 /** Websites read after a restart, the latest published first. */
@@ -48,7 +46,6 @@ const lists = createDisplayReadMemo<SiteEventsList>({
   isEmpty: () => false,
 });
 
-const savedAt = new Map<string, number>();
 const rereads = new Map<string, NodeJS.Timeout>();
 
 const ownedBy = (siteId: string, account: string) =>
@@ -75,16 +72,11 @@ async function load(siteId: string): Promise<DisplayRead<SiteEventsList>> {
   // The signer on the index was written by this server for the site's owner, so an event
   // resolves even when the public directory does not list it.
   const reads = await Promise.allSettled(
-    index.events.map((e) => getEventForSiteList(e.eventId, e.creatorFeedSigner, { fresh: savedRecently(e.eventId) })),
+    index.events.map((e) => getEventOnce(e.eventId, e.creatorFeedSigner, { fresh: savedRecently(e.eventId) })),
   );
   const got = reads.map((r) => (r.status === "fulfilled" ? r.value : { feed: null, whole: false }));
   const events = got.flatMap((r) => (r.feed ? [r.feed] : []));
   return { status: "ok", data: { index, events }, ...(got.every((r) => r.whole) ? {} : { keep: "briefly" as const }) };
-}
-
-function savedRecently(eventId: string): boolean {
-  const at = savedAt.get(getRecordedFeedSigner(eventId)?.creatorAddress.toLowerCase() ?? "");
-  return at !== undefined && Date.now() - at < SAVED_RECENTLY_MS;
 }
 
 function rereadSoon(siteIds: string[]): void {
@@ -101,14 +93,6 @@ function rereadSoon(siteIds: string[]): void {
 export function siteEventsChanged(siteId: string): void {
   lists.invalidate(siteId);
   rereadSoon([siteId]);
-}
-
-/** `account` (verified) just saved something it signed itself: it may be one of its events. */
-export function organiserSaved(account: string): void {
-  const now = Date.now();
-  for (const [a, at] of savedAt) if (now - at >= SAVED_RECENTLY_MS) savedAt.delete(a);
-  savedAt.set(account, now);
-  dropSitesOf(account);
 }
 
 /** A feed is whatever its organiser signed: the field may be missing or not text. */
@@ -131,12 +115,13 @@ onEventChanged((eventId) => {
     (siteId) => !creator || ownedBy(siteId, creator),
   ));
 });
+onOrganiserSaved(dropSitesOf);
 onKeyRingGeneration(dropSitesOf);
 
-/** After a restart nothing is kept: read the published websites' lists, one at a time. */
-export async function warmSiteEventsLists(): Promise<number> {
-  const siteIds = publishedSiteIds().slice(0, WARM_MAX);
-  for (const siteId of siteIds) await readSiteEventsList(siteId);
+/** Reads every published website's list again, one at a time. What is kept is answered meanwhile. */
+export async function refreshSiteEventsLists(): Promise<number> {
+  const siteIds = publishedIds("site").slice(0, WARM_MAX);
+  for (const siteId of siteIds) await lists.refresh(siteId, () => load(siteId));
   return siteIds.length;
 }
 

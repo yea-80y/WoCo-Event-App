@@ -28,7 +28,7 @@ import {
 } from "../lib/swarm/soc-relay-limits.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
-import { organiserSaved } from "../lib/site/site-events-list.js";
+import { organiserSaved } from "../lib/event/organiser-saved.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 

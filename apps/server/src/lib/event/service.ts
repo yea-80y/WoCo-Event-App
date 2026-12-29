@@ -1190,8 +1190,7 @@ async function readEventForDisplay(
 // showed (measured 2026-11-24). Display only - the money path never reads it.
 // Keyed by event AND the caller's signer hint: a hint is client input, and a key of the
 // event alone would let one caller's hint decide what every visitor sees. An event with a
-// signer recorded at create is read under that record whatever the hint says, so its hinted
-// callers share one key - cycling hints cannot push real pages out of the memo.
+// signer recorded at create never comes here: `event-details.ts` keeps one copy for all.
 // A found event is answered for 30 s, then answered stale for up to an hour while one
 // read refreshes it behind; "not found" for 5 s and never stale (a new event would hide).
 // invalidateEventCache clears every key of an event, so a server-side edit shows at once.
@@ -1222,8 +1221,7 @@ const eventDisplayKeyPrefix = (eventId: string) => `${eventId}|`;
  * `error` = the read threw (the route's 500); null = not found (404).
  */
 export async function getEventForDisplayMemo(eventId: string, untrustedSigner?: string): Promise<DisplayRead<EventFeed | null>> {
-  const hintKey = untrustedSigner && getRecordedFeedSigner(eventId) ? "recorded" : (untrustedSigner ?? "");
-  return eventDisplayMemo.read(`${eventDisplayKeyPrefix(eventId)}${hintKey}`, async () => {
+  return eventDisplayMemo.read(`${eventDisplayKeyPrefix(eventId)}${untrustedSigner ?? ""}`, async () => {
     try {
       const r = await readEventForDisplay(eventId, untrustedSigner);
       return r.degraded ? { status: "ok", data: r.event, keep: false } : { status: "ok", data: r.event };
@@ -1330,9 +1328,12 @@ export async function getEventBySigner(eventId: string, signer: string): Promise
 }
 
 /** Told each event this server creates, changes or confirms on chain: for anything kept that is built from it. */
-let eventChanged: (eventId: string) => void = () => {};
+const eventChangedListeners: ((eventId: string) => void)[] = [];
 export function onEventChanged(fn: (eventId: string) => void): void {
-  eventChanged = fn;
+  eventChangedListeners.push(fn);
+}
+function eventChanged(eventId: string): void {
+  for (const fn of eventChangedListeners) fn(eventId);
 }
 
 /** Invalidate the event cache after a publish/update so the next read is fresh. */
@@ -1343,12 +1344,12 @@ export function invalidateEventCache(eventId: string): void {
 }
 
 /**
- * One event of a website's list ({@link getEvent}'s read). `whole: false` = it could not be
- * read for certain, or is missing with nothing to say it was deleted: a list without it may
- * be shown but not kept. `fresh`: its organiser signed something a moment ago, so a copy
- * read before that may be one version behind. Tried once: the whole list waits for it.
+ * {@link getEvent}'s read, tried once, for a copy that is kept and shown (`event-details.ts`,
+ * `site-events-list.ts`). `whole: false` = it could not be read for certain, or is missing with
+ * nothing to say it was deleted: it may be shown but not kept. `fresh`: its organiser signed
+ * something a moment ago, so a copy read before that may be one version behind.
  */
-export async function getEventForSiteList(
+export async function getEventOnce(
   eventId: string,
   signerHint: string | undefined,
   opts: { fresh: boolean },
