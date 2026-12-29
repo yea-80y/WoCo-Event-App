@@ -18,9 +18,12 @@ function wallClockMs(value: string): number | null {
 
 export const isWallClock = (value: string): boolean => wallClockMs(value) !== null;
 
-/** A zone this browser knows by name ("Europe/London"). Bare offsets are refused: they ignore clock changes. */
+/**
+ * A zone this browser knows by its place ("Europe/London"), or UTC. Offsets are refused, as they ignore
+ * clock changes, and so are short names: to a browser BST is Bangladesh and EST never has a summer.
+ */
 export function isTimeZone(name: string): boolean {
-  if (!ZONE_NAME.test(name)) return false;
+  if (!ZONE_NAME.test(name) || !(name === "UTC" || (name.includes("/") && !/^etc\//i.test(name)))) return false;
   try {
     new Intl.DateTimeFormat("en-GB", { timeZone: name });
     return true;

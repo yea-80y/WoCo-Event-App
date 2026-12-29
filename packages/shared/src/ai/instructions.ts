@@ -5,7 +5,8 @@
  *
  * Kept short with the recipe first: assistants often read a page through a summary. One
  * section per job, so another job is another section. The limits come from the code that
- * reads the link, so the two cannot disagree.
+ * reads the link, so the two cannot disagree; only the description is asked for shorter than
+ * it is read, because assistants run over.
  */
 import { EVENT_LINK_CURRENCIES, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE } from "../event/event-link.js";
 import { MIN_TICKET_PRICE } from "../features.js";
@@ -28,9 +29,9 @@ The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined wi
 - tagline (optional, one line, up to ${EVENT_LINK_LIMITS.tagline} characters)
 - description (optional, plain text, up to 1500 characters)
 - start and end: local time at the venue, YYYY-MM-DDTHH:MM. A night that finishes after midnight ends on the next day.
-- tz: the venue's time zone, for example Europe/London
+- tz: the venue's time zone by place, for example Europe/London, never a short name like BST
 - venue, city, country (two letters, for example GB)
-- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Early%20bird~12.50~100. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If you were not told the price or the number, leave that part empty: ticket=Standard~~250
+- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Early%20bird~12.50~100. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If you were not told the price or the number, leave that part empty and keep both ~, for example ticket=Standard~~250 or ticket=Standard~18~
 - currency: ${listed(EVENT_LINK_CURRENCIES)}, one for the whole event
 
 Example:

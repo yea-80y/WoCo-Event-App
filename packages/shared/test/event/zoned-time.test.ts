@@ -60,6 +60,9 @@ test("impossible days and other shapes are refused, not rolled forward", () => {
 
 test("a zone is a name this browser knows", () => {
   for (const z of ["Europe/London", "America/Argentina/Buenos_Aires", "UTC"]) assert.equal(isTimeZone(z), true, z);
+  // The short names are real to a browser, and wrong: BST is Bangladesh, IST India, EST has no summer, Etc/GMT+1 is an hour behind.
+  for (const z of ["BST", "EST", "IST", "CET", "GMT", "GB", "Etc/GMT+1", "etc/gmt-1"]) assert.equal(isTimeZone(z), false, z);
+  for (const z of ["UTC", "America/Argentina/Buenos_Aires"]) assert.equal(isTimeZone(z), true, z);
   for (const z of ["", "+01:00", "BST maybe", "Europe/Leeds", "Europe/London;x", "x".repeat(65)]) assert.equal(isTimeZone(z), false, z);
   assert.equal(instantAt("2027-01-01T10:00", "Europe/Leeds"), null);
 });

@@ -40,6 +40,8 @@ export const EVENT_LINK_FIELDS = [
 export type EventLinkField = (typeof EVENT_LINK_FIELDS)[number];
 
 export const EVENT_LINK_CURRENCIES = Object.keys(CURRENCY_SYMBOLS) as FiatCurrency[];
+/** What the form prices in when a link names no currency. */
+export const EVENT_LINK_DEFAULT_CURRENCY: FiatCurrency = "GBP";
 
 export interface PreparedTicket {
   name: string;
@@ -76,9 +78,15 @@ const QUANTITY = /^[1-9]\d{0,5}$/;
 // must be what is there. The joiners U+200C and U+200D stay - Persian and emoji are written with them.
 const UNSEEN = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff]|[\u{e0000}-\u{e007f}]/gu;
 
+// Something a person can see. Other scripts have blanks and joiners of their own, which would pass as a title.
+const VISIBLE = /[^\p{Z}\p{Cc}\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}\u2800]/u;
+/** What sites and chat apps add to any link they pass on. */
+const DECORATION = /^utm_|clid$/;
+
 function cleanText(raw: string, max: number, multiline = false): { text: string; cut: boolean } {
   const lines = raw.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/\t/g, " ").replace(UNSEEN, "");
   const all = (multiline ? lines : lines.replace(/\n/g, " ")).trim();
+  if (!VISIBLE.test(all)) return { text: "", cut: false };
   if (all.length <= max) return { text: all, cut: false };
   // Never half of a character made of two units.
   return { text: all.slice(0, max).replace(/[\ud800-\udbff]$/, "").trim(), cut: true };
@@ -131,6 +139,20 @@ export function readEventLink(query: string): EventLinkReading {
   }
   const tickets = written.slice(0, EVENT_LINK_LIMITS.ticketTypes).flatMap((t) => readTicket(t, unread) ?? []);
 
+  if (!currencyCode && tickets.some((t) => t.price)) {
+    unread.push(`The link gave no currency, so its prices are taken as ${EVENT_LINK_DEFAULT_CURRENCY}. Check every price.`);
+  }
+
+  // A field under a name of its own, or the rest of a title cut at a bare "&", would otherwise just vanish.
+  const others = [...new Set(params.keys())]
+    .filter((k) => !(EVENT_LINK_FIELDS as readonly string[]).includes(k) && !DECORATION.test(k))
+    .flatMap((k) => cleanText(k, 30).text || []);
+  if (others.length > 0) {
+    unread.push(`The link also had parts WoCo does not read: ${others.slice(0, 5).map((k) => `"${k}"`).join(", ")}${others.length > 5 ? " and more" : ""}.`);
+  }
+  const twice = EVENT_LINK_FIELDS.filter((k) => k !== "ticket" && params.getAll(k).length > 1);
+  if (twice.length > 0) unread.push(`Given more than once, so only the first was used: ${twice.join(", ")}.`);
+
   const event: PreparedEvent = {
     title, tagline, description, start, end,
     timeZone: zoneKnown ? timeZone : "",
@@ -151,6 +173,11 @@ function readTicket(written: string, unread: string[]): PreparedTicket | null {
   const quantity = (parts[tail + 1] ?? "").trim();
   if (!name && !price && !quantity) return null;
   const which = name ? `"${name}"` : "a ticket type with no name";
+  // "Standard~250" is as likely to be 250 tickets with the price left out as £250.
+  if (parts.length === 2 && QUANTITY.test(price)) {
+    unread.push(`One number was given for ${which} (${price}). It could be the price or the number of tickets, so both are blank.`);
+    return { name, price: "", quantity: null };
+  }
 
   const priceReadable = price === "" || PRICE.test(price);
   if (!priceReadable) unread.push(`The price of ${which} could not be read, so it is blank.`);

@@ -45,6 +45,33 @@ test("what is missing stays missing: no default price, number, zone or currency"
   assert.deepEqual(e.unread, []);
 });
 
+test("one number after a ticket's name is not guessed to be its price", () => {
+  const e = read(q({}, ["Standard~250"]));
+  assert.deepEqual(e.tickets, [{ name: "Standard", price: "", quantity: null }]);
+  assert.match(e.unread.join(), /One number was given for "Standard" \(250\)/);
+  assert.deepEqual(read(q({ currency: "GBP" }, ["Standard~250~", "Door~12.50"])), {
+    ...read(q({ currency: "GBP" }, ["Standard~250~"])),
+    tickets: [{ name: "Standard", price: "250", quantity: null }, { name: "Door", price: "12.50", quantity: null }],
+  }, "with both marks, or with pence, it can only be the price");
+});
+
+test("nothing the link said just vanishes", () => {
+  assert.match(read("title=Rock%20&%20Roll%20night=&price=5").unread.join(), /does not read: "Roll night", "price"\./);
+  assert.deepEqual(read("title=A&utm_source=chatgpt.com&utm_medium=x&fbclid=y").unread, [], "what apps add on the way is not the link's");
+  const many = read(`title=A&${Array.from({ length: 9 }, (_, i) => `x${i}=1`).join("&")}&${"y".repeat(400)}=1`).unread;
+  assert.match(many.join(), /"x0", "x1", "x2", "x3", "x4" and more\.$/);
+  assert.match(read("title=A&title=B&ticket=S~5~5&ticket=T~5~5&currency=GBP").unread.join("|"), /^Given more than once, so only the first was used: title\.$/);
+  assert.match(read("title=A&ticket=S~5~5").unread.join(), /gave no currency, so its prices are taken as GBP/);
+  assert.deepEqual(read("title=A&ticket=S~~5").unread, [], "no price, nothing to say about its currency");
+});
+
+test("a title nobody can see is no title", () => {
+  for (const c of ["\u3164", "\u2800", "\u180e", "\u034f", "\ufe0f", "\u200d", "\u115f \u3164"]) {
+    assert.equal(read(q({ title: c, city: "Leeds" })).title, "", c.codePointAt(0)!.toString(16));
+  }
+  for (const c of ["\u{1f3b8}\ufe0f", "می‌خواهم", "夜", "7"]) assert.equal(read(q({ title: c })).title, c);
+});
+
 test("a price is read exactly or left blank and reported", () => {
   for (const good of ["1", "1.5", "12.50", "999999.99"]) {
     assert.equal(read(q({}, [`T~${good}~5`])).tickets[0]!.price, good);
@@ -175,9 +202,9 @@ test("the text an AI reads and the code that reads its link agree", () => {
   assert.equal(e.tickets.length, 2);
   for (const c of EVENT_LINK_CURRENCIES) assert.ok(AI_TXT.includes(c));
   // A part nobody gave is left empty, and reads back as a gap without a complaint.
-  const gap = /leave that part empty: ticket=(\S+)/.exec(AI_TXT)![1]!;
-  const withGap = read(q({ title: "A" }, [gap]));
-  assert.deepEqual([withGap.tickets, withGap.unread], [[{ name: "Standard", price: "", quantity: 250 }], []]);
+  const [, noPrice, noNumber] = /keep both ~, for example ticket=(\S+) or ticket=(\S+)\n/.exec(AI_TXT)!;
+  const withGaps = read(q({ title: "A", currency: "GBP" }, [noPrice!, noNumber!]));
+  assert.deepEqual([withGaps.tickets, withGaps.unread], [[{ name: "Standard", price: "", quantity: 250 }, { name: "Standard", price: "18", quantity: null }], []]);
   assert.ok(EVENT_LINK_LIMITS.description >= 1500);
   assert.match(AI_TXT, /description \(optional, plain text, up to 1500 characters\)/);
   assert.ok(AI_TXT.length < 3_000, "an assistant may only read the start of it");
