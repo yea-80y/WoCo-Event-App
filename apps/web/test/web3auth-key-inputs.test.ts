@@ -16,8 +16,13 @@
  *    `${grouped}_${id}`; `private_key` returns the key setupProvider was given.
  * All of these were diffed against v10 (modal 10.15.0, no-modal 10.16.0, auth 10.8.0)
  * on 2026-10-10: identical, apart from v11's request-engine rename and audit-only
- * login fields (recordId, loginSource). The network's own derivation is server-side
- * and cannot be pinned here - the laptop sign-in in the PR's test list covers it.
+ * login fields (recordId, loginSource). Diffed again for modal/no-modal 11.5.1 + auth
+ * 12.1.0 on 2026-12-29: identical in meaning; the code is ES2022 now (no Babel
+ * helpers), the packages ship as chunks (found by content, sdk-source.ts), and Auth
+ * gets one more option, `mfaSettings`, which we never set. What did move: auth 12 opens
+ * Web3Auth's hosted sign-in at `/v12` (the path is its major version), and that page
+ * holds the network's own derivation - server-side, not pinnable here; the sign-in in
+ * the PR's test list covers it.
  *
  * MUTATIONS (each went red, then restored): an option added (useSFAKey: true); the
  * network mapping swapped; the chain namespace changed; consent no longer pinned off;
@@ -25,7 +30,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readSdk } from "./sdk-source.ts";
+import { readSdkContaining } from "./sdk-source.ts";
 import { inOrder } from "./order.ts";
 
 const mod = await import("@web3auth/modal");
@@ -84,14 +89,14 @@ test("SDK: uxMode is transport - the Auth constructor's key inputs are the same 
   // auth options, then builds Auth from clientId + network + IFRAME + the non-default connections
   // whatever the mode; the default email login's ids come from the same Login.js branch.
   const c = flat(connector);
-  assert.match(c, /this\.authOptions = _objectSpread\(_objectSpread\(\{\}, this\.authOptions\), \{\}, \{ replaceUrlOnRedirect: isRedirectResult, useCoreKitKey: this\.coreOptions\.useSFAKey \}\);/);
+  assert.match(c, /this\.authOptions = \{ \.\.\.this\.authOptions, replaceUrlOnRedirect: isRedirectResult, useCoreKitKey: this\.coreOptions\.useSFAKey \};/);
   // The redirect leaves from connectWithSocialLogin AFTER the same loginParams/ids are built.
   const social = c.slice(c.indexOf("async connectWithSocialLogin(params) {"), c.indexOf("async accessTokenProvider("));
   inOrder(social, "authConnectionId: providerConfig.authConnectionId", "verifierWindow.redirect(");
 });
 
-const src = (rel: string) => readSdk(rel);
-const connector = src("@web3auth/no-modal/dist/lib.esm/connectors/auth-connector/authConnector.js");
+const connector = readSdkContaining("@web3auth/no-modal", "var AuthConnector = class extends BaseConnector");
+const modalUi = readSdkContaining("@web3auth/modal", "getCombinedConnectionId(authConnectionId, groupedAuthConnectionId) {");
 const flat = (s: string) => s.replace(/\s+/g, " ");
 
 test("SDK: the final key is the auth session's privKey, the core-kit key only with useSFAKey (which we never set)", () => {
@@ -103,37 +108,45 @@ test("SDK: the final key is the auth session's privKey, the core-kit key only wi
 });
 
 test("SDK: Auth is built from our clientId and network and the non-default connections; logins use the OTHER curve", () => {
-  const ctor = flat(connector.slice(connector.indexOf("this.authInstance = new Auth("), connector.indexOf("this.authInstance = new Auth(") + 400));
-  assert.match(ctor, /clientId: this\.coreOptions\.clientId, network: this\.coreOptions\.web3AuthNetwork, sdkMode: SDK_MODE\.IFRAME, authConnectionConfig: this\.authConnectionConfig\.filter\(x => !x\.isDefault\)/);
+  // The whole constructor argument: an option added in an upgrade fails here. `mfaSettings`
+  // came with 12.x / 11.5; we set none, so it goes over undefined.
+  assert.match(
+    flat(connector),
+    /this\.authInstance = new Auth\(\{ \.\.\.this\.authOptions, clientId: this\.coreOptions\.clientId, network: this\.coreOptions\.web3AuthNetwork, sdkMode: SDK_MODE\.IFRAME, authConnectionConfig: this\.authConnectionConfig\.filter\(\(x\) => !x\.isDefault\), mfaSettings: this\.coreOptions\.mfaSettings \}\);/,
+  );
+  assert.ok(!("mfaSettings" in web3AuthOptionsFor(mod, CLIENT, "sapphire_mainnet")));
   assert.match(connector, /this\.loginSettings\.curve = SUPPORTED_KEY_CURVES\.OTHER;/);
-  // The OTHER namespace: the key goes to a CommonPrivateKeyProvider, never ws-embed.
-  assert.match(flat(connector), /const \{ CommonPrivateKeyProvider \} = await import\('\.\.\/\.\.\/providers\/base-provider\/index\.js'\);/);
+  // The OTHER namespace falls to the switch's default: the key goes to a
+  // CommonPrivateKeyProvider, never ws-embed (EIP155/Solana only).
+  assert.match(flat(connector), /case CHAIN_NAMESPACES\$1\.XRPL: throw [^;]*; default: \{ const \{ CommonPrivateKeyProvider \} = await import\("\.\/base-provider\.js"\)\.then\(\(n\) => n\.t\);/);
   assert.match(flat(connector), /const finalPrivKey = this\._getFinalPrivKey\(\); if \(finalPrivKey\) \{ await this\.privateKeyProvider\.setupProvider\(finalPrivKey, params\.chainId\);/);
 });
 
 test("SDK: private_key returns exactly the key setupProvider was given", () => {
-  const p = flat(src("@web3auth/no-modal/dist/lib.esm/providers/base-provider/commonPrivateKeyProvider.js"));
+  const p = flat(readSdkContaining("@web3auth/no-modal", "var CommonPrivateKeyProvider = class CommonPrivateKeyProvider extends BaseProvider"));
   assert.match(p, /getPrivatekey: async \(\) => \{ if \(!this\.config\.keyExportEnabled\) throw new Error\([^)]*\); return privKey; \}/);
   assert.match(p, /async function getPrivatekeyHandler\(\) \{ return getPrivatekey\(\); \}/);
   assert.match(p, /private_key: getPrivatekeyHandler/);
 });
 
 test("SDK: the default email login sends the dashboard's connection ids, combined as grouped_id", () => {
-  const login = flat(src("@web3auth/modal/dist/lib.esm/packages/modal/src/ui/containers/Login/Login.js"));
+  // 11.5 bundles the modal's UI (Login.js) and its manager into one chunk.
+  const ui = flat(modalUi);
   assert.match(
-    login,
-    /const connectorConfig = socialLoginsConfig\.loginMethods\[AUTH_CONNECTION\.EMAIL_PASSWORDLESS\]; if \(connectorConfig\.isDefault\) \{ return handleSocialLoginClick\(\{ loginParams: \{ authConnection: AUTH_CONNECTION\.EMAIL_PASSWORDLESS, authConnectionId: connectorConfig\.authConnectionId, groupedAuthConnectionId: connectorConfig\.groupedAuthConnectionId,/,
+    ui,
+    /const connectorConfig = socialLoginsConfig\.loginMethods\[AUTH_CONNECTION\.EMAIL_PASSWORDLESS\]; if \(connectorConfig\.isDefault\) return handleSocialLoginClick\(\{ loginParams: \{ authConnection: AUTH_CONNECTION\.EMAIL_PASSWORDLESS, authConnectionId: connectorConfig\.authConnectionId, groupedAuthConnectionId: connectorConfig\.groupedAuthConnectionId,/,
   );
-  const manager = flat(src("@web3auth/modal/dist/lib.esm/packages/modal/src/modalManager.js"));
-  assert.match(manager, /getCombinedConnectionId\(authConnectionId, groupedAuthConnectionId\) \{ let id = authConnectionId; if \(groupedAuthConnectionId\) \{ id = `\$\{groupedAuthConnectionId\}_\$\{authConnectionId\}`;/);
+  assert.match(ui, /getCombinedConnectionId\(authConnectionId, groupedAuthConnectionId\) \{ let id = authConnectionId; if \(groupedAuthConnectionId\) id = `\$\{groupedAuthConnectionId\}_\$\{authConnectionId\}`;/);
 });
 
 test("consent_requiring: pinned off in our options, and never read as a live session if it ever appears", () => {
   assert.equal(web3AuthOptionsFor(mod, CLIENT, "sapphire_mainnet").uiConfig.consentRequired, false);
-  // App options win over the dashboard's: both merges put ours last.
-  const manager = flat(src("@web3auth/modal/dist/lib.esm/packages/modal/src/modalManager.js"));
+  // App options win over the dashboard's: both merges put ours last, and the second
+  // merge's arrays are the source's (@fastify/deepmerge, `mergeArray` -> source).
+  const manager = flat(modalUi);
   assert.match(manager, /this\.options\.uiConfig = deepmerge\(cloneDeep\(projectConfig\.whitelabel \|\| \{\}\), this\.options\.uiConfig \|\| \{\}\);/);
-  assert.match(manager, /this\.options\.uiConfig = deepmerge\(projectConfig\.loginModal \|\| \{\}, this\.options\.uiConfig, \{/);
+  assert.match(manager, /this\.options\.uiConfig = deepmergeReplaceArrays\(projectConfig\.loginModal \|\| \{\}, this\.options\.uiConfig\);/);
+  assert.match(manager, /const deepmergeReplaceArrays = createDeepmerge\(\{ mergeArray: \(\) => \(_target, source\) => source \}\);/);
   // Defence in depth: a session waiting on consent is never adopted as signed in.
   const base = { connected: true, cachedConnector: "auth" };
   assert.equal(isWeb3AuthSessionLive({ ...base, status: "consent_requiring" } as never), false);

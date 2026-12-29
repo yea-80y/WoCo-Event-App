@@ -16,7 +16,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readSdk } from "./sdk-source.ts";
+import { readSdk, readSdkContaining } from "./sdk-source.ts";
 import { EventEmitter } from "node:events";
 import { adaptWeb3AuthSdk, AUTH_CONNECTOR, type Web3AuthV11Like } from "../src/lib/auth/web3auth-sdk-adapter.ts";
 
@@ -133,7 +133,7 @@ test("connect() settles on CONNECTED: the options pin CONNECT_ONLY over v11's CO
     "without it connect() never settles under CHAIN_NAMESPACES.OTHER",
   );
   // The SDK's own default, which the option overrides - if v11 ever changes it, re-check.
-  const noModal = readSdk("@web3auth/no-modal/dist/lib.esm/noModal.js");
+  const noModal = readSdkContaining("@web3auth/no-modal", "var AuthConnector = class extends BaseConnector");
   assert.ok(noModal.includes("options.initialAuthenticationMode = CONNECTOR_INITIAL_AUTHENTICATION_MODE.CONNECT_AND_SIGN"));
 });
 

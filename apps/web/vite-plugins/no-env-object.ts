@@ -28,8 +28,9 @@ const DEPENDENCY_ENV_READS: { file: RegExp; occurrences: number; why: string }[]
     // asked for VITE_APP_INFURA_PROJECT_KEY, which no build of ours sets), so this
     // changes no value anything can read; test/build-env-660.test.ts pins "no caller".
     file: /[\\/]@toruslabs[\\/]base-controllers[\\/]dist[\\/]lib\.esm[\\/]utils[\\/]utils\.js$/,
-    // Two reads and the comment above them.
-    occurrences: 3,
+    // Two reads (`import.meta.env?.[variable]`, test then return). base-controllers 11
+    // (with @web3auth/modal 11.5) dropped the comment that made it three; still no caller.
+    occurrences: 2,
     why: "getEnvVariable - no caller since the v11 upgrade (v10's read VITE_APP_INFURA_PROJECT_KEY, never set)",
   },
 ];
