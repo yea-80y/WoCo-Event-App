@@ -43,6 +43,8 @@ import {
 import { batchForDeploy, BatchPurchaseRequired, PlatformBatchUnavailable, StripeVerificationRequired, type BatchSelection } from "../lib/etherna/batch-router.js";
 import { routeSave } from "../lib/etherna/failover.js";
 import { isVerifiedOrganiser, refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
+import { stripeVerificationComplete } from "../lib/stripe/accounts.js";
+import { plainAddressOrNull } from "../lib/email/plain-address.js";
 import { recordUpload, getFreeHostedBytes } from "../lib/swarm/storage-ledger.js";
 
 /** Per-owner byte cap for free-hosted (shared platform batch) website deploys.
@@ -276,6 +278,22 @@ ${companyFooterHtml("#999")}
 const contactRateMap = new Map<string, number[]>();
 const CONTACT_RATE_LIMIT = 3;
 const CONTACT_RATE_WINDOW = 15 * 60_000;
+// Per site as well as per visitor: many addresses could otherwise aim unlimited WoCo mail at one site's address.
+// A busy venue's form takes a handful a day; this is far above that.
+const contactSiteMap = new Map<string, number[]>();
+export const CONTACT_SITE_LIMIT = 50;
+const CONTACT_SITE_WINDOW = 24 * 60 * 60_000;
+const CONTACT_UNAVAILABLE = "This contact form isn't available right now.";
+
+/** The site's first contact form's address, when it is one plain address. Null-safe: the settings are client-written. */
+function contactFormAddress(site: Site): string | null {
+  for (const page of Array.isArray(site.pages) ? site.pages : []) {
+    for (const section of Array.isArray(page?.sections) ? page.sections : []) {
+      if (section?.type === "contactForm") return plainAddressOrNull((section as ContactFormSection).emailTo);
+    }
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // POST /api/sites/upload-image — upload an image to Swarm (auth required)
@@ -847,35 +865,46 @@ sitesRouter.post("/:id/contact", async (c) => {
   }
 
   try {
-    const body = await c.req.json() as { name?: string; email?: string; message?: string };
-    const name = body.name?.trim() ?? "";
-    const email = body.email?.trim() ?? "";
-    const message = body.message?.trim() ?? "";
+    const body = await c.req.json() as { name?: unknown; email?: unknown; message?: unknown };
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    const rawEmail = typeof body?.email === "string" ? body.email.trim() : "";
+    const message = typeof body?.message === "string" ? body.message.trim() : "";
 
-    if (!name || !email || !message) {
+    if (!name || !rawEmail || !message) {
       return c.json({ ok: false, error: "name, email and message are required" }, 400);
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    // It becomes the Reply-To, so one plain address like the organiser's.
+    const email = plainAddressOrNull(rawEmail);
+    if (!email) {
       return c.json({ ok: false, error: "Invalid email address" }, 400);
     }
 
     const site = await readSiteConfig(siteId);
     if (!site) return c.json({ ok: false, error: "Site not found" }, 404);
 
-    const contactSection = site.pages
-      .flatMap((p) => p.sections)
-      .find((s): s is ContactFormSection => s.type === "contactForm");
-    if (!contactSection?.emailTo) {
-      return c.json({ ok: false, error: "No contact email configured for this site" }, 404);
+    // WoCo sends this from its own address, so only for a site whose owner is a Stripe-verified organiser NOW
+    // (owner 12-15: websites are for verified organisers). The settings are the owner's own feed, written past the
+    // save route's check, so this is where that rule holds. The STORED verdict (kept by account.updated): a public
+    // route never calls Stripe. Refused like a form with no address, so it never tells anyone an organiser's
+    // Stripe standing.
+    const emailTo = contactFormAddress(site);
+    if (!emailTo || !stripeVerificationComplete(site.ownerAddress)) {
+      return c.json({ ok: false, error: CONTACT_UNAVAILABLE }, 404);
+    }
+    const sentToSite = (contactSiteMap.get(siteId) ?? []).filter((t) => now - t < CONTACT_SITE_WINDOW);
+    if (sentToSite.length >= CONTACT_SITE_LIMIT) {
+      return c.json({ ok: false, error: "This site can't take more messages today. Please try again tomorrow." }, 429);
     }
 
     // Record hit only after validation passes
     contactRateMap.set(ip, [...hits, now]);
+    contactSiteMap.set(siteId, [...sentToSite, now]);
 
-    const siteName = site.theme.brandName || siteId;
+    const brandName = site.theme?.brandName;
+    const siteName = typeof brandName === "string" && brandName.trim() ? brandName : siteId;
     await sendEmail({
       from: `"WoCo Contact Form" <${getFromAddress()}>`,
-      to: [contactSection.emailTo],
+      to: [emailTo],
       replyTo: [email],
       subject: `New enquiry from ${name} — ${siteName}`,
       html: buildContactHtml(name, email, message, siteName),
