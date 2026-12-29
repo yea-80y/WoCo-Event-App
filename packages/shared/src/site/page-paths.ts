@@ -21,7 +21,7 @@ export const PAGE_PATHS_MARK = '<meta name="woco-page" content="">';
 export function pagePath(slug: string): string | null {
   if (slug === "/") return "";
   const name = slug.startsWith("/") ? slug.slice(1) : slug;
-  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= PATH_MAX && !RESERVED.has(name) ? name : null;
+  return name.length <= PATH_MAX && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && !RESERVED.has(name) ? name : null;
 }
 
 /** Every page with an address of its own, home excluded; the first of two that share one keeps it. */

@@ -120,6 +120,16 @@ test("a refused platform returnUrl falls back to the resolved frontend base", ()
   }
 });
 
+test("a buyer who pays from one of a site's pages comes back to that page's exact address", () => {
+  // `/about/` answers with a page whose files load from a folder that is not there: a blank screen.
+  for (const page of ["https://test.woco.eth.limo/about", "https://gateway.woco-net.com/bzz/abc/about", "https://venue.example/whats-on"]) {
+    const r = checkoutRedirectUrls({ eventId: EV, siteId: "site_abcdef123", returnUrl: page, frontendUrl: unused });
+    assert.equal(r.successUrl, `${page}#/events/${EV}?stripe=success&session_id=${SID}`);
+  }
+  const none = checkoutRedirectUrls({ eventId: EV, siteId: "site_abcdef123", frontendUrl: woco });
+  assert.equal(none.successUrl, `https://woco.eth.limo/#/events/${EV}?stripe=success&session_id=${SID}`);
+});
+
 test("siteId, not returnUrl, chooses the site route over the purchased route", () => {
   const returnUrl = "https://test.woco.eth.limo/";
   const site = checkoutRedirectUrls({ eventId: EV, siteId: "site_abcdef123", returnUrl, frontendUrl: unused });

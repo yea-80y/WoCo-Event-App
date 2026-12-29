@@ -113,8 +113,11 @@ export function checkoutRedirectUrls(i: CheckoutUrlInputs): { successUrl: string
   const base = i.siteId
     ? (fromBase ?? i.frontendUrl())
     : canonicalSuccessUrl(fromBase ?? i.frontendUrl());
+  // A site's page keeps its path exactly: `/about/` is another address than `/about`, one the
+  // page's own files do not load from.
+  const sitePage = from ? `${from.origin}${from.pathname}` : `${base}/`;
   const successUrl = i.siteId
-    ? `${base}/#/events/${event}?stripe=success&session_id=${SESSION_PLACEHOLDER}`
+    ? `${sitePage}#/events/${event}?stripe=success&session_id=${SESSION_PLACEHOLDER}`
     : `${base}/#/event/${event}/purchased?stripe=success&session_id=${SESSION_PLACEHOLDER}`;
 
   const back = acceptablePageUrl(i.cancelUrl);
