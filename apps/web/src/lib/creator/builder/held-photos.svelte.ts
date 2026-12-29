@@ -5,7 +5,7 @@ import type { Site } from "@woco/shared";
  * from a Stripe-verified organiser, so until then the picture waits in this browser under a
  * `held:` reference that stands where its Swarm reference will go. Publish uploads each one
  * and puts the real reference in (`uploadHeldPhotos`); a held reference never leaves the
- * device except as the preview's own blob: address.
+ * device except inside the builder's own preview.
  */
 const PREFIX = "held:";
 const DB = "woco-held-photos";
@@ -13,7 +13,7 @@ const STORE = "photos";
 
 export const isHeld = (ref: string | null | undefined): ref is string => typeof ref === "string" && ref.startsWith(PREFIX);
 
-/** Held reference -> an address this page and its previews can draw. */
+/** Held reference -> an address this page can draw. */
 const urls = $state<Record<string, string>>({});
 const blobs = new Map<string, Blob>();
 
@@ -70,7 +70,9 @@ export async function holdPhoto(dataUrl: string): Promise<string> {
 function eachRef(site: Site, visit: (ref: string) => string | void): void {
   const swap = <K extends string>(o: { [k in K]?: string }, k: K) => {
     const ref = o[k];
-    if (ref) o[k] = (visit(ref) ?? ref) as (typeof o)[K];
+    const put = ref ? visit(ref) : undefined;
+    // Written only when replaced: a read inside a $derived must not write to the site.
+    if (put !== undefined) o[k] = put as (typeof o)[K];
   };
   swap(site.theme, "logoSwarmRef");
   for (const page of site.pages) {
@@ -100,10 +102,9 @@ export async function loadHeldPhotos(site: Site): Promise<void> {
 export const builderImageUrl = (gatewayUrl: string, ref: string): string =>
   isHeld(ref) ? (urls[ref] ?? "") : `${gatewayUrl}/bytes/${ref}`;
 
-/** The site as its preview draws it: held references become this page's blob: addresses. Changes `site`. */
-export function withHeldUrls(site: Site): Site {
-  eachRef(site, (ref) => (isHeld(ref) ? (urls[ref] ?? "") : undefined));
-  return site;
+/** The pictures a preview needs sent beside the site. Read through `urls`, so one that loads later is sent too. */
+export function previewPhotos(site: Site): Record<string, Blob> {
+  return Object.fromEntries(heldRefs(site).filter((ref) => urls[ref]).map((ref) => [ref, blobs.get(ref)!]));
 }
 
 /**

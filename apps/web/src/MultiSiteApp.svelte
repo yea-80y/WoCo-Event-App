@@ -8,7 +8,7 @@
   import OrganiserNotice from './lib/legal/OrganiserNotice.svelte';
   import { accentInk } from './lib/utils/accent-ink.js';
   import { setTitle } from './lib/seo/head.js';
-  import { siteImageUrl } from './lib/components/site/site-image-url.js';
+  import { siteImageUrl, takePreviewPhotos } from './lib/components/site/site-image-url.svelte.js';
   // True when config arrives via the builder preview channel (localStorage
   // handoff or postMessage) rather than the baked-at-deploy SITE_CONFIG. Only
   // preview contexts keep listening for config messages — a deployed site must
@@ -44,7 +44,7 @@
   function logoUrl(): string | null {
     const ref = site?.theme?.logoSwarmRef;
     if (!ref || /^0+$/.test(ref)) return null;
-    return siteImageUrl(gatewayUrl, ref);
+    return siteImageUrl(gatewayUrl, ref) || null;
   }
 
   type Route =
@@ -178,10 +178,13 @@
     // re-pushes on every edit, which is what makes the inline canvas live.
     let pollId: ReturnType<typeof setInterval> | null = null;
     const handler = (e: MessageEvent) => {
+      // Only the builder that framed or opened this preview says what it draws.
+      if (!e.source || (e.source !== window.parent && e.source !== window.opener)) return;
       if (e.data?.type === 'woco-preview' && e.data.data) {
         try {
           const c = JSON.parse(e.data.data) as SiteRuntimeConfig;
           if (c?.site) {
+            takePreviewPhotos(e.data.photos);
             config = c;
             logoFailed = false; // a new/replaced logo deserves a fresh try
             if (pollId) { clearInterval(pollId); pollId = null; }
@@ -191,9 +194,10 @@
     };
     window.addEventListener('message', handler);
 
-    if (!site) {
-      // No localStorage handoff — handshake with whichever window owns us:
-      // the builder tab that opened us, or the builder page framing us.
+    {
+      // Handshake with whichever window owns us: the builder tab that opened us, or the
+      // builder page framing us. Asked even after a localStorage handoff, which carries the
+      // site but not the pictures that are still only on this device.
       const requestConfig = () => {
         const target = window.opener && !window.opener.closed
           ? window.opener as Window
@@ -203,6 +207,7 @@
         }
       };
       requestConfig();
+      if (site) return () => window.removeEventListener('message', handler);
       // Retry a few times in case the opener was navigating; give up after ~6s.
       let tries = 0;
       pollId = setInterval(() => {
