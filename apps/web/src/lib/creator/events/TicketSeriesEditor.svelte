@@ -697,44 +697,25 @@
             {/if}
           </div>
 
-          <div class="waves-col-labels" class:has-label={tier.waves.length > 1}>
-            {#if tier.waves.length > 1}<span>Wave label</span><span>Price</span>{/if}
-            <span>Quantity</span>
-            <span></span>
-          </div>
-
-          {#each tier.waves as wave, wi (wave.id)}
+          {#each tier.waves as wave (wave.id)}
             <div class="wave-row">
-              <div class="wave-row-fields" class:has-label={tier.waves.length > 1}>
+              <div class="wave-row-fields">
                 {#if tier.waves.length > 1}
-                  <input
-                    class="wave-label-input"
-                    type="text"
-                    placeholder="e.g. Early Bird"
-                    aria-label="Wave label"
-                    bind:value={wave.label}
-                  />
+                  <label class="wave-field wave-field--name">
+                    <span>Wave label</span>
+                    <input type="text" placeholder="e.g. Early Bird" bind:value={wave.label} />
+                  </label>
                   {#if tier.isPaid}
-                    <input
-                      class="wave-price-input"
-                      type="text"
-                      inputmode="decimal"
-                      placeholder="Price ({CURRENCY_SYMBOLS[tier.currency] ?? tier.currency})"
-                      aria-label="Price of {wave.label.trim() || `wave ${wi + 1}`}"
-                      bind:value={wave.price}
-                    />
-                  {:else}
-                    <span></span>
+                    <label class="wave-field">
+                      <span>Price ({CURRENCY_SYMBOLS[tier.currency] ?? tier.currency})</span>
+                      <input class="wave-price-input" type="text" inputmode="decimal" bind:value={wave.price} />
+                    </label>
                   {/if}
                 {/if}
-                <input
-                  class="wave-supply-input"
-                  type="number"
-                  min="1"
-                  placeholder="Quantity"
-                  aria-label="Number of tickets"
-                  bind:value={wave.totalSupply}
-                />
+                <label class="wave-field">
+                  <span>Quantity</span>
+                  <input class="wave-supply-input" type="number" min="1" bind:value={wave.totalSupply} />
+                </label>
                 <button
                   class="wave-window-btn"
                   class:active={wave.showSaleWindow}
@@ -945,37 +926,36 @@
     color: var(--text-muted);
   }
 
-  .waves-col-labels {
-    display: grid;
-    grid-template-columns: 90px auto 24px;
-    gap: 0.5rem;
-    font-size: 0.6875rem;
-    font-weight: 500;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    padding: 0 0.125rem;
-  }
-
-  .waves-col-labels.has-label {
-    grid-template-columns: 1fr 90px 90px auto 24px;
-  }
-
   .wave-row {
     display: flex;
     flex-direction: column;
     gap: 0.375rem;
   }
 
-  .wave-row-fields {
-    display: grid;
-    grid-template-columns: 90px auto 24px;
-    gap: 0.5rem;
-    align-items: center;
+  .wave-row + .wave-row {
+    margin-top: 0.375rem;
   }
 
-  .wave-row-fields.has-label {
-    grid-template-columns: 1fr 90px 90px auto 24px;
+  .wave-row-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: flex-end;
+  }
+
+  .wave-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    width: 90px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-muted);
+  }
+
+  .wave-field--name {
+    flex: 1 1 10rem;
+    width: auto;
   }
 
   .wave-price-note {
@@ -984,22 +964,19 @@
     color: var(--text-muted);
   }
 
-  .wave-label-input,
-  .wave-price-input,
-  .wave-supply-input {
+  .wave-field input {
     padding: 0.375rem 0.5rem;
     background: var(--bg-input);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     color: var(--text);
     font-size: 0.8125rem;
+    font-weight: 400;
     font-family: inherit;
     width: 100%;
   }
 
-  .wave-label-input:focus,
-  .wave-price-input:focus,
-  .wave-supply-input:focus {
+  .wave-field input:focus {
     outline: none;
     border-color: var(--accent);
   }
@@ -1016,7 +993,6 @@
     color: var(--text-muted);
     white-space: nowrap;
     transition: all var(--transition);
-    width: 100%;
     justify-content: space-between;
   }
 
@@ -1056,19 +1032,12 @@
       min-width: 0;
     }
 
-    .wave-row-fields,
-    .wave-row-fields.has-label {
-      grid-template-columns: 1fr;
-      gap: 0.375rem;
+    .wave-field--name {
+      flex-basis: 100%;
     }
 
-    .waves-col-labels,
-    .waves-col-labels.has-label {
-      display: none;
-    }
-
-    .wave-supply-input {
-      max-width: none;
+    .wave-field:not(.wave-field--name) {
+      flex: 1 1 5rem;
     }
   }
 
@@ -1086,7 +1055,7 @@
 
   .remove-btn--sm {
     font-size: 0.6875rem;
-    padding: 0.125rem 0.25rem;
+    padding: 0.5rem;
   }
 
   /* ── Add buttons ── */
@@ -1233,6 +1202,7 @@
 
   .fee-mode-toggle {
     display: flex;
+    flex-wrap: wrap;
     background: var(--bg-input);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -1302,6 +1272,10 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     font-size: 0.75rem;
+  }
+
+  .fee-total + .fee-breakdown-title {
+    margin-top: 0.5rem;
   }
 
   .fee-breakdown-title {

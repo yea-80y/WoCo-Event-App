@@ -46,7 +46,7 @@ test("the currency, fee choice and card setting are the ticket's, on every wave"
 test("the form shows a price box for every wave, and sends what this makes of them", () => {
   const src = readFileSync(new URL("../src/lib/creator/events/TicketSeriesEditor.svelte", import.meta.url), "utf8");
   assert.match(src, /\$effect\(\(\) => \{ series = seriesFromTiers\(tierGroups, cryptoRecipientAddress\); \}\);/);
-  const rows = src.slice(src.indexOf("{#each tier.waves as wave, wi (wave.id)}\n            <div class=\"wave-row\">"));
-  assert.match(rows, /bind:value=\{wave\.price\}/);
+  const row = src.slice(src.indexOf('<div class="wave-row">'), src.indexOf("+ Add wave"));
+  assert.match(row, /bind:value=\{wave\.price\}/);
   assert.match(src, /\{#if tier\.waves\.length === 1\}\s*<label class="field payment-price-field">/, "one box, by the currency, while there is one wave");
 });
