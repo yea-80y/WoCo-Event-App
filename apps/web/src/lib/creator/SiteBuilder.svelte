@@ -241,7 +241,7 @@
   const seriesToPublish = $derived(publishableSeries(admission, $state.snapshot(seatedDraft) as SeatedDraft, standingToo, eventSeries));
   const facts = $derived(eventFacts({
     title: eventTitle, startDate: eventStartDate, endDate: eventEndDate, location: eventLocation, hasPlace: eventHasPlace(eventGeo),
-    series: seriesToPublish, timeZone: linkOrigin?.timeZone || deviceTimeZone(),
+    series: seriesToPublish, orderFields: collectInfo ? eventOrderFields : [], timeZone: linkOrigin?.timeZone || deviceTimeZone(),
   }));
   /** The exact list that was ticked: a change to anything on it asks again. */
   let confirmedFacts = $state("");
@@ -704,7 +704,7 @@
               bind:collectInfo
               bind:cryptoRecipientMissing
               bind:tiers={eventTiers}
-              fromLink={!!linkOrigin}
+              linkPlace={linkOrigin ?? undefined}
               bind:admission
               bind:seated={seatedDraft}
               bind:standingToo

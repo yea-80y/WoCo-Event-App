@@ -89,11 +89,11 @@ test("the form says what was not kept, whose Stripe it asked about, and what ano
   assert.match(gate, /if \(auth\.parent === asked\) verified = false;/);
 });
 
-test("a link's venue is looked up only once the place search is used", () => {
-  assert.match(code(read("src/lib/creator/SiteBuilder.svelte")), /fromLink=\{!!linkOrigin\}/);
-  assert.match(code(read("src/lib/creator/events/EventEditor.svelte")), /<LocationPicker bind:geo bind:location \{fromLink\} \/>/);
-  assert.match(code(read("src/lib/creator/events/LocationPicker.svelte")), /waitForFocus=\{fromLink && seed === initial\.location\}/);
-  assert.match(code(read("src/lib/creator/events/PlaceSearch.svelte")), /if \(!waitForFocus\) void runSearch\(s\);/);
+test("a link's venue is looked up only when the organiser asks", () => {
+  assert.match(code(read("src/lib/creator/SiteBuilder.svelte")), /linkPlace=\{linkOrigin \?\? undefined\}/);
+  assert.match(code(read("src/lib/creator/events/EventEditor.svelte")), /<LocationPicker bind:geo bind:location \{linkPlace\} \/>/);
+  assert.match(code(read("src/lib/creator/events/LocationPicker.svelte")), /waitToBeAsked=\{!!linkPlace && seed === linkPlace\.place\}/);
+  assert.match(code(read("src/lib/creator/events/PlaceSearch.svelte")), /if \(!waitToBeAsked\) void runSearch\(s\);/);
 });
 
 test("an AI sent to the front page finds the instructions, written out in full", () => {

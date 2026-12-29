@@ -69,12 +69,23 @@
             <span class={{ missing: !t.quantity }}>{t.quantity ? `${t.quantity} for sale` : "No number of tickets yet"}</span>
             <span class={{ missing: !t.price }}>{t.price ? `${t.price} each` : "No price that can be charged yet"}</span>
             {#if t.buyerPays}<span class="aside">Buyers pay {t.buyerPays} with the booking fee</span>{/if}
+            {#if t.includes}<span class="aside">{t.includes}</span>{/if}
+            <span class={["aside", { missing: t.saleOver }]}>{t.sale}{#if t.saleOver}. That has passed, so nobody could buy it.{/if}</span>
           </li>
         {:else}
           <li class="missing">No ticket types yet</li>
         {/each}
       </ul>
     </dd>
+
+    {#if facts.questions.length > 0}
+      <dt>Buyers are asked</dt>
+      <dd>
+        <ul>
+          {#each facts.questions as q, i (i)}<li>{q}</li>{/each}
+        </ul>
+      </dd>
+    {/if}
 
     <dt>Refunds</dt>
     <dd>If you cancel the event, every buyer is refunded in full. Any other refund is your decision. Refunds come out of your takings, and WoCo's fee is not returned.</dd>
@@ -83,7 +94,7 @@
   {#if !complete}<p class="warn">Fill in what is marked above, then you can confirm it.</p>{/if}
   <label class="confirm">
     <input type="checkbox" checked={confirmed} disabled={!complete} onchange={(e) => onconfirm(e.currentTarget.checked)} />
-    <span>I have checked the date, time, venue, ticket numbers, prices and refunds, and they are right.</span>
+    <span>I have checked the date, time, venue, ticket numbers, prices, sale dates and refunds, and they are right.</span>
   </label>
 </section>
 
@@ -103,7 +114,7 @@
   li { display: flex; flex-wrap: wrap; column-gap: 0.875rem; row-gap: 0.125rem; }
   li strong { font-weight: 600; flex-basis: 100%; }
   .aside { display: block; flex-basis: 100%; font-size: 0.8125rem; color: var(--text-secondary); }
-  .missing { color: var(--warning); }
+  .missing, .aside.missing { color: var(--warning); }
   .warn { margin: 0; font-size: 0.875rem; color: var(--warning); line-height: 1.5; }
   .confirm {
     display: flex; gap: 0.75rem; align-items: flex-start; padding-top: 0.875rem; border-top: 1px solid var(--border);

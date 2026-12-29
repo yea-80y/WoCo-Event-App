@@ -4,10 +4,12 @@
  */
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { EVENT_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
+import { ORDER_EMAIL_FIELD_ID } from "@woco/shared";
+import { EVENT_LINK_EXAMPLE, EVENT_WAVES_EXAMPLE } from "@woco/shared/ai/instructions";
 import { EVENT_LINK_ROUTE, readEventLink, type PreparedEvent } from "@woco/shared/event/event-link";
 import { draftFromLink, eventFacts, factsComplete, linkDraftId, type EventFacts } from "../src/lib/creator/events/prepared-event.js";
-import { newTier, newWave, tierFromImport, tierFromLink } from "../src/lib/creator/events/ticket-tiers.js";
+import { newTier, newWave, seriesFromTiers, tierFromImport, tierFromLink } from "../src/lib/creator/events/ticket-tiers.js";
+import { orderFieldsRefusal } from "../../server/src/lib/event/order-fields.js";
 
 const HOME = process.env.TZ;
 const deviceIn = (zone: string) => { process.env.TZ = zone; };
@@ -25,7 +27,7 @@ const card = (price: string, currency = "GBP", extra: object = {}) =>
 const facts = (change: Partial<Parameters<typeof eventFacts>[0]> = {}): EventFacts =>
   eventFacts({
     title: " Night ", startDate: "2027-07-10T22:00", endDate: "2027-07-11T04:00", location: " The Old Mill, Leeds ", hasPlace: true,
-    series: [{ name: "Standard", totalSupply: 250, payment: card("18") }], timeZone: "Europe/London", ...change,
+    series: [{ name: "Standard", totalSupply: 250, payment: card("18") }], orderFields: [], timeZone: "Europe/London", ...change,
   });
 
 test("the venue's time is put in the pickers as this device's clock, and read back as the venue's", () => {
@@ -88,6 +90,7 @@ test("what the link leaves out stays empty, and only a name, price and number ar
   assert.deepEqual([early!.tierName, early!.waves[0]!.price, early!.currency, early!.waves.map((w) => w.totalSupply)], ["Early", "12.50", "EUR", [100]]);
   assert.deepEqual([standard!.waves[0]!.price, standard!.waves[0]!.totalSupply], ["18", null], "no number given: blank, not our default");
   const ours = newTier();
+  assert.deepEqual([d.form.tags, d.form.orderFields, d.form.collectInfo, early!.waves[0]!.saleStart, early!.waves[0]!.showSaleWindow], [[], [], false, "", false]);
   for (const k of ["description", "isPaid", "cryptoEnabled", "acceptedChains", "stripeEnabled", "feePassedToCustomer", "buyerFeePercent", "coverFees"] as const) {
     assert.deepEqual(early![k], ours[k], k);
   }
@@ -114,11 +117,60 @@ test("the example we give an AI opens as a finished event but for its place", ()
   assert.deepEqual(d.link!.unread, []);
   assert.ok(d.form.title && d.form.startDate && d.form.endDate && d.form.location);
   assert.ok(d.form.tiers.every((t) => t.tierName && t.waves[0]!.price && t.waves[0]!.totalSupply));
+  assert.deepEqual([d.form.location, d.link!.venue, d.link!.address, d.link!.city], ["The Old Mill, 12 Mill Lane, LS1 4AB, Leeds, United Kingdom", "The Old Mill", "12 Mill Lane, LS1 4AB", "Leeds"]);
+  assert.deepEqual(d.form.tags, [{ type: "genre", value: "Music" }, { type: "genre", value: "Nightlife" }]);
+});
+
+test("each wave a link gives is put in the form at its own price, with its dates on this device's clock", () => {
+  deviceIn("America/New_York");
+  const d = draftFromLink(read(`title=Night&tz=Europe/London&currency=GBP&${EVENT_WAVES_EXAMPLE}&includes=Entry%20and%20a%20drink`));
+  assert.deepEqual(d.link!.unread, []);
+  const [t] = d.form.tiers;
+  assert.deepEqual([t!.tierName, t!.description, t!.waves.length], ["Standing", "Entry and a drink", 2]);
+  assert.deepEqual(t!.waves.map((w) => [w.label, w.price, w.totalSupply, w.saleStart, w.saleEnd, w.showSaleWindow]), [
+    ["Early bird", "12.50", 100, "", "2027-02-01T05:00", true], ["Standard", "18", 150, "2027-02-01T05:00", "", true],
+  ]);
+  const list = facts({ series: seriesFromTiers(d.form.tiers, null), timeZone: "Europe/London" }).tickets;
+  assert.deepEqual(list.map((f) => [f.name, f.price, f.quantity, f.includes, f.sale]), [
+    ["Standing — Early bird", "£12.50", "100", "Entry and a drink", "On sale as soon as you publish, until Monday 1 February 2027, 10:00"],
+    ["Standing — Standard", "£18.00", "150", "Entry and a drink", "On sale from Monday 1 February 2027, 10:00"],
+  ], "and read back on the venue's clock");
+});
+
+test("a sale time the clocks skip is left blank and said by name", () => {
+  deviceIn("Europe/London");
+  const d = draftFromLink(read("title=Night&tz=Europe/London&ticket=Door~5~5&saleopens=2027-03-28T01:30"));
+  assert.equal(d.form.tiers[0]!.waves[0]!.saleStart, "");
+  assert.match(d.link!.unread.join(), /The time the sale of "Door" opens does not exist on that day at the venue/);
+});
+
+test("the list says when each ticket is on sale, and one whose sale is over cannot be confirmed", () => {
+  deviceIn("Europe/London");
+  const sold = (saleStart?: string, saleEnd?: string) => facts({ series: [{ name: "S", totalSupply: 5, payment: card("5"), saleStart, saleEnd }] });
+  assert.equal(sold().tickets[0]!.sale, "On sale as soon as you publish");
+  assert.equal(sold("2099-01-01T10:00", "2099-02-01T10:00").tickets[0]!.sale, "On sale from Thursday 1 January 2099, 10:00 until Sunday 1 February 2099, 10:00");
+  assert.equal(factsComplete(sold("2099-01-01T10:00", "2099-02-01T10:00")), true);
+  assert.deepEqual([sold("", "2020-01-01T10:00").tickets[0]!.saleOver, factsComplete(sold("", "2020-01-01T10:00"))], [true, false]);
+});
+
+test("a link's questions become the form's own, and the list says what buyers are asked", () => {
+  const d = draftFromLink(read("title=Night&ask=Your%20phone%20number&required=yes&choose=T-shirt~S~M&tick=I%20am%20over%2018&required=yes&ask=Any%20allergies%3F&required=yes"));
+  assert.equal(d.form.collectInfo, true);
+  assert.deepEqual(d.form.orderFields, [
+    { id: "link_1", type: "tel", label: "Your phone number", required: true, health: false },
+    { id: "link_2", type: "select", label: "T-shirt", required: false, health: false, options: ["S", "M"] },
+    { id: "link_3", type: "checkbox", label: "I am over 18", required: true, health: false },
+    { id: "link_4", type: "text", label: "Any allergies?", required: false, health: true },
+  ]);
+  assert.equal(orderFieldsRefusal(d.form.orderFields), null, "the server takes them as they are");
+  const email = { id: ORDER_EMAIL_FIELD_ID, type: "email" as const, label: "Email", required: true };
+  assert.deepEqual(facts({ orderFields: [email, ...d.form.orderFields] }).questions,
+    ["Your phone number - must be answered", "T-shirt (S, M)", "I am over 18 - must be answered", "Any allergies?"]);
 });
 
 test("the list says what a buyer pays when a booking fee goes on top", () => {
   const t = (payment: never) => facts({ series: [{ name: "S", totalSupply: 5, payment }] }).tickets[0]!;
-  assert.deepEqual(t(card("18")), { name: "S", quantity: "5", price: "£18.00", buyerPays: "" });
+  assert.deepEqual(t(card("18")), { name: "S", includes: "", quantity: "5", price: "£18.00", buyerPays: "", sale: "On sale as soon as you publish", saleOver: false });
   const withFee = t(card("18", "EUR", { feePassedToCustomer: true, buyerFeePercent: 10 }));
   assert.deepEqual([withFee.price, withFee.buyerPays], ["€18.00", "€19.80"]);
   assert.equal(facts({ series: [{ name: "S", totalSupply: 5, payment: card("18", "USD") }] }).currency, "USD");
@@ -150,6 +202,8 @@ test("anything that changes what is sold changes the list, so the tick goes", ()
   const s = (name: string, totalSupply: number, payment: never) => ({ series: [{ name, totalSupply, payment }] });
   const changes: Parameters<typeof facts>[0][] = [
     { title: "Nights" }, { startDate: "2027-07-10T22:01" }, { endDate: "2027-07-11T04:01" }, { location: "Elsewhere" }, { hasPlace: false },
+    { orderFields: [{ id: "a", type: "text", label: "Name", required: false }] }, { series: [{ name: "Standard", totalSupply: 250, payment: card("18"), saleEnd: "2027-07-01T10:00" }] },
+    { series: [{ name: "Standard", totalSupply: 250, payment: card("18"), saleStart: "2027-07-01T10:00" }] }, { series: [{ name: "Standard", description: "A drink", totalSupply: 250, payment: card("18") }] },
     { timeZone: "Europe/Madrid" }, s("Other", 250, card("18")), s("Standard", 251, card("18")), s("Standard", 250, card("18.01")),
     s("Standard", 250, card("18", "USD")), s("Standard", 250, card("18", "GBP", { feePassedToCustomer: true, buyerFeePercent: 10 })),
   ];
@@ -162,5 +216,5 @@ test("a ticket type imported from another site keeps its own defaults", () => {
   const free = tierFromImport({ name: "", price: "0", currency: "XYZ" } as never);
   assert.deepEqual([free.tierName, free.waves[0]!.price, free.isPaid, free.currency], ["General Admission", "", true, "GBP"]);
   assert.equal(newWave().totalSupply, 10);
-  assert.equal(tierFromLink({ name: "A", price: "5", quantity: null }, "USD").waves[0]!.totalSupply, null);
+  assert.equal(tierFromLink({ name: "A", includes: "", waves: [{ name: "", price: "5", quantity: null, saleStart: "", saleEnd: "" }] }, "USD").waves[0]!.totalSupply, null);
 });
