@@ -178,6 +178,8 @@
     // re-pushes on every edit, which is what makes the inline canvas live.
     let pollId: ReturnType<typeof setInterval> | null = null;
     const handler = (e: MessageEvent) => {
+      // Only the builder that framed or opened this preview says what it draws.
+      if (!e.source || (e.source !== window.parent && e.source !== window.opener)) return;
       if (e.data?.type === 'woco-preview' && e.data.data) {
         try {
           const c = JSON.parse(e.data.data) as SiteRuntimeConfig;

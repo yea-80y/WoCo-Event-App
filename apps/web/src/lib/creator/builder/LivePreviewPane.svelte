@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { PREVIEW_PAGE, previewOrigin } from './preview-windows.js';
   /**
    * Live site canvas — renders the real multisite runtime (multi-site.html) in
    * an iframe and re-pushes the builder's config snapshot on every (debounced)
@@ -41,7 +42,7 @@
   // Push the latest snapshot whenever it changes, once the iframe is ready.
   $effect(() => {
     if (!loaded || !data) return;
-    iframeEl?.contentWindow?.postMessage({ type: 'woco-preview', data, photos }, '*');
+    iframeEl?.contentWindow?.postMessage({ type: 'woco-preview', data, photos }, previewOrigin());
   });
 </script>
 
@@ -104,7 +105,7 @@
       <iframe
         class="frame frame-fill"
         bind:this={iframeEl}
-        src="./multi-site.html"
+        src={PREVIEW_PAGE}
         title="Live site preview"
         onload={() => (loaded = true)}
       ></iframe>
@@ -113,7 +114,7 @@
         <iframe
           class="frame"
           bind:this={iframeEl}
-          src="./multi-site.html"
+          src={PREVIEW_PAGE}
           title="Live site preview"
           style="width: {frameW}px; height: {frameH}px; transform: scale({scale});"
           onload={() => (loaded = true)}

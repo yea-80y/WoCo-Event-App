@@ -15,6 +15,7 @@
   import MySitesScreen from './MySitesScreen.svelte';
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from './site-drafts.js';
+  import { isOwnPreview, openPreviewTab, previewOrigin } from './preview-windows.js';
   import { forgetUnusedPhotos, isHeld, loadHeldPhotos, previewPhotos, uploadHeldPhotos } from './held-photos.svelte.js';
   import LivePreviewPane from './LivePreviewPane.svelte';
   import TemplateTab from "./tabs/TemplateTab.svelte";
@@ -328,7 +329,7 @@
       localStorage.setItem(PREVIEW_KEY, data);
       localStorage.setItem('woco:preview-timestamp', String(Date.now()));
     } catch {}
-    window.open('./multi-site.html', '_blank');
+    openPreviewTab();
     // No timed postMessage — preview tab requests on ready (handler in onMount).
   }
 
@@ -338,9 +339,9 @@
   onMount(() => {
     const handler = (e: MessageEvent) => {
       if (e.data?.type !== 'woco-preview-request') return;
-      if (!e.source) return;
+      if (!isOwnPreview(e)) return;
       const data = lastPreviewData ?? buildPreviewData();
-      (e.source as Window).postMessage({ type: 'woco-preview', data, photos: previewPhotos(site) }, '*');
+      (e.source as Window).postMessage({ type: 'woco-preview', data, photos: previewPhotos(site) }, previewOrigin());
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
