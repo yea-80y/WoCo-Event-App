@@ -9,6 +9,7 @@
  * seat, they do not admit anyone (the door also checks the ledger's `isSeated`).
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { NO_SEAT_INDEX } from "@woco/shared";
 import { ticketSeatOf } from "@woco/shared/seating/plan";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
@@ -45,7 +46,7 @@ export async function currentTicketSeats(
   const pin = deps.seatingFor(a.eventId, a.seriesId);
   if (!pin) return { kind: "unseated" };
   const contract = deps.contractFor(a.eventId, a.seriesId);
-  if (!contract || contract.version !== "ledger2") return { kind: "unreadable" };
+  if (!contract || !ledgerTraits(contract.version).seats) return { kind: "unreadable" };
   try {
     const [indexes, plan] = await Promise.all([
       deps.seatIndexes(contract, a.onChainEventId, a.slots),

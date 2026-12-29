@@ -50,19 +50,20 @@ const refusal = (status: Refusal["status"], error: string, code?: string): Refus
 
 /**
  * Whether this checkout may sell the seated hold it names: the hold must be a seated one
- * on the registration's pinned plan, on ledger2, under its session cap, at the prices it
+ * on the registration's pinned plan, on a contract with seats, under its session cap, at the prices it
  * pinned, with the hold file readable. Null = go on.
  */
 export function seatedCheckoutRefusal(a: {
   held: Reservation | null;
   pin: { planDigest: string };
-  contractVersion: string;
+  /** Whether the registration's contract has seats. */
+  seats: boolean;
   persisting: boolean;
   feedSeating: unknown;
   feedPayment: FeeSettings | undefined;
 }): Refusal | null {
   const h = a.held;
-  if (!h?.seats || !h.seatInfo || h.planDigest !== a.pin.planDigest || a.contractVersion !== "ledger2") {
+  if (!h?.seats || !h.seatInfo || h.planDigest !== a.pin.planDigest || !a.seats) {
     return refusal(409, "Choose your seats again to continue.", "SEATS_REQUIRED");
   }
   if (!a.persisting) return refusal(503, SEAT_SALES_PAUSED);

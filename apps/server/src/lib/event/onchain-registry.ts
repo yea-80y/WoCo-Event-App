@@ -35,6 +35,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AbiCoder, keccak256 } from "ethers";
 import type { EventFeed, Hex0x } from "@woco/shared";
+import { isLedgerVersion } from "@woco/shared/ticket/ledger-traits";
 import { writeJsonAtomic } from "../marketing/persist.js";
 import {
   getActiveChainId,
@@ -100,10 +101,6 @@ type PersistedRegistration =
 
 const PLAN_DIGEST_RE = /^0x[0-9a-f]{64}$/;
 
-// A record naming a version this build does not know is unreadable (fails
-// closed), so "ledger2" must be listed here before any is written.
-const VERSIONS: ReadonlySet<string> = new Set<EventContractVersion>(["v1", "v2", "ledger", "ledger2"]);
-
 function parseRegistration(v: unknown): Registration | null {
   if (typeof v === "string") return v ? { onChainEventId: v } : null;
   if (!v || typeof v !== "object") return null;
@@ -112,7 +109,8 @@ function parseRegistration(v: unknown): Registration | null {
     typeof o.onChainEventId !== "string" || !o.onChainEventId ||
     typeof o.chainId !== "number" || !Number.isInteger(o.chainId) ||
     typeof o.contract !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(o.contract) ||
-    typeof o.version !== "string" || !VERSIONS.has(o.version)
+    // A version this build does not know is unreadable (fails closed).
+    !isLedgerVersion(o.version)
   ) {
     return null;
   }
@@ -123,7 +121,7 @@ function parseRegistration(v: unknown): Registration | null {
   }
   return {
     onChainEventId: o.onChainEventId,
-    contract: { chainId: o.chainId, address: o.contract.toLowerCase(), version: o.version as EventContractVersion },
+    contract: { chainId: o.chainId, address: o.contract.toLowerCase(), version: o.version },
     ...(o.seated === true ? { seating: { planDigest: o.planDigest as string } } : {}),
   };
 }
@@ -769,6 +767,20 @@ export function noteRebindConflict(eventId: string, seriesId: string): void {
   }
 }
 
+/** Accounts refused a registration since boot because their key ring moved without their account key. */
+const rotatedWithoutKey = new Set<string>();
+
+/**
+ * A ledger v3 account whose key ring has rotated and whose ledger account key was never set
+ * (`account-key-rule.ts`): the removed passkey still controls every event it has, and the app
+ * always moves both together, so this is a fault an operator has to look at.
+ */
+export function noteRotationWithoutKey(account: string): void {
+  if (rotatedWithoutKey.has(account)) return;
+  rotatedWithoutKey.add(account);
+  console.error(`[onchain-registry] ALARM: ${account} rotated its keys but never set its ledger account key - its registrations are refused`);
+}
+
 /**
  * `/api/health` section. Counts and a boolean ONLY — the endpoint is public, so
  * no event ids, no series ids, no error text.
@@ -778,10 +790,12 @@ export function onchainRegistryHealth(): {
   rebindConflicts: number;
   unreadableRecords: number;
   fileUnreadable: boolean;
+  /** Only when there are any. */
+  rotatedWithoutKey?: number;
 } {
   ensureLoaded();
   return {
-    ok: rebindConflicts.size === 0 && unreadable.size === 0 && !fileUnreadable,
+    ok: rebindConflicts.size === 0 && unreadable.size === 0 && !fileUnreadable && rotatedWithoutKey.size === 0,
     rebindConflicts: rebindConflicts.size,
     // Records this build could not parse. Kept on disk, never served: each is a
     // series that cannot sell until an operator repairs its record.
@@ -789,6 +803,7 @@ export function onchainRegistryHealth(): {
     // The whole file exists and could not be loaded: nothing sells, nothing
     // registers, and the file is left untouched for repair (`fileUnreadable`).
     fileUnreadable: fileUnreadable !== null,
+    ...(rotatedWithoutKey.size ? { rotatedWithoutKey: rotatedWithoutKey.size } : {}),
   };
 }
 
@@ -817,10 +832,11 @@ export function deriveEventId(
 ): string {
   const abi = AbiCoder.defaultAbiCoder();
   switch (version) {
-    // Version 2 keeps version 1's derivation: chain and contract in the id, so
-    // a successor at a new address never reproduces the predecessor's ids.
+    // Every ledger version keeps version 1's derivation: chain and contract in the
+    // id, so a successor at a new address never reproduces the predecessor's ids.
     case "ledger":
     case "ledger2":
+    case "ledger3":
       return keccak256(
         abi.encode(
           ["uint256", "address", "address", "uint256"],

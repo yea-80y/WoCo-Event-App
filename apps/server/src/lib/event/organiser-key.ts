@@ -1,5 +1,7 @@
 /**
- * The organiser key a ledger2 registration names (`registerEvent(organiser, organiserKey, …)`).
+ * The organiser key a registration on a signed ledger names
+ * (`registerEvent(organiser, organiserKey, …)`). On version 3 the account's one-key rule
+ * follows this check (`account-key-rule.ts`).
  *
  * The key is derived and held in the organiser's browser (`@woco/shared/crypto/organiser-key`);
  * the server only ever sees its address and a binding signed by it. This check exists because
@@ -19,7 +21,7 @@ import { verifyOrganiserKeyBinding } from "@woco/shared";
 import { currentRing as realCurrentRing, type CurrentRing } from "../keyring/current-ring.js";
 
 export type OrganiserKeyCheck =
-  | { ok: true; key: string }
+  | { ok: true; key: string; gen: number }
   | { ok: false; reason: "missing" | "invalid" | "stale" | "unavailable" };
 
 export interface OrganiserKeyDeps {
@@ -45,5 +47,5 @@ export async function checkOrganiserKeyBinding(
   if (ring.status === "unavailable") return { ok: false, reason: "unavailable" };
   const gen = ring.status === "ring" ? ring.ring.gen : 0;
   if (proven.gen !== gen) return { ok: false, reason: "stale" };
-  return { ok: true, key: proven.key };
+  return { ok: true, key: proven.key, gen };
 }
