@@ -12,6 +12,7 @@
 import type { PasskeyWindowCodeResult, PasskeyWindowRequest } from "@woco/shared/auth/passkey-window-protocol";
 import {
   RECOVERY_CODE_ENTRY_NAME,
+  RECOVERY_CODE_USE_LABEL,
   accountHint,
   codeResult,
   entryProblemLine,
@@ -25,8 +26,10 @@ export interface CodeScreenDeps {
   el(id: string): HTMLElement;
   /** Set the title and the line under it. */
   say(text: string, title?: string): void;
-  /** Answer the opener once. */
-  answer(result: PasskeyWindowCodeResult): void;
+  /** Answer the opener; false when the window has already answered or been cancelled (then nothing was sent). */
+  answer(result: PasskeyWindowCodeResult): boolean;
+  /** Point the kit link at an in-memory plain-text file holding `text` (the window's one pointed link). */
+  pointKit(text: string): void;
   /** The browser's password save, where it has one (Chrome, Edge): `navigator.credentials.store(PasswordCredential)`. */
   savePassword: ((id: string, password: string, name: string) => Promise<unknown>) | null;
   copy: ((text: string) => Promise<void>) | null;
@@ -65,9 +68,7 @@ export function startCodeMake(req: PasskeyWindowRequest, deps: CodeScreenDeps): 
   const account = req.account!;
   let made: MadeCode | null = makeCode();
   const code = made.code;
-  const kit = deps.el("kit") as HTMLAnchorElement;
-  // The window's ONE pointed link (vite-plugins/auth-window.ts `KIT_LINK`): an in-memory file, which can go nowhere.
-  kit.href = URL.createObjectURL(new Blob([recoveryKitText(code, account, deps.today())], { type: "text/plain" }));
+  deps.pointKit(recoveryKitText(code, account, deps.today()));
 
   const show = () => {
     deps.el("entry").hidden = true;
@@ -130,16 +131,22 @@ export function startCodeMake(req: PasskeyWindowRequest, deps: CodeScreenDeps): 
     made.bytes.fill(0);
     made = null;
     const result = codeResult(entry.bytes);
-    deps.answer(result);
+    const sent = deps.answer(result);
     for (const k of Object.values(result.keys)) k.fill(0);
+    if (!sent) return;
     deps.el("check").hidden = true;
     deps.el("back").hidden = true;
     deps.el("cancel").hidden = true;
     deps.el("entryline").textContent = "";
+    // The field keeps the code (it is what Safari and Firefox save), masked again; the shown copy has no use now.
     pass.readOnly = true;
-    // Fable plan check Q4: where no save offer comes (Firefox, a private window, a manager switched off), say what to do.
+    pass.type = "password";
+    deps.el("reveal").textContent = "Show";
+    deps.el("codetext").textContent = "";
+    // On Safari and Firefox the save offer may come only once the page moves on, after Done: this line holds for both
+    // orders (Fable PR 2 R3), and still claims nothing.
     deps.say(
-      "If your browser didn't offer to save it, add it to your password manager yourself. Then tap Done and go back to the WoCo tab to finish.",
+      "Your browser may offer to save your code, now or when you tap Done: choose Save. If you haven't kept it another way yet, tap Show and do that first. Then tap Done.",
       "Your code is checked",
     );
     deps.el("done").hidden = false;
@@ -150,7 +157,6 @@ export function startCodeMake(req: PasskeyWindowRequest, deps: CodeScreenDeps): 
 /** code-recover. `req.account`, when present, was checked by the protocol. */
 export function startCodeRecover(req: PasskeyWindowRequest, deps: CodeScreenDeps): void {
   let answered = false;
-  deps.say("Enter your recovery code to get back into your account.", "Use your recovery code");
   wireReveal(deps);
   deps.el("entry").addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -162,11 +168,13 @@ export function startCodeRecover(req: PasskeyWindowRequest, deps: CodeScreenDeps
     }
     answered = true;
     const result = codeResult(entry.bytes, accountHint(input(deps, "user").value));
-    deps.answer(result);
+    const sent = deps.answer(result);
     for (const k of Object.values(result.keys)) k.fill(0);
     input(deps, "pass").value = "";
+    if (!sent) return;
     deps.el("entry").hidden = true;
     deps.finish("Go back to the WoCo tab to carry on.");
   });
+  deps.say("Enter your recovery code to get back into your account.", RECOVERY_CODE_USE_LABEL);
   showEntry(deps, req.account ?? "", true);
 }

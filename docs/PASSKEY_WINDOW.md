@@ -30,8 +30,9 @@ after a tap in the window, (vi) from a page running only on `https://auth.woco.e
 hash CSP (`default-src 'none'`, `connect-src 'none'`, `webrtc 'block'`), with no storage, network, URL data or other channel;
 (vii) the raw PRF output never leaves at all. It has exactly three links, all hidden in the HTML: home to the app
 (shown only when nothing opened the window), Done to the scriptless `done.html` beside it, and the recovery kit, the
-one link the script points - in one literal form, at an in-memory file. The build refuses a script that points or
-builds any other. `test/auth-window-artifact.test.ts` builds the real file and runs it in a sandbox against these.
+one link the script points - in one built form, pinned whole: the kit element, at an in-memory plain-text file, so no
+other receiver (`location` included) and no page can hide behind it. The build refuses a script that points or
+builds any other. Cancel, and every other end, stops all answering at once, so a tab a script cannot close stays inert. `test/auth-window-artifact.test.ts` builds the real file and runs it in a sandbox against these.
 
 A passkey is created on this device only (`create` and `add`: platform attachment plus the `client-device` hint,
 and a cross-platform answer refused before anything is derived): a QR code or a security key are the two known
@@ -65,8 +66,10 @@ RP ID (a test pins it), so a code-only window on another host is a build setting
   four keys ARE the code's power over the account, and the app receives them, as it receives a passkey's.
 - Copy puts the code on the clipboard, which some phones sync to the person's other devices: the price of the
   Safari / Firefox route, where the code must be entered once. Nothing on screen says so.
-- The window never says a code was saved: it cannot know. Where no save offer came, the checked screen says to add
-  it to a password manager by hand; the app's periodic "enter your code" check catches a save that never happened.
+- The window never says a code was saved: it cannot know. On Safari and Firefox the offer may come only after Done,
+  so the checked screen's words hold for both orders (choose Save if offered; keep it another way first if not yet
+  kept), and `done.html` says what to do with an offer. The app's periodic "enter your code" check catches a save
+  that never happened.
 - Never in copy: "can't be filled anywhere else". A manager with a Public Suffix List older than the `eth.limo`
   entry may suggest the entry on any `eth.limo` site.
 

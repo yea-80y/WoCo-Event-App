@@ -111,8 +111,12 @@ const homeLink = (target: AuthWindowTarget) => `<a id="home" href="${authWindowH
 export const AUTH_WINDOW_KIT_LINK = `<a id="kit" download="woco-recovery-kit.txt" hidden>`;
 export const AUTH_WINDOW_DONE_PAGE = "done.html";
 export const AUTH_WINDOW_DONE_LINK = `<a id="done" href="./${AUTH_WINDOW_DONE_PAGE}" hidden>`;
-/** The script's only pointing of a link, in its built form. */
-const KIT_POINT = /\.href=URL\.createObjectURL\(/g;
+/**
+ * The script's only pointing of a link, in its built form, WHOLE: the kit element, at an in-memory plain-text file. The
+ * receiver and the file type are part of the pin (Fable PR 2 R2): a bare `.href=URL.createObjectURL(` let any one
+ * `.href` - `location` included - be pointed at an in-memory page of any type.
+ */
+const KIT_POINT = /document\.getElementById\("kit"\)\.href=URL\.createObjectURL\(new Blob\(\[[\w$]+\],\{type:"text\/plain"\}\)\)/g;
 
 export function authWindowHtml(code: string, target: AuthWindowTarget): string {
   const script = escapeInlineScript(code);
@@ -190,9 +194,10 @@ export function notFoundHtml(): string {
   return scriptlessPage("Not found - WoCo", "Nothing here", "This address only signs you in to WoCo, from the WoCo app.");
 }
 
-/** Where Done goes after a recovery code is checked. It says nothing about saving: the window cannot know. */
+/** Where Done goes after a recovery code is checked. On Safari and Firefox the save offer may come here, so it says what
+ *  to do with one - and never that anything was saved: the window cannot know. */
 export function donePageHtml(): string {
-  return scriptlessPage("Done - WoCo", "All done here", "Go back to the WoCo tab to finish.");
+  return scriptlessPage("Done - WoCo", "All done here", "If your browser offers to save your recovery code, choose Save. Then go back to the WoCo tab to finish.");
 }
 
 /**

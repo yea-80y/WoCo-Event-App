@@ -51,6 +51,8 @@ async function buildWindow(mode: string): Promise<{ index: string; notFound: str
 
 const prod = buildWindow("production");
 const dev = buildWindow("dev-window");
+/** The kit's one allowed pointing, as the minifier prints it (`KIT_POINT`). */
+const KIT = 'document.getElementById("kit").href=URL.createObjectURL(new Blob([t],{type:"text/plain"}))';
 
 test("production names exactly its three settings and passes every rule; the 404 and Done pages have no script", async () => {
   const { index, notFound, done } = await prod;
@@ -103,19 +105,24 @@ test("the rules refuse another channel, a second script, or a CSP that does not 
     ["markup it builds", 'main.innerHTML = "<a href=x>"'],
     ["markup it builds", 'main.insertAdjacentHTML("beforeend", "<a>")'],
     ["a click it fires", "home.click()"],
-    // The kit's exception covers its one literal form only.
+    // The kit's exception is its one literal form, WHOLE: receiver, call and file type (Fable PR 2 R2).
     ["a link it points", 'k.href=URL.createObjectURL(b);home.href="https://x.example"'],
-    ["a link it points", 'k.href = URL.createObjectURL(b)'],
+    ["a link it points", "k.href = URL.createObjectURL(b)"],
+    ["a navigation", 'location.href=URL.createObjectURL(new Blob([h],{type:"text/html"}))'],
+    ["a navigation", 'window.location.href=URL.createObjectURL(new Blob([h],{type:"text/plain"}))'],
+    ["a link it points", 'document.getElementById("home").href=URL.createObjectURL(new Blob([t],{type:"text/plain"}))'],
+    ["a link it points", 'document.getElementById("done").href=URL.createObjectURL(new Blob([t],{type:"text/plain"}))'],
+    ["a link it points", 'document.getElementById("kit").href=URL.createObjectURL(new Blob([t],{type:"text/html"}))'],
   ]) {
-    const kit = code.includes("createObjectURL") ? "" : "k.href=URL.createObjectURL(b);";
-    const page = authWindowHtml(`"https://auth.woco.eth.limo";"auth.woco.eth.limo";["https://woco.eth.limo"];${kit}${code}`, AUTH_WINDOW_PRODUCTION);
+    const page = authWindowHtml(`"https://auth.woco.eth.limo";"auth.woco.eth.limo";["https://woco.eth.limo"];${KIT};${code}`, AUTH_WINDOW_PRODUCTION);
     assert.ok(authWindowProblems(page, AUTH_WINDOW_PRODUCTION).some((p) => p.includes(channel)), channel);
   }
   const base = `"https://auth.woco.eth.limo";"auth.woco.eth.limo";["https://woco.eth.limo"];`;
   const kitRule = /point the kit link exactly once/;
-  assert.ok(!authWindowProblems(authWindowHtml(`${base}k.href=URL.createObjectURL(b)`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p) || /link it points/.test(p)));
+  assert.ok(!authWindowProblems(authWindowHtml(`${base}${KIT}`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p) || /link it points|navigation/.test(p)));
   assert.ok(authWindowProblems(authWindowHtml(base, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p)), "no kit link");
-  assert.ok(authWindowProblems(authWindowHtml(`${base}k.href=URL.createObjectURL(b);j.href=URL.createObjectURL(c)`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p)), "a second pointed link");
+  assert.ok(authWindowProblems(authWindowHtml(`${base}${KIT};${KIT}`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p)), "a second pointed link");
+  assert.ok(authWindowProblems(authWindowHtml(`${base}${KIT.replace("text/plain", "text/html")}`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p)), "the kit as a page");
   assert.ok(authWindowProblems(ok.replace("</main>", "<script>1</script></main>"), AUTH_WINDOW_PRODUCTION).length > 0);
   const link = /exactly its three hidden links: the kit, home to https:\/\/woco\.eth\.limo\/, and Done/;
   assert.equal(authWindowHome(AUTH_WINDOW_PRODUCTION), "https://woco.eth.limo/");
@@ -465,6 +472,9 @@ test("code-make: a fresh code and its kit, Copy, and an answer only when the cod
 
   // Answered: Done takes over, Cancel is gone, and the window stays for the browser's save offer.
   assert.equal(s.el("done").hidden, false);
+  assert.equal(s.el("pass").type, "password", "masked again before the page moves on");
+  assert.equal(s.el("codetext").textContent, "", "the shown copy is cleared; the field keeps the one a browser saves");
+  assert.ok(s.el("pass").value.length > 0);
   assert.equal(s.el("cancel").hidden, true);
   assert.equal(s.el("check").hidden, true);
   s.timers.forEach((f) => f());
@@ -521,6 +531,8 @@ test("code-recover: the code, typed or filled, and the username as a hint only w
     assert.equal(s.el("title").textContent, "Use your recovery code");
     assert.equal(s.el("entry").hidden, false);
     assert.equal(s.el("show").hidden, true, "no code is shown, and none is made");
+    assert.equal(s.kits.length, 0, "no kit");
+    assert.equal(s.el("done").hidden, true, "no Done");
     assert.equal(s.el("user").readOnly, false);
     assert.equal(s.el("user").value, given ?? "");
     s.el("pass").value = "WOCO1-AAAA";
@@ -548,15 +560,66 @@ test("code-recover: the code, typed or filled, and the username as a hint only w
   }
 });
 
-test("Cancel before a code is checked answers as a cancel and closes", async () => {
+test("Cancel before a code is checked answers as a cancel, closes, and ends the screens on a tab that cannot close", async () => {
+  const { newRecoveryCode } = await import("@woco/shared/crypto/recovery-code");
   for (const action of ["code-make", "code-recover"]) {
     const s = sandbox((await prod).index, { credentials: noPasskeys().credentials });
     s.send(request(action === "code-make" ? { action, account: ACCOUNT, first: "kit" } : { action }));
+    const shown: string = s.el("codetext").textContent;
     assert.equal(s.el("cancel").hidden, false, action);
     s.el("cancel").click();
     assert.deepEqual(s.posted[1]!.clone.error, { name: "NotAllowedError", quick: false }, action);
     assert.equal(s.closed(), true, action);
+    // The sandbox's close() leaves the script running, as a tab a script cannot close does (Fable PR 2 R1).
+    s.timers.forEach((f) => f());
+    for (const id of ["show", "next", "entry", "back"]) assert.equal(s.el(id).hidden, true, `${action}: ${id}`);
+    assert.equal(s.el("codetext").textContent, "", `${action}: no code left on the tab`);
+    assert.equal(s.el("pass").value, "");
+    assert.equal(s.el("title").textContent, "Return to WoCo", action);
+    // Even forced (a hidden button cannot be tapped in a browser), nothing more is answered.
+    s.el("next").click();
+    s.el("pass").value = action === "code-make" ? shown : newRecoveryCode().code;
+    s.el("entry").submit();
+    await settle(() => s.posted.length > 2, 300);
+    assert.equal(s.posted.length, 2, `${action}: one answer, the cancel`);
+    assert.equal(s.el("done").hidden, true, action);
   }
+});
+
+test("FROZEN: the code entry's form, whole - a real sign-in form that can submit nowhere", async () => {
+  const { index } = await prod;
+  // Its shape decides which saved entry a manager offers back (username = the account), so it is pinned like the links.
+  const form = [
+    '<form id="entry" hidden>',
+    '<label for="user">Account</label>',
+    '<input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" readonly />',
+    '<label for="pass">Recovery code</label>',
+    '<input id="pass" name="password" type="password" autocomplete="current-password" autocapitalize="characters" autocorrect="off" spellcheck="false" />',
+    '<button type="button" id="reveal" class="quiet">Show</button>',
+    '<p id="entryline"></p>',
+    '<button type="submit" id="check">Continue</button>',
+    "</form>",
+  ];
+  const got = /<form\b[\s\S]*?<\/form>/.exec(index)?.[0].split("\n").map((l) => l.trim()).filter(Boolean);
+  assert.deepEqual(got, form);
+  assert.equal(index.match(/<form\b/g)?.length, 1);
+  assert.match(index, /form-action 'none'/, "a real submit is refused by the CSP too");
+});
+
+test("the kit is a plain-text file, under its own name, and promises the words WoCo shows", async () => {
+  const { RECOVERY_KIT_FILE, RECOVERY_CODE_USE_LABEL } = await import("../src/auth-window/code-door.ts");
+  const html = (await prod).index;
+  assert.ok(html.includes(`<a id="kit" download="${RECOVERY_KIT_FILE}" hidden>`));
+  const s = sandbox(html, { credentials: noPasskeys().credentials });
+  s.send(request({ action: "code-make", account: ACCOUNT, first: "kit" }));
+  assert.equal(s.kits[0]!.type, "text/plain", "never a page");
+  assert.ok((await s.kits[0]!.text()).includes(`under '${RECOVERY_CODE_USE_LABEL}'`));
+  const r = sandbox(html, { credentials: noPasskeys().credentials });
+  r.send(request({ action: "code-recover" }));
+  assert.equal(r.el("title").textContent, RECOVERY_CODE_USE_LABEL);
+  const { readFile } = await import("node:fs/promises");
+  const sheet = await readFile(new URL("../src/lib/components/auth/PasskeyWindowSheet.svelte", import.meta.url), "utf8");
+  assert.ok(sheet.includes(`"code-recover": "${RECOVERY_CODE_USE_LABEL}"`), "the app's sheet says the kit's words");
 });
 
 test("the code's screens are wired to no passkey ceremony and name no RP ID (a code-only build is a build setting)", async () => {

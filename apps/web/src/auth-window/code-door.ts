@@ -25,6 +25,11 @@ export const RECOVERY_KIT_FORMAT = "WoCo recovery kit v1";
 export const RECOVERY_KIT_FILE = "woco-recovery-kit.txt";
 /** The name a password manager shows for the saved entry, where the browser takes one (Chrome, Edge). */
 export const RECOVERY_CODE_ENTRY_NAME = "WoCo recovery code";
+/**
+ * FROZEN with the kit: the words every kit tells its holder to look for in WoCo, for as long as kits exist. The
+ * window's recovery title, the app's sheet and the app's recovery button (PR 4) must all say exactly this.
+ */
+export const RECOVERY_CODE_USE_LABEL = "Use your recovery code";
 
 /**
  * The kit: self-describing and free of any host name, because a kit lives for years and none of it can be changed
@@ -39,7 +44,7 @@ export function recoveryKitText(code: string, account: string, date: string): st
     "Network: Base",
     `Made: ${date}`,
     "",
-    "Use it in WoCo under 'Use your recovery code' if your passkey ever stops working.",
+    `Use it in WoCo under '${RECOVERY_CODE_USE_LABEL}' if your passkey ever stops working.`,
     "Keep it somewhere safe and private. Anyone who has this code can get into your account.",
     "",
   ].join("\n");

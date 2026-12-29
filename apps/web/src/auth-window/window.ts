@@ -64,6 +64,12 @@ function say(text: string, opts: { title?: string; buttons?: boolean } = {}): vo
 
 /** Close, or - where a script cannot close this tab - say how to get back. */
 function finish(text: string): void {
+  // Nothing more is answered from here, and nothing of a code stays on a tab that cannot close (Fable PR 2 R1: after
+  // Cancel, the code screens used to stay live and could still post the keys).
+  running = true;
+  for (const id of ["show", "next", "entry", "back"]) el(id).hidden = true;
+  el("codetext").textContent = "";
+  (el("pass") as HTMLInputElement).value = "";
   window.close();
   setTimeout(() => {
     say(text, { title: "Return to WoCo" });
@@ -107,9 +113,16 @@ function startCode(req: PasskeyWindowRequest): void {
       line.textContent = text;
     },
     answer: (result) => {
-      // Answered: Cancel can say nothing more.
+      // One answer a window, whoever asks: not after Cancel, not twice.
+      if (running) return false;
       running = true;
       reply(req.nonce, { ok: true, result });
+      return true;
+    },
+    // The window's ONE pointed link, written in full so the build rule (`KIT_POINT`) pins all of it: the kit element,
+    // at an in-memory plain-text file, which can go nowhere and is not a page (Fable PR 2 R2).
+    pointKit: (text) => {
+      (document.getElementById("kit") as HTMLAnchorElement).href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
     },
     savePassword: passwordSaver(),
     copy: clipboard ? (text) => clipboard.writeText(text) : null,
