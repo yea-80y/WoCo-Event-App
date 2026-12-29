@@ -107,9 +107,10 @@ test("SOURCE PIN: a code never derives the identity seed or the seed lock (T2.2)
 
 test("SOURCE PIN: a code is never a login kind (T2.8)", () => {
   const src = readFileSync(new URL("../../src/auth/types.ts", import.meta.url), "utf8");
-  const line = src.split("\n").find((l) => l.startsWith("export type AuthKind"));
-  assert.ok(line, "AuthKind declaration not found");
-  assert.ok(!/code|recovery/i.test(line!), `AuthKind must have no code kind: ${line}`);
+  // The whole declaration, to its semicolon, so a kind added on a new line is still seen (Fable PR 1 review nit 4).
+  const decl = src.match(/export type AuthKind\b[^;]*;/)?.[0];
+  assert.ok(decl, "AuthKind declaration not found");
+  assert.ok(!/code|recovery/i.test(decl!), `AuthKind must have no code kind: ${decl}`);
 });
 
 test("reading is forgiving about form and strict about content", () => {

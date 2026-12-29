@@ -143,6 +143,8 @@ export type DurableVerdict = "yes" | "no" | "unread";
  *   and another listed owner has an entry. Past generation 0 the email key opens nothing, so it is not a way in.
  *   (A passkey pair from different managers on different kinds of device joins here with the sealed source record.)
  * - "unread" when no read could be made, or no code was found while some candidate's record could not be read.
+ * - An email-only account reads "no", but it is not asked for a code (plan check Q6): a caller never turns that
+ *   "no" into "make a code".
  *
  * What it cannot see, by design: whether the code's sealed box actually opens (only the code opens it - the same is
  * true of every added passkey), or whether Swarm keeps the ring for good. The yearly "enter your code" check is a

@@ -741,7 +741,7 @@ or raw feed link pointing at an old feed is the organiser's to update.
 A spare key for when a passkey stops working: it puts a fresh passkey on the account, and it is never
 a login. `@woco/shared/crypto/recovery-code`, every constant FROZEN, vectors in
 `packages/shared/test/crypto/recovery-code-v1.json`:
-- `WOCO1-` + 8 groups of 4 Crockford base32 symbols + 2 check symbols = 20 random bytes and 10 bits
+- `WOCO1-` + 8 groups of 4 Crockford base32 symbols + 2 check symbols = 20 random bytes and the first 10 bits
   of SHA-256 over them. The reader is forgiving (NFKC, anything not a letter or digit dropped, any
   case, O as 0, I/L as 1) and strict about everything else.
 - root = HKDF-SHA256(the 20 bytes, salt "", `woco/recovery-code/v1/root`, 32). A `WOCO{n}` code
