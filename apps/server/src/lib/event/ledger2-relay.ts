@@ -1,5 +1,6 @@
 /**
- * The ledger2 relay: an organiser's ORGANISER KEY signs a change to its event and WoCo
+ * The ledger2 relay, which serves ledger version 3 as well (`ledger-traits.ts` says what
+ * differs): an organiser's ORGANISER KEY signs a change to its event and WoCo
  * submits it, paying the gas (step 1 of the ledger2 go-live; Fable design consult
  * 2026-11-02). The signature is the authority - the ledger checks it against the
  * event's organiser key at the current nonces - so nothing here can change an event
@@ -7,7 +8,7 @@
  * the early, readable refusal of what the chain would refuse anyway:
  *
  *   - ids come from THIS server's registry, never the body (#424): the request names
- *     series, and only a series registered here on the configured ledger2 is acted on;
+ *     series, and only a series registered here on the configured ledger is acted on;
  *   - the signed-in account must be the event's organiser on chain (`getEvent`);
  *   - every signature is recovered locally against the nonces just read, so "your
  *     change went stale, sign again" is told apart from a wrong key, and the shared
@@ -36,6 +37,7 @@ import {
   type Ledger2Target,
   type SeatSlotState,
 } from "@woco/shared/ticket/ledger2-terms";
+import { ledgerTraits, type SignedLedgerVersion } from "@woco/shared/ticket/ledger-traits";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import {
   ledger2RelayIface,
@@ -65,7 +67,8 @@ export interface RelayReceipt {
 
 export interface Ledger2RelayDeps {
   activeChainId(): number;
-  ledger2Address(chainId: number): string | null;
+  /** The one ledger on `chainId` whose terms an organiser's key signs. */
+  signedLedger(chainId: number): { address: string; version: SignedLedgerVersion } | null;
   registration(eventId: string, seriesId: string): { onChainEventId: string; contract: EventContractTarget } | null;
   relayConfigured(): boolean;
   verifyCode(chainId: number, ledger: string): Promise<CodeCheck>;
@@ -271,6 +274,8 @@ const SIMULATION_REFUSAL: Record<string, [RelayRefusal["status"], string]> = {
   SlotHeld: [409, "seat_move_needs_holder"],
   BearerMintsOff: [409, "seat_moves_off"],
   NotSlotOwner: [409, "holder_signature_invalid"],
+  // A card ticket's one-off key consents to nothing: it moves without its holder.
+  BearerSlotLocked: [409, "holder_signature_invalid"],
 };
 
 export interface PrepareInput {
@@ -293,11 +298,12 @@ export async function prepareLedger2Relay(
   if ("ok" in parsed) return parsed;
   const { items, aborts } = parsed;
 
-  // Resolve every series to the registration THIS server made, on the ledger2 it is
+  // Resolve every series to the registration THIS server made, on the ledger it is
   // configured for, on the active chain. Anything else is not ours to pay for.
   const chainId = deps.activeChainId();
-  const ledger = deps.ledger2Address(chainId);
-  if (!ledger) return refuse(404, "not_available");
+  const signed = deps.signedLedger(chainId);
+  if (!signed) return refuse(404, "not_available");
+  const { address: ledger, version } = signed;
   const declared = new Set(input.seriesIds);
   const ids = new Map<string, string>();
   let contract: EventContractTarget | null = null;
@@ -306,7 +312,7 @@ export async function prepareLedger2Relay(
     const reg = deps.registration(input.eventId, seriesId);
     if (
       !reg ||
-      reg.contract.version !== "ledger2" ||
+      reg.contract.version !== version ||
       reg.contract.chainId !== chainId ||
       reg.contract.address.toLowerCase() !== ledger
     ) {
@@ -332,7 +338,7 @@ export async function prepareLedger2Relay(
   };
 
   try {
-    const outcome = await checkAndSimulate(input, deps, { items, aborts, chainId, ledger, contract, ids });
+    const outcome = await checkAndSimulate(input, deps, { items, aborts, chainId, ledger, version, contract, ids });
     if (!outcome.ok) {
       release();
       return outcome;
@@ -368,12 +374,13 @@ async function checkAndSimulate(
     aborts: ParsedAbort[];
     chainId: number;
     ledger: string;
+    version: SignedLedgerVersion;
     contract: EventContractTarget;
     ids: Map<string, string>;
   },
 ): Promise<{ ok: true; prepared: Omit<PreparedRelay, "release" | "releaseSeats"> } | RelayRefusal> {
-  const { items, aborts, chainId, ledger, contract, ids } = ctx;
-  const target: Ledger2Target = { chainId, address: ledger };
+  const { items, aborts, chainId, ledger, version, contract, ids } = ctx;
+  const target: Ledger2Target = { chainId, address: ledger, version };
 
   let code: CodeCheck;
   let chainNow: number;
@@ -393,7 +400,7 @@ async function checkAndSimulate(
   }
 
   for (const it of [...items, ...aborts.map((a) => ({ ...a, index: -1 }))]) {
-    const why = ledger2WindowRefusal(it.issuedAt, it.deadline, chainNow);
+    const why = ledger2WindowRefusal(it.issuedAt, it.deadline, chainNow, version);
     if (why) return refuse(400, why, it.index >= 0 ? { index: it.index } : { abort: it.seriesId });
   }
 
@@ -495,6 +502,7 @@ async function checkAndSimulate(
       }
       case "cancel":
         if (s.cancelled) return refuse(409, "already_cancelled", at);
+        if (closed && !ledgerTraits(version).organiserCancelsAfterEnd) return refuse(409, "sales_closed", at);
         action = { kind: "cancel", eventId: id, nonce: s.termsNonce, issuedAt: it.issuedAt, deadline: it.deadline };
         break;
       case "revoke":
@@ -538,7 +546,7 @@ async function checkAndSimulate(
     if (recoverLedger2Signer(target, action, a.sig) !== s.organiserKey) {
       return refuse(409, "signature_stale", { abort: a.seriesId, termsNonce: s.termsNonce.toString() });
     }
-    abortCalls.push({ data: encode(action, a.sig), allowFailure: true });
+    abortCalls.push({ data: encode(version, action, a.sig), allowFailure: true });
   }
 
   // Seat moves first and all-or-nothing; terms writes after, each on its own.
@@ -547,7 +555,7 @@ async function checkAndSimulate(
   const expect: PreparedRelay["expect"] = [];
   for (const it of ordered) {
     const id = ids.get(it.seriesId)!;
-    calls.push({ data: encodeItem(it, id), allowFailure: !isLedger2SeatKind(it.kind) });
+    calls.push({ data: encodeItem(version, it, id), allowFailure: !isLedger2SeatKind(it.kind) });
     expect.push({ index: it.index, log: LOG_FOR[it.kind], onChainEventId: id, ...(it.slot !== undefined ? { slot: it.slot } : {}) });
   }
 
@@ -571,7 +579,13 @@ async function checkAndSimulate(
   };
 }
 
-function encode(action: Ledger2Action, sig: string, holderSig?: string): string {
+/** The two signed seat moves, by the name each version gives them. */
+const SIGNED_SEAT_MOVE: Record<SignedLedgerVersion, Record<"reseat" | "reseatBearer", string>> = {
+  ledger2: { reseat: "reseat", reseatBearer: "reseatBearer" },
+  ledger3: { reseat: "reseatWithSignature", reseatBearer: "reseatBearerWithSignature" },
+};
+
+function encode(version: SignedLedgerVersion, action: Ledger2Action, sig: string, holderSig?: string): string {
   switch (action.kind) {
     case "setSupply":
       return ledger2RelayIface.encodeFunctionData("setSupplyWithSignature", [action.eventId, action.supply, action.issuedAt, action.deadline, sig]);
@@ -582,26 +596,27 @@ function encode(action: Ledger2Action, sig: string, holderSig?: string): string 
     case "revoke":
       return ledger2RelayIface.encodeFunctionData("revokeSignaturesWithSignature", [action.eventId, action.issuedAt, action.deadline, sig]);
     case "reseatBearer":
-      return ledger2RelayIface.encodeFunctionData("reseatBearer", [action.eventId, action.slot, action.toSeat, action.issuedAt, action.deadline, sig]);
+      return ledger2RelayIface.encodeFunctionData(SIGNED_SEAT_MOVE[version].reseatBearer, [action.eventId, action.slot, action.toSeat, action.issuedAt, action.deadline, sig]);
     case "reseat":
-      return ledger2RelayIface.encodeFunctionData("reseat", [action.eventId, action.slot, action.toSeat, action.issuedAt, action.deadline, sig, holderSig]);
+      return ledger2RelayIface.encodeFunctionData(SIGNED_SEAT_MOVE[version].reseat, [action.eventId, action.slot, action.toSeat, action.issuedAt, action.deadline, sig, holderSig]);
   }
 }
 
 /** Calldata from the request's typed fields: never calldata the caller wrote. */
-function encodeItem(it: ParsedItem, eventId: string): string {
+function encodeItem(version: SignedLedgerVersion, it: ParsedItem, eventId: string): string {
   const w = { issuedAt: it.issuedAt, deadline: it.deadline };
   switch (it.kind) {
     case "setSupply":
-      return encode({ kind: "setSupply", eventId, supply: it.supply!, nonce: 0n, ...w }, it.sig);
+      return encode(version, { kind: "setSupply", eventId, supply: it.supply!, nonce: 0n, ...w }, it.sig);
     case "extendSalesEnd":
-      return encode({ kind: "extendSalesEnd", eventId, eventEndTs: it.eventEndTs!, nonce: 0n, ...w }, it.sig);
+      return encode(version, { kind: "extendSalesEnd", eventId, eventEndTs: it.eventEndTs!, nonce: 0n, ...w }, it.sig);
     case "cancel":
     case "revoke":
-      return encode({ kind: it.kind, eventId, nonce: 0n, ...w }, it.sig);
+      return encode(version, { kind: it.kind, eventId, nonce: 0n, ...w }, it.sig);
     case "reseat":
     case "reseatBearer":
       return encode(
+        version,
         { kind: it.kind, eventId, slot: it.slot!, toSeat: it.toSeat!, holder: "", nonce: 0n, termsNonce: 0n, seatNonce: 0n, ...w },
         it.sig,
         it.holderSig,

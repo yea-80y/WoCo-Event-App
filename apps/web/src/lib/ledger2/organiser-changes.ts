@@ -1,5 +1,5 @@
 /**
- * An organiser changing its ledger2 event: capacity, the sales cutoff, cancelling.
+ * An organiser changing its ledger2 (or ledger version 3) event: capacity, the sales cutoff, cancelling.
  * The ORGANISER KEY signs (`@woco/shared/crypto/organiser-key`, derived only after the
  * organiser unlock, zeroed at once); WoCo's relay submits it (`POST
  * /api/events/:id/ledger2/relay`, cancels through `/:id/cancel`).
@@ -25,6 +25,7 @@ import type {
   Ledger2Target,
   SeatSlotState,
 } from "@woco/shared/ticket/ledger2-terms";
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { ShownError } from "../shown-error.js";
 
 /** One ticket type of the event, as its ledger2 registration reads now. */
@@ -112,6 +113,15 @@ export async function readLedger2Event(event: EventFeed, parent: string, io: Led
     series.push({ seriesId: s.seriesId, name: s.name, onChainEventId: s.onChainEventId!.toLowerCase(), ...r, organiserKey: r.organiserKey.toLowerCase() });
   });
   return series.length > 0 ? { target, chainNow, series } : null;
+}
+
+/**
+ * The ticket types a cancellation still has to reach onchain: not cancelled, and still open
+ * to it (from ledger version 3 the organiser cannot cancel once the event has ended).
+ */
+export function seriesLeftToCancel(view: Ledger2EventView): Ledger2SeriesView[] {
+  const afterEnd = ledgerTraits(view.target.version).organiserCancelsAfterEnd;
+  return view.series.filter((s) => !s.cancelled && (afterEnd || view.chainNow < s.eventEndTs));
 }
 
 export type TermsChange =

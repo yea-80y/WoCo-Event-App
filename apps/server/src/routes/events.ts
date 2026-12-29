@@ -15,6 +15,9 @@ import { cardFromFeed, scheduleSnapshotRebuild } from "../lib/event/directory-sn
 import { getOrganiserNonce, getActiveChainId, getWoCoEventAddress, getDefaultEventContract } from "../lib/chain/event-contract.js";
 import { OrganiserKeyRequiredError } from "../lib/chain/sponsor-wallet.js";
 import { checkOrganiserKeyBinding } from "../lib/event/organiser-key.js";
+import { AccountKeyRuleError, registerUnderAccountKey } from "../lib/event/account-key-rule.js";
+import { registrationEnd } from "../lib/event/registration-end.js";
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { registerSeriesExactlyOnce } from "../lib/event/register-once.js";
 import { RegistrationRebindError, RegistryUnreadableError } from "../lib/event/onchain-registry.js";
 import { downloadFromBytes, uploadToBytes } from "../lib/swarm/bytes.js";
@@ -37,6 +40,8 @@ import { failureSentence } from "../lib/http/error-class.js";
 import { orderFieldsRefusal } from "../lib/event/order-fields.js";
 import { saleBoundsRefusal } from "../lib/event/series-window.js";
 import { END_DATE_PAST_SALES_CLOSE } from "../lib/event/end-date-guard.js";
+import { servesAsPage } from "../lib/swarm/page-shaped.js";
+import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 const events = new Hono<AppEnv>();
 
 // ---------------------------------------------------------------------------
@@ -502,6 +507,7 @@ events.post("/", requireAuth, async (c) => {
 // patches the platform directory entries and returns the merged feed for the
 // client to re-sign — it never writes the client's SOC.
 const MAX_EVENT_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_UPLOAD_FAILED = "Image upload failed";
 
 events.post("/:id/update-meta", requireAuth, async (c) => {
   const eventId = c.req.param("id");
@@ -509,6 +515,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
   const body = c.get("body") as UpdateEventMetaRequest;
 
   const updates: EventMetaUpdates = {};
+  let storeImage: (() => Promise<string>) | undefined;
   for (const field of Object.keys(EVENT_TEXT_LIMITS) as (keyof typeof EVENT_TEXT_LIMITS)[]) {
     const v = body[field];
     if (v === undefined) continue;
@@ -532,6 +539,13 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
   }
 
   if (body.image !== undefined) {
+    // Stored and listed on our gateway: the same verified organiser a site's pictures ask for,
+    // so a caller who wrote an event feed of their own cannot store bytes through it.
+    const refusal = await refuseUnlessVerifiedOrganiser(
+      parentAddress,
+      "Event pictures are for Stripe-verified organisers. Complete identity verification in Dashboard → Payments, then try again.",
+    );
+    if (refusal) return c.json(refusal, 403);
     if (typeof body.image !== "string") return c.json({ ok: false, error: "image must be a string" }, 400);
     let imageData: Uint8Array;
     try {
@@ -543,25 +557,34 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
     if (imageData.length === 0 || imageData.length > MAX_EVENT_IMAGE_BYTES) {
       return c.json({ ok: false, error: "Image must be under 8 MB" }, 400);
     }
-    try {
-      // Same batch routing as create — the event's batch, never a purchase trigger —
-      // with the Etherna failover (#912).
-      const selection = routeSave(() =>
-        batchForDeploy({
-          ownerAddress: parentAddress,
-          gatewayUrl: typeof body.gatewayUrl === "string" ? body.gatewayUrl : "",
-          deployType: "event",
-        }),
-      );
-      const imageHash = await uploadToBytes(imageData, selection, { failover: { parent: parentAddress } });
-      await whitelistHashes([imageHash]).catch((err) =>
-        console.warn("[event] edit-image whitelist failed (non-critical):", err));
-      updates.imageHash = imageHash;
-    } catch (err) {
-      if (err instanceof PlatformBatchUnavailable) return c.json({ ok: false, error: err.message, code: err.code }, 503);
-      console.error("[api] update-meta image upload failed:", err);
-      return c.json({ ok: false, error: "Image upload failed" }, 502);
+    // Listed on our gateway once stored, which serves a manifest root as a page.
+    if (servesAsPage(imageData)) {
+      return c.json({ ok: false, error: "That file isn't a picture. Choose a JPEG, PNG, WebP, GIF or SVG image." }, 400);
     }
+    const bytes = imageData;
+    // Run by the edit only once the caller is known to own the event and the edit is valid:
+    // stored before that, anyone signed in could have bytes stored and listed on the gateway.
+    storeImage = async () => {
+      try {
+        // Same batch routing as create — the event's batch, never a purchase trigger —
+        // with the Etherna failover (#912).
+        const selection = routeSave(() =>
+          batchForDeploy({
+            ownerAddress: parentAddress,
+            gatewayUrl: typeof body.gatewayUrl === "string" ? body.gatewayUrl : "",
+            deployType: "event",
+          }),
+        );
+        const imageHash = await uploadToBytes(bytes, selection, { failover: { parent: parentAddress } });
+        await whitelistHashes([imageHash]).catch((err) =>
+          console.warn("[event] edit-image whitelist failed (non-critical):", err));
+        return imageHash;
+      } catch (err) {
+        if (err instanceof PlatformBatchUnavailable) throw err;
+        console.error("[api] update-meta image upload failed:", err);
+        throw new Error(IMAGE_UPLOAD_FAILED);
+      }
+    };
   }
 
   if (body.tags !== undefined) {
@@ -598,7 +621,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
     updates.subEnsLabel = null;
   }
 
-  if (Object.keys(updates).length === 0) {
+  if (Object.keys(updates).length === 0 && !storeImage) {
     return c.json({ ok: false, error: "No editable fields provided" }, 400);
   }
 
@@ -607,7 +630,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
     : undefined;
 
   try {
-    const updated = await updateEventMetadata({ eventId, parentAddress, updates, signerHint });
+    const updated = await updateEventMetadata({ eventId, parentAddress, updates, signerHint, storeImage });
     // Merged feed goes back on every path: Phase B owners re-sign their SOC with
     // it; legacy callers need it for the fresh imageHash (already platform-written).
     // #644: carried into the feed the owner re-signs, so an ordinary edit after
@@ -622,6 +645,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
       msg === "Not the event creator" ? 403 :
       msg === "Invalid event dates" || msg === "endDate is before startDate" ? 400 :
       msg === EVENT_PLACE_REQUIRED ? 400 :
+      msg === IMAGE_UPLOAD_FAILED ? 502 :
       msg.startsWith(END_DATE_PAST_SALES_CLOSE) ? 400 :
       // The on-chain sales end, or the event's own latest version (#657).
       msg.startsWith("Could not verify") ? 503 : 500;
@@ -899,11 +923,19 @@ export const REGISTER_REFUSALS = {
   unsupportedFormat: "These tickets were saved in a format we no longer support - please create the event again.",
   didNotLoad: "This event's tickets didn't load - please try again",
   inFlight: "Your tickets are still being set up - please try again in a moment.",
-  // The organiser key (ledger2): proof the event's terms key is this account's, at its current keys.
+  // When sales end, judged on the chain's clock (ledger v3).
+  endMissing: "We couldn't read when this event ends - please set its end date and try again.",
+  endOver: "This event has already ended, so its tickets can't go on sale - please change its end date.",
+  endTooFar: "This event ends more than two years from now, which is too far ahead to sell tickets for - please choose an earlier end date.",
+  endUnavailable: "We couldn't check this event's end date just now - please try again in a moment.",
+  // The organiser key: proof the event's terms key is this account's, at its current keys.
   organiserKeyMissing: "We couldn't get your account's signing key on this device - please reload the page and try again.",
   organiserKeyInvalid: "We couldn't confirm your account's signing key - please reload the page and try again.",
   organiserKeyStale: "Your account's keys changed on another device - please reload the page and try again.",
   organiserKeyUnavailable: "We couldn't check your account's keys just now - please try again in a moment.",
+  organiserKeyMoving: "Your account's keys are changing right now - please try again in a minute.",
+  organiserKeyMismatch: "Your account's signing key isn't the one your other events use - please reload the page, and contact support if this keeps happening.",
+  organiserNotAccount: "This sign-in can't set up tickets - please sign in with your passkey or email and try again.",
   // An operator must repair the store and restart: a retry cannot succeed, so
   // neither of these two may invite one.
   unavailable: "We can't set up tickets right now because of a problem on our side - please contact support.",
@@ -960,7 +992,18 @@ export function registerOnChainErrorResponse(err: unknown): {
       },
     };
   }
-  // The live contract changed to ledger2 between the route's check and the send.
+  if (err instanceof AccountKeyRuleError) {
+    const [status, error, message] = {
+      not_account: [409, "organiser_not_account", REGISTER_REFUSALS.organiserNotAccount],
+      not_a_key: [409, "organiser_key_invalid", REGISTER_REFUSALS.organiserKeyInvalid],
+      moving: [409, "organiser_key_moving", REGISTER_REFUSALS.organiserKeyMoving],
+      mismatch: [409, "organiser_key_mismatch", REGISTER_REFUSALS.organiserKeyMismatch],
+      rotated_without_key: [409, "organiser_key_not_moved", REGISTER_REFUSALS.unavailable],
+      unavailable: [503, "organiser_key_unavailable", REGISTER_REFUSALS.organiserKeyUnavailable],
+    }[err.reason] as [409 | 503, string, string];
+    return { status, body: { ok: false, error, message } };
+  }
+  // The live contract changed to one with organiser keys between the route's check and the send.
   if (err instanceof OrganiserKeyRequiredError) {
     return {
       status: 409,
@@ -1051,15 +1094,22 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   // that submits the tx. The V2-only fields below are inert on the live flow
   // (Stripe card, or direct-USDC verify, both settle outside the escrow), so
   // priceBaseUnits=0 keeps V2's escrow dormant and dropGate is open FIFO.
-  // eventEndTs is the event's real end
-  // (Unix secs) but floored at now+1h so past-dated test events still satisfy
-  // the contract's `eventEndTs > block.timestamp` guard. It doubles as the
-  // on-chain sales cutoff and the start of the withdraw release window.
-  // Ignored on V1 chains (registerEventOnChain dispatches on contract version).
+  // eventEndTs is the event's real end (`registrationEnd`): the onchain sales
+  // cutoff. Ignored on V1 chains (registerEventOnChain dispatches on contract version).
   const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
-  const nowSec = Math.floor(Date.now() / 1000);
-  const endSec = Math.floor(new Date(feed.endDate).getTime() / 1000);
-  const eventEndTs = Math.max(Number.isFinite(endSec) ? endSec : 0, nowSec + 3600);
+  const target = getDefaultEventContract();
+  if (!target) return c.json({ ok: false, error: REGISTER_REFUSALS.unavailable }, 503);
+  const does = ledgerTraits(target.version);
+  const end = await registrationEnd(target, feed.endDate);
+  if (!end.ok) {
+    const [status, error, message] = {
+      invalid: [400, "event_end_missing", REGISTER_REFUSALS.endMissing],
+      over: [409, "event_ended", REGISTER_REFUSALS.endOver],
+      too_far: [409, "event_end_too_far", REGISTER_REFUSALS.endTooFar],
+      unavailable: [503, "event_end_unavailable", REGISTER_REFUSALS.endUnavailable],
+    }[end.reason] as [400 | 409 | 503, string, string];
+    return c.json({ ok: false, error, message }, status);
+  }
 
   // Allocated seating (docs/SEATING.md). A series whose feed carries seat prices is
   // checked against its MANIFEST, re-read here and held to the digest that goes on
@@ -1089,17 +1139,17 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
     });
     if (verdict.kind === "refused") return c.json({ ok: false, error: verdict.error }, verdict.status);
     if (verdict.kind !== "seated") return c.json({ ok: false, error: "Seat prices were sent without a seating plan" }, 400);
-    if (getDefaultEventContract()?.version !== "ledger2") {
+    if (!does.seats) {
       return c.json({ ok: false, error: "Seated events are not available on this network yet" }, 409);
     }
     seating = { planDigest: verdict.template.digest };
   }
 
-  // Ledger2 registers the organiser KEY beside the organiser: the key that signs the
-  // event's terms from then on. Our sponsor wallet names it on chain only once it has
-  // signed for this account at its current keys; the key itself never leaves the browser.
-  let organiserKey: string | undefined;
-  if (getDefaultEventContract()?.version === "ledger2") {
+  // The organiser KEY goes beside the organiser: the key that signs the event's terms from
+  // then on. Our sponsor wallet names it on chain only once it has signed for this account
+  // at its current keys; the key itself never leaves the browser.
+  let organiserKey: { key: string; gen: number; ring: string | null } | undefined;
+  if (does.organiserKey !== "none") {
     const check = await checkOrganiserKeyBinding(body.organiserKeyBinding, parentAddress);
     if (!check.ok) {
       const refusal = {
@@ -1110,7 +1160,7 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
       }[check.reason];
       return c.json({ ok: false, error: refusal.error, message: refusal.message }, refusal.status as 400 | 409 | 503);
     }
-    organiserKey = check.key;
+    organiserKey = { key: check.key, gen: check.gen, ring: check.ring };
   }
 
   const tReg = Date.now();
@@ -1120,24 +1170,28 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   // the cache/SOC tiers above carry no on-chain id — so it lives in the persisted
   // registry + pending-tx marker. See lib/event/register-once.ts.
   let result: Awaited<ReturnType<typeof registerSeriesExactlyOnce>>;
-  try {
-    result = await registerSeriesExactlyOnce({
+  const send = () =>
+    registerSeriesExactlyOnce({
       eventId,
       seriesId,
       supply: series.totalSupply,
       manifestRef,
       v2Params: {
         organiser: feed.creatorAddress,
-        eventEndTs,
+        eventEndTs: end.endTs,
         priceBaseUnits: 0n,
         payoutRecipient: feed.creatorAddress,
         dropGate: ZERO_ADDRESS,
-        ...(organiserKey ? { organiserKey } : {}),
+        ...(organiserKey ? { organiserKey: organiserKey.key } : {}),
       },
       ...(feed.creatorFeedSigner ? { signerHint: feed.creatorFeedSigner } : {}),
       ...(series.onChainEventId ? { feedOnChainEventId: series.onChainEventId } : {}),
       ...(seating ? { seating } : {}),
     });
+  try {
+    result = does.organiserKey === "per-account" && organiserKey
+      ? await registerUnderAccountKey({ target, organiser: parentAddress, parentKind: c.get("parentKind"), ...organiserKey }, send)
+      : await send();
   } catch (err) {
     console.error("[api] register-on-chain error:", err);
     const refusal = registerOnChainErrorResponse(err);

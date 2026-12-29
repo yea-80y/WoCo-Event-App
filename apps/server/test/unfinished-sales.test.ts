@@ -91,20 +91,13 @@ const log = (slot: number, owner: string) => ({ address: LEDGER, ...claimed.enco
 const q = { ...sent(), eventId: EV, contract: LEDGER, chainId: 42161 };
 const io = (over: object = {}) => ({ getReceipt: async () => null, getLogs: async () => [], sleep: async () => { throw new Error("must not wait"); }, now: () => 0, ...over }) as never;
 
-test("a mint is read once: found, impossible, or not known yet", async () => {
-  const fate = (f: string) => (async () => f) as never;
+test("a mint is read once: its logs first, in the order of its keys", async () => {
   const never = (async () => { throw new Error("not asked"); }) as never;
-  // Logs in the other order: slot i must be owner i's.
+  // Logs in the other order: slot i must be owner i's. What the chain proves is in mint-one-live.test.ts.
   assert.deepEqual(await readSentMint(q, io({ getLogs: async () => [log(8, B), log(7, A)] }), never), { kind: "minted", slots: [7, 8] });
-  assert.deepEqual(await readSentMint(q, io({ getReceipt: async () => ({ status: 0, logs: [] }) }), never), { kind: "not-minted" });
-  const gone = await readSentMint(q, io(), fate("gone"));
-  assert.ok(gone.kind === "not-minted" && /explorer/.test(gone.why ?? ""), "the nonce alone says so: the operator is told to check");
-  // The nonce came from a node ahead of the one with the logs, which has caught up by the second look.
-  let looks = 0;
-  assert.deepEqual(await readSentMint(q, io({ getLogs: async () => (looks++ ? [log(7, A), log(8, B)] : []) }), fate("gone")), { kind: "minted", slots: [7, 8] });
-  assert.equal((await readSentMint(q, io(), fate("open"))).kind, "unknown");
-  assert.equal((await readSentMint(q, io(), fate("landed"))).kind, "unknown", "landed and unread is never 'not minted'");
-  assert.equal((await readSentMint(q, io({ getLogs: async () => [log(7, A)] }), fate("open"))).kind, "unknown", "one ticket of two is not an answer");
+  // A reverted receipt alone is not final: the proof is asked.
+  await assert.rejects(readSentMint(q, io({ getReceipt: async () => ({ status: 0, logs: [] }) }), never), /not asked/);
+  await assert.rejects(readSentMint(q, io({ getLogs: async () => [log(7, A)] }), never), /not asked/, "one ticket of two is not an answer");
 });
 
 test("the verdict: on record, found, never sent, or unread", async () => {

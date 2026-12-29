@@ -159,7 +159,9 @@ message; the builder applies it (`layout/site-edit.ts`), records it for undo (`b
 the whole design) and sends the new design back. The preview never changes the design itself. On the
 live app it is on ANOTHER origin (the deploy's `<base>` points at the gateway): only messages cross,
 photos are sent as pictures, and both sides check who is speaking (`builder/preview-windows.ts`).
-Test builder work with page and frame on two origins.
+Test builder work with page and frame on two origins. The design reaches the preview by message
+only: a published page draws the config baked into it and never one from browser storage, which
+other pages on a gateway origin can write.
 
 **A new section or item kind ships in this order:** the server, a site runtime release, then the app.
 The app first would let someone publish a page on a runtime that draws nothing for it.
@@ -252,6 +254,12 @@ Addressing options, in ascending order of niceness:
 <label>.woco.eth.limo            a woco.eth name (Domain tab), pointed at the feed manifest
 a custom domain                  see SEO_PLAN.md
 ```
+
+On a gateway path a page shares its origin with everything that gateway serves, so a site page
+there keeps its browser storage in memory (`components/site/shared-origin-storage.ts`, first import
+of both site entry points) and an event page restores no sign-in unless signing in is offered
+there. What that costs, on gateway paths only: no event cache, no hold or quantity remembered
+across a reload or a Stripe return.
 
 A sub-ENS name is pointed once, at bind, by the holder's own signature; it follows the feed
 manifest, so later publishes need no chain write and no prompt

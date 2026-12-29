@@ -14,7 +14,7 @@ import { messageFor, type Ledger2ClientIO, type Ledger2EventView } from "../src/
 import { planMoves, sendSeatMoves, signSeatMoves } from "../src/lib/ledger2/seat-moves.js";
 
 const LEDGER = "0x00000000000000000000000000000000000000aa";
-const TARGET = { chainId: 42161, address: LEDGER };
+const TARGET = { chainId: 42161, address: LEDGER, version: "ledger2" as const };
 const ID = `0x${"0a".repeat(32)}`;
 const NOW = 1_800_000_000;
 const key = Wallet.createRandom();

@@ -6,6 +6,7 @@
  * page shows for a seated order, so what is shown is what checkout charges.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { cardOrderAmountsMulti, type PaymentConfig, type SeriesSummary } from "@woco/shared";
 import type { SeatedHold } from "@woco/shared/seating/reserve";
@@ -72,10 +73,10 @@ export async function reserveSeated(
   },
   deps: SeatedReserveDeps = liveDeps,
 ): Promise<Reply> {
-  // Seats exist only on ledger2, and the mint goes to this server's own registration.
+  // Only a contract with seats, and the mint goes to this server's own registration.
   const onChainEventId = deps.lookupOnChainEventId(a.eventId, a.seriesId);
   const payment = a.series.payment;
-  if (a.contract.version !== "ledger2" || !onChainEventId || !payment?.stripeEnabled) return refuse(409, SEATS_NOT_ON_SALE);
+  if (!ledgerTraits(a.contract.version).seats || !onChainEventId || !payment?.stripeEnabled) return refuse(409, SEATS_NOT_ON_SALE);
 
   const pinned = await deps.pinnedSeatPlan(a.series.swarmManifestRef, a.planDigest);
   if (!pinned.ok) return refuse(pinned.status, pinned.error, pinned.status === 409 ? { code: "PLAN_CHANGED" } : {});

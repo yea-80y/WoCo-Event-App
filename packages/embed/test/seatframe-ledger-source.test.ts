@@ -27,8 +27,10 @@ test("the endpoints are the chain's public ones, in order: the origins the frame
   assert.deepEqual(seatFrameRpcUrls(1), []);
 });
 
-test("one chain: no ledger there (Base until 5c), no source", () => {
-  assert.equal(seatFrameLedgerSource(8453), null);
+test("one chain: Base's own ledger through Base's endpoints; a chain with no ledger has no source", () => {
+  assert.deepEqual(seatFrameLedgerSource(8453), {
+    chainId: 8453, ledger: "0x8f5794fe12067930d7de07da5d0e71d5d98d30b8", rpcUrls: publicCallRpcs(8453),
+  });
   assert.equal(seatFrameLedgerSource(1), null);
 });
 

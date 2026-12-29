@@ -39,6 +39,13 @@ export function sponsorGateRefusal(
   if (verdict.reason === "not-authorised") {
     return { status: 503, error: UNAVAILABLE_SHORTLY, log: "sponsor not authorised" };
   }
+  if (verdict.reason === "mint-not-built") {
+    return {
+      status: 503,
+      error: "Ticketing is temporarily unavailable.",
+      log: "this build cannot mint on the events contract's version: card sales cannot mint",
+    };
+  }
   // One-way on chain: no wait lifts it, so no retry promise.
   if (verdict.reason === "bearer-mints-off") {
     return {

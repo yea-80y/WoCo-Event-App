@@ -756,8 +756,8 @@ export function liveRotationIO(): RotationIO {
       return builtOnFlip(ringLinkReader(fetchKeyRing), ref, flip);
     },
     organiserKeysDue: async (parent, key, opts) => {
-      const { ownLedger2Deployment, organiserKeysDue } = await import("./organiser-event-scan.js");
-      const deployment = await ownLedger2Deployment();
+      const { ledgerWithEventKeys, organiserKeysDue } = await import("./organiser-event-scan.js");
+      const deployment = await ledgerWithEventKeys();
       if (!deployment) return null;
       return organiserKeysDue(parent, key, deployment, opts);
     },

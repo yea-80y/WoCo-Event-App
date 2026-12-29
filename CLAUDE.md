@@ -186,7 +186,8 @@ Full map + why each exists: `docs/IDENTITY_AND_KEYS.md`.
    Coinbase Smart Wallet stays parked (non-deterministic 1271 ⇒ no reproducible seed).
 6. Organiser key (secp256k1, HKDF of the CURRENT account secret — info "woco/organiser-key/v1",
    `packages/shared/src/crypto/organiser-key.ts`) — signs a ledger2 event's terms (supply,
-   cutoff, cancel, seat moves) as EIP-712 anyone can submit; named on chain per event at
+   cutoff, cancel, seat moves) as EIP-712 anyone can submit; named on chain per event (per ACCOUNT on
+   ledger version 3; what a version does = `@woco/shared/ticket/ledger-traits`, never `=== "ledger2"`) at
    registration after a proof-of-possession binding (`lib/event/organiser-key.ts`). Derived on
    use after the organiser unlock (`apps/web/src/lib/auth/organiser-key.ts`), zeroed, never stored.
 

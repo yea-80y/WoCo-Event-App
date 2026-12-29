@@ -108,6 +108,8 @@ import { reservationsHealth, tidyPages } from "./lib/event/reservation-store.js"
 import { expireCheckoutSession } from "./lib/stripe/checkout-session-expire.js";
 import { saleSupplyHealth } from "./lib/chain/sale-supply.js";
 import { seatAssignMismatches } from "./lib/chain/mint-resolve.js";
+import { mintProofHealth } from "./lib/chain/mint-proof.js";
+import { checkMintProofNode } from "./lib/chain/event-contract-ledger.js";
 
 function seatHoldsHealth() {
   const r = reservationsHealth();
@@ -158,7 +160,7 @@ import {
   stopDrainWorker,
 } from "./lib/email/drain-worker.js";
 import { logSponsorReadiness } from "./lib/chain/sponsor-wallet.js";
-import { assertEventContractConfig } from "./lib/chain/event-contract.js";
+import { assertEventContractConfig, getActiveChainId } from "./lib/chain/event-contract.js";
 import { assertAccountChainConfig } from "./lib/chain/account-chain.js";
 import { customDomainProxy } from "./middleware/custom-domain.js";
 import { attendeeBatchHealth } from "./lib/attendee-batch/health.js";
@@ -397,6 +399,9 @@ function healthReport() {
     // Paid sales nobody is finishing: the process stopped between the payment and the ticket,
     // so the buyer may have neither ticket nor refund. The ops route has the sales.
     unfinishedSales: liveUnfinishedSalesHealth(),
+    // One payment, one set of tickets. Alarm: a key owns two slots, or the chain node cannot
+    // support the proof a second mint needs (orders then wait, and refund at the bound).
+    mintProof: mintProofHealth(),
     // Which paid sessions were already taken. Alarm: the file is present but unreadable (checkout
     // refuses, and Stripe redelivers paid sessions until it is restored).
     stripeSessions: sessionRegistryHealth(),
@@ -1155,6 +1160,9 @@ startUndeliveredNotices();
 // A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.
 setTimeout(() => void resumeTicketMoves(), 15_000).unref();
 setInterval(() => void resumeTicketMoves(), 60_000).unref();
+const checkProofNode = () => void checkMintProofNode(getActiveChainId()).catch(() => {});
+setTimeout(checkProofNode, 20_000).unref();
+setInterval(checkProofNode, 10 * 60_000).unref();
 // Whoever is owed for a resold ticket is paid back, whatever the resale switch says by then.
 setTimeout(() => void resumeResales(), 45_000).unref();
 setInterval(() => void resumeResales(), 60_000).unref();

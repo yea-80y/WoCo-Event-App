@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { organiserKeysDue, scanOwnLedger2Events, type ScanClient } from "../src/lib/keyring/organiser-event-scan.ts";
+import { ledgerWithEventKeys, organiserKeysDue, scanOwnLedger2Events, type ScanClient } from "../src/lib/keyring/organiser-event-scan.ts";
 
 const LEDGER = "0x" + "1e".repeat(20);
 const ORG = "0x" + "a1".repeat(20);
@@ -124,4 +124,11 @@ test("the head comes from the next endpoint when the first cannot give one", asy
   ]);
   assert.equal(res.complete, true);
   assert.ok(calls.every((c) => c.to === 77n), "a page did not stop at the one head snapshot");
+});
+
+test("keys are moved event by event only on the ledger that keeps one per event", async () => {
+  const at = (version: "ledger2" | "ledger3") => ({ address: LEDGER, deployBlock: 1, version });
+  assert.deepEqual(await ledgerWithEventKeys(async () => at("ledger2")), at("ledger2"));
+  assert.equal(await ledgerWithEventKeys(async () => at("ledger3")), null, "one key per account: the ring's own operation moves it");
+  assert.equal(await ledgerWithEventKeys(async () => null), null);
 });

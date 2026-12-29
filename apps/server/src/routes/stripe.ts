@@ -11,6 +11,7 @@
  * See docs/legal/DATA_INVENTORY.md §5.1 and docs/PAYOUTS.md §4/§6.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { businessProfileForNotice } from "../lib/legal/organiser-notice.js";
 import type { AppEnv } from "../types.js";
@@ -965,7 +966,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
     if (flagOff) return c.json(flagOff.body, flagOff.status);
     const held = reservationId ? getReservation(reservationId) : null;
     const refused = seatedCheckoutRefusal({
-      held, pin: seating, contractVersion: mintTarget.version, persisting: reservationsPersisting(),
+      held, pin: seating, seats: ledgerTraits(mintTarget.version).seats, persisting: reservationsPersisting(),
       feedSeating: series.seating, feedPayment: series.payment,
     });
     if (refused) return c.json(refused.body, refused.status);
@@ -1022,7 +1023,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
   );
   let chainEndMs: number | null = null;
   try {
-    if (mintTarget.version === "ledger2") {
+    if (ledgerTraits(mintTarget.version).termsMove) {
       const status = await ledger2SaleStatus(mintTarget, series.onChainEventId);
       if (status?.cancelled) {
         noteChainCancelled(eventId, series.onChainEventId);

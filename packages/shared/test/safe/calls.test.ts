@@ -287,8 +287,7 @@ test("ring calls: never to zero, never to itself; account keys: a plain key on t
   assert.doesNotThrow(() => decodeSafeAccountCall(ACCOUNT, keyBatch(accountKeyData(ORG_KEY)), PINS), "the batch builder itself is right");
   assert.throws(() => encodeSafeAccountCall(ACCOUNT, [{ ...org, key: "0x1234" } as SafeAccountCall, ring], PINS), /not an address/);
   assert.throws(() => encodeSafeAccountCall(ACCOUNT, [org, ring], { ...PINS, ledger2: null }), /no ledger on this chain/);
-  // The live pins name no ledger on Base yet: every organiser call refuses until the reset adds one.
-  assert.equal(SAFE_CALL_PINS.ledger2, null);
+  // The live ledger pin: test/ledger-traits.test.ts.
   assert.equal(SAFE_CALL_PINS.keyRing, KEY_RING_ANCHOR_ADDRESS);
 });
 

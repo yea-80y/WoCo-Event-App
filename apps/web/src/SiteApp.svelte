@@ -39,7 +39,9 @@
   }
 
   onMount(() => {
-    auth.init();
+    // Only where signing in is offered: restoring a sign-in makes checkout send it, and a page
+    // served on many origins can find one there that the buyer never made.
+    if (signInHere) auth.init();
     window.addEventListener("hashchange", () => {
       route = parseRoute();
     });

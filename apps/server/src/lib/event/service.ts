@@ -669,8 +669,10 @@ export async function updateEventMetadata(opts: {
   updates: EventMetaUpdates;
   /** Untrusted Phase B carrier hint (resolves unlisted client-owned events). */
   signerHint?: string;
+  /** Stores a new image and returns its hash; run only once the owner and the edit check out. */
+  storeImage?: () => Promise<string>;
 }): Promise<EventFeed> {
-  const { eventId, parentAddress, updates, signerHint } = opts;
+  const { eventId, parentAddress, updates, signerHint, storeImage } = opts;
   const addr = parentAddress.toLowerCase();
 
   const { feed, source } = await resolveEventForOwner(eventId, addr, signerHint);
@@ -720,6 +722,10 @@ export async function updateEventMetadata(opts: {
       if (!verdict.ok) throw new Error(verdict.error);
     }
   }
+
+  // Only now, with the caller the event's creator and the edit valid: stored any earlier,
+  // anyone signed in could have bytes stored and listed on the gateway under any event id.
+  if (storeImage) updated.imageHash = (await storeImage()) as EventFeed["imageHash"];
 
   // Legacy platform feed: server rewrites it — but ONLY when the basis came from
   // the platform feed itself (see the trust-boundary note above). Phase B: the

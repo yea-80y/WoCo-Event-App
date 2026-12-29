@@ -69,7 +69,7 @@ test("5b4b: the account read follows the env's pins - a pinned ledger's account 
   assert.ok(bodies[0]!.includes("f5b46825") && bodies[0]!.includes("ed".repeat(20)), "accountKey(account) on the pinned ledger");
   const live = liveSafeAccountEnv(opts({ readRpcs: [R1], doFetch }));
   await assert.rejects(live.readState(ACCOUNT));
-  assert.equal(bodies[1]!.includes("f5b46825"), SAFE_CALL_PINS.ledger2 !== null, "no ledger pinned (until 5c): eleven calls");
+  assert.equal(bodies[1]!.includes("f5b46825"), SAFE_CALL_PINS.ledger2 !== null, "the ledger is read exactly when one is pinned");
 });
 
 test("5b4b-1b: the account read is at latest unless asked; `safe` reaches the RPC, through a custom reader too, floor and turn order unchanged", async () => {

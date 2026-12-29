@@ -18,11 +18,12 @@
  *
  * Before ledger2 the chain end is immutable, so it is memoized forever per
  * (chain, event id): after the first read the sale-time backstop costs ZERO RPCs.
- * A ledger2 end can move later, so it is memoized for a minute (below). Only
+ * From ledger2 on it can move later, so it is memoized for a minute (below). Only
  * positive answers are cached — an `EventNotFound` may be a mis-cached id or a
  * wrong chain, and pinning it would make the guard permanently blind there.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import {
   getOnChainEventEnd as realGetOnChainEventEnd,
   getOnChainEventEndAt as realGetOnChainEventEndAt,
@@ -33,13 +34,13 @@ import {
 } from "../chain/event-contract.js";
 
 /**
- * LEDGER2 MOVES IT (#995). On ledger2 the organiser can move the cutoff LATER
+ * LEDGER2 AND LEDGER3 MOVE IT (#995). There the organiser can move the cutoff LATER
  * (`extendSalesEndWithSignature`, through our relay or anyone's), so its end is
  * remembered for {@link LEDGER2_END_TTL_MS} only, and dropped at once when our relay
  * lands an extension ({@link invalidateChainEnd}). Staleness errs safe: an
  * extension only moves the end later, so a stale value refuses a sale the chain
  * would take (a lost sale for up to a minute), never charges one it would refuse.
- * The sale path itself does not use this memo on ledger2: it reads the end fresh
+ * The sale path itself does not use this memo there: it reads the end fresh
  * with the supply (`lib/event/ledger2-sale-status.ts`). Every earlier version's end
  * has no setter and stays memoized for good.
  */
@@ -110,7 +111,7 @@ export async function chainEventEndMsAt(
   const endSec = await read(contract, onChainEventId);
   if (endSec === null) return null;
   const endMs = endSec * 1000;
-  remember(_endMemoAt, k, endMs, contract.version === "ledger2", now);
+  remember(_endMemoAt, k, endMs, ledgerTraits(contract.version).termsMove, now);
   return endMs;
 }
 
@@ -125,7 +126,7 @@ export async function chainEventEndMs(
   chainId: number = getActiveChainId(),
   read: ChainEndReader = realGetOnChainEventEnd,
   now: number = Date.now(),
-  /** Skip the memo (still refreshing it): the edit-time guard on a ledger2 contract. */
+  /** Skip the memo (still refreshing it): the edit-time guard where the end can move. */
   fresh = false,
 ): Promise<number | null> {
   const k = `${chainId}:${onChainEventId.toLowerCase()}`;
@@ -134,14 +135,14 @@ export async function chainEventEndMs(
   const endSec = await read(onChainEventId, chainId);
   if (endSec === null) return null;
   const endMs = endSec * 1000;
-  // This form reads the env-selected contract: movable when that is ledger2.
-  remember(_endMemo, k, endMs, defaultIsLedger2(chainId), now);
+  // This form reads the env-selected contract: movable when that one's terms are.
+  remember(_endMemo, k, endMs, defaultTermsMove(chainId), now);
   return endMs;
 }
 
-function defaultIsLedger2(chainId: number): boolean {
+function defaultTermsMove(chainId: number): boolean {
   try {
-    return getEventContractVersion(chainId) === "ledger2";
+    return ledgerTraits(getEventContractVersion(chainId)).termsMove;
   } catch {
     return true;
   }
@@ -174,14 +175,14 @@ export async function checkEndDateExtension(args: {
   const ids = args.series.map((s) => s.onChainEventId).filter((id): id is string => !!id);
   if (ids.length === 0) return { ok: true };
 
-  // On ledger2 the organiser has just moved the cutoff (the browser extends it before
+  // Where the end can move, the organiser has just moved the cutoff (the browser extends it before
   // this edit), possibly through a send whose receipt our relay never saw: read fresh,
   // or the edit is refused for up to a minute (Fable sign-off C6). Extensions are rare.
   let movable = false;
   let ends: Array<number | null>;
   try {
     const chainId = args.chainId ?? getActiveChainId();
-    movable = defaultIsLedger2(chainId);
+    movable = defaultTermsMove(chainId);
     ends = await Promise.all(ids.map((id) => chainEventEndMs(id, chainId, args.read, Date.now(), movable)));
   } catch {
     return {

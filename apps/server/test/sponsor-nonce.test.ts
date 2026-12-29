@@ -6,6 +6,7 @@
  * in module-level maps, so a unique chain gives a test its own clean sequence.
  */
 
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Provider, TransactionResponse } from "ethers";
@@ -75,7 +76,7 @@ test("NONCE_EXPIRED re-syncs from chain and retries once", async () => {
   const attempts: number[] = [];
 
   const result = await sendSponsorTx(
-    { chainId: 90003, address: ADDR, provider, label: "resync" },
+    { chainId: 90003, address: ADDR, provider, label: "resync", secondGo: true },
     async (o) => {
       attempts.push(o.nonce);
       if (attempts.length === 1) {
@@ -96,6 +97,31 @@ test("NONCE_EXPIRED re-syncs from chain and retries once", async () => {
     return tx(o.nonce);
   });
   assert.deepEqual(next, [10]);
+});
+
+test("a caller that did not ask for a second go never gets one", async () => {
+  const { provider, setCount } = fakeProvider(5);
+  let attempts = 0;
+  await assert.rejects(sendSponsorTx({ chainId: 90010, address: ADDR, provider, label: "mint" }, async () => { attempts++; setCount(9); throw nonceExpired(); }));
+  assert.equal(attempts, 1);
+  // And the wrong count is dropped, not carried on.
+  await sendSponsorTx({ chainId: 90010, address: ADDR, provider, label: "next", minNonce: 7 }, async (o) => { assert.equal(o.nonce, 9); return tx(o.nonce); });
+  await sendSponsorTx({ chainId: 90010, address: ADDR, provider, label: "floor", minNonce: 20 }, async (o) => { assert.equal(o.nonce, 20); return tx(o.nonce); });
+  await sendSponsorTx({ chainId: 90010, address: ADDR, provider, label: "on" }, async (o) => { assert.equal(o.nonce, 21); return tx(o.nonce); });
+});
+
+test("who may sign twice: only sends whose second run is harmless", () => {
+  const dir = new URL("../src/", import.meta.url);
+  const found: string[] = [];
+  for (const f of readdirSync(dir, { recursive: true, encoding: "utf-8" })) {
+    if (!f.endsWith(".ts") || f.endsWith("sponsor-nonce.ts")) continue;
+    const text = readFileSync(new URL(f, dir), "utf-8");
+    for (const m of text.matchAll(/secondGo/g)) found.push(`${f.split("/").pop()} ${/label(?:: "([^"]+)")?, secondGo: true/.exec(text.slice(m.index - 60, m.index + 20))?.[1] ?? "(by label)"}`);
+  }
+  assert.deepEqual(found.sort(), [
+    "event-contract-ledger.ts registerEvent", "event-contract-ledger.ts reissue", "event-contract-v2.ts registerEvent", "ledger2-relay-chain.ts (by label)",
+    "sponsor-wallet.ts v1.registerEvent", "sub-ens-contract.ts sub-ens.register", "sub-ens-contract.ts sub-ens.release", "sub-ens-contract.ts sub-ens.setContenthash",
+  ]);
 });
 
 test("`already known` is NEVER retried — double-mint guard", async () => {
