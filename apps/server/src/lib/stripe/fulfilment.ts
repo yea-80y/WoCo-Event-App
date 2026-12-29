@@ -388,7 +388,9 @@ export type RefundOutcome =
   /** Stopped, but the session carries no payment intent to refund against. */
   | { kind: "no-payment-intent" }
   /** The event was cancelled: the cancellation's refund job refunds this sale (#644). */
-  | { kind: "queued-cancellation" };
+  | { kind: "queued-cancellation" }
+  /** Somebody refunded the payment in full while its tickets waited: none of ours is due. */
+  | { kind: "refunded-elsewhere" };
 
 export interface FulfilmentOutcome {
   sessionId: string;
@@ -443,6 +445,8 @@ export async function fulfilPaidSession(
   deps: FulfilmentDeps,
   applicationFeeId?: string,
 ): Promise<FulfilmentOutcome> {
+  // From here, not from the mint: the hold's own time started at the payment.
+  const retryUntil = deps.now() + PAID_RETRY_MS;
   const {
     eventId,
     seriesId,
@@ -983,7 +987,7 @@ export async function fulfilPaidSession(
 
   // ── 3b'. Trying again ──
   // Asked after a step that left nothing behind. False = give up, and the refund below runs.
-  const retryUntil = deps.now() + PAID_RETRY_MS;
+  let refundedElsewhere = false;
   let tries = 0;
   const tryAgain: TryAgain = async (what, err) => {
     if (!deps.takingSales()) return false;
@@ -997,12 +1001,17 @@ export async function fulfilPaidSession(
         stopForCancellation();
         return false;
       }
+    } catch (checkErr) {
+      console.error("[fulfilment] cancellation check threw before another try (continuing):", checkErr);
+    }
+    try {
       if (deps.saleRefunded(session.id)) {
         stoppedReason = "The payment was refunded before its tickets were issued";
+        refundedElsewhere = true;
         return false;
       }
     } catch (checkErr) {
-      console.error("[fulfilment] the checks before another try threw (continuing):", checkErr);
+      console.error("[fulfilment] refund check threw before another try (continuing):", checkErr);
     }
     return true;
   };
@@ -1196,6 +1205,8 @@ export async function fulfilPaidSession(
   const piId = paymentIntentId(session);
   if (refundByCancellation) {
     refund = { kind: "queued-cancellation" };
+  } else if (refundedElsewhere) {
+    refund = { kind: "refunded-elsewhere" };
   } else if (stoppedReason && unfilled > 0) {
     if (!piId) {
       refund = { kind: "no-payment-intent" };

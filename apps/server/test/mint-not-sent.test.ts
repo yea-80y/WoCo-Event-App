@@ -55,16 +55,19 @@ after(() => {
   setTimeout(() => process.exit(), 200).unref();
 });
 
-const { batchClaimBearerLedger2 } = await import("../src/lib/chain/event-contract-ledger.js");
+const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2 } = await import("../src/lib/chain/event-contract-ledger.js");
 const ERRORS = new Interface(["error SalesClosed()", "error SeatTaken()", "error MintCapExceeded(address sponsor, uint64 windowResetsAt)"]);
 const reverts = (name: string, args: unknown[] = []): Answer => ({ error: { code: 3, message: "execution reverted", data: ERRORS.encodeErrorResult(name, args) } });
 
 // Its own event each time: ethers answers a repeated request from memory for 250 ms.
 let event = 0;
-async function nameOf(): Promise<string> {
+async function nameOf(seated = false): Promise<string> {
   sends = 0;
   try {
-    await batchClaimBearerLedger2("0x" + String(++event).padStart(64, "0"), ["0x" + "0c".repeat(20)], "0x" + "0d".repeat(32), "0x" + "0e".repeat(20), "0x" + "01".repeat(32), CHAIN);
+    const id = "0x" + String(++event).padStart(64, "0"), owners = ["0x" + "0c".repeat(20)];
+    const rest = ["0x" + "0d".repeat(32), "0x" + "0e".repeat(20), "0x" + "01".repeat(32), CHAIN] as const;
+    if (seated) await batchClaimSeatsBearerLedger2(id, owners, [4], ...rest);
+    else await batchClaimBearerLedger2(id, owners, ...rest);
   } catch (err) {
     return (err as Error).name;
   }
@@ -75,12 +78,16 @@ test("a node that fails before the send: may be tried again", async () => {
   estimate = () => ({ error: { code: -32000, message: "header not found" } });
   assert.equal(await nameOf(), "MintNotSentError");
   assert.equal(sends, 0);
+  assert.equal(await nameOf(true), "MintNotSentError", "seats too");
+  // A revert that names no reason: the same shape as a node fault, so it is tried again, within the bound.
+  estimate = () => ({ error: { code: 3, message: "execution reverted", data: "0x" } });
+  assert.equal(await nameOf(), "MintNotSentError");
 });
 
 test("the contract's own refusal is final", async () => {
   for (const name of ["SalesClosed", "SeatTaken"]) {
     estimate = () => reverts(name);
-    assert.equal(await nameOf(), "Error", name);
+    assert.equal(await nameOf(name === "SeatTaken"), "Error", name);
   }
   estimate = () => reverts("MintCapExceeded", ["0x" + "0a".repeat(20), 1_900_000_000]);
   assert.equal(await nameOf(), "MintCapExceededError");

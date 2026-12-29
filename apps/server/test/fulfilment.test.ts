@@ -651,6 +651,8 @@ function assertInvariant(
       // no second refund created here under a different fee policy.
       assert.equal(f.cancellationQueue.length, 1, "handed to the cancellation exactly once");
       assert.equal(f.refunds.length, 0, "no auto-refund beside the cancellation's");
+    } else if (outcome.refund.kind === "refunded-elsewhere") {
+      assert.equal(f.refunds.length, 0, "no refund beside somebody else's");
     } else if (outcome.refund.kind === "failed") {
       // #367: a refund that could not be created is RECORDED for retry (the
       // attempt is made even if the store itself then throws).
@@ -1923,7 +1925,7 @@ describe("trying again", () => {
 
   test("any other failure is never tried again: a second mint could give one payment two sets", async () => {
     const unresolved = Object.assign(new Error("unresolved"), { name: "MintUnresolvedError" });
-    for (const err of [unresolved, new Error("events contract refused the mint: SalesClosed"), new Error("nonce too low")]) {
+    for (const err of [unresolved, new Error("events contract refused the mint: SalesClosed"), new Error("nonce too low"), Object.assign(new Error("hourly cap"), { name: "MintCapExceededError" })]) {
       const { f, outcome } = await run({}, { seated: { mintThrows: err } });
       assert.equal(f.burnersTried.length, 1, err.message);
       assert.deepEqual(f.sleeps, []);
@@ -1945,6 +1947,42 @@ describe("trying again", () => {
     assert.equal(f.burnersTried.length, 1);
     assert.equal(f.minted.length, 0);
     assert.match(outcome.stoppedReason!, /refunded before/);
+    assert.equal(outcome.refund.kind, "refunded-elsewhere");
+    assert.equal(f.calls.includes("createRefund"), false, "nothing is asked of Stripe");
+    assert.deepEqual([f.pendingRefunds.length, f.autoRefunds.length], [0, 0], "and none is recorded as ours");
+  });
+
+  test("refunded while it waits, seated: its seats are let go", async () => {
+    let refunded = false;
+    const { f, outcome } = await run({}, { seated: {}, notSent: 1, onSleep: () => { refunded = true; }, refunded: () => refunded });
+    assert.equal(outcome.refund.kind, "refunded-elsewhere");
+    assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+  });
+
+  test("a cancellation read that throws does not hide a refund", async () => {
+    let waiting = false;
+    const s = session();
+    const f = fakeDeps({ notSent: 1, onSleep: () => { waiting = true; }, refunded: () => waiting });
+    f.deps.cancellationGate = () => { if (waiting) throw new Error("store"); return "open"; };
+    const outcome = await fulfilPaidSession(s, PAID_AT, f.deps);
+    assertInvariant(outcome, s, f);
+    assert.equal(f.minted.length, 0);
+    assert.equal(outcome.refund.kind, "refunded-elsewhere");
+  });
+
+  test("the time spent before the mint, and inside a try, counts against the bound", async () => {
+    const s = session();
+    const f = fakeDeps({ notSent: Infinity });
+    let clock = 0;
+    f.deps.now = () => clock;
+    const { getEvent, batchClaimForOnChain, sleep } = f.deps;
+    f.deps.getEvent = async (...a) => { clock += PAID_RETRY_MS - 60_000; return getEvent(...a); };
+    f.deps.batchClaimForOnChain = async (...a) => { clock += 25_000; return batchClaimForOnChain(...a); };
+    f.deps.sleep = async (ms) => { clock += ms; return sleep(ms); };
+    const outcome = await fulfilPaidSession(s, PAID_AT, f.deps);
+    assertInvariant(outcome, s, f);
+    assert.equal(f.burnersTried.length, 3);
+    assert.equal(outcome.refund.kind, "created");
   });
 
   test("a server that is stopping waits no longer, and starts no new try", async () => {
