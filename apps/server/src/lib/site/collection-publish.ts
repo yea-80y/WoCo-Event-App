@@ -323,15 +323,22 @@ export async function uploadSiteObjects(
   let bytes = 0;
   const parts = collection.objects.slice(0, -1);
   const root = collection.objects.at(-1)!;
-  // A few at a time: one by one, a ten-page site would wait several seconds more.
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(PARTS_AT_ONCE, parts.length) }, async () => {
-    while (next < parts.length) {
-      const o = parts[next++]!;
-      await store.put(o.data, o.address);
-      bytes += o.data.length;
-    }
-  }));
+  const putNext = async () => {
+    const o = parts[next++]!;
+    await store.put(o.data, o.address);
+    bytes += o.data.length;
+  };
+  // The first alone: it is what finds Etherna down, so the rest go straight to WoCo.
+  if (parts.length) await putNext();
+  // Then a few at a time: one by one, a ten-page site would wait several seconds more.
+  let failed = false;
+  const workers = Array.from({ length: PARTS_AT_ONCE }, async () => {
+    while (!failed && next < parts.length) await putNext().catch((e: unknown) => { failed = true; throw e; });
+  });
+  // Every upload has ended before a failure is answered, so a retry never runs beside them.
+  const refused = (await Promise.allSettled(workers)).find((r) => r.status === "rejected");
+  if (refused) throw refused.reason;
   const rootLanded = await store.put(root.data, root.address);
   return { bytes: bytes + root.data.length, rootLanded };
 }

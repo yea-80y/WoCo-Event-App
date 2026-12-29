@@ -90,7 +90,7 @@
     if (!window.location.hash.startsWith('#/')) return { type: 'page', slug: slugAtAddress() };
     const r = parseHash();
     const file = r.type === 'page' ? pageFile(r.slug) : null;
-    if (file !== null) history.replaceState(history.state, '', pageUrl(file) + window.location.search);
+    if (file !== null) history.replaceState(history.state, '', new URL(pageUrl(file) + window.location.search, window.location.href).href);
     return r;
   }
 
@@ -103,7 +103,7 @@
     const file = pageFile('/' + href.slice(2));
     if (file === null) return;
     e.preventDefault();
-    history.pushState(null, '', pageUrl(file));
+    history.pushState(null, '', new URL(pageUrl(file), window.location.href).href);
     route = { type: 'page', slug: '/' + file };
     menuOpen = false;
     window.scrollTo({ top: 0 });

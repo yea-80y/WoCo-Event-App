@@ -99,6 +99,27 @@ test("admission: identical rebuild admitted; any difference refused", () => {
   assert.equal(mod.admitClientCollection({ kit: kit(), site, urls, received: { ...received, objects: received.objects.slice(1) } }).ok, false);
 });
 
+test("a site with a file per page is admitted only when the request says so, and never on a runtime that cannot open them", () => {
+  const paged = { ...(site as object), pages: [{ slug: "/", title: "Home", sections: [] }, { slug: "/visit", title: "Visit", sections: [] }] } as never;
+  const newKit = { ...kit(), template: fx.template.replace("</title>", `</title><meta name="woco-page" content="">`) };
+  const build = (template: string, pagePaths: boolean) => shared.buildSiteCollection({ site: paged, urls, template, release: fx.release, releaseRootNode: rootNode, pagePaths });
+  const sent = (c: ReturnType<typeof build>) => mod.decodeClientCollection({ runtimeVersion: 1, objects: b64(c) })!;
+  const withPages = build(newKit.template, true);
+  assert.ok(withPages.objects.length > 8, "more objects than a deploy used to take");
+  assert.ok(mod.admitClientCollection({ kit: newKit, site: paged, urls, received: sent(withPages), pagePaths: true }).ok);
+  assert.equal(mod.admitClientCollection({ kit: newKit, site: paged, urls, received: sent(withPages) }).ok, false);
+  assert.ok(mod.admitClientCollection({ kit: newKit, site: paged, urls, received: sent(build(newKit.template, false)) }).ok, "an app from before still publishes");
+  assert.ok(mod.admitClientCollection({ kit: kit(), site: paged, urls, received: sent(build(fx.template, true)), pagePaths: true }).ok, "so does a new app on an old runtime");
+});
+
+test("a part that fails stops the upload, the root never sent", async () => {
+  const c = clientBuild();
+  const seen: string[] = [];
+  await assert.rejects(mod.uploadSiteObjects({ put: async (_d: Uint8Array, a: string) => { seen.push(a); if (a === c.objects[2]!.address) throw new Error("full"); return "etherna"; } } as never, c), /full/);
+  assert.equal(seen[0], c.objects[0]!.address);
+  assert.ok(!seen.includes(c.root));
+});
+
 /** The release v1 nodes on the way to multi-site.html, by address. */
 const NODES = new Map<string, Uint8Array>([
   [fx.release.root, rootNode],
