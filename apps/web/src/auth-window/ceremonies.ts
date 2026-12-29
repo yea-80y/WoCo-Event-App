@@ -244,8 +244,11 @@ function creationOptions(
       ...(attachment ? { authenticatorAttachment: attachment } : {}),
     },
     extensions: { prf: { eval: { first: salt } } },
+    // This device only, said both ways: the attachment for browsers that read it, the hint (WebAuthn L3) so one that
+    // knows it offers no QR code or security key at all. Neither is enforced: the caller's attachment check is.
+    ...(attachment === "platform" ? { hints: ["client-device"] } : {}),
     ...extra,
-  };
+  } as PublicKeyCredentialCreationOptions;
 }
 
 /** Run the one request this window accepted. */
@@ -258,7 +261,10 @@ export async function runCeremony(req: PasskeyWindowRequest, deps: CeremonyDeps)
       return restore(deps, salt, req.credentialId!, req.fallback!);
     case "create": {
       const label = "WoCo Account";
-      const credential = await create(deps, creationOptions(deps, salt, { id: crypto.getRandomValues(new Uint8Array(32)), name: label }));
+      // This device only (two doors, Fable 12-11 Q5): the two known ways to CREATE a passkey under a wrong PRF value
+      // are over a QR code and with a USB/NFC key. What a browser makes anyway is refused before anything is derived.
+      const credential = await create(deps, creationOptions(deps, salt, { id: crypto.getRandomValues(new Uint8Array(32)), name: label }, {}, "platform"));
+      if (attachmentOf(credential) === "cross-platform") return refuse({ name: "NotOnThisDevice" });
       const aaguid = aaguidOf(credential);
       return accountResult(credential, await prfAfterCreate(deps, credential, salt, aaguid, label), null, aaguid);
     }
@@ -287,5 +293,9 @@ export async function runCeremony(req: PasskeyWindowRequest, deps: CeremonyDeps)
       if (!credential) return refuse({ name: "NotAllowedError", quick: false });
       return guardianResult(takePrf(credential) ?? refuse({ name: "PrfUnsupported" }));
     }
+    case "code-make":
+    case "code-recover":
+      // Not a ceremony: the window runs these in code-screens.ts, never here.
+      return refuse({ name: "UnsupportedRequest", detail: "not a passkey ceremony" });
   }
 }

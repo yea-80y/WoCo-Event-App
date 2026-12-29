@@ -40,6 +40,9 @@ import type { KeepHoldingInput } from "../src/lib/holding/keep.js";
 import { inOrder } from "./order.ts";
 import { MINT_RESOLVE_BOUND_MS, MintNotSentError } from "../src/lib/chain/mint-resolve.js";
 import { FULFIL_PIN_MS } from "../src/lib/event/reservation-store.js";
+import { RESERVATION_MAX_QTY } from "@woco/shared/event/reservation";
+import { ON_CHAIN_BATCH_MAX } from "../src/lib/chain/sponsor-wallet.js";
+import { isAnEnd } from "../src/lib/stripe/unfinished-sales.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -188,7 +191,10 @@ type Step =
   | "recordPendingRefund"
   | "flagPayoutRecheck"
   | "recordSaleSlots"
-  | "recordMintSent"
+  | "orderTaken"
+  | "beginPaidOrder"
+  | "mintJournal"
+  | "closePaidOrder"
   | "recordAutoRefund"
   | "cancellationGate"
   | "enqueueCancellationRefund"
@@ -234,7 +240,10 @@ interface FakeOpts {
    * What `saleContractFor` answers (#563). Default: ok, RECORDED_CONTRACT.
    */
   sale?: ReturnType<FulfilmentDeps["saleContractFor"]>;
-  /** Contract batch cap. Default 100 (one chunk for any test quantity). */
+  /** What the order's record answers: signed before (at the start, or only by the time it is begun); how many writes fail first. */
+  taken?: "start" | "begin";
+  notWritten?: number;
+  /** Contract batch cap. Default 100. */
   batchMax?: number;
   /** Chunk index (0-based) at which batchClaimFor reverts. Default: never. */
   revertAtChunk?: number;
@@ -306,7 +315,11 @@ function fakeDeps(o: FakeOpts = {}) {
   /** The contract each chain-end read went to. */
   const endReadOn: unknown[] = [];
   /** Sale-record writes (#645 part C). */
-  const mintsSent: Array<{ sessionId: string; sent: Parameters<FulfilmentDeps["recordMintSent"]>[1]; minted: number }> = [];
+  /** The order's record: what it was begun with, what was signed (with how many mints had landed by then), how it was closed. */
+  const begun: Array<{ sessionId: string; mint: Parameters<FulfilmentDeps["beginPaidOrder"]>[1]; times: { startedAt: number; sendBy: number } }> = [];
+  const signedFor: Array<{ sessionId: string; hash: string; minted: number }> = [];
+  const closed: string[] = [];
+  let writesToFail = o.notWritten ?? 0;
   const saleSlots: Array<{ sessionId: string; onChainEventId: string; contract: string; slots: number[]; orderRef?: string; seats?: number[]; issuedTo?: string[] }> = [];
   /** Seat mints: the seats asked for, burner by burner. */
   const seatMints: number[][] = [];
@@ -474,14 +487,29 @@ function fakeDeps(o: FakeOpts = {}) {
       missed.push({ sessionId, why });
       boom("noteHoldingMissed");
     },
-    recordMintSent: (sessionId, sent) => {
-      mintsSent.push({ sessionId, sent, minted: minted.length });
-      boom("recordMintSent");
-      return true;
+    orderTaken: () => {
+      boom("orderTaken");
+      return o.taken === "start";
     },
-    batchClaimForOnChain: async (ev, burners, _ref, contract, onSigned) => {
+    beginPaidOrder: (sessionId, mint, times) => {
+      boom("beginPaidOrder");
+      if (o.taken === "begin") return "taken";
+      if (writesToFail > 0) { writesToFail--; return "not-written"; }
+      begun.push({ sessionId, mint, times });
+      return "begun";
+    },
+    mintJournal: (sessionId) => ({
+      signed: (tx) => { signedFor.push({ sessionId, hash: tx.hash, minted: minted.length }); return true; },
+      dead: () => {},
+      landed: () => {},
+    }),
+    closePaidOrder: (_id, how) => {
+      closed.push(how);
+      boom("closePaidOrder");
+    },
+    batchClaimForOnChain: async (ev, burners, _ref, contract, journal) => {
       mintTry(burners);
-      onSigned?.({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12 });
+      journal?.signed({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12, raw: "0x" });
       boom("batchClaimForOnChain");
       const idx = chunkIdx++;
       if (o.revertAtChunk === idx) throw new Error("execution reverted: Insufficient supply");
@@ -509,9 +537,9 @@ function fakeDeps(o: FakeOpts = {}) {
         })),
       };
     },
-    batchClaimSeatsOnChain: async (ev, burners, seats, _ref, contract, onSigned) => {
+    batchClaimSeatsOnChain: async (ev, burners, seats, _ref, contract, journal) => {
       mintTry(burners);
-      onSigned?.({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12 });
+      journal?.signed({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12, raw: "0x" });
       boom("batchClaimSeatsOnChain");
       if (o.seated?.mintThrows) throw o.seated.mintThrows;
       minted.push(burners);
@@ -529,6 +557,7 @@ function fakeDeps(o: FakeOpts = {}) {
       // chunk REACHES the record, whether or not the store accepted it.
       saleSlots.push({ sessionId, onChainEventId, contract, slots, orderRef, ...(seats ? { seats } : {}), issuedTo });
       boom("recordSaleSlots");
+      return true;
     },
     recordTicketsEmailed: () => {
       calls.push("recordTicketsEmailed");
@@ -613,7 +642,7 @@ function fakeDeps(o: FakeOpts = {}) {
     },
   };
 
-  return { deps, calls, sleeps, burnersTried, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, mintsSent, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
+  return { deps, calls, sleeps, burnersTried, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, begun, signedFor, closed, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
 }
 
 /** Units the refund covers: `full` = everything; a partial is pro-rata per unit. */
@@ -652,6 +681,8 @@ function assertInvariant(
       // no second refund created here under a different fee policy.
       assert.equal(f.cancellationQueue.length, 1, "handed to the cancellation exactly once");
       assert.equal(f.refunds.length, 0, "no auto-refund beside the cancellation's");
+    } else if (outcome.refund.kind === "left-open") {
+      assert.equal(f.refunds.length + f.minted.length, 0, "left as it was found");
     } else if (outcome.refund.kind === "refunded-elsewhere") {
       assert.equal(f.refunds.length, 0, "no refund beside somebody else's");
     } else if (outcome.refund.kind === "failed") {
@@ -1123,17 +1154,6 @@ describe("stop reasons", () => {
     assert.equal(f.consents.length, 0);
   });
 
-  test("second chunk reverts: first chunk's tickets emailed, the rest refunded pro-rata, payout stays held", async () => {
-    const { f, outcome } = await run({ quantity: 3, amountTotal: 6600 }, { batchMax: 2, revertAtChunk: 1 });
-    assert.equal(outcome.issued, 2);
-    assert.equal(outcome.refund.kind, "created");
-    assert.equal(f.refunds[0].params.amount, 2200, "one unfilled unit of three");
-    assert.equal(f.refunds[0].params.refund_application_fee, true, "pro-rata fee return on a partial (#121)");
-    assert.equal(f.rechecked.length, 0);
-    assert.equal(f.emails[0].tickets.length, 2);
-    assert.deepEqual(f.emails[0].tickets.map((t) => t.edition), [1, 2]);
-  });
-
   test("series not registered on chain: refunded in full without touching the chain", async () => {
     // Since #426 this is a property of SERVER state, not of the feed. Genuinely
     // unregistered means BOTH are absent: no id carried on the session and no
@@ -1325,7 +1345,6 @@ describe("every collaborator throws", () => {
     { step: "batchClaimForOnChain", issued: 0, refund: "created", email: "nothing-issued", note: "revert" },
     { step: "bindTicket", issued: 2, refund: "not-needed", email: "sent", note: "the #313 hole — accessory" },
     { step: "recordSaleSlots", issued: 2, refund: "not-needed", email: "sent", note: "a missing record costs a void, never a ticket (#645)" },
-    { step: "recordMintSent", issued: 2, refund: "not-needed", email: "sent", note: "without it a crash is harder to repair, never a lost sale" },
     { step: "consumeReservation", issued: 2, refund: "not-needed", email: "sent", note: "store hiccup" },
     { step: "captureCheckoutConsent", issued: 2, refund: "not-needed", email: "sent", note: "store hiccup" },
     { step: "getSiteTheme", issued: 2, refund: "not-needed", email: "sent", note: "default palette" },
@@ -1381,29 +1400,6 @@ describe("every collaborator throws", () => {
     assert.match(p.reason, /Insufficient supply/);
     assert.equal(p.metadata.sessionId, "cs_test_1");
     assert.equal(p.error, "createRefund exploded");
-  });
-
-  test("createRefund throws on a PARTIAL: the pro-rata amount is what gets recorded", async () => {
-    const { f } = await run({ quantity: 3, amountTotal: 6600 }, { batchMax: 2, revertAtChunk: 1, fail: "createRefund" });
-    assert.equal(f.pendingRefunds.length, 1);
-    assert.equal(f.pendingRefunds[0].amount, 2200);
-    assert.equal(f.emails[0].tickets.length, 2, "the issued tickets still go out");
-  });
-
-  test("sale record (#645): each chunk's slots, and the partial auto-refund recorded as ours", async () => {
-    const { f } = await run({ quantity: 3, amountTotal: 6600 }, { batchMax: 2, revertAtChunk: 1 });
-    assert.deepEqual(
-      f.saleSlots.map((r) => r.slots),
-      [[0, 1]],
-      "only the chunk that landed; the reverted one minted nothing",
-    );
-    assert.equal(f.saleSlots[0].onChainEventId, ON_CHAIN_EVENT_ID);
-    assert.deepEqual(
-      f.saleSlots[0].issuedTo?.map((a) => a.toLowerCase()),
-      f.burnerAddresses.slice(0, 2),
-      "each slot with the address it was minted to",
-    );
-    assert.deepEqual(f.autoRefunds, [{ sessionId: "cs_test_1", amount: 2200 }]);
   });
 
   test("cancelled event (#644): nothing minted, the sale is handed to the cancellation, no second refund", async () => {
@@ -1577,18 +1573,56 @@ test("never rejects, whichever step throws", async () => {
   }
 });
 
-test("the mint is on record before it is sent, with all it takes to find its tickets again", async () => {
+test("the order is on record before anything is signed, with all it takes to find its tickets again", async () => {
   const { f } = await run({});
-  assert.equal(f.mintsSent.length, 1);
-  const { sessionId, sent, minted } = f.mintsSent[0]!;
-  assert.deepEqual([sessionId, minted], ["cs_test_1", 0], "before, not after");
-  assert.deepEqual(sent, {
-    hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12,
-    onChainEventId: ON_CHAIN_EVENT_ID, contract: RECORDED_CONTRACT_KEY, orderRef: ORDER_REF,
-    owners: f.minted[0]!.map((a) => a.toLowerCase()),
-  });
+  assert.equal(f.begun.length, 1);
+  const { sessionId, mint, times } = f.begun[0]!;
+  assert.equal(sessionId, "cs_test_1");
+  assert.deepEqual(mint, { contract: RECORDED_CONTRACT, onChainEventId: ON_CHAIN_EVENT_ID, orderRef: ORDER_REF, owners: f.minted[0] });
+  assert.equal(times.sendBy - times.startedAt, PAID_LAST_SEND_MS);
+  assert.deepEqual(f.signedFor.map((s) => [s.sessionId, s.minted]), [["cs_test_1", 0]]);
+  assert.deepEqual(f.closed, ["minted"]);
   const seated = await run({}, { seated: {} });
-  assert.deepEqual(seated.f.mintsSent[0]?.sent.seats, [10, 11]);
+  assert.deepEqual(seated.f.begun[0]?.mint.seats, [10, 11]);
+});
+
+test("a mint was signed for the order before: nothing is signed, refunded, let go or closed, and it stays the operator's", async () => {
+  for (const taken of ["start", "begin"] as const) {
+    for (const seated of [undefined, {}]) {
+      const { f, outcome } = await run({}, { taken, held: true, ...(seated ? { seated } : {}) });
+      assert.equal(outcome.refund.kind, "left-open", taken);
+      assert.equal(isAnEnd(outcome, false), false);
+      assert.deepEqual([f.signedFor.length, f.minted.length, f.refunds.length, f.pendingRefunds.length, f.emails.length, f.closed.length], [0, 0, 0, 0, 0, 0], taken);
+      assert.ok(!f.calls.includes("releaseHeldOrder"), "the buyer's answers are kept");
+      assert.ok(f.settles.every((s) => s.outcome === "unresolved"), "its seats stay off sale");
+      if (taken === "start") assert.ok(!f.calls.includes("consumeReservation"));
+    }
+  }
+});
+
+test("a record that cannot be written is tried again; if it never can be, nothing was signed and the buyer is refunded", async () => {
+  const soon = await run({}, { notWritten: 2 });
+  assert.deepEqual([soon.outcome.issued, soon.f.refunds.length, soon.f.begun.length], [2, 0, 1]);
+  const never = await run({}, { notWritten: Infinity, seated: {} });
+  assert.deepEqual([never.outcome.issued, never.f.signedFor.length, never.outcome.refund.kind], [0, 0, "created"]);
+  assert.deepEqual(never.f.settles.map((s) => s.outcome), ["not-minted"]);
+});
+
+test("the record says what became of the mint, and stays open while the sale has not got its slots", async () => {
+  assert.deepEqual((await run({}, { revertAtChunk: 0 })).f.closed, ["not-minted"]);
+  const lost = Object.assign(new Error("unresolved"), { name: "MintUnresolvedError" });
+  assert.deepEqual((await run({}, { seated: { mintThrows: lost } })).f.closed, ["unresolved"]);
+  const f = fakeDeps();
+  const record = f.deps.recordSaleSlots;
+  f.deps.recordSaleSlots = (...a) => { record(...a); return false; };
+  assert.equal((await fulfilPaidSession(session(), PAID_AT, f.deps)).issued, 2);
+  assert.deepEqual(f.closed, []);
+});
+
+test("an order is one mint: what does not fit is refunded unsigned, and every order we take fits", async () => {
+  const { f, outcome } = await run({ quantity: 3 }, { batchMax: 2 });
+  assert.deepEqual([outcome.refund.kind, f.begun.length], ["created", 0]);
+  assert.ok(RESERVATION_MAX_QTY <= ON_CHAIN_BATCH_MAX);
 });
 
 test("the ticket email's palette and Reply-To are asked for with the event, so another organiser's site is refused", async () => {
@@ -1893,22 +1927,6 @@ describe("trying again", () => {
       if (kind === "seated") assert.deepEqual(f.settles.map((s) => s.outcome), ["minted"]);
     });
   }
-
-  test("a later lot that was never sent is tried again; the lot before it is not minted twice", async () => {
-    let calls = 0;
-    const s = session({ quantity: 4 });
-    const f = fakeDeps({ batchMax: 2 });
-    const mint = f.deps.batchClaimForOnChain;
-    f.deps.batchClaimForOnChain = async (...a) => {
-      if (++calls === 2) throw new MintNotSentError(new Error("blip"));
-      return mint(...a);
-    };
-    const outcome = await fulfilPaidSession(s, PAID_AT, f.deps);
-    assertInvariant(outcome, s, f);
-    assert.equal(outcome.issued, 4);
-    assert.deepEqual(f.minted.map((m) => m.length), [2, 2]);
-    assert.notDeepEqual(f.minted[0], f.minted[1]);
-  });
 
   test("it gives up inside the bound, refunds once, and a seated hold is let go", async () => {
     const { f, outcome } = await run({}, { notSent: Infinity, seated: {} });

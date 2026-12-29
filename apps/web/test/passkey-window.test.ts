@@ -11,7 +11,9 @@
  *  - drop the ready deadline -> "a window that never says ready is named";
  *  - keep listening after settling -> "settling stops listening and every timer";
  *  - open a primed window again, or never expire it -> the prime tests;
- *  - run from another origin -> "passkeys run from the app's own page only".
+ *  - run from another origin -> "passkeys run from the app's own page only";
+ *  - close the window after a new recovery code's answer, or keep it after a recovery's -> "a new recovery code's
+ *    window stays open".
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -108,6 +110,24 @@ test("the request waits for ready, then goes to the window's literal origin, onc
   f.say(result());
   assert.equal((await p as { credentialId: string }).credentialId, accountResult().credentialId);
   assert.equal(f.win.closed, true, "tidied up after the answer");
+});
+
+test("a new recovery code's window stays open after its answer, for the browser's save offer; a recovery's closes", async () => {
+  const key = () => new Uint8Array(32).fill(4);
+  const codeKeys = () => ({ ownerKey: key(), boxSeed: key(), portabilitySocKey: key(), portabilityHpkeSeed: key() });
+  for (const [action, result, closes] of [
+    ["code-make", { keys: codeKeys() }, false],
+    ["code-recover", { keys: codeKeys(), account: null }, true],
+  ] as const) {
+    const f = fakeHost();
+    const opened = openPasskeyWindow(f.host)!;
+    const p = runPasskeyWindow(f.host, opened, { ...request, action });
+    f.say(READY);
+    f.say({ v: 1, type: "result", nonce: NONCE, ok: true, result });
+    assert.equal(Object.keys(((await p) as { keys: object }).keys).length, 4, action);
+    assert.equal(f.win.closed, closes, action);
+    assert.equal(f.listeners.size, 0, `${action}: settled, so no longer listening`);
+  }
 });
 
 test("a window that said ready before the request gets it at once", () => {

@@ -701,6 +701,15 @@ test("DIRECTORY_PUBLISH=off: a rebuild reads nothing and writes nothing, and the
   assert.equal(snap.directoryPublishingEnabled(), true, "anything but \"off\" publishes: production sets nothing");
 });
 
+test("neither dev start command hands the server the ticket wallet's key", () => {
+  const pkg = JSON.parse(readFileSync(join(SERVER_DIR, "package.json"), "utf-8")) as { scripts: Record<string, string> };
+  const tunnel = readFileSync(join(SERVER_DIR, "scripts/dev-with-tunnel.mjs"), "utf-8");
+  const set = tunnel.search(/^devEnv\.WOCO_SPONSOR_PRIVATE_KEY = "";$/m);
+  assert.ok(set !== -1 && set < tunnel.indexOf("env: devEnv"));
+  assert.match(pkg.scripts["dev:notunnel"], /(^| )WOCO_SPONSOR_PRIVATE_KEY= (.* )?tsx /);
+  assert.doesNotMatch(pkg.scripts.start, /WOCO_SPONSOR/);
+});
+
 test("both dev start commands switch directory publishing off", () => {
   const pkg = JSON.parse(readFileSync(join(SERVER_DIR, "package.json"), "utf-8")) as { scripts: Record<string, string> };
   assert.equal(pkg.scripts.dev, "node scripts/dev-with-tunnel.mjs");

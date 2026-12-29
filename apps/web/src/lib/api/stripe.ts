@@ -4,6 +4,7 @@
 
 import { authPost, authGet, authDelete, apiBase } from "./client.js";
 import { sendCheckout } from "./checkout-request.js";
+import { checkoutReturn } from "./checkout-return.js";
 import { getClientKey } from "./reservations.js";
 import { auth } from "../auth/auth-store.svelte.js";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
@@ -191,24 +192,6 @@ export async function createCheckoutSession(params: {
   /** A signed-in buyer's receipt request (`holding/checkout-holding.ts`); read only on a signed request. */
   holding?: HoldingRequestV1;
 }): Promise<{ url: string }> {
-  // Browsers strip the Referer path cross-origin (strict-origin-when-cross-origin),
-  // so the server can't derive our full base. Pass it explicitly; server validates
-  // the host against ALLOWED_HOSTS before using it as the redirect base.
-  const returnUrl =
-    typeof window !== "undefined"
-      ? window.location.href.split("#")[0].split("?")[0]
-      : undefined;
-  // Full current URL (including hash) so Stripe's cancel button returns the
-  // buyer to exactly this page — including standalone ENS event sites.
-  const cancelUrl =
-    typeof window !== "undefined" ? window.location.href : undefined;
-
-  // If we're on a deployed organiser site, pass the siteId so the server can
-  // theme the ticket email + PNG card with the organiser's brand palette.
-  const siteId = typeof window !== "undefined"
-    ? (window as typeof window & { SITE_CONFIG?: { site?: { siteId?: string } } }).SITE_CONFIG?.site?.siteId
-    : undefined;
-
   const clientKey = getClientKey();
   const body = {
     eventId: params.eventId,
@@ -225,9 +208,7 @@ export async function createCheckoutSession(params: {
     ...(clientKey ? { clientKey } : {}),
     ...(params.marketing ? { marketing: params.marketing } : {}),
     ...(params.holding && params.linkAccount ? { holding: params.holding } : {}),
-    ...(siteId ? { siteId } : {}),
-    ...(returnUrl ? { returnUrl } : {}),
-    ...(cancelUrl ? { cancelUrl } : {}),
+    ...checkoutReturn(),
   };
 
   const data = await sendCheckout("/api/stripe/create-checkout", body, params.linkAccount, {

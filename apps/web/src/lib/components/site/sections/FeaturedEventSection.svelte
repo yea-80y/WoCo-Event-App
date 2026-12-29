@@ -9,6 +9,7 @@
   import { cacheGet, cacheSet, cacheKey, TTL } from '../../../cache/cache.js';
   import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
+  import { siteLink } from '../site-links.js';
   import { buildEventJsonLd, headlinePriceRange } from '@woco/shared';
   import { setJsonLd } from '../../../seo/head.js';
 
@@ -32,11 +33,10 @@
 
   $effect(() => {
     if (!event) { setJsonLd(jsonLdId, null); return; }
-    const base = window.location.href.split('#')[0];
     setJsonLd(
       jsonLdId,
       buildEventJsonLd(event, {
-        url: `${base}#/events/${event.eventId}`,
+        url: new URL(siteLink(`#/events/${event.eventId}`), window.location.href).href,
         imageUrl: firstImageUrl(event.imageHash, gatewayUrl, event.gatewayUrl),
         organiserName: (typeof window !== 'undefined' && window.SITE_CONFIG?.site?.theme?.brandName) || undefined,
       }),
@@ -165,7 +165,7 @@
             <span class="featured-price">{priceLabel(event)}</span>
             <a
               class="featured-cta"
-              href={'#/events/' + event.eventId}
+              href={siteLink('#/events/' + event.eventId)}
               aria-label="Get tickets for {event.title}"
             >Get Tickets →</a>
           </div>

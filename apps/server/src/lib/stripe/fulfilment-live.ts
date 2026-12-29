@@ -34,9 +34,11 @@ import { sealDoorEntries } from "../checkin/door-entries.js";
 import { holdTickets } from "../ticket-hold/store.js";
 import { recordFailure } from "../email/failure-ledger.js";
 import { takingSales } from "./in-flight.js";
+import { beginPaidOrder, closePaidOrder } from "./paid-orders.js";
+import { mintJournal, orderTaken } from "./paid-orders-live.js";
 import { recordPendingRefund } from "./pending-refunds.js";
 import { noteFeeReturned } from "./first-sales.js";
-import { getSale, mintedSeats, recordAutoRefund, recordMintSent, recordSaleSlots, recordTicketsEmailed, orderRefInOtherSale } from "./ticket-sales.js";
+import { getSale, mintedSeats, recordAutoRefund, recordSaleSlots, recordTicketsEmailed, orderRefInOtherSale } from "./ticket-sales.js";
 import { addRefundRow, cancellationGate } from "../event/cancellations.js";
 import { kickCancellationRefunds } from "./cancellation-refunds.js";
 import { liveCancellationRefundDeps } from "./cancellation-refunds-live.js";
@@ -127,15 +129,16 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
     return claimSeatedHold(reservationId, sessionId, eventId, seriesId, minted);
   },
   batchClaimSeatsOnChain,
-  recordMintSent,
+  orderTaken,
+  beginPaidOrder,
+  mintJournal,
+  closePaidOrder: (sessionId, how) => void closePaidOrder(sessionId, how),
   takingSales,
   saleRefunded: (sessionId) => !!getSale(sessionId)?.voids?.refund,
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   settleSeatedHold,
-  recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo) => {
-    recordSaleSlots(sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo);
-  },
+  recordSaleSlots,
   recordTicketsEmailed: (sessionId) => {
     recordTicketsEmailed(sessionId);
   },
