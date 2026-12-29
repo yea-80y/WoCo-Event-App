@@ -96,6 +96,14 @@ test("a link's venue is looked up only once the place search is used", () => {
   assert.match(code(read("src/lib/creator/events/PlaceSearch.svelte")), /if \(!waitForFocus\) void runSearch\(s\);/);
 });
 
+test("an AI sent to the front page finds the instructions, written out in full", () => {
+  const page = code(read("index.html"));
+  const hidden = page.slice(page.indexOf("<noscript>"), page.indexOf("</noscript>"));
+  assert.ok(page.indexOf("<noscript>") > page.indexOf('<div id="app"></div>'));
+  assert.match(hidden, />https:\/\/woco\.eth\.limo\/ai\.txt<\/a>/, "the address itself, not a word linking to it");
+  assert.match(page.slice(0, page.indexOf("</head>")), /<link rel="alternate" type="text\/plain"[^>]*href="https:\/\/woco\.eth\.limo\/ai\.txt"/);
+});
+
 test("the form waits for the sign-in, and another link is another form", () => {
   const src = code(read("src/CreatorApp.svelte"));
   assert.match(src, /route === "site-builder"\}\s*\{#if auth\.ready\}\s*\{#key `\$\{router\.params\.link \?\? ""\}\|\$\{router\.params\.draft \?\? ""\}\|\$\{router\.params\.draft \? \(auth\.parent \?\? ""\) : ""\}`\}\s*<SiteBuilder \/>/);
@@ -106,10 +114,10 @@ test("the form waits for the sign-in, and another link is another form", () => {
 test("ai.txt is written by the app's own build, from the code that reads the links", () => {
   const emitted: { fileName?: string; source?: unknown }[] = [];
   (aiTxt().generateBundle as Function).call({ emitFile: (f: object) => emitted.push(f) });
-  assert.deepEqual(emitted, [{ type: "asset", fileName: "ai.txt", source: AI_TXT }]);
+  assert.deepEqual(emitted, ["ai.txt", "llms.txt"].map((fileName) => ({ type: "asset", fileName, source: AI_TXT })));
   assert.match(code(read("vite.config.ts")), /\baiTxt\(\)/);
   // `public/` is copied into every website and event page as well, and those builds are organisers' own.
-  assert.equal(existsSync(`${WEB}public/ai.txt`), false);
+  for (const f of ["ai.txt", "llms.txt"]) assert.equal(existsSync(`${WEB}public/${f}`), false);
   for (const config of ["vite.multisite.config.ts", "vite.site.config.ts", "vite.scanner.config.ts"]) {
     assert.ok(existsSync(WEB + config), config);
     assert.ok(!read(config).includes("ai-txt"), config);

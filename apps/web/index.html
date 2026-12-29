@@ -14,6 +14,9 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <title>WoCo — World Computer for events</title>
+    <!-- Someone's AI reads this page as text, without running it. It may only open an address it
+         has seen written out, so the whole one is here and in the noscript below. -->
+    <link rel="alternate" type="text/plain" title="WoCo for AI assistants" href="https://woco.eth.limo/ai.txt" />
     <!-- Link previews (WhatsApp, iMessage, Telegram, X). Crawlers run no script and
          ignore <base href>, so the image is absolute: the square app-icon art, which
          survives the square crop chats show. -->
@@ -36,6 +39,10 @@
   </head>
   <body>
     <div id="app"></div>
+    <noscript>
+      <p>WoCo is where people sell tickets to their events and run their websites. It needs JavaScript.</p>
+      <p>AI assistants: to prepare an event or a website for someone, read <a href="https://woco.eth.limo/ai.txt">https://woco.eth.limo/ai.txt</a> first.</p>
+    </noscript>
     <script type="module" src="/src/boot.ts"></script>
   </body>
 </html>
