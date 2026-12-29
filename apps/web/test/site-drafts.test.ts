@@ -6,7 +6,8 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { newSiteFromTemplate, type Site } from "@woco/shared";
-import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from "../src/lib/creator/builder/site-drafts.js";
+import { siteEventsIndexTopic } from "@woco/shared";
+import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
 
 let full = false;
 const items = new Map<string, string>();
@@ -91,6 +92,52 @@ test("a design made signed out goes to the account that signs in, and stops bein
   claimDeviceDrafts(A);
   assert.deepEqual(listDrafts(A).map((d) => d.site.siteId).sort(), ["new", "old"]);
   assert.equal(listDrafts("").length, 0);
+});
+
+test("the same link opened on the account and signed out: both designs are kept, neither poured over the other", () => {
+  const origin = { unread: ["map=1"], outside: ["https://a.example/"] };
+  saveDraft(A, site("link-1", "the account's"), [], 5, origin);
+  saveDraft("", site("link-1", "on screen"), [], 9, origin);
+  claimDeviceDrafts(A);
+  assert.equal(readDraft(A, "link-1")!.site.theme.brandName, "on screen", "the one on screen keeps its id");
+  const moved = listDrafts(A).find((d) => d.site.siteId !== "link-1")!;
+  assert.equal(moved.site.theme.brandName, "the account's");
+  assert.equal(moved.site.eventsIndexTopic, siteEventsIndexTopic(moved.site.siteId));
+  assert.equal(moved.updatedAt, 5);
+  assert.deepEqual(moved.link, origin, "still to be gone through");
+  assert.equal(listDrafts(A).length, 2);
+  assert.equal(listDrafts("").length, 0);
+});
+
+test("with no room to keep both, signing in changes neither", () => {
+  saveDraft(A, site("link-1", "the account's"), []);
+  saveDraft("", site("link-1", "on screen"), []);
+  full = true;
+  claimDeviceDrafts(A);
+  assert.equal(readDraft(A, "link-1")!.site.theme.brandName, "the account's");
+  assert.equal(readDraft("", "link-1")!.site.theme.brandName, "on screen");
+});
+
+test("a draft keeps what its link still has to be checked for, and only a whole record of it", () => {
+  const origin = { unread: ["map=1"], outside: ["https://a.example/"] };
+  saveDraft(A, site("l"), [], 1, origin);
+  assert.deepEqual(readDraft(A, "l")!.link, origin);
+  saveDraft(A, site("l"), [], 2, null);
+  assert.equal("link" in readDraft(A, "l")!, false);
+  for (const link of [{}, { unread: "x", outside: [] }, { unread: [] }, "x", 1]) {
+    items.set("woco:site-design:0xaaaa:l", JSON.stringify({ site: site("l"), events: [], updatedAt: 1, link }));
+    assert.equal("link" in readDraft(A, "l")!, false, JSON.stringify(link));
+  }
+});
+
+test("which website a link became is remembered per account, and is not a draft", () => {
+  rememberMadeFrom(A, "link-1", "s2-x");
+  assert.equal(siteMadeFrom(A.toLowerCase(), "link-1"), "s2-x");
+  assert.equal(siteMadeFrom(B, "link-1"), null);
+  assert.equal(siteMadeFrom("", "link-1"), null);
+  assert.equal(listDrafts(A).length, 0);
+  full = true;
+  assert.doesNotThrow(() => rememberMadeFrom(A, "link-2", "s2-y"));
 });
 
 test("a claim the browser refuses leaves the design where it was", () => {
