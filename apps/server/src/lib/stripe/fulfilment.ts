@@ -497,6 +497,21 @@ export async function fulfilPaidSession(
     return skipped("missing eventId/seriesId");
   }
 
+  // What the buyer was shown and did. Absent is NOT a decline: no control was
+  // shown, so nothing is recorded, in either mode.
+  const marketing = marketingFromMetadata(session.metadata);
+  // Checkout's snapshot of the notice (#547). Anything but the period a notice
+  // can carry is no instruction: the order is then never erased by the sweep.
+  const retainMonths = isNoticeRetentionMonths(Number(metaRetainMonths)) ? Number(metaRetainMonths) : undefined;
+
+  const claimedAt = new Date(webhookEventCreated * 1000).toISOString();
+
+  // Identity: wallet (server-vouched address, optional email), or email only.
+  if (!claimerAddress && !claimerEmail) {
+    console.error("[fulfilment] No claimer identifier in session metadata");
+    return skipped("no claimer identifier");
+  }
+
   // Before anything is touched: a second mint could issue twice, and a refund, or letting its seats
   // or order box go, could take back tickets that are already on their way.
   if (deps.orderTaken(session.id)) {
@@ -512,20 +527,6 @@ export async function fulfilPaidSession(
     };
   }
 
-  // What the buyer was shown and did. Absent is NOT a decline: no control was
-  // shown, so nothing is recorded, in either mode.
-  const marketing = marketingFromMetadata(session.metadata);
-  // Checkout's snapshot of the notice (#547). Anything but the period a notice
-  // can carry is no instruction: the order is then never erased by the sweep.
-  const retainMonths = isNoticeRetentionMonths(Number(metaRetainMonths)) ? Number(metaRetainMonths) : undefined;
-
-  const claimedAt = new Date(webhookEventCreated * 1000).toISOString();
-
-  // Identity: wallet (server-vouched address, optional email), or email only.
-  if (!claimerAddress && !claimerEmail) {
-    console.error("[fulfilment] No claimer identifier in session metadata");
-    return skipped("no claimer identifier");
-  }
   // The hash only feeds consent capture; it must not be able to stop the mint
   // or the email (fenced — `hashEmail` throws only when the HMAC secret is
   // unset, which index.ts refuses to start without).
