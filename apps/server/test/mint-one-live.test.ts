@@ -7,8 +7,14 @@ import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Interface, Transaction, computeAddress } from "ethers";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Interface, Transaction, computeAddress, keccak256 } from "ethers";
+import type { MintJournal } from "../src/lib/chain/event-contract-ledger.js";
 
+process.chdir(mkdtempSync(join(tmpdir(), "woco-mint-one-")));
+process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
 const CHAIN = 42161;
 const LEDGER = "0x" + "0e".repeat(20);
 const EVENT = "0x" + "ab".repeat(32);
@@ -219,9 +225,11 @@ await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
 process.env[`RPC_URL_${CHAIN}`] = `http://127.0.0.1:${(node.address() as AddressInfo).port}`;
 after(() => { node.closeAllConnections(); node.close(); setTimeout(() => process.exit(), 200).unref(); });
 
-const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
+const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, finalMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
 const { resetSponsorNonce } = await import("../src/lib/chain/sponsor-nonce.js");
 const { chainFault, forgetPassed, mintProofHealth, mintProofHealth: proofHealth } = await import("../src/lib/chain/mint-proof.js");
+const { __restartForTests, beginPaidOrder, paidOrdersOnRecord } = await import("../src/lib/stripe/paid-orders.js");
+const { mintJournal } = await import("../src/lib/stripe/paid-orders-live.js");
 const SPONSOR = computeAddress(KEY);
 /** Past the hour a wrong answer is remembered for. */
 const later = () => Date.now() + 61 * 60_000;
@@ -230,7 +238,15 @@ beforeEach(async () => { resetSponsorNonce(CHAIN, SPONSOR); forgetPassed(); awai
 
 const signed: Array<{ hash: string; nonce: number; from: string; fromBlock: number }> = [];
 beforeEach(() => { signed.length = 0; });
-const order = (sendBy?: number) => batchClaimBearerLedger2(EVENT, OWNERS, EVENT, LEDGER, KEY, CHAIN, (t) => signed.push(t), sendBy);
+/** What the order's record is told, in order; whether it takes a signature. */
+let told: Array<[string, unknown]>, writes: boolean;
+beforeEach(() => { told = []; writes = true; });
+const journal: MintJournal = {
+  signed: ({ raw, ...t }) => { if (writes) { signed.push(t); told.push(["signed", raw]); } return writes; },
+  dead: (hash, count, at) => void told.push(["dead", { hash, count, ...at }]),
+  landed: (slots, at) => void told.push(["landed", { slots, ...at }]),
+};
+const order = (sendBy?: number) => batchClaimBearerLedger2(EVENT, OWNERS, EVENT, LEDGER, KEY, CHAIN, journal, sendBy);
 /** How many slots each of the order's keys owns on the chain itself. */
 const held = () => OWNERS.map((o) => states[head()]!.slots.filter((s) => s === o).length);
 
@@ -395,7 +411,7 @@ test("a node that cannot read by block hash: health says so", async () => {
 });
 
 test("a fault while asking for an unknown block is not a refusal: nothing is proved", async () => {
-  const q = { hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0, eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
+  const q = { txs: [{ hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0 }], eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
   step((s) => { s.nonce++; });
   for (const f of [{ code: -32005, message: "rate limited" }, { code: -32603, message: "internal error" }]) {
     noBlock = f;
@@ -409,7 +425,7 @@ test("a fault while asking for an unknown block is not a refusal: nothing is pro
 });
 
 test("a slot that could not be read is never taken for nobody's", async () => {
-  const q = { hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0, eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
+  const q = { txs: [{ hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0 }], eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
   step((s) => { s.nonce++; });
   badSlot = 1;
   await assert.rejects(readSentMint(q), /view 1 could not be read/);
@@ -453,6 +469,63 @@ test("too late: nothing is sent at all, and a displaced one is not replaced", as
   assert.equal(seen.length, 1);
 });
 
+test("not written down is not sent: neither the first, nor the one after a displaced one", async () => {
+  writes = false;
+  await assert.rejects(order(), (e: Error) => e.name === "MintNotSentError");
+  assert.equal(seen.length, 0);
+  writes = true;
+  rivals = 1;
+  const p = order();
+  while (seen.length < 1) await new Promise((r) => setTimeout(r, 5));
+  writes = false;
+  await assert.rejects(p, (e: Error) => e.name === "MintNotSentError");
+  assert.deepEqual([seen.length, held()], [1, [0, 0]]);
+});
+
+test("the record hears each step with its proof: the bytes before they are sent, dead and landed with their block", async () => {
+  rivals = 1;
+  await order();
+  assert.deepEqual(told.map((t) => t[0]), ["signed", "dead", "signed", "landed"]);
+  assert.deepEqual([keccak256(told[0]![1] as string), keccak256(told[2]![1] as string)], signed.map((t) => t.hash));
+  const dead = told[1]![1] as { hash: string; count: number; number: number; blockHash: string };
+  assert.deepEqual([dead.hash, dead.count, dead.blockHash], [signed[0]!.hash, 8, hashOf(dead.number)]);
+  const landed = told[3]![1] as { slots: number[]; number: number; blockHash: string };
+  assert.deepEqual([landed.slots, landed.number, landed.blockHash], [[2, 3], receipts.get(signed[1]!.hash)!.block, hashOf(landed.number)]);
+});
+
+test("a record that throws at what the chain said changes nothing: the tickets are there, and reported", async () => {
+  rivals = 1;
+  const boom = () => { throw new Error("disk"); };
+  const slots = await batchClaimBearerLedger2(EVENT, OWNERS, EVENT, LEDGER, KEY, CHAIN, { ...journal, dead: boom, landed: boom });
+  assert.deepEqual([slots, held()], [[2, 3], [1, 1]]);
+});
+
+test("a day later, by the first keys: a ticket moved to a new key reads as partly there, all moved as dead", async () => {
+  await order();
+  step(() => {});
+  await settle();
+  step(() => {});
+  const q = { eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN, txs: [...signed] };
+  assert.equal((await finalMint(q)).kind, "minted");
+  step((s) => { s.slots[2] = "0x" + "e1".repeat(20); });
+  assert.partialDeepStrictEqual(await finalMint(q), { kind: "unknown", partly: true });
+  step((s) => { s.slots[3] = "0x" + "e2".repeat(20); });
+  await settle();
+  step(() => {});
+  assert.equal((await finalMint(q)).kind, "dead");
+});
+
+test("the operator's look covers every transaction of the order: one of them still open is not known", async () => {
+  const at = (nonce: number) => ({ hash: "0x" + `${nonce}9`.repeat(32), nonce, from: SPONSOR, fromBlock: 0 });
+  const q = { eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
+  step((s) => { s.nonce++; });
+  await readSentMint({ ...q, txs: [at(7)] }).catch(() => {});
+  await settle();
+  assert.equal((await readSentMint({ ...q, txs: [at(7)] })).kind, "not-minted");
+  assert.equal((await readSentMint({ ...q, txs: [at(7), at(8)] })).kind, "unknown");
+  assert.equal((await readSentMint({ ...q, txs: [at(8), at(7)] })).kind, "unknown");
+});
+
 test("seats: the same rule", async () => {
   rules = [{ mine: true, say: LOW }];
   assert.deepEqual((await batchClaimSeatsBearerLedger2(EVENT, OWNERS, [4, 5], EVENT, LEDGER, KEY, CHAIN)).map((s) => s.slot), [2, 3]);
@@ -467,7 +540,7 @@ test("a big event is read to the last slot", async () => {
 });
 
 test("the operator's look: refund only when it is final", async () => {
-  const q = { hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0, eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
+  const q = { txs: [{ hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0 }], eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
   assert.equal((await readSentMint(q)).kind, "unknown", "its number is still free");
   step((s) => { s.nonce++; });
   finalisedBehind = 1;
@@ -514,7 +587,10 @@ test(`${ORDERS} orders at once on a chain that lies, loses, delays and lags: one
     let signatures = 0;
     const out = await Promise.all(orders.map(async (owners, n) => {
       await new Promise((r) => setTimeout(r, n * 25));
-      return batchClaimBearerLedger2(EVENT, owners, EVENT, LEDGER, KEY, CHAIN, () => signatures++).then((slots) => ({ slots }), (e: Error) => ({ e }));
+      const id = `cs_${n}`;
+      assert.equal(beginPaidOrder(id, { contract: { chainId: CHAIN, address: LEDGER, version: "ledger2" }, onChainEventId: EVENT, orderRef: "ab", owners }, { startedAt: 0, sendBy: 1 }), "begun");
+      const real = mintJournal(id);
+      return batchClaimBearerLedger2(EVENT, owners, EVENT, LEDGER, KEY, CHAIN, { ...real, signed: (tx) => { signatures++; return real.signed(tx); } }).then((slots) => ({ slots }), (e: Error) => ({ e }));
     }));
     if (process.env.SHOW) console.log(`${signatures} signatures, ${states.length} blocks, ${Math.round(performance.now() - began)} ms`);
     // Anything still on its way has landed or lost its number.
@@ -529,6 +605,14 @@ test(`${ORDERS} orders at once on a chain that lies, loses, delays and lags: one
       if ("slots" in r) assert.deepEqual(r.slots, has.map((x) => x[0]), `order ${n}: told the slots its keys own`);
       else assert.fail(`order ${n}: ${r.e.message}`);
     });
+    // After a restart, the disk alone says as much: every signature, each earlier one dead, and where it landed.
+    __restartForTests();
+    const kept = paidOrdersOnRecord();
+    assert.equal(kept.reduce((a, o) => a + o.mint.attempts.length, 0), signatures);
+    for (const o of kept) {
+      assert.deepEqual(o.mint.landed?.slots, o.mint.owners.map((k) => where.get(k)![0]), o.id);
+      assert.ok(o.mint.attempts.slice(0, -1).every((a) => a.dead), `${o.id}: an earlier one is not known dead`);
+    }
     assert.ok(signatures > ORDERS, `the chain was kind: ${signatures} signatures`);
     assert.equal(mintProofHealth().mintedTwice, 0);
   } finally {

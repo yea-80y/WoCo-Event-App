@@ -8,18 +8,27 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Interface, zeroPadValue } from "ethers";
+import { Interface, keccak256 } from "ethers";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-unfinished-")));
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
 const sales = await import("../src/lib/stripe/ticket-sales.js");
+const paid = await import("../src/lib/stripe/paid-orders.js");
 const flight = await import("../src/lib/stripe/in-flight.js");
 const { isAnEnd, isUnfinished, mintVerdict, redeliver, unfinishedSalesHealth, RUNNING_ALARM_MS } = await import("../src/lib/stripe/unfinished-sales.js");
+const { contractKey } = await import("../src/lib/chain/event-contract.js");
 const { readSentMint } = await import("../src/lib/chain/event-contract-ledger.js");
 type Outcome = Parameters<typeof isAnEnd>[0];
 type Deps = Parameters<typeof redeliver>[2];
 
 const EV = "0x" + "ab".repeat(32), LEDGER = "0x" + "c1".repeat(20), A = "0x" + "a1".repeat(20), B = "0x" + "b2".repeat(20);
-const sent = (over = {}) => ({ hash: "0x" + "11".repeat(32), nonce: 4, from: "0x" + "05".repeat(20), fromBlock: 9, onChainEventId: EV, contract: `42161:${LEDGER}`, orderRef: "ef".repeat(32), owners: [A, B], ...over });
+const contract = { chainId: 42161, address: LEDGER, version: "ledger2" as const };
+const RAW = "0x02c0", TX = { hash: keccak256(RAW), nonce: 4, from: "0x" + "05".repeat(20), fromBlock: 9 };
+/** A mint was signed for the sale, and is on record. */
+const signed = (id: string) => {
+  assert.equal(paid.beginPaidOrder(id, { contract, onChainEventId: EV, orderRef: "ef".repeat(32), owners: [A, B] }, { startedAt: 0, sendBy: 1 }), "begun");
+  assert.equal(paid.recordAttempt(id, { ...TX, raw: RAW }), true);
+};
+const orderOf = (id: string) => { const r = paid.paidOrder(id); assert.equal(r.kind, "record"); return (r as Extract<typeof r, { kind: "record" }>).order; };
 let n = 0;
 function stub(over: Partial<Parameters<typeof sales.recordSaleStub>[0]> = {}) {
   const sessionId = `cs_${++n}`;
@@ -41,6 +50,7 @@ test("only an outcome that leaves the buyer whole, or on another alarm, is an en
     [{ refund: { kind: "failed", error: "x" } }, false, false],
     [{ refund: { kind: "no-payment-intent" } }, true, false],
     [{ issued: 1 }, false, false],
+    [{ refund: { kind: "left-open" } }, true, false],
     [{ kind: "skipped", skipReason: "no claimer identifier" }, false, false],
   ] as const) assert.equal(isAnEnd(o(over), recorded), end, JSON.stringify(over));
 });
@@ -76,19 +86,11 @@ test("a full refund ends the alarm, and one that fails brings it back", () => {
   assert.equal(isUnfinished(s), true, "a part refund is not an end");
 });
 
-test("the sent mint is on disk until its slots are", () => {
-  const s = stub();
-  assert.equal(sales.recordMintSent(s.sessionId, sent()), true);
-  assert.deepEqual(onDisk(s.sessionId).mintSent, sent());
-  sales.recordSaleSlots(s.sessionId, EV, `42161:${LEDGER}`, [7, 8], "ef".repeat(32), undefined, [A, B]);
-  assert.equal(onDisk(s.sessionId).mintSent, undefined);
-});
-
 // ── what the chain says ─────────────────────────────────────────────────────
 
 const claimed = new Interface(["event SlotClaimed(bytes32 indexed eventId, uint256 indexed slot, address indexed owner, address claimer, bytes32 orderRef)"]);
 const log = (slot: number, owner: string) => ({ address: LEDGER, ...claimed.encodeEventLog("SlotClaimed", [EV, slot, owner, owner, "0x" + "ef".repeat(32)]) });
-const q = { ...sent(), eventId: EV, contract: LEDGER, chainId: 42161 };
+const q = { txs: [TX], owners: [A, B], eventId: EV, contract: LEDGER, chainId: 42161 };
 const io = (over: object = {}) => ({ getReceipt: async () => null, getLogs: async () => [], sleep: async () => { throw new Error("must not wait"); }, now: () => 0, ...over }) as never;
 
 test("a mint is read once: its logs first, in the order of its keys", async () => {
@@ -103,12 +105,23 @@ test("a mint is read once: its logs first, in the order of its keys", async () =
 test("the verdict: on record, found, never sent, or unread", async () => {
   const no = async () => { throw new Error("rpc"); };
   const s = stub();
-  assert.deepEqual(await mintVerdict(s, no), { kind: "none-sent" });
-  sales.recordMintSent(s.sessionId, sent());
-  assert.equal((await mintVerdict(s, no)).kind, "unknown");
-  assert.deepEqual(await mintVerdict(s, async () => ({ kind: "minted", slots: [1, 2] })), { kind: "minted", slots: [1, 2], sent: sent() });
+  const look = (read: Parameters<typeof mintVerdict>[2]) => mintVerdict(s, paid.paidOrder(s.sessionId), read);
+  assert.deepEqual(await look(no), { kind: "none-sent" });
+  s.mintSent = { hash: "0x1" };
+  const old = await look(no);
+  assert.ok(old.kind === "unknown" && /before mints were kept/.test(old.why), "never called unsent");
+  delete s.mintSent;
+  assert.equal((await mintVerdict(s, { kind: "unreadable" }, no)).kind, "unknown");
+  paid.beginPaidOrder(s.sessionId, { contract, onChainEventId: EV, orderRef: "ef".repeat(32), owners: [A, B] }, { startedAt: 0, sendBy: 1 });
+  assert.deepEqual(await look(no), { kind: "none-sent" }, "begun, and nothing signed");
+  signed(s.sessionId);
+  assert.equal((await look(no)).kind, "unknown");
+  const order = orderOf(s.sessionId);
+  assert.deepEqual(await look(async (o) => { assert.deepEqual(o, order); return { kind: "minted", slots: [1, 2] }; }), { kind: "minted", slots: [1, 2], order });
+  const older = await mintVerdict(s, { kind: "record", order: { ...order, mint: { ...order.mint, attempts: [], contract: { ...contract, version: "v2" } } } }, no);
+  assert.ok(older.kind === "unknown" && /older than the ledger/.test(older.why));
   sales.recordSaleSlots(s.sessionId, EV, `42161:${LEDGER}`, [21, 22], undefined, undefined, [A, B]);
-  assert.deepEqual(await mintVerdict(s, no), { kind: "recorded", slots: [21, 22] });
+  assert.deepEqual(await look(no), { kind: "recorded", slots: [21, 22] });
 });
 
 // ── sending new codes ───────────────────────────────────────────────────────
@@ -116,9 +129,9 @@ test("the verdict: on record, found, never sent, or unread", async () => {
 function rig(over: Partial<Deps> = {}) {
   const log = { replaced: [] as unknown[], finished: 0 };
   const deps: Deps = {
-    getSale: sales.getSale, beingFulfilled: () => false, readMint: async () => ({ kind: "minted", slots: [31, 32] }),
+    getSale: sales.getSale, beingFulfilled: () => false, paidOrder: paid.paidOrder, readMint: async () => ({ kind: "minted", slots: [31, 32] }),
     resold: () => [], refundedNow: async () => 0, buyerEmail: async () => "buyer@example.com",
-    recordSlots: (s, slots, m) => sales.recordSaleSlots(s.sessionId, m.onChainEventId, m.contract, slots, m.orderRef, m.seats, m.owners),
+    recordSlots: (s, slots, { mint: m }) => sales.recordSaleSlots(s.sessionId, m.onChainEventId, contractKey(m.contract), slots, m.orderRef, m.seats, m.owners),
     replaceOrder: async (s, to, by, only) => { log.replaced.push([s.sessionId, to, by, ...(only ? [only] : [])]); return { ok: true, data: { sentTo: to, tickets: 2, pending: 0, notSent: 0, notStarted: 0 } }; },
     finished: (id) => { log.finished++; return sales.markFulfilled(id); }, ...over,
   };
@@ -127,7 +140,7 @@ function rig(over: Partial<Deps> = {}) {
 
 test("minted but never recorded: the slots are taken from the chain, and new codes go to the buyer", async () => {
   const s = stub();
-  sales.recordMintSent(s.sessionId, sent());
+  signed(s.sessionId);
   const { deps, log } = rig();
   assert.deepEqual(await redeliver(s.sessionId, "op", deps), { ok: true, data: { tickets: 2, pending: 0, notSent: 0, notStarted: 0, finished: true } });
   assert.deepEqual([s.slots, s.issuedTo, s.orderRef, s.fulfilling], [[31, 32], [A, B], "ef".repeat(32), undefined]);
@@ -136,14 +149,14 @@ test("minted but never recorded: the slots are taken from the chain, and new cod
 
 test("part resold, part minted: the mint is judged alone, and only its tickets get new codes", async () => {
   const s = stub({ quantity: 3 });
-  sales.recordMintSent(s.sessionId, sent());
+  signed(s.sessionId);
   const resold = [{ slot: 90, state: "paid", unwindMinor: 2101 }, { slot: 91, state: "dropped", unwindMinor: 2101 }];
   s.slots.push(90); // it arrived by its own move
-  assert.equal((await mintVerdict(s, async () => ({ kind: "minted", slots: [31, 32] }), resold)).kind, "minted", "a resold ticket on the sale is not a mint");
+  assert.equal((await mintVerdict(s, paid.paidOrder(s.sessionId), async () => ({ kind: "minted", slots: [31, 32] }), resold)).kind, "minted", "a resold ticket on the sale is not a mint");
   const { deps, log } = rig({ resold: () => resold });
   assert.equal((await redeliver(s.sessionId, "op", deps)).ok, true);
   assert.deepEqual(log.replaced, [[s.sessionId, "buyer@example.com", "op", [31, 32]]]);
-  assert.deepEqual(await mintVerdict(s, deps.readMint, resold), { kind: "recorded", slots: [31, 32] });
+  assert.deepEqual(await mintVerdict(s, paid.paidOrder(s.sessionId), deps.readMint, resold), { kind: "recorded", slots: [31, 32] });
 });
 
 test("all resold: nothing was to be minted, so there is nothing to send and the alarm ends", async () => {
@@ -157,18 +170,18 @@ test("all resold: nothing was to be minted, so there is nothing to send and the 
   const r = await redeliver(part.sessionId, "op", one.deps);
   assert.equal(!r.ok && r.code, "NOTHING_MINTED", "the other ticket was never made");
   assert.match(r.ok ? "" : r.error, /refund only 2099 \(minor units\) of 4200/, "the buyer may hold the resold one");
-  part.mintSent = sent();
+  signed(part.sessionId);
   const never = await redeliver(part.sessionId, "op", { ...one.deps, readMint: async () => ({ kind: "not-minted" }) });
   assert.match(never.ok ? "" : never.error, /refund only 2099/);
   const plain = await redeliver(stub().sessionId, "op", rig().deps);
-  assert.match(plain.ok ? "" : plain.error, /then refund it in Stripe$/);
+  assert.match(plain.ok ? "" : plain.error, /: refund it in Stripe$/);
   const blind = await redeliver(part.sessionId, "op", rig({ resold: () => { throw new Error("torn"); } }).deps);
   assert.equal(!blind.ok && blind.code, "RESALES_UNREAD");
 });
 
 test("a ticket that could not be given a code keeps the sale on the alarm", async () => {
   const s = stub();
-  sales.recordMintSent(s.sessionId, sent());
+  signed(s.sessionId);
   const { deps, log } = rig({ replaceOrder: async () => ({ ok: true, data: { sentTo: "x", tickets: 1, pending: 0, notSent: 0, notStarted: 1 } }) });
   const r = await redeliver(s.sessionId, "op", deps);
   assert.deepEqual([r.ok && r.data.finished, log.finished, s.fulfilling], [false, 0, true]);
@@ -183,7 +196,8 @@ test("no new code while money may have gone back, or when it is not known that a
     ["STRIPE_UNREAD", { refundedNow: async () => { throw new Error("down"); } }],
     ["MINT_UNKNOWN", { readMint: async () => ({ kind: "unknown", why: "open" }) }],
     ["NOTHING_MINTED", { readMint: async () => ({ kind: "not-minted" }) }],
-    ["NOTHING_MINTED", {}, (s) => { delete s.mintSent; }],
+    ["NOTHING_MINTED", { paidOrder: () => ({ kind: "none" }) }],
+    ["MINT_UNKNOWN", { paidOrder: () => ({ kind: "unreadable" }) }],
     ["NOT_RECORDED", { recordSlots: () => false }],
     ["NO_ADDRESS", { buyerEmail: async () => null }],
     ["NOT_UNFINISHED", {}, (s) => void sales.markFulfilled(s.sessionId)],
@@ -192,7 +206,7 @@ test("no new code while money may have gone back, or when it is not known that a
   ];
   for (const [code, over, change] of cases) {
     const s = stub();
-    sales.recordMintSent(s.sessionId, sent());
+    signed(s.sessionId);
     change?.(s);
     const { deps, log } = rig(over);
     const r = await redeliver(s.sessionId, "op", deps);
@@ -203,7 +217,7 @@ test("no new code while money may have gone back, or when it is not known that a
 
 test("two presses give one set of codes, and a later one finds nothing to do", async () => {
   const s = stub();
-  sales.recordMintSent(s.sessionId, sent());
+  signed(s.sessionId);
   let go!: () => void;
   const { deps, log } = rig({ refundedNow: () => new Promise((r) => (go = () => r(0))) });
   const first = redeliver(s.sessionId, "op", deps);
@@ -217,7 +231,7 @@ test("two presses give one set of codes, and a later one finds nothing to do", a
 });
 
 test("stopped after any step and started again: it alarms, and the operator is told the right thing", async () => {
-  const mint = (s: { sessionId: string }) => void sales.recordMintSent(s.sessionId, sent());
+  const mint = (s: { sessionId: string }) => signed(s.sessionId);
   const slots = (s: { sessionId: string }) => void sales.recordSaleSlots(s.sessionId, EV, `42161:${LEDGER}`, [41, 42], undefined, undefined, [A, B]);
   const steps: Array<[string, Array<(s: { sessionId: string }) => void>, string, string]> = [
     ["paid", [], "none-sent", "NOTHING_MINTED"],
@@ -229,11 +243,12 @@ test("stopped after any step and started again: it alarms, and the operator is t
   for (const [step, done, verdict, answer] of steps) {
     const { sessionId } = stub();
     for (const f of done) f({ sessionId });
+    paid.__restartForTests();
     sales.__resetForTests(); // the restart: only the disk is left
     const s = sales.getSale(sessionId)!;
     const { deps } = rig();
     assert.equal(unfinishedSalesHealth([s], flight.isBeingFulfilled).ok, false, step);
-    assert.equal((await mintVerdict(s, deps.readMint)).kind, verdict, step);
+    assert.equal((await mintVerdict(s, paid.paidOrder(sessionId), deps.readMint)).kind, verdict, step);
     const r = await redeliver(sessionId, "op", deps);
     assert.equal(r.ok ? "ok" : r.code, answer, step);
   }

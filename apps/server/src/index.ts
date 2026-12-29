@@ -108,6 +108,7 @@ import { reservationsHealth, tidyPages } from "./lib/event/reservation-store.js"
 import { expireCheckoutSession } from "./lib/stripe/checkout-session-expire.js";
 import { saleSupplyHealth } from "./lib/chain/sale-supply.js";
 import { seatAssignMismatches } from "./lib/chain/mint-resolve.js";
+import { paidOrdersHealth, startPaidOrders } from "./lib/stripe/paid-orders-live.js";
 import { mintProofHealth } from "./lib/chain/mint-proof.js";
 import { checkMintProofNode } from "./lib/chain/event-contract-ledger.js";
 
@@ -402,6 +403,9 @@ function healthReport() {
     // One payment, one set of tickets. Alarm: a key owns two slots, or the chain node cannot
     // support the proof a second mint needs (orders then wait, and refund at the bound).
     mintProof: mintProofHealth(),
+    // What was signed for each paid order. Alarm: it cannot be written or read (sales are paused),
+    // or an order that had ended minted after all (`/api/ops/unfinished-sales` `ended`).
+    paidOrders: paidOrdersHealth(),
     // Which paid sessions were already taken. Alarm: the file is present but unreadable (checkout
     // refuses, and Stripe redelivers paid sessions until it is restored).
     stripeSessions: sessionRegistryHealth(),
@@ -1163,6 +1167,7 @@ setInterval(() => void resumeTicketMoves(), 60_000).unref();
 const checkProofNode = () => void checkMintProofNode(getActiveChainId()).catch(() => {});
 setTimeout(checkProofNode, 20_000).unref();
 setInterval(checkProofNode, 10 * 60_000).unref();
+startPaidOrders();
 // Whoever is owed for a resold ticket is paid back, whatever the resale switch says by then.
 setTimeout(() => void resumeResales(), 45_000).unref();
 setInterval(() => void resumeResales(), 60_000).unref();

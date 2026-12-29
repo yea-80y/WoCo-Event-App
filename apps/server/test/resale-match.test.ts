@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Wallet } from "ethers";
+import { keccak256, Wallet } from "ethers";
+import type { MintJournal } from "../src/lib/chain/event-contract-ledger.js";
 import type { FulfilmentDeps, FulfilmentSession } from "../src/lib/stripe/fulfilment.js";
 import type { MatchDeps } from "../src/lib/resale/match.js";
 import type { MoveDeps, MoveRequest } from "../src/lib/ticket-move/engine.js";
@@ -21,6 +22,8 @@ process.env.PAYMENT_QUOTE_SECRET ??= "p".repeat(64);
 const { fulfilPaidSession } = await import("../src/lib/stripe/fulfilment.js");
 const { claimForOrder } = await import("../src/lib/resale/match.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
+const paid = await import("../src/lib/stripe/paid-orders.js");
+const live = await import("../src/lib/stripe/paid-orders-live.js");
 const { positionShare, unfilledShare } = await import("../src/lib/stripe/order-counts.js");
 const rows = await import("../src/lib/resale/resales.js");
 const listings = await import("../src/lib/resale/store.js");
@@ -172,9 +175,10 @@ function world(o: Opts = {}) {
     recordHeldPayout: () => {}, flagPayoutRecheck: () => { w.flagged++; }, getOrganiserByStripeAccount: () => ORG,
     orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.hold.push("box"); w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
     generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), onChainBatchMax: 100,
-    batchClaimForOnChain: async (_e: string, owners: string[], _r: string, _c: unknown, onSigned?: (tx: { hash: string; nonce: number; from: string }) => void) => {
+    batchClaimForOnChain: async (_e: string, owners: string[], _r: string, _c: unknown, journal?: MintJournal) => {
       await step();
-      onSigned?.({ hash: `0xm${++n}`, nonce: n, from: ORG });
+      const raw = "0x" + (++n).toString(16).padStart(8, "0");
+      assert.equal(journal!.signed({ hash: keccak256(raw), nonce: n, from: ORG, fromBlock: 1, raw }), true);
       const how = typeof o.mint === "function" ? await o.mint() : (o.mint ?? "ok");
       if (how === "fails") throw new Error("Insufficient supply");
       const got = owners.map(() => slot++);
@@ -183,7 +187,7 @@ function world(o: Opts = {}) {
       await step();
       return got;
     },
-    recordMintSent: sales.recordMintSent, recordSaleSlots: sales.recordSaleSlots, recordTicketsEmailed: sales.recordTicketsEmailed, recordAutoRefund: sales.recordAutoRefund,
+    orderTaken: live.orderTaken, beginPaidOrder: paid.beginPaidOrder, mintJournal: live.mintJournal, closePaidOrder: paid.closePaidOrder, recordSaleSlots: sales.recordSaleSlots, recordTicketsEmailed: sales.recordTicketsEmailed, recordAutoRefund: sales.recordAutoRefund,
     holdingReceiptsOn: () => false, noteHoldingMissed: () => {}, bindTicket: (b: { edition: number; parentAddress: string }) => { w.accounts.push([b.edition - 1, b.parentAddress]); return true; },
     consumeReservation: () => { w.hold.push("over"); return { quantity }; }, holdFilled: (_id: string, k: number) => void w.hold.push(k), trimToStock: () => void w.hold.push("trim"), cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
     enqueueCancellationRefund: () => { w.orders[0]!.handedOver = true; w.orderRefunds.push("full"); refund(`pi_${buyer}`, left(`pi_${buyer}`)); },
@@ -502,9 +506,9 @@ test("the server dies at any step: the records finish what was begun, and the op
       const sale = sales.getSale(w.buyer)!, order = w.orders[0]!, own = () => w.charges.get(`pi_${w.buyer}`)!.refunds.filter((r) => !r.mark).reduce((a, r) => a + r.amount, 0);
       assert.equal(sale.fulfilling, true, `${what}: nobody is told`);
       const r = await redeliver(w.buyer, "op", {
-        getSale: sales.getSale, beingFulfilled: () => false, readMint: async () => (w.minted.length ? { kind: "minted", slots: w.minted.flat() } : { kind: "not-minted" }),
+        getSale: sales.getSale, beingFulfilled: () => false, paidOrder: paid.paidOrder, readMint: async () => (w.minted.length ? { kind: "minted", slots: w.minted.flat() } : { kind: "not-minted" }),
         resold: (s) => rows.resalesOfBuyer(s).map((x) => ({ slot: x.slot, state: x.state, unwindMinor: x.unwindMinor })), refundedNow: async () => own(), buyerEmail: async () => "b@example.com",
-        recordSlots: (s, slots, sent) => sales.recordSaleSlots(s.sessionId, sent.onChainEventId, sent.contract, slots),
+        recordSlots: (s, slots, { mint }) => sales.recordSaleSlots(s.sessionId, mint.onChainEventId, KEY, slots),
         replaceOrder: async (_s, _to, _by, only) => { const slots = only ?? w.minted.flat(); order.emailed.push(...slots); return { ok: true, data: { tickets: slots.length, pending: 0, notSent: 0, notStarted: 0, sentTo: "" } as never }; },
         finished: () => true,
       });
@@ -713,7 +717,8 @@ test("a move's deadline is when the last purchase can end, and one asked for aft
     sellable: async () => ({ ok: true, closesAtMs, endKnown: true }) as never,
     startMove: async (r) => { asked.push(r); return { ok: false, reason: "too-late" }; },
   } });
-  for (const [closed, last] of [[Date.now(), Date.now() + 50 * 60_000], [Date.now() - 49 * 60_000, BY + 3 * 60_000]] as const) {
+  const now = Date.now();
+  for (const [closed, last] of [[now, now + 50 * 60_000], [now - 49 * 60_000, BY + 3 * 60_000]] as const) {
     closesAtMs = closed;
     asked.length = 0;
     await w.run();

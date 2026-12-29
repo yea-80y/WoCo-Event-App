@@ -53,23 +53,6 @@ export interface SaleVoid {
   at: string;
 }
 
-/** What it takes to find a mint again after a restart. Addresses only: the ticket keys are never written. */
-export interface MintSent {
-  hash: string;
-  nonce: number;
-  /** The sponsor that signed it. */
-  from: string;
-  /** The transaction cannot be in an earlier block. */
-  fromBlock: number;
-  onChainEventId: string;
-  /** `contractKey` of the contract. */
-  contract: string;
-  orderRef: string;
-  owners: string[];
-  /** Allocated seating: aligned with `owners`. */
-  seats?: number[];
-}
-
 export interface TicketSale {
   /** Stripe Checkout Session id — one record per sale. */
   sessionId: string;
@@ -100,8 +83,8 @@ export interface TicketSale {
   emailed?: true;
   /** An operator closed it by hand. */
   fulfilmentResolved?: { by: string; at: string; reason: string };
-  /** The mint transaction, written before it is sent and dropped once its slots are recorded. */
-  mintSent?: MintSent;
+  /** Sales from before the paid-order record (paid-orders.ts) only: a mint was signed. */
+  mintSent?: unknown;
   /** The on-chain event fulfilment minted against (lowercase) — the server's own mint target. */
   onChainEventId?: string;
   /** `contractKey` of the contract minted on (#563). */
@@ -353,7 +336,7 @@ export function saleSessionsByOrderRef(): Map<string, string> {
 }
 
 /**
- * Append the slots one mint chunk produced. Every chunk of a sale mints against
+ * Append the slots one mint chunk produced. True = on disk. Every chunk of a sale mints against
  * the same on-chain event; a chunk naming another is refused rather than
  * silently re-keying the slots already recorded.
  */
@@ -402,16 +385,6 @@ export function recordSaleSlots(
   }
   delete sale.mintSent;
   index(sale);
-  persist();
-  return true;
-}
-
-/** Called before the transaction is sent. A refused send is signed again: the last one is the one that counts. */
-export function recordMintSent(sessionId: string, sent: MintSent): boolean {
-  ensureLoaded();
-  const sale = store[sessionId];
-  if (!sale) return false;
-  sale.mintSent = sent;
   return persist();
 }
 

@@ -139,13 +139,13 @@ export async function deploySite(
   let attempt = await build();
   if (!attempt.ok) return attempt;
   let built = attempt.built;
-  let res = await send({ ...request, site: built.site, collection: built.body, pagePaths: true, ...clientFeed });
+  let res = await send({ ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, ...clientFeed });
   if (rebuildForNewRuntime(res)) {
     // A new runtime release landed between the kit read and the deploy: build on it once.
     attempt = await build();
     if (!attempt.ok) return attempt;
     built = attempt.built;
-    res = await send({ ...request, site: built.site, collection: built.body, pagePaths: true, ...clientFeed });
+    res = await send({ ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, ...clientFeed });
   }
   if (storedSomethingElse(res, built.root)) {
     // The server admits only an identical rebuild, so this cannot happen short of
