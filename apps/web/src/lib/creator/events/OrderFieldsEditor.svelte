@@ -60,13 +60,13 @@
     const updated = [...orderFields];
     updated[index] = {
       ...updated[index],
-      options: text.split(",").map((o) => o.trim()).filter(Boolean),
+      options: text.split("\n").map((o) => o.trim()).filter(Boolean),
     };
     orderFields = updated;
   }
 
   function getOptionsText(field: OrderField): string {
-    return field.options?.join(", ") ?? "";
+    return field.options?.join("\n") ?? "";
   }
 </script>
 
@@ -112,13 +112,13 @@
 
         {#if field.type === "select"}
           <label>
-            <span>Options (comma-separated)</span>
-            <input
-              type="text"
+            <span>Options, one on each line</span>
+            <textarea
+              rows={Math.max(3, field.options?.length ?? 0)}
               value={getOptionsText(field)}
-              oninput={(e) => updateOptionsText(i, (e.target as HTMLInputElement).value)}
-              placeholder="e.g. None, Vegetarian, Vegan"
-            />
+              oninput={(e) => updateOptionsText(i, e.currentTarget.value)}
+              placeholder={"None\nVegetarian\nVegan"}
+            ></textarea>
           </label>
         {/if}
 
