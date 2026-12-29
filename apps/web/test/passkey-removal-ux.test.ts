@@ -104,7 +104,7 @@ test("the steps show where Remove was pressed; the box at the top stands aside o
   const passkeys = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   assert.match(
     flat(passkeys),
-    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">\{isEmailDoor\(r\) \? "Turning off email sign-in" : r\.kind === "code" \? "Removing this recovery code" : "Removing this passkey"\}<\/p> <RemovalSteps what=\{r\.kind === "code" \? "recovery code" : "passkey"\} \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">Remove this passkey\?<\/p> <p>\{EMAIL_REMOVAL_LINE\}<\/p>/,
+    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">\{isEmailDoor\(r\) \? "Turning off email sign-in" : r\.kind === "code" \? "Removing this recovery code" : "Removing this passkey"\}<\/p> <RemovalSteps what=\{r\.kind === "code" \? "recovery code" : "passkey"\} \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">\{r\.kind === "code" \? "Remove this recovery code\?" : "Remove this passkey\?"\}<\/p> <p>\{EMAIL_REMOVAL_LINE\}<\/p>/,
   );
   // A sign-in with a box key moves the keys; one without (email, 5b4b-3 PR 2) only takes the passkey off the list.
   assert.match(flat(passkeys), /\{:else\} <p class="confirm-title">Remove this passkey\?<\/p> <p> It stops working right away\. To keep your future orders safe, WoCo gives your account new keys/);

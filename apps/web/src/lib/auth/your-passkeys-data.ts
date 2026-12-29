@@ -12,6 +12,8 @@ import { getKV } from "./storage/indexeddb.js";
 import { credentialIdBytes } from "./passkey-record.js";
 import type { VerifiedPasskey } from "./device-grant-verify.js";
 import type { DoorKind } from "./door-kinds.js";
+import type { CodeDoorResult } from "./code-door.js";
+import { OLD_CODE_CONFIRMING_MESSAGE } from "../keyring/removal-steps.js";
 
 export interface PasskeyRow {
   /** The passkey's signing key (its address on the account's list). */
@@ -30,6 +32,11 @@ export interface PasskeyRow {
   removalUnfinished: boolean;
   /** What its own record says it is (two doors PR 3). "unread": the record could not be read, so nothing is claimed. */
   kind: "passkey" | "code" | "unread";
+  /**
+   * The account itself knows this key as a passkey (a device record, this sign-in, the key it was made from), so its own
+   * record was never asked. False for a "passkey" that is only not known to be a code: that read may be minutes old.
+   */
+  known: boolean;
 }
 
 export interface PasskeyRows {
@@ -47,6 +54,21 @@ export const CODE_WITHOUT_KEYS_LINE = "It can't get you back in any more - repla
 /** More than one on the account: usually an old one a Replace could not take off. */
 export const TWO_CODES_LINE = "You have more than one recovery code. Remove any you haven't kept.";
 export const UNREAD_DOOR_LINE = "Couldn't check whether this is a passkey or a recovery code - open this page again in a moment.";
+/** Removing a key that could not be checked: allowed (a stolen passkey must go), so it says what else it may be. */
+export const UNREAD_REMOVAL_LINE = "If this is your recovery code, you won't have one until you make a new one.";
+
+/** What a Replace says about the old code: only what was read, or what was never tried (Fable PR 3 review R3). */
+export function oldCodeLines(r: Pick<CodeDoorResult, "proved" | "labelled" | "replaced" | "oldCodeProblem">): string[] {
+  if (r.replaced === null) return [];
+  // Its envelope opens the account's first secret for good, so deleting it is not optional.
+  if (r.replaced) return ["The old code no longer works - delete it, and its kit."];
+  if (r.oldCodeProblem === OLD_CODE_CONFIRMING_MESSAGE) return [r.oldCodeProblem];
+  if (r.oldCodeProblem) return ["Taking your old code off didn't finish. The list above shows whether it's still on your account.", r.oldCodeProblem];
+  return r.proved && r.labelled
+    ? ["The old code is still on your account. Remove it from the list above."]
+    : ["Your old code is still on your account and still works. Keep it for now."];
+}
+
 /** Removing one of several codes: the same move to new keys as a passkey's removal. */
 export const CODE_REMOVAL_LINE =
   "It stops working right away. To keep your future orders safe, WoCo gives your account new keys and moves your events, websites and profile over to them.";
@@ -194,6 +216,7 @@ export function buildPasskeyRows(a: {
     return {
       key: k,
       kind,
+      known: read === undefined,
       addedAt: record ? record.issuedAt * 1000 : kind === "code" ? (a.codeDates?.[k] ?? null) : null,
       provider: local?.provider ?? (signedInWith ? (a.pinned?.provider ?? null) : null),
       onThisDevice: signedInWith || local !== undefined || (tag !== null && tag === pinnedTag),

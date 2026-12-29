@@ -3377,6 +3377,10 @@ async function addRecoveryCode(
         const now = _safeWho();
         return _holdsBoxSeed() && now?.account === who.account && now.key === who.key;
       },
+      canAdd: async () => {
+        const res = await (await import("../api/device-grants.js")).listDeviceGrants();
+        return res.ok ? (res.data?.canAddDevices ?? null) : null;
+      },
       doors: async () => m.readSafeDoors(await _safeReader(), who.account, who.key, true, _ringEntries),
       reader: _safeReader,
       confirm: _freshMainPasskey,

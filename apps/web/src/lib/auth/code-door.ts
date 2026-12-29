@@ -67,7 +67,7 @@ export interface CodeDoorIo<R> {
   /** The envelope, read back with the code's own keys, names this account and seed. */
   envelopeOpens(door: CodeDoor): Promise<boolean>;
   /** The old code off, and the account onto new keys it never sees. */
-  removeOld(key: string): Promise<void>;
+  removeOld(key: string, door: CodeDoor): Promise<{ newCodeKept: boolean }>;
   sleep(ms: number): Promise<void>;
 }
 
@@ -79,7 +79,7 @@ export interface CodeDoorResult {
   labelled: boolean;
   /** Replacing: the old code is off. Null when nothing was being replaced. */
   replaced: boolean | null;
-  /** Why the old code is still on the account, when it is. */
+  /** What stopped the old code's removal once it had begun: the code may be off the account all the same. */
   oldCodeProblem: string | null;
 }
 
@@ -91,12 +91,13 @@ export const CODE_RECORD_CONFLICT_MESSAGE =
 export const CODE_RECORD_UNREAD_MESSAGE = "Couldn't check this passkey just now, so no recovery code was made. Try again in a moment.";
 /**
  * The person has just kept a code and passed its check, so this says plainly that it does not work - and to destroy it,
- * never only "ignore it": its envelope may have been written before the change failed (point 4 above).
+ * with the reason: its envelope may have been written before the change failed (point 4 above), and that opens the
+ * account's first secret.
  */
 export const CODE_NOT_ADDED_MESSAGE =
-  "Your recovery code wasn't added to your account. The code and the kit you just saved won't get you back in - delete them, then make a new one.";
+  "Your recovery code wasn't added to your account, so it won't get you back in. Delete the code and the kit you just saved - they could still open some of your account's private data - then make a new one.";
 export const CODE_MAYBE_ADDED_MESSAGE =
-  "We couldn't tell yet whether your recovery code was added. Keep the code and the kit for now, and look at Your passkeys in a few minutes. If nothing new is listed there, delete them and make a new one.";
+  "We couldn't tell yet whether your recovery code was added. Keep the code and the kit for now, and look at Your passkeys in a few minutes. A passkey there that you don't recognise is this code: remove it. Then delete the code and the kit, and make a new one.";
 export const CODE_ACCOUNT_CHANGED_MESSAGE = "You signed out or changed account while the code was being made.";
 
 /**
@@ -191,8 +192,9 @@ export async function addCodeDoor<R>(
 
     step("replacing");
     try {
-      await io.removeOld(old);
-      return { ...done, replaced: true, oldCodeProblem: null };
+      const { newCodeKept } = await io.removeOld(old, door);
+      // Proved before the account moved to new keys: a new code left out of those opens nothing any more.
+      return { ...done, proved: newCodeKept, replaced: true, oldCodeProblem: null };
     } catch (e) {
       console.warn("[auth] the old recovery code was not removed:", e);
       return { ...done, replaced: false, oldCodeProblem: e instanceof Error ? e.message : String(e) };

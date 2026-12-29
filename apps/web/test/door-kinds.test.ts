@@ -109,15 +109,16 @@ test("the live read is thorough, and from the family the record is written to", 
 
 test("a removal reads only the kinds that can change its answer - and gets the answer all of them would give", async () => {
   // Every account of up to four doors, each passkey, code or unread, with or without a ring entry; every removal of one
-  // or two of them, from a door that opens it. The short read must never differ from reading everything.
+  // or two of them, from a door that opens it or one still waiting for the keys, before the first new keys and after.
+  // The short read must never differ from reading everything.
   const kindsOf3: DoorKind[] = ["not-code", "code", "unread"];
   const self = key(1);
   let checked = 0;
   let saved = 0;
-  for (const creator of [self, key(2), null]) {
+  for (const [creator, entered, ringGen] of [self, key(2), null].flatMap((c) => [true, false].flatMap((e) => [0, 1].map((g) => [c, e, g] as const)))) {
     for (let mask = 0; mask < 6 ** 3; mask++) {
       const owners = [self];
-      const entries = [self];
+      const entries = entered ? [self] : [];
       const truth: Record<string, DoorKind> = {};
       let m = mask;
       for (const k of [key(2), key(3), key(4)]) {
@@ -128,7 +129,7 @@ test("a removal reads only the kinds that can change its answer - and gets the a
         truth[k] = kindsOf3[pick % 3]!;
       }
       if (creator && creator !== self) truth[creator] = "not-code"; // the creator is never a code
-      const read: RemovalRead = { owners, ringEntries: entries, creator };
+      const read: RemovalRead = { owners, ringEntries: entries, ringGen, creator };
       for (const going of [[self], [key(2)], [key(3)], [key(2), key(3)], [self, key(4)]]) {
         const asked: string[] = [];
         const kinds = await kindsForRemoval(read, going, self, async (keys) => {
@@ -136,13 +137,13 @@ test("a removal reads only the kinds that can change its answer - and gets the a
           return Object.fromEntries(keys.map((k) => [k, truth[k]!]));
         });
         const full = removalLeaves({ ...read, kinds: truth }, going, self);
-        assert.equal(removalLeaves({ ...read, kinds }, going, self), full, JSON.stringify({ creator, truth, entries, going }));
+        assert.equal(removalLeaves({ ...read, kinds }, going, self), full, JSON.stringify({ creator, truth, entries, ringGen, going }));
         checked++;
         if (asked.length < 3) saved++;
       }
     }
   }
-  assert.equal(checked, 3 * 216 * 5);
+  assert.equal(checked, 3 * 2 * 2 * 216 * 5);
   assert.ok(saved > checked / 2, `most removals read less than everything (${saved} of ${checked})`);
 });
 

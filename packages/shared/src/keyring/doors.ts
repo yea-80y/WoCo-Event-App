@@ -125,6 +125,11 @@ export function removalLeaves(read: RemovalRead & DoorKinds, going: readonly str
   const kinds = kindsOf(read);
   const kindOf = (o: string) => (o === me || o === creator ? "not-code" : (kinds.get(o) ?? "unread"));
   const opens = (o: string) => entries.has(o) || (read.ringGen === 0 && o === creator);
+  // A sign-in that never took the keys leaves only codes behind just as badly (Fable two doors PR 3, recommended 3).
+  if (goingSet.has(me) && !opens(me)) {
+    const left = owners.filter((o) => !goingSet.has(o)).map(kindOf);
+    if (!left.includes("not-code")) return left.includes("unread") ? "unread" : "refused";
+  }
   // A removal that takes no opener loses nothing, even where none is listed (Fable PR 3a sign-off S4).
   if (!owners.some((o) => opens(o) && goingSet.has(o))) return "ok";
   const openersLeft = owners.filter((o) => opens(o) && !goingSet.has(o));

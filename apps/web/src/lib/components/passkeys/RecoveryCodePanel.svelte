@@ -1,6 +1,7 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
   import type { CodeDoorResult, CodeDoorStep } from "../../auth/code-door.js";
+  import { oldCodeLines } from "../../auth/your-passkeys-data.js";
 
   /**
    * Making a recovery code, or replacing the one on the account (two doors PR 3). The code itself is only ever shown in
@@ -16,6 +17,8 @@
 
   let step = $state<CodeDoorStep | null>(null);
   let error = $state<string | null>(null);
+  // The code may still land on the account: another try now could leave two behind.
+  let maybe = $state(false);
   let result = $state<CodeDoorResult | null>(null);
 
   const STEP_LINES: Record<CodeDoorStep, string> = {
@@ -30,17 +33,20 @@
 
   // Listed and read back, and the account knows it is a code: only then is it something to rely on.
   const ready = $derived(result !== null && result.proved && result.labelled);
+  const oldCode = $derived(result ? oldCodeLines(result) : []);
 
   async function start(): Promise<void> {
     if (working) return;
     working = true;
     error = null;
+    maybe = false;
     let changed = true;
     try {
       result = await auth.addRecoveryCode({ replace: replace ?? undefined, onStep: (s) => (step = s) });
     } catch (e) {
       const cancelled = e instanceof Error && (e.name === "PasskeyCeremonyCancelledError" || e.name === "NotAllowedError");
       changed = !cancelled;
+      maybe = e instanceof Error && e.name === "CodeMaybeAddedError";
       error = cancelled ? "No recovery code was made." : e instanceof Error ? e.message : "Couldn't make a recovery code - try again.";
     } finally {
       working = false;
@@ -55,12 +61,7 @@
     <div role="status">
       <p class="panel-title">Your {replace ? "new " : ""}recovery code is ready</p>
       <p>If your passkeys ever stop working, it gets you back into your account.</p>
-      {#if result.replaced === true}
-        <p>The old code no longer works - you can delete it.</p>
-      {:else if result.replaced === false}
-        <p>The old code is still on your account. Remove it from the list above.</p>
-        {#if result.oldCodeProblem}<p class="hint">{result.oldCodeProblem}</p>{/if}
-      {/if}
+      {#each oldCode as line, i (i)}<p class={i > 0 ? "hint" : undefined}>{line}</p>{/each}
     </div>
     <div class="pair"><button class="btn btn--primary" onclick={onclose}>Done</button></div>
   {:else if result}
@@ -70,7 +71,7 @@
         It was added to your account, but WoCo couldn't finish checking it. Make another one, then remove this one from the
         list above{result.labelled ? "" : " - it's shown there as a passkey"}.
       </p>
-      {#if result.replaced === false}<p>Your old code is still on your account and still works. Keep it for now.</p>{/if}
+      {#each oldCode as line, i (i)}<p class={i > 0 ? "hint" : undefined}>{line}</p>{/each}
     </div>
     <div class="pair"><button class="btn btn--primary" onclick={onclose}>Done</button></div>
   {:else}
@@ -88,6 +89,8 @@
     {#if error}<p class="err" role="alert">{error}</p>{/if}
     {#if working}
       <p class="muted" role="status" aria-live="polite">{step ? STEP_LINES[step] : "One moment…"}</p>
+    {:else if maybe}
+      <div class="pair"><button class="btn btn--primary" onclick={onclose}>Done</button></div>
     {:else}
       <div class="pair">
         <button class="btn btn--primary" onclick={start}>{error ? "Try again" : "Continue"}</button>

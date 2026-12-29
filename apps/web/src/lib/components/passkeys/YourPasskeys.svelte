@@ -16,6 +16,7 @@
     EMAIL_REMOVAL_LINE,
     TWO_CODES_LINE,
     UNREAD_DOOR_LINE,
+    UNREAD_REMOVAL_LINE,
     type PasskeyRow,
   } from "../../auth/your-passkeys-data.js";
   import FinishLinkNotice from "./FinishLinkNotice.svelte";
@@ -93,7 +94,7 @@
       ? LAST_OPENER_SELF_MESSAGE
       : verdict === "unread"
         ? OPENERS_UNREAD_MESSAGE
-        : verdict === "last-code" && r.kind !== "passkey"
+        : verdict === "last-code" && !r.known
           ? LAST_CODE_MESSAGE
           : null;
   // "Finish removing" pressed here (5b4b-3 PR 3 rule 3.3 i).
@@ -279,7 +280,7 @@
     removeError = null;
     try {
       // The email sign-in's row leaves through the same removal; only its words differ (5b4b-3 PR 3 rule 4.1).
-      await (isEmailDoor(r) && boxKey ? auth.turnOffEmailSignIn(r.key) : auth.removePasskey(r.key, { evenLastCode: notMine || r.kind === "passkey" }));
+      await (isEmailDoor(r) && boxKey ? auth.turnOffEmailSignIn(r.key) : auth.removePasskey(r.key, { evenLastCode: notMine || r.known }));
       confirming = null;
       if (adding === "done") adding = "closed";
       loaded = false;
@@ -473,8 +474,9 @@
                   </div>
                 {:else if !boxKey}
                   <!-- An email sign-in takes it off the list only (5b4b-3 PR 2): no new keys, nothing moves. -->
-                  <p class="confirm-title">Remove this passkey?</p>
+                  <p class="confirm-title">{r.kind === "code" ? "Remove this recovery code?" : "Remove this passkey?"}</p>
                   <p>{EMAIL_REMOVAL_LINE}</p>
+                  {#if r.kind === "unread"}<p class="hint">{UNREAD_REMOVAL_LINE}</p>{/if}
                   {#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
@@ -519,6 +521,7 @@
                     your events, websites and profile over to them. {estimate ?? "This can take a minute or two - keep this page open."}
                   </p>
                   <p class="hint">Anything that passkey already downloaded stays on it.</p>
+                  {#if r.kind === "unread"}<p class="hint">{UNREAD_REMOVAL_LINE}</p>{/if}
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
                   {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}
                     <p class="hint">{leftOutLine(k)}</p>

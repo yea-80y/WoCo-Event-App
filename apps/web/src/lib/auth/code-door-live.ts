@@ -2,8 +2,9 @@
  * The live half of `code-door.ts` (two doors PR 3): the account read on Base, the key ring, the relay and the code
  * window. Loaded on the tap, and only under Safe. What only the auth store holds comes in through {@link CodeDoorHost}.
  *
- * NOTHING OF THE CODE IS KEPT: its four keys live in the `CodeDoor` this makes, which the flow zeroes. Nothing here
- * writes them, or anything made from them, to this device's storage (`code-door-pins.test.ts`).
+ * NOTHING OF THE CODE IS STORED: its four keys live in the `CodeDoor` this makes, whose bytes the flow zeroes. Signing
+ * and sealing make text copies nobody can zero; they last until the browser frees them, as a passkey's do. Nothing here
+ * writes the keys, or anything made from them, to this device's storage (`code-door-pins.test.ts`).
  */
 import { TOO_MANY_OWNERS_MESSAGE } from "@woco/shared/safe/calls";
 import { safeAccountAddress } from "@woco/shared/safe/account";
@@ -13,11 +14,13 @@ import type { AccountKeysHost, RingChange } from "../keyring/account-keys.js";
 import { RING_FULL_MESSAGE } from "../keyring/members.js";
 import { SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE } from "../keyring/account-keys.js";
 import { REMOVAL_BUSY_MESSAGE, takeRemovalLock } from "../keyring/removal-lock.js";
+import { OLD_CODE_CONFIRMING_MESSAGE } from "../keyring/removal-steps.js";
+import type { RotationResult } from "../keyring/rotate.js";
 import { unlocksWhen } from "../attendee/gate/unlock-copy.js";
 import { ShownError } from "../shown-error.js";
 import { codeDoorRefusal, type CodeDoor, type CodeDoorIo } from "./code-door.js";
 import { readDoorKind, writeDoorKind } from "./door-kinds.js";
-import { addRecordCanGo, appOwnerAddress, SafeOpRefusedError } from "./safe-account.js";
+import { addRecordCanGo, appOwnerAddress } from "./safe-account.js";
 import { addCoOwnerWithRecord, type SafeCoOwnerHost } from "./safe-co-owner-flows.js";
 import { readSafePortability, writeSafePortability } from "./safe-portability.js";
 import type { SafeDoorsRead } from "./safe-store.js";
@@ -25,6 +28,7 @@ import type { SafeStandingReader } from "./safe-signin.js";
 
 export const CODE_ACCOUNT_UNREAD_MESSAGE = "Couldn't read your account just now - nothing was changed. Try again.";
 export const CODE_ALREADY_OFF_MESSAGE = "That recovery code isn't on your account any more.";
+export const OLD_CODE_BACK_MESSAGE = "Your old code is on your account again.";
 export const NOT_A_CODE_MESSAGE = "That isn't a recovery code - remove it like any other passkey.";
 
 export interface CodeDoorHost {
@@ -33,6 +37,8 @@ export interface CodeDoorHost {
   self: string;
   /** Still this account and passkey signed in here. */
   still(): boolean;
+  /** The server's answer: may this account add a way in (it is unlocked)? Null when it gave none. */
+  canAdd(): Promise<boolean | null>;
   /** One fresh read of the account's doors. */
   doors(): Promise<SafeDoorsRead | "error">;
   reader(): Promise<SafeStandingReader>;
@@ -42,7 +48,7 @@ export interface CodeDoorHost {
   /** A removal of this account is moving its keys right now, or waits to learn whether it did. */
   removalMoving(): boolean;
   /** A removal that moves the account to new keys, past its confirm. */
-  remove(key: string): Promise<unknown>;
+  remove(key: string): Promise<Pick<RotationResult, "relisted" | "keyless">>;
 }
 
 function hexOf(b: Uint8Array): string {
@@ -70,9 +76,9 @@ async function opensRing(account: string, ref: string, door: CodeDoor): Promise<
   }
 }
 
-/** What would refuse the removal a Replace ends in, asked before its new code is made. */
-async function canRemove(h: CodeDoorHost): Promise<void> {
-  if (!(await (await h.coOwnerHost()).env()).pins.ledger2) throw new ShownError(SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE);
+/** Refused while a removal runs in any tab: both move the key ring from the same place, and one of them would lose. */
+async function noRemovalRunning(h: CodeDoorHost): Promise<void> {
+  if (h.removalMoving()) throw new ShownError(REMOVAL_BUSY_MESSAGE);
   const release = await takeRemovalLock(h.account);
   if (!release) throw new ShownError(REMOVAL_BUSY_MESSAGE);
   release();
@@ -83,13 +89,12 @@ export function liveCodeDoorIo(h: CodeDoorHost, opts: { first: PasskeyWindowCode
   let seed: string | null = null;
   return {
     async room(replacing) {
-      // Both would move the key ring from the same place, and this one would lose - after the code was made.
-      if (h.removalMoving()) throw new ShownError(REMOVAL_BUSY_MESSAGE);
-      if (replacing !== null) await canRemove(h);
-      const { listDeviceGrants } = await import("../api/device-grants.js");
-      const [grants, read] = await Promise.all([listDeviceGrants().catch(() => null), h.doors()]);
+      await noRemovalRunning(h);
+      // What would refuse the removal a Replace ends in, asked before its new code is made.
+      if (replacing !== null && !(await (await h.coOwnerHost()).env()).pins.ledger2) throw new ShownError(SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE);
+      const [canAdd, read] = await Promise.all([h.canAdd().catch(() => null), h.doors()]);
       // WoCo pays for the change once the account is unlocked. Unread: the sponsor decides.
-      if (grants?.ok && grants.data?.canAddDevices === false) throw new ShownError(unlocksWhen("A recovery code"));
+      if (canAdd === false) throw new ShownError(unlocksWhen("A recovery code"));
       if (read === "error") throw new ShownError(CODE_ACCOUNT_UNREAD_MESSAGE);
       switch (codeDoorRefusal(read.removal, h.self, replacing)) {
         case "not-listed":
@@ -154,8 +159,9 @@ export function liveCodeDoorIo(h: CodeDoorHost, opts: { first: PasskeyWindowCode
       if (!seed) throw new Error("no seed for the recovery code's envelope");
       await writeSafePortability({ portability: door.keys, account: h.account, identitySeed: seed, firstWrite: true });
     },
-    // A refusal is thrown only for a change never sent.
-    certainlyOff: (e, door) => e instanceof SafeOpRefusedError || addRecordCanGo(e, door.address),
+    // After the envelope, only a final read that shows the key off the account is certain. A refusal is not: the
+    // read-back of a change already sent can refuse too (a malformed answer from the chain).
+    certainlyOff: (e, door) => addRecordCanGo(e, door.address),
     adopt: async (ring) => (await import("../keyring/account-keys.js")).adoptOwnRing(h.keys(), h.account, ring.chain),
     async label(door) {
       const { postSignedSoc } = await import("../swarm/client-soc.js");
@@ -171,7 +177,14 @@ export function liveCodeDoorIo(h: CodeDoorHost, opts: { first: PasskeyWindowCode
       const r = await readSafePortability({ portability: door.keys });
       return r.status === "found" && r.value.account === h.account && r.value.identitySeed === seed;
     },
-    removeOld: async (key) => void (await h.remove(key)),
+    async removeOld(key, door) {
+      const r = await h.remove(key).catch((e) => {
+        throw e instanceof Error && e.name === "FlipUnconfirmedError" ? new Error(OLD_CODE_CONFIRMING_MESSAGE) : e;
+      });
+      const has = (keys: readonly string[], k: string) => keys.some((a) => a.toLowerCase() === k.toLowerCase());
+      if (has(r.relisted, key)) throw new Error(OLD_CODE_BACK_MESSAGE);
+      return { newCodeKept: !has(r.keyless, door.address) };
+    },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
 }

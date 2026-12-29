@@ -104,9 +104,13 @@ export async function kindsForRemoval(
   const creator = read.creator ? lower(read.creator) : null;
   const entries = new Set((read.ringEntries ?? []).map(lower));
   const goingSet = new Set(going.map(lower));
-  // Only a key that opens the account counts either way, and these two are never codes.
-  const asked = read.owners.map(lower).filter((o) => entries.has(o) && o !== me && o !== creator);
-  if (goingSet.has(me)) return kindsOf(asked);
+  // These two are never codes.
+  const others = read.owners.map(lower).filter((o) => o !== me && o !== creator);
+  // Only a key that opens the account counts - except where this sign-in, going, opens nothing itself: then any passkey
+  // that stays will do.
+  const asked = others.filter((o) => entries.has(o));
+  const opensMe = entries.has(me) || (read.ringGen === 0 && me === creator);
+  if (goingSet.has(me)) return kindsOf(opensMe ? asked : others);
   const leaving = await kindsOf(asked.filter((o) => goingSet.has(o)));
   if (!Object.values(leaving).includes("code")) return leaving;
   return { ...leaving, ...(await kindsOf(asked.filter((o) => !goingSet.has(o)))) };

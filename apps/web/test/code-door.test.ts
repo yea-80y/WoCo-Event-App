@@ -28,7 +28,22 @@ import {
   type CodeDoor,
   type CodeDoorIo,
 } from "../src/lib/auth/code-door.ts";
-import { liveCodeDoorIo, type CodeDoorHost } from "../src/lib/auth/code-door-live.ts";
+import { CODE_ACCOUNT_UNREAD_MESSAGE, liveCodeDoorIo, NOT_A_CODE_MESSAGE, OLD_CODE_BACK_MESSAGE, type CodeDoorHost } from "../src/lib/auth/code-door-live.ts";
+import { writeDoorKind } from "../src/lib/auth/door-kinds.ts";
+import { writeSafePortability } from "../src/lib/auth/safe-portability.ts";
+import { memberOf } from "../src/lib/keyring/members.ts";
+import { unlocksWhen } from "../src/lib/attendee/gate/unlock-copy.ts";
+import { FlipUnconfirmedError } from "../src/lib/keyring/rotate.ts";
+import { OLD_CODE_CONFIRMING_MESSAGE } from "../src/lib/keyring/removal-steps.ts";
+import { REMOVAL_BUSY_MESSAGE, takeRemovalLock } from "../src/lib/keyring/removal-lock.ts";
+import { SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE } from "../src/lib/keyring/account-keys.ts";
+import { install, resetNet, restoreNet, transport, type Net } from "./fake-swarm-net.ts";
+import { Wallet } from "ethers";
+import { passkeyAccountKeys } from "@woco/shared";
+import { SafeShapeError } from "@woco/shared/safe/owner-read";
+import { buildKeyRing, encodeKeyRing, NO_RING } from "@woco/shared/keyring/ring";
+import { newAccountSecret } from "@woco/shared/keyring/account-secret";
+import { bytesTreeChunks, bytesTreeRoot } from "@woco/shared/swarm/bytes-tree";
 import { appOwnerAddress, appOwnerSigner, SafeAccountChangedError, SafeOpDeadError, SafeOpRefusedError, SafeOpUnknownError, type SafeAccountEnv } from "../src/lib/auth/safe-account.ts";
 import type { RingChange } from "../src/lib/keyring/account-keys.ts";
 import { FakeSafeChain, PINS } from "./fake-safe-chain.ts";
@@ -74,7 +89,7 @@ function flow(over: Over = {}) {
     labelled: async () => true,
     opensAccount: async (_d, at) => (log.push(`account@${at}`), true),
     envelopeOpens: async () => (log.push("envelope-read"), true),
-    removeOld: async (k) => void log.push(`remove:${k}`),
+    removeOld: async (k) => (log.push(`remove:${k}`), { newCodeKept: true }),
     sleep: async (ms) => void log.push(`sleep:${ms}`),
     ...over,
   };
@@ -126,7 +141,7 @@ test("a failure after the code is made says it does not work and to delete it - 
     assert.ok(!log.includes("send") && !log.includes("label") && !log.includes("adopt:R1"), what);
     assert.ok(wiped(door), `${what}: keys gone`);
   }
-  assert.match(CODE_NOT_ADDED_MESSAGE, /won't get you back in - delete them, then make a new one\.$/);
+  assert.match(CODE_NOT_ADDED_MESSAGE, /it won't get you back in\. Delete the code and the kit you just saved - .* - then make a new one\.$/);
 });
 
 test("signed out while the ring was being stored: nothing is sent for the account that left", async () => {
@@ -220,6 +235,9 @@ test("Replace: the old code goes last, and only once the new one is proved and k
   assert.ok(!left.log.some((l) => l.startsWith("remove")));
   const stuck = await quiet(() => addCodeDoor(flow({ removeOld: () => Promise.reject(new Error("try later")) }).io, { replace: OLD }));
   assert.deepEqual([stuck.proved, stuck.replaced, stuck.oldCodeProblem], [true, false, "try later"]);
+  // Proved before the account moved to new keys, then left out of them: no longer something to rely on.
+  const out = await addCodeDoor(flow({ removeOld: async () => ({ newCodeKept: false }) }).io, { replace: OLD });
+  assert.deepEqual([out.proved, out.replaced], [false, true]);
 });
 
 test("room: the last slot is a Replace's, the ring's entries count too, and what is replaced must be there", () => {
@@ -291,14 +309,163 @@ test("nine ways in: another code is refused, a Replace still fits; at ten nothin
   await quiet(() => assert.rejects(addCodeDoor(onChain(ten, { replacing: true }).io), CodeNotAddedError));
 });
 
-test("what is certain after a failure: a refusal and a final 'no' are; an unknown outcome and a listed key are not", () => {
+test("what is certain after the envelope: a final 'no' alone; a refusal, an unknown outcome and a listed key are not", () => {
   const { io, door } = onChain(new FakeSafeChain(A1, { deployed: true, owners: [A1] }));
   const state = (owners: string[]) => ({ owners }) as never;
-  assert.equal(io.certainlyOff(new SafeOpRefusedError("x", "x"), door), true);
+  assert.equal(io.certainlyOff(new SafeOpRefusedError("x", "x"), door), false, "the read-back of a sent change can refuse too");
   assert.equal(io.certainlyOff(Object.assign(Object.create(SafeOpDeadError.prototype), { state: state([A1]) }), door), true);
   assert.equal(io.certainlyOff(Object.assign(Object.create(SafeAccountChangedError.prototype), { state: state([A1, door.address]) }), door), false);
   assert.equal(io.certainlyOff(Object.assign(Object.create(SafeOpUnknownError.prototype), {}), door), false);
   assert.equal(io.certainlyOff(new Error("network"), door), false);
+});
+
+test("a refusal from the read-back, after the change was sent, never says the code was not added (Fable PR 3 review R1)", async () => {
+  const c = new FakeSafeChain(A1, { deployed: true, owners: [A1] });
+  const base = c.env();
+  const env: SafeAccountEnv = {
+    ...base,
+    readState: async (...a) => {
+      if (c.log.some((l) => l.kind === "send")) throw new SafeShapeError("safe account read: the answer is larger than any account state");
+      return base.readState(...a);
+    },
+  };
+  const { io, door, log } = onChain(c, { env });
+  await quiet(() => assert.rejects(addCodeDoor(io), (e: Error) => e instanceof CodeMaybeAddedError && (e.reason as Error) instanceof SafeOpRefusedError));
+  assert.ok(log.includes("envelope"));
+  assert.ok(c.sim.owners.map((o) => o.toLowerCase()).includes(door.address), "the account lists it: 'delete it' would have cost the person their code");
+});
+
+// ── What "ready" rests on, through the live reads: a real ring, envelope and record on a faked network ──
+
+const ACCOUNT = "0x" + "a7".repeat(20);
+const SEED = newAccountSecret();
+const hexSeed = `0x${bytesToHex(SEED)}`;
+
+async function proof(o: { ringParent?: string; without?: boolean; envelopeSeed?: string; envelopeAccount?: string } = {}) {
+  const net: Net = { ourBee: new Map(), etherna: new Map() };
+  resetNet();
+  install(net);
+  const door = newDoor();
+  const parent = o.ringParent ?? ACCOUNT;
+  const me = passkeyAccountKeys("0x" + "5a".repeat(32));
+  const member = (keys: { ownerKey: Uint8Array; boxSeed: Uint8Array }) =>
+    memberOf(parent, { address: appOwnerAddress(keys.ownerKey), privateKey: `0x${bytesToHex(keys.ownerKey)}`, boxSeed: keys.boxSeed });
+  const members = [await member({ ownerKey: K1, boxSeed: me.boxSeed })];
+  if (!o.without) members.push(await member(door.keys));
+  const bytes = encodeKeyRing(await buildKeyRing({ parent, gen: 0, prev: NO_RING, secret: SEED, prior: [], members }));
+  for (const { address, chunk } of bytesTreeChunks(bytes)) net.ourBee.set(address, { raw: chunk } as never);
+  const at = bytesTreeRoot(bytes);
+  const send = transport(net).transport;
+  await writeSafePortability({ portability: door.keys, account: o.envelopeAccount ?? ACCOUNT, identitySeed: o.envelopeSeed ?? hexSeed, firstWrite: true, transport: send });
+  const state = { ring: at as string | null, owners: [A1, door.address] };
+  const h = {
+    account: ACCOUNT,
+    self: A1,
+    still: () => true,
+    reader: async () => async () => state,
+    keys: () => ({
+      requireCurrentKeys: async () => {},
+      lockGen: () => 1,
+      holdsBoxSeed: () => false,
+      unlocked: () => ({ parent: ACCOUNT, seed: hexSeed }),
+    }),
+  } as unknown as CodeDoorHost;
+  const live = liveCodeDoorIo(h, { first: "passwords", replacing: false });
+  await live.settle();
+  const no = () => false;
+  return {
+    live, door, net, state, send,
+    ringOpens: () => live.ringOpens(door, { prev: null, next: at, chain: { ringRef: at, gen: 0, secrets: [] } }).catch(no),
+    opensAccount: () => live.opensAccount(door, 1).catch(no),
+    envelopeOpens: () => live.envelopeOpens(door).catch(no),
+  };
+}
+
+test("the live proof: this account's ring opened by the code, its envelope with this account and seed, its record", async (t) => {
+  t.after(restoreNet);
+  const good = await proof();
+  assert.deepEqual([await good.ringOpens(), await good.opensAccount(), await good.envelopeOpens()], [true, true, true]);
+  assert.equal(await good.live.labelled(good.door), false, "no record yet");
+  await writeDoorKind({ ownerKey: good.door.keys.ownerKey, account: ACCOUNT, post: (b) => good.send(b as never) });
+  assert.equal(await good.live.labelled(good.door), true);
+  // The chain lists the code but names no ring, or a ring but not the code.
+  good.state.ring = null;
+  assert.equal(await good.opensAccount(), false);
+  const off = await proof();
+  off.state.owners = [A1];
+  assert.equal(await off.opensAccount(), false);
+});
+
+test("the live proof says no for another account's ring, a ring without the code, a ring nobody serves, another seed or account", async (t) => {
+  t.after(restoreNet);
+  const other = await proof({ ringParent: "0x" + "b8".repeat(20) });
+  assert.deepEqual([await other.ringOpens(), await other.opensAccount()], [false, false]);
+  const without = await proof({ without: true });
+  assert.deepEqual([await without.ringOpens(), await without.opensAccount()], [false, false]);
+  const lost = await proof();
+  lost.net.ourBee.clear();
+  assert.deepEqual([await lost.ringOpens(), await lost.opensAccount()], [false, false]);
+  assert.equal(await (await proof({ envelopeSeed: `0x${bytesToHex(newAccountSecret())}` })).envelopeOpens(), false);
+  assert.equal(await (await proof({ envelopeAccount: "0x" + "b8".repeat(20) })).envelopeOpens(), false);
+  const none = await proof();
+  none.net.etherna.clear();
+  none.net.ourBee.clear();
+  assert.equal(await none.envelopeOpens(), false);
+});
+
+// ── Replace's removal, and the room asked before the code, through the live wiring ──
+
+test("Replace: the rotation's result is read - the old code back, or the new one left out, is never 'done' (R3)", async () => {
+  const OLD = key(0xabc);
+  const door = newDoor();
+  const run = (remove: () => Promise<{ relisted: string[]; keyless: string[] }>) =>
+    liveCodeDoorIo({ account: ACCOUNT, self: A1, remove } as unknown as CodeDoorHost, { first: "passwords", replacing: true }).removeOld(OLD, door);
+  assert.deepEqual(await run(async () => ({ relisted: [], keyless: [] })), { newCodeKept: true });
+  assert.deepEqual(await run(async () => ({ relisted: [key(1)], keyless: [key(2)] })), { newCodeKept: true }, "other keys");
+  assert.deepEqual(await run(async () => ({ relisted: [], keyless: [door.address.toUpperCase().replace("0X", "0x")] })), { newCodeKept: false });
+  await assert.rejects(run(async () => ({ relisted: [OLD.toUpperCase().replace("0X", "0x")], keyless: [] })), { message: OLD_CODE_BACK_MESSAGE });
+  // Off the account, still being confirmed: a code's words, not a passkey's.
+  await assert.rejects(run(() => Promise.reject(new FlipUnconfirmedError())), { message: OLD_CODE_CONFIRMING_MESSAGE });
+  await assert.rejects(run(() => Promise.reject(new Error("offline"))), { message: "offline" });
+});
+
+test("room: nothing starts beside a removal in any tab, and only a key that reads 'code' is ever replaced", async (t) => {
+  t.after(restoreNet);
+  const net: Net = { ourBee: new Map(), etherna: new Map() };
+  resetNet();
+  install(net);
+  const old = Wallet.createRandom();
+  const OLD = old.address.toLowerCase();
+  const host = (over: Record<string, unknown> = {}) =>
+    ({
+      account: ACCOUNT,
+      self: A1,
+      removalMoving: () => false,
+      canAdd: async () => true,
+      coOwnerHost: async () => ({ env: async () => ({ pins: { ledger2: "0x" + "1e".repeat(20) } }) }),
+      doors: async () => ({ removal: { owners: [A1, OLD], ringEntries: [A1, OLD], ringGen: 0, creator: A1 } }),
+      ...over,
+    }) as unknown as CodeDoorHost;
+  const room = async (replacing: string | null, over: Record<string, unknown> = {}) => {
+    await new Promise((r) => setTimeout(r, 0)); // a released lock is free a turn later
+    return quiet(() => liveCodeDoorIo(host(over), { first: "passwords", replacing: replacing !== null }).room(replacing));
+  };
+  await room(null);
+  await assert.rejects(room(OLD), { message: NOT_A_CODE_MESSAGE });
+  await writeDoorKind({ ownerKey: Uint8Array.from(Buffer.from(old.privateKey.slice(2), "hex")), account: ACCOUNT, post: (b) => transport(net).transport(b as never) });
+  await room(OLD);
+  await assert.rejects(room(OLD, { coOwnerHost: async () => ({ env: async () => ({ pins: { ledger2: null } }) }) }), { message: SAFE_REMOVAL_NEEDS_LEDGER_MESSAGE });
+  await assert.rejects(room(null, { removalMoving: () => true }), { message: REMOVAL_BUSY_MESSAGE });
+  await assert.rejects(room(null, { doors: async () => "error" }), { message: CODE_ACCOUNT_UNREAD_MESSAGE });
+  await assert.rejects(room(null, { canAdd: async () => false }), { message: unlocksWhen("A recovery code") });
+  await room(null, { canAdd: () => Promise.reject(new Error("offline")) }); // unread: the sponsor decides
+  // Held by another tab: a plain add waits for it as well as a Replace.
+  const release = await takeRemovalLock(ACCOUNT);
+  assert.ok(release);
+  await assert.rejects(room(null), { message: REMOVAL_BUSY_MESSAGE });
+  await assert.rejects(room(OLD), { message: REMOVAL_BUSY_MESSAGE });
+  release();
+  await room(null);
 });
 
 test("the live wiring keeps nothing of the code: its four keys are only ever in the door the flow zeroes", async () => {

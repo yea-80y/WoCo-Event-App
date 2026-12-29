@@ -205,6 +205,6 @@ test("an email sign-in's removal never says the passkey loses the private data: 
     "It can't sign in or change your account from now on, but it can still open your account's private data. Remove it from one of your passkeys instead to stop that too.",
   );
   const m = flat(PASSKEYS.slice(PASSKEYS.indexOf("</script>")));
-  assert.match(m, /\{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">Remove this passkey\?<\/p> <p>\{EMAIL_REMOVAL_LINE\}<\/p>/);
+  assert.match(m, /\{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">\{r\.kind === "code" \? "Remove this recovery code\?" : "Remove this passkey\?"\}<\/p> <p>\{EMAIL_REMOVAL_LINE\}<\/p>/);
   assert.doesNotMatch(m, /<p>It stops opening your account right away\.<\/p>/);
 });

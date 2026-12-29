@@ -299,8 +299,8 @@ test("TG.4 Guard G (5b4b-3 PR 3): every removal entry checks what it leaves from
   // That a key is a code is its own claim: a stolen passkey can make it. A row the account knows as a passkey is removed
   // as one, and a code always has "I didn't add it" - from an email sign-in too.
   const rows = read("../src/lib/components/passkeys/YourPasskeys.svelte");
-  assert.match(rows, /auth\.removePasskey\(r\.key, \{ evenLastCode: notMine \|\| r\.kind === "passkey" \}\)\);/);
-  assert.match(rows, /verdict === "last-code" && r\.kind !== "passkey"\s*\? LAST_CODE_MESSAGE/);
+  assert.match(rows, /auth\.removePasskey\(r\.key, \{ evenLastCode: notMine \|\| r\.known \}\)\);/);
+  assert.match(rows, /verdict === "last-code" && !r\.known\s*\? LAST_CODE_MESSAGE/);
   assert.match(rows, /\{#if verdict === "last-code"\}\s*<button class="btn btn--danger" onclick=\{\(\) => remove\(r, true\)\} disabled=\{busy\}>I didn't add it - remove it<\/button>/);
   assert.match(rows, /\{#if !linkedOnly && confirming !== r\.key\}\s*<button class="remove" onclick=\{\(\) => openConfirm\(r\.key\)\}[^>]*>Not yours\?<\/button>/);
   assert.match(one, /if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(\[grantee\], \{ evenLastCode \}\);/);
@@ -334,7 +334,7 @@ test("T4.1 the email sign-in's row offers 'Turn off' only to a sign-in that can 
   const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   // Offered on the row the device names by a positive signal, from a passkey (a box key), never a device linked the old way.
   assert.match(screen, /\{:else if isEmailDoor\(r\) && boxKey && !linkedOnly && confirming !== r\.key\}\s*<button class="remove" onclick=\{\(\) => openConfirm\(r\.key\)\} disabled=\{busy\} aria-label="Turn off email sign-in">Turn off<\/button>/);
-  assert.match(screen, /await \(isEmailDoor\(r\) && boxKey \? auth\.turnOffEmailSignIn\(r\.key\) : auth\.removePasskey\(r\.key, \{ evenLastCode: notMine \|\| r\.kind === "passkey" \}\)\);/);
+  assert.match(screen, /await \(isEmailDoor\(r\) && boxKey \? auth\.turnOffEmailSignIn\(r\.key\) : auth\.removePasskey\(r\.key, \{ evenLastCode: notMine \|\| r\.known \}\)\);/);
   // No second implementation: the words ride on the same removal, to the same rotation.
   const off = body(STORE, "function turnOffEmailSignIn(");
   assert.match(off, /\{\n\s+return removePasskey\(emailKey, \{ emailSignIn: true \}\);$/);
@@ -397,6 +397,7 @@ test("T5.1 a passkey whose record was signed by a key now gone: a plain row from
     linkedBefore: false,
     removalUnfinished: false,
     kind: "passkey",
+    known: true,
   });
   // Named by what can be checked, never by a missing record: only the creating key is the email sign-in.
   assert.deepEqual(doorsWithoutBoxKey(out.rows, [email], email), [email]);
@@ -455,10 +456,42 @@ test("a recovery code's row: named by its own record, dated by the ring, below t
   const by = new Map(out.rows.map((r) => [r.key, r]));
   assert.deepEqual([by.get(unread)!.kind, by.get(plain)!.kind, by.get(me)!.kind], ["unread", "passkey", "passkey"]);
   assert.equal(by.get(plain)!.addedAt, null, "only a code takes its date from the ring");
+  // Known = never asked. A key that only read "not a code" may be one by now (another tab was adding it): its removal
+  // still says so (Fable PR 3 review R2).
+  assert.deepEqual([me, code, unread, plain].map((k) => by.get(k)!.known), [true, false, false, false]);
   assert.deepEqual(doorsWithoutBoxKey(out.rows, [code, unread], null), []);
   // With nothing read (the Kernel, or no key without a record): every row a passkey, as before.
   const before = buildPasskeyRows({ keys: [me, code], coOwned: true, records: [], meta: {}, pinned: undefined, self: me, canAdd: true });
-  assert.ok(before.rows.every((r) => r.kind === "passkey"));
+  assert.ok(before.rows.every((r) => r.kind === "passkey" && r.known));
+});
+
+test("a Replace says of the old code only what was read, or what was never tried (Fable PR 3 review R3)", async () => {
+  const { oldCodeLines } = await import("../src/lib/auth/your-passkeys-data.ts");
+  const { OLD_CODE_CONFIRMING_MESSAGE } = await import("../src/lib/keyring/removal-steps.ts");
+  const r = (over: Partial<Parameters<typeof oldCodeLines>[0]>) => oldCodeLines({ proved: true, labelled: true, replaced: false, oldCodeProblem: null, ...over });
+  assert.deepEqual(r({ replaced: null }), []);
+  assert.deepEqual(r({ replaced: true }), ["The old code no longer works - delete it, and its kit."]);
+  assert.deepEqual(r({ replaced: true, proved: false }), ["The old code no longer works - delete it, and its kit."]);
+  // Never tried: it is still there.
+  assert.match(r({}).join(), /still on your account\. Remove it/);
+  assert.match(r({ proved: false }).join(), /still works\. Keep it for now/);
+  assert.match(r({ labelled: false }).join(), /still works\. Keep it for now/);
+  // Begun and stopped: the list says where it is, this does not.
+  const stopped = r({ oldCodeProblem: "offline" });
+  assert.equal(stopped[1], "offline");
+  assert.doesNotMatch(stopped[0]!, /is still on your account\.|Remove it|no longer works/);
+  assert.deepEqual(r({ oldCodeProblem: OLD_CODE_CONFIRMING_MESSAGE }), [OLD_CODE_CONFIRMING_MESSAGE]);
+  const panel = read("../src/lib/components/passkeys/RecoveryCodePanel.svelte");
+  assert.equal(panel.split("{#each oldCode as line, i (i)}").length - 1, 2, "both endings");
+  assert.doesNotMatch(panel, /old code (is|no longer)/i, "the words come from the one place");
+  // A code that may still land is not made again on the spot.
+  assert.match(panel, /maybe = e instanceof Error && e\.name === "CodeMaybeAddedError";/);
+  assert.match(panel, /\{:else if maybe\}\s*<div class="pair"><button class="btn btn--primary" onclick=\{onclose\}>Done<\/button><\/div>\s*\{:else\}/);
+});
+
+test("a row nobody could check says what else it may be before it goes", () => {
+  const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  assert.equal(screen.split('{#if r.kind === "unread"}<p class="hint">{UNREAD_REMOVAL_LINE}</p>{/if}').length - 1, 2, "from a passkey and from an email sign-in");
 });
 
 test("the screen: an only code is replaced, never just removed; codes are no backup passkey and take no keys", () => {

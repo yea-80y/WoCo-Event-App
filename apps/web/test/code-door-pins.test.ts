@@ -77,6 +77,7 @@ test("the store's entry: Safe, a passkey sign-in, no link cleanup running - all 
   // The confirm is the fresh one every owner change asks for, never a kept unlock.
   assert.match(b, /confirm: _freshMainPasskey,/);
   assert.match(b, /remove: \(key\) => _rotateOnRemoval\(\[key\]\),/);
+  assert.match(b, /return res\.ok \? \(res\.data\?\.canAddDevices \?\? null\) : null;/);
   assert.match(b, /removalMoving: \(\) => _removalProgress !== null \|\| !!_pendingRemoval\?\.confirming,/);
 });
 

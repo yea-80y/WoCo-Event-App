@@ -38,6 +38,10 @@ export function removalStepCount(p: RotationProgress): { done: number; total: nu
 export const CONFIRMING_ON_BASE_MESSAGE =
   "The passkey is off your account. WoCo is confirming it on Base - this takes a few minutes. You can leave this page; it finishes by itself.";
 
+/** The same wait running out, for a recovery code (two doors PR 3): `FLIP_UNCONFIRMED_MESSAGE` in a code's words. */
+export const OLD_CODE_CONFIRMING_MESSAGE =
+  "Your old code is off your account and WoCo is still confirming it. It finishes by itself the next time you open WoCo.";
+
 /** A device record the removal could not take off yet (`removeRecordAfterList` throws it; the done screen says it). */
 export const RECORD_NOT_YET_REMOVED_MESSAGE =
   "That passkey is off your account onchain, but WoCo couldn't record it yet - it may still open your account until it does. WoCo tries again next time you open it; you can also try again now.";

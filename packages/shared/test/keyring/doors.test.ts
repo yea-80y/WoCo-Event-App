@@ -170,6 +170,17 @@ test("removalLeaves (two doors PR 3): a sign-in cannot leave only codes behind, 
   assert.equal(removalLeaves(read([P1, P2], [P1, P2], 2, P1, {}), [P2], P2), "ok");
 });
 
+test("removalLeaves (two doors PR 3): a sign-in that never took the keys cannot leave only codes behind either", () => {
+  const code = { [P1]: "not-code", [P2]: "not-code", [C]: "code" } as const;
+  assert.equal(removalLeaves(read([P1, C], [C], 1, null, code), [P1], P1), "refused");
+  assert.equal(removalLeaves(read([P1, C], [C], 1, null, { [P1]: "not-code" }), [P1], P1), "unread");
+  // Any passkey that stays will do: with or without the keys, it signs in.
+  assert.equal(removalLeaves(read([P1, P2, C], [C], 1, null, code), [P1], P1), "ok");
+  assert.equal(removalLeaves(read([E, P1, C], [C], 1, E, { [C]: "code" }), [P1], P1), "ok", "the creator is never a code");
+  // Removing another key from it is unchanged.
+  assert.equal(removalLeaves(read([P1, P2, C], [P2, C], 1, null, code), [P2], P1), "ok");
+});
+
 test("removalLeaves (two doors PR 3): an unread kind never stops the removal of ANOTHER key (a stolen passkey)", () => {
   assert.equal(removalLeaves(read([P1, P2], [P1, P2], 1, P1, {}), [P2], P1), "ok");
   assert.equal(removalLeaves(read([P1, P2, C], [P1, P2, C], 1, P1, { [C]: "code" }), [P2], P1), "ok");

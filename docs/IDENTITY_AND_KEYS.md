@@ -765,21 +765,25 @@ only, so off until the account stack is Safe):
    (it holds the identity seed) is written last before the send, because it cannot be taken back.
 4. The door-kind record is written only once the chain lists the key. "Ready" is said from what is read back: the
    owner list, the ring it names, the envelope, the record.
-5. The four keys are zeroed however it ends. Nothing of the code is stored on the device, and it has no device record.
+5. The four keys' bytes are zeroed however it ends (text copies made while signing last until the browser frees them,
+   as a passkey's do). Nothing of the code is stored on the device, and it has no device record.
 
 A failure after step 2 says what to do with the code just saved: delete it (certainly not added), or keep it and look
-again (the op may still land). A code whose change failed may have an envelope: like an added passkey's in the same
-place, it would open the first secret, so the words say to destroy it.
+again (the op may still land). After the envelope, only a final read of the chain without the key is "certainly": a
+refusal is not, because reading back a change already sent can refuse too. A code whose change failed may have an
+envelope: like an added passkey's in the same place, it would open the first secret, so the words say to destroy it.
 
 **Replacing it.** The account's only code is never just removed. Replace adds the new one, proves it, then takes the old
 one off as a passkey removal does: new keys, which the old code never sees. One owner slot is kept free for this
-(`MAX_ORDINARY_OWNERS` is one under `MAX_CO_OWNERS`).
+(`MAX_ORDINARY_OWNERS` is one under `MAX_CO_OWNERS`). An old code's envelope opens the first secret for good, like a
+removed passkey's, so the words say to delete it; and what they say of the old code comes from the removal's own result.
 
 **What a removal asks** (`removalLeaves`, `_removalGuard`): besides Guard G, what each key is, read fresh and
-thoroughly. A sign-in never removes itself leaving only codes; the last code that opens the account is replaced, not
+thoroughly. A sign-in never removes itself leaving only codes, whether or not it holds the keys; the last code that opens the account is replaced, not
 just removed. That a key is a code is the KEY'S OWN CLAIM: whoever holds a stolen passkey can write that record for it.
 So the claim can slow a removal down, never forbid it: "I didn't add it - remove it" is always offered, and a key the
-account knows as a passkey is removed as one whatever it says. A kind that could not be read never blocks removing some
+account knows as a passkey (a device record, this sign-in, the key it was made from) is removed as one whatever it says.
+A key that only did not read as a code is not "known": it may be one by now. A kind that could not be read never blocks removing some
 other key: a stolen passkey must go even while Swarm is slow.
 
 Getting back in with a code is not built yet.

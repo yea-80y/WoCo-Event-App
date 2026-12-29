@@ -2,7 +2,7 @@
   import { auth } from "../../auth/auth-store.svelte.js";
   import { router } from "../../router/router.svelte.js";
   import { FLIP_UNCONFIRMED_MESSAGE, relistedMessage } from "../../keyring/rotate.js";
-  import { CONFIRMING_ON_BASE_MESSAGE, finishingLine, unfinishedLines } from "../../keyring/removal-steps.js";
+  import { CONFIRMING_ON_BASE_MESSAGE, finishingLine, OLD_CODE_CONFIRMING_MESSAGE, unfinishedLines } from "../../keyring/removal-steps.js";
   import RemovalSteps from "./RemovalSteps.svelte";
   import {
     EMAIL_OFF_DONE_LINE,
@@ -82,7 +82,7 @@
 {:else if auth.pendingRemoval}
   <div class="box warn" role="alert">
     {#if auth.pendingRemoval.confirming}
-      <p class="body">{FLIP_UNCONFIRMED_MESSAGE}</p>
+      <p class="body">{auth.pendingRemoval.code ? OLD_CODE_CONFIRMING_MESSAGE : FLIP_UNCONFIRMED_MESSAGE}</p>
     {:else if auth.pendingRemoval.owed}
       <!-- The passkey is already off: what is left is the keys (5b4b-3 PR 3 rule 1.8). -->
       <p class="title">Removal didn't finish.</p>
