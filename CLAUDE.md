@@ -664,6 +664,14 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     refunded ourselves + whether fulfilment finished (`/api/health` `unfinishedSales`, `/api/ops/unfinished-sales`). Refunds and chargebacks void tickets THROUGH it. Losing it fails OPEN:
     every refunded ticket reads valid at the door again. The money side does not depend on
     it (the payout sweep re-reads Stripe). Present-but-unreadable is never overwritten)
+  paid-orders/ (one file per paid order, fsynced: every transaction signed for its mint, written BEFORE it is sent - no
+    record = no send. Losing an open one = an unfinished sale reads "nothing was signed" when it may have minted, so its
+    buyer could be refunded with tickets on the way. A file unreadable = never overwritten, that order signs nothing and
+    is not refunded; the folder unlistable or a write failing = sales paused (checkout refuses, the webhook answers 503 and
+    Stripe redelivers for days) until a write works. `/api/health` `paidOrders` alarms, also when an order that had
+    ended minted after all (`/api/ops/unfinished-sales` `ended`; `resolve` clears it). Deleted a day after
+    closing, only on proof at a final block (`oldestClosedHours` climbing = one cannot be settled: keep a chain's RPC until its
+    orders are gone). ROLLBACK: an older build ignores the directory: finish the open ones first)
   event-cancellations.json (#644 — cancelled events + one refund row per sale. The ONLY
     authority the money path reads for "cancelled": checkout, holds and fulfilment refuse from
     it, payouts hold the event's takings until its refunds settle. Losing it lets a cancelled

@@ -56,8 +56,8 @@ import type { CaptureConsentInput } from "../marketing/consent-capture.js";
 import { marketingFromMetadata } from "../marketing/checkout-choice.js";
 import type { TicketEmailOpts } from "../../routes/tickets.js";
 import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
-import type { OnMintSigned } from "../chain/event-contract-ledger.js";
-import type { MintSent } from "./ticket-sales.js";
+import type { MintJournal } from "../chain/event-contract-ledger.js";
+import type { MintEnd, OrderMint } from "./paid-orders.js";
 import type { SaleContract } from "../event/onchain-registry.js";
 import type { SeatedClaim, SeatedHoldSeat } from "../event/reservation-store.js";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
@@ -179,7 +179,7 @@ export interface FulfilmentDeps {
     burners: string[],
     orderRefBytes32: string,
     contract: EventContractTarget,
-    onSigned?: OnMintSigned,
+    journal?: MintJournal,
     /** Epoch ms after which nothing may be sent (`PAID_LAST_SEND_MS`). */
     sendBy?: number,
   ): Promise<number[]>;
@@ -202,12 +202,18 @@ export interface FulfilmentDeps {
     seats: number[],
     orderRefBytes32: string,
     contract: EventContractTarget,
-    onSigned?: OnMintSigned,
+    journal?: MintJournal,
     /** Epoch ms after which nothing may be sent (`PAID_LAST_SEND_MS`). */
     sendBy?: number,
   ): Promise<Array<{ slot: number; seat: number }>>;
-  /** The mint transaction, before it is sent: how a mint is found if this process stops (unfinished-sales.ts). */
-  recordMintSent(sessionId: string, sent: MintSent): boolean;
+  /**
+   * What is signed for the order, on disk before it is sent (paid-orders.ts). `taken`: an earlier
+   * run signed something for it, or that cannot be read.
+   */
+  orderTaken(sessionId: string): boolean;
+  beginPaidOrder(sessionId: string, mint: OrderMint, times: { startedAt: number; sendBy: number }): "begun" | "taken" | "not-written";
+  mintJournal(sessionId: string): MintJournal;
+  closePaidOrder(sessionId: string, how: MintEnd): void;
   /** Trying again (`PAID_RETRY_MS`): false once this process is stopping; whether the payment was refunded meanwhile. */
   takingSales(): boolean;
   saleRefunded(sessionId: string): boolean;
@@ -217,9 +223,9 @@ export interface FulfilmentDeps {
 
   /**
    * Sale record (#645 part C): the slots one mint chunk produced, keyed to the
-   * on-chain event minted against — what a refund or dispute later voids. Must
-   * not throw; fenced anyway, because a missing record costs a void, never a
-   * ticket.
+   * on-chain event minted against — what a refund or dispute later voids. True =
+   * on disk. Must not throw; fenced anyway, because a missing record costs a void,
+   * never a ticket.
    */
   recordSaleSlots(
     sessionId: string,
@@ -229,7 +235,7 @@ export interface FulfilmentDeps {
     orderRef?: string,
     seats?: number[],
     issuedTo?: string[],
-  ): void;
+  ): boolean;
   /**
    * What fulfilment itself refunds, recorded BEFORE the refund call so the
    * refund event that follows reads as ours, not the organiser's. Must not
@@ -395,7 +401,9 @@ export type RefundOutcome =
   /** The event was cancelled: the cancellation's refund job refunds this sale (#644). */
   | { kind: "queued-cancellation" }
   /** Somebody refunded the payment in full while its tickets waited: none of ours is due. */
-  | { kind: "refunded-elsewhere" };
+  | { kind: "refunded-elsewhere" }
+  /** An earlier run signed a mint for this order: nothing was touched, and it is the operator's (unfinished-sales.ts). */
+  | { kind: "left-open" };
 
 export interface FulfilmentOutcome {
   sessionId: string;
@@ -503,6 +511,22 @@ export async function fulfilPaidSession(
     console.error("[fulfilment] No claimer identifier in session metadata");
     return skipped("no claimer identifier");
   }
+
+  // Before anything is touched: a second mint could issue twice, and a refund, or letting its seats
+  // or order box go, could take back tickets that are already on their way.
+  if (deps.orderTaken(session.id)) {
+    console.error(`[fulfilment] ${session.id}: a mint was signed for this order before - nothing done, see /api/ops/unfinished-sales`);
+    return {
+      sessionId: session.id,
+      kind: "processed",
+      quantity,
+      issued: 0,
+      stoppedReason: "A mint was signed for this order by an earlier run",
+      refund: { kind: "left-open" },
+      email: "nothing-issued",
+    };
+  }
+
   // The hash only feeds consent capture; it must not be able to stop the mint
   // or the email (fenced — `hashEmail` throws only when the HMAC secret is
   // unset, which index.ts refuses to start without).
@@ -917,6 +941,8 @@ export async function fulfilPaidSession(
   let accountClaimBound = false;
   /** The seat mint's outcome is unknown (it may yet land): its hold is kept off sale. */
   let mintUnresolved = false;
+  /** An earlier run's mint may land: nothing of the order is touched. */
+  let leftOpen = false;
 
   // ── 3. Sales-window re-checks (fail OPEN on anything but a definitive "ended") ──
   // #300 rider: a payment can complete after the event's end — inside the
@@ -1111,9 +1137,11 @@ export async function fulfilPaidSession(
           stoppedReason ??= reason;
         },
         tryAgain,
+        startedAt,
         sendBy: startedAt + PAID_LAST_SEND_MS,
       });
       accountClaimBound = minted.accountClaimBound;
+      leftOpen = minted.taken === true;
       mintUnresolved = minted.unresolved;
     } catch (err) {
       // Nothing inside mintV2 is meant to reach here — every known failure sets
@@ -1173,7 +1201,7 @@ export async function fulfilPaidSession(
   // hold stays paid, the retry worker stores it, and the organiser's view
   // serves it from the hold meanwhile. A sale that issued NO ticket is being
   // refunded: its box is dropped, never stored - that buyer did not buy.
-  if (heldOrderRef) {
+  if (heldOrderRef && !leftOpen) {
     if (claimedResults.length + resold > 0) {
       try {
         await deps.storeHeldOrder(heldOrderRef);
@@ -1214,6 +1242,8 @@ export async function fulfilPaidSession(
     refund = { kind: "queued-cancellation" };
   } else if (refundedElsewhere) {
     refund = { kind: "refunded-elsewhere" };
+  } else if (leftOpen) {
+    refund = { kind: "left-open" };
   } else if (stoppedReason && unfilled > 0) {
     if (!piId) {
       refund = { kind: "no-payment-intent" };
@@ -1593,6 +1623,8 @@ interface MintV2Args {
   onMinted(tickets: number): void;
   setStopped(reason: string): void;
   tryAgain: TryAgain;
+  /** Epoch ms. */
+  startedAt: number;
   /** Epoch ms: `PAID_LAST_SEND_MS` after the order began. */
   sendBy: number;
 }
@@ -1701,7 +1733,7 @@ async function resolveOrderRef(
  * Returns whether the buyer's account claim was actually bound, so the email
  * can offer Add to WoCo exactly when there is something left to add (#582).
  */
-async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unresolved: boolean }> {
+async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unresolved: boolean; taken?: true }> {
   const { deps, eventId, seriesId, quantity, claimedResults } = a;
   let unresolved = false;
 
@@ -1717,9 +1749,9 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
     a.setStopped("No orderRef available for on-chain claim");
     return { accountClaimBound: false, unresolved };
   }
-  // A seated sale is ONE call, all or nothing: never a partial order of seats.
-  if (a.seated && (a.seated.seats.length !== quantity || quantity > deps.onChainBatchMax)) {
-    a.setStopped("Seated order does not fit one mint — refunding");
+  // An order is ONE mint, all or nothing, and one record.
+  if (quantity > deps.onChainBatchMax || (a.seated && a.seated.seats.length !== quantity)) {
+    a.setStopped("The order does not fit one mint — refunding");
     return { accountClaimBound: false, unresolved };
   }
 
@@ -1731,73 +1763,64 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
   // from its address (recorded on-chain as slotOwner).
   const burners = Array.from({ length: quantity }, () => deps.generateBurner());
 
-  // Chunk into on-chain batches of onChainBatchMax (=100 live). For
-  // quantity ≤ 100 this is one tx. Each chunk is all-or-nothing on-chain
-  // (the contract reverts if the batch would exceed supply); the caller's
-  // partial-refund logic handles cross-chunk partial failure (chunk 1
-  // succeeds, chunk 2 fails on supply exhaustion).
+  const owners = burners.map((w) => w.address);
+  for (;;) {
+    const r = deps.beginPaidOrder(a.sessionId, {
+      contract: a.mintContract,
+      onChainEventId: a.v2OnChainEventId,
+      orderRef: batchOrderRef,
+      owners,
+      ...(a.seated ? { seats: a.seated.seats } : {}),
+    }, { startedAt: a.startedAt, sendBy: a.sendBy });
+    if (r === "begun") break;
+    // Another run got there since the first look: its mint may land, so its seats and money stay as they are.
+    if (r === "taken") {
+      a.setStopped("A mint was signed for this order by another run");
+      return { accountClaimBound: false, unresolved: true, taken: true };
+    }
+    const err = new Error("The order could not be written down");
+    if (await a.tryAgain("writing the order down", err)) continue;
+    a.setStopped(err.message);
+    return { accountClaimBound: false, unresolved };
+  }
+
   const slotsForBurners: number[] = [];
   /** Seated only: the seat each of `slotsForBurners` was minted in. */
   const seatsForBurners: number[] = [];
-  let stopped = false;
-  for (let chunkStart = 0; chunkStart < burners.length && !stopped; chunkStart += deps.onChainBatchMax) {
-    const chunk = burners.slice(chunkStart, chunkStart + deps.onChainBatchMax);
-    const chunkAddresses = chunk.map((w) => w.address);
-    // Never stops a paid sale's mint: without the record, only finding it after a crash is harder.
-    const onSigned: OnMintSigned = (tx) => {
-      try {
-        const kept = deps.recordMintSent(a.sessionId, {
-          ...tx,
-          onChainEventId: a.v2OnChainEventId.toLowerCase(),
-          contract: contractKey(a.mintContract),
-          orderRef: batchOrderRef,
-          owners: chunkAddresses.map((x) => x.toLowerCase()),
-          ...(a.seated ? { seats: a.seated.seats } : {}),
-        });
-        if (!kept) console.error(`[fulfilment/v2] ${a.sessionId}: mint ${tx.hash} is not on record`);
-      } catch (err) {
-        console.error(`[fulfilment/v2] ${a.sessionId}: mint ${tx.hash} is not on record:`, err);
-      }
-    };
+  const journal = deps.mintJournal(a.sessionId);
+  for (;;) {
     try {
-      let chunkSlots: number[];
-      let chunkSeats: number[] | undefined;
+      let seats: number[] | undefined;
       if (a.seated) {
-        const minted = await deps.batchClaimSeatsOnChain(a.v2OnChainEventId, chunkAddresses, a.seated.seats, orderRefBytes32, a.mintContract, onSigned, a.sendBy);
-        chunkSlots = minted.map((m) => m.slot);
-        chunkSeats = minted.map((m) => m.seat);
-        seatsForBurners.push(...chunkSeats);
+        const minted = await deps.batchClaimSeatsOnChain(a.v2OnChainEventId, owners, a.seated.seats, orderRefBytes32, a.mintContract, journal, a.sendBy);
+        slotsForBurners.push(...minted.map((m) => m.slot));
+        seatsForBurners.push(...(seats = minted.map((m) => m.seat)));
       } else {
-        chunkSlots = await deps.batchClaimForOnChain(a.v2OnChainEventId, chunkAddresses, orderRefBytes32, a.mintContract, onSigned, a.sendBy);
+        slotsForBurners.push(...(await deps.batchClaimForOnChain(a.v2OnChainEventId, owners, orderRefBytes32, a.mintContract, journal, a.sendBy)));
       }
-      slotsForBurners.push(...chunkSlots);
       a.onMinted(slotsForBurners.length);
-      // Per chunk, from the contract's own answer: these slots exist on chain
-      // whatever happens to the rest of the batch, so a refund must reach them.
+      // From the contract's own answer: these slots exist on chain whatever happens next, so a
+      // refund must reach them. Its record stays open until the sale has them.
       try {
-        deps.recordSaleSlots(a.sessionId, a.v2OnChainEventId, contractKey(a.mintContract), chunkSlots, batchOrderRef, chunkSeats, chunkAddresses);
+        if (deps.recordSaleSlots(a.sessionId, a.v2OnChainEventId, contractKey(a.mintContract), slotsForBurners, batchOrderRef, seats, owners)) {
+          deps.closePaidOrder(a.sessionId, "minted");
+        }
       } catch (err) {
         console.error(`[fulfilment/v2] recordSaleSlots threw — a refund will not void these slots:`, err);
       }
-      console.log(
-        `[fulfilment/v2] batchClaimFor chunk ${chunkStart}..${chunkStart + chunk.length} ` +
-        `→ slots=${chunkSlots[0]}..${chunkSlots[chunkSlots.length - 1]}`,
-      );
+      console.log(`[fulfilment/v2] minted slots=${slotsForBurners[0]}..${slotsForBurners[slotsForBurners.length - 1]}`);
+      break;
     } catch (err) {
+      const name = (err as { name?: unknown } | null)?.name;
       // Only this one: after a send, a second mint can give one payment two sets of tickets.
-      if ((err as { name?: unknown } | null)?.name === "MintNotSentError" && (await a.tryAgain("the mint", err))) {
-        chunkStart -= deps.onChainBatchMax;
-        continue;
-      }
+      if (name === "MintNotSentError" && (await a.tryAgain("the mint", err))) continue;
       const msg = errMessage(err);
-      console.error(`[fulfilment/v2] batchClaimFor failed at chunk ${chunkStart}:`, msg);
-      // Insufficient supply / Sold out / Event not found are all unrecoverable.
-      // Any tx-level revert means this chunk's state changes were rolled back —
-      // we keep whatever slotsForBurners has from prior chunks and refund the rest.
+      console.error("[fulfilment/v2] the mint failed:", msg);
       a.setStopped(msg);
-      stopped = true;
       // #994: it may yet land - a seated hold is then kept, never resold.
-      if ((err as { name?: unknown } | null)?.name === "MintUnresolvedError") unresolved = true;
+      unresolved = name === "MintUnresolvedError";
+      deps.closePaidOrder(a.sessionId, unresolved ? "unresolved" : "not-minted");
+      break;
     }
   }
 

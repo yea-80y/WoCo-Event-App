@@ -15,6 +15,7 @@
 
 import { Interface, type JsonRpcProvider } from "ethers";
 import { blockNumberCall, decodeAggregate3, encodeAggregate3, MULTICALL3_ADDRESS, staticCall, uintAt, type ViewCall } from "@woco/shared/chain/multicall";
+import type { MintDead, SeenAt } from "./mint-resolve.js";
 
 /** One JSON-RPC call, never answered from memory (ethers remembers its own reads for 250 ms). */
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
@@ -38,9 +39,11 @@ export interface MintProofQuery {
 
 export type MintProof =
   /** None of `txs` can ever run. `next`: the lowest number a new one may take. */
-  | { kind: "dead"; next: number }
-  | { kind: "minted"; slots: number[] }
-  | { kind: "unknown"; why: string };
+  | MintDead
+  /** `twice`: a key owns two slots, so one payment got two sets. */
+  | { kind: "minted"; slots: number[]; at: SeenAt; twice: boolean }
+  /** `partly`: some of the keys own a slot and some do not. */
+  | { kind: "unknown"; why: string; partly?: true };
 
 /** Reads at one block; a node that does not hold it refuses. */
 type BlockRef = { blockHash: string; requireCanonical: true };
@@ -258,14 +261,15 @@ export async function proveMint(q: MintProofQuery, rpc: Rpc, tag: "latest" | "fi
   if (!passed) return { kind: "unknown", why: "its transaction may still land" };
   if (!(await refusesUnknownBlock(rpc, q.chainId))) return { kind: "unknown", why: "the chain node cannot be trusted to say" };
   const held = await slotsHeldAt(rpc, q, at);
+  const seen: SeenAt = { number: at.number, blockHash: at.ref.blockHash };
   noteTwice(q, held);
   const slots: Array<number | undefined> = q.owners.map((o) => held.get(o.toLowerCase())![0]);
-  if (slots.every((s): s is number => s !== undefined)) return { kind: "minted", slots };
+  if (slots.every((s): s is number => s !== undefined)) return { kind: "minted", slots, at: seen, twice: [...held.values()].some((s) => s.length > 1) };
   if (!slots.some((s) => s !== undefined)) {
-    return isAfter(at, passed.since) ? { kind: "dead", next: passed.next } : { kind: "unknown", why: "its number was used only just now: look again in a minute" };
+    return isAfter(at, passed.since) ? { kind: "dead", next: passed.next, at: seen } : { kind: "unknown", why: "its number was used only just now: look again in a minute" };
   }
   console.error(`[mint-proof] event=${q.eventId}: only some of an order's keys own a slot`);
-  return { kind: "unknown", why: "only some of its tickets are on the chain" };
+  return { kind: "unknown", why: "only some of its tickets are on the chain", partly: true };
 }
 
 /** When an order that signed more than once is looked at again: a reorg can still land both. */

@@ -87,6 +87,7 @@ import { alreadyApplied, noteApplied, reconcileChargeEvent } from "../lib/stripe
 import { liveSaleRefundReads } from "../lib/stripe/sale-refunds-live.js";
 import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
+import { paidOrdersWritable, testPaidOrderWrite } from "../lib/stripe/paid-orders.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { endPaid, getReservation, heldBefore, heldFor, isHeld, markPaid, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
@@ -758,6 +759,12 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
   // The webhook could not fulfil it: do not take the money.
   if (!sessionRegistryReadable()) {
     console.error("[stripe/create-checkout] refused: the consumed-session record is unreadable");
+    return c.json({ ok: false, error: SALES_PAUSED }, 503);
+  }
+
+  // Nor could it be sent: no mint leaves without its record on disk.
+  if (!paidOrdersWritable()) {
+    console.error("[stripe/create-checkout] refused: the paid-order record cannot be written");
     return c.json({ ok: false, error: SALES_PAUSED }, 503);
   }
 
@@ -1650,6 +1657,11 @@ stripe.post("/webhook", async (c) => {
         if (!sessionRegistryReadable()) {
           console.error(`[stripe-webhook] Session ${session.id}: cannot tell whether it was processed already - asking Stripe to retry`);
           return c.text("Session record unavailable", 503);
+        }
+        // Not taken while its record could not be written: it would be refunded. Stripe asks again for days.
+        if (!testPaidOrderWrite()) {
+          console.error(`[stripe-webhook] Session ${session.id}: the paid-order record cannot be written - asking Stripe to retry`);
+          return c.text("Order record unavailable", 503);
         }
         if (!checkAndConsumeSession(session.id)) {
           console.log(`[stripe-webhook] Session ${session.id} already processed — skipping duplicate delivery`);

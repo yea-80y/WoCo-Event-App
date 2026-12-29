@@ -155,7 +155,7 @@ test("a mint hands over its transaction before the node sees it", async () => {
       default: return { result: null };
     }
   };
-  await assert.rejects(() => batchClaimForOnChain("0x" + "b7".repeat(32), BURNERS, ORDER_REF, LEDGER2, (tx) => { signed = tx; }), /reverted/);
+  await assert.rejects(() => batchClaimForOnChain("0x" + "b7".repeat(32), BURNERS, ORDER_REF, LEDGER2, { signed: (tx) => { signed = tx; return true; }, dead: () => {}, landed: () => {} }), /reverted/);
   assert.equal(seen.length, 1);
   assert.deepEqual([signed!.fromBlock, signed!.from], [9, signed!.from.toLowerCase()]);
   assert.equal(signed!.nonce, sentNonce, "the nonce it was signed with: how a mint that never landed is told from one that may");
