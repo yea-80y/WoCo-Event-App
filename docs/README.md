@@ -84,6 +84,7 @@ trusting a snapshot.
 | [CONTENT_FEED_VERSIONING_HANDOVER_2026-07-04.md](./CONTENT_FEED_VERSIONING_HANDOVER_2026-07-04.md) — versioned feeds | 2026-10-05 |
 | [ETHERNA_INTEGRATION.md](./ETHERNA_INTEGRATION.md) · [ETHERNA_USER_CONTENT_HANDOVER.md](./ETHERNA_USER_CONTENT_HANDOVER.md) — the second storage origin | 2026-10-05 |
 | [EVENTS_DIRECTORY.md](./EVENTS_DIRECTORY.md) — the chain-log directory + snapshot | 2026-10-05 |
+| [AI_LINKS.md](./AI_LINKS.md) — a person's own AI prepares an event as a link; `ai.txt`, started events | 2026-12-29 |
 
 ### Identity, accounts, recovery
 | Doc | Date |

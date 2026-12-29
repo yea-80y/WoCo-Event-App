@@ -220,7 +220,41 @@ export async function resolveMint(
   }
 }
 
-/** No transaction of this mint was ever handed to a node, and the contract did not refuse it: it can be tried again. */
+/** Between proofs for a mint the node took: its receipt or its logs answer long before. */
+const PROVE_EVERY_POLLS = 5;
+
+/**
+ * As `resolveMint`, and also asks whether the mint can still land at all: `dead` is the only
+ * answer on which its order may sign another. `eager`: the node refused it, so ask at every look.
+ */
+export async function settleMint(
+  attempt: MintAttempt,
+  io: MintResolveIo,
+  prove: () => Promise<{ kind: "dead"; next: number } | { kind: "minted"; slots: number[] } | { kind: "unknown"; why: string }>,
+  opts: { eager: boolean; boundMs?: number; pollMs?: number },
+): Promise<MintResolution | { kind: "dead"; next: number }> {
+  const boundMs = opts.boundMs ?? MINT_RESOLVE_BOUND_MS;
+  const deadline = io.now() + boundMs;
+  for (let look = 1; ; look++) {
+    try {
+      return await resolveMint(attempt, io, { boundMs: 0 });
+    } catch (err) {
+      if (!(err instanceof MintUnresolvedError)) throw err;
+    }
+    if (opts.eager || look % PROVE_EVERY_POLLS === 0) {
+      try {
+        const p = await prove();
+        if (p.kind !== "unknown") return p;
+      } catch {
+        // not an answer
+      }
+    }
+    if (io.now() >= deadline) throw new MintUnresolvedError(attempt.hash, attempt.owners, boundMs);
+    await io.sleep(opts.pollMs ?? MINT_RESOLVE_POLL_MS);
+  }
+}
+
+/** Nothing of this mint that a node was handed can still land, and the contract did not refuse it: it can be tried again. */
 export class MintNotSentError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -246,8 +280,8 @@ export type MintBroadcast =
 /**
  * Prepare (block read, populate, estimate, sign) and broadcast one mint through
  * the sponsor nonce queue, reporting which phase a failure came from.
- * `isRefusal` names the raw-send errors that prove the node did not take the
- * transaction (nonce already used, replacement underpriced, insufficient funds).
+ * `isRefusal` names the raw-send errors in which the node says it did not take the
+ * transaction: its word, not proof.
  */
 export async function broadcastMint(io: {
   queue(send: (o: MintNonce) => Promise<string>): Promise<string>;

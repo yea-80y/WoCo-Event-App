@@ -146,11 +146,16 @@ test("a mint hands over its transaction before the node sees it", async () => {
         seen.push(signed?.hash ?? "nothing handed over");
         assert.equal(signed?.hash, Transaction.from((params as string[])[0]!).hash);
         sentNonce = Transaction.from((params as string[])[0]!).nonce;
-        return { error: { code: -32000, message: "insufficient funds for gas * price + value" } };
+        return { error: { code: -32000, message: "nonce too low" } };
+      // The refusal decides nothing; that it ran and reverted does.
+      case "eth_getTransactionReceipt": {
+        const zero = "0x" + "00".repeat(32), nobody = "0x" + "00".repeat(20);
+        return { result: { transactionHash: signed!.hash, transactionIndex: "0x0", blockHash: zero, blockNumber: "0x9", from: nobody, to: nobody, cumulativeGasUsed: "0x1", gasUsed: "0x1", effectiveGasPrice: "0x1", contractAddress: null, logsBloom: "0x" + "00".repeat(256), type: "0x2", status: "0x0", logs: [] } };
+      }
       default: return { result: null };
     }
   };
-  await assert.rejects(() => batchClaimForOnChain("0x" + "b7".repeat(32), BURNERS, ORDER_REF, LEDGER2, (tx) => { signed = tx; }), /insufficient funds|gas/i);
+  await assert.rejects(() => batchClaimForOnChain("0x" + "b7".repeat(32), BURNERS, ORDER_REF, LEDGER2, (tx) => { signed = tx; }), /reverted/);
   assert.equal(seen.length, 1);
   assert.deepEqual([signed!.fromBlock, signed!.from], [9, signed!.from.toLowerCase()]);
   assert.equal(signed!.nonce, sentNonce, "the nonce it was signed with: how a mint that never landed is told from one that may");

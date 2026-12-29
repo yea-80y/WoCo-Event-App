@@ -28,6 +28,7 @@ import { holdingPublicValues } from "@woco/shared/holding/derive";
 import { recoverTicketHoldingSigner, signTicketHolding, ticketHoldingDigest } from "@woco/shared/holding/receipt";
 import {
   fulfilPaidSession,
+  PAID_LAST_SEND_MS,
   PAID_RETRY_MS,
   PAID_RETRY_WAITS_MS,
   type FulfilmentDeps,
@@ -1920,7 +1921,24 @@ describe("trying again", () => {
   });
 
   test("the tries and the reading of a sent mint both fit in the time its hold is kept", () => {
-    assert.ok(PAID_RETRY_MS + MINT_RESOLVE_BOUND_MS < FULFIL_PIN_MS);
+    assert.ok(PAID_RETRY_MS <= PAID_LAST_SEND_MS);
+    assert.ok(PAID_LAST_SEND_MS + MINT_RESOLVE_BOUND_MS < FULFIL_PIN_MS);
+  });
+
+  test("every mint of an order gets one deadline, counted from its start", async () => {
+    for (const opts of [{}, { seated: {} }]) {
+      const s = session();
+      const f = fakeDeps({ ...opts, notSent: 1 });
+      let clock = 1_000;
+      const by: unknown[] = [];
+      f.deps.now = () => clock;
+      const { getEvent, batchClaimForOnChain, batchClaimSeatsOnChain } = f.deps;
+      f.deps.getEvent = async (...a) => { clock += 40_000; return getEvent(...a); };
+      f.deps.batchClaimForOnChain = async (...a) => { by.push(a[5]); return batchClaimForOnChain(...a); };
+      f.deps.batchClaimSeatsOnChain = async (...a) => { by.push(a[6]); return batchClaimSeatsOnChain(...a); };
+      await fulfilPaidSession(s, PAID_AT, f.deps);
+      assert.deepEqual(by, [1_000 + PAID_LAST_SEND_MS, 1_000 + PAID_LAST_SEND_MS]);
+    }
   });
 
   test("any other failure is never tried again: a second mint could give one payment two sets", async () => {

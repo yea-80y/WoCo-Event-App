@@ -9,9 +9,11 @@
     geo: EventGeo | undefined;
     /** The display line, written from the chosen place - there is no separate box for it. */
     location: string;
+    /** The starting words came from a link: look them up only once the box is used. */
+    fromLink?: boolean;
   }
 
-  let { geo = $bindable(undefined), location = $bindable("") }: Props = $props();
+  let { geo = $bindable(undefined), location = $bindable(""), fromLink = false }: Props = $props();
 
   interface Place {
     venue?: string;
@@ -178,6 +180,7 @@
         label="Venue or address"
         placeholder="Search for the venue or address…"
         {seed}
+        waitForFocus={fromLink && seed === initial.location}
         onpick={pickPlace}
         onmanual={enterManually}
       />

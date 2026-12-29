@@ -316,7 +316,7 @@ export async function relayReleaseWithSignature(
   // `paddedRelayGasLimit`. The estimate ethers would otherwise make is the
   // same call at the same moment, with no margin.
   const tx = await sendSponsorTx(
-    { chainId, address: getSubEnsSponsorAddress(), provider, label: "sub-ens.release" },
+    { chainId, address: getSubEnsSponsorAddress(), provider, label: "sub-ens.release", secondGo: true },
     async (o) => {
       const estimate = await registry.releaseWithSignature.estimateGas(node, expiration, signer, signature);
       return registry.releaseWithSignature(node, expiration, signer, signature, {
@@ -580,7 +580,7 @@ export async function mintSubEnsName(label: string, ownerAddress: string): Promi
   console.log(`[sub-ens] register label=${label} owner=${ownerAddress} chain=${chainId}`);
   const contract = writeContract(chainId);
   const tx = await sendSponsorTx(
-    { chainId, address: getSubEnsSponsorAddress(), provider: getProvider(chainId), label: "sub-ens.register" },
+    { chainId, address: getSubEnsSponsorAddress(), provider: getProvider(chainId), label: "sub-ens.register", secondGo: true },
     (o) => contract.register(label, ownerAddress, o),
   );
   const receipt = await tx.wait(1);
@@ -613,7 +613,7 @@ export async function relaySignedContenthash(
   await contract.setContenthashWithSignature.staticCall(label, contenthash, expiration, signature);
 
   const tx = await sendSponsorTx(
-    { chainId, address: getSubEnsSponsorAddress(), provider: getProvider(chainId), label: "sub-ens.setContenthash" },
+    { chainId, address: getSubEnsSponsorAddress(), provider: getProvider(chainId), label: "sub-ens.setContenthash", secondGo: true },
     async (o) => {
       const estimate = await contract.setContenthashWithSignature.estimateGas(label, contenthash, expiration, signature);
       return contract.setContenthashWithSignature(label, contenthash, expiration, signature, {

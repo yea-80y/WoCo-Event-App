@@ -684,6 +684,7 @@ export async function batchClaimSeatsOnChain(
   orderRefBytes32: string,
   target: EventContractTarget,
   onSigned?: OnMintSigned,
+  sendBy?: number,
 ): Promise<Array<{ slot: number; seat: number }>> {
   if (burners.length === 0) throw new Error("batchClaimSeatsOnChain: empty burners");
   if (burners.length > ON_CHAIN_BATCH_MAX) {
@@ -704,7 +705,7 @@ export async function batchClaimSeatsOnChain(
   const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
   if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
   const { batchClaimSeatsBearerLedger2 } = await import("./event-contract-ledger.js");
-  const minted = await batchClaimSeatsBearerLedger2(onChainEventId, burners, seats, orderRefBytes32, target.address, pk, target.chainId, onSigned);
+  const minted = await batchClaimSeatsBearerLedger2(onChainEventId, burners, seats, orderRefBytes32, target.address, pk, target.chainId, onSigned, sendBy);
   noteMintedSlots(target, onChainEventId, minted.map((m) => m.slot));
   return minted;
 }
@@ -715,8 +716,9 @@ export async function batchClaimForOnChain(
   orderRefBytes32: string,
   target: EventContractTarget,
   onSigned?: OnMintSigned,
+  sendBy?: number,
 ): Promise<number[]> {
-  const slots = await mintBatch(onChainEventId, burners, orderRefBytes32, target, onSigned);
+  const slots = await mintBatch(onChainEventId, burners, orderRefBytes32, target, onSigned, sendBy);
   noteMintedSlots(target, onChainEventId, slots);
   return slots;
 }
@@ -727,6 +729,7 @@ async function mintBatch(
   orderRefBytes32: string,
   target: EventContractTarget,
   onSigned?: OnMintSigned,
+  sendBy?: number,
 ): Promise<number[]> {
   if (burners.length === 0) throw new Error("batchClaimForOnChain: empty burners");
   if (burners.length > ON_CHAIN_BATCH_MAX) {
@@ -743,13 +746,13 @@ async function mintBatch(
       const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
       if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
       const { batchClaimBearerLedger2 } = await import("./event-contract-ledger.js");
-      return batchClaimBearerLedger2(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned);
+      return batchClaimBearerLedger2(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned, sendBy);
     }
     case "ledger": {
       const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
       if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
       const { batchClaimForLedger } = await import("./event-contract-ledger.js");
-      return batchClaimForLedger(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned);
+      return batchClaimForLedger(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned, sendBy);
     }
     case "v2": {
       const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
@@ -910,7 +913,7 @@ async function registerOn(
   );
 
   const tx = await sendSponsorTx(
-    { chainId, address: wallet.address, provider: wallet.provider!, label: "v1.registerEvent" },
+    { chainId, address: wallet.address, provider: wallet.provider!, label: "v1.registerEvent", secondGo: true },
     (o) => {
       // Journal the intent BEFORE the node sees the tx — a throw aborts the send (#318).
       onTxReserved?.({ nonce: o.nonce, chainId });

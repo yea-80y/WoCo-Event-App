@@ -287,7 +287,7 @@ export async function registerEventV2(
   );
 
   const tx = await sendSponsorTx(
-    { chainId, address: wallet.address, provider: wallet.provider!, label: "registerEvent" },
+    { chainId, address: wallet.address, provider: wallet.provider!, label: "registerEvent", secondGo: true },
     (o) => {
       // Journal the intent BEFORE the node sees the tx — a throw aborts the
       // send (#318). Inside the closure so a nonce re-sync retry re-journals

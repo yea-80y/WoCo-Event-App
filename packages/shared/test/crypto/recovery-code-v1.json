@@ -1,0 +1,48 @@
+{
+  "about": "Recovery code v1 vectors (two doors, PR 1). FROZEN: a change here means every saved code stops opening its account. code, root, boxSeed, portabilityHpkeSeed and doorKindPayload were re-computed independently with Python's standard library (HKDF-SHA256, base32) on 2026-12-29; ownerAddress is cross-checked with ethers in apps/web/test/identity-vectors.test.ts.",
+  "parent": "0x00000000000000000000000000000000000000aa",
+  "doorKindIdentifier": "102090da00f4b48eca2836133a71d1d84524492e75b8c23ee1fb6f55792e5b69",
+  "doorKindPayload": "7b22706172656e74223a22307830303030303030303030303030303030303030303030303030303030303030303030303030306161222c226b696e64223a22636f6465227d",
+  "vectors": [
+    {
+      "bytes": "000102030405060708090a0b0c0d0e0f10111213",
+      "code": "WOCO1-000G-40R4-0M30-E209-185G-R38E-1W81-24GK-WY",
+      "root": "f6afff116518420aeea8c07d022ed1a3e9afba21970703db7b94b5950a769207",
+      "ownerKey": "01debaffbf880a6148144d619f40c5b833fd2d96e4adb1d07486d02df10664e6",
+      "boxSeed": "54a247c2f91cd601df445bff1522b1acbe30fa679ebcae2dc92741bbcc0d8d27",
+      "portabilitySocKey": "a10310a31578d234f71e666627402d5594573a0345fc93dea8fb8848120a0b28",
+      "portabilityHpkeSeed": "b0abfa1a791afb2b312382665df91a9b3d0a0c3c32e4c73442335abd71d87253",
+      "ownerAddress": "0x29a2a4e496bd767d3501d3a74d12da36c1cbc550",
+      "boxKeyRef": "0xebc40daca057c248528ab4b422cd6bf31005eeacbe527c2407881d40f99f223a",
+      "envelopeOwner": "0x6478c41edf222e31098871fa0d2cc3fc28a4b8c3",
+      "doorKindChunk": "a71961dc89c0f08592cda1aab098a17cb9bc92024ca90e952afd74d46c22a79f"
+    },
+    {
+      "bytes": "ffffffffffffffffffffffffffffffffffffffff",
+      "code": "WOCO1-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-KA",
+      "root": "b4118cf5cfc20cca433ebc2eb6a19cb4d433db2ae0f7815432a5ea43e1c0bf8d",
+      "ownerKey": "ab03f412d68ccdcd009a30bce509796006d2c24e390da80db24f352afc8ca431",
+      "boxSeed": "04e56a2b32c9efe46e3f2c1c40aff7fa6e6beb87f932e95351798f757e9d5e8a",
+      "portabilitySocKey": "d9ba2010e60fcc6893035b81aa4fbe62a009f97401ab177f082755e9f1544084",
+      "portabilityHpkeSeed": "902341ec429abd429db0f5f7681d36bca119676e594e9f0caa404cc9ad9bded4",
+      "ownerAddress": "0x699e3104265dd46bfce83c552b69e794bf7bfd69",
+      "boxKeyRef": "0x267d40dcfa920d1dfd9af0a0c56d87701cb29d90ce7e0bf9bc8c35e6c6606ffd",
+      "envelopeOwner": "0xf80368fddbe79ddab9067c3641bad645d8207216",
+      "doorKindChunk": "c471a495eb871ad10ab9771684ce920d886d7d064eec276276c9d13851dbe3ee"
+    },
+    {
+      "bytes": "4f3484a00a2576ed093199b106002c6b7484b23b",
+      "code": "WOCO1-9WT8-980A-4NVE-T29H-K6RG-C01C-DDT8-9CHV-7F",
+      "typed": "  wocoI 9wt8\u201398oa 4nve\u200bt29h k6rg cOlc ddt8 9chv \uff17\uff26\n",
+      "root": "f3116b73ed3b5b0f3b88dc024b6e48650f27e43720651f13167fb00249e5c9f5",
+      "ownerKey": "df9e2bdf58507cb44d599e885e0fee99c0815ae3ab539979e88c286223493cf4",
+      "boxSeed": "87db782a12f3d01288fd45161eb7b88a2760bb0929b8f8c67950c844b0bd67a0",
+      "portabilitySocKey": "b3b1c3d3c6a0b1bf436ab651fe58c185a66b0eec1aca432c3e72ec0049facdb1",
+      "portabilityHpkeSeed": "8a617d253983ac76e4559fd624241fe5320c9c58559f8124810d4837a4b5dc5b",
+      "ownerAddress": "0xd5df20c297735e2f90689f5b0b785723d053d951",
+      "boxKeyRef": "0x4c33e6fe1474bdd60e2dc377ad6e68f092a8337a77d596f2a1bbde0ff28b74b5",
+      "envelopeOwner": "0xd0e921157bd3452fac9fde946670b97c7711d619",
+      "doorKindChunk": "5ecc84d5d4697bfe7fc3cc96757ada8bbf0ee83fc9cd070653b9cf3ca547f375"
+    }
+  ]
+}

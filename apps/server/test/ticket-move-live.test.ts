@@ -1,4 +1,5 @@
 /** The production wiring of ticket moves loads as one graph, and its route is closed to anyone not signed in. */
+import { Interface } from "ethers";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -14,13 +15,14 @@ process.env.CHECKIN_PASS_SECRET ??= "test-door-pass-secret";
 globalThis.fetch = (async () => { throw new Error("no network in tests"); }) as unknown as typeof fetch;
 /** A node on which slot 3 belongs to `slotOwner` and every wallet has sent nine transactions. */
 let slotOwner = "";
+const MC = new Interface(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[])"]);
 const rpc = createServer((req, res) => {
   let raw = "";
   req.on("data", (d) => (raw += d));
   req.on("end", () => {
     const answer = ({ id, method }: { id: number; method: string }) => ({
       jsonrpc: "2.0", id,
-      result: ({ eth_chainId: "0xa4b1", net_version: "42161", eth_blockNumber: "0x64", eth_getTransactionCount: "0x9", eth_call: "0x" + slotOwner.slice(2).padStart(64, "0") } as Record<string, string>)[method],
+      result: method === "eth_getBlockByNumber" ? { hash: "0x" + "64".repeat(32), number: "0x64", timestamp: "0x" + Math.floor(Date.now() / 1000 + 7).toString(16) } : ({ eth_chainId: "0xa4b1", net_version: "42161", eth_blockNumber: "0x64", eth_getTransactionCount: "0x9", eth_call: MC.encodeFunctionResult("aggregate3", [["0x64", slotOwner].map((v) => ({ success: true, returnData: "0x" + v.slice(2).padStart(64, "0") }))]) } as Record<string, string>)[method],
     });
     const q = JSON.parse(raw);
     res.setHeader("content-type", "application/json");
