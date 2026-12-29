@@ -170,6 +170,11 @@ test("each wave of a ticket has its own price, number and dates", () => {
   ]);
 });
 
+test("a wave is never sold at the price or number of its ticket", () => {
+  const [t] = read(inOrder(["ticket", "S~99~999"], ["wave", "A~5~10"], ["wave", "B~~"])).tickets;
+  assert.deepEqual(t!.waves, [wave("A", "5", 10), wave("B", "", null)], "a price nobody gave stays blank");
+});
+
 test("a wave is on sale when its ticket is, until it says otherwise", () => {
   const [t] = read(inOrder(["ticket", "S~~"], ["saleopens", "2027-01-05T09:00"], ["salecloses", "2027-03-01T09:00"],
     ["wave", "A~5~5"], ["salecloses", "2027-02-01T09:00"], ["wave", "B~6~5"], ["wave", "C~7~5"], ["saleopens", "2027-02-20T09:00"])).tickets;
@@ -228,6 +233,7 @@ test("a question WoCo asks itself, a private one made compulsory, and one with n
   assert.deepEqual(of(["ask", "Age"], ["required", "maybe"]), [[["Age", "typed", false]], ['Whether "Age" must be answered could not be read, so it is optional.']]);
   assert.deepEqual(of(["required", "yes"], ["ask", "Age"]), [[["Age", "typed", false]], ['"required" belongs straight after a question, so one that did not follow one was left out.']]);
   assert.deepEqual(of(["ask", ""], ["choose", "~a~b"], ["tick", " "]), [[], []]);
+  assert.deepEqual(of(["ask", "Age"], ["ask", ""], ["required", "yes"])[0], [["Age", "typed", false]], "not the question before the empty one");
   assert.deepEqual(readEventLink("ask=Name&genre=Music"), { refused: "There are no event details in this link." });
 });
 
