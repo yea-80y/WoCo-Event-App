@@ -1,8 +1,10 @@
 /**
- * What an organiser's ORGANISER KEY signs to change a ledger2 event, and what anyone
- * submitting it (in practice WoCo's relay) checks it against. WoCoTicketLedger version 2,
- * WoCo-Contracts master abf5fb5: capacity, sales cutoff, cancellation, seat moves, and
- * the bulk revoke the app shows as "Cancel" on a change that is still saving.
+ * What an organiser's ORGANISER KEY signs to change an event, and what anyone submitting it
+ * (in practice WoCo's relay) checks it against. WoCoTicketLedger version 2 (WoCo-Contracts
+ * abf5fb5) and version 3 (39271ff): capacity, sales cutoff, cancellation, seat moves, and
+ * the bulk revoke the app shows as "Cancel" on a change that is still saving. The six
+ * messages are field for field the same in both; the domain's version and the longest window
+ * are not, so a target always names its version (`ledger-traits.ts`).
  *
  * The organiser's browser builds these from values it reads from the chain itself,
  * cross-checks the digest with the ledger's own digest view, signs, and hands over the
@@ -23,15 +25,12 @@
 import type { EIP712TypeField } from "../auth/eip712-digest.js";
 import { eip712DigestHex } from "../auth/eip712-digest.js";
 import { recoverTypedStatementSigner, signTypedStatement, type TypedStatement } from "../crypto/digest-signature.js";
+import { ledgerSigning, type SignedLedgerVersion } from "./ledger-traits.js";
 
 export const LEDGER2_DOMAIN_NAME = "WoCoTicketLedger";
-export const LEDGER2_DOMAIN_VERSION = "2";
 
 /** `WoCoTicketLedger.NO_SEAT` (type(uint64).max): no seat, and the move out of one. */
 export const LEDGER2_NO_SEAT = (1n << 64n) - 1n;
-
-/** `WoCoTicketLedger.MAX_TERMS_SIGNATURE_TTL`: the longest window a signature may name. */
-export const LEDGER2_MAX_SIGNATURE_WINDOW_SECS = 48 * 60 * 60;
 
 /** `WoCoTicketLedger.MAX_SALES_EXTENSION`: how far ahead of now a cutoff may move, per move. */
 export const LEDGER2_MAX_SALES_EXTENSION_SECS = 730 * 24 * 60 * 60;
@@ -115,6 +114,8 @@ export interface Ledger2Target {
   chainId: number;
   /** The ledger's address: the domain's verifyingContract. */
   address: string;
+  /** Which contract is there: the domain's version, and the longest window it takes. */
+  version: SignedLedgerVersion;
 }
 
 const PRIMARY: Record<Ledger2Kind, keyof typeof LEDGER2_TYPES> = {
@@ -137,7 +138,7 @@ export function ledger2Statement(target: Ledger2Target, action: Ledger2Action): 
   return {
     domain: {
       name: LEDGER2_DOMAIN_NAME,
-      version: LEDGER2_DOMAIN_VERSION,
+      version: ledgerSigning(target.version).domainVersion,
       chainId: target.chainId,
       verifyingContract: target.address,
     },
@@ -184,13 +185,19 @@ export type Ledger2WindowRefusal =
 /**
  * Why the relay will not take a signature with this window at chain time `chainNowSecs`,
  * or null. Mirrors the ledger's own checks (`_checkWindow`: expired once chain time is
- * PAST the deadline, not yet valid while `issuedAt` is ahead of it, at most 48 h long),
- * then narrows: at least 5 minutes left, so it cannot lapse in the queue, and at most
- * 2 hours, so a signature handed to us is never a long-standing option.
+ * PAST the deadline, not yet valid while `issuedAt` is ahead of it, no longer than the
+ * version allows: 48 h on version 2, 6 h on version 3), then narrows: at least 5 minutes
+ * left, so it cannot lapse in the queue, and at most 2 hours, so a signature handed to us
+ * is never a long-standing option.
  */
-export function ledger2WindowRefusal(issuedAt: unknown, deadline: unknown, chainNowSecs: number): Ledger2WindowRefusal | null {
+export function ledger2WindowRefusal(
+  issuedAt: unknown,
+  deadline: unknown,
+  chainNowSecs: number,
+  version: SignedLedgerVersion,
+): Ledger2WindowRefusal | null {
   if (!isUintSeconds(issuedAt) || !isUintSeconds(deadline) || !isUintSeconds(chainNowSecs)) return "window_invalid";
-  if (deadline < issuedAt || deadline - issuedAt > LEDGER2_MAX_SIGNATURE_WINDOW_SECS) return "deadline_too_far";
+  if (deadline < issuedAt || deadline - issuedAt > ledgerSigning(version).maxWindowSecs) return "deadline_too_far";
   if (issuedAt > chainNowSecs) return "signature_not_yet_valid";
   if (deadline - chainNowSecs < LEDGER2_RELAY_MIN_LEFT_SECS) return "signature_expiring";
   if (deadline - chainNowSecs > LEDGER2_RELAY_MAX_LEFT_SECS) return "deadline_too_far";
