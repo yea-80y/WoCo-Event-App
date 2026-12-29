@@ -32,6 +32,12 @@ const MADE_PREFIX = "woco:site-from-link:";
 const scope = (owner: DraftOwner) => owner.toLowerCase() || "device";
 const keyFor = (owner: DraftOwner, siteId: string) => `${PREFIX}${scope(owner)}:${siteId}`;
 
+/** What another tab just stored: this very draft, something else kept here, or nothing of ours. */
+export function draftChange(key: string | null, owner: DraftOwner, siteId: string): "this" | "other" | null {
+  if (key === keyFor(owner, siteId)) return "this";
+  return key?.startsWith(PREFIX) || key?.startsWith(MADE_PREFIX) ? "other" : null;
+}
+
 function parse(raw: string | null): SiteDraft | null {
   if (!raw) return null;
   try {

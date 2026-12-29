@@ -7,7 +7,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { newSiteFromTemplate, type Site } from "@woco/shared";
 import { siteEventsIndexTopic } from "@woco/shared";
-import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
+import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
 
 /** "new": what is there can be written over, nothing more fits. */
 let full: boolean | "new" = false;
@@ -145,6 +145,19 @@ test("which website a link became is remembered per account, and is not a draft"
   assert.equal(readDraft(A, "link-1")?.site.siteId, "link-1", "a second design from the same link is left alone");
   full = true;
   assert.doesNotThrow(() => rememberMadeFrom(A, "link-2", "s2-y"));
+});
+
+test("another tab's save is told apart: this design, another one, or nothing of ours", () => {
+  saveDraft(A, site("two-tabs"), []);
+  const key = [...items.keys()].find((k) => k.endsWith(":two-tabs"))!;
+  assert.equal(draftChange(key, A, "two-tabs"), "this");
+  assert.equal(draftChange(key, A.toUpperCase().replace("0X", "0x"), "two-tabs"), "this");
+  assert.equal(draftChange(key, B, "two-tabs"), "other", "another account's design never comes on screen");
+  assert.equal(draftChange(key, "", "two-tabs"), "other");
+  assert.equal(draftChange(key, A, "two"), "other");
+  rememberMadeFrom(A, "link-9", "s2-x");
+  assert.equal(draftChange([...items.keys()].find((k) => k.endsWith(":link-9"))!, A, "two-tabs"), "other");
+  for (const k of [null, "", "woco:my-sites"]) assert.equal(draftChange(k, A, "two-tabs"), null);
 });
 
 test("a claim the browser refuses leaves the design where it was", () => {

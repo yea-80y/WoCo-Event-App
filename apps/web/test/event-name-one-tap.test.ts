@@ -197,7 +197,7 @@ test("a site's Publish tap asks first, and its name is pointed the same way as a
   assert.doesNotMatch(publish.slice(0, confirm), /await /, "nothing may await before the tap's passkey sheet");
   assert.ok(confirm < publish.indexOf("noticeLetsPublish()"), "before the notice check reads the network");
   assert.match(publish, /signedWith = deployRes\.data\.multisiteFeed && feedSigner \? feedSigner\.address : null;/);
-  assert.match(publish, /subEnsPointerFeed = signedWith \? \{ owner: signedWith, topic: multisiteFeedTopic\(site\.siteId\) \} : null;/);
+  assert.match(publish, /subEnsPointerFeed = signedWith \? \{ owner: signedWith, topic: multisiteFeedTopic\(sent\.site\.siteId\) \} : null;/);
   const point = body(msb, "async function pointSiteName(");
   assert.match(point, /if \(!feed \|\| p\.feedOwner !== 'client' \|\| !auth\.isAccountOwner \|\| !kernelKind\) return;/);
   assert.match(point, /autoPointName\(p\.label, p\.target, feed, \(typed\) => auth\.signTypedDataAsHolder\(typed, \{ silent: true \}\)\)/);

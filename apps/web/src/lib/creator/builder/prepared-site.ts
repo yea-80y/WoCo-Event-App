@@ -82,16 +82,20 @@ export function linksToAgree(site: Site, origin: SiteLinkOrigin | null): Outside
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */
 export type Place = { tab: "brand" | "events" } | { section: string };
-export interface ToDo { text: string; place: Place }
+/** `quote`: words of the design's own, shown apart from ours. */
+export interface ToDo { text: string; quote?: string; place: Place }
 
 export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] {
   const todo: ToDo[] = [];
   if (!site.theme.brandName.trim()) todo.push({ text: "Give your website a name.", place: { tab: "brand" } });
+  // On no page of the website, so looking through the pages does not show it.
+  const description = site.theme.siteDescription?.trim();
+  if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" } });
   const parts = [...partsOf(site)];
   const photos = parts.filter(({ item }) => item.kind === "image" && !item.ref);
   if (photos.length > 0) {
     todo.push({
-      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there, and one left empty does not show on your website.`,
+      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use: an empty box shows no picture, but its words can still turn up in search results.`,
       place: { section: photos[0]!.section },
     });
   }

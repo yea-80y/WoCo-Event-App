@@ -46,7 +46,7 @@ test("opening a link signs, sends and publishes nothing", () => {
 test("the person's own copy of a link wins over the link", () => {
   const open = body("openLink");
   const kept = open.indexOf("if (kept) return openDesign(kept.site");
-  assert.ok(kept > 0 && kept < open.indexOf("if (made)") && open.indexOf("if (made)") < open.indexOf("siteFromLink("));
+  assert.ok(kept > 0 && kept < open.indexOf("if (live)") && open.indexOf("if (live)") < open.indexOf("siteFromLink("));
   const asks = open.indexOf("if (screen === 'builder' && draftUnsaved && !confirm(");
   assert.ok(asks > 0 && asks < open.indexOf("readSiteLink("), "work nothing else holds is asked about first");
   assert.ok(builder.indexOf("if (asked) openLink(asked);") > builder.indexOf("claimDeviceDrafts(addr)"), "the account's step, which clears the screen, comes first");
@@ -57,7 +57,7 @@ test("addresses that came with a link stop Publish until they are agreed to", ()
   const gate = publish.indexOf("if (outsideToCheck.length > 0) {");
   assert.ok(gate > 0 && !publish.slice(0, gate).includes("await "), "before anything else happens");
   assert.match(builder, /const outsideToCheck = \$derived\(linksToAgree\(site, fromLink\)\);/);
-  const again = publish.indexOf("if (site.siteId !== pressedSite || outsideToCheck.length > 0) return;");
+  const again = publish.indexOf("if (gone || site.siteId !== pressedSite || outsideToCheck.length > 0) return;");
   const begins = publish.indexOf("publishState = 'publishing';");
   assert.ok(again > publish.lastIndexOf("await ", begins) && again < begins, "and once more when nothing is left to wait for");
   assert.match(builder, /\{#if fromLink && \(!fromLink\.hidden \|\| outsideToCheck\.length > 0\)\}/);
@@ -74,6 +74,55 @@ test("no other design takes the screen while one is being published", () => {
     assert.ok(stop > 0 && src.slice(src.indexOf("{") + 1, stop).trim() === "", name);
   }
   assert.match(builder, /if \(!auth\.ready \|\| publishPressed\) return;\s*void _prevAddr;/, "a link waits too");
+});
+
+test("undo never reaches into the design that was on screen before", () => {
+  // The same link has the same id in every account, so the id alone does not start a new history.
+  assert.match(body("show"), /historyOf = '';\s*canUndo = canRedo = false;/);
+  assert.match(body("stepBack"), /if \(historyOf !== site\.siteId\) return;/);
+  assert.match(builder, /if \(historyOf !== id\) \{ historyOf = id; history\.start\(design\); \} else history\.record\(design\);/);
+});
+
+test("what goes online is one copy, looked at again after every wait of the publish itself", () => {
+  const publish = body("handlePublish");
+  const sequence = publish.slice(publish.indexOf("const publishSequence = async () => {"), publish.indexOf("return { deployed: deployRes.data, sent };"));
+  const checks = publish.slice(publish.indexOf("const stillThatSite = () => {"), publish.indexOf("const publishSequence"));
+  assert.match(checks, /if \(gone \|\| site\.siteId !== goingOut\) throw /);
+  assert.match(checks, /if \(outsideToCheck\.length === 0\) return;[\s\S]*throw /);
+  assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
+  assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
+  assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site,/);
+  assert.equal(sequence.split("$state.snapshot(site)").length, 2, "one copy");
+  const after = publish.slice(publish.indexOf("const { deployed, sent } = result;"));
+  assert.match(after, /=== JSON\.stringify\(\[sent\.site, sent\.events\]\)\) \{\s*fromLink = null;\s*savedAs = draftText\(\);\s*dropDraft\(/, "changes made meanwhile stay a draft, with their list");
+  const other = after.indexOf("if (draftOwner !== publisher) {");
+  assert.ok(other > 0 && other < after.indexOf("upsertSiteRecord("), "another account's list is not written to");
+});
+
+test("a website counts as made from a link only once it was published", () => {
+  assert.match(body("publishedFrom"), /return made && siteIsLive\(/);
+  assert.match(builder, /const madeBefore = \$derived\.by\(\(\) => \{\s*void draftsVersion;\s*return isLinkSiteId\(site\.siteId\) \? publishedFrom\(gateAccount, site\.siteId\) : null;/);
+  assert.match(body("openLink"), /const live = publishedFrom\(draftOwner, id\);\s*if \(live\) \{/);
+  const publish = body("handlePublish");
+  const asked = publish.search(/const knewOfFirst = madeBefore;\s*draftsVersion\+\+;\s*if \(madeBefore && !knewOfFirst\) \{\s*showPublishError\(new Error\(MADE_BEFORE\)\);\s*return;/);
+  assert.ok(asked > 0 && !publish.slice(0, asked).includes("await "), "read afresh at the press: another tab may have published it");
+});
+
+test("a design open in two tabs goes on from the newest, and never while one is going out", () => {
+  assert.match(builder, /<svelte:window onkeydown=\{onUndoKey\} onstorage=\{onOtherTab\} \/>/);
+  const other = body("onOtherTab");
+  assert.match(other, /if \(change !== 'this' \|\| screen !== 'builder' \|\| publishPressed \|\| draftUnsaved\) return;/);
+  assert.doesNotMatch(other, /saveDraft\(|dropDraft\(/, "answering a save with a save would never end");
+});
+
+test("deleting a draft never writes over a list that was not read", () => {
+  assert.match(body("handleDeleteDraft"), /if \(mySites\.some\(\(r\) => r\.siteId === rec\.siteId\)\) \{\s*mySites = [^\n]*\s*saveMySites\(auth\.parent, mySites\);\s*\}/);
+});
+
+test("the note keeps a link's words apart from WoCo's own", () => {
+  const note = code("src/lib/creator/builder/LinkSiteNote.svelte");
+  assert.match(note, /<dt>Button<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd><strong>\{addressOwner\(link\.href\) \|\| link\.href\}<\/strong>/);
+  assert.match(note, /\{#if item\.quote\}<q class="quote">\{item\.quote\}<\/q>\{\/if\}/);
 });
 
 test("the account's list is read before a published website is added to it", () => {

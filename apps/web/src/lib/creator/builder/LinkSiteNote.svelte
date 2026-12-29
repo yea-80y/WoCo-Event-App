@@ -13,8 +13,8 @@
     unread: string[];
     /** This account already made a website from the same link. */
     madeBefore: boolean;
-    /** Publish was pressed with addresses still to agree to. */
-    urge: boolean;
+    /** How often Publish was pressed with addresses still to agree to. */
+    urge: number;
     onshow: (place: Place) => void;
     onagree: () => void;
     onopenmade: () => void;
@@ -23,7 +23,7 @@
   let { todo, outside, unread, madeBefore, urge, onshow, onagree, onopenmade, onhide }: Props = $props();
 
   let addresses = $state<HTMLElement | undefined>();
-  $effect(() => { if (urge) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
+  $effect(() => { if (urge > 0) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
 </script>
 
 <section class="note" aria-labelledby="link-note-heading">
@@ -40,20 +40,26 @@
   {#if todo.length > 0}
     <ul>
       {#each todo as item}
-        <li><span>{item.text}</span> <button type="button" class="show" onclick={() => onshow(item.place)}>Show me</button></li>
+        <li><span>{item.text}{#if item.quote}<q class="quote">{item.quote}</q>{/if}</span> <button type="button" class="show" onclick={() => onshow(item.place)}>Show me</button></li>
       {/each}
     </ul>
   {/if}
 
   {#if outside.length > 0}
-    <div class="addresses" class:urge bind:this={addresses}>
+    <div class="addresses" class:urge={urge > 0} bind:this={addresses}>
       <h3>These buttons leave your website</h3>
       <ul>
         {#each outside as link}
-          <li><span>“{link.label}” goes to <strong>{addressOwner(link.href)}</strong><span class="full">{link.href}</span></span></li>
+          <!-- Apart, in columns of their own: a label is the link's words and could say where it goes. -->
+          <li>
+            <dl>
+              <dt>Button</dt><dd>{link.label}</dd>
+              <dt>Goes to</dt><dd><strong>{addressOwner(link.href) || link.href}</strong><span class="full">{link.href}</span></dd>
+            </dl>
+          </li>
         {/each}
       </ul>
-      {#if urge}<p class="warn" role="alert">Check these addresses before you publish.</p>{/if}
+      {#if urge > 0}<p class="warn" role="alert">Check these addresses before you publish.</p>{/if}
       <button type="button" class="agree" onclick={onagree}>These are right</button>
     </div>
   {/if}
@@ -77,6 +83,10 @@
   p { margin: 0; }
   ul { margin: 0; padding: 0; list-style: none; width: 100%; }
   li { padding: 0.5rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  .quote { display: block; margin: 0.25rem 0; padding-left: 0.625rem; border-left: 2px solid var(--border-hover); color: var(--text); quotes: none; }
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.125rem 0.75rem; margin: 0; }
+  dt { color: var(--text-muted); }
+  dd { margin: 0; }
   .show, .hide { padding: 0; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
   .addresses { display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; width: 100%; padding: 0.75rem; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .urge { border-color: var(--warning); }
