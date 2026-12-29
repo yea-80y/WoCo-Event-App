@@ -247,6 +247,20 @@ test("the SOC relay refuses a payload bee could serve as a page, before anything
   }
   const prefixed = await post("/api/swarm/soc", { ...soc(siteRoot()), payload: "0x" + Buffer.from(siteRoot()).toString("hex") });
   assert.match(prefixed.error, /would be served as a website/, "a 0x prefix changes nothing");
+  // The SOC itself read as a node (its first 8 bytes taken as the span): identifier bytes 8-31,
+  // then the signature, the span and the payload carry the node; the payload alone does not.
+  const node = keyed(siteRoot(), randomBytes(32));
+  const whole = {
+    owner: "0x" + "11".repeat(20),
+    identifier: Buffer.concat([randomBytes(8), node.subarray(0, 24)]).toString("hex"),
+    signature: Buffer.from(node.subarray(24, 89)).toString("hex"),
+    span: Buffer.from(node.subarray(89, 97)).toString("hex"),
+    payload: Buffer.from(node.subarray(97)).toString("hex"),
+  };
+  assert.equal(servesAsPage(node.subarray(97)), false, "the payload alone is no page");
+  const asSoc = await post("/api/swarm/soc", whole);
+  assert.equal(asSoc.status, 400);
+  assert.match(asSoc.error, /would be served as a website/);
   // A JSON payload, as WoCo writes them, gets past this check (and stops later, on the made-up signature).
   const json = await post("/api/swarm/soc", soc(Buffer.from(JSON.stringify({ format: "woco.profile.v1", name: "x" }))));
   assert.doesNotMatch(json.error, /would be served as a website/);

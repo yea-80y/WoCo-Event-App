@@ -70,10 +70,21 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   if (b.gatewayUrl !== undefined && typeof b.gatewayUrl !== "string") {
     return c.json({ ok: false, error: "Invalid gatewayUrl" }, 400);
   }
-  // A stored SOC is listed on our gateway, and bee may read the chunk it wraps as a manifest
-  // root. Every payload WoCo writes is JSON or a feed page, neither of which can match.
-  const payloadHex = b.payload.replace(/^0x/, "");
-  if (/^(?:[0-9a-fA-F]{2})*$/.test(payloadHex) && servesAsPage(hexToBytes(payloadHex))) {
+  // A stored SOC is listed on our gateway, and bee could read it as a manifest root two ways:
+  // the chunk it wraps (the payload), or the SOC itself, whose first 8 bytes it would take as
+  // the span. The second is not out of reach for its writer, who picks the identifier, the
+  // payload and the signature's nonce. Every payload WoCo writes is JSON or a feed page, and
+  // neither reading of one can match.
+  const hex = (v: string, bytes?: number) => {
+    const h = v.replace(/^0x/, "");
+    return /^(?:[0-9a-fA-F]{2})*$/.test(h) && (bytes === undefined || h.length === bytes * 2) ? hexToBytes(h) : null;
+  };
+  const payload = hex(b.payload);
+  const [identifier, signature, span] = [hex(b.identifier, 32), hex(b.signature, 65), hex(b.span, 8)];
+  const asSoc = payload && identifier && signature && span
+    ? Uint8Array.from([...identifier.subarray(8), ...signature, ...span, ...payload])
+    : null;
+  if ((payload && servesAsPage(payload)) || (asSoc && servesAsPage(asSoc))) {
     return c.json({ ok: false, error: "This payload would be served as a website; this route stores data only" }, 400);
   }
 
