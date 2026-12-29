@@ -156,7 +156,7 @@ export function liveCodeDoorIo(h: CodeDoorHost, opts: { first: PasskeyWindowCode
     },
     // A refusal is thrown only for a change never sent.
     certainlyOff: (e, door) => e instanceof SafeOpRefusedError || addRecordCanGo(e, door.address),
-    adopt: async (ring) => (await import("../keyring/account-keys.js")).adoptOwnRing(h.keys(), ring.chain),
+    adopt: async (ring) => (await import("../keyring/account-keys.js")).adoptOwnRing(h.keys(), h.account, ring.chain),
     async label(door) {
       const { postSignedSoc } = await import("../swarm/client-soc.js");
       await writeDoorKind({ ownerKey: door.keys.ownerKey, account: h.account, post: (body) => postSignedSoc(body) });

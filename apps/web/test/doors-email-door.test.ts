@@ -86,8 +86,8 @@ test("the passkey page names the creating key from the account's own address, ne
 // ── The store: an email sign-in removes passkeys by the list change alone, never itself ──
 
 test("removal from a sign-in with no box key goes the plain way first, on both entry points", () => {
-  assert.match(body(STORE, "async function removePasskey("), /^async function removePasskey\(grantee: string, opts: \{ emailSignIn\?: boolean \} = \{\}\): Promise<void> \{\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(\[grantee\]\);/);
-  assert.match(body(STORE, "async function removePasskeys("), /^async function removePasskeys\(grantees: string\[\], opts: \{ notMine\?: boolean \} = \{\}\): Promise<void> \{\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(grantees, opts\);/);
+  assert.match(body(STORE, "async function removePasskey("), /^async function removePasskey\(grantee: string, opts: \{ emailSignIn\?: boolean; evenLastCode\?: boolean \} = \{\}\): Promise<void> \{\n  const \{ evenLastCode, \.\.\.words \} = opts;\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(\[grantee\], \{ evenLastCode \}\);/);
+  assert.match(body(STORE, "async function removePasskeys("), /^async function removePasskeys\(grantees: string\[\], opts: \{ evenLastCode\?: boolean \} = \{\}\): Promise<void> \{\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(grantees, opts\);/);
 });
 
 test("the plain removal: Safe only, never itself, a fresh confirm before the op, no key check or new keys, records after the server's read", () => {

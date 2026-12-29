@@ -3128,8 +3128,8 @@ async function _ringForChange(add: import("@woco/shared/keyring/ring").KeyRingMe
 }
 
 /** The ring this device just named onchain is the account's now: hold it as current. */
-async function _adoptOwnRing(chain: AccountChain): Promise<void> {
-  return (await _keys()).adoptOwnRing(_keysHost(), chain);
+async function _adoptOwnRing(parent: string, chain: AccountChain): Promise<boolean> {
+  return (await _keys()).adoptOwnRing(_keysHost(), parent, chain);
 }
 
 /** Put THIS passkey into the account's key ring when it has no entry yet; once, retried at unlock. */
@@ -3326,7 +3326,7 @@ async function _addPasskeyHere(
       : grantAdded,
     ring ?? undefined,
   );
-  if (ring && sent && boxKey) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+  if (ring && sent && boxKey) await _adoptOwnRing(parent, ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
   if (ring && sent && !boxKey) _seedOnlyRingNamed(parent, ring.chain.ringRef);
 
   // Best-effort past this point: the passkey already works. Without its record
@@ -3399,15 +3399,16 @@ async function addRecoveryCode(
  * ("sign this device out"). Signed raw by whichever passkey this is. Removing this
  * device's own passkey forgets what it held and signs out.
  */
-async function removePasskey(grantee: string, opts: { emailSignIn?: boolean } = {}): Promise<void> {
-  if (!_holdsBoxSeed()) return _removePasskeysPlain([grantee]);
+async function removePasskey(grantee: string, opts: { emailSignIn?: boolean; evenLastCode?: boolean } = {}): Promise<void> {
+  const { evenLastCode, ...words } = opts;
+  if (!_holdsBoxSeed()) return _removePasskeysPlain([grantee], { evenLastCode });
   if (_kind !== "passkey" || !_parent || !_seedAddress) throw new MainPasskeyRequiredError();
   // Never the last key that opens the data removing itself (Guard G) - read before any prompt.
-  if (!_deviceRole) await _removalGuard([grantee]);
+  if (!_deviceRole) await _removalGuard([grantee], { evenLastCode });
   // Removing a passkey changes who controls the account: a co-owner confirms fresh (#746). The sheet's answer must
   // give this sign-in's own key again, so the email sign-in never goes unless the passkey that stays still works (4.3).
   if (!_deviceRole) await _freshMainPasskey();
-  await _removePasskeyConfirmed(grantee, opts);
+  await _removePasskeyConfirmed(grantee, words);
 }
 
 /**
@@ -3465,10 +3466,9 @@ async function _removePasskeyConfirmed(grantee: string, opts: { emailSignIn?: bo
 
 /**
  * Remove several passkeys at once - the new-passkey alert's "No - remove them": one
- * confirm, one list change, then each record (Fable sign-off NIT-2). `notMine`: the person says they never added
- * these, so even the account's only recovery code goes (`_removalGuard`).
+ * confirm, one list change, then each record (Fable sign-off NIT-2). `evenLastCode`: see `_removalGuard`.
  */
-async function removePasskeys(grantees: string[], opts: { notMine?: boolean } = {}): Promise<void> {
+async function removePasskeys(grantees: string[], opts: { evenLastCode?: boolean } = {}): Promise<void> {
   if (!_holdsBoxSeed()) return _removePasskeysPlain(grantees, opts);
   const parent = _parent?.toLowerCase();
   const self = _seedAddress?.toLowerCase();
@@ -3500,7 +3500,7 @@ export const DOOR_CANNOT_REMOVE_ITSELF_MESSAGE = "Email sign-in is switched off 
  * with no box key leaves only through a removal that moves the keys, made from a passkey. Each record goes once the
  * server has read the list without it.
  */
-async function _removePasskeysPlain(grantees: string[], opts: { notMine?: boolean } = {}): Promise<void> {
+async function _removePasskeysPlain(grantees: string[], opts: { evenLastCode?: boolean } = {}): Promise<void> {
   const parent = _parent?.toLowerCase();
   const who = _safeWho();
   if (ACCOUNT_STACK !== "safe" || _holdsBoxSeed() || !parent || !who) throw new MainPasskeyRequiredError();
@@ -3550,7 +3550,7 @@ async function _rotateOnRemoval(
     const { knownDoorKind } = await import("./door-kinds.js");
     code = going.every((k) => knownDoorKind(account, k) === "code");
   }
-  return (await _keys()).rotateOnRemovalFor(_keysHost(), going, code ? { ...opts, code } : opts);
+  return (await _keys()).rotateOnRemovalFor(_keysHost(), going, { ...opts, ...(code ? { code } : {}), ...(account ? { parent: account } : {}) });
 }
 
 /**
@@ -4039,7 +4039,7 @@ async function approveDeviceLink(code: Uint8Array, offer: import("./device-link.
       );
       grantNonce = grant.nonce;
       addedHere = added === true;
-      if (ring && sent) await _adoptOwnRing(ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+      if (ring && sent) await _adoptOwnRing(parent, ring.chain).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
       return listedAt !== undefined ? { listedAt } : {};
     },
     // Safe: the warning first, the cleanup after it (X1). Kernel: unchanged.
@@ -4349,14 +4349,18 @@ async function _removalVerdict(going: readonly string[]): Promise<import("@woco/
 
 /**
  * The verdict as every removal acts on it. "refused" (this sign-in would remove itself with nothing left to sign in
- * with that opens the data) and "unread" always stop it. "last-code" stops it unless the person says the code is not
- * theirs. "last-opener" is returned for the words (another key, a stolen phone: allowed).
+ * with that opens the data) and "unread" always stop it. "last-opener" is returned for the words (another key, a stolen
+ * phone: allowed).
+ *
+ * "last-code" stops it unless `evenLastCode`. That a key is a code is the KEY'S OWN CLAIM: whoever holds a stolen
+ * passkey can write it for that passkey. So the claim may slow a removal down, never forbid it: the person can always
+ * say "I didn't add it", and a key the account knows as a passkey is removed as one whatever it says.
  */
-async function _removalGuard(going: readonly string[], opts: { notMine?: boolean } = {}): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> {
+async function _removalGuard(going: readonly string[], opts: { evenLastCode?: boolean } = {}): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> {
   const verdict = await _removalVerdict(going);
   if (verdict === "refused") throw new ShownError(LAST_OPENER_SELF_MESSAGE);
   if (verdict === "unread") throw new ShownError(OPENERS_UNREAD_MESSAGE);
-  if (verdict === "last-code" && !opts.notMine) throw new ShownError(LAST_CODE_MESSAGE);
+  if (verdict === "last-code" && !opts.evenLastCode) throw new ShownError(LAST_CODE_MESSAGE);
   return verdict;
 }
 

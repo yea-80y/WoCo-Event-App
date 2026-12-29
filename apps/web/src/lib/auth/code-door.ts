@@ -57,8 +57,8 @@ export interface CodeDoorIo<R> {
   envelope(door: CodeDoor): Promise<void>;
   /** After `add` threw past the envelope: true only when the key is certainly not on the account. */
   certainlyOff(e: unknown, door: CodeDoor): boolean;
-  /** This device takes the ring it just named as the account's. */
-  adopt(ring: R): Promise<void>;
+  /** This device takes the ring it just named as the account's; false when it did not. */
+  adopt(ring: R): Promise<boolean>;
   /** Write the record that says this key is a code. */
   label(door: CodeDoor): Promise<void>;
   labelled(door: CodeDoor): Promise<boolean>;
@@ -170,7 +170,7 @@ export async function addCodeDoor<R>(
     const { listedAt, ring } = await put(io, door, step);
 
     step("proving");
-    await io.adopt(ring).catch((e) => console.warn("[auth] own ring not recorded (non-fatal):", e));
+    const adopted = await io.adopt(ring).catch((e) => (console.warn("[auth] own ring not recorded (non-fatal):", e), false));
     let written = false;
     const [labelled, opens, envelope] = await Promise.all([
       until(io.sleep, "its record", async () => {
@@ -184,8 +184,10 @@ export async function addCodeDoor<R>(
     const proved = opens && envelope;
     const done = { address: door.address, proved, labelled };
     if (old === null) return { ...done, replaced: null, oldCodeProblem: null };
-    // A code nobody could read back, or that the account cannot tell is one, never costs the person the old one.
-    if (!proved || !labelled) return { ...done, replaced: false, oldCodeProblem: null };
+    // A code nobody could read back, or that the account cannot tell is one, never costs the person the old one. Without
+    // its own ring taken here the removal would ask for the passkey again, over the window still showing the new code.
+    // And never a removal on an account signed in here since.
+    if (!proved || !labelled || !adopted || !io.still()) return { ...done, replaced: false, oldCodeProblem: null };
 
     step("replacing");
     try {

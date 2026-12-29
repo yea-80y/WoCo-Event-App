@@ -49,7 +49,7 @@
     const shown = added;
     try {
       // One confirm and one list change for all of them. Theirs by their own word: even an only recovery code goes.
-      await auth.removePasskeys(shown, { notMine: true });
+      await auth.removePasskeys(shown, { evenLastCode: true });
       added = [];
       if (auth.parent) (await import("../../auth/new-passkey-alert.js")).acknowledgePasskeys(auth.parent, shown);
     } catch (e) {

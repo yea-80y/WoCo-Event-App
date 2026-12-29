@@ -24,6 +24,7 @@
   import { CONFIRMING_ON_BASE_MESSAGE } from "../../keyring/removal-steps.js";
   import {
     LAST_CODE_MESSAGE,
+    LAST_CODE_NOT_MINE_LINE,
     LAST_OPENER_SELF_MESSAGE,
     LAST_OPENER_WARNING,
     OPENERS_UNREAD_MESSAGE,
@@ -86,9 +87,15 @@
   // account's data; "last-opener" - another such key (a warning); "last-code" and "unread" - refused too (two doors
   // PR 3). Null while unread: the removal checks again itself.
   let verdict = $state<import("@woco/shared/keyring/doors").RemovalVerdict | null>(null);
-  const refusal = $derived(
-    verdict === "refused" ? LAST_OPENER_SELF_MESSAGE : verdict === "unread" ? OPENERS_UNREAD_MESSAGE : verdict === "last-code" ? LAST_CODE_MESSAGE : null,
-  );
+  // A row the account knows as a passkey is never held back by its own claim to be a code (`_removalGuard`).
+  const refusalFor = (r: PasskeyRow) =>
+    verdict === "refused"
+      ? LAST_OPENER_SELF_MESSAGE
+      : verdict === "unread"
+        ? OPENERS_UNREAD_MESSAGE
+        : verdict === "last-code" && r.kind !== "passkey"
+          ? LAST_CODE_MESSAGE
+          : null;
   // "Finish removing" pressed here (5b4b-3 PR 3 rule 3.3 i).
   let finishingOwed = $state(false);
   let owedError = $state<string | null>(null);
@@ -266,12 +273,13 @@
   const leftOutLine = (key: string) =>
     codes.some((r) => r.key === key) ? "Your recovery code will need replacing afterwards." : `${nameOf(key)} needs setting up again on its own device afterwards.`;
 
-  async function remove(r: PasskeyRow): Promise<void> {
+  // `notMine`: the person says they never added this code.
+  async function remove(r: PasskeyRow, notMine = false): Promise<void> {
     removing = r.key;
     removeError = null;
     try {
       // The email sign-in's row leaves through the same removal; only its words differ (5b4b-3 PR 3 rule 4.1).
-      await (isEmailDoor(r) && boxKey ? auth.turnOffEmailSignIn(r.key) : auth.removePasskey(r.key));
+      await (isEmailDoor(r) && boxKey ? auth.turnOffEmailSignIn(r.key) : auth.removePasskey(r.key, { evenLastCode: notMine || r.kind === "passkey" }));
       confirming = null;
       if (adding === "done") adding = "closed";
       loaded = false;
@@ -411,6 +419,9 @@
                 {#if auth.canMakeRecoveryCode && canAdd && coding === null}
                   <button class="remove" onclick={() => openCode(r.key)} disabled={busy} aria-label="Replace your recovery code">Replace</button>
                 {/if}
+                {#if !linkedOnly && confirming !== r.key}
+                  <button class="remove" onclick={() => openConfirm(r.key)} disabled={busy} aria-label="I didn't add this recovery code">Not yours?</button>
+                {/if}
               <!-- Email sign-in is switched off by its own step (5b4b-3 PR 3 Q4), never by "Remove": from a passkey only. -->
               {:else if (linkedOnly ? r.signedInWith : rows.length > 1) && confirming !== r.key && !isEmailDoor(r)}
                 <button
@@ -434,10 +445,14 @@
             {/if}
             {#if confirming === r.key}
               <div class="confirm">
-                {#if refusal}
+                {#if refusalFor(r) && removing !== r.key}
                   <!-- Guard G: the last key that opens the data never removes itself (5b4b-3 PR 3); nor does the last code go. -->
-                  <p>{refusal}</p>
+                  <p>{refusalFor(r)}</p>
+                  {#if verdict === "last-code"}<p>{LAST_CODE_NOT_MINE_LINE}</p>{/if}
                   <div class="pair">
+                    {#if verdict === "last-code"}
+                      <button class="btn btn--danger" onclick={() => remove(r, true)} disabled={busy}>I didn't add it - remove it</button>
+                    {/if}
                     <button class="btn btn--ghost" onclick={() => (confirming = null)}>Keep it</button>
                   </div>
                 {:else if r.signedInWith}

@@ -183,7 +183,7 @@ test("the provider never leaves the device: not in the grant, the envelope or th
 
 test("removing: a legacy device only itself, a co-owner any - confirmed fresh, off the list before the record", () => {
   const confirm = body(STORE, "async function removePasskey(");
-  assert.match(confirm, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, opts\);/);
+  assert.match(confirm, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, words\);/);
   const b = body(STORE, "async function _removePasskeyConfirmed(");
   assert.match(b, /if \(_deviceRole && target !== self\) throw new MainPasskeyRequiredError\(\);/);
   // The list change lands before the device record is removed (Fable sign-off).
@@ -274,7 +274,7 @@ test("more than one passkey needs an unlocked account: the screen follows the se
 test("TG.4 Guard G (5b4b-3 PR 3): every removal entry checks what it leaves from a fresh read, before any prompt", () => {
   // The single removal: before the fresh confirm (a co-owner; a legacy device removes only its own record).
   const one = body(STORE, "async function removePasskey(");
-  ascending("removePasskey", one.indexOf("if (!_deviceRole) await _removalGuard([grantee]);"), one.indexOf("if (!_deviceRole) await _freshMainPasskey();"));
+  ascending("removePasskey", one.indexOf("if (!_deviceRole) await _removalGuard([grantee], { evenLastCode });"), one.indexOf("if (!_deviceRole) await _freshMainPasskey();"));
   // Several at once (the new-passkey alert), this passkey possibly among them.
   const many = body(STORE, "async function removePasskeys(");
   ascending("removePasskeys", many.indexOf("await _removalGuard(targets, opts);"), many.indexOf("await _freshMainPasskey();"));
@@ -290,21 +290,25 @@ test("TG.4 Guard G (5b4b-3 PR 3): every removal entry checks what it leaves from
   assert.doesNotMatch(guard, /_doors\b|reusableDoorsAnswer/);
   assert.match(guard, /if \(read === "error"\) throw new ShownError\(/);
   assert.match(act, /if \(verdict === "refused"\) throw new ShownError\(LAST_OPENER_SELF_MESSAGE\);/);
-  // Two doors PR 3: what each key is, read fresh; an unread answer stops it; the only code goes on "not mine" alone.
+  // Two doors PR 3: what each key is, read fresh; an unread answer stops it; the only code goes when the person says so.
   assert.match(guard, /kindsForRemoval\(read\.removal, going, who\.key, \(keys\) => readDoorKinds\(who\.account, keys, \{ fresh: true \}\)\)/);
   assert.match(act, /if \(verdict === "unread"\) throw new ShownError\(OPENERS_UNREAD_MESSAGE\);/);
-  assert.match(act, /if \(verdict === "last-code" && !opts\.notMine\) throw new ShownError\(LAST_CODE_MESSAGE\);/);
+  assert.match(act, /if \(verdict === "last-code" && !opts\.evenLastCode\) throw new ShownError\(LAST_CODE_MESSAGE\);/);
   const banner = read("../src/lib/components/passkeys/NewPasskeyBanner.svelte");
-  assert.match(banner, /await auth\.removePasskeys\(shown, \{ notMine: true \}\);/);
-  assert.equal([STORE, banner, read("../src/lib/components/passkeys/YourPasskeys.svelte")].join("").split("notMine: true").length - 1, 1, "only the alert says so");
+  assert.match(banner, /await auth\.removePasskeys\(shown, \{ evenLastCode: true \}\);/);
+  // That a key is a code is its own claim: a stolen passkey can make it. A row the account knows as a passkey is removed
+  // as one, and a code always has "I didn't add it" - from an email sign-in too.
+  const rows = read("../src/lib/components/passkeys/YourPasskeys.svelte");
+  assert.match(rows, /auth\.removePasskey\(r\.key, \{ evenLastCode: notMine \|\| r\.kind === "passkey" \}\)\);/);
+  assert.match(rows, /verdict === "last-code" && r\.kind !== "passkey"\s*\? LAST_CODE_MESSAGE/);
+  assert.match(rows, /\{#if verdict === "last-code"\}\s*<button class="btn btn--danger" onclick=\{\(\) => remove\(r, true\)\} disabled=\{busy\}>I didn't add it - remove it<\/button>/);
+  assert.match(rows, /\{#if !linkedOnly && confirming !== r\.key\}\s*<button class="remove" onclick=\{\(\) => openConfirm\(r\.key\)\}[^>]*>Not yours\?<\/button>/);
+  assert.match(one, /if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(\[grantee\], \{ evenLastCode \}\);/);
   // The screen: the refused confirm offers no Remove, only "Keep it"; the warning and the pause line by the verdict.
   const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
-  const refused = screen.slice(screen.indexOf("{#if refusal}"), screen.indexOf("{:else if r.signedInWith}"));
-  assert.ok(refused.length > 0 && refused.includes("{refusal}"));
-  assert.match(
-    screen,
-    /verdict === "refused" \? LAST_OPENER_SELF_MESSAGE : verdict === "unread" \? OPENERS_UNREAD_MESSAGE : verdict === "last-code" \? LAST_CODE_MESSAGE : null,/,
-  );
+  const refused = screen.slice(screen.indexOf("{#if refusalFor(r) && removing !== r.key}"), screen.indexOf("{:else if r.signedInWith}"));
+  assert.ok(refused.length > 0 && refused.includes("{refusalFor(r)}"));
+  assert.match(screen, /verdict === "refused"\s*\? LAST_OPENER_SELF_MESSAGE\s*: verdict === "unread"\s*\? OPENERS_UNREAD_MESSAGE/);
   assert.doesNotMatch(refused, /onclick=\{\(\) => remove\(r\)\}/);
   assert.match(screen, /\{#if verdict === "ok"\}<p class="hint">\{OWN_REMOVAL_PAUSE_LINE\}<\/p>\{\/if\}/);
   // Every confirm for another key: an email sign-in's plain removal, a passkey's, and "Turn off email sign-in" (PR 3 Q4).
@@ -330,7 +334,7 @@ test("T4.1 the email sign-in's row offers 'Turn off' only to a sign-in that can 
   const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   // Offered on the row the device names by a positive signal, from a passkey (a box key), never a device linked the old way.
   assert.match(screen, /\{:else if isEmailDoor\(r\) && boxKey && !linkedOnly && confirming !== r\.key\}\s*<button class="remove" onclick=\{\(\) => openConfirm\(r\.key\)\} disabled=\{busy\} aria-label="Turn off email sign-in">Turn off<\/button>/);
-  assert.match(screen, /await \(isEmailDoor\(r\) && boxKey \? auth\.turnOffEmailSignIn\(r\.key\) : auth\.removePasskey\(r\.key\)\);/);
+  assert.match(screen, /await \(isEmailDoor\(r\) && boxKey \? auth\.turnOffEmailSignIn\(r\.key\) : auth\.removePasskey\(r\.key, \{ evenLastCode: notMine \|\| r\.kind === "passkey" \}\)\);/);
   // No second implementation: the words ride on the same removal, to the same rotation.
   const off = body(STORE, "function turnOffEmailSignIn(");
   assert.match(off, /\{\n\s+return removePasskey\(emailKey, \{ emailSignIn: true \}\);$/);
@@ -345,7 +349,7 @@ test("T4.1 the email sign-in's row offers 'Turn off' only to a sign-in that can 
 
 test("T4.4 the email sign-in goes only once the passkey that stays has just given the same key again - both branches compare", () => {
   const remove = body(STORE, "async function removePasskey(");
-  assert.match(remove, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, opts\);/);
+  assert.match(remove, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, words\);/);
   const fresh = body(STORE, "async function _freshMainPasskey(");
   // The key in memory: a new answer compared against it.
   assert.match(fresh, /if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\) \{\n\s+throw new Error\(/);
@@ -461,7 +465,7 @@ test("the screen: an only code is replaced, never just removed; codes are no bac
   const screen = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   assert.match(
     screen,
-    /\{#if r\.kind === "code" && \(codes\.length === 1 \|\| !boxKey\)\}\s*\{#if auth\.canMakeRecoveryCode && canAdd && coding === null\}\s*<button class="remove" onclick=\{\(\) => openCode\(r\.key\)\} disabled=\{busy\} aria-label="Replace your recovery code">Replace<\/button>\s*\{\/if\}/,
+    /\{#if r\.kind === "code" && \(codes\.length === 1 \|\| !boxKey\)\}\s*\{#if auth\.canMakeRecoveryCode && canAdd && coding === null\}\s*<button class="remove" onclick=\{\(\) => openCode\(r\.key\)\} disabled=\{busy\} aria-label="Replace your recovery code">Replace<\/button>\s*\{\/if\}\s*\{#if !linkedOnly/,
   );
   assert.match(screen, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => r\.kind === "passkey" && /);
   assert.match(screen, /\{#if auth\.canMakeRecoveryCode && codes\.length === 0\}/);

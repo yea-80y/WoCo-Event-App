@@ -69,7 +69,7 @@ function flow(over: Over = {}) {
     },
     envelope: async () => void log.push("envelope"),
     certainlyOff: () => false,
-    adopt: async (r) => void log.push(`adopt:${r}`),
+    adopt: async (r) => (log.push(`adopt:${r}`), true),
     label: async () => void log.push("label"),
     labelled: async () => true,
     opensAccount: async (_d, at) => (log.push(`account@${at}`), true),
@@ -199,12 +199,23 @@ test("Replace: the old code goes last, and only once the new one is proved and k
   assert.equal(r.replaced, true);
   assert.equal(log[0], `room:${OLD.toLowerCase()}`);
   assert.equal(log.at(-1), `remove:${OLD.toLowerCase()}`);
-  for (const over of [{ opensAccount: async () => false }, { envelopeOpens: async () => false }, { labelled: async () => false }] as Over[]) {
+  for (const over of [
+    { opensAccount: async () => false },
+    { envelopeOpens: async () => false },
+    { labelled: async () => false },
+    { adopt: () => Promise.reject(new Error("storage")) },
+    { adopt: async () => false },
+  ] as Over[]) {
     const f = flow(over);
     const kept = await quiet(() => addCodeDoor(f.io, { replace: OLD }));
     assert.equal(kept.replaced, false);
     assert.ok(!f.log.some((l) => l.startsWith("remove")), "the old code stays");
   }
+  // Signed out, or another account in, while it was being proved: no removal on whoever is here now.
+  let landed = false;
+  const left = flow({ opensAccount: async () => (landed = true), still: () => !landed });
+  assert.equal((await addCodeDoor(left.io, { replace: OLD })).replaced, false);
+  assert.ok(!left.log.some((l) => l.startsWith("remove")));
   const stuck = await quiet(() => addCodeDoor(flow({ removeOld: () => Promise.reject(new Error("try later")) }).io, { replace: OLD }));
   assert.deepEqual([stuck.proved, stuck.replaced, stuck.oldCodeProblem], [true, false, "try later"]);
 });
