@@ -4,8 +4,7 @@
  *
  * Its seller changed their mind, the organiser switched resale off, or its time came. From then no
  * new buyer counts on it (stock.ts) or is given it (match.ts); those who held before may still be, and
- * it comes down once they are done, or others put up cover them. The organiser's own unsold tickets do
- * not: a payment page can outlive its hold, and take one of those from under them.
+ * it comes down once they are done, or others put up cover them.
  */
 
 import { askUnanswered, holdsOnReturns } from "../event/reservation-store.js";

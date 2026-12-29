@@ -73,7 +73,7 @@ test("seats held: live holds and seats paid in the last ten minutes, nothing els
   assert.deepEqual(store.heldSeatsFor(GENERAL.event, GENERAL.series), [4]);
   // The malformed list is gone; the hold still counts by quantity.
   assert.equal(store.getReservation("malformed").seats, undefined);
-  assert.equal(store.heldFor(SEATED.event, SEATED.series), 2 + 2 + 3);
+  assert.equal(store.heldFor(SEATED.event, SEATED.series, "own"), 2 + 2 + 3);
 });
 
 test("the holds route lists seats only for a seated registration, the same for every caller, cacheable briefly", async () => {

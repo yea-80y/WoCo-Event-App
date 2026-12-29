@@ -667,8 +667,8 @@ export interface SeriesClaimStatus {
   held?: number;
   /** The event was cancelled (#644): `available` reads 0 and nothing is on sale. */
   cancelled?: boolean;
-  /** Its sale window has closed, and `available` counts only tickets people have put up for resale: still on sale. */
-  returnsOnly?: boolean;
+  /** Tickets people have put up for resale, sold apart: never in `available`. Absent when there are none. */
+  resale?: { available: number };
   /**
    * The marketing control the checkout shows, from the organiser's CONFIRMED
    * notice (2026-10-14). The page renders it and echoes it to create-checkout,

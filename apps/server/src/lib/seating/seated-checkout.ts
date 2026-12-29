@@ -77,14 +77,12 @@ export function seatedCheckoutRefusal(a: {
  * then bound to the hold in one step - or closed at once if the hold ran out meanwhile,
  * never left payable. `create` throwing is the caller's (nothing was bound). The hold is
  * read afresh here: another tab may have bound a session since the route's gates read it.
- * `short`: the organiser's own tickets do not cover this order (`HoldCheckout.short`).
  */
 export async function openHeldSession<S extends { id: string; expires_at?: number | null }>(
   holdId: string,
   account: string,
   expiresAtS: number,
   create: () => Promise<S>,
-  short: boolean,
   deps: {
     get(id: string): Reservation | null;
     expire(c: HoldCheckout): Promise<SessionExpiry>;
@@ -108,7 +106,7 @@ export async function openHeldSession<S extends { id: string; expires_at?: numbe
   }
   const session = await create();
   const expiresAtMs = (session.expires_at ?? expiresAtS) * 1000;
-  if (!deps.bind(hold.id, prev?.sessionId ?? null, { sessionId: session.id, account, expiresAtMs, ...(short ? { short } : {}) })) {
+  if (!deps.bind(hold.id, prev?.sessionId ?? null, { sessionId: session.id, account, expiresAtMs })) {
     const orphan: HoldCheckout = { sessionId: session.id, account, expiresAt: new Date(expiresAtMs).toISOString(), sessions: 1 };
     if ((await deps.expire(orphan)) === "error") deps.orphan?.(orphan);
     return ranOut;

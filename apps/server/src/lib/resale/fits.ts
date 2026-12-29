@@ -25,18 +25,11 @@ export function fits(l: ResaleListing, w: Wanted, theirs: TicketSale | undefined
   );
 }
 
-/** A buyer's hold: when it was given, and whether it counted on tickets put up for resale. */
-export interface Hold {
-  at: number;
-  onReturns: boolean;
-}
+/** When it began to come down. One that has not, though resale is over, is for every hold there is. */
+export const goneFrom = (l: ResaleListing): number => (l.winding ? Date.parse(l.winding.at) : Infinity);
 
 /** One coming down is only for those who held before it began to. */
-export const heldBeforeWinding = (l: ResaleListing, at: number): boolean => !l.winding || at <= Date.parse(l.winding.at);
-
-/** Those this hold may count on: once resale is over, only if it counted on them while it was not. */
-export const forHold = (w: { newBuyers: boolean }, listed: ResaleListing[], h: Hold): ResaleListing[] =>
-  w.newBuyers || h.onReturns ? listed.filter((l) => heldBeforeWinding(l, h.at)) : [];
+export const heldBeforeWinding = (l: ResaleListing, at: number): boolean => at <= goneFrom(l);
 
 /** Those a buyer who holds nothing yet may count on. */
 export const forNewBuyers = (w: { newBuyers: boolean }, listed: ResaleListing[]): ResaleListing[] => (w.newBuyers ? listed.filter((l) => !l.winding) : []);

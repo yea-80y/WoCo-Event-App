@@ -7,7 +7,7 @@ import { readSaleSupply } from "../lib/chain/sale-supply.js";
 import { registrationContractFor } from "../lib/event/onchain-registry.js";
 import { heldFor } from "../lib/event/reservation-store.js";
 import { checkSeriesSaleWindow } from "../lib/event/series-window.js";
-import { onlyReturnsOnSale, returnsInStock } from "../lib/resale/stock.js";
+import { resaleRefusal, returnsInStock } from "../lib/resale/stock.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
 import { organiserNoticeRead } from "../lib/legal/notice-gate.js";
 import { noticeMarketingMode, type MarketingMode } from "@woco/shared";
@@ -73,11 +73,11 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
     const found = supply?.kind === "found" ? supply : null;
     const totalSupply = found ? found.totalSupply : series.totalSupply;
     const claimed = found ? found.sold : 0;
-    // Tickets put up for resale are stock again; `claimed` still counts them as sold.
-    const returns = found && !found.cancelled && contract ? returnsInStock(event, series, series.onChainEventId, contract) : 0;
-    const onlyReturns = returns > 0 && onlyReturnsOnSale(event, series, checkSeriesSaleWindow(series));
-    const physicalAvailable = (onlyReturns ? 0 : Math.max(0, totalSupply - claimed)) + returns;
-    const held = heldFor(eventId, seriesId);
+    const physicalAvailable = Math.max(0, totalSupply - claimed);
+    // Tickets put up for resale are sold on their own line; `claimed` still counts them as sold.
+    const resale = found && !found.cancelled && contract && !resaleRefusal(series, checkSeriesSaleWindow(series))
+      ? returnsInStock(event, series, series.onChainEventId, contract) : 0;
+    const held = heldFor(eventId, seriesId, "own");
     // #644: a cancelled event reads as nothing available, so every buy button
     // already published — including bundles baked into organiser sites before
     // this field existed — shows "sold out"; new ones read `cancelled`.
@@ -92,7 +92,7 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
         // atomically when allocating a checkout hold.
         available: cancelled ? 0 : physicalAvailable,
         held,
-        ...(cancelled ? { cancelled: true } : onlyReturns ? { returnsOnly: true } : {}),
+        ...(cancelled ? { cancelled: true } : resale > 0 ? { resale: { available: resale } } : {}),
         ...((await marketing) ?? {}),
       },
     });

@@ -5,7 +5,7 @@
 
 import test, { after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -179,13 +179,14 @@ async function post(path: string, body: unknown, browser?: string): Promise<{ st
   });
   return { status: res.status, json: (await res.json()) as Record<string, any> };
 }
-const hold = async (eventId: string, quantity = 1, browser?: string, replaceReservationId?: string): Promise<string> => {
-  const r = await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity, ...(replaceReservationId ? { replaceReservationId } : {}) }, browser);
+const hold = async (eventId: string, quantity = 1, browser?: string, replaceReservationId?: string, resale = true): Promise<string> => {
+  const r = await post(`/api/events/${eventId}/series/${SERIES}/reserve`, { quantity, ...(resale ? { resale } : {}), ...(replaceReservationId ? { replaceReservationId } : {}) }, browser);
   assert.equal(r.status, 200, JSON.stringify(r.json));
   return (r.json.data ?? r.json).reservationId as string;
 };
-const checkout = (eventId: string, reservationId?: string, quantity = 1) =>
-  post("/api/stripe/create-checkout", { eventId, seriesId: SERIES, claimerEmail: "buyer@example.com", quantity, ...(reservationId ? { reservationId } : {}) });
+const own = (eventId: string, quantity = 1, browser?: string) => hold(eventId, quantity, browser, undefined, false);
+const checkout = (eventId: string, reservationId?: string, quantity = 1, resale = true) =>
+  post("/api/stripe/create-checkout", { eventId, seriesId: SERIES, claimerEmail: "buyer@example.com", quantity, ...(resale ? { resale } : {}), ...(reservationId ? { reservationId } : {}) });
 const total = (p: Sent) => p.line_items.reduce((n: number, l: Sent) => n + l.price_data.unit_amount * l.quantity, 0);
 const minutes = (p: Sent) => (p.expires_at - Date.now() / 1000) / 60;
 
@@ -214,7 +215,8 @@ test("switched off between the hold and the checkout: the same", async () => {
   up(id);
   const held = await hold(id);
   flag(false);
-  assert.deepEqual([(await checkout(id, held)).status, sent.length], [409, 0]);
+  const r = await checkout(id, held);
+  assert.deepEqual([r.status, r.json.error, sent.length], [409, "Resale isn't available for these tickets.", 0]);
 });
 
 test("the hold lapses while the ticket is being looked at: refused, not charged as an ordinary one", async () => {
@@ -253,20 +255,54 @@ test("without a hold: given one there and then, and refused while somebody holds
   assert.deepEqual([r.status, /Other buyers are holding/.test(r.json.error), sent.length], [409, true, 1]);
 });
 
-test("the organiser still has tickets: stamped, but not as one that needs a listed ticket", async () => {
+test("the organiser still has tickets: a resale order is stamped and held to its times, one for their own says nothing of it", async () => {
   chain.sold = 40n;
   const id = liveEvent();
   up(id);
-  assert.equal((await checkout(id, await hold(id))).status, 200);
-  assert.deepEqual([sent[0]!.metadata.resale, sent[0]!.metadata.resaleBy, minutes(sent[0]!) < 33], ["1", undefined, true]);
+  const held = await hold(id);
+  assert.equal((await checkout(id, held)).status, 200);
+  const m = sent[0]!.metadata;
+  assert.deepEqual([m.resale, m.resaleHeldAt], ["1", getReservation(held)!.createdAt]);
+  assert.ok(Date.parse(m.resaleBy) > sent[0]!.expires_at * 1000 && Date.parse(m.resaleBy) < sent[0]!.expires_at * 1000 + 10 * 60_000);
+  assert.equal((await checkout(id, await own(id), 1, false)).status, 200);
+  assert.doesNotMatch(JSON.stringify(sent[1]), /resale|request_three_d_secure/i);
 });
 
-test("nothing put up, or resale off: what Stripe is asked for does not mention it, field for field", async () => {
+test("the hold is of one kind and the request of the other: hold again, either way round", async () => {
+  chain.sold = 40n;
+  const id = liveEvent();
+  up(id);
+  for (const resale of [true, false]) {
+    const r = await checkout(id, await hold(id, 1, undefined, undefined, resale), 1, !resale);
+    assert.deepEqual([r.status, r.json.code, sent.length], [409, "HOLD_AGAIN", 0], `resale ${resale}`);
+  }
+});
+
+test("a request that does not say which is for the organiser's own: sold out, never a listed one", async () => {
+  const id = liveEvent();
+  up(id);
+  for (const resale of [undefined, false, "true", 1]) {
+    const r = await post("/api/stripe/create-checkout", { eventId: id, seriesId: SERIES, claimerEmail: "buyer@example.com", quantity: 1, resale });
+    assert.deepEqual([r.status, sent.length], [409, 0], String(resale));
+  }
+});
+
+test("the organiser's last is sold while its buyer fills the form in: sold out, though one is put up", async () => {
+  chain.sold = 49n;
+  const id = liveEvent(), held = await own(id);
+  up(id);
+  chain.sold = 50n;
+  supply.__resetSaleSupplyForTests();
+  const r = await checkout(id, held, 1, false);
+  assert.deepEqual([r.status, r.json.error, sent.length], [409, "Sold out", 0]);
+});
+
+test("an order for the organiser's own: with one put up, none, or resale off, Stripe is asked for the same, field for field", async () => {
   chain.sold = 40n;
   const id = liveEvent();
   const ask = async () => {
     sent = [];
-    assert.equal((await checkout(id)).status, 200);
+    assert.equal((await checkout(id, undefined, 1, false)).status, 200);
     // Each its own hold and moment, and the tag over them.
     const { expires_at: _at, client_reference_id: _tag, metadata: { reservationId: _hold, ...metadata }, ...rest } = sent[0]!;
     return JSON.stringify({ ...rest, metadata });
@@ -276,9 +312,8 @@ test("nothing put up, or resale off: what Stripe is asked for does not mention i
   const on = await ask();
   flag(false);
   const off = await ask();
-  assert.equal(off, none);
+  assert.deepEqual([off, on], [none, none]);
   assert.doesNotMatch(none, /resale|request_three_d_secure/);
-  assert.match(on, /request_three_d_secure/);
 });
 
 test("the stamp is under our tag: nobody can add it or take it off afterwards", async () => {
@@ -311,12 +346,12 @@ test("the hold lasts as long as the payment page, and ends with it", async (t) =
   assert.equal(isHeld(held), false);
 });
 
-test("an ordinary order's hold has its page too, and is not one that needs a listed ticket", async () => {
+test("an ordinary order's hold has its page too, and is of the organiser's own", async () => {
   chain.sold = 40n;
   const id = liveEvent();
-  const held = await hold(id);
-  await checkout(id, held);
-  assert.deepEqual([getReservation(held)!.checkout?.sessionId, getReservation(held)!.checkout?.short], [last(), undefined]);
+  const held = await own(id);
+  await checkout(id, held, 1, false);
+  assert.deepEqual([getReservation(held)!.checkout?.sessionId, getReservation(held)!.pool], [last(), undefined]);
   await letGo(id, held);
   assert.deepEqual([isHeld(held), shut], [false, [last()]]);
 });
@@ -366,6 +401,20 @@ test("paid before the page could be closed: the order stands", async () => {
   assert.equal((await letGo(id, held)).status, 409);
 });
 
+test("the listings cannot be read once the page is made: try again with the same hold, never sold out", async () => {
+  const id = liveEvent();
+  up(id);
+  const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true }), hold = (r.json.data ?? r.json).reservationId as string, bad = join(process.cwd(), ".data", "resale-listings", `${EVENTS[0]!.replace(/^e/, "0")}.json`);
+  whileStripeWorks = () => { writeFileSync(bad, "{x"); listings.__restartForTests(); };
+  const out = await checkout(id, hold);
+  rmSync(bad);
+  listings.__restartForTests();
+  whileStripeWorks = null;
+  assert.deepEqual([out.status, out.json.url, isHeld(hold)], [503, undefined, true], JSON.stringify(out.json));
+  assert.equal((await checkout(id, hold)).status, 200);
+  assert.deepEqual(shut, ["cs_new_" + (made - 1)], "one page at a time can be paid");
+});
+
 test("taken down while Stripe was making the page: closed at once, and no address is given out", async () => {
   const id = liveEvent();
   const l = up(id), held = await hold(id);
@@ -413,29 +462,26 @@ test("letting go of a hold closes its page first", async () => {
 });
 
 const CLOSED = { saleEnd: "2026-01-01T00:00:00Z" };
-test("the organiser's own sales have closed: only tickets put up are sold, and the order is stamped never to mint", async () => {
+test("the organiser's own sales have closed: only tickets put up are sold", async () => {
   chain.sold = 40n;
   const id = liveEvent({}, CLOSED);
-  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1 })).status, 409, "nothing put up");
+  assert.equal((await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true })).status, 409, "nothing put up");
   assert.equal((await checkout(id)).status, 409);
   up(id);
-  assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2 })).json.physicalAvailable], [1], "ten unsold, none of them for sale");
+  assert.equal((await checkout(id, undefined, 1, false)).status, 409, "none of the organiser's own");
+  assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2, resale: true })).json.physicalAvailable], [1], "ten unsold, none of them for sale");
   const held = await hold(id);
   assert.equal((await checkout(id, held)).status, 200);
-  assert.deepEqual([sent[0]!.metadata.resale, sent[0]!.metadata.returnsOnly], ["1", "1"]);
+  assert.deepEqual([sent[0]!.metadata.resale, sent.length], ["1", 1]);
   assert.ok(minutes(sent[0]!) < 33);
 });
 
-test("open sales are never stamped so; the ticket gone since the hold means closed, not one of the organiser's", async () => {
+test("the organiser's own sales have closed, and the ticket is gone since the hold: refused", async () => {
   chain.sold = 40n;
-  const open = liveEvent();
-  up(open);
-  await checkout(open, await hold(open));
-  assert.equal(sent[0]!.metadata.returnsOnly, undefined);
   const id = liveEvent({}, CLOSED);
   const l = up(id), held = await hold(id);
   listings.closeListing(l.id, "WITHDRAWN");
-  assert.deepEqual([(await checkout(id, held)).status, sent.length], [409, 1]);
+  assert.deepEqual([(await checkout(id, held)).status, sent.length], [409, 0]);
 });
 
 test("not on sale yet, an unreadable date, a holders-only ticket, or resale off: closed is closed", async () => {
@@ -446,15 +492,13 @@ test("not on sale yet, an unreadable date, a holders-only ticket, or resale off:
     const id = liveEvent({}, type);
     up(id);
     flag(what !== "off");
-    assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1 })).status, (await checkout(id)).status, sent.length], [409, 409, 0], what);
+    assert.deepEqual([(await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true })).status, (await checkout(id)).status, sent.length], [409, 409, 0], what);
   }
 });
 
-test("a hold from before the sales closed, and the ticket put up goes while the chain is read: refused, not charged", async () => {
+test("the ticket put up goes while the chain is read: refused, not charged", async () => {
   chain.sold = 40n;
-  const id = liveEvent(), held = await hold(id);
-  prime(id, {}, CLOSED);
-  const l = up(id);
+  const id = liveEvent(), l = up(id), held = await hold(id);
   chain.onEvent = () => void listings.closeListing(l.id, "WITHDRAWN");
   const r = await checkout(id, held);
   assert.deepEqual([r.status, sent.length], [409, 0]);
