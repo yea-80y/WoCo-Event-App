@@ -9,6 +9,7 @@
 import { isIntimateImageReport, reportReason, SUPPORT_EMAIL } from "@woco/shared";
 import { getFromAddress } from "../email/client.js";
 import type { OutboundEmail } from "../email/types.js";
+import { companyFooterHtml, companyFooterText } from "../email/company-footer.js";
 import { redactAddresses } from "../email/failure-ledger.js";
 import { sendEmail } from "../email/send.js";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
@@ -60,8 +61,8 @@ export function buildReportEmail(r: StoredReport): OutboundEmail {
     ...(r.email ? { replyTo: [r.email] } : {}),
     subject: `Report ${r.id}: ${what}`,
     // Plain text in a <pre>: nothing a stranger typed becomes a link or an image in our inbox.
-    html: `<pre style="font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap">${esc(text)}</pre>`,
-    text,
+    html: `<pre style="font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap">${esc(text)}</pre>${companyFooterHtml("#6b6a63")}`,
+    text: `${text}\n${companyFooterText()}`,
   };
 }
 

@@ -483,13 +483,13 @@ function healthReport() {
     // the consent file is, a missing record means unknown, not absent.
     marketingSuppression: suppressionStoreHealth(),
     marketingConsent: consentStoreHealth(),
-    // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
-    // left, or the store cannot be read. Counts only: what is reported is never public.
-    contentReports: contentReportsHealth(),
     // A yes at checkout that fulfilment could not record: the wording it rebuilt
     // no longer matched what the buyer read, or the event was unreadable. That
     // buyer is never mailed. Since boot, with the last time; reported, never paged.
     marketingOptInsDropped: droppedOptInsHealth(),
+    // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
+    // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
+    contentReports: contentReportsHealth(),
     // The sections that follow the account stack (Phase 5, lib/health/account-sections.ts):
     // a section exists only on the stack it watches.
     // Kernel:
