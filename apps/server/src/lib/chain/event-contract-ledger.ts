@@ -1,7 +1,8 @@
 import { JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError } from "ethers";
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
-import { broadcastMint, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
+import { broadcastMint, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, settleMint, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
+import { blockRef, checkNodeForProofs, lookForTwice, numbersPassed, proveMint, rpcOf, type MintProof, type Rpc } from "./mint-proof.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
 
 /**
@@ -588,7 +589,7 @@ export async function claimForLedger(
   return parseSlotClaimedSlots(receipt.logs, 1)[0];
 }
 
-/** A mint's transaction, handed over after it is signed and before it is sent. Called again if the node refuses it and it is signed anew. */
+/** A mint's transaction, handed over after it is signed and before it is sent. Called again only once every earlier one of the order is proved dead. */
 export type OnMintSigned = (tx: { hash: string; nonce: number; from: string; fromBlock: number }) => void;
 
 export async function batchClaimForLedger(
@@ -599,8 +600,9 @@ export async function batchClaimForLedger(
   sponsorPk: string,
   chainId: number,
   onSigned?: OnMintSigned,
+  sendBy?: number,
 ): Promise<number[]> {
-  return (await mintBatchLedger("batchClaimFor", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, onSigned)).slots;
+  return (await mintBatchLedger("batchClaimFor", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, onSigned, sendBy)).slots;
 }
 
 /**
@@ -615,8 +617,9 @@ export async function batchClaimBearerLedger2(
   sponsorPk: string,
   chainId: number,
   onSigned?: OnMintSigned,
+  sendBy?: number,
 ): Promise<number[]> {
-  return (await mintBatchLedger("batchClaimBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, onSigned)).slots;
+  return (await mintBatchLedger("batchClaimBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, onSigned, sendBy)).slots;
 }
 
 /**
@@ -633,12 +636,20 @@ export async function batchClaimSeatsBearerLedger2(
   sponsorPk: string,
   chainId: number,
   onSigned?: OnMintSigned,
+  sendBy?: number,
 ): Promise<SeatSlot[]> {
   if (seats.length !== burners.length) throw new Error("batchClaimSeatsBearer: seats and owners differ in length");
-  const r = await mintBatchLedger("batchClaimSeatsBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, seats, onSigned);
+  const r = await mintBatchLedger("batchClaimSeatsBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, seats, onSigned, sendBy);
   return seatsBySlot(r.slots, seats, r.receiptLogs, contractAddress, onChainEventId);
 }
 
+/** For a caller that names no deadline. */
+const SEND_WITHIN_MS = 5 * 60_000;
+
+/**
+ * One order, one live transaction: a second is signed only when every earlier one is proved
+ * unable to land (`proveMint`), with the same keys. `sendBy` (epoch ms): nothing is sent after it.
+ */
 async function mintBatchLedger(
   method: "batchClaimFor" | "batchClaimBearer" | "batchClaimSeatsBearer",
   onChainEventId: string,
@@ -649,6 +660,7 @@ async function mintBatchLedger(
   chainId: number,
   seats?: number[],
   onSigned?: OnMintSigned,
+  sendBy: number = Date.now() + SEND_WITHIN_MS,
 ): Promise<{ slots: number[]; receiptLogs?: readonly MintLog[] }> {
   if (burners.length === 0) throw new Error(`${method}: empty burners`);
   if ((method === "batchClaimSeatsBearer") !== (seats !== undefined)) throw new Error(`${method}: seats only with the seat mint`);
@@ -663,51 +675,82 @@ async function mintBatchLedger(
     `n=${burners.length} orderRef=${orderRefBytes32.slice(0, 10)}… chain=${chainId}`,
   );
 
-  // #994: signed here and sent raw, so the hash is known before broadcast and a
-  // failure is placed by phase (see lib/chain/mint-resolve.ts).
-  const sent = await broadcastMint({
-    queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: method }, send),
-    prepare: async (o) => {
-      // Estimate first, so a contract refusal is what a failure reports (explainMintFailure).
-      const req = seats
-        ? await contract.getFunction(method).populateTransaction(onChainEventId, burners, seats, orderRefBytes32, o)
-        : await contract.getFunction(method).populateTransaction(onChainEventId, burners, orderRefBytes32, o);
-      const populated = await wallet.populateTransaction(req);
-      const fromBlock = await provider.getBlockNumber();
-      const signed = await wallet.signTransaction(populated);
-      const hash = Transaction.from(signed).hash!;
-      onSigned?.({ hash, nonce: o.nonce, from: wallet.address.toLowerCase(), fromBlock });
-      return { signed, hash, fromBlock };
-    },
-    sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
-    isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
-  });
-  if (sent.kind === "refused" || sent.kind === "not-sent") {
-    return explainMintFailure(sent.err, wallet.address, contractAddress, chainId, burners.length, sent.kind === "not-sent");
-  }
-  if (sent.kind === "ambiguous") {
-    console.warn(`[sponsor ledger] ${method} send of ${sent.hash} failed after broadcast began - reading the chain:`, sent.err);
-  }
-
-  const attempt = { hash: sent.hash, contract: contractAddress, eventId: onChainEventId, owners: burners, fromBlock: sent.fromBlock };
-  let outcome;
-  try {
-    outcome = await resolveMint(attempt, liveMintIo(provider));
-  } catch (err) {
-    if (err instanceof MintUnresolvedError) {
-      // Refunded by the caller. If this transaction lands later its slots are
-      // burned: the hash and owners here are how to find them.
-      console.error(
-        `[mint-unresolved] ${method} event=${onChainEventId} contract=${contractAddress} chain=${chainId} ` +
-        `hash=${sent.hash} fromBlock=${sent.fromBlock} owners=${burners.join(",")}`,
-      );
+  const rpc = rpcOf(provider);
+  const io = liveMintIo(provider);
+  const from = wallet.address.toLowerCase();
+  const txs: Array<{ hash: string; nonce: number; from: string; fromBlock: number }> = [];
+  let minNonce = 0;
+  for (;;) {
+    // #994: signed here and sent raw, so the hash is known before broadcast and a
+    // failure is placed by phase (see lib/chain/mint-resolve.ts).
+    let signedTx: (typeof txs)[number] | null = null;
+    const sent = await broadcastMint({
+      queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: method, minNonce }, send),
+      prepare: async (o) => {
+        // Estimate first, so a contract refusal is what a failure reports (explainMintFailure).
+        const req = seats
+          ? await contract.getFunction(method).populateTransaction(onChainEventId, burners, seats, orderRefBytes32, o)
+          : await contract.getFunction(method).populateTransaction(onChainEventId, burners, orderRefBytes32, o);
+        const populated = await wallet.populateTransaction(req);
+        const fromBlock = await provider.getBlockNumber();
+        const signed = await wallet.signTransaction(populated);
+        // The reads above can hang for minutes; the hold these tickets come from ends.
+        if (Date.now() >= sendBy) throw new Error("too late to send this mint");
+        const hash = Transaction.from(signed).hash!;
+        signedTx = { hash, nonce: o.nonce, from, fromBlock };
+        onSigned?.(signedTx);
+        return { signed, hash, fromBlock };
+      },
+      sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
+      isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
+    });
+    // Nothing of this try went out, and every earlier one is proved dead.
+    if (sent.kind === "not-sent") {
+      return explainMintFailure(sent.err, wallet.address, contractAddress, chainId, burners.length, true);
     }
-    throw err;
-  }
-  if (outcome.kind === "not-minted") throw new Error(`ledger ${method} did not mint: ${outcome.why}`);
+    const tx = signedTx as (typeof txs)[number] | null;
+    if (!tx) throw new Error(`${method}: sent without a signed transaction`);
+    txs.push(tx);
+    // Whatever the node said, it was handed one: from here only the chain answers.
+    if (sent.kind !== "sent") {
+      console.warn(`[sponsor ledger] ${method} send of ${tx.hash} failed after broadcast began - reading the chain:`, sent.err);
+    }
 
-  console.log(`[sponsor ledger] ${method} confirmed txHash=${sent.hash} slots=${outcome.slots[0]}..${outcome.slots[outcome.slots.length - 1]}`);
-  return { slots: outcome.slots, ...(outcome.receiptLogs ? { receiptLogs: outcome.receiptLogs } : {}) };
+    let outcome;
+    try {
+      outcome = await settleMint(
+        { hash: tx.hash, contract: contractAddress, eventId: onChainEventId, owners: burners, fromBlock: Math.min(...txs.map((x) => x.fromBlock)) },
+        io,
+        () => proveMint({ chainId, contract: contractAddress, eventId: onChainEventId, owners: burners, txs }, rpc),
+        { eager: sent.kind === "refused" },
+      );
+    } catch (err) {
+      if (err instanceof MintUnresolvedError) {
+        // Refunded by the caller. If this transaction lands later its slots are
+        // burned: the hash and owners here are how to find them.
+        console.error(
+          `[mint-unresolved] ${method} event=${onChainEventId} contract=${contractAddress} chain=${chainId} ` +
+          `hash=${tx.hash} fromBlock=${tx.fromBlock} owners=${burners.join(",")}`,
+        );
+      }
+      throw err;
+    }
+    if (outcome.kind === "dead") {
+      console.warn(`[sponsor ledger] ${method} ${tx.hash}: nonce ${tx.nonce} went to another transaction, so it can never mint`);
+      if (Date.now() >= sendBy) throw new Error(`ledger ${method} did not mint: its transaction was displaced, and it is too late for another`);
+      minNonce = outcome.next;
+      continue;
+    }
+    if (outcome.kind === "not-minted") throw new Error(`ledger ${method} did not mint: ${outcome.why}`);
+
+    console.log(`[sponsor ledger] ${method} confirmed txHash=${tx.hash} slots=${outcome.slots[0]}..${outcome.slots[outcome.slots.length - 1]}`);
+    if (txs.length > 1) {
+      void lookForTwice({ contract: contractAddress, eventId: onChainEventId, owners: burners }, rpc).catch((err) => {
+        console.warn(`[sponsor ledger] ${method}: could not check for a second set:`, err instanceof Error ? err.message : err);
+      });
+    }
+    return { slots: outcome.slots, ...(outcome.receiptLogs ? { receiptLogs: outcome.receiptLogs } : {}) };
+  }
 }
 
 /** What the node did with one `reissue`. None of these says it executed: read the slot's owner. */
@@ -737,7 +780,7 @@ export async function reissueSlotLedger2(
   const wallet = new Wallet(sponsorPk, provider);
   const contract = new Contract(contractAddress, LEDGER2_CLAIM_ABI, wallet);
   const sent = await broadcastMint({
-    queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: "reissue" }, send),
+    queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: "reissue", secondGo: true }, send),
     prepare: async (o) => {
       // Estimates gas, so a contract refusal surfaces here with nothing broadcast.
       const req = await contract.getFunction("reissue").populateTransaction(onChainEventId, [slot], [newOwner], o);
@@ -784,50 +827,51 @@ export async function sponsorTxFate(
   return (await read()) ?? "gone";
 }
 
-/** What became of a mint this server sent before it stopped: one look, no waiting. Its slots are in `owners` order. */
+/**
+ * What became of a mint this server sent before it stopped: one look, no waiting. Its slots
+ * are in `owners` order. `not-minted` only at a FINALISED block: the operator refunds on it.
+ */
 export async function readSentMint(
   a: { hash: string; nonce: number; from: string; fromBlock: number; eventId: string; contract: string; owners: readonly string[]; chainId: number },
   io: MintResolveIo = liveMintIo(getProvider(a.chainId)),
-  fate: typeof sponsorTxFate = sponsorTxFate,
-): Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted"; why?: string } | { kind: "unknown"; why: string }> {
-  const look = () =>
-    resolveMint({ hash: a.hash, contract: a.contract, eventId: a.eventId, owners: a.owners, fromBlock: a.fromBlock }, io, { boundMs: 0 }).catch((err) => {
-      if (err instanceof MintUnresolvedError) return null;
-      throw err;
-    });
-  const answer = (r: NonNullable<Awaited<ReturnType<typeof look>>>) =>
-    r.kind === "minted" ? { kind: "minted" as const, slots: r.slots } : { kind: "not-minted" as const };
-  const first = await look();
-  if (first) return answer(first);
-  const f = await fate(a.hash, a.nonce, a.from, a.chainId);
-  if (f === "gone") {
-    // `gone` can rest on the nonce alone, read from a node ahead of the one asked for the logs.
-    const again = await look();
-    return again ? answer(again) : { kind: "not-minted", why: "its nonce was used by another transaction: confirm on a block explorer before refunding" };
-  }
-  return { kind: "unknown", why: f === "open" ? "its transaction may still land" : "its transaction landed but its tickets could not be read" };
+  rpc: Rpc = rpcOf(getProvider(a.chainId)),
+): Promise<{ kind: "minted"; slots: number[] } | { kind: "not-minted" } | { kind: "unknown"; why: string }> {
+  const attempt = { hash: a.hash, contract: a.contract, eventId: a.eventId, owners: a.owners, fromBlock: a.fromBlock };
+  const seen = await resolveMint(attempt, io, { boundMs: 0 }).catch((err) => {
+    if (err instanceof MintUnresolvedError) return null;
+    throw err;
+  });
+  if (seen?.kind === "minted") return { kind: "minted", slots: seen.slots };
+  const ask = (tag: "latest" | "finalized"): Promise<MintProof> =>
+    proveMint({ chainId: a.chainId, contract: a.contract, eventId: a.eventId, owners: a.owners, txs: [{ nonce: a.nonce, from: a.from }] }, rpc, tag);
+  const now = await ask("latest");
+  if (now.kind !== "dead") return now;
+  const settled = await ask("finalized").catch(() => null);
+  if (settled?.kind === "minted") return settled;
+  if (settled?.kind === "dead") return { kind: "not-minted" };
+  return { kind: "unknown", why: "it cannot mint as the chain stands, but that is not final yet: look again in half an hour before refunding" };
 }
 
 const SLOT_OWNER_ABI = new Interface(["function slotOwner(bytes32 eventId, uint256 slot) view returns (address)"]);
 
 /**
- * Proof that none of `txs` moved the slot, or ever can: at ONE block, the slot is still
- * `owner`'s and every sender is past its transaction's nonce. All reads name that block, so
- * a node lagging behind answers for its own past ("not yet") or not at all, never a mix.
+ * Proof that none of `txs` moved the slot, or ever can: at ONE block, named by its hash, the
+ * slot is still `owner`'s and every sender is past its transaction's nonce. A node that does
+ * not hold that block refuses, so the answers are never a mix.
  */
 export async function reissueNeverLanded(
   a: { onChainEventId: string; slot: number; owner: string; contract: string; chainId: number; txs: ReadonlyArray<{ nonce: number; from: string }> },
-  provider: Pick<JsonRpcProvider, "getBlockNumber" | "getTransactionCount" | "call"> = getProvider(a.chainId),
+  rpc: Rpc = rpcOf(getProvider(a.chainId)),
 ): Promise<boolean> {
-  const blockTag = await provider.getBlockNumber();
-  for (const from of new Set(a.txs.map((t) => t.from))) {
-    const next = await provider.getTransactionCount(from, blockTag);
-    if (a.txs.some((t) => t.from === from && t.nonce >= next)) return false;
-  }
+  const at = await blockRef(rpc, "latest");
+  if ((await numbersPassed(rpc, a.txs, at)) === null) return false;
   const data = SLOT_OWNER_ABI.encodeFunctionData("slotOwner", [a.onChainEventId, a.slot]);
-  const [owner] = SLOT_OWNER_ABI.decodeFunctionResult("slotOwner", await provider.call({ to: a.contract, data, blockTag }));
+  const [owner] = SLOT_OWNER_ABI.decodeFunctionResult("slotOwner", (await rpc("eth_call", [{ to: a.contract, data }, at])) as string);
   return (owner as string).toLowerCase() === a.owner;
 }
+
+/** Whether the node behind `chainId` can support these proofs (`/api/health` `mintProof`). */
+export const checkMintProofNode = (chainId: number): Promise<void> => checkNodeForProofs(rpcOf(getProvider(chainId)), chainId);
 
 function liveMintIo(provider: JsonRpcProvider): MintResolveIo {
   return {
@@ -880,7 +924,7 @@ export async function registerEventLedger(
   );
 
   const tx = await sendSponsorTx(
-    { chainId, address: wallet.address, provider: wallet.provider!, label: "registerEvent" },
+    { chainId, address: wallet.address, provider: wallet.provider!, label: "registerEvent", secondGo: true },
     (o) => {
       // Journal the intent BEFORE the node sees the tx — a throw aborts the
       // send (#318). Inside the closure so a nonce re-sync retry re-journals

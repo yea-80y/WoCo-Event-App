@@ -179,6 +179,8 @@ export interface FulfilmentDeps {
     orderRefBytes32: string,
     contract: EventContractTarget,
     onSigned?: OnMintSigned,
+    /** Epoch ms after which nothing may be sent (`PAID_LAST_SEND_MS`). */
+    sendBy?: number,
   ): Promise<number[]>;
   /** Contract batch cap — `ON_CHAIN_BATCH_MAX` in production. */
   onChainBatchMax: number;
@@ -200,6 +202,8 @@ export interface FulfilmentDeps {
     orderRefBytes32: string,
     contract: EventContractTarget,
     onSigned?: OnMintSigned,
+    /** Epoch ms after which nothing may be sent (`PAID_LAST_SEND_MS`). */
+    sendBy?: number,
   ): Promise<Array<{ slot: number; seat: number }>>;
   /** The mint transaction, before it is sent: how a mint is found if this process stops (unfinished-sales.ts). */
   recordMintSent(sessionId: string, sent: MintSent): boolean;
@@ -446,7 +450,8 @@ export async function fulfilPaidSession(
   applicationFeeId?: string,
 ): Promise<FulfilmentOutcome> {
   // From here, not from the mint: the hold's own time started at the payment.
-  const retryUntil = deps.now() + PAID_RETRY_MS;
+  const startedAt = deps.now();
+  const retryUntil = startedAt + PAID_RETRY_MS;
   const {
     eventId,
     seriesId,
@@ -1105,6 +1110,7 @@ export async function fulfilPaidSession(
           stoppedReason ??= reason;
         },
         tryAgain,
+        sendBy: startedAt + PAID_LAST_SEND_MS,
       });
       accountClaimBound = minted.accountClaimBound;
       mintUnresolved = minted.unresolved;
@@ -1554,6 +1560,11 @@ export async function fulfilPaidSession(
  * (`FULFIL_PIN_MS`): after that its tickets can be sold to somebody else.
  */
 export const PAID_RETRY_MS = 5 * 60_000;
+/**
+ * No mint is sent later than this into an order, a second one after a displaced first included:
+ * read for ten minutes, it must still fit inside the hold.
+ */
+export const PAID_LAST_SEND_MS = 9 * 60_000;
 export const PAID_RETRY_WAITS_MS = [2_000, 4_000, 8_000, 15_000] as const;
 type TryAgain = (what: string, err: unknown) => Promise<boolean>;
 
@@ -1582,6 +1593,8 @@ interface MintV2Args {
   onMinted(tickets: number): void;
   setStopped(reason: string): void;
   tryAgain: TryAgain;
+  /** Epoch ms: `PAID_LAST_SEND_MS` after the order began. */
+  sendBy: number;
 }
 
 /**
@@ -1750,12 +1763,12 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
       let chunkSlots: number[];
       let chunkSeats: number[] | undefined;
       if (a.seated) {
-        const minted = await deps.batchClaimSeatsOnChain(a.v2OnChainEventId, chunkAddresses, a.seated.seats, orderRefBytes32, a.mintContract, onSigned);
+        const minted = await deps.batchClaimSeatsOnChain(a.v2OnChainEventId, chunkAddresses, a.seated.seats, orderRefBytes32, a.mintContract, onSigned, a.sendBy);
         chunkSlots = minted.map((m) => m.slot);
         chunkSeats = minted.map((m) => m.seat);
         seatsForBurners.push(...chunkSeats);
       } else {
-        chunkSlots = await deps.batchClaimForOnChain(a.v2OnChainEventId, chunkAddresses, orderRefBytes32, a.mintContract, onSigned);
+        chunkSlots = await deps.batchClaimForOnChain(a.v2OnChainEventId, chunkAddresses, orderRefBytes32, a.mintContract, onSigned, a.sendBy);
       }
       slotsForBurners.push(...chunkSlots);
       a.onMinted(slotsForBurners.length);

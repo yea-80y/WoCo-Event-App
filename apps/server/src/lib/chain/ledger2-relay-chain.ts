@@ -337,7 +337,7 @@ export async function sendRelayBatch(
   const p = provider(chainId);
   const wallet = new Wallet(relayKey(), p);
   const data = aggregateData(ledgerAddress, calls);
-  return sendSponsorTx({ chainId, address: wallet.address, provider: p, label }, async (o) => {
+  return sendSponsorTx({ chainId, address: wallet.address, provider: p, label, secondGo: true }, async (o) => {
     const estimate = await p.estimateGas({ from: wallet.address, to: MULTICALL3_ADDRESS, data, value: 0n });
     const gasLimit = paddedLedger2RelayGas(estimate);
     if (gasLimit > RELAY_GAS_CEILING) throw new RelayGasCeilingError(gasLimit);

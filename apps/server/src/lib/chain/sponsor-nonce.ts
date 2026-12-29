@@ -57,19 +57,16 @@ const _nonces = new Map<string, number>();
 const keyOf = (chainId: number, address: string) => `${chainId}:${address.toLowerCase()}`;
 
 /**
- * True ONLY for failures where the node definitively REJECTED our transaction,
- * so it is not in the mempool and re-sending it under a corrected nonce runs
- * the action exactly once.
+ * Failures in which the node says our transaction's nonce is taken.
  *
- * The safety rule this encodes: never auto-retry a transaction that might still
- * be in flight. A retry re-signs the same call under a NEW nonce, so if the
- * original were pending, both would mine and the action would execute TWICE —
- * a double-mint on `batchClaimFor`, a duplicate registration on `registerEvent`.
+ * It does NOT prove another transaction took it: a gateway that sends ours twice
+ * answers the second time with the same words, and signing again then runs the
+ * action twice. So a caller asks for the second go (`secondGo`) only where a
+ * second run is harmless, and a mint never does: it proves the first one dead
+ * (`mint-proof.ts`).
  *
- *   nonce too low / NONCE_EXPIRED    rejected; the nonce was already consumed
- *                                    by a different tx    → retry is safe
- *   replacement underpriced          rejected; a different tx holds our nonce
- *                                    and we did not outbid it → retry is safe
+ *   nonce too low / NONCE_EXPIRED    the nonce was already consumed
+ *   replacement underpriced          a pending tx holds our nonce
  *   "already known"                  ACCEPTED — the identical tx is pending and
  *                                    WILL mine → retrying double-executes.
  *                                    Deliberately NOT matched here.
@@ -127,7 +124,16 @@ export function resetSponsorNonce(chainId: number, address: string): void {
  * mint does, so it knows the hash even when the broadcast call fails, #994).
  */
 export async function sendSponsorTx<T extends TransactionResponse | string>(
-  ctx: { chainId: number; address: string; provider: Provider; label: string },
+  ctx: {
+    chainId: number;
+    address: string;
+    provider: Provider;
+    label: string;
+    /** Sign again at a fresh nonce when the node says this one is taken. The action may then run TWICE. */
+    secondGo?: boolean;
+    /** The account is known to be past every nonce below this: a node behind may say otherwise. */
+    minNonce?: number;
+  },
   send: (overrides: NonceOverride) => Promise<T>,
 ): Promise<T> {
   const { chainId, address, provider, label } = ctx;
@@ -137,17 +143,18 @@ export async function sendSponsorTx<T extends TransactionResponse | string>(
     let nonce = _nonces.get(key);
     if (nonce === undefined) {
       nonce = await provider.getTransactionCount(address, "pending");
-      _nonces.set(key, nonce);
     }
+    nonce = Math.max(nonce, ctx.minNonce ?? 0);
+    _nonces.set(key, nonce);
 
     try {
       const tx = await send({ nonce });
       _nonces.set(key, nonce + 1);
       return tx;
     } catch (err) {
-      if (!isNonceError(err)) {
+      if (!ctx.secondGo || !isNonceError(err)) {
         // Revert, gas-estimation failure, RPC outage: the nonce was never
-        // consumed. Drop it rather than advance — advancing would leave a gap
+        // consumed (or, when the node says it was, our count is wrong). Drop it rather than advance — advancing would leave a gap
         // that stalls every later tx until the chain catches up.
         _nonces.delete(key);
         throw err;

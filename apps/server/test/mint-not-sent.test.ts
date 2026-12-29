@@ -94,16 +94,13 @@ test("the contract's own refusal is final", async () => {
   assert.equal(sends, 0);
 });
 
-test("once a node was handed one, no failure may be tried again", async () => {
-  // Refused outright.
+test("once a node was handed one, its words decide nothing: the order waits for the chain", async () => {
   estimate = () => ({ result: "0x5208" });
-  send = () => ({ error: { code: -32000, message: "insufficient funds for gas * price + value" } });
-  assert.notEqual(await nameOf(), "MintNotSentError");
-  assert.equal(sends, 1);
-  // Refused on its nonce, and the queue's second go fails before sending.
-  let n = 0;
-  estimate = () => (++n === 1 ? { result: "0x5208" } : { error: { code: -32000, message: "header not found" } });
-  send = () => ({ error: { code: -32000, message: "nonce too low" } });
-  assert.notEqual(await nameOf(), "MintNotSentError");
-  assert.equal(sends, 1);
+  for (const message of ["insufficient funds for gas * price + value", "nonce too low"]) {
+    send = () => ({ error: { code: -32000, message } });
+    // This chain never moves, so nothing is proved either way.
+    const settled = await Promise.race([nameOf(), new Promise((r) => setTimeout(() => r("waiting"), 3_000))]);
+    assert.equal(settled, "waiting", message);
+    assert.equal(sends, 1, message);
+  }
 });

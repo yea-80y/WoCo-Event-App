@@ -59,7 +59,7 @@ export type MintVerdict =
   | { kind: "nothing-to-mint" }
   /** Minted on chain, but the process stopped before the sale recorded it. */
   | { kind: "minted"; slots: number[]; sent: MintSent }
-  /** The transaction reverted, or its nonce went to another: it can never mint. */
+  /** At a finalised block: it can never mint. */
   | { kind: "not-minted"; why?: string }
   /**
    * No transaction is on record. It is written down before it is sent, unless that write failed
