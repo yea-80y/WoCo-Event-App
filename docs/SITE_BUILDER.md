@@ -55,8 +55,13 @@ Site
  └── subEnsLabel?              the site's woco.eth name, when claimed
 
 Section.type = hero | richText | gallery | image | eventsGrid | featuredEvent
-             | openingHours | map | contactForm | embed | productGrid
+             | openingHours | map | contactForm | embed | productGrid | layout
 ```
+
+`layout` is the flexible block: rows > columns > items (`site/layout.ts` in shared). A new kind of
+item (a product, say) is one variant there, one branch in `layout/LayoutSection.svelte` and its
+controls in `layout/edit-layer.ts`. `eachSiteImage` is the ONE list of where a site keeps images:
+Publish uploads from it and the server lists them on the gateway from it.
 
 `siteDescription` and the logo (`logoSwarmRef`, also the `og:image`) live on `theme`.
 `SITE_SCHEMA_VERSION = 1`.
@@ -143,6 +148,17 @@ entry in the browser, filed per account (`builder/site-drafts.ts`), and added ph
 IndexedDB under a `held:` reference (`builder/held-photos.svelte.ts`). A design made signed out goes
 to the account that signs in next. Publish asks for Stripe before any passkey sheet, uploads the
 held photos, then saves. `BuilderStripeGate.svelte` is a notice while they design, not a lock.
+
+**Hand editing happens on the preview** (`multi-site.html?edit=1`, framed beside the editor; full
+screen on a phone). `layout/edit-layer.ts` turns drags, typing and dropped photos into a `SiteEdit`
+message; the builder applies it (`layout/site-edit.ts`), records it for undo (`builder/history.ts`,
+the whole design) and sends the new design back. The preview never changes the design itself. On the
+live app it is on ANOTHER origin (the deploy's `<base>` points at the gateway): only messages cross,
+photos are sent as pictures, and both sides check who is speaking (`builder/preview-windows.ts`).
+Test builder work with page and frame on two origins.
+
+**A new section or item kind ships in this order:** the server, a site runtime release, then the app.
+The app first would let someone publish a page on a runtime that draws nothing for it.
 
 ---
 

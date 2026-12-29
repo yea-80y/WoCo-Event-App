@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { Site, FontFamilyId, RadiusScale, SitePalette, NavStyleId, LogoSize } from "@woco/shared";
+  import FontPicker from "../FontPicker.svelte";
+  import type { Site, RadiusScale, SitePalette, NavStyleId, LogoSize } from "@woco/shared";
   import { compressImage, imgPreset } from "../../../utils.js";
   import { builderImageUrl, holdPhoto, isHeld } from "../held-photos.svelte.js";
   import ColorField from "../ColorField.svelte";
@@ -49,12 +50,6 @@
   const displayLogoUrl = $derived(existingLogoUrl());
   const logoPending = $derived(isHeld(site.theme.logoSwarmRef));
 
-  const FONT_OPTIONS: { id: FontFamilyId; label: string; sample: string }[] = [
-    { id: 'system', label: 'System', sample: 'Aa' },
-    { id: 'serif', label: 'Serif', sample: 'Aa' },
-    { id: 'display', label: 'Display', sample: 'Aa' },
-  ];
-
   const RADIUS_OPTIONS: { id: RadiusScale; label: string; desc: string }[] = [
     { id: 'sm', label: 'Sharp', desc: '4px' },
     { id: 'md', label: 'Rounded', desc: '8px' },
@@ -73,12 +68,6 @@
     { id: 'center-logo',   label: 'Center Logo',    desc: 'Brand centered, hamburger opens a fullscreen overlay. Optional logo-split intro animation.' },
     { id: 'overlay-drawer', label: 'Overlay Drawer', desc: 'Minimal header, hamburger opens a fullscreen menu from the right on all devices.' },
   ];
-
-  const FONT_SAMPLE_STYLE: Record<FontFamilyId, string> = {
-    system: "system-ui, -apple-system, sans-serif",
-    serif: "Georgia, 'Times New Roman', serif",
-    display: "'Playfair Display', Georgia, serif",
-  };
 
   const PRESETS: { name: string; palette: SitePalette }[] = [
     { name: 'Dark Pub',  palette: { bg:'#0d0a06', text:'#f2ede4', muted:'#9a8f7c', accent:'#c8860a', accentHover:'#a96e06', border:'#2e2318', cardBg:'#1a1208' } },
@@ -206,19 +195,8 @@
 
   <!-- Font family -->
   <section class="section">
-    <h3 class="section-title">Font family</h3>
-    <div class="option-cards">
-      {#each FONT_OPTIONS as opt}
-        <button
-          class="option-card"
-          class:active={site.theme.fontFamily === opt.id}
-          onclick={() => { site.theme.fontFamily = opt.id; }}
-        >
-          <span class="font-sample" style="font-family: {FONT_SAMPLE_STYLE[opt.id]}">{opt.sample}</span>
-          <span class="option-label">{opt.label}</span>
-        </button>
-      {/each}
-    </div>
+    <h3 class="section-title">Fonts</h3>
+    <FontPicker bind:theme={site.theme} />
   </section>
 
   <!-- Border radius -->
@@ -623,11 +601,6 @@
     background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
   }
 
-  .font-sample {
-    font-size: 1.5rem;
-    line-height: 1;
-    color: var(--text);
-  }
 
   .option-label {
     font-size: 0.75rem;

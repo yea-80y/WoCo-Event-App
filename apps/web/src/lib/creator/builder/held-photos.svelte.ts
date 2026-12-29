@@ -1,4 +1,4 @@
-import type { Site } from "@woco/shared";
+import { eachSiteImage, type Site } from "@woco/shared";
 
 /**
  * Photos added to a website before they can be uploaded. The server takes a site photo only
@@ -66,27 +66,9 @@ export async function holdPhoto(dataUrl: string): Promise<string> {
   return ref;
 }
 
-/** Calls `visit` with every image reference in the site; a returned string replaces it. */
-function eachRef(site: Site, visit: (ref: string) => string | void): void {
-  const swap = <K extends string>(o: { [k in K]?: string }, k: K) => {
-    const ref = o[k];
-    const put = ref ? visit(ref) : undefined;
-    // Written only when replaced: a read inside a $derived must not write to the site.
-    if (put !== undefined) o[k] = put as (typeof o)[K];
-  };
-  swap(site.theme, "logoSwarmRef");
-  for (const page of site.pages) {
-    for (const s of page.sections) {
-      if (s.type === "hero") swap(s, "bgImageRef");
-      else if (s.type === "image") swap(s, "ref");
-      else if (s.type === "gallery") for (const img of s.images) swap(img, "ref");
-    }
-  }
-}
-
 export function heldRefs(site: Site): string[] {
   const out = new Set<string>();
-  eachRef(site, (ref) => { if (isHeld(ref)) out.add(ref); });
+  eachSiteImage(site, (ref) => { if (isHeld(ref)) out.add(ref); });
   return [...out];
 }
 
@@ -117,7 +99,7 @@ export async function uploadHeldPhotos(site: Site, upload: (dataUrl: string) => 
     const blob = blobs.get(held);
     if (!blob) throw new Error("A photo on this site is no longer on this device. Remove it, add it again, then publish.");
     const ref = await upload(await toDataUrl(blob));
-    eachRef(site, (r) => (r === held ? ref : undefined));
+    eachSiteImage(site, (r) => (r === held ? ref : undefined));
   }
 }
 

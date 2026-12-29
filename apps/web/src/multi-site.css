@@ -49,3 +49,6 @@ button {
 img { max-width: 100%; height: auto; display: block; }
 
 #app { width: 100%; }
+
+/* The heading font reaches every block, not only the ones that set it themselves. */
+.site :is(h1, h2, h3) { font-family: var(--font-heading, inherit); }

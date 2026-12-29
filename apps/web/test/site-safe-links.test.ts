@@ -19,7 +19,20 @@ test("the hero button only ever links through safeHref", () => {
   assert.match(hero, /const ctaHref = \$derived\(safeHref\(section\.ctaHref\)\)/);
   assert.match(hero, /href=\{ctaHref\}/);
   assert.ok(!/href=\{section\./.test(hero), "no raw organiser value in an href");
-  assert.match(hero, /safeSwarmRef\(section\.bgImageRef\)/);
+  assert.match(hero, /safeImageUrl\([^)]*section\.bgImageRef\)/);
+});
+
+test("the shared photo address refuses anything that is not a stored reference", () => {
+  const helper = readFileSync(join(SRC, "lib/components/site/site-image-url.svelte.ts"), "utf8");
+  assert.match(helper.slice(helper.indexOf("const safeImageUrl")), /safeSwarmRef\(/);
+});
+
+test("a flexible block's button and photos go through the same checks", () => {
+  const block = readFileSync(join(SRC, "lib/components/site/layout/LayoutSection.svelte"), "utf8");
+  assert.match(block, /const href = safeHref\(item\.href\)/);
+  assert.ok(!/href=\{item\./.test(block), "no raw organiser value in an href");
+  assert.ok(!/siteImageUrl\(/.test(block), "photos only through safeImageUrl");
+  assert.match(block, /safeImageUrl\(/);
 });
 
 function walk(dir: string): string[] {
