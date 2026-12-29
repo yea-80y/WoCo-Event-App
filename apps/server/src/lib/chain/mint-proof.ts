@@ -128,24 +128,40 @@ const ACCOUNT = "0x000000000000000000000000000000000000dead";
 /** No block has it. */
 const NO_BLOCK: BlockRef = { blockHash: "0x" + "11".repeat(32), requireCanonical: true };
 
-/** False when the node answers for a block that does not exist: nothing it says about a block then counts. */
+/** The node's own "I have no such block", in the words of geth, Nitro, Erigon and Reth. A timeout or a rate limit is not one. */
+function saysNoSuchBlock(err: unknown): boolean {
+  const e = err as { error?: { code?: unknown; message?: unknown }; info?: { error?: { code?: unknown; message?: unknown } } } | null;
+  const said = e?.error ?? e?.info?.error;
+  if (!said) return false;
+  return said.code === -32001 || /unknown block|(header|block)\b.*\bnot found/i.test(String(said.message));
+}
+
+/** False when the node answers for a block that does not exist: nothing it says about a block then counts. Throws when it said neither. */
 async function refusesUnknownBlock(rpc: Rpc, chainId: number): Promise<boolean> {
-  const answered = await rpc("eth_getTransactionCount", [ACCOUNT, NO_BLOCK]).then((r) => r !== null && r !== undefined, () => false);
-  nodeState(chainId).answersAnything = answered;
-  if (answered) console.error(`[mint-proof] chain ${chainId}: the node answered for a block that does not exist - no mint is proved dead`);
-  return !answered;
+  let answer: unknown;
+  try {
+    answer = await rpc("eth_getTransactionCount", [ACCOUNT, NO_BLOCK]);
+  } catch (err) {
+    if (!saysNoSuchBlock(err)) throw err;
+    nodeState(chainId).answersAnything = false;
+    return true;
+  }
+  if (answer === null || answer === undefined) throw new Error("no answer for an unknown block");
+  nodeState(chainId).answersAnything = true;
+  console.error(`[mint-proof] chain ${chainId}: the node answered for a block that does not exist - no mint is proved dead`);
+  return false;
 }
 
 /** At boot and on a timer: whether this node can support the proof at all. Never throws. */
 export async function checkNodeForProofs(rpc: Rpc, chainId: number): Promise<void> {
-  await refusesUnknownBlock(rpc, chainId);
   const s = nodeState(chainId);
   try {
+    await refusesUnknownBlock(rpc, chainId);
     await accountNumberAt(rpc, ACCOUNT, await blockRef(rpc, "latest"));
     s.failures = 0;
   } catch (err) {
     s.failures++;
-    console.warn(`[mint-proof] chain ${chainId}: a read by block hash failed (${s.failures}):`, err instanceof Error ? err.message : err);
+    console.warn(`[mint-proof] chain ${chainId}: reading by block hash failed (${s.failures}):`, err instanceof Error ? err.message : err);
   }
 }
 

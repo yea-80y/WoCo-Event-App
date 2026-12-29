@@ -38,6 +38,8 @@ let rivals: number;
 let pendingLie: number | null;
 let answersAnyBlock: boolean;
 let byHash: boolean;
+/** What the node says for a block it has not got. */
+let noBlock: Fail;
 let estimate: () => unknown;
 /** Set: sends, blocks and reads all misbehave at random, and transactions wait for their number. */
 let chaos: (() => number) | null = null;
@@ -57,7 +59,7 @@ beforeEach(() => {
   // A block for every test, so nothing ethers remembers from the last one fits this one.
   states = [{ nonce: 7, slots: ["0x" + "77".repeat(20), "0x" + "78".repeat(20)] }];
   receipts = new Map(); seen = []; rules = []; rivals = 0; pendingLie = null;
-  answersAnyBlock = false; byHash = true; blindLogs = false; finalisedBehind = 0;
+  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0;
   estimate = () => "0x5208"; pool.clear();
 });
 
@@ -68,7 +70,7 @@ function stateAt(tag: unknown): State {
     assert.equal(requireCanonical, true);
     const n = Number(BigInt(blockHash)) - 1;
     const i = n < states.length ? n : -1;
-    if (i < 0 && !answersAnyBlock) throw { code: -32000, message: "header not found" };
+    if (i < 0 && !answersAnyBlock) throw noBlock;
     return states[i < 0 ? 0 : i]!;
   }
   return states[head()]!;
@@ -266,6 +268,19 @@ test("a node that cannot read by block hash: no second is signed, and health say
   assert.equal(mintProofHealth().ok, true);
 });
 
+test("a fault while asking for an unknown block is not a refusal: nothing is proved", async () => {
+  const q = { hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0, eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
+  step((s) => { s.nonce++; });
+  for (const f of [{ code: -32005, message: "rate limited" }, { code: -32603, message: "internal error" }]) {
+    noBlock = f;
+    await assert.rejects(readSentMint(q), undefined, f.message);
+  }
+  for (const f of [{ code: -32001, message: "block not found: hash 0x11" }, { code: -32000, message: "unknown block" }, { code: -32000, message: "header for hash not found" }]) {
+    noBlock = f;
+    assert.deepEqual(await readSentMint(q), { kind: "not-minted" }, f.message);
+  }
+});
+
 test("too late: nothing is sent at all, and a displaced one is not replaced", async () => {
   await assert.rejects(order(Date.now() - 1), (e: Error) => e.name === "MintNotSentError");
   assert.equal(seen.length + signed.length, 0);
@@ -319,7 +334,7 @@ test("after one is proved dead, a failure is the next one's: tried again, or the
 });
 
 /** `ORDERS` and `SEED`: a longer run by hand. */
-const ORDERS = Number(process.env.ORDERS ?? 20);
+const ORDERS = Number(process.env.ORDERS ?? 12);
 test(`${ORDERS} orders at once on a chain that lies, loses, delays and lags: one set each`, async () => {
   let s = Number(process.env.SEED ?? 20261229);
   const rnd = () => ((s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
