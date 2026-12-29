@@ -122,6 +122,8 @@ DEV COMMANDS:
   Ledger2 relay: `LEDGER2_RELAY_PRIVATE_KEY` pays the gas for organiser-SIGNED ledger2 changes (capacity,
   cutoff, seats, cancel; `routes/ledger2-relay.ts`); no role on any contract, boot refuses it equal to any
   other platform key; once ledger2 is configured, unset = those changes 503 and `ledger2Relay` red.
+  `LEDGER3_MINT_SEED_SECRET` (32 bytes hex, equal to no other value or boot refuses): half of what makes a paid order's ticket keys again on ledger
+  version 3 (`lib/ledger3-mint/keys.ts`); unset = no card sale there, `ticketKeys` red. Check `ticketKeys.secretFp` after an env change.
   Sponsorship (#758): `ZERODEV_POLICY_SECRET` + `ZERODEV_PROJECT_ID` — the ZeroDev custom gas policy
   webhook (`/api/zerodev/policy/:secret`); unset = every sponsored userOp refused, `zerodevPolicy` red.
   Optional `ZERODEV_POLICY_MAX_OP_COST_WEI` (per-op ceiling, default 5e14).
@@ -778,6 +780,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     lists unstored boxes under `receipts`, and `.../orders/:root/burn` deletes the file whole (refused while
     the attendee ledger is unreadable or has lost a stored box's slots). ROLLBACK: a build before 2b reads
     an erased signed-in file as unreadable (alarm, fails closed))
+  no-backup/ledger3-mint-seeds/ (ledger version 3 - per paid order, the random value its ticket keys are made from until they are
+    delivered. NEVER in a backup or copied off the server: with the env secret it makes a live door code. Losing an open one leaves
+    those tickets to be replaced by their organiser. Unreadable, or made under another secret = never overwritten, `/api/health`
+    `ticketKeys` alarm, also when one is still kept 3 h on. A server stopped mid-order finishes it from this + `paid-orders/`)
   ticket-holds/ (#983 — per sale, each emailed ticket's QR sealed to the organiser's order key: the ONLY copy
     a bounced ticket can be resent from (the signing key is discarded at mint). Losing it leaves those
     tickets reissue-only. Unreadable = never overwritten, `/api/health` `email.ticketHolds` alarm. Never restore

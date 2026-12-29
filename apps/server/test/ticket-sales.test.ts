@@ -220,6 +220,12 @@ describe("seats (allocated seating)", () => {
     ts.recordSaleSlots("cs_1", EV, CONTRACT, [0, 1], undefined, [8, 9]);
     ts.__resetForTests();
     assert.deepEqual([...ts.mintedSeats(EV, CONTRACT)].sort((a, b) => a - b), [8, 9]);
+    // Asked for one sale: its own seats are no rival's, everybody else's are.
+    stub({ sessionId: "cs_2", paymentIntentId: "pi_2" });
+    ts.recordSaleSlots("cs_2", EV, CONTRACT, [2, 3], undefined, [30, 31]);
+    assert.deepEqual([...ts.mintedSeats(EV, CONTRACT, "cs_1")].sort(), [30, 31]);
+    assert.equal(ts.mintedSeats(EV, CONTRACT, "cs_unknown").size, 4);
+    assert.equal(ts.mintedSeats(EV, CONTRACT).size, 4, "the index itself is untouched");
   });
 });
 

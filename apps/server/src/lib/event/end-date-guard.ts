@@ -76,6 +76,11 @@ export function lastKnownChainEndMs(contract: EventContractTarget, onChainEventI
   return _endMemoAt.get(`${contractKey(contract)}:${onChainEventId.toLowerCase()}`)?.endMs;
 }
 
+/** An end somebody else just read there. */
+export function rememberChainEnd(contract: EventContractTarget, onChainEventId: string, endMs: number, now: number = Date.now()): void {
+  remember(_endMemoAt, `${contractKey(contract)}:${onChainEventId.toLowerCase()}`, endMs, ledgerTraits(contract.version).termsMove, now);
+}
+
 /** Our relay moved this registration's cutoff: forget the old one everywhere. */
 export function invalidateChainEnd(contract: EventContractTarget, onChainEventId: string): void {
   const id = onChainEventId.toLowerCase();

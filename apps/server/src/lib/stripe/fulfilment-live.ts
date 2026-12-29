@@ -9,6 +9,7 @@
  * the comments on `FulfilmentDeps` before changing one.
  */
 
+import { Wallet } from "ethers";
 import { getStripe } from "./client.js";
 import { hashEmail } from "../event/claim-service.js";
 import { getEvent } from "../event/service.js";
@@ -23,7 +24,9 @@ import { getOrderRecord, isOrderErased } from "../attendee-batch/ledger.js";
 import { fetchOrderKey } from "@woco/shared";
 import { BEE_URL } from "../../config/swarm.js";
 import { batchClaimForOnChain, batchClaimSeatsOnChain, generateBurner, ON_CHAIN_BATCH_MAX } from "../chain/sponsor-wallet.js";
-import { bindTicket } from "../gate/store.js";
+import { orderKeys } from "../ledger3-mint/keys.js";
+import { signedBefore, whatBecameOf } from "../ledger3-mint/look.js";
+import { bindingOf, bindTicket } from "../gate/store.js";
 import { claimSeatedHold, consume as consumeReservation, holdFilled, settleSeatedHold } from "../event/reservation-store.js";
 import { captureCheckoutConsent } from "../marketing/consent-capture.js";
 import { recordAttendeeEmail } from "../event/attendee-index.js";
@@ -34,7 +37,7 @@ import { sealDoorEntries } from "../checkin/door-entries.js";
 import { holdTickets } from "../ticket-hold/store.js";
 import { recordFailure } from "../email/failure-ledger.js";
 import { takingSales } from "./in-flight.js";
-import { beginPaidOrder, closePaidOrder } from "./paid-orders.js";
+import { beginPaidOrder, closePaidOrder, paidOrder } from "./paid-orders.js";
 import { mintJournal, orderTaken } from "./paid-orders-live.js";
 import { recordPendingRefund } from "./pending-refunds.js";
 import { noteFeeReturned } from "./first-sales.js";
@@ -58,8 +61,7 @@ import type { Burner, FulfilmentDeps } from "./fulfilment.js";
  * A one-time ticket key. Its private key never leaves this closure: it signs the
  * ticket's QR and, with receipts on, the ticket's receipt, then goes with the burner.
  */
-function liveBurner(): Burner {
-  const wallet = generateBurner();
+function burnerOf(wallet: { address: string; privateKey: string; signMessage(message: string): Promise<string> }): Burner {
   const key = () => Buffer.from(wallet.privateKey.slice(2), "hex");
   return {
     address: wallet.address,
@@ -105,7 +107,8 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   isOrderStored: (ref) => !!getOrderRecord(ref) && !isOrderErased(ref),
   fetchOrderKey: (ref) => fetchOrderKey(ref, BEE_URL),
   orderRefInOtherSale,
-  generateBurner: liveBurner,
+  generateBurner: () => burnerOf(generateBurner()),
+  orderBurners: (order, mustExist) => orderKeys(order, mustExist).map((key) => burnerOf(new Wallet("0x" + Buffer.from(key).toString("hex")))),
   holdingReceiptsOn: () => FEATURES.holdingReceiptsAllowed,
   holdingRequest: (sessionId) => {
     const r = getHolding(sessionId);
@@ -121,15 +124,17 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   onChainBatchMax: ON_CHAIN_BATCH_MAX,
   registrationSeatingFor,
   // Our own sales' seats on the contract the record names: a lapsed hold whose seats were
-  // sold meanwhile refunds rather than broadcast a mint the ledger would refuse.
+  // sold meanwhile refunds rather than broadcast a mint the ledger would refuse. Its own are
+  // no rival's: an order run again to be finished may have them on its sale already.
   claimSeatedHold: (reservationId, sessionId, eventId, seriesId) => {
     const id = lookupOnChainEventId(eventId, seriesId);
     const sale = saleContractFor(eventId, seriesId);
-    const minted = id && sale.ok ? mintedSeats(id, contractKey(sale.contract)) : new Set<number>();
+    const minted = id && sale.ok ? mintedSeats(id, contractKey(sale.contract), sessionId) : new Set<number>();
     return claimSeatedHold(reservationId, sessionId, eventId, seriesId, minted);
   },
   batchClaimSeatsOnChain,
   orderTaken,
+  signedBefore: (sessionId) => signedBefore(paidOrder(sessionId), (o) => whatBecameOf(o, getSale(sessionId)?.slots ?? [])),
   beginPaidOrder,
   mintJournal,
   closePaidOrder: (sessionId, how) => void closePaidOrder(sessionId, how),
@@ -143,7 +148,12 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
     recordTicketsEmailed(sessionId);
   },
   recordAutoRefund,
-  bindTicket,
+  // Bound by an earlier run of this order is bound.
+  bindTicket: (b) => {
+    if (bindTicket(b)) return true;
+    const had = bindingOf(b.eventId, b.seriesId, b.edition);
+    return had?.parentAddress === b.parentAddress.toLowerCase() && had.owner === b.owner?.toLowerCase();
+  },
   consumeReservation,
   cancellationGate,
   enqueueCancellationRefund: ({ eventId, sessionId, paymentIntentId, account }) => {

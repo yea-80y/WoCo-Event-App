@@ -24,6 +24,8 @@ export interface SweepDeps {
   /** Whether the contract is one this proof can read. */
   provable(o: PaidOrder): boolean;
   finalMint(o: PaidOrder): Promise<MintProof>;
+  /** Whether all of `slots` were minted for this order, whoever holds them now, at a finalised block. */
+  mintedFor(o: PaidOrder, slots: readonly number[]): Promise<boolean>;
   close(id: string, how: MintEnd): boolean;
   drop(id: string): boolean;
   now(): number;
@@ -42,12 +44,14 @@ export function endOf(o: PaidOrder): MintEnd {
 
 /**
  * One of its tickets has a new key since (a replacement, or a resale), so asking for the first keys no
- * longer finds it. The chain took that change: the ticket was there.
+ * longer finds it. The chain took that change: the ticket was there. An organiser can replace one without
+ * this server hearing of it; the ticket still carries the order it was minted for.
  */
-function movedOn(o: PaidOrder, sale: TicketSale | undefined): boolean {
+async function movedOn(o: PaidOrder, sale: TicketSale | undefined, d: SweepDeps): Promise<boolean> {
   if (!sale) return false;
   const slots = o.mint.landed?.slots ?? sale.slots;
-  return slots.every((s) => sale.slots.includes(s)) && slots.some((s) => sale.reissued?.[String(s)] !== undefined || sale.released?.[String(s)] !== undefined);
+  if (slots.length === 0 || !slots.every((s) => sale.slots.includes(s))) return false;
+  return slots.some((s) => sale.reissued?.[String(s)] !== undefined || sale.released?.[String(s)] !== undefined) || (await d.mintedFor(o, slots));
 }
 
 function note(id: string, why: string): void {
@@ -65,7 +69,8 @@ async function sweepOne(o: PaidOrder, d: SweepDeps): Promise<void> {
   if (d.now() < Date.parse(o.closed.at) + KEEP_CLOSED_MS) return;
   if (o.mint.attempts.length > 0 && d.provable(o)) {
     const p = await d.finalMint(o);
-    const moved = movedOn(o, sale);
+    const notWhereMinted = p.kind === "dead" || (p.kind === "unknown" && p.partly === true);
+    const moved = notWhereMinted && (await movedOn(o, sale, d));
     if (p.kind === "unknown" && !(moved && p.partly)) return;
     if (o.closed.how !== "operator") {
       if (p.kind === "dead" && o.mint.landed && !moved) return note(o.id, "its tickets were seen on the chain, and a final block does not have them");
