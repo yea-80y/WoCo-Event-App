@@ -68,13 +68,11 @@ export async function getOnChainHolding(q: HoldingQuery): Promise<ObjectHolding>
       // Read from the slots, not the claim logs: version 3 replaces and hands over tickets
       // without a new claim, so its logs miss a holder as well as keeping an old one.
       const { getOnChainEventAt } = await import("../chain/event-contract.js");
-      const { readSlotStates } = await import("../checkin/slot-state.js");
+      const { readSlotOwners } = await import("../checkin/slot-state.js");
       const target = { chainId: q.chainId, address: c.address.toLowerCase(), version: c.version };
       const event = await getOnChainEventAt(target, q.onChainEventId);
-      const minted = event ? Number(event.nextSlot) : 0;
-      const { owners } = await readSlotStates(target, q.onChainEventId, minted, { seats: false, supply: minted });
-      // Unread is not "not theirs".
-      if (owners.length < minted || owners.some((o) => o === null)) throw new Error("object holdings: not every ticket could be read");
+      // Throws unless every owner was read now: this decides access, so never the door's cache.
+      const owners = await readSlotOwners(target, q.onChainEventId, event ? Number(event.nextSlot) : 0);
       const holder = q.holder.toLowerCase();
       slots = owners.flatMap((o, i) => (o === holder ? [i] : []));
       break;

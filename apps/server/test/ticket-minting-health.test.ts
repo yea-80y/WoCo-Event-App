@@ -17,6 +17,7 @@ import {
   DEFAULT_TICKET_MINT_ALLOWANCE_MIN,
   DEFAULT_TICKET_MINT_ALARM_PCT,
   evaluateTicketMintAllowance,
+  evaluateTicketMintBuilt,
   evaluateTicketMintRamp,
   evaluateTicketSponsorAuthorised,
   evaluateTicketSponsorBalance,
@@ -36,9 +37,9 @@ const LEDGER = { chainId: 421614, address: "0x" + "1e".repeat(20), version: "led
 const RESETS = 1_790_000_000;
 const UNLIMITED = 0xffff_ffff;
 
-/** Fixtures here are version-1 ledgers, so `bearerMints` defaults to its "n/a". */
+/** Fixtures here are version-1 ledgers: `bearerMints` defaults to its "n/a", and this build mints there. */
 function readers(policy: () => Promise<unknown>, balance: () => Promise<bigint> = async () => parseEther("1")) {
-  const withDefault = async () => ({ bearerMints: "n/a", ...((await policy()) as object) });
+  const withDefault = async () => ({ bearerMints: "n/a", mintBuilt: true, ...((await policy()) as object) });
   return { ticketMintPolicy: withDefault, ticketSponsorBalance: balance } as unknown as Parameters<
     typeof probes.refreshTicketMinting
   >[0];
@@ -463,4 +464,17 @@ test("an unset events chain reads RED on the balance check, and the section repo
     if (saved === undefined) delete process.env.WOCO_EVENT_CHAIN_ID;
     else process.env.WOCO_EVENT_CHAIN_ID = saved;
   }
+});
+
+test("a contract version this build cannot mint on turns the section red, and an unread one reads unknown", async () => {
+  assert.deepEqual(evaluateTicketMintBuilt({ built: true }), { ok: true });
+  assert.equal(evaluateTicketMintBuilt({ built: null }).ok, null);
+  await probes.refreshTicketMinting(readers(async () => ({
+    contract: { ...LEDGER, version: "ledger3" }, sponsor: "0x" + "5a".repeat(20), sponsorAuthorised: true, bearerMints: "on", mintBuilt: false,
+    allowance: { perHour: 10_000, mintable: 10_000, windowResetsAt: RESETS },
+  })), silent);
+  const h = probes.ticketMintingHealth();
+  assert.equal(h.ok, false);
+  assert.equal(h.checks.mintBuilt.ok, false);
+  assert.match(h.checks.mintBuilt.reason ?? "", /cannot mint/);
 });

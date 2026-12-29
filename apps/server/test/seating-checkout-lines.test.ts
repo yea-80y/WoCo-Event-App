@@ -31,7 +31,7 @@ function heldHold(over: Partial<Reservation> = {}): Reservation {
   };
 }
 const gate = (held: Reservation | null, over: Record<string, unknown> = {}) =>
-  seatedCheckoutRefusal({ held, pin: PIN, contractVersion: "ledger2", persisting: true, feedSeating: FEED, feedPayment: PAY, ...over });
+  seatedCheckoutRefusal({ held, pin: PIN, seats: true, persisting: true, feedSeating: FEED, feedPayment: PAY, ...over });
 
 test("checkout sells only a seated hold on the pin, on ledger2, under its cap, at its prices", () => {
   assert.equal(gate(heldHold()), null);
@@ -40,7 +40,7 @@ test("checkout sells only a seated hold on the pin, on ledger2, under its cap, a
     ["a count hold", gate(heldHold({ seats: undefined }))],
     ["no pinned prices", gate(heldHold({ seatInfo: undefined }))],
     ["another plan", gate(heldHold({ planDigest: "0x" + "00".repeat(32) }))],
-    ["not ledger2", gate(heldHold(), { contractVersion: "ledger" })],
+    ["no seats on the contract", gate(heldHold(), { seats: false })],
   ] as const) assert.equal(r?.body.code, "SEATS_REQUIRED", why);
   assert.equal(gate(heldHold(), { persisting: false })?.status, 503);
   assert.equal(gate(heldHold({ checkout: { sessionId: "cs_3", account: "acct_1", expiresAt: later(20), sessions: 3 } }))?.body.code, "HOLD_AGAIN");
