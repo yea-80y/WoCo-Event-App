@@ -9,7 +9,9 @@
 
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 process.env.PAYMENT_QUOTE_SECRET = "test-secret-checkout-provenance-0123456789abcdef";
 // Constructs the SDK client only; every call on it below is mocked.
@@ -333,11 +335,31 @@ test("the webhook classifies before it consumes, and acts on nothing it did not 
   const consume = at("checkAndConsumeSession(session.id)");
   const tampered = at('if (verdict.kind === "tampered")');
   const shop = at("handleShopOrderPaid(session)");
-  const fulfil = at("fulfilPaidSession(session");
+  const fulfil = at("runFulfilment(session");
   assert.ok(classify < note && note < retry, "every verdict is noted against its session before any exit");
   assert.ok(classify < retry && retry < consume, "an unverifiable session is never consumed");
   assert.ok(foreign < consume, "a foreign session is never consumed");
   assert.ok(consume < tampered && tampered < shop && shop < fulfil, "shop and ticket flows run only for verified sessions");
+});
+
+test("an order finished later is classified as the webhook classified it, and nothing else reaches fulfilment", () => {
+  const src = readFileSync(new URL("../src/lib/ledger3-mint/finish-live.ts", import.meta.url), "utf-8");
+  const steps = [
+    "checkout.sessions.retrieve(sale.sessionId, {}, { stripeAccount: sale.connectedAccountId })",
+    "await classifyPaidSession(session, sale.connectedAccountId, liveProvenanceReads)",
+    "noteProvenanceVerdict(sale.sessionId, verdict)",
+    'if (verdict.kind !== "ours" || session.payment_status !== "paid") {\n      throw',
+    "isOrderErased(o.mint.orderRef)) throw",
+    "isBeingFulfilled(sale.sessionId) || !takingSales()) return;\n    await runFulfilment(session,",
+  ].map((needle) => {
+    assert.equal(src.split(needle).length, 2, needle);
+    return src.indexOf(needle);
+  });
+  assert.deepEqual(steps, [...steps].sort((a, b) => a - b));
+  // One way in, for the webhook and for this.
+  const callers = execFileSync("grep", ["-rlE", "fulfilPaidSession\\(|runFulfilment\\(", fileURLToPath(new URL("../src", import.meta.url)), "--include=*.ts"], { encoding: "utf-8" })
+    .trim().split("\n").map((f) => f.split("/src/")[1]).sort();
+  assert.deepEqual(callers, ["lib/ledger3-mint/finish-live.ts", "lib/stripe/fulfilment.ts", "lib/stripe/run-fulfilment.ts", "routes/stripe.ts"]);
 });
 
 test("both checkout routes tag the sessions they create", () => {
