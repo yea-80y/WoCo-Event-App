@@ -76,6 +76,15 @@ test("no other design takes the screen while one is being published", () => {
   assert.match(builder, /if \(!auth\.ready \|\| publishPressed\) return;\s*void _prevAddr;/, "a link waits too");
 });
 
+test("the account's list is read before a published website is added to it", () => {
+  const publish = body("handlePublish");
+  const read = publish.indexOf("if (auth.parent) void loadMySites(auth.parent.toLowerCase());");
+  assert.ok(read > publish.indexOf("await auth.ensureSession()") && read < publish.indexOf("publishState = 'publishing';"));
+  const load = body("loadMySites");
+  assert.match(load, /if \(!ok && listFor === addr\) listFor = '';/, "a declined signature is not an empty list");
+  assert.ok(!load.slice(load.indexOf("// A list") + 1, load.indexOf("mySites = swr.cached")).replace(/^[\s\S]*?if \(!ok \|\| _prevAddr !== addr\) return;/, "").includes("await "), "what this device holds is there at once");
+});
+
 test("both paste boxes read a link through the shared reader and follow it as an address", () => {
   for (const f of ["src/lib/creator/builder/SiteLinkBox.svelte", "src/lib/creator/events/ImportUrlPanel.svelte"]) {
     assert.match(code(f), /const to = preparedLinkIn\(text\);[\s\S]{0,120}navigate\(to\);/, f);

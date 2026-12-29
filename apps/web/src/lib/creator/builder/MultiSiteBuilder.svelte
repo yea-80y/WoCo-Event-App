@@ -404,6 +404,7 @@
     listFor = addr;
     if (!auth.hasSession) {
       const ok = await auth.ensureSession();
+      if (!ok && listFor === addr) listFor = ''; // declined: asked again when it is next needed
       if (!ok || _prevAddr !== addr) return;
     }
 
@@ -746,6 +747,8 @@
       const ok = await auth.ensureSession();
       if (!ok) return;
     }
+    // A list not read yet would be saved over with this one site in it.
+    if (auth.parent) void loadMySites(auth.parent.toLowerCase());
     if (stripeVerified !== true && !(await stripeLetsPublish())) return;
     if (!(await noticeLetsPublish())) return;
     // A change of account meanwhile puts another design on screen.
