@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
 import { AI_TXT, SITE_INSTRUCTIONS, SITE_LINK_EXAMPLE } from "../src/ai/instructions.js";
-import { contrast } from "../src/site/colour.js";
+import { contrast, mix } from "../src/site/colour.js";
 import type { LayoutButton, LayoutItem, LayoutSection } from "../src/site/layout.js";
 import { pagePath } from "../src/site/page-paths.js";
 import {
@@ -251,6 +251,26 @@ test("an address that grows past the limit once written out in full is not used"
   const to = (path: string) => (items(read(q(["button", `Go~https://a.example/${path}`]))).find((i) => i.kind === "button") as LayoutButton).href;
   assert.equal(to("x".repeat(400)), `https://a.example/${"x".repeat(400)}`);
   assert.equal(to("\u00e9".repeat(400)), "");
+  assert.equal(to("./".repeat(400)), "", "nor one that shrinks: what was given is measured first");
+});
+
+test("rows and moving words stop at their limit", () => {
+  const n = SITE_LINK_LIMITS.columns, words = SITE_LINK_LIMITS.tickerWords;
+  const wide = read(q(["row", Array(n + 3).fill("1").join("~")], ...Array.from({ length: n + 3 }, (_, i) => [["text", `t${i}`], ["col", "1"]] as [string, string][]).flat()));
+  const row = wide.pages[0]!.sections[0]!;
+  assert.ok(row.type === "layout" && row.rows[0]!.columns.length === n);
+  const ticker = items(read(q(["ticker", Array.from({ length: words + 5 }, (_, i) => `w${i}`).join("~")]))).find((i) => i.kind === "ticker");
+  assert.ok(ticker?.kind === "ticker" && ticker.words.length === words);
+});
+
+test("the same thing is said once, and a word from the language itself is not a setting", () => {
+  assert.equal(read(q(["block", "sparkle"], ["text", "a"], ["block", "sparkle"], ["text", "b"])).unread.length, 1);
+  assert.equal(read(q(["corners", "constructor"], ["text", "a"])).theme.radius, "md");
+});
+
+test("colour sums", () => {
+  assert.equal(mix("#000000", "#ffffff", 0.25), "#404040");
+  assert.equal(Math.round(contrast("#000000", "#ffffff")), 21);
 });
 
 test("the longest hostile link is read in no time", () => {

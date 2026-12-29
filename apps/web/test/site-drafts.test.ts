@@ -9,7 +9,8 @@ import { newSiteFromTemplate, type Site } from "@woco/shared";
 import { siteEventsIndexTopic } from "@woco/shared";
 import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
 
-let full = false;
+/** "new": what is there can be written over, nothing more fits. */
+let full: boolean | "new" = false;
 const items = new Map<string, string>();
 const g = globalThis as Record<string, unknown>;
 Object.defineProperty(globalThis, "localStorage", {
@@ -18,7 +19,7 @@ Object.defineProperty(globalThis, "localStorage", {
     get length() { return items.size; },
     key: (i: number) => [...items.keys()][i] ?? null,
     getItem: (k: string) => items.get(k) ?? null,
-    setItem: (k: string, v: string) => { if (full) throw new Error("quota"); items.set(k, v); },
+    setItem: (k: string, v: string) => { if (full === "new" ? !items.has(k) : full) throw new Error("quota"); items.set(k, v); },
     removeItem: (k: string) => void items.delete(k),
   },
 });
@@ -105,6 +106,7 @@ test("the same link opened on the account and signed out: both designs are kept,
   assert.equal(moved.site.eventsIndexTopic, siteEventsIndexTopic(moved.site.siteId));
   assert.equal(moved.updatedAt, 5);
   assert.deepEqual(moved.link, origin, "still to be gone through");
+  assert.deepEqual(readDraft(A, "link-1")!.link, origin);
   assert.equal(listDrafts(A).length, 2);
   assert.equal(listDrafts("").length, 0);
 });
@@ -112,10 +114,12 @@ test("the same link opened on the account and signed out: both designs are kept,
 test("with no room to keep both, signing in changes neither", () => {
   saveDraft(A, site("link-1", "the account's"), []);
   saveDraft("", site("link-1", "on screen"), []);
-  full = true;
-  claimDeviceDrafts(A);
-  assert.equal(readDraft(A, "link-1")!.site.theme.brandName, "the account's");
-  assert.equal(readDraft("", "link-1")!.site.theme.brandName, "on screen");
+  for (const room of [true, "new"] as const) {
+    full = room;
+    claimDeviceDrafts(A);
+    assert.equal(readDraft(A, "link-1")!.site.theme.brandName, "the account's");
+    assert.equal(readDraft("", "link-1")!.site.theme.brandName, "on screen");
+  }
 });
 
 test("a draft keeps what its link still has to be checked for, and only a whole record of it", () => {
@@ -136,6 +140,9 @@ test("which website a link became is remembered per account, and is not a draft"
   assert.equal(siteMadeFrom(B, "link-1"), null);
   assert.equal(siteMadeFrom("", "link-1"), null);
   assert.equal(listDrafts(A).length, 0);
+  saveDraft(A, site("link-1"), []);
+  rememberMadeFrom(A, "link-1", "s2-z");
+  assert.equal(readDraft(A, "link-1")?.site.siteId, "link-1", "a second design from the same link is left alone");
   full = true;
   assert.doesNotThrow(() => rememberMadeFrom(A, "link-2", "s2-y"));
 });

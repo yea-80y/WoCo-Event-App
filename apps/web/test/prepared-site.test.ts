@@ -26,6 +26,7 @@ test("the same design has the same id however its link was dressed up, and anoth
   assert.ok(!isLinkSiteId("s2-abc") && !isLinkSiteId(crypto.randomUUID()));
   assert.equal(linkSiteId(read("name=A&page=Home&text=Hello&utm_source=chat")), id);
   assert.equal(linkSiteId(read("page=Home&name=A&text=Hello")), id);
+  assert.equal(linkSiteId(read("name=A&page=Home&text=Hello&map=Bristol")), id, "what could not be used is not the design");
   assert.notEqual(linkSiteId(read("name=A&page=Home&text=Hello.")), id);
   assert.notEqual(linkSiteId(read("name=A&page=Home&text=Hello&fonts=anton~inter")), id);
 });
@@ -73,15 +74,16 @@ test("filling it in takes it off, and Show me leads to the right section", () =>
 });
 
 test("every button that leaves the site is named once, and pages of the site are not", () => {
-  const query = "name=A&page=/~Home&button=Follow~https://a.example/x&button=Visit~/visit&button=Later&page=/visit~Visit&button=Follow~https://a.example/x&button=Tickets~https://b.example/&button=Mail~mailto:a@b.example";
+  const query = "name=A&page=/~Home&button=Follow~https://a.example/x&button=Visit~/visit&button=Later&page=/visit~Visit&button=Follow~https://a.example/x&button=Tickets~https://b.example/&button=Tickets~https://b.example/two&button=Mail~mailto:a@b.example";
   const site = design(query);
   assert.deepEqual(leftToDo(site, []).map((t) => t.text), ["Choose where the “Later” button goes."], "the other goes to a page");
   assert.deepEqual(outsideLinks(site), [
     { label: "Follow", href: "https://a.example/x" },
     { label: "Tickets", href: "https://b.example/" },
+    { label: "Tickets", href: "https://b.example/two" },
     { label: "Mail", href: "mailto:a@b.example" },
   ]);
-  assert.deepEqual(linkOriginOf(read(query), site).outside, ["https://a.example/x", "https://b.example/", "mailto:a@b.example"]);
+  assert.deepEqual(linkOriginOf(read(query), site).outside, ["https://a.example/x", "https://b.example/", "https://b.example/two", "mailto:a@b.example"]);
   site.pages[0]!.sections.push({ id: "h", type: "hero", heading: "x", ctaLabel: "Go", ctaHref: "https://c.example/" });
   assert.equal(outsideLinks(site).at(-1)!.href, "https://c.example/");
 });

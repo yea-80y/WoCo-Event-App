@@ -47,7 +47,8 @@ test("the person's own copy of a link wins over the link", () => {
   const open = body("openLink");
   const kept = open.indexOf("if (kept) return openDesign(kept.site");
   assert.ok(kept > 0 && kept < open.indexOf("if (made)") && open.indexOf("if (made)") < open.indexOf("siteFromLink("));
-  assert.ok(open.indexOf("draftUnsaved && !confirm(") < open.indexOf("readSiteLink("), "work nothing else holds is asked about first");
+  const asks = open.indexOf("if (screen === 'builder' && draftUnsaved && !confirm(");
+  assert.ok(asks > 0 && asks < open.indexOf("readSiteLink("), "work nothing else holds is asked about first");
   assert.ok(builder.indexOf("if (asked) openLink(asked);") > builder.indexOf("claimDeviceDrafts(addr)"), "the account's step, which clears the screen, comes first");
 });
 
