@@ -183,6 +183,7 @@ type Step =
   | "storeHeldOrder"
   | "releaseHeldOrder"
   | "generateBurner"
+  | "orderBurners"
   | "signMessage"
   | "batchClaimForOnChain"
   | "bindTicket"
@@ -256,6 +257,8 @@ interface FakeOpts {
   /** Mint calls (either kind) that fail with nothing sent, and order-box stores that throw, before one works. */
   notSent?: number;
   storeThrows?: number;
+  /** Times the order's ticket keys cannot be kept before they can, and whether that may be asked again. */
+  keysFail?: { times: number; again: boolean };
   /** Run at each wait between tries. */
   onSleep?: (n: number) => void;
   stopping?: () => boolean;
@@ -346,6 +349,8 @@ function fakeDeps(o: FakeOpts = {}) {
 
   let notSent = o.notSent ?? 0, storeThrows = o.storeThrows ?? 0;
   let clock = 0;
+  let keysFail = o.keysFail?.times ?? 0;
+  const keyOrders: Array<Parameters<FulfilmentDeps["orderBurners"]>[0]> = [];
   const sleeps: number[] = [], burnersTried: string[][] = [];
   const mintTry = (burners: string[]) => {
     burnersTried.push(burners);
@@ -439,6 +444,15 @@ function fakeDeps(o: FakeOpts = {}) {
       return true;
     },
     isOrderStored: () => o.orderStored ?? true,
+    orderBurners: (order) => {
+      boom("orderBurners");
+      keyOrders.push(order);
+      if (keysFail > 0) {
+        keysFail--;
+        throw Object.assign(new Error("the order's ticket keys could not be saved"), { again: o.keysFail!.again });
+      }
+      return Array.from({ length: order.quantity }, (_, i) => ({ address: `0xkept${i}`, signMessage: async () => `kept${i}`, signHolding: () => { throw new Error("no receipt here"); } }));
+    },
     generateBurner: () => {
       boom("generateBurner");
       const n = burnerSeq++;
@@ -642,7 +656,7 @@ function fakeDeps(o: FakeOpts = {}) {
     },
   };
 
-  return { deps, calls, sleeps, burnersTried, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, begun, signedFor, closed, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
+  return { deps, calls, sleeps, burnersTried, keyOrders, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, begun, signedFor, closed, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
 }
 
 /** Units the refund covers: `full` = everything; a partial is pro-rata per unit. */
@@ -1936,6 +1950,46 @@ describe("trying again", () => {
     const waited = f.sleeps.reduce((a, b) => a + b, 0);
     assert.ok(waited < PAID_RETRY_MS && waited > PAID_RETRY_MS - 60_000, `waited ${waited}`);
     assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+  });
+
+  // Version 3: a lost key could not be replaced by us, so the order's keys are ones that can be made again.
+  const V3 = { ...RECORDED_CONTRACT, chainId: 8453, version: "ledger3" as const };
+  const onV3 = { sale: { ok: true as const, contract: V3 } };
+
+  test("version 3 mints and signs with the order's kept keys, asked for once with all that names the mint", async () => {
+    for (const seated of [undefined, {}]) {
+      const { f, outcome } = await run({}, { ...onV3, ...(seated ? { seated } : {}) });
+      assert.equal(outcome.issued, 2);
+      assert.deepEqual(f.keyOrders, [{ id: "cs_test_1", contract: V3, onChainEventId: ON_CHAIN_EVENT_ID, quantity: 2 }]);
+      assert.deepEqual(f.minted, [["0xkept0", "0xkept1"]]);
+      assert.deepEqual(f.emails[0]!.tickets.map((t) => t.qrContent.split("/").pop()), ["kept0", "kept1"]);
+      assert.ok(!f.calls.includes("generateBurner"));
+      assert.ok(f.calls.indexOf("orderBurners") < f.calls.indexOf("recordMintSent"));
+    }
+    for (const version of ["v2", "ledger", "ledger2"] as const) {
+      const { f } = await run({}, { sale: { ok: true, contract: { ...V3, version } } });
+      assert.ok(!f.calls.includes("orderBurners"), version);
+    }
+  });
+
+  test("version 3: keys that cannot be kept yet are asked for again, and nothing is sent before", async () => {
+    const { f, outcome } = await run({}, { ...onV3, keysFail: { times: 2, again: true } });
+    assert.equal(outcome.issued, 2);
+    assert.deepEqual(f.sleeps, PAID_RETRY_WAITS_MS.slice(0, 2));
+    assert.equal(f.mintsSent.length, 1);
+    assert.equal(f.refunds.length, 0);
+  });
+
+  test("version 3: no keys, no mint - refunded once, at once where waiting cannot help", async () => {
+    for (const again of [true, false]) {
+      const { f, outcome } = await run({}, { ...onV3, seated: {}, keysFail: { times: Infinity, again } });
+      assert.equal(outcome.issued, 0);
+      assert.equal(outcome.stoppedReason, "the order's ticket keys could not be saved");
+      assert.equal(f.burnersTried.length, 0);
+      assert.equal(f.refunds.length, 1);
+      assert.equal(f.sleeps.length > 0, again);
+      assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+    }
   });
 
   test("the tries and the reading of a sent mint both fit in the time its hold is kept", () => {

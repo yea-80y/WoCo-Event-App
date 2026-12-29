@@ -64,8 +64,19 @@ export interface LedgerTraits {
   /** Every mint takes the order's receipt fingerprint (`holdingRoot`), never zero. */
   mintTakesFingerprint: boolean;
   /**
-   * This build can mint on it. False = every sale is refused before the charge, whatever the
-   * server is configured to register on.
+   * A card ticket's one-off key can be made again until the ticket is delivered
+   * (`apps/server/src/lib/ledger3-mint/keys.ts`). Where our sponsor can replace a sold ticket there is
+   * no need, and the key exists in memory only.
+   */
+  keysRemade: boolean;
+  /**
+   * No sale without an end known to be ahead: when it cannot be read, one read earlier has to be well
+   * ahead, else the buyer is asked to try again. Where not, a failed read lets the sale go on.
+   */
+  saleNeedsKnownEnd: boolean;
+  /**
+   * This build can sell on it: mint, and finish an order the process stopped in the middle of.
+   * False = every sale is refused before the charge, whatever the server is configured to register on.
    */
   mintBuilt: boolean;
   /**
@@ -86,6 +97,8 @@ const NO_LEDGER = {
   bearerMints: false,
   replacedBy: "nobody",
   mintTakesFingerprint: false,
+  keysRemade: false,
+  saleNeedsKnownEnd: false,
   mintBuilt: true,
   receiptsBesideMint: false,
 } as const satisfies LedgerTraits;
@@ -105,6 +118,8 @@ export const LEDGER_TRAITS = {
     bearerMints: true,
     replacedBy: "sponsor",
     mintTakesFingerprint: false,
+    keysRemade: false,
+    saleNeedsKnownEnd: false,
     mintBuilt: true,
     receiptsBesideMint: true,
   },
@@ -119,6 +134,8 @@ export const LEDGER_TRAITS = {
     bearerMints: true,
     replacedBy: "organiser",
     mintTakesFingerprint: true,
+    keysRemade: true,
+    saleNeedsKnownEnd: true,
     mintBuilt: false,
     receiptsBesideMint: false,
   },

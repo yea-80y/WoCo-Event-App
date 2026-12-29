@@ -50,8 +50,8 @@ import { checkSalesWindow, salesClosedMessage } from "../lib/event/sales-window.
 import { checkSeriesSaleWindow, seriesSaleMessage } from "../lib/event/series-window.js";
 import { pageExpiresAt } from "../lib/event/checkout-expiry.js";
 import { checkoutHoldRefusal, clientKeyOf, holdTickets } from "../lib/event/general-hold.js";
-import { chainEventEndMsAt } from "../lib/event/end-date-guard.js";
-import { ledger2SaleStatus, noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
+import { readSaleEnd } from "../lib/event/sale-end.js";
+import { noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
 import { hashEmail } from "../lib/event/claim-service.js";
 import { checkObjectGate, gatePhase, gateNeedsClaimCount } from "../lib/object/gate-check.js";
 import { computeCardFees, MIN_APPLICATION_FEE_MINOR } from "../lib/stripe/checkout-fees.js";
@@ -1012,45 +1012,32 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
     return c.json({ ok: false, error: seriesSaleMessage(seriesWindow.reason) }, 409);
   }
 
-  // Chain-end backstop (#294). The feed gates above read `endDate`, which is
-  // editable; the contract's eventEndTs is not, and past it EVERY mint reverts
-  // SalesClosed — charge-then-auto-refund on 100% of sales. The chain end is
-  // immutable, so after the first read this is a memo hit (zero RPC). Fails
-  // OPEN on a transport error: the #241 feed gate still applies and the
-  // contract itself is the final refusal, exactly like the availability read.
-  //
-  // On ledger2 the organiser can extend the cutoff and cancel by signature through
-  // any relay, so both are read FRESH there, never from the memo (#995). Same
-  // fail-open on a transport error; the server's cancellation record above stays
-  // the fail-closed authority. The availability read below starts now, so the
+  // Chain-end backstop (#294). The feed gates above read `endDate`, which is editable; the
+  // contract's eventEndTs is not, and past it EVERY mint reverts SalesClosed. What a failed
+  // read means depends on the version (`lib/event/sale-end.ts`); the server's cancellation
+  // record above stays the fail-closed authority. The availability read starts now, so a
   // fresh status costs no extra round trip.
   const onChainRead = getOnChainEventAt(mintTarget, series.onChainEventId).then(
     (value) => ({ value, error: null as unknown }),
     (error: unknown) => ({ value: null, error }),
   );
-  let chainEndMs: number | null = null;
-  try {
-    if (ledgerTraits(mintTarget.version).termsMove) {
-      const status = await ledger2SaleStatus(mintTarget, series.onChainEventId);
-      if (status?.cancelled) {
-        noteChainCancelled(eventId, series.onChainEventId);
-        return c.json(
-          { ok: false, error: "Tickets for this event are not currently on sale. Please contact the organiser." },
-          409,
-        );
-      }
-      chainEndMs = status?.endMs ?? null;
-    } else {
-      chainEndMs = await chainEventEndMsAt(mintTarget, series.onChainEventId);
-    }
-  } catch (err) {
-    console.warn("[stripe/create-checkout] chain-end read failed (continuing):", err);
+  const saleEnd = await readSaleEnd(mintTarget, series.onChainEventId);
+  if (saleEnd.kind === "cancelled") {
+    noteChainCancelled(eventId, series.onChainEventId);
+    return c.json(
+      { ok: false, error: "Tickets for this event are not currently on sale. Please contact the organiser." },
+      409,
+    );
   }
-  if (chainEndMs !== null && Date.now() >= chainEndMs) {
+  if (saleEnd.kind === "unknown") {
+    console.warn(`[stripe/create-checkout] BLOCKED — on-chain sales end not known; refusing to charge (eventId=${eventId.slice(0, 8)} series=${seriesId.slice(0, 8)})`);
+    return c.json({ ok: false, error: "Ticketing is temporarily unavailable — please try again shortly." }, 503);
+  }
+  if (saleEnd.kind === "ended") {
     console.warn(
       `[stripe/create-checkout] BLOCKED — on-chain sales end passed; refusing to charge ` +
       `(eventId=${eventId.slice(0, 8)} series=${seriesId.slice(0, 8)} ` +
-      `chainEnd=${new Date(chainEndMs).toISOString()} feedEnd=${event.endDate || event.startDate || "<none>"})`,
+      `chainEnd=${new Date(saleEnd.endMs).toISOString()} feedEnd=${event.endDate || event.startDate || "<none>"})`,
     );
     return c.json({ ok: false, error: salesClosedMessage("ended") }, 409);
   }

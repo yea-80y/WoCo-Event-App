@@ -128,6 +128,7 @@ import { ledger2RelayRoutes } from "./routes/ledger2-relay.js";
 import { seatMovedRoutes } from "./routes/seat-moved.js";
 import { ledger2RelayHealth } from "./lib/health/ledger2-relay-health.js";
 import { relayKeyConflict } from "./lib/chain/ledger2-relay-chain.js";
+import { mintSeedSecretProblem, mintSeedsHealth } from "./lib/ledger3-mint/keys.js";
 import { saleRefundEventsHealth } from "./lib/stripe/sale-refunds.js";
 import { alarmGate } from "./lib/health/alarm-gate.js";
 import { feedSignerRecordHealth } from "./lib/event/feed-signer-record.js";
@@ -322,6 +323,16 @@ if (process.env.NODE_ENV === "production" && !process.env.PAYMENT_QUOTE_SECRET) 
   const conflict = relayKeyConflict();
   if (conflict) {
     console.error(`\n[startup] FATAL: ${conflict}.\n  Generate a separate key for the ledger2 relay.\n`);
+    process.exit(1);
+  }
+}
+
+// Half of what makes a ticket's one-off key again (`lib/ledger3-mint/keys.ts`). As good as public
+// if it were also another secret of ours.
+{
+  const problem = mintSeedSecretProblem();
+  if (problem) {
+    console.error(`\n[startup] FATAL: ${problem}.\n  Generate one of its own on the server host.\n`);
     process.exit(1);
   }
 }
@@ -689,6 +700,11 @@ function healthReport() {
     // outside as "not on sale"; this says why. `mintable` falling with no sales
     // to account for it is the leaked-key signal. Public on-chain data only.
     ticketMinting: ticketMintingHealth(),
+    // The values an order's one-off ticket keys can be made again from, on a ledger where a lost key
+    // could not be replaced by us (version 3). Red when card sales need the secret and it is unset, or
+    // when an open order's keys can no longer be made. `secretFp` names the secret in use: check it
+    // after every env change. `open` is the orders still being delivered.
+    ticketKeys: mintSeedsHealth(),
     // Organisers' signed ledger2 changes (capacity, sales cutoff, seat moves, cancel),
     // submitted by WoCo's relay key. Green and `active: false` until ledger2 is
     // deployed on the active chain. Then red when the relay key is unset or shared,

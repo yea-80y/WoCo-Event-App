@@ -2,7 +2,7 @@ import { FetchRequest, JsonRpcProvider, Contract, Interface, Transaction, Wallet
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
 import { broadcastMint, MINT_RESOLVE_POLL_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, sendAgain, settleMint, type MintLog, type MintResolveIo, type SeatSlot, type SeenAt } from "./mint-resolve.js";
-import { chainFault, checkNodeForProofs, isAfter, newestBlock, numbersPassed, proveMint, readAt, rpcOf, watchForTwice, type MintProof, type Rpc } from "./mint-proof.js";
+import { chainFault, checkNodeForProofs, isAfter, newestBlock, numbersPassed, proveMint, readAt, rpcOf, slotsHeldAt, watchForTwice, type MintProof, type Rpc } from "./mint-proof.js";
 import { noteSponsorSent } from "./sponsor-account.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
 
@@ -131,6 +131,18 @@ const LEDGER2_CLAIM_ABI = [
   "error NotSlotClaimer()",
   "error SlotHeld()",
   "error TransferToSelf()",
+];
+
+/**
+ * Version 3's mints: version 2's names with one argument more, the order's receipt fingerprint
+ * (`holdingRoot`), so other selectors. Same `SlotClaimed`, same refusals and one new.
+ */
+const LEDGER3_CLAIM_ABI = [
+  ...LEDGER2_CLAIM_ABI.filter((f) => f.startsWith("event ") || f.startsWith("error ")),
+  "function claimFor(bytes32 eventId, address to, bytes32 orderRef, bytes32 holdingRoot) returns (uint256 slot)",
+  "function batchClaimBearer(bytes32 eventId, address[] owners, bytes32 orderRef, bytes32 holdingRoot) returns (uint256 firstSlot)",
+  "function batchClaimSeatsBearer(bytes32 eventId, address[] owners, uint256[] seats, bytes32 orderRef, bytes32 holdingRoot) returns (uint256 firstSlot)",
+  "error ZeroHoldingRoot()",
 ];
 
 const LEDGER2_ADMIN_ABI = [
@@ -266,8 +278,8 @@ export function isNotThisAbi(err: unknown): boolean {
   return typeof rpcMessage === "string" && /revert/i.test(rpcMessage);
 }
 
-// Version 2's claim errors are a superset of version 1's, so one decoder reads both.
-const CLAIM_IFACE = new Interface(LEDGER2_CLAIM_ABI);
+// Each version's claim errors are a superset of the one before, so one decoder reads them all.
+const CLAIM_IFACE = new Interface(LEDGER3_CLAIM_ABI);
 
 /**
  * `MintCapExceeded(sponsor, windowResetsAt)` from a failed mint, or null.
@@ -386,6 +398,8 @@ async function explainMintFailure(
   chainId: number,
   quantity: number,
   neverSent = false,
+  /** Epoch ms: how long this mint may still be sent. */
+  sendBy = 0,
 ): Promise<never> {
   const cap = decodeMintCapExceeded(err);
   if (!cap) {
@@ -402,7 +416,12 @@ async function explainMintFailure(
   }
   const refusal = mintCapRefusal({ perHour, windowResetsAt: cap.windowResetsAt, quantity });
   console.error(`[sponsor ledger] mint REFUSED — ${refusal.message}`);
-  throw new MintCapExceededError(refusal);
+  const capped = new MintCapExceededError(refusal);
+  // It lifts while the order may still be sent: wait for that rather than refund. Whether the cap was
+  // stopped for good could not be read (`stopped` null)? Then the contract's own time is the best there is.
+  const lifts = refusal.stopped === null ? cap.windowResetsAt : refusal.retryAt;
+  if (neverSent && lifts !== null && lifts * 1000 < sendBy) throw new MintNotSentError(capped);
+  throw capped;
 }
 
 /**
@@ -556,6 +575,17 @@ export async function querySlotsOwnedLedger(
 }
 
 /**
+ * The slots `owner` holds now, read from every slot of the event at ONE block, so a ticket moving
+ * meanwhile is never counted twice or missed. Empty for an event the ledger does not know.
+ */
+export async function slotsHeldNowLedger(onChainEventId: string, owner: string, contractAddress: string, chainId: number): Promise<number[]> {
+  if (!(await getOnChainEventLedger(onChainEventId, contractAddress, chainId))) return [];
+  const rpc = rpcOf(getProvider(chainId));
+  const held = await slotsHeldAt(rpc, { chainId, contract: contractAddress, eventId: onChainEventId, owners: [owner] }, await newestBlock(rpc, "latest"));
+  return held.get(owner.toLowerCase())!;
+}
+
+/**
  * Sponsor-path claim. The ledger reverts `SalesClosed` at or after
  * `eventEndTs`, so a sponsor mint made past the deadline fails on chain and the
  * webhook surfaces the error.
@@ -567,9 +597,11 @@ export async function claimForLedger(
   contractAddress: string,
   sponsorPk: string,
   chainId: number,
+  /** Version 3 only, and required there: the receipt fingerprint. */
+  holdingRoot?: string,
 ): Promise<number> {
   const wallet   = new Wallet(sponsorPk, getProvider(chainId));
-  const contract = new Contract(contractAddress, LEDGER_CLAIM_ABI, wallet);
+  const contract = new Contract(contractAddress, holdingRoot ? LEDGER3_CLAIM_ABI : LEDGER_CLAIM_ABI, wallet);
 
   console.log(
     `[sponsor ledger] claimFor eventId=${onChainEventId.slice(0, 10)}… ` +
@@ -580,7 +612,7 @@ export async function claimForLedger(
   try {
     tx = await sendSponsorTx(
       { chainId, address: wallet.address, provider: wallet.provider!, label: "claimFor" },
-      (o) => contract.claimFor(onChainEventId, burnerAddress, orderRefBytes32, o),
+      (o) => contract.claimFor(onChainEventId, burnerAddress, orderRefBytes32, ...(holdingRoot ? [holdingRoot] : []), o),
     );
   } catch (err) {
     return explainMintFailure(err, wallet.address, contractAddress, chainId, 1);
@@ -624,8 +656,8 @@ export async function batchClaimForLedger(
 }
 
 /**
- * Version 2's card-sale mint: the same batch, marked bearer, so `reissue` can
- * replace it if its email reached a stranger. Version 1 has no such function.
+ * The card-sale mint from version 2 on: the same batch, marked bearer, so it can be
+ * replaced if its email reached a stranger. Version 1 has no such function.
  */
 export async function batchClaimBearerLedger2(
   onChainEventId: string,
@@ -636,12 +668,14 @@ export async function batchClaimBearerLedger2(
   chainId: number,
   journal?: MintJournal,
   sendBy?: number,
+  /** Version 3 only, and required there: the receipt fingerprint. */
+  holdingRoot?: string,
 ): Promise<number[]> {
-  return (await mintBatchLedger("batchClaimBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, journal, sendBy)).slots;
+  return (await mintBatchLedger("batchClaimBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, undefined, journal, sendBy, holdingRoot)).slots;
 }
 
 /**
- * Version 2's card sale of SEATS (docs/SEATING.md): owner i gets seat `seats[i]`, bearer.
+ * The card sale of SEATS from version 2 on (docs/SEATING.md): owner i gets seat `seats[i]`, bearer.
  * Same sign-broadcast-resolve path as every mint. Each slot's seat is the one asked for
  * beside its owner (`seatsBySlot`); the receipt's `SeatAssigned` checks it when in hand.
  */
@@ -655,9 +689,11 @@ export async function batchClaimSeatsBearerLedger2(
   chainId: number,
   journal?: MintJournal,
   sendBy?: number,
+  /** Version 3 only, and required there: the receipt fingerprint. */
+  holdingRoot?: string,
 ): Promise<SeatSlot[]> {
   if (seats.length !== burners.length) throw new Error("batchClaimSeatsBearer: seats and owners differ in length");
-  const r = await mintBatchLedger("batchClaimSeatsBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, seats, journal, sendBy);
+  const r = await mintBatchLedger("batchClaimSeatsBearer", onChainEventId, burners, orderRefBytes32, contractAddress, sponsorPk, chainId, seats, journal, sendBy, holdingRoot);
   return seatsBySlot(r.slots, seats, r.receiptLogs, contractAddress, onChainEventId);
 }
 
@@ -689,13 +725,14 @@ async function mintBatchLedger(
   seats?: number[],
   journal?: MintJournal,
   sendBy: number = Date.now() + SEND_WITHIN_MS,
+  holdingRoot?: string,
 ): Promise<{ slots: number[]; receiptLogs?: readonly MintLog[] }> {
   if (burners.length === 0) throw new Error(`${method}: empty burners`);
   if ((method === "batchClaimSeatsBearer") !== (seats !== undefined)) throw new Error(`${method}: seats only with the seat mint`);
 
   const provider = getProvider(chainId);
   const wallet   = new Wallet(sponsorPk, provider);
-  const abi      = method === "batchClaimFor" ? LEDGER_CLAIM_ABI : LEDGER2_CLAIM_ABI;
+  const abi      = holdingRoot ? LEDGER3_CLAIM_ABI : method === "batchClaimFor" ? LEDGER_CLAIM_ABI : LEDGER2_CLAIM_ABI;
   const contract = new Contract(contractAddress, abi, wallet);
 
   console.log(
@@ -718,9 +755,9 @@ async function mintBatchLedger(
       queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: method, minNonce }, send),
       prepare: async (o) => {
         // Estimate first, so a contract refusal is what a failure reports (explainMintFailure).
-        const req = seats
-          ? await contract.getFunction(method).populateTransaction(onChainEventId, burners, seats, orderRefBytes32, o)
-          : await contract.getFunction(method).populateTransaction(onChainEventId, burners, orderRefBytes32, o);
+        const req = await contract.getFunction(method).populateTransaction(
+          onChainEventId, burners, ...(seats ? [seats] : []), orderRefBytes32, ...(holdingRoot ? [holdingRoot] : []), o,
+        );
         const populated = await wallet.populateTransaction(req);
         const fromBlock = await provider.getBlockNumber();
         const signed = await wallet.signTransaction(populated);
@@ -737,7 +774,7 @@ async function mintBatchLedger(
     });
     // Nothing of this try went out, and every earlier one is proved dead.
     if (sent.kind === "not-sent") {
-      return explainMintFailure(sent.err, wallet.address, contractAddress, chainId, burners.length, true);
+      return explainMintFailure(sent.err, wallet.address, contractAddress, chainId, burners.length, true, sendBy);
     }
     const tx = signedTx as (typeof txs)[number] | null;
     if (!tx) throw new Error(`${method}: sent without a signed transaction`);

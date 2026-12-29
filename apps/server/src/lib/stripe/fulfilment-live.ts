@@ -9,6 +9,7 @@
  * the comments on `FulfilmentDeps` before changing one.
  */
 
+import { Wallet } from "ethers";
 import { getStripe } from "./client.js";
 import { hashEmail } from "../event/claim-service.js";
 import { getEvent } from "../event/service.js";
@@ -23,6 +24,7 @@ import { getOrderRecord, isOrderErased } from "../attendee-batch/ledger.js";
 import { fetchOrderKey } from "@woco/shared";
 import { BEE_URL } from "../../config/swarm.js";
 import { batchClaimForOnChain, batchClaimSeatsOnChain, generateBurner, ON_CHAIN_BATCH_MAX } from "../chain/sponsor-wallet.js";
+import { orderKeys } from "../ledger3-mint/keys.js";
 import { bindTicket } from "../gate/store.js";
 import { claimSeatedHold, consume as consumeReservation, holdFilled, settleSeatedHold } from "../event/reservation-store.js";
 import { captureCheckoutConsent } from "../marketing/consent-capture.js";
@@ -58,8 +60,7 @@ import type { Burner, FulfilmentDeps } from "./fulfilment.js";
  * A one-time ticket key. Its private key never leaves this closure: it signs the
  * ticket's QR and, with receipts on, the ticket's receipt, then goes with the burner.
  */
-function liveBurner(): Burner {
-  const wallet = generateBurner();
+function burnerOf(wallet: { address: string; privateKey: string; signMessage(message: string): Promise<string> }): Burner {
   const key = () => Buffer.from(wallet.privateKey.slice(2), "hex");
   return {
     address: wallet.address,
@@ -105,7 +106,8 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   isOrderStored: (ref) => !!getOrderRecord(ref) && !isOrderErased(ref),
   fetchOrderKey: (ref) => fetchOrderKey(ref, BEE_URL),
   orderRefInOtherSale,
-  generateBurner: liveBurner,
+  generateBurner: () => burnerOf(generateBurner()),
+  orderBurners: (order) => orderKeys(order).map((key) => burnerOf(new Wallet("0x" + Buffer.from(key).toString("hex")))),
   holdingReceiptsOn: () => FEATURES.holdingReceiptsAllowed,
   holdingRequest: (sessionId) => {
     const r = getHolding(sessionId);

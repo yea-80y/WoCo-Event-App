@@ -174,6 +174,11 @@ export interface FulfilmentDeps {
 
   /** Chain. `batchClaimForOnChain` rejects on a revert; partial state is never left. */
   generateBurner(): Burner;
+  /**
+   * The order's keys where a lost one could not be replaced by us (`keysRemade` in `ledger-traits.ts`):
+   * the same ones each time it is asked. Throws when they cannot be kept; `again` on the error = may be asked again.
+   */
+  orderBurners(order: { id: string; contract: EventContractTarget; onChainEventId: string; quantity: number }): Burner[];
   batchClaimForOnChain(
     onChainEventId: string,
     burners: string[],
@@ -1760,8 +1765,23 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
   // Generate ALL burners up front. Keys live in memory only for as long
   // as it takes to sign their canonical message; the array is discarded
   // when this scope exits. Nothing about the burner is persisted apart
-  // from its address (recorded on-chain as slotOwner).
-  const burners = Array.from({ length: quantity }, () => deps.generateBurner());
+  // from its address (recorded on-chain as slotOwner) - except on a version
+  // where a lost key could not be replaced by us: there they can be made again
+  // until the tickets are delivered, and nothing is sent unless they can.
+  let burners: Burner[];
+  if (ledgerTraits(a.mintContract.version).keysRemade) {
+    for (;;) try {
+      burners = deps.orderBurners({ id: a.sessionId, contract: a.mintContract, onChainEventId: a.v2OnChainEventId, quantity });
+      break;
+    } catch (err) {
+      if ((err as { again?: unknown } | null)?.again === true && (await a.tryAgain("keeping the ticket keys", err))) continue;
+      console.error(`[fulfilment/v2] ${a.sessionId}: no ticket keys:`, errMessage(err));
+      a.setStopped(errMessage(err));
+      return { accountClaimBound: false, unresolved };
+    }
+  } else {
+    burners = Array.from({ length: quantity }, () => deps.generateBurner());
+  }
 
   const owners = burners.map((w) => w.address);
   for (;;) {
