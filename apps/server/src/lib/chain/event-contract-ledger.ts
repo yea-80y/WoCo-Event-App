@@ -1,7 +1,7 @@
 import { JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError } from "ethers";
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
-import { broadcastMint, MintUnresolvedError, resolveMint, seatsBySlot, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
+import { broadcastMint, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
 
 /**
@@ -380,11 +380,13 @@ async function explainMintFailure(
   contractAddress: string,
   chainId: number,
   quantity: number,
+  neverSent = false,
 ): Promise<never> {
   const cap = decodeMintCapExceeded(err);
   if (!cap) {
     const refused = decodeClaimRevert(err);
     if (refused) throw new Error(`events contract refused the mint: ${refused}`, { cause: err });
+    if (neverSent) throw new MintNotSentError(err);
     throw err;
   }
   let perHour: number | null = null;
@@ -680,8 +682,8 @@ async function mintBatchLedger(
     sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
     isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
   });
-  if (sent.kind === "refused") {
-    return explainMintFailure(sent.err, wallet.address, contractAddress, chainId, burners.length);
+  if (sent.kind === "refused" || sent.kind === "not-sent") {
+    return explainMintFailure(sent.err, wallet.address, contractAddress, chainId, burners.length, sent.kind === "not-sent");
   }
   if (sent.kind === "ambiguous") {
     console.warn(`[sponsor ledger] ${method} send of ${sent.hash} failed after broadcast began - reading the chain:`, sent.err);
@@ -748,7 +750,7 @@ export async function reissueSlotLedger2(
     sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
     isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
   });
-  if (sent.kind === "refused") {
+  if (sent.kind === "refused" || sent.kind === "not-sent") {
     const reason = decodeMintCapExceeded(sent.err) ? "MintCapExceeded" : decodeClaimRevert(sent.err);
     return { kind: "refused", reason, message: sent.err instanceof Error ? sent.err.message.slice(0, 300) : String(sent.err).slice(0, 300) };
   }

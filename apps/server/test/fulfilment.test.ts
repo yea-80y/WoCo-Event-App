@@ -28,6 +28,8 @@ import { holdingPublicValues } from "@woco/shared/holding/derive";
 import { recoverTicketHoldingSigner, signTicketHolding, ticketHoldingDigest } from "@woco/shared/holding/receipt";
 import {
   fulfilPaidSession,
+  PAID_RETRY_MS,
+  PAID_RETRY_WAITS_MS,
   type FulfilmentDeps,
   type FulfilmentSession,
   type FulfilmentOutcome,
@@ -35,6 +37,8 @@ import {
 } from "../src/lib/stripe/fulfilment.js";
 import type { KeepHoldingInput } from "../src/lib/holding/keep.js";
 import { inOrder } from "./order.ts";
+import { MINT_RESOLVE_BOUND_MS, MintNotSentError } from "../src/lib/chain/mint-resolve.js";
+import { FULFIL_PIN_MS } from "../src/lib/event/reservation-store.js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -239,6 +243,13 @@ interface FakeOpts {
   bindReturns?: boolean;
   /** What cancellationGate answers (#644). Default "open". */
   cancellation?: "open" | "cancelled" | "unknown";
+  /** Mint calls (either kind) that fail with nothing sent, and order-box stores that throw, before one works. */
+  notSent?: number;
+  storeThrows?: number;
+  /** Run at each wait between tries. */
+  onSleep?: (n: number) => void;
+  stopping?: () => boolean;
+  refunded?: () => boolean;
   /** Order refs another completed sale already carries (#661). Default none. */
   takenRefs?: string[];
   /** Whether the session's orderRef is a box HELD since checkout (#546). Default false. */
@@ -319,6 +330,14 @@ function fakeDeps(o: FakeOpts = {}) {
   let chunkIdx = 0;
   let burnerSeq = 0;
 
+  let notSent = o.notSent ?? 0, storeThrows = o.storeThrows ?? 0;
+  let clock = 0;
+  const sleeps: number[] = [], burnersTried: string[][] = [];
+  const mintTry = (burners: string[]) => {
+    burnersTried.push(burners);
+    if (notSent-- > 0) throw new MintNotSentError(new Error("could not reach the node"));
+  };
+
   const boom = (step: Step) => {
     calls.push(step);
     if (o.fail === step) throw new Error(`${step} exploded`);
@@ -368,8 +387,17 @@ function fakeDeps(o: FakeOpts = {}) {
       boom("getOrganiserByStripeAccount");
       return ORGANISER;
     },
+    takingSales: () => !(o.stopping?.() ?? false),
+    saleRefunded: () => o.refunded?.() ?? false,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      sleeps.push(ms);
+      o.onSleep?.(sleeps.length);
+    },
     storeOrderBlob: async (data: string, meta: { emailHash?: string; retainMonths?: number }) => {
       boom("storeOrderBlob");
+      if (storeThrows-- > 0) throw new Error("our bee is busy");
       uploaded.push(data);
       buyerHashes.push({ via: "storeOrderBlob", emailHash: meta.emailHash });
       retention.push({ via: "storeOrderBlob", retainMonths: meta.retainMonths });
@@ -451,6 +479,7 @@ function fakeDeps(o: FakeOpts = {}) {
       return true;
     },
     batchClaimForOnChain: async (ev, burners, _ref, contract, onSigned) => {
+      mintTry(burners);
       onSigned?.({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12 });
       boom("batchClaimForOnChain");
       const idx = chunkIdx++;
@@ -480,6 +509,7 @@ function fakeDeps(o: FakeOpts = {}) {
       };
     },
     batchClaimSeatsOnChain: async (ev, burners, seats, _ref, contract, onSigned) => {
+      mintTry(burners);
       onSigned?.({ hash: "0x" + "77".repeat(32), nonce: 3, from: "0x" + "05".repeat(20), fromBlock: 12 });
       boom("batchClaimSeatsOnChain");
       if (o.seated?.mintThrows) throw o.seated.mintThrows;
@@ -582,7 +612,7 @@ function fakeDeps(o: FakeOpts = {}) {
     },
   };
 
-  return { deps, calls, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, mintsSent, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
+  return { deps, calls, sleeps, burnersTried, uploaded, keyReads, buyerHashes, retention, refunds, pendingRefunds, emails, ledgerRows, mailerLedger, held, rechecked, bindings, consents, attendees, consumed, consumedBy, minted, mintedAgainst, mintedOn, endReadOn, saleSlots, mintsSent, autoRefunds, cancellationQueue, doorEntries, holds, themeAsked, seatMints, settles, kept, saleReceipts, missed, secrets, burnerAddresses };
 }
 
 /** Units the refund covers: `full` = everything; a partial is pro-rata per unit. */
@@ -621,6 +651,8 @@ function assertInvariant(
       // no second refund created here under a different fee policy.
       assert.equal(f.cancellationQueue.length, 1, "handed to the cancellation exactly once");
       assert.equal(f.refunds.length, 0, "no auto-refund beside the cancellation's");
+    } else if (outcome.refund.kind === "refunded-elsewhere") {
+      assert.equal(f.refunds.length, 0, "no refund beside somebody else's");
     } else if (outcome.refund.kind === "failed") {
       // #367: a refund that could not be created is RECORDED for retry (the
       // attempt is made even if the store itself then throws).
@@ -1838,4 +1870,147 @@ describe("ticket receipts", () => {
       }
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Trying again: a paid order is not refunded over a step that left nothing behind
+// ---------------------------------------------------------------------------
+
+describe("trying again", () => {
+  const bare = { event: eventFeed({ encryptionKeyRef: ORDER_KEY_REF }) };
+
+  for (const kind of ["general", "seated"] as const) {
+    test(`${kind}: a mint that was never sent is tried again, for the same tickets, and nothing is refunded`, async () => {
+      const { f, outcome } = await run({}, { notSent: 3, ...(kind === "seated" ? { seated: {} } : {}) });
+      assert.equal(outcome.issued, 2);
+      assert.equal(outcome.stoppedReason, null);
+      assert.equal(f.refunds.length, 0);
+      assert.deepEqual(f.sleeps, PAID_RETRY_WAITS_MS.slice(0, 3));
+      assert.equal(f.burnersTried.length, 4);
+      for (const b of f.burnersTried) assert.deepEqual(b, f.burnersTried[0]);
+      assert.equal(f.minted.length, 1);
+      if (kind === "seated") assert.deepEqual(f.settles.map((s) => s.outcome), ["minted"]);
+    });
+  }
+
+  test("a later lot that was never sent is tried again; the lot before it is not minted twice", async () => {
+    let calls = 0;
+    const s = session({ quantity: 4 });
+    const f = fakeDeps({ batchMax: 2 });
+    const mint = f.deps.batchClaimForOnChain;
+    f.deps.batchClaimForOnChain = async (...a) => {
+      if (++calls === 2) throw new MintNotSentError(new Error("blip"));
+      return mint(...a);
+    };
+    const outcome = await fulfilPaidSession(s, PAID_AT, f.deps);
+    assertInvariant(outcome, s, f);
+    assert.equal(outcome.issued, 4);
+    assert.deepEqual(f.minted.map((m) => m.length), [2, 2]);
+    assert.notDeepEqual(f.minted[0], f.minted[1]);
+  });
+
+  test("it gives up inside the bound, refunds once, and a seated hold is let go", async () => {
+    const { f, outcome } = await run({}, { notSent: Infinity, seated: {} });
+    assert.equal(outcome.issued, 0);
+    assert.equal(outcome.stoppedReason, "could not reach the node");
+    assert.equal(f.refunds.length, 1);
+    const waited = f.sleeps.reduce((a, b) => a + b, 0);
+    assert.ok(waited < PAID_RETRY_MS && waited > PAID_RETRY_MS - 60_000, `waited ${waited}`);
+    assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+  });
+
+  test("the tries and the reading of a sent mint both fit in the time its hold is kept", () => {
+    assert.ok(PAID_RETRY_MS + MINT_RESOLVE_BOUND_MS < FULFIL_PIN_MS);
+  });
+
+  test("any other failure is never tried again: a second mint could give one payment two sets", async () => {
+    const unresolved = Object.assign(new Error("unresolved"), { name: "MintUnresolvedError" });
+    for (const err of [unresolved, new Error("events contract refused the mint: SalesClosed"), new Error("nonce too low"), Object.assign(new Error("hourly cap"), { name: "MintCapExceededError" })]) {
+      const { f, outcome } = await run({}, { seated: { mintThrows: err } });
+      assert.equal(f.burnersTried.length, 1, err.message);
+      assert.deepEqual(f.sleeps, []);
+      assert.equal(outcome.refund.kind, "created");
+    }
+  });
+
+  test("the event is cancelled while it waits: not minted, and the cancellation refunds it", async () => {
+    const o: FakeOpts = { notSent: 1, onSleep: () => { o.cancellation = "cancelled"; } };
+    const { f, outcome } = await run({}, o);
+    assert.equal(f.burnersTried.length, 1);
+    assert.equal(outcome.refund.kind, "queued-cancellation");
+    assert.match(outcome.stoppedReason!, /cancelled/);
+  });
+
+  test("the payment is refunded while it waits: no ticket is issued", async () => {
+    let refunded = false;
+    const { f, outcome } = await run({}, { notSent: 1, onSleep: () => { refunded = true; }, refunded: () => refunded });
+    assert.equal(f.burnersTried.length, 1);
+    assert.equal(f.minted.length, 0);
+    assert.match(outcome.stoppedReason!, /refunded before/);
+    assert.equal(outcome.refund.kind, "refunded-elsewhere");
+    assert.equal(f.calls.includes("createRefund"), false, "nothing is asked of Stripe");
+    assert.deepEqual([f.pendingRefunds.length, f.autoRefunds.length], [0, 0], "and none is recorded as ours");
+  });
+
+  test("refunded while it waits, seated: its seats are let go", async () => {
+    let refunded = false;
+    const { f, outcome } = await run({}, { seated: {}, notSent: 1, onSleep: () => { refunded = true; }, refunded: () => refunded });
+    assert.equal(outcome.refund.kind, "refunded-elsewhere");
+    assert.deepEqual(f.settles.map((s) => s.outcome), ["not-minted"]);
+  });
+
+  test("a cancellation read that throws does not hide a refund", async () => {
+    let waiting = false;
+    const s = session();
+    const f = fakeDeps({ notSent: 1, onSleep: () => { waiting = true; }, refunded: () => waiting });
+    f.deps.cancellationGate = () => { if (waiting) throw new Error("store"); return "open"; };
+    const outcome = await fulfilPaidSession(s, PAID_AT, f.deps);
+    assertInvariant(outcome, s, f);
+    assert.equal(f.minted.length, 0);
+    assert.equal(outcome.refund.kind, "refunded-elsewhere");
+  });
+
+  test("the time spent before the mint, and inside a try, counts against the bound", async () => {
+    const s = session();
+    const f = fakeDeps({ notSent: Infinity });
+    let clock = 0;
+    f.deps.now = () => clock;
+    const { getEvent, batchClaimForOnChain, sleep } = f.deps;
+    f.deps.getEvent = async (...a) => { clock += PAID_RETRY_MS - 60_000; return getEvent(...a); };
+    f.deps.batchClaimForOnChain = async (...a) => { clock += 25_000; return batchClaimForOnChain(...a); };
+    f.deps.sleep = async (ms) => { clock += ms; return sleep(ms); };
+    const outcome = await fulfilPaidSession(s, PAID_AT, f.deps);
+    assertInvariant(outcome, s, f);
+    assert.equal(f.burnersTried.length, 3);
+    assert.equal(outcome.refund.kind, "created");
+  });
+
+  test("a server that is stopping waits no longer, and starts no new try", async () => {
+    const at = await run({}, { notSent: Infinity, stopping: () => true });
+    assert.deepEqual(at.f.sleeps, []);
+    let stopping = false;
+    const during = await run({}, { notSent: Infinity, onSleep: () => { stopping = true; }, stopping: () => stopping });
+    assert.equal(during.f.burnersTried.length, 1);
+    assert.equal(during.f.sleeps.length, 1);
+    assert.equal(during.outcome.refund.kind, "created");
+  });
+
+  test("a check that throws does not cost the buyer the ticket", async () => {
+    const { outcome } = await run({}, { notSent: 1, refunded: () => { throw new Error("store"); } });
+    assert.equal(outcome.issued, 2);
+  });
+
+  test("an order box that cannot be stored is stored again, then the tickets are minted", async () => {
+    const { f, outcome } = await run({ orderRef: null }, { ...bare, storeThrows: 2 });
+    assert.equal(outcome.issued, 2);
+    assert.equal(f.refunds.length, 0);
+    assert.equal(f.uploaded.length, 1);
+    assert.equal(f.sleeps.length, 2);
+  });
+
+  test("the order box and the mint share one bound", async () => {
+    const { f, outcome } = await run({ orderRef: null }, { ...bare, storeThrows: 5, notSent: Infinity });
+    assert.equal(outcome.issued, 0);
+    assert.ok(f.sleeps.reduce((a, b) => a + b, 0) < PAID_RETRY_MS);
+  });
 });

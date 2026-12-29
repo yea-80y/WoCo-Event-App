@@ -149,7 +149,7 @@ const queueLikeSponsor = async (send: (o: { nonce: number }) => Promise<string>)
 const prepared = (n: number) => ({ signed: `0xsigned${n}`, hash: `0x${String(n).repeat(64)}`, fromBlock: 100 + n });
 const isRefusal = (err: unknown) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS");
 
-test("a failure before the raw send is a refusal, and nothing is sent", async () => {
+test("a failure before the raw send says nothing was sent", async () => {
   let sends = 0;
   const revert = new Error("execution reverted: InsufficientSupply()");
   const out = await broadcastMint({
@@ -158,7 +158,7 @@ test("a failure before the raw send is a refusal, and nothing is sent", async ()
     sendRaw: async () => { sends++; },
     isRefusal,
   });
-  assert.deepEqual(out, { kind: "refused", err: revert });
+  assert.deepEqual(out, { kind: "not-sent", err: revert });
   assert.equal(sends, 0);
 });
 
@@ -182,7 +182,7 @@ test("a node refusal of the raw send (insufficient funds) is a refusal", async (
   assert.equal(out.kind, "refused");
 });
 
-test("a retry after a nonce refusal starts unbroadcast: its failure before sending is a refusal", async () => {
+test("a failure before sending, after an earlier try the node refused, is never 'nothing was sent'", async () => {
   let tries = 0;
   const out = await broadcastMint({
     queue: queueLikeSponsor,

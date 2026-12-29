@@ -33,9 +33,10 @@ import { sendTicketEmail } from "../../routes/tickets.js";
 import { sealDoorEntries } from "../checkin/door-entries.js";
 import { holdTickets } from "../ticket-hold/store.js";
 import { recordFailure } from "../email/failure-ledger.js";
+import { takingSales } from "./in-flight.js";
 import { recordPendingRefund } from "./pending-refunds.js";
 import { noteFeeReturned } from "./first-sales.js";
-import { mintedSeats, recordAutoRefund, recordMintSent, recordSaleSlots, recordTicketsEmailed, orderRefInOtherSale } from "./ticket-sales.js";
+import { getSale, mintedSeats, recordAutoRefund, recordMintSent, recordSaleSlots, recordTicketsEmailed, orderRefInOtherSale } from "./ticket-sales.js";
 import { addRefundRow, cancellationGate } from "../event/cancellations.js";
 import { kickCancellationRefunds } from "./cancellation-refunds.js";
 import { liveCancellationRefundDeps } from "./cancellation-refunds-live.js";
@@ -127,6 +128,10 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   },
   batchClaimSeatsOnChain,
   recordMintSent,
+  takingSales,
+  saleRefunded: (sessionId) => !!getSale(sessionId)?.voids?.refund,
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   settleSeatedHold,
   recordSaleSlots: (sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo) => {
     recordSaleSlots(sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo);

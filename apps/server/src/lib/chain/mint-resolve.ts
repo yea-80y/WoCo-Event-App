@@ -220,6 +220,14 @@ export async function resolveMint(
   }
 }
 
+/** No transaction of this mint was ever handed to a node, and the contract did not refuse it: it can be tried again. */
+export class MintNotSentError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "MintNotSentError";
+  }
+}
+
 /** Nonce override handed to the send closure by the sponsor nonce queue. */
 export interface MintNonce {
   nonce: number;
@@ -230,7 +238,9 @@ export type MintBroadcast =
   | { kind: "sent"; hash: string; fromBlock: number }
   /** The raw send was attempted and failed in a way that does not prove the node refused it. */
   | { kind: "ambiguous"; hash: string; fromBlock: number; err: unknown }
-  /** Nothing was broadcast, or the node definitively refused it: the chain cannot carry this mint. */
+  /** The raw send was never called, in any try: nothing of this mint exists outside this process. */
+  | { kind: "not-sent"; err: unknown }
+  /** The node was handed one and refused it. Never proof that a second may go out: the refusal can be about our own transaction, already taken. */
   | { kind: "refused"; err: unknown };
 
 /**
@@ -246,6 +256,7 @@ export async function broadcastMint(io: {
   isRefusal(err: unknown): boolean;
 }): Promise<MintBroadcast> {
   let attempt: { hash: string; fromBlock: number } | null = null;
+  let everSent = false;
   try {
     await io.queue(async (o) => {
       // The queue retries only after the node refused the previous try, so each
@@ -253,11 +264,13 @@ export async function broadcastMint(io: {
       attempt = null;
       const p = await io.prepare(o);
       attempt = { hash: p.hash, fromBlock: p.fromBlock };
+      everSent = true;
       await io.sendRaw(p.signed);
       return p.hash;
     });
   } catch (err) {
     const sent = attempt as { hash: string; fromBlock: number } | null;
+    if (!everSent) return { kind: "not-sent", err };
     if (!sent || io.isRefusal(err)) return { kind: "refused", err };
     return { kind: "ambiguous", hash: sent.hash, fromBlock: sent.fromBlock, err };
   }

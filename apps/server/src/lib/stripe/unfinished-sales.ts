@@ -29,6 +29,8 @@ export function isAnEnd(o: FulfilmentOutcome, refundRecorded: boolean): boolean 
       return true;
     case "failed":
       return refundRecorded;
+    // Still marked: a void sale never alarms, and if that refund fails later the void is lifted and it does.
+    case "refunded-elsewhere":
     default:
       return false;
   }

@@ -35,6 +35,8 @@ test("only an outcome that leaves the buyer whole, or on another alarm, is an en
     [{ issued: 2, email: "failed" }, false, true],
     [{ issued: 1, refund: { kind: "created", refundId: "re", amount: 5 } }, false, true],
     [{ refund: { kind: "queued-cancellation" } }, false, true],
+    // Kept marked: void while that refund stands, on the alarm if it ever fails.
+    [{ refund: { kind: "refunded-elsewhere" } }, false, false],
     [{ refund: { kind: "failed", error: "x" } }, true, true],
     [{ refund: { kind: "failed", error: "x" } }, false, false],
     [{ refund: { kind: "no-payment-intent" } }, true, false],
