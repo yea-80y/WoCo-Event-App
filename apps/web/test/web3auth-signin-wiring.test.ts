@@ -78,7 +78,8 @@ test("the store passes Web3Auth's own outcomes through instead of a bare false",
 test("a missing Web3Auth key tells the person what to do, never a developer string", () => {
   assert.ok(!store.includes("Web3Auth key unavailable"), "no raw key message reaches the screen");
   // 5b4b-2 names: +1 - a Safe holder signature for a web3auth account whose key is not in memory.
-  assert.equal(store.split("throw _web3authKeyMissing();").length - 1, 4);
+  // Ledger version 3: +1 - the owner's confirm before a publish (`ensureOwnerUnlock`).
+  assert.equal(store.split("throw _web3authKeyMissing();").length - 1, 5);
   assert.ok(
     store.includes("return new Error(_web3authKeyRetrying ? WEB3AUTH_KEY_LOADING_MESSAGE : WEB3AUTH_KEY_GONE_MESSAGE);"),
     "while the reload's retry runs, the key is loading - not gone",

@@ -77,6 +77,7 @@ import { recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { BEE_CALL_TIMEOUT_MS, withTimeout } from "../lib/swarm/upload-queue.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { companyFooterHtml } from "../lib/email/company-footer.js";
+import { readSiteEventsList, siteEventsChanged } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
 
@@ -550,10 +551,8 @@ sitesRouter.post("/", requireAuth, async (c) => {
         ...configPages.map(([topic, page]) => writeFeedPage(topic, page, siteFeedWrite(parentAddress, feedDest))),
       ]);
       if (eventsWrite.status === "fulfilled") {
-        // Publish rewrote the events index — drop the events-full memo (declared
-        // below; the closure resolves it at request time) so it doesn't serve stale.
         rememberWrittenEventsIndex(site.siteId, eventsIndex);
-        _siteEventsFull.delete(site.siteId);
+        siteEventsChanged(site.siteId);
       }
       const failed = [eventsWrite, ...configWrites].filter((r): r is PromiseRejectedResult => r.status === "rejected");
       if (failed.length > 0) {
@@ -696,12 +695,8 @@ sitesRouter.get("/:id/events", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// Server-side cache for events-full — avoids hitting Swarm on every visitor request.
-// TTL 5 min: fast for repeat visitors, stale-within-acceptable-window for organiser updates.
-const _siteEventsFull = new Map<string, { data: { index: SiteEventsIndex; events: EventFeed[] }; expiresAt: number }>();
-const SITE_EVENTS_FULL_TTL_MS = 5 * 60_000;
 /** Visitors' browsers. Short, so an organiser's add shows on a reload within a
- *  minute as the builder promises; the memo above still shields Swarm. */
+ *  minute as the builder promises; the kept list (site-events-list.ts) still shields Swarm. */
 const SITE_EVENTS_FULL_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=60";
 
 /**
@@ -726,39 +721,11 @@ sitesRouter.get("/:id/events-full", async (c) => {
   const siteId = c.req.param("id");
   if (!isSafeIdParam(siteId)) return malformedId(c, "siteId");
   try {
-    const now = Date.now();
-    const cached = _siteEventsFull.get(siteId);
-    if (cached && cached.expiresAt > now) {
-      c.header("Cache-Control", SITE_EVENTS_FULL_CACHE_CONTROL);
-      return c.json({ ok: true, data: withoutCancelled(cached.data) });
-    }
-
-    let index = freshWrittenEventsIndex(siteId);
-    if (!index) {
-      const page = await readFeedPage(Topic.fromString(siteEventsIndexTopic(siteId)));
-      if (!page) {
-        const emptyIndex: SiteEventsIndex = { siteId, events: [], updatedAt: 0, schemaVersion: SITE_SCHEMA_VERSION };
-        return c.json({ ok: true, data: { index: emptyIndex, events: [] } });
-      }
-      index = decodeJsonFeed<SiteEventsIndex>(page);
-      if (!index) return c.json({ ok: false, error: "Corrupt events index" }, 500);
-    }
-
-    // Phase B: pass the carried content-feed signer so a CLIENT-OWNED event
-    // resolves even when it's no longer in the global directory (e.g. unlisted).
-    // Trusted carrier: this index was server-written + owner-gated.
-    const results = await Promise.allSettled(
-      index.events.map((entry) => getEvent(entry.eventId, entry.creatorFeedSigner))
-    );
-
-    const events: EventFeed[] = results
-      .filter((r): r is PromiseFulfilledResult<EventFeed | null> => r.status === "fulfilled" && r.value !== null)
-      .map((r) => r.value!);
-
-    const data = { index, events };
-    _siteEventsFull.set(siteId, { data, expiresAt: now + SITE_EVENTS_FULL_TTL_MS });
+    const list = await readSiteEventsList(siteId);
+    // Never an empty list for one that could not be read: a page would keep it and say there are no events.
+    if (list.status === "error") return c.json({ ok: false, error: "The events cannot be read right now" }, 503);
     c.header("Cache-Control", SITE_EVENTS_FULL_CACHE_CONTROL);
-    return c.json({ ok: true, data: withoutCancelled(data) });
+    return c.json({ ok: true, data: withoutCancelled(list.data) });
   } catch {
     return c.json({ ok: false, error: "Failed to read site events" }, 500);
   }
@@ -818,9 +785,7 @@ sitesRouter.post("/:id/events", requireAuth, async (c) => {
         siteFeedWrite(parentAddress, await siteFeedDestFromDirectory(parentAddress, siteId)),
       );
       rememberWrittenEventsIndex(siteId, index);
-      // A write just changed the index; drop the events-full memo so the next
-      // deployed-site visitor reads the new list instead of the 5-min-stale copy.
-      _siteEventsFull.delete(siteId);
+      siteEventsChanged(siteId);
       return index;
     });
     if (!written) return c.json({ ok: false, error: EVENTS_INDEX_UNREADABLE }, 503);
@@ -864,7 +829,7 @@ sitesRouter.delete("/:id/events/:eventId", requireAuth, async (c) => {
         siteFeedWrite(parentAddress, await siteFeedDestFromDirectory(parentAddress, siteId)),
       );
       rememberWrittenEventsIndex(siteId, index);
-      _siteEventsFull.delete(siteId); // see add-event handler — keep visitors fresh
+      siteEventsChanged(siteId);
       return index;
     });
     if (!written) return c.json({ ok: false, error: EVENTS_INDEX_UNREADABLE }, 503);

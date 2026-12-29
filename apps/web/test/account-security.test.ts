@@ -54,8 +54,8 @@ test("Profile keeps one link to the page, on your own profile only", () => {
 });
 
 test("one passkey: the backup callout; more: a calm count - both behind the server's answer", () => {
-  // The email sign-in is not a backup passkey (5b4b-3 PR 2).
-  assert.match(PASSKEYS, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => !r\.linkedBefore && !isEmailDoor\(r\)\)\.length\);/);
+  // The email sign-in is not a backup passkey (5b4b-3 PR 2), nor is a recovery code (two doors PR 3).
+  assert.match(PASSKEYS, /const fullPasskeys = \$derived\(rows\.filter\(\(r\) => r\.kind === "passkey" && !r\.linkedBefore && !isEmailDoor\(r\)\)\.length\);/);
   const m = markupOf(PASSKEYS);
   const backup = m.slice(m.indexOf('id="backup-title"'), m.indexOf('id="devices-title"'));
   assert.match(backup, /\{:else if fullPasskeys <= 1\}\s*<p class="callout-title">Add a backup passkey<\/p>/);
@@ -68,7 +68,7 @@ test("one passkey: the backup callout; more: a calm count - both behind the serv
   assert.match(devices, /onclick=\{\(\) => \{ linkMode = "link"; linking = true; \}\} disabled=\{busy\}>Add a device<\/button>/);
   // Shown only with no flow open, never on a device linked the old way.
   // `manages`: a passkey sign-in, or under Safe an email one (5b4b-3 PR 2) - what it holds, not its kind.
-  assert.match(PASSKEYS, /const sectionsShown = \$derived\(auth\.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed"\);/);
+  assert.match(PASSKEYS, /const sectionsShown = \$derived\(auth\.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed" && coding === null\);/);
   assert.match(PASSKEYS, /const boxKey = \$derived\(auth\.holdsBoxSeed\);\s*const emailHere = \$derived\(!boxKey && auth\.managesPasskeys\);\s*const manages = \$derived\(boxKey \|\| emailHere\);/);
   assert.match(m, /\{#if sectionsShown\}\s*<section class="block" aria-labelledby="backup-title">/);
 });

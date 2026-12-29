@@ -6,7 +6,9 @@
 
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { Wallet } from "ethers";
+import { Wallet, getBytes } from "ethers";
+import { signOrganiserKeyOwnership } from "@woco/shared";
+import { safeAccountAddress } from "@woco/shared/safe/account";
 import { KEY_RING_ANCHOR_ADDRESS } from "@woco/shared/keyring/anchor";
 import type { SafeAccountState } from "@woco/shared/safe/account-state";
 
@@ -19,7 +21,9 @@ type Deps = NonNullable<Parameters<typeof registerUnderAccountKey>[2]>;
 const LEDGER = "0x" + "3f".repeat(20);
 const TARGET = { chainId: 8453, address: LEDGER, version: "ledger3" as const };
 const ME = "0x" + "a1".repeat(20);
-const OWNER = "0x" + "0e".repeat(20);
+const OWNER_KEY = Wallet.createRandom();
+const OWNER = OWNER_KEY.address.toLowerCase();
+const STRANGER = Wallet.createRandom();
 const PLATFORM = "0x" + "0f".repeat(20);
 const K1 = "0x" + "c1".repeat(20);
 const K2 = "0x" + "c2".repeat(20);
@@ -30,18 +34,25 @@ beforeEach(() => _resetAccountKeyRuleForTests());
 type Key = { key: string; epoch: bigint } | null;
 const never: Key = { key: ZERO, epoch: 0n };
 const RING = "77".repeat(32);
-function deps(o: { safe?: Key; latest?: Key; safeRing?: string | null; latestRing?: string | null; earlier?: string[]; over?: Partial<Deps> } = {}): Deps {
-  const at = (k: Key | undefined, ring: string | null = RING) => ({ owners: [OWNER], ring, accountKey: k === undefined ? never : k }) as unknown as SafeAccountState;
+function deps(o: { safe?: Key; latest?: Key; safeRing?: string | null; latestRing?: string | null; safeState?: Partial<SafeAccountState>; latestState?: Partial<SafeAccountState>; earlier?: string[]; over?: Partial<Deps> } = {}): Deps {
+  const at = (k: Key | undefined, ring: string | null = RING, state: Partial<SafeAccountState> = {}) =>
+    ({ deployed: true, owners: [OWNER], ring, accountKey: k === undefined ? never : k, ...state }) as unknown as SafeAccountState;
   return {
     isOurAccount: () => true,
-    readState: async (_t, _a, tag) => (tag === "safe" ? at(o.safe, o.safeRing) : at(o.latest, o.latestRing)),
+    readState: async (_t, _a, tag) => (tag === "safe" ? at(o.safe, o.safeRing, o.safeState) : at(o.latest, o.latestRing, o.latestState)),
     registrationKeysOf: async () => o.earlier ?? [],
     platformKeys: () => [PLATFORM],
     ...o.over,
   };
 }
-const req = (over: Partial<Req> = {}): Req =>
-  ({ target: TARGET, organiser: ME, parentKind: "safe" as Req["parentKind"], key: K1, gen: 0, ring: RING, ...over });
+type Statement = Parameters<typeof signOrganiserKeyOwnership>[1];
+const signedBy = (w: { privateKey: string }, s: Partial<Statement> = {}) =>
+  signOrganiserKeyOwnership(getBytes(w.privateKey), { chainId: 8453, ledger: LEDGER, account: ME, gen: 0, key: K1, ...s });
+/** A request whose owner signed for exactly what it asks. */
+const req = (over: Partial<Req> = {}): Req => {
+  const r = { target: TARGET, organiser: ME, parentKind: "safe" as Req["parentKind"], key: K1, gen: 0, ring: RING, ...over };
+  return { ownerSig: signedBy(OWNER_KEY, { account: r.organiser, gen: r.gen, key: r.key }), ...r };
+};
 
 /** The refusal's reason, or "sent"; a refused registration must never have been sent. */
 async function outcome(r: Req, d: Deps): Promise<string> {
@@ -88,6 +99,43 @@ test("a registration just made here counts before the chain shows it, even when 
   assert.equal(await outcome(req({ key: K2 }), deps()), "mismatch");
   assert.equal(await outcome(req(), deps()), "sent", "the same key may try again");
   assert.equal(await outcome(req({ key: K2, organiser: "0x" + "a2".repeat(20) }), deps()), "sent", "another account is untouched");
+});
+
+test("no key set: an owner must have signed for this key, this account and this ledger", async () => {
+  const none = { registrationKeysOf: async (): Promise<string[]> => assert.fail("walked the chain for a key no owner named") };
+  const refused: Array<[string, unknown]> = [
+    ["nothing sent", undefined],
+    ["not a signature", "0x00"],
+    ["a stranger's", signedBy(STRANGER)],
+    ["for another key", signedBy(OWNER_KEY, { key: K2 })],
+    ["for another account", signedBy(OWNER_KEY, { account: "0x" + "a2".repeat(20) })],
+    ["for another ledger", signedBy(OWNER_KEY, { ledger: "0x" + "4f".repeat(20) })],
+    ["for another chain", signedBy(OWNER_KEY, { chainId: 84532 })],
+    ["for another generation", signedBy(OWNER_KEY, { gen: 1 })],
+  ];
+  for (const [what, ownerSig] of refused) assert.equal(await outcome(req({ ownerSig }), deps({ over: none })), "owner_unproven", what);
+  // An owner in one read only: just added, or just removed.
+  for (const gone of [{ safeState: { owners: [] } }, { latestState: { owners: [] } }]) {
+    assert.equal(await outcome(req(), deps(gone)), "owner_unproven");
+  }
+  // Once the account names its key onchain, that answers instead.
+  const set: Key = { key: K1, epoch: 1n };
+  assert.equal(await outcome(req({ ownerSig: undefined }), deps({ safe: set, latest: set })), "sent");
+});
+
+test("an account with no code yet: only the key it is created from can sign", async () => {
+  const account = safeAccountAddress(OWNER);
+  const undeployed = { deployed: false, owners: [] };
+  const both = { safeState: undeployed, latestState: undeployed };
+  assert.equal(await outcome(req({ organiser: account }), deps(both)), "sent");
+  _resetAccountKeyRuleForTests();
+  assert.equal(await outcome(req({ organiser: account, ownerSig: signedBy(STRANGER, { account }) }), deps(both)), "owner_unproven");
+  assert.equal(await outcome(req({ organiser: ME }), deps(both)), "owner_unproven", "the owner of another account");
+  // Deployed since the settled read, by its creator.
+  assert.equal(await outcome(req({ organiser: account }), deps({ safeState: undeployed })), "sent");
+  _resetAccountKeyRuleForTests();
+  // Deployed, and its creator no longer an owner.
+  assert.equal(await outcome(req({ organiser: account }), deps({ latestState: { owners: [STRANGER.address.toLowerCase()] } })), "owner_unproven");
 });
 
 test("two first registrations at once, under two keys: one is sent", async () => {

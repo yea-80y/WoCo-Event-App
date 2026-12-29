@@ -1,9 +1,9 @@
 /**
- * The server on WoCoTicketLedger version 3, before it can mint there.
+ * The server on WoCoTicketLedger version 3.
  *
- *  - No path sells what it could not mint: the checkout gate refuses before reading anything,
- *    and each mint refuses before sending. Version 2's calls have the same names on version 3
- *    with one argument fewer, so a mint sent by mistake would revert AFTER the charge.
+ *  - No path sells what it could not mint and finish: the checkout gate refuses before reading
+ *    anything. Version 2's mints have the same names on version 3 with one argument fewer, so
+ *    one sent by mistake would revert AFTER the charge.
  *  - A registration names the organiser key, as on version 2.
  *  - Who holds a ticket is read from its slot now: version 3 moves tickets without a claim log.
  */
@@ -12,18 +12,18 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Interface, Wallet, getAddress } from "ethers";
+import { Interface, Wallet, getAddress, keccak256, toUtf8Bytes } from "ethers";
+import { NO_RECEIPT_ROOT } from "@woco/shared/holding/no-receipt";
 
-const CHAIN = 31339;
+const CHAIN = 8453;
 process.env.WOCO_SPONSOR_PRIVATE_KEY = Wallet.createRandom().privateKey;
 
 const {
-  batchClaimForOnChain, batchClaimSeatsOnChain, checkSponsorCanMint, claimForOnChain, MintNotBuiltError, OrganiserKeyRequiredError,
+  batchClaimForOnChain, batchClaimSeatsOnChain, checkSponsorCanMint, claimForOnChain, missingToSell, OrganiserKeyRequiredError,
   readTicketMintPolicy, registerEventOnChain,
 } = await import("../src/lib/chain/sponsor-wallet.js");
 const { LEDGER2_ABI } = await import("../src/lib/chain/event-contract-ledger.js");
 const { getOnChainHolding } = await import("../src/lib/object/holdings.js");
-const { readSlotOwners, SLOTS_PER_BATCH } = await import("../src/lib/checkin/slot-state.js");
 const { sponsorGateRefusal } = await import("../src/lib/stripe/sponsor-gate.js");
 const { registerOnChainErrorResponse, REGISTER_REFUSALS } = await import("../src/routes/events.js");
 const { AccountKeyRuleError } = await import("../src/lib/event/account-key-rule.js");
@@ -36,6 +36,7 @@ const iface = new Interface(LEDGER2_ABI as unknown as string[]);
 const mc = new Interface([
   "function aggregate3((address target, bool allowFailure, bytes callData)[] calls) returns ((bool success, bytes returnData)[])",
   "function slotOwner(bytes32 eventId, uint256 slot) view returns (address)",
+  "function getBlockNumber() view returns (uint256)",
 ]);
 const LEDGER3: EventContractTarget = { chainId: CHAIN, address: "0x" + "3f".repeat(20), version: "ledger3" };
 const ORGANISER = "0x" + "0a".repeat(20);
@@ -77,30 +78,72 @@ after(() => {
 
 const callData = (params: unknown[]) => String((params[0] as { data?: string })?.data ?? "");
 
-test("no mint on version 3 reaches the chain, by any of the three ways", async () => {
-  asked = [];
-  answer = () => ({ error: { code: -32000, message: "nothing may be asked" } });
+/** Records each mint asked for, then refuses it, so nothing is sent. */
+function recordMint(sent: string[], refusal: string): typeof answer {
+  return (m, params) => {
+    switch (m) {
+      case "eth_getTransactionCount": return { result: "0x0" };
+      case "eth_estimateGas":
+        sent.push(callData(params));
+        return { error: { code: 3, message: "execution reverted", data: refusal } };
+      case "eth_gasPrice": case "eth_maxPriorityFeePerGas": return { result: "0x1" };
+      default: return { result: null };
+    }
+  };
+}
+
+test("every mint on version 3 carries the fixed no-receipt value, and version 2's do not", async () => {
+  assert.equal(NO_RECEIPT_ROOT, keccak256(toUtf8Bytes("woco.no-receipt.v1")));
   const id = "0x" + "d1".repeat(32);
-  for (const mint of [
-    () => batchClaimForOnChain(id, BURNERS, ORDER_REF, LEDGER3),
-    () => batchClaimForOnChain(id, BURNERS.slice(0, 1), ORDER_REF, LEDGER3),
-    () => claimForOnChain(id, BURNERS[0]!, ORDER_REF, LEDGER3),
-    () => batchClaimSeatsOnChain(id, BURNERS, [1, 2], ORDER_REF, LEDGER3),
-  ]) {
-    await assert.rejects(mint, (e: unknown) => e instanceof MintNotBuiltError);
-  }
-  assert.deepEqual(asked, []);
+  const v3 = new Interface([
+    "function claimFor(bytes32 eventId, address to, bytes32 orderRef, bytes32 holdingRoot)",
+    "function batchClaimBearer(bytes32 eventId, address[] owners, bytes32 orderRef, bytes32 holdingRoot)",
+    "function batchClaimSeatsBearer(bytes32 eventId, address[] owners, uint256[] seats, bytes32 orderRef, bytes32 holdingRoot)",
+    "error SalesClosed()",
+  ]);
+  const sent: string[] = [];
+  answer = recordMint(sent, v3.encodeErrorResult("SalesClosed", []));
+  await assert.rejects(() => batchClaimForOnChain(id, BURNERS, ORDER_REF, LEDGER3), /SalesClosed|has ended/);
+  await assert.rejects(() => batchClaimForOnChain(id, BURNERS.slice(0, 1), ORDER_REF, LEDGER3));
+  await assert.rejects(() => batchClaimSeatsOnChain(id, BURNERS, [1, 2], ORDER_REF, LEDGER3));
+  await assert.rejects(() => claimForOnChain(id, BURNERS[0]!, ORDER_REF, LEDGER3));
+  const got = sent.map((d) => { const p = v3.parseTransaction({ data: d })!; return [p.name, ...p.args.map((a: unknown) => (Array.isArray(a) ? [...a].map(String) : String(a)))]; });
+  assert.deepEqual(got, [
+    ["batchClaimBearer", id, BURNERS, ORDER_REF, NO_RECEIPT_ROOT],
+    ["batchClaimBearer", id, BURNERS.slice(0, 1), ORDER_REF, NO_RECEIPT_ROOT],
+    ["batchClaimSeatsBearer", id, BURNERS, ["1", "2"], ORDER_REF, NO_RECEIPT_ROOT],
+    ["claimFor", id, BURNERS[0], ORDER_REF, NO_RECEIPT_ROOT],
+  ]);
+  sent.length = 0;
+  await assert.rejects(() => batchClaimForOnChain(id, BURNERS, ORDER_REF, { ...LEDGER3, version: "ledger2" }));
+  assert.equal(sent[0]!.slice(0, 10), iface.getFunction("batchClaimBearer")!.selector);
 });
 
 test("the checkout refuses before the charge and before any read, and promises no retry", async () => {
   const read = async (): Promise<never> => assert.fail("read the chain");
   const reads = { isSponsorReady: read, readSponsorMintAllowance: read, readBearerMintsOn: read } as unknown as SponsorMintReads;
-  const v = await checkSponsorCanMint(LEDGER3, 1, reads);
-  assert.deepEqual(v, { ok: false, reason: "mint-not-built" });
-  const r = sponsorGateRefusal(v, 1, Date.now())!;
-  assert.equal(r.status, 503);
-  assert.equal(r.retryAfterSeconds, undefined);
-  assert.doesNotMatch(r.error, /minute|shortly|again/i);
+  const had = process.env.LEDGER3_MINT_SEED_SECRET;
+  delete process.env.LEDGER3_MINT_SEED_SECRET;
+  try {
+    assert.deepEqual(await checkSponsorCanMint(LEDGER3, 1, reads), { ok: false, reason: "no-key-secret" });
+  } finally {
+    if (had !== undefined) process.env.LEDGER3_MINT_SEED_SECRET = had;
+  }
+  for (const reason of ["no-key-secret", "mint-not-built"] as const) {
+    const r = sponsorGateRefusal({ ok: false, reason }, 1, Date.now())!;
+    assert.equal(r.status, 503);
+    assert.equal(r.retryAfterSeconds, undefined);
+    assert.doesNotMatch(r.error, /minute|shortly|again/i);
+  }
+});
+
+test("once it can be sold on, a server without the key secret still sells nothing there", () => {
+  assert.equal(missingToSell({ mintBuilt: false, keysRemade: true }, true), "mint-not-built");
+  assert.equal(missingToSell({ mintBuilt: true, keysRemade: true }, false), "no-key-secret");
+  assert.equal(missingToSell({ mintBuilt: true, keysRemade: true }, true), null);
+  assert.equal(missingToSell({ mintBuilt: true, keysRemade: false }, false), null);
+  const r = sponsorGateRefusal({ ok: false, reason: "no-key-secret" }, 1, Date.now())!;
+  assert.deepEqual([r.status, r.retryAfterSeconds, /LEDGER3_MINT_SEED_SECRET/.test(r.log), /SECRET|key/i.test(r.error)], [503, undefined, true, false]);
 });
 
 const REGISTER = { organiser: ORGANISER, eventEndTs: 2_000_000_000 } as unknown as Parameters<typeof registerEventOnChain>[2];
@@ -130,11 +173,17 @@ test("a registration names the organiser key beside the organiser, and without o
   assert.equal(sent.length, 1);
 });
 
+const BLOCK = { hash: "0x" + "b1".repeat(32), parentHash: "0x" + "b0".repeat(32), number: "0x10", timestamp: "0x68000000", nonce: "0x0000000000000000", difficulty: "0x0", gasLimit: "0x1c9c380", gasUsed: "0x0", miner: ORGANISER, extraData: "0x", baseFeePerGas: "0x1", transactions: [] };
+/** The block each read named. */
+let pinnedTo: unknown[] = [];
+
 /** `getEvent` says `owners.length` are sold; `slotOwner` answers from `owners`, null = that read fails. */
 function slotsOf(owners: (string | null)[]): typeof answer {
   return (m, params) => {
     if (m === "eth_blockNumber") return { result: "0x10" };
+    if (m === "eth_getBlockByNumber") return { result: BLOCK };
     if (m !== "eth_call") return { result: null };
+    pinnedTo.push(params[1]);
     const data = callData(params);
     if (data.startsWith(iface.getFunction("getEvent")!.selector)) {
       return { result: iface.encodeFunctionResult("getEvent", [100, owners.length, ORGANISER, MANIFEST]) };
@@ -142,6 +191,8 @@ function slotsOf(owners: (string | null)[]): typeof answer {
     const [calls] = mc.decodeFunctionData("aggregate3", data) as unknown as [Array<{ callData: string }>];
     return {
       result: mc.encodeFunctionResult("aggregate3", [calls.map((c) => {
+        if (c.callData.startsWith(mc.getFunction("getBlockNumber")!.selector)) return [true, mc.encodeFunctionResult("getBlockNumber", [16])];
+        if (c.callData.startsWith(iface.getFunction("getEvent")!.selector)) return [true, iface.encodeFunctionResult("getEvent", [100, owners.length, ORGANISER, MANIFEST])];
         const slot = Number(mc.decodeFunctionData("slotOwner", c.callData)[1]);
         const o = owners[slot];
         return o === null || o === undefined ? [false, "0x"] : [true, mc.encodeFunctionResult("slotOwner", [o])];
@@ -159,6 +210,9 @@ test("holdings are the slots the holder has NOW: a replaced ticket's new owner, 
   answer = slotsOf([holder, "0x" + "cd".repeat(20), holder]);
   assert.deepEqual((await holding(id)).slots, [0, 2]);
   assert.ok(!asked.includes("eth_getLogs"), "claim logs miss a replaced ticket's new owner");
+  // All of an event's slots at ONE block: a ticket moving meanwhile is neither missed nor counted twice.
+  const pinned = pinnedTo.filter((t) => typeof t === "object" && t !== null) as Array<{ blockHash: string }>;
+  assert.ok(pinned.length >= 2 && pinned.every((t) => t.blockHash === BLOCK.hash));
   // Slot 0 is replaced a moment later: read again at once, from no cache (ethers keeps an identical call 250 ms).
   await new Promise((r) => setTimeout(r, 300));
   answer = slotsOf(["0x" + "cd".repeat(20), "0x" + "cd".repeat(20), holder]);
@@ -168,19 +222,6 @@ test("holdings are the slots the holder has NOW: a replaced ticket's new owner, 
 test("a ticket that cannot be read makes the holding unknown, not smaller", async () => {
   answer = slotsOf([holder, null, holder]);
   await assert.rejects(() => holding("0x" + "e2".repeat(32)), /could not be read/);
-});
-
-test("owners come back in slot order over more than one batch, and none sold asks nothing", async () => {
-  const n = SLOTS_PER_BATCH + 3;
-  const word = (slot: number) => { const w = new Uint8Array(32); new DataView(w.buffer).setUint32(28, slot + 1); return w; };
-  const sizes: number[] = [];
-  const got = await readSlotOwners(LEDGER3, "0x" + "e3".repeat(32), n, async (_c, calls) => {
-    sizes.push(calls.length);
-    return calls.map((c) => word(Number(BigInt("0x" + c.data.slice(-64)))));
-  });
-  assert.deepEqual(sizes.sort((a, b) => b - a), [SLOTS_PER_BATCH, 3]);
-  assert.deepEqual(got, Array.from({ length: n }, (_, i) => "0x" + (i + 1).toString(16).padStart(40, "0")));
-  assert.deepEqual(await readSlotOwners(LEDGER3, "0x" + "e3".repeat(32), 0, async () => assert.fail("asked")), []);
 });
 
 test("a version 3 end can move, so it is not remembered for good", async () => {

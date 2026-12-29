@@ -102,6 +102,7 @@ import { sessionRegistryHealth } from "./lib/stripe/session-registry.js";
 import { liveUnfinishedSalesHealth } from "./lib/stripe/unfinished-sales-live.js";
 import { checkoutProvenanceHealth } from "./lib/stripe/checkout-provenance.js";
 import { siteRuntimeReleases, SITE_RUNTIME_REFRESH_MS } from "./lib/site/runtime-release.js";
+import { warmSiteEventsLists } from "./lib/site/site-events-list.js";
 import { missingWebhookSecrets, stripeKeyMode } from "./lib/stripe/key-mode.js";
 import { ticketSalesHealth } from "./lib/stripe/ticket-sales.js";
 import { reservationsHealth, tidyPages } from "./lib/event/reservation-store.js";
@@ -127,6 +128,8 @@ import { ledger2RelayRoutes } from "./routes/ledger2-relay.js";
 import { seatMovedRoutes } from "./routes/seat-moved.js";
 import { ledger2RelayHealth } from "./lib/health/ledger2-relay-health.js";
 import { relayKeyConflict } from "./lib/chain/ledger2-relay-chain.js";
+import { startFinishingOrders } from "./lib/ledger3-mint/finish-live.js";
+import { mintSeedSecretProblem, mintSeedsHealth } from "./lib/ledger3-mint/keys.js";
 import { saleRefundEventsHealth } from "./lib/stripe/sale-refunds.js";
 import { alarmGate } from "./lib/health/alarm-gate.js";
 import { feedSignerRecordHealth } from "./lib/event/feed-signer-record.js";
@@ -321,6 +324,16 @@ if (process.env.NODE_ENV === "production" && !process.env.PAYMENT_QUOTE_SECRET) 
   const conflict = relayKeyConflict();
   if (conflict) {
     console.error(`\n[startup] FATAL: ${conflict}.\n  Generate a separate key for the ledger2 relay.\n`);
+    process.exit(1);
+  }
+}
+
+// Half of what makes a ticket's one-off key again (`lib/ledger3-mint/keys.ts`): a secret of its own, so
+// that losing or rotating any other never touches a paid order, nor the other way round.
+{
+  const problem = mintSeedSecretProblem();
+  if (problem) {
+    console.error(`\n[startup] FATAL: ${problem}.\n  Generate one of its own on the server host.\n`);
     process.exit(1);
   }
 }
@@ -688,6 +701,11 @@ function healthReport() {
     // outside as "not on sale"; this says why. `mintable` falling with no sales
     // to account for it is the leaked-key signal. Public on-chain data only.
     ticketMinting: ticketMintingHealth(),
+    // The values an order's one-off ticket keys can be made again from, on a ledger where a lost key
+    // could not be replaced by us (version 3). Red when card sales need the secret and it is unset, or
+    // when an open order's keys can no longer be made. `secretFp` names the secret in use: check it
+    // after every env change. `open` is the orders still being delivered.
+    ticketKeys: mintSeedsHealth(),
     // Organisers' signed ledger2 changes (capacity, sales cutoff, seat moves, cancel),
     // submitted by WoCo's relay key. Green and `active: false` until ledger2 is
     // deployed on the active chain. Then red when the relay key is unset or shared,
@@ -1170,6 +1188,7 @@ const checkProofNode = () => void checkMintProofNode(getActiveChainId()).catch((
 setTimeout(checkProofNode, 20_000).unref();
 setInterval(checkProofNode, 10 * 60_000).unref();
 startPaidOrders();
+startFinishingOrders();
 // Whoever is owed for a resold ticket is paid back, whatever the resale switch says by then.
 setTimeout(() => void resumeResales(), 45_000).unref();
 setInterval(() => void resumeResales(), 60_000).unref();
@@ -1249,6 +1268,15 @@ setInterval(tickGateway, 5 * 60_000).unref();
 // #1032: keep the latest site runtime release in memory for the route and health.
 const refreshSiteRuntime = () => { void siteRuntimeReleases.get(0); };
 setTimeout(refreshSiteRuntime, 30_000).unref();
+// The first visitor to each website after a deploy would otherwise wait for its events. Not on a dev server.
+if (process.env.DIRECTORY_PUBLISH !== "off") {
+  setTimeout(() => {
+    warmSiteEventsLists().then(
+      (n) => console.log(`[sites] events lists read for ${n} website(s)`),
+      (err) => console.warn("[sites] reading the events lists failed:", (err as Error).message),
+    );
+  }, 60_000).unref();
+}
 setInterval(refreshSiteRuntime, SITE_RUNTIME_REFRESH_MS).unref();
 // #546: store paid orders whose store failed at fulfilment, and delete unpaid
 // holds past their day.

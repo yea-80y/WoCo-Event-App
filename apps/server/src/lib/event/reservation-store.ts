@@ -1424,7 +1424,12 @@ export function claimSeatedHold(
   if (!r) return { ok: false, reason: "the seat hold is gone" };
   if (r.eventId !== eventId || r.seriesId !== seriesId) return { ok: false, reason: "the seat hold is for another ticket type" };
   if (!r.seats || !r.planDigest) return { ok: false, reason: "the hold names no seats" };
-  if (r.consumedAt) return { ok: false, reason: "the seat hold was already used" };
+  if (r.consumedAt) {
+    // By this very payment, whose first run stopped or never learned what became of its mint: what it bought.
+    return r.fulfilling?.sessionId === sessionId
+      ? { ok: true, seats: [...r.seats], planDigest: r.planDigest, ...(r.seatInfo ? { seatInfo: r.seatInfo.map((s) => ({ ...s })) } : {}) }
+      : { ok: false, reason: "the seat hold was already used" };
+  }
   if (r.checkout?.sessionId !== sessionId) return { ok: false, reason: "the hold is not this payment's" };
   if (r.fulfilling && r.fulfilling.sessionId !== sessionId) return { ok: false, reason: "the hold is another payment's" };
   const now = Date.now();

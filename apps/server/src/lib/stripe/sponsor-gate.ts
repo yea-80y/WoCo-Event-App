@@ -46,6 +46,13 @@ export function sponsorGateRefusal(
       log: "this build cannot mint on the events contract's version: card sales cannot mint",
     };
   }
+  if (verdict.reason === "no-key-secret") {
+    return {
+      status: 503,
+      error: "Ticketing is temporarily unavailable.",
+      log: "LEDGER3_MINT_SEED_SECRET is not set: no ticket keys can be made for this events contract",
+    };
+  }
   // One-way on chain: no wait lifts it, so no retry promise.
   if (verdict.reason === "bearer-mints-off") {
     return {

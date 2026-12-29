@@ -50,8 +50,8 @@ import { checkSalesWindow, salesClosedMessage } from "../lib/event/sales-window.
 import { checkSeriesSaleWindow, seriesSaleMessage } from "../lib/event/series-window.js";
 import { pageExpiresAt } from "../lib/event/checkout-expiry.js";
 import { checkoutHoldRefusal, clientKeyOf, holdTickets } from "../lib/event/general-hold.js";
-import { chainEventEndMsAt } from "../lib/event/end-date-guard.js";
-import { ledger2SaleStatus, noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
+import { readSaleEnd } from "../lib/event/sale-end.js";
+import { noteChainCancelled } from "../lib/event/ledger2-sale-status.js";
 import { hashEmail } from "../lib/event/claim-service.js";
 import { checkObjectGate, gatePhase, gateNeedsClaimCount } from "../lib/object/gate-check.js";
 import { computeCardFees, MIN_APPLICATION_FEE_MINOR } from "../lib/stripe/checkout-fees.js";
@@ -81,14 +81,12 @@ import { marketingMetadata, marketingWordingHash } from "../lib/marketing/checko
 import { checkAndConsumeSession, sessionRegistryReadable } from "../lib/stripe/session-registry.js";
 import { signCheckoutTag, classifyPaidSession, noteProvenanceVerdict } from "../lib/stripe/checkout-provenance.js";
 import { liveProvenanceReads, refundTamperedSession } from "../lib/stripe/checkout-provenance-live.js";
-import { fulfilPaidSession } from "../lib/stripe/fulfilment.js";
+import { runFulfilment } from "../lib/stripe/run-fulfilment.js";
 import { getSale, recordSaleStub, saleUnitPrice, orderRefInOtherSale } from "../lib/stripe/ticket-sales.js";
 import { alreadyApplied, noteApplied, reconcileChargeEvent } from "../lib/stripe/sale-refunds.js";
 import { liveSaleRefundReads } from "../lib/stripe/sale-refunds-live.js";
-import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { paidOrdersWritable, testPaidOrderWrite } from "../lib/stripe/paid-orders.js";
-import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { endPaid, getReservation, heldBefore, heldFor, isHeld, markPaid, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
 import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
@@ -1012,45 +1010,32 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
     return c.json({ ok: false, error: seriesSaleMessage(seriesWindow.reason) }, 409);
   }
 
-  // Chain-end backstop (#294). The feed gates above read `endDate`, which is
-  // editable; the contract's eventEndTs is not, and past it EVERY mint reverts
-  // SalesClosed — charge-then-auto-refund on 100% of sales. The chain end is
-  // immutable, so after the first read this is a memo hit (zero RPC). Fails
-  // OPEN on a transport error: the #241 feed gate still applies and the
-  // contract itself is the final refusal, exactly like the availability read.
-  //
-  // On ledger2 the organiser can extend the cutoff and cancel by signature through
-  // any relay, so both are read FRESH there, never from the memo (#995). Same
-  // fail-open on a transport error; the server's cancellation record above stays
-  // the fail-closed authority. The availability read below starts now, so the
+  // Chain-end backstop (#294). The feed gates above read `endDate`, which is editable; the
+  // contract's eventEndTs is not, and past it EVERY mint reverts SalesClosed. What a failed
+  // read means depends on the version (`lib/event/sale-end.ts`); the server's cancellation
+  // record above stays the fail-closed authority. The availability read starts now, so a
   // fresh status costs no extra round trip.
   const onChainRead = getOnChainEventAt(mintTarget, series.onChainEventId).then(
     (value) => ({ value, error: null as unknown }),
     (error: unknown) => ({ value: null, error }),
   );
-  let chainEndMs: number | null = null;
-  try {
-    if (ledgerTraits(mintTarget.version).termsMove) {
-      const status = await ledger2SaleStatus(mintTarget, series.onChainEventId);
-      if (status?.cancelled) {
-        noteChainCancelled(eventId, series.onChainEventId);
-        return c.json(
-          { ok: false, error: "Tickets for this event are not currently on sale. Please contact the organiser." },
-          409,
-        );
-      }
-      chainEndMs = status?.endMs ?? null;
-    } else {
-      chainEndMs = await chainEventEndMsAt(mintTarget, series.onChainEventId);
-    }
-  } catch (err) {
-    console.warn("[stripe/create-checkout] chain-end read failed (continuing):", err);
+  const saleEnd = await readSaleEnd(mintTarget, series.onChainEventId);
+  if (saleEnd.kind === "cancelled") {
+    noteChainCancelled(eventId, series.onChainEventId);
+    return c.json(
+      { ok: false, error: "Tickets for this event are not currently on sale. Please contact the organiser." },
+      409,
+    );
   }
-  if (chainEndMs !== null && Date.now() >= chainEndMs) {
+  if (saleEnd.kind === "unknown") {
+    console.warn(`[stripe/create-checkout] BLOCKED — on-chain sales end not known; refusing to charge (eventId=${eventId.slice(0, 8)} series=${seriesId.slice(0, 8)})`);
+    return c.json({ ok: false, error: "Ticketing is temporarily unavailable — please try again shortly." }, 503);
+  }
+  if (saleEnd.kind === "ended") {
     console.warn(
       `[stripe/create-checkout] BLOCKED — on-chain sales end passed; refusing to charge ` +
       `(eventId=${eventId.slice(0, 8)} series=${seriesId.slice(0, 8)} ` +
-      `chainEnd=${new Date(chainEndMs).toISOString()} feedEnd=${event.endDate || event.startDate || "<none>"})`,
+      `chainEnd=${new Date(saleEnd.endMs).toISOString()} feedEnd=${event.endDate || event.startDate || "<none>"})`,
     );
     return c.json({ ok: false, error: salesClosedMessage("ended") }, 409);
   }
@@ -1743,25 +1728,7 @@ stripe.post("/webhook", async (c) => {
         // mint is the result of that confirmation, not a prerequisite.
         // Fulfilment never rejects: every failure is a refund reason, a
         // degraded accessory, or a ledgered email failure (lib/stripe/fulfilment.ts).
-        markPaid(session.id, true);
-        const work = fulfilPaidSession(session, event.created, liveFulfilmentDeps, verdict.feeId)
-          .then((outcome) => {
-            settleFulfilment(outcome);
-            if (outcome.kind === "processed" && (outcome.stoppedReason || outcome.email === "failed")) {
-              console.warn(
-                `[stripe-webhook] fulfilment ${session.id}: issued=${outcome.issued}/${outcome.quantity} ` +
-                  `refund=${outcome.refund.kind} email=${outcome.email}` +
-                  (outcome.stoppedReason ? ` — ${outcome.stoppedReason}` : ""),
-              );
-            }
-          })
-          .catch((err) => {
-            // Cannot happen by contract; if it ever does, the log is the only trace.
-            console.error("[stripe-webhook] fulfilPaidSession rejected — INVARIANT BROKEN:", err);
-          })
-          // It used its hold up, unless it ended before it came to that.
-          .finally(() => endPaid(session.id));
-        trackFulfilment(session.id, work);
+        void runFulfilment(session, event.created, verdict.feeId);
       }
       break;
     }

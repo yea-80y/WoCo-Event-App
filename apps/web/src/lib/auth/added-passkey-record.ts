@@ -46,21 +46,31 @@ export async function addedPasskeyRecord<G extends { nonce: string }>(
   secsLeft: () => number,
 ): Promise<G> {
   const grant = await io.grant(plannedAt);
-  let failure: unknown = "no time left for the envelope";
-  for (const waitMs of ADDED_ENVELOPE_TRIES_MS) {
-    if (waitMs > 0) await io.sleep(waitMs);
-    if (secsLeft() < ENVELOPE_RESERVE_SECS) {
-      failure = "no time left for the envelope";
-      break;
-    }
-    try {
-      await io.envelope();
-      return grant;
-    } catch (e) {
-      failure = e;
-    }
-  }
-  console.warn("[auth] added passkey's envelope not written:", failure);
+  const failed = await envelopeInTime(io, secsLeft);
+  if (!failed) return grant;
+  console.warn("[auth] added passkey's envelope not written:", failed.why);
   await io.revoke(grant.nonce).catch((e) => console.warn("[auth] a record for a passkey never sent stays:", e));
   throw new Error(ADD_NOT_SAVED_MESSAGE);
+}
+
+/**
+ * The envelope, tried twice inside the time the op is sponsored for; null once it is written, else why not. A recovery
+ * code's add has this alone for its record step (`code-door.ts`): a code is no device, so it has no device record.
+ */
+export async function envelopeInTime(
+  io: Pick<AddedPasskeyRecordIo<{ nonce: string }>, "envelope" | "sleep">,
+  secsLeft: () => number,
+): Promise<{ why: unknown } | null> {
+  let why: unknown = "no time left for the envelope";
+  for (const waitMs of ADDED_ENVELOPE_TRIES_MS) {
+    if (waitMs > 0) await io.sleep(waitMs);
+    if (secsLeft() < ENVELOPE_RESERVE_SECS) return { why: "no time left for the envelope" };
+    try {
+      await io.envelope();
+      return null;
+    } catch (e) {
+      why = e;
+    }
+  }
+  return { why };
 }

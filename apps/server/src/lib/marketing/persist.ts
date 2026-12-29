@@ -38,7 +38,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 
 /**
  * Owner-only, applied HERE so it cannot be forgotten per-store.
@@ -141,6 +141,27 @@ export function writeJsonAtomic(
     try { unlinkSync(tmp); } catch { /* nothing to clean up */ }
 
     return countFailure(file, tag, err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * Makes a store's directory ahead of its first record, synced up to `.data`. `writeJsonAtomic` syncs only
+ * the directory it writes in: a power cut could still lose one it had just made, with the record inside.
+ */
+export function makeStoreDir(dir: string, tag: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true, mode: STORE_DIR_MODE });
+    for (let d = dir; ; d = dirname(d)) {
+      const fd = openSync(d, "r");
+      try {
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      if (basename(d) === ".data" || dirname(d) === d) return true;
+    }
+  } catch (err) {
+    return countFailure(dir, tag, err instanceof Error ? err.message : String(err));
   }
 }
 

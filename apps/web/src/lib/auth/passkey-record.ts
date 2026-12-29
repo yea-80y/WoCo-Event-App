@@ -266,6 +266,44 @@ export async function guardPasskeyRecord(
 }
 
 /**
+ * Before a recovery code is made (two doors PR 3; plan check T5.1, T5.2): does the passkey making it certainly carry
+ * its own record for THIS account? The record is what later tells a passkey that broke from one that opens another
+ * account, and a code is made for the day that is asked. So the strict rule, not the sign-in's lenient one: a thorough
+ * read; a record this build cannot read is a "conflict", not a "present"; and a record just written is read back, as a
+ * different one already at that address silently wins over it.
+ *
+ * "conflict": stop, make nothing. "unavailable": nothing is known, try again later.
+ */
+export async function requirePasskeyRecord(
+  args: { credentialId: string; parent: string; kind: "main" | "added" },
+  deps: PasskeyRecordDeps = DEFAULT_DEPS,
+  format: PasskeyRecordFormat = PASSKEY_RECORD_FORMAT,
+): Promise<"written" | "present" | "conflict" | "unavailable"> {
+  const id = credentialIdBytes(args.credentialId);
+  const reading = async (): Promise<PasskeyRecordReading> => {
+    try {
+      return classifyPasskeyRecord(await deps.read(id, { format, thorough: true }), id, args.parent, format);
+    } catch (e) {
+      console.warn("[auth] passkey record read failed:", e);
+      return "unreadable";
+    }
+  };
+  const first = await reading();
+  if (first === "match") return "present";
+  if (first === "unreadable") return "unavailable";
+  if (first !== "absent") return "conflict";
+  try {
+    await deps.write(id, makePasskeyRecord(args.kind, args.parent, id, format), format);
+  } catch (e) {
+    console.warn("[auth] passkey record not written:", e);
+    return "unavailable";
+  }
+  const back = await reading();
+  if (back === "match") return "written";
+  return back === "absent" || back === "unreadable" ? "unavailable" : "conflict";
+}
+
+/**
  * Write a passkey's record unless one is already there: "main" at account creation, "added" for a
  * passkey carried to an existing account. `unavailable` means try again later; every other outcome
  * is final.

@@ -263,7 +263,7 @@ async function sweep(id: string, over: Partial<SweepDeps> & { slots?: number[] |
     orders: () => p.paidOrdersOnRecord().filter((o) => o.id === id),
     getSale: () => (over.slots === null ? undefined : ({ slots: over.slots ?? [], ...over.sale } as unknown as TicketSale)),
     unfinished: () => false, beingFulfilled: () => false, provable: () => true,
-    finalMint: async () => { asked++; if (!over.final) throw new Error("rpc"); return over.final; },
+    finalMint: async () => { asked++; if (!over.final) throw new Error("rpc"); return over.final; }, mintedFor: async () => false,
     close: p.closePaidOrder, drop: p.dropPaidOrder, now: () => DAY, ...over,
   });
   return { asked, there: existsSync(join(DIR, `${id}.json`)), wrong: sweeper.paidOrderProblems().find((x) => x.sessionId === id)?.why };
@@ -327,6 +327,28 @@ test("a ticket given a new key since is not a ticket the chain lost", async () =
   const two = id();
   assert.match((await sweep(two, { final: landed([9, 10]), slots: [7, 8], sale: replaced })).wrong ?? "", /minted slots 9,10/, "a second set is still seen");
   live.resolvePaidOrder(two);
+});
+
+test("a ticket the organiser replaced without us hearing of it is known by the order it carries", async () => {
+  const partly: Final = { kind: "unknown", why: "only some", partly: true };
+  const id = () => setUp({ closed: "minted", landed: [7, 8] });
+  for (const final of [partly, dead]) {
+    const asked: unknown[] = [];
+    assert.deepEqual(await sweep(id(), { final, slots: [7, 8], mintedFor: async (o, slots) => { asked.push([o.id.startsWith("cs_"), slots]); return true; } }), { asked: 1, there: false, wrong: undefined });
+    assert.deepEqual(asked, [[true, [7, 8]]]);
+  }
+  // A slot that went to another order after all is still an alarm, and so is one its sale does not have.
+  for (const over of [{ slots: [7, 8], mintedFor: async () => false }, { slots: [7], mintedFor: async () => true }]) {
+    const one = id();
+    assert.match((await sweep(one, { final: dead, ...over })).wrong ?? "", /does not have them/);
+    live.resolvePaidOrder(one);
+  }
+  const unread = id();
+  assert.deepEqual(await sweep(unread, { final: dead, slots: [7, 8], mintedFor: async () => { throw new Error("rpc"); } }), { asked: 1, there: true, wrong: undefined }, "unread is not an answer");
+  // Asked only where the first keys no longer have it.
+  let asked = 0;
+  await sweep(id(), { final: landed([7, 8]), slots: [7, 8], mintedFor: async () => { asked++; return true; } });
+  assert.equal(asked, 0);
 });
 
 test("resolve silences only what is wrong: a mint that lands afterwards still alarms", async () => {

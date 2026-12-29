@@ -51,6 +51,11 @@ export interface OrganiserKeyBindingV1 {
   gen: number;
   /** personal_sign by the organiser key over {@link buildOrganiserKeyBindingMessage}. */
   sig: Hex0x;
+  /**
+   * personal_sign by one of the account's OWNER keys over {@link buildOrganiserKeyOwnerMessage}:
+   * sent where the ledger keeps one organiser key per account (version 3).
+   */
+  ownerSig?: Hex0x;
 }
 
 /**
@@ -99,4 +104,54 @@ export function verifyOrganiserKeyBinding(binding: unknown, parent: string): { k
   }
   const recovered = recoverPersonalSigner(message, sig);
   return recovered !== null && recovered.toLowerCase() === key ? { key, gen } : null;
+}
+
+/** Domain line of the owner's statement. FROZEN, as is the message below. */
+export const ORGANISER_KEY_OWNER_DOMAIN = "woco-organiser-key-owner-v1";
+
+/** What an owner of `account` states: on `ledger`, the account's organiser key at `gen` is `key`. */
+export interface OrganiserKeyOwnerStatement {
+  chainId: number;
+  ledger: string;
+  account: string;
+  gen: number;
+  key: string;
+}
+
+/**
+ * The exact ASCII message an owner key of the account personal-signs:
+ *
+ *   woco-organiser-key-owner-v1\n{chainId}\n{ledger}\n{account}\n{gen}\n{organiser key}
+ *
+ * (decimal numbers, 0x + 40-hex lowercase addresses). The binding above proves only that the
+ * key signed for the account, and whoever holds a signed-in session can make one with a key
+ * of their own. On ledger version 3 the key an account's first event is registered under
+ * holds that event's terms and tickets, so there an owner has to name it.
+ *
+ * A plain personal message, never a SafeMessage: the account itself signs only the two
+ * statements `safe/message.ts` allows. Replayable by design: it names one key for one
+ * account, and saying so twice changes nothing.
+ */
+export function buildOrganiserKeyOwnerMessage(s: OrganiserKeyOwnerStatement): string {
+  for (const [name, v] of [["ledger", s.ledger], ["account", s.account], ["key", s.key]] as const) {
+    if (typeof v !== "string" || !ADDRESS_RE.test(v)) {
+      throw new Error(`organiser key owner statement: ${name} must be a 0x-prefixed lowercase 20-byte address`);
+    }
+  }
+  if (!Number.isSafeInteger(s.chainId) || s.chainId <= 0) throw new Error(`organiser key owner statement: invalid chain ${s.chainId}`);
+  if (!Number.isSafeInteger(s.gen) || s.gen < 0) throw new Error(`organiser key owner statement: invalid generation ${s.gen}`);
+  return [ORGANISER_KEY_OWNER_DOMAIN, s.chainId, s.ledger, s.account, s.gen, s.key].join("\n");
+}
+
+export function signOrganiserKeyOwnership(ownerPrivateKey: Uint8Array, s: OrganiserKeyOwnerStatement): Hex0x {
+  return signPersonalMessage(buildOrganiserKeyOwnerMessage(s), ownerPrivateKey);
+}
+
+/** Who signed the statement (lowercase), or null. Whether that key owns the account is the caller's to read. Never throws. */
+export function recoverOrganiserKeyOwner(s: OrganiserKeyOwnerStatement, sig: unknown): string | null {
+  try {
+    return recoverPersonalSigner(buildOrganiserKeyOwnerMessage(s), sig)?.toLowerCase() ?? null;
+  } catch {
+    return null;
+  }
 }

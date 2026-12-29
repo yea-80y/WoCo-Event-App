@@ -234,6 +234,15 @@ test("settling: minted or unresolved consumes; definitely not minted returns the
   store.settleSeatedHold("x", "cs_x", "not-minted");
   assert.ok(store.getReservation("m")!.consumedAt);
   assert.ok(store.getReservation("u")!.consumedAt);
+  // The payment that used it up, run again to be finished, is told what it bought; nobody else is.
+  for (const [id, seat] of [["m", 3], ["u", 4]] as const) {
+    const again = store.claimSeatedHold(id, `cs_${id}`, EV, SE, new Set([seat]));
+    assert.deepEqual(again.ok && [again.seats, again.planDigest, again.seatInfo], [[seat], DIGEST, store.getReservation(id)!.seatInfo]);
+    const used = store.getReservation(id)!.consumedAt;
+    store.settleSeatedHold(id, `cs_${id}`, "not-minted");
+    assert.equal(store.getReservation(id)!.consumedAt, used, "its seats stay sold");
+    assert.ok(!store.claimSeatedHold(id, "cs_other", EV, SE, new Set()).ok);
+  }
   assert.equal(store.getReservation("x")!.releasedBy, "not-minted");
   // Recently paid seats stay listed for a lagging map; the unminted one is free.
   assert.deepEqual(store.heldSeatsFor(EV, SE), [3, 4]);
