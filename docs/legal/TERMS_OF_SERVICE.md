@@ -1,7 +1,7 @@
 # Terms of Service
 
-**Last updated:** 25 November 2026
-**Version:** 1.3
+**Last updated:** 29 December 2026
+**Version:** 1.4
 
 These terms cover **using WoCo as an attendee** — browsing events, buying tickets, holding tickets.
 If you run events, the [Organiser Terms](./ORGANISER_TERMS.md) also apply.
@@ -150,6 +150,55 @@ site, it may not be possible to delete it fully from the network. Please do not 
 would not be comfortable being public indefinitely.
 
 You must not upload anything unlawful, infringing, or that you do not have the right to share.
+
+### Illegal content
+
+When we are told about illegal content on WoCo, or find it ourselves, we take it down from WoCo
+quickly. That covers event pages, websites, profiles, pictures and names. In particular:
+
+- **Terrorism.** We remove content that supports or encourages terrorism, and close the account.
+- **Child sexual abuse.** We remove it at once, close the account, and report it to the National
+  Crime Agency.
+- **Private sexual images shared without consent.** If you are the person in the image, or are acting
+  for them, and you report it to us with a way to contact you, we take it down as soon as we can and
+  within 48 hours at the latest. We also take down any copies of it that we find on WoCo.
+- **Other illegal content**, such as fraud and fake events, threats, harassment, hate, the sale of
+  drugs or weapons, the exploitation of people, and encouraging suicide or serious self-harm. We
+  remove it, and where it is serious or repeated we close the account.
+
+To keep the time illegal content is up as short as possible, only organisers whose identity Stripe
+has checked can sell tickets or publish a website, and event pages, websites and profiles carry a
+**Report this** link.
+We do not scan what people post with automated tools. If that changes, we will say here what we use
+and how it works.
+
+Taking something down from WoCo means we stop showing it and stop serving it. Because it was
+published to a public network, we cannot promise that no copy exists anywhere else.
+
+### Reporting something, or complaining about us
+
+Use the **Report this** link at the foot of any event page, website or profile, go to
+[woco.eth.limo/#/report](https://woco.eth.limo/#/report), or email support@woco-net.com. Anyone can
+do it, with or without an account, and you do not have to give your name. We do not tell anyone who
+reported them.
+
+You can use it to:
+
+- report something you think is illegal
+- complain that we are not dealing with illegal content, reports, free speech or privacy as we should
+- appeal if we have removed something of yours, warned you, or limited or closed your account
+
+**What happens next.** You get a reference straight away. We look at reports of illegal content
+within 24 hours, and at everything else within 7 days. A person decides, by looking at the content and
+what surrounds it, and weighing the right to speak freely within the law and people's privacy. If you
+gave us an email address we tell you what we decided.
+
+**If we act against something of yours**, we tell you what we did and why, unless the law stops us or
+it would put someone at risk. If you think we got it wrong, tell us and we will look again. If we did,
+we put back what we removed or limited.
+
+**Your right to go to court.** If we take down or limit something you posted, or suspend or close your
+account, and doing so breaks these terms, you can bring a claim against us for breach of contract.
 
 ---
 

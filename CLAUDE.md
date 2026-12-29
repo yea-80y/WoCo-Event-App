@@ -651,6 +651,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   email-failures.json (the undelivered-ticket ledger — the /api/health alarm reads it)
   broadcast-jobs/*.json (hash-only send accounting — losing it loses the "resume the
     broadcast that died" path AND the /api/health alarm that says one did)
+  content-reports/ (one file per report of illegal content or complaint, fsynced before the reporter is thanked. Losing an open one =
+    something illegal nobody looks at, and for a private sexual image a missed 48-hour legal limit. Unreadable = never overwritten,
+    `/api/health` `contentReports` alarms; also red when one waits past its time (24 h, 7 days for the rest) or was not emailed to us.
+    Decide with `/api/ops/content-reports`. Closed ones are deleted after 12 months)
   event-listing-state.json (#37 global-directory overlay) — if lost or unreadable the listing is
   incomplete, and the builder restores a row for each event of the last snapshot that has none
   (directory-snapshot.ts) rather than publishing a directory without them; that only recovers

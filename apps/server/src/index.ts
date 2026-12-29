@@ -42,6 +42,9 @@ import { safeRefreshRoutes } from "./routes/safe-refresh.js";
 import { assertSafeSponsorConfig, createSafeSponsorPolicy, safeOpRoutes } from "./routes/safe-op.js";
 import { safeAccountsLoadFailed } from "./lib/auth/safe-accounts.js";
 import { accountHealthSections } from "./lib/health/account-sections.js";
+import { reportsRoutes } from "./routes/reports.js";
+import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
+import { retryUnsentReports } from "./lib/report/notify.js";
 import { AccountChainProbe, RETRY_AFTER_MS as ACCOUNT_CHAIN_RETRY_AFTER_MS } from "./lib/health/account-chain.js";
 import { getChainRpcUrl } from "./lib/chain/event-contract.js";
 import { ACCOUNT_CHAIN_ID, ACCOUNT_STACK } from "@woco/shared/account/stack";
@@ -480,6 +483,9 @@ function healthReport() {
     // the consent file is, a missing record means unknown, not absent.
     marketingSuppression: suppressionStoreHealth(),
     marketingConsent: consentStoreHealth(),
+    // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
+    // left, or the store cannot be read. Counts only: what is reported is never public.
+    contentReports: contentReportsHealth(),
     // A yes at checkout that fulfilment could not record: the wording it rebuilt
     // no longer matched what the buyer read, or the event was unreadable. That
     // buyer is never mailed. Since boot, with the last time; reported, never paged.
@@ -1118,6 +1124,9 @@ app.route("/api/profile", profiles);
 // The organiser's privacy notice, read for the public pages (unauthenticated)
 app.route("/api/privacy-notice", privacyNotice);
 
+// "Report this": illegal content and complaints (unauthenticated)
+app.route("/api/reports", reportsRoutes());
+
 // Passkey-account recovery escrow (sealed identity-seed bundle) — see
 // docs/PASSKEY_RECOVERY_PLAN.md §11.6.
 app.route("/api/recovery", recovery);
@@ -1179,6 +1188,10 @@ const sweepConsents = () => {
 };
 setTimeout(sweepConsents, 5 * 60_000).unref();
 setInterval(sweepConsents, 24 * 60 * 60 * 1000).unref();
+setTimeout(() => void retryUnsentReports(), 30_000).unref();
+setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
+setTimeout(sweepClosedReports, 9 * 60_000).unref();
+setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();
 // A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.

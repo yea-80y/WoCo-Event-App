@@ -13,6 +13,7 @@
   import { FEATURES } from "@woco/shared";
   import { apiBase } from "../../api/http.js";
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
+  import { REPORT_LINK_LABEL, reportUrl } from "../../report/report-link.js";
   import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
@@ -687,6 +688,8 @@
       </button>
       <span aria-hidden="true">·</span>
       <a class="legal-link" href={WOCO_POLICY_URL} target="_blank" rel="noopener noreferrer">{WOCO_POLICY_LINK_LABEL}</a>
+      <span aria-hidden="true">·</span>
+      <a class="legal-link" href={reportUrl("event", eventId)} target="_blank" rel="noopener noreferrer">{REPORT_LINK_LABEL}</a>
     </footer>
 
   {/if}

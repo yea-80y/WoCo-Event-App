@@ -9,7 +9,8 @@
   import CheckoutNoticeLinks from "./claim/CheckoutNoticeLinks.svelte";
   import ClaimButton from "./ClaimButton.svelte";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { navigate } from "../../router/router.svelte.js";
+  import { navigate, routeHref } from "../../router/router.svelte.js";
+  import { REPORT_LINK_LABEL, reportPath } from "../../report/report-link.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
   import { getExternalEventApi, getEventFeedSigner } from "../../api/event-api-registry.js";
   import { readContentFeed } from "../../swarm/content-feed.js";
@@ -453,6 +454,7 @@
          sits with the event, not only inside the checkout. -->
     <footer class="event-legal">
       <CheckoutNoticeLinks eventId={event.eventId} organiserName={creatorProfile?.displayName || undefined} />
+      <a class="report-link" href={routeHref(reportPath("event", event.eventId))}>{REPORT_LINK_LABEL}</a>
     </footer>
   {/if}
   {/if}
@@ -465,7 +467,13 @@
     border-top: 1px solid var(--border);
     font-size: 0.8125rem;
     color: var(--text-muted);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.375rem 1rem;
   }
+  .report-link { color: var(--text-muted); text-decoration: underline; }
+  .report-link:hover { color: var(--text); }
 
   .event-detail {
     max-width: 640px;

@@ -9,6 +9,7 @@
   import EventPage from './lib/components/site/EventPage.svelte';
   import ShopOrderScreen from './lib/attendee/shop/ShopOrderScreen.svelte';
   import OrganiserNotice from './lib/legal/OrganiserNotice.svelte';
+  import { REPORT_LINK_LABEL, reportUrl } from './lib/report/report-link.js';
   import { addFontFaces, fontStack } from './lib/components/site/layout/fonts.js';
   import type { SiteEdit } from './lib/components/site/layout/site-edit.js';
   import { accentInk } from './lib/utils/accent-ink.js';
@@ -514,6 +515,7 @@
       <a class="footer-link" href={siteLink('#/privacy-notice')}>Privacy notice</a>
       <a class="footer-link" href="{wocoAppUrl}/#/legal/privacy" target="_blank" rel="noopener noreferrer">WoCo Privacy Policy</a>
       <a class="footer-link" href="{wocoAppUrl}/#/legal/terms" target="_blank" rel="noopener noreferrer">Terms</a>
+      <a class="footer-link" href={reportUrl("site", site.siteId)} target="_blank" rel="noopener noreferrer">{REPORT_LINK_LABEL}</a>
       <span class="footer-powered">Powered by <a href={wocoAppUrl} target="_blank" rel="noopener">WoCo</a></span>
     </div>
   </footer>

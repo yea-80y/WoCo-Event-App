@@ -45,6 +45,7 @@ import {
   type EmailFailure,
 } from "../lib/email/failure-ledger.js";
 import { forgetRetries } from "../lib/email/retry-queue.js";
+import { closeReport, contentReportsHealth, listReports, REPORT_OUTCOMES, type ReportOutcome } from "../lib/report/store.js";
 import {
   listPendingRefunds,
   resolvePendingRefund,
@@ -802,6 +803,34 @@ ops.post("/events/:id/unlist", async (c) => {
   directoryRebuild.schedule(eventId);
   console.warn(`[ops] event ${eventId} unlisted by ${by}${unknown ? " (listing incomplete: recorded ahead of the restore)" : ""}`);
   return c.json({ ok: true, data: { eventId, wasListed, ...(unknown ? { recorded: true } : {}) } });
+});
+
+/** GET /api/ops/content-reports[?state=open|closed] - reports and complaints, newest first. Holds reporters' addresses. */
+ops.get("/content-reports", (c) => {
+  const state = c.req.query("state");
+  if (state !== undefined && state !== "open" && state !== "closed") return c.json({ ok: false, error: "`state` is open or closed" }, 400);
+  return c.json({ ok: true, data: { health: contentReportsHealth(), reports: listReports(state) } });
+});
+
+/**
+ * POST /api/ops/content-reports/:id/close   { by, outcome, note? }
+ *
+ * Records the decision; it removes nothing by itself. `note` says why, for an appeal.
+ */
+ops.post("/content-reports/:id/close", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; outcome?: unknown; note?: unknown } | null;
+  const by = typeof body?.by === "string" ? body.by.trim().slice(0, 100) : "";
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  const outcome = REPORT_OUTCOMES.find((o) => o === body?.outcome) as ReportOutcome | undefined;
+  if (!outcome) return c.json({ ok: false, error: `\`outcome\` is one of ${REPORT_OUTCOMES.join(", ")}` }, 400);
+  const note = typeof body?.note === "string" ? body.note.trim().slice(0, 2_000) : "";
+  const closed = closeReport(c.req.param("id"), by, outcome, note);
+  if (!closed.ok) {
+    if (closed.why === "not-saved") return c.json({ ok: false, error: "Not saved to disk: the report is still open" }, 503);
+    return c.json({ ok: false, error: closed.why === "missing" ? "No report with that reference" : "Already closed" }, closed.why === "missing" ? 404 : 409);
+  }
+  console.log(`[ops] content report ${closed.report.id} closed by ${by}: ${outcome}`);
+  return c.json({ ok: true, data: { report: closed.report, health: contentReportsHealth() } });
 });
 
 /** POST /api/ops/directory/rebuild   { by } — a full reconcile now, instead of waiting for the 30-minute timer. */

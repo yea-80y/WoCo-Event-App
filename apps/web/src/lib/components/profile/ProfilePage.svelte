@@ -10,7 +10,8 @@
   import { isTicketRequired } from "../../api/attendee-gate.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { accountPath, navigate, replaceRoute, router } from "../../router/router.svelte.js";
+  import { accountPath, navigate, replaceRoute, routeHref, router } from "../../router/router.svelte.js";
+  import { REPORT_LINK_LABEL, reportPath } from "../../report/report-link.js";
   import { openEvent } from "../../attendee/events/open-event.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { authGet } from "../../api/client.js";
@@ -1064,6 +1065,11 @@
     </div>
   {/if}
 
+  {#if !isOwner && viewAddress}
+    <footer class="profile-report">
+      <a href={routeHref(reportPath("profile", viewAddress))}>{REPORT_LINK_LABEL}</a>
+    </footer>
+  {/if}
 </div>
 
 {#if discardOpen && discardOffer}
@@ -1080,6 +1086,15 @@
     max-width: 640px;
     margin: -0.25rem auto 3rem;
   }
+
+  .profile-report {
+    margin-top: 2rem;
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.8125rem;
+  }
+  .profile-report a { color: var(--text-muted); }
+  .profile-report a:hover { color: var(--text); }
 
   /* ── Banner ──────────────────────────────────────────────── */
   .banner {
