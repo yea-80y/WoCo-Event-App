@@ -20,7 +20,7 @@ const rpc = createServer((req, res) => {
   req.on("end", () => {
     const answer = ({ id, method }: { id: number; method: string }) => ({
       jsonrpc: "2.0", id,
-      result: ({ eth_chainId: "0xa4b1", net_version: "42161", eth_blockNumber: "0x64", eth_getTransactionCount: "0x9", eth_call: "0x" + slotOwner.slice(2).padStart(64, "0") } as Record<string, string>)[method],
+      result: method === "eth_getBlockByNumber" ? { hash: "0x" + "64".repeat(32) } : ({ eth_chainId: "0xa4b1", net_version: "42161", eth_blockNumber: "0x64", eth_getTransactionCount: "0x9", eth_call: "0x" + slotOwner.slice(2).padStart(64, "0") } as Record<string, string>)[method],
     });
     const q = JSON.parse(raw);
     res.setHeader("content-type", "application/json");
