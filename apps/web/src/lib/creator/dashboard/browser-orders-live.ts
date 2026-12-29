@@ -11,6 +11,7 @@ import type { Chain } from "viem";
 import { chainReadRpcUrls } from "../../chain/read-rpc.js";
 import { viemChainOf } from "../../chain/viem-chains.js";
 import type { OrdersSeriesLedger, OrdersStatus } from "@woco/shared";
+import { isTicketLedger } from "@woco/shared/ticket/ledger-traits";
 import { startModuleWorker } from "@woco/shared/web/module-worker";
 import { authPost } from "../../api/client.js";
 import { buildEnv } from "../../build-env.js";
@@ -32,9 +33,9 @@ export function ledgerChain(chainId: number): { chain: Chain; rpc: string } | nu
   return chain && rpc ? { chain, rpc } : null;
 }
 
-/** The ticket ledger (both versions share these reads), on a chain we have an RPC for. */
+/** The ticket ledger (every version shares these reads), on a chain we have an RPC for. */
 export function canReadLedger(ledger: OrdersSeriesLedger): boolean {
-  return (ledger.version === "ledger" || ledger.version === "ledger2") && ledgerChain(ledger.chainId) !== null;
+  return isTicketLedger(ledger.version) && ledgerChain(ledger.chainId) !== null;
 }
 
 const LEDGER_ABI = [

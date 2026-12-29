@@ -1,6 +1,6 @@
 /** Production wiring for the ledger2 relay (`ledger2-relay.ts`). */
 
-import { getActiveChainId, ledger2Address } from "../chain/event-contract.js";
+import { getActiveChainId, signedLedger } from "../chain/event-contract.js";
 import {
   readChainNowSecs,
   readSeatNonce,
@@ -22,7 +22,7 @@ import type { TransactionResponse } from "ethers";
 
 export const liveLedger2RelayDeps: Ledger2RelayDeps = {
   activeChainId: getActiveChainId,
-  ledger2Address,
+  signedLedger,
   registration(eventId, seriesId) {
     const onChainEventId = lookupOnChainEventId(eventId, seriesId);
     const contract = registrationContractFor(eventId, seriesId);

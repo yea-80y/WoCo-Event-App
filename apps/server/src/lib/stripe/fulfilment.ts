@@ -26,6 +26,7 @@
  * it cannot deliver.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import type { Stripe } from "stripe";
 import {
   buildTicketCanonicalMessage,
@@ -1613,7 +1614,7 @@ function planHolding(
   claimerEmail: string | undefined,
   contract: EventContractTarget,
 ): HoldingPlan | null {
-  if (!deps.holdingReceiptsOn() || contract.version !== "ledger2") return null;
+  if (!deps.holdingReceiptsOn() || !ledgerTraits(contract.version).receiptsBesideMint) return null;
   const target: HoldingTarget = { chainId: contract.chainId, ledger: contract.address.toLowerCase() };
   if (signedIn) {
     const q = deps.holdingRequest(sessionId);

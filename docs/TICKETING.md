@@ -495,6 +495,28 @@ whole batch, and holds one relay per on-chain event at a time (`lib/event/ledger
 - A batch that reverts on chain publishes its signatures; a request may carry "abort" revokes, sent
   only then, so a dependent seat rearrangement cannot be landed part-way (audit 1156 L-1).
 
+**Version 3 (`ledger3`) - on Base at `0x8F5794FE12067930D7DE07Da5d0E71d5D98D30b8` (block 67082295).**
+The app reads it, registers on it and relays its signed changes, but **this build cannot mint on it**:
+the checkout refuses before any charge (`mint-not-built`) and `/api/health`
+`ticketMinting.checks.mintBuilt` is red while the server is pointed at it. What a version does is ONE
+table, `@woco/shared/ticket/ledger-traits`; nothing compares a version's name
+(`packages/shared/test/no-ledger-version-literals.test.ts`). What differs from version 2:
+- **One organiser key per account**, not per event. Until the account sets it (`setAccountKey`, in the
+  same operation as a passkey removal) each event follows the key its registration named, and only one
+  of those is ever recorded as spent. So the server registers every event of an account under the same
+  key (`lib/event/account-key-rule.ts`): the account's key read at `safe` and `latest`, or, while none
+  is set, the key our own earlier registrations gave it (`lib/chain/registration-keys.ts`). Anything
+  unreadable refuses. When the platform's sponsor key is replaced, its old address goes in
+  `PAST_SPONSORS` there in the same change, or its events drop out of that check.
+- **The registered end** is the organiser's own date or a refusal, on the chain's clock, at most 730
+  days ahead (`lib/event/registration-end.ts`). Version 2 raises a passed end to an hour from now.
+- **An ended event** can no longer be cancelled onchain by its organiser; WoCo's own cancellation and
+  its refunds do not depend on that.
+- Signed changes are valid for at most 6 hours (48 on version 2; the app signs for one), and the two
+  signed seat moves are `reseatWithSignature` / `reseatBearerWithSignature`.
+- Tickets are replaced by the organiser's signature, not by our sponsor (`reissue` is gone), so ticket
+  moves and resale refuse there. Who holds a ticket is read from its slot, never from claim logs.
+
 > **Superseded (kept for the record).** Until 2026-09-24 the ledger was "written, reviewed and
 > merged, and not deployed", and `DEPLOYED_LEDGER` was empty so that selecting it early failed
 > loudly with "No WoCoEvent contract deployed". The map is still empty in code; production now

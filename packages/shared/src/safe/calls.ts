@@ -44,7 +44,7 @@
 
 import { KEY_RING_ANCHOR_ADDRESS, ringRefToAnchor } from "../keyring/anchor.js";
 import { MULTICALL3_ADDRESS } from "../chain/multicall.js";
-import { ticketLedger2Address } from "../ticket/ledger2.js";
+import { ticketLedgerAddressOf } from "../ticket/ledger2.js";
 import {
   ENTRY_POINT_V07_ADDRESS,
   MAX_CO_OWNERS,
@@ -87,10 +87,14 @@ export interface SafeCallPins {
   readonly ledger2: string | null;
 }
 
-/** The pins every live caller uses. A test harness (a fork) passes its own. */
+/**
+ * The pins every live caller uses. A test harness (a fork) passes its own. Version 3 by name:
+ * `setAccountKey` exists on no other, and null here is not a safe answer once accounts are on
+ * Base - a rotation would move the ring alone, and the removed passkey keep every event.
+ */
 export const SAFE_CALL_PINS: SafeCallPins = Object.freeze({
   keyRing: KEY_RING_ANCHOR_ADDRESS,
-  ledger2: ticketLedger2Address(SAFE_ACCOUNT_CHAIN_ID),
+  ledger2: ticketLedgerAddressOf("ledger3", SAFE_ACCOUNT_CHAIN_ID),
 });
 
 /** One inner call. Addresses lowercase 0x-hex; ring values bytes32 0x-hex (zero = no ring yet). */

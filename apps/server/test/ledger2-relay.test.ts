@@ -38,7 +38,7 @@ const SERIES_B = "series-b";
 const ID_A = `0x${"0a".repeat(32)}`;
 const ID_B = `0x${"0b".repeat(32)}`;
 const NOW = 1_800_000_000;
-const TARGET = { chainId: CHAIN, address: LEDGER };
+const TARGET = { chainId: CHAIN, address: LEDGER, version: "ledger2" as const };
 
 const organiser = Wallet.createRandom();
 const organiserPk = hexToBytes(organiser.privateKey.slice(2));
@@ -99,7 +99,7 @@ function logsFor(calls: readonly RelayCall[]): RelayReceipt["logs"] {
     if (f.name === "extendSalesEndWithSignature") ev("SalesEndExtended", [id, 0n, f.args[1]]);
     if (f.name === "cancelEventWithSignature") ev("EventCancelled", [id, organiser.address, false]);
     if (f.name === "revokeSignaturesWithSignature") ev("SignaturesRevoked", [id, organiser.address]);
-    if (f.name === "reseatBearer" || f.name === "reseat") ev("SlotReseated", [id, f.args[1], 0n, f.args[2]]);
+    if (/^reseat(Bearer)?(WithSignature)?$/.test(f.name)) ev("SlotReseated", [id, f.args[1], 0n, f.args[2]]);
   }
   return out;
 }
@@ -124,7 +124,7 @@ function fake(): Fake {
   };
   f.deps = {
     activeChainId: () => CHAIN,
-    ledger2Address: () => LEDGER,
+    signedLedger: () => ({ address: LEDGER, version: "ledger2" }),
     registration: (_e, seriesId) =>
       seriesId === SERIES || seriesId === SERIES_B
         ? { onChainEventId: seriesId === SERIES ? ID_A : ID_B, contract: { chainId: CHAIN, address: LEDGER, version: "ledger2" } }
@@ -209,7 +209,7 @@ test("a capacity change: built from typed fields, simulated, sent, read back fro
 
 test("inert: no ledger2 address, or a series not registered here on ledger2", async () => {
   const f = fake();
-  f.deps.ledger2Address = () => null;
+  f.deps.signedLedger = () => null;
   assert.deepEqual(await run(f, { items: [supplyItem(120)] }), { ok: false, status: 404, error: "not_available" });
 
   const g = fake();
@@ -655,4 +655,80 @@ test("cancel: an event already cancelled on chain is refused for that series", a
   );
   assert.equal(r.kind, "refused");
   assert.equal((r as { refusal: { error: string } }).refusal.error, "already_cancelled");
+});
+
+// ── Ledger version 3 ─────────────────────────────────────────────────────────
+
+const TARGET3 = { ...TARGET, version: "ledger3" as const };
+const sign3 = (a: Ledger2Action, pk = organiserPk) => signLedger2Action(TARGET3, a, pk);
+
+function fake3(): Fake {
+  const f = fake();
+  f.deps.signedLedger = () => ({ address: LEDGER, version: "ledger3" });
+  f.deps.registration = (_e, seriesId) => ({
+    onChainEventId: seriesId === SERIES ? ID_A : ID_B,
+    contract: { chainId: CHAIN, address: LEDGER, version: "ledger3" },
+  });
+  return f;
+}
+
+test("v3: a change signed for version 3 is relayed; one signed for version 2 is another ledger's", async () => {
+  const f = fake3();
+  const item = { ...supplyItem(120), sig: sign3({ kind: "setSupply", eventId: ID_A, supply: 120, nonce: 3n, ...W }) };
+  assert.ok((await run(f, { items: [item] })).ok);
+  assert.equal((await run(f, { items: [supplyItem(120)] }) as { error: string }).error, "signature_stale");
+});
+
+test("v3: a series registered on the other version is not ours to change here, either way round", async () => {
+  const f = fake3();
+  f.deps.registration = () => ({ onChainEventId: ID_A, contract: { chainId: CHAIN, address: LEDGER, version: "ledger2" } });
+  assert.equal((await run(f, { items: [supplyItem(120)] }) as { error: string }).error, "not_available");
+  const g = fake();
+  g.deps.registration = () => ({ onChainEventId: ID_A, contract: { chainId: CHAIN, address: LEDGER, version: "ledger3" } });
+  assert.equal((await run(g, { items: [supplyItem(120)] }) as { error: string }).error, "not_available");
+});
+
+test("v3: both seat moves go by their signed names - the plain ones are the organiser's own calls there", async () => {
+  const h = holder.address.toLowerCase();
+  const names = async (f: Fake, s: typeof sign, kind: "reseat" | "reseatBearer") => {
+    f.series.set(ID_A, seriesState({ seated: true, nextSlot: 10 }));
+    f.slots.set(`${ID_A}:3`, { owner: h, transferNonce: 1n, seat: 5n });
+    const a = { kind, eventId: ID_A, slot: 3, toSeat: 9n, holder: h, nonce: 1n, termsNonce: 3n, seatNonce: 0n, ...W } as Ledger2Action;
+    const item = { kind, seriesId: SERIES, slot: 3, toSeat: 9, ...W, sig: s(a), ...(kind === "reseat" ? { holderSig: s(a, holderPk) } : {}) };
+    const r = await run(f, { items: [item] });
+    assert.ok(r.ok, JSON.stringify(r));
+    const call = ledger2RelayIface.parseTransaction({ data: f.sent[0]![0]!.data })!;
+    return [call.name, call.args[0], call.args[1], call.args[2], call.args[5], ...(kind === "reseat" ? [call.args[6]] : [])]
+      .map((v) => (typeof v === "bigint" ? Number(v) : v))
+      .concat(item.sig === call.args[5] ? [] : ["organiser signature moved"], "holderSig" in item && item.holderSig !== call.args[6] ? ["holder signature moved"] : [])
+      .slice(0, 4);
+  };
+  assert.deepEqual(await names(fake3(), sign3, "reseatBearer"), ["reseatBearerWithSignature", ID_A, 3, 9]);
+  assert.deepEqual(await names(fake3(), sign3, "reseat"), ["reseatWithSignature", ID_A, 3, 9]);
+  assert.deepEqual(await names(fake(), sign, "reseatBearer"), ["reseatBearer", ID_A, 3, 9]);
+  assert.deepEqual(await names(fake(), sign, "reseat"), ["reseat", ID_A, 3, 9]);
+});
+
+test("v3: an ended event is not cancelled by its organiser; version 2 still is", async () => {
+  const allowed = new Set(["cancel"]) as PrepareInput["allowed"];
+  const ended = seriesState({ eventEndTs: NOW });
+  const cancel = (s: typeof sign) => ({ kind: "cancel", seriesId: SERIES, ...W, sig: s({ kind: "cancel", eventId: ID_A, nonce: 3n, ...W }) });
+  const f = fake3();
+  f.series.set(ID_A, ended);
+  const no = await run(f, { items: [cancel(sign3)] }, { allowed });
+  assert.deepEqual([(no as { status: number }).status, (no as { error: string }).error], [409, "sales_closed"]);
+  assert.equal(f.simulated.length, 0, "refused before anything was asked of the chain");
+  f.series.set(ID_A, seriesState({ eventEndTs: NOW + 1 }));
+  assert.ok((await run(f, { items: [cancel(sign3)] }, { allowed })).ok, "a second before the end it still can");
+  const g = fake();
+  g.series.set(ID_A, ended);
+  assert.ok((await run(g, { items: [cancel(sign)] }, { allowed })).ok);
+});
+
+test("v3: a card ticket's one-off key consents to nothing, and the refusal says the holder's part was wrong", async () => {
+  const f = fake3();
+  f.simulate = (calls) => calls.map(() => ({ success: false, error: "BearerSlotLocked" }));
+  const item = { ...supplyItem(120), sig: sign3({ kind: "setSupply", eventId: ID_A, supply: 120, nonce: 3n, ...W }) };
+  const r = await run(f, { items: [item] });
+  assert.deepEqual([(r as { status: number }).status, (r as { error: string }).error], [409, "holder_signature_invalid"]);
 });

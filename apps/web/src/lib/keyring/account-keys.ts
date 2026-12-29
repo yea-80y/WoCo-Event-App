@@ -634,7 +634,7 @@ async function moveKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise
     // A removal still finishing here moves them itself.
     const { hasPendingRotation } = await import("./pending-rotation.js");
     if (await hasPendingRotation(seedAddr)) return;
-    const [{ ownLedger2Deployment, organiserKeysDue }, { deriveOrganiserKey }, { MAX_ORGANISER_KEY_IDS }, flows] =
+    const [{ ledgerWithEventKeys, organiserKeysDue }, { deriveOrganiserKey }, { MAX_ORGANISER_KEY_IDS }, flows] =
       await Promise.all([
         import("./organiser-event-scan.js"),
         import("@woco/shared/crypto/organiser-key"),
@@ -642,7 +642,7 @@ async function moveKeysLeftBehind(h: AccountKeysHost, seedAddr: string): Promise
         import("../auth/co-owner-flows.js"),
       ]);
     // No ledger in this build: nothing to move, and no mark - a build that has one checks.
-    const deployment = await ownLedger2Deployment();
+    const deployment = await ledgerWithEventKeys();
     if (!deployment) return;
     const derived = deriveOrganiserKey(currentSecretOf(u.seed, u.chain));
     const key = derived.address.toLowerCase();

@@ -553,6 +553,15 @@ export function evaluateTicketBearerMints(r: { state: "on" | "off" | "n/a" | nul
   return { ok: true };
 }
 
+/** Whether this build can mint on the events contract's version at all (`ledger-traits.ts`). */
+export function evaluateTicketMintBuilt(r: { built: boolean | null; reason?: string | null }): Check {
+  if (r.built === null) return { ok: null, reason: r.reason || "the events contract could not be read" };
+  if (!r.built) {
+    return { ok: false, reason: "this build cannot mint on the events contract's version - every card checkout is refused" };
+  }
+  return { ok: true };
+}
+
 /** Whether the ticket sponsor can still pay for mints on the active events chain (#706). */
 export function evaluateTicketSponsorBalance(r: { balanceWei: bigint | null; minWei: bigint; reason?: string | null }): Check {
   if (r.balanceWei === null) return { ok: null, reason: r.reason || "ticket sponsor balance could not be read" };

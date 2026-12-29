@@ -21,7 +21,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import * as multicallModule from "../../src/chain/multicall.js";
 import { MULTICALL3_ADDRESS, blockNumberCall } from "../../src/chain/multicall.js";
 import { ACCOUNT_CHAIN_IDS } from "../../src/account/stack.js";
-import { TICKET_LEDGER2_ADDRESSES } from "../../src/ticket/ledger2.js";
+import { LEDGER2_DEPLOYMENTS } from "../../src/ticket/ledger2.js";
 
 const selector = (sig: string) => `0x${bytesToHex(keccak_256(new TextEncoder().encode(sig))).slice(0, 8)}`;
 const ARBSYS = { target: "0x0000000000000000000000000000000000000064", data: selector("arbBlockNumber()") };
@@ -56,7 +56,7 @@ test("each answer is a copy: a caller cannot change the table", () => {
 
 test("every chain the accounts or a ledger2 deployment can be on has a block source", () => {
   for (const id of Object.values(ACCOUNT_CHAIN_IDS)) assert.doesNotThrow(() => blockNumberCall(id), String(id));
-  const ledgerChains = Object.keys(TICKET_LEDGER2_ADDRESSES).map(Number);
+  const ledgerChains = Object.keys(LEDGER2_DEPLOYMENTS).map(Number);
   assert.ok(ledgerChains.length > 0);
   for (const id of ledgerChains) assert.doesNotThrow(() => blockNumberCall(id), String(id));
 });

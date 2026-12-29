@@ -10,6 +10,7 @@
  * or the seller's event to be read again is checked at checkout and before the ticket moves.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { FEATURES, resaleStopsAt, type EventFeed, type SeriesSummary } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { lastKnownChainEndMs } from "../event/end-date-guard.js";
@@ -24,7 +25,7 @@ import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js
 
 /** What an order for this ticket type would ask for, or null where its tickets cannot be resold at all. `newBuyers`: resale is open now, by the event's onchain end where that has been read. */
 export function wantedFor(event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget, now = Date.now()): (Wanted & { newBuyers: boolean }) | null {
-  if (!FEATURES.resaleAllowed || series.seating || contract.version !== "ledger2" || !series.payment) return null;
+  if (!FEATURES.resaleAllowed || series.seating || ledgerTraits(contract.version).replacedBy !== "sponsor" || !series.payment) return null;
   const account = getStripeAccount(event.creatorAddress)?.stripeAccountId;
   const unitPriceMinor = Math.round(Number(series.payment.price) * 100);
   if (!account || !(unitPriceMinor > 0)) return null;
