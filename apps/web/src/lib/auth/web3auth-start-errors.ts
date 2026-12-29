@@ -4,8 +4,9 @@
  * A redirect sign-in is finished inside the auth connector's `init()`
  * (`@web3auth/auth` `Auth.init`: the `nonce` branch asks Web3Auth's frame for the
  * session, then authorises it). When that throws - the frame answering
- * LOGIN_FAILED, `JSON.parse` of a missing `loginParams`, or the session refusing
- * to authorise (`LoginError.userNotLoggedIn`) - the modal catches it and only
+ * LOGIN_FAILED, or the session refusing to authorise (`LoginError.userNotLoggedIn`);
+ * a missing or unreadable `loginParams` threw too until @web3auth/auth 12, which
+ * skips it and leaves the finish with no session - the modal catches it and only
  * LOGS it (`modalManager.initInAppAndCachedConnectors`:
  * `log.error(error, "error while initializing connector ", connectorName)`); no
  * event reaches the page. An iPhone, 2026-10-12, showed exactly that:
