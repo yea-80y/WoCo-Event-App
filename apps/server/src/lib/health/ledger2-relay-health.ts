@@ -13,7 +13,7 @@
 
 import { formatEther, parseEther } from "ethers";
 import { combine, isStale, readThresholdsFromEnv, type Check, type Verdict } from "./alarms.js";
-import { getActiveChainId, ledger2Address } from "../chain/event-contract.js";
+import { getActiveChainId, signedLedger } from "../chain/event-contract.js";
 import {
   readRelayBalance,
   relayAddress,
@@ -37,7 +37,7 @@ let code: Reading<{ ok: boolean; reason?: string }> = { at: null, value: null, e
 function target(): { chainId: number; ledger: string } | null {
   try {
     const chainId = getActiveChainId();
-    const ledger = ledger2Address(chainId);
+    const ledger = signedLedger(chainId)?.address;
     return ledger ? { chainId, ledger } : null;
   } catch {
     return null;
@@ -66,7 +66,7 @@ export async function refreshLedger2Relay(): Promise<void> {
 
 export interface Ledger2RelaySection {
   ok: Verdict;
-  /** A ledger2 is deployed on the active chain; false = nothing to relay, always green. */
+  /** A ledger an organiser's key signs for is on the active chain; false = nothing to relay, always green. */
   active: boolean;
   chainId: number | null;
   ledger: string | null;

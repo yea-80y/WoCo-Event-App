@@ -16,6 +16,7 @@
  * labels out and the door still admits - the steward sees "seat details unavailable".
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { NO_SEAT_INDEX, type CheckinSeries } from "@woco/shared";
 import { ticketSeatOf } from "@woco/shared/seating/plan";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
@@ -79,7 +80,7 @@ async function buildSeries(eventId: string, s: PackSeriesInput, deps: PackSeries
   // Event unreadable: no slot count, so the readers answer from what they last knew.
   const nextSlot = await deps.nextSlot(contract, s.onChainEventId).catch(() => null);
 
-  if (contract.version !== "ledger2") {
+  if (!ledgerTraits(contract.version).seats) {
     entry.slotOwners = await deps.slotOwners(contract, s.onChainEventId, nextSlot, s.totalSupply);
     if (pin) {
       // A seated record on a contract with no seats: refuse, as for a disagreement.

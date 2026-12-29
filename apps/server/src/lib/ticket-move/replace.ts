@@ -5,6 +5,7 @@
  * No money moves. Each ticket is its own move, so each arrives in its own email.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { MAILABLE_EMAIL_RE } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { EventKeys } from "../keyring/event-keys.js";
@@ -123,7 +124,7 @@ export async function replaceOrder(
   if (cancelled === "cancelled") return no(409, "EVENT_CANCELLED", "This event is cancelled.");
   if (cancelled === "unknown") return no(503, "CANCELLATIONS_UNREADABLE", "Can't check this event right now - try again shortly.");
   const contract = deps.contractFor(eventId, seriesId);
-  if (contract?.version !== "ledger2") return no(409, "NOT_REPLACEABLE", "Tickets for this event can't be replaced.");
+  if (!contract || ledgerTraits(contract.version).replacedBy !== "sponsor") return no(409, "NOT_REPLACEABLE", "Tickets for this event can't be replaced.");
   const endMs = await deps.eventEndMs(contract, onChainEventId);
   if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 

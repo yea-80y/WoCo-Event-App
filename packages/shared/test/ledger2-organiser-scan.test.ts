@@ -184,10 +184,13 @@ test("live states: an unknown id is left out, any other failed read is 'error', 
   assert.equal(organiserKeyStatesFrom([id(1), id(2)], known, isNotFound), "error", "a short answer is never read as whole");
 });
 
-test("the override: address, or address:deployBlock; anything else ignored", () => {
+test("the override: address, address:deployBlock or address:deployBlock:version; anything else ignored", () => {
   const a = "0x" + "ab".repeat(20);
-  assert.deepEqual(parseLedger2Override(a), { address: a, deployBlock: 0 });
-  assert.deepEqual(parseLedger2Override(` ${a.toUpperCase().replace("0X", "0x")}:12345 `), { address: a, deployBlock: 12345 });
+  assert.deepEqual(parseLedger2Override(a), { address: a, deployBlock: 0, version: "ledger2" });
+  assert.deepEqual(parseLedger2Override(` ${a.toUpperCase().replace("0X", "0x")}:12345 `), { address: a, deployBlock: 12345, version: "ledger2" });
+  assert.deepEqual(parseLedger2Override(`${a}:12345:ledger3`), { address: a, deployBlock: 12345, version: "ledger3" });
+  for (const v of ["ledger", "v2", "ledger4", "", "constructor"]) assert.equal(parseLedger2Override(`${a}:1:${v}`), null, v);
+  assert.equal(parseLedger2Override(`${a}:1:ledger3:x`), null);
   assert.equal(parseLedger2Override(`${a}:abc`), null);
   assert.equal(parseLedger2Override("0x1234"), null);
   assert.equal(parseLedger2Override(""), null);

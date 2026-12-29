@@ -6,6 +6,7 @@ import type { SignedManifestV2, EditionV1Body } from "../edition/types.js";
 import type { EditionCommon } from "../edition/common.js";
 import type { IssuerBindingV1 } from "../crypto/issuing.js";
 import type { MarketingMode } from "../legal/consent.js";
+import type { LedgerVersion } from "../ticket/ledger-traits.js";
 
 /** How attendees can claim tickets for an event */
 export type ClaimMode = "wallet" | "email" | "both";
@@ -727,7 +728,7 @@ export interface OrdersSeriesLedger {
   chainId: number;
   /** Lowercase 0x address. */
   contract: string;
-  version: "v1" | "v2" | "ledger" | "ledger2";
+  version: LedgerVersion;
   /** bytes32, 0x-prefixed. */
   onChainEventId: string;
 }

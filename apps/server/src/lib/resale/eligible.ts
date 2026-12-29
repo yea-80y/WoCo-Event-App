@@ -15,6 +15,7 @@
  * `status` 503 = could not be checked now: nothing about the ticket has been decided.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { resaleStopsAt, type EventFeed } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { GateBinding } from "../gate/store.js";
@@ -92,7 +93,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const contract = deps.contractFor(eventId, seriesId);
   if (!contract) return later("this ticket");
   // A returned seat is a particular seat; selling one needs its own hold.
-  if (series.seating || contract.version !== "ledger2") return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
+  if (series.seating || ledgerTraits(contract.version).replacedBy !== "sponsor") return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
 
   const found = deps.saleHolding(eventId, seriesId, slot);
   if (!found?.onChainEventId) return no(404, "NO_TICKET", "We can't find this ticket.");

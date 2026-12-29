@@ -1,5 +1,6 @@
 /**
- * The chain side of the ledger2 relay (`lib/event/ledger2-relay.ts`): the relay key,
+ * The chain side of the relay for organiser-signed changes, on ledger versions 2 and 3
+ * (`lib/event/ledger2-relay.ts`): the relay key,
  * the reads that refuse a change early, and the one Multicall3 transaction a save is.
  *
  * THE RELAY KEY HOLDS NO ROLE. Every function it calls on the ledger is a signed path
@@ -43,6 +44,10 @@ export const LEDGER2_RELAY_ABI = [
   "function revokeSignaturesWithSignature(bytes32 eventId, uint256 issuedAt, uint256 deadline, bytes signature)",
   "function reseatBearer(bytes32 eventId, uint256 slot, uint256 toSeat, uint256 issuedAt, uint256 deadline, bytes organiserSig)",
   "function reseat(bytes32 eventId, uint256 slot, uint256 toSeat, uint256 issuedAt, uint256 deadline, bytes organiserSig, bytes holderSig)",
+  // Version 3's names for the same two: there `reseat` and `reseatBearer` are the organiser's
+  // own direct calls, with other arguments.
+  "function reseatBearerWithSignature(bytes32 eventId, uint256 slot, uint256 toSeat, uint256 issuedAt, uint256 deadline, bytes organiserSig)",
+  "function reseatWithSignature(bytes32 eventId, uint256 slot, uint256 toSeat, uint256 issuedAt, uint256 deadline, bytes organiserSig, bytes holderSig)",
 
   "event SupplySet(bytes32 indexed eventId, uint64 previous, uint64 supply)",
   "event SalesEndExtended(bytes32 indexed eventId, uint64 previous, uint64 eventEndTs)",
@@ -72,6 +77,7 @@ export const LEDGER2_RELAY_ABI = [
   "error SlotHeld()",
   "error BearerMintsOff()",
   "error NotSlotOwner()",
+  "error BearerSlotLocked()",
 ] as const;
 
 const MULTICALL3_ABI = [
@@ -127,6 +133,21 @@ export function relayKeyConflict(env: NodeJS.ProcessEnv = process.env): string |
     }
   }
   return null;
+}
+
+/** The address of every private key this server holds, lowercase: none is ever an organiser's. */
+export function platformKeyAddresses(env: NodeJS.ProcessEnv = process.env): string[] {
+  const out: string[] = [];
+  for (const name of [...OTHER_PLATFORM_KEYS, "LEDGER2_RELAY_PRIVATE_KEY"]) {
+    const pk = env[name]?.trim();
+    if (!pk) continue;
+    try {
+      out.push(new Wallet(pk).address.toLowerCase());
+    } catch {
+      // A bad key is its own boot check's business.
+    }
+  }
+  return out;
 }
 
 export class RelayKeyUnconfigured extends Error {

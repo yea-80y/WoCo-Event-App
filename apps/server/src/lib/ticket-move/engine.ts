@@ -13,6 +13,7 @@
  *    stays open and alarms. A buyer refunded for a ticket that then moves has it for free.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { buildTicketCanonicalMessage } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { errorClass } from "../http/error-class.js";
@@ -78,7 +79,8 @@ export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "c
 
 /** Sign the new ticket and record the move. Nothing is sent: `runMove` or the worker does that. */
 export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMove> {
-  if (r.contract.version !== "ledger2") return { ok: false, reason: "contract" };
+  // Moves are sent by our sponsor (`reissue`); where the organiser signs each one, not here.
+  if (ledgerTraits(r.contract.version).replacedBy !== "sponsor") return { ok: false, reason: "contract" };
   const owner = await deps.slotOwner(r.contract, r.onChainEventId, r.slot);
   if (owner !== r.expectedOwner.toLowerCase()) return { ok: false, reason: "owner-changed" };
   const key = deps.generateKey();
