@@ -85,6 +85,8 @@ export function persistFailureCount(): number {
  *   crashed process, but a power cut may leave the file empty or old. Only for a
  *   record whose loss costs nothing lasting and whose loader skips a file that
  *   does not parse (general seat holds, ~2 ms of blocked event loop per change).
+ * @param opts.strictDir A directory that could not be synced is a failed write, though the
+ *   file is in place: for a record that must be on disk BEFORE something irreversible.
  * @returns true on success. Callers that are servicing an operator request
  *   (erasure, in particular) MUST check it — reporting "erased" for a write that
  *   did not land is worse than failing loudly.
@@ -93,7 +95,7 @@ export function writeJsonAtomic(
   file: string,
   value: unknown,
   tag: string,
-  opts: { pretty?: boolean; durable?: boolean } = {},
+  opts: { pretty?: boolean; durable?: boolean; strictDir?: boolean } = {},
 ): boolean {
   const tmp = `${file}.tmp`;
   const durable = opts.durable !== false;
@@ -121,7 +123,8 @@ export function writeJsonAtomic(
         dir = openSync(dirname(file), "r");
         fsyncSync(dir);
       }
-    } catch {
+    } catch (err) {
+      if (opts.strictDir) throw err;
       // Not fatal, and not supported everywhere (Windows). The rename already
       // happened; this only narrows the power-failure window.
     } finally {

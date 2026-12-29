@@ -53,7 +53,7 @@ import {
 } from "../lib/stripe/pending-refunds.js";
 import { liveRefundGateway } from "../lib/stripe/pending-refunds-live.js";
 import { acknowledgePartialRefund, isPersisting, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
-import { listUnfinishedSales, liveUnfinishedSalesHealth, redeliverSale, resolveUnfinishedSale } from "../lib/stripe/unfinished-sales-live.js";
+import { listUnfinishedSales, liveUnfinishedSalesHealth, paidOrderProblems, redeliverSale, resolveUnfinishedSale } from "../lib/stripe/unfinished-sales-live.js";
 import { decideManual, openResales, resalesHealth } from "../lib/resale/resales.js";
 import { handOver } from "../lib/resale/worker.js";
 import { reopenVoid } from "../lib/stripe/payout-ledger.js";
@@ -411,13 +411,15 @@ ops.post("/pending-refunds/:sessionId/resolve", async (c) => {
  * with what the chain says about each mint:
  *   recorded / minted  tickets exist: redeliver, or with `emailed` they arrived - check the rest, then resolve
  *   not-minted         no ticket exists: refund in Stripe (that closes the row by itself); read `why` first
- *   none-sent          no mint on record. The same, once the log has no "is not on record" for the session
+ *   none-sent          nothing was ever signed for it: the same
  *   unknown            look again shortly. Still unknown after an hour: refunding is safe, since the keys
  *                      of those tickets died with the process and nobody can show one
  * A refund by hand returns WoCo's fee as well, as the automatic one does.
+ * `ended`: sales that are over and whose mint turned out otherwise (`paidOrders` on /api/health);
+ * resolve one once it is dealt with.
  */
 ops.get("/unfinished-sales", async (c) => {
-  return c.json({ ok: true, data: { health: liveUnfinishedSalesHealth(), sales: await listUnfinishedSales() } });
+  return c.json({ ok: true, data: { health: liveUnfinishedSalesHealth(), sales: await listUnfinishedSales(), ended: paidOrderProblems() } });
 });
 
 const opsText = (v: unknown, max: number): string => (typeof v === "string" ? v.trim().slice(0, max) : "");
