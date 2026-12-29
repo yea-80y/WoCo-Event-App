@@ -203,7 +203,10 @@ export interface ContactFormSection extends SectionBase {
   type: "contactForm";
   /** Section heading. Defaults to "Send us a message" if omitted. */
   title?: string;
-  /** Where submissions are delivered. Server validates ownership before send. */
+  /**
+   * Where submissions are delivered: one plain address. The server forwards only while the site's owner is a
+   * Stripe-verified organiser, and never confirms that the address's holder asked for the mail (a follow-up).
+   */
   emailTo: string;
 }
 

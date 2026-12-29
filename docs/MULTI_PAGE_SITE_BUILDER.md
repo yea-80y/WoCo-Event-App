@@ -146,7 +146,7 @@ Mostly additive — current event endpoints are unchanged.
 - `POST /api/sites/:id/deploy` — build + upload site bundle, register domain (reuse
   existing pipeline from `SiteBuilder.svelte`).
 - `POST /api/sites/:id/contact` — handle contactForm submissions (rate-limited per
-  IP, sends email via existing email pipeline).
+  visitor, per inbox and per owner; sends only while the owner is Stripe-verified; `docs/SITE_BUILDER.md`).
 
 New feed topics:
 ```

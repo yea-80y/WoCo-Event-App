@@ -13,6 +13,7 @@ import {
   type PagedDirectory,
 } from "../swarm/paged-feed.js";
 import { freshWrittenEventsIndex } from "./events-index.js";
+import { plainAddressOrNull } from "../email/plain-address.js";
 
 // ── Read ─────────────────────────────────────────────────────────────────────
 
@@ -260,7 +261,9 @@ export async function getSiteTheme(
       // Reply-To for ticket email. The From stays platform-owned — only replies
       // are redirected, so an organiser's domain reputation can never affect
       // whether attendees receive their tickets (see lib/email/client.ts).
-      contactEmail: resolved.site.contact?.email,
+      // One plain address or none: the settings are client-written, and a
+      // malformed Reply-To is a permanent SES refusal of the TICKET email.
+      contactEmail: plainAddressOrNull(resolved.site.contact?.email) ?? undefined,
       // Server-stamped (the pointer's, on a client-owned site): lets a caller check
       // the site is the organiser's before trusting a siteId it was handed.
       ...(typeof resolved.site.ownerAddress === "string" ? { ownerAddress: resolved.site.ownerAddress.toLowerCase() } : {}),
