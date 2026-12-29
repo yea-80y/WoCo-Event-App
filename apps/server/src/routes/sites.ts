@@ -29,6 +29,7 @@ import {
 import { updateDomainsForSite } from "../lib/domains/service.js";
 import {
   readFeedPage,
+  readFeedPageStrict,
   writeFeedPage,
   encodeJsonFeed,
   decodeJsonFeed,
@@ -674,9 +675,11 @@ sitesRouter.get("/:id/events", async (c) => {
     if (fresh) return c.json({ ok: true, data: withoutCancelled({ index: fresh, events: [] }).index });
 
     const topic = Topic.fromString(siteEventsIndexTopic(siteId));
-    const page = await readFeedPage(topic);
+    const read = await readFeedPageStrict(topic, { forWrite: false });
+    // Never an empty list for one we could not read: a visitor would be told their event is gone.
+    if (read.status === "error") return c.json({ ok: false, error: "The events list cannot be read right now" }, 503);
 
-    if (!page) {
+    if (read.status === "absent") {
       // Site exists but no events written yet — return empty index
       return c.json({
         ok: true,
@@ -684,7 +687,7 @@ sitesRouter.get("/:id/events", async (c) => {
       });
     }
 
-    const index = decodeJsonFeed<SiteEventsIndex>(page);
+    const index = decodeJsonFeed<SiteEventsIndex>(read.data);
     if (!index) return c.json({ ok: false, error: "Corrupt events index" }, 500);
     return c.json({ ok: true, data: withoutCancelled({ index, events: [] }).index });
   } catch {
