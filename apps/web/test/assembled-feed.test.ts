@@ -88,6 +88,6 @@ test("signEventFeedSoc checks BEFORE writing, and the publish flow's re-sign goe
   assert.ok(check > 0 && write > check, "the guard runs before the SOC is written");
   // No other event-feed SOC write exists in the app: every path signs through here.
   const publish = read("../src/lib/creator/events/PublishButton.svelte");
-  assert.match(publish, /await signEventFeedSoc\(feed, signer, next\)/);
+  assert.match(publish, /await signEventFeedSoc\(checkedIds \? withCheckedIds\(feed, checkedIds\) : feed, signer, next\)/);
   assert.doesNotMatch(publish, /writeContentFeed\(/);
 });

@@ -4399,6 +4399,7 @@ async function _safeAccount(): Promise<{
   env: SafeAccountEnv;
   signer: SafeOwnerSigner;
   signHolder: (typed: import("@woco/shared/safe/message").HolderTypedData) => Promise<string>;
+  signOrganiserKey: (s: Omit<import("@woco/shared").OrganiserKeyOwnerStatement, "account">) => import("@woco/shared").Hex0x;
 } | null> {
   if (ACCOUNT_STACK !== "safe" || !_parent) return null;
   const account = _parent.toLowerCase();
@@ -4411,7 +4412,11 @@ async function _safeAccount(): Promise<{
   const key = m.safeKeyBytes(hexKey);
   const env = _safeEnvMemo.env;
   const signer = m.safeUnlockSigner(key, account, alive);
-  return { account, env, signer, signHolder: (typed) => m.signSafeHolder(env, key, account, typed, alive) };
+  return {
+    account, env, signer,
+    signHolder: (typed) => m.signSafeHolder(env, key, account, typed, alive),
+    signOrganiserKey: (s) => m.signSafeOrganiserKey(key, account, s, alive),
+  };
 }
 
 /**
@@ -5261,6 +5266,28 @@ async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promis
   if (!(await ensureAccountSetup({ identity: true })) || !_unlockedSeed()) {
     throw new ShownError(_organiserLockedMessage());
   }
+}
+
+/**
+ * `ensureOrganiserUnlock({ holderKey: true })`, and sure of the key: for an action the owner key must sign part-way
+ * through, where going on without it would leave the action half done. Called from the tap that starts it.
+ */
+async function ensureOwnerUnlock(): Promise<void> {
+  await ensureOrganiserUnlock({ holderKey: true });
+  if (_ownerKeyHex()) return;
+  if (_kind === "web3auth") throw _web3authKeyMissing();
+  if (_kind === "passkey") throw new ShownError(_organiserLockedMessage());
+}
+
+/**
+ * The owner key's statement naming the account's organiser key (ledger version 3). Never a ceremony from here, as it
+ * runs after the publish's uploads, long past the tap: `ensureOwnerUnlock` comes first.
+ */
+async function signOrganiserKeyAsOwner(s: Omit<import("@woco/shared").OrganiserKeyOwnerStatement, "account">): Promise<import("@woco/shared").Hex0x> {
+  const parent = _parent?.toLowerCase();
+  const a = await _safeAccount();
+  if (!a || a.account !== parent) throw _kind === "web3auth" ? _web3authKeyMissing() : new HolderKeyLockedError();
+  return a.signOrganiserKey(s);
 }
 
 // ---------------------------------------------------------------------------
@@ -7109,6 +7136,8 @@ export const auth = {
   ensureContentSigner,
   // Before every organiser action: one confirm per unlock window (#746). Throws.
   ensureOrganiserUnlock,
+  ensureOwnerUnlock,
+  signOrganiserKeyAsOwner,
   grantSpendPermission,
   signTypedDataAsHolder,
   setupAccountRecovery,

@@ -19,7 +19,8 @@ import { doorsReason, doorsSealed, type RemovalRead } from "@woco/shared/keyring
 import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 import { readSafeAccountState, type SafeAccountState } from "@woco/shared/safe/account-state";
 import { SAFE_CALL_PINS } from "@woco/shared/safe/calls";
-import type { PasskeyAccountKeys } from "@woco/shared";
+import type { Hex0x, OrganiserKeyOwnerStatement, PasskeyAccountKeys } from "@woco/shared";
+import { signOrganiserKeyOwnership } from "@woco/shared/crypto/organiser-key";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { chainLogRpcs, chainReadRpcUrls } from "../chain/read-rpc.js";
 import type { ContentFeedResult } from "../swarm/content-feed.js";
@@ -586,6 +587,21 @@ export async function signSafeHolder(
   }
   if (!stillUnlocked()) throw new HolderKeyLockedError();
   return signature;
+}
+
+/**
+ * The owner key's statement that `s.key` is this account's organiser key on a ledger that keeps one per account
+ * (version 3): what lets the server register an account's first events under it. Under the unlock's rule, as every
+ * owner signature; the server reads whether the key owns the account.
+ */
+export function signSafeOrganiserKey(
+  privateKey: Uint8Array,
+  account: string,
+  s: Omit<OrganiserKeyOwnerStatement, "account">,
+  stillUnlocked: () => boolean,
+): Hex0x {
+  if (!stillUnlocked()) throw new HolderKeyLockedError();
+  return signOrganiserKeyOwnership(privateKey, { ...s, account });
 }
 
 // ── Background ──────────────────────────────────────────────────────────────

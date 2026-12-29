@@ -935,6 +935,7 @@ export const REGISTER_REFUSALS = {
   organiserKeyUnavailable: "We couldn't check your account's keys just now - please try again in a moment.",
   organiserKeyMoving: "Your account's keys are changing right now - please try again in a minute.",
   organiserKeyMismatch: "Your account's signing key isn't the one your other events use - please reload the page, and contact support if this keeps happening.",
+  organiserKeyOwner: "We couldn't confirm it's you setting up these tickets - please reload the page, confirm it's you and try again.",
   organiserNotAccount: "This sign-in can't set up tickets - please sign in with your passkey or email and try again.",
   // An operator must repair the store and restart: a retry cannot succeed, so
   // neither of these two may invite one.
@@ -998,6 +999,7 @@ export function registerOnChainErrorResponse(err: unknown): {
       not_a_key: [409, "organiser_key_invalid", REGISTER_REFUSALS.organiserKeyInvalid],
       moving: [409, "organiser_key_moving", REGISTER_REFUSALS.organiserKeyMoving],
       mismatch: [409, "organiser_key_mismatch", REGISTER_REFUSALS.organiserKeyMismatch],
+      owner_unproven: [409, "organiser_key_owner_required", REGISTER_REFUSALS.organiserKeyOwner],
       rotated_without_key: [409, "organiser_key_not_moved", REGISTER_REFUSALS.unavailable],
       unavailable: [503, "organiser_key_unavailable", REGISTER_REFUSALS.organiserKeyUnavailable],
     }[err.reason] as [409 | 503, string, string];
@@ -1148,7 +1150,7 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   // The organiser KEY goes beside the organiser: the key that signs the event's terms from
   // then on. Our sponsor wallet names it on chain only once it has signed for this account
   // at its current keys; the key itself never leaves the browser.
-  let organiserKey: { key: string; gen: number; ring: string | null } | undefined;
+  let organiserKey: { key: string; gen: number; ring: string | null; ownerSig: unknown } | undefined;
   if (does.organiserKey !== "none") {
     const check = await checkOrganiserKeyBinding(body.organiserKeyBinding, parentAddress);
     if (!check.ok) {
@@ -1160,7 +1162,12 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
       }[check.reason];
       return c.json({ ok: false, error: refusal.error, message: refusal.message }, refusal.status as 400 | 409 | 503);
     }
-    organiserKey = { key: check.key, gen: check.gen, ring: check.ring };
+    organiserKey = {
+      key: check.key,
+      gen: check.gen,
+      ring: check.ring,
+      ownerSig: (body.organiserKeyBinding as { ownerSig?: unknown }).ownerSig,
+    };
   }
 
   const tReg = Date.now();
