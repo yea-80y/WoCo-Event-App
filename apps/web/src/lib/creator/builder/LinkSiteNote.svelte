@@ -1,0 +1,97 @@
+<script lang="ts">
+  /**
+   * Stands over the builder while a design that came from a link has not been gone through.
+   * WoCo does not know who wrote the link, so an address its buttons lead to is agreed to here
+   * before the first Publish; the rest is a list of what only the person can fill in.
+   */
+  import type { OutsideLink, Place, ToDo } from "./prepared-site.js";
+
+  interface Props {
+    todo: ToDo[];
+    /** Addresses from the link that nobody has agreed to yet. */
+    outside: OutsideLink[];
+    unread: string[];
+    /** This account already made a website from the same link. */
+    madeBefore: boolean;
+    /** Publish was pressed with addresses still to agree to. */
+    urge: boolean;
+    onshow: (place: Place) => void;
+    onagree: () => void;
+    onopenmade: () => void;
+    onhide: () => void;
+  }
+  let { todo, outside, unread, madeBefore, urge, onshow, onagree, onopenmade, onhide }: Props = $props();
+
+  let addresses = $state<HTMLElement | undefined>();
+  $effect(() => { if (urge) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
+
+  /** The part of an address that says whose it is. */
+  function host(href: string): string {
+    try {
+      const url = new URL(href);
+      return url.host || url.pathname;
+    } catch {
+      return href;
+    }
+  }
+</script>
+
+<section class="note" aria-labelledby="link-note-heading">
+  <h2 id="link-note-heading">This design came from a link</h2>
+  <p>Look through every page and change anything you like. Nothing is online until you press Publish.</p>
+
+  {#if madeBefore}
+    <p class="warn">
+      You already made a website from this link. Publishing this one makes a second.
+      <button type="button" class="show" onclick={onopenmade}>Open the first</button>
+    </p>
+  {/if}
+
+  {#if todo.length > 0}
+    <ul>
+      {#each todo as item}
+        <li><span>{item.text}</span> <button type="button" class="show" onclick={() => onshow(item.place)}>Show me</button></li>
+      {/each}
+    </ul>
+  {/if}
+
+  {#if outside.length > 0}
+    <div class="addresses" class:urge bind:this={addresses}>
+      <h3>These buttons leave your website</h3>
+      <ul>
+        {#each outside as link}
+          <li><span>“{link.label}” goes to <strong>{host(link.href)}</strong><span class="full">{link.href}</span></span></li>
+        {/each}
+      </ul>
+      {#if urge}<p class="warn" role="alert">Check these addresses before you publish.</p>{/if}
+      <button type="button" class="agree" onclick={onagree}>These are right</button>
+    </div>
+  {/if}
+
+  {#if unread.length > 0}
+    <h3>Not used from the link</h3>
+    <ul>{#each unread as said}<li>{said}</li>{/each}</ul>
+  {/if}
+
+  {#if outside.length === 0}<button type="button" class="hide" onclick={onhide}>Hide this</button>{/if}
+</section>
+
+<style>
+  .note {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; margin: 1rem 1.25rem 0; padding: 1rem;
+    border: 1px solid var(--border-hover); border-radius: var(--radius-md); background: var(--bg-surface);
+    font-size: 0.875rem; line-height: 1.5; color: var(--text-secondary);
+  }
+  h2 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--text); }
+  h3 { margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--text); }
+  p { margin: 0; }
+  ul { margin: 0; padding: 0; list-style: none; width: 100%; }
+  li { padding: 0.5rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  .show, .hide { padding: 0; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+  .addresses { display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; width: 100%; padding: 0.75rem; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .urge { border-color: var(--warning); }
+  .addresses strong { color: var(--text); }
+  .full { display: block; font-size: 0.8125rem; color: var(--text-muted); }
+  .agree { padding: 0.5rem 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
+  .warn { color: var(--warning); }
+</style>

@@ -1,0 +1,67 @@
+/**
+ * A website link opens a design in the builder and nothing more. The route is tested by running
+ * it; the builder by SOURCE SCAN, because it declares `$state`, which Node cannot load.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { SITE_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
+import { SITE_LINK_ROUTE } from "@woco/shared/site/site-link";
+
+const WEB = new URL("../", import.meta.url).pathname;
+const code = (p: string) => readFileSync(WEB + p, "utf-8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/<!--[\s\S]*?-->/g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+const builder = code("src/lib/creator/builder/MultiSiteBuilder.svelte");
+const body = (name: string) => {
+  const at = builder.search(new RegExp(`(async )?function ${name}\\(`));
+  assert.ok(at > 0, name);
+  return builder.slice(at, builder.indexOf("\n  }\n", at));
+};
+
+const g = globalThis as Record<string, any>;
+g.$state = <T>(v: T) => v;
+let changed = () => {};
+g.window = {
+  location: new URL("https://woco.eth.limo/"),
+  history: { state: null, replaceState() {} },
+  addEventListener: (name: string, f: () => void) => { if (name === "hashchange") changed = f; },
+};
+const { router } = await import("../src/lib/router/router.svelte.js");
+const at = (hash: string) => { g.window.location.hash = hash; changed(); return { route: router.route, params: router.params, surface: router.surface }; };
+
+test("a website link opens the builder with its fields untouched", () => {
+  assert.ok(SITE_LINK_EXAMPLE.startsWith(`https://woco.eth.limo/#${SITE_LINK_ROUTE}?`));
+  const query = SITE_LINK_EXAMPLE.slice(SITE_LINK_EXAMPLE.indexOf("?") + 1);
+  assert.deepEqual(at(SITE_LINK_EXAMPLE.slice(SITE_LINK_EXAMPLE.indexOf("#"))), { route: "build", params: { link: query }, surface: "creator" });
+  for (const bare of [`#${SITE_LINK_ROUTE}`, `#${SITE_LINK_ROUTE}?`, "#/creator/sites"]) assert.deepEqual(at(bare), { route: "build", params: {}, surface: "creator" }, bare);
+  assert.match(code("src/CreatorApp.svelte"), /<MultiSiteBuilder link=\{router\.params\.link\} \/>/);
+});
+
+test("opening a link signs, sends and publishes nothing", () => {
+  for (const name of ["openLink", "openDesign", "clearPublished", "show", "makeAnother", "takeOwnCopy"]) {
+    assert.doesNotMatch(body(name), /ensure[A-Z]|authPost|publishSite|deploySite|fetch\(|handlePublish|saveDraft\(|await /, name);
+  }
+  assert.match(builder, /if \(untrack\(\(\) => !link \|\| auth\.hasSession\)\) void untrack\(\(\) => loadMySites\(addr\)\);/, "the list, which may ask for a signature, waits");
+});
+
+test("the person's own copy of a link wins over the link", () => {
+  const open = body("openLink");
+  const kept = open.indexOf("if (kept) return openDesign(kept.site");
+  assert.ok(kept > 0 && kept < open.indexOf("if (made)") && open.indexOf("if (made)") < open.indexOf("siteFromLink("));
+  assert.ok(open.indexOf("draftUnsaved && !confirm(") < open.indexOf("readSiteLink("), "work nothing else holds is asked about first");
+  assert.ok(builder.indexOf("if (asked) openLink(asked);") > builder.indexOf("claimDeviceDrafts(addr)"), "the account's step, which clears the screen, comes first");
+});
+
+test("addresses that came with a link stop Publish until they are agreed to", () => {
+  const publish = body("handlePublish");
+  const gate = publish.indexOf("if (outsideToCheck.length > 0) {");
+  assert.ok(gate > 0 && !publish.slice(0, gate).includes("await "), "before anything else happens");
+  assert.match(builder, /outsideLinks\(site\)\.filter\(\(l\) => fromLink!\.outside\.includes\(l\.href\)\)/);
+  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = \[\]; \}\}/);
+  assert.match(code("src/lib/creator/builder/LinkSiteNote.svelte"), /\{#if outside\.length === 0\}<button type="button" class="hide"/, "the list cannot be put away with them open");
+});
+
+test("both paste boxes read a link through the shared reader and follow it as an address", () => {
+  for (const f of ["src/lib/creator/builder/SiteLinkBox.svelte", "src/lib/creator/events/ImportUrlPanel.svelte"]) {
+    assert.match(code(f), /const to = preparedLinkIn\(text\);[\s\S]{0,120}navigate\(to\);/, f);
+  }
+});

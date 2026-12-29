@@ -5,9 +5,9 @@ A person asks their own AI (Claude, ChatGPT, any other) to prepare something on 
 link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
 no account for the AI.
 
-Today the file covers one job: an event.
+The file covers two jobs: an event and a website.
 
-## The link
+## The event link
 
 ```
 https://woco.eth.limo/#/creator/events/new?title=...&start=2027-03-06T22:00&tz=Europe/London&ticket=Early%20bird~12.50~100
@@ -21,12 +21,30 @@ https://woco.eth.limo/#/creator/events/new?title=...&start=2027-03-06T22:00&tz=E
   `packages/shared/src/ai/instructions.ts` writes `ai.txt` from its limits (only the description is asked for shorter
   than it is read, because assistants run over). Anything else that lets an AI prepare an event reuses this file.
 
+## The website link
+
+```
+https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block=screen&heading=huge~Loud%20nights&page=/contact~Contact&contact=Get%20in%20touch
+```
+
+- **The look first, then the pages in the order they are read.** A few fields set the name, colours, fonts and
+  corners; after that each field adds the next thing down the page. An AI writes it as it would describe the page.
+- `packages/shared/src/site/site-link.ts` is the one description of it, and `ai.txt` is written from its lists.
+  It rebuilds the same sections a person makes by hand in the builder, so everything it gives can be edited there.
+- **Colours are made readable** (`site/colour.ts`): if the words would not show on the background, they are
+  changed, whatever the link asked for.
+- Photos are empty boxes that say what belongs there. A contact form comes without its email address. There is no
+  field for a map, an embed, a logo, code or styling.
+- The same link always gives the same design, so it can be recognised when it is opened again.
+
 ## Nothing in a link is trusted
 
 Whoever wrote it is unknown.
 
 - The length is checked first. Every field is then rebuilt from a known name and rule; anything else is ignored.
 - There is no field for payment, payout or fee settings.
+- Every address a website's buttons lead to outside the site is shown to the person, by where it really goes, and
+  Publish waits until they agree to them.
 - What cannot be read is left blank and said, never guessed. A ticket type with no number stays blank, and one with
   a single number that could be its price or its count has both blank. Parts we do not read are named.
 - A time zone is a place (`Europe/London`). Short names are refused: a browser takes BST as Bangladesh.
@@ -34,7 +52,7 @@ Whoever wrote it is unknown.
 - Opening a link publishes, signs, pays and connects nothing, and sends its words nowhere: the venue is looked up
   only once the organiser uses the place search.
 
-## What the person does
+## What the person does with an event
 
 1. **Opens it, signed in or not** (an account that cannot host yet is shown how first). The event form shows it
    filled in. `lib/creator/events/prepared-event.ts` turns the venue's clock into this device's, which the date
@@ -45,7 +63,20 @@ Whoever wrote it is unknown.
    cannot be given while something is blank. Publishing stops if anything changed between the press and the sending.
 4. **Publishes**, with the same rules as any event: signed in, Stripe verified.
 
-If links do not work where they are, they can paste one, or the AI's whole message, into the box on that page.
+## What the person does with a website
+
+1. **Opens it, signed in or not.** The builder shows the website, with a list of what only they can do: photos, the
+   contact form's email address, which events to show, opening hours to check. The list is worked out from the
+   design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off.
+2. **Changes anything by hand**, on every page.
+3. **Publishes**, with the same rules as any website: signed in, Stripe verified.
+
+A link never replaces a design. It is kept in the browser once the person changes it or goes back to their list
+(`lib/creator/builder/site-drafts.ts`); until then nothing is stored. The same link opens the same design again
+with its edits. If it was already published, the person chooses between that website and a second one.
+
+If links do not work where they are, they can paste one, or the AI's whole message, into the box on the events or
+websites page. Either box takes either link.
 
 ## Started events
 
@@ -56,7 +87,8 @@ in next.
 
 ## Adding another job
 
-Add a section to `ai/instructions.ts` and a reader beside `event-link.ts`. Keep the file short: assistants often
+Add a section to `ai/instructions.ts` and a reader beside the thing it makes, on the shared text rules in
+`ai/link-text.ts`; teach `ai/prepared-link.ts` its address so the paste boxes know it. Keep the file short: assistants often
 read a page through a summary.
 
 `ai.txt` is written by the app's own build (`apps/web/vite-plugins/ai-txt.ts`). It is not in `public/`, which is
