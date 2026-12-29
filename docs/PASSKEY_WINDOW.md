@@ -60,7 +60,15 @@ RP ID (a test pins it), so a code-only window on another host is a build setting
   door the keys open.
 - What crosses: `ownerKey`, `boxSeed`, `portabilitySocKey`, `portabilityHpkeSeed` - never the code, its bytes,
   the seed or the seed lock (`PasskeyWindowCodeResult`; the parser refuses anything else).
-- The window never says a code was saved: it cannot know.
+- What "the code never leaves the window" buys, exactly: the typed code never touches a page with network access,
+  storage or third-party code, and a saved entry is filed under an address that only ever shows this one page. The
+  four keys ARE the code's power over the account, and the app receives them, as it receives a passkey's.
+- Copy puts the code on the clipboard, which some phones sync to the person's other devices: the price of the
+  Safari / Firefox route, where the code must be entered once. Nothing on screen says so.
+- The window never says a code was saved: it cannot know. Where no save offer came, the checked screen says to add
+  it to a password manager by hand; the app's periodic "enter your code" check catches a save that never happened.
+- Never in copy: "can't be filled anywhere else". A manager with a Public Suffix List older than the `eth.limo`
+  entry may suggest the entry on any `eth.limo` site.
 
 ## Frozen, sticky, changeable
 

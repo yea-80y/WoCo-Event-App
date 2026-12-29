@@ -137,7 +137,11 @@ export function startCodeMake(req: PasskeyWindowRequest, deps: CodeScreenDeps): 
     deps.el("cancel").hidden = true;
     deps.el("entryline").textContent = "";
     pass.readOnly = true;
-    deps.say("Tap Done, then go back to the WoCo tab to finish adding your code.", "Your code is checked");
+    // Fable plan check Q4: where no save offer comes (Firefox, a private window, a manager switched off), say what to do.
+    deps.say(
+      "If your browser didn't offer to save it, add it to your password manager yourself. Then tap Done and go back to the WoCo tab to finish.",
+      "Your code is checked",
+    );
     deps.el("done").hidden = false;
   });
   show();

@@ -199,6 +199,7 @@ test("a code door's answer is its four keys only: never the seed, the seed lock,
   assert.equal((recovered as { result: { account: string } }).result.account, ACCOUNT);
   assert.equal(send({ keys: codeKeys(), account: null }, "code-recover")?.kind, "result");
   assert.equal(send({ keys: codeKeys() }, "code-recover")?.kind, "unknown", "code-recover always says whether it has a hint");
+  assert.equal(send({ keys: codeKeys(), account: ACCOUNT, saved: true }, "code-recover")?.kind, "unknown", "exactly these fields, or a newer window");
   assert.equal(send({ keys: codeKeys(), account: ACCOUNT.toUpperCase().replace("0X", "0x") }, "code-recover")?.kind, "unknown");
   assert.equal(send({ keys: codeKeys(), account: "someone" }, "code-recover")?.kind, "unknown");
   assert.equal(send(accountResult(), "code-recover")?.kind, "unknown");
