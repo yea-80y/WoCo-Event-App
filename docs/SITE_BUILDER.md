@@ -255,6 +255,12 @@ Addressing options, in ascending order of niceness:
 a custom domain                  see SEO_PLAN.md
 ```
 
+On a gateway path a page shares its origin with everything that gateway serves, so a site page
+there keeps its browser storage in memory (`components/site/shared-origin-storage.ts`, first import
+of both site entry points) and an event page restores no sign-in unless signing in is offered
+there. What that costs, on gateway paths only: no event cache, no hold or quantity remembered
+across a reload or a Stripe return.
+
 A sub-ENS name is pointed once, at bind, by the holder's own signature; it follows the feed
 manifest, so later publishes need no chain write and no prompt
 ([SUBENS_IDENTITY.md](./SUBENS_IDENTITY.md)). A publish shows at the name after about 5 minutes

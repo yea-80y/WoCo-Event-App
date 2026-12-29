@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { EventFeed, SeriesSummary, SeriesClaimStatus } from "@woco/shared";
   import { getEvent, getClaimStatus } from "../../api/events.js";
+  import { getCheckoutStatus } from "../../api/stripe.js";
+  import { checkoutSessionIdIn, paidBanner } from "./stripe-return.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
   import { isPastEvent } from "../../utils/events.js";
@@ -265,6 +267,17 @@
           }
           stripeBanner = { email, qty };
         } catch { stripeBanner = { email: null, qty: 1 }; }
+      } else {
+        // No note from before the redirect (a page on a gateway path keeps its storage in
+        // memory): the server asks Stripe whether this event's checkout was paid, and only
+        // then is the buyer told, so nobody thinks it failed and pays again.
+        const sessionId = checkoutSessionIdIn(stripeParams);
+        if (sessionId) {
+          void getCheckoutStatus(eventId, sessionId).then((status) => {
+            const banner = paidBanner(status);
+            if (banner) stripeBanner = banner;
+          });
+        }
       }
     }
 
@@ -691,7 +704,7 @@
       </div>
       <h2 class="purchase-success-title">Payment confirmed</h2>
       <p class="purchase-success-lede">
-        {stripeBanner.qty > 1 ? `Your ${stripeBanner.qty} tickets are` : "Your ticket is"} on the way{#if stripeBanner.email} to <strong>{stripeBanner.email}</strong>{/if}.
+        {stripeBanner.qty > 1 ? `Your ${stripeBanner.qty} tickets are` : "Your ticket is"} on the way{#if stripeBanner.email}{" "}to <strong>{stripeBanner.email}</strong>{/if}.
       </p>
       <ul class="purchase-success-steps">
         <li><span class="purchase-success-bullet"></span>Check your inbox in the next few minutes.</li>
