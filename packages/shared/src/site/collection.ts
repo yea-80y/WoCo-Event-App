@@ -17,16 +17,20 @@ import { bytesTreeChunks } from "../swarm/bytes-tree.js";
 import {
   encodeMantarayFork,
   encodeMantarayNode,
+  layOutMantarayPaths,
   mantarayNodeAddress,
   parseMantarayNode,
   MANTARAY_TYPE_EDGE,
   MANTARAY_TYPE_METADATA,
   MANTARAY_TYPE_PATH_SEPARATOR,
   MANTARAY_TYPE_VALUE,
+  type MantarayPath,
 } from "../swarm/mantaray.js";
 import { isEthernaGatewayUrl, isWocoGatewayUrl, WOCO_GATEWAY_URL } from "../swarm/feed-routes.js";
 import { isSiteRuntimeFileType, SITE_RUNTIME_INDEX_DOCUMENT, type SiteRuntimeRoot, type SiteRuntimeStore } from "./runtime-release.js";
-import { renderSiteHtml, sitePwaManifest } from "./render.js";
+import { renderSiteHtml, siteConfigJs, sitePwaManifest } from "./render.js";
+import { PAGE_PATHS_MARK } from "./page-paths.js";
+import { renderPageHtml, sitePages, SITE_CONFIG_FILE } from "./page-html.js";
 import { eventPagePwaManifest, renderEventPageHtml, type EventPageConfig, type EventPageHead } from "./event-page.js";
 import type { Site } from "./types.js";
 
@@ -162,7 +166,10 @@ export function buildSiteCollection(input: {
   template: string;
   release: SiteRuntimeRoot;
   releaseRootNode: Uint8Array;
+  /** Store each page at its own address, when the release can open one (page-paths.ts). */
+  pagePaths?: boolean;
 }): SiteCollection {
+  if (input.pagePaths && input.template.includes(PAGE_PATHS_MARK)) return buildSiteWithPages(input);
   const kept = releaseForks(input.release, input.releaseRootNode, SITE_INDEX_DOCUMENT, [SITE_INDEX_DOCUMENT, "manifest.json"]);
   const enc = new TextEncoder();
   const html = enc.encode(
@@ -186,6 +193,47 @@ export function buildSiteCollection(input: {
   if (rootNode.length > 4096) throw new Error("site runtime: root node does not fit one chunk");
   const root = storedObject(rootNode);
   return { root: root.address, rootNode, objects: [htmlObj, manifestObj, htmlLeaf, manifestLeaf, filesNode, root] };
+}
+
+/**
+ * The same site with a file per page. The home page carries the config inline, as before; the
+ * others share one config file, so a page costs its own words and head and not a copy of the
+ * whole site. The release's directories and files are linked by the addresses its root names.
+ */
+function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): SiteCollection {
+  const { site, urls, template, release } = input;
+  const [slash] = releaseForks(release, input.releaseRootNode, SITE_INDEX_DOCUMENT, []);
+  const shared = parseMantarayNode(input.releaseRootNode).forks;
+  const enc = new TextEncoder();
+  const config = siteDeployConfig(site, urls);
+  const files: [name: string, type: string, data: Uint8Array][] = [
+    ...sitePages(site).map(({ path, page }): [string, string, Uint8Array] => [
+      path || SITE_INDEX_DOCUMENT, HTML_TYPE, enc.encode(renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page })),
+    ]),
+    [SITE_CONFIG_FILE, "text/javascript; charset=utf-8", enc.encode(siteConfigJs(config))],
+    ["manifest.json", MANIFEST_TYPE, enc.encode(JSON.stringify(sitePwaManifest(site)))],
+  ];
+  if (files.some(([, , data]) => data.length > SITE_HTML_MAX_BYTES)) throw new Error("site is too large to publish");
+
+  const objects = new Map<string, SiteCollectionObject>(); // two pages alike are one object
+  const keep = (data: Uint8Array): string => {
+    const o = storedObject(data);
+    objects.set(o.address, o);
+    return o.address;
+  };
+  const paths: MantarayPath[] = files.map(([name, type, data]) => {
+    const entry = keep(data);
+    return { path: name, type: MANTARAY_TYPE_VALUE | MANTARAY_TYPE_METADATA, entry, node: keep(encodeMantarayNode(entry, [])), metadata: { "Content-Type": type, Filename: name } };
+  });
+  for (const prefix of [...Object.keys(release.edges), ...Object.keys(release.files)]) {
+    const f = shared.find((x) => x.prefix === prefix)!; // releaseForks checked it is there, as described
+    paths.push({ path: prefix, type: f.type, node: f.ref, ...(f.metadata ? { metadata: f.metadata } : {}) });
+  }
+  const rootNode = encodeMantarayNode(null, [slash!, ...layOutMantarayPaths(paths, keep)]);
+  if (rootNode.length > 4096) throw new Error("site runtime: root node does not fit one chunk");
+  const root = storedObject(rootNode);
+  objects.delete(root.address);
+  return { root: root.address, rootNode, objects: [...objects.values(), root] };
 }
 
 /**

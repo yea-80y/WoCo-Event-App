@@ -1,5 +1,6 @@
 <script lang="ts">
   import { safeImageUrl } from '../site-image-url.svelte.js';
+  import { siteLink } from '../site-links.js';
   import { safeHref, type HeroSection as HeroSectionType } from '@woco/shared';
 
   interface Props {
@@ -27,7 +28,7 @@
       <p class="sub">{section.subheading}</p>
     {/if}
     {#if section.ctaLabel && ctaHref}
-      <a class="cta" href={ctaHref}>{section.ctaLabel}</a>
+      <a class="cta" href={siteLink(ctaHref)}>{section.ctaLabel}</a>
     {/if}
   </div>
 </section>

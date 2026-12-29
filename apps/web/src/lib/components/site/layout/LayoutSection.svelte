@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { siteLink } from "../site-links.js";
   import { safeHref, type LayoutColumn, type LayoutItem, type LayoutSection } from "@woco/shared";
   import { renderMarkdown } from "../sections/render-markdown.js";
   import { safeImageUrl } from "../site-image-url.svelte.js";
@@ -53,7 +54,7 @@
     {#if href || editing}
       <a
         class="b b-{item.look ?? 'solid'} b-{item.size ?? 'md'} s-{item.shape ?? 'theme'} shadow-{item.shadow ?? 'none'}" class:upper={item.upper} class:wide={item.wide}
-        href={href || "#/"} style:--fill={fill} style:--ink={!item.colour || item.colour === "accent" ? "var(--accent-ink)" : item.colour === "text" ? "var(--bg)" : item.colour.startsWith("#") ? inkOn(item.colour) : "var(--text)"}
+        href={siteLink(href || "#/")} style:--fill={fill} style:--ink={!item.colour || item.colour === "accent" ? "var(--accent-ink)" : item.colour === "text" ? "var(--bg)" : item.colour.startsWith("#") ? inkOn(item.colour) : "var(--text)"}
         style:font-family={item.font ? fontStack(item.font) : undefined} style:transform={lean(item.tilt)} data-item={item.id}
       >{item.label}</a>
     {/if}
