@@ -401,6 +401,8 @@ test("an event with nothing stored may only be late: the list without it is not 
   chunks.delete(address);
   assert.equal((await visit(siteId)).titles?.length, 1);
   chunks.set(address, raw);
+  const { invalidateContentFeedVersion } = await import("../src/lib/swarm/soc-upload.js");
+  invalidateContentFeedVersion(o.signer.address, shared.eventContentTopic(b)); // "nothing stored" is remembered 5 real seconds
   ahead = 6 * MIN;
   assert.equal((await visit(siteId)).titles?.length, 2, "the visitor waits for a read, and is not shown it again");
 });
