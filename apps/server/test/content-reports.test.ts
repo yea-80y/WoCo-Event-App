@@ -104,6 +104,28 @@ describe("taking a report", () => {
     }
   });
 
+  test("a folder that lists fine but cannot be written to is no thank you either", async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), "woco-content-reports-nowrite-"));
+    writeFileSync(join(elsewhere, ".data"), "");
+    const back = process.cwd();
+    process.chdir(elsewhere);
+    try {
+      const broken = (await import(`../src/lib/report/store.js?nowrite`)) as typeof store;
+      assert.equal(broken.contentReportsHealth().ok, true);
+      assert.equal(broken.addReport({ target: { kind: "other" }, reason: "woco", details: "x" }), null);
+    } finally {
+      process.chdir(back);
+    }
+  });
+
+  test("the reporter is told when it could not be saved, and where to write", async () => {
+    const a = new Hono().route("/api/reports", routes.reportsRoutes({ save: () => null }));
+    const res = await send(a, good);
+    assert.equal(res.status, 503);
+    assert.match(((await res.json()) as { error: string }).error, /could not be saved.*support@woco-net\.com/);
+    assert.equal(mails.length, 0);
+  });
+
   test("bad input is refused in words, and does not use up the visitor's allowance", async () => {
     const a = app();
     for (let i = 0; i < 15; i++) assert.equal((await send(a, { ...good, reason: "nope" })).status, 400);
@@ -122,13 +144,36 @@ describe("taking a report", () => {
     assert.equal((await send(a, good, "203.0.113.8")).status, 200);
   });
 
-  test("many visitors at once are bounded together", async () => {
+  test("a flood from many visitors stops nobody else reporting, and does not bury the inbox", async () => {
     const a = app();
     const count = files().length;
-    let refused = 0;
-    for (let i = 0; i < 305; i++) if ((await send(a, { target: { kind: "other" }, reason: "other", details: "x" }, `10.0.${i >> 8}.${i & 255}`)).status === 429) refused++;
-    assert.equal(refused, 5);
-    assert.equal(files().length, count + 300);
+    const small = { target: { kind: "other" }, reason: "other", details: "x" };
+    for (let i = 0; i < 305; i++) assert.equal((await send(a, small, `10.0.${i >> 8}.${i & 255}`)).status, 200);
+    assert.equal((await send(a, good)).status, 200);
+    assert.equal(files().length, count + 306);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(mails.length, 60);
+    // Over the hourly bound, so it waits - but at the head of the queue, not behind 245 small complaints.
+    assert.equal(store.unsentReports()[0]!.reason, "scam");
+    assert.equal(store.contentReportsHealth(Date.now() + 31 * 60_000).ok, false);
+    await notify.retryUnsentReports();
+    assert.equal(mails.length, 60);
+  });
+
+  test("changing address inside one IPv6 network runs out, and the network next door is not affected", async () => {
+    const a = app();
+    let taken = 0;
+    for (let i = 0; i < 130; i++) if ((await send(a, good, `2001:db8:7:${i.toString(16)}::1`)).status === 200) taken++;
+    assert.equal(taken, 120);
+    assert.equal((await send(a, good, "2001:db8:8:1::1")).status, 200);
+  });
+
+  test("a full store says so and alarms", () => {
+    const now = Date.now();
+    const open = store.listReports("open").length;
+    for (let i = open; i < store.MAX_OPEN; i++) assert.ok(store.addReport(good as never, now));
+    assert.equal(store.addReport(good as never, now), null);
+    assert.deepEqual([store.contentReportsHealth(now).ok, store.contentReportsHealth(now).full], [false, true]);
   });
 
   test("an oversized body is refused before it is read", async () => {
@@ -198,6 +243,7 @@ describe("nothing waits unseen", () => {
     store.markSent(slow.id, now);
     assert.equal(store.contentReportsHealth(now + DAY - 1).overdue, 0);
     assert.equal(store.contentReportsHealth(now + DAY).overdue, 1);
+    assert.equal(store.contentReportsHealth(now + DAY).ok, false);
     assert.equal(store.contentReportsHealth(now + 7 * DAY).overdue, 2);
     assert.equal(store.closeReport(urgent.id, "me", "removed", "taken down").ok, true);
     assert.equal(store.contentReportsHealth(now + 2 * DAY).ok, true);
@@ -235,7 +281,7 @@ describe("nothing waits unseen", () => {
 
   test("the public health answer counts and never describes", () => {
     store.addReport({ target: { kind: "profile", id: ADDR.toLowerCase() }, reason: "personal", details: "my address", email: "a@b.example" });
-    assert.deepEqual(Object.keys(store.contentReportsHealth()).sort(), ["ok", "overdue", "unreadable", "unsent"]);
+    assert.deepEqual(Object.keys(store.contentReportsHealth()).sort(), ["full", "ok", "overdue", "unreadable", "unsent"]);
   });
 });
 

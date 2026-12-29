@@ -9,7 +9,9 @@
 import { isIntimateImageReport, reportReason, SUPPORT_EMAIL } from "@woco/shared";
 import { getFromAddress } from "../email/client.js";
 import type { OutboundEmail } from "../email/types.js";
+import { redactAddresses } from "../email/failure-ledger.js";
 import { sendEmail } from "../email/send.js";
+import { SlidingWindowLimiter } from "../http/rate-limit.js";
 import { markSent, unsentReports, type StoredReport } from "./store.js";
 
 const APP = "https://woco.eth.limo";
@@ -69,17 +71,22 @@ type Send = (msg: OutboundEmail) => Promise<void>;
 const live: Send = (msg) => sendEmail(msg, { noLedger: true, addressFree: true, context: { kind: "content-report" } });
 let send = live;
 
+/** A flood must not bury the inbox. What is over waits on disk, soonest due first, and `/api/health` alarms. */
+const MAILS_PER_HOUR = 60;
+let mails = new SlidingWindowLimiter([{ limit: MAILS_PER_HOUR, windowMs: 60 * 60_000 }], 1);
+
 const sending = new Set<string>();
 
 /** Never throws: the report is on disk already, and `/api/health` alarms while its email is owed. */
 export async function notifyReport(r: StoredReport): Promise<boolean> {
-  if (sending.has(r.id)) return false;
+  if (sending.has(r.id) || !mails.peek("all")) return false;
   sending.add(r.id);
   try {
     await send(buildReportEmail(r));
+    mails.record("all");
     return markSent(r.id);
   } catch (err) {
-    console.error(`[content-reports] ${r.id} is saved but could not be emailed; it will be tried again:`, err instanceof Error ? err.message : err);
+    console.error(`[content-reports] ${r.id} is saved but could not be emailed; it will be tried again:`, redactAddresses(err instanceof Error ? err.message : String(err)));
     return false;
   } finally {
     sending.delete(r.id);
@@ -87,9 +94,10 @@ export async function notifyReport(r: StoredReport): Promise<boolean> {
 }
 
 export async function retryUnsentReports(): Promise<void> {
-  for (const r of unsentReports()) await notifyReport(r);
+  for (const r of unsentReports().slice(0, MAILS_PER_HOUR)) await notifyReport(r);
 }
 
 export function _setReportSenderForTest(fn: Send | null): void {
   send = fn ?? live;
+  mails = new SlidingWindowLimiter([{ limit: MAILS_PER_HOUR, windowMs: 60 * 60_000 }], 1);
 }

@@ -27,6 +27,9 @@ export const CLOSED_RETENTION_MS = 365 * 24 * 60 * 60_000;
 /** An email that has not gone out by now is an alarm: nobody has been told about the report. */
 export const UNSENT_ALARM_MS = 30 * 60_000;
 
+/** Bounds the disk (about 20 KB each at most). Far above what a person can work through, so reaching it is an alarm. */
+export const MAX_OPEN = 5_000;
+
 /** What was done. `nothing-found` is a decision too, and the reporter may appeal it. */
 export const REPORT_OUTCOMES = ["removed", "limited", "nothing-found", "answered", "passed-on", "duplicate"] as const;
 export type ReportOutcome = (typeof REPORT_OUTCOMES)[number];
@@ -101,10 +104,16 @@ function newId(): string {
   }
 }
 
+const openCount = (): number => {
+  let n = 0;
+  for (const r of rows.values()) if (r.state === "open") n++;
+  return n;
+};
+
 /** Null when it could not be put on disk: the reporter must then be told, not thanked. */
 export function addReport(input: ContentReportInput, now = Date.now()): StoredReport | null {
   ensureLoaded();
-  if (dirUnreadable) return null;
+  if (dirUnreadable || openCount() >= MAX_OPEN) return null;
   const r: StoredReport = { v: 1, id: newId(), createdAt: new Date(now).toISOString(), state: "open", ...input };
   return save(r) ? { ...r } : null;
 }
@@ -130,9 +139,9 @@ export function markSent(id: string, now = Date.now()): boolean {
   return !!r && (r.sentAt ? true : save({ ...r, sentAt: new Date(now).toISOString() }));
 }
 
-/** Reports whose email has not gone out, oldest first. */
+/** Reports whose email has not gone out: what is due soonest first, so a flood of small complaints hides nothing urgent. */
 export function unsentReports(): StoredReport[] {
-  return listReports("open").filter((r) => !r.sentAt).reverse();
+  return listReports("open").filter((r) => !r.sentAt).sort((a, b) => dueAt(a) - dueAt(b));
 }
 
 export type CloseResult = { ok: true; report: StoredReport } | { ok: false; why: "missing" | "closed" | "not-saved" };
@@ -181,7 +190,8 @@ export function contentReportsHealth(now = Date.now()) {
   const overdue = open.filter((r) => now >= dueAt(r)).length;
   const unsent = open.filter((r) => !r.sentAt && now - Date.parse(r.createdAt) >= UNSENT_ALARM_MS).length;
   return {
-    ok: !dirUnreadable && unreadable.size === 0 && overdue === 0 && unsent === 0,
+    ok: !dirUnreadable && unreadable.size === 0 && overdue === 0 && unsent === 0 && open.length < MAX_OPEN,
+    full: open.length >= MAX_OPEN,
     overdue,
     unsent,
     unreadable: dirUnreadable ? "all" : unreadable.size,

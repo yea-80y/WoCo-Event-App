@@ -19,14 +19,19 @@ import { notifyReport } from "../lib/report/notify.js";
 const MINUTE = 60_000;
 /** Someone reporting several pages of one organiser in a sitting stays under it. */
 const PER_VISITOR = [{ limit: 10, windowMs: 10 * MINUTE }, { limit: 40, windowMs: 24 * 60 * MINUTE }];
-/** Over every visitor: bounds the disk and our inbox if many addresses are used at once. */
-const OVERALL = [{ limit: 300, windowMs: 60 * MINUTE }];
+/**
+ * One IPv6 customer can hold a /48, which is 65,536 visitors to the limit above. There is no limit over
+ * everyone together: whoever filled it would stop other people reporting. The inbox and the disk have
+ * their own bounds (`notify.ts`, `store.ts`).
+ */
+const PER_NETWORK = [{ limit: 120, windowMs: 24 * 60 * MINUTE }];
+const network = (ip: string): string | null => (ip.endsWith("::/64") ? `${ip.split(":").slice(0, 3).join(":")}::/48` : null);
 
 const BY_EMAIL = `Please email ${SUPPORT_EMAIL} instead.`;
 
-export function reportsRoutes(notify: typeof notifyReport = notifyReport): Hono<AppEnv> {
+export function reportsRoutes({ save = addReport, notify = notifyReport } = {}): Hono<AppEnv> {
   const visitors = new SlidingWindowLimiter(PER_VISITOR);
-  const overall = new SlidingWindowLimiter(OVERALL, 1);
+  const networks = new SlidingWindowLimiter(PER_NETWORK);
   const reports = new Hono<AppEnv>();
 
   // Four bytes a character at most, twice over for JSON escapes, plus the short fields.
@@ -39,13 +44,15 @@ export function reportsRoutes(notify: typeof notifyReport = notifyReport): Hono<
     if (email && !replyTo) return c.json({ ok: false, error: "Check the email address, or leave it empty." }, 400);
 
     // After the checks, so a mistyped form does not use up the allowance.
-    if (!visitors.peek(clientIp(c)) || !overall.peek("all")) {
+    const ip = clientIp(c);
+    const wide = network(ip);
+    if (!visitors.peek(ip) || (wide && !networks.peek(wide))) {
       return c.json({ ok: false, error: `We can't take more reports from here right now. ${BY_EMAIL}` }, 429);
     }
-    visitors.record(clientIp(c));
-    overall.record("all");
+    visitors.record(ip);
+    if (wide) networks.record(wide);
 
-    const saved = addReport({ ...rest, ...(replyTo ? { email: replyTo } : {}) });
+    const saved = save({ ...rest, ...(replyTo ? { email: replyTo } : {}) });
     if (!saved) return c.json({ ok: false, error: `Your report could not be saved. ${BY_EMAIL}` }, 503);
     void notify(saved);
 
