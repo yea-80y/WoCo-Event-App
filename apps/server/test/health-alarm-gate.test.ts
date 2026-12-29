@@ -110,6 +110,29 @@ test("the number of picks is bounded", () => {
   assert.equal(alarmGate(report(), fifty).status, 200);
 });
 
+test("left out by name: everything else is watched, an alarm nobody has heard of too", () => {
+  const known = "postage,subEns.parent";
+  const quiet = alarmGate(report(), undefined, known);
+  assert.deepEqual([quiet.status, quiet.body], [200, { ok: true, watched: "all", except: ["postage", "subEns.parent"], red: [], unknown: ["paymaster"] }]);
+  for (const r of [{ ...report(), addedLater: { ok: false } }, withRed((x) => (x.subEns.minting.ok = false)), withRed((x) => (x.ticketMinting.checks.mintRamp.ok = false))]) {
+    assert.equal(alarmGate(r, undefined, known).status, 503);
+  }
+  // A section is not left out by the start of its name.
+  assert.equal(alarmGate({ ...report(), postageOther: { ok: false } }, undefined, known).status, 503);
+});
+
+test("a part of what is left out can be watched again", () => {
+  const r = { ...report(), postage: { ok: false, chain: { ok: true }, etherna: { ok: false } } };
+  assert.equal(alarmGate(r, "postage.chain", "postage,subEns.parent").status, 200);
+  r.postage.chain.ok = false;
+  assert.deepEqual((alarmGate(r, "postage.chain", "postage,subEns.parent").body as { red: string[] }).red, ["postage.chain"]);
+});
+
+test("a name left out must exist, and counts towards the bound", () => {
+  for (const bad of ["postge", "subEns.nope", "ok", "__proto__", "<script>"]) assert.equal(alarmGate(report(), undefined, bad).status, 400, bad);
+  assert.equal(alarmGate(report(), Array.from({ length: 26 }, () => "ticketMinting").join(","), Array.from({ length: 25 }, () => "postage").join(",")).status, 400);
+});
+
 test("empty picks and stray commas mean 'watch everything'", () => {
   assert.equal((alarmGate(report(), "").body as { watched: unknown }).watched, "all");
   assert.equal((alarmGate(report(), " , ").body as { watched: unknown }).watched, "all");
@@ -123,7 +146,7 @@ test("/api/health and /api/health/alarms serve the same report", () => {
   const route = src.slice(src.indexOf('app.get("/api/health/alarms"'));
   assert.ok(route.length > 0, "the alarms route is missing");
   const body = route.slice(0, route.indexOf("});"));
-  assert.match(body, /alarmGate\(healthReport\(\), c\.req\.query\("sections"\)\)/);
+  assert.match(body, /alarmGate\(healthReport\(\), c\.req\.query\("sections"\), c\.req\.query\("except"\)\)/);
   assert.match(body, /no-store/);
   assert.match(body, /c\.json\(body, status\)/);
 });
