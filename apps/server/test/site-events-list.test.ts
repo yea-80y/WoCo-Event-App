@@ -134,9 +134,22 @@ beforeEach(() => {
 after(async () => {
   memoHooks.setClock(null);
   ring._setCurrentRingDepsForTests(null);
+  net.closeAllConnections(); // a failed test can leave one waiting for good
   await new Promise<void>((r) => net.close(() => r()));
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** Swarm answers nothing meanwhile: only a kept list can. */
+async function withoutSwarm<T>(ask: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  held = new Promise((r) => (release = r));
+  try {
+    return await Promise.race([ask(), new Promise<never>((_, no) => setTimeout(() => no(new Error("the visitor waited for Swarm")), 3000).unref())]);
+  } finally {
+    held = null;
+    release();
+  }
+}
 
 const topicHex = (topic: string) => Topic.fromString(topic).toHex().replace(/^0x/, "").toLowerCase();
 const indexTopic = (siteId: string) => topicHex(shared.siteEventsIndexTopic(siteId));
@@ -354,17 +367,19 @@ test("an event that cannot be read is left out, but never out of a whole list st
   await visit(siteId);
   assert.equal(reads(siteId), 1, "not read again for each visitor");
   faulty.clear();
-  service.invalidateEventCache(b);
-  assert.equal((await visit(siteId)).titles?.length, 2);
+  ahead = 6 * MIN;
+  assert.equal((await visit(siteId)).titles?.length, 2, "after 5 minutes the visitor waits for a read, and is not shown it again");
 
   faulty.add(broken);
   chunks.delete([...chunks].find(([, raw]) => Buffer.from(raw).includes(a))![0]);
-  ahead = 20 * MIN;
+  ahead = 40 * MIN;
   const before = reads(siteId);
   assert.equal((await visit(siteId)).titles?.length, 2);
   await until(() => reads(siteId) === before + 1, "the read behind it");
-  await new Promise((r) => setTimeout(r, 100));
-  assert.equal((await visit(siteId)).titles?.length, 2, "the whole list stays");
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal((await visit(siteId)).titles?.length, 2, "the whole list stays, also once that read has ended");
+  }
 });
 
 test("a deleted event is not a missing one: the list without it is kept as whole", async () => {
@@ -375,9 +390,19 @@ test("a deleted event is not a missing one: the list without it is kept as whole
   const siteId = site(o, [a, b]);
   assert.equal((await visit(siteId)).titles?.length, 1);
   ahead = 20 * MIN;
-  held = new Promise(() => {});
-  assert.equal((await visit(siteId)).titles?.length, 1, "answered from the kept list");
-  held = null;
+  assert.equal((await withoutSwarm(() => visit(siteId))).titles?.length, 1, "answered from the kept list");
+});
+
+test("an event with nothing stored may only be late: the list without it is not kept as whole", async () => {
+  const o = organiser();
+  const [a, b] = [await event(o), await event(o)];
+  const siteId = site(o, [a, b]);
+  const [address, raw] = [...chunks].find(([, c]) => Buffer.from(c).includes(b))!;
+  chunks.delete(address);
+  assert.equal((await visit(siteId)).titles?.length, 1);
+  chunks.set(address, raw);
+  ahead = 6 * MIN;
+  assert.equal((await visit(siteId)).titles?.length, 2, "the visitor waits for a read, and is not shown it again");
 });
 
 test("a list that cannot be read is an error, not kept; a site without events is an empty list", async () => {
@@ -408,7 +433,7 @@ test("after a restart the published websites are read, the latest first, and eve
   names.__resetNameTargetsForTest();
   assert.deepEqual(names.publishedSiteIds(), [newer, older]);
   assert.equal(await list.warmSiteEventsLists(), 2);
-  held = new Promise(() => {});
-  assert.deepEqual([(await visit(older)).titles?.length, (await visit(newer)).titles?.length], [1, 1]);
-  held = null;
+  await withoutSwarm(async () => {
+    assert.deepEqual([(await visit(older)).titles?.length, (await visit(newer)).titles?.length], [1, 1]);
+  });
 });
