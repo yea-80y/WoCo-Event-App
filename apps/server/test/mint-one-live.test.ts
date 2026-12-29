@@ -47,6 +47,9 @@ const pool = new Map<number, string>();
 /** Logs and receipts read as if nothing had happened. */
 let blindLogs: boolean;
 let finalisedBehind: number;
+/** A slot whose read fails inside the batch; a block whose state the node no longer keeps. */
+let badSlot: number | null;
+let forgotten: number | null;
 
 const hashOf = (n: number) => "0x" + (n + 1).toString(16).padStart(64, "0");
 const head = () => states.length - 1;
@@ -59,7 +62,7 @@ beforeEach(() => {
   // A block for every test, so nothing ethers remembers from the last one fits this one.
   states = [{ nonce: 7, slots: ["0x" + "77".repeat(20), "0x" + "78".repeat(20)] }];
   receipts = new Map(); seen = []; rules = []; rivals = 0; pendingLie = null;
-  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0;
+  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0; badSlot = null; forgotten = null;
   estimate = () => "0x5208"; pool.clear();
 });
 
@@ -71,6 +74,7 @@ function stateAt(tag: unknown): State {
     const n = Number(BigInt(blockHash)) - 1;
     const i = n < states.length ? n : -1;
     if (i < 0 && !answersAnyBlock) throw noBlock;
+    if (i === forgotten) throw { code: -32000, message: "missing trie node" };
     return states[i < 0 ? 0 : i]!;
   }
   return states[head()]!;
@@ -84,7 +88,9 @@ function call(tx: { to: string; data: string }, tag: unknown): string {
     return L.encodeFunctionResult("slotOwner", [s.slots[Number(slot)] ?? "0x" + "00".repeat(20)]);
   }
   const [calls] = MC.decodeFunctionData("aggregate3", tx.data);
-  return MC.encodeFunctionResult("aggregate3", [(calls as Array<{ target: string; callData: string }>).map((c) => ({ success: true, returnData: call({ to: c.target, data: c.callData }, tag) }))]);
+  return MC.encodeFunctionResult("aggregate3", [(calls as Array<{ target: string; callData: string }>).map((c) => Number(L.decodeFunctionData("slotOwner", c.callData)[1]) === badSlot
+    ? { success: false, returnData: "0x" }
+    : { success: true, returnData: call({ to: c.target, data: c.callData }, tag) })]);
 }
 function mine(raw: string): void {
   const tx = Transaction.from(raw);
@@ -281,6 +287,24 @@ test("a fault while asking for an unknown block is not a refusal: nothing is pro
   }
 });
 
+test("a slot that could not be read is never taken for nobody's", async () => {
+  const q = { hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0, eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
+  step((s) => { s.nonce++; });
+  badSlot = 1;
+  await assert.rejects(readSentMint(q), /slot 1 could not be read/);
+});
+
+test("a proof that fails is asked for again: the order is not given up", async () => {
+  rivals = 1;
+  noBlock = { code: -32005, message: "rate limited" };
+  const p = order();
+  while (signed.length === 0) await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 1_000));
+  noBlock = { code: -32000, message: "header not found" };
+  assert.deepEqual(await p, [2, 3]);
+  assert.deepEqual(held(), [1, 1]);
+});
+
 test("a fault is logged without the node's address", async () => {
   const { JsonRpcProvider } = await import("ethers");
   const url = `http://127.0.0.1:${(node.address() as AddressInfo).port}/v2/SECRET`;
@@ -328,6 +352,9 @@ test("the operator's look: refund only when it is final", async () => {
   finalisedBehind = 1;
   const soon = await readSentMint(q);
   assert.ok(soon.kind === "unknown" && /not final/.test(soon.why));
+  forgotten = 0;
+  assert.equal((await readSentMint(q)).kind, "unknown", "the finalised block could not be read");
+  forgotten = null;
   finalisedBehind = 0;
   assert.deepEqual(await readSentMint(q), { kind: "not-minted" });
   step((s) => { s.slots.push(...OWNERS); });
