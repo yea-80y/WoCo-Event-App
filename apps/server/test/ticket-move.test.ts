@@ -36,7 +36,7 @@ type SendMode = "lands" | "lost-reply-lands" | "never-lands" | "crash-after-sign
 
 function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" | "open"> } = {}) {
   let clock = Date.now();
-  const w = { owner: SELLER, sends: 0, settled: 0, delivered: [] as string[], calls: [] as string[], fates: { ...o.fates } as Record<string, "landed" | "gone" | "open">, deliverOk: true as boolean | "undelivered", settleFails: 0, mayMove: true };
+  const w = { owner: SELLER, sends: 0, settled: 0, delivered: [] as string[], calls: [] as string[], fates: { ...o.fates } as Record<string, "landed" | "gone" | "open">, deliverOk: true as boolean | "undelivered", settleFails: 0, mayMove: true, letIn: null as string | null };
   const deps: MoveDeps = {
     async slotOwner() { w.calls.push("owner"); return w.owner; },
     async send(m, onSigned) {
@@ -61,6 +61,7 @@ function world(o: { send?: SendMode[]; fates?: Record<string, "landed" | "gone" 
     async settle() { w.calls.push("settle"); if (w.settleFails-- > 0) throw new Error("disk full"); w.settled++; },
     async deliver(m) { w.calls.push("deliver"); if (w.deliverOk) w.delivered.push(m.qr!); return w.deliverOk; },
     mayMove: () => w.mayMove,
+    isLetIn: (t) => t.owner === w.letIn,
     moveMade: (id, move) => { w.calls.push(`made:${id}:${move}`); },
     now: () => clock,
     async sleep(ms) { clock += ms; },
@@ -74,6 +75,34 @@ async function begin(deps: MoveDeps, over: Partial<MoveRequest> = {}) {
 }
 
 beforeEach(() => store.__restartForTests());
+
+test("a ticket somebody is in on is not moved; one let in on an earlier code is", async () => {
+  const { w, deps } = world();
+  w.letIn = SELLER;
+  const before = store.openMoves().length;
+  assert.deepEqual(await startMove(request(), deps), { ok: false, reason: "checked-in" });
+  assert.equal(store.openMoves().length, before, "nothing is on disk");
+  w.letIn = "0x" + "0d".repeat(20);
+  await runMove((await begin(deps)).id, deps);
+  w.owner = SELLER;
+  await assert.rejects(startMove(request(), { ...deps, isLetIn: () => { throw new Error("unreadable"); } }), /unreadable/);
+});
+
+test("a ticket let in while the move is being prepared is not moved", async () => {
+  const { w, deps } = world();
+  const key = Wallet.createRandom();
+  const slow = { ...deps, generateKey: () => ({ address: key.address, signMessage: async (m: string) => { w.letIn = SELLER; return key.signMessage(m); } }) };
+  assert.deepEqual(await startMove(request(), slow), { ok: false, reason: "checked-in" });
+});
+
+test("the move a ticket is in the middle of is found by its event, series and slot, until it ends", async () => {
+  const { deps } = world();
+  const m = await begin(deps, { eventId: "ev-open" });
+  assert.equal(store.openMoveOf("ev-open", "se", m.slot)?.id, m.id);
+  for (const [e, s, n] of [["ev", "se", m.slot], ["ev-open", "other", m.slot], ["ev-open", "se", m.slot + 1]] as const) assert.equal(store.openMoveOf(e, s, n), null);
+  await runMove(m.id, deps);
+  assert.equal(store.openMoveOf("ev-open", "se", m.slot), null);
+});
 
 test("the new ticket verifies against the new owner, goes out once, and its QR leaves the disk", async () => {
   const { w, deps } = world();

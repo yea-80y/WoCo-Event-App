@@ -77,6 +77,14 @@ export interface CheckinRecord {
   /** Random id of the scan attempt that claimed it (#641): a device retrying the
    *  same attempt is told "admitted", never mistaken for a second admission. */
   claimId?: string;
+  /** Whose code was let in: the address the ticket was checked against, lowercase. A record under
+   *  a code the ticket no longer has counts for nobody (`letInUnder`). Absent = counts. */
+  owner?: string;
+}
+
+/** Whether a record is for the code this ticket has now. `ownerNow` unknown = every record is. */
+export function letInUnder(record: Pick<CheckinRecord, "owner">, ownerNow: string | undefined): boolean {
+  return !record.owner || !ownerNow || record.owner === ownerNow.toLowerCase();
 }
 
 /** Same ticket recorded by two devices. Since #641 this is a defect to

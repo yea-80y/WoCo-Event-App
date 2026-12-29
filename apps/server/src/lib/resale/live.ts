@@ -3,7 +3,7 @@
 import { buildTicketCanonicalMessage } from "@woco/shared";
 import { verifyMessage } from "ethers";
 import { isOrderErased, ledgerReadable } from "../attendee-batch/ledger.js";
-import { readCheckins } from "../checkin/store.js";
+import { isLetIn } from "../checkin/store.js";
 import { getFromAddress } from "../email/client.js";
 import { sendEmail } from "../email/send.js";
 import { cancellationGate } from "../event/cancellations.js";
@@ -39,7 +39,7 @@ export const liveListDeps: ListDeps = {
   getEvent: getSettledEvent,
   contractFor: registrationContractFor,
   eventEndMs: chainEventEndMsAt,
-  checkedIn: (eventId, seriesId) => new Set(readCheckins(eventId).filter((r) => r.seriesId === seriesId).map((r) => r.edition)),
+  isLetIn,
   bindingOf,
   ticketMoving,
   movesOfSale,
