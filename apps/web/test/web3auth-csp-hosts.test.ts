@@ -15,9 +15,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { APP_POLICY } from "../vite-plugins/csp.ts";
-import { readSdk } from "./sdk-source.ts";
+import { readSdkContaining } from "./sdk-source.ts";
 
-const constants = readSdk("@toruslabs/constants/dist/lib.esm/constants.js");
+const constants = readSdkContaining("@toruslabs/constants", "const STORAGE_SERVER_SOCKET_URL_MAP = {");
 const production = (map: string): string => {
   const block = constants.slice(constants.indexOf(`const ${map} = {`));
   const m = block.match(/\[BUILD_ENV\.PRODUCTION\]: "([^"]+)"/);
@@ -46,7 +46,9 @@ test("the session socket: both its https polling and its wss upgrade are allowed
 });
 
 test("the sign-in frame, the modal's assets and the captcha it mounts in our document", () => {
-  assert.ok(allows("frame-src", "https://auth.web3auth.io"), "the /v11/frame lives here");
+  const auth = readSdkContaining("@web3auth/auth", 'const AUTH_SERVICE_PRODUCTION_URL = "');
+  assert.match(auth, /const AUTH_SERVICE_PRODUCTION_URL = "https:\/\/auth\.web3auth\.io";/);
+  assert.ok(allows("frame-src", "https://auth.web3auth.io"), "the /v12/frame lives here");
   assert.ok(allows("connect-src", "https://assets.web3auth.io"), "wallet registry");
   assert.ok(allows("img-src", "https://images.web3auth.io"), "login-method icons");
   // The modal's injected stylesheet @imports Inter from Google Fonts.
@@ -54,8 +56,35 @@ test("the sign-in frame, the modal's assets and the captcha it mounts in our doc
   for (const d of ["script-src", "frame-src", "style-src", "connect-src"]) {
     assert.ok(allows(d, "https://hcaptcha.com") && allows(d, "https://*.hcaptcha.com"), `hcaptcha in ${d}`);
   }
-  const login = readSdk("@web3auth/modal/dist/lib.esm/packages/modal/src/ui/containers/Login/Login.js");
-  assert.ok(login.includes("jsx(HCaptcha, {"), "v11's login screen mounts hCaptcha in our document");
+  const login = readSdkContaining("@web3auth/modal", "getCombinedConnectionId(authConnectionId, groupedAuthConnectionId) {");
+  assert.ok(login.includes("jsx(HCaptcha, {"), "the login screen mounts hCaptcha in our document");
+});
+
+test("the wallet frame stays out: ws-embed's load-time prefetch is refused by default-src, and nothing allows its host", () => {
+  // 11.5's core imports constants from @web3auth/ws-embed, so ws-embed ships in the
+  // sign-in chunk, and its module, as it loads, appends <link rel=prefetch> to the
+  // wallet UI's frame. We never open that UI. The prefetch is covered by default-src
+  // ('self'), so it is refused before it leaves the page - one CSP line in the console
+  // at sign-in, by design. Allowing the host would send a request for nothing.
+  const ws = readSdkContaining("@web3auth/ws-embed", 'relList.supports("prefetch")').replace(/\s+/g, " ");
+  assert.match(ws, /const \{ url: torusUrl \} = WALLET_URLS_DEFAULT\.production; torusIframeHtml\.href = `\$\{torusUrl\}\/frame`;/);
+  assert.match(ws, /torusIframeHtml\.rel = "prefetch";/);
+  assert.match(ws, /\[WS_EMBED_BUILD_ENV\.PRODUCTION\]: \{ url: `https:\/\/wallet\.web3auth\.io\/\$\{addedVersion\}`,/);
+  assert.deepEqual(APP_POLICY["default-src"], ["'self'"]);
+  for (const [directive, sources] of Object.entries(APP_POLICY)) {
+    assert.ok(!sources.some((s) => s.includes("wallet.web3auth.io")), `${directive} allows the wallet frame`);
+  }
+});
+
+test("Segment stays off: disableAnalytics turns off the ONE analytics object every connector is handed", () => {
+  const core = readSdkContaining("@web3auth/no-modal", "var AuthConnector = class extends BaseConnector").replace(/\s+/g, " ");
+  assert.match(core, /this\.analytics = new Analytics\(\); if \(options\.disableAnalytics\) this\.analytics\.disable\(\);/);
+  assert.match(core, /const config = \{ projectConfig, coreOptions: this\.coreOptions, analytics: this\.analytics \};/);
+  assert.match(core, /return \(\{ projectConfig, coreOptions, analytics \}\) => \{ const connectorSettings = \{\};/);
+  const a = readSdkContaining("@web3auth/no-modal", 'from "@segment/analytics-next"').replace(/\s+/g, " ");
+  for (const method of ["init()", "async identify(userId, traits)", "async track(event, properties)"]) {
+    assert.ok(a.includes(`${method} { if (!this.enabled) return;`), method);
+  }
 });
 
 test("Segment stays out: analytics disabled, so its hosts are not allowed", () => {

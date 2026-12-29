@@ -14,7 +14,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readSdk } from "./sdk-source.ts";
+import { readSdkContaining } from "./sdk-source.ts";
 
 const {
   web3AuthUxModeFor,
@@ -160,8 +160,11 @@ test("capture: an error result and an unreadable b64Params are carried as notes"
 
 test("the finish URL is read by the SDK's OWN parser as the result, and its clean-up removes it", async () => {
   const { getHashQueryParams } = await import("@web3auth/auth");
+  // Only keys the SDK accepts: @web3auth/auth 12 reads an allowlist of redirect keys
+  // (against arbitrary property writes) and drops the rest, so the encoding is
+  // exercised through their values - non-ASCII and base64's + and / included.
   const pending = {
-    params: { nonce: "n-1", loginParams: JSON.stringify({ login_hint: "a@b.c" }), sessionNamespace: "sapphire", "é": "ü", tilde: "~~~???>>>~~" },
+    params: { nonce: "n-1", loginParams: JSON.stringify({ login_hint: "ü@b.c" }), sessionNamespace: "sapphire", state: "~~~???>>>~~é" },
     notes: [],
     route: "#/event/abc",
   };
@@ -180,6 +183,7 @@ test("the finish URL is read by the SDK's OWN parser as the result, and its clea
   try {
     const params = getHashQueryParams(true);
     for (const [k, v] of Object.entries(pending.params)) assert.equal(params[k], v, k);
+    assert.deepEqual(Object.keys(params).sort(), Object.keys(pending.params).sort(), "nothing added on the way");
     const cleaned = new URL(replaced);
     assert.equal(cleaned.hash, "", "the SDK deletes what it read");
     assert.equal(cleaned.searchParams.get("woco-escape"), "1");
@@ -214,43 +218,53 @@ test("install: replaces the URL once, hands the return to auth.init once, and a 
 
 // --- the SDK facts this design rests on (installed @web3auth/* source) ----------
 
-const src = (rel: string) => readSdk(rel);
 const flat = (s: string) => s.replace(/\s+/g, " ");
 
 test("SDK: the default email/Google path navigates THIS tab in redirect mode, and a redirect-mode init connects a result", () => {
-  const c = flat(src("@web3auth/no-modal/dist/lib.esm/connectors/auth-connector/authConnector.js"));
+  const c = flat(readSdkContaining("@web3auth/no-modal", "var AuthConnector = class extends BaseConnector"));
   assert.match(c, /if \(this\.authOptions\.uxMode === UX_MODE\.REDIRECT\) return verifierWindow\.redirect\(this\.authOptions\.replaceUrlOnRedirect\);/);
   assert.match(c, /const isRedirectResult = this\.authOptions\.uxMode === UX_MODE\.REDIRECT;/);
   assert.match(c, /replaceUrlOnRedirect: isRedirectResult,/);
   assert.match(c, /if \(sessionId && \(options\.autoConnect \|\| isRedirectResult\)\) \{ this\.rehydrated = true; await this\.connect\(/);
-  assert.match(c, /if \(\(_coreOptions\$uiConfig = coreOptions\.uiConfig\) !== null && _coreOptions\$uiConfig !== void 0 && _coreOptions\$uiConfig\.uxMode\) connectorSettings\.uxMode = coreOptions\.uiConfig\.uxMode;/);
-  const popup = flat(src("@web3auth/auth/dist/lib.esm/core/PopupHandler.js"));
-  assert.match(popup, /redirect\(locationReplaceOnRedirect\) \{ if \(locationReplaceOnRedirect\) \{ window\.location\.replace\(this\.url\);/);
+  assert.match(c, /if \(coreOptions\.uiConfig\?\.uxMode\) connectorSettings\.uxMode = coreOptions\.uiConfig\.uxMode;/);
+  // The connector's PopupHandler is customauth's (re-exported by @web3auth/auth; the
+  // copy in auth's own core/ is internal), built on `url: loginHandler.finalURL`.
+  assert.match(c, /const verifierWindow = new PopupHandler\(\{ url: loginHandler\.finalURL, timeout: 0 \}\);/);
+  const popup = flat(readSdkContaining("@toruslabs/customauth", "var PopupHandler = class extends EventEmitter"));
+  assert.match(popup, /redirect\(locationReplaceOnRedirect\) \{ if \(locationReplaceOnRedirect\) window\.location\.replace\(this\.url\.href\); else window\.location\.href = this\.url\.href; \}/);
 });
 
 test("SDK: Auth.init reads the result from the URL (sessionId, nonce, error) and keeps its session under auth_store[_ns]:session_id", () => {
-  const a = flat(src("@web3auth/auth/dist/lib.esm/core/auth.js"));
+  const a = flat(readSdkContaining("@web3auth/auth", '_storageBaseKey = "auth_store";'));
   assert.match(a, /const params = getHashQueryParams\(this\.options\.replaceUrlOnRedirect\);/);
-  assert.match(a, /_defineProperty\(this, "_storageBaseKey", "auth_store"\);/);
   assert.match(a, /const storageKey = this\.options\.sessionKey \|\| \(this\.options\.sessionNamespace \? `\$\{this\._storageBaseKey\}_\$\{this\.options\.sessionNamespace\}` : this\._storageBaseKey\);/);
   assert.match(a, /if \(params\.error\) \{ this\.dappState = params\.state; throw LoginError\.loginFailed\(params\.error\); \}/);
-  assert.match(a, /if \(params\.sessionId\) \{ await this\.sessionManager\.setTokens\(/);
-  assert.match(a, /if \(params\.nonce\) \{ await this\.authProviderPromise; await this\.postLoginInitiatedMessage\(JSON\.parse\(params\.loginParams\), params\.nonce\);/);
-  const m = flat(src("@toruslabs/session-manager/dist/lib.esm/auth/AuthSessionManager.js"));
+  assert.match(a, /if \(params\.sessionId\) await this\.sessionManager\.setTokens\(/);
+  // auth 12: a nonce result whose loginParams do not parse to a login is skipped, not
+  // thrown on - init then opens no session, which finishWeb3AuthRedirectSignIn refuses
+  // as "did not open a session" (web3auth-redirect-replay.test.ts).
+  assert.match(a, /const loginParams = parseRedirectLoginParams\(params\.loginParams\); if \(params\.nonce && loginParams\) \{ await this\.authProviderPromise; await this\.postLoginInitiatedMessage\(loginParams, params\.nonce\);/);
+  // The session id lives in localStorage by default (cookies hold only the refresh
+  // token): _storedSessionIds reads it there.
+  const m = flat(readSdkContaining("@toruslabs/session-manager", "STORAGE_KEYS.SESSION_ID}`"));
   assert.match(m, /return `\$\{this\.storageKeyPrefix\}:\$\{STORAGE_KEYS\.SESSION_ID\}`;/);
-  assert.match(flat(src("@toruslabs/session-manager/dist/lib.esm/auth/types.js")), /SESSION_ID: "session_id"/);
-  const u = flat(src("@web3auth/auth/dist/lib.esm/core/utils.js"));
+  assert.match(m, /SESSION_ID: "session_id"/);
+  assert.match(m, /const ls = new LocalStorageAdapter\(\); return \{ sessionId: storageConfig\?\.sessionId \?\? ls,/);
+  assert.match(m, /var LocalStorageAdapter = class \{ async get\(key\) \{ try \{ return globalThis\.localStorage\.getItem\(key\);/);
+  // The keys the SDK reads back from a redirect, and its clean-up of our b64Params.
+  const u = flat(readSdkContaining("@web3auth/auth", "const HASH_QUERY_PARAM_KEYS"));
+  assert.match(u, /const HASH_QUERY_PARAM_KEYS = \/\* @__PURE__ \*\/ new Set\(\[ "sessionId", "sessionNamespace", "accessToken", "refreshToken", "idToken", "error", "state", "nonce", "loginParams" \]\);/);
   assert.match(u, /hashUrlParams\.delete\("b64Params"\);/);
 });
 
 test("SDK: a result published before the page loaded is fetched on connect (the frame path a nonce result takes)", () => {
-  const p = flat(src("@toruslabs/secure-pub-sub/dist/lib.esm/SecurePubSub.js"));
-  assert.match(p, /currentSocketConnection\.once\("connect", \(\) => \{ log\.debug\("connected with socket"\); currentSocketConnection\.emit\("v2:check_auth_status", topicPubKey,/);
+  const p = flat(readSdkContaining("@toruslabs/secure-pub-sub", "v2:check_auth_status"));
+  assert.match(p, /currentSocketConnection\.once\("connect", \(\) => \{ log_default\.debug\("connected with socket"\); currentSocketConnection\.emit\("v2:check_auth_status", topicPubKey,/);
 });
 
 test("SDK: the modal's connect() settles only on CONNECTED, ERRORED or its own close - never while the tab navigates away", () => {
-  const m = flat(src("@web3auth/modal/dist/lib.esm/packages/modal/src/modalManager.js"));
+  const m = flat(readSdkContaining("@web3auth/modal", "getCombinedConnectionId(authConnectionId, groupedAuthConnectionId) {"));
   const body = m.slice(m.indexOf("async connect() {"), m.indexOf("async connect() {") + 3000);
-  assert.match(body, /return reject\(new Error\("User closed the modal"\)\);/);
+  assert.match(body, /return reject\(\/\* @__PURE__ \*\/ new Error\("User closed the modal"\)\);/);
   assert.equal(body.match(/resolve\(/g)?.length, 1, "one resolve: on completion (CONNECTED / consent)");
 });

@@ -10,7 +10,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readSdk } from "./sdk-source.ts";
+import { readSdk, readSdkContaining } from "./sdk-source.ts";
 
 const mod = await import("@web3auth/modal");
 const { tapConnectorStartErrors, CONNECTOR_INIT_FAILED_LOG } = await import("../src/lib/auth/web3auth-start-errors.ts");
@@ -66,14 +66,17 @@ test("the off switch puts the logger back exactly, and a tap under another layer
 });
 
 test("SDK: a connector that fails to start is only LOGGED with these words - no event reaches the page", () => {
-  const m = readSdk("@web3auth/modal/dist/lib.esm/packages/modal/src/modalManager.js");
+  const m = readSdkContaining("@web3auth/modal", "getCombinedConnectionId(authConnectionId, groupedAuthConnectionId) {");
   const flat = m.replace(/\s+/g, " ");
   assert.match(flat, /\} catch \(error\) \{ log\.error\(error, "error while initializing connector ", connectorName\); \}/);
   assert.equal(CONNECTOR_INIT_FAILED_LOG, "error while initializing connector");
-  // ...and it is the PUBLIC logger: the package exports it.
+  // ...and it is the PUBLIC logger: the modal takes `log` from @web3auth/no-modal,
+  // which the package re-exports whole.
+  assert.match(m.split("\n")[2], /^import \{[^}]*\blog\b[^}]*\} from "@web3auth\/no-modal";$/);
+  assert.match(readSdk("@web3auth/modal/dist/lib.esm/index.js"), /^export \* from "@web3auth\/no-modal";$/m);
   assert.equal(typeof mod.log.error, "function");
-  const auth = readSdk("@web3auth/auth/dist/lib.esm/core/auth.js").replace(/\s+/g, " ");
+  const auth = readSdkContaining("@web3auth/auth", '_storageBaseKey = "auth_store";').replace(/\s+/g, " ");
   // The silent exits of the nonce branch this recovers.
-  assert.match(auth, /await this\.postLoginInitiatedMessage\(JSON\.parse\(params\.loginParams\), params\.nonce\);/);
+  assert.match(auth, /await this\.postLoginInitiatedMessage\(loginParams, params\.nonce\);/);
   assert.match(auth, /this\.clearState\(\); throw LoginError\.userNotLoggedIn\(\);/);
 });

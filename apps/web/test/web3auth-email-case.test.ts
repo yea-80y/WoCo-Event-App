@@ -17,7 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readSdk } from "./sdk-source.ts";
+import { readSdkContaining, sdkModule } from "./sdk-source.ts";
 
 const mod = await import("@web3auth/modal");
 const { adaptWeb3AuthSdk, normalizeEmailLoginParams, EMAIL_PASSWORDLESS } = await import("../src/lib/auth/web3auth-sdk-adapter.ts");
@@ -116,21 +116,21 @@ test("WoCo's own email button (the adapter's connectTo) reaches the REAL SDK the
   }
 });
 
-const src = (rel: string) => readSdk(rel).replace(/\s+/g, " ");
-const ui = "@web3auth/modal/dist/lib.esm/packages/modal/src";
+const flat = (s: string) => s.replace(/\s+/g, " ");
+// 11.5: the modal's UI and manager ship as one chunk; each component is cut out by its source banner.
+const modalChunk = readSdkContaining("@web3auth/modal", "getCombinedConnectionId(authConnectionId, groupedAuthConnectionId) {");
 
 test("SDK: why - the modal's email box lets iOS capitalise, and the address goes on as typed", () => {
-  const input = src(`${ui}/ui/containers/Login/LoginPasswordLess/LoginPasswordLess.js`);
+  const input = flat(sdkModule(modalChunk, "src/ui/containers/Login/LoginPasswordLess/LoginPasswordLess.tsx"));
   assert.match(input, /type: "text", className:/);
   assert.ok(!/autoCapitalize|autocapitalize/.test(input), "no autocapitalize on the email box");
-  const login = src(`${ui}/ui/containers/Login/Login.js`);
-  assert.match(login, /const isEmailValid = loginHint\.match\(\/\^\(\[\\w\.%\+-\]\+\)@\(\[\\w-\]\+\\\.\)\+\(\[\\w\]\{2,\}\)\$\/i\);/);
-  assert.ok(!/loginHint\.toLowerCase\(\)/.test(login), "the modal never lower-cases it");
+  const login = flat(sdkModule(modalChunk, "src/ui/containers/Login/Login.tsx"));
+  assert.match(login, /if \(loginHint\.match\(\/\^\(\[\\w\.%\+-\]\+\)@\(\[\\w-\]\+\\\.\)\+\(\[\\w\]\{2,\}\)\$\/i\)\) \{/);
+  assert.ok(!/toLowerCase\(\)/.test(login) && !/toLowerCase\(\)/.test(input), "the modal never lower-cases it");
   // ...and its email button signs in through the PUBLIC connectTo, on the instance.
-  const manager = src(`${ui}/modalManager.js`);
-  assert.match(manager, /await this\.connectTo\(WALLET_CONNECTORS\.AUTH, params\.loginParams, LOGIN_MODE\.MODAL\);/);
+  assert.match(flat(modalChunk), /await this\.connectTo\(WALLET_CONNECTORS\.AUTH, params\.loginParams, LOGIN_MODE\.MODAL\);/);
   // The address becomes the login hint the identity is checked against.
-  const connector = src("@web3auth/no-modal/dist/lib.esm/connectors/auth-connector/authConnector.js");
+  const connector = flat(readSdkContaining("@web3auth/no-modal", "var AuthConnector = class extends BaseConnector"));
   assert.match(connector, /login_hint: params\.loginHint \|\|/);
 });
 

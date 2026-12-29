@@ -7,7 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readSdk } from "./sdk-source.ts";
+import { readSdkContaining, sdkModule } from "./sdk-source.ts";
 import { inOrder } from "./order.ts";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -78,8 +78,9 @@ test("the hand-off to Web3Auth (MetaMask) is one plain line, first, for every wa
 
 test("the screen ends with Web3Auth's own Powered by MetaMask mark, as their modal does", () => {
   assert.ok(panel.includes('<img class="powered-by" src="https://images.web3auth.io/metamask-footer-logo-dark.svg" alt="Powered by MetaMask"'));
-  // The same file the modal's footer shows in dark mode (Footer.js), from a host the CSP already allows.
-  const footer = readSdk("@web3auth/modal/dist/lib.esm/packages/modal/src/ui/components/Footer/Footer.js");
+  // The same file the modal's footer shows in dark mode (Footer), from a host the CSP already allows.
+  const modal = readSdkContaining("@web3auth/modal", "getCombinedConnectionId(authConnectionId, groupedAuthConnectionId) {");
+  const footer = sdkModule(modal, "src/ui/components/Footer/Footer.tsx");
   assert.ok(footer.includes('src: "https://images.web3auth.io/metamask-footer-logo-dark.svg"'));
   assert.ok(read("../vite-plugins/csp.ts").includes('"https://images.web3auth.io", // login-method icons in the Web3Auth modal'));
 });
