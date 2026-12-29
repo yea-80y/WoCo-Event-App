@@ -19,10 +19,10 @@ export function knownEvent(code: string, siteId: string): string | null {
 
 /** From the live list. Null when no event there has the code; throws when the list cannot be read. */
 export async function findEvent(code: string, siteId: string, apiUrl: string): Promise<string | null> {
-  const resp = await fetch(`${apiUrl}/api/sites/${encodeURIComponent(siteId)}/events`);
-  const json = (await resp.json()) as { ok: boolean; data?: SiteEventsIndex };
+  const resp = await fetch(`${apiUrl}/api/sites/${encodeURIComponent(siteId)}/events-full`);
+  const json = (await resp.json()) as { ok: boolean; data?: SiteEventsFull };
   if (!json.ok || !json.data) throw new Error("the events list could not be read");
-  const id = pick(code, json.data);
+  const id = pick(code, json.data.index);
   if (id) found.set(code, id);
   return id;
 }

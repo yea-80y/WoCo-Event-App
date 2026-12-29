@@ -1,4 +1,4 @@
-import type { Site, SiteEventEntry } from "@woco/shared";
+import { siteEventsIndexTopic, type Site, type SiteEventEntry } from "@woco/shared";
 
 /**
  * Unpublished websites, kept in this browser only. Anyone can design before Stripe is
@@ -11,19 +11,41 @@ export interface SiteDraft {
   site: Site;
   events: SiteEventEntry[];
   updatedAt: number;
+  /** Set while a design that came from a link still has its list to go through. */
+  link?: SiteLinkOrigin;
+}
+
+/** What a design filled in from a link remembers of it. */
+export interface SiteLinkOrigin {
+  unread: string[];
+  /** Addresses outside the site that came with it and nobody has agreed to yet. */
+  outside: string[];
+  /** The list was put away; an address still to be agreed to brings it back. */
+  hidden: boolean;
 }
 
 /** "" = signed out. */
 export type DraftOwner = string;
 
 const PREFIX = "woco:site-design:";
-const keyFor = (owner: DraftOwner, siteId: string) => `${PREFIX}${owner.toLowerCase() || "device"}:${siteId}`;
+const MADE_PREFIX = "woco:site-from-link:";
+const scope = (owner: DraftOwner) => owner.toLowerCase() || "device";
+const keyFor = (owner: DraftOwner, siteId: string) => `${PREFIX}${scope(owner)}:${siteId}`;
+
+/** What another tab just stored: this very draft, something else kept here, or nothing of ours. */
+export function draftChange(key: string | null, owner: DraftOwner, siteId: string): "this" | "other" | null {
+  if (key === keyFor(owner, siteId)) return "this";
+  return key?.startsWith(PREFIX) || key?.startsWith(MADE_PREFIX) ? "other" : null;
+}
 
 function parse(raw: string | null): SiteDraft | null {
   if (!raw) return null;
   try {
     const d = JSON.parse(raw) as SiteDraft;
-    return d?.site?.siteId && Array.isArray(d.site.pages) ? { ...d, events: d.events ?? [] } : null;
+    if (!d?.site?.siteId || !Array.isArray(d.site.pages)) return null;
+    const { link, ...rest } = d;
+    const whole = !!link && Array.isArray(link.unread) && Array.isArray(link.outside);
+    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true } } : {}) };
   } catch {
     return null;
   }
@@ -34,9 +56,9 @@ function keys(prefix: string): string[] {
 }
 
 /** False when the browser refused it: the person must be told, nothing else holds their work. */
-export function saveDraft(owner: DraftOwner, site: Site, events: SiteEventEntry[], now = Date.now()): boolean {
+export function saveDraft(owner: DraftOwner, site: Site, events: SiteEventEntry[], now = Date.now(), link?: SiteLinkOrigin | null): boolean {
   try {
-    localStorage.setItem(keyFor(owner, site.siteId), JSON.stringify({ site, events, updatedAt: now } satisfies SiteDraft));
+    localStorage.setItem(keyFor(owner, site.siteId), JSON.stringify({ site, events, updatedAt: now, ...(link ? { link } : {}) } satisfies SiteDraft));
     return true;
   } catch {
     return false;
@@ -68,11 +90,37 @@ export function listDrafts(owner: DraftOwner): SiteDraft[] {
   }
 }
 
-/** What was designed signed out now belongs to the account that signed in. */
+/**
+ * What was designed signed out now belongs to the account that signed in. An account that
+ * already has its own copy under the same id (the same link, opened before) keeps both: the
+ * one on screen takes the id, the older one moves to a new one.
+ */
 export function claimDeviceDrafts(owner: DraftOwner): void {
   if (!owner) return;
   for (const d of listDrafts("")) {
-    if (saveDraft(owner, d.site, d.events, d.updatedAt)) dropDraft("", d.site.siteId);
+    const own = readDraft(owner, d.site.siteId);
+    if (own) {
+      const siteId = crypto.randomUUID();
+      if (!saveDraft(owner, { ...own.site, siteId, eventsIndexTopic: siteEventsIndexTopic(siteId) }, own.events, own.updatedAt, own.link)) continue;
+    }
+    if (saveDraft(owner, d.site, d.events, d.updatedAt, d.link)) dropDraft("", d.site.siteId);
+  }
+}
+
+/** Remembers which of this account's websites a link became, so opening it again finds that one. */
+export function rememberMadeFrom(owner: DraftOwner, linkId: string, siteId: string): void {
+  try {
+    localStorage.setItem(`${MADE_PREFIX}${scope(owner)}:${linkId}`, siteId);
+  } catch {
+    // Storage refused: the link opens as a new design again, and the live site is untouched.
+  }
+}
+
+export function siteMadeFrom(owner: DraftOwner, linkId: string): string | null {
+  try {
+    return localStorage.getItem(`${MADE_PREFIX}${scope(owner)}:${linkId}`);
+  } catch {
+    return null;
   }
 }
 

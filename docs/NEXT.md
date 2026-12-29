@@ -44,7 +44,7 @@ Last updated: 2026-08-25 (deploy-state claims removed — see below).
 > reviews the diff before merge on anything touching money or feeds.
 
 > **2026-07-15 verify note (#46):** server confirmed running the expiry fix (container
-> rebuilt 07-14). The affected site is `forkmate.co.uk` (siteId `mpir97al-8j1kx4g`):
+> rebuilt 07-14). The affected site is a test site (siteId `mpir97al-8j1kx4g`):
 > from OUR bee the content hash still serves (200, local cache — not durable) but the
 > **feed manifest is 404** (died with the owner's expired user batch). Owner must
 > re-publish from the builder; the re-deploy free-hosts onto the Etherna platform

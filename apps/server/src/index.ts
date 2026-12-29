@@ -102,6 +102,7 @@ import { sessionRegistryHealth } from "./lib/stripe/session-registry.js";
 import { liveUnfinishedSalesHealth } from "./lib/stripe/unfinished-sales-live.js";
 import { checkoutProvenanceHealth } from "./lib/stripe/checkout-provenance.js";
 import { siteRuntimeReleases, SITE_RUNTIME_REFRESH_MS } from "./lib/site/runtime-release.js";
+import { warmSiteEventsLists } from "./lib/site/site-events-list.js";
 import { missingWebhookSecrets, stripeKeyMode } from "./lib/stripe/key-mode.js";
 import { ticketSalesHealth } from "./lib/stripe/ticket-sales.js";
 import { reservationsHealth, tidyPages } from "./lib/event/reservation-store.js";
@@ -1249,6 +1250,15 @@ setInterval(tickGateway, 5 * 60_000).unref();
 // #1032: keep the latest site runtime release in memory for the route and health.
 const refreshSiteRuntime = () => { void siteRuntimeReleases.get(0); };
 setTimeout(refreshSiteRuntime, 30_000).unref();
+// The first visitor to each website after a deploy would otherwise wait for its events. Not on a dev server.
+if (process.env.DIRECTORY_PUBLISH !== "off") {
+  setTimeout(() => {
+    warmSiteEventsLists().then(
+      (n) => console.log(`[sites] events lists read for ${n} website(s)`),
+      (err) => console.warn("[sites] reading the events lists failed:", (err as Error).message),
+    );
+  }, 60_000).unref();
+}
 setInterval(refreshSiteRuntime, SITE_RUNTIME_REFRESH_MS).unref();
 // #546: store paid orders whose store failed at fulfilment, and delete unpaid
 // holds past their day.

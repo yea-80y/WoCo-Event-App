@@ -9,17 +9,20 @@
  *
  *  - The account key, read at `safe` and at `latest`: the same and set, the registration must
  *    name it; different, a move is landing (or being reorganised away) and it waits.
- *  - Never set: the account has never rotated, so the binding is at generation 0, and the key
- *    is the one every earlier registration of ours gave this account's events.
+ *  - Never set: the account has never rotated, so the binding is at generation 0. An owner of
+ *    the account must have named the key (a signed-in session alone can bind any key it
+ *    holds), and it is the one every earlier registration of ours gave this account's events.
  *  - Not readable: refused. Publishing can wait; a wrong key cannot be taken back.
  *
  * `check + send + landing` runs one at a time per account in this process: two first
  * registrations together would each find no earlier key.
  */
 
+import { recoverOrganiserKeyOwner } from "@woco/shared";
 import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import { KEY_RING_ANCHOR_ADDRESS } from "@woco/shared/keyring/anchor";
 import { readSafeAccountState, type SafeAccountState, type SafeBlockTag } from "@woco/shared/safe/account-state";
+import { safeAccountAddress } from "@woco/shared/safe/account";
 import { newOwnerRefusal } from "@woco/shared/safe/calls";
 import type { VerifyDelegationResult } from "@woco/shared";
 import { isAccountSession } from "../auth/account-kind.js";
@@ -39,6 +42,8 @@ export type AccountKeyRefusal =
   | "moving"
   /** Not the key the account's events are under. */
   | "mismatch"
+  /** No owner of the account signed for this key. */
+  | "owner_unproven"
   /** The account has rotated without its key moving: every event it registers would follow the old one. */
   | "rotated_without_key"
   | "unavailable";
@@ -60,6 +65,8 @@ export interface AccountKeyRequest {
   gen: number;
   /** The key ring that generation was read from (64 hex), null for none. */
   ring: string | null;
+  /** The owner's signature over the key (`buildOrganiserKeyOwnerMessage`), as sent. */
+  ownerSig: unknown;
 }
 
 export interface AccountKeyDeps {
@@ -80,6 +87,11 @@ const liveDeps: AccountKeyDeps = {
 /** `${chain}:${ledger}:${organiser}` -> the key of a registration that landed here: a node behind would not show it yet. */
 const landed = new Map<string, string>();
 const queues = new Map<string, Promise<unknown>>();
+
+/** Whether `owner` controls the account in this read. With no code yet, only the key it is created from does. */
+function controls(s: SafeAccountState, account: string, owner: string): boolean {
+  return s.deployed ? s.owners.includes(owner) : safeAccountAddress(owner) === account;
+}
 
 async function refusal(r: AccountKeyRequest, lane: string, deps: AccountKeyDeps): Promise<AccountKeyRefusal | null> {
   if (!deps.isOurAccount(r.parentKind)) return "not_account";
@@ -105,6 +117,9 @@ async function refusal(r: AccountKeyRequest, lane: string, deps: AccountKeyDeps)
     noteRotationWithoutKey(r.organiser);
     return "rotated_without_key";
   }
+  const statement = { chainId: r.target.chainId, ledger: r.target.address.toLowerCase(), account: r.organiser, gen: r.gen, key: r.key };
+  const owner = recoverOrganiserKeyOwner(statement, r.ownerSig);
+  if (!owner || !controls(safe, r.organiser, owner) || !controls(latest, r.organiser, owner)) return "owner_unproven";
   let earlier: string[];
   try {
     earlier = await deps.registrationKeysOf(r.target, r.organiser);

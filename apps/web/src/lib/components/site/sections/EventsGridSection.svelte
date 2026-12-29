@@ -70,7 +70,7 @@
     return out;
   }
 
-  async function fetchFull(): Promise<SiteEventsFull | null> {
+  async function fetchFull(): Promise<SiteEventsFull> {
     // Builder preview: events index not yet on Swarm — fetch each event individually
     // using the injected previewEvents list as the index.
     if (window.SITE_CONFIG?.previewEvents) {
@@ -94,7 +94,7 @@
     // Deployed mode: single bundled request (N+1 → 1).
     const resp = await fetch(`${apiUrl}/api/sites/${site.siteId}/events-full`);
     const json = await resp.json() as { ok: boolean; data?: SiteEventsFull };
-    if (!json.ok || !json.data) return null;
+    if (!json.ok || !json.data) throw new Error('the events could not be read');
     return json.data;
   }
 
@@ -111,7 +111,6 @@
 
         // Always revalidate silently in background.
         fetchFull().then((fresh) => {
-          if (!fresh) return;
           cacheSet(ck, fresh, TTL.SITE_EVENTS);
           events = applyFilters(fresh);
           if (loadState !== 'error') loadState = events.length === 0 ? 'empty' : 'ready';
@@ -123,7 +122,6 @@
     // No cache or preview — blocking fetch.
     try {
       const data = await fetchFull();
-      if (!data) { loadState = 'empty'; return; }
       if (!isPreview) cacheSet(ck, data, TTL.SITE_EVENTS);
       events = applyFilters(data);
       loadState = events.length === 0 ? 'empty' : 'ready';

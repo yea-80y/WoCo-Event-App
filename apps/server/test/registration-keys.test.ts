@@ -72,6 +72,21 @@ test("a newest count under the safe one, a count that is no number, or a short p
   assert.deepEqual(await withReads({}), [K1], "a failed walk remembers nothing wrong");
 });
 
+test("a walk that fails part-way goes on from the pages it read", async () => {
+  const c = chain({ [SPONSOR]: Array.from({ length: 60 }, (_, i) => e(ME, i < 59 ? K1 : K2)) });
+  const entries = c.reads.entries;
+  let fail = true;
+  c.reads.entries = async (s, from, to, block) => {
+    if (fail && from >= 50) throw new Error("rpc down");
+    return entries(s, from, to, block);
+  };
+  await assert.rejects(registrationKeysOf(TARGET, ME, { sponsors: [SPONSOR], reads: c.reads }), /rpc down/);
+  fail = false;
+  c.calls.length = 0;
+  assert.deepEqual((await registrationKeysOf(TARGET, ME, { sponsors: [SPONSOR], reads: c.reads })).sort(), [K1, K2]);
+  assert.deepEqual(c.calls.map(({ from, to }) => [from, to]), [[50, 60]]);
+});
+
 test("two walks at once read each registration once", async () => {
   const c = chain({ [SPONSOR]: [e(ME, K1), e(ME, K1)] });
   const both = await Promise.all([1, 2].map(() => registrationKeysOf(TARGET, ME, { sponsors: [SPONSOR], reads: c.reads })));
