@@ -327,8 +327,8 @@ if (process.env.NODE_ENV === "production" && !process.env.PAYMENT_QUOTE_SECRET) 
   }
 }
 
-// Half of what makes a ticket's one-off key again (`lib/ledger3-mint/keys.ts`). As good as public
-// if it were also another secret of ours.
+// Half of what makes a ticket's one-off key again (`lib/ledger3-mint/keys.ts`): a secret of its own, so
+// that losing or rotating any other never touches a paid order, nor the other way round.
 {
   const problem = mintSeedSecretProblem();
   if (problem) {

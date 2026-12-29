@@ -24,7 +24,7 @@ import {
   isNotThisAbi,
   type SponsorMintAllowance,
 } from "./event-contract-ledger.js";
-import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
+import { ledgerTraits, type LedgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { NO_RECEIPT_ROOT } from "@woco/shared/holding/no-receipt";
 import { mintSeedSecretSet } from "../ledger3-mint/keys.js";
 import { isLedgerFamily, unhandledVersion } from "./event-contract.js";
@@ -383,6 +383,12 @@ export type SponsorMintVerdict =
       retryAt: number | null;
     };
 
+/** What this build or server lacks to sell on a version at all; null = nothing. */
+export function missingToSell(does: Pick<LedgerTraits, "mintBuilt" | "keysRemade">, keySecretSet: boolean): "mint-not-built" | "no-key-secret" | null {
+  if (!does.mintBuilt) return "mint-not-built";
+  return does.keysRemade && !keySecretSet ? "no-key-secret" : null;
+}
+
 /** Pure half of `checkSponsorCanMint` — exported so every rule is testable without a chain. */
 export function evaluateSponsorMint(
   authorised: boolean,
@@ -434,9 +440,8 @@ export async function checkSponsorCanMint(
   quantity: number,
   reads: SponsorMintReads = liveSponsorMintReads,
 ): Promise<SponsorMintVerdict> {
-  const { mintBuilt, keysRemade } = ledgerTraits(target.version);
-  if (!mintBuilt) return { ok: false, reason: "mint-not-built" };
-  if (keysRemade && !mintSeedSecretSet()) return { ok: false, reason: "no-key-secret" };
+  const missing = missingToSell(ledgerTraits(target.version), mintSeedSecretSet());
+  if (missing) return { ok: false, reason: missing };
   const authorised = await reads.isSponsorReady(target);
   if (!authorised || !isLedgerFamily(target.version)) return evaluateSponsorMint(authorised, null, quantity);
   if (ledgerTraits(target.version).bearerMints && !(await reads.readBearerMintsOn(target))) {

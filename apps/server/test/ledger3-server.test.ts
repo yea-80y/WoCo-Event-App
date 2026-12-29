@@ -19,7 +19,7 @@ const CHAIN = 8453;
 process.env.WOCO_SPONSOR_PRIVATE_KEY = Wallet.createRandom().privateKey;
 
 const {
-  batchClaimForOnChain, batchClaimSeatsOnChain, checkSponsorCanMint, claimForOnChain, OrganiserKeyRequiredError,
+  batchClaimForOnChain, batchClaimSeatsOnChain, checkSponsorCanMint, claimForOnChain, missingToSell, OrganiserKeyRequiredError,
   readTicketMintPolicy, registerEventOnChain,
 } = await import("../src/lib/chain/sponsor-wallet.js");
 const { LEDGER2_ABI } = await import("../src/lib/chain/event-contract-ledger.js");
@@ -128,6 +128,15 @@ test("the checkout refuses before the charge and before any read, and promises n
   assert.equal(r.status, 503);
   assert.equal(r.retryAfterSeconds, undefined);
   assert.doesNotMatch(r.error, /minute|shortly|again/i);
+});
+
+test("once it can be sold on, a server without the key secret still sells nothing there", () => {
+  assert.equal(missingToSell({ mintBuilt: false, keysRemade: true }, true), "mint-not-built");
+  assert.equal(missingToSell({ mintBuilt: true, keysRemade: true }, false), "no-key-secret");
+  assert.equal(missingToSell({ mintBuilt: true, keysRemade: true }, true), null);
+  assert.equal(missingToSell({ mintBuilt: true, keysRemade: false }, false), null);
+  const r = sponsorGateRefusal({ ok: false, reason: "no-key-secret" }, 1, Date.now())!;
+  assert.deepEqual([r.status, r.retryAfterSeconds, /LEDGER3_MINT_SEED_SECRET/.test(r.log), /SECRET|key/i.test(r.error)], [503, undefined, true, false]);
 });
 
 const REGISTER = { organiser: ORGANISER, eventEndTs: 2_000_000_000 } as unknown as Parameters<typeof registerEventOnChain>[2];
