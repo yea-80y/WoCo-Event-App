@@ -12,10 +12,9 @@
   import { accentInk } from './lib/utils/accent-ink.js';
   import { setTitle } from './lib/seo/head.js';
   import { siteImageUrl, takePreviewPhotos } from './lib/components/site/site-image-url.svelte.js';
-  // True when config arrives via the builder preview channel (localStorage
-  // handoff or postMessage) rather than the baked-at-deploy SITE_CONFIG. Only
-  // preview contexts keep listening for config messages — a deployed site must
-  // never let another window rewrite its content via postMessage.
+  // True when config arrives from the builder by postMessage rather than the
+  // baked-at-deploy SITE_CONFIG. Only preview contexts keep listening for config
+  // messages — a deployed site must never let another window rewrite its content.
   let previewMode = false;
 
   // Hand editing: only a preview the builder framed for it (`?edit`), never a published site.
@@ -39,22 +38,16 @@
     return { ...rest, ...(known ? { gatewayUrl: from } : {}) } as SiteRuntimeConfig;
   }
 
-  // Try to get config from localStorage (same-origin case).
-  // Returns null if nothing is found — postMessage handler will fill it in.
+  /**
+   * A published page draws the config baked into it and nothing else. Never storage: a site on a
+   * path gateway shares its origin with every other page that gateway serves, and any of them
+   * can write this origin's storage. The builder's preview page has no baked config and waits
+   * for the design from the window that framed or opened it (the handshake in onMount).
+   */
   function getInitialConfig(): SiteRuntimeConfig | null {
     if (typeof window === 'undefined') return null;
-    const tsRaw = localStorage.getItem('woco:preview-timestamp');
-    const isBuilderPreview = tsRaw !== null && (Date.now() - parseInt(tsRaw, 10)) < 300_000;
-    if (!isBuilderPreview && window.SITE_CONFIG?.site) return window.SITE_CONFIG as SiteRuntimeConfig;
+    if (window.SITE_CONFIG?.site) return window.SITE_CONFIG as SiteRuntimeConfig;
     previewMode = true;
-    const preview = localStorage.getItem('woco:site-preview');
-    if (preview) {
-      try {
-        const c = previewConfig(JSON.parse(preview) as SiteRuntimeConfig);
-        // Sections read it as they mount, before the effect below sets it.
-        if (c?.site) return (window.SITE_CONFIG = c);
-      } catch {}
-    }
     return null;
   }
 
@@ -251,8 +244,8 @@
 
     {
       // Handshake with whichever window owns us: the builder tab that opened us, or the
-      // builder page framing us. Asked even after a localStorage handoff, which carries the
-      // site but not the pictures that are still only on this device.
+      // builder page framing us. Its reply carries the site and the pictures that are still
+      // only on this device.
       const requestConfig = () => {
         const target = window.opener && !window.opener.closed
           ? window.opener as Window
