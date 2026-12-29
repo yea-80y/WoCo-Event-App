@@ -736,6 +736,25 @@ the highest generation the server has seen pauses that organiser's sales until i
 **Still true after a removal:** what the passkey already downloaded stays on it, and an external domain
 or raw feed link pointing at an old feed is the organiser's to update.
 
+### The recovery code: a door whose root the person keeps (two doors, Safe accounts)
+
+A spare key for when a passkey stops working: it puts a fresh passkey on the account, and it is never
+a login. `@woco/shared/crypto/recovery-code`, every constant FROZEN, vectors in
+`packages/shared/test/crypto/recovery-code-v1.json`:
+- `WOCO1-` + 8 groups of 4 Crockford base32 symbols + 2 check symbols = 20 random bytes and the first 10 bits
+  of SHA-256 over them. The reader is forgiving (NFKC, anything not a letter or digit dropped, any
+  case, O as 0, I/L as 1) and strict about everything else.
+- root = HKDF-SHA256(the 20 bytes, salt "", `woco/recovery-code/v1/root`, 32). A `WOCO{n}` code
+  derives under `v{n}`: any change to the format or the derivation is a new prefix.
+- The door's four keys are the passkey labels applied to the root: owner key = keccak256(root), box
+  seed (`woco/passkey/box/v1`), portability SOC key and HPKE seed. The identity seed and the device
+  seed lock are never computed from a root: a code never made an account.
+- Its door-kind record (`@woco/shared/keyring/door-kind`, topic `woco/door-kind/v1`, version 0, owned by
+  the door's owner key) says `{"parent":"0x...","kind":"code"}` and nothing else, so typing the code
+  again rewrites the same bytes. `doorsDurable` (`keyring/doors.ts`) reads it: a code counts when it is
+  listed, has a ring entry and its record reads "code".
+The flows that make and use a code (the sign-in window, the account op, recovery) are not built yet.
+
 ---
 
 ### An email account upgraded to a passkey, in place (#746)

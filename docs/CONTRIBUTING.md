@@ -75,6 +75,10 @@ shows the production shape. **Never commit a populated `.env`.**
 
 You need a **passkey account** and a Stripe **test** Connect account.
 
+The dev start commands blank the ticket wallet's key (`WOCO_SPONSOR_PRIVATE_KEY`) and the attendee batch key,
+so they register no event onchain and take no order: with the production `.env` that would be a second signer on
+the live wallet. With test keys of your own, start with `npm run start -w @woco/server`.
+
 - **Passkey only (#768).** The organiser area opens only for a passkey account, and the server's
   Stripe connect, onboarding-link and account-session routes refuse any parent that is not a
   smart account. Why: attendee data is sealed to a key from the account's seed, and only a

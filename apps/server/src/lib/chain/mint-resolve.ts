@@ -42,6 +42,8 @@ export interface MintLog {
   address: string;
   topics: readonly string[];
   data: string;
+  blockNumber?: number;
+  blockHash?: string;
 }
 
 export interface MintReceipt {
@@ -76,9 +78,20 @@ export interface MintAttempt {
   fromBlock: number;
 }
 
+/** A block an answer was read in. */
+export interface SeenAt {
+  number: number;
+  blockHash: string;
+}
+
+const seenIn = (logs: readonly MintLog[]): { at?: SeenAt } => {
+  const l = logs[0];
+  return l?.blockNumber !== undefined && l.blockHash ? { at: { number: l.blockNumber, blockHash: l.blockHash } } : {};
+};
+
 export type MintResolution =
   /** `receiptLogs` when the receipt answered: the seat mint checks `SeatAssigned` in them. */
-  | { kind: "minted"; slots: number[]; receiptLogs?: readonly MintLog[] }
+  | { kind: "minted"; slots: number[]; receiptLogs?: readonly MintLog[]; at?: SeenAt }
   | { kind: "not-minted"; why: string };
 
 export class MintUnresolvedError extends Error {
@@ -202,7 +215,7 @@ export async function resolveMint(
       if (receipt?.status === 0) return { kind: "not-minted", why: `transaction ${attempt.hash} reverted` };
       if (receipt?.status === 1) {
         const slots = slotsByOwner(receipt.logs, attempt.contract, attempt.eventId, attempt.owners);
-        if (slots) return { kind: "minted", slots, receiptLogs: receipt.logs };
+        if (slots) return { kind: "minted", slots, receiptLogs: receipt.logs, ...seenIn(receipt.logs) };
         // Executed but not readable from the receipt: a parse or provider defect,
         // not a chain fact. The log query below is the authority.
       }
@@ -210,8 +223,9 @@ export async function resolveMint(
       // not an answer
     }
     try {
-      const slots = slotsByOwner(await io.getLogs(filter), attempt.contract, attempt.eventId, attempt.owners);
-      if (slots) return { kind: "minted", slots };
+      const logs = await io.getLogs(filter);
+      const slots = slotsByOwner(logs, attempt.contract, attempt.eventId, attempt.owners);
+      if (slots) return { kind: "minted", slots, ...seenIn(logs) };
     } catch {
       // not an answer
     }
@@ -219,6 +233,9 @@ export async function resolveMint(
     await io.sleep(pollMs);
   }
 }
+
+/** Proved at `at` that nothing signed so far can run. `next`: the account's number there. */
+export type MintDead = { kind: "dead"; next: number; at: SeenAt };
 
 /** Between proofs for a mint the node took: its receipt or its logs answer long before. */
 const PROVE_EVERY_POLLS = 5;
@@ -230,9 +247,9 @@ const PROVE_EVERY_POLLS = 5;
 export async function settleMint(
   attempt: MintAttempt,
   io: MintResolveIo,
-  prove: () => Promise<{ kind: "dead"; next: number } | { kind: "minted"; slots: number[] } | { kind: "unknown"; why: string }>,
+  prove: () => Promise<MintDead | { kind: "minted"; slots: number[]; at: SeenAt } | { kind: "unknown"; why: string }>,
   opts: { eager: boolean; boundMs?: number; pollMs?: number },
-): Promise<MintResolution | { kind: "dead"; next: number }> {
+): Promise<MintResolution | MintDead> {
   const boundMs = opts.boundMs ?? MINT_RESOLVE_BOUND_MS;
   const deadline = io.now() + boundMs;
   for (let look = 1; ; look++) {
