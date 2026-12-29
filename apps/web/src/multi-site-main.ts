@@ -1,3 +1,4 @@
+import './lib/components/site/shared-origin-storage.js' // first: before anything touches storage
 import { mount } from 'svelte'
 import './multi-site.css'
 import MultiSiteApp from './MultiSiteApp.svelte'
