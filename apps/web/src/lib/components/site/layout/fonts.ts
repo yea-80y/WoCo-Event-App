@@ -4,7 +4,7 @@ import type { FontFamilyId } from "@woco/shared";
  * The fonts a site may use. All open licence (fonts/LICENCES.txt), shipped with the site's own
  * files and never fetched from a third party. A browser downloads only the ones a page uses.
  */
-const files = import.meta.glob<string>("./fonts/*.woff2", { eager: true, query: "?url", import: "default" });
+const files = import.meta.glob("./fonts/*.woff2", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
 
 interface Font { label: string; mood: string; stack: string; file?: string; weights?: string; bold?: string }
 const own = (label: string, mood: string, file: string, fallback: string, weights: string, bold?: string): Font => ({

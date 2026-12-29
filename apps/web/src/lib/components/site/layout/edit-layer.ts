@@ -512,9 +512,11 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
     }
     const section = t.closest<HTMLElement>("[data-section]")?.dataset.section;
     if (section && section !== over) showTab(section);
-    if (t.closest("[data-item]")) {
+    const part = t.closest<HTMLElement>("[data-item]")?.dataset.item;
+    if (part) {
       e.preventDefault(); // a link in a design being edited is something to pick up, not follow
       e.stopPropagation();
+      if (selected !== part) select(part); // Enter on it: no press came first to choose it
       if (t.closest("[data-empty-photo]")) picker.click();
       return;
     }

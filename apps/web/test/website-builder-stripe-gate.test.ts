@@ -40,8 +40,10 @@ test("Publish asks Stripe before the unlock, and again before anything is sent",
 });
 
 test("photos upload as they are added only for a verified organiser", () => {
-  assert.match(BUILDER, /<PagesTab bind:site \{gatewayUrl\} canUpload=\{stripeVerified === true\} \/>/);
-  assert.match(read("SectionEditor.svelte"), /if \(!canUpload\) return holdPhoto\(base64\);/);
+  assert.match(BUILDER, /<PagesTab bind:site[^>]*canUpload=\{stripeVerified === true\}/);
+  assert.match(BUILDER, /addSitePhoto\([^;]*canUpload: stripeVerified === true/, "photos added on the page itself");
+  assert.match(read("add-photo.ts"), /if \(!o\.canUpload\) return holdPhoto\(base64\);\s*const res = await uploadSiteImage/);
+  assert.doesNotMatch(read("SectionEditor.svelte"), /uploadSiteImage/, "one way in, the checked one");
 });
 
 test("an answer belongs to the account it was asked for, and none means not yet", () => {

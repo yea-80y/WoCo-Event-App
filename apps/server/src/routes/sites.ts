@@ -56,6 +56,7 @@ import { feedIndexUnavailableBody, isStorageBusy, storageBusyBody, STORAGE_BUSY_
 import { beginDeploy, CLIENT_POINTER_HOLD_MS, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE } from "../lib/site/deploy-guard.js";
 import {
   eachSiteImage,
+  safeSwarmRef,
   siteConfigTopic,
   sitePagesTopicFn,
   siteEventsIndexTopic,
@@ -1215,7 +1216,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
 
     // Collect all image refs from the site so they're accessible via the gateway.
     const imageRefs: string[] = [];
-    eachSiteImage(site, (ref) => { if (!/^0+$/.test(ref)) imageRefs.push(ref); });
+    eachSiteImage(site, (ref) => { if (safeSwarmRef(ref) && !/^0+$/.test(ref)) imageRefs.push(ref); });
 
     // Whitelist BZZ hash, feed manifest, and all image refs on the gateway.
     // Fire-and-forget — whitelist failure must not block the deploy response.
