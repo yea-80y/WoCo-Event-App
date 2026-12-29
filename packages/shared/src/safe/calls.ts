@@ -388,8 +388,10 @@ export interface SafeOrganiserKeyMove {
   recordFirst?: string;
 }
 
-export const LAST_OWNER_MESSAGE = "This is the only passkey on the account. Add another before removing it.";
-export const TOO_MANY_OWNERS_MESSAGE = `This account already has ${MAX_CO_OWNERS} passkeys. Remove one first.`;
+// An owner is a way in - a passkey, an email sign-in or a recovery code - so the words count ways in, never passkeys.
+export const LAST_OWNER_MESSAGE = "This is the only way into the account. Add a passkey before removing it.";
+// No number: an ordinary add stops one short of the limit, so either count could be wrong here.
+export const TOO_MANY_OWNERS_MESSAGE = "This account has as many ways in as it can hold, counting passkeys and recovery codes. Remove one first.";
 
 function ringCall(ring: SafeRingMove): SafeAccountCall {
   return { fn: "setRing", prev: ring.prev === null ? ZERO_WORD : ringRefToAnchor(ring.prev), next: ringRefToAnchor(ring.next) };
@@ -414,7 +416,11 @@ function listOf(owners: readonly string[]): string[] {
   return list;
 }
 
-/** Add `key` (and move the ring in the same op). `owners` in the account's LIST order. */
+/**
+ * Add `key` (and move the ring in the same op). `owners` in the account's LIST order. The hard limit only: the client
+ * stops an ordinary add one sooner (`MAX_ORDINARY_OWNERS`), and the sponsor re-plans every add with this function, so
+ * a recovery's - the one that may fill the last slot - must pass here.
+ */
 export function planAddOwner(owners: readonly string[], key: string, ring?: SafeRingMove): SafeAccountCall[] {
   const list = listOf(owners);
   const k = address(key, "the new owner");

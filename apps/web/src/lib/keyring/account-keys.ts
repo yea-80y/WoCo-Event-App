@@ -62,6 +62,8 @@ export interface RemovalDone {
   finishedOwed?: boolean;
   /** "Turn off email sign-in" (PR 3 Q4): the key that went was the email sign-in - its words, never "Passkey removed". */
   emailSignIn?: boolean;
+  /** What went was a recovery code (two doors PR 3): words only. */
+  code?: boolean;
 }
 
 /** A removal this device began and did not finish, for its box. */
@@ -76,15 +78,18 @@ export interface PendingRemoval {
   owed?: boolean;
   /** The key going is the email sign-in ("Turn off email sign-in", PR 3 Q4): words only. */
   emailSignIn?: boolean;
+  /** Every key going is a recovery code (two doors PR 3): words only. */
+  code?: boolean;
 }
 
 /** The box for a removal this device began and did not finish, from what it stored. */
-export function pendingRemovalOf(p: { going: string[]; emailSignIn?: true }, confirming?: boolean): PendingRemoval {
+export function pendingRemovalOf(p: { going: string[]; emailSignIn?: true; code?: true }, confirming?: boolean): PendingRemoval {
   return {
     going: p.going,
     ...(confirming !== undefined ? { confirming } : {}),
     ...(p.going.length === 0 ? { owed: true } : {}),
     ...(p.emailSignIn ? { emailSignIn: true } : {}),
+    ...(p.code ? { code: true } : {}),
   };
 }
 
@@ -443,7 +448,7 @@ export async function ringForChange(
   // One passkey and nothing added: no ring is needed until the account has a second.
   if (add.length === 0 && !coOwned && !opts.coOwnerAdded) return null;
   const inRing = new Set(current?.ring.entries.map((e) => e.statement.coOwner) ?? []);
-  const selfMember = inRing.has(self) ? [] : [await members.memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek })];
+  const selfMember = inRing.has(self) ? [] : [await members.memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed })];
   if (add.length === 0 && selfMember.length === 0) return null;
   const ring = await members.ringWithMembers({
     parent: u.parent,
@@ -518,16 +523,21 @@ export interface SeedOnlyAddIo {
   store(ring: KeyRing): Promise<string>;
 }
 
-/** The ring this device just named onchain is the account's now: hold it as current. */
-export async function adoptOwnRing(h: AccountKeysHost, chain: AccountChain): Promise<void> {
+/**
+ * The ring this device just named onchain for `parent` is the account's now: hold it as current. False when it was not
+ * taken: locked, or another account is signed in here since the change was sent - whose keys this ring is not.
+ */
+export async function adoptOwnRing(h: AccountKeysHost, parent: string, chain: AccountChain): Promise<boolean> {
   const u = h.unlocked();
   const keys = h.passkeyKeys();
-  if (!u || !keys) return;
+  if (!u || !keys || u.parent.toLowerCase() !== parent.toLowerCase()) return false;
   await storeLockedChain(u.seedAddress, u.parent, chain, keys.seedKek);
+  if (h.unlocked()?.parent !== u.parent) return false;
   applyChain(h, chain, { persistWindow: true });
   h.setAnchorMemo({ account: u.parent, ref: chain.ringRef, at: Date.now() });
   h.setVerdict("ok");
   h.commitSigner();
+  return true;
 }
 
 /**
@@ -559,7 +569,7 @@ async function enrolSelf(h: AccountKeysHost): Promise<void> {
       if (!parent || gen !== h.lockGen() || h.unlocked()?.parent !== parent) return;
       const { quietSafeHost, safeSetRing } = await import("./safe-keys.js");
       const res = await safeSetRing(quietSafeHost(sh), { prev: ring.prev, next: ring.next });
-      if (res.confirmed) await adoptOwnRing(h, ring.chain);
+      if (res.confirmed) await adoptOwnRing(h, parent, ring.chain);
       return;
     }
     await h.ensureKernel();
@@ -567,7 +577,7 @@ async function enrolSelf(h: AccountKeysHost): Promise<void> {
     if (!kernel || !parent || gen !== h.lockGen() || h.unlocked()?.parent !== parent) return;
     const { setKeyRingAlone } = await import("../auth/kernel-account.js");
     const res = await setKeyRingAlone(kernel, { prev: ring.prev, next: ring.next });
-    if (res.confirmed) await adoptOwnRing(h, ring.chain);
+    if (res.confirmed) await adoptOwnRing(h, parent, ring.chain);
   } catch (e) {
     console.warn("[auth] could not add this passkey to the account's keys yet (retried at the next unlock):", e);
   }
@@ -732,7 +742,7 @@ export async function giveKeysTo(h: AccountKeysHost, wire: unknown): Promise<voi
     const { safeSetRing } = await import("./safe-keys.js");
     const res = await safeSetRing(await safe.coOwnerHost(), { prev: ring.prev, next: ring.next });
     if (!res.confirmed) throw new Error("Couldn't save the keys - nothing changed. Try again.");
-    await adoptOwnRing(h, ring.chain);
+    await adoptOwnRing(h, parent, ring.chain);
     return;
   }
   const { setKeyRingAlone } = await import("../auth/kernel-account.js");
@@ -741,7 +751,7 @@ export async function giveKeysTo(h: AccountKeysHost, wire: unknown): Promise<voi
   if (!kernel) throw new Error(h.seedLockedMessage());
   const res = await setKeyRingAlone(kernel, { prev: ring.prev, next: ring.next });
   if (!res.confirmed) throw new Error("Couldn't save the keys - nothing changed. Try again.");
-  await adoptOwnRing(h, ring.chain);
+  await adoptOwnRing(h, parent, ring.chain);
 }
 
 /**
@@ -764,7 +774,7 @@ export async function requestKeys(
     import("../auth/device-link.js"),
     import("../api/http.js"),
   ]);
-  const member = await memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek });
+  const member = await memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed });
   await runGetKeys(opts, { apiBase, member: memberToWire(member) });
   let verdict: KeysVerdict = "unknown";
   for (const waitMs of [0, 2000, 5000]) {
@@ -957,7 +967,7 @@ export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: b
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
   going: string[],
-  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean; emailSignIn?: boolean } = {},
+  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean; emailSignIn?: boolean; code?: boolean; parent?: string } = {},
 ): Promise<RotationResult> {
   // "Finish removing" (5b4b-3 PR 3 Q1) is Safe's: a Kernel removal always moves the keys in the same op.
   if (opts.owed && (!h.safe() || going.length > 0 || opts.resume)) throw new Error("finish removing: Safe only, nobody named, never a resume");
@@ -974,6 +984,8 @@ export async function rotateOnRemovalFor(
   const ownerKey = h.ownerKey();
   const self = h.self();
   if (!h.holdsBoxSeed() || !u || !keys || !ownerKey || !self) throw new Error(h.seedLockedMessage());
+  // The account it was asked for, never one signed in here since: that one's keys would move for nothing.
+  if (opts.parent && u.parent.toLowerCase() !== opts.parent.toLowerCase()) throw new Error(h.seedLockedMessage());
   const [{ rotateOnRemoval, finishOwedRemoval, RotationRefusedError, FlipUnconfirmedError, RemovalStoppedError }, { liveRotationSteps }, { takeRemovalLock, REMOVAL_BUSY_MESSAGE }] =
     await Promise.all([import("./rotate.js"), import("./rotate-live.js"), import("./removal-lock.js")]);
   const release = await takeRemovalLock(u.parent);
@@ -1000,7 +1012,7 @@ export async function rotateOnRemovalFor(
         return { signer: deriveFeedSignerKey(from.current), secrets: from.all };
       },
       ...flip,
-      adopt: (chain) => adoptOwnRing(h, chain),
+      adopt: async (chain) => void (await adoptOwnRing(h, u.parent, chain)),
       signTypedDataAsHolder: (typed) => h.signTypedDataAsHolder(typed),
       removeRecord: (key, bind) => h.removeRecordAfterList(u.parent, key, bind),
       alive,
@@ -1013,7 +1025,7 @@ export async function rotateOnRemovalFor(
     });
     let res: RotationResult;
     try {
-      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, { resume: opts.resume, emailSignIn: opts.emailSignIn });
+      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, { resume: opts.resume, emailSignIn: opts.emailSignIn, code: opts.code });
       // Nothing is said to an account no longer signed in here (Fable 12-07 sign-off, finding 1); nothing is shown
       // for a run with nothing to do - a removal the account moved past, or finished in another tab (finding 2).
       if (alive()) {
@@ -1052,7 +1064,7 @@ export async function rotateOnRemovalFor(
 
 /** The done screen for a removal past its lock-out. */
 export function removalDoneOf(
-  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter" | "emailSignIn">>,
+  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter" | "emailSignIn" | "code">>,
   opts: { owed?: boolean } = {},
 ): RemovalDone {
   return {
@@ -1064,6 +1076,7 @@ export function removalDoneOf(
     ...((res.owedAfter?.length ?? 0) > 0 ? { owedAgain: true } : {}),
     ...(opts.owed ? { finishedOwed: true } : {}),
     ...(res.emailSignIn ? { emailSignIn: true } : {}),
+    ...(res.code ? { code: true } : {}),
   };
 }
 

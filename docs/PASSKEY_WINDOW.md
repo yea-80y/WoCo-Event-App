@@ -59,6 +59,8 @@ RP ID (a test pins it), so a code-only window on another host is a build setting
 - **`code-recover {account?}`** reads a typed, pasted or filled code and answers with the four door keys plus the
   entry's username as an `account` hint (null unless an address). The hint is never trusted: the chain says whose
   door the keys open.
+- After a `code-make` answer the app opens no other window until the flow ends: it would load over this one, which may
+  still be showing the code. Every passkey prompt comes before it (`apps/web/src/lib/auth/code-door.ts`).
 - What crosses: `ownerKey`, `boxSeed`, `portabilitySocKey`, `portabilityHpkeSeed` - never the code, its bytes,
   the seed or the seed lock (`PasskeyWindowCodeResult`; the parser refuses anything else).
 - What "the code never leaves the window" buys, exactly: the typed code never touches a page with network access,
