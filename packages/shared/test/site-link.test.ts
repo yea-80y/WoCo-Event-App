@@ -90,18 +90,18 @@ test("the first page is home, whatever it was called", () => {
 test("every page has an address a site can serve, and buttons still find it", () => {
   const s = read(q(
     ["page", "/home~Home"],
-    ...["/events", "#/About/", "about", "/home", "/", "/Caf\u00e9 Menu", "/nowhere", "", "/empty"].map((to, i): [string, string] => ["button", `B${i}~${to}`]),
-    ["page", "/events~Events"], ["text", "x"],
+    ...["/shop", "#/About/", "about", "/home", "/", "/Caf\u00e9 Menu", "/nowhere", "", "/empty"].map((to, i): [string, string] => ["button", `B${i}~${to}`]),
+    ["page", "/shop~Shop"], ["text", "x"], // an address WoCo keeps for itself
     ["page", "/About~About us"], ["text", "x"],
     ["page", "/about~Again"], ["text", "x"],
     ["page", "/Caf\u00e9 Menu~Caf\u00e9 menu"], ["text", "x"],
     ["page", "/~Second home"], ["text", "x"],
     ["page", "/empty~Empty"],
   ));
-  assert.deepEqual(s.pages.map((p) => p.slug), ["/", "/events-page", "/about", "/again", "/cafe-menu", "/second-home"]);
+  assert.deepEqual(s.pages.map((p) => p.slug), ["/", "/shop-page", "/about", "/again", "/cafe-menu", "/second-home"]);
   for (const p of s.pages.slice(1)) assert.ok(pagePath(p.slug), p.slug);
   assert.deepEqual(s.nav.map((n) => n.pageSlug), s.pages.map((p) => p.slug));
-  assert.deepEqual(buttons(s).map((b) => b.href), ["#/events-page", "#/about", "#/about", "#/", "#/", "#/cafe-menu", "", "", ""]);
+  assert.deepEqual(buttons(s).map((b) => b.href), ["#/shop-page", "#/about", "#/about", "#/", "#/", "#/cafe-menu", "", "", ""]);
   assert.match(s.unread.join("|"), /The page "Empty" had nothing on it/);
   for (const i of [6, 7, 8]) assert.ok(s.unread.includes(`The button "B${i}" pointed at a page or address that could not be used.`), `B${i}`);
 });
