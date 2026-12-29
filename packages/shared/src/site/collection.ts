@@ -29,7 +29,7 @@ import {
 import { isEthernaGatewayUrl, isWocoGatewayUrl, WOCO_GATEWAY_URL } from "../swarm/feed-routes.js";
 import { isSiteRuntimeFileType, SITE_RUNTIME_INDEX_DOCUMENT, type SiteRuntimeRoot, type SiteRuntimeStore } from "./runtime-release.js";
 import { renderSiteHtml, siteConfigJs, sitePwaManifest } from "./render.js";
-import { PAGE_PATHS_MARK } from "./page-paths.js";
+import { EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "./page-paths.js";
 import { renderPageHtml, sitePages, SITE_CONFIG_FILE } from "./page-html.js";
 import { eventPagePwaManifest, renderEventPageHtml, type EventPageConfig, type EventPageHead } from "./event-page.js";
 import type { Site } from "./types.js";
@@ -170,6 +170,8 @@ export function buildSiteCollection(input: {
   releaseRootNode: Uint8Array;
   /** Store each page at its own address, when the release can open one (page-paths.ts). */
   pagePaths?: boolean;
+  /** The same for `/events`, which older apps and releases keep as a `#/` page. */
+  eventPaths?: boolean;
 }): SiteCollection {
   if (input.pagePaths && input.template.includes(PAGE_PATHS_MARK)) return buildSiteWithPages(input);
   const kept = releaseForks(input.release, input.releaseRootNode, SITE_INDEX_DOCUMENT, [SITE_INDEX_DOCUMENT, "manifest.json"]);
@@ -219,8 +221,9 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   // The whole site first: one too large is refused before any page of it is rendered.
   add(SITE_CONFIG_FILE, "text/javascript; charset=utf-8", siteConfigJs(config));
   add("manifest.json", MANIFEST_TYPE, JSON.stringify(sitePwaManifest(site)));
-  for (const { path, page } of sitePages(site)) {
-    add(path || SITE_INDEX_DOCUMENT, HTML_TYPE, renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page }));
+  const eventPaths = input.eventPaths === true && template.includes(EVENT_PATHS_MARK);
+  for (const { path, page } of sitePages(site, eventPaths)) {
+    add(path || SITE_INDEX_DOCUMENT, HTML_TYPE, renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page, eventPaths }));
   }
 
   const objects = new Map<string, SiteCollectionObject>(); // two pages alike are one object

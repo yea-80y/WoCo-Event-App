@@ -225,11 +225,13 @@ export function admitClientCollection(input: {
   received: { runtimeVersion: number; objects: Uint8Array[] };
   /** The browser says it stored each page at its own address; an older app does not. */
   pagePaths?: boolean;
+  /** The same for `/events`. */
+  eventPaths?: boolean;
 }): CollectionVerdict {
   return admitBuild({
     kit: input.kit,
     received: input.received,
-    build: () => buildSiteCollection({ pagePaths: input.pagePaths, site: input.site, urls: input.urls, template: input.kit.template, release: input.kit.release, releaseRootNode: input.kit.rootNode }),
+    build: () => buildSiteCollection({ pagePaths: input.pagePaths, eventPaths: input.eventPaths, site: input.site, urls: input.urls, template: input.kit.template, release: input.kit.release, releaseRootNode: input.kit.rootNode }),
   });
 }
 

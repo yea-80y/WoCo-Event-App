@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { buildSiteCollection, SITE_HTML_MAX_BYTES } from "../src/site/collection.js";
-import { newPageSlug, pagePath, pagesWithPaths, PAGE_PATHS_MARK, SITE_PAGES_MAX } from "../src/site/page-paths.js";
+import { EVENT_PATHS_MARK, newPageSlug, pagePath, pagesWithPaths, PAGE_PATHS_MARK, SITE_PAGES_MAX } from "../src/site/page-paths.js";
 import { pageExcerpt, pageWordsHtml } from "../src/site/page-words.js";
 import { bytesTreeRoot } from "../src/swarm/bytes-tree.js";
 import { encodeMantarayNode, layOutMantarayPaths, mantarayNodeAddress, parseMantarayNode, resolveMantarayPath } from "../src/swarm/mantaray.js";
@@ -32,7 +32,7 @@ const site = {
     page("/about-us", "About us"), page("/logo-shop", "Logos"), page("/a/b", "Deep"), page("/assets", "Assets"),
   ],
 } as unknown as Site;
-const build = (s = site, t = template, pagePaths = true) => buildSiteCollection({ site: s, urls, template: t, release: fx.release, releaseRootNode: rootNode, pagePaths });
+const build = (s = site, t = template, pagePaths = true, eventPaths = false) => buildSiteCollection({ site: s, urls, template: t, release: fx.release, releaseRootNode: rootNode, pagePaths, eventPaths });
 const opener = (c: ReturnType<typeof build>) => {
   const store = new Map(c.objects.map((o) => [o.address, o.data]));
   return async (path: string) => {
@@ -42,8 +42,8 @@ const opener = (c: ReturnType<typeof build>) => {
 };
 
 test("a page gets an address only when it is one plain level and nothing of the site's own", () => {
-  for (const [slug, path] of [["/", ""], ["/whats-on", "whats-on"], ["visit", "visit"], ["/2027", "2027"]] as const) assert.equal(pagePath(slug), path);
-  for (const slug of ["/a/b", "/assets", "/events", "/privacy-notice", "/UP", "/x.html", "/..", "/a b", "/-a", "/a--b", "", `/${"x".repeat(81)}`]) assert.equal(pagePath(slug), null, slug);
+  for (const [slug, path] of [["/", ""], ["/whats-on", "whats-on"], ["visit", "visit"], ["/2027", "2027"], ["/events", "events"]] as const) assert.equal(pagePath(slug), path);
+  for (const slug of ["/a/b", "/assets", "/event", "/privacy-notice", "/UP", "/x.html", "/..", "/a b", "/-a", "/a--b", "", `/${"x".repeat(81)}`]) assert.equal(pagePath(slug), null, slug);
   const twice = { pages: [page("/x", "First"), page("/x", "Second")] };
   assert.deepEqual(pagesWithPaths(twice).map((p) => p.page.title), ["First"]);
   assert.equal(pagesWithPaths({ pages: Array.from({ length: 200 }, (_, i) => page(`/p${i}`, "")) }).length, SITE_PAGES_MAX);
@@ -54,7 +54,8 @@ test("a new page never takes home's address, a reserved one or one in use", () =
   assert.equal(newPageSlug("Café Été", []), "/cafe-ete");
   assert.equal(newPageSlug("活动", ["/"]), "/page");
   assert.equal(newPageSlug("活动", ["/", "/page"]), "/page-2");
-  assert.equal(newPageSlug("Events", []), "/events-page");
+  assert.equal(newPageSlug("Events", []), "/events");
+  assert.equal(newPageSlug("Shop", []), "/shop-page");
   assert.equal(newPageSlug("Visit", ["/visit", "/visit-2"]), "/visit-3");
 });
 
@@ -107,6 +108,19 @@ test("an older runtime or an older app gets exactly the site it always built", (
   const before = build(site, template, false);
   assert.equal(before.objects.length, 6);
   assert.equal(build(site, fx.template, true).root, build(site, fx.template, false).root);
+});
+
+test("`/events` is a page of its own only when the app and the runtime can both open it", async () => {
+  const s = { ...site, nav: [{ label: "Events", pageSlug: "/events" }], pages: [...site.pages, page("/events", "Events")] } as Site;
+  const marked = template.replace("</title>", `</title>\n    ${EVENT_PATHS_MARK}`);
+  const now = build(s, marked, true, true);
+  assert.match(await opener(now)("events"), /<title>Events \| Acme Pub<\/title>/);
+  assert.match(await opener(now)("multi-site.html"), /<a href="\.\/events">Events<\/a>/);
+  assert.equal(pagesWithPaths(s, false).some((p) => p.path === "events"), false);
+  for (const older of [build(s, marked, true, false), build(s, template, true, true)]) {
+    await assert.rejects(opener(older)("events"));
+    assert.match(await opener(older)("multi-site.html"), /<a href="#\/events">Events<\/a>/);
+  }
 });
 
 test("a page's words are escaped, and an unsafe link is words only", () => {

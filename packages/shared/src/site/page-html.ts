@@ -8,12 +8,12 @@ export const SITE_CONFIG_FILE = "site-config.js";
 const APP_ROOT = '<div id="app"></div>';
 
 /** Home first, then every page with an address of its own. */
-export function sitePages(site: Site): { path: string; page: Page }[] {
+export function sitePages(site: Site, eventPaths = true): { path: string; page: Page }[] {
   const home = site.pages?.find((p) => p?.slug === "/") ?? { slug: "/", title: "", sections: [] };
-  return [{ path: "", page: home }, ...pagesWithPaths(site)];
+  return [{ path: "", page: home }, ...pagesWithPaths(site, eventPaths)];
 }
 
-export function renderPageHtml(input: { template: string; config: unknown; site: Site; gatewayUrl: string; path: string; page: Page }): string {
+export function renderPageHtml(input: { template: string; config: unknown; site: Site; gatewayUrl: string; path: string; page: Page; eventPaths?: boolean }): string {
   const { site, path, page, template } = input;
   if (!template.includes(APP_ROOT)) throw new Error("site runtime: the template has nowhere for the page");
   const brand = site.theme.brandName?.trim() || "WoCo Site";
@@ -22,7 +22,7 @@ export function renderPageHtml(input: { template: string; config: unknown; site:
   const description = page.metaDescription?.trim() || (path ? "" : site.theme.siteDescription?.trim()) || pageExcerpt(site, page);
 
   // Kept out of sight while the site draws itself over it; read as it is where no script runs.
-  const words = `<style>.js .page-words{visibility:hidden}</style><script>document.documentElement.classList.add("js")</script><div class="page-words">${pageWordsHtml(site, page)}</div>`;
+  const words = `<style>.js .page-words{visibility:hidden}</style><script>document.documentElement.classList.add("js")</script><div class="page-words">${pageWordsHtml(site, page, input.eventPaths)}</div>`;
   // Replacer functions throughout: organiser text would be read as a pattern in a string one.
   const html = template
     .replace(PAGE_PATHS_MARK, () => `<meta name="woco-page" content="/${escapeHtmlAttribute(path)}">`)

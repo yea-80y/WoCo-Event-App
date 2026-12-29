@@ -968,7 +968,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
   let holdAfterMs = 0;
 
   try {
-    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean };
+    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean };
     if (!body.apiUrl) return c.json({ ok: false, error: "apiUrl required" }, 400);
 
     // All three are free-form in the request body and all three are load-bearing
@@ -1060,7 +1060,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // ITS build, only when the browser's is byte-identical (lib/site/collection-publish.ts).
     const kit = await runtimeKitFor(storeForTarget(target));
     if (!kit) return c.json({ ok: false, error: "The site runtime is unavailable right now", code: "RUNTIME_RELEASE_UNAVAILABLE" }, 503);
-    const verdict = admitClientCollection({ kit, site, urls: renderUrls, received, pagePaths: body.pagePaths === true });
+    const verdict = admitClientCollection({ kit, site, urls: renderUrls, received, pagePaths: body.pagePaths === true, eventPaths: body.eventPaths === true });
     if (!verdict.ok) {
       console.warn(`[sites/deploy] browser-built site refused for ${siteId}: ${verdict.code} (${verdict.error})`);
       return c.json({ ok: false, error: verdict.error, code: verdict.code }, 409);
