@@ -93,6 +93,7 @@ POST /api/sites/:id/deploy   (body carries the browser's build: `collection`)
     `pagePaths` and the release's template has the `woco-page` mark; otherwise the one-file site, as before.
     A slug that cannot be one plain level (`pagePath`) stays a `#/` page of the home file. An address with no
     file opens the site's home page, because the gateway answers it with the index document
+  · `/events` is such a page when the request also says `eventPaths` and the template has the `woco-event` mark
   · stores its build with /bytes (Etherna: the owner's own batch, else the
     shared platform batch as free hosting)
   · advances the per-site pointer feed (client-signed when the site is)
@@ -102,6 +103,14 @@ POST /api/sites/:id/deploy   (body carries the browser's build: `collection`)
   · updates linked custom domains, re-upserts the directory entry
   → { contentHash, feedManifestHash, siteUrl, multisiteFeed?, subEns? }
 ```
+
+**Addresses in the runtime.** A site's root is `/`, or `/bzz/<ref>/` on a gateway. A page can be opened deeper
+than that: `/events/<words>-<code>`, `/about/`, any unknown address. A small script in `multi-site.html` then adds a
+`<base>` at the root, because files are linked as `./assets/…`; `site-links.ts` has the same rule and writes every
+link of the site in full, so never put a bare `href="#/…"` in a site component. An event's address is read by its
+code alone, the first eight characters of the event id (`event-paths.ts`), and only against the site's own events
+list. After a `#`, `#/events/<id>` wins over the path: old links, seat maps and the way back from Stripe use it.
+`/events` on a site with no such page is the first other page with an events grid.
 
 They are separate because they fail differently. Publishing is a data write and is cheap to
 retry; deploying uploads megabytes and touches the gateway. Splitting them means a failed deploy
