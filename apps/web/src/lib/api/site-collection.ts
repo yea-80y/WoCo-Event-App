@@ -89,6 +89,7 @@ export async function buildClientSiteCollection(input: {
       release: kit.release,
       releaseRootNode: fromBase64(kit.rootNode),
       pagePaths: true,
+      eventPaths: true,
     });
     return { ok: true, built: { site, root: built.root, body: { runtimeVersion: kit.version, objects: built.objects.map((o) => toBase64(o.data)) } } };
   } catch (e) {

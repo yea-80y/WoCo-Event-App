@@ -88,12 +88,11 @@ test("every history push/replace builds its URL absolute, from the page's own UR
  * base too, so a click walks the user onto the gateway, where
  * `resolvePasskeyRpId` reads another hostname and their passkey is a DIFFERENT
  * ACCOUNT. Use `routeHref("/…")` (router) for an in-app link, or `canonicalUrl`
- * for a new tab. Only index.html gets the base: the deployed-site runtime
- * (MultiSiteApp and the sections only it renders) and verify.html are exempt.
+ * for a new tab. An organiser's website gets a base too when it is opened below its
+ * root (multi-site.html): its links go through `siteLink`. Only verify.html is exempt.
  */
 const FRAGMENT_ANCHOR = /<a\b[^>]*?\bhref=(?:"#|\{\s*["'\x60]#)/g;
-const SERVED_WITHOUT_BASE = (rel: string) =>
-  rel === "MultiSiteApp.svelte" || rel === "VerifyApp.svelte" || rel.startsWith("lib/components/site/sections/");
+const SERVED_WITHOUT_BASE = (rel: string) => rel === "VerifyApp.svelte";
 
 function fragmentAnchors(src: string): number[] {
   const blanked = src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, " "));

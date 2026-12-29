@@ -112,6 +112,16 @@ test("a site with a file per page is admitted only when the request says so, and
   assert.ok(mod.admitClientCollection({ kit: kit(), site: paged, urls, received: sent(build(fx.template, true)), pagePaths: true }).ok, "so does a new app on an old runtime");
 });
 
+test("a site with a page at `/events` is admitted as the app that built it has it", () => {
+  const paged = { ...(site as object), pages: [{ slug: "/", title: "Home", sections: [] }, { slug: "/events", title: "Events", sections: [] }] } as never;
+  const template = fx.template.replace("</title>", `</title><meta name="woco-page" content=""><meta name="woco-event" content="">`);
+  const newKit = { ...kit(), template };
+  const sent = (eventPaths: boolean) => mod.decodeClientCollection({ runtimeVersion: 1, objects: b64(shared.buildSiteCollection({ site: paged, urls, template, release: fx.release, releaseRootNode: rootNode, pagePaths: true, eventPaths })) })!;
+  const admitted = (built: boolean, said: boolean | undefined) => mod.admitClientCollection({ kit: newKit, site: paged, urls, received: sent(built), pagePaths: true, eventPaths: said }).ok;
+  assert.ok(admitted(true, true) && admitted(false, undefined));
+  assert.ok(!admitted(true, undefined) && !admitted(false, true));
+});
+
 test("a part that fails stops the upload, the root never sent", async () => {
   const c = clientBuild();
   const seen: string[] = [];
