@@ -225,3 +225,53 @@ test("at most maxKeys are held; the oldest goes first", async () => {
   await m.read("a", load);
   assert.equal(calls.n, 4);
 });
+
+test("briefly: an answer with something missing is reused for ttlMs, never stale, and gives way to a whole one", async () => {
+  const m = staleMemo();
+  let answer: DisplayRead<string[]> = { status: "ok", data: ["a"], keep: "briefly" };
+  const { calls, load } = counting(() => answer);
+  await m.read("k", load);
+  now += 299;
+  assert.deepEqual(await m.read("k", load), { status: "ok", data: ["a"] });
+  assert.equal(calls.n, 1);
+  now += 1;
+  answer = { status: "ok", data: ["a", "b"] };
+  assert.deepEqual(await m.read("k", load), { status: "ok", data: ["a", "b"] }, "read again and waited for");
+});
+
+test("briefly: a refresh that lost something keeps the whole answer held, and is tried again after ttlMs", async () => {
+  const m = staleMemo();
+  let answer: DisplayRead<string[]> = { status: "ok", data: ["a", "b"] };
+  const { calls, load } = counting(() => answer);
+  const settled = () => new Promise((r) => setImmediate(r));
+  await m.read("k", load);
+  answer = { status: "ok", data: ["a"], keep: "briefly" };
+  now += 300;
+  await m.read("k", load);
+  await settled();
+  now += 299;
+  assert.deepEqual(await m.read("k", load), { status: "ok", data: ["a", "b"] });
+  assert.equal(calls.n, 2, "not tried again for every caller");
+  now += 1;
+  await m.read("k", load);
+  await settled();
+  assert.equal(calls.n, 3);
+  now += 700; // 1300 since the whole one was read: held no longer
+  assert.deepEqual(await m.read("k", load), { status: "ok", data: ["a"], keep: "briefly" });
+  assert.deepEqual(await m.read("k", load), { status: "ok", data: ["a"] });
+  assert.equal(calls.n, 4);
+});
+
+test("invalidateWhere says which keys it dropped, and detaches only the reads in flight that may match", async () => {
+  const m = memo();
+  await m.read("a", async () => ({ status: "ok", data: ["x"] }));
+  await m.read("b", async () => ({ status: "ok", data: ["y"] }));
+  const release: Record<string, (v: DisplayRead<string[]>) => void> = {};
+  const inFlight = ["c", "d"].map((k) => m.read(k, () => new Promise((r) => (release[k] = r))));
+  assert.deepEqual(m.invalidateWhere((data) => data[0] === "x", (key) => key === "c"), ["a", "c"]);
+  for (const k of ["c", "d"]) release[k]!({ status: "ok", data: [k] });
+  await Promise.all(inFlight);
+  const again = counting(() => ({ status: "ok", data: ["again"] }));
+  for (const k of ["b", "c", "d"]) await m.read(k, again.load);
+  assert.equal(again.calls.n, 1, "only the detached read was not kept");
+});
