@@ -11,6 +11,8 @@ import {
 import { getApexContenthash } from "../lib/chain/sub-ens-apex.js";
 import { bindProfileName, nameChangeStatus, unbindProfileName } from "../lib/profile/name-ledger.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
+import { isAvatarPicture } from "../lib/profile/avatar-picture.js";
+import { servesAsPage } from "../lib/swarm/page-shaped.js";
 import type { PointerRequest, UpdateProfileRequest } from "@woco/shared";
 
 export const profiles = new Hono<AppEnv>();
@@ -289,6 +291,11 @@ profiles.post("/avatar", requireAuth, async (c) => {
   // Limit to 2MB
   if (bytes.length > 2 * 1024 * 1024) {
     return c.json({ ok: false, error: "Image too large (max 2MB)" }, 400);
+  }
+  // Stored, then whitelisted on our gateway, which serves it to anyone: a picture only, and never
+  // one bee would also serve as a page.
+  if (!isAvatarPicture(bytes) || servesAsPage(bytes)) {
+    return c.json({ ok: false, error: "That file isn't a picture. Choose a JPEG, PNG or WebP image." }, 400);
   }
 
   try {

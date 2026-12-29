@@ -1,0 +1,246 @@
+/**
+ * Uploads that our gateway would serve as a page are refused at the two routes that take
+ * arbitrary bytes from any unlocked account: the avatar and the raw bytes relay. Our gateway
+ * serves `/bzz` for any whitelisted root and checks the root alone,
+ * so a manifest stored as an "avatar" was a page on the gateway's shared origin.
+ *
+ * `servesAsPage` is checked against bee-js's own manifest reader (an implementation we did not
+ * write) on keyed nodes, and against bee 2.8.3's rule for both versions (bee-js reads v0.2 only).
+ *
+ * MUTATION: drop either route check, the key XOR, either version hash, or the 64-byte floor,
+ * and a case goes red.
+ */
+
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+import { TypedDataEncoder, Wallet, keccak256, toUtf8Bytes } from "ethers";
+import { MantarayNode } from "@ethersphere/bee-js";
+import { enableFeature } from "./helpers/features.js";
+
+enableFeature("walletLoginAllowed");
+
+const DEAD = "http://127.0.0.1:9";
+const HOST = "test.woco.local";
+
+process.env.POSTAGE_BATCH_ID = "aa".repeat(32);
+process.env.ETHERNA_GATEWAY_URL = DEAD;
+process.env.ETHERNA_TOKEN_ENDPOINT = `${DEAD}/token`;
+process.env.BEE_URL = DEAD;
+process.env.PROXY_URL = DEAD;
+process.env.ALLOWED_HOSTS = HOST;
+process.env.EMAIL_HASH_SECRET = "test-secret-page-shaped";
+delete process.env.ATTENDEE_GATE_DISABLED;
+delete process.env.STRIPE_SECRET_KEY;
+
+let app: Hono;
+let servesAsPage: typeof import("../src/lib/swarm/page-shaped.js").servesAsPage;
+let isAvatarPicture: typeof import("../src/lib/profile/avatar-picture.js").isAvatarPicture;
+let encodeMantarayNode: typeof import("@woco/shared/swarm/mantaray").encodeMantarayNode;
+let encodeMantarayFork: typeof import("@woco/shared/swarm/mantaray").encodeMantarayFork;
+let setStripeAccount: typeof import("../src/lib/stripe/accounts.js").setStripeAccount;
+let SESSION_DOMAIN: typeof import("@woco/shared").SESSION_DOMAIN;
+let SESSION_TYPES: typeof import("@woco/shared").SESSION_TYPES;
+let SESSION_PURPOSE: typeof import("@woco/shared").SESSION_PURPOSE;
+let SESSION_EXPIRY_MS: typeof import("@woco/shared").SESSION_EXPIRY_MS;
+
+before(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "woco-page-shaped-"));
+  process.chdir(dir);
+  mkdirSync(join(dir, ".data"));
+  ({ servesAsPage } = await import("../src/lib/swarm/page-shaped.js"));
+  ({ isAvatarPicture } = await import("../src/lib/profile/avatar-picture.js"));
+  ({ encodeMantarayNode, encodeMantarayFork } = await import("@woco/shared/swarm/mantaray"));
+  ({ setStripeAccount } = await import("../src/lib/stripe/accounts.js"));
+  ({ SESSION_DOMAIN, SESSION_TYPES, SESSION_PURPOSE, SESSION_EXPIRY_MS } = await import("@woco/shared"));
+  const { swarmRoutes } = await import("../src/routes/swarm.js");
+  const { profiles } = await import("../src/routes/profiles.js");
+  app = new Hono();
+  app.route("/api/swarm", swarmRoutes);
+  app.route("/api/profile", profiles);
+});
+
+// ── Pages, as bee reads them ───────────────────────────────────────────────
+
+/** Bee's version hash for `version`: keccak256 of its name, first 31 bytes, derived here. */
+const versionHash = (version: string) => Buffer.from(keccak256(toUtf8Bytes(version)).slice(2, 64), "hex");
+
+/** A one-file website root, laid out as bee writes it (zero key, v0.2). */
+function siteRoot(): Uint8Array {
+  const fork = encodeMantarayFork({ type: 2 | 16, prefix: "index.html", ref: "ab".repeat(32), metadata: { "Content-Type": "text/html" } });
+  return encodeMantarayNode(null, [fork]);
+}
+
+/** The same node under a key: bytes 32 on are XORed with bytes 0-31, block by block. */
+function keyed(node: Uint8Array, key: Uint8Array): Uint8Array {
+  const out = new Uint8Array(node);
+  out.set(key, 0);
+  for (let i = 32; i < out.length; i++) out[i] = node[i]! ^ key[(i - 32) % 32]!;
+  return out;
+}
+
+/** The same node with the v0.1 version hash, zero key. */
+function v01Root(): Uint8Array {
+  const node = siteRoot();
+  node.set(versionHash("mantaray:0.1"), 32);
+  return node;
+}
+
+test("the shared encoder writes bee's v0.2 hash, so the root above is a real one", () => {
+  assert.deepEqual(Buffer.from(siteRoot().subarray(32, 63)), versionHash("mantaray:0.2"));
+});
+
+test("a website root reads as a page, with and without a key, in both versions", () => {
+  assert.equal(servesAsPage(siteRoot()), true);
+  assert.equal(servesAsPage(v01Root()), true);
+  for (let n = 0; n < 20; n++) {
+    const key = randomBytes(32);
+    assert.equal(servesAsPage(keyed(siteRoot(), key)), true, "keyed v0.2");
+    assert.equal(servesAsPage(keyed(v01Root(), key)), true, "keyed v0.1");
+  }
+});
+
+test("agrees with bee-js's own reader on keyed nodes and near misses", () => {
+  const self = new Uint8Array(32);
+  const beeJsReads = (data: Uint8Array) => {
+    try { MantarayNode.unmarshalFromData(data, self); return true; } catch { return false; }
+  };
+  for (let n = 0; n < 50; n++) {
+    const good = keyed(siteRoot(), randomBytes(32));
+    assert.equal(beeJsReads(good), true, "bee-js reads it");
+    assert.equal(servesAsPage(good), true);
+    // One version-hash byte off, after the key: neither reads it.
+    const off = new Uint8Array(good);
+    const at = 32 + (n % 31);
+    off[at] = off[at]! ^ 0x01;
+    assert.equal(beeJsReads(off), false, "bee-js refuses it");
+    assert.equal(servesAsPage(off), false, `byte ${at} off`);
+  }
+});
+
+test("each version-hash byte counts, the 32nd does not, and under 64 bytes is never a node", () => {
+  for (const make of [siteRoot, v01Root]) {
+    for (let i = 32; i < 63; i++) {
+      const node = make();
+      node[i] = node[i]! ^ 0x80;
+      assert.equal(servesAsPage(node), false, `byte ${i}`);
+    }
+    const node = make();
+    node[63] = node[63]! ^ 0xff; // bee compares 31 bytes; byte 63 is the ref size
+    assert.equal(servesAsPage(node), true);
+    assert.equal(servesAsPage(make().subarray(0, 63)), false, "63 bytes");
+    assert.equal(servesAsPage(make().subarray(0, 64)), true, "64 bytes");
+  }
+  assert.equal(servesAsPage(new Uint8Array(0)), false);
+  assert.equal(servesAsPage(randomBytes(4096)), false);
+});
+
+// ── Pictures ───────────────────────────────────────────────────────────────
+
+const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, ...randomBytes(200)]);
+const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...randomBytes(200)]);
+const WEBP = Uint8Array.from([...Buffer.from("RIFF"), 1, 2, 3, 4, ...Buffer.from("WEBP"), ...randomBytes(200)]);
+const HTML = Uint8Array.from(Buffer.from("<!doctype html><script>alert(1)</script>"));
+
+test("a picture is a JPEG, PNG or WebP start, nothing else", () => {
+  for (const ok of [JPEG, PNG, WEBP]) assert.equal(isAvatarPicture(ok), true);
+  const wave = Uint8Array.from([...Buffer.from("RIFF"), 1, 2, 3, 4, ...Buffer.from("WAVE")]);
+  const pngOff = new Uint8Array(PNG); pngOff[7] = 0x0b;
+  const jpegOff = new Uint8Array(JPEG); jpegOff[2] = 0xfe;
+  for (const no of [HTML, wave, pngOff, jpegOff, new Uint8Array(0), Uint8Array.from([0xff, 0xd8])]) {
+    assert.equal(isAvatarPicture(no), false);
+  }
+});
+
+/** A JPEG start whose bytes bee also reads as a manifest: the key is free, so it can be. */
+function jpegPage(): Uint8Array {
+  const key = new Uint8Array(randomBytes(32));
+  key.set([0xff, 0xd8, 0xff, 0xe0], 0);
+  return keyed(siteRoot(), key);
+}
+
+// ── The routes ─────────────────────────────────────────────────────────────
+
+const sha256Hex = (text: string) => createHash("sha256").update(text, "utf-8").digest("hex");
+
+async function verifiedAccount() {
+  const parent = Wallet.createRandom();
+  const session = Wallet.createRandom();
+  const nonce = randomUUID();
+  const message = {
+    host: HOST,
+    parent: parent.address,
+    session: session.address,
+    purpose: SESSION_PURPOSE,
+    nonce,
+    issuedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + SESSION_EXPIRY_MS).toISOString(),
+    sessionProof: await session.signMessage(`${HOST}:${nonce}`),
+    clientCodeHash: "0x" + "00".repeat(32),
+    statement: `Authorize ${session.address} as session key for ${HOST}`,
+  };
+  const parentSig = await parent.signTypedData(
+    SESSION_DOMAIN,
+    SESSION_TYPES as unknown as Parameters<typeof TypedDataEncoder.hash>[1],
+    message,
+  );
+  // Stripe-verified: past the attendee unlock both routes ask for.
+  setStripeAccount(parent.address.toLowerCase(), `acct_${randomUUID().slice(0, 8)}`, true);
+  return { session, delegation: { message, parentSig } };
+}
+
+async function post(path: string, body: unknown): Promise<{ status: number; error: string }> {
+  const a = await verifiedAccount();
+  const text = JSON.stringify(body);
+  const timestamp = String(Date.now());
+  const nonce = randomUUID();
+  const challenge = ["woco-session-v1", "POST", path, timestamp, nonce, sha256Hex(text)].join("\n");
+  const resp = await app.request(path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Session-Address": a.session.address,
+      "X-Session-Delegation": Buffer.from(JSON.stringify(a.delegation), "utf-8").toString("base64"),
+      "X-Session-Sig": await a.session.signMessage(challenge),
+      "X-Session-Nonce": nonce,
+      "X-Session-Timestamp": timestamp,
+    },
+    body: text,
+  });
+  const json = (await resp.json().catch(() => ({}))) as { error?: unknown };
+  return { status: resp.status, error: String(json.error ?? "") };
+}
+
+const b64 = (b: Uint8Array) => Buffer.from(b).toString("base64");
+const NOT_A_PICTURE = /isn't a picture/;
+const A_PAGE = /would be served as a website/;
+
+test("the avatar route refuses a page, a polyglot and a non-picture; a picture goes on to storage", async () => {
+  for (const bad of [siteRoot(), keyed(siteRoot(), randomBytes(32)), jpegPage(), HTML]) {
+    const r = await post("/api/profile/avatar", { image: b64(bad) });
+    assert.equal(r.status, 400);
+    assert.match(r.error, NOT_A_PICTURE);
+  }
+  assert.equal(isAvatarPicture(jpegPage()), true, "the polyglot passes the start check alone");
+  // A data URL, as the app sends it. Storage is a dead host here, so it fails later, not on this.
+  const ok = await post("/api/profile/avatar", { image: `data:image/jpeg;base64,${b64(JPEG)}`, clientOwned: true });
+  assert.doesNotMatch(ok.error, NOT_A_PICTURE);
+  assert.notEqual(ok.status, 400);
+});
+
+test("the raw bytes relay refuses a page and takes other bytes", async () => {
+  for (const bad of [siteRoot(), v01Root(), keyed(v01Root(), randomBytes(32)), jpegPage()]) {
+    const r = await post("/api/swarm/bytes", { dataB64: b64(bad) });
+    assert.equal(r.status, 400);
+    assert.match(r.error, A_PAGE);
+  }
+  for (const fine of [randomBytes(64), HTML, JPEG]) {
+    const r = await post("/api/swarm/bytes", { dataB64: b64(fine) });
+    assert.doesNotMatch(r.error, A_PAGE);
+    assert.notEqual(r.status, 400);
+  }
+});

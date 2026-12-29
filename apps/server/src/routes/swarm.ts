@@ -28,6 +28,7 @@ import {
 } from "../lib/swarm/soc-relay-limits.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
+import { servesAsPage } from "../lib/swarm/page-shaped.js";
 
 /**
  * Generic client-signed Single-Owner-Chunk write rail (Phase A of
@@ -176,6 +177,11 @@ swarmRoutes.post("/bytes", jsonBodyLimit(BYTES_RELAY_MAX_BODY_BYTES), requireAut
   }
   if (bytes.length < 1 || bytes.length > MAX_STAMP_BYTES) {
     return c.json({ ok: false, error: `Payload must be 1..${MAX_STAMP_BYTES} bytes` }, 400);
+  }
+  // A save stamped on WoCo in an Etherna outage is whitelisted on our gateway (bytes.ts), which
+  // would then serve a manifest-shaped one as a page on its shared origin.
+  if (servesAsPage(bytes)) {
+    return c.json({ ok: false, error: "These bytes would be served as a website; this route stores data only" }, 400);
   }
 
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
