@@ -583,6 +583,9 @@ test("Cancel before a code is checked answers as a cancel, closes, and ends the 
     await settle(() => s.posted.length > 2, 300);
     assert.equal(s.posted.length, 2, `${action}: one answer, the cancel`);
     assert.equal(s.el("done").hidden, true, action);
+    // ...and the window still says what happened: nothing that reads like a success after a cancel.
+    s.timers.forEach((f) => f());
+    assert.equal(s.el("line").textContent, "Cancelled. Go back to the WoCo tab.", action);
   }
 });
 

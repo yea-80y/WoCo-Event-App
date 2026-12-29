@@ -156,17 +156,15 @@ export function startCodeMake(req: PasskeyWindowRequest, deps: CodeScreenDeps): 
 
 /** code-recover. `req.account`, when present, was checked by the protocol. */
 export function startCodeRecover(req: PasskeyWindowRequest, deps: CodeScreenDeps): void {
-  let answered = false;
+  // One answer only: the window's answer() refuses a second one, and a refused answer ends here, below.
   wireReveal(deps);
   deps.el("entry").addEventListener("submit", (ev) => {
     ev.preventDefault();
-    if (answered) return;
     const entry = readEntry(input(deps, "pass").value);
     if (!entry.ok) {
       deps.el("entryline").textContent = entryProblemLine(entry.problem);
       return;
     }
-    answered = true;
     const result = codeResult(entry.bytes, accountHint(input(deps, "user").value));
     const sent = deps.answer(result);
     for (const k of Object.values(result.keys)) k.fill(0);
