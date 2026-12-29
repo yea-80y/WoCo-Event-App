@@ -20,5 +20,8 @@ test("publish, the editor and the server all apply it", () => {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
   assert.match(read("../../../../apps/server/src/routes/events.ts"), /!ticketPriceMeetsMinimum\(s\.payment\.price\)/);
   assert.match(read("../../../../apps/web/src/lib/creator/events/PublishButton.svelte"), /ticketPriceMeetsMinimum\(s\.payment\.price\)/);
-  assert.match(read("../../../../apps/web/src/lib/creator/events/TicketSeriesEditor.svelte"), /!ticketPriceMeetsMinimum\(tier\.price\)/);
+  const editor = read("../../../../apps/web/src/lib/creator/events/TicketSeriesEditor.svelte");
+  assert.match(editor, /\{#snippet priceTooLow\(tier: TierGroup, price: string\)\}\s*\{#if price\.trim\(\) && !ticketPriceMeetsMinimum\(price\)\}/);
+  assert.match(editor, /\{@render priceTooLow\(tier, wave\.price\)\}/, "said on each wave");
+  assert.match(editor, /\{@render priceTooLow\(tier, tier\.waves\[0\]!\.price\)\}/, "and on a ticket sold in one go");
 });
