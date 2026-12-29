@@ -54,7 +54,7 @@ Only if they asked for it, what each buyer is asked (WoCo already asks for their
 - ask: a question they answer in words, for example ask=Name%20of%20your%20team
 - choose: question~answer~answer, for example choose=T-shirt~S~M~L
 - tick: a box to tick, for example tick=I%20am%20over%2018
-- required: required=yes, straight after a question that must be answered
+- required: required=yes, straight after a question that must be answered. One about health or anything else private always stays optional.
 
 Example:
 ${EVENT_LINK_EXAMPLE}
