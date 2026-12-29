@@ -16,9 +16,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  PASSKEY_WINDOW_ACTIONS,
+  PASSKEY_WINDOW_CODE_FIRST,
   PASSKEY_WINDOW_REQUEST_MS,
   acceptPasskeyWindowReply,
   acceptPasskeyWindowRequest,
+  isCodeAction,
   newPasskeyWindowNonce,
   parsePasskeyWindowRequest,
 } from "../../src/auth/passkey-window-protocol.js";
@@ -140,4 +143,66 @@ test("errors are the known names only, and a newer window reads as unknown", () 
   assert.deepEqual(err({ name: "TypeError" }), { kind: "unknown" });
   assert.deepEqual(acceptPasskeyWindowReply(reply({ v: 2, type: "ready" }), appCtx), { kind: "unknown" });
   assert.deepEqual(acceptPasskeyWindowReply(reply({ v: 1, type: "hello" }), appCtx), { kind: "unknown" });
+});
+
+// --- recovery code actions (two doors PR 2) ----------------------------------------------------------------------
+
+const ACCOUNT = "0x" + "ab".repeat(20);
+
+test("FROZEN: the action names, and the code-make choices", () => {
+  assert.deepEqual([...PASSKEY_WINDOW_ACTIONS], ["signin", "restore", "create", "add", "backup-create", "backup-get", "code-make", "code-recover"]);
+  assert.deepEqual([...PASSKEY_WINDOW_CODE_FIRST], ["passwords", "kit"]);
+  assert.equal(isCodeAction("code-make"), true);
+  assert.equal(isCodeAction("code-recover"), true);
+  for (const a of ["signin", "restore", "create", "add", "backup-create", "backup-get"] as const) assert.equal(isCodeAction(a), false, a);
+});
+
+test("code-make needs the account in lowercase and a first choice, and nothing else", () => {
+  const p = (extra: Record<string, unknown>) => parsePasskeyWindowRequest({ v: 1, type: "request", nonce, action: "code-make", ...extra });
+  assert.deepEqual(p({ account: ACCOUNT, first: "kit" }), { v: 1, type: "request", nonce, action: "code-make", account: ACCOUNT, first: "kit" });
+  assert.deepEqual(p({ account: ACCOUNT, first: "passwords" }), { v: 1, type: "request", nonce, action: "code-make", account: ACCOUNT, first: "passwords" });
+  assert.deepEqual(p({ first: "kit" }), { refused: "account" });
+  assert.deepEqual(p({ account: ACCOUNT.toUpperCase().replace("0X", "0x"), first: "kit" }), { refused: "account" }, "one account, one saved entry");
+  assert.deepEqual(p({ account: ACCOUNT.slice(0, -2), first: "kit" }), { refused: "account" });
+  assert.deepEqual(p({ account: ACCOUNT }), { refused: "first" });
+  assert.deepEqual(p({ account: ACCOUNT, first: "print" }), { refused: "first" });
+  assert.deepEqual(p({ account: ACCOUNT, first: "kit", code: "WOCO1-..." }), { refused: "fields" }, "a code never goes TO the window");
+  assert.deepEqual(p({ account: ACCOUNT, first: "kit", exclude: [] }), { refused: "fields" });
+});
+
+test("code-recover takes an optional lowercase account, and nothing else", () => {
+  const p = (extra: Record<string, unknown>) => parsePasskeyWindowRequest({ v: 1, type: "request", nonce, action: "code-recover", ...extra });
+  assert.deepEqual(p({}), { v: 1, type: "request", nonce, action: "code-recover" });
+  assert.deepEqual(p({ account: ACCOUNT }), { v: 1, type: "request", nonce, action: "code-recover", account: ACCOUNT });
+  assert.deepEqual(p({ account: "" }), { refused: "account" });
+  assert.deepEqual(p({ account: null }), { refused: "account" });
+  assert.deepEqual(p({ first: "kit" }), { refused: "fields" });
+  // The other actions still take no account.
+  assert.deepEqual(parsePasskeyWindowRequest({ v: 1, type: "request", nonce, action: "signin", account: ACCOUNT }), { refused: "fields" });
+});
+
+test("a code door's answer is its four keys only: never the seed, the seed lock, or a passkey's fields", () => {
+  const codeKeys = () => ({ ownerKey: key(), boxSeed: key(), portabilitySocKey: key(), portabilityHpkeSeed: key() });
+  const send = (result: unknown, action: "code-make" | "code-recover") =>
+    acceptPasskeyWindowReply(reply({ v: 1, type: "result", nonce, ok: true, result }), { ...appCtx, action });
+  const made = send({ keys: codeKeys() }, "code-make");
+  assert.equal(made?.kind, "result");
+  assert.deepEqual(Object.keys((made as { result: { keys: object } }).result.keys).sort(), ["boxSeed", "ownerKey", "portabilityHpkeSeed", "portabilitySocKey"]);
+  assert.equal(send({ keys: { ...codeKeys(), seed: key() } }, "code-make")?.kind, "unknown", "no seed");
+  assert.equal(send({ keys: { ...codeKeys(), seedKek: key() } }, "code-make")?.kind, "unknown", "no seed lock");
+  assert.equal(send({ keys: accountKeys() }, "code-make")?.kind, "unknown", "a passkey's keys are not a code's");
+  assert.equal(send({ keys: codeKeys(), account: ACCOUNT }, "code-make")?.kind, "unknown", "code-make has nothing to hint");
+  assert.equal(send({ keys: codeKeys(), code: "WOCO1-" }, "code-make")?.kind, "unknown", "never the code");
+  assert.equal(send({ keys: { ...codeKeys(), ownerKey: new Uint8Array(31) } }, "code-make")?.kind, "unknown");
+  const recovered = send({ keys: codeKeys(), account: ACCOUNT }, "code-recover");
+  assert.equal(recovered?.kind, "result");
+  assert.equal((recovered as { result: { account: string } }).result.account, ACCOUNT);
+  assert.equal(send({ keys: codeKeys(), account: null }, "code-recover")?.kind, "result");
+  assert.equal(send({ keys: codeKeys() }, "code-recover")?.kind, "unknown", "code-recover always says whether it has a hint");
+  assert.equal(send({ keys: codeKeys(), account: ACCOUNT, saved: true }, "code-recover")?.kind, "unknown", "exactly these fields, or a newer window");
+  assert.equal(send({ keys: codeKeys(), account: ACCOUNT.toUpperCase().replace("0X", "0x") }, "code-recover")?.kind, "unknown");
+  assert.equal(send({ keys: codeKeys(), account: "someone" }, "code-recover")?.kind, "unknown");
+  assert.equal(send(accountResult(), "code-recover")?.kind, "unknown");
+  // And a passkey action never takes a code's answer.
+  assert.equal(acceptPasskeyWindowReply(reply({ v: 1, type: "result", nonce, ok: true, result: { keys: codeKeys() } }), appCtx)?.kind, "unknown");
 });
