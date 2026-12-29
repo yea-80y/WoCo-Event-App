@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { eventCodeAtAddress, eventsPageSlug, hasPageAddresses, isSiteAddress, pageFile, pageUrl, siteLink, slugAtAddress } from './lib/components/site/site-links.js';
-  import { knownEvent } from './lib/components/site/event-at-address.js';
+  import { eventsPageSlug, hasPageAddresses, siteLink } from './lib/components/site/site-links.js';
+  import { clickedAddress, eventFound, hashRoute, leaveEvent, openAddress, readRoute, type Route } from './lib/components/site/site-route.js';
   import EventAtAddress from './lib/components/site/EventAtAddress.svelte';
   import { onMount } from 'svelte';
   import type { Site, SiteRuntimeConfig, NavStyleId } from '@woco/shared';
@@ -67,87 +67,25 @@
     return siteImageUrl(gatewayUrl, ref) || null;
   }
 
-  type Route =
-    | { type: 'page'; slug: string }
-    | { type: 'event'; eventId: string; seats?: string }
-    | { type: 'find-event'; code: string }
-    | { type: 'privacy'; eventId?: string }
-    | { type: 'shop-order'; shopId: string; code: string };
-
   let route      = $state<Route>({ type: 'page', slug: '/' });
   let menuOpen   = $state(false);
   let logoFailed = $state(false);
   let showIntro  = $state(false);
   let configReady = $state(false);
 
-  /** The route the address names. A page reached by another address (`#/about`, `/about/`) gets its own. */
-  function readRoute(): Route {
-    if (!hasPageAddresses()) return parseHash();
-    let slug: string | null;
-    let anchor = window.location.hash;
-    // What is after the # wins: old links, a seat map, the privacy notice and the way back from Stripe.
-    if (window.location.hash.startsWith('#/')) {
-      const r = parseHash();
-      if (r.type !== 'page') return r;
-      slug = r.slug;
-      anchor = '';
-    } else {
-      const code = eventCodeAtAddress();
-      if (code) {
-        const eventId = knownEvent(code, site!.siteId);
-        return eventId ? { type: 'event', eventId } : { type: 'find-event', code };
-      }
-      slug = slugAtAddress();
-    }
-    const file = slug === null ? null : pageFile(slug);
-    if (file !== null) {
-      const to = pageUrl(file) + window.location.search + anchor;
-      if (to !== window.location.href) history.replaceState(history.state, '', new URL(to, window.location.href).href);
-    }
-    return { type: 'page', slug: slug ?? '/' };
-  }
-
-  /** Go to one of this site's own addresses. The entry is marked, so Back on an event knows there is a page of ours behind it. */
-  function openAddress(to: string): void {
-    if (to !== window.location.href) history.pushState({ wocoFrom: 'site' }, '', new URL(to, window.location.href).href);
-    route = readRoute();
+  function show(next: Route | null): void {
+    if (!next) return;
+    route = next;
     menuOpen = false;
     window.scrollTo({ top: 0 });
   }
 
-  /** Back from an event: to where the visitor was on this site, or to its events when they came from elsewhere. */
-  function leaveEvent(): void {
-    if (!hasPageAddresses() || history.state?.wocoFrom === 'site') history.back();
-    else openAddress(siteLink('#' + eventsPageSlug()));
-  }
-
   /** A link to another page of this site is drawn here, without loading it again. */
   function followPageLink(e: MouseEvent): void {
-    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const a = (e.target as Element | null)?.closest?.('a');
-    if (!a || a.target || typeof a.href !== 'string' || !isSiteAddress(a.href)) return;
+    const to = clickedAddress(e);
+    if (to === null) return;
     e.preventDefault();
-    openAddress(a.href);
-  }
-
-  function parseHash(): Route {
-    const raw = window.location.hash.replace(/^#/, '') || '/';
-    const h = raw.split('?')[0];
-    const eventM = h.match(/^\/events\/([^/]+)$/);
-    if (eventM) return { type: 'event', eventId: eventM[1] };
-    // A seated ticket type's seat map, over its event page (docs/SEATING.md).
-    const seatsM = h.match(/^\/events\/([^/]+)\/seats\/([^/]+)$/);
-    if (seatsM) return { type: 'event', eventId: seatsM[1], seats: seatsM[2] };
-    // The organiser's privacy notice: site-wide, or for one event (its footer link).
-    if (h === '/privacy-notice') return { type: 'privacy' };
-    const noticeM = h.match(/^\/privacy-notice\/([^/]+)$/);
-    if (noticeM) {
-      try { return { type: 'privacy', eventId: decodeURIComponent(noticeM[1]) }; }
-      catch { return { type: 'privacy' }; }
-    }
-    const orderM = h.match(/^\/shop\/([^/]+)\/order\/([^/]+)$/);
-    if (orderM) return { type: 'shop-order', shopId: orderM[1], code: orderM[2] };
-    return { type: 'page', slug: h || '/' };
+    show(openAddress(to, site!.siteId));
   }
 
   const siteHasContactForm = $derived(
@@ -207,21 +145,21 @@
     if (configReady) return;
     configReady = true;
     window.SITE_CONFIG = config!;
-    route = readRoute();
+    route = readRoute(site!.siteId);
     const intro = navStyle === 'center-logo' && (site?.theme?.introAnimation !== false);
     applyTheme(); // must run before showIntro so CSS vars are set before the intro renders
     showIntro = intro;
     if (intro) setTimeout(() => { showIntro = false; }, 2400);
     window.addEventListener('hashchange', () => {
       const prev = route;
-      route = readRoute();
+      route = readRoute(site!.siteId);
       menuOpen = false;
       // Opening or closing a seat map stays where the buyer was on the event page.
       const sameEvent = prev.type === 'event' && route.type === 'event' && prev.eventId === route.eventId;
       if (!sameEvent) window.scrollTo({ top: 0, behavior: 'smooth' });
     });
     // Back and Forward between page addresses; the browser puts the scroll back itself.
-    window.addEventListener('popstate', () => { if (hasPageAddresses()) { route = readRoute(); menuOpen = false; } });
+    window.addEventListener('popstate', () => { if (hasPageAddresses()) { route = readRoute(site!.siteId); menuOpen = false; } });
     window.addEventListener('click', followPageLink);
   }
 
@@ -236,7 +174,7 @@
       history.back();
     } else {
       history.replaceState(history.state, '', new URL(`#/events/${eventId}`, window.location.href).href);
-      route = parseHash();
+      route = hashRoute();
     }
   }
 
@@ -521,7 +459,7 @@
         siteId={site.siteId}
         {apiUrl}
         eventsHref={siteLink('#' + eventsPageSlug())}
-        onfound={(code, eventId) => { if (route.type === 'find-event' && route.code === code) route = { type: 'event', eventId }; }}
+        onfound={(code, eventId) => { route = eventFound(route, code, eventId); }}
       />
     {/key}
   {:else if route.type === 'event'}
@@ -534,7 +472,7 @@
         <EventPage
           eventId={route.eventId}
           {apiUrl}
-          onback={leaveEvent}
+          onback={() => show(leaveEvent(site!.siteId))}
           seats={route.seats}
           onseats={(seriesId) => openSeats(route.type === 'event' ? route.eventId : '', seriesId)}
         />

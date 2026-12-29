@@ -109,7 +109,8 @@ than that: `/events/<words>-<code>`, `/about/`, any unknown address. A small scr
 `<base>` at the root, because files are linked as `./assets/…`; `site-links.ts` has the same rule and writes every
 link of the site in full, so never put a bare `href="#/…"` in a site component. An event's address is read by its
 code alone, the first eight characters of the event id (`event-paths.ts`), and only against the site's own events
-list. After a `#`, `#/events/<id>` wins over the path: old links, seat maps and the way back from Stripe use it.
+list. After a `#`, `#/events/<id>` wins over the path: old links, seat maps and the way back from Stripe use it
+(`site-route.ts`).
 `/events` on a site with no such page is the first other page with an events grid.
 
 They are separate because they fail differently. Publishing is a data write and is cheap to

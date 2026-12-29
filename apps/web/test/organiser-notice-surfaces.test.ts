@@ -156,7 +156,7 @@ test("every shell routes the notice: main app, single-event page and organiser s
   assert.match(siteApp, /\/privacy-notice/);
   assert.match(siteApp, /<OrganiserNotice eventId=\{EVENT_ID\}/);
   const multi = read("MultiSiteApp.svelte");
-  assert.match(multi, /h === '\/privacy-notice'/);
+  assert.match(read("lib/components/site/site-route.ts"), /h === "\/privacy-notice"/);
   assert.match(multi, /<OrganiserNotice/);
   assert.match(multi, /href=\{siteLink\('#\/privacy-notice'\)\}>Privacy notice<\/a>/, "the site footer links the organiser's notice");
   assert.match(multi, /WoCo Privacy Policy/);

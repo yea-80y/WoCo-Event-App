@@ -4,7 +4,8 @@
   import { findEvent } from "./event-at-address.js";
 
   let { code, siteId, apiUrl, eventsHref, onfound }: {
-    code: string; siteId: string; apiUrl: string; eventsHref: string; /** The visitor may have moved on by the time it is found: the code says which address this answers. */
+    code: string; siteId: string; apiUrl: string; eventsHref: string;
+    /** The visitor may have moved on by the time it is found: the code says which address this answers. */
     onfound: (code: string, eventId: string) => void;
   } = $props();
 

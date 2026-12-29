@@ -10,7 +10,11 @@ const pick = (code: string, index: Pick<SiteEventsIndex, "events"> | undefined):
 
 /** Without waiting: found before on this visit, or on the list kept from the last one. */
 export function knownEvent(code: string, siteId: string): string | null {
-  return found.get(code) ?? pick(code, cacheGet<SiteEventsFull>(cacheKey.siteEvents(siteId))?.index);
+  try {
+    return found.get(code) ?? pick(code, cacheGet<SiteEventsFull>(cacheKey.siteEvents(siteId))?.index);
+  } catch {
+    return null; // a kept list that is not a list
+  }
 }
 
 /** From the live list. Null when no event there has the code; throws when the list cannot be read. */
