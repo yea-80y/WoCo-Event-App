@@ -17,14 +17,32 @@
  */
 
 import type { PasskeyAccountKeys, PasskeyGuardianKeys } from "../crypto/passkey-prf.js";
+import type { RecoveryCodeDoorKeys } from "../crypto/recovery-code.js";
 
 export const PASSKEY_WINDOW_VERSION = 1;
 
 /** A request the window takes only this long after it loads (Fable 10-21). */
 export const PASSKEY_WINDOW_REQUEST_MS = 60_000;
 
-export const PASSKEY_WINDOW_ACTIONS = ["signin", "restore", "create", "add", "backup-create", "backup-get"] as const;
+/**
+ * STICKY, like the version. `code-make` and `code-recover` (two doors) run no WebAuthn ceremony: the window makes or
+ * reads a recovery code and answers with that door's four keys, never the code (plan check 12-29 Q3).
+ */
+export const PASSKEY_WINDOW_ACTIONS = [
+  "signin",
+  "restore",
+  "create",
+  "add",
+  "backup-create",
+  "backup-get",
+  "code-make",
+  "code-recover",
+] as const;
 export type PasskeyWindowAction = (typeof PASSKEY_WINDOW_ACTIONS)[number];
+
+/** code-make: which way of keeping the code the window offers first (decision 4: attendees passwords, organisers kit). */
+export const PASSKEY_WINDOW_CODE_FIRST = ["passwords", "kit"] as const;
+export type PasskeyWindowCodeFirst = (typeof PASSKEY_WINDOW_CODE_FIRST)[number];
 
 export interface PasskeyWindowRequest {
   v: typeof PASSKEY_WINDOW_VERSION;
@@ -39,6 +57,14 @@ export interface PasskeyWindowRequest {
   exclude?: string[];
   /** add: the date in the new passkey's name ("WoCo Account - added {createdOn}"). */
   createdOn?: string;
+  /**
+   * code-make (required) and code-recover (optional): the account address, 0x + 40 lowercase hex. FROZEN: it is the
+   * username the code is saved under in a password manager and the kit's address line; for code-recover it only
+   * pre-fills the username so the right saved entry is offered.
+   */
+  account?: string;
+  /** code-make: which way of keeping the code comes first. */
+  first?: PasskeyWindowCodeFirst;
 }
 
 /** A main or added passkey's answer. Everything but `keys` is not secret. */
@@ -56,7 +82,17 @@ export interface PasskeyWindowGuardianResult {
   keys: PasskeyGuardianKeys;
 }
 
-export type PasskeyWindowResult = PasskeyWindowAccountResult | PasskeyWindowGuardianResult;
+/**
+ * A recovery code's door: its four keys only. Never the code, its bytes, its root, the identity seed or the seed lock,
+ * and no "saved" flag (the window cannot know). code-recover adds `account`: the username that came with the code when
+ * it is an address, else null - a HINT the app checks against the chain, never trusts.
+ */
+export interface PasskeyWindowCodeResult {
+  keys: RecoveryCodeDoorKeys;
+  account?: string | null;
+}
+
+export type PasskeyWindowResult = PasskeyWindowAccountResult | PasskeyWindowGuardianResult | PasskeyWindowCodeResult;
 
 /**
  * Why a ceremony gave nothing. Browser refusals pass through by their DOMException name
@@ -114,6 +150,8 @@ const CREDENTIAL_ID_RE = /^[A-Za-z0-9_-]{16,1366}$/;
 export const PASSKEY_CREATED_ON_RE = /^[\p{L}\p{M}\p{N}\p{Zs}\p{P}]{1,40}$/u;
 const MAX_EXCLUDE = 32;
 const KEY_BYTES = 32;
+/** An account address as the code is filed under it: lowercase only, so one account has one saved entry. */
+export const PASSKEY_WINDOW_ACCOUNT_RE = /^0x[0-9a-f]{40}$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const only = (o: Record<string, unknown>, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));
@@ -152,6 +190,18 @@ export function parsePasskeyWindowRequest(data: unknown): PasskeyWindowRequest |
     if (typeof data.createdOn !== "string" || !PASSKEY_CREATED_ON_RE.test(data.createdOn)) return { refused: "createdOn" };
     return { v: 1, type: "request", nonce: data.nonce, action, exclude: [...(ex as string[])], createdOn: data.createdOn };
   }
+  if (action === "code-make") {
+    if (!only(data, [...base, "account", "first"])) return { refused: "fields" };
+    if (typeof data.account !== "string" || !PASSKEY_WINDOW_ACCOUNT_RE.test(data.account)) return { refused: "account" };
+    if (!PASSKEY_WINDOW_CODE_FIRST.includes(data.first as PasskeyWindowCodeFirst)) return { refused: "first" };
+    return { v: 1, type: "request", nonce: data.nonce, action, account: data.account, first: data.first as PasskeyWindowCodeFirst };
+  }
+  if (action === "code-recover") {
+    if (!only(data, [...base, "account"])) return { refused: "fields" };
+    if (data.account === undefined) return { v: 1, type: "request", nonce: data.nonce, action };
+    if (typeof data.account !== "string" || !PASSKEY_WINDOW_ACCOUNT_RE.test(data.account)) return { refused: "account" };
+    return { v: 1, type: "request", nonce: data.nonce, action, account: data.account };
+  }
   if (!only(data, base)) return { refused: "fields" };
   return { v: 1, type: "request", nonce: data.nonce, action };
 }
@@ -181,6 +231,8 @@ export function acceptPasskeyWindowRequest(
 const isKey = (v: unknown): v is Uint8Array => v instanceof Uint8Array && v.length === KEY_BYTES;
 const ACCOUNT_KEYS = ["ownerKey", "seed", "seedKek", "boxSeed", "portabilitySocKey", "portabilityHpkeSeed"] as const;
 const GUARDIAN_KEYS = ["ownerKey", "escrowMaster"] as const;
+/** Exactly a recovery code door's keys: no seed, no seed lock (recovery-code.ts). */
+const CODE_KEYS = ["ownerKey", "boxSeed", "portabilitySocKey", "portabilityHpkeSeed"] as const;
 
 function keysOf<K extends string>(v: unknown, names: readonly K[]): Record<K, Uint8Array> | null {
   if (!isObject(v) || !only(v, names) || !names.every((n) => isKey(v[n]))) return null;
@@ -192,9 +244,22 @@ export function isGuardianAction(action: PasskeyWindowAction): boolean {
   return action === "backup-create" || action === "backup-get";
 }
 
+/** Whether `action` makes or reads a recovery code (no WebAuthn ceremony, answers with a code door's keys). */
+export function isCodeAction(action: PasskeyWindowAction): action is "code-make" | "code-recover" {
+  return action === "code-make" || action === "code-recover";
+}
+
 /** The result of `action` in `v`, shape-checked, or null. */
 function parseResult(action: PasskeyWindowAction, v: unknown): PasskeyWindowResult | null {
   if (!isObject(v)) return null;
+  if (isCodeAction(action)) {
+    const keys = keysOf(v.keys, CODE_KEYS);
+    if (!keys) return null;
+    if (action === "code-make") return only(v, ["keys"]) ? { keys } : null;
+    if (!only(v, ["keys", "account"])) return null;
+    if (v.account !== null && (typeof v.account !== "string" || !PASSKEY_WINDOW_ACCOUNT_RE.test(v.account))) return null;
+    return { keys, account: v.account };
+  }
   if (isGuardianAction(action)) {
     const keys = keysOf(v.keys, GUARDIAN_KEYS);
     return keys && only(v, ["keys"]) ? { keys } : null;

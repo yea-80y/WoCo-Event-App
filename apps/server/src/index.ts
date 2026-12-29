@@ -744,7 +744,7 @@ app.get("/api/health", (c) => c.json(healthReport()));
 // watched section is red. `/api/health` itself always answers 200, so without
 // this no alarm above reached anyone. `?sections=` picks what to watch.
 app.get("/api/health/alarms", (c) => {
-  const { status, body } = alarmGate(healthReport(), c.req.query("sections"));
+  const { status, body } = alarmGate(healthReport(), c.req.query("sections"), c.req.query("except"));
   c.header("Cache-Control", "no-store");
   return c.json(body, status);
 });
