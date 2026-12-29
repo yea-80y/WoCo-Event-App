@@ -179,7 +179,7 @@
       {/key}
     {/if}
   {:else if router.route === "build"}
-    <MultiSiteBuilder />
+    <MultiSiteBuilder link={router.params.link} />
   {:else if router.route === "my-shops"}
     <LazyRoute loader={loadMyShopsScreen} />
   {:else if router.route === "shop-editor"}

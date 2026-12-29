@@ -1,0 +1,113 @@
+/**
+ * From a website link to a design in the builder, and from the design back to what a person
+ * still has to see to. The list is worked out from the design as it is now, never from the
+ * link: filling a photo in or changing a button takes it off.
+ */
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, type LayoutItem, type Site, type SiteEventEntry } from "@woco/shared";
+import type { PreparedSite } from "@woco/shared/site/site-link";
+import type { SiteLinkOrigin } from "./site-drafts.js";
+
+const LINK_ID = "link-";
+/** A design still under the id its link gave it: never saved to WoCo. */
+export const isLinkSiteId = (siteId: string): boolean => siteId.startsWith(LINK_ID);
+
+/** The same link always means the same design, however it was written out or decorated on the way. */
+export function linkSiteId(prepared: PreparedSite): string {
+  const { unread: _, ...said } = prepared;
+  return `${LINK_ID}${bytesToHex(sha256(utf8ToBytes(JSON.stringify(said)))).slice(0, 24)}`;
+}
+
+export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.now()): Site {
+  return {
+    siteId,
+    ownerAddress: "0x0",
+    templateId: "clean-modern-v1",
+    schemaVersion: SITE_SCHEMA_VERSION,
+    theme: prepared.theme,
+    nav: prepared.nav,
+    pages: prepared.pages,
+    contact: {},
+    socials: {},
+    eventsIndexTopic: siteEventsIndexTopic(siteId),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export const linkOriginOf = (prepared: PreparedSite, site: Site): SiteLinkOrigin => ({
+  unread: prepared.unread,
+  outside: [...new Set(outsideLinks(site).map((l) => l.href))],
+  hidden: false,
+});
+
+function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string }> {
+  for (const page of site.pages) for (const s of page.sections) {
+    if (s.type === "layout") for (const row of s.rows) for (const col of row.columns) for (const item of col.items) yield { item, section: s.id };
+  }
+}
+
+export interface OutsideLink { label: string; href: string }
+
+/** The buttons that leave the site, each once: a "Follow us" on every page is one thing to check. */
+export function outsideLinks(site: Site): OutsideLink[] {
+  const out: OutsideLink[] = [];
+  for (const { item } of partsOf(site)) if (item.kind === "button" && item.href && !item.href.startsWith("#")) out.push({ label: item.label, href: item.href });
+  for (const page of site.pages) for (const s of page.sections) {
+    if (s.type === "hero" && s.ctaHref && !s.ctaHref.startsWith("#")) out.push({ label: s.ctaLabel ?? "", href: s.ctaHref });
+  }
+  return out.filter((l, i) => out.findIndex((o) => o.href === l.href && o.label === l.label) === i);
+}
+
+/** The part of an address that says whose it is. */
+export function addressOwner(href: string): string {
+  try {
+    const url = new URL(href);
+    return url.host || url.pathname;
+  } catch {
+    return href;
+  }
+}
+
+/**
+ * The buttons that still lead somewhere the link chose and nobody has agreed to. Told by whose
+ * address it is, not by the whole of it, which editing on the page may write another way.
+ */
+export function linksToAgree(site: Site, origin: SiteLinkOrigin | null): OutsideLink[] {
+  if (!origin || origin.outside.length === 0) return [];
+  const asked = new Set(origin.outside.map(addressOwner));
+  return outsideLinks(site).filter((l) => asked.has(addressOwner(l.href)));
+}
+
+/** Where in the builder something is seen to: a tab, or one section's settings. */
+export type Place = { tab: "brand" | "events" } | { section: string };
+/** `quote`: words of the design's own, shown apart from ours. */
+export interface ToDo { text: string; quote?: string; place: Place }
+
+export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] {
+  const todo: ToDo[] = [];
+  if (!site.theme.brandName.trim()) todo.push({ text: "Give your website a name.", place: { tab: "brand" } });
+  // On no page of the website, so looking through the pages does not show it.
+  const description = site.theme.siteDescription?.trim();
+  if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" } });
+  const parts = [...partsOf(site)];
+  const photos = parts.filter(({ item }) => item.kind === "image" && !item.ref);
+  if (photos.length > 0) {
+    todo.push({
+      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use: an empty box shows no picture, but its words can still turn up in search results.`,
+      place: { section: photos[0]!.section },
+    });
+  }
+  for (const { item, section } of parts) {
+    if (item.kind === "button" && !item.href) todo.push({ text: `Choose where the “${item.label}” button goes.`, place: { section } });
+  }
+  const sections = site.pages.flatMap((p) => p.sections);
+  const contact = sections.find((s) => s.type === "contactForm");
+  // Only the first form's address is used (server, contactFormAddress).
+  if (contact?.type === "contactForm" && !contact.emailTo.trim()) todo.push({ text: "Say which email address your contact form sends to.", place: { section: contact.id } });
+  if (events.length === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show.", place: { tab: "events" } });
+  const hours = sections.find((s) => s.type === "openingHours");
+  if (hours) todo.push({ text: "Check your opening hours.", place: { section: hours.id } });
+  return todo;
+}
