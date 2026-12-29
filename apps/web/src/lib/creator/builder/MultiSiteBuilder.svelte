@@ -15,7 +15,7 @@
   import MySitesScreen from './MySitesScreen.svelte';
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from './site-drafts.js';
-  import { forgetUnusedPhotos, isHeld, loadHeldPhotos, uploadHeldPhotos, withHeldUrls } from './held-photos.svelte.js';
+  import { forgetUnusedPhotos, isHeld, loadHeldPhotos, previewPhotos, uploadHeldPhotos } from './held-photos.svelte.js';
   import LivePreviewPane from './LivePreviewPane.svelte';
   import TemplateTab from "./tabs/TemplateTab.svelte";
   import BrandTab from "./tabs/BrandTab.svelte";
@@ -312,7 +312,7 @@
 
   function buildPreviewData(): string {
     return JSON.stringify({
-      site: withHeldUrls($state.snapshot(site) as Site),
+      site: $state.snapshot(site),
       gatewayUrl,
       apiUrl: API_URL,
       previewEvents: $state.snapshot(siteEvents),
@@ -340,7 +340,7 @@
       if (e.data?.type !== 'woco-preview-request') return;
       if (!e.source) return;
       const data = lastPreviewData ?? buildPreviewData();
-      (e.source as Window).postMessage({ type: 'woco-preview', data }, '*');
+      (e.source as Window).postMessage({ type: 'woco-preview', data, photos: previewPhotos(site) }, '*');
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
@@ -351,6 +351,7 @@
   // synchronous buildPreviewData() call is what establishes deep reactivity on
   // the whole draft; only the assignment is deferred.
   let previewData = $state('');
+  const canvasPhotos = $derived(previewPhotos(site));
   let mobilePreviewOpen = $state(false);
   let canvasWide = $state(false);
   let tabBarH = $state(46); // measured — the sticky canvas sits exactly below it
@@ -1177,6 +1178,7 @@
       <div class="editor-canvas" style="top: {tabBarH}px; height: calc(100vh - {tabBarH}px);">
         <LivePreviewPane
           data={previewData}
+          photos={canvasPhotos}
           onopenfull={openPreview}
           onminimize={() => setCanvasCollapsed(true)}
         />
@@ -1198,6 +1200,7 @@
   <LivePreviewPane
     overlay
     data={previewData}
+    photos={canvasPhotos}
     onclose={() => (mobilePreviewOpen = false)}
     onopenfull={openPreview}
   />

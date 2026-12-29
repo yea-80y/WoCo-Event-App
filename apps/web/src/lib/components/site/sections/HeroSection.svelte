@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { siteImageUrl } from '../site-image-url.js';
+  import { siteImageUrl } from '../site-image-url.svelte.js';
   import { safeHref, safeSwarmRef, type HeroSection as HeroSectionType } from '@woco/shared';
 
   interface Props {
@@ -11,15 +11,17 @@
 
   // Organiser input: a link that is not an ordinary one renders as no button at all.
   const ctaHref = $derived(safeHref(section.ctaHref));
-  // A blob: address (the builder's preview) holds no character that could leave the url().
-  const bgRef = $derived(/^blob:[\w:/.-]+$/.test(section.bgImageRef ?? '') ? section.bgImageRef! : safeSwarmRef(section.bgImageRef));
-  const bgStyle = $derived(bgRef ? `background-image: url(${siteImageUrl(gatewayUrl, bgRef)})` : '');
+  // Only a Swarm reference or a picture the builder sent goes inside the url().
+  const bgUrl = $derived(
+    section.bgImageRef?.startsWith('held:') || safeSwarmRef(section.bgImageRef) ? siteImageUrl(gatewayUrl, section.bgImageRef!) : ''
+  );
+  const bgStyle = $derived(bgUrl ? `background-image: url(${bgUrl})` : '');
 </script>
 
 <section
   class="hero"
   style={bgStyle}
-  class:has-bg={!!bgRef}
+  class:has-bg={!!bgUrl}
   class:heading-only={!section.subheading && !(section.ctaLabel && ctaHref)}
 >
   <div class="inner">

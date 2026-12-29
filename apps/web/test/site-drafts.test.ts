@@ -150,12 +150,29 @@ test("a photo the browser can't keep is refused, not half-added", async () => {
   await assert.rejects(held.holdPhoto(PNG), /couldn't keep the photo/);
 });
 
-test("the preview's copy draws from this page, never a held reference", async () => {
+test("the preview is sent the pictures themselves, and draws them from its own address", async () => {
+  // The live app frames its preview from another origin, where this page's blob: addresses do not open.
   const ref = await held.holdPhoto(PNG);
-  const shown = JSON.stringify(held.withHeldUrls(withPhotos(ref)));
-  assert.doesNotMatch(shown, /held:/);
-  assert.match(shown, /blob:/);
-  assert.match(held.builderImageUrl("https://gw", ref), /^blob:/);
+  const sent = held.previewPhotos(withPhotos(ref));
+  assert.deepEqual(Object.keys(sent), [ref]);
+  assert.ok(sent[ref] instanceof Blob);
+  assert.deepEqual(held.previewPhotos(withPhotos("held:gone")), {});
+  const frozen = withPhotos(ref);
+  Object.freeze(frozen.theme);
+  frozen.pages.forEach((p) => p.sections.forEach(Object.freeze));
+  assert.doesNotThrow(() => held.previewPhotos(frozen), "looking must not write: the builder looks from a $derived");
+
+  const { siteImageUrl, takePreviewPhotos } = await import("../src/lib/components/site/site-image-url.svelte.js");
+  assert.equal(siteImageUrl("https://gw", ref), "");
+  takePreviewPhotos(sent);
+  const url = siteImageUrl("https://gw", ref);
+  assert.match(url, /^blob:/);
+  assert.notEqual(url, held.builderImageUrl("https://gw", ref));
+  takePreviewPhotos(sent);
+  assert.equal(siteImageUrl("https://gw", ref), url);
+  takePreviewPhotos({ "held:x": "javascript:1", ["a".repeat(64)]: new Blob(["x"]) });
+  assert.equal(siteImageUrl("https://gw", "held:x"), "");
+  assert.equal(siteImageUrl("https://gw", "a".repeat(64)), `https://gw/bytes/${"a".repeat(64)}`);
   assert.equal(held.builderImageUrl("https://gw", "ab"), "https://gw/bytes/ab");
 });
 

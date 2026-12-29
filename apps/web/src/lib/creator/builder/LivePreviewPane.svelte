@@ -9,6 +9,8 @@
   interface Props {
     /** JSON SiteRuntimeConfig snapshot — debounced upstream. */
     data: string;
+    /** Pictures still only on this device, by the reference standing for each. */
+    photos?: Record<string, Blob>;
     /** Fullscreen overlay (small screens) instead of a docked panel. */
     overlay?: boolean;
     onclose?: () => void;
@@ -17,7 +19,7 @@
     /** Collapse the docked pane (desktop split view only). */
     onminimize?: () => void;
   }
-  let { data, overlay = false, onclose, onopenfull, onminimize }: Props = $props();
+  let { data, photos = {}, overlay = false, onclose, onopenfull, onminimize }: Props = $props();
 
   let iframeEl = $state<HTMLIFrameElement | undefined>();
   let loaded = $state(false);
@@ -39,7 +41,7 @@
   // Push the latest snapshot whenever it changes, once the iframe is ready.
   $effect(() => {
     if (!loaded || !data) return;
-    iframeEl?.contentWindow?.postMessage({ type: 'woco-preview', data }, '*');
+    iframeEl?.contentWindow?.postMessage({ type: 'woco-preview', data, photos }, '*');
   });
 </script>
 
