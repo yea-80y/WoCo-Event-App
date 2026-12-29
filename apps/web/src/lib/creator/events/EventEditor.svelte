@@ -38,6 +38,8 @@
     cryptoRecipientMissing: boolean;
     /** The ticket types as edited; `series` is what they publish as. */
     tiers: TierGroup[];
+    /** Filled in from a link: nothing in it is looked up anywhere before the organiser uses it. */
+    fromLink?: boolean;
     geo?: EventGeo;
     tags?: EventTag[];
     /** Which route (docs/SEATING.md). Offered only with seatedEventsAllowed and a `seated` draft. */
@@ -66,6 +68,7 @@
     collectInfo = $bindable(),
     cryptoRecipientMissing = $bindable(),
     tiers = $bindable(),
+    fromLink = false,
     geo = $bindable(undefined),
     tags = $bindable([]),
   }: Props = $props();
@@ -131,7 +134,7 @@
   </div>
 </div>
 
-<LocationPicker bind:geo bind:location />
+<LocationPicker bind:geo bind:location {fromLink} />
 <GenreTagPicker bind:tags />
 
 {#if FEATURES.seatedEventsAllowed && seated && admission === "seated"}

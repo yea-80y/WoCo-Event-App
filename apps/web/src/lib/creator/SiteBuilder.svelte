@@ -704,6 +704,7 @@
               bind:collectInfo
               bind:cryptoRecipientMissing
               bind:tiers={eventTiers}
+              fromLink={!!linkOrigin}
               bind:admission
               bind:seated={seatedDraft}
               bind:standingToo
