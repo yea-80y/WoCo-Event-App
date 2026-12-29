@@ -4,6 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Interface } from "ethers";
 import { reissueNeverLanded } from "../src/lib/chain/event-contract-ledger.js";
 
 const OWNER = "0x" + "a1".repeat(20), NEW = "0x" + "b2".repeat(20), S1 = "0x" + "51".repeat(20), S2 = "0x" + "52".repeat(20);
@@ -12,7 +13,8 @@ const word = (a: string) => "0x" + a.slice(2).padStart(64, "0");
 const HASH = (n: number) => "0x" + n.toString(16).padStart(64, "0");
 
 /** A chain on which S1's nonce 7 is spent at block 100; `moves`: whether by our own transaction. */
-function node(o: { head: number; moves?: boolean; s2?: number }) {
+const MC = new Interface(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[])"]);
+function node(o: { head: number; moves?: boolean; s2?: number; answersAt?: number }) {
   const blocks: unknown[] = [];
   const at = (ref: unknown) => {
     blocks.push(ref);
@@ -20,16 +22,18 @@ function node(o: { head: number; moves?: boolean; s2?: number }) {
     return o.head;
   };
   const rpc = async (method: string, p: any[]) => {
-    if (method === "eth_getBlockByNumber") return { hash: HASH(o.head) };
+    if (method === "eth_getBlockByNumber") return { hash: HASH(o.head), number: "0x" + o.head.toString(16) };
     if (method === "eth_getTransactionCount") return "0x" + (at(p[1]) >= 100 ? (p[0] === S2 ? (o.s2 ?? 0) : 8) : 7).toString(16);
     assert.equal(method, "eth_call");
-    assert.equal(p[0].data.slice(0, 10), "0x17e7f2ff", "slotOwner(bytes32,uint256)");
-    return word(o.moves && at(p[1]) >= 100 ? NEW : (at(p[1]), OWNER));
+    const block = at(p[1]), [calls] = MC.decodeFunctionData("aggregate3", p[0].data);
+    assert.equal(calls[1].callData.slice(0, 10), "0x17e7f2ff", "slotOwner(bytes32,uint256)");
+    const ran = HASH(o.answersAt ?? block), owner = word(o.moves && block >= 100 && !o.answersAt ? NEW : OWNER);
+    return MC.encodeFunctionResult("aggregate3", [[ran, owner].map((returnData) => ({ success: true, returnData }))]);
   };
   return { blocks, rpc };
 }
 const ask = (n: ReturnType<typeof node>, txs = [{ nonce: 7, from: S1 }]) =>
-  reissueNeverLanded({ onChainEventId: "0x" + "ab".repeat(32), slot: 3, owner: OWNER, contract: "0x" + "c1".repeat(20), chainId: 1, txs }, n.rpc);
+  reissueNeverLanded({ onChainEventId: "0x" + "ab".repeat(32), slot: 3, owner: OWNER, contract: "0x" + "c1".repeat(20), chainId: 42161, txs }, n.rpc);
 
 test("the nonce went to another transaction and the slot never moved: proven", async () => {
   const n = node({ head: 101 });
@@ -40,6 +44,10 @@ test("the nonce went to another transaction and the slot never moved: proven", a
 test("the transaction landed, or the node is still behind it: never proven", async () => {
   assert.equal(await ask(node({ head: 101, moves: true })), false);
   assert.equal(await ask(node({ head: 99, moves: true })), false, "a lagging node still shows the old owner, and the old nonce with it");
+});
+
+test("a node that answers at another block than the one asked: no answer, never proven", async () => {
+  await assert.rejects(ask(node({ head: 101, moves: true, answersAt: 99 })), /asked for block 101, answered at 99/);
 });
 
 test("each transaction is judged by the wallet that signed it", async () => {

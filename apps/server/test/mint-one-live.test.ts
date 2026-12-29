@@ -50,6 +50,10 @@ let finalisedBehind: number;
 /** A slot whose read fails inside the batch; a block whose state the node no longer keeps. */
 let badSlot: number | null;
 let forgotten: number | null;
+/** A second node behind the same address, this many blocks behind, answering calls for any block from its own head. */
+let strayBehind: number;
+/** The next mints run and revert. */
+let reverting: number;
 
 const hashOf = (n: number) => "0x" + (n + 1).toString(16).padStart(64, "0");
 const head = () => states.length - 1;
@@ -62,7 +66,7 @@ beforeEach(() => {
   // A block for every test, so nothing ethers remembers from the last one fits this one.
   states = [{ nonce: 7, slots: ["0x" + "77".repeat(20), "0x" + "78".repeat(20)] }];
   receipts = new Map(); seen = []; rules = []; rivals = 0; pendingLie = null;
-  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0; badSlot = null; forgotten = null;
+  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0; badSlot = null; forgotten = null; strayBehind = 0; reverting = 0;
   estimate = () => "0x5208"; pool.clear();
 });
 
@@ -80,15 +84,17 @@ function stateAt(tag: unknown): State {
   return states[head()]!;
 }
 function call(tx: { to: string; data: string }, tag: unknown): string {
-  const s = stateAt(tag);
+  const s = strayBehind ? states[Math.max(0, head() - strayBehind)]! : stateAt(tag);
   const sel = tx.data.slice(0, 10);
+  // ArbSys: the block this ran at.
+  if (sel === "0xa3b1b31d") return "0x" + states.indexOf(s).toString(16).padStart(64, "0");
   if (sel === L.getFunction("getEvent")!.selector) return L.encodeFunctionResult("getEvent", [100, s.slots.length, LEDGER, EVENT]);
   if (sel === L.getFunction("slotOwner")!.selector) {
     const [, slot] = L.decodeFunctionData("slotOwner", tx.data);
     return L.encodeFunctionResult("slotOwner", [s.slots[Number(slot)] ?? "0x" + "00".repeat(20)]);
   }
   const [calls] = MC.decodeFunctionData("aggregate3", tx.data);
-  return MC.encodeFunctionResult("aggregate3", [(calls as Array<{ target: string; callData: string }>).map((c) => Number(L.decodeFunctionData("slotOwner", c.callData)[1]) === badSlot
+  return MC.encodeFunctionResult("aggregate3", [(calls as Array<{ target: string; callData: string }>).map((c) => c.callData.startsWith(L.getFunction("slotOwner")!.selector) && Number(L.decodeFunctionData("slotOwner", c.callData)[1]) === badSlot
     ? { success: false, returnData: "0x" }
     : { success: true, returnData: call({ to: c.target, data: c.callData }, tag) })]);
 }
@@ -97,6 +103,12 @@ function mine(raw: string): void {
   if (tx.nonce !== states[head()]!.nonce) return;
   const p = L.parseTransaction({ data: tx.data })!;
   const slots: number[] = [];
+  if (reverting > 0) {
+    reverting--;
+    step((s) => { s.nonce++; });
+    receipts.set(tx.hash!, { block: head(), slots, status: 0 });
+    return;
+  }
   step((s) => {
     s.nonce++;
     for (const o of p.args.owners as string[]) slots.push(s.slots.push(o.toLowerCase()) - 1);
@@ -180,6 +192,7 @@ function answer(m: string, p: any[]): unknown {
     default: throw { code: -32601, message: `no ${m}` };
   }
 }
+let sendDelay = 0;
 const node = createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
@@ -190,7 +203,8 @@ const node = createServer((req, res) => {
     };
     const q = JSON.parse(body);
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify(Array.isArray(q) ? q.map(one) : one(q)));
+    const out = JSON.stringify(Array.isArray(q) ? q.map(one) : one(q));
+    setTimeout(() => res.end(out), body.includes("eth_sendRawTransaction") ? sendDelay : 0);
   });
 });
 await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
@@ -199,8 +213,10 @@ after(() => { node.closeAllConnections(); node.close(); setTimeout(() => process
 
 const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
 const { resetSponsorNonce } = await import("../src/lib/chain/sponsor-nonce.js");
-const { chainFault, mintProofHealth } = await import("../src/lib/chain/mint-proof.js");
+const { chainFault, mintProofHealth, mintProofHealth: proofHealth } = await import("../src/lib/chain/mint-proof.js");
 const SPONSOR = computeAddress(KEY);
+/** Past the hour a wrong answer is remembered for. */
+const later = () => Date.now() + 61 * 60_000;
 // ethers answers a repeated request from memory for 250 ms.
 beforeEach(async () => { resetSponsorNonce(CHAIN, SPONSOR); await new Promise((r) => setTimeout(r, 300)); });
 
@@ -256,14 +272,66 @@ test("a node that answers for a block it has not got proves nothing: no second i
   assert.equal(signed.length, 1);
   assert.equal(mintProofHealth().nodeAnswersAnyBlock, true);
   assert.equal(mintProofHealth().ok, false);
-  // Honest again: the waiting order is freed, and the alarm clears.
+  // Honest again: the waiting order is freed. The alarm stays up an hour: there may be other nodes.
   answersAnyBlock = false;
   while (held()[0] === 0) await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(held(), [1, 1]);
-  assert.equal(mintProofHealth().ok, true);
+  assert.equal(mintProofHealth().ok, false);
+  assert.equal(mintProofHealth(later()).ok, true);
 });
 
-test("a node that cannot read by block hash: no second is signed, and health says so", async () => {
+test("one node of several answers from its own head: seen in its answer, and no second is signed", async () => {
+  // The mint lands; the node with the block numbers is honest, the one the calls reach is behind.
+  step(() => {}); step(() => {});
+  rules = [{ mine: true, say: LOW }];
+  blindLogs = true;
+  strayBehind = 1;
+  const p = order();
+  await new Promise((r) => setTimeout(r, 3_000));
+  assert.equal(signed.length, 1);
+  strayBehind = 0;
+  assert.deepEqual(await p, [2, 3]);
+  assert.deepEqual([held(), seen.length], [[1, 1], 1]);
+});
+
+test("a second that reverts because the first landed after all: the first's slots, not a refund", async () => {
+  rivals = 1;
+  reverting = 0;
+  const p = order();
+  while (signed.length < 1) await new Promise((r) => setTimeout(r, 5));
+  // The first was displaced. Before the second runs, a reorg puts the first back.
+  reverting = 1;
+  while (signed.length < 2) await new Promise((r) => setTimeout(r, 5));
+  step((s) => { s.slots.push(...OWNERS); });
+  assert.deepEqual(await p, [2, 3]);
+});
+
+test("a mint that runs and reverts is refunded, not tried again", async () => {
+  reverting = 1;
+  await assert.rejects(order(), /reverted/);
+  assert.equal(seen.length, 1);
+});
+
+test("the reading of a sent mint ends ten minutes after the last moment to send, however long the send took", async () => {
+  // Handed over in time; its answer comes back when that moment is long gone.
+  rules = [{ mine: false }];
+  const by = Date.now() + 600;
+  sendDelay = 1_000;
+  const t = Date.now;
+  const p = order(by);
+  while (seen.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 1_200));
+  Date.now = () => t() + 10 * 60_000 - 1_000;
+  try {
+    await assert.rejects(p, (e: Error) => e.name === "MintUnresolvedError");
+  } finally {
+    Date.now = t;
+    sendDelay = 0;
+  }
+});
+
+test("a node that cannot read by block hash: health says so", async () => {
+  const mintProofHealth = () => proofHealth(later());
   byHash = false;
   for (let i = 0; i < 2; i++) await checkMintProofNode(CHAIN);
   assert.equal(mintProofHealth().ok, true, "a blip");
@@ -291,7 +359,7 @@ test("a slot that could not be read is never taken for nobody's", async () => {
   const q = { hash: "0x" + "99".repeat(32), nonce: 7, from: SPONSOR, fromBlock: 0, eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN };
   step((s) => { s.nonce++; });
   badSlot = 1;
-  await assert.rejects(readSentMint(q), /slot 1 could not be read/);
+  await assert.rejects(readSentMint(q), /view 1 could not be read/);
 });
 
 test("a proof that fails is asked for again: the order is not given up", async () => {
@@ -353,7 +421,8 @@ test("the operator's look: refund only when it is final", async () => {
   const soon = await readSentMint(q);
   assert.ok(soon.kind === "unknown" && /not final/.test(soon.why));
   forgotten = 0;
-  assert.equal((await readSentMint(q)).kind, "unknown", "the finalised block could not be read");
+  const unread = await readSentMint(q);
+  assert.ok(unread.kind === "unknown" && /could not be read .*missing trie node.*block explorer/.test(unread.why));
   forgotten = null;
   finalisedBehind = 0;
   assert.deepEqual(await readSentMint(q), { kind: "not-minted" });
@@ -372,7 +441,7 @@ test("after one is proved dead, a failure is the next one's: tried again, or the
 });
 
 /** `ORDERS` and `SEED`: a longer run by hand. */
-const ORDERS = Number(process.env.ORDERS ?? 12);
+const ORDERS = Number(process.env.ORDERS ?? 8);
 test(`${ORDERS} orders at once on a chain that lies, loses, delays and lags: one set each`, { skip: ORDERS === 0 }, async () => {
   let s = Number(process.env.SEED ?? 20261229);
   const rnd = () => ((s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);

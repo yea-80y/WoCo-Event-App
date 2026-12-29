@@ -1555,14 +1555,13 @@ export async function fulfilPaidSession(
 // ---------------------------------------------------------------------------
 
 /**
- * How long a paid order goes on trying a step that left nothing behind. With the 10 minutes a
- * sent mint is then read for (`MINT_RESOLVE_BOUND_MS`), inside the 20 its hold is kept
- * (`FULFIL_PIN_MS`): after that its tickets can be sold to somebody else.
+ * How long a paid order goes on trying a step that left nothing behind.
  */
 export const PAID_RETRY_MS = 5 * 60_000;
 /**
  * No mint is sent later than this into an order, a second one after a displaced first included:
- * read for ten minutes, it must still fit inside the hold.
+ * read for ten minutes (`MINT_RESOLVE_BOUND_MS`), it must still fit inside the twenty its hold is
+ * kept (`FULFIL_PIN_MS`), after which its tickets can be sold to somebody else.
  */
 export const PAID_LAST_SEND_MS = 9 * 60_000;
 export const PAID_RETRY_WAITS_MS = [2_000, 4_000, 8_000, 15_000] as const;

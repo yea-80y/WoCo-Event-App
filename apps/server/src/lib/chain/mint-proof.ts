@@ -7,12 +7,14 @@
  * so no later block changes that.
  *
  * The block is named by its HASH (EIP-1898): a node behind, or on another fork, has to refuse,
- * where a block NUMBER could be answered from its own head. Every slot of the event is looked
+ * where a block NUMBER could be answered from its own head. Each read of the ledger also brings
+ * back the block it ran at, for a node that answers anyway: behind a provider's address there are
+ * many nodes, and asking one says nothing of the next. Every slot of the event is looked
  * at, not only those since the send: a count read earlier could belong to a replaced block.
  */
 
 import { Interface, type JsonRpcProvider } from "ethers";
-import { decodeAggregate3, encodeAggregate3, MULTICALL3_ADDRESS } from "@woco/shared/chain/multicall";
+import { blockNumberCall, decodeAggregate3, encodeAggregate3, MULTICALL3_ADDRESS, staticCall, uintAt, type ViewCall } from "@woco/shared/chain/multicall";
 
 /** One JSON-RPC call, never answered from memory (ethers remembers its own reads for 250 ms). */
 export type Rpc = (method: string, params: unknown[]) => Promise<unknown>;
@@ -41,22 +43,26 @@ export type MintProof =
   | { kind: "unknown"; why: string };
 
 /** Reads at one block; a node that does not hold it refuses. */
-export type BlockRef = { blockHash: string; requireCanonical: true };
-
-export async function blockRef(rpc: Rpc, tag: "latest" | "finalized"): Promise<BlockRef> {
-  const head = (await rpc("eth_getBlockByNumber", [tag, false])) as { hash?: unknown } | null;
-  if (typeof head?.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(head.hash)) throw new Error(`no ${tag} block`);
-  return { blockHash: head.hash, requireCanonical: true };
+type BlockRef = { blockHash: string; requireCanonical: true };
+export interface Block {
+  number: number;
+  ref: BlockRef;
 }
 
-export async function accountNumberAt(rpc: Rpc, account: string, at: BlockRef): Promise<number> {
-  const raw = await rpc("eth_getTransactionCount", [account, at]);
+export async function newestBlock(rpc: Rpc, tag: "latest" | "finalized"): Promise<Block> {
+  const head = (await rpc("eth_getBlockByNumber", [tag, false])) as { hash?: unknown; number?: unknown } | null;
+  if (typeof head?.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(head.hash) || typeof head.number !== "string") throw new Error(`no ${tag} block`);
+  return { number: Number(head.number), ref: { blockHash: head.hash, requireCanonical: true } };
+}
+
+async function accountNumberAt(rpc: Rpc, account: string, at: Block): Promise<number> {
+  const raw = await rpc("eth_getTransactionCount", [account, at.ref]);
   if (typeof raw !== "string" || !/^0x[0-9a-f]+$/i.test(raw)) throw new Error("no transaction count");
   return Number(raw);
 }
 
-/** Whether every sender is past its number at `at`; the count of the first sender, or null while one may still run. */
-export async function numbersPassed(rpc: Rpc, txs: readonly SentTx[], at: BlockRef): Promise<number | null> {
+/** Whether every sender is past its number at `at`; the highest count, or null while one may still run. */
+export async function numbersPassed(rpc: Rpc, txs: readonly SentTx[], at: Block): Promise<number | null> {
   let next = 0;
   for (const from of new Set(txs.map((t) => t.from.toLowerCase()))) {
     const count = await accountNumberAt(rpc, from, at);
@@ -68,22 +74,39 @@ export async function numbersPassed(rpc: Rpc, txs: readonly SentTx[], at: BlockR
 
 const LEDGER = new Interface([
   "function getEvent(bytes32) view returns (uint64 totalSupply, uint64 nextSlot, address organiser, bytes32 manifestRef)",
-  "function slotOwner(bytes32 eventId, uint256 slot) view returns (address)",
 ]);
+/** `slotOwner(bytes32,uint256)`. By hand: ethers' encoder takes seconds, on the one thread, for a big event. */
+const SLOT_OWNER = "0x17e7f2ff";
 const SLOTS_PER_CALL = 500;
 const CALLS_AT_ONCE = 4;
 
+/**
+ * Views at `at`, each `[call, exact answer length]`. Throws unless the answer says it ran at that
+ * very block, or when any view failed. A chain with no block source (`blockNumberCall`) always throws.
+ */
+export async function readAt(rpc: Rpc, chainId: number, at: Block, views: ReadonlyArray<readonly [ViewCall, number]>): Promise<Uint8Array[]> {
+  const calls: Array<readonly [ViewCall, number]> = [[blockNumberCall(chainId), 32], ...views];
+  const raw = await rpc("eth_call", [{ to: MULTICALL3_ADDRESS, data: encodeAggregate3(calls.map((c) => c[0])) }, at.ref]);
+  const [ran, ...out] = decodeAggregate3(raw as string, calls.map((c) => c[1]));
+  if (!ran || uintAt(ran, 0) !== BigInt(at.number)) {
+    if (ran) noteWrongBlock(chainId);
+    throw new Error(`asked for block ${at.number}, answered at ${ran ? uintAt(ran, 0) : "none"}`);
+  }
+  return out.map((word, i) => {
+    if (!word) throw new Error(`view ${i} could not be read`);
+    return word;
+  });
+}
+
 /** Every slot each of `owners` holds at `at`. Throws rather than leave one unread. */
-export async function slotsHeldAt(rpc: Rpc, q: Pick<MintProofQuery, "contract" | "eventId" | "owners">, at: BlockRef): Promise<Map<string, number[]>> {
-  const ev = await rpc("eth_call", [{ to: q.contract, data: LEDGER.encodeFunctionData("getEvent", [q.eventId]) }, at]);
-  const minted = Number(LEDGER.decodeFunctionResult("getEvent", ev as string).nextSlot);
+export async function slotsHeldAt(rpc: Rpc, q: Pick<MintProofQuery, "chainId" | "contract" | "eventId" | "owners">, at: Block): Promise<Map<string, number[]>> {
+  const [ev] = await readAt(rpc, q.chainId, at, [[{ target: q.contract, data: LEDGER.encodeFunctionData("getEvent", [q.eventId]) }, 128]]);
+  const minted = Number(LEDGER.decodeFunctionResult("getEvent", ev!).nextSlot);
   const held = new Map<string, number[]>(q.owners.map((o) => [o.toLowerCase(), []]));
   const read = async (first: number) => {
     const n = Math.min(SLOTS_PER_CALL, minted - first);
-    const calls = Array.from({ length: n }, (_, i) => ({ target: q.contract, data: LEDGER.encodeFunctionData("slotOwner", [q.eventId, first + i]) }));
-    const out = decodeAggregate3((await rpc("eth_call", [{ to: MULTICALL3_ADDRESS, data: encodeAggregate3(calls) }, at])) as string, calls.map(() => 32));
+    const out = await readAt(rpc, q.chainId, at, Array.from({ length: n }, (_, i) => [{ target: q.contract, data: staticCall(SLOT_OWNER, q.eventId, first + i) }, 32] as const));
     out.forEach((word, i) => {
-      if (!word) throw new Error(`slot ${first + i} could not be read`);
       held.get("0x" + Buffer.from(word.slice(12)).toString("hex"))?.push(first + i);
     });
   };
@@ -99,21 +122,30 @@ export async function slotsHeldAt(rpc: Rpc, q: Pick<MintProofQuery, "contract" |
 
 /** Keys seen owning two slots: one payment got two sets. */
 const twice = new Set<string>();
-/** By chain: the node answered for a block that does not exist, or could not read a real one by hash. */
-const nodes = new Map<number, { answersAnything: boolean; failures: number }>();
+/** By chain: when a node last answered for a block it was not asked about; reads by hash failed in a row, at the newest block and at a finalised one. */
+const nodes = new Map<number, { wrongBlockAt: number; failures: number; finalFailures: number }>();
 const nodeState = (chainId: number) => {
   let s = nodes.get(chainId);
-  if (!s) nodes.set(chainId, (s = { answersAnything: false, failures: 0 }));
+  if (!s) nodes.set(chainId, (s = { wrongBlockAt: -Infinity, failures: 0, finalFailures: 0 }));
   return s;
 };
 /** One failed read is a blip. */
 const FAILURES_ALARM = 3;
+/** One bad node among several is met now and then: a good answer after it does not clear it. */
+const WRONG_BLOCK_ALARM_MS = 60 * 60_000;
 
-export function mintProofHealth(): { ok: boolean; mintedTwice: number; nodeAnswersAnyBlock: boolean; readsByHashFail: boolean } {
+function noteWrongBlock(chainId: number): void {
+  nodeState(chainId).wrongBlockAt = Date.now();
+  console.error(`[mint-proof] chain ${chainId}: a node answered for another block than the one asked for`);
+}
+
+export function mintProofHealth(now = Date.now()): { ok: boolean; mintedTwice: number; nodeAnswersAnyBlock: boolean; readsByHashFail: boolean; finalReadsFail: boolean } {
   const all = [...nodes.values()];
-  const nodeAnswersAnyBlock = all.some((n) => n.answersAnything);
+  const nodeAnswersAnyBlock = all.some((n) => now - n.wrongBlockAt < WRONG_BLOCK_ALARM_MS);
   const readsByHashFail = all.some((n) => n.failures >= FAILURES_ALARM);
-  return { ok: twice.size === 0 && !nodeAnswersAnyBlock && !readsByHashFail, mintedTwice: twice.size, nodeAnswersAnyBlock, readsByHashFail };
+  // Not an alarm: orders do not need it, only the operator's "never minted".
+  const finalReadsFail = all.some((n) => n.finalFailures >= FAILURES_ALARM);
+  return { ok: twice.size === 0 && !nodeAnswersAnyBlock && !readsByHashFail, mintedTwice: twice.size, nodeAnswersAnyBlock, readsByHashFail, finalReadsFail };
 }
 
 function noteTwice(q: Pick<MintProofQuery, "contract" | "eventId">, held: Map<string, number[]>): void {
@@ -156,12 +188,10 @@ async function refusesUnknownBlock(rpc: Rpc, chainId: number): Promise<boolean> 
     answer = await rpc("eth_getTransactionCount", [ACCOUNT, NO_BLOCK]);
   } catch (err) {
     if (!saysNoSuchBlock(err)) throw err;
-    nodeState(chainId).answersAnything = false;
     return true;
   }
   if (answer === null || answer === undefined) throw new Error("no answer for an unknown block");
-  nodeState(chainId).answersAnything = true;
-  console.error(`[mint-proof] chain ${chainId}: the node answered for a block that does not exist - no mint is proved dead`);
+  noteWrongBlock(chainId);
   return false;
 }
 
@@ -170,11 +200,18 @@ export async function checkNodeForProofs(rpc: Rpc, chainId: number): Promise<voi
   const s = nodeState(chainId);
   try {
     await refusesUnknownBlock(rpc, chainId);
-    await accountNumberAt(rpc, ACCOUNT, await blockRef(rpc, "latest"));
+    await readAt(rpc, chainId, await newestBlock(rpc, "latest"), []);
     s.failures = 0;
   } catch (err) {
     s.failures++;
     console.warn(`[mint-proof] chain ${chainId}: reading by block hash failed (${s.failures}):`, chainFault(err));
+  }
+  try {
+    await readAt(rpc, chainId, await newestBlock(rpc, "finalized"), []);
+    s.finalFailures = 0;
+  } catch (err) {
+    s.finalFailures++;
+    console.warn(`[mint-proof] chain ${chainId}: reading a finalised block failed (${s.finalFailures}):`, chainFault(err));
   }
 }
 
@@ -185,7 +222,7 @@ export async function checkNodeForProofs(rpc: Rpc, chainId: number): Promise<voi
  * one (needed before money goes back by hand). Throws when a read fails: that is no answer.
  */
 export async function proveMint(q: MintProofQuery, rpc: Rpc, tag: "latest" | "finalized" = "latest"): Promise<MintProof> {
-  const at = await blockRef(rpc, tag);
+  const at = await newestBlock(rpc, tag);
   // First, and cheap: while a number is open there is nothing to scan for.
   const next = await numbersPassed(rpc, q.txs, at);
   if (next === null) return { kind: "unknown", why: "its transaction may still land" };
@@ -199,7 +236,14 @@ export async function proveMint(q: MintProofQuery, rpc: Rpc, tag: "latest" | "fi
   return { kind: "unknown", why: "only some of its tickets are on the chain" };
 }
 
-/** After an order that signed more than once: a reorg can still land both (alarm only). */
-export async function lookForTwice(q: Pick<MintProofQuery, "contract" | "eventId" | "owners">, rpc: Rpc): Promise<void> {
-  noteTwice(q, await slotsHeldAt(rpc, q, await blockRef(rpc, "latest")));
+/** When an order that signed more than once is looked at again: a reorg can still land both. */
+const TWICE_LOOKS_MS = [0, 2 * 60_000, 20 * 60_000];
+
+/** Alarm only. Never throws; the timers do not hold the process. */
+export function watchForTwice(q: Pick<MintProofQuery, "chainId" | "contract" | "eventId" | "owners">, rpc: Rpc, looks: readonly number[] = TWICE_LOOKS_MS): void {
+  const look = () =>
+    newestBlock(rpc, "latest").then((at) => slotsHeldAt(rpc, q, at)).then((held) => noteTwice(q, held)).catch((err) => {
+      console.warn(`[mint-proof] event=${q.eventId}: could not look for a second set:`, chainFault(err));
+    });
+  for (const ms of looks) setTimeout(() => void look(), ms).unref();
 }

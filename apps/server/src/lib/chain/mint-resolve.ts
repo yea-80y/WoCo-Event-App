@@ -280,8 +280,8 @@ export type MintBroadcast =
 /**
  * Prepare (block read, populate, estimate, sign) and broadcast one mint through
  * the sponsor nonce queue, reporting which phase a failure came from.
- * `isRefusal` names the raw-send errors that prove the node did not take the
- * transaction (nonce already used, replacement underpriced, insufficient funds).
+ * `isRefusal` names the raw-send errors in which the node says it did not take the
+ * transaction: its word, not proof.
  */
 export async function broadcastMint(io: {
   queue(send: (o: MintNonce) => Promise<string>): Promise<string>;
