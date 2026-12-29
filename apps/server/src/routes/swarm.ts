@@ -29,6 +29,7 @@ import {
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
+import { hexToBytes } from "@noble/hashes/utils.js";
 
 /**
  * Generic client-signed Single-Owner-Chunk write rail (Phase A of
@@ -68,6 +69,12 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   }
   if (b.gatewayUrl !== undefined && typeof b.gatewayUrl !== "string") {
     return c.json({ ok: false, error: "Invalid gatewayUrl" }, 400);
+  }
+  // A stored SOC is listed on our gateway, and bee may read the chunk it wraps as a manifest
+  // root. Every payload WoCo writes is JSON or a feed page, neither of which can match.
+  const payloadHex = b.payload.replace(/^0x/, "");
+  if (/^(?:[0-9a-fA-F]{2})*$/.test(payloadHex) && servesAsPage(hexToBytes(payloadHex))) {
+    return c.json({ ok: false, error: "This payload would be served as a website; this route stores data only" }, 400);
   }
 
   // After the shape check (so a malformed flood is a 400, not a charge) and

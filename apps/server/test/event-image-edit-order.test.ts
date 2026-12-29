@@ -29,6 +29,7 @@ let bee: FakeBee;
 let app: Hono;
 let shared: typeof import("@woco/shared");
 let mantaray: typeof import("@woco/shared/swarm/mantaray");
+let setStripeAccount: typeof import("../src/lib/stripe/accounts.js").setStripeAccount;
 
 before(async () => {
   proxy = createServer((req, res) => {
@@ -56,6 +57,7 @@ before(async () => {
   mkdirSync(join(dir, ".data"));
   shared = await import("@woco/shared");
   mantaray = await import("@woco/shared/swarm/mantaray");
+  ({ setStripeAccount } = await import("../src/lib/stripe/accounts.js"));
   const { events } = await import("../src/routes/events.js");
   app = new Hono();
   app.route("/api/events", events);
@@ -66,7 +68,9 @@ after(async () => {
   proxy.close();
 });
 
-async function post(path: string, body: unknown, parent = Wallet.createRandom()): Promise<{ status: number; error: string; imageHash?: string }> {
+/** Signed by `parent`, a Stripe-verified organiser unless `verified` is false. */
+async function post(path: string, body: unknown, parent = Wallet.createRandom(), verified = true): Promise<{ status: number; error: string; code?: string; imageHash?: string }> {
+  if (verified) setStripeAccount(parent.address.toLowerCase(), `acct_${randomUUID().slice(0, 8)}`, true);
   const session = Wallet.createRandom();
   const nonce = randomUUID();
   const message = {
@@ -102,11 +106,21 @@ async function post(path: string, body: unknown, parent = Wallet.createRandom())
     },
     body: text,
   });
-  const json = (await resp.json().catch(() => ({}))) as { error?: unknown; data?: { eventFeed?: { imageHash?: string } } };
-  return { status: resp.status, error: String(json.error ?? ""), imageHash: json.data?.eventFeed?.imageHash };
+  const json = (await resp.json().catch(() => ({}))) as { error?: unknown; code?: string; data?: { eventFeed?: { imageHash?: string } } };
+  return { status: resp.status, error: String(json.error ?? ""), code: json.code, imageHash: json.data?.eventFeed?.imageHash };
 }
 
-test("an image for an event the caller does not own is never stored or listed", async () => {
+test("an image from an account that is not a verified organiser is refused, and nothing stored", async () => {
+  const picture = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("unverified ".repeat(8))]);
+  const [blobs, lists] = [bee.blobs.size, listed.length];
+  const r = await post(`/api/events/no-such-event-${randomUUID()}/update-meta`, { image: picture.toString("base64") }, Wallet.createRandom(), false);
+  assert.equal(r.status, 403, r.error);
+  assert.equal(r.code, "STRIPE_VERIFICATION_REQUIRED");
+  assert.equal(bee.blobs.size, blobs);
+  assert.equal(listed.length, lists);
+});
+
+test("an image for an event a verified organiser does not own is never stored or listed", async () => {
   const picture = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from("any bytes at all ".repeat(8))]);
   const [blobs, lists] = [bee.blobs.size, listed.length];
   const r = await post(`/api/events/no-such-event-${randomUUID()}/update-meta`, { image: picture.toString("base64") });

@@ -232,6 +232,26 @@ test("the avatar route refuses a page, a polyglot and a non-picture; a picture g
   assert.notEqual(ok.status, 400);
 });
 
+test("the SOC relay refuses a payload bee could serve as a page, before anything else is checked", async () => {
+  const soc = (payload: Uint8Array) => ({
+    owner: "0x" + "11".repeat(20),
+    identifier: "22".repeat(32),
+    signature: "33".repeat(65),
+    span: "0000000000000000",
+    payload: Buffer.from(payload).toString("hex"),
+  });
+  for (const bad of [siteRoot(), keyed(v01Root(), randomBytes(32))]) {
+    const r = await post("/api/swarm/soc", soc(bad));
+    assert.equal(r.status, 400);
+    assert.match(r.error, /would be served as a website/);
+  }
+  const prefixed = await post("/api/swarm/soc", { ...soc(siteRoot()), payload: "0x" + Buffer.from(siteRoot()).toString("hex") });
+  assert.match(prefixed.error, /would be served as a website/, "a 0x prefix changes nothing");
+  // A JSON payload, as WoCo writes them, gets past this check (and stops later, on the made-up signature).
+  const json = await post("/api/swarm/soc", soc(Buffer.from(JSON.stringify({ format: "woco.profile.v1", name: "x" }))));
+  assert.doesNotMatch(json.error, /would be served as a website/);
+});
+
 test("the raw bytes relay refuses a page and takes other bytes", async () => {
   for (const bad of [siteRoot(), v01Root(), keyed(v01Root(), randomBytes(32)), jpegPage()]) {
     const r = await post("/api/swarm/bytes", { dataB64: b64(bad) });

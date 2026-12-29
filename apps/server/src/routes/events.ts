@@ -38,6 +38,7 @@ import { orderFieldsRefusal } from "../lib/event/order-fields.js";
 import { saleBoundsRefusal } from "../lib/event/series-window.js";
 import { END_DATE_PAST_SALES_CLOSE } from "../lib/event/end-date-guard.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
+import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 const events = new Hono<AppEnv>();
 
 // ---------------------------------------------------------------------------
@@ -536,6 +537,13 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
   }
 
   if (body.image !== undefined) {
+    // Stored and listed on our gateway: the same verified organiser a site's pictures ask for,
+    // so a caller who wrote an event feed of their own cannot store bytes through it.
+    const refusal = await refuseUnlessVerifiedOrganiser(
+      parentAddress,
+      "Event pictures are for Stripe-verified organisers. Complete identity verification in Dashboard → Payments, then try again.",
+    );
+    if (refusal) return c.json(refusal, 403);
     if (typeof body.image !== "string") return c.json({ ok: false, error: "image must be a string" }, 400);
     let imageData: Uint8Array;
     try {
