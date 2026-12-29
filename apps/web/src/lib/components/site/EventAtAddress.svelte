@@ -4,16 +4,18 @@
   import { findEvent } from "./event-at-address.js";
 
   let { code, siteId, apiUrl, eventsHref, onfound }: {
-    code: string; siteId: string; apiUrl: string; eventsHref: string; onfound: (eventId: string) => void;
+    code: string; siteId: string; apiUrl: string; eventsHref: string; /** The visitor may have moved on by the time it is found: the code says which address this answers. */
+    onfound: (code: string, eventId: string) => void;
   } = $props();
 
   let view = $state<"loading" | "none" | "failed">("loading");
 
   async function look(): Promise<void> {
     view = "loading";
+    const asked = code;
     try {
-      const id = await findEvent(code, siteId, apiUrl);
-      if (id) onfound(id);
+      const id = await findEvent(asked, siteId, apiUrl);
+      if (id) onfound(asked, id);
       else view = "none";
     } catch {
       view = "failed";

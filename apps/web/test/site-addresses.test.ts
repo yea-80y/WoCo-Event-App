@@ -116,7 +116,7 @@ test("a buyer comes back from Stripe to the page they paid on, with the event th
     for (const here of ["", "about", "events/summer-party-1a2b3c4d", `#/events/${ID}`, `events/x-1a2b3c4d?a=1#/events/${ID}`]) {
       at(root + here);
       const sent = checkoutReturn();
-      assert.equal(sent.siteId, SITE.siteId);
+      assert.deepEqual(sent, { siteId: SITE.siteId, returnUrl: (root + here).split(/[?#]/)[0], cancelUrl: root + here });
       const back = checkoutRedirectUrls({ eventId: ID, ...sent, frontendUrl: () => assert.fail("the page was named") });
       const page = (root + here).split(/[?#]/)[0];
       assert.equal(back.successUrl, `${page}#/events/${ID}?stripe=success&session_id={CHECKOUT_SESSION_ID}`);

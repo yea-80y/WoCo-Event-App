@@ -84,11 +84,13 @@
   function readRoute(): Route {
     if (!hasPageAddresses()) return parseHash();
     let slug: string | null;
+    let anchor = window.location.hash;
     // What is after the # wins: old links, a seat map, the privacy notice and the way back from Stripe.
     if (window.location.hash.startsWith('#/')) {
       const r = parseHash();
       if (r.type !== 'page') return r;
       slug = r.slug;
+      anchor = '';
     } else {
       const code = eventCodeAtAddress();
       if (code) {
@@ -99,7 +101,7 @@
     }
     const file = slug === null ? null : pageFile(slug);
     if (file !== null) {
-      const to = pageUrl(file) + window.location.search;
+      const to = pageUrl(file) + window.location.search + anchor;
       if (to !== window.location.href) history.replaceState(history.state, '', new URL(to, window.location.href).href);
     }
     return { type: 'page', slug: slug ?? '/' };
@@ -519,7 +521,7 @@
         siteId={site.siteId}
         {apiUrl}
         eventsHref={siteLink('#' + eventsPageSlug())}
-        onfound={(eventId) => { route = { type: 'event', eventId }; }}
+        onfound={(code, eventId) => { if (route.type === 'find-event' && route.code === code) route = { type: 'event', eventId }; }}
       />
     {/key}
   {:else if route.type === 'event'}
