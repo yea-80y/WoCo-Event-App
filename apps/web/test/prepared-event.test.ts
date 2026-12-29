@@ -76,6 +76,7 @@ test("what the link leaves out stays empty, and only a name, price and number ar
   }
   const bare = draftFromLink(read("title=Night"));
   assert.deepEqual([bare.form.startDate, bare.form.location, bare.form.tiers.length, bare.form.tiers[0]!.price], ["", "", 1, ""]);
+  assert.equal(bare.form.tiers[0]!.waves[0]!.totalSupply, null, "no ticket in the link: our usual number is not theirs either");
 });
 
 test("the same event is the same draft however its link is written; another event is another", () => {

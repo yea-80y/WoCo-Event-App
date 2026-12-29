@@ -53,7 +53,7 @@ export function draftFromLink(event: PreparedEvent, now = Date.now()): EventDraf
       startDate: pickerValue(event.start, "start"),
       endDate: pickerValue(event.end, "end"),
       location: place,
-      tiers: event.tickets.length ? event.tickets.map((t) => tierFromLink(t, event.currency || "GBP")) : [newTier()],
+      tiers: (event.tickets.length ? event.tickets : [{ name: newTier().tierName, price: "", quantity: null }]).map((t) => tierFromLink(t, event.currency || "GBP")),
     },
     link: { timeZone: event.timeZone, place, currency: event.currency, unread },
   };

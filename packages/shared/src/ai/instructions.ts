@@ -30,13 +30,13 @@ The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined wi
 - start and end: local time at the venue, YYYY-MM-DDTHH:MM. A night that finishes after midnight ends on the next day.
 - tz: the venue's time zone, for example Europe/London
 - venue, city, country (two letters, for example GB)
-- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Early%20bird~12.50~100. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets.
+- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Early%20bird~12.50~100. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If you were not told the price or the number, leave that part empty: ticket=Standard~~250
 - currency: ${listed(EVENT_LINK_CURRENCIES)}, one for the whole event
 
 Example:
 ${EVENT_LINK_EXAMPLE}
 
-Never invent a fact. If the person did not give a price, a date, a venue or a number of tickets, leave that field out and say in one line what is missing. Tell them to check the date, times and prices before they publish.
+Never invent a fact. If the person did not give a price, a date, a venue or a number of tickets, leave it out and say in one line what is missing. Tell them to check the date, times and prices before they publish.
 `;
 
 /** The whole file. */

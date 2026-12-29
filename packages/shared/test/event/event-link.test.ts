@@ -134,16 +134,21 @@ test("the longest link allowed is read at once, whatever is in it", () => {
     fill("%"), fill("&"), fill("="), fill("a=&"), fill("ticket=~&"), fill("~", "ticket="), fill("1", "ticket=T~"), fill("0", "ticket=T~5~1"),
     fill("%0D", "description="), fill("+", "title="), fill("%20", "description=a"), fill("%E2%80%AE", "title="),
     fill("%F0%9F%98%80", "title="), fill("A/", "tz="), fill("-", "tz=A"), fill("2", "start="), fill("%2F", "country="),
+    // A long run that ends in something else: what a pattern looking for the end tries again from every step.
+    ...["title=", "description=a", "ticket="].flatMap((field) => ["+", "\n", "0", "~", "-", "a+"].map((unit) => `${fill(unit, field).slice(0, -1)}x`)),
   ];
-  for (const h of hostile) {
+  // The best of a few tries: a busy machine slows one of them, text that blows up slows every one.
+  const quickest = (read: () => void): number => Math.min(...Array.from({ length: 8 }, () => {
     const t = performance.now();
-    readEventLink(h);
-    const ms = performance.now() - t;
-    assert.ok(ms < 100, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
+    read();
+    return performance.now() - t;
+  }));
+  for (const h of hostile) {
+    const ms = quickest(() => readEventLink(h));
+    assert.ok(ms < 50, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
   }
-  const t = performance.now();
-  eventLinkIn(` ${"http(".repeat(200_000)}#${EVENT_LINK_ROUTE}?${")".repeat(200_000)}`);
-  assert.ok(performance.now() - t < 200);
+  const pasted = ` ${"http(".repeat(200_000)}#${EVENT_LINK_ROUTE}?${")".repeat(200_000)}`;
+  assert.ok(quickest(() => eventLinkIn(pasted)) < 200);
 });
 
 test("a pasted link is found on its own, in a message, and in brackets", () => {
@@ -169,6 +174,10 @@ test("the text an AI reads and the code that reads its link agree", () => {
   assert.deepEqual([...new URLSearchParams(fields).keys()].filter((k) => !(EVENT_LINK_FIELDS as readonly string[]).includes(k)), []);
   assert.equal(e.tickets.length, 2);
   for (const c of EVENT_LINK_CURRENCIES) assert.ok(AI_TXT.includes(c));
+  // A part nobody gave is left empty, and reads back as a gap without a complaint.
+  const gap = /leave that part empty: ticket=(\S+)/.exec(AI_TXT)![1]!;
+  const withGap = read(q({ title: "A" }, [gap]));
+  assert.deepEqual([withGap.tickets, withGap.unread], [[{ name: "Standard", price: "", quantity: 250 }], []]);
   assert.ok(EVENT_LINK_LIMITS.description >= 1500);
   assert.match(AI_TXT, /description \(optional, plain text, up to 1500 characters\)/);
   assert.ok(AI_TXT.length < 3_000, "an assistant may only read the start of it");
