@@ -32,12 +32,24 @@ const refusal = (o: Parameters<typeof orderKeys>[0]) => {
 };
 beforeEach(() => { process.env.LEDGER3_MINT_SEED_SECRET = SECRET; });
 
+test("a server that sells on another ledger is green without the secret, one that needs it is red", () => {
+  delete process.env.LEDGER3_MINT_SEED_SECRET;
+  assert.deepEqual(mintSeedsHealth(false), { ok: true, secretFp: null, open: 0, oldestAgeMs: null, unreadable: 0, otherSecret: 0 });
+  assert.equal(mintSeedsHealth(true).ok, false);
+});
+
 test("the same order gets the same keys, each ticket and each order its own", () => {
   const a = order();
   const first = addresses(a);
   assert.deepEqual(addresses(a), first);
   assert.deepEqual(addresses({ ...a, contract: { ...CONTRACT, address: CONTRACT.address.toLowerCase() }, onChainEventId: EVENT.toUpperCase().replace("0X", "0x") }), first);
   assert.equal(new Set([...first, ...addresses(order())]).size, 6);
+});
+
+test("each order's value is its own, so the environment's secret alone makes no key", () => {
+  const salts = [order(), order(), order()].map((o) => { orderKeys(o); return JSON.parse(readFileSync(file(o.id), "utf-8")).salt as string; });
+  assert.ok(salts.every((s) => /^[0-9a-f]{64}$/.test(s)));
+  assert.equal(new Set(salts).size, 3);
 });
 
 test("the derivation is fixed: a build that changed it could not finish an order the last one began", () => {
