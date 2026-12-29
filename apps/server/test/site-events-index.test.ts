@@ -251,6 +251,18 @@ test("the public list shows an event the moment it is added, with a short browse
   assert.equal(full.headers.get("Cache-Control"), "public, max-age=30, stale-while-revalidate=60");
 });
 
+test("adding or removing an event replaces the list visitors were already being shown", async () => {
+  const owner = await organiser();
+  const siteId = site(owner, "absent");
+  const eventId = event(owner);
+  const shown = async () => ((await (await app.request(`/api/sites/${siteId}/events-full`)).json()) as { data: { index: { events: Array<{ eventId: string }> } } }).data.index.events.map((e) => e.eventId);
+  assert.deepEqual(await shown(), []);
+  assert.equal((await addEvent(owner, siteId, eventId)).status, 200);
+  assert.deepEqual(await shown(), [eventId]);
+  assert.equal((await removeEvent(owner, siteId, eventId)).status, 200);
+  assert.deepEqual(await shown(), []);
+});
+
 test("a checkout straight after an add finds the new event's signer", async () => {
   const owner = await organiser();
   const siteId = site(owner, "absent");
