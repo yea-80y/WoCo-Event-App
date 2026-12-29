@@ -37,6 +37,8 @@ import { failureSentence } from "../lib/http/error-class.js";
 import { orderFieldsRefusal } from "../lib/event/order-fields.js";
 import { saleBoundsRefusal } from "../lib/event/series-window.js";
 import { END_DATE_PAST_SALES_CLOSE } from "../lib/event/end-date-guard.js";
+import { servesAsPage } from "../lib/swarm/page-shaped.js";
+import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 const events = new Hono<AppEnv>();
 
 // ---------------------------------------------------------------------------
@@ -503,6 +505,7 @@ events.post("/", requireAuth, async (c) => {
 // client to re-sign — it never writes the client's SOC.
 const META_TEXT_LIMITS = { title: 200, tagline: 200, description: 10_000, location: 300 } as const;
 const MAX_EVENT_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_UPLOAD_FAILED = "Image upload failed";
 
 events.post("/:id/update-meta", requireAuth, async (c) => {
   const eventId = c.req.param("id");
@@ -510,6 +513,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
   const body = c.get("body") as UpdateEventMetaRequest;
 
   const updates: EventMetaUpdates = {};
+  let storeImage: (() => Promise<string>) | undefined;
   for (const field of Object.keys(META_TEXT_LIMITS) as (keyof typeof META_TEXT_LIMITS)[]) {
     const v = body[field];
     if (v === undefined) continue;
@@ -533,6 +537,13 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
   }
 
   if (body.image !== undefined) {
+    // Stored and listed on our gateway: the same verified organiser a site's pictures ask for,
+    // so a caller who wrote an event feed of their own cannot store bytes through it.
+    const refusal = await refuseUnlessVerifiedOrganiser(
+      parentAddress,
+      "Event pictures are for Stripe-verified organisers. Complete identity verification in Dashboard → Payments, then try again.",
+    );
+    if (refusal) return c.json(refusal, 403);
     if (typeof body.image !== "string") return c.json({ ok: false, error: "image must be a string" }, 400);
     let imageData: Uint8Array;
     try {
@@ -544,25 +555,34 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
     if (imageData.length === 0 || imageData.length > MAX_EVENT_IMAGE_BYTES) {
       return c.json({ ok: false, error: "Image must be under 8 MB" }, 400);
     }
-    try {
-      // Same batch routing as create — the event's batch, never a purchase trigger —
-      // with the Etherna failover (#912).
-      const selection = routeSave(() =>
-        batchForDeploy({
-          ownerAddress: parentAddress,
-          gatewayUrl: typeof body.gatewayUrl === "string" ? body.gatewayUrl : "",
-          deployType: "event",
-        }),
-      );
-      const imageHash = await uploadToBytes(imageData, selection, { failover: { parent: parentAddress } });
-      await whitelistHashes([imageHash]).catch((err) =>
-        console.warn("[event] edit-image whitelist failed (non-critical):", err));
-      updates.imageHash = imageHash;
-    } catch (err) {
-      if (err instanceof PlatformBatchUnavailable) return c.json({ ok: false, error: err.message, code: err.code }, 503);
-      console.error("[api] update-meta image upload failed:", err);
-      return c.json({ ok: false, error: "Image upload failed" }, 502);
+    // Listed on our gateway once stored, which serves a manifest root as a page.
+    if (servesAsPage(imageData)) {
+      return c.json({ ok: false, error: "That file isn't a picture. Choose a JPEG, PNG, WebP, GIF or SVG image." }, 400);
     }
+    const bytes = imageData;
+    // Run by the edit only once the caller is known to own the event and the edit is valid:
+    // stored before that, anyone signed in could have bytes stored and listed on the gateway.
+    storeImage = async () => {
+      try {
+        // Same batch routing as create — the event's batch, never a purchase trigger —
+        // with the Etherna failover (#912).
+        const selection = routeSave(() =>
+          batchForDeploy({
+            ownerAddress: parentAddress,
+            gatewayUrl: typeof body.gatewayUrl === "string" ? body.gatewayUrl : "",
+            deployType: "event",
+          }),
+        );
+        const imageHash = await uploadToBytes(bytes, selection, { failover: { parent: parentAddress } });
+        await whitelistHashes([imageHash]).catch((err) =>
+          console.warn("[event] edit-image whitelist failed (non-critical):", err));
+        return imageHash;
+      } catch (err) {
+        if (err instanceof PlatformBatchUnavailable) throw err;
+        console.error("[api] update-meta image upload failed:", err);
+        throw new Error(IMAGE_UPLOAD_FAILED);
+      }
+    };
   }
 
   if (body.tags !== undefined) {
@@ -599,7 +619,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
     updates.subEnsLabel = null;
   }
 
-  if (Object.keys(updates).length === 0) {
+  if (Object.keys(updates).length === 0 && !storeImage) {
     return c.json({ ok: false, error: "No editable fields provided" }, 400);
   }
 
@@ -608,7 +628,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
     : undefined;
 
   try {
-    const updated = await updateEventMetadata({ eventId, parentAddress, updates, signerHint });
+    const updated = await updateEventMetadata({ eventId, parentAddress, updates, signerHint, storeImage });
     // Merged feed goes back on every path: Phase B owners re-sign their SOC with
     // it; legacy callers need it for the fresh imageHash (already platform-written).
     // #644: carried into the feed the owner re-signs, so an ordinary edit after
@@ -623,6 +643,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
       msg === "Not the event creator" ? 403 :
       msg === "Invalid event dates" || msg === "endDate is before startDate" ? 400 :
       msg === EVENT_PLACE_REQUIRED ? 400 :
+      msg === IMAGE_UPLOAD_FAILED ? 502 :
       msg.startsWith(END_DATE_PAST_SALES_CLOSE) ? 400 :
       // The on-chain sales end, or the event's own latest version (#657).
       msg.startsWith("Could not verify") ? 503 : 500;

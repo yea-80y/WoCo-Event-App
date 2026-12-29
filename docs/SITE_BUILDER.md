@@ -159,7 +159,9 @@ message; the builder applies it (`layout/site-edit.ts`), records it for undo (`b
 the whole design) and sends the new design back. The preview never changes the design itself. On the
 live app it is on ANOTHER origin (the deploy's `<base>` points at the gateway): only messages cross,
 photos are sent as pictures, and both sides check who is speaking (`builder/preview-windows.ts`).
-Test builder work with page and frame on two origins.
+Test builder work with page and frame on two origins. The design reaches the preview by message
+only: a published page draws the config baked into it and never one from browser storage, which
+other pages on a gateway origin can write.
 
 **A new section or item kind ships in this order:** the server, a site runtime release, then the app.
 The app first would let someone publish a page on a runtime that draws nothing for it.

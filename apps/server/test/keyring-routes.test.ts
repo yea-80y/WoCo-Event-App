@@ -6,8 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
-import { Wallet, TypedDataEncoder } from "ethers";
-import { createHash, randomUUID } from "node:crypto";
+import { Wallet, TypedDataEncoder, keccak256, toUtf8Bytes } from "ethers";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,9 @@ const { keyring } = await import("../src/routes/keyring.js");
 const { installRing, noRings } = await import("./helpers/key-ring.js");
 const { encodeKeyRing, parseKeyRing } = await import("@woco/shared/keyring/ring");
 const { _setCurrentRingDepsForTests, currentRing } = await import("../src/lib/keyring/current-ring.js");
+const { xwing, isValidXWingPublicKey } = await import("@woco/shared/crypto/xwing");
+const { orderKeyRef } = await import("@woco/shared");
+const { servesAsPage } = await import("../src/lib/swarm/page-shaped.js");
 
 const app = new Hono();
 app.route("/api/keyring", keyring);
@@ -107,6 +110,53 @@ test("ring store: an order key sent with the ring must be the ring's own", async
   const res = await post("/api/keyring/ring", s, { dataB64: Buffer.from(bytes).toString("base64"), orderKeyB64: Buffer.from(wrong).toString("base64") });
   assert.equal(res.status, 400);
   assert.match(res.json.error, /not this ring's/);
+});
+
+/**
+ * A real X-Wing key whose bytes our gateway would also serve as a page: bytes 32-62 are
+ * bytes 0-30 XORed with bee's v0.2 version hash. Bytes 0-31 are drawn until every 12-bit
+ * coefficient they and their XORed copy encode is under ML-KEM's modulus, which is what
+ * the key check asks of them.
+ */
+function pageShapedKey(): Uint8Array {
+  const base = xwing.keygen().publicKey;
+  const vh = Buffer.from(keccak256(toUtf8Bytes("mantaray:0.2")).slice(2, 64), "hex");
+  const coefficientsFit = (b: Uint8Array) => {
+    for (let i = 0; i + 2 < 66; i += 3) {
+      if ((b[i]! | ((b[i + 1]! & 0x0f) << 8)) >= 3329 || ((b[i + 1]! >> 4) | (b[i + 2]! << 4)) >= 3329) return false;
+    }
+    return true;
+  };
+  for (let attempt = 0; attempt < 200_000; attempt++) {
+    const k = new Uint8Array(base);
+    k.set(randomBytes(32), 0);
+    for (let i = 0; i < 31; i++) k[32 + i] = k[i]! ^ vh[i]!;
+    if (coefficientsFit(k) && isValidXWingPublicKey(k)) return k;
+  }
+  throw new Error("no page-shaped key found");
+}
+
+/** The caller's own ring, naming `key` as its order key. */
+async function ringNaming(s: Awaited<ReturnType<typeof walletSession>>, key: Uint8Array) {
+  await installRing(s.parent);
+  const r = await currentRing(s.parent);
+  const ring = r.status === "ring" ? r.ring : (null as never);
+  return { dataB64: Buffer.from(encodeKeyRing({ ...ring, orderKeyRef: orderKeyRef(key) })).toString("base64"), orderKeyB64: Buffer.from(key).toString("base64") };
+}
+
+test("ring store: an order key must be a real key, and never one our gateway would serve as a page", async () => {
+  const s = await walletSession();
+  const page = pageShapedKey();
+  assert.equal(servesAsPage(page), true);
+  for (const bad of [new Uint8Array(1216).fill(0xff), page]) {
+    const res = await post("/api/keyring/ring", s, await ringNaming(s, bad));
+    assert.equal(res.status, 400);
+    assert.match(res.json.error, /not an order key/);
+  }
+  // A real key gets past the check, on to the unlock this account does not have.
+  const res = await post("/api/keyring/ring", s, await ringNaming(s, xwing.keygen().publicKey));
+  assert.equal(res.status, 403);
+  assert.equal(res.json.error, "ticket_required");
 });
 
 test("ring store: a ring for the caller's account still needs an unlocked account", async () => {

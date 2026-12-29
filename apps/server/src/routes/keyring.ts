@@ -21,6 +21,8 @@ import { whitelistHashes } from "../lib/swarm/whitelist.js";
 import { encodeKeyRing, parseKeyRing } from "@woco/shared/keyring/ring";
 import { ORDER_KEY_BYTES, orderKeyRef } from "@woco/shared";
 import { bytesTreeChunks } from "@woco/shared/swarm/bytes-tree";
+import { isValidXWingPublicKey } from "@woco/shared/crypto/xwing";
+import { servesAsPage } from "../lib/swarm/page-shaped.js";
 
 export const keyring = new Hono<AppEnv>();
 
@@ -83,6 +85,11 @@ keyring.post("/ring", jsonBodyLimit(MAX_KEY_RING_BYTES * 2), requireAuth, async 
   }
   if (orderKey && (orderKey.length !== ORDER_KEY_BYTES || orderKeyRef(orderKey) !== ringOrderKeyRef)) {
     return c.json({ ok: false, error: "That order key is not this ring's" }, 400);
+  }
+  // The ring names the key's address, so any 1216 bytes would match one: only a real key is
+  // stored, and never one our gateway would serve as a page (it lists what it stores).
+  if (orderKey && (!isValidXWingPublicKey(orderKey) || servesAsPage(orderKey))) {
+    return c.json({ ok: false, error: "That is not an order key" }, 400);
   }
   if (!RING_PER_ACCOUNT.peek(account)) {
     c.header("Retry-After", "3600");
