@@ -103,6 +103,20 @@ test("an address names a page, an event or nothing of this site's", () => {
   }
 });
 
+test("no address takes long to read, however long and whatever it is made of", () => {
+  for (const unit of ["/", "a/", "-", "events/", "%2F", "1a2b3c4d-"]) {
+    const long = unit.repeat(Math.ceil(400_000 / unit.length));
+    for (const path of [long, `a${long}b`, `events/${long}`, `events/${long}x`]) {
+      at(`https://venue.example/${path}`);
+      const before = process.cpuUsage();
+      slugAtAddress(); eventCodeAtAddress(); siteRoot(); isSiteAddress(window.location.href);
+      const { user, system } = process.cpuUsage(before);
+      // Processor time, as a busy machine makes the clock run on; this takes milliseconds.
+      assert.ok(user + system < 2_000_000, `${unit}: ${(user + system) / 1000} ms`);
+    }
+  }
+});
+
 test("`/events` is the page that lists events, whatever the organiser called it", () => {
   const slugAt = (pages: unknown[]) => { at("https://venue.example/events", { site: { siteId: "s", pages } }); return slugAtAddress(); };
   assert.equal(slugAt(SITE.pages), "/events");

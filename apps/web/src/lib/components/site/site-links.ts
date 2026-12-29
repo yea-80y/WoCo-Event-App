@@ -23,7 +23,15 @@ export const hasPageAddresses = (): boolean =>
 export const siteRoot = (): string => new URL(/^\/bzz\/[^/]+\//.exec(window.location.pathname)?.[0] ?? "/", window.location.href).href;
 
 /** The address below the site's root, without its slashes: "" at home, `events/summer-party-1a2b3c4d`. */
-const addressPath = (): string => window.location.pathname.slice(new URL(siteRoot()).pathname.length).replace(/^\/+|\/+$/g, "");
+function addressPath(): string {
+  const path = window.location.pathname.slice(new URL(siteRoot()).pathname.length);
+  let from = 0;
+  let to = path.length;
+  // Counted, not matched: a pattern for the slashes at the end takes the square of a long run of them.
+  while (from < to && path[from] === "/") from++;
+  while (to > from && path[to - 1] === "/") to--;
+  return path.slice(from, to);
+}
 
 /** The file a page is stored as ("" = home), or null when this site has none for it. */
 export function pageFile(slug: string): string | null {
