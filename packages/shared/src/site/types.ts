@@ -1,4 +1,5 @@
 import type { Hex64, Hex0x } from "../types.js";
+import type { LayoutSection } from "./layout.js";
 
 // ---------------------------------------------------------------------------
 // Site schema — shared between builder UI, server, and deployed site runtime
@@ -29,8 +30,16 @@ export type TemplateId = "pub-venue-v1" | "nightlife-v1" | "clean-modern-v1";
 // Theme
 // ---------------------------------------------------------------------------
 
-/** Font family choice — limited allowlist so the deployed bundle stays small. */
-export type FontFamilyId = "system" | "serif" | "display";
+/**
+ * Fonts a site may use, by name. Their files and stacks are the web app's
+ * (`lib/components/site/layout/fonts.ts`); a visitor downloads only those a page uses.
+ */
+export const FONT_FAMILY_IDS = [
+  "system", "serif", "display", "inter", "work-sans", "outfit", "space-grotesk", "archivo", "syne",
+  "unbounded", "oswald", "barlow-condensed", "bebas-neue", "anton", "bungee", "space-mono",
+  "abril-fatface", "dm-serif-display", "fraunces", "cormorant-garamond", "lora", "caveat",
+] as const;
+export type FontFamilyId = (typeof FONT_FAMILY_IDS)[number];
 
 /** Logo size scale — controls height in the site nav bar and intro animation. */
 export type LogoSize = "sm" | "md" | "lg" | "xl";
@@ -65,6 +74,8 @@ export interface ThemeTokens {
   siteDescription?: string;
   palette: SitePalette;
   fontFamily: FontFamilyId;
+  /** Headings, where they differ from `fontFamily`. */
+  headingFont?: FontFamilyId;
   radius: RadiusScale;
   /** Navigation layout. Defaults to "topbar" if absent (backwards compatible). */
   navStyle?: NavStyleId;
@@ -243,7 +254,8 @@ export type Section =
   | MapSection
   | ContactFormSection
   | EmbedSection
-  | ProductGridSection;
+  | ProductGridSection
+  | LayoutSection;
 
 export type SectionType = Section["type"];
 

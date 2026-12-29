@@ -1,3 +1,5 @@
+import { safeSwarmRef } from "@woco/shared";
+
 /**
  * Where a site draws its images from. A published site holds only Swarm references. In the
  * builder's preview a photo not uploaded yet stands as a `held:` reference, and the builder
@@ -19,3 +21,7 @@ export function siteImageUrl(gatewayUrl: string, ref: string): string {
   if (ref.startsWith("held:")) return Object.hasOwn(sent, ref) ? sent[ref] : "";
   return `${gatewayUrl}/bytes/${ref}`;
 }
+
+/** The same, safe inside a CSS url() too: only a Swarm reference or a picture the builder sent. */
+export const safeImageUrl = (gatewayUrl: string, ref: string | undefined): string =>
+  ref?.startsWith("held:") || safeSwarmRef(ref) ? siteImageUrl(gatewayUrl, ref!) : "";

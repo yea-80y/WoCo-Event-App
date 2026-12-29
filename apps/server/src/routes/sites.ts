@@ -55,6 +55,7 @@ import { writeEthernaFeedUpdate } from "../lib/etherna/soc-send.js";
 import { feedIndexUnavailableBody, isStorageBusy, storageBusyBody, STORAGE_BUSY_RETRY_AFTER_HEADER } from "../lib/swarm/storage-busy.js";
 import { beginDeploy, CLIENT_POINTER_HOLD_MS, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE } from "../lib/site/deploy-guard.js";
 import {
+  eachSiteImage,
   siteConfigTopic,
   sitePagesTopicFn,
   siteEventsIndexTopic,
@@ -1214,18 +1215,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
 
     // Collect all image refs from the site so they're accessible via the gateway.
     const imageRefs: string[] = [];
-    if (site.theme.logoSwarmRef && !/^0+$/.test(site.theme.logoSwarmRef)) imageRefs.push(site.theme.logoSwarmRef);
-    for (const page of site.pages ?? []) {
-      for (const sec of page.sections ?? []) {
-        if (sec.type === 'hero' && sec.bgImageRef && !/^0+$/.test(sec.bgImageRef)) imageRefs.push(sec.bgImageRef);
-        if (sec.type === 'gallery') {
-          for (const img of sec.images ?? []) {
-            if (img.ref && !/^0+$/.test(img.ref)) imageRefs.push(img.ref);
-          }
-        }
-        if (sec.type === 'image' && sec.ref && !/^0+$/.test(sec.ref)) imageRefs.push(sec.ref);
-      }
-    }
+    eachSiteImage(site, (ref) => { if (!/^0+$/.test(ref)) imageRefs.push(ref); });
 
     // Whitelist BZZ hash, feed manifest, and all image refs on the gateway.
     // Fire-and-forget — whitelist failure must not block the deploy response.
