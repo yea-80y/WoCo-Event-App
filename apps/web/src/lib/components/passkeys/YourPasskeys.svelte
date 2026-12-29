@@ -3,6 +3,9 @@
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
   import {
+    CODE_DOOR_LINE,
+    CODE_REMOVAL_LINE,
+    CODE_WITHOUT_KEYS_LINE,
     doorsWithoutBoxKey,
     EMAIL_ADD_SENTENCE,
     EMAIL_AFTER_REMOVAL_LINE,
@@ -11,6 +14,8 @@
     EMAIL_OFF_CONFIRM_LINE,
     EMAIL_OFF_KEEPS_LINE,
     EMAIL_REMOVAL_LINE,
+    TWO_CODES_LINE,
+    UNREAD_DOOR_LINE,
     type PasskeyRow,
   } from "../../auth/your-passkeys-data.js";
   import FinishLinkNotice from "./FinishLinkNotice.svelte";
@@ -18,8 +23,10 @@
   import RemovalSteps from "./RemovalSteps.svelte";
   import { CONFIRMING_ON_BASE_MESSAGE } from "../../keyring/removal-steps.js";
   import {
+    LAST_CODE_MESSAGE,
     LAST_OPENER_SELF_MESSAGE,
     LAST_OPENER_WARNING,
+    OPENERS_UNREAD_MESSAGE,
     OWED_BOX_BODY,
     OWED_BOX_TITLE,
     OWED_FINISH_ADD_FIRST,
@@ -71,9 +78,17 @@
   let linkWorking = $state(false);
 
   const loadLinkAnotherDevice = () => import("./LinkAnotherDevice.svelte");
+  const loadRecoveryCodePanel = () => import("./RecoveryCodePanel.svelte");
+  // Making a recovery code, or replacing one (two doors PR 3).
+  let coding = $state<{ replace: string | null } | null>(null);
+  let codeWorking = $state(false);
   // What the removal in the open confirm would leave (Guard G): "refused" - this sign-in is the last key that opens the
-  // account's data; "last-opener" - another such key (a warning). Null while unread: the removal checks again itself.
-  let verdict = $state<"ok" | "last-opener" | "refused" | null>(null);
+  // account's data; "last-opener" - another such key (a warning); "last-code" and "unread" - refused too (two doors
+  // PR 3). Null while unread: the removal checks again itself.
+  let verdict = $state<import("@woco/shared/keyring/doors").RemovalVerdict | null>(null);
+  const refusal = $derived(
+    verdict === "refused" ? LAST_OPENER_SELF_MESSAGE : verdict === "unread" ? OPENERS_UNREAD_MESSAGE : verdict === "last-code" ? LAST_CODE_MESSAGE : null,
+  );
   // "Finish removing" pressed here (5b4b-3 PR 3 rule 3.3 i).
   let finishingOwed = $state(false);
   let owedError = $state<string | null>(null);
@@ -90,18 +105,20 @@
   // The account's email sign-in as this passkey device sees it: the key that made it, listed, no ring entry, no record.
   const emailDoors = $derived(boxKey ? doorsWithoutBoxKey(rows, needsKeys, creator) : rows.filter((r) => r.signedInWith).map((r) => r.key));
   const isEmailDoor = (r: PasskeyRow) => emailDoors.includes(r.key);
-  const passkeysNeedingKeys = $derived(needsKeys.filter((k) => !emailDoors.includes(k)));
+  const codes = $derived(rows.filter((r) => r.kind === "code"));
+  // A code cannot be given keys: its row says to replace it.
+  const passkeysNeedingKeys = $derived(needsKeys.filter((k) => !emailDoors.includes(k) && rows.some((r) => r.key === k && r.kind === "passkey")));
   // Under Safe, while Base's safe head is awaited, the page may be left (Fable 12-07 design).
   const runningHint = $derived(auth.removalProgress?.step === "confirming" ? CONFIRMING_ON_BASE_MESSAGE : "Keep this page open.");
   const linkedOnly = $derived(!auth.isAccountOwner);
-  const busy = $derived((linking && linkWorking) || (adding !== "closed" && adding !== "explain" && adding !== "done") || removing !== null);
+  const busy = $derived((linking && linkWorking) || (adding !== "closed" && adding !== "explain" && adding !== "done") || removing !== null || codeWorking);
   // The backup and add-a-device sections: no flow open, never on a device linked the old way.
-  const sectionsShown = $derived(auth.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed");
+  const sectionsShown = $derived(auth.isConnected && manages && loaded && !linkedOnly && !linking && adding === "closed" && coding === null);
   // Where the [Add a device] button is shown and can be pressed (its section, past `{#if !canAdd}`).
   const addDeviceOffered = $derived(sectionsShown && boxKey && canAdd && !busy);
   const current = $derived(rows.find((r) => r.signedInWith) ?? null);
-  // Passkeys on the account's list: a device linked the old way is not a backup, nor is the email sign-in.
-  const fullPasskeys = $derived(rows.filter((r) => !r.linkedBefore && !isEmailDoor(r)).length);
+  // Passkeys on the account's list: a device linked the old way is not a backup, nor is the email sign-in or a code.
+  const fullPasskeys = $derived(rows.filter((r) => r.kind === "passkey" && !r.linkedBefore && !isEmailDoor(r)).length);
 
   function day(ms: number): string {
     return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
@@ -109,9 +126,11 @@
 
   // "Your first passkey": the key that made the account, when it is known (Safe) - never another owner with no record;
   // otherwise only when exactly one passkey has no date - that one is it.
-  const undated = $derived(rows.filter((r) => r.addedAt === null && !r.linkedBefore && !isEmailDoor(r)).length);
+  const undated = $derived(rows.filter((r) => r.kind === "passkey" && r.addedAt === null && !r.linkedBefore && !isEmailDoor(r)).length);
   function title(r: PasskeyRow): string {
     if (isEmailDoor(r)) return "Email sign-in";
+    if (r.kind === "code") return "Recovery code";
+    if (r.kind === "unread") return "Passkey or recovery code";
     if (r.linkedBefore) return names?.name(r.provider) ?? "Linked device";
     const first = creator !== null ? r.key === creator : undated === 1;
     return names?.name(r.provider) ?? (r.addedAt === null && first ? "Your first passkey" : "Passkey");
@@ -189,9 +208,22 @@
     linkMode = "link";
   }
 
+  function openCode(replace: string | null): void {
+    if (linking) closeLink();
+    confirming = null;
+    adding = "closed";
+    coding = { replace };
+  }
+
+  function closeCode(): void {
+    coding = null;
+    codeWorking = false;
+  }
+
   function openConfirm(key: string): void {
     // A panel only waiting for a code gives way: one passkey change at a time.
     if (linking) closeLink();
+    closeCode();
     confirming = key;
     removeError = null;
     withoutKeys = [];
@@ -229,6 +261,10 @@
     const r = rows.find((x) => x.key === key);
     return r ? title(r) : "Another of your passkeys";
   };
+
+  // What a removal leaves without the new keys: a passkey is set up again, a code has no device to do that on.
+  const leftOutLine = (key: string) =>
+    codes.some((r) => r.key === key) ? "Your recovery code will need replacing afterwards." : `${nameOf(key)} needs setting up again on its own device afterwards.`;
 
   async function remove(r: PasskeyRow): Promise<void> {
     removing = r.key;
@@ -280,14 +316,14 @@
 <section class="block" aria-labelledby="passkeys-title">
   <header>
     <h2 id="passkeys-title">Your passkeys</h2>
-    <p class="lede">Each one opens your account and can do everything.</p>
+    <p class="lede">{codes.length > 0 ? "Each passkey opens your account and can do everything." : "Each one opens your account and can do everything."}</p>
   </header>
 
   <!-- A removal this list did not start (Finish removing, or one resumed at the unlock): its steps here, not off-screen. -->
   {#if auth.removalProgress && removing === null}
     <div class="panel" role="status" aria-live="polite">
       <p class="panel-title">Securing your account</p>
-      <RemovalSteps />
+      <RemovalSteps what={coding?.replace ? "recovery code" : "passkey"} />
       <p class="hint">{runningHint}</p>
     </div>
   {/if}
@@ -359,6 +395,10 @@
                 {/if}
                 {#if isEmailDoor(r)}
                   <span class="where">{EMAIL_DOOR_LINE}</span>
+                {:else if r.kind === "code"}
+                  <span class="where">{boxKey && needsKeys.includes(r.key) ? CODE_WITHOUT_KEYS_LINE : CODE_DOOR_LINE}</span>
+                {:else if r.kind === "unread"}
+                  <span class="where">{UNREAD_DOOR_LINE}</span>
                 {/if}
                 <span class="meta">
                   {#if r.addedAt !== null}<span>Added {day(r.addedAt)}</span>{/if}
@@ -366,8 +406,13 @@
                   {:else if r.onThisDevice}<span class="tag">On this device</span>{/if}
                 </span>
               </div>
+              <!-- The only recovery code is replaced, never just removed (two doors PR 3): from a passkey only, like the code itself. -->
+              {#if r.kind === "code" && (codes.length === 1 || !boxKey)}
+                {#if auth.canMakeRecoveryCode && canAdd && coding === null}
+                  <button class="remove" onclick={() => openCode(r.key)} disabled={busy} aria-label="Replace your recovery code">Replace</button>
+                {/if}
               <!-- Email sign-in is switched off by its own step (5b4b-3 PR 3 Q4), never by "Remove": from a passkey only. -->
-              {#if (linkedOnly ? r.signedInWith : rows.length > 1) && confirming !== r.key && !isEmailDoor(r)}
+              {:else if (linkedOnly ? r.signedInWith : rows.length > 1) && confirming !== r.key && !isEmailDoor(r)}
                 <button
                   class="remove"
                   onclick={() => openConfirm(r.key)}
@@ -389,9 +434,9 @@
             {/if}
             {#if confirming === r.key}
               <div class="confirm">
-                {#if r.signedInWith && verdict === "refused"}
-                  <!-- Guard G: the last key that opens the data never removes itself (5b4b-3 PR 3). -->
-                  <p>{LAST_OPENER_SELF_MESSAGE}</p>
+                {#if refusal}
+                  <!-- Guard G: the last key that opens the data never removes itself (5b4b-3 PR 3); nor does the last code go. -->
+                  <p>{refusal}</p>
                   <div class="pair">
                     <button class="btn btn--ghost" onclick={() => (confirming = null)}>Keep it</button>
                   </div>
@@ -407,8 +452,8 @@
                   </div>
                 {:else if removing === r.key && auth.removalProgress}
                   <div role="status" aria-live="polite" class="running">
-                    <p class="confirm-title">{isEmailDoor(r) ? "Turning off email sign-in" : "Removing this passkey"}</p>
-                    <RemovalSteps />
+                    <p class="confirm-title">{isEmailDoor(r) ? "Turning off email sign-in" : r.kind === "code" ? "Removing this recovery code" : "Removing this passkey"}</p>
+                    <RemovalSteps what={r.kind === "code" ? "recovery code" : "passkey"} />
                     <p class="hint">{runningHint}</p>
                   </div>
                 {:else if !boxKey}
@@ -430,12 +475,25 @@
                   <p class="hint">{PASSKEY_ONLY_RECOVERY_NOTE}</p>
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
                   {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}
-                    <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
+                    <p class="hint">{leftOutLine(k)}</p>
                   {/each}
                   {#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}
                   <div class="pair">
                     <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
                       {removing === r.key ? "Turning off…" : "Turn off email sign-in"}
+                    </button>
+                    <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
+                  </div>
+                {:else if r.kind === "code"}
+                  <p class="confirm-title">Remove this recovery code?</p>
+                  <p>{CODE_REMOVAL_LINE} {estimate ?? "This can take a minute or two - keep this page open."}</p>
+                  {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
+                  {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}
+                    <p class="hint">{leftOutLine(k)}</p>
+                  {/each}
+                  <div class="pair">
+                    <button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>
+                      {removing === r.key ? "Removing…" : "Remove code"}
                     </button>
                     <button class="btn btn--ghost" onclick={() => (confirming = null)} disabled={removing !== null}>Cancel</button>
                   </div>
@@ -448,7 +506,7 @@
                   <p class="hint">Anything that passkey already downloaded stays on it.</p>
                   {#if doorPassHere}<p class="hint">Door scanners will need a new door pass afterwards.</p>{/if}
                   {#each withoutKeys.filter((k) => !emailDoors.includes(k)) as k (k)}
-                    <p class="hint">{nameOf(k)} needs setting up again on its own device afterwards.</p>
+                    <p class="hint">{leftOutLine(k)}</p>
                   {/each}
                   {#if emailDoors.length > 0}<p class="hint">{EMAIL_AFTER_REMOVAL_LINE}</p>{/if}
                   {#if verdict === "last-opener"}<p class="hint">{LAST_OPENER_WARNING}</p>{/if}
@@ -468,8 +526,15 @@
         {/each}
       </ul>
       {#if removeError}<p class="err" role="alert">{removeError}</p>{/if}
+      {#if codes.length > 1 && boxKey}<p class="hint">{TWO_CODES_LINE}</p>{/if}
 
-      {#if linking}
+      {#if coding}
+        {#await loadRecoveryCodePanel() then { default: RecoveryCodePanel }}
+          <RecoveryCodePanel replace={coding.replace} bind:working={codeWorking} onchange={() => void load()} onclose={closeCode} />
+        {:catch}
+          <p class="err">Couldn't open this - check your connection and try again.</p>
+        {/await}
+      {:else if linking}
         {#await loadLinkAnotherDevice() then { default: LinkAnotherDevice }}
           <LinkAnotherDevice mode={linkMode} bind:working={linkWorking} onlinked={() => { loaded = false; void load(); }} onclose={closeLink} />
         {:catch}
@@ -562,6 +627,24 @@
       {/if}
     </div>
   </section>
+
+  <!-- With one on the account, its row above says so and offers Replace. -->
+  {#if auth.canMakeRecoveryCode && codes.length === 0}
+  <section class="block" aria-labelledby="code-title">
+    <h2 id="code-title">Recovery code</h2>
+    <p class="body">
+      If your passkeys ever stop working, a recovery code gets you back into your account. WoCo never sees it and keeps
+      no copy.
+    </p>
+    {#if !canAdd}
+      <p class="muted">{unlocksWhen("A recovery code")}</p>
+    {:else}
+      <div class="action">
+        <button class="btn btn--ghost" onclick={() => openCode(null)} disabled={busy}>Make a recovery code</button>
+      </div>
+    {/if}
+  </section>
+  {/if}
 
   <!-- Linking another device hands it the account's keys: a sign-in with a box key only. -->
   {#if boxKey}

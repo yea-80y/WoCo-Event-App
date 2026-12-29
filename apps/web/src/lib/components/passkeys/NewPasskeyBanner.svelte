@@ -14,6 +14,9 @@
   const EMAIL_ALERT_LINE = "A passkey removed from here can't sign in or change your account, but it still holds your account's keys.";
 
   let added = $state<string[]>([]);
+  // A recovery code someone else added is named as one (two doors PR 3); one that could not be read stays a "passkey".
+  let codes = $state(false);
+  const what = $derived(codes ? "recovery code" : "passkey");
   let working = $state(false);
   let error = $state<string | null>(null);
   let checked = false;
@@ -25,7 +28,11 @@
     const self = auth.seedAddress;
     void import("../../auth/new-passkey-alert.js")
       .then((m) => m.passkeysAddedSinceLastLook(parent, self))
-      .then((keys) => (added = keys))
+      .then(async (keys) => {
+        const kinds = keys.length > 0 ? await auth.doorKinds(keys) : {};
+        codes = keys.length > 0 && keys.every((k) => kinds[k] === "code");
+        added = keys;
+      })
       .catch(() => {});
   });
 
@@ -41,8 +48,8 @@
     error = null;
     const shown = added;
     try {
-      // One confirm and one list change for all of them.
-      await auth.removePasskeys(shown);
+      // One confirm and one list change for all of them. Theirs by their own word: even an only recovery code goes.
+      await auth.removePasskeys(shown, { notMine: true });
       added = [];
       if (auth.parent) (await import("../../auth/new-passkey-alert.js")).acknowledgePasskeys(auth.parent, shown);
     } catch (e) {
@@ -55,7 +62,7 @@
 
 {#if added.length > 0}
   <div class="alert" role="alert">
-    <p class="title">{added.length === 1 ? "A new passkey was added to your account" : `${added.length} new passkeys were added to your account`}</p>
+    <p class="title">{added.length === 1 ? `A new ${what} was added to your account` : `${added.length} new ${what}s were added to your account`}</p>
     {#if auth.holdsBoxSeed}
       <p class="body">If that wasn't you, remove {added.length === 1 ? "it" : "them"} now - {added.length === 1 ? "it stops" : "they stop"} working straight away.</p>
     {:else}

@@ -11,6 +11,7 @@ import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 import { getKV } from "./storage/indexeddb.js";
 import { credentialIdBytes } from "./passkey-record.js";
 import type { VerifiedPasskey } from "./device-grant-verify.js";
+import type { DoorKind } from "./door-kinds.js";
 
 export interface PasskeyRow {
   /** The passkey's signing key (its address on the account's list). */
@@ -27,6 +28,8 @@ export interface PasskeyRow {
   linkedBefore: boolean;
   /** Still on the list, its device record removed: a removal that stopped part-way (5b4b). Removing it finishes it. */
   removalUnfinished: boolean;
+  /** What its own record says it is (two doors PR 3). "unread": the record could not be read, so nothing is claimed. */
+  kind: "passkey" | "code" | "unread";
 }
 
 export interface PasskeyRows {
@@ -36,6 +39,17 @@ export interface PasskeyRows {
   /** The server's answer: adding needs an unlocked account. */
   canAdd: boolean;
 }
+
+/** On a recovery code's row: what it is for, in the person's words. */
+export const CODE_DOOR_LINE = "Gets you back in if your passkeys stop working.";
+/** A code the account's current keys do not reach (added elsewhere, or left out by a removal): it recovers nothing. */
+export const CODE_WITHOUT_KEYS_LINE = "It can't get you back in any more - replace it.";
+/** More than one on the account: usually an old one a Replace could not take off. */
+export const TWO_CODES_LINE = "You have more than one recovery code. Remove any you haven't kept.";
+export const UNREAD_DOOR_LINE = "Couldn't check whether this is a passkey or a recovery code - open this page again in a moment.";
+/** Removing one of several codes: the same move to new keys as a passkey's removal. */
+export const CODE_REMOVAL_LINE =
+  "It stops working right away. To keep your future orders safe, WoCo gives your account new keys and moves your events, websites and profile over to them.";
 
 const READ_FAILED = "Couldn't read your passkeys - check your connection and try again.";
 
@@ -114,7 +128,37 @@ export async function loadPasskeyRows(parent: string, self: string): Promise<Pas
   ]);
   if (!res.ok || !res.data) throw new Error(res.error ?? "Couldn't read your passkeys - try again.");
   const records = verifyDeviceGrantList(res.data.grants, { parent, signers: list.keys });
-  return buildPasskeyRows({ ...list, records, meta, pinned, self: me, canAdd: res.data.canAddDevices === true });
+  const codes = await readCodes(parent, me, list.keys, records);
+  return buildPasskeyRows({ ...list, ...codes, records, meta, pinned, self: me, canAdd: res.data.canAddDevices === true });
+}
+
+/**
+ * Which listed keys are recovery codes, and when each was added (its key ring statement says). Only a key with no
+ * device record is asked: every passkey added to an account writes one first, and neither this sign-in nor the key the
+ * account was made from is ever a code. So an account with no such key costs no read.
+ */
+async function readCodes(
+  parent: string,
+  me: string,
+  keys: readonly string[],
+  records: readonly VerifiedPasskey[],
+): Promise<{ kinds: Record<string, DoorKind>; codeDates: Record<string, number> }> {
+  if (ACCOUNT_STACK !== "safe") return { kinds: {}, codeDates: {} };
+  const [{ readDoorKinds }, { safeAccountAddress }] = await Promise.all([import("./door-kinds.js"), import("@woco/shared/safe/account")]);
+  const recorded = new Set(records.map((r) => r.grantee.toLowerCase()));
+  const account = parent.toLowerCase();
+  const asked = keys.map((k) => k.toLowerCase()).filter((k) => k !== me && !recorded.has(k) && safeAccountAddress(k) !== account);
+  if (asked.length === 0) return { kinds: {}, codeDates: {} };
+  const kinds = await readDoorKinds(parent, asked);
+  return { kinds, codeDates: Object.values(kinds).includes("code") ? await ringDates(parent).catch(() => ({})) : {} };
+}
+
+/** When each key's ring statement was signed, in ms. */
+async function ringDates(parent: string): Promise<Record<string, number>> {
+  const [m, { fetchKeyRing }] = await Promise.all([import("./safe-store.js"), import("../keyring/ring-read.js")]);
+  const { ring } = await m.safeSignInReader()(parent.toLowerCase());
+  if (!ring) return {};
+  return Object.fromEntries((await fetchKeyRing(ring)).entries.map((e) => [e.statement.coOwner.toLowerCase(), e.statement.issuedAt * 1000]));
 }
 
 /** The rows, from what was read: pure. `records` are the verified device records, removed ones included. */
@@ -126,6 +170,9 @@ export function buildPasskeyRows(a: {
   pinned: { credentialId?: string; provider?: PasskeyProviderId } | null | undefined;
   self: string;
   canAdd: boolean;
+  /** Of the keys with no device record, by lowercase address; a key left out is a passkey. */
+  kinds?: Readonly<Record<string, DoorKind>>;
+  codeDates?: Readonly<Record<string, number>>;
 }): PasskeyRows {
   const me = a.self.toLowerCase();
   const keys = a.keys.map((k) => k.toLowerCase());
@@ -142,9 +189,12 @@ export function buildPasskeyRows(a: {
     const tag = record?.credentialTag.toLowerCase() ?? null;
     const local = tag ? a.meta[tag] : undefined;
     const signedInWith = k === me;
+    const read = a.kinds?.[k];
+    const kind = read === "code" || read === "unread" ? read : "passkey";
     return {
       key: k,
-      addedAt: record ? record.issuedAt * 1000 : null,
+      kind,
+      addedAt: record ? record.issuedAt * 1000 : kind === "code" ? (a.codeDates?.[k] ?? null) : null,
       provider: local?.provider ?? (signedInWith ? (a.pinned?.provider ?? null) : null),
       onThisDevice: signedInWith || local !== undefined || (tag !== null && tag === pinnedTag),
       signedInWith,
@@ -152,9 +202,11 @@ export function buildPasskeyRows(a: {
       removalUnfinished: keys.includes(k) && !record && removed.has(k),
     };
   });
-  // The passkey you are using first, then this device's others, then the rest, newest last.
+  // The passkey you are using first, then this device's others, then the rest, newest last; recovery codes below them.
   rows.sort((x, y) =>
-    x.signedInWith !== y.signedInWith
+    (x.kind === "code") !== (y.kind === "code")
+      ? (x.kind === "code" ? 1 : -1)
+      : x.signedInWith !== y.signedInWith
       ? (x.signedInWith ? -1 : 1)
       : x.onThisDevice !== y.onThisDevice
         ? (x.onThisDevice ? -1 : 1)

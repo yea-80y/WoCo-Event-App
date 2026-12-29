@@ -91,6 +91,9 @@
       <!-- "Turn off email sign-in" (rule 4.4): the record says what the row was. -->
       <p class="title">{EMAIL_OFF_UNFINISHED_TITLE}</p>
       <p class="body">{EMAIL_OFF_UNFINISHED_BODY}</p>
+    {:else if auth.pendingRemoval.code}
+      <p class="title">Removal didn't finish.</p>
+      <p class="body">The recovery code still works until it does - nothing else changed.</p>
     {:else}
       <p class="title">Removal didn't finish.</p>
       <p class="body">The passkey still works until it does - nothing else changed.</p>
@@ -108,11 +111,14 @@
     {#if done.removed && done.emailSignIn}
       <p class="title">{EMAIL_OFF_TITLE}</p>
       <p class="body">{EMAIL_OFF_DONE_LINE}</p>
+    {:else if done.removed && done.code}
+      <p class="title">Recovery code removed.</p>
+      <p class="body">It can no longer get into your account.</p>
     {:else if done.removed}
       <p class="title">Passkey removed.</p>
       <p class="body">{done.finishedOwed ? OWED_FINISHED_LINE : "It can no longer sign in or change your account."}</p>
     {:else}
-      <p class="title">{done.emailSignIn ? EMAIL_OFF_PARTLY_TITLE : "The passkey isn't fully removed yet."}</p>
+      <p class="title">{done.emailSignIn ? EMAIL_OFF_PARTLY_TITLE : done.code ? "The recovery code isn't fully removed yet." : "The passkey isn't fully removed yet."}</p>
     {/if}
     {#if done.owedAgain}
       <!-- Rule 1.5: another passkey was taken off while this ran - its keys move with one more press, offered here. -->

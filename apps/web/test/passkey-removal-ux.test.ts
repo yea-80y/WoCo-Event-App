@@ -104,12 +104,12 @@ test("the steps show where Remove was pressed; the box at the top stands aside o
   const passkeys = read("../src/lib/components/passkeys/YourPasskeys.svelte");
   assert.match(
     flat(passkeys),
-    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">\{isEmailDoor\(r\) \? "Turning off email sign-in" : "Removing this passkey"\}<\/p> <RemovalSteps \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">Remove this passkey\?<\/p> <p>\{EMAIL_REMOVAL_LINE\}<\/p>/,
+    /\{:else if removing === r\.key && auth\.removalProgress\} <div role="status" aria-live="polite" class="running"> <p class="confirm-title">\{isEmailDoor\(r\) \? "Turning off email sign-in" : r\.kind === "code" \? "Removing this recovery code" : "Removing this passkey"\}<\/p> <RemovalSteps what=\{r\.kind === "code" \? "recovery code" : "passkey"\} \/> <p class="hint">\{runningHint\}<\/p> <\/div> \{:else if !boxKey\} <!--[^>]*--> <p class="confirm-title">Remove this passkey\?<\/p> <p>\{EMAIL_REMOVAL_LINE\}<\/p>/,
   );
   // A sign-in with a box key moves the keys; one without (email, 5b4b-3 PR 2) only takes the passkey off the list.
   assert.match(flat(passkeys), /\{:else\} <p class="confirm-title">Remove this passkey\?<\/p> <p> It stops working right away\. To keep your future orders safe, WoCo gives your account new keys/);
   // A removal this list did not start (Finish removing): its steps at the top of the list.
-  assert.match(flat(passkeys), /\{#if auth\.removalProgress && removing === null\} <div class="panel" role="status" aria-live="polite"> <p class="panel-title">Securing your account<\/p> <RemovalSteps \/>/);
+  assert.match(flat(passkeys), /\{#if auth\.removalProgress && removing === null\} <div class="panel" role="status" aria-live="polite"> <p class="panel-title">Securing your account<\/p> <RemovalSteps what=\{coding\?\.replace \? "recovery code" : "passkey"\} \/>/);
   // No "confirm it's you" while it runs.
   assert.match(flat(passkeys), /\{#if !\(removing === r\.key && auth\.removalProgress\)\} <p class="hint">\{boxKey \? "Your device will ask you to confirm it's you\." : EMAIL_CONFIRM_HINT\}<\/p> \{\/if\}/);
   // The estimate, read when the confirm opens; the words without a number until it answers.
@@ -134,7 +134,7 @@ test("the done screen: 'Passkey removed' only when locked out, the finish's line
   // "Finish removing" has its own line: the passkey was already off the list (5b4b-3 PR 3).
   assert.match(
     status,
-    /\{#if done\.removed && done\.emailSignIn\} <p class="title">\{EMAIL_OFF_TITLE\}<\/p> <p class="body">\{EMAIL_OFF_DONE_LINE\}<\/p> \{:else if done\.removed\} <p class="title">Passkey removed\.<\/p> <p class="body">\{done\.finishedOwed \? OWED_FINISHED_LINE : "It can no longer sign in or change your account\."\}<\/p> \{:else\} <p class="title">\{done\.emailSignIn \? EMAIL_OFF_PARTLY_TITLE : "The passkey isn't fully removed yet\."\}<\/p> \{\/if\}/,
+    /\{#if done\.removed && done\.emailSignIn\} <p class="title">\{EMAIL_OFF_TITLE\}<\/p> <p class="body">\{EMAIL_OFF_DONE_LINE\}<\/p> \{:else if done\.removed && done\.code\} <p class="title">Recovery code removed\.<\/p> <p class="body">It can no longer get into your account\.<\/p> \{:else if done\.removed\} <p class="title">Passkey removed\.<\/p> <p class="body">\{done\.finishedOwed \? OWED_FINISHED_LINE : "It can no longer sign in or change your account\."\}<\/p> \{:else\} <p class="title">\{done\.emailSignIn \? EMAIL_OFF_PARTLY_TITLE : done\.code \? "The recovery code isn't fully removed yet\." : "The passkey isn't fully removed yet\."\}<\/p> \{\/if\}/,
   );
   assert.match(status, /\{#each unfinishedLines\(done\.unfinished\) as line \(line\)\} <p class="body">\{line\}<\/p> \{\/each\}/);
   assert.match(status, /\{#if auth\.removalFinishing\} <p class="body finishing" role="status" aria-live="polite">\{finishingLine\(auth\.removalFinishing\)\}<\/p> \{\/if\}/);
@@ -151,8 +151,8 @@ test("the done screen: 'Passkey removed' only when locked out, the finish's line
 
 test("an add-a-device panel only waiting for a code no longer greys out Remove: pressing Remove closes it", () => {
   const passkeys = read("../src/lib/components/passkeys/YourPasskeys.svelte");
-  assert.match(passkeys, /const busy = \$derived\(\(linking && linkWorking\) \|\| \(adding !== "closed" && adding !== "explain" && adding !== "done"\) \|\| removing !== null\);/);
-  assert.match(passkeys, /function openConfirm\(key: string\): void \{\s*\/\/[^\n]*\n\s*if \(linking\) closeLink\(\);\s*confirming = key;/);
+  assert.match(passkeys, /const busy = \$derived\(\(linking && linkWorking\) \|\| \(adding !== "closed" && adding !== "explain" && adding !== "done"\) \|\| removing !== null \|\| codeWorking\);/);
+  assert.match(passkeys, /function openConfirm\(key: string\): void \{\s*\/\/[^\n]*\n\s*if \(linking\) closeLink\(\);\s*closeCode\(\);\s*confirming = key;/);
   assert.match(passkeys, /function closeLink\(\): void \{\s*linking = false;\s*linkWorking = false;\s*linkMode = "link";\s*\}/);
   assert.match(passkeys, /<LinkAnotherDevice mode=\{linkMode\} bind:working=\{linkWorking\} onlinked=\{[^}]*\}[^}]*\} onclose=\{closeLink\} \/>/);
   const link = read("../src/lib/components/passkeys/LinkAnotherDevice.svelte");
@@ -161,9 +161,9 @@ test("an add-a-device panel only waiting for a code no longer greys out Remove: 
   assert.match(link, /working = \$bindable\(false\),/);
   // One passkey change at a time: every Remove that starts one waits while a link, an add or a removal runs.
   const flatPk = flat(passkeys);
-  // Four: your own passkey, an email sign-in's plain removal (5b4b-3 PR 2), a removal that moves the keys, and
-  // "Turn off email sign-in" (PR 3 Q4).
-  assert.equal(flatPk.split('<button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>').length - 1, 4);
+  // Five: your own passkey, an email sign-in's plain removal (5b4b-3 PR 2), a removal that moves the keys, "Turn off
+  // email sign-in" (PR 3 Q4), and one of several recovery codes (two doors PR 3).
+  assert.equal(flatPk.split('<button class="btn btn--danger" onclick={() => remove(r)} disabled={busy}>').length - 1, 5);
   assert.doesNotMatch(flatPk, /onclick=\{\(\) => remove\(r\)\} disabled=\{removing !== null\}/);
   assert.match(flatPk, /onclick=\{\(\) => \{ openConfirm\(current\.key\); adding = "closed"; \}\} disabled=\{busy\}>/);
 });

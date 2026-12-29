@@ -59,6 +59,8 @@ export interface PendingRotation {
    * "Email sign-in", never "Passkey". Carried from the row that was pressed; it decides nothing.
    */
   emailSignIn?: true;
+  /** Every key going is a recovery code (two doors PR 3): words only, like `emailSignIn`. */
+  code?: true;
   /** The generation S' is. */
   gen: number;
   /** S', 0x-hex. Stored locked like the account's other secrets. */
@@ -379,6 +381,8 @@ export interface RotationResult {
   ran: boolean;
   /** The key that went was the email sign-in ({@link PendingRotation.emailSignIn}): words only. Absent = no. */
   emailSignIn?: true;
+  /** What went was a recovery code ({@link PendingRotation.code}): words only. Absent = no. */
+  code?: true;
 }
 
 /** How the background finish ended: what is left for the next open, and the end's read ({@link againAfterResume}). */
@@ -736,9 +740,9 @@ function chainAfter(held: AccountChain | null, gen: number, ring: string, secret
 export function rotateOnRemoval(
   s: RotationSteps,
   going: readonly string[],
-  opts: { resume?: boolean; emailSignIn?: boolean } = {},
+  opts: { resume?: boolean; emailSignIn?: boolean; code?: boolean } = {},
 ): Promise<RotationResult> {
-  return rotate(s, going, { resume: opts.resume, emailSignIn: opts.emailSignIn });
+  return rotate(s, going, { resume: opts.resume, emailSignIn: opts.emailSignIn, code: opts.code });
 }
 
 /**
@@ -755,7 +759,7 @@ export function finishOwedRemoval(s: RotationSteps): Promise<RotationResult> {
 async function rotate(
   s: RotationSteps,
   going: readonly string[],
-  opts: { resume?: boolean; owed?: boolean; emailSignIn?: boolean },
+  opts: { resume?: boolean; owed?: boolean; emailSignIn?: boolean; code?: boolean },
 ): Promise<RotationResult> {
   const parent = s.parent.toLowerCase();
   const self = s.self.toLowerCase();
@@ -838,7 +842,7 @@ async function rotate(
       const list = await s.readCoOwners();
       if (list === "error") throw new RotationRefusedError("Couldn't read your passkeys - nothing was changed. Try again.");
       const remaining = list.map((a) => a.toLowerCase()).filter((a) => !goingNow.includes(a));
-      if (remaining.length === 0) throw new RotationRefusedError("This is the only passkey on the account. Add another before removing it.");
+      if (remaining.length === 0) throw new RotationRefusedError("This is the only way into the account. Add a passkey before removing it.");
       if (!remaining.includes(self)) throw new RotationRefusedError("This device isn't one of the account's passkeys any more.");
       // The ring being replaced, and this device's keys checked against it before any of them is sealed onwards.
       let ring: KeyRing | null = null;
@@ -894,6 +898,7 @@ async function rotate(
           // Kept when the same removal is planned again (the ring moved since): a resume carries no flag of its own
           // (Fable PR 3a sign-off S3).
           ...((opts.emailSignIn || (samePending && pending!.emailSignIn)) && goingNow.length > 0 ? { emailSignIn: true as const } : {}),
+          ...((opts.code || (samePending && pending!.code)) && goingNow.length > 0 ? { code: true as const } : {}),
           gen,
           secret: s.newSecret(),
           prevRing: anchor,
@@ -1094,6 +1099,7 @@ async function rotate(
         finishing: null,
         ran: true,
         ...(p.emailSignIn ? { emailSignIn: true as const } : {}),
+        ...(p.code ? { code: true as const } : {}),
       };
     }
 
@@ -1129,6 +1135,7 @@ async function rotate(
       finishing,
       ran: true,
       ...(p.emailSignIn ? { emailSignIn: true as const } : {}),
+      ...(p.code ? { code: true as const } : {}),
     };
   } finally {
     if (!handedOff) unbind();

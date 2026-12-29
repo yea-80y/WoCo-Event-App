@@ -53,13 +53,14 @@ const STACK_READS: Record<string, number> = {
   // 5b4b-3 PR 3a: +2 - Guard G before a removal (the Kernel's own refusals stand), and "Finish removing" going on to
   // the owed move when nothing of this device's was left (Safe only; the owed state itself is the doors', Safe's).
   // 5b4b-3 PR 3b: +1 - the one press's offer is Safe's (the Kernel card plans its own).
-  "lib/auth/auth-store.svelte.ts": 39,
+  // Two doors PR 3: +4 - a recovery code is added, offered and named only under Safe, and its removal's words.
+  "lib/auth/auth-store.svelte.ts": 43,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
   "lib/auth/backup-prompt.ts": 1,
   "lib/auth/new-passkey-alert.ts": 1,
-  // 5b4b-1: Your passkeys reads the Safe owner list.
-  "lib/auth/your-passkeys-data.ts": 1,
+  // 5b4b-1: Your passkeys reads the Safe owner list. Two doors PR 3: +1 - which of them are recovery codes.
+  "lib/auth/your-passkeys-data.ts": 2,
   "lib/components/auth/SessionEndedBanner.svelte": 1,
   // 5b4b-3 PR 3b: the upgrade card - the one press under Safe, the Kernel's marker and Undo otherwise.
   "lib/creator/gate/UpgradeToPasskey.svelte": 1,
@@ -194,7 +195,7 @@ test("5b4b-2 PR 3b: adding a passkey on this device runs under Safe - the new pa
   before(add, "const verdict = await _seedOnlyKeys({ fresh: true });", "await _freshOwnerConfirm();", "an email door past generation 0 refused first");
   // Q3: a full account refused before a passkey is made that could only be left unused.
   const cap = add.slice(add.indexOf("  if (safe) {\n"), add.indexOf("await createAddedPasskey("));
-  assert.match(cap, /^  if \(safe\) \{\n[\s\S]*const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\n    if \(listed !== "error" && listed\.length > MAX_DEVICE_GRANTS\) throw new Error\(_grantRefusalMessage\(\{ code: "cap-reached" \}\)\);\n  \}/);
+  assert.match(cap, /^  if \(safe\) \{\n[\s\S]*const listed = await \(await _keys\(\)\)\.listedPasskeys\(_keysHost\(\)\);\n[^\n]*MAX_ORDINARY_OWNERS[^\n]*\n    if \(listed !== "error" && listed\.length >= MAX_ORDINARY_OWNERS\) throw new ShownError\(TOO_MANY_OWNERS_MESSAGE\);\n  \}/);
 });
 
 test("5b4b-2 PR 3b (2b sign-off note 1): every Safe add writes a NEW grant before its op - both callers, through the Safe flow", () => {

@@ -1,0 +1,94 @@
+/**
+ * What a recovery code must never become, pinned on the source (two doors PR 3; plan check T2.8): a login, or something
+ * this device keeps. And the store's entry: Safe only, a passkey sign-in only, the confirm before the code window.
+ *
+ * MUTATIONS these catch: a storage write of the code or its keys; an `AuthKind` for it; `code-make` opened from a second
+ * place; the entry offered under the Kernel; the flow's fresh confirm swapped for a kept unlock.
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SRC = fileURLToPath(new URL("../src/", import.meta.url));
+const read = (p: string) => readFileSync(join(SRC, p), "utf8");
+const code = (s: string) => s.replace(/\/\*[^]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+const STORE = read("lib/auth/auth-store.svelte.ts");
+const LIVE = code(read("lib/auth/code-door-live.ts"));
+
+function walk(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const p = join(dir, name);
+    return statSync(p).isDirectory() ? walk(p) : /\.(ts|svelte)$/.test(name) ? [p] : [];
+  });
+}
+function body(decl: string): string {
+  const at = STORE.indexOf(decl);
+  assert.ok(at >= 0, `missing: ${decl}`);
+  return STORE.slice(at, STORE.indexOf("\n}\n", at));
+}
+
+test("T2.8 nothing on the code's path writes to this device", () => {
+  const files = ["lib/auth/code-door.ts", "lib/auth/code-door-live.ts", "lib/auth/door-kinds.ts", "lib/components/passkeys/RecoveryCodePanel.svelte"];
+  for (const f of files) {
+    assert.doesNotMatch(code(read(f)), /localStorage|sessionStorage|indexedDB|putKV|delKV|caches\.|document\.cookie/, f);
+  }
+  // One read of this device's storage: which passkey is signed in, for its own record.
+  assert.equal(LIVE.split("getKV").length - 1, 2, "the import and the one read");
+  assert.match(LIVE, /getKV<\{ credentialId\?: string \}>\(StorageKeys\.PASSKEY_CREDENTIAL\)/);
+});
+
+test("T2.8 the code's keys leave the window for one caller, which hands them to the flow that zeroes them", () => {
+  const users = walk(SRC)
+    .filter((f) => !f.includes("auth-window"))
+    .filter((f) => /(?:inWindow|passkeyWindow|_runWindow)\("code-make"|\bmakeRecoveryCode\b/.test(code(readFileSync(f, "utf8"))))
+    .map((f) => f.slice(SRC.length))
+    .sort();
+  assert.deepEqual(users, ["lib/auth/code-door-live.ts", "lib/auth/passkey-account.ts"]);
+  assert.match(code(read("lib/auth/code-door.ts")), /finally \{\s*for \(const k of Object\.values\(door\.keys\) as Uint8Array\[\]\) k\.fill\(0\);\s*\}/);
+  // Nothing logs the door or its keys.
+  assert.doesNotMatch(LIVE, /console\./);
+  assert.doesNotMatch(code(read("lib/auth/code-door.ts")), /console\.\w+\([^)]*\bdoor\b/);
+});
+
+test("T2.8 a recovery code is no way to sign in: no login kind names it", () => {
+  const types = readFileSync(fileURLToPath(new URL("../../../packages/shared/src/auth/types.ts", import.meta.url)), "utf8");
+  const kinds = types.slice(types.indexOf("export type AuthKind"), types.indexOf(";", types.indexOf("export type AuthKind")));
+  assert.ok(kinds.includes('"passkey"'));
+  assert.doesNotMatch(kinds, /code|recover/i);
+});
+
+test("the store's entry: Safe, a passkey sign-in, no link cleanup running - all before anything is read or asked", () => {
+  const b = body("async function addRecoveryCode(");
+  const at = (s: string) => {
+    const i = b.indexOf(s);
+    assert.ok(i >= 0, `missing: ${s}`);
+    return i;
+  };
+  const order = [
+    'if (ACCOUNT_STACK !== "safe") throw new ShownError(NOT_YET_MESSAGE);',
+    "if (!_holdsBoxSeed() || _deviceRole) throw new MainPasskeyRequiredError();",
+    "if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);",
+    "await ensureAccountSetup({ identity: true })",
+    "addCodeDoor(io, opts)",
+  ].map(at);
+  assert.deepEqual(order, [...order].sort((x, y) => x - y));
+  // The confirm is the fresh one every owner change asks for, never a kept unlock.
+  assert.match(b, /confirm: _freshMainPasskey,/);
+  assert.match(b, /remove: \(key\) => _rotateOnRemoval\(\[key\]\),/);
+  assert.match(b, /removalMoving: \(\) => _removalProgress !== null \|\| !!_pendingRemoval\?\.confirming,/);
+});
+
+test("the live wiring: the strict record check, the room asked before the code, and the last slot for a Replace alone", () => {
+  assert.match(LIVE, /return requirePasskeyRecord\(\{ credentialId: pinned\.credentialId, parent: h\.account, kind \}\);/);
+  assert.match(LIVE, /if \(!pinned\?\.credentialId\) return "unavailable";/);
+  assert.match(LIVE, /opts\.replacing \? \{ lastSlot: true \} : \{\},/);
+  assert.equal(walk(SRC).filter((f) => /lastSlot: true/.test(code(readFileSync(f, "utf8")))).length, 1, "nothing else takes it");
+  // Only a key whose own record says "code" is ever taken off by a Replace.
+  assert.match(LIVE, /const kind = await readDoorKind\(h\.account, replacing, \{ fresh: true \}\);\s*if \(kind === "unread"\) throw new ShownError\(CODE_ACCOUNT_UNREAD_MESSAGE\);\s*if \(kind !== "code"\) throw new ShownError\(NOT_A_CODE_MESSAGE\);/);
+  // The enrolment the confirm's unlock may have started is waited for: both move the ring from the same place.
+  assert.match(LIVE, /await kh\.requireCurrentKeys\(\{ prompt: true \}\);\s*await \(await import\("\.\.\/keyring\/account-keys\.js"\)\)\.enrolSelfInKeyRing\(kh\);/);
+  // The code's envelope is a first write, of the seed read after the keys were confirmed.
+  assert.match(LIVE, /writeSafePortability\(\{ portability: door\.keys, account: h\.account, identitySeed: seed, firstWrite: true \}\)/);
+});

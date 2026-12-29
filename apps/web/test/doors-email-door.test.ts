@@ -37,6 +37,7 @@ const row = (key: string, o: Partial<PasskeyRow> = {}): PasskeyRow => ({
   signedInWith: false,
   linkedBefore: false,
   removalUnfinished: false,
+  kind: "passkey",
   ...o,
 });
 const E = "0x" + "e1".repeat(20);
@@ -86,7 +87,7 @@ test("the passkey page names the creating key from the account's own address, ne
 
 test("removal from a sign-in with no box key goes the plain way first, on both entry points", () => {
   assert.match(body(STORE, "async function removePasskey("), /^async function removePasskey\(grantee: string, opts: \{ emailSignIn\?: boolean \} = \{\}\): Promise<void> \{\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(\[grantee\]\);/);
-  assert.match(body(STORE, "async function removePasskeys("), /^async function removePasskeys\(grantees: string\[\]\): Promise<void> \{\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(grantees\);/);
+  assert.match(body(STORE, "async function removePasskeys("), /^async function removePasskeys\(grantees: string\[\], opts: \{ notMine\?: boolean \} = \{\}\): Promise<void> \{\n  if \(!_holdsBoxSeed\(\)\) return _removePasskeysPlain\(grantees, opts\);/);
 });
 
 test("the plain removal: Safe only, never itself, a fresh confirm before the op, no key check or new keys, records after the server's read", () => {
@@ -153,12 +154,12 @@ test("who may manage passkeys: a sign-in with a box key, or under Safe any owner
 test("the passkey page: the email sign-in is named, keeps no Remove, and never reads as a passkey needing keys", () => {
   assert.match(PASSKEYS, /function title\(r: PasskeyRow\): string \{\n    if \(isEmailDoor\(r\)\) return "Email sign-in";/);
   assert.match(PASSKEYS, /const emailDoors = \$derived\(boxKey \? doorsWithoutBoxKey\(rows, needsKeys, creator\) : rows\.filter\(\(r\) => r\.signedInWith\)\.map\(\(r\) => r\.key\)\);/);
-  assert.match(PASSKEYS, /const passkeysNeedingKeys = \$derived\(needsKeys\.filter\(\(k\) => !emailDoors\.includes\(k\)\)\);/);
+  assert.match(PASSKEYS, /const passkeysNeedingKeys = \$derived\(needsKeys\.filter\(\(k\) => !emailDoors\.includes\(k\) && rows\.some\(\(r\) => r\.key === k && r\.kind === "passkey"\)\)\);/);
   const m = flat(PASSKEYS.slice(PASSKEYS.indexOf("</script>")));
-  assert.match(m, /\{#if \(linkedOnly \? r\.signedInWith : rows\.length > 1\) && confirming !== r\.key && !isEmailDoor\(r\)\}/);
+  assert.match(m, /\{:else if \(linkedOnly \? r\.signedInWith : rows\.length > 1\) && confirming !== r\.key && !isEmailDoor\(r\)\}/);
   assert.match(m, /\{#if passkeysNeedingKeys\.includes\(r\.key\) && !linkedOnly && confirming !== r\.key\}/);
   assert.doesNotMatch(m, /\{#if needsKeys\.includes/);
-  assert.match(m, /\{#if isEmailDoor\(r\)\} <span class="where">\{EMAIL_DOOR_LINE\}<\/span> \{\/if\}/);
+  assert.match(m, /\{#if isEmailDoor\(r\)\} <span class="where">\{EMAIL_DOOR_LINE\}<\/span> \{:else if r\.kind === "code"\}/);
   // A passkey's removal with email sign-in on: the email door is not "set up again", it keeps signing in only.
   assert.match(m, /\{#each withoutKeys\.filter\(\(k\) => !emailDoors\.includes\(k\)\) as k \(k\)\}/);
   assert.match(m, /\{#if emailDoors\.length > 0\}<p class="hint">\{EMAIL_AFTER_REMOVAL_LINE\}<\/p>\{\/if\}/);

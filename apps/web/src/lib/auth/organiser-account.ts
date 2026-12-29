@@ -57,6 +57,13 @@ export function organiserRefusal(passkeySignIn: boolean, owed = false): string {
 export const LAST_OPENER_SELF_MESSAGE =
   "This is the only passkey that can open your account's private data. Add another passkey first, then remove this one.";
 
+/** This sign-in is removing itself and what would stay could not be read: nothing is known, so nothing is done. */
+export const OPENERS_UNREAD_MESSAGE = "Couldn't check what else opens your account - nothing was changed. Try again.";
+
+/** The account's last recovery code only leaves by being replaced (two doors PR 3) - unless the person never made it. */
+export const LAST_CODE_MESSAGE =
+  "This is your account's only recovery code. To change it, use Replace in Your passkeys, signed in with a passkey: it makes a new code first, then takes this one off.";
+
 /** Guard G's warning: removing ANOTHER key that is the last one opening the data (a stolen phone) stays allowed. */
 export const LAST_OPENER_WARNING =
   "It's the last passkey that can open your account's private data: once it's removed, your account can't open that data again.";

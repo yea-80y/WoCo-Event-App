@@ -126,7 +126,7 @@ import {
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
-import { DOORS_UNREAD_MESSAGE, LAST_OPENER_SELF_MESSAGE, organiserRefusal } from "./organiser-account.js";
+import { DOORS_UNREAD_MESSAGE, LAST_CODE_MESSAGE, LAST_OPENER_SELF_MESSAGE, OPENERS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
 import { nextDoorsAnswer, owedFinish, reusableDoorsAnswer, type DoorsAnswer, type OwedFinish } from "./doors-answer.js";
 import { WRITES_HELD_MESSAGE, writesHeld, writesHeldBy } from "../swarm/write-hold.js";
 import { RECORD_NOT_YET_REMOVED_MESSAGE } from "../keyring/removal-steps.js";
@@ -3258,10 +3258,11 @@ async function _addPasskeyHere(
   const seed = await _seedIfPresent();
   if (!parent || !ownerKey || !seedAddr || !seed) throw new Error(_seedLockedMessage());
   if (safe) {
-    // Every passkey is an owner: a full account (the first + MAX_DEVICE_GRANTS) is refused before a passkey is made
-    // that could only be left unused. Unread: the server decides.
+    // Every way in is an owner: an account with no room left for an ordinary add (the last slot is a recovery's) is
+    // refused before a passkey is made that could only be left unused. Unread: the plan of the change decides.
     const listed = await (await _keys()).listedPasskeys(_keysHost());
-    if (listed !== "error" && listed.length > MAX_DEVICE_GRANTS) throw new Error(_grantRefusalMessage({ code: "cap-reached" }));
+    const [{ MAX_ORDINARY_OWNERS }, { TOO_MANY_OWNERS_MESSAGE }] = await Promise.all([import("@woco/shared/safe/stack"), import("@woco/shared/safe/calls")]);
+    if (listed !== "error" && listed.length >= MAX_ORDINARY_OWNERS) throw new ShownError(TOO_MANY_OWNERS_MESSAGE);
   }
 
   const { readPasskeyMeta, writePasskeyMeta } = await import("./passkey-meta.js");
@@ -3298,7 +3299,7 @@ async function _addPasskeyHere(
   // Both passkeys are on this device: the new one goes into the account's key ring in
   // the same op that puts it on the list (#186).
   const { memberOf } = await import("../keyring/members.js");
-  const member = await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed, seedKek: added.keys.seedKek });
+  const member = await memberOf(parent, { address: added.address, privateKey: added.privateKey, boxSeed: added.keys.boxSeed });
   const ring = boxKey ? await _ringForChange([member]) : await (await _keys()).ringForSeedOnlyAdd(_keysHost(), seed, member);
   const grantAdded = (plannedAt?: number) => _grantDevice(ownerKey, parent, added.address, credentialTagOf(credentialId), plannedAt);
   const { value: grant, sent, added: addedNow, listedAt } = await _addCoOwnerWithRecord(
@@ -3350,6 +3351,47 @@ async function _addPasskeyHere(
     listedAt: listedAt ?? null,
     ring: ring && sent ? ring : null,
   };
+}
+
+/**
+ * "Make a recovery code", or replace one (two doors PR 3): a code made and checked in the passkey window becomes a way
+ * to recover this account - an owner the key ring seals the account's keys to. The order and every reason to stop are
+ * `code-door.ts`; this lends it the account. From a passkey sign-in only: the ring needs its box key, and a code is no
+ * substitute for having one. Under Safe only - a Kernel account has nowhere to put it.
+ */
+async function addRecoveryCode(
+  opts: { first?: import("@woco/shared").PasskeyWindowCodeFirst; replace?: string; onStep?: (step: import("./code-door.js").CodeDoorStep) => void } = {},
+): Promise<import("./code-door.js").CodeDoorResult> {
+  if (ACCOUNT_STACK !== "safe") throw new ShownError(NOT_YET_MESSAGE);
+  if (!_holdsBoxSeed() || _deviceRole) throw new MainPasskeyRequiredError();
+  if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
+  if (!(await ensureAccountSetup({ identity: true }))) throw new Error(_seedLockedMessage());
+  const who = _safeWho();
+  if (!who) throw new MainPasskeyRequiredError();
+  const [{ addCodeDoor }, { liveCodeDoorIo }, m] = await Promise.all([import("./code-door.js"), import("./code-door-live.js"), _safe()]);
+  const io = liveCodeDoorIo(
+    {
+      account: who.account,
+      self: who.key,
+      still: () => {
+        const now = _safeWho();
+        return _holdsBoxSeed() && now?.account === who.account && now.key === who.key;
+      },
+      doors: async () => m.readSafeDoors(await _safeReader(), who.account, who.key, true, _ringEntries),
+      reader: _safeReader,
+      confirm: _freshMainPasskey,
+      keys: _keysHost,
+      coOwnerHost: _safeCoOwnerHost,
+      removalMoving: () => _removalProgress !== null || !!_pendingRemoval?.confirming,
+      remove: (key) => _rotateOnRemoval([key]),
+    },
+    { first: opts.first ?? "passwords", replacing: opts.replace !== undefined },
+  );
+  try {
+    return await addCodeDoor(io, opts);
+  } finally {
+    void _confirmDoors({ fresh: true }).catch(() => {});
+  }
 }
 
 /**
@@ -3423,17 +3465,18 @@ async function _removePasskeyConfirmed(grantee: string, opts: { emailSignIn?: bo
 
 /**
  * Remove several passkeys at once - the new-passkey alert's "No - remove them": one
- * confirm, one list change, then each record (Fable sign-off NIT-2).
+ * confirm, one list change, then each record (Fable sign-off NIT-2). `notMine`: the person says they never added
+ * these, so even the account's only recovery code goes (`_removalGuard`).
  */
-async function removePasskeys(grantees: string[]): Promise<void> {
-  if (!_holdsBoxSeed()) return _removePasskeysPlain(grantees);
+async function removePasskeys(grantees: string[], opts: { notMine?: boolean } = {}): Promise<void> {
+  if (!_holdsBoxSeed()) return _removePasskeysPlain(grantees, opts);
   const parent = _parent?.toLowerCase();
   const self = _seedAddress?.toLowerCase();
   if (_kind !== "passkey" || !parent || !self || _deviceRole) throw new MainPasskeyRequiredError();
   const targets = [...new Set(grantees.map((g) => g.toLowerCase()))];
   if (targets.length === 0) return;
   // Never the last key that opens the data removing itself (Guard G) - read before any prompt.
-  await _removalGuard(targets);
+  await _removalGuard(targets, opts);
   await _freshMainPasskey();
   // The others leave with a move to new keys (#186) - one flip for all of them, their
   // records after it. This device's own passkey leaving needs none: it holds them anyway.
@@ -3457,7 +3500,7 @@ export const DOOR_CANNOT_REMOVE_ITSELF_MESSAGE = "Email sign-in is switched off 
  * with no box key leaves only through a removal that moves the keys, made from a passkey. Each record goes once the
  * server has read the list without it.
  */
-async function _removePasskeysPlain(grantees: string[]): Promise<void> {
+async function _removePasskeysPlain(grantees: string[], opts: { notMine?: boolean } = {}): Promise<void> {
   const parent = _parent?.toLowerCase();
   const who = _safeWho();
   if (ACCOUNT_STACK !== "safe" || _holdsBoxSeed() || !parent || !who) throw new MainPasskeyRequiredError();
@@ -3466,8 +3509,9 @@ async function _removePasskeysPlain(grantees: string[]): Promise<void> {
   if (targets.length === 0) return;
   // An undelivered link's cleanup is an op of this account at the same nonce (consult Q1 rule 1).
   if (_linkCleanup) throw new ShownError(LINK_CLEANUP_RUNNING_MESSAGE);
-  // Guard G: never itself (refused above), so at most the warning the confirm already showed (a stolen last passkey).
-  await _removalGuard(targets);
+  // Guard G: never itself (refused above), so at most the warning the confirm already showed (a stolen last passkey),
+  // or the refusal to take off the account's only recovery code.
+  await _removalGuard(targets, opts);
   // Each target's record as it is now, so its revoke - kept and retried at a later open - can never hit one written
   // since, by an add of the same passkey (5b4b-2 consult Q4; Fable PR 2 sign-off change 2). Read before the confirm:
   // no email code is spent on a refusal.
@@ -3492,12 +3536,21 @@ async function _removePasskeysPlain(grantees: string[]): Promise<void> {
 /** The step of a removal under way, for its progress sheet (#186). Null = none. */
 let _removalProgress = $state<import("../keyring/rotate.js").RotationProgress | null>(null);
 
-/** Remove passkeys and move the account to new keys (#186), or finish one (`resume`). */
+/**
+ * Remove passkeys and move the account to new keys (#186), or finish one (`resume`). A recovery code leaves the same
+ * way; its boxes then say so, from what this tab read about the keys going (the guard, or the row) - words only.
+ */
 async function _rotateOnRemoval(
   going: string[],
   opts: { resume?: boolean; owed?: boolean; emailSignIn?: boolean } = {},
 ): Promise<import("../keyring/rotate.js").RotationResult> {
-  return (await _keys()).rotateOnRemovalFor(_keysHost(), going, opts);
+  const account = _parent;
+  let code = false;
+  if (ACCOUNT_STACK === "safe" && account && going.length > 0) {
+    const { knownDoorKind } = await import("./door-kinds.js");
+    code = going.every((k) => knownDoorKind(account, k) === "code");
+  }
+  return (await _keys()).rotateOnRemovalFor(_keysHost(), going, code ? { ...opts, code } : opts);
 }
 
 /**
@@ -4279,20 +4332,31 @@ function _heldDoors(): DoorsAnswer | null {
 }
 
 /**
- * Guard G (Fable PR 3 consult; the two-doors hook): what removing `going` would leave, from a FRESH read, before any
- * op or prompt. "refused" throws: this sign-in would remove itself as the last key that opens the account's data.
- * "last-opener" is returned for the words (another key, a stolen phone: allowed). Safe only - the Kernel goes in 5e -
- * so null there: nothing checked.
+ * Guard G (Fable PR 3 consult) and the two-doors rule (two doors PR 3): what removing `going` would leave
+ * (`removalLeaves`), from a FRESH read of the account and of what each key is, before any op or prompt. Safe only - the
+ * Kernel goes in 5e - so null there: nothing checked. Throws when the account could not be read.
  */
-async function _removalGuard(going: readonly string[]): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> {
+async function _removalVerdict(going: readonly string[]): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> {
   if (ACCOUNT_STACK !== "safe") return null;
   const who = _safeWho();
   if (!who) throw new MainPasskeyRequiredError();
-  const [m, { removalLeaves }] = await Promise.all([_safe(), import("@woco/shared/keyring/doors")]);
+  const [m, { removalLeaves }, { kindsForRemoval, readDoorKinds }] = await Promise.all([_safe(), import("@woco/shared/keyring/doors"), import("./door-kinds.js")]);
   const read = await m.readSafeDoors(await _safeReader(), who.account, who.key, _holdsBoxSeed(), _ringEntries);
   if (read === "error") throw new ShownError("Couldn't read your passkeys - nothing was changed. Try again.");
-  const verdict = removalLeaves(read.removal, going, who.key);
+  const kinds = await kindsForRemoval(read.removal, going, who.key, (keys) => readDoorKinds(who.account, keys, { fresh: true }));
+  return removalLeaves({ ...read.removal, kinds }, going, who.key);
+}
+
+/**
+ * The verdict as every removal acts on it. "refused" (this sign-in would remove itself with nothing left to sign in
+ * with that opens the data) and "unread" always stop it. "last-code" stops it unless the person says the code is not
+ * theirs. "last-opener" is returned for the words (another key, a stolen phone: allowed).
+ */
+async function _removalGuard(going: readonly string[], opts: { notMine?: boolean } = {}): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> {
+  const verdict = await _removalVerdict(going);
   if (verdict === "refused") throw new ShownError(LAST_OPENER_SELF_MESSAGE);
+  if (verdict === "unread") throw new ShownError(OPENERS_UNREAD_MESSAGE);
+  if (verdict === "last-code" && !opts.notMine) throw new ShownError(LAST_CODE_MESSAGE);
   return verdict;
 }
 
@@ -7008,6 +7072,15 @@ export const auth = {
   onePressOffer,
   cancelPasskeyUpgrade,
   addPasskeyOnThisDevice,
+  /** Whether this sign-in can put a recovery code on the account (two doors PR 3): a passkey, under Safe. */
+  get canMakeRecoveryCode() { return ACCOUNT_STACK === "safe" && _holdsBoxSeed() && !_deviceRole; },
+  addRecoveryCode,
+  /** Which of these keys are recovery codes, for words only: a removal reads its own, fresh (`_removalVerdict`). */
+  doorKinds: async (keys: string[]): Promise<Record<string, import("./door-kinds.js").DoorKind>> => {
+    const account = _parent;
+    if (ACCOUNT_STACK !== "safe" || !account) return {};
+    return (await import("./door-kinds.js")).readDoorKinds(account, keys);
+  },
   linkThisDevice,
   approveDeviceLink,
   /** Safe: this passkey was linked but its envelope is not written yet - it signs in on this device only. */
@@ -7060,17 +7133,10 @@ export const auth = {
     return _heldDoors()?.finish ?? null;
   },
   /**
-   * What removing `going` would leave (Guard G), for the confirm's words, from a fresh read: "refused" for this
-   * sign-in removing itself as the last key that opens the data, "last-opener" for another such key, "ok" for neither.
-   * Null when unread, and under the Kernel (nothing checked) - the removal itself checks again before anything.
+   * What removing `going` would leave (`removalLeaves`), for the confirm's words, from a fresh read. Null when the
+   * account could not be read, and under the Kernel (nothing checked) - the removal itself checks again before anything.
    */
-  removalVerdict: async (going: string[]): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> => {
-    try {
-      return await _removalGuard(going);
-    } catch (e) {
-      return e instanceof ShownError && e.message === LAST_OPENER_SELF_MESSAGE ? "refused" : null;
-    }
-  },
+  removalVerdict: (going: string[]): Promise<import("@woco/shared/keyring/doors").RemovalVerdict | null> => _removalVerdict(going).catch(() => null),
   // Passkeys a removal now would leave without the new keys - a hint for its confirm.
   passkeysWithoutKeys: async (opts?: { withRing?: boolean }) => (await _keys()).passkeysWithoutKeys(_keysHost(), opts),
   // A passkey left out of the account's keys (#186): this one asks with a code...

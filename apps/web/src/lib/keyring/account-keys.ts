@@ -62,6 +62,8 @@ export interface RemovalDone {
   finishedOwed?: boolean;
   /** "Turn off email sign-in" (PR 3 Q4): the key that went was the email sign-in - its words, never "Passkey removed". */
   emailSignIn?: boolean;
+  /** What went was a recovery code (two doors PR 3): words only. */
+  code?: boolean;
 }
 
 /** A removal this device began and did not finish, for its box. */
@@ -76,15 +78,18 @@ export interface PendingRemoval {
   owed?: boolean;
   /** The key going is the email sign-in ("Turn off email sign-in", PR 3 Q4): words only. */
   emailSignIn?: boolean;
+  /** Every key going is a recovery code (two doors PR 3): words only. */
+  code?: boolean;
 }
 
 /** The box for a removal this device began and did not finish, from what it stored. */
-export function pendingRemovalOf(p: { going: string[]; emailSignIn?: true }, confirming?: boolean): PendingRemoval {
+export function pendingRemovalOf(p: { going: string[]; emailSignIn?: true; code?: true }, confirming?: boolean): PendingRemoval {
   return {
     going: p.going,
     ...(confirming !== undefined ? { confirming } : {}),
     ...(p.going.length === 0 ? { owed: true } : {}),
     ...(p.emailSignIn ? { emailSignIn: true } : {}),
+    ...(p.code ? { code: true } : {}),
   };
 }
 
@@ -443,7 +448,7 @@ export async function ringForChange(
   // One passkey and nothing added: no ring is needed until the account has a second.
   if (add.length === 0 && !coOwned && !opts.coOwnerAdded) return null;
   const inRing = new Set(current?.ring.entries.map((e) => e.statement.coOwner) ?? []);
-  const selfMember = inRing.has(self) ? [] : [await members.memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek })];
+  const selfMember = inRing.has(self) ? [] : [await members.memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed })];
   if (add.length === 0 && selfMember.length === 0) return null;
   const ring = await members.ringWithMembers({
     parent: u.parent,
@@ -764,7 +769,7 @@ export async function requestKeys(
     import("../auth/device-link.js"),
     import("../api/http.js"),
   ]);
-  const member = await memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed, seedKek: keys.seedKek });
+  const member = await memberOf(u.parent, { address: self, privateKey: ownerKey, boxSeed: keys.boxSeed });
   await runGetKeys(opts, { apiBase, member: memberToWire(member) });
   let verdict: KeysVerdict = "unknown";
   for (const waitMs of [0, 2000, 5000]) {
@@ -957,7 +962,7 @@ export function secondRun(res: Pick<RotationResult, "again">, opts: { resume?: b
 export async function rotateOnRemovalFor(
   h: AccountKeysHost,
   going: string[],
-  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean; emailSignIn?: boolean } = {},
+  opts: { resume?: boolean; quiet?: boolean; second?: boolean; owed?: boolean; emailSignIn?: boolean; code?: boolean } = {},
 ): Promise<RotationResult> {
   // "Finish removing" (5b4b-3 PR 3 Q1) is Safe's: a Kernel removal always moves the keys in the same op.
   if (opts.owed && (!h.safe() || going.length > 0 || opts.resume)) throw new Error("finish removing: Safe only, nobody named, never a resume");
@@ -1013,7 +1018,7 @@ export async function rotateOnRemovalFor(
     });
     let res: RotationResult;
     try {
-      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, { resume: opts.resume, emailSignIn: opts.emailSignIn });
+      res = opts.owed ? await finishOwedRemoval(steps) : await rotateOnRemoval(steps, going, { resume: opts.resume, emailSignIn: opts.emailSignIn, code: opts.code });
       // Nothing is said to an account no longer signed in here (Fable 12-07 sign-off, finding 1); nothing is shown
       // for a run with nothing to do - a removal the account moved past, or finished in another tab (finding 2).
       if (alive()) {
@@ -1052,7 +1057,7 @@ export async function rotateOnRemovalFor(
 
 /** The done screen for a removal past its lock-out. */
 export function removalDoneOf(
-  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter" | "emailSignIn">>,
+  res: Pick<RotationResult, "unfinished" | "keyless" | "relisted" | "removed" | "events"> & Partial<Pick<RotationResult, "owedAfter" | "emailSignIn" | "code">>,
   opts: { owed?: boolean } = {},
 ): RemovalDone {
   return {
@@ -1064,6 +1069,7 @@ export function removalDoneOf(
     ...((res.owedAfter?.length ?? 0) > 0 ? { owedAgain: true } : {}),
     ...(opts.owed ? { finishedOwed: true } : {}),
     ...(res.emailSignIn ? { emailSignIn: true } : {}),
+    ...(res.code ? { code: true } : {}),
   };
 }
 
