@@ -133,7 +133,7 @@ test("written, but its folder could not be synced: a power cut could lose it, so
 });
 
 test("a file that cannot be read: that order alone signs nothing, the file is left as it is, health is red", () => {
-  for (const bytes of ["", '{"v":1,"id":"cs_', "{}", '{"v":2}', JSON.stringify({ v: 1, id: `cs_${n + 6}`, startedAt: new Date(0).toISOString(), sendBy: "soon", mint: { ...mint, attempts: [] } })]) {
+  for (const bytes of ["", '{"v":1,"id":"cs_', "{}", '{"v":2}', JSON.stringify({ v: 1, id: `cs_${n + 5}`, startedAt: new Date(0).toISOString(), sendBy: "soon", mint: { ...mint, attempts: [] } })]) {
     const id = fresh();
     mkdirSync(DIR, { recursive: true });
     writeFileSync(join(DIR, `${id}.json`), bytes);
