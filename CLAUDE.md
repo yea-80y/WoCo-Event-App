@@ -32,6 +32,7 @@ WHERE THE DEPTH LIVES
   docs/EAS_LIKES_HANDOVER.md      # SUPERSEDED rail — kept for its abuse model only
   docs/STYLUS_AGGREGATOR.md       # SUPERSEDED — went with EAS
   docs/MULTI_PAGE_SITE_BUILDER.md # site builder background
+  docs/AI_LINKS.md                # a person's own AI prepares an event as a link: ai.txt, the link format, started events
   docs/SEO_PLAN.md                # SEO + custom domains
   docs/legal/                     # DATA_INVENTORY, PRIVACY_POLICY, ORGANISER_TERMS, DPA
   docs/CRYPTO_AUDIT_2026-04-08.md + docs/SECURITY_FIXES_2026-04-09.md
