@@ -64,9 +64,12 @@ async function load(siteId: string): Promise<DisplayRead<SiteEventsList>> {
   if (!index) {
     const page = await readFeedPageStrict(Topic.fromString(siteEventsIndexTopic(siteId)), { forWrite: false });
     if (page.status === "error") return { status: "error" };
-    index = page.status === "absent"
-      ? { siteId, events: [], updatedAt: 0, schemaVersion: SITE_SCHEMA_VERSION }
-      : decodeJsonFeed<SiteEventsIndex>(page.data);
+    // Publishing writes an index, also an empty one. Without one there is no such website (yet), and
+    // keeping that would let made-up ids push out the lists of real ones.
+    if (page.status === "absent") {
+      return { status: "ok", data: { index: { siteId, events: [], updatedAt: 0, schemaVersion: SITE_SCHEMA_VERSION }, events: [] }, keep: false };
+    }
+    index = decodeJsonFeed<SiteEventsIndex>(page.data);
     if (!index || !Array.isArray(index.events)) return { status: "error" };
   }
   // The signer on the index was written by this server for the site's owner, so an event

@@ -417,9 +417,13 @@ test("a list that cannot be read is an error, not kept; a site without events is
   feeds.set(indexTopic(siteId), page);
   assert.equal((await visit(siteId)).listed?.length, 1);
 
-  const none = shared.newOwnedSiteId(o.account.address);
+  const none = site(o, []);
   assert.deepEqual([(await visit(none)).status, (await visit(none)).listed], [200, []]);
   assert.equal(reads(none), 1, "and it is kept");
+
+  const never = shared.newOwnedSiteId(o.account.address);
+  assert.deepEqual([(await visit(never)).status, (await visit(never)).listed], [200, []]);
+  assert.equal(reads(never), 2, "one never published is not");
 });
 
 test("after a restart the published websites are read, the latest first, and event pages are not", async () => {
