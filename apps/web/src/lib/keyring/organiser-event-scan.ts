@@ -139,8 +139,10 @@ export async function ownLedger2Deployment(): Promise<Ledger2Deployment | null> 
  * The same ledger, when a changed organiser key has to be moved event by event. Null on one that
  * keeps a single key per account: the key ring's own operation changes that one, for every event.
  */
-export async function ledgerWithEventKeys(): Promise<Ledger2Deployment | null> {
-  const [own, { ledgerTraits }] = await Promise.all([ownLedger2Deployment(), import("@woco/shared/ticket/ledger-traits")]);
+export async function ledgerWithEventKeys(
+  ours: () => Promise<Ledger2Deployment | null> = ownLedger2Deployment,
+): Promise<Ledger2Deployment | null> {
+  const [own, { ledgerTraits }] = await Promise.all([ours(), import("@woco/shared/ticket/ledger-traits")]);
   return own && ledgerTraits(own.version).organiserKey === "per-event" ? own : null;
 }
 

@@ -4,7 +4,7 @@
  * reverts, ring and owners with it), and the call fits the self-pay call-gas ceiling.
  *
  * Needs the compiled ledger: `SAFE_FORK_LEDGER_ARTIFACT=<contracts>/out/WoCoTicketLedger.sol/WoCoTicketLedger.json`
- * (a forge artifact; ledger v3 is not on Base yet). Skipped without it or without anvil. The ledger
+ * (a forge artifact, kept so the test runs a ledger of its own at the pinned FORK_LEDGER). Skipped without it or without anvil. The ledger
  * is deployed through its constructor, and its runtime then put at the pinned FORK_LEDGER address
  * (the account key path reads no constructor state).
  */
