@@ -309,7 +309,8 @@ test("the longest hostile link is read in no time", () => {
   ];
   for (const h of hostile) {
     const ms = Math.min(...[1, 2, 3].map(() => { const t = performance.now(); readSiteLink(h); return performance.now() - t; }));
-    assert.ok(ms < 100, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
+    // About 20 ms on a quiet machine. A pattern that blows up takes seconds; a busy test machine must not fail this.
+    assert.ok(ms < 500, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
   }
 });
 

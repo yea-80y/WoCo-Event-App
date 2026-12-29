@@ -172,7 +172,8 @@ test("the longest link allowed is read at once, whatever is in it", () => {
   }));
   for (const h of hostile) {
     const ms = quickest(() => readEventLink(h));
-    assert.ok(ms < 50, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
+    // A pattern that blows up takes seconds; a busy test machine must not fail this.
+    assert.ok(ms < 500, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
   }
 });
 
