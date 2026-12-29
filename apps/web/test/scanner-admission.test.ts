@@ -112,6 +112,6 @@ test("the store records a confirmed answer only through that guard", async () =>
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../src/lib/scanner/store.svelte.ts", import.meta.url), "utf8");
   const claim = src.slice(src.indexOf("private async claimAtServer("), src.indexOf("private async mark("));
-  assert.match(claim, /withConfirmed\(this\.checkins, db\.ticketKey\(seriesId, edition\), answer\.record, pass\.token, this\.pass\?\.token\)/);
+  assert.match(claim, /withConfirmed\(this\.checkins, heldKey\(answer\.record\), answer\.record, pass\.token, this\.pass\?\.token\)/);
   assert.doesNotMatch(claim, /next\.set\(/, "no second, unguarded write to the set");
 });

@@ -29,6 +29,7 @@ import {
   doorPassSigningInput,
   encodeDoorPassToken,
   decodeDoorPassToken,
+  letInUnder,
   type DoorPassPayload,
   type CheckinRecord,
   type CheckinConflict,
@@ -266,7 +267,7 @@ export function deleteRoster(key: string): void {
 // Check-in set
 // ---------------------------------------------------------------------------
 
-function ticketKey(r: { seriesId: string; edition: number }): string {
+export function ticketKey(r: { seriesId: string; edition: number }): string {
   return `${r.seriesId}\0${r.edition}`;
 }
 
@@ -294,8 +295,31 @@ function commitCheckins(eventId: string, records: CheckinRecord[]): void {
   checkinCache.set(eventId, records);
 }
 
+/** Every record, those under a code the ticket has lost since included. */
 export function readCheckins(eventId: string): CheckinRecord[] {
   return loadCheckins(eventId);
+}
+
+/** The address of each ticket whose code changed since it was minted, by `ticketKey`. */
+export type OwnersNow = ReadonlyMap<string, string>;
+
+/** The records that say somebody with the ticket's present code is in. */
+export function countedCheckins(eventId: string, owners: OwnersNow): CheckinRecord[] {
+  return loadCheckins(eventId).filter((r) => letInUnder(r, owners.get(ticketKey(r))));
+}
+
+/** Whether a ticket has been let in under the code `owner` holds. Throws when that cannot be read. */
+export function isLetIn(eventId: string, seriesId: string, edition: number, owner: string): boolean {
+  const key = ticketKey({ seriesId, edition });
+  return loadCheckins(eventId).some((r) => ticketKey(r) === key && letInUnder(r, owner));
+}
+
+const OWNER_RE = /^0x[0-9a-f]{40}$/i;
+
+/** An owner that is not an address is dropped, not the admission it came with. */
+function withCleanOwner(r: CheckinRecord): CheckinRecord {
+  const { owner, ...rest } = r;
+  return typeof owner === "string" && OWNER_RE.test(owner) ? { ...rest, owner: owner.toLowerCase() } : rest;
 }
 
 function isValidRecord(r: unknown): r is CheckinRecord {
@@ -327,11 +351,15 @@ export type ClaimResult =
  * A claim carrying the claimId AND device of the record that holds the ticket is
  * that same attempt retrying, and is told "admitted" again - never refused as a
  * duplicate of itself.
+ *
+ * `ownerNow`: the ticket's address when its code has changed. Whoever got in on the old code
+ * does not keep the new holder out.
  */
-export function claimCheckin(eventId: string, record: CheckinRecord): ClaimResult {
-  if (!isValidRecord(record) || !record.claimId) throw new Error("invalid check-in claim");
+export function claimCheckin(eventId: string, claim: CheckinRecord, ownerNow?: string): ClaimResult {
+  if (!isValidRecord(claim) || !claim.claimId) throw new Error("invalid check-in claim");
+  const record = withCleanOwner(claim);
   const existing = loadCheckins(eventId);
-  const holder = existing.find((r) => ticketKey(r) === ticketKey(record));
+  const holder = existing.find((r) => ticketKey(r) === ticketKey(record) && letInUnder(r, ownerNow));
   if (holder) {
     // The device must match too: claimIds reach every scanner on the pass (in
     // the pack and in "already in" answers), so on its own one is replayable.
@@ -345,34 +373,37 @@ export function claimCheckin(eventId: string, record: CheckinRecord): ClaimResul
 
 /**
  * Merge incoming device records into the event's set (union; earliest record
- * per (ticket, device) wins). Returns the full merged set plus tickets that
- * ended up with records from more than one device.
+ * per (ticket, device, code) wins: one phone can admit the old holder with no signal and the
+ * new one later). Returns the records that count, plus tickets with such records from more
+ * than one device. The rest stay on disk: they say who got in on a code since replaced.
  */
 export function mergeCheckins(
   eventId: string,
   incoming: CheckinRecord[],
+  owners: OwnersNow = new Map(),
 ): { checkins: CheckinRecord[]; conflicts: CheckinConflict[] } {
   const existing = loadCheckins(eventId);
   const byTicketAndDevice = new Map<string, CheckinRecord>();
-  for (const r of [...existing, ...incoming.filter(isValidRecord)]) {
-    const key = `${ticketKey(r)}\0${r.deviceId}`;
+  for (const r of [...existing, ...incoming.filter(isValidRecord).map(withCleanOwner)]) {
+    const key = `${ticketKey(r)}\0${r.deviceId}\0${r.owner ?? ""}`;
     const prev = byTicketAndDevice.get(key);
     if (!prev || r.at < prev.at) byTicketAndDevice.set(key, r);
   }
 
   const merged = [...byTicketAndDevice.values()].sort((a, b) => a.at.localeCompare(b.at));
   commitCheckins(eventId, merged);
+  const counted = countedCheckins(eventId, owners);
 
   const byTicket = new Map<string, CheckinRecord[]>();
-  for (const r of merged) {
+  for (const r of counted) {
     const key = ticketKey(r);
     byTicket.set(key, [...(byTicket.get(key) ?? []), r]);
   }
   const conflicts: CheckinConflict[] = [];
   for (const records of byTicket.values()) {
-    if (records.length > 1) {
+    if (new Set(records.map((r) => r.deviceId)).size > 1) {
       conflicts.push({ seriesId: records[0].seriesId, edition: records[0].edition, records });
     }
   }
-  return { checkins: merged, conflicts };
+  return { checkins: counted, conflicts };
 }
