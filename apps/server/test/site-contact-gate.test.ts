@@ -254,12 +254,16 @@ test("the address check takes only what the mail provider takes", () => {
     [" Hello@Venue.Example ", "Hello@venue.example"],
     ["o'neil+tag@x.co.uk", "o'neil+tag@x.co.uk"],
     ["a@bücher.example", "a@xn--bcher-kva.example"],
+    ["a@Straße.example", "a@xn--strae-oqa.example"],
   ];
   for (const [input, out] of takes) assert.equal(plainAddressOrNull(input), out, JSON.stringify(input));
   const refuses = [
     "sàm@x.example", "sa\u200bm@x.example", "sa\u0001m@x.example", "a..b@x.example", ".a@x.example", "a.@x.example",
     "a@x.example.", "a@x..example", "a@-x.example", "a@x_y.example", "a@1.2.3.4", "a@localhost", "a@[1.2.3.4]",
     "<a@x.example>", "a@b@x.example", "@x.example", `${"a".repeat(65)}@x.example`, `a@${"b".repeat(64)}.example`,
+    // What the URL host parser would REPAIR into another address: refused, never rewritten.
+    "a@x.example/b", "a@x.example?b", "a@x.example#b", "a@x.example\\b", "a@x.exa\nmple", "a@x.exa\tmple",
+    "a@ex%41mple.example", "a@x.example/b@y.example", "a@x.example\uff0fb", "a@x.ex\uff05\uff14\uff11mple",
   ];
   for (const input of refuses) assert.equal(plainAddressOrNull(input), null, JSON.stringify(input));
 });

@@ -24,8 +24,13 @@ export function plainAddressOrNull(value: unknown): string | null {
   if (at <= 0 || at !== trimmed.lastIndexOf("@")) return null;
   const local = trimmed.slice(0, at);
   if (local.length > MAX_LOCAL || !LOCAL_RE.test(local)) return null;
+  const rawDomain = trimmed.slice(at + 1);
+  // `domainToASCII` is the URL host parser: it would REPAIR what it is given (cut at `/ ? # \`, drop tabs and line
+  // breaks, percent-decode), so `a@x.example/b` would become `a@x.example`. Any ASCII but letters, digits, `.` and `-`
+  // is refused first; only non-ASCII (an internationalised name) is left for it to convert.
+  if (/[\x00-\x2c\x2f\x3a-\x40\x5b-\x60\x7b-\x7f]/.test(rawDomain)) return null;
   // IDNA: an internationalised domain becomes its xn-- form (an ASCII one lower case); '' when it is not a domain.
-  const domain = domainToASCII(trimmed.slice(at + 1));
+  const domain = domainToASCII(rawDomain);
   const labels = domain.split(".");
   if (!domain || domain.length > MAX_DOMAIN || labels.length < 2 || !labels.every((l) => LABEL_RE.test(l))) return null;
   // A top-level label is never all digits: that is an IP address, not a mail domain.

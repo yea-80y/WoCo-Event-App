@@ -907,8 +907,9 @@ sitesRouter.post("/:id/contact", async (c) => {
     // WoCo sends this from its own address, so only for a site whose owner is a Stripe-verified organiser NOW
     // (owner 12-15: websites are for verified organisers). The settings are the owner's own feed, written past the
     // save route's check, so this is where that rule holds. The STORED verdict (kept by account.updated): a public
-    // route never calls Stripe. Refused like a form with no address, so it never tells anyone an organiser's
-    // Stripe standing.
+    // route never calls Stripe. Refused exactly like a form with no address, so this answer adds nothing; but the
+    // site's settings are public (`GET /api/sites/:id` shows the form's address), so a form that shows one and
+    // refuses anyway says the owner is not verified now. Accepted: the settings are the owner's own published page.
     const emailTo = contactFormAddress(site);
     if (!emailTo || !stripeVerificationComplete(site.ownerAddress)) {
       return c.json({ ok: false, error: CONTACT_UNAVAILABLE }, 404);
