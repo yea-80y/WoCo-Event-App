@@ -141,8 +141,8 @@ DEV COMMANDS:
   `ENS_MAINNET_RPC_URL`, `ENS_EXPIRY_MIN_DAYS`, `SUB_ENS_SPONSOR_MIN_ETH`,
   `TICKET_SPONSOR_MIN_ETH` (ticket sponsor gas, default 0.0005, #706),
   `TICKET_MINT_ALLOWANCE_MIN` (ledger sponsor mint-cap headroom, default 10), `TICKET_MINT_ALARM_PCT`
-  (busy-hour share of the cap, default 50, #672). `GET /api/health/alarms[?sections=a,b.c]` is 503 when a
-  watched section is red - point the uptime monitor there, not at `/api/health` (always 200).
+  (busy-hour share of the cap, default 50, #672). `GET /api/health/alarms[?sections=a,b.c][&except=d]` is 503 when a
+  watched section is red (`except` = all but those, so a new alarm is watched by itself) - point the uptime monitor there, not at `/api/health` (always 200).
 
 ============================================================================
 AUTH ARCHITECTURE
