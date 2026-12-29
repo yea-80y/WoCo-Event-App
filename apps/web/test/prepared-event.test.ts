@@ -85,14 +85,14 @@ test("what the link leaves out stays empty, and only a name, price and number ar
   assert.equal(d.form.location, "Sala Apolo, Barcelona, Spain");
   assert.equal(d.form.geo, undefined, "the organiser picks the real place");
   const [early, standard] = d.form.tiers;
-  assert.deepEqual([early!.tierName, early!.price, early!.currency, early!.waves.map((w) => w.totalSupply)], ["Early", "12.50", "EUR", [100]]);
-  assert.deepEqual([standard!.price, standard!.waves[0]!.totalSupply], ["18", null], "no number given: blank, not our default");
+  assert.deepEqual([early!.tierName, early!.waves[0]!.price, early!.currency, early!.waves.map((w) => w.totalSupply)], ["Early", "12.50", "EUR", [100]]);
+  assert.deepEqual([standard!.waves[0]!.price, standard!.waves[0]!.totalSupply], ["18", null], "no number given: blank, not our default");
   const ours = newTier();
   for (const k of ["description", "isPaid", "cryptoEnabled", "acceptedChains", "stripeEnabled", "feePassedToCustomer", "buyerFeePercent", "coverFees"] as const) {
     assert.deepEqual(early![k], ours[k], k);
   }
   const bare = draftFromLink(read("title=Night"));
-  assert.deepEqual([bare.form.startDate, bare.form.location, bare.form.tiers.length, bare.form.tiers[0]!.price], ["", "", 1, ""]);
+  assert.deepEqual([bare.form.startDate, bare.form.location, bare.form.tiers.length, bare.form.tiers[0]!.waves[0]!.price], ["", "", 1, ""]);
   assert.equal(bare.form.tiers[0]!.waves[0]!.totalSupply, null, "no ticket in the link: our usual number is not theirs either");
 });
 
@@ -113,7 +113,7 @@ test("the example we give an AI opens as a finished event but for its place", ()
   const d = draftFromLink(read(EVENT_LINK_EXAMPLE.slice(EVENT_LINK_EXAMPLE.indexOf(EVENT_LINK_ROUTE) + EVENT_LINK_ROUTE.length + 1)));
   assert.deepEqual(d.link!.unread, []);
   assert.ok(d.form.title && d.form.startDate && d.form.endDate && d.form.location);
-  assert.ok(d.form.tiers.every((t) => t.tierName && t.price && t.waves[0]!.totalSupply));
+  assert.ok(d.form.tiers.every((t) => t.tierName && t.waves[0]!.price && t.waves[0]!.totalSupply));
 });
 
 test("the list says what a buyer pays when a booking fee goes on top", () => {
@@ -158,9 +158,9 @@ test("anything that changes what is sold changes the list, so the tick goes", ()
 
 test("a ticket type imported from another site keeps its own defaults", () => {
   const t = tierFromImport({ name: " GA ", price: "9.00", currency: "eur", saleStart: "2027-01-01", saleEnd: "" } as never);
-  assert.deepEqual([t.tierName, t.price, t.currency, t.waves[0]!.totalSupply, t.waves[0]!.saleStart, t.waves[0]!.showSaleWindow], ["GA", "9.00", "EUR", 50, "2027-01-01T00:00", true]);
+  assert.deepEqual([t.tierName, t.waves[0]!.price, t.currency, t.waves[0]!.totalSupply, t.waves[0]!.saleStart, t.waves[0]!.showSaleWindow], ["GA", "9.00", "EUR", 50, "2027-01-01T00:00", true]);
   const free = tierFromImport({ name: "", price: "0", currency: "XYZ" } as never);
-  assert.deepEqual([free.tierName, free.price, free.isPaid, free.currency], ["General Admission", "", true, "GBP"]);
+  assert.deepEqual([free.tierName, free.waves[0]!.price, free.isPaid, free.currency], ["General Admission", "", true, "GBP"]);
   assert.equal(newWave().totalSupply, 10);
   assert.equal(tierFromLink({ name: "A", price: "5", quantity: null }, "USD").waves[0]!.totalSupply, null);
 });

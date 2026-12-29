@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PaymentConfig, PaymentChainId, Hex0x, ObjectGate, ObjectGateGroup } from "@woco/shared";
+  import type { PaymentChainId } from "@woco/shared";
   import ObjectGateEditor from "../../components/object/ObjectGateEditor.svelte";
   import { CHAIN_NAMES, FEATURES, BUYER_FEE_FLOOR_PCT, BUYER_FEE_DEFAULT_PCT, CURRENCY_SYMBOLS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, STRIPE_UK_STANDARD_CARD, cardOrderAmounts, platformFeeMinor, PLATFORM_FEE_BP, LAUNCH_RATE_FEE_BP, type PlatformFeeBp } from "@woco/shared";
   import { auth } from "../../auth/auth-store.svelte.js";
@@ -10,23 +10,11 @@
   import { onMount } from "svelte";
   import { getStripeAccountStatus, type StripeAccountStatus } from "../../api/stripe.js";
   import { saleWindowError } from "./date.js";
-  import { newTier, newWave, type TierGroup } from "./ticket-tiers.js";
+  import { hasPrice, newTier, newWave, seriesFromTiers, type TicketSeries, type TierGroup } from "./ticket-tiers.js";
   import { ALL_CURRENCIES, currencyChoices, feeSettings, type Ccy } from "./payment-settings.js";
 
-  interface SeriesDraft {
-    seriesId: string;
-    name: string;
-    description: string;
-    totalSupply: number;
-    wave?: string;
-    saleStart?: string;
-    saleEnd?: string;
-    payment?: PaymentConfig;
-    gate?: ObjectGate | ObjectGateGroup;
-  }
-
   interface Props {
-    series: SeriesDraft[];
+    series: TicketSeries[];
     /**
      * True when crypto is enabled on at least one tier but no payout wallet has
      * been connected. Bound back to the parent so the publish button can be
@@ -254,45 +242,7 @@
     }
   });
 
-  // Keep series in sync with tier groups
-  $effect(() => {
-    const built = tierGroups.flatMap(tier =>
-      tier.waves.map(wave => {
-        const base: SeriesDraft = {
-          seriesId: wave.id,
-          name: tier.waves.length > 1 && wave.label.trim()
-            ? `${tier.tierName.trim()} — ${wave.label.trim()}`
-            : tier.tierName.trim(),
-          description: tier.description.trim(),
-          totalSupply: wave.totalSupply ?? 0,
-          ...(tier.waves.length > 1 && wave.label.trim() ? { wave: wave.label.trim() } : {}),
-          ...(wave.saleStart ? { saleStart: wave.saleStart } : {}),
-          ...(wave.saleEnd ? { saleEnd: wave.saleEnd } : {}),
-          ...(tier.gate ? { gate: tier.gate } : {}),
-        };
-        if (tier.isPaid && tier.price && parseFloat(tier.price) > 0) {
-          // Crypto payments need a real EVM recipient. Fall back to "0x0" only when
-          // crypto is disabled — the payment config is still required for Stripe-only
-          // flows but won't be used to send funds. Publish is blocked above when
-          // cryptoRecipientMissing is true, so we should never actually ship "0x0"
-          // for a crypto-enabled series.
-          const recipient = cryptoRecipientAddress ?? (tier.cryptoEnabled ? null : "0x0");
-          base.payment = {
-            price: tier.price,
-            currency: tier.currency,
-            recipientAddress: (recipient ?? "0x0") as Hex0x,
-            acceptedChains: tier.cryptoEnabled ? tier.acceptedChains : [],
-            escrow: tier.cryptoEnabled, // escrow for crypto payments
-            cryptoEnabled: tier.cryptoEnabled,
-            stripeEnabled: tier.stripeEnabled,
-            ...tierFeeSettings(tier),
-          };
-        }
-        return base;
-      })
-    );
-    series = built;
-  });
+  $effect(() => { series = seriesFromTiers(tierGroups, cryptoRecipientAddress); });
 
   /** The tier's booking-fee choice as stored on the series (PaymentConfig). */
   function tierFeeSettings(tier: TierGroup) {
@@ -302,8 +252,8 @@
   // A one-ticket order, from the checkout's own arithmetic. The payout estimate
   // uses Stripe's standard UK consumer-card rate, as Organiser Terms §6's worked
   // example does; other cards cost more.
-  function feeBreakdown(tier: TierGroup) {
-    const amount = parseFloat(tier.price);
+  function feeBreakdown(tier: TierGroup, price: string) {
+    const amount = parseFloat(price);
     if (!amount || amount <= 0) return null;
     const sym = CURRENCY_SYMBOLS[tier.currency] ?? "";
     const fmt = (minor: number) => `${sym}${(minor / 100).toFixed(2)}`;
@@ -362,6 +312,12 @@
     }
   }
 </script>
+
+{#snippet priceTooLow(tier: TierGroup, price: string)}
+  {#if price.trim() && !ticketPriceMeetsMinimum(price)}
+    <span class="price-min-hint">The minimum ticket price is {CURRENCY_SYMBOLS[tier.currency] ?? ""}{MIN_TICKET_PRICE}.00</span>
+  {/if}
+{/snippet}
 
 <div class="tiers-editor">
   <h3>Ticket tiers</h3>
@@ -437,13 +393,18 @@
         {#if tier.isPaid}
           <div class="payment-config">
             <div class="payment-row">
-              <label class="field payment-price-field">
-                <span class="field-label">Price <span class="required">*</span></span>
-                <input type="text" bind:value={tier.price} placeholder="e.g. 10.00" inputmode="decimal" />
-                {#if tier.price.trim() && !ticketPriceMeetsMinimum(tier.price)}
-                  <span class="price-min-hint">The minimum ticket price is {CURRENCY_SYMBOLS[tier.currency] ?? ""}{MIN_TICKET_PRICE}.00</span>
-                {/if}
-              </label>
+              {#if tier.waves.length === 1}
+                <label class="field payment-price-field">
+                  <span class="field-label">Price <span class="required">*</span></span>
+                  <input type="text" bind:value={tier.waves[0]!.price} placeholder="e.g. 10.00" inputmode="decimal" />
+                  {@render priceTooLow(tier, tier.waves[0]!.price)}
+                </label>
+              {:else}
+                <div class="field payment-price-field">
+                  <span class="field-label">Price</span>
+                  <p class="wave-price-note">Each wave has its own, under Sale waves.</p>
+                </div>
+              {/if}
               <label class="field payment-currency-field">
                 <span class="field-label">Currency</span>
                 <select bind:value={tier.currency} disabled={currencyOptions.length === 1}>
@@ -600,7 +561,7 @@
               {/if}
             </div>
 
-            {#if (tier.stripeEnabled || tier.cryptoEnabled) && tier.price && parseFloat(tier.price) > 0}
+            {#if (tier.stripeEnabled || tier.cryptoEnabled) && tier.waves.some(hasPrice)}
               <div class="fee-mode">
                 <span class="fee-mode-label">Booking fee</span>
                 <div class="fee-mode-toggle">
@@ -653,8 +614,22 @@
                 </p>
               {/if}
 
-              {@const fees = feeBreakdown(tier)}
-              {#if fees}
+              {@const fees = tier.waves.length === 1 ? feeBreakdown(tier, tier.waves[0]!.price) : null}
+              {#if tier.waves.length > 1}
+                <div class="fee-breakdown">
+                  {#each tier.waves as wave, wi (wave.id)}
+                    {@const each = feeBreakdown(tier, wave.price)}
+                    {#if each}
+                      <span class="fee-breakdown-title">{wave.label.trim() || `Wave ${wi + 1}`}, one ticket</span>
+                      <div class="fee-row"><span>Buyer pays</span><span>{each.cardTotal ?? each.basePrice}</span></div>
+                      <div class="fee-row fee-total"><span>You receive (UK card, est.)</span><span>{each.payoutCard ?? each.payoutCrypto}</span></div>
+                    {/if}
+                  {/each}
+                </div>
+                {#if launchRateNote && tier.stripeEnabled}
+                  <p class="advertise-hint">{launchRateNote}</p>
+                {/if}
+              {:else if fees}
                 <div class="fee-breakdown">
                   {#if fees.mode === "pass"}
                     <span class="fee-breakdown-title">One ticket</span>
@@ -718,12 +693,12 @@
           <div class="waves-header">
             <span class="waves-label">Sale waves</span>
             {#if tier.waves.length === 1}
-              <span class="waves-hint">Add waves to split capacity by sale period (e.g. Early Bird → Standard)</span>
+              <span class="waves-hint">Add waves to sell in stages, each with its own price, number and dates (e.g. Early Bird → Standard)</span>
             {/if}
           </div>
 
           <div class="waves-col-labels" class:has-label={tier.waves.length > 1}>
-            {#if tier.waves.length > 1}<span>Wave label</span>{/if}
+            {#if tier.waves.length > 1}<span>Wave label</span><span>Price</span>{/if}
             <span>Quantity</span>
             <span></span>
           </div>
@@ -736,13 +711,28 @@
                     class="wave-label-input"
                     type="text"
                     placeholder="e.g. Early Bird"
+                    aria-label="Wave label"
                     bind:value={wave.label}
                   />
+                  {#if tier.isPaid}
+                    <input
+                      class="wave-price-input"
+                      type="text"
+                      inputmode="decimal"
+                      placeholder="Price ({CURRENCY_SYMBOLS[tier.currency] ?? tier.currency})"
+                      aria-label="Price of {wave.label.trim() || `wave ${wi + 1}`}"
+                      bind:value={wave.price}
+                    />
+                  {:else}
+                    <span></span>
+                  {/if}
                 {/if}
                 <input
                   class="wave-supply-input"
                   type="number"
                   min="1"
+                  placeholder="Quantity"
+                  aria-label="Number of tickets"
                   bind:value={wave.totalSupply}
                 />
                 <button
@@ -767,6 +757,7 @@
                 {/if}
               </div>
 
+              {#if tier.waves.length > 1}{@render priceTooLow(tier, wave.price)}{/if}
               {#if wave.showSaleWindow}
                 <div class="sale-window-fields">
                   <label class="field">
@@ -967,7 +958,7 @@
   }
 
   .waves-col-labels.has-label {
-    grid-template-columns: 1fr 90px auto 24px;
+    grid-template-columns: 1fr 90px 90px auto 24px;
   }
 
   .wave-row {
@@ -984,10 +975,17 @@
   }
 
   .wave-row-fields.has-label {
-    grid-template-columns: 1fr 90px auto 24px;
+    grid-template-columns: 1fr 90px 90px auto 24px;
+  }
+
+  .wave-price-note {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
   }
 
   .wave-label-input,
+  .wave-price-input,
   .wave-supply-input {
     padding: 0.375rem 0.5rem;
     background: var(--bg-input);
@@ -1000,6 +998,7 @@
   }
 
   .wave-label-input:focus,
+  .wave-price-input:focus,
   .wave-supply-input:focus {
     outline: none;
     border-color: var(--accent);
