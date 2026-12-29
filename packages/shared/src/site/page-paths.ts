@@ -1,0 +1,50 @@
+/**
+ * The real address of each page of a published site: `/whats-on` is stored as the file
+ * `whats-on` beside the home page. Search engines drop everything after a `#`, so without
+ * these a whole site is one address to them.
+ *
+ * One level only: a page's files are linked as `./assets/…`, which resolves to the same place
+ * from every one-level address, on a domain, a name or a gateway path alike.
+ */
+import type { Page, Site } from "./types.js";
+
+/** Names the site's own files and `#/` routes use, now or soon. */
+const RESERVED = new Set(["assets", "icons", "bzz", "bytes", "api", "event", "events", "shop", "product", "products", "privacy-notice"]);
+const PATH_MAX = 80;
+/** Pages past this stay `#/` pages: it bounds what one publish stores. */
+export const SITE_PAGES_MAX = 100;
+
+/** What marks a runtime release that can open a site at its page addresses (multi-site.html). */
+export const PAGE_PATHS_MARK = '<meta name="woco-page" content="">';
+
+/** The file a page's slug is stored as, "" for home, null when it can only be a `#/` page. */
+export function pagePath(slug: string): string | null {
+  if (slug === "/") return "";
+  const name = slug.startsWith("/") ? slug.slice(1) : slug;
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= PATH_MAX && !RESERVED.has(name) ? name : null;
+}
+
+/** Every page with an address of its own, home excluded; the first of two that share one keeps it. */
+export function pagesWithPaths(site: Pick<Site, "pages">): { path: string; page: Page }[] {
+  const seen = new Set<string>();
+  const out: { path: string; page: Page }[] = [];
+  for (const page of site.pages ?? []) {
+    const path = typeof page?.slug === "string" ? pagePath(page.slug) : null;
+    if (!path || seen.has(path) || out.length >= SITE_PAGES_MAX) continue;
+    seen.add(path);
+    out.push({ path, page });
+  }
+  return out;
+}
+
+/** A new page's slug from its title: never home's, a reserved one or one already taken. */
+export function newPageSlug(title: string, taken: Iterable<string>): string {
+  const used = new Set(taken);
+  const words = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, "") || "page";
+  const base = pagePath(`/${words}`) ? words : `${words}-page`;
+  for (let n = 1; ; n++) {
+    const slug = `/${base}${n > 1 ? `-${n}` : ""}`;
+    if (!used.has(slug)) return slug;
+  }
+}

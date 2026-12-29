@@ -2,8 +2,11 @@ import { mount } from 'svelte'
 import './multi-site.css'
 import MultiSiteApp from './MultiSiteApp.svelte'
 
+const target = document.getElementById('app')!
+target.replaceChildren() // the page's plain words, there for readers that run no script
+
 const app = mount(MultiSiteApp, {
-  target: document.getElementById('app')!,
+  target,
 })
 
 export default app

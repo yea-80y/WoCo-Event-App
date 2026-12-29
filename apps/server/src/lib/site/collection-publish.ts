@@ -21,7 +21,7 @@ import {
 } from "@woco/shared/site/collection";
 import { mantarayNodeAddress, resolveMantarayPath } from "@woco/shared/swarm/mantaray";
 import { bytesTreeRoot } from "@woco/shared/swarm/bytes-tree";
-import { SITE_RUNTIME_INDEX_DOCUMENT } from "@woco/shared";
+import { SITE_PAGES_MAX, SITE_RUNTIME_INDEX_DOCUMENT } from "@woco/shared";
 import type { EventPageConfig, EventPageHead, Site, SiteRuntimeLine, SiteRuntimeRelease, SiteRuntimeRoot, SiteRuntimeStore } from "@woco/shared";
 import type { Context } from "hono";
 import { BEE_URL } from "../../config/swarm.js";
@@ -51,9 +51,10 @@ export interface SiteRuntimeKit {
 const NODE_MAX_BYTES = 4096;
 const TEMPLATE_MAX_BYTES = 64 * 1024;
 const READ_TIMEOUT_MS = 20_000;
-/** Six objects, the largest the HTML tree: bounds what a deploy body can make us decode. */
-export const CLIENT_COLLECTION_MAX_OBJECTS = 8;
-export const CLIENT_COLLECTION_MAX_BYTES = SITE_HTML_MAX_BYTES + 64 * 1024;
+/** What a deploy body can make us decode: per page its HTML and leaf, and the nodes between them. */
+export const CLIENT_COLLECTION_MAX_OBJECTS = 16 + 4 * SITE_PAGES_MAX;
+/** The home page and the config file each hold the whole site; the other pages only their own words. */
+export const CLIENT_COLLECTION_MAX_BYTES = 4 * SITE_HTML_MAX_BYTES;
 
 export function storeForTarget(target: "etherna" | "wocoBee"): SiteRuntimeStore {
   return target === "etherna" ? "etherna" : "woco";
@@ -222,11 +223,13 @@ export function admitClientCollection(input: {
   site: Site;
   urls: SiteRenderUrls;
   received: { runtimeVersion: number; objects: Uint8Array[] };
+  /** The browser says it stored each page at its own address; an older app does not. */
+  pagePaths?: boolean;
 }): CollectionVerdict {
   return admitBuild({
     kit: input.kit,
     received: input.received,
-    build: () => buildSiteCollection({ site: input.site, urls: input.urls, template: input.kit.template, release: input.kit.release, releaseRootNode: input.kit.rootNode }),
+    build: () => buildSiteCollection({ pagePaths: input.pagePaths, site: input.site, urls: input.urls, template: input.kit.template, release: input.kit.release, releaseRootNode: input.kit.rootNode }),
   });
 }
 
@@ -306,6 +309,8 @@ export function deployStore(selection: BatchSelection, failover?: { parent?: str
   };
 }
 
+const PARTS_AT_ONCE = 4;
+
 /**
  * Store a deploy's objects, root last, so the root never exists before what it points
  * at. Resolves to the bytes stored and where the root landed: only a root on Etherna
@@ -316,12 +321,26 @@ export async function uploadSiteObjects(
   collection: SiteCollection,
 ): Promise<{ bytes: number; rootLanded: "etherna" | "woco" }> {
   let bytes = 0;
-  let rootLanded: "etherna" | "woco" = "etherna";
-  for (const o of collection.objects) {
-    rootLanded = await store.put(o.data, o.address);
+  const parts = collection.objects.slice(0, -1);
+  const root = collection.objects.at(-1)!;
+  let next = 0;
+  const putNext = async () => {
+    const o = parts[next++]!;
+    await store.put(o.data, o.address);
     bytes += o.data.length;
-  }
-  return { bytes, rootLanded };
+  };
+  // The first alone: it is what finds Etherna down, so the rest go straight to WoCo.
+  if (parts.length) await putNext();
+  // Then a few at a time: one by one, a ten-page site would wait several seconds more.
+  let failed = false;
+  const workers = Array.from({ length: PARTS_AT_ONCE }, async () => {
+    while (!failed && next < parts.length) await putNext().catch((e: unknown) => { failed = true; throw e; });
+  });
+  // Every upload has ended before a failure is answered, so a retry never runs beside them.
+  const refused = (await Promise.allSettled(workers)).find((r) => r.status === "rejected");
+  if (refused) throw refused.reason;
+  const rootLanded = await store.put(root.data, root.address);
+  return { bytes: bytes + root.data.length, rootLanded };
 }
 
 /**

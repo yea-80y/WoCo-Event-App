@@ -212,6 +212,12 @@ test("the www sends visitors to the chosen address once that one is live, path a
   assert.equal(r.cache, "max-age=3600", "an uncached 301 is kept by browsers for good");
 });
 
+test("a page's address with a slash on the end moves to the page; deeper paths and files are left alone", async () => {
+  const r = await visit("live.test", "/whats-on/?x=1");
+  assert.deepEqual([r.status, r.location], [301, "https://live.test/whats-on?x=1"]);
+  for (const path of ["/", "/whats-on", "/a/b/", "//evil.test/", "/assets/x.js"]) assert.equal((await visit("live.test", path)).status, 200, path);
+});
+
 test("a root and its www naming each other show the page instead of looping", async () => {
   const r = await visit("loopa.test");
   assert.equal(r.status, 200);
