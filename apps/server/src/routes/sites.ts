@@ -71,7 +71,7 @@ import type { Site, SitePointer, SiteEventsIndex, SiteEventEntry, SiteDirectoryE
 import { getFromAddress } from "../lib/email/client.js";
 import { sendEmail } from "../lib/email/send.js";
 import { uploadToBytes } from "../lib/swarm/bytes.js";
-import { whitelistHashes } from "../lib/swarm/whitelist.js";
+import { whitelistHashes, whitelistPages } from "../lib/swarm/whitelist.js";
 import { checkSiteSubEns, type SiteDeploySubEns } from "../lib/sub-ens/site-pointer.js";
 import { recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { BEE_CALL_TIMEOUT_MS, withTimeout } from "../lib/swarm/upload-queue.js";
@@ -1227,7 +1227,8 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
       const index = { index: FeedIndex.fromBigInt(pointer.nextIndex) };
       const writer = bee.makeFeedWriter(topic, signer);
       try {
-        await whitelistHashes([contentHash]).catch(() => {});
+        // This server's own build (verdict above): a page.
+        await whitelistPages([contentHash]).catch(() => {});
         const chunkRes = await fetch(`${BEE_URL}/chunks/${contentHash}`, {
           signal: AbortSignal.timeout(BEE_CALL_TIMEOUT_MS),
         });
@@ -1285,8 +1286,13 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
 
     // Whitelist BZZ hash, feed manifest, and all image refs on the gateway.
     // Fire-and-forget — whitelist failure must not block the deploy response.
-    const hashesToWhitelist = [contentHash, feedManifestHash, ...imageRefs].filter(Boolean);
-    void whitelistHashes(hashesToWhitelist).catch((e) =>
+    // Only the collection is a page: it is this server's own build. The feed manifest
+    // follows a feed the organiser may sign, and the images are uploads: data.
+    void whitelistPages([contentHash]).catch((e) =>
+      console.warn("[sites/deploy] page whitelist call failed:", e),
+    );
+    const dataToWhitelist = [feedManifestHash, ...imageRefs].filter(Boolean);
+    void whitelistHashes(dataToWhitelist).catch((e) =>
       console.warn("[sites/deploy] whitelist call failed:", e),
     );
 

@@ -334,10 +334,12 @@ if (require.main === module) (async () => {
     await writer.uploadReference(POSTAGE_BATCH_ID, new Reference(siteRef), { index: nextIdx });
 
     // 4) Whitelist on the gateway (uploads via the proxy usually self-whitelist;
-    //    this covers the manifest ref + belt-and-braces on the content ref).
+    //    this covers the manifest ref + belt-and-braces on the content ref). As PAGES:
+    //    the scanner is our own build on our own feed, and the gateway serves at /bzz
+    //    only what is listed as a page (bee-slam proxy/src/page-gate.ts).
     if (UPLOAD_SECRET) {
       try {
-        await axios.post(`${BEE_URL}/admin/whitelist`, { hashes: [siteRef, manifestRef] }, {
+        await axios.post(`${BEE_URL}/admin/whitelist`, { hashes: [siteRef, manifestRef], kind: 'page' }, {
           headers: { 'Content-Type': 'application/json', 'x-upload-secret': UPLOAD_SECRET },
           timeout: 10000,
         });
@@ -372,8 +374,7 @@ if (require.main === module) (async () => {
     console.log(`Scanner URL (stable):  ${BEE_URL}/bzz/${manifestRef}/`);
     console.log(`Direct content:        ${BEE_URL}/bzz/${siteRef}/`);
     console.log('\nscan.woco.eth follows this feed through the CCIP gateway - no record to set.');
-    console.log(`\nVITE_SCANNER_URL:      ${BEE_URL}/bzz/${manifestRef}`);
-    console.log('(already expected in apps/web/.env.production — update if the manifest ever changes)\n');
+    console.log('The app links https://scan.woco.eth.limo (CheckinPanel.svelte), not this address.\n');
 
   } catch (err) {
     console.error('Upload failed:', err?.message ?? err);

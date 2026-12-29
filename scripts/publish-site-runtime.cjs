@@ -226,9 +226,12 @@ async function main() {
       return new Uint8Array(await r.arrayBuffer());
     },
   };
-  const whitelist = async (hashes) => {
+  // `page`: the gateway also serves it at /bzz, which it does only for what is listed as a page
+  // (bee-slam proxy/src/page-gate.ts). A release root is our own build; feed updates are data.
+  const whitelist = async (hashes, kind = 'data') => {
     const wl = await fetch(`${GATEWAY}/admin/whitelist`, {
-      method: 'POST', headers: { ...uploadHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ hashes }),
+      method: 'POST', headers: { ...uploadHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify(kind === 'page' ? { hashes, kind } : { hashes }),
     });
     if (wl.status !== 200) die(`could not whitelist ${hashes.length} address(es) on the gateway (HTTP ${wl.status})`);
   };
@@ -480,7 +483,7 @@ async function main() {
     const rootNode = await etherna.bytes(root.root);
     if (mantaray.mantarayNodeAddress(rootNode) !== root.root) die(`${L.line}: the root node does not match its address`);
     const entry = await mantaray.resolveMantarayPath(rootNode, index, (a) => etherna.bytes(a));
-    await whitelist([root.root]);
+    await whitelist([root.root], 'page');
     let saidWaiting = false;
     const onWait = (answer) => {
       if (saidWaiting) return;
