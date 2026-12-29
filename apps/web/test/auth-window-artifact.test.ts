@@ -21,6 +21,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { build } from "vite";
 import { acceptPasskeyWindowReply, passkeyAccountKeys, type PasskeyWindowAccountResult } from "@woco/shared";
+import { parseRecoveryCode, recoveryCodeDoorKeys } from "@woco/shared/crypto/recovery-code";
 import {
   AUTH_WINDOW_DEV,
   AUTH_WINDOW_PRODUCTION,
@@ -28,13 +29,14 @@ import {
   authWindowHtml,
   authWindowProblems,
   authWindowTarget,
+  donePageHtml,
 } from "../vite-plugins/auth-window.js";
 
 const WEB_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const APP = "https://woco.eth.limo";
 const SELF = "https://auth.woco.eth.limo";
 
-async function buildWindow(mode: string): Promise<{ index: string; notFound: string }> {
+async function buildWindow(mode: string): Promise<{ index: string; notFound: string; done: string }> {
   const out = await build({
     configFile: fileURLToPath(new URL("../vite.auth.config.ts", import.meta.url)),
     root: WEB_ROOT,
@@ -44,19 +46,24 @@ async function buildWindow(mode: string): Promise<{ index: string; notFound: str
   });
   const outputs = (Array.isArray(out) ? out[0] : out) as { output: Array<{ fileName: string; source?: string | Uint8Array }> };
   const file = (name: string) => String(outputs.output.find((o) => o.fileName === name)?.source ?? "");
-  return { index: file("index.html"), notFound: file("404.html") };
+  return { index: file("index.html"), notFound: file("404.html"), done: file("done.html") };
 }
 
 const prod = buildWindow("production");
 const dev = buildWindow("dev-window");
 
-test("production names exactly its three settings and passes every rule; the 404 page has no script", async () => {
-  const { index, notFound } = await prod;
+test("production names exactly its three settings and passes every rule; the 404 and Done pages have no script", async () => {
+  const { index, notFound, done } = await prod;
   assert.deepEqual(AUTH_WINDOW_PRODUCTION, { selfOrigin: SELF, rpId: "auth.woco.eth.limo", openers: [APP], outDir: "dist-auth" });
   assert.deepEqual(authWindowProblems(index, AUTH_WINDOW_PRODUCTION), []);
   assert.match(index, /webrtc 'block'/, "WebRTC is outside connect-src");
-  assert.doesNotMatch(notFound, /<script/i);
-  assert.match(notFound, /default-src 'none'/);
+  for (const page of [notFound, done]) {
+    assert.doesNotMatch(page, /<script/i);
+    assert.doesNotMatch(page, /<a\b|<form\b/i, "nothing to tap");
+    assert.match(page, /default-src 'none'/);
+  }
+  assert.equal(done, donePageHtml());
+  assert.doesNotMatch(done, /saved/i, "the window cannot know whether anything was saved");
 });
 
 test("the dev window is its own target and can never pass as production", async () => {
@@ -96,14 +103,26 @@ test("the rules refuse another channel, a second script, or a CSP that does not 
     ["markup it builds", 'main.innerHTML = "<a href=x>"'],
     ["markup it builds", 'main.insertAdjacentHTML("beforeend", "<a>")'],
     ["a click it fires", "home.click()"],
+    // The kit's exception covers its one literal form only.
+    ["a link it points", 'k.href=URL.createObjectURL(b);home.href="https://x.example"'],
+    ["a link it points", 'k.href = URL.createObjectURL(b)'],
   ]) {
-    const page = authWindowHtml(`"https://auth.woco.eth.limo";"auth.woco.eth.limo";["https://woco.eth.limo"];${code}`, AUTH_WINDOW_PRODUCTION);
+    const kit = code.includes("createObjectURL") ? "" : "k.href=URL.createObjectURL(b);";
+    const page = authWindowHtml(`"https://auth.woco.eth.limo";"auth.woco.eth.limo";["https://woco.eth.limo"];${kit}${code}`, AUTH_WINDOW_PRODUCTION);
     assert.ok(authWindowProblems(page, AUTH_WINDOW_PRODUCTION).some((p) => p.includes(channel)), channel);
   }
+  const base = `"https://auth.woco.eth.limo";"auth.woco.eth.limo";["https://woco.eth.limo"];`;
+  const kitRule = /point the kit link exactly once/;
+  assert.ok(!authWindowProblems(authWindowHtml(`${base}k.href=URL.createObjectURL(b)`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p) || /link it points/.test(p)));
+  assert.ok(authWindowProblems(authWindowHtml(base, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p)), "no kit link");
+  assert.ok(authWindowProblems(authWindowHtml(`${base}k.href=URL.createObjectURL(b);j.href=URL.createObjectURL(c)`, AUTH_WINDOW_PRODUCTION), AUTH_WINDOW_PRODUCTION).some((p) => kitRule.test(p)), "a second pointed link");
   assert.ok(authWindowProblems(ok.replace("</main>", "<script>1</script></main>"), AUTH_WINDOW_PRODUCTION).length > 0);
-  const link = /link, hidden, to https:\/\/woco\.eth\.limo\//;
+  const link = /exactly its three hidden links: the kit, home to https:\/\/woco\.eth\.limo\/, and Done/;
   assert.equal(authWindowHome(AUTH_WINDOW_PRODUCTION), "https://woco.eth.limo/");
-  assert.ok(authWindowProblems(ok.replace("</main>", '<a href="https://x.example">x</a></main>'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "a second link");
+  assert.ok(authWindowProblems(ok.replace("</main>", '<a href="https://x.example">x</a></main>'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "a fourth link");
+  assert.ok(authWindowProblems(ok.replace('<a id="done" href="./done.html" hidden>', '<a id="done" href="https://x.example/" hidden>'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "Done goes elsewhere");
+  assert.ok(authWindowProblems(ok.replace('<a id="done" href="./done.html" hidden>', '<a id="done" href="./done.html">'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "Done shown from the start");
+  assert.ok(authWindowProblems(ok.replace('<a id="kit" download="woco-recovery-kit.txt" hidden>', '<a id="kit" href="https://x.example/" hidden>'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "the kit link pointed in the page");
   assert.ok(authWindowProblems(ok.replace('href="https://woco.eth.limo/"', 'href="https://x.example/"'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "another target");
   assert.ok(authWindowProblems(ok.replace('href="https://woco.eth.limo/" target="_top" hidden>', 'href="https://woco.eth.limo/" target="_top">'), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "shown from the start");
   assert.ok(authWindowProblems(ok.replace(' target="_top" hidden>', " hidden>"), AUTH_WINDOW_PRODUCTION).some((p) => link.test(p)), "never inside a frame");
@@ -114,17 +133,19 @@ test("the rules refuse another channel, a second script, or a CSP that does not 
 
 test("the upload script refuses a dev window, and names the contenthash the Safe sets", async () => {
   const upload = createRequire(import.meta.url)("../../../scripts/upload-auth-window.cjs") as {
-    windowProblems(index: string, notFound: string): Promise<string[]>;
+    windowProblems(index: string, notFound: string, done: string): Promise<string[]>;
     contenthashFor(ref: string): string;
     buildSource(repo: string, run: (args: string[]) => string): { commit: string; dirty: boolean };
   };
   const p = await prod;
-  assert.deepEqual(await upload.windowProblems(p.index, p.notFound), []);
-  const d = await upload.windowProblems((await dev).index, p.notFound);
+  assert.deepEqual(await upload.windowProblems(p.index, p.notFound, p.done), []);
+  const d = await upload.windowProblems((await dev).index, p.notFound, p.done);
   assert.ok(d.some((x) => /localhost/.test(x)) && d.some((x) => /openers/.test(x)), d.join("; "));
-  assert.ok((await upload.windowProblems(p.index.replace(/script-src 'sha256-[^']+'/, "script-src 'sha256-AAAA'"), p.notFound)).length > 0);
-  assert.ok((await upload.windowProblems(p.index.replace("script-src 'sha256-", "script-src https://x.example 'sha256-"), p.notFound)).some((x) => /CSP/.test(x)), "an extra script source is refused");
-  assert.ok((await upload.windowProblems(p.index, "<script>1</script>")).length > 0, "a scripted 404 is refused");
+  assert.ok((await upload.windowProblems(p.index.replace(/script-src 'sha256-[^']+'/, "script-src 'sha256-AAAA'"), p.notFound, p.done)).length > 0);
+  assert.ok((await upload.windowProblems(p.index.replace("script-src 'sha256-", "script-src https://x.example 'sha256-"), p.notFound, p.done)).some((x) => /CSP/.test(x)), "an extra script source is refused");
+  assert.ok((await upload.windowProblems(p.index, "<script>1</script>", p.done)).length > 0, "a scripted 404 is refused");
+  assert.ok((await upload.windowProblems(p.index, p.notFound, p.done.replace("</main>", "<script>1</script></main>"))).some((x) => /done\.html/.test(x)), "a changed Done page is refused");
+  assert.ok((await upload.windowProblems(p.index, p.notFound, "")).some((x) => /done\.html/.test(x)), "a missing Done page is refused");
   const git = (out: Record<string, string>) => (args: string[]) => out[args[0]!]!;
   assert.deepEqual(upload.buildSource("/r", git({ "rev-parse": "abc\n", status: "" })), { commit: "abc", dirty: false });
   assert.deepEqual(upload.buildSource("/r", git({ "rev-parse": "abc\n", status: " M x.ts\n" })), { commit: "abc", dirty: true });
@@ -141,24 +162,63 @@ interface Posted {
   target: string;
 }
 
-function sandbox(html: string, opts: { origin?: string; framed?: boolean; opener?: boolean; credentials: any }) {
+interface SandboxOpts {
+  origin?: string;
+  framed?: boolean;
+  opener?: boolean;
+  credentials: any;
+  /** Chrome and Edge: `PasswordCredential` + `credentials.store`. */
+  passwordApi?: boolean;
+  clipboard?: boolean;
+}
+
+function sandbox(html: string, opts: SandboxOpts) {
   const script = /<script>([\s\S]*)<\/script>\s*<\/body>/.exec(html)![1]!;
   const els = new Map<string, any>();
   const el = (id: string) => {
     if (!els.has(id)) {
-      const listeners: Array<() => void> = [];
+      // As the HTML ships it.
+      const tag = new RegExp(`<\\w+\\b[^>]*\\bid="${id}"[^>]*>`).exec(html)?.[0] ?? "";
+      const listeners: Array<{ type: string; f: (ev: any) => void }> = [];
+      const fire = (type: string) => {
+        let prevented = false;
+        for (const l of listeners) if (l.type === type) l.f({ preventDefault: () => (prevented = true) });
+        return prevented;
+      };
       els.set(id, {
-        // Hidden as the HTML ships it.
-        id, textContent: "", hidden: new RegExp(`id="${id}"[^>]*\\shidden[\\s>]`).test(html), disabled: false, onclick: null as null | (() => void),
-        addEventListener: (_t: string, f: () => void) => listeners.push(f), focus() {},
+        id, tag, textContent: "", hidden: /\shidden[\s>]/.test(tag), disabled: false, readOnly: /\sreadonly[\s/>]/.test(tag),
+        value: "", type: /\stype="([^"]+)"/.exec(tag)?.[1] ?? "", className: "", href: "", onclick: null as null | (() => void),
+        addEventListener: (type: string, f: (ev: any) => void) => listeners.push({ type, f }), focus() {},
         click() {
-          listeners.forEach((f) => f());
+          fire("click");
           this.onclick?.();
         },
+        /** A submit, as Enter or the submit button makes one; true when the page kept it from going anywhere. */
+        submit: () => fire("submit"),
       });
     }
     return els.get(id);
   };
+  // Every way a page can send something: none may ever be called.
+  const network: string[] = [];
+  const trap = (name: string) =>
+    function () {
+      network.push(name);
+      throw new Error(`network: ${name}`);
+    };
+  const kits: Blob[] = [];
+  class SandboxURL extends URL {
+    static override createObjectURL(b: Blob) {
+      kits.push(b);
+      return `blob:${SELF}/kit-${kits.length}`;
+    }
+  }
+  const stored: any[] = [];
+  const copied: string[] = [];
+  class PasswordCredential {
+    constructor(readonly data: { id: string; password: string; name: string }) {}
+  }
+  const credentials = opts.passwordApi ? { ...opts.credentials, store: async (c: any) => void stored.push(c.data) } : opts.credentials;
   const posted: Posted[] = [];
   const opener = { postMessage: (raw: any, target: string) => posted.push({ raw, clone: structuredClone(raw), target }) };
   const messageListeners: Array<(ev: any) => void> = [];
@@ -174,12 +234,20 @@ function sandbox(html: string, opts: { origin?: string; framed?: boolean; opener
   win.top = opts.framed ? {} : win;
   const context = vm.createContext({
     window: win, document: { getElementById: el }, location: { origin: opts.origin ?? SELF },
-    navigator: { credentials: opts.credentials }, crypto: globalThis.crypto, TextEncoder, btoa, atob, URL,
+    navigator: {
+      credentials,
+      sendBeacon: trap("sendBeacon"),
+      ...(opts.clipboard ? { clipboard: { writeText: async (t: string) => void copied.push(t) } } : {}),
+    },
+    ...(opts.passwordApi ? { PasswordCredential } : {}),
+    fetch: trap("fetch"), XMLHttpRequest: trap("XMLHttpRequest"), WebSocket: trap("WebSocket"), EventSource: trap("EventSource"),
+    Image: trap("Image"), Worker: trap("Worker"), RTCPeerConnection: trap("RTCPeerConnection"),
+    crypto: globalThis.crypto, TextEncoder, btoa, atob, URL: SandboxURL, Blob,
     performance, Date, DOMException, setTimeout: (f: () => void) => timers.push(f),
   });
   vm.runInContext(script, context);
   return {
-    opener, posted, el, timers, closed: () => closed,
+    opener, posted, el, timers, closed: () => closed, network, kits, stored, copied,
     send: (data: any, from: { origin?: string; source?: any } = {}) =>
       messageListeners.forEach((f) => f({ origin: from.origin ?? APP, source: from.source ?? opener, data })),
     listening: () => messageListeners.length > 0,
@@ -264,6 +332,10 @@ test("the one link stays hidden whenever WoCo did open the window", async () => 
     const s = sandbox(html, { credentials: creds([assertion()]) });
     await act(s);
     assert.equal(s.el("home").hidden, true, name);
+    // The code's links are a code action's only.
+    assert.equal(s.el("kit").hidden, true, `${name}: kit`);
+    assert.equal(s.el("done").hidden, true, `${name}: done`);
+    assert.equal(s.kits.length, 0, `${name}: no kit made`);
   }
 });
 
@@ -303,4 +375,197 @@ test("a creation with no PRF value gets its second tap in the window", async () 
   s.el("go").click();
   await settle(() => s.posted.length > 1);
   assert.equal(s.posted[1]!.clone.ok, true);
+});
+
+// --- the recovery code (two doors PR 2) ---------------------------------------------------------------------------
+
+const ACCOUNT = "0x" + "5e".repeat(20);
+/** The passkey half of the browser, counting every call: a code action must make none. */
+const noPasskeys = () => {
+  const calls: string[] = [];
+  return {
+    calls,
+    credentials: {
+      get: async () => void calls.push("get"),
+      create: async () => void calls.push("create"),
+    },
+  };
+};
+const asArrays = (v: unknown) => JSON.stringify(v, (_k, x) => (x instanceof Uint8Array ? [...x] : x));
+const allText = (s: ReturnType<typeof sandbox>) =>
+  ["title", "asker", "line", "codetext", "keepline", "entryline", "save", "copy", "next", "check", "back", "reveal"].map((id) => s.el(id).textContent).join("\n");
+
+test("code-make: a fresh code and its kit, Copy, and an answer only when the code is entered back", async () => {
+  const p = noPasskeys();
+  const s = sandbox((await prod).index, { credentials: p.credentials, clipboard: true });
+  s.send(request({ action: "code-make", account: ACCOUNT, first: "passwords" }));
+  assert.equal(s.el("title").textContent, "Your recovery code");
+  const code: string = s.el("codetext").textContent;
+  assert.match(code, /^WOCO1(-[0-9A-Z]{4}){8}-[0-9A-Z]{2}$/);
+  assert.equal(s.el("show").hidden, false);
+  // Safari and Firefox: no save API, so no Save button, and entering the code is the filled button's job.
+  assert.equal(s.el("save").hidden, true);
+  assert.equal(s.el("next").className, "");
+  assert.equal(s.el("kit").hidden, false);
+  assert.match(s.el("kit").href, /^blob:/);
+  assert.equal(s.kits.length, 1);
+  const kit = await s.kits[0]!.text();
+  assert.equal(kit.split("\n")[0], "WoCo recovery kit v1");
+  assert.ok(kit.includes(`Recovery code: ${code}\n`) && kit.includes(`Account: ${ACCOUNT}\n`) && kit.includes("Network: Base\n"), kit);
+  assert.match(kit, /under 'Use your recovery code'/);
+  assert.doesNotMatch(kit, /https?:|\.eth|\.limo|woco-net/i, "no host name in a file that lives for years");
+  s.el("copy").click();
+  await settle(() => s.copied.length > 0);
+  assert.deepEqual(s.copied, [code]);
+
+  s.el("next").click();
+  assert.equal(s.el("show").hidden, true);
+  assert.equal(s.el("entry").hidden, false);
+  assert.equal(s.el("user").value, ACCOUNT);
+  assert.equal(s.el("user").readOnly, true, "one account, one saved entry");
+  assert.equal(s.el("pass").type, "password");
+  assert.match(s.el("pass").tag, /autocomplete="current-password"/, "never new-password: Safari would put its own password there");
+  s.el("reveal").click();
+  assert.equal(s.el("pass").type, "text");
+
+  // Mistyped: answered in the window, and nothing leaves it.
+  const tries: Array<[string, RegExp]> = [
+    ["WOCO1-AAAA", /too short or too long/],
+    [code.replace(/^WOCO1/, "WOCO2"), /starts with WOCO1/],
+    [code.slice(0, -1) + (code.endsWith("Z") ? "Y" : "Z"), /isn't right/],
+    [code.replace(/-/g, "").slice(0, 10) + "U" + code.replace(/-/g, "").slice(11), /isn't right/],
+  ];
+  for (const [typed, line] of tries) {
+    s.el("pass").value = typed;
+    assert.equal(s.el("entry").submit(), true, "the form never goes anywhere");
+    assert.match(s.el("entryline").textContent, line, typed);
+  }
+  const { newRecoveryCode } = await import("@woco/shared/crypto/recovery-code");
+  s.el("pass").value = newRecoveryCode().code;
+  s.el("entry").submit();
+  assert.match(s.el("entryline").textContent, /not the code shown above/);
+  s.el("go").click();
+  await settle(() => s.posted.length > 1, 300);
+  assert.equal(s.posted.length, 1, "nothing but ready: Continue is a passkey ceremony's");
+  assert.equal(s.el("done").hidden, true, "no Done before the code is checked");
+
+  s.el("pass").value = ` ${code.toLowerCase().replace(/-/g, " ")} `;
+  s.el("entry").submit();
+  await settle(() => s.posted.length > 1);
+  const answer = s.posted[1]!;
+  assert.equal(answer.target, APP);
+  const heard = acceptPasskeyWindowReply({ origin: SELF, source: "w", data: answer.clone }, { win: "w", windowOrigin: SELF, nonce, action: "code-make" });
+  assert.equal(heard?.kind, "result");
+  const want = recoveryCodeDoorKeys(parseRecoveryCode(code));
+  assert.equal(asArrays((heard as { result: unknown }).result), asArrays({ keys: want }), "the four door keys of THIS code, nothing else");
+  assert.ok(Object.values(answer.raw.result.keys).every((v: any) => v.every((b: number) => b === 0)), "the window's copies are zeroed");
+  const sent = asArrays(s.posted.map((x) => x.clone));
+  const bytes = [...parseRecoveryCode(code)].join(",");
+  assert.ok(!sent.includes(code) && !sent.toLowerCase().includes(code.replace(/-/g, "").toLowerCase()) && !sent.includes(bytes), "the code never crosses");
+
+  // Answered: Done takes over, Cancel is gone, and the window stays for the browser's save offer.
+  assert.equal(s.el("done").hidden, false);
+  assert.equal(s.el("cancel").hidden, true);
+  assert.equal(s.el("check").hidden, true);
+  s.timers.forEach((f) => f());
+  assert.equal(s.closed(), false);
+  s.el("entry").submit();
+  s.el("cancel").click();
+  await settle(() => s.posted.length > 2, 300);
+  assert.equal(s.posted.length, 2, "one answer");
+  assert.deepEqual(s.network, []);
+  assert.deepEqual(p.calls, [], "no passkey ceremony");
+  assert.doesNotMatch(allText(s), /\bsaved\b/i, "the window cannot know whether anything was saved");
+});
+
+test("code-make on Chrome and Edge: Save stores the code under the account; an organiser's kit comes first", async () => {
+  const p = noPasskeys();
+  const s = sandbox((await prod).index, { credentials: p.credentials, passwordApi: true });
+  s.send(request({ action: "code-make", account: ACCOUNT, first: "kit" }));
+  const code: string = s.el("codetext").textContent;
+  assert.equal(s.el("save").hidden, false);
+  assert.equal(s.el("show").className, "kit-first");
+  assert.equal(s.el("next").className, "quiet", "one filled button: the kit");
+  assert.match(s.el("keepline").textContent, /^Download your recovery kit/);
+  assert.equal(s.el("copy").hidden, false);
+  s.el("copy").click();
+  assert.equal(s.copied.length, 0, "no clipboard, no copy");
+  s.el("save").click();
+  await settle(() => s.stored.length > 0);
+  // As JSON: the object was made inside the sandbox, with its own Object prototype.
+  assert.equal(JSON.stringify(s.stored), JSON.stringify([{ id: ACCOUNT, password: code, name: "WoCo recovery code" }]));
+  await settle(() => /choose Save/.test(s.el("keepline").textContent));
+  assert.match(s.el("keepline").textContent, /If your browser asked, choose Save/);
+  // Back and forth keeps the same code.
+  s.el("next").click();
+  s.el("back").click();
+  assert.equal(s.el("codetext").textContent, code);
+  assert.equal(s.kits.length, 1);
+  assert.equal(s.posted.length, 1);
+  assert.deepEqual(s.network, []);
+  assert.deepEqual(p.calls, []);
+  assert.doesNotMatch(allText(s), /\bsaved\b/i);
+});
+
+test("code-recover: the code, typed or filled, and the username as a hint only when it is an address", async () => {
+  const { newRecoveryCode } = await import("@woco/shared/crypto/recovery-code");
+  for (const [given, typedUser, hint] of [
+    [undefined, ACCOUNT.toUpperCase().replace("0X", "0x"), ACCOUNT],
+    [ACCOUNT, ACCOUNT, ACCOUNT],
+    [ACCOUNT, "someone@example.com", null],
+    [undefined, "", null],
+  ] as const) {
+    const p = noPasskeys();
+    const s = sandbox((await prod).index, { credentials: p.credentials });
+    s.send(request({ action: "code-recover", ...(given ? { account: given } : {}) }));
+    assert.equal(s.el("title").textContent, "Use your recovery code");
+    assert.equal(s.el("entry").hidden, false);
+    assert.equal(s.el("show").hidden, true, "no code is shown, and none is made");
+    assert.equal(s.el("user").readOnly, false);
+    assert.equal(s.el("user").value, given ?? "");
+    s.el("pass").value = "WOCO1-AAAA";
+    s.el("entry").submit();
+    assert.match(s.el("entryline").textContent, /too short or too long/);
+    assert.equal(s.posted.length, 1);
+    const { code, bytes } = newRecoveryCode();
+    s.el("user").value = typedUser;
+    s.el("pass").value = code;
+    assert.equal(s.el("entry").submit(), true);
+    await settle(() => s.posted.length > 1);
+    const heard = acceptPasskeyWindowReply({ origin: SELF, source: "w", data: s.posted[1]!.clone }, { win: "w", windowOrigin: SELF, nonce, action: "code-recover" });
+    assert.equal(heard?.kind, "result", String(typedUser));
+    assert.equal(asArrays((heard as { result: unknown }).result), asArrays({ keys: recoveryCodeDoorKeys(bytes), account: hint }));
+    assert.ok(!asArrays(s.posted.map((x) => x.clone)).includes(code));
+    assert.ok(Object.values(s.posted[1]!.raw.result.keys).every((v: any) => v.every((b: number) => b === 0)), "the window's copies are zeroed");
+    assert.equal(s.el("pass").value, "", "the entry is cleared once answered");
+    s.el("pass").value = code;
+    s.el("entry").submit();
+    await settle(() => s.posted.length > 2, 100);
+    assert.equal(s.posted.length, 2, "one answer");
+    assert.equal(s.closed(), true);
+    assert.deepEqual(s.network, []);
+    assert.deepEqual(p.calls, []);
+  }
+});
+
+test("Cancel before a code is checked answers as a cancel and closes", async () => {
+  for (const action of ["code-make", "code-recover"]) {
+    const s = sandbox((await prod).index, { credentials: noPasskeys().credentials });
+    s.send(request(action === "code-make" ? { action, account: ACCOUNT, first: "kit" } : { action }));
+    assert.equal(s.el("cancel").hidden, false, action);
+    s.el("cancel").click();
+    assert.deepEqual(s.posted[1]!.clone.error, { name: "NotAllowedError", quick: false }, action);
+    assert.equal(s.closed(), true, action);
+  }
+});
+
+test("the code's screens are wired to no passkey ceremony and name no RP ID (a code-only build is a build setting)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  for (const file of ["code-door.ts", "code-screens.ts"]) {
+    const src = await readFile(new URL(`../src/auth-window/${file}`, import.meta.url), "utf8");
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    for (const banned of [/navigator/, /credentials/, /publicKey/, /__AUTH_/, /ceremon/i, /\bfetch\b/, /postMessage/]) {
+      assert.doesNotMatch(code, banned, `${file}: ${banned}`);
+    }
+  }
 });

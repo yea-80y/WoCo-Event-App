@@ -1,8 +1,9 @@
 /**
  * The passkey sign-in window (src/auth-window/): ONE self-contained file, its script and
- * style inlined and pinned by hash in a meta CSP, plus a scriptless 404 page as the
- * collection's error document - without one, an unknown path on the passkey host would
- * be answered with whatever the gateway falls back to (the app, once, on app.woco.eth.limo).
+ * style inlined and pinned by hash in a meta CSP, plus two scriptless pages: the 404 page,
+ * the collection's error document - without one, an unknown path on the passkey host would
+ * be answered with whatever the gateway falls back to (the app, once, on app.woco.eth.limo) -
+ * and the Done page a recovery code ends on.
  *
  * `connect-src 'none'` and `default-src 'none'` make "the keys go nowhere but the
  * opener" structural: no request, no storage-backed worker, no other script can run.
@@ -61,7 +62,23 @@ button { font: inherit; font-weight: 600; width: 100%; padding: 14px; border-rad
 #go:disabled { opacity: .5; cursor: default; }
 #cancel { margin-top: 8px; border: 1px solid var(--line); background: none; color: var(--muted); }
 .note { margin: 20px 0 0; font-size: 12px; }
-#home { display: block; padding: 14px; border-radius: 6px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
+#home, #done, #kit { display: block; padding: 14px; border-radius: 6px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
+#show { display: flex; flex-direction: column; gap: 8px; margin: 0 0 8px; }
+#codetext { margin: 0 0 12px; padding: 14px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); font: 600 17px/1.6 ui-monospace, Menlo, monospace; letter-spacing: .04em; user-select: all; -webkit-user-select: all; }
+#keepline { margin: 4px 0 0; font-size: 14px; }
+.quiet { border: 1px solid var(--line); background: none; color: var(--text); }
+#save, #next, #check { border: 0; background: var(--accent); color: var(--accent-text); }
+#kit { border: 1px solid var(--line); background: none; color: var(--text); }
+#show.kit-first #kit { order: -1; border: 0; background: var(--accent); color: var(--accent-text); }
+#show.kit-first #save, #next.quiet { border: 1px solid var(--line); background: none; color: var(--text); }
+#entry { text-align: left; margin: 0 0 8px; }
+#entry label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 4px; }
+#entry input { display: block; width: 100%; font: 16px/1.4 ui-monospace, Menlo, monospace; padding: 12px; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+#entry input[readonly] { color: var(--muted); }
+#reveal { margin: -4px 0 12px; padding: 8px; }
+#entryline { margin: 0 0 12px; color: var(--text); }
+#entryline:empty { display: none; }
+#back { margin-top: 8px; }
 `;
 
 export function authWindowCsp(scriptHash: string, styleHash: string): string {
@@ -77,11 +94,25 @@ export function authWindowCsp(scriptHash: string, styleHash: string): string {
   ].join("; ");
 }
 
-/** The page's one link: to the app, for a window nothing opened (window.ts). Static in the
+/** The page's link to the app, for a window nothing opened (window.ts). Static in the
  *  HTML, never built or pointed by the script (`DENIED`, `authWindowProblems`). */
 export const authWindowHome = (target: AuthWindowTarget) => `${target.openers[0]}/`;
 // `_top`: in a frame (which the window refuses to run in) the app must not load inside it.
 const homeLink = (target: AuthWindowTarget) => `<a id="home" href="${authWindowHome(target)}" target="_top" hidden>`;
+
+/**
+ * The two other links, both for the recovery code (two doors PR 2, plan check 12-29 Q3-Q4), each a NAMED exception:
+ * - the kit: the ONE link the script points, only ever at an in-memory file (`KIT_POINT`), which can go nowhere;
+ * - Done: static, to the scriptless page beside this one. The person's own tap on it, after entering the code into
+ *   the password form, is the page moving on that lets Safari and Firefox offer to save the code (they have no API).
+ * The form's code field is `current-password`, never `new-password`: Safari fills a new-password field with a strong
+ * password of its own, which would replace the code.
+ */
+export const AUTH_WINDOW_KIT_LINK = `<a id="kit" download="woco-recovery-kit.txt" hidden>`;
+export const AUTH_WINDOW_DONE_PAGE = "done.html";
+export const AUTH_WINDOW_DONE_LINK = `<a id="done" href="./${AUTH_WINDOW_DONE_PAGE}" hidden>`;
+/** The script's only pointing of a link, in its built form. */
+const KIT_POINT = /\.href=URL\.createObjectURL\(/g;
 
 export function authWindowHtml(code: string, target: AuthWindowTarget): string {
   const script = escapeInlineScript(code);
@@ -101,9 +132,28 @@ export function authWindowHtml(code: string, target: AuthWindowTarget): string {
   <p class="brand">WOCO</p>
   <h1 id="title">Sign in to WoCo</h1>
   <p><span id="asker"></span><span id="line">Connecting to WoCo...</span></p>
+  <div id="show" hidden>
+    <p id="codetext"></p>
+    <button type="button" id="save" hidden>Save to passwords</button>
+    ${AUTH_WINDOW_KIT_LINK}Download your recovery kit</a>
+    <button type="button" id="copy" class="quiet">Copy</button>
+    <p id="keepline"></p>
+  </div>
+  <button type="button" id="next" hidden>Continue</button>
+  <form id="entry" hidden>
+    <label for="user">Account</label>
+    <input id="user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" readonly />
+    <label for="pass">Recovery code</label>
+    <input id="pass" name="password" type="password" autocomplete="current-password" autocapitalize="characters" autocorrect="off" spellcheck="false" />
+    <button type="button" id="reveal" class="quiet">Show</button>
+    <p id="entryline"></p>
+    <button type="submit" id="check">Continue</button>
+  </form>
+  <button type="button" id="back" class="quiet" hidden>See the code again</button>
   <button type="button" id="go" hidden>Continue</button>
   <button type="button" id="cancel" hidden>Cancel</button>
   ${homeLink(target)}Go to WoCo</a>
+  ${AUTH_WINDOW_DONE_LINK}Done</a>
   <p class="note" id="note">Your passkey stays on your device.</p>
   <noscript><p>Turn on JavaScript to sign in.</p></noscript>
 </main>
@@ -113,7 +163,8 @@ export function authWindowHtml(code: string, target: AuthWindowTarget): string {
 `;
 }
 
-export function notFoundHtml(): string {
+/** A page beside the window with no script and nothing in it but words: the 404 page and the Done page. */
+function scriptlessPage(pageTitle: string, heading: string, text: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -121,18 +172,27 @@ export function notFoundHtml(): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-${sha256Base64(STYLE)}'; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <meta name="robots" content="noindex,nofollow" />
-<title>Not found - WoCo</title>
+<title>${pageTitle}</title>
 <style>${STYLE}</style>
 </head>
 <body>
 <main>
   <p class="brand">WOCO</p>
-  <h1>Nothing here</h1>
-  <p>This address only signs you in to WoCo, from the WoCo app.</p>
+  <h1>${heading}</h1>
+  <p>${text}</p>
 </main>
 </body>
 </html>
 `;
+}
+
+export function notFoundHtml(): string {
+  return scriptlessPage("Not found - WoCo", "Nothing here", "This address only signs you in to WoCo, from the WoCo app.");
+}
+
+/** Where Done goes after a recovery code is checked. It says nothing about saving: the window cannot know. */
+export function donePageHtml(): string {
+  return scriptlessPage("Done - WoCo", "All done here", "Go back to the WoCo tab to finish.");
 }
 
 /**
@@ -179,9 +239,15 @@ export function authWindowProblems(html: string, target: AuthWindowTarget): stri
   if (!script || !style || !csp) return ["the page has no inline script, style or CSP"];
   if ((html.match(/<script\b/g) ?? []).length !== 1) problems.push("more than one script element");
   if (csp !== authWindowCsp(sha256Base64(script), sha256Base64(style))) problems.push("the CSP does not pin exactly this script and style");
-  for (const [what, re] of DENIED) if (re.test(script)) problems.push(`the script uses ${what}`);
+  // The one exception to "a link it points", in its one literal form; every other pointing is still refused below.
+  if ((script.match(KIT_POINT) ?? []).length !== 1) problems.push("the script does not point the kit link exactly once, at an in-memory file");
+  const checked = script.replace(KIT_POINT, "");
+  for (const [what, re] of DENIED) if (re.test(checked)) problems.push(`the script uses ${what}`);
   const links = html.replace(script, "").match(/<a\b[^>]*>/g) ?? [];
-  if (links.length !== 1 || links[0] !== homeLink(target)) problems.push(`the page does not carry exactly one link, hidden, to ${authWindowHome(target)}`);
+  const expected = [AUTH_WINDOW_KIT_LINK, homeLink(target), AUTH_WINDOW_DONE_LINK];
+  if (links.length !== expected.length || links.some((l, i) => l !== expected[i])) {
+    problems.push(`the page does not carry exactly its three hidden links: the kit, home to ${authWindowHome(target)}, and Done`);
+  }
   const literal = (v: unknown) => JSON.stringify(v);
   if (!script.includes(literal(target.selfOrigin))) problems.push(`the script does not name its origin ${target.selfOrigin}`);
   if (!script.includes(literal(target.rpId))) problems.push(`the script does not name its RP ID ${target.rpId}`);
@@ -209,6 +275,7 @@ export function authWindowPlugin(target: AuthWindowTarget): Plugin {
       if (problems.length) this.error(`the sign-in window breaks its rules: ${problems.join("; ")}`);
       this.emitFile({ type: "asset", fileName: "index.html", source: html });
       this.emitFile({ type: "asset", fileName: "404.html", source: notFoundHtml() });
+      this.emitFile({ type: "asset", fileName: AUTH_WINDOW_DONE_PAGE, source: donePageHtml() });
     },
   };
 }

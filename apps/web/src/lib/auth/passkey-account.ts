@@ -249,8 +249,8 @@ export class PasskeyAlreadyInManagerError extends Error {
   }
 }
 
-/** "Add a passkey" was answered by another device (a QR code): that passkey would
- *  open a different account on the device holding it. */
+/** "Add a passkey" or a new account's passkey was answered by another device (a QR code
+ *  or a security key): the window makes passkeys on this device only. */
 export class PasskeyNotOnThisDeviceError extends Error {
   constructor() {
     super("That passkey would live on another device. Pick a password manager on this one.");
