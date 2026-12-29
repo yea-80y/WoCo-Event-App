@@ -23,13 +23,13 @@ const ringAt = (gen: number) => deps({ status: "ring", ref: "0x" + "77".repeat(3
 
 test("a binding at generation 0 passes for an account with no key ring", async () => {
   const r = await checkOrganiserKeyBinding(signOrganiserKeyBinding(KEY, PARENT, 0), PARENT, noRing);
-  assert.deepEqual(r, { ok: true, key: KEY.address });
+  assert.deepEqual(r, { ok: true, key: KEY.address, gen: 0, ring: null });
 });
 
 test("a binding at the ring's generation passes; any other generation is stale", async () => {
   assert.deepEqual(
     await checkOrganiserKeyBinding(signOrganiserKeyBinding(KEY, PARENT, 2), PARENT, ringAt(2)),
-    { ok: true, key: KEY.address },
+    { ok: true, key: KEY.address, gen: 2, ring: "0x" + "77".repeat(32) },
   );
   assert.deepEqual(
     await checkOrganiserKeyBinding(signOrganiserKeyBinding(KEY, PARENT, 1), PARENT, ringAt(2)),

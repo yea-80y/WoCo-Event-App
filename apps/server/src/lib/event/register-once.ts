@@ -32,6 +32,7 @@
  * racing to step 4.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import type { EventFeed } from "@woco/shared";
 import {
   registerEventOnChain as realRegisterEventOnChain,
@@ -89,9 +90,9 @@ export interface RegisterDeps {
   isSeatedOnChain(onChainEventId: string, contract: EventContractTarget): Promise<boolean>;
 }
 
-/** Only ledger2 has seats; nothing registered on an older contract is seated. */
+/** Nothing registered on a contract without seats is seated. */
 async function realIsSeatedOnChain(onChainEventId: string, contract: EventContractTarget): Promise<boolean> {
-  if (contract.version !== "ledger2") return false;
+  if (!ledgerTraits(contract.version).seats) return false;
   const { isSeatedLedger2 } = await import("../chain/event-contract-ledger.js");
   return isSeatedLedger2(contract.address, contract.chainId, onChainEventId);
 }

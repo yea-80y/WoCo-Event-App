@@ -15,6 +15,9 @@ import { cardFromFeed, scheduleSnapshotRebuild } from "../lib/event/directory-sn
 import { getOrganiserNonce, getActiveChainId, getWoCoEventAddress, getDefaultEventContract } from "../lib/chain/event-contract.js";
 import { OrganiserKeyRequiredError } from "../lib/chain/sponsor-wallet.js";
 import { checkOrganiserKeyBinding } from "../lib/event/organiser-key.js";
+import { AccountKeyRuleError, registerUnderAccountKey } from "../lib/event/account-key-rule.js";
+import { registrationEnd } from "../lib/event/registration-end.js";
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { registerSeriesExactlyOnce } from "../lib/event/register-once.js";
 import { RegistrationRebindError, RegistryUnreadableError } from "../lib/event/onchain-registry.js";
 import { downloadFromBytes, uploadToBytes } from "../lib/swarm/bytes.js";
@@ -921,11 +924,19 @@ export const REGISTER_REFUSALS = {
   unsupportedFormat: "These tickets were saved in a format we no longer support - please create the event again.",
   didNotLoad: "This event's tickets didn't load - please try again",
   inFlight: "Your tickets are still being set up - please try again in a moment.",
-  // The organiser key (ledger2): proof the event's terms key is this account's, at its current keys.
+  // When sales end, judged on the chain's clock (ledger v3).
+  endMissing: "We couldn't read when this event ends - please set its end date and try again.",
+  endOver: "This event has already ended, so its tickets can't go on sale - please change its end date.",
+  endTooFar: "This event ends more than two years from now, which is too far ahead to sell tickets for - please choose an earlier end date.",
+  endUnavailable: "We couldn't check this event's end date just now - please try again in a moment.",
+  // The organiser key: proof the event's terms key is this account's, at its current keys.
   organiserKeyMissing: "We couldn't get your account's signing key on this device - please reload the page and try again.",
   organiserKeyInvalid: "We couldn't confirm your account's signing key - please reload the page and try again.",
   organiserKeyStale: "Your account's keys changed on another device - please reload the page and try again.",
   organiserKeyUnavailable: "We couldn't check your account's keys just now - please try again in a moment.",
+  organiserKeyMoving: "Your account's keys are changing right now - please try again in a minute.",
+  organiserKeyMismatch: "Your account's signing key isn't the one your other events use - please reload the page, and contact support if this keeps happening.",
+  organiserNotAccount: "This sign-in can't set up tickets - please sign in with your passkey or email and try again.",
   // An operator must repair the store and restart: a retry cannot succeed, so
   // neither of these two may invite one.
   unavailable: "We can't set up tickets right now because of a problem on our side - please contact support.",
@@ -982,7 +993,18 @@ export function registerOnChainErrorResponse(err: unknown): {
       },
     };
   }
-  // The live contract changed to ledger2 between the route's check and the send.
+  if (err instanceof AccountKeyRuleError) {
+    const [status, error, message] = {
+      not_account: [409, "organiser_not_account", REGISTER_REFUSALS.organiserNotAccount],
+      not_a_key: [409, "organiser_key_invalid", REGISTER_REFUSALS.organiserKeyInvalid],
+      moving: [409, "organiser_key_moving", REGISTER_REFUSALS.organiserKeyMoving],
+      mismatch: [409, "organiser_key_mismatch", REGISTER_REFUSALS.organiserKeyMismatch],
+      rotated_without_key: [409, "organiser_key_not_moved", REGISTER_REFUSALS.unavailable],
+      unavailable: [503, "organiser_key_unavailable", REGISTER_REFUSALS.organiserKeyUnavailable],
+    }[err.reason] as [409 | 503, string, string];
+    return { status, body: { ok: false, error, message } };
+  }
+  // The live contract changed to one with organiser keys between the route's check and the send.
   if (err instanceof OrganiserKeyRequiredError) {
     return {
       status: 409,
@@ -1073,15 +1095,22 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   // that submits the tx. The V2-only fields below are inert on the live flow
   // (Stripe card, or direct-USDC verify, both settle outside the escrow), so
   // priceBaseUnits=0 keeps V2's escrow dormant and dropGate is open FIFO.
-  // eventEndTs is the event's real end
-  // (Unix secs) but floored at now+1h so past-dated test events still satisfy
-  // the contract's `eventEndTs > block.timestamp` guard. It doubles as the
-  // on-chain sales cutoff and the start of the withdraw release window.
-  // Ignored on V1 chains (registerEventOnChain dispatches on contract version).
+  // eventEndTs is the event's real end (`registrationEnd`): the onchain sales
+  // cutoff. Ignored on V1 chains (registerEventOnChain dispatches on contract version).
   const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
-  const nowSec = Math.floor(Date.now() / 1000);
-  const endSec = Math.floor(new Date(feed.endDate).getTime() / 1000);
-  const eventEndTs = Math.max(Number.isFinite(endSec) ? endSec : 0, nowSec + 3600);
+  const target = getDefaultEventContract();
+  if (!target) return c.json({ ok: false, error: REGISTER_REFUSALS.unavailable }, 503);
+  const does = ledgerTraits(target.version);
+  const end = await registrationEnd(target, feed.endDate);
+  if (!end.ok) {
+    const [status, error, message] = {
+      invalid: [400, "event_end_missing", REGISTER_REFUSALS.endMissing],
+      over: [409, "event_ended", REGISTER_REFUSALS.endOver],
+      too_far: [409, "event_end_too_far", REGISTER_REFUSALS.endTooFar],
+      unavailable: [503, "event_end_unavailable", REGISTER_REFUSALS.endUnavailable],
+    }[end.reason] as [400 | 409 | 503, string, string];
+    return c.json({ ok: false, error, message }, status);
+  }
 
   // Allocated seating (docs/SEATING.md). A series whose feed carries seat prices is
   // checked against its MANIFEST, re-read here and held to the digest that goes on
@@ -1111,17 +1140,17 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
     });
     if (verdict.kind === "refused") return c.json({ ok: false, error: verdict.error }, verdict.status);
     if (verdict.kind !== "seated") return c.json({ ok: false, error: "Seat prices were sent without a seating plan" }, 400);
-    if (getDefaultEventContract()?.version !== "ledger2") {
+    if (!does.seats) {
       return c.json({ ok: false, error: "Seated events are not available on this network yet" }, 409);
     }
     seating = { planDigest: verdict.template.digest };
   }
 
-  // Ledger2 registers the organiser KEY beside the organiser: the key that signs the
-  // event's terms from then on. Our sponsor wallet names it on chain only once it has
-  // signed for this account at its current keys; the key itself never leaves the browser.
-  let organiserKey: string | undefined;
-  if (getDefaultEventContract()?.version === "ledger2") {
+  // The organiser KEY goes beside the organiser: the key that signs the event's terms from
+  // then on. Our sponsor wallet names it on chain only once it has signed for this account
+  // at its current keys; the key itself never leaves the browser.
+  let organiserKey: { key: string; gen: number; ring: string | null } | undefined;
+  if (does.organiserKey !== "none") {
     const check = await checkOrganiserKeyBinding(body.organiserKeyBinding, parentAddress);
     if (!check.ok) {
       const refusal = {
@@ -1132,7 +1161,7 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
       }[check.reason];
       return c.json({ ok: false, error: refusal.error, message: refusal.message }, refusal.status as 400 | 409 | 503);
     }
-    organiserKey = check.key;
+    organiserKey = { key: check.key, gen: check.gen, ring: check.ring };
   }
 
   const tReg = Date.now();
@@ -1142,24 +1171,28 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   // the cache/SOC tiers above carry no on-chain id — so it lives in the persisted
   // registry + pending-tx marker. See lib/event/register-once.ts.
   let result: Awaited<ReturnType<typeof registerSeriesExactlyOnce>>;
-  try {
-    result = await registerSeriesExactlyOnce({
+  const send = () =>
+    registerSeriesExactlyOnce({
       eventId,
       seriesId,
       supply: series.totalSupply,
       manifestRef,
       v2Params: {
         organiser: feed.creatorAddress,
-        eventEndTs,
+        eventEndTs: end.endTs,
         priceBaseUnits: 0n,
         payoutRecipient: feed.creatorAddress,
         dropGate: ZERO_ADDRESS,
-        ...(organiserKey ? { organiserKey } : {}),
+        ...(organiserKey ? { organiserKey: organiserKey.key } : {}),
       },
       ...(feed.creatorFeedSigner ? { signerHint: feed.creatorFeedSigner } : {}),
       ...(series.onChainEventId ? { feedOnChainEventId: series.onChainEventId } : {}),
       ...(seating ? { seating } : {}),
     });
+  try {
+    result = does.organiserKey === "per-account" && organiserKey
+      ? await registerUnderAccountKey({ target, organiser: parentAddress, parentKind: c.get("parentKind"), ...organiserKey }, send)
+      : await send();
   } catch (err) {
     console.error("[api] register-on-chain error:", err);
     const refusal = registerOnChainErrorResponse(err);

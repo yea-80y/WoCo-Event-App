@@ -1,14 +1,15 @@
 /**
- * WoCoTicketLedger version 2: what an account's own browser needs to move its events'
- * organiser key (`crypto/organiser-key.ts`), and what the server's sponsorship rules
- * check that call against (`apps/server/src/lib/zerodev/sponsor-policy.ts`).
+ * The WoCoTicketLedger deployments whose terms the organiser's key signs (versions 2 and 3,
+ * `ledger-traits.ts`), one per chain, and what an account's own browser needs to move a
+ * version 2 event's organiser key (`crypto/organiser-key.ts`) - what the server's sponsorship
+ * rules check that call against (`apps/server/src/lib/zerodev/sponsor-policy.ts`).
  *
  * The address lives HERE, not in server env alone, so a browser re-pointing its events
- * takes it from the code it runs rather than from a server reply. Empty until the Safe
- * deploy: fill it in the same change that sets the server's ledger2 env, or the
- * server's override and this disagree (the server refuses to boot when they do).
+ * takes it from the code it runs rather than from a server reply. A server override that
+ * disagrees with this table refuses to boot.
  */
 import { ACCOUNT_CHAIN_ID } from "../account/stack.js";
+import { isSignedLedger, type SignedLedgerVersion } from "./ledger-traits.js";
 
 /**
  * The chain a reader with nothing else to go on (a public page: a series names no chain)
@@ -23,19 +24,23 @@ export interface Ledger2Deployment {
   address: string;
   /** The block the ledger was deployed in: no log of it predates this, so scans start here. */
   deployBlock: number;
+  /**
+   * Which contract is at `address`. Never assumed from the chain: the two versions share their
+   * reads, and differ in what a signature commits to and in how a key moves.
+   */
+  version: SignedLedgerVersion;
 }
 
-/** Deployed WoCoTicketLedger v2 by chain id. Fill both fields from the deploy receipt. */
+/** The signed ledger on each chain. Every field from the deploy receipt. */
 export const LEDGER2_DEPLOYMENTS: Readonly<Record<number, Ledger2Deployment>> = {
   // 2026-11-03, tx 0xac56acaeca67c232de4e363a3fac5e2e790a6c3c526ccb010382a9cc69965c0b
   // (WoCo-Contracts deployments/42161-ledger2.json). Arbitrum's own block, not L1's.
-  42161: { address: "0x5cd8394ef7a4e50403ff72d6addd4582332a6050", deployBlock: 520749813 },
+  42161: { address: "0x5cd8394ef7a4e50403ff72d6addd4582332a6050", deployBlock: 520749813, version: "ledger2" },
+  // 2026-12-07, tx 0xb585fa51843106f1f56e2c2066d351f07e96e0d65f211d9bcce6f37ce792c161
+  // (WoCo-Contracts deployments/8453-ledger3.json). Read by nothing that follows
+  // `LEDGER_CHAIN_ID` until the accounts move; the Safe's call pins read it now.
+  8453: { address: "0x8f5794fe12067930d7de07da5d0e71d5d98d30b8", deployBlock: 67082295, version: "ledger3" },
 };
-
-/** Deployed WoCoTicketLedger v2 by chain id, lowercase. */
-export const TICKET_LEDGER2_ADDRESSES: Readonly<Record<number, string>> = Object.fromEntries(
-  Object.entries(LEDGER2_DEPLOYMENTS).map(([chainId, d]) => [Number(chainId), d.address]),
-);
 
 export const SET_ORGANISER_KEY_FN = "function setOrganiserKey(bytes32[] eventIds, address key)" as const;
 
@@ -76,29 +81,40 @@ const BYTES32 = /^0x[0-9a-f]{64}$/;
 const ZERO_ID = `0x${"0".repeat(64)}`;
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
 
-/** The ledger v2 address on `chainId`, or null when it is not deployed there. */
+/**
+ * The signed ledger's address on `chainId`, or null when there is none. For the reads both
+ * versions share (events, slots, seats); anything a version decides takes the deployment.
+ */
 export function ticketLedger2Address(chainId: number): string | null {
-  return TICKET_LEDGER2_ADDRESSES[chainId] ?? null;
+  return LEDGER2_DEPLOYMENTS[chainId]?.address ?? null;
 }
 
-/** The ledger v2 deployment on `chainId`, or null when it is not deployed there. */
+/** The signed ledger on `chainId`, or null when there is none. */
 export function ticketLedger2Deployment(chainId: number): Ledger2Deployment | null {
   return LEDGER2_DEPLOYMENTS[chainId] ?? null;
 }
 
+/** The address of `version` on `chainId`, or null: another version there is not an answer. */
+export function ticketLedgerAddressOf(version: SignedLedgerVersion, chainId: number): string | null {
+  const d = LEDGER2_DEPLOYMENTS[chainId];
+  return d?.version === version ? d.address : null;
+}
+
 /**
- * A build's ledger override, `address` or `address:deployBlock` (dev and sandbox, where
- * the shared table is empty). Without a block the scan starts at 0: slow, never short
- * an event. Null when it is not a well-formed override.
+ * A build's ledger override, `address`, `address:deployBlock` or
+ * `address:deployBlock:version` (dev and sandbox, where the shared table is empty). Without
+ * a block the scan starts at 0: slow, never short an event. Without a version it is version
+ * 2; named wrongly, every signature is refused at the digest check, before the key signs.
+ * Null when it is not a well-formed override.
  */
 export function parseLedger2Override(raw: string | null | undefined): Ledger2Deployment | null {
   const v = raw?.trim().toLowerCase();
   if (!v) return null;
-  const [address, block] = v.split(":");
-  if (!address || !ADDRESS.test(address)) return null;
-  if (block === undefined) return { address, deployBlock: 0 };
+  const [address, block, version = "ledger2", ...rest] = v.split(":");
+  if (!address || !ADDRESS.test(address) || rest.length > 0 || !isSignedLedger(version)) return null;
+  if (block === undefined) return { address, deployBlock: 0, version };
   if (!/^\d+$/.test(block)) return null;
-  return { address, deployBlock: Number(block) };
+  return { address, deployBlock: Number(block), version };
 }
 
 /**

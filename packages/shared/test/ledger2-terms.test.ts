@@ -1,12 +1,13 @@
 /**
- * The ledger2 organiser-signed encoder (`src/ticket/ledger2-terms.ts`).
+ * The organiser-signed encoder (`src/ticket/ledger2-terms.ts`), on both versions it signs for.
  *
  * Three anchors: the type strings are the ledger's typehash strings verbatim
- * (WoCoTicketLedger.sol abf5fb5), every digest equals ethers' EIP-712 hash of the same
- * statement, and the GOLDEN digests below are what the contracts repo asserts against
- * the ledger's own `*Digest` views (WoCo-Contracts
- * `test/WoCoTicketLedgerTermsVectors.t.sol`, which sets the same nonces in storage).
- * Change a golden digest only together with that test.
+ * (WoCoTicketLedger.sol), every digest equals ethers' EIP-712 hash of the same statement,
+ * and the GOLDEN digests below come from the contracts repo. Version 3's are what
+ * WoCo-Contracts `test/WoCoTicketLedgerTermsVectors.t.sol` asserts against the ledger's own
+ * `*Digest` views (it sets the same nonces in storage): change one only together with that
+ * test. Version 2's were asserted there until the contract moved on (abf5fb5) and are pinned
+ * here alone, against the version 2 that is deployed.
  */
 
 import { test } from "node:test";
@@ -21,11 +22,12 @@ import {
   ledger2Digest,
   ledger2SignatureWindow,
   ledger2Statement,
-  ledger2WindowRefusal,
+  ledger2WindowRefusal as ledger2WindowRefusalOn,
   planSeatMoveNonces,
   recoverLedger2Signer,
   signLedger2Action,
   type Ledger2Action,
+  type Ledger2Target,
   type SeatSlotState,
 } from "../src/ticket/ledger2-terms.js";
 
@@ -41,9 +43,10 @@ const CONTRACT_TYPE_STRINGS: Record<keyof typeof LEDGER2_TYPES, string> = {
     "ReseatBearer(bytes32 eventId,uint256 slot,uint256 toSeat,address holder,uint256 nonce,uint256 termsNonce,uint256 seatNonce,uint256 issuedAt,uint256 deadline)",
 };
 
-// The contracts-repo test places the ledger at this address on chain 42161
-// (`deployCodeTo`), so both sides hash the same domain.
-const TARGET = { chainId: 42161, address: "0x5615deb798bb3e4dfa0139dfa1b3d433cc23b72f" };
+// The contracts-repo test places the ledger at this address (`deployCodeTo`), version 2 on
+// chain 42161 and version 3 on 8453, so both sides hash the same domain.
+const TARGET: Ledger2Target = { chainId: 42161, address: "0x5615deb798bb3e4dfa0139dfa1b3d433cc23b72f", version: "ledger2" };
+const TARGET3: Ledger2Target = { ...TARGET, chainId: 8453, version: "ledger3" };
 const EVENT_ID = `0x${"ab".repeat(32)}`;
 const HOLDER = "0x1111111111111111111111111111111111111111";
 const W = { issuedAt: 1_800_000_000, deadline: 1_800_003_600 };
@@ -66,6 +69,16 @@ const VECTORS: Array<{ action: Ledger2Action; digest: string }> = [
   },
 ];
 
+/** The same six actions on version 3, in the same order: the contracts repo's digests. */
+const GOLDEN3 = [
+  "0x7f2c5a30c87718fba7310bee8d7f65e3c3ac3437980a563e81cd3121c2e7e4da",
+  "0xb8bcc75b4f4e476c6ec9c1a8100fddfd8b7ee78744e0dd233da5ccf99cf5187e",
+  "0x3451423ba277bb81ef6b06ac1bf2925330ac3685b61a91398b8cf1a8717e9beb",
+  "0x2674a3943518a2effd4ce286f04d41a1fc42eeca6fa6d8374a8df1027c5c32dd",
+  "0x3fd80933de809852243250263f6c10a4d716cde3576e6916e7b749cc4ffab175",
+  "0x782b10c8a1f43707fe5578a5aaa3e817128c4ae54cd9515e61648e6440a7ea04",
+];
+
 test("type strings are the ledger's typehash strings", () => {
   for (const [name, fields] of Object.entries(LEDGER2_TYPES)) {
     const s = `${name}(${fields.map((f) => `${f.type} ${f.name}`).join(",")})`;
@@ -82,9 +95,19 @@ test("digests equal ethers' EIP-712 hash and the golden vectors", () => {
   }
 });
 
-test("the domain binds chain and contract", () => {
+test("version 3: the contracts repo's digests, and ethers' hash", () => {
+  assert.equal(GOLDEN3.length, VECTORS.length);
+  VECTORS.forEach(({ action }, i) => {
+    const s = ledger2Statement(TARGET3, action);
+    assert.equal(ledger2Digest(TARGET3, action), GOLDEN3[i], `golden ${action.kind}`);
+    assert.equal(TypedDataEncoder.hash(s.domain, { [s.primaryType]: [...s.fields] }, s.message), GOLDEN3[i], action.kind);
+  });
+});
+
+test("the domain binds chain, contract and version", () => {
   const a = VECTORS[0]!.action;
   const base = ledger2Digest(TARGET, a);
+  assert.notEqual(ledger2Digest({ ...TARGET, version: "ledger3" }, a), base);
   assert.notEqual(ledger2Digest({ ...TARGET, chainId: 421614 }, a), base);
   assert.notEqual(ledger2Digest({ ...TARGET, address: HOLDER }, a), base);
 });
@@ -108,11 +131,21 @@ test("the signing window: 15 min behind chain time, an hour ahead, and the relay
   const now = 1_800_000_000;
   const w = ledger2SignatureWindow(now);
   assert.deepEqual(w, { issuedAt: now - 900, deadline: now + 3600 });
-  assert.equal(ledger2WindowRefusal(w.issuedAt, w.deadline, now), null);
+  for (const v of ["ledger2", "ledger3"] as const) assert.equal(ledger2WindowRefusalOn(w.issuedAt, w.deadline, now, v), null, v);
+});
+
+test("the longest window is the version's own: 48 h on 2, 6 h on 3, to the second", () => {
+  const now = 1_800_000_000;
+  for (const [v, hours] of [["ledger2", 48], ["ledger3", 6]] as const) {
+    const issuedAt = now + 3600 - hours * 3600;
+    assert.equal(ledger2WindowRefusalOn(issuedAt, now + 3600, now, v), null, `${v} at the limit`);
+    assert.equal(ledger2WindowRefusalOn(issuedAt - 1, now + 3600, now, v), "deadline_too_far", `${v} one second over`);
+  }
 });
 
 test("window refusals mirror the ledger, then narrow", () => {
   const now = 1_800_000_000;
+  const ledger2WindowRefusal = (issuedAt: unknown, deadline: unknown, n: number) => ledger2WindowRefusalOn(issuedAt, deadline, n, "ledger2");
   assert.equal(ledger2WindowRefusal(now + 1, now + 3600, now), "signature_not_yet_valid");
   assert.equal(ledger2WindowRefusal(now, now + 3600, now), null, "issuedAt == now is valid");
   assert.equal(ledger2WindowRefusal(now - 900, now + LEDGER2_RELAY_MIN_LEFT_SECS - 1, now), "signature_expiring");

@@ -47,7 +47,7 @@ export const liveLedger2ClientIO: Ledger2ClientIO = {
       import("../chain/read-rpc.js"),
     ]);
     const d = await ownLedger2Deployment();
-    return d ? { chainId: LEDGER_CHAIN_ID, address: d.address.toLowerCase() } : null;
+    return d ? { chainId: LEDGER_CHAIN_ID, address: d.address.toLowerCase(), version: d.version } : null;
   },
 
   async readSeries(ledger, ids) {

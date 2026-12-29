@@ -1,6 +1,6 @@
 /**
- * A ledger2 registration's cutoff and cancellation, read FRESH on the sale path
- * (reserve, create-checkout). On ledger2 the organiser can extend the cutoff and
+ * The cutoff and cancellation of a registration whose terms can move (ledger2 and
+ * ledger3), read FRESH on the sale path (reserve, create-checkout). There the organiser can extend the cutoff and
  * cancel by signature through ANY relay, not only ours, so neither is remembered
  * here (Fable design consult 2026-11-02, #995).
  *
@@ -10,6 +10,7 @@
  * organiser's confirmation to give (the dashboard's "Confirm cancellation").
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { getEventStatusLedger } from "../chain/event-contract-ledger.js";
 
@@ -18,9 +19,9 @@ export interface SaleStatus {
   cancelled: boolean;
 }
 
-/** Null for a registration not on ledger2, or one the ledger does not know. Throws on transport failure. */
+/** Null for a registration whose terms never move, or one the ledger does not know. Throws on transport failure. */
 export async function ledger2SaleStatus(contract: EventContractTarget, onChainEventId: string): Promise<SaleStatus | null> {
-  if (contract.version !== "ledger2") return null;
+  if (!ledgerTraits(contract.version).termsMove) return null;
   const s = await getEventStatusLedger(onChainEventId, contract.address, contract.chainId);
   return s ? { endMs: s.eventEndTs * 1000, cancelled: s.cancelled } : null;
 }

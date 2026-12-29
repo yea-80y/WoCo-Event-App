@@ -366,15 +366,16 @@ test("a mint that runs and reverts is refunded, not tried again", async () => {
 test("the reading of a sent mint ends ten minutes after the last moment to send, however long the send took", async () => {
   // Handed over in time; its answer comes back when that moment is long gone.
   rules = [{ mine: false }];
-  const by = Date.now() + 600;
-  sendDelay = 1_000;
+  const began = Date.now(), by = began + 1_500;
+  sendDelay = 4_000;
   const t = Date.now;
-  const p = order(by);
+  const p = order(by).then(() => "minted", (e: Error) => e.name);
   while (seen.length === 0) await new Promise((r) => setTimeout(r, 10));
-  await new Promise((r) => setTimeout(r, 1_200));
-  Date.now = () => t() + 10 * 60_000 - 1_000;
+  await new Promise((r) => setTimeout(r, 4_200));
+  // Past ten minutes from the deadline, not yet ten from the answer. The clock stands still there.
+  Date.now = () => by + 10 * 60_000 + 1_000;
   try {
-    await assert.rejects(p, (e: Error) => e.name === "MintUnresolvedError");
+    assert.equal(await Promise.race([p, new Promise((r) => setTimeout(r, 6_000, "still reading"))]), "MintUnresolvedError");
   } finally {
     Date.now = t;
     sendDelay = 0;

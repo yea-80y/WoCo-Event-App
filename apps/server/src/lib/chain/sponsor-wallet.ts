@@ -24,6 +24,7 @@ import {
   isNotThisAbi,
   type SponsorMintAllowance,
 } from "./event-contract-ledger.js";
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { isLedgerFamily, unhandledVersion } from "./event-contract.js";
 import type { EventContractVersion, EventContractTarget } from "./event-contract.js";
 
@@ -37,6 +38,7 @@ import type { EventContractVersion, EventContractTarget } from "./event-contract
  */
 function registeredFragmentsFor(v: EventContractVersion): readonly string[] {
   switch (v) {
+    case "ledger3": // version 3 kept version 2's `Registered`, field for field
     case "ledger2": return LEDGER2_ABI;
     case "ledger": return LEDGER_ABI;
     case "v2":     return V2_ABI;
@@ -75,20 +77,32 @@ export interface RegisterEventParams {
   /** V2 ONLY — optional gate contract; address(0) = open FIFO. Removed from
    *  the ledger, which never consulted it on the sponsor path anyway. */
   dropGate: string;
-  /** LEDGER2 ONLY, and required there: the key that signs the event's terms for
-   *  the organiser, checked by the route (`lib/event/organiser-key.ts`). Ignored
-   *  by every earlier version. */
+  /** Required where a key signs the event's terms (`organiserKey` in `ledger-traits.ts`):
+   *  the organiser's, checked by the route (`lib/event/organiser-key.ts`). Ignored by
+   *  every version without one. */
   organiserKey?: string;
-  /** LEDGER2 ONLY: register with `registerSeatedEvent` (`supply` seats). Refused on
-   *  any other version - no earlier contract has seats. */
+  /** Register with `registerSeatedEvent` (`supply` seats). Refused on a version without
+   *  seats. */
   seated?: boolean;
 }
 
-/** A ledger2 registration with no proven organiser key: the client must send one. */
+/** A registration on a signed ledger with no proven organiser key: the client must send one. */
 export class OrganiserKeyRequiredError extends Error {
   constructor() {
-    super("registerEventOnChain: ledger2 requires the organiser key");
+    super("registerEventOnChain: this ledger requires the organiser key");
     this.name = "OrganiserKeyRequiredError";
+  }
+}
+
+/**
+ * A mint on a version this build cannot mint on (`mintBuilt` in `ledger-traits.ts`). Never
+ * sent as another version's call instead: ledger v3's mints take one argument more, so v2's
+ * would revert after the buyer has paid. The checkout refuses first (`checkSponsorCanMint`).
+ */
+export class MintNotBuiltError extends Error {
+  constructor(version: EventContractVersion) {
+    super(`this build cannot mint on a ${version} contract`);
+    this.name = "MintNotBuiltError";
   }
 }
 
@@ -288,7 +302,8 @@ async function readSponsorAuthorised(target: EventContractTarget, sponsor: strin
       case "v1":
         return true; // deploy-time authorisation; nothing to read
       case "ledger":
-      case "ledger2": {
+      case "ledger2":
+      case "ledger3": {
         const { isSponsorAuthorisedLedger } = await import("./event-contract-ledger.js");
         return await isSponsorAuthorisedLedger(sponsor, address, chainId);
       }
@@ -330,7 +345,7 @@ export async function readSponsorMintAllowance(target: EventContractTarget): Pro
 }
 
 /**
- * Whether card sales can mint on `target`: false once version 2's one-way
+ * Whether card sales can mint on `target`: false once the ledger's one-way
  * `disableBearerMints` has run, after which every `batchClaimBearer` reverts
  * (#983). Uncached, like the cap: the owner's switch must bite on the next
  * checkout. True on versions without bearer mints.
@@ -340,15 +355,15 @@ export async function readSponsorMintAllowance(target: EventContractTarget): Pro
  * exist there) and would otherwise fail only at the mint, after the charge.
  */
 export async function readBearerMintsOn(target: EventContractTarget): Promise<boolean> {
-  if (target.version !== "ledger2") return true;
+  if (!ledgerTraits(target.version).bearerMints) return true;
   const { readBearerMintsDisabledLedger2 } = await import("./event-contract-ledger.js");
   try {
     return !(await readBearerMintsDisabledLedger2(target.address, target.chainId));
   } catch (err) {
     if (isNotThisAbi(err)) {
       throw new EventContractConfigError(
-        `the ledger2 address ${target.address} on chain ${target.chainId} does not answer bearerMintsDisabled — ` +
-        `wrong address, or a version-1 ledger configured as ledger2`,
+        `the ${target.version} address ${target.address} on chain ${target.chainId} does not answer bearerMintsDisabled — ` +
+        `wrong address, or a version-1 ledger configured as ${target.version}`,
       );
     }
     throw err;
@@ -359,6 +374,7 @@ export type SponsorMintVerdict =
   | { ok: true }
   | { ok: false; reason: "not-authorised" }
   | { ok: false; reason: "bearer-mints-off" }
+  | { ok: false; reason: "mint-not-built" }
   | {
       ok: false;
       reason: "mint-cap";
@@ -412,6 +428,9 @@ const liveSponsorMintReads: SponsorMintReads = { isSponsorReady, readSponsorMint
  * bite on the next checkout, not ten minutes later. V1 and V2 have no cap.
  * Version 2's bearer-mint switch is read uncached for the same reason.
  *
+ * A version this build cannot mint on is refused before any read: the caller lets a sale
+ * through when a read fails, and here that would charge a buyer nothing can be minted for.
+ *
  * Throws on RPC failure, and `EventContractConfigError` when the ledger does
  * not answer the cap ABI; the caller treats the two differently.
  */
@@ -420,9 +439,10 @@ export async function checkSponsorCanMint(
   quantity: number,
   reads: SponsorMintReads = liveSponsorMintReads,
 ): Promise<SponsorMintVerdict> {
+  if (!ledgerTraits(target.version).mintBuilt) return { ok: false, reason: "mint-not-built" };
   const authorised = await reads.isSponsorReady(target);
   if (!authorised || !isLedgerFamily(target.version)) return evaluateSponsorMint(authorised, null, quantity);
-  if (target.version === "ledger2" && !(await reads.readBearerMintsOn(target))) {
+  if (ledgerTraits(target.version).bearerMints && !(await reads.readBearerMintsOn(target))) {
     return { ok: false, reason: "bearer-mints-off" };
   }
   return evaluateSponsorMint(true, await reads.readSponsorMintAllowance(target), quantity);
@@ -444,8 +464,10 @@ export interface TicketMintPolicy {
   sponsorAuthorised: boolean;
   /** `"no-cap"` on a version without the cap (V1, V2). */
   allowance: SponsorMintAllowance | "no-cap";
-  /** Whether card sales can mint: `"off"` after version 2's `disableBearerMints`; `"n/a"` before version 2. */
+  /** Whether card sales can mint: `"off"` after `disableBearerMints`; `"n/a"` before version 2. */
   bearerMints: "on" | "off" | "n/a";
+  /** Whether this build can mint on that version at all. */
+  mintBuilt: boolean;
 }
 
 /**
@@ -461,8 +483,9 @@ export async function readTicketMintPolicy(): Promise<TicketMintPolicy> {
   const sponsor = getSponsorAddress();
   const sponsorAuthorised = await readSponsorAuthorised(contract, sponsor);
   const allowance = isLedgerFamily(contract.version) ? await readSponsorMintAllowance(contract) : ("no-cap" as const);
-  const bearerMints = contract.version !== "ledger2" ? ("n/a" as const) : (await readBearerMintsOn(contract)) ? "on" : "off";
-  return { contract, sponsor: sponsor.toLowerCase(), sponsorAuthorised, allowance, bearerMints };
+  const { bearerMints: hasBearer, mintBuilt } = ledgerTraits(contract.version);
+  const bearerMints = !hasBearer ? ("n/a" as const) : (await readBearerMintsOn(contract)) ? "on" : "off";
+  return { contract, sponsor: sponsor.toLowerCase(), sponsorAuthorised, allowance, bearerMints, mintBuilt };
 }
 
 /** The ticket sponsor's ETH on the active events chain, for `/api/health` (#706). */
@@ -483,6 +506,10 @@ export async function logSponsorReadiness(): Promise<void> {
   try {
     const target = getDefaultEventContract(chainId);
     if (!target) return; // assertEventContractConfig has already refused to boot
+    if (!ledgerTraits(target.version).mintBuilt) {
+      console.error(`[sponsor] this build cannot mint on ${target.version} (chain ${chainId}) - every paid checkout will be refused.`);
+      return;
+    }
     const ready = await isSponsorReady(target);
     if (!ready) {
       // The cap is a required argument, never defaulted: choosing it is the
@@ -568,24 +595,31 @@ async function mintOne(
   target: EventContractTarget,
 ): Promise<number> {
   const { chainId, address, version } = target;
-  // A single mint goes to a holder's own wallet (the shop's loyalty reward), so
-  // on version 2 it stays non-bearer: unreplaceable, as a held key should be.
-  if (isLedgerFamily(version)) {
-    const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
-    if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
-    const { claimForLedger } = await import("./event-contract-ledger.js");
-    return claimForLedger(onChainEventId, burnerAddress, orderRefBytes32, address, pk, chainId);
+  switch (version) {
+    case "ledger3":
+      throw new MintNotBuiltError(version);
+    // A single mint goes to a holder's own wallet (the shop's loyalty reward), so
+    // on version 2 it stays non-bearer: unreplaceable, as a held key should be.
+    case "ledger":
+    case "ledger2": {
+      const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
+      if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
+      const { claimForLedger } = await import("./event-contract-ledger.js");
+      return claimForLedger(onChainEventId, burnerAddress, orderRefBytes32, address, pk, chainId);
+    }
+    case "v2": {
+      const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
+      if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
+      return claimForV2(onChainEventId, burnerAddress, orderRefBytes32, address, pk, chainId);
+    }
+    // Everything below the switch is the V1 path, named rather than the
+    // fallthrough tail: a new union member would otherwise compile clean here
+    // and silently mint through V1's ABI.
+    case "v1":
+      break;
+    default:
+      return unhandledVersion(version, "claimForOnChain");
   }
-  if (version === "v2") {
-    const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
-    if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
-    return claimForV2(onChainEventId, burnerAddress, orderRefBytes32, address, pk, chainId);
-  }
-  // Everything below is the V1 path. Narrowing explicitly rather than letting
-  // it be the fallthrough tail: a new union member would otherwise compile
-  // clean here and silently mint through V1's ABI — the same silent-V1
-  // fallthrough this module was rewritten to remove.
-  if (version !== "v1") return unhandledVersion(version, "claimForOnChain");
 
   const wallet = getSponsorWallet(chainId);
   const contract = new Contract(address, CLAIM_ABI, wallet);
@@ -640,8 +674,8 @@ async function mintOne(
  */
 /**
  * A card sale of seats (docs/SEATING.md): ledger2's `batchClaimSeatsBearer`, owner i in
- * seat `seats[i]`, bearer so `reissue` can replace the ticket later. Only ledger2 has
- * seats; a seated series is never registered anywhere else.
+ * seat `seats[i]`, bearer so the ticket can be replaced later. A seated series is never
+ * registered on a version without seats.
  */
 export async function batchClaimSeatsOnChain(
   onChainEventId: string,
@@ -656,7 +690,18 @@ export async function batchClaimSeatsOnChain(
   if (burners.length > ON_CHAIN_BATCH_MAX) {
     throw new Error(`batchClaimSeatsOnChain: ${burners.length} exceeds cap ${ON_CHAIN_BATCH_MAX}`);
   }
-  if (target.version !== "ledger2") throw new Error(`batchClaimSeatsOnChain: ${target.version} has no seats`);
+  switch (target.version) {
+    case "ledger2":
+      break;
+    case "ledger3":
+      throw new MintNotBuiltError(target.version);
+    case "ledger":
+    case "v2":
+    case "v1":
+      throw new Error(`batchClaimSeatsOnChain: ${target.version} has no seats`);
+    default:
+      return unhandledVersion(target.version, "batchClaimSeatsOnChain");
+  }
   const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
   if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
   const { batchClaimSeatsBearerLedger2 } = await import("./event-contract-ledger.js");
@@ -692,27 +737,34 @@ async function mintBatch(
   }
 
   const { chainId, address, version } = target;
-  // Card sales: burners whose keys are discarded. On version 2 they MUST be
-  // minted bearer, or no ticket could ever be replaced by `reissue` (#983).
-  if (version === "ledger2") {
-    const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
-    if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
-    const { batchClaimBearerLedger2 } = await import("./event-contract-ledger.js");
-    return batchClaimBearerLedger2(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned, sendBy);
+  switch (version) {
+    case "ledger3":
+      throw new MintNotBuiltError(version);
+    // Card sales: burners whose keys are discarded. They MUST be minted bearer
+    // where the ledger can, or no ticket could ever be replaced (#983).
+    case "ledger2": {
+      const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
+      if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
+      const { batchClaimBearerLedger2 } = await import("./event-contract-ledger.js");
+      return batchClaimBearerLedger2(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned, sendBy);
+    }
+    case "ledger": {
+      const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
+      if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
+      const { batchClaimForLedger } = await import("./event-contract-ledger.js");
+      return batchClaimForLedger(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned, sendBy);
+    }
+    case "v2": {
+      const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
+      if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
+      return batchClaimForV2(onChainEventId, burners, orderRefBytes32, address, pk, chainId);
+    }
+    // See claimForOnChain — V1 is named, never a fallthrough tail.
+    case "v1":
+      break;
+    default:
+      return unhandledVersion(version, "batchClaimForOnChain");
   }
-  if (version === "ledger") {
-    const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
-    if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
-    const { batchClaimForLedger } = await import("./event-contract-ledger.js");
-    return batchClaimForLedger(onChainEventId, burners, orderRefBytes32, address, pk, chainId, onSigned, sendBy);
-  }
-  if (version === "v2") {
-    const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
-    if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
-    return batchClaimForV2(onChainEventId, burners, orderRefBytes32, address, pk, chainId);
-  }
-  // See claimForOnChain — V1 is narrowed, never a fallthrough tail.
-  if (version !== "v1") return unhandledVersion(version, "batchClaimForOnChain");
 
   const wallet = getSponsorWallet(chainId);
   const contract = new Contract(address, CLAIM_ABI, wallet);
@@ -790,8 +842,8 @@ async function registerOn(
 ): Promise<{ onChainEventId: string; txHash: string }> {
   const { chainId, address, version } = target;
 
-  // Version 2 registers as version 1 with the organiser key beside the organiser
-  // (same `Registered`), so the terms are the organiser's from registration.
+  // From version 2 on, the organiser key goes beside the organiser (same
+  // `Registered`), so the terms are the organiser's from registration.
   if (isLedgerFamily(version)) {
     const pk = process.env.WOCO_SPONSOR_PRIVATE_KEY;
     if (!pk) throw new Error("WOCO_SPONSOR_PRIVATE_KEY is not set");
@@ -802,11 +854,12 @@ async function registerOn(
       throw new Error("registerEventOnChain: ledger requires an explicit organiser address");
     }
     let organiserKey: string | null = null;
-    if (version === "ledger2") {
+    const { organiserKey: keyed, seats } = ledgerTraits(version);
+    if (keyed !== "none") {
       if (!v2Params.organiserKey) throw new OrganiserKeyRequiredError();
       organiserKey = v2Params.organiserKey;
     }
-    if (v2Params.seated && version !== "ledger2") {
+    if (v2Params.seated && !seats) {
       throw new Error(`registerEventOnChain: chain ${chainId} runs ${version}, which has no seats`);
     }
     const { registerEventLedger } = await import("./event-contract-ledger.js");

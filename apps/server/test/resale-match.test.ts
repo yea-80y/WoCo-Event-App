@@ -364,7 +364,7 @@ test("one of two falls through, whichever and however: the account goes with the
   }
   // Refused only as its move begins, before the other is as far, or after.
   for (const [slow, saved] of [[1, [[1, BUYER]]], [0, [[1, BUYER]]]] as const) {
-    const w = world({ up: 2, wallet: true, check: async (i) => (i === slow ? (await new Promise((f) => setTimeout(f, 15)), "ok") : "ok") }), start = w.matchDeps.startMove;
+    const w = world({ up: 2, wallet: true, over: { patienceMs: 5_000 }, check: async (i) => (i === slow ? (await new Promise((f) => setTimeout(f, 15)), "ok") : "ok") }), start = w.matchDeps.startMove;
     w.matchDeps.startMove = async (r) => (r.slot === 0 ? { ok: false, reason: "owner-changed" } : start(r));
     await w.run();
     await w.finish();

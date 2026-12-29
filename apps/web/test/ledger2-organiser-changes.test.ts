@@ -23,6 +23,7 @@ import {
   Ledger2ChangeError,
   messageFor,
   readLedger2Event,
+  seriesLeftToCancel,
   signTermsChanges,
   startTermsChange,
   type ChangePhase,
@@ -31,7 +32,7 @@ import {
 } from "../src/lib/ledger2/organiser-changes.js";
 
 const LEDGER = "0x00000000000000000000000000000000000000aa";
-const TARGET = { chainId: 42161, address: LEDGER };
+const TARGET = { chainId: 42161, address: LEDGER, version: "ledger2" as const };
 const PARENT = "0x00000000000000000000000000000000000000b1";
 const ID_A = `0x${"0a".repeat(32)}`;
 const ID_B = `0x${"0b".repeat(32)}`;
@@ -357,4 +358,16 @@ test("the capacity panel lists general-admission ticket types only (seated ones 
   const src = readFileSync(new URL("../src/lib/creator/events/TicketNumbersPanel.svelte", import.meta.url), "utf8");
   assert.match(src, /const series = \$derived\(view\.series\.filter\(\(s\) => !s\.seated\)\);/);
   assert.doesNotMatch(src, /\{#each view\.series /);
+});
+
+test("what a cancellation still has to reach: on version 3 only what has not ended, on version 2 everything open", () => {
+  const s = (seriesId: string, over: Partial<SeriesRead>) => ({ seriesId, name: seriesId, onChainEventId: ID_A, ...read(over) });
+  const series = [
+    s("open", { eventEndTs: NOW + 1 }), s("ends-now", { eventEndTs: NOW }), s("ended", { eventEndTs: NOW - 86_400 }),
+    s("cancelled", { cancelled: true }),
+  ];
+  const left = (version: "ledger2" | "ledger3") =>
+    seriesLeftToCancel({ target: { ...TARGET, version }, chainNow: NOW, series }).map((x) => x.seriesId);
+  assert.deepEqual(left("ledger3"), ["open"]);
+  assert.deepEqual(left("ledger2"), ["open", "ends-now", "ended"]);
 });

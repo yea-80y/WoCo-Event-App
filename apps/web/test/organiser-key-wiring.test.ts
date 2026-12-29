@@ -41,3 +41,22 @@ test("publish makes the binding once and passes it to every series it registers"
   assert.ok(calls.length > 0, "no registration call found");
   for (const args of calls) assert.match(args, /keyBinding/, `a registration without the binding: ${args}`);
 });
+
+test("both key movers ask for a ledger with a key per event, never for any ledger", () => {
+  for (const f of ["lib/keyring/account-keys.ts", "lib/keyring/rotate-live.ts"]) {
+    const s = code(f);
+    assert.match(s, /const deployment = await ledgerWithEventKeys\(\)/, f);
+    assert.doesNotMatch(s, /ownLedger2Deployment/, f);
+  }
+});
+
+test("the dashboard reads a ticket ledger of any version, and only a ticket ledger", () => {
+  assert.match(code("lib/creator/dashboard/browser-orders-live.ts"), /return isTicketLedger\(ledger\.version\) && ledgerChain\(ledger\.chainId\) !== null/);
+});
+
+test("the cancel screen signs and offers only what can still be cancelled, and goes on without a refused signature", () => {
+  const s = code("lib/creator/events/CancelEventPanel.svelte");
+  assert.match(s, /const chainLeft = \$derived\(event\.cancelledAt && ledger2 \? seriesLeftToCancel\(ledger2\) : \[\]\)/);
+  assert.match(s, /const open = view \? seriesLeftToCancel\(view\) : \[\]/);
+  assert.match(s, /SIGNED_REFUSALS = new Set\(\[[^\]]*"sales_closed"/);
+});

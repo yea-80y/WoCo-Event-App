@@ -12,6 +12,7 @@
  * (worker.ts) brings it to the buyer or gives them that ticket's share back.
  */
 
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { resaleFinalAt } from "@woco/shared";
 import { positionShare } from "../stripe/order-counts.js";
 import type { EventContractTarget } from "../chain/event-contract.js";
@@ -110,7 +111,7 @@ type Late = typeof LATE;
 
 /** `filled` hears how many of the order's tickets a listing covers, each time it changes: that many of its hold are out of the stock already. */
 export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: number) => void = () => {}): OrderResales | null {
-  if (!deps.on() || o.contract.version !== "ledger2" || deps.cancellationGate(o.eventId) !== "open" || !deps.isSaleOnDisk(o.sessionId)) return null;
+  if (!deps.on() || ledgerTraits(o.contract.version).replacedBy !== "sponsor" || deps.cancellationGate(o.eventId) !== "open" || !deps.isSaleOnDisk(o.sessionId)) return null;
   const mine = deps.getSale(o.sessionId);
   const unit = mine?.unitPriceMinor;
   if (!mine || !unit || mine.paymentIntentId !== o.paymentIntentId || mine.connectedAccountId !== o.account) return null;

@@ -1,6 +1,14 @@
 import { JsonRpcProvider, Contract } from "ethers";
 import { ACCOUNT_CHAIN_ID, type PaymentChainId } from "@woco/shared";
-import { TICKET_LEDGER2_ADDRESSES } from "@woco/shared/ticket/ledger2";
+import { ticketLedger2Deployment, ticketLedgerAddressOf } from "@woco/shared/ticket/ledger2";
+import {
+  LEDGER_VERSIONS,
+  isLedgerVersion,
+  isSignedLedger,
+  isTicketLedger,
+  type LedgerVersion,
+  type SignedLedgerVersion,
+} from "@woco/shared/ticket/ledger-traits";
 import { getRpcUrl } from "../payment/constants.js";
 
 /** RPC URLs for chains used by WoCoEvent but outside PaymentChainId (e.g. L2 testnets). */
@@ -23,17 +31,13 @@ export function getChainRpcUrl(chainId: number): string {
 // Default is V1 everywhere — V2 is opt-in via `WOCO_EVENT_VERSION_{chainId}=v2`
 // so the production runtime stays unchanged until explicitly flipped.
 
-// "ledger2" (#983 step 5) is WoCoTicketLedger version 2: the same reads and
-// registration as "ledger", plus seats the registrant can change, a later
-// cutoff, and bearer mints that `reissue` can point at a fresh key. Its own
-// literal, never "ledger" at a new address: card sales on it must mint through
-// `batchClaimBearer`, and only it has the off switch the checkout reads.
-export type EventContractVersion = "v1" | "v2" | "ledger" | "ledger2";
+// The versions, and what each does, are shared with the browser: `ledger-traits.ts`. Ask its
+// table what a contract does; name a version only to pick an ABI, in a `switch` that ends in
+// `unhandledVersion`.
+export type EventContractVersion = LedgerVersion;
 
-/** Both WoCoTicketLedger versions: same reads, same registration, same cap. */
-export function isLedgerFamily(v: EventContractVersion): v is "ledger" | "ledger2" {
-  return v === "ledger" || v === "ledger2";
-}
+/** The WoCoTicketLedger versions: same reads, same registration, same cap. */
+export const isLedgerFamily: (v: EventContractVersion) => v is "ledger" | SignedLedgerVersion = isTicketLedger;
 
 /**
  * A MISCONFIGURATION, not a transient failure.
@@ -97,21 +101,43 @@ const DEPLOYED_V2: Record<number, string> = {
 const DEPLOYED_LEDGER: Record<number, string> = {};
 
 /**
- * WoCoTicketLedger version 2: the SHARED constant, because an account's browser
- * re-points its events' organiser key there itself (`@woco/shared/ticket/ledger2`).
- * Override via WOCO_EVENT_ADDRESS_LEDGER2_{chainId} only where the constant is empty:
- * boot refuses an override that names another ledger (`assertEventContractConfig`).
+ * The address of a signed ledger (version 2 or 3) on `chainId` whatever version env selects
+ * there, lowercase, or null when there is none. The SHARED table, because an account's
+ * browser signs and moves keys on that address itself (`@woco/shared/ticket/ledger2`); the
+ * env override is only for a chain the table has no row for: boot refuses one that names
+ * another ledger (`assertEventContractConfig`).
  */
-const DEPLOYED_LEDGER2: Readonly<Record<number, string>> = TICKET_LEDGER2_ADDRESSES;
+function signedLedgerAddress(version: SignedLedgerVersion, chainId: number): string | null {
+  const a = process.env[addressEnvName(version, chainId)]?.trim() || ticketLedgerAddressOf(version, chainId);
+  return a ? a.toLowerCase() : null;
+}
 
 /**
- * The ledger v2 address on `chainId` whatever version env selects there, lowercase, or
- * null when there is none: an event registered on it keeps its organiser key after a
- * later cutover, and its account still moves that key.
+ * The ledger v2 address on `chainId`: an event registered on it keeps its OWN organiser key
+ * after a later cutover, and its account still moves that key. Never version 3's, where the
+ * key belongs to the account and there is no per-event move to sponsor.
  */
 export function ledger2Address(chainId: number): string | null {
-  const a = process.env[`WOCO_EVENT_ADDRESS_LEDGER2_${chainId}`]?.trim() || DEPLOYED_LEDGER2[chainId];
-  return a ? a.toLowerCase() : null;
+  return signedLedgerAddress("ledger2", chainId);
+}
+
+/**
+ * The ledger on `chainId` whose terms an organiser's key signs, or null when there is none:
+ * the one env selects for new events, else the one the browser's shared table names, else an
+ * override. One per chain, so a signature is only ever relayed to the ledger it was made for.
+ */
+export function signedLedger(chainId: number): (EventContractTarget & { version: SignedLedgerVersion }) | null {
+  const selected = getEventContractVersion(chainId);
+  const order: SignedLedgerVersion[] = [];
+  if (isSignedLedger(selected)) order.push(selected);
+  const shared = ticketLedger2Deployment(chainId)?.version;
+  if (shared) order.push(shared);
+  order.push("ledger2", "ledger3");
+  for (const version of order) {
+    const address = signedLedgerAddress(version, chainId);
+    if (address) return { chainId, address, version };
+  }
+  return null;
 }
 
 /**
@@ -146,16 +172,17 @@ export function getActiveChainId(): number {
 export function getEventContractVersion(chainId: number): EventContractVersion {
   const v = process.env[`WOCO_EVENT_VERSION_${chainId}`];
   if (v === undefined || v === "") return "v1";
-  if (v === "v1" || v === "v2" || v === "ledger" || v === "ledger2") return v;
+  if (isLedgerVersion(v)) return v;
   throw new EventContractConfigError(
     `WOCO_EVENT_VERSION_${chainId}="${v}" is not a known contract version ` +
-    `(expected "v1", "v2", "ledger" or "ledger2")`,
+    `(expected one of ${LEDGER_VERSIONS.map((k) => `"${k}"`).join(", ")})`,
   );
 }
 
 /** The env name that holds a version's address on a chain. */
 function addressEnvName(version: EventContractVersion, chainId: number): string {
   switch (version) {
+    case "ledger3": return `WOCO_EVENT_ADDRESS_LEDGER3_${chainId}`;
     case "ledger2": return `WOCO_EVENT_ADDRESS_LEDGER2_${chainId}`;
     case "ledger":  return `WOCO_EVENT_ADDRESS_LEDGER_${chainId}`;
     case "v2":      return `WOCO_EVENT_ADDRESS_V2_${chainId}`;
@@ -168,7 +195,8 @@ export function getWoCoEventAddress(chainId: number): string | undefined {
   const version = getEventContractVersion(chainId);
   switch (version) {
     case "ledger2":
-      return process.env[addressEnvName(version, chainId)] ?? DEPLOYED_LEDGER2[chainId];
+    case "ledger3":
+      return signedLedgerAddress(version, chainId) ?? undefined;
     case "ledger":
       return process.env[`WOCO_EVENT_ADDRESS_LEDGER_${chainId}`] ?? DEPLOYED_LEDGER[chainId];
     case "v2":
@@ -236,8 +264,8 @@ export function getDefaultEventContract(chainId: number = getActiveChainId()): E
  * Undefined when there is no such contract (the ledger on a chain V2 never
  * ran on) — callers refuse rather than guess.
  *
- * The same holds under "ledger2": an unrecorded registration is never on either
- * ledger, so it must not follow env to the NEW one either (#983 step 5).
+ * The same holds under every later ledger: an unrecorded registration is on none of
+ * them, so it must not follow env to a NEW one either (#983 step 5).
  */
 export function legacyEventContract(chainId: number = getActiveChainId()): EventContractTarget | undefined {
   if (!isLedgerFamily(getEventContractVersion(chainId))) return getDefaultEventContract(chainId);
@@ -290,7 +318,8 @@ export async function getOrganiserNonce(address: string, chainId: number): Promi
   if (!c) throw new Error(`No WoCoEvent contract deployed on chain ${chainId}`);
   switch (c.version) {
     case "ledger":
-    case "ledger2": {
+    case "ledger2":
+    case "ledger3": {
       const { getRegistrantNonceLedger } = await import("./event-contract-ledger.js");
       return getRegistrantNonceLedger(address, c.address, chainId);
     }
@@ -326,9 +355,10 @@ export async function getSlotDataAt(
   slot: number,
 ): Promise<SlotData> {
   switch (c.version) {
-    // Version 2 keeps version 1's getSlotData; after a reissue the owner is the new key.
+    // The same getSlotData in every version; a replaced slot's owner is the new key.
     case "ledger":
-    case "ledger2": {
+    case "ledger2":
+    case "ledger3": {
       const { getSlotDataLedger } = await import("./event-contract-ledger.js");
       return getSlotDataLedger(onChainEventId, slot, c.address, c.chainId);
     }
@@ -368,7 +398,8 @@ export async function getOnChainEventEndAt(
 ): Promise<number | null> {
   switch (c.version) {
     case "ledger":
-    case "ledger2": {
+    case "ledger2":
+    case "ledger3": {
       const { getOnChainEventEndLedger } = await import("./event-contract-ledger.js");
       return getOnChainEventEndLedger(onChainEventId, c.address, c.chainId);
     }
@@ -408,10 +439,11 @@ export async function getOnChainEventAt(
   onChainEventId: string,
 ): Promise<OnChainEvent | null> {
   switch (c.version) {
-    // A reissue re-points a slot in place, so version 2's `getEvent` means
-    // what version 1's does: `nextSlot` is both the slot range and seats sold.
+    // Moves and replacements re-point a slot in place, so `getEvent` means the same in
+    // every version: `nextSlot` is both the slot range and seats sold.
     case "ledger":
-    case "ledger2": {
+    case "ledger2":
+    case "ledger3": {
       const { getOnChainEventLedger } = await import("./event-contract-ledger.js");
       return getOnChainEventLedger(onChainEventId, c.address, c.chainId);
     }
@@ -445,25 +477,31 @@ export async function getOnChainEventAt(
  */
 export function assertEventContractConfig(): void {
   const chainId = getActiveChainId();
-  // Browsers move organiser keys on the shared address: a server registering on
-  // another would leave every key move it sponsors pointing at the wrong ledger.
-  const shared = DEPLOYED_LEDGER2[chainId]?.toLowerCase();
-  const override = process.env[`WOCO_EVENT_ADDRESS_LEDGER2_${chainId}`]?.trim().toLowerCase();
-  if (shared && override && override !== shared) {
-    throw new EventContractConfigError(
-      `WOCO_EVENT_ADDRESS_LEDGER2_${chainId} (${override}) is not the shared ledger v2 address (${shared}). ` +
-      `Remove the override, or change TICKET_LEDGER2_ADDRESSES in @woco/shared/ticket/ledger2.`,
-    );
+  // Browsers sign and move organiser keys on the shared address: a server registering on
+  // another would leave every key move it sponsors pointing at the wrong ledger. Where the
+  // table has a ledger, the other version's name may hold nothing at all: a chain has one
+  // signed ledger, and `ledger2Address` reads its own name whatever env selects.
+  const shared = ticketLedger2Deployment(chainId);
+  for (const v of ["ledger2", "ledger3"] as const) {
+    const name = addressEnvName(v, chainId);
+    const override = process.env[name]?.trim().toLowerCase();
+    if (!shared || !override) continue;
+    if (v !== shared.version || override !== shared.address) {
+      throw new EventContractConfigError(
+        `${name} (${override}) disagrees with the shared table, which has ${shared.version} at ${shared.address} on chain ${chainId}. ` +
+        `Remove the override, or change LEDGER2_DEPLOYMENTS in @woco/shared/ticket/ledger2.`,
+      );
+    }
   }
   const version = getEventContractVersion(chainId); // throws on an unknown value
-  // A ledger2 event's organiser is the account, which lives on the accounts' chain only
+  // An event's organiser on these is the account, which lives on the accounts' chain only
   // (`ACCOUNT_CHAIN_ID`, derived from the build's stack): elsewhere no account could move
-  // its events' keys, and the browser - finding no ledger on its chain - would count every
+  // its organiser key, and the browser - finding no ledger on its chain - would count every
   // move done (Fable sign-off 2026-11-02). So a build cannot boot on another stack's env.
-  if (version === "ledger2" && chainId !== ACCOUNT_CHAIN_ID) {
+  if (isSignedLedger(version) && chainId !== ACCOUNT_CHAIN_ID) {
     throw new EventContractConfigError(
-      `WOCO_EVENT_VERSION_${chainId}=ledger2, but accounts live on chain ${ACCOUNT_CHAIN_ID}: ` +
-      `ledger v2 runs only there. Use version "ledger" on chain ${chainId}.`,
+      `WOCO_EVENT_VERSION_${chainId}=${version}, but accounts live on chain ${ACCOUNT_CHAIN_ID}: ` +
+      `${version} runs only there. Use version "ledger" on chain ${chainId}.`,
     );
   }
   const address = getWoCoEventAddress(chainId);

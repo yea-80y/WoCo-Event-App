@@ -15,7 +15,7 @@
   import { cancelEvent } from "../../api/events.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import type { Ledger2RelayItem } from "@woco/shared/ticket/ledger2-terms";
-  import { relayMessage, type Ledger2EventView } from "../../ledger2/organiser-changes.js";
+  import { relayMessage, seriesLeftToCancel, type Ledger2EventView } from "../../ledger2/organiser-changes.js";
 
   interface Props {
     event: EventFeed;
@@ -81,7 +81,7 @@
     };
   });
   const cancelledElsewhere = $derived(!event.cancelledAt && !!ledger2?.series.some((s) => s.cancelled));
-  const chainLeft = $derived(event.cancelledAt ? (ledger2?.series.filter((s) => !s.cancelled) ?? []) : []);
+  const chainLeft = $derived(event.cancelledAt && ledger2 ? seriesLeftToCancel(ledger2) : []);
 
   async function readView(parent: string): Promise<Ledger2EventView | null> {
     const [{ readLedger2Event }, { liveLedger2ClientIO }] = await Promise.all([
@@ -105,7 +105,7 @@
         import("../../ledger2/organiser-changes-live.js"),
       ]);
       const view = await readLedger2Event(event, parent, io);
-      const open = view?.series.filter((s) => !s.cancelled) ?? [];
+      const open = view ? seriesLeftToCancel(view) : [];
       if (!view || open.length === 0) return undefined;
       return await signTermsChanges(view, open.map((s) => ({ kind: "cancel" as const, seriesId: s.seriesId })), io);
     } catch (e) {
@@ -115,7 +115,7 @@
   }
 
   /** Codes that refuse what was SIGNED: the cancellation goes ahead without it. */
-  const SIGNED_REFUSALS = new Set(["signature_stale", "already_cancelled", "not_available", "series_not_found", "window_invalid", "signature_not_yet_valid", "signature_expiring", "deadline_too_far"]);
+  const SIGNED_REFUSALS = new Set(["signature_stale", "already_cancelled", "not_available", "series_not_found", "window_invalid", "signature_not_yet_valid", "signature_expiring", "deadline_too_far", "sales_closed"]);
 
   async function cancelWithChain(confirmTitle: string, feedSigner: ContentFeedSigner | null) {
     const chainCancels = await signCancels();

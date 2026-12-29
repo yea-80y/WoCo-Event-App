@@ -21,7 +21,10 @@ import { Interface, id } from "ethers";
 import {
   getEventContractVersion,
   getWoCoEventAddress,
+  ledger2Address,
+  signedLedger,
 } from "../src/lib/chain/event-contract.js";
+import { ticketLedger2Address } from "@woco/shared/ticket/ledger2";
 import { LEDGER_ABI } from "../src/lib/chain/event-contract-ledger.js";
 import { V2_ABI } from "../src/lib/chain/event-contract-v2.js";
 import { deriveEventId } from "../src/lib/event/onchain-registry.js";
@@ -30,6 +33,7 @@ const CHAIN = 421614;
 const VERSION_KEY = `WOCO_EVENT_VERSION_${CHAIN}`;
 const LEDGER_ADDR_KEY = `WOCO_EVENT_ADDRESS_LEDGER_${CHAIN}`;
 const LEDGER2_ADDR_KEY = `WOCO_EVENT_ADDRESS_LEDGER2_${CHAIN}`;
+const LEDGER3_ADDR_KEY = `WOCO_EVENT_ADDRESS_LEDGER3_${CHAIN}`;
 const V2_ADDR_KEY = `WOCO_EVENT_ADDRESS_V2_${CHAIN}`;
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void): void {
@@ -59,7 +63,7 @@ test("unset version defaults to v1 — an absent config may have a default", () 
 });
 
 test("each known version round-trips", () => {
-  for (const v of ["v1", "v2", "ledger", "ledger2"] as const) {
+  for (const v of ["v1", "v2", "ledger", "ledger2", "ledger3"] as const) {
     withEnv({ [VERSION_KEY]: v }, () => {
       assert.equal(getEventContractVersion(CHAIN), v);
     });
@@ -129,6 +133,27 @@ test("ledger2 resolves its OWN address, never the version-1 ledger's", () => {
   withEnv({ [VERSION_KEY]: "ledger2", [LEDGER_ADDR_KEY]: "0x1111111111111111111111111111111111111111", [LEDGER2_ADDR_KEY]: undefined }, () => {
     assert.equal(getWoCoEventAddress(CHAIN), undefined, "unset must be undefined, not the version-1 address");
   });
+});
+
+test("ledger3 resolves its OWN address, never ledger2's, set or unset", () => {
+  const env = { [VERSION_KEY]: "ledger3", [LEDGER2_ADDR_KEY]: "0x3333333333333333333333333333333333333333" };
+  withEnv({ ...env, [LEDGER3_ADDR_KEY]: "0x4444444444444444444444444444444444444444" }, () => {
+    assert.equal(getWoCoEventAddress(CHAIN), "0x4444444444444444444444444444444444444444");
+  });
+  withEnv({ ...env, [LEDGER3_ADDR_KEY]: undefined }, () => assert.equal(getWoCoEventAddress(CHAIN), undefined));
+});
+
+test("the shared table answers for its own version only: Base's ledger is version 3, Arbitrum One's version 2", () => {
+  for (const [chain, mine, other] of [[8453, "ledger3", "ledger2"], [42161, "ledger2", "ledger3"]] as const) {
+    const clear = Object.fromEntries(["LEDGER2", "LEDGER3"].map((v) => [`WOCO_EVENT_ADDRESS_${v}_${chain}`, undefined]));
+    withEnv({ ...clear, [`WOCO_EVENT_VERSION_${chain}`]: mine }, () => {
+      assert.equal(getWoCoEventAddress(chain), ticketLedger2Address(chain));
+      assert.deepEqual(signedLedger(chain), { chainId: chain, address: ticketLedger2Address(chain), version: mine });
+    });
+    withEnv({ ...clear, [`WOCO_EVENT_VERSION_${chain}`]: other }, () => assert.equal(getWoCoEventAddress(chain), undefined));
+  }
+  // The version 2 sponsorship allow-list must never pick up version 3's address.
+  withEnv({ WOCO_EVENT_ADDRESS_LEDGER2_8453: undefined }, () => assert.equal(ledger2Address(8453), null));
 });
 
 test("selecting the ledger before it is deployed yields no address, not a wrong one", () => {

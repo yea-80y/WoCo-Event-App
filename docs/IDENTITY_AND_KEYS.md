@@ -720,7 +720,9 @@ organiser, registered by any address ever added as a sponsor or by the account i
 live and moved only if it still names an older key (not-ended first, then by sales). Before the flip
 an unreadable chain never blocks the removal - leaving the removed passkey in charge would be worse.
 What one op could not carry, or a failed read missed, is the `organiser` after-step: it runs only on
-a complete scan, else stays pending and is retried at every unlock.
+a complete scan, else stays pending and is retried at every unlock. On ledger version 3 the key belongs
+to the account (`setAccountKey`, in the ring's own operation), so no event is moved one by one
+(`ledgerWithEventKeys`).
 
 **The server follows the anchor** (`lib/keyring/current-ring.ts`, `event-keys.ts`): events are read
 from the ring's signer and sold under its order key whatever a feed says; a box declares the key it
