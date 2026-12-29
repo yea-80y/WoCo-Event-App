@@ -617,6 +617,20 @@ export function reissuedOwner(eventId: string, seriesId: string, slot: number): 
   return saleHolding(eventId, seriesId, slot)?.reissued?.[String(slot)];
 }
 
+/** Every ticket of the event whose code has changed, by series and edition: one walk of the sales, for a whole set of check-ins. */
+export function reissuedOwners(eventId: string, key: (t: { seriesId: string; edition: number }) => string): Map<string, string> {
+  ensureLoaded();
+  const out = new Map<string, string>();
+  for (const s of Object.values(store)) {
+    if (s.eventId !== eventId || !s.seriesId || !s.reissued) continue;
+    const live = new Set(liveSlots(s));
+    for (const [slot, owner] of Object.entries(s.reissued)) {
+      if (live.has(Number(slot))) out.set(key({ seriesId: s.seriesId, edition: Number(slot) + 1 }), owner);
+    }
+  }
+  return out;
+}
+
 /** The address a ticket was last issued to, by the sale it belongs to now; undefined when not on record. */
 export function issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined {
   const sale = saleHolding(eventId, seriesId, slot);

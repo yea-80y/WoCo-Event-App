@@ -127,7 +127,7 @@ function world(o: Opts = {}) {
     txFate: async () => "gone", neverLanded: async (m) => w.owner.get(m.slot) === m.fromOwner, calledOff: () => {}, generateKey: () => Wallet.createRandom(), isOrderErased: () => false,
     settle: async (m) => { if (!sales.moveSaleSlot({ onChainEventId: EV, contract: KEY, slot: m.slot, fromSession: m.fromSession, toSession: m.toSession, toOwner: m.toOwner })) throw new Error("the sales did not take it"); },
     deliver: async (m) => { w.moved.push(m.slot); w.to.set(m.slot, m.toSession); if (m.account) w.accounts.push([m.slot, m.account]); return true; },
-    mayMove: rows.mayMove, moveMade: rows.moveMade, now: () => clock, sleep: async (ms) => { clock += ms; },
+    mayMove: rows.mayMove, isLetIn: () => false, moveMade: rows.moveMade, now: () => clock, sleep: async (ms) => { clock += ms; },
   };
   const workerDeps: WorkerDeps = {
     isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), checkins: () => [],
@@ -145,7 +145,7 @@ function world(o: Opts = {}) {
   const rules: Parameters<typeof sellable>[0] = {
     salesReadable: () => true, saleHolding: sales.saleHolding, issuedOwner: sales.issuedOwner, isSaleVoid: sales.isSaleVoid, isOrderErased: () => false, cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
     getEvent: async () => { await step(); return { startDate: "2099-06-01T20:00:00Z", resale: { stopsMinutesAfterStart: -60 }, series: [{ seriesId: "s", name: "G", payment: { price: "20.00", currency: "GBP" } }] } as never; },
-    contractFor: () => contract, eventEndMs: async () => { await step(); return Date.parse("2099-06-02T02:00:00Z"); }, checkedIn: () => new Set(), bindingOf: () => undefined,
+    contractFor: () => contract, eventEndMs: async () => { await step(); return Date.parse("2099-06-02T02:00:00Z"); }, isLetIn: () => false, bindingOf: () => undefined,
     ticketMoving: moves.ticketMoving, movesOfSale: moves.movesOfSale, now: () => clock + 3_600_000,
   };
   const matchDeps: MatchDeps = {

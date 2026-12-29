@@ -103,7 +103,7 @@ test("the list is learned from every pack, and the pack, the sync and the dashbo
   const pack = src.slice(src.indexOf('checkin.get("/:eventId/pack"'), src.indexOf('checkin.post("/:eventId/sync"'));
   assert.match(pack, /if \(!event\) return[^\n]*\n\s*rememberEventSeries\(eventId, event\.series\.map\(\(s\) => s\.seriesId\)\);/,
     "remembered as soon as the event resolves, before anything can fail");
-  assert.match(pack, /checkins: ofEventSeries\(eventId, readCheckins\(eventId\)\)/);
+  assert.match(pack, /checkins: ofEventSeries\(eventId, countedCheckins\(eventId, reissuedOwners\(eventId, ticketKey\)\)\)/);
   const status = src.slice(src.indexOf('"/:id/checkin-status"'), src.indexOf("// Scanner endpoints"));
   assert.match(status, /readCheckins\(eventId\)\.filter\(\(r\) => own\.has\(r\.seriesId\)\)/);
 });

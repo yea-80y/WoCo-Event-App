@@ -29,7 +29,7 @@ function rdeps(over: Partial<RDeps> = {}) {
   const deps: RDeps = {
     eventKeys: async () => ({ kind: "record", creator: ME, feedSigner: "0x", orderKeyRef: "ab".repeat(32) }),
     salesReadable: () => true, saleHolding: () => sale(), issuedOwner: () => KEY, isSaleVoid: () => false, isOrderErased: () => false,
-    cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, checkedIn: () => new Set(),
+    cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, isLetIn: () => false,
     hashEmail: (e) => `h:${e}`, suppressionUnreadable: () => false, isGloballySuppressed: () => false,
     allowReplacement: () => true,
     hasOpenMove: () => false, offSale: async () => true,
@@ -69,7 +69,7 @@ test("refused, with nothing changed", async () => {
     ["CANCELLATIONS_UNREADABLE", { cancellationGate: () => "unknown" }],
     ["NOT_REPLACEABLE", { contractFor: () => ({ ...contract, version: "ledger" }) }],
     ["EVENT_ENDED", { eventEndMs: async () => 999 }],
-    ["CHECKED_IN", { checkedIn: () => new Set([3]) }],
+    ["CHECKED_IN", { isLetIn: (_e, _s, n) => [3].includes(n) }],
     ["NOT_REPLACEABLE", { issuedOwner: (_e, _s, slot) => (slot === 2 ? undefined : KEY) }],
     ["SUPPRESSION_UNREADABLE", { suppressionUnreadable: () => true }],
     ["ADDRESS_SUPPRESSED", { isGloballySuppressed: () => true }],
@@ -100,20 +100,20 @@ test("an operator is not held to the organiser's allowances, but to every other 
   const { deps, log } = rdeps({ allowReplacement: () => false, recordResend: (_s, e) => { by.push(e.by); return true; } });
   assert.equal((await replaceOrder(deps, spent, { email: "b@example.com" }, { operator: "ann" })).ok, true);
   assert.deepEqual([by, log.started.map((r) => r.slot)], [["ops:ann"], [0, 2]]);
-  for (const [code, over] of [["CHECKED_IN", { checkedIn: () => new Set([1]) }], ["SALE_VOID", { isSaleVoid: () => true }], ["SALES_UNREADABLE", { salesReadable: () => false }], ["ORDER_ERASED", { isOrderErased: () => true }]] as Array<[string, Partial<RDeps>]>) {
+  for (const [code, over] of [["CHECKED_IN", { isLetIn: (_e, _s, n) => [1].includes(n) }], ["SALE_VOID", { isSaleVoid: () => true }], ["SALES_UNREADABLE", { salesReadable: () => false }], ["ORDER_ERASED", { isOrderErased: () => true }]] as Array<[string, Partial<RDeps>]>) {
     const r = await replaceOrder(rdeps(over).deps, sale(), { email: "b@example.com" }, { operator: "ann" });
     assert.equal(!r.ok && r.code, code);
   }
 });
 
 test("an operator can name the tickets: the rest of the order is left as it is", async () => {
-  const { deps, log } = rdeps({ checkedIn: () => new Set([1]) });
+  const { deps, log } = rdeps({ isLetIn: (_e, _s, n) => [1].includes(n) });
   assert.equal((await replaceOrder(deps, sale(), { email: "b@example.com" }, { operator: "ann" }, [2, 1])).ok, true);
   assert.deepEqual(log.started.map((r) => r.slot), [2], "nor does another ticket's check-in matter");
 });
 
 test("a ticket already let in that belongs to someone else now does not stop this order", async () => {
-  assert.equal((await ask(rdeps({ checkedIn: () => new Set([2]) }).deps)).ok, true);
+  assert.equal((await ask(rdeps({ isLetIn: (_e, _s, n) => [2].includes(n) }).deps)).ok, true);
 });
 
 test("what could not start or finish is said, never counted as sent", async () => {

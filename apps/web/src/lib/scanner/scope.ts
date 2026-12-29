@@ -17,6 +17,17 @@ export function storeKey(eventId: string, seriesId: string, edition: number): st
   return `${eventId}${SEP}${seriesId} ${edition}`;
 }
 
+/** A record's stored key. With its code: one phone can let in the old holder, then the new one. */
+export function recordKey(eventId: string, r: { seriesId: string; edition: number; owner?: string }): string {
+  return `${storeKey(eventId, r.seriesId, r.edition)}${r.owner ? `${SEP}${r.owner}` : ""}`;
+}
+
+/** [lower, upper) of every record stored for one ticket, under any code, and of no other ticket's. */
+export function ticketKeyBounds(eventId: string, seriesId: string, edition: number): [string, string] {
+  const key = storeKey(eventId, seriesId, edition);
+  return [key, `${key}\u0001`];
+}
+
 /** [lower, upper) of every key stored for this event, and of no other event's. */
 export function eventKeyBounds(eventId: string): [string, string] {
   return [`${eventId}${SEP}`, `${eventId}\u0001`];

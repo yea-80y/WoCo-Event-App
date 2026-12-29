@@ -53,6 +53,8 @@ export interface MoveDeps {
   calledOff(m: TicketMove): void;
   /** Whether a resale's ticket may move at this moment. Asked with no await before the row is written. */
   mayMove(resaleId: string): boolean;
+  /** Somebody is in on this ticket's present code (`owner`). Asked with no await before the row is written. Throws when it cannot be read. */
+  isLetIn(t: { eventId: string; seriesId: string; edition: number; owner: string }): boolean;
   /** Its move is on disk. Never throws. */
   moveMade(resaleId: string, moveId: string): void;
   now(): number;
@@ -75,7 +77,7 @@ export interface MoveRequest {
   notAfter?: string;
 }
 
-export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" | "resale-over" | "too-late" };
+export type StartMove = { ok: true; move: TicketMove } | { ok: false; reason: "contract" | "owner-changed" | "busy" | "resale-over" | "too-late" | "checked-in" };
 
 /** Sign the new ticket and record the move. Nothing is sent: `runMove` or the worker does that. */
 export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMove> {
@@ -89,6 +91,9 @@ export async function startMove(r: MoveRequest, deps: MoveDeps): Promise<StartMo
   // The reads above can outlast the order's patience: given up meanwhile, it was minted or refunded instead.
   if (r.resaleId && !deps.mayMove(r.resaleId)) return { ok: false, reason: "resale-over" };
   if (r.notAfter && !(deps.now() < Date.parse(r.notAfter))) return { ok: false, reason: "too-late" };
+  // The door refuses a ticket with an open move, and nothing runs between this and the row:
+  // a ticket is let in or moved, never both.
+  if (deps.isLetIn({ eventId: r.eventId, seriesId: r.seriesId, edition, owner })) return { ok: false, reason: "checked-in" };
   const move = createMove({
     eventId: r.eventId,
     seriesId: r.seriesId,

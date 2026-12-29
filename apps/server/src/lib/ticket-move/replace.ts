@@ -26,8 +26,8 @@ export interface ReplaceDeps {
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
   eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
-  /** Editions of this series already let in. Throws when that cannot be read. */
-  checkedIn(eventId: string, seriesId: string): Set<number>;
+  /** Whether a ticket was let in under the code `owner` holds. Throws when that cannot be read. */
+  isLetIn(eventId: string, seriesId: string, edition: number, owner: string): boolean;
   hashEmail(email: string): string;
   suppressionUnreadable(): boolean;
   isGloballySuppressed(hash: string): boolean;
@@ -129,10 +129,9 @@ export async function replaceOrder(
   if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 
   const slots = liveSlots(sale).filter((s) => !only || only.includes(s));
-  const inside = deps.checkedIn(eventId, seriesId);
-  if (slots.some((s) => inside.has(s + 1))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");
   const owners = slots.map((s) => deps.issuedOwner(eventId, seriesId, s));
   if (owners.some((o) => !o)) return no(409, "NOT_REPLACEABLE", "This order is too old to replace. Contact WoCo support.");
+  if (slots.some((s, i) => deps.isLetIn(eventId, seriesId, s + 1, owners[i]!))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");
 
   const toHash = deps.hashEmail(to);
   if (deps.suppressionUnreadable()) return no(503, "SUPPRESSION_UNREADABLE", "Can't check that address right now - try again shortly.");
@@ -174,6 +173,8 @@ export async function replaceOrder(
       deps.withdrawResend(sale.sessionId, at);
       return refused === "owner-changed"
         ? no(409, "OWNER_CHANGED", "This ticket has changed hands since this list was made. Reload and look again.")
+        : refused === "checked-in"
+        ? no(409, "CHECKED_IN", "A ticket in this order has already been let in.")
         : no(503, "NOT_STARTED", "Can't replace these tickets right now - nothing was changed. Try again shortly.");
     }
     let pending = 0;

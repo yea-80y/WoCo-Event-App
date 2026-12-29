@@ -41,7 +41,7 @@ interface Pay { amount: number; disputed?: boolean; refunds: ChargeRefund[]; dis
 function world() {
   let now = T0, made = 0;
   const w = {
-    busy: false, sold: true, move: null as null | Partial<TicketMove>, checkins: [] as string[],
+    busy: false, sold: true, move: null as null | Partial<TicketMove>, checkins: [] as Array<string | { at: string; owner: string }>,
     pays: {} as Record<string, Pay>, asked: [] as Array<{ pi: string; kind: string; amount: number; key: string }>,
     createAs: "succeeded" as string, createError: null as null | string, lostReply: false, readError: false, told: [] as string[],
     tick: (ms: number) => { now += ms; },
@@ -51,7 +51,7 @@ function world() {
     isBeingFulfilled: () => w.busy,
     moveOf: () => w.move as TicketMove | null,
     soldOn: () => w.sold,
-    checkins: () => w.checkins.map((at) => ({ seriesId: "s", edition: 1, at, deviceId: "d", method: "scan" as const })),
+    checkins: () => w.checkins.map((c) => ({ seriesId: "s", edition: 1, ...(typeof c === "string" ? { at: c } : c), deviceId: "d", method: "scan" as const })),
     charge: async (pi) => {
       if (w.readError) throw new Error("stripe down");
       return { id: `ch_${pi}`, amount: w.pay(pi).amount, disputed: w.pay(pi).disputes.length > 0 };
@@ -157,6 +157,23 @@ test("a seller let in before the ticket moved is not paid: the buyer is", async 
     await stepResale(r.id, deps);
     assert.equal(got(r.id).state, state, String(at));
     assert.equal(w.asked.length, 1);
+  }
+});
+
+test("whose code was let in decides, not the phone's clock", async () => {
+  const [SELLER_CODE, BUYER_CODE, EARLIER_CODE] = ["a1", "b2", "e5"].map((b) => "0x" + b.repeat(20)) as [string, string, string];
+  const iso = (t: number) => new Date(t).toISOString();
+  for (const [name, seen, state] of [
+    ["the buyer, by a phone five minutes slow", { at: iso(T0 - 5 * MIN), owner: BUYER_CODE }, "paid"],
+    ["the seller, by a phone five minutes fast", { at: iso(T0 + 5 * MIN), owner: SELLER_CODE }, "unwound"],
+    ["a code this ticket had before the seller's", { at: iso(T0 - 5 * MIN), owner: EARLIER_CODE }, "paid"],
+  ] as const) {
+    const { w, deps } = world();
+    const r = claim();
+    w.move = { ...landed(), fromOwner: SELLER_CODE, toOwner: BUYER_CODE };
+    w.checkins = [seen];
+    await stepResale(r.id, deps);
+    assert.equal(got(r.id).state, state, name);
   }
 });
 
