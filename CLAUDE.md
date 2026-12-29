@@ -783,7 +783,7 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   no-backup/ledger3-mint-seeds/ (ledger version 3 - per paid order, the random value its ticket keys are made from until they are
     delivered. NEVER in a backup or copied off the server: with the env secret it makes a live door code. Losing an open one leaves
     those tickets to be replaced by their organiser. Unreadable, or made under another secret = never overwritten, `/api/health`
-    `ticketKeys` alarm)
+    `ticketKeys` alarm, also when one is still kept 3 h on. A server stopped mid-order finishes it from this + `paid-orders/`)
   ticket-holds/ (#983 — per sale, each emailed ticket's QR sealed to the organiser's order key: the ONLY copy
     a bounced ticket can be resent from (the signing key is discarded at mint). Losing it leaves those
     tickets reissue-only. Unreadable = never overwritten, `/api/health` `email.ticketHolds` alarm. Never restore

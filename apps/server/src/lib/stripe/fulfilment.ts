@@ -538,7 +538,8 @@ export async function fulfilPaidSession(
     try {
       before = await deps.signedBefore(session.id);
     } catch (err) {
-      console.error(`[fulfilment] ${session.id}: what became of its mint could not be read:`, errMessage(err));
+      // Never the message: a chain error can carry the node's address and key.
+      console.error(`[fulfilment] ${session.id}: what became of its mint could not be read:`, (err as Error | null)?.name);
     }
   }
   if (taken && !before) {

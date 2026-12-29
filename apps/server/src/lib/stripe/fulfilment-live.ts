@@ -124,11 +124,12 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   onChainBatchMax: ON_CHAIN_BATCH_MAX,
   registrationSeatingFor,
   // Our own sales' seats on the contract the record names: a lapsed hold whose seats were
-  // sold meanwhile refunds rather than broadcast a mint the ledger would refuse.
+  // sold meanwhile refunds rather than broadcast a mint the ledger would refuse. Its own are
+  // no rival's: an order run again to be finished may have them on its sale already.
   claimSeatedHold: (reservationId, sessionId, eventId, seriesId) => {
     const id = lookupOnChainEventId(eventId, seriesId);
     const sale = saleContractFor(eventId, seriesId);
-    const minted = id && sale.ok ? mintedSeats(id, contractKey(sale.contract)) : new Set<number>();
+    const minted = id && sale.ok ? mintedSeats(id, contractKey(sale.contract), sessionId) : new Set<number>();
     return claimSeatedHold(reservationId, sessionId, eventId, seriesId, minted);
   },
   batchClaimSeatsOnChain,

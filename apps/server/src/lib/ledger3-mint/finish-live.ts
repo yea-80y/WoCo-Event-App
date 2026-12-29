@@ -11,6 +11,7 @@ import { paidOrder, paidOrdersOnRecord } from "../stripe/paid-orders.js";
 import { runFulfilment } from "../stripe/run-fulfilment.js";
 import { getSale, markFulfilled } from "../stripe/ticket-sales.js";
 import { isUnfinished } from "../stripe/unfinished-sales.js";
+import { refundedNow } from "../stripe/unfinished-sales-live.js";
 import { finishOrder, finishPass, type Finish, type FinishDeps } from "./finish.js";
 import { forgetHalfWritten, forgetMintKeys, openMintKeys } from "./keys.js";
 import { mintedForOrder, whatBecameOf } from "./look.js";
@@ -33,6 +34,7 @@ const live: FinishDeps = {
       // "Already known" and "nonce too low" are the usual answers; the next look reads what is true.
     }
   },
+  refundedNow,
   fulfil: async (sale, o) => {
     // As the webhook had it, and checked as the webhook checked it: an organiser can edit a session's metadata.
     const session = await getStripe().checkout.sessions.retrieve(sale.sessionId, {}, { stripeAccount: sale.connectedAccountId });

@@ -36,6 +36,8 @@ export interface FinishDeps {
   look(o: PaidOrder): Promise<Look>;
   /** Hands the node the last mint signed, if it may still land. Must not throw. */
   sendAgain(o: PaidOrder, sale: TicketSale): Promise<void>;
+  /** Minor units Stripe has given back on it, or is giving back. Throws when it could not be read. */
+  refundedNow(sale: TicketSale): Promise<number>;
   /** The whole fulfilment again, from the payment's own session. Throws when it could not start. */
   fulfil(sale: TicketSale, o: PaidOrder): Promise<void>;
   /** Its mark goes. */
@@ -71,6 +73,8 @@ export async function finishOrder(id: string, d: FinishDeps): Promise<Finish> {
       await d.sendAgain(o, sale);
       return { kind: "waiting", why: seen.why };
     }
+    // Money that went back without us hearing of it: no tickets for it, and no second refund.
+    if ((await d.refundedNow(sale)) > 0) return { kind: "waiting", why: "some of its payment was given back in Stripe: a person has to look at it" };
     await d.fulfil(sale, o);
     const now = d.getSale(id);
     return now && d.unfinished(now) ? { kind: "waiting", why: "it was run again and did not reach an end: see the log" } : { kind: "done" };

@@ -17,7 +17,7 @@ const root = mkdtempSync(join(tmpdir(), "woco-mint-keys-"));
 process.chdir(root);
 after(() => process.chdir(cwd));
 const DIR = join(root, ".data", "no-backup", "ledger3-mint-seeds");
-const { orderKeys, mintSeedSecretProblem, mintSeedSecretSet, mintSeedsHealth, MintKeysError } = await import("../src/lib/ledger3-mint/keys.js");
+const { forgetHalfWritten, forgetMintKeys, KEYS_OLD_MS, openMintKeys, orderKeys, mintSeedSecretProblem, mintSeedSecretSet, mintSeedsHealth, MintKeysError } = await import("../src/lib/ledger3-mint/keys.js");
 
 const SECRET = "5e".repeat(32);
 const CONTRACT = { chainId: 8453, address: "0x8F5794FE12067930D7DE07Da5d0E71d5D98D30b8" };
@@ -87,6 +87,69 @@ test("no value on disk, no keys; it may be asked again", () => {
   assert.equal(orderKeys(o).length, 3);
 });
 
+test("written, but its folder could not be synced: no keys, and the value is not left behind", () => {
+  const o = order();
+  // Files can still be made in it; it cannot be opened.
+  chmodSync(DIR, 0o300);
+  try {
+    assert.deepEqual(refusal(o), [true, "the order's ticket keys could not be saved"]);
+  } finally {
+    chmodSync(DIR, 0o700);
+  }
+  assert.equal(existsSync(file(o.id)), false);
+});
+
+test("an order signed for already never gets new keys, and says that it had some", () => {
+  const o = order();
+  const begun = (x: Parameters<typeof orderKeys>[0], mustExist?: boolean) => {
+    try { orderKeys(x, mustExist); } catch (err) { return [(err as InstanceType<typeof MintKeysError>).begun, (err as Error).message] as const; }
+    return assert.fail("gave keys");
+  };
+  assert.deepEqual(begun(o, true), [true, "the order's ticket keys are gone"]);
+  assert.equal(existsSync(file(o.id)), false);
+  const made = addresses(o);
+  assert.deepEqual(orderKeys(o, true).map((k) => computeAddress(hexlify(k))), made);
+  // A value that is there and cannot be used: tickets may exist under it.
+  assert.equal(begun({ ...o, quantity: 2 })[0], true);
+  process.env.LEDGER3_MINT_SEED_SECRET = "6f".repeat(32);
+  assert.equal(begun(o)[0], true);
+  writeFileSync(file(o.id), "{");
+  assert.equal(begun(o)[0], true);
+  // None there: nothing was ever sent with it.
+  delete process.env.LEDGER3_MINT_SEED_SECRET;
+  assert.deepEqual([begun(order())[0], begun(order(), true)[0]], [false, true]);
+  forgetMintKeys(o.id);
+});
+
+test("forgetting takes the one order's value and nothing else; what is listed never holds a value", () => {
+  const [a, b] = [order(), order()];
+  const lost = addresses(a);
+  orderKeys(b);
+  assert.deepEqual(openMintKeys().find((k) => k.id === a.id), { id: a.id, chainId: 8453, ledger: CONTRACT.address.toLowerCase(), onChainEventId: EVENT, at: JSON.parse(readFileSync(file(a.id), "utf-8")).at });
+  assert.equal(forgetMintKeys(a.id), true);
+  assert.deepEqual([existsSync(file(a.id)), existsSync(file(b.id)), openMintKeys().some((k) => k.id === a.id)], [false, true, false]);
+  assert.equal(forgetMintKeys(a.id), true, "gone is gone");
+  for (const bad of ["../../revoked-sessions", `../ledger3-mint-seeds/${b.id}`, ""]) assert.equal(forgetMintKeys(bad), false);
+  assert.ok(existsSync(file(b.id)));
+  assert.notDeepEqual(addresses(a), lost, "nobody can make them again");
+  chmodSync(DIR, 0o500);
+  try { assert.equal(forgetMintKeys(b.id), false); } finally { chmodSync(DIR, 0o700); }
+  forgetMintKeys(a.id);
+  forgetMintKeys(b.id);
+});
+
+test("a value cut off while it was written is cleared after an hour, a write in hand and every whole one kept", () => {
+  const o = order();
+  orderKeys(o);
+  const half = join(DIR, `${order().id}.json.tmp`), now = Date.now();
+  writeFileSync(half, "{");
+  forgetHalfWritten(now + 59 * 60_000);
+  assert.ok(existsSync(half));
+  forgetHalfWritten(now + 61 * 60_000);
+  assert.deepEqual([existsSync(half), existsSync(file(o.id))], [false, true]);
+  forgetMintKeys(o.id);
+});
+
 test("a value for another mint, or one that cannot be read, is never used or written over", () => {
   const o = order();
   orderKeys(o);
@@ -128,6 +191,8 @@ test("health: red without a secret only where it is needed, and when an open ord
   const ok = mintSeedsHealth(true, at + 5_000);
   assert.deepEqual([ok.ok, ok.open, ok.oldestAgeMs, ok.unreadable, ok.otherSecret], [true, fresh.length, 5_000, 0, 0]);
   assert.match(ok.secretFp!, /^[0-9a-f]{16}$/);
+  assert.equal(mintSeedsHealth(true, at + KEYS_OLD_MS).ok, true);
+  assert.match(mintSeedsHealth(true, at + KEYS_OLD_MS + 1).reason!, /hours after it was paid/);
   assert.ok(!SECRET.includes(ok.secretFp!));
   process.env.LEDGER3_MINT_SEED_SECRET = "6f".repeat(32);
   const other = mintSeedsHealth(true, at);

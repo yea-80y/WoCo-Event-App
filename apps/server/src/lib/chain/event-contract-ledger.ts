@@ -978,10 +978,10 @@ export async function reissueNeverLanded(
 /** How many transactions of this account have run. */
 export const accountCount = (chainId: number, address: string): Promise<number> => getProvider(chainId).getTransactionCount(address, "latest");
 
-/** Whether the node behind `chainId` can support these proofs (`/api/health` `mintProof`). */
 /** The node this server reads `chainId` from. */
 export const ledgerRpc = (chainId: number): Rpc => rpcOf(getProvider(chainId));
 
+/** Whether the node behind `chainId` can support these proofs (`/api/health` `mintProof`). */
 export const checkMintProofNode = (chainId: number): Promise<void> => checkNodeForProofs(rpcOf(getProvider(chainId)), chainId);
 
 function liveMintIo(provider: JsonRpcProvider): MintResolveIo {

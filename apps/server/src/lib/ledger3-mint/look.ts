@@ -8,7 +8,7 @@
 
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { ledgerRpc, readSentMint } from "../chain/event-contract-ledger.js";
-import { isAfter, newestBlock, numbersPassed, slotsHeldAt, slotsOfOrderAt, type Rpc } from "../chain/mint-proof.js";
+import { chainFault, isAfter, newestBlock, numbersPassed, slotsHeldAt, slotsOfOrderAt, type Rpc } from "../chain/mint-proof.js";
 import type { SignedBefore } from "../stripe/fulfilment.js";
 import type { OrderOnRecord, PaidOrder } from "../stripe/paid-orders.js";
 
@@ -43,11 +43,16 @@ export function resumable(r: OrderOnRecord): r is Extract<OrderOnRecord, { kind:
   return r.kind === "record" && ledgerTraits(r.order.mint.contract.version).keysRemade && r.order.mint.attempts.length > 0;
 }
 
-/** `FulfilmentDeps.signedBefore`. */
+/** `FulfilmentDeps.signedBefore`. Never throws. */
 export async function signedBefore(r: OrderOnRecord, look: (o: PaidOrder) => Promise<Look> = whatBecameOf): Promise<SignedBefore | null> {
   if (!resumable(r)) return null;
-  const seen = await look(r.order);
-  return seen.kind === "unknown" ? null : seen;
+  try {
+    const seen = await look(r.order);
+    return seen.kind === "unknown" ? null : seen;
+  } catch (err) {
+    console.error(`[ledger3-mint] ${r.order.id}: what became of its mint could not be read:`, chainFault(err));
+    return null;
+  }
 }
 
 /** Whether every one of `slots` was minted for this order, whoever holds it now, at a block of that kind. */

@@ -136,7 +136,7 @@ export const LEDGER_TRAITS = {
     mintTakesFingerprint: true,
     keysRemade: true,
     saleNeedsKnownEnd: true,
-    mintBuilt: false,
+    mintBuilt: true,
     receiptsBesideMint: false,
   },
 } as const satisfies Record<LedgerVersion, LedgerTraits>;

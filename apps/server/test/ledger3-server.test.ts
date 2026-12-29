@@ -122,12 +122,19 @@ test("every mint on version 3 carries the fixed no-receipt value, and version 2'
 test("the checkout refuses before the charge and before any read, and promises no retry", async () => {
   const read = async (): Promise<never> => assert.fail("read the chain");
   const reads = { isSponsorReady: read, readSponsorMintAllowance: read, readBearerMintsOn: read } as unknown as SponsorMintReads;
-  const v = await checkSponsorCanMint(LEDGER3, 1, reads);
-  assert.deepEqual(v, { ok: false, reason: "mint-not-built" });
-  const r = sponsorGateRefusal(v, 1, Date.now())!;
-  assert.equal(r.status, 503);
-  assert.equal(r.retryAfterSeconds, undefined);
-  assert.doesNotMatch(r.error, /minute|shortly|again/i);
+  const had = process.env.LEDGER3_MINT_SEED_SECRET;
+  delete process.env.LEDGER3_MINT_SEED_SECRET;
+  try {
+    assert.deepEqual(await checkSponsorCanMint(LEDGER3, 1, reads), { ok: false, reason: "no-key-secret" });
+  } finally {
+    if (had !== undefined) process.env.LEDGER3_MINT_SEED_SECRET = had;
+  }
+  for (const reason of ["no-key-secret", "mint-not-built"] as const) {
+    const r = sponsorGateRefusal({ ok: false, reason }, 1, Date.now())!;
+    assert.equal(r.status, 503);
+    assert.equal(r.retryAfterSeconds, undefined);
+    assert.doesNotMatch(r.error, /minute|shortly|again/i);
+  }
 });
 
 test("once it can be sold on, a server without the key secret still sells nothing there", () => {
