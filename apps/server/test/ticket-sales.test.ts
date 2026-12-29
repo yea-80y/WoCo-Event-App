@@ -12,9 +12,9 @@
 
 import { test, before, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 let counts: typeof import("../src/lib/stripe/order-counts.js");
 let ts: typeof import("../src/lib/stripe/ticket-sales.js");
@@ -243,6 +243,20 @@ describe("recording", () => {
     const sale = ts.getSale("cs_1")!;
     assert.equal(sale.onChainEventId, EV);
     assert.deepEqual(sale.slots, [0, 1, 2]);
+  });
+
+  test("slots that did not reach the disk are not said to be recorded; asked again, they are, once each", () => {
+    stub();
+    chmodSync(dirname(storeFile), 0o500);
+    try {
+      assert.equal(ts.recordSaleSlots("cs_1", EV, CONTRACT, [0, 1]), false);
+      assert.deepEqual(ts.getSale("cs_1")!.slots, [0, 1], "a refund meanwhile still reaches them");
+    } finally {
+      chmodSync(dirname(storeFile), 0o700);
+    }
+    assert.equal(ts.recordSaleSlots("cs_1", EV, CONTRACT, [0, 1]), true);
+    ts.__resetForTests();
+    assert.deepEqual(ts.getSale("cs_1")!.slots, [0, 1]);
   });
 
   test("slots for a sale with no record are refused, not invented", () => {

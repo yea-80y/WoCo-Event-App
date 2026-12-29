@@ -152,7 +152,8 @@ Base/Optimism/Mainnet/Sepolia:
   failed. `/api/ops/pending-refunds` lists / retries / resolves.
 - A sale the process never finished (`lib/stripe/unfinished-sales.ts`). Stripe has its 200 before
   the mint, so nothing runs a sale again after a crash. Each ticket sale is marked `fulfilling` until
-  a real end, and its mint transaction is written down before it is sent. A mark nobody is working on
+  a real end, and what is signed for its mint is on disk before it is sent (`lib/stripe/paid-orders.ts`:
+  no record = no send; while none can be written, checkout refuses and the webhook answers 503). A mark nobody is working on
   alarms (`/api/health` `unfinishedSales`) and holds that sale's payout.
   `GET /api/ops/unfinished-sales` says what the chain has for each: tickets exist ->
   `.../:sessionId/redeliver` sends the buyer new codes (ledger2 only); none exist -> refund it in

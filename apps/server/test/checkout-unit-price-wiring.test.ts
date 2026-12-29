@@ -40,5 +40,5 @@ test("the webhook reads it from verified metadata only", () => {
 
 test("the live wiring hands the store every argument fulfilment gives it", () => {
   const live = readFileSync(new URL("../src/lib/stripe/fulfilment-live.ts", import.meta.url), "utf8");
-  assert.match(live, /^    recordSaleSlots\(sessionId, onChainEventId, contract, slots, orderRef, seats, issuedTo\);$/m);
+  assert.match(live, /^  recordSaleSlots,$/m, "the store's own function, so no argument and no answer is lost on the way");
 });

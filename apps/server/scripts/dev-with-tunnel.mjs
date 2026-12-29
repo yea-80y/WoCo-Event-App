@@ -121,6 +121,9 @@ devEnv.DIRECTORY_PUBLISH = "off";
 // Dev never holds the gas-sponsorship key (Phase 4 rule 31): that key alone pays for any op on
 // Base from the production balance, and the production one is limited to the server's address.
 devEnv.PIMLICO_API_KEY = "";
+// Dev never signs for the ticket wallet. Production signs one order at a time from it and counts on nobody
+// else using its numbers: a second signer displaces a paid order's mint. So nothing registers or mints here.
+devEnv.WOCO_SPONSOR_PRIVATE_KEY = "";
 if (tunnel && tunnelledProxy && !process.env.PROXY_URL_EXPLICIT) {
   devEnv.PROXY_URL = `http://localhost:${PROXY_LOCAL_PORT}`;
   console.log(`[dev-tunnel] PROXY_URL -> ${devEnv.PROXY_URL} (rate-limit exempt; set PROXY_URL_EXPLICIT=1 to keep .env's value)`);
