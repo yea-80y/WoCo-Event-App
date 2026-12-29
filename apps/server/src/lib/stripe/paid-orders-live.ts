@@ -1,0 +1,57 @@
+/** Production wiring for the paid-order record, apart from it so its tests import no env or network. */
+
+import { isTicketLedger } from "@woco/shared/ticket/ledger-traits";
+import { finalMint, type MintJournal } from "../chain/event-contract-ledger.js";
+import { isBeingFulfilled } from "./in-flight.js";
+import { closePaidOrder, dropPaidOrder, paidOrder, paidOrdersOnRecord, paidOrdersStoreHealth, recordAttempt, recordDead, recordLanded, tryWritingAgain, type PaidOrder } from "./paid-orders.js";
+export { paidOrderProblems } from "./paid-orders-sweep.js";
+import { clearPaidOrderProblem, paidOrderProblems, sweepPaidOrders } from "./paid-orders-sweep.js";
+import { getSale } from "./ticket-sales.js";
+import { isUnfinished } from "./unfinished-sales.js";
+
+export const mintJournal = (id: string): MintJournal => ({
+  signed: (tx) => recordAttempt(id, tx),
+  dead: (hash, count, at) => void recordDead(id, hash, { count, ...at }),
+  landed: (slots, at) => void recordLanded(id, slots, at),
+});
+
+/** Something was signed for this order before, or that cannot be known. */
+export function orderTaken(id: string): boolean {
+  const r = paidOrder(id);
+  return r.kind === "unreadable" || (r.kind === "record" && (r.order.mint.attempts.length > 0 || !!r.order.closed));
+}
+
+export const mintQuery = ({ mint }: PaidOrder) => ({ txs: mint.attempts, eventId: mint.onChainEventId, contract: mint.contract.address, owners: mint.owners, chainId: mint.contract.chainId });
+
+const sweep = () =>
+  void sweepPaidOrders({
+    orders: paidOrdersOnRecord,
+    getSale,
+    unfinished: isUnfinished,
+    beingFulfilled: isBeingFulfilled,
+    provable: (o) => isTicketLedger(o.mint.contract.version),
+    finalMint: (o) => finalMint(mintQuery(o)),
+    close: closePaidOrder,
+    drop: dropPaidOrder,
+    now: () => Date.now(),
+  });
+
+export function startPaidOrders(): void {
+  setTimeout(sweep, 4 * 60_000).unref();
+  setInterval(sweep, 60 * 60_000).unref();
+  setInterval(() => tryWritingAgain(), 30_000).unref();
+}
+
+export function paidOrdersHealth() {
+  const store = paidOrdersStoreHealth();
+  const problems = paidOrderProblems().length;
+  return { ...store, ok: store.ok && problems === 0, problems };
+}
+
+/** The operator has dealt with it. False when there was nothing wrong on record. */
+export function resolvePaidOrder(id: string): boolean {
+  const wrong = paidOrderProblems().some((p) => p.sessionId === id);
+  if (paidOrder(id).kind !== "record" || !closePaidOrder(id, "operator")) return false;
+  clearPaidOrderProblem(id);
+  return wrong;
+}

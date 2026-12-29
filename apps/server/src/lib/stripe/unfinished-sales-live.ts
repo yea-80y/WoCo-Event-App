@@ -9,14 +9,14 @@ import { resaleOfRefund, resalesOfBuyer } from "../resale/resales.js";
 import { getStripe } from "./client.js";
 import { isBeingFulfilled } from "./in-flight.js";
 import { getPendingRefund } from "./pending-refunds.js";
-import { getSale, isPersisting, markFulfilled, recordSaleSlots, salesBeingFulfilled, type MintSent } from "./ticket-sales.js";
+import { getSale, isPersisting, markFulfilled, recordSaleSlots, salesBeingFulfilled } from "./ticket-sales.js";
+import { contractKey } from "../chain/event-contract.js";
+import { paidOrder, type PaidOrder } from "./paid-orders.js";
+import { mintQuery, paidOrderProblems, resolvePaidOrder } from "./paid-orders-live.js";
 import type { FulfilmentOutcome } from "./fulfilment.js";
 import { isAnEnd, isUnfinished, mintVerdict, redeliver, unfinishedSalesHealth, type Redelivery } from "./unfinished-sales.js";
 
-const readMint = (sent: MintSent) => {
-  const [chainId, contract] = sent.contract.split(":");
-  return readSentMint({ ...sent, eventId: sent.onChainEventId, contract: contract!, chainId: Number(chainId) });
-};
+const readMint = (order: PaidOrder) => readSentMint(mintQuery(order));
 
 /** Fulfilment returned: the mark goes only at a real end. */
 export function settleFulfilment(outcome: FulfilmentOutcome): void {
@@ -49,7 +49,8 @@ export async function listUnfinishedSales() {
     sales.map(async (s) => {
       // Null = could not be read: the mint cannot be judged without it.
       const resold = resoldParts(s.sessionId);
-      const v = resold ? await mintVerdict(s, readMint, resold) : ({ kind: "unknown", why: "resales could not be read" } as const);
+      const record = paidOrder(s.sessionId);
+      const v = resold ? await mintVerdict(s, record, readMint, resold) : ({ kind: "unknown", why: "resales could not be read" } as const);
       return {
         sessionId: s.sessionId,
         paymentIntentId: s.paymentIntentId,
@@ -67,7 +68,7 @@ export async function listUnfinishedSales() {
         mint: v.kind,
         ...("slots" in v ? { slots: v.slots } : {}),
         ...("why" in v && v.why ? { why: v.why } : {}),
-        ...(s.mintSent ? { mintTx: s.mintSent.hash } : {}),
+        ...(record.kind === "record" ? { mintTxs: record.order.mint.attempts.map((a) => a.hash) } : {}),
       };
     }),
   );
@@ -77,6 +78,7 @@ export const redeliverSale = (sessionId: string, by: string): Promise<Redelivery
   redeliver(sessionId, by, {
     getSale,
     beingFulfilled: isBeingFulfilled,
+    paidOrder,
     readMint,
     resold: resalesOfBuyer,
     refundedNow: async (sale) => {
@@ -88,15 +90,20 @@ export const redeliverSale = (sessionId: string, by: string): Promise<Redelivery
       return all.reduce((n, r, i) => (r.status === "failed" || r.status === "canceled" || kinds[i] === "unwind" ? n : n + r.amount), 0);
     },
     buyerEmail: (sale) => buyerEmailNow(sale.sessionId, sale.connectedAccountId),
-    recordSlots: (sale, slots, sent) =>
-      recordSaleSlots(sale.sessionId, sent.onChainEventId, sent.contract, slots, sent.orderRef, sent.seats, sent.owners),
+    recordSlots: (sale, slots, { mint }) =>
+      recordSaleSlots(sale.sessionId, mint.onChainEventId, contractKey(mint.contract), slots, mint.orderRef, mint.seats, mint.owners),
     replaceOrder: (sale, to, operator, only) => replaceOrder(liveReplaceDeps, sale, { email: to }, { operator }, only),
     finished: (id) => markFulfilled(id),
   });
 
+/** Orders whose record says something is wrong though the sale itself has ended: `resolve` clears one. */
+export { paidOrderProblems };
+
 /** An operator dealt with it another way. Moves no money. */
 export function resolveUnfinishedSale(sessionId: string, by: string, reason: string): "resolved" | "none" | "running" | "not-persisted" {
-  if (!getSale(sessionId)?.fulfilling) return "none";
   if (isBeingFulfilled(sessionId)) return "running";
-  return markFulfilled(sessionId, { by, reason }) ? "resolved" : "not-persisted";
+  if (!getSale(sessionId)?.fulfilling) return resolvePaidOrder(sessionId) ? "resolved" : "none";
+  if (!markFulfilled(sessionId, { by, reason })) return "not-persisted";
+  resolvePaidOrder(sessionId);
+  return "resolved";
 }
