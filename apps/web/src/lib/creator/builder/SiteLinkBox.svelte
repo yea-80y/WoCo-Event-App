@@ -5,14 +5,14 @@
   import AskYourAi from "../AskYourAi.svelte";
 
   let pasted = $state("");
-  let unknown = $state(false);
+  let problem = $state("");
 
   function open(text: string): boolean {
-    const to = preparedLinkIn(text);
-    unknown = to === null;
-    if (to === null) return false;
+    const link = preparedLinkIn(text);
+    problem = !link ? "There is no WoCo link in that. Ask your AI for the whole link and paste it here." : "broken" in link ? link.broken : "";
+    if (!link || "broken" in link) return false;
     pasted = "";
-    navigate(to);
+    navigate(link.to);
     return true;
   }
 
@@ -26,10 +26,10 @@
   <h2 id="ai-heading">Have your own AI design it</h2>
   <AskYourAi about="website" />
   <form onsubmit={(e) => { e.preventDefault(); if (pasted.trim()) open(pasted); }}>
-    <input type="text" placeholder="Or paste the link it gave you" aria-label="Website link from your AI" bind:value={pasted} oninput={() => { unknown = false; }} onpaste={onPaste} />
+    <input type="text" placeholder="Or paste the link it gave you" aria-label="Website link from your AI" bind:value={pasted} oninput={(e) => { if (!(e instanceof InputEvent && e.inputType === "insertFromPaste")) problem = ""; }} onpaste={onPaste} />
     <button type="submit" disabled={!pasted.trim()}>Open</button>
   </form>
-  {#if unknown}<p class="unknown" role="alert">There is no WoCo link in that. Ask your AI for the whole link and paste it here.</p>{/if}
+  {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
 </section>
 
 <style>
@@ -46,5 +46,5 @@
   input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   form button { padding: 0.5rem 1rem; font-size: 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
   form button:disabled { opacity: 0.5; }
-  .unknown { margin: 0; font-size: 0.8125rem; color: var(--warning); }
+  .problem { margin: 0; font-size: 0.8125rem; color: var(--warning); }
 </style>

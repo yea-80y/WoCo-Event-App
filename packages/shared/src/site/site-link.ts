@@ -11,7 +11,7 @@
  * email address or a place on a map either: where a visitor's message goes is the person's own
  * to type. What cannot be used is left out and reported, never guessed.
  */
-import { cleanText, partsNotRead } from "../ai/link-text.js";
+import { cleanText, named, partsNotRead } from "../ai/link-text.js";
 import { contrast, mix } from "./colour.js";
 import type { LayoutButton, LayoutColour, LayoutColumn, LayoutImage, LayoutHeading, LayoutItem, LayoutSection } from "./layout.js";
 import { newPageSlug, pagePath } from "./page-paths.js";
@@ -27,6 +27,8 @@ export const MAX_SITE_LINK_CHARS = 40_000;
 export const SITE_LINK_LIMITS = {
   /** Fields in all, whatever they are: it bounds what one link can make the builder draw. */
   parts: 400,
+  /** Words about one block's look. */
+  look: 8,
   pages: 10,
   columns: 6,
   name: 60,
@@ -105,11 +107,14 @@ function inkOn(behind: string): string {
   return contrast(soft, behind) >= READABLE ? soft : better("#000000", LIGHT);
 }
 
+type Say = (note: string, weight?: 0 | 1 | 2) => void;
+
 /** Words must read on what is behind them, whatever colours were asked for. */
-function readPalette(raw: string | undefined, say: (note: string) => void): SitePalette {
+function readPalette(raw: string | undefined, say: Say): SitePalette {
   const given = raw === undefined ? [] : raw.split("~", SITE_LINK_COLOURS.length).map(hexIn);
   const [bgGiven, textGiven, mutedGiven, accentGiven, borderGiven, cardGiven] = given;
   if (raw !== undefined && SITE_LINK_COLOURS.some((_, i) => !given[i])) say("Some of the colours could not be read, so WoCo picked ones to go with the rest.");
+  if (raw !== undefined && raw.split("~", SITE_LINK_COLOURS.length + 1).length > SITE_LINK_COLOURS.length) say(`Only the first ${SITE_LINK_COLOURS.length} colours were read.`);
 
   const bg = bgGiven ?? (textGiven ? inkOn(textGiven) : LIGHT);
   const text = textGiven && contrast(textGiven, bg) >= READABLE ? textGiven : inkOn(bg);
@@ -131,13 +136,13 @@ function readPalette(raw: string | undefined, say: (note: string) => void): Site
   };
 }
 
-function readFont(raw: string, say: (note: string) => void): FontFamilyId | undefined {
+function readFont(raw: string, say: Say): FontFamilyId | undefined {
   const name = cleanText(raw, 40).text.toLowerCase().replace(/[ _]+/g, "-");
   if (!name) return undefined;
   const names = Object.keys(SITE_LINK_FONTS);
   // "Archivo Black" and "DM Serif" name a family we have.
   const found = names.find((n) => n === name) ?? names.find((n) => name.startsWith(`${n}-`) || n.startsWith(`${name}-`));
-  if (!found) say(`WoCo does not have the font "${name}", so another is used.`);
+  if (!found) say(`WoCo does not have the font ${named(name)}, so another is used.`);
   return found ? SITE_LINK_FONTS[found] : undefined;
 }
 
@@ -148,11 +153,12 @@ export function readSiteLink(query: string): SiteLinkReading {
   }
   const L = SITE_LINK_LIMITS;
   const params = new URLSearchParams(query);
-  const unread: string[] = [];
-  const say = (note: string) => { if (!unread.includes(note)) unread.push(note); };
+  /** What was lost, heaviest first: whole pages, then words, then looks. A long list is cut from its end. */
+  const lost: [Set<string>, Set<string>, Set<string>] = [new Set(), new Set(), new Set()];
+  const say: Say = (note, weight = 2) => { lost[weight].add(note); };
   const words = (raw: string, max: number, multiline = false): string => {
     const { text, cut } = cleanText(raw, max, multiline);
-    if (cut) say(`Too long, so its end has been left off: "${cleanText(text, 30).text}..."`);
+    if (cut) say(`Too long, so its end has been left off: ${named(`${cleanText(text, 30).text}...`)}`, 1);
     return text;
   };
 
@@ -192,7 +198,7 @@ export function readSiteLink(query: string): SiteLinkReading {
     if (pages.length >= L.pages) {
       pagesFull = true;
       page = null;
-      say(`Only the first ${L.pages} pages were read.`);
+      say(`Only the first ${L.pages} pages were read.`, 0);
       return;
     }
     const fromAddress = first.replace(/[#/]/g, "").replace(/[-_]+/g, " ").trim();
@@ -216,7 +222,9 @@ export function readSiteLink(query: string): SiteLinkReading {
     if (!on) return;
     const fresh: LayoutSection = { id: id(), type: "layout", rows: [] };
     centred = false;
-    for (const word of raw.split("~", 8).map((w) => w.trim().toLowerCase())) {
+    const asked = raw.split("~", L.look + 1);
+    if (asked.length > L.look) say(`Only the first ${L.look} words about a block's look were read.`);
+    for (const word of asked.slice(0, L.look).map((w) => w.trim().toLowerCase())) {
       const height = oneOf(SITE_LINK_BLOCK.height, word);
       const width = oneOf(SITE_LINK_BLOCK.width, word);
       if (height) fresh.height = height;
@@ -226,7 +234,7 @@ export function readSiteLink(query: string): SiteLinkReading {
       else if (word === "inverse") fresh.bg = "text";
       else if (hexIn(word)) fresh.bg = hexIn(word) as LayoutColour;
       else if (word === "center" || word === "centre") centred = true;
-      else if (word && !["page", "normal", "left"].includes(word)) say(`The look "${cleanText(word, 30).text}" is not one WoCo has.`);
+      else if (word && !["page", "normal", "left"].includes(word)) say(`The look ${named(cleanText(word, 30).text)} is not one WoCo has.`);
     }
     on.sections.push(fresh);
     block = fresh;
@@ -248,7 +256,7 @@ export function readSiteLink(query: string): SiteLinkReading {
     else if (columns.length < L.columns) {
       column = { ...column, id: id(), items: [] };
       columns.push(column);
-    }
+    } else say(`Only ${L.columns} columns fit side by side, so what was in the others is in the last one.`, 1);
   };
   const put = (item: LayoutItem) => {
     if (!column) startRow([12]);
@@ -260,7 +268,7 @@ export function readSiteLink(query: string): SiteLinkReading {
     block = column = null;
   };
 
-  if (flow.length > L.parts) say(`Only the first ${L.parts} parts of the design were read.`);
+  if (flow.length > L.parts) say(`Only the first ${L.parts} parts of the design were read.`, 0);
   for (const [field, raw] of flow.slice(0, L.parts)) {
     switch (field) {
       case "page": startPage(raw); break;
@@ -292,7 +300,10 @@ export function readSiteLink(query: string): SiteLinkReading {
       case "button": {
         const [label, to] = split(raw);
         const text = words(label, L.button);
-        if (!text) break;
+        if (!text) {
+          if (to.trim()) say(`A button to ${named(cleanText(to, 30).text)} had no words on it, so it was left out.`, 1);
+          break;
+        }
         const item: LayoutButton = { id: id(), kind: "button", label: text, href: "" };
         // The second of two buttons is the quieter one.
         if ((column as LayoutColumn | null)?.items.at(-1)?.kind === "button") item.look = "outline";
@@ -302,7 +313,7 @@ export function readSiteLink(query: string): SiteLinkReading {
       }
       case "ticker": {
         const list = raw.split("~", L.tickerWords + 1).map((w) => words(w, L.tickerWord)).filter(Boolean);
-        if (list.length > L.tickerWords) say(`Only the first ${L.tickerWords} moving words were read.`);
+        if (list.length > L.tickerWords) say(`Only the first ${L.tickerWords} moving words were read.`, 1);
         if (list.length) put({ id: id(), kind: "ticker", words: list.slice(0, L.tickerWords) });
         break;
       }
@@ -322,7 +333,7 @@ export function readSiteLink(query: string): SiteLinkReading {
         const last = onPage()?.sections.at(-1);
         if (before !== "hours" || last?.type !== "openingHours") own({ id: id(), type: "openingHours", rows: [{ day, hours }] });
         else if (last.rows.length < L.hours) last.rows.push({ day, hours });
-        else say(`Only the first ${L.hours} lines of opening hours were read.`);
+        else say(`Only the first ${L.hours} lines of opening hours were read.`, 1);
         break;
       }
     }
@@ -336,7 +347,7 @@ export function readSiteLink(query: string): SiteLinkReading {
       dress(s, behindOf(s.bg), palette);
     }
     p.sections = p.sections.filter((s) => s.type !== "layout" || s.rows.length > 0);
-    if (p.sections.length === 0 && p.slug !== "/") say(`The page "${p.title}" had nothing on it, so it was left out.`);
+    if (p.sections.length === 0 && p.slug !== "/") say(`The page ${named(p.title)} had nothing on it, so it was left out.`, 1);
   }
   const kept = pages.filter((p) => p.sections.length > 0 || p.slug === "/");
   if (kept.every((p) => p.sections.length === 0)) return { refused: "There is no website design in this link." };
@@ -355,26 +366,30 @@ export function readSiteLink(query: string): SiteLinkReading {
   };
   for (const { item, to } of buttons) {
     item.href = addressFor(to);
-    if (!item.href) say(`The button "${item.label}" pointed at a page or address that could not be used.`);
+    if (!item.href) say(`The button ${named(item.label)} pointed at a page or address that could not be used.`, 1);
   }
 
   const [headings, reading] = split(look.get("fonts") ?? "").map((f) => readFont(f, say));
   const fontFamily = reading ?? "inter";
   const corners = (look.get("corners") ?? "").trim().toLowerCase();
+  const radius = Object.hasOwn(SITE_LINK_CORNERS, corners) ? SITE_LINK_CORNERS[corners as keyof typeof SITE_LINK_CORNERS] : null;
+  if (corners && !radius) say(`WoCo does not have the corners ${named(cleanText(corners, 30).text)}, so they are soft.`);
   const siteDescription = words(look.get("about") ?? "", L.about);
   const other = partsNotRead(params, (k) => isLook(fieldName(k)) || isFlow(k));
-  if (other) say(other);
-  if (twice.size > 0) say(`Given more than once, so only the first was used: ${[...twice].join(", ")}.`);
+  if (other) say(other, 1);
+  if (twice.size > 0) say(`Given more than once, so only the first was used: ${[...twice].join(", ")}.`, 1);
+  const brandName = words(look.get("name") ?? "", L.name);
+  const unread = lost.flatMap((notes) => [...notes]);
 
   return {
     site: {
       theme: {
-        brandName: words(look.get("name") ?? "", L.name),
+        brandName,
         ...(siteDescription ? { siteDescription } : {}),
         palette,
         fontFamily,
         ...(headings && headings !== fontFamily ? { headingFont: headings } : {}),
-        radius: Object.hasOwn(SITE_LINK_CORNERS, corners) ? SITE_LINK_CORNERS[corners as keyof typeof SITE_LINK_CORNERS] : "md",
+        radius: radius ?? "md",
         navStyle: "topbar",
       },
       nav: kept.map((p) => ({ label: p.title, pageSlug: p.slug })),

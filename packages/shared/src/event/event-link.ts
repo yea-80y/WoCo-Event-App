@@ -9,7 +9,7 @@
  * rule, anything else is ignored, and there is no field for payment, payout or fee
  * settings. What cannot be read is left blank and reported, never guessed.
  */
-import { cleanText, partsNotRead } from "../ai/link-text.js";
+import { cleanText, named, partsNotRead } from "../ai/link-text.js";
 import { MIN_TICKET_PRICE, ticketPriceMeetsMinimum } from "../features.js";
 import { MAX_EDITIONS_PER_EVENT } from "../edition/common.js";
 import { CURRENCY_SYMBOLS } from "./fees.js";
@@ -150,7 +150,7 @@ function readTicket(written: string, unread: string[]): PreparedTicket | null {
   const price = (parts[tail] ?? "").trim();
   const quantity = (parts[tail + 1] ?? "").trim();
   if (!name && !price && !quantity) return null;
-  const which = name ? `"${name}"` : "a ticket type with no name";
+  const which = name ? named(name) : "a ticket type with no name";
   // "Standard~250" is as likely to be 250 tickets with the price left out as £250.
   if (parts.length === 2 && QUANTITY.test(price)) {
     unread.push(`One number was given for ${which} (${price}). It could be the price or the number of tickets, so both are blank.`);

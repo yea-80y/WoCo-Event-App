@@ -38,12 +38,15 @@
 
   let { applyLabel = "✓ Fill form with these details", onapply, linkOnly = false }: Props = $props();
 
-  /** A link an AI made opens as if it had been followed. True when it was one. */
+  /** A link an AI made opens as if it had been followed. True when it was one, broken or whole. */
   function openAiLink(text: string): boolean {
-    const to = preparedLinkIn(text);
-    if (to === null) return false;
+    const link = preparedLinkIn(text);
+    if (!link) return false;
     reset();
-    navigate(to);
+    if ("broken" in link) {
+      importError = link.broken;
+      importState = "error";
+    } else navigate(link.to);
     return true;
   }
 

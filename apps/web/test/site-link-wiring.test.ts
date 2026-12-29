@@ -87,6 +87,7 @@ test("the account's list is read before a published website is added to it", () 
 
 test("both paste boxes read a link through the shared reader and follow it as an address", () => {
   for (const f of ["src/lib/creator/builder/SiteLinkBox.svelte", "src/lib/creator/events/ImportUrlPanel.svelte"]) {
-    assert.match(code(f), /const to = preparedLinkIn\(text\);[\s\S]{0,120}navigate\(to\);/, f);
+    assert.match(code(f), /const link = preparedLinkIn\(text\);[\s\S]{0,420}navigate\(link\.to\);/, f);
+    assert.match(code(f), /link\.broken/, `${f} says why a broken one is not opened`);
   }
 });

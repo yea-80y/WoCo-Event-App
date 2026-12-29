@@ -22,6 +22,9 @@ export function cleanText(raw: string, max: number, multiline = false): { text: 
   return { text: all.slice(0, max).replace(/[\ud800-\udbff]$/, "").trim(), cut: true };
 }
 
+/** A link's own words inside a sentence of ours: they must not end the quotation and carry on as WoCo. */
+export const named = (text: string): string => `"${text.replace(/["\u201c\u201d]/g, "'")}"`;
+
 /**
  * Names the parts of a link that nothing reads. A field under a name of its own, or the rest of
  * a title cut at a bare "&", would otherwise just vanish. Null when there are none.
@@ -31,19 +34,27 @@ export function partsNotRead(params: URLSearchParams, reads: (name: string) => b
     .filter((k) => !reads(k) && !DECORATION.test(k))
     .flatMap((k) => cleanText(k, 30).text || []);
   if (others.length === 0) return null;
-  return `The link also had parts WoCo does not read: ${others.slice(0, 5).map((k) => `"${k}"`).join(", ")}${others.length > 5 ? " and more" : ""}.`;
+  return `The link also had parts WoCo does not read: ${others.slice(0, 5).map(named).join(", ")}${others.length > 5 ? " and more" : ""}.`;
 }
 
 /**
- * The fields of a link to `route` in something a person pasted, or null when it holds none. Reads
- * the text only: the address before the `#` is not checked, and never opened.
+ * What a link to `route` says, in something a person pasted, or null when it holds none. Reads
+ * the text only: the address before the `#` is not checked, and never opened. `broken` = a space
+ * ended the link while its fields went on, so opening it would lose them without a word.
  */
-export function linkFieldsIn(pasted: string, route: string): string | null {
+export function linkFieldsIn(pasted: string, route: string, fields: readonly string[]): { query: string; broken: boolean } | null {
   const text = pasted.trim();
   const at = text.indexOf(`#${route}?`);
   if (at < 0) return null;
-  const query = text.slice(at + route.length + 2).split(/[\s<>"]/, 1)[0]!;
+  const from = text.slice(at + route.length + 2);
+  let query = from.split(/[\s<>"]/, 1)[0]!;
+  // As far as the next address, which has fields of its own.
+  const after = from.slice(query.length).split(/(?:^|[\s(<"[])https?:/, 1)[0]!;
+  const broken = fields.some((f) => after.includes(`&${f}=`));
+  // Written as its own title, [https://...](https://...), the link stands there twice.
+  const twin = query.indexOf(`#${route}?`);
+  if (twin >= 0 && query.lastIndexOf("](", twin) >= 0) query = query.slice(0, query.lastIndexOf("](", twin));
   // Copied with an AI's whole message, the link sits in brackets: [Open your event](https://...).
   const bracketed = text[text.lastIndexOf("http", at) - 1] === "(" && query.includes(")");
-  return bracketed ? query.slice(0, query.lastIndexOf(")")) : query;
+  return { query: bracketed ? query.slice(0, query.lastIndexOf(")")) : query, broken };
 }

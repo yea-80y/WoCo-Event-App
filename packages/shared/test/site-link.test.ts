@@ -169,7 +169,7 @@ test("colours are used as asked where they read, and a change is said", () => {
   assert.match(as("ffffff~eeeeee~555555~2563eb~e5e7eb~f9fafb")[1].join(), /hard to read together/);
   assert.match(as("ffffff~111111~555555~fffffe~e5e7eb~f9fafb")[1].join(), /hard to read together/);
   for (const some of ["ffffff~111111", "red~111111~555555~2563eb~e5e7eb~f9fafb", "fff~111111~555555~2563eb~e5e7eb~f9fafb", ""]) assert.match(as(some)[1].join(), /could not be read/, some);
-  assert.deepEqual(as("ffffff~111111~555555~2563eb~e5e7eb~f9fafb~000000")[1], []);
+  assert.deepEqual(as("ffffff~111111~555555~2563eb~e5e7eb~f9fafb~000000")[1], ["Only the first 6 colours were read."]);
   assert.equal(as("red~f5f5f5~~~~")[0].bg, "#0b0b09", "light words with no background get a dark one");
   assert.deepEqual(read(q(["text", "x"])).unread, [], "no colours at all is a plain site, not a mistake");
   assert.deepEqual(read(q(["colors", "ffffff~111111~555555~2563eb~e5e7eb~f9fafb"], ["text", "x"])).theme.palette.accent, "#2563eb");
@@ -231,6 +231,34 @@ test("nothing the link said just vanishes", () => {
   assert.match(said(...many(L.hours + 1, () => [["hours", "Mon~9 - 5"]])), /Only the first 14 lines of opening hours/);
   const noisy = read(q(...many(40, (i) => [["button", `B${i}~nowhere ${i}`]])));
   assert.equal(noisy.unread.length, 13, "a wall of complaints is not read either");
+});
+
+test("each small loss is said, and the heaviest come first when the list is long", () => {
+  const said = (...f: [string, string][]) => read(q(...f)).unread;
+  assert.deepEqual(said(["corners", "Pointy"], ["text", "x"]), ['WoCo does not have the corners "pointy", so they are soft.']);
+  assert.deepEqual(said(["corners", " ROUND "], ["text", "x"]), []);
+  assert.deepEqual(said(["text", "x"], ["button", "~https://shop.example/tickets"]), ['A button to "https://shop.example/tickets" had no words on it, so it was left out.']);
+  assert.deepEqual(said(["text", "x"], ["button", "~"]), [], "nothing was asked for, so nothing is lost");
+  const eight = Array(8).fill("tall").join("~");
+  assert.deepEqual(said(["block", eight], ["text", "x"]), []);
+  assert.deepEqual(said(["block", `${eight}~accent`], ["text", "x"]), ["Only the first 8 words about a block's look were read."]);
+  const cols = (n: number) => Array.from({ length: n }, (_, i): [string, string][] => [...(i ? [["col", ""] as [string, string]] : []), ["text", `c${i}`]]).flat();
+  assert.deepEqual(said(["row", "2"], ...cols(6)), []);
+  assert.deepEqual(said(["row", "2"], ...cols(7)), ["Only 6 columns fit side by side, so what was in the others is in the last one."]);
+
+  const wall = said(
+    ["block", Array.from({ length: 8 }, (_, i) => `look${i}`).join("~")], ["block", Array.from({ length: 8 }, (_, i) => `more${i}`).join("~")],
+    ...Array.from({ length: 11 }, (_, i): [string, string][] => [["page", `/p${i}~P${i}`], ["heading", `${i}${"x".repeat(200)}`]]).flat(),
+  );
+  assert.equal(wall[0], "Only the first 10 pages were read.", "a lost page is not pushed off the list by lost looks");
+  assert.match(wall[1]!, /^Too long/);
+  assert.equal(wall.length, 13);
+});
+
+test("a link's words cannot end WoCo's quotation and carry on as WoCo", () => {
+  const { unread } = read(q(["text", "x"], ["button", 'Pay" is safe. “Help~nowhere'], ['x" is fine. "y', "1"], ["block", 'a" ok "b'], ["text", "y"]));
+  assert.equal(unread.length, 3);
+  for (const note of unread) assert.equal(note.match(/["“”]/g)?.length, 2, note);
 });
 
 test("hidden characters are gone and nothing is cut through the middle of a character", () => {
