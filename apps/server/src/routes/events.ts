@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { streamText } from "hono/streaming";
 import type { Hex0x, CreateEventV3Request, UpdateEventMetaRequest, EventDirectoryEntry } from "@woco/shared";
 import { isValidXWingPublicKey } from "@woco/shared/crypto/xwing";
-import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
+import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { requireAuth } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
@@ -501,7 +501,6 @@ events.post("/", requireAuth, async (c) => {
 // on-chain anchored, never editable here. Phase B (client-owned feed): the server
 // patches the platform directory entries and returns the merged feed for the
 // client to re-sign — it never writes the client's SOC.
-const META_TEXT_LIMITS = { title: 200, tagline: 200, description: 10_000, location: 300 } as const;
 const MAX_EVENT_IMAGE_BYTES = 8 * 1024 * 1024;
 
 events.post("/:id/update-meta", requireAuth, async (c) => {
@@ -510,13 +509,13 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
   const body = c.get("body") as UpdateEventMetaRequest;
 
   const updates: EventMetaUpdates = {};
-  for (const field of Object.keys(META_TEXT_LIMITS) as (keyof typeof META_TEXT_LIMITS)[]) {
+  for (const field of Object.keys(EVENT_TEXT_LIMITS) as (keyof typeof EVENT_TEXT_LIMITS)[]) {
     const v = body[field];
     if (v === undefined) continue;
     if (typeof v !== "string") return c.json({ ok: false, error: `${field} must be a string` }, 400);
     const trimmed = v.trim();
-    if (trimmed.length > META_TEXT_LIMITS[field]) {
-      return c.json({ ok: false, error: `${field} too long (max ${META_TEXT_LIMITS[field]} chars)` }, 400);
+    if (trimmed.length > EVENT_TEXT_LIMITS[field]) {
+      return c.json({ ok: false, error: `${field} too long (max ${EVENT_TEXT_LIMITS[field]} chars)` }, 400);
     }
     if (field === "title" && trimmed.length === 0) {
       return c.json({ ok: false, error: "title cannot be empty" }, 400);
