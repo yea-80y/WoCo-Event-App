@@ -47,6 +47,11 @@ test("a server that has not heard of the new code yet cannot make the phone forg
   await db.checkAndMark(EV, rec(1, { owner: NEW }));
   await db.absorbServerCheckins(EV, [rec(1, { owner: OLD, at: "2026-12-29T17:00:00.000Z" })], []);
   assert.ok(await db.checkAndMark(EV, rec(1, { owner: NEW })), "still in");
+
+  // Nor can its earlier word on the old code hide its later one on the new.
+  await db.absorbServerCheckins(EV, [rec(2, { owner: OLD, at: "2026-12-29T17:00:00.000Z" })], []);
+  await db.absorbServerCheckins(EV, [rec(2, { owner: NEW })], []);
+  assert.ok(await db.checkAndMark(EV, rec(2, { owner: NEW })));
 });
 
 test("a record or a list that names no code: in is in", async () => {
@@ -55,6 +60,10 @@ test("a record or a list that names no code: in is in", async () => {
   await db.checkAndMark(EV, rec(2, { owner: OLD }));
   assert.ok(await db.checkAndMark(EV, rec(2)));
   assert.equal(await db.checkAndMark(EV, rec(21, { owner: OLD })), null, "ticket 21 is not ticket 2");
+  assert.equal(await db.checkAndMark(EV, rec(212, { owner: OLD })), null);
+  assert.equal(await db.checkAndMark(EV, rec(3)), null);
+  await db.checkAndMark(EV, rec(41, { owner: OLD }));
+  assert.equal(await db.checkAndMark(EV, rec(4, { owner: OLD })), null, "nor 4 ticket 41");
 
   const held = new Map([rec(1), rec(2, { owner: OLD }), rec(2, { owner: NEW })].map((r) => [heldKey(r), r]));
   assert.ok(letInAs(held, S, 1, NEW));
@@ -63,6 +72,10 @@ test("a record or a list that names no code: in is in", async () => {
   assert.equal(letInAs(held, S, 2, "0x" + "c3".repeat(20)), undefined);
   assert.equal(letInAs(held, S, 3, undefined), undefined);
   assert.equal(ticketsIn(held), 2);
+  // As a scanner from before stored it: under the ticket alone, with the code inside.
+  const before = new Map([[heldKey({ seriesId: S, edition: 6 }), rec(6, { owner: OLD })]]);
+  assert.equal(letInAs(before, S, 6, NEW), undefined);
+  assert.ok(letInAs(before, S, 6, OLD));
 });
 
 test("what the server acknowledged leaves the queue, and only that", async () => {

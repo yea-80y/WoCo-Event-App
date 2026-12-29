@@ -77,6 +77,7 @@ test("while a ticket changes hands the old code is refused and the new one let i
   assert.equal(await scan(5, OLD.toUpperCase().replace("0X", "0x")), "admitted");
   assert.equal(checkins.isLetIn(eventId, SERIES, 5, OLD), true);
   assert.equal(checkins.isLetIn(eventId, SERIES, 5, NEW), false);
+  assert.equal(checkins.isLetIn(eventId, SERIES, 4, OLD), false, "another ticket");
 
   const cs2 = sold(7);
   startOf(7, cs2);
@@ -91,6 +92,7 @@ test("somebody let in on the old code with no signal does not keep the new holde
   assert.equal(await scan(5, OLD, PHONE_B), "ticket-moved");
   assert.equal(await scan(5, NEW, PHONE_B), "admitted");
   assert.equal(await scan(5, NEW, PHONE_A), "already-in");
+  assert.deepEqual((await upload(PHONE_A, [])).conflicts, [], "two people with two codes is no conflict");
   assert.deepEqual(checkins.readCheckins(eventId).map((r) => r.owner), [OLD, NEW], "both are on record");
 });
 
@@ -112,6 +114,7 @@ test("two phones that let in one code is still a conflict; a record that names n
   await upload(PHONE_A, [rec(5, { owner: OLD })]);
   assert.equal((await upload(PHONE_B, [rec(5, { owner: OLD, deviceId: PHONE_B })])).conflicts.length, 1);
   await upload(PHONE_A, [rec(9)]);
+  assert.equal((await upload(PHONE_A, [rec(9, { owner: OLD })])).conflicts.length, 1, "one phone saying it twice is none: only ticket 5's");
   assert.equal(await scan(9, OLD, PHONE_B), "already-in");
   assert.equal(checkins.isLetIn(eventId, SERIES, 9, NEW), true);
 });
