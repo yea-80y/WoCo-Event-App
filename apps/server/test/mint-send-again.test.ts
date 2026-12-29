@@ -100,7 +100,9 @@ test("the wallet's next transaction has not run for two minutes: red, naming the
   await chainAt(8, 3 * MIN);
   assert.equal(sponsorAccountHealth(5 * MIN).ok, true, "it moves: its two minutes start again");
   assert.deepEqual(sponsorAccountHealth(5 * MIN + 1), { ok: false, stuckAt: 8 });
-  await chainAt(10, 6 * MIN);
+  await chainAt(9, 5 * MIN);
+  assert.deepEqual(sponsorAccountHealth(8 * MIN), { ok: false, stuckAt: 9 }, "the last one sent has not run either");
+  await chainAt(10, 9 * MIN);
   assert.equal(sponsorAccountHealth(60 * MIN).ok, true, "all of them ran");
   // Idle for an hour is not waiting for an hour.
   noteSponsorSent(1, A, 10, 61 * MIN);
@@ -112,9 +114,10 @@ test("a node behind does not take a number back, and one that cannot be read say
   noteSponsorSent(1, A, 7, 0);
   await checkSponsorAccounts(async () => { throw new Error("down"); }, () => 0);
   assert.equal(sponsorAccountHealth(60 * MIN).ok, true);
+  noteSponsorSent(1, A, 9, 0);
   await chainAt(8, 0);
   await chainAt(5, MIN);
-  assert.equal(sponsorAccountHealth(60 * MIN).ok, true);
+  assert.deepEqual(sponsorAccountHealth(2 * MIN + 1), { ok: false, stuckAt: 8 }, "nor does it start the two minutes again");
 });
 
 test("health carries it, what was sent before a restart counts, and the mint's node answers within 30 s", () => {
