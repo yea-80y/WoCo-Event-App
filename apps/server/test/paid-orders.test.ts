@@ -123,6 +123,15 @@ test("a write that fails says so, changes nothing in memory, and pauses sales un
   assert.equal(p.paidOrdersWritable(), true);
 });
 
+test("written, but its folder could not be synced: a power cut could lose it, so it is not on disk", () => {
+  const id = fresh();
+  p.beginPaidOrder(id, mint, times);
+  // Files can still be made and renamed in it; it cannot be opened.
+  chmodSync(DIR, 0o300);
+  assert.equal(live.mintJournal(id).signed(tx(4)), false);
+  assert.equal(p.paidOrdersWritable(), false);
+});
+
 test("a file that cannot be read: that order alone signs nothing, the file is left as it is, health is red", () => {
   for (const bytes of ["", '{"v":1,"id":"cs_', "{}", '{"v":2}']) {
     const id = fresh();
