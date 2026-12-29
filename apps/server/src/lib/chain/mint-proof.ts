@@ -128,10 +128,23 @@ const ACCOUNT = "0x000000000000000000000000000000000000dead";
 /** No block has it. */
 const NO_BLOCK: BlockRef = { blockHash: "0x" + "11".repeat(32), requireCanonical: true };
 
+type NodeWords = { code?: unknown; message?: unknown } | undefined;
+const nodeWords = (err: unknown): NodeWords => {
+  const e = err as { error?: NodeWords; info?: { error?: NodeWords } } | null;
+  return e?.error ?? e?.info?.error;
+};
+
+/** A chain fault for the log. Never an ethers `message`: it carries the request URL, and the node's key in it. */
+export function chainFault(err: unknown): string {
+  const e = err as { shortMessage?: unknown; code?: unknown; message?: unknown } | null;
+  const said = nodeWords(err)?.message;
+  const own = e?.shortMessage ?? e?.code ?? e?.message ?? "read failed";
+  return (said ? `${String(own)} (${String(said)})` : String(own)).replace(/https?:\/\/\S+/gi, "[url]").slice(0, 300);
+}
+
 /** The node's own "I have no such block", in the words of geth, Nitro, Erigon and Reth. A timeout or a rate limit is not one. */
 function saysNoSuchBlock(err: unknown): boolean {
-  const e = err as { error?: { code?: unknown; message?: unknown }; info?: { error?: { code?: unknown; message?: unknown } } } | null;
-  const said = e?.error ?? e?.info?.error;
+  const said = nodeWords(err);
   if (!said) return false;
   return said.code === -32001 || /unknown block|(header|block)\b.*\bnot found/i.test(String(said.message));
 }
@@ -161,7 +174,7 @@ export async function checkNodeForProofs(rpc: Rpc, chainId: number): Promise<voi
     s.failures = 0;
   } catch (err) {
     s.failures++;
-    console.warn(`[mint-proof] chain ${chainId}: reading by block hash failed (${s.failures}):`, err instanceof Error ? err.message : err);
+    console.warn(`[mint-proof] chain ${chainId}: reading by block hash failed (${s.failures}):`, chainFault(err));
   }
 }
 

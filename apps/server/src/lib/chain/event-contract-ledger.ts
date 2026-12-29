@@ -2,7 +2,7 @@ import { JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError 
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
 import { broadcastMint, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, settleMint, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
-import { blockRef, checkNodeForProofs, lookForTwice, numbersPassed, proveMint, rpcOf, type MintProof, type Rpc } from "./mint-proof.js";
+import { blockRef, chainFault, checkNodeForProofs, lookForTwice, numbersPassed, proveMint, rpcOf, type MintProof, type Rpc } from "./mint-proof.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
 
 /**
@@ -713,7 +713,7 @@ async function mintBatchLedger(
     txs.push(tx);
     // Whatever the node said, it was handed one: from here only the chain answers.
     if (sent.kind !== "sent") {
-      console.warn(`[sponsor ledger] ${method} send of ${tx.hash} failed after broadcast began - reading the chain:`, sent.err);
+      console.warn(`[sponsor ledger] ${method} send of ${tx.hash} failed after broadcast began - reading the chain: ${chainFault(sent.err)}`);
     }
 
     let outcome;
@@ -746,7 +746,7 @@ async function mintBatchLedger(
     console.log(`[sponsor ledger] ${method} confirmed txHash=${tx.hash} slots=${outcome.slots[0]}..${outcome.slots[outcome.slots.length - 1]}`);
     if (txs.length > 1) {
       void lookForTwice({ contract: contractAddress, eventId: onChainEventId, owners: burners }, rpc).catch((err) => {
-        console.warn(`[sponsor ledger] ${method}: could not check for a second set:`, err instanceof Error ? err.message : err);
+        console.warn(`[sponsor ledger] ${method}: could not check for a second set: ${chainFault(err)}`);
       });
     }
     return { slots: outcome.slots, ...(outcome.receiptLogs ? { receiptLogs: outcome.receiptLogs } : {}) };
@@ -798,7 +798,7 @@ export async function reissueSlotLedger2(
     return { kind: "refused", reason, message: sent.err instanceof Error ? sent.err.message.slice(0, 300) : String(sent.err).slice(0, 300) };
   }
   if (sent.kind === "ambiguous") {
-    console.warn(`[sponsor ledger] reissue send of ${sent.hash} failed after broadcast began - the slot's owner decides:`, sent.err);
+    console.warn(`[sponsor ledger] reissue send of ${sent.hash} failed after broadcast began - the slot's owner decides: ${chainFault(sent.err)}`);
   }
   return { kind: "sent", hash: sent.hash };
 }

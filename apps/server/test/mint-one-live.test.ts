@@ -193,7 +193,7 @@ after(() => { node.closeAllConnections(); node.close(); setTimeout(() => process
 
 const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
 const { resetSponsorNonce } = await import("../src/lib/chain/sponsor-nonce.js");
-const { mintProofHealth } = await import("../src/lib/chain/mint-proof.js");
+const { chainFault, mintProofHealth } = await import("../src/lib/chain/mint-proof.js");
 const SPONSOR = computeAddress(KEY);
 // ethers answers a repeated request from memory for 250 ms.
 beforeEach(async () => { resetSponsorNonce(CHAIN, SPONSOR); await new Promise((r) => setTimeout(r, 300)); });
@@ -279,6 +279,17 @@ test("a fault while asking for an unknown block is not a refusal: nothing is pro
     noBlock = f;
     assert.deepEqual(await readSentMint(q), { kind: "not-minted" }, f.message);
   }
+});
+
+test("a fault is logged without the node's address", async () => {
+  const { JsonRpcProvider } = await import("ethers");
+  const url = `http://127.0.0.1:${(node.address() as AddressInfo).port}/v2/SECRET`;
+  const p = new JsonRpcProvider(url, CHAIN, { staticNetwork: true });
+  const refused = await p.send("eth_nothing", []).catch((e) => e);
+  assert.match(chainFault(refused), /no eth_nothing/);
+  const http = Object.assign(new Error(`server response 500 (requestUrl="${url}")`), { code: "SERVER_ERROR", shortMessage: "server response 500 Internal Server Error" });
+  for (const e of [refused, http, new Error(`fetch ${url} failed`), null]) assert.doesNotMatch(chainFault(e), /SECRET/);
+  p.destroy();
 });
 
 test("too late: nothing is sent at all, and a displaced one is not replaced", async () => {
