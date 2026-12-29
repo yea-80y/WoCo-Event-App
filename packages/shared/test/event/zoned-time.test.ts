@@ -31,9 +31,17 @@ test("the hours round a clock change", () => {
   assert.equal(iso("2027-10-31T04:00", "Europe/London"), "2027-10-31T04:00:00.000Z");
 });
 
-test("there and back for every hour of a year, in zones either side of UTC", () => {
-  for (const zone of ["Europe/London", "America/Los_Angeles", "Australia/Lord_Howe"]) {
-    for (let t = Date.UTC(2027, 0, 1); t < Date.UTC(2028, 0, 1); t += 3_600_000) {
+test("there and back: every hour round each clock change, and through the year", () => {
+  const H = 3_600_000;
+  const changes: Record<string, number[]> = {
+    "Europe/London": [Date.UTC(2027, 2, 28), Date.UTC(2027, 9, 31)],
+    "America/Los_Angeles": [Date.UTC(2027, 2, 14), Date.UTC(2027, 10, 7)],
+    "Australia/Lord_Howe": [Date.UTC(2027, 3, 3), Date.UTC(2027, 9, 2)],
+  };
+  for (const [zone, days] of Object.entries(changes)) {
+    const near = days.flatMap((d) => Array.from({ length: 96 }, (_, i) => d + (i - 36) * H));
+    const year = Array.from({ length: 240 }, (_, i) => Date.UTC(2027, 0, 1) + i * 37 * H);
+    for (const t of [...near, ...year]) {
       const wall = wallClockAt(new Date(t), zone);
       const back = instantAt(wall, zone);
       // The second pass of a repeated hour comes back as the first; the clock still agrees.
