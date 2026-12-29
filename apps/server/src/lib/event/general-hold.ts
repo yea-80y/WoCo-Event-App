@@ -7,10 +7,10 @@ import type { EventFeed, SeriesSummary } from "@woco/shared";
 import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { noteHoldRefused, readSaleSupply, STALE_LIMIT_MS } from "../chain/sale-supply.js";
-import { returnsInStock } from "../resale/stock.js";
+import { resaleReadable, returnsInStock } from "../resale/stock.js";
 import { expireCheckoutSession } from "../stripe/checkout-session-expire.js";
 import { noteChainCancelled } from "./ledger2-sale-status.js";
-import { reserve, type ReserveError, type ReserveResult } from "./reservation-store.js";
+import { reserve, type Pool, type ReserveError, type ReserveResult } from "./reservation-store.js";
 import { seatCapForReserve } from "./seat-cap.js";
 
 /** The ticket supply could not be read in time: the buyer tries again, it is not a sell-out. */
@@ -31,8 +31,8 @@ export function holdTickets(a: {
   series: SeriesSummary;
   contract: EventContractTarget;
   onChainEventId: string;
-  /** The organiser's own sales have closed: only tickets put up for resale are on sale. */
-  onlyReturns: boolean;
+  /** What the buyer asked for, the organiser's own or tickets up for resale. Never worked out here. */
+  pool: Pool;
   quantity: number;
   replaceReservationId?: string;
   clientKey?: string;
@@ -49,8 +49,7 @@ export function holdTickets(a: {
   // An event the contract does not know holds nothing. On ledger2 the organiser can
   // cancel through any relay: the status comes in the same read, fails open (the
   // server's cancellation record is the closed gate), and a cancellation holds nothing.
-  let returns = 0;
-  const available = async (): Promise<number | null> => {
+  const available = async (): Promise<number | null | (() => number)> => {
     const supply = await readSaleSupply(contract, onChainEventId, STALE_LIMIT_MS);
     if (supply.kind === "unknown") return null;
     if (supply.kind === "not-found") return 0;
@@ -59,12 +58,11 @@ export function holdTickets(a: {
       noteChainCancelled(eventId, onChainEventId);
       return 0;
     }
-    // Tickets people have put up are sold first (lib/resale/match.ts), and a hold takes from either.
-    returns = returnsInStock(event, series, onChainEventId, contract);
-    return (a.onlyReturns ? 0 : supply.available) + returns;
+    if (a.pool === "own") return supply.available;
+    return resaleReadable() ? () => returnsInStock(event, series, onChainEventId, contract) : null;
   };
   return reserve(eventId, seriesId, a.quantity, available, seatCap.cap, a.replaceReservationId, a.clientKey, a.ip, {
-    countedReturns: () => returns > 0,
+    pool: a.pool,
     expireSession: expireCheckoutSession,
   });
 }

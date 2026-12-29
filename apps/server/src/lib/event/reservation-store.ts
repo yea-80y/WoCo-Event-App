@@ -136,8 +136,8 @@ export interface Reservation {
    * flood-control hint.
    */
   ip?: string;
-  /** Tickets put up for resale were counted when this was given: checkout looks again that they are there (lib/resale/checkout.ts). */
-  returns?: true;
+  /** Absent = the organiser's own tickets. "resale" = tickets people put up, sold on their own line: neither stock ever covers the other's holds. */
+  pool?: "resale";
   /**
    * Allocated seating: the seat indices this hold names (docs/SEATING.md), ascending,
    * each once, `quantity` of them. Only a seated hold has it (`reserveSeats`).
@@ -172,6 +172,10 @@ export interface SeatedHoldSeat {
   priceMinor: number;
 }
 
+/** Which stock a hold takes from. */
+export type Pool = "own" | "resale";
+const poolOf = (r: Reservation): Pool => r.pool ?? "own";
+
 export interface HoldCheckout {
   sessionId: string;
   /** The organiser's connected account the session lives on. */
@@ -182,8 +186,6 @@ export interface HoldCheckout {
   sessions: number;
   /** We closed it at Stripe to open the next one: its expiry event is ours, not a lapse. */
   closed?: true;
-  /** General holds: the organiser's own tickets did not cover this order when a page of it was made. Never cleared. */
-  short?: true;
   /** General holds: Stripe took the money. `minting`: fulfilment has it, and began at `at`. */
   paid?: { at: string; minting?: true };
 }
@@ -241,8 +243,7 @@ function sanitise(r: Reservation): void {
   if ("feeKey" in r && !isText(r.feeKey, 512)) delete r.feeKey;
   if ("checkout" in r && !validCheckout(r.checkout)) delete r.checkout;
   if (r.checkout) {
-    const { short, paid } = r.checkout;
-    if (short !== undefined && short !== true) delete r.checkout.short;
+    const { paid } = r.checkout;
     if (paid !== undefined && !(paid && isTime(paid.at))) delete r.checkout.paid;
   }
   if ("fulfilling" in r && !(r.fulfilling && isText(r.fulfilling.sessionId, 255) && isTime(r.fulfilling.at))) delete r.fulfilling;
@@ -306,6 +307,8 @@ function wellFormed(v: unknown, id: string, kind: HoldKind): v is Reservation {
   if (r.consumedAt !== undefined && !isTime(r.consumedAt)) return false;
   if (r.clientKey !== undefined && !isId(r.clientKey, 64)) return false;
   if (r.ip !== undefined && !isId(r.ip, 128)) return false;
+  // Read as the other pool it would be counted against tickets it does not take, and missing where it does.
+  if (r.pool !== undefined && (r.pool !== "resale" || kind === "seated")) return false;
   // Only a seated hold may carry seat fields: one in general/ is not a hold we wrote.
   if (kind === "general" && SEATED_FIELDS.some((f) => f in r)) return false;
   return true;
@@ -579,13 +582,15 @@ export const firmUntil = (r: Reservation): number => (r.seats ? expiryMs(r) : Da
  * availability, so the victim's tickets read sold out with nothing bought.
  * Keying by (event, series) makes the code correct regardless of how ids are
  * minted, rather than correct by coincidence.
+ *
+ * `pool` has no default, here and below: a count over the wrong stock sells a ticket twice or hides one.
  */
-export function heldFor(eventId: string, seriesId: string, givenBy = Infinity): number {
+export function heldFor(eventId: string, seriesId: string, pool: Pool | "both", givenBy = Infinity): number {
   ensureLoaded();
   const now = Date.now();
   let total = 0;
   for (const r of reservations.values()) {
-    if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now) && (givenBy === Infinity || Date.parse(r.createdAt) <= givenBy)) {
+    if (r.eventId === eventId && r.seriesId === seriesId && (pool === "both" || poolOf(r) === pool) && isActive(r, now) && (givenBy === Infinity || Date.parse(r.createdAt) <= givenBy)) {
       total += seatsOf(r);
     }
   }
@@ -604,22 +609,17 @@ function unanswered(r: Reservation, now: number): boolean {
   return hasPage(r) && !r.checkout!.paid && expiryMs(r) <= now && expiryMs(r) + UNANSWERED_KEEP_MS > now;
 }
 
-/** It counted tickets put up for resale when given, or was short without them when its payment page was made. */
-const onReturns = (r: Reservation): boolean => !r.seats && (!!r.returns || !!r.checkout?.short);
-
 /**
- * Holds that may still end in a sale needing a ticket put up for resale: the seats they need, when
- * the last can have ended (epoch ms), and each by itself. `givenBy`: only those given by
- * then; `except`: not this one; `paying`: only those whose page was made because the organiser's own were short.
+ * Resale holds that may still end in a sale: the seats they need, when the last can have ended
+ * (epoch ms), and each by itself. `givenBy`: only those given by then.
  */
-export function holdsOnReturns(eventId: string, seriesId: string, only: { givenBy?: number; except?: string; paying?: boolean } = {}): { seats: number; until: number; holds: Array<{ at: number; seats: number }> } {
+export function holdsOnReturns(eventId: string, seriesId: string, only: { givenBy?: number } = {}): { seats: number; until: number; holds: Array<{ at: number; seats: number }> } {
   ensureLoaded();
   const now = Date.now();
   const holds: Array<{ at: number; seats: number }> = [];
   let seats = 0, until = now;
   for (const r of reservations.values()) {
-    if (!onReturns(r) || r.eventId !== eventId || r.seriesId !== seriesId || r.id === only.except || seatsOf(r) === 0) continue;
-    if (only.paying && !r.checkout?.short) continue;
+    if (poolOf(r) !== "resale" || r.eventId !== eventId || r.seriesId !== seriesId || seatsOf(r) === 0) continue;
     if (only.givenBy !== undefined && Date.parse(r.createdAt) > only.givenBy) continue;
     if (!isActive(r, now)) continue;
     // Its page is over: it ends when Stripe answers, or when the paid order is done.
@@ -629,12 +629,6 @@ export function holdsOnReturns(eventId: string, seriesId: string, only: { givenB
     until = Math.max(until, late ? now + RESERVATION_TTL_MS : expiryMs(r), Date.parse(r.createdAt) + HELD_ORDER_MS);
   }
   return { seats, until, holds };
-}
-
-/** Whether this buyer's hold is live and may count on tickets put up for resale. */
-export function heldOnReturns(id: string): boolean {
-  const r = isHeld(id) ? reservations.get(id) : undefined;
-  return !!r && onReturns(r);
 }
 
 /** Ask Stripe about payment pages that ran out with no word (here, or anywhere): one that was never paid lets go. */
@@ -711,15 +705,15 @@ export function isHeld(id: string): boolean {
   return !!r && isActive(r, Date.now());
 }
 
-/** Seats of others' holds given before this one; with none, every seat held. Who came first keeps their claim on what is left. */
-export function heldBefore(eventId: string, seriesId: string, holdId?: string): number {
+/** Seats of others' holds on the same stock given before this one; with none, every seat held. Who came first keeps their claim on what is left. */
+export function heldBefore(eventId: string, seriesId: string, pool: Pool, holdId?: string): number {
   ensureLoaded();
   const now = Date.now(), mine = holdId ? reservations.get(holdId) : undefined;
   let total = 0;
   // In the map in the order they were given: two in one millisecond still have an order.
   for (const r of reservations.values()) {
     if (mine && r.id === mine.id) break;
-    if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) total += seatsOf(r);
+    if (r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === pool && isActive(r, now)) total += seatsOf(r);
   }
   return total;
 }
@@ -815,13 +809,13 @@ function seatsOffSale(r: Reservation, now: number): boolean {
  * A ledger2 capacity cut below sold + held is refused (`lib/event/ledger2-relay.ts`),
  * and the organiser is told the time it can try again.
  */
-export function holdsFor(eventId: string, seriesId: string): { held: number; expiresBy: number | null } {
+export function holdsFor(eventId: string, seriesId: string, pool: Pool): { held: number; expiresBy: number | null } {
   ensureLoaded();
   const now = Date.now();
   let held = 0;
   let expiresBy: number | null = null;
   for (const r of reservations.values()) {
-    if (r.eventId === eventId && r.seriesId === seriesId && isActive(r, now)) {
+    if (r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === pool && isActive(r, now)) {
       held += seatsOf(r);
       // Past its page's time it ends when Stripe answers, which is asked every minute.
       const t = Math.max(expiryMs(r), now + RESERVATION_GC_INTERVAL_MS);
@@ -890,7 +884,8 @@ export interface ReserveError {
  *   `available` count from the chain (the route passes a closure over the shared
  *   read in `lib/chain/sale-supply.ts`), or null when it cannot say: the hold is
  *   then refused as SupplyUnknown. It runs inside the series lock, so it must
- *   answer fast; that shared read does, a live RPC call per hold did not.
+ *   answer fast; that shared read does, a live RPC call per hold did not. A function is
+ *   called with no await before the hold is made: for stock counted in memory.
  * @param replaceReservationId — optional ID of a prior reservation to release
  *   atomically before allocating the new one. Lets clients change quantity
  *   without racing themselves: the released seats are visible to the
@@ -902,14 +897,14 @@ export async function reserve(
   eventId: string,
   seriesId: string,
   quantity: number,
-  availableSupplier: () => Promise<number | null>,
+  availableSupplier: () => Promise<number | null | (() => number)>,
   perIpSeatCap: number | (() => number),
   replaceReservationId?: string,
   clientKey?: string,
   ip?: string,
   pages?: {
-    /** Whether the supply just read counted tickets put up for resale. Asked after it, with no await. */
-    countedReturns(): boolean;
+    /** The stock `availableSupplier` counts, and the only holds counted against it. Without `pages`: the organiser's own. */
+    pool: Pool;
     /** Closes a payment page at Stripe: a hold that has one open is never let go before it. */
     expireSession(c: HoldCheckout): Promise<SessionExpiry>;
   },
@@ -918,6 +913,9 @@ export async function reserve(
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > RESERVATION_MAX_QTY) {
     return { ok: false, error: "InvalidQuantity" };
   }
+
+  const pool = pages?.pool ?? "own";
+  const here = (r: Reservation): boolean => r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === pool;
 
   // Stripe is asked OUTSIDE the lock: every other buyer of this ticket type would wait for it.
   const giveUpAt = performance.now() + RECLAIM_MS;
@@ -938,14 +936,14 @@ export async function reserve(
     // This buyer's holds with a payment page open. The same order again gets its hold back while nobody else
     // could have it; otherwise the page is closed at Stripe first. One that turns out paid stays, and the loops below pass it by.
     const own = [...(clientKey ? byClient.get(clientKey) ?? NONE : NONE), ...(replaceReservationId ? [reservations.get(replaceReservationId)] : [])];
-    const paying = [...new Set(own)].filter((r): r is Reservation => !!r && r.eventId === eventId && r.seriesId === seriesId && hasPage(r) && !r.checkout!.paid);
+    const paying = [...new Set(own)].filter((r): r is Reservation => !!r && here(r) && hasPage(r) && !r.checkout!.paid);
     if (paying.length) {
       const same = replaceReservationId ? undefined : paying.find((r) => r.quantity === quantity && canPayAgain(r) && firmUntil(r) > Date.now());
       return same ? { ok: true, reservation: same, reused: true } : { close: paying, mine: true };
     }
     if (replaceReservationId) {
       const prior = reservations.get(replaceReservationId);
-      if (prior && prior.eventId === eventId && prior.seriesId === seriesId && !prior.consumedAt && !hasPage(prior)) {
+      if (prior && here(prior) && !prior.consumedAt && !hasPage(prior)) {
         if (isActive(prior, Date.now())) prior.expiresAt = new Date().toISOString();
         ended.push(prior);
       }
@@ -962,8 +960,7 @@ export async function reserve(
       let existing: Reservation | undefined;
       for (const r of byClient.get(clientKey) ?? NONE) {
         if (
-          r.eventId === eventId &&
-          r.seriesId === seriesId &&
+          here(r) &&
           r.clientKey === clientKey &&
           !r.consumedAt &&
           expiryMs(r) > now &&
@@ -992,8 +989,7 @@ export async function reserve(
       const nowIso = new Date(nowMs).toISOString();
       for (const r of byClient.get(clientKey) ?? NONE) {
         if (
-          r.eventId === eventId &&
-          r.seriesId === seriesId &&
+          here(r) &&
           r.clientKey === clientKey &&
           !r.consumedAt &&
           !hasPage(r) &&
@@ -1004,18 +1000,19 @@ export async function reserve(
         }
       }
     }
-    const canonicalAvailable = await availableSupplier();
+    const supplied = await availableSupplier();
+    const canonicalAvailable = typeof supplied === "function" ? supplied() : supplied;
     if (canonicalAvailable === null) {
       persist(...ended);
       return { ok: false, error: "SupplyUnknown" };
     }
     const ipCap = typeof perIpSeatCap === "function" ? perIpSeatCap() : perIpSeatCap;
-    const unheld = canonicalAvailable - heldFor(eventId, seriesId);
+    const unheld = canonicalAvailable - heldFor(eventId, seriesId, pool);
     const realAvailable = Math.max(0, unheld);
     if (quantity > realAvailable) {
       persist(...ended);
       // Tickets left on a payment page past their ten minutes, oldest first: their pages are closed only if that is enough.
-      const soft = softHolds(eventId, seriesId);
+      const soft = softHolds(eventId, seriesId, pool);
       if (pages && unheld + soft.reduce((n, r) => n + seatsOf(r), 0) >= quantity) {
         if (overIpCap(ip, eventId, quantity, ipCap)) return { ok: false, error: "IpCapExceeded" };
         const close: Reservation[] = [];
@@ -1065,7 +1062,7 @@ export async function reserve(
       expiresAt: expires.toISOString(),
       ...(clientKey ? { clientKey } : {}),
       ...(ip ? { ip } : {}),
-      ...(pages?.countedReturns() ? { returns: true as const } : {}),
+      ...(pool === "resale" ? { pool } : {}),
     };
     insert(r, "general");
     persist(...ended, r);
@@ -1081,11 +1078,11 @@ const ASK_AGAIN_MS = 5_000;
 const noAnswer = new Map<string, number>();
 
 /** Holds with a payment page, past their ten minutes and not known to be paid, oldest first. */
-function softHolds(eventId: string, seriesId: string): Reservation[] {
+function softHolds(eventId: string, seriesId: string, pool: Pool): Reservation[] {
   const now = Date.now(), t = performance.now();
   for (const [id, until] of noAnswer) if (until <= t) noAnswer.delete(id);
   return [...reservations.values()].filter((r) =>
-    r.eventId === eventId && r.seriesId === seriesId && hasPage(r) && !r.checkout!.paid && firmUntil(r) <= now && isActive(r, now) && seatsOf(r) > 0);
+    r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === pool && hasPage(r) && !r.checkout!.paid && firmUntil(r) <= now && isActive(r, now) && seatsOf(r) > 0);
 }
 
 /** What it said by then, or "error". The closing itself carries on, and ends the hold when it lands. */
@@ -1303,7 +1300,7 @@ export async function reserveSeats(a: {
       for (const k of r.seats) if (wanted.has(k)) conflicts.add(k);
     }
     if (conflicts.size) return { ok: false, status: 409, error: SEATS_GONE, conflicts: [...conflicts].sort((x, y) => x - y) };
-    const available = Math.max(0, v.remaining - heldFor(eventId, seriesId));
+    const available = Math.max(0, v.remaining - heldFor(eventId, seriesId, "own"));
     if (a.seats.length > available) {
       return { ok: false, status: 409, error: available === 0 ? "Sold out" : `Only ${available} seats can be sold now`, available };
     }
@@ -1336,17 +1333,17 @@ export async function reserveSeats(a: {
   });
 }
 
-/** Whether any hold here was short and has its payment page open: only those can be trimmed. */
+/** Whether any resale hold here has its payment page open: only those can be trimmed. */
 export function anyPaying(eventId: string, seriesId: string): boolean {
   ensureLoaded();
   const now = Date.now();
-  for (const r of reservations.values()) if (r.eventId === eventId && r.seriesId === seriesId && r.checkout?.short && isActive(r, now) && sessionOpen(r, now)) return true;
+  for (const r of reservations.values()) if (r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === "resale" && isActive(r, now) && sessionOpen(r, now)) return true;
   return false;
 }
 
 /**
- * Fewer tickets than holds: the newest holds that no longer fit end, their payment page closed at
- * Stripe first. Only those that needed somebody's listed ticket: the organiser's own cover the rest. One without a page open is left: checkout looks at the stock again (lib/resale/checkout.ts).
+ * Fewer tickets up for resale than resale holds: the newest that no longer fit end, their payment page closed at
+ * Stripe first. One without a page open is left: checkout looks at the stock again (lib/resale/checkout.ts).
  * One that turns out paid keeps its ticket, so the next newest goes instead. Returns how many were ended.
  *
  * NOT under the series lock: every other buyer would wait for Stripe. Who goes is worked out in one
@@ -1359,15 +1356,15 @@ export async function trimHolds(eventId: string, seriesId: string, stock: () => 
   let ended = 0;
   for (;;) {
     const now = Date.now();
-    let over = heldFor(eventId, seriesId) - stock();
+    let over = heldFor(eventId, seriesId, "resale") - stock();
     const go: Reservation[] = [];
-    const newestFirst = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && isActive(r, now) && seatsOf(r) > 0).reverse();
+    const newestFirst = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === "resale" && isActive(r, now) && seatsOf(r) > 0).reverse();
     for (const r of newestFirst) {
       if (over <= 0) break;
-      // The organiser's own ticket is behind this page, and it will be paid or not: somebody else has to go.
-      if (paid.has(r.id) || r.checkout?.paid || (hasPage(r) && !r.checkout!.short)) continue;
+      // Its ticket stays its buyer's: somebody else has to go.
+      if (paid.has(r.id) || r.checkout?.paid) continue;
       over -= seatsOf(r);
-      if (r.checkout?.short && sessionOpen(r, now) && !asked.has(r.checkout!.sessionId)) go.push(r);
+      if (sessionOpen(r, now) && !asked.has(r.checkout!.sessionId)) go.push(r);
     }
     if (go.length === 0) return ended;
     await Promise.all(go.map(async (r) => {
@@ -1388,7 +1385,7 @@ export async function trimHolds(eventId: string, seriesId: string, stock: () => 
 export function bindCheckout(
   id: string,
   prevSessionId: string | null,
-  s: { sessionId: string; account: string; expiresAtMs: number; short?: boolean },
+  s: { sessionId: string; account: string; expiresAtMs: number },
 ): boolean {
   ensureLoaded();
   const r = reservations.get(id);
@@ -1397,7 +1394,7 @@ export function bindCheckout(
   if ((r.checkout?.sessionId ?? null) !== prevSessionId) return false;
   const sessions = (r.checkout?.sessions ?? 0) + 1;
   if (sessions > MAX_SESSIONS_PER_HOLD) return false;
-  r.checkout = { sessionId: s.sessionId, account: s.account, expiresAt: new Date(s.expiresAtMs).toISOString(), sessions, ...(s.short || r.checkout?.short ? { short: true as const } : {}) };
+  r.checkout = { sessionId: s.sessionId, account: s.account, expiresAt: new Date(s.expiresAtMs).toISOString(), sessions };
   r.expiresAt = new Date(Math.max(Date.parse(r.expiresAt), s.expiresAtMs + SEATED_HOLD_GRACE_MS)).toISOString();
   persist(r);
   return true;

@@ -94,7 +94,7 @@ export async function assertNoOrders(
     }
     if (claimed > 0) blockers.push(`"${s.name}": ${claimed} ticket(s) issued`);
 
-    const held = deps.heldFor(eventId, s.seriesId);
+    const held = deps.heldFor(eventId, s.seriesId, "both");
     if (held > 0) blockers.push(`"${s.name}": ${held} seat(s) currently held by buyers`);
   }
   if (blockers.length > 0) throw new DeleteBlockedError(blockers);

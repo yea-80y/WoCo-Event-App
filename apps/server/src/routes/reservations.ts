@@ -23,7 +23,7 @@ import { seatedSaleRefusal } from "../lib/seating/seated-sale.js";
 import { reserveSeated, releaseSeated } from "../lib/seating/seated-reserve.js";
 import { PLAN_CHANGED } from "../lib/seating/seat-reads.js";
 import { reservationsPersisting, SEAT_SALES_PAUSED } from "../lib/event/reservation-store.js";
-import { onlyReturnsOnSale } from "../lib/resale/stock.js";
+import { resaleRefusal } from "../lib/resale/stock.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { FEATURES } from "@woco/shared";
 import { MAX_PLAN_SEATS } from "@woco/shared/seating/layout";
@@ -166,8 +166,10 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   // Series sale-window gate (#295) — same refusal create-checkout gives, so a
   // hold is never granted for a tier that cannot become a paid checkout.
   const seriesWindow = checkSeriesSaleWindow(series);
-  const onlyReturns = onlyReturnsOnSale(event, series, seriesWindow);
-  if (!seriesWindow.open && !onlyReturns) {
+  const pool = body.resale === true ? "resale" as const : "own" as const;
+  const noResale = pool === "resale" ? (resaleRefusal(series, seriesWindow, !!seating)) : null;
+  if (noResale) return c.json({ ok: false, error: noResale }, 409);
+  if (pool === "own" && !seriesWindow.open) {
     return c.json({ ok: false, error: seriesSaleMessage(seriesWindow.reason) }, 409);
   }
 
@@ -192,7 +194,7 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
     return c.json(r.body, r.status);
   }
 
-  const result = await holdTickets({ eventId, seriesId, event, series, contract, onChainEventId, onlyReturns, quantity, replaceReservationId, clientKey, ip });
+  const result = await holdTickets({ eventId, seriesId, event, series, contract, onChainEventId, pool, quantity, replaceReservationId, clientKey, ip });
   if (!result.ok) {
     const refused = holdRefusal(result);
     return c.json(refused.body, refused.status);
@@ -272,7 +274,7 @@ reservations.get("/:eventId/series/:seriesId/held", async (c) => {
   c.header("Cache-Control", "public, max-age=5, s-maxage=5");
   return c.json({
     ok: true,
-    data: { held: heldFor(eventId, seriesId), ...(seated ? { seats: heldSeatsFor(eventId, seriesId) } : {}) },
+    data: { held: heldFor(eventId, seriesId, "own"), ...(seated ? { seats: heldSeatsFor(eventId, seriesId) } : {}) },
   });
 });
 

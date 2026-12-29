@@ -588,9 +588,12 @@ export async function fulfilPaidSession(
     Object.assign(found, now);
     if (metaReservationId && !seatingPin) deps.holdFilled?.(metaReservationId, found.sellers + found.minted, session.id);
   };
+  /** Checkout's one stamp: only this order is given listed tickets, and it is never minted one (step 3e). */
+  const isResale = session.metadata?.resale === "1";
   const resalePi = paymentIntentId(session);
+  const resaleHeldAt = Date.parse(session.metadata?.resaleHeldAt ?? ""), resaleBy = Date.parse(session.metadata?.resaleBy ?? "");
   if (
-    session.metadata?.resale === "1" && deps.claimResales && !seatingPin && claimerEmail &&
+    isResale && !Number.isNaN(resaleHeldAt + resaleBy) && deps.claimResales && !seatingPin && claimerEmail &&
     resalePi && metaConnectedAccountId && session.amount_total && session.currency
   ) {
     try {
@@ -615,12 +618,12 @@ export async function fulfilPaidSession(
           to: { email: claimerEmail, ...(buyerName ? { buyerName } : {}) },
           ...(accountClaim ? { buyerAccount: accountClaim.parentAddress } : {}),
           ...(metaReservationId ? { holdId: metaReservationId } : {}),
-          ...(session.metadata.resaleHeldAt ? { heldAt: Date.parse(session.metadata.resaleHeldAt) } : {}),
-          ...(session.metadata.resaleBy ? { resaleBy: Date.parse(session.metadata.resaleBy) } : {}),
+          heldAt: resaleHeldAt,
+          resaleBy,
         }, (sellers) => noteFound({ sellers }));
       }
     } catch (err) {
-      console.error(`[fulfilment] ${session.id}: resale lookup threw - minting the whole order:`, err);
+      console.error(`[fulfilment] ${session.id}: resale lookup threw - none claimed:`, err);
     }
   }
   const trimPages = (): void => {
@@ -1020,10 +1023,10 @@ export async function fulfilPaidSession(
     if (resoldAt.length > 0) console.log(`[fulfilment] ${session.id}: ${resoldAt.length} of ${quantity} from resale`);
   }
   const resold = resoldAt.length;
-  // Sold after the organiser's own sales closed: what no seller's ticket filled is refunded. It asks the
-  // stamp alone, so it holds with resale switched off since, or its records unreadable.
-  if (session.metadata?.returnsOnly === "1" && !stoppedReason && resold < quantity) {
-    stoppedReason = "Sales have closed and the ticket put up for resale was gone";
+  // What no seller's ticket filled is refunded, never minted. It asks the stamp alone, so it holds with
+  // resale switched off since, or its records unreadable.
+  if (isResale && !stoppedReason && resold < quantity) {
+    stoppedReason = "The ticket put up for resale was gone";
   }
 
   // ── 4. Mint (the whole block is fenced: an unexpected throw becomes a
@@ -1041,12 +1044,11 @@ export async function fulfilPaidSession(
         sessionId: session.id,
         eventId,
         seriesId,
-        quantity: orderCounts(quantity, resold, 0).toMint,
+        quantity,
         v2OnChainEventId,
         mintContract,
         orderRef,
-        // One ticket of an order is saved to the account, and a resold one has it already.
-        accountClaim: resales?.carriesAccount() ? undefined : accountClaim,
+        accountClaim,
         claimedResults,
         ...(seated ? { seated } : {}),
         ...(holdingPlan ? { holding: holdingPlan } : {}),

@@ -188,7 +188,7 @@ test("inside the ten minutes nobody can take it, and its page is left alone", as
 test("nobody else wants it: the buyer may still pay after the ten minutes", async () => {
   const id = liveEvent(), a = await page(id, buyer());
   pass(25);
-  assert.deepEqual([shut.includes(a), store.heldFor(id, SERIES)], [false, 1]);
+  assert.deepEqual([shut.includes(a), store.heldFor(id, SERIES, "own")], [false, 1]);
 });
 
 test("it was paid and the news is late: never sold again, however long that takes", async () => {
@@ -206,7 +206,7 @@ test("Stripe cannot be asked: try again, never sold out, and the first buyer kee
   pass(11);
   stripeDown = true;
   const r = await ask(id, buyer());
-  assert.deepEqual([r.status, r.json.code, store.heldFor(id, SERIES)], [503, "SUPPLY_UNKNOWN", 1]);
+  assert.deepEqual([r.status, r.json.code, store.heldFor(id, SERIES, "own")], [503, "SUPPLY_UNKNOWN", 1]);
 });
 
 test("closing pages would not free enough: none is closed", async () => {
@@ -244,7 +244,7 @@ test("back after the ten minutes: a fresh hold, the old page closed first", asyn
   const r = await ask(id, who);
   assert.equal(r.status, 200);
   assert.ok(minutesLeft(r.json.data.expiresAt) > 9.9);
-  assert.deepEqual([shut, store.heldFor(id, SERIES)], [[a], 1]);
+  assert.deepEqual([shut, store.heldFor(id, SERIES, "own")], [[a], 1]);
 });
 
 test("cancelled: the page is closed and the ticket back on sale at once", async () => {
@@ -323,7 +323,7 @@ test("the first buyer pays again just as the next is given the ticket: one of th
     beforeExpire = async () => {};
     const open = again.status === 200 && !shut.includes(`cs_new_${made}`);
     assert.ok(!(open && other.status === 200), `${k}: both have it`);
-    assert.ok(store.heldFor(id, SERIES) <= 1, `${k}: ${sent.length - before} pages`);
+    assert.ok(store.heldFor(id, SERIES, "own") <= 1, `${k}: ${sent.length - before} pages`);
   }
 });
 
@@ -436,7 +436,7 @@ const pressedTwice = async (id: string, who: Who) => {
 test("pay pressed twice at once with no hold: the page the buyer was sent to stays open", async () => {
   const id = liveEvent();
   assert.deepEqual(await pressedTwice(id, buyer()), [200, 410]);
-  assert.deepEqual([store.heldFor(id, SERIES), shut], [1, [`cs_new_${made}`]], "only the one nobody was sent to is closed");
+  assert.deepEqual([store.heldFor(id, SERIES, "own"), shut], [1, [`cs_new_${made}`]], "only the one nobody was sent to is closed");
 });
 
 test("a page nobody was sent to that Stripe did not close is asked about again", async () => {
@@ -614,7 +614,7 @@ test("any order of events: no payment without its tickets, nobody's ten minutes 
     stripeDown = false;
     for (let k = 0; k < 130; k++) await minute();
     await store.tidyPages(async (c) => (paid.includes(c.sessionId) ? "complete" : "expired"));
-    assert.deepEqual([due.length, store.heldFor(id, SERIES)], [0, 0], why("something is still held at the end"));
+    assert.deepEqual([due.length, store.heldFor(id, SERIES, "own")], [0, 0], why("something is still held at the end"));
   }
   if (process.env.HOLD_TELL) console.log(JSON.stringify(seen));
   assert.ok(seeds < 60 || Object.values(seen).every((k) => k > 5), `it did happen: ${JSON.stringify(seen)}`);

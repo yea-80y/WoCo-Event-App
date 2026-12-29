@@ -34,7 +34,8 @@ export const liveLedger2RelayDeps: Ledger2RelayDeps = {
   seriesState: readSeriesChainState,
   slotState: readSlotChainState,
   seatNonce: readSeatNonce,
-  holds: holdsFor,
+  // Only the organiser's own are minted: a cut leaves tickets up for resale as they are.
+  holds: (eventId, seriesId) => holdsFor(eventId, seriesId, "own"),
   claimSeats: claimRelaySeats,
   cancellationGate,
   simulate: simulateRelayBatch,
