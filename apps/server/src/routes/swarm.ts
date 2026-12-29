@@ -70,11 +70,11 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   if (b.gatewayUrl !== undefined && typeof b.gatewayUrl !== "string") {
     return c.json({ ok: false, error: "Invalid gatewayUrl" }, 400);
   }
-  // A stored SOC is listed on our gateway, and bee could read it as a manifest root two ways:
-  // the chunk it wraps (the payload), or the SOC itself, whose first 8 bytes it would take as
-  // the span. The second is not out of reach for its writer, who picks the identifier, the
-  // payload and the signature's nonce. Every payload WoCo writes is JSON or a feed page, and
-  // neither reading of one can match.
+  // A stored SOC is listed on our gateway. Bee's /bzz reads a SOC root whole, taking its first
+  // 8 bytes as the span (it never unwraps one: bee 2.8.3 file/joiner), which is within reach of
+  // a writer who picks the identifier, the payload and the signature's nonce. A feed resolved
+  // at /bzz serves the chunk the SOC wraps, the payload. Every payload WoCo writes is JSON or a
+  // feed page, and neither reading of one can match.
   const hex = (v: string, bytes?: number) => {
     const h = v.replace(/^0x/, "");
     return /^(?:[0-9a-fA-F]{2})*$/.test(h) && (bytes === undefined || h.length === bytes * 2) ? hexToBytes(h) : null;
