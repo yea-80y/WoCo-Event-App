@@ -3,7 +3,8 @@
  * them hold the rule themselves (owner 12-15: websites are for verified organisers):
  *  - the contact form mails WoCo's address only while the site's owner is verified NOW, on the stored verdict, and
  *    refuses a lapsed or unknown owner exactly as it refuses a site without a form;
- *  - it mails one plain address only, and at most CONTACT_SITE_LIMIT a day per site;
+ *  - it mails one plain address only (an allowlist of what SES takes), at most CONTACT_RECIPIENT_LIMIT a day per
+ *    address however many sites name it, and the per-visitor limit holds under parallel requests;
  *  - a ticket email's Reply-To (getSiteTheme) is one plain address or none, so a typo cannot fail ticket emails.
  *
  * The real reader stack runs against a fake bee; outgoing mail is caught at the Resend API.
@@ -58,7 +59,8 @@ let dir: string;
 let shared: typeof import("@woco/shared");
 let setStripeAccount: typeof import("../src/lib/stripe/accounts.js").setStripeAccount;
 let getSiteTheme: typeof import("../src/lib/site/service.js").getSiteTheme;
-let CONTACT_SITE_LIMIT: number;
+let CONTACT_RECIPIENT_LIMIT: number;
+let plainAddressOrNull: typeof import("../src/lib/email/plain-address.js").plainAddressOrNull;
 
 before(async () => {
   await new Promise<void>((r) => bee.listen(0, "127.0.0.1", r));
@@ -80,7 +82,8 @@ before(async () => {
   ({ setStripeAccount } = await import("../src/lib/stripe/accounts.js"));
   ({ getSiteTheme } = await import("../src/lib/site/service.js"));
   const sites = await import("../src/routes/sites.js");
-  CONTACT_SITE_LIMIT = sites.CONTACT_SITE_LIMIT;
+  CONTACT_RECIPIENT_LIMIT = sites.CONTACT_RECIPIENT_LIMIT;
+  ({ plainAddressOrNull } = await import("../src/lib/email/plain-address.js"));
   app = new Hono();
   app.route("/api/sites", sites.sitesRouter);
 });
@@ -99,6 +102,14 @@ const topicHex = (topic: string) => Topic.fromString(topic).toHex().replace(/^0x
 
 type Stripe = "verified" | "lapsed" | "none";
 
+const formPages = (emailTo: unknown) => [{ id: "p", slug: "contact", title: "Contact", sections: [{ id: "s", type: "contactForm", emailTo }] }];
+
+/** The address a site's form mails. Its own per site, so the per-address cap never carries between tests. */
+const formAddress = (siteId: string) =>
+  ((feeds.get(topicHex(shared.siteConfigTopic(siteId))) as { pages: Array<{ sections: Array<{ emailTo: string }> }> })
+    .pages[0]!.sections[0]!.emailTo);
+
+let siteSeq = 0;
 /** A published site whose owner has `stripe` standing; `site` overrides the config's fields. */
 function siteOf(stripe: Stripe, site: Record<string, unknown> = {}): string {
   const owner = Wallet.createRandom().address;
@@ -108,7 +119,7 @@ function siteOf(stripe: Stripe, site: Record<string, unknown> = {}): string {
     siteId,
     ownerAddress: owner,
     theme: { brandName: "The Venue", palette: { primary: "#112233" } },
-    pages: [{ id: "p", slug: "contact", title: "Contact", sections: [{ id: "s", type: "contactForm", emailTo: "box@venue.example" }] }],
+    pages: formPages(`box${++siteSeq}@venue.example`),
     ...site,
   });
   return siteId;
@@ -127,11 +138,12 @@ async function contactFresh(siteId: string, payload?: unknown) {
 }
 
 test("a verified owner's form mails the site's address, with the visitor as Reply-To", async () => {
-  const r = await contactFresh(siteOf("verified"));
+  const siteId = siteOf("verified");
+  const r = await contactFresh(siteId);
   assert.equal(r.status, 200);
   assert.equal(r.body.ok, true);
   assert.equal(sent.length, 1);
-  assert.deepEqual(sent[0]!.to, ["box@venue.example"]);
+  assert.deepEqual(sent[0]!.to, [formAddress(siteId)]);
   assert.deepEqual([sent[0]!.reply_to].flat(), ["sam@visitor.example"]);
 });
 
@@ -157,10 +169,8 @@ test("the verdict is read at each send: lapsing stops the form, re-verifying res
 });
 
 test("the form mails one plain address only", async () => {
-  for (const emailTo of ["a@x.example, b@y.example", "Box <box@venue.example>", "<box@venue.example>", "box@venue.example,", "a@x.example;b@y.example", "no-at-sign", "", 42, null]) {
-    const siteId = siteOf("verified", {
-      pages: [{ id: "p", slug: "c", title: "C", sections: [{ id: "s", type: "contactForm", emailTo }] }],
-    });
+  for (const emailTo of ["a@x.example, b@y.example", "Box <box@venue.example>", "<box@venue.example>", "box@venue.example,", "a@x.example;b@y.example", "no-at-sign", "bôx@venue.example", "box..1@venue.example", "", 42, null]) {
+    const siteId = siteOf("verified", { pages: formPages(emailTo) });
     const r = await contactFresh(siteId);
     assert.equal(r.status, 404, `emailTo ${JSON.stringify(emailTo)}`);
   }
@@ -187,19 +197,50 @@ test("the visitor's address must be one plain address too (it becomes the Reply-
   assert.equal(sent.length, 0);
 });
 
-test("one site takes at most CONTACT_SITE_LIMIT messages a day, from any number of visitors", async () => {
-  const siteId = siteOf("verified");
+test("one address takes at most CONTACT_RECIPIENT_LIMIT messages a day, however many visitors and sites", async () => {
+  // Two sites (two owners) naming the same address, in another case: one allowance between them.
+  const first = siteOf("verified", { pages: formPages("shared@target.example") });
+  const second = siteOf("verified", { pages: formPages("Shared@Target.example") });
   const other = siteOf("verified");
-  for (let i = 0; i < CONTACT_SITE_LIMIT; i++) assert.equal((await contactFresh(siteId)).status, 200, `send ${i + 1}`);
-  const over = await contactFresh(siteId);
-  assert.equal(over.status, 429);
-  assert.equal(sent.length, CONTACT_SITE_LIMIT);
-  assert.equal((await contactFresh(other)).status, 200, "another site is not affected");
+  for (let i = 0; i < CONTACT_RECIPIENT_LIMIT; i++) {
+    assert.equal((await contactFresh(i % 2 ? second : first)).status, 200, `send ${i + 1}`);
+  }
+  assert.equal((await contactFresh(first)).status, 429);
+  assert.equal((await contactFresh(second)).status, 429, "a second site does not get a fresh allowance for the same address");
+  assert.equal(sent.length, CONTACT_RECIPIENT_LIMIT);
+  assert.equal((await contactFresh(other)).status, 200, "another address is not affected");
 });
 
-test("a refused message does not use up the site's daily allowance", async () => {
+test("parallel requests from one visitor cannot pass the per-visitor limit together", async () => {
+  const siteId = siteOf("verified");
+  const headers = { "Content-Type": "application/json", "cf-connecting-ip": "198.51.100.200" };
+  const body = JSON.stringify({ name: "Sam", email: "sam@visitor.example", message: "Hello" });
+  const statuses = await Promise.all(
+    Array.from({ length: 6 }, () => app.request(`/api/sites/${siteId}/contact`, { method: "POST", headers, body }).then((r) => r.status)),
+  );
+  assert.equal(statuses.filter((s) => s === 200).length, 3, `statuses ${statuses}`);
+  assert.equal(sent.length, 3);
+});
+
+test("the address check takes only what the mail provider takes", () => {
+  const takes: Array<[string, string]> = [
+    ["hello@venue.example", "hello@venue.example"],
+    [" Hello@Venue.Example ", "Hello@venue.example"],
+    ["o'neil+tag@x.co.uk", "o'neil+tag@x.co.uk"],
+    ["a@bücher.example", "a@xn--bcher-kva.example"],
+  ];
+  for (const [input, out] of takes) assert.equal(plainAddressOrNull(input), out, JSON.stringify(input));
+  const refuses = [
+    "sàm@x.example", "sa\u200bm@x.example", "sa\u0001m@x.example", "a..b@x.example", ".a@x.example", "a.@x.example",
+    "a@x.example.", "a@x..example", "a@-x.example", "a@x_y.example", "a@1.2.3.4", "a@localhost", "a@[1.2.3.4]",
+    "<a@x.example>", "a@b@x.example", "@x.example", `${"a".repeat(65)}@x.example`, `a@${"b".repeat(64)}.example`,
+  ];
+  for (const input of refuses) assert.equal(plainAddressOrNull(input), null, JSON.stringify(input));
+});
+
+test("a refused message does not use up the address's daily allowance", async () => {
   const siteId = siteOf("lapsed");
-  for (let i = 0; i < CONTACT_SITE_LIMIT + 2; i++) await contactFresh(siteId);
+  for (let i = 0; i < CONTACT_RECIPIENT_LIMIT + 2; i++) await contactFresh(siteId);
   const owner = (feeds.get(topicHex(shared.siteConfigTopic(siteId))) as { ownerAddress: string }).ownerAddress.toLowerCase();
   setStripeAccount(owner, "acct_y", true);
   assert.equal((await contactFresh(siteId)).status, 200);

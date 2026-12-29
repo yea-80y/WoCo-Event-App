@@ -278,11 +278,13 @@ ${companyFooterHtml("#999")}
 const contactRateMap = new Map<string, number[]>();
 const CONTACT_RATE_LIMIT = 3;
 const CONTACT_RATE_WINDOW = 15 * 60_000;
-// Per site as well as per visitor: many addresses could otherwise aim unlimited WoCo mail at one site's address.
-// A busy venue's form takes a handful a day; this is far above that.
-const contactSiteMap = new Map<string, number[]>();
-export const CONTACT_SITE_LIMIT = 50;
-const CONTACT_SITE_WINDOW = 24 * 60 * 60_000;
+// Per RECIPIENT as well as per visitor: many visitors could otherwise aim unlimited WoCo mail at one address, and
+// many sites can name the same one. A busy venue's form takes a handful a day; this is far above that. A shared cap
+// can be used up by someone else, which silences that form until the window moves: bounded mail is the better side
+// of that trade until the address is confirmed by its holder (follow-up).
+const contactRecipientMap = new Map<string, number[]>();
+export const CONTACT_RECIPIENT_LIMIT = 50;
+const CONTACT_RECIPIENT_WINDOW = 24 * 60 * 60_000;
 const CONTACT_UNAVAILABLE = "This contact form isn't available right now.";
 
 /** The site's first contact form's address, when it is one plain address. Null-safe: the settings are client-written. */
@@ -891,14 +893,21 @@ sitesRouter.post("/:id/contact", async (c) => {
     if (!emailTo || !stripeVerificationComplete(site.ownerAddress)) {
       return c.json({ ok: false, error: CONTACT_UNAVAILABLE }, 404);
     }
-    const sentToSite = (contactSiteMap.get(siteId) ?? []).filter((t) => now - t < CONTACT_SITE_WINDOW);
-    if (sentToSite.length >= CONTACT_SITE_LIMIT) {
+    // Both limits read and recorded here, with no await between: the early per-visitor check ran before the
+    // reads above, so parallel requests from one visitor all passed it.
+    const visitorHits = (contactRateMap.get(ip) ?? []).filter((t) => now - t < CONTACT_RATE_WINDOW);
+    if (visitorHits.length >= CONTACT_RATE_LIMIT) {
+      return c.json({ ok: false, error: "Too many requests. Please wait before trying again." }, 429);
+    }
+    const recipientKey = emailTo.toLowerCase();
+    const sentToRecipient = (contactRecipientMap.get(recipientKey) ?? []).filter((t) => now - t < CONTACT_RECIPIENT_WINDOW);
+    if (sentToRecipient.length >= CONTACT_RECIPIENT_LIMIT) {
       return c.json({ ok: false, error: "This site can't take more messages today. Please try again tomorrow." }, 429);
     }
 
     // Record hit only after validation passes
-    contactRateMap.set(ip, [...hits, now]);
-    contactSiteMap.set(siteId, [...sentToSite, now]);
+    contactRateMap.set(ip, [...visitorHits, now]);
+    contactRecipientMap.set(recipientKey, [...sentToRecipient, now]);
 
     const brandName = site.theme?.brandName;
     const siteName = typeof brandName === "string" && brandName.trim() ? brandName : siteId;
