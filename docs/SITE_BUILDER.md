@@ -166,8 +166,9 @@ itself (2026-12-28): the contact form (`POST /api/sites/:id/contact`) mails only
 owner is verified now, on the stored Stripe verdict (charges and payouts; a public route never
 calls Stripe), and answers a lapsed or unknown owner exactly as a site without a form. It mails
 one plain address only (an allowlist of what SES takes: ASCII local part, letter-digit-hyphen
-domain labels, an internationalised domain converted), at most 50 messages a day per address
-however many sites name it, and 3 per visitor per 15 minutes. A ticket email's Reply-To is the
+domain labels, an internationalised domain converted), at most 50 messages a day per inbox
+however many sites name it (a `+tag` and Gmail's dots count as the same inbox), 100 a day over all
+of one owner's sites, and 3 per visitor per 15 minutes. A ticket email's Reply-To is the
 site's contact address only when it passes the same check (`lib/email/plain-address.ts`).
 Unchanged on purpose: display reads (the privacy notice page, `GET /api/sites/:id`), and the
 ticket theme, which is bound to the event's own seller. Not yet done: confirming that a form's

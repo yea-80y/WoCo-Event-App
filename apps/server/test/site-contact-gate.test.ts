@@ -60,6 +60,8 @@ let shared: typeof import("@woco/shared");
 let setStripeAccount: typeof import("../src/lib/stripe/accounts.js").setStripeAccount;
 let getSiteTheme: typeof import("../src/lib/site/service.js").getSiteTheme;
 let CONTACT_RECIPIENT_LIMIT: number;
+let CONTACT_OWNER_LIMIT: number;
+let recipientCapKey: (address: string) => string;
 let plainAddressOrNull: typeof import("../src/lib/email/plain-address.js").plainAddressOrNull;
 
 before(async () => {
@@ -82,7 +84,7 @@ before(async () => {
   ({ setStripeAccount } = await import("../src/lib/stripe/accounts.js"));
   ({ getSiteTheme } = await import("../src/lib/site/service.js"));
   const sites = await import("../src/routes/sites.js");
-  CONTACT_RECIPIENT_LIMIT = sites.CONTACT_RECIPIENT_LIMIT;
+  ({ CONTACT_RECIPIENT_LIMIT, CONTACT_OWNER_LIMIT, recipientCapKey } = sites);
   ({ plainAddressOrNull } = await import("../src/lib/email/plain-address.js"));
   app = new Hono();
   app.route("/api/sites", sites.sitesRouter);
@@ -111,8 +113,7 @@ const formAddress = (siteId: string) =>
 
 let siteSeq = 0;
 /** A published site whose owner has `stripe` standing; `site` overrides the config's fields. */
-function siteOf(stripe: Stripe, site: Record<string, unknown> = {}): string {
-  const owner = Wallet.createRandom().address;
+function siteOf(stripe: Stripe, site: Record<string, unknown> = {}, owner: string = Wallet.createRandom().address): string {
   if (stripe !== "none") setStripeAccount(owner.toLowerCase(), `acct_${owner.slice(2, 10)}`, stripe === "verified");
   const siteId = shared.newOwnedSiteId(owner);
   feeds.set(topicHex(shared.siteConfigTopic(siteId)), {
@@ -209,6 +210,31 @@ test("one address takes at most CONTACT_RECIPIENT_LIMIT messages a day, however 
   assert.equal((await contactFresh(second)).status, 429, "a second site does not get a fresh allowance for the same address");
   assert.equal(sent.length, CONTACT_RECIPIENT_LIMIT);
   assert.equal((await contactFresh(other)).status, 200, "another address is not affected");
+});
+
+test("subaddress and Gmail-dot variants of one inbox share its allowance; delivery keeps the typed address", async () => {
+  assert.equal(recipientCapKey("Box+Tickets@Venue.example"), "box@venue.example");
+  assert.equal(recipientCapKey("b.o.x+1@googlemail.com"), "box@gmail.com");
+  assert.equal(recipientCapKey("b.o.x@venue.example"), "b.o.x@venue.example", "dots matter outside Gmail");
+  const variants = Array.from({ length: CONTACT_RECIPIENT_LIMIT + 1 }, (_, i) =>
+    siteOf("verified", { pages: formPages(i % 2 ? `t.a.r.g.e.t+${i}@gmail.com` : `target+${i}@googlemail.com`) }));
+  const statuses: number[] = [];
+  for (const siteId of variants) statuses.push((await contactFresh(siteId)).status);
+  assert.equal(statuses.filter((s) => s === 200).length, CONTACT_RECIPIENT_LIMIT);
+  assert.equal(statuses.at(-1), 429);
+  assert.deepEqual(sent[1]!.to, [`t.a.r.g.e.t+1@gmail.com`], "the cap key never rewrites the delivery address");
+});
+
+test("one owner's sites together take at most CONTACT_OWNER_LIMIT messages a day", async () => {
+  const owner = Wallet.createRandom().address;
+  const perSite = CONTACT_RECIPIENT_LIMIT - 1;
+  const sitesOfOwner = Array.from({ length: Math.ceil((CONTACT_OWNER_LIMIT + 1) / perSite) }, () => siteOf("verified", {}, owner));
+  let ok = 0;
+  for (const siteId of sitesOfOwner) {
+    for (let i = 0; i < perSite; i++) if ((await contactFresh(siteId)).status === 200) ok++;
+  }
+  assert.equal(ok, CONTACT_OWNER_LIMIT);
+  assert.equal((await contactFresh(siteOf("verified"))).status, 200, "another owner is not affected");
 });
 
 test("parallel requests from one visitor cannot pass the per-visitor limit together", async () => {

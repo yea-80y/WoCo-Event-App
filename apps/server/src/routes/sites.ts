@@ -285,6 +285,26 @@ const CONTACT_RATE_WINDOW = 15 * 60_000;
 const contactRecipientMap = new Map<string, number[]>();
 export const CONTACT_RECIPIENT_LIMIT = 50;
 const CONTACT_RECIPIENT_WINDOW = 24 * 60 * 60_000;
+// And per OWNER, over all their sites: more addresses must not mean more mail from one account.
+const contactOwnerMap = new Map<string, number[]>();
+export const CONTACT_OWNER_LIMIT = 100;
+
+const DOT_BLIND_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
+/**
+ * The inbox an address reaches, for the cap only (mail goes to the address as typed): case-folded, a `+tag` dropped,
+ * and Gmail's dots, which it ignores. Other providers' own variants are not modelled; the owner cap bounds the rest.
+ */
+export function recipientCapKey(address: string): string {
+  const lower = address.toLowerCase();
+  const at = lower.lastIndexOf("@");
+  let local = lower.slice(0, at).split("+")[0]!;
+  let domain = lower.slice(at + 1);
+  if (DOT_BLIND_DOMAINS.has(domain)) {
+    local = local.replace(/\./g, "");
+    domain = "gmail.com";
+  }
+  return `${local}@${domain}`;
+}
 const CONTACT_UNAVAILABLE = "This contact form isn't available right now.";
 
 /** The site's first contact form's address, when it is one plain address. Null-safe: the settings are client-written. */
@@ -899,15 +919,18 @@ sitesRouter.post("/:id/contact", async (c) => {
     if (visitorHits.length >= CONTACT_RATE_LIMIT) {
       return c.json({ ok: false, error: "Too many requests. Please wait before trying again." }, 429);
     }
-    const recipientKey = emailTo.toLowerCase();
+    const recipientKey = recipientCapKey(emailTo);
+    const ownerKey = site.ownerAddress.toLowerCase();
     const sentToRecipient = (contactRecipientMap.get(recipientKey) ?? []).filter((t) => now - t < CONTACT_RECIPIENT_WINDOW);
-    if (sentToRecipient.length >= CONTACT_RECIPIENT_LIMIT) {
+    const sentForOwner = (contactOwnerMap.get(ownerKey) ?? []).filter((t) => now - t < CONTACT_RECIPIENT_WINDOW);
+    if (sentToRecipient.length >= CONTACT_RECIPIENT_LIMIT || sentForOwner.length >= CONTACT_OWNER_LIMIT) {
       return c.json({ ok: false, error: "This site can't take more messages today. Please try again tomorrow." }, 429);
     }
 
     // Record hit only after validation passes
     contactRateMap.set(ip, [...visitorHits, now]);
     contactRecipientMap.set(recipientKey, [...sentToRecipient, now]);
+    contactOwnerMap.set(ownerKey, [...sentForOwner, now]);
 
     const brandName = site.theme?.brandName;
     const siteName = typeof brandName === "string" && brandName.trim() ? brandName : siteId;
