@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-replace-")));
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
-const { allowReplacement, replaceOrder, replaceTickets } = await import("../src/lib/ticket-move/replace.js");
+const { allowReplacement, replaceOrder, replaceTickets, REPLACE_WITHIN_MS } = await import("../src/lib/ticket-move/replace.js");
 const { deliverMove, remediedRows, RETRY_EMAIL_MS } = await import("../src/lib/ticket-move/deliver.js");
 const holds = await import("../src/lib/ticket-hold/store.js");
 const store = await import("../src/lib/ticket-move/store.js");
@@ -49,6 +49,7 @@ test("every ticket the order still holds is replaced, from its known address, to
   assert.deepEqual(log.started.map((r) => r.slot), [0, 2], "never one that moved to another buyer");
   for (const r of log.started) {
     assert.equal(r.expectedOwner, KEY);
+    assert.equal(r.notAfter, new Date(1_000 + REPLACE_WITHIN_MS).toISOString(), "the door waits for it no longer than that");
     assert.deepEqual([r.fromSession, r.toSession, r.to], ["cs_1", "cs_1", { email: "right@example.com", buyerName: "Ada" }]);
   }
   assert.deepEqual([log.recorded, log.withdrawn], [1, 0], "one send of the order, whatever its size");

@@ -147,3 +147,31 @@ test("a ticket taken back lets nobody in, and only that ticket: the door's list,
   assert.equal(await scan(5, NEW), "ticket-moved");
   assert.equal(await scan(6, OLD), "admitted");
 });
+
+test("a new code that cannot be sent keeps the guest out until its time is up, no longer", async () => {
+  const { startMove, stepMove } = await import("../src/lib/ticket-move/engine.js");
+  const { REPLACE_WITHIN_MS } = await import("../src/lib/ticket-move/replace.js");
+  const cs = sold(4);
+  let now = Date.now();
+  const off: string[] = [];
+  const deps = {
+    slotOwner: async () => OLD,
+    send: async () => { throw new Error("the node is down"); },
+    neverLanded: async () => true,
+    isOrderErased: () => false, isLetIn: () => false, mayMove: () => true, moveMade: () => {},
+    calledOff: (m: { id: string }) => off.push(m.id),
+    generateKey: () => ({ address: NEW, signMessage: async () => "0xsig" }),
+    now: () => now,
+  } as never as Parameters<typeof startMove>[1];
+  const s = await startMove({
+    eventId, seriesId: SERIES, onChainEventId: "0x" + String(n).padStart(64, "0"), contract: CONTRACT, slot: 4, expectedOwner: OLD,
+    fromSession: cs, toSession: cs, to: { email: "a@example.com" }, notAfter: new Date(now + REPLACE_WITHIN_MS).toISOString(),
+  }, deps);
+  assert.ok(s.ok);
+  await stepMove(s.move.id, deps);
+  assert.equal(await scan(5, OLD), "ticket-moved");
+  now += REPLACE_WITHIN_MS;
+  await stepMove(s.move.id, deps);
+  assert.deepEqual(off, [s.move.id], "the organiser is told");
+  assert.equal(await scan(5, OLD), "admitted");
+});

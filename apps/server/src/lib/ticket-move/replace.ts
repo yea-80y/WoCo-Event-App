@@ -67,6 +67,12 @@ export interface ReplaceResult {
 /** No further ticket is waited for after this; each wait is itself bounded (live.ts). */
 const ANSWER_WITHIN_MS = 45_000;
 
+/**
+ * A new code not on the chain by then is called off, and the organiser told. Until it is, the door
+ * refuses the old one: a guest must not stand outside for as long as our node or wallet is down.
+ */
+export const REPLACE_WITHIN_MS = 5 * 60_000;
+
 /** Longer than minting and emailing an order takes. */
 export { SETTLE_MS };
 
@@ -166,6 +172,7 @@ export async function replaceOrder(
       const s = await deps.start({
         eventId, seriesId, onChainEventId, contract, slot, expectedOwner: owners[i]!,
         fromSession: sale.sessionId, toSession: sale.sessionId, to: { email: to, ...(buyerName ? { buyerName } : {}) },
+        notAfter: new Date(deps.now() + REPLACE_WITHIN_MS).toISOString(),
       }).catch(() => ({ ok: false as const, reason: "unread" as const }));
       if (s.ok) started.push(s.move.id);
       else refused ??= s.reason;
