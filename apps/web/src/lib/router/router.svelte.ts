@@ -32,7 +32,7 @@
  *     /creator/events/new   (and /create) create
  *     /creator/events/:id               dashboard
  *     /creator/events/:id/embed         embed-setup
- *     /creator/sites        (and /build)  build
+ *     /creator/sites        (and /build)  build (/creator/sites/new?…= opens a design written in a link)
  *     /creator/shops                    my-shops
  *     /creator/shops/:shopId            shop-editor
  *     /creator/shops/:shopId/pos        shop-pos
@@ -123,6 +123,8 @@ function matchRoute(pathWithQuery: string): Match {
     return { route: "create", params: {}, surface: "creator" };
   }
   if (path === "/creator/sites") return { route: "build", params: {}, surface: "creator" };
+  // With fields, a website designed in a link; kept in the address bar like an event's.
+  if (path === "/creator/sites/new") return { route: "build", params: query.includes("=") ? { link: query } : {}, surface: "creator" };
   if (path === "/creator/objects") return { route: "creator-objects", params: {}, surface: "creator" };
   if (path === "/creator/payouts") return { route: "payouts", params: {}, surface: "creator" };
   if (path === "/creator/privacy-notice") return { route: "privacy-notice-editor", params: {}, surface: "creator" };

@@ -672,7 +672,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     Stripe redelivers for days) until a write works. `/api/health` `paidOrders` alarms, also when an order that had
     ended minted after all (`/api/ops/unfinished-sales` `ended`; `resolve` clears it). Deleted a day after
     closing, only on proof at a final block (`oldestClosedHours` climbing = one cannot be settled: keep a chain's RPC until its
-    orders are gone). ROLLBACK: an older build ignores the directory: finish the open ones first)
+    orders are gone). `/api/health` `sponsorAccount` red = the ticket wallet's transaction number `stuckAt` has not run for 2 min and every mint
+    behind it waits: free that number (or the next mint takes it). ROLLBACK: an older build ignores the directory: finish the open ones first)
   event-cancellations.json (#644 — cancelled events + one refund row per sale. The ONLY
     authority the money path reads for "cancelled": checkout, holds and fulfilment refuse from
     it, payouts hold the event's takings until its refunds settle. Losing it lets a cancelled

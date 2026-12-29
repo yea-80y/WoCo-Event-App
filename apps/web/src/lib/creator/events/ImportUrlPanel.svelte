@@ -24,7 +24,8 @@
 <script lang="ts">
   import { authPost } from "../../api/client.js";
   import { navigate } from "../../router/router.svelte.js";
-  import { EVENT_LINK_ROUTE, eventLinkIn } from "@woco/shared/event/event-link";
+  import { preparedLinkIn } from "@woco/shared/ai/prepared-link";
+  import AskYourAi from "../AskYourAi.svelte";
 
   interface Props {
     /** Label for the apply button in the preview card. */
@@ -37,21 +38,21 @@
 
   let { applyLabel = "✓ Fill form with these details", onapply, linkOnly = false }: Props = $props();
 
-  const ASK = "Read woco.eth.limo/ai.txt, then prepare my event.";
-  let copied = $state(false);
-
-  /** A WoCo event link opens as if it had been followed. True when it was one. */
-  function openEventLink(text: string): boolean {
-    const fields = eventLinkIn(text);
-    if (fields === null) return false;
+  /** A link an AI made opens as if it had been followed. True when it was one, broken or whole. */
+  function openAiLink(text: string): boolean {
+    const link = preparedLinkIn(text);
+    if (!link) return false;
     reset();
-    navigate(`${EVENT_LINK_ROUTE}?${fields}`);
+    if ("broken" in link) {
+      importError = link.broken;
+      importState = "error";
+    } else navigate(link.to);
     return true;
   }
 
   // A whole message pasted into one line loses its line breaks, and with them where the link ends.
   function onPaste(e: ClipboardEvent) {
-    if (openEventLink(e.clipboardData?.getData("text") ?? "")) e.preventDefault();
+    if (openAiLink(e.clipboardData?.getData("text") ?? "")) e.preventDefault();
   }
 
   let importUrl = $state("");
@@ -61,7 +62,7 @@
 
   async function runImport() {
     const url = importUrl.trim();
-    if (!url || openEventLink(url)) return;
+    if (!url || openAiLink(url)) return;
     if (linkOnly) {
       importError = "That is not a WoCo event link. To fill the form in from another site's page, sign in first.";
       importState = "error";
@@ -144,14 +145,7 @@
     </button>
   </div>
 
-  <p class="import-ask">
-    To have Claude, ChatGPT or another AI prepare it, tell it about your event and add: “{ASK}”
-    <button
-      type="button"
-      class="import-copy"
-      onclick={() => void navigator.clipboard.writeText(ASK).then(() => { copied = true; }, () => {})}
-    >{copied ? "Copied" : "Copy"}</button>
-  </p>
+  <AskYourAi about="event" />
 
   {#if importState === "error"}
     <p class="import-error">⚠ {importError}</p>
@@ -227,8 +221,6 @@
   }
   .import-btn:hover:not(:disabled) { background: var(--accent-hover); }
   .import-btn:disabled { opacity: 0.5; }
-  .import-ask { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text-secondary); }
-  .import-copy { padding: 0 0.25rem; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
   .import-error { font-size: 0.8125rem; color: #ef4444; margin: 0; }
   .import-preview {
     display: flex;

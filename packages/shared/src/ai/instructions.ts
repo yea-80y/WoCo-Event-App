@@ -10,6 +10,9 @@
  */
 import { EVENT_LINK_CURRENCIES, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE } from "../event/event-link.js";
 import { MIN_TICKET_PRICE } from "../features.js";
+import {
+  SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_PHOTOS, SITE_LINK_ROUTE,
+} from "../site/site-link.js";
 
 export const APP_URL = "https://woco.eth.limo";
 
@@ -40,13 +43,58 @@ ${EVENT_LINK_EXAMPLE}
 Never invent a fact. If the person did not give a price, a date, a venue or a number of tickets, leave it out and say in one line what is missing. Tell them to check the date, times and prices before they publish.
 `;
 
+/** The worked example, read back by the tests: an AI copies its shape. */
+export const SITE_LINK_EXAMPLE =
+  `${APP_URL}/#${SITE_LINK_ROUTE}?name=The%20Old%20Mill&about=Live%20music%20and%20long%20lunches%20in%20a%20Leeds%20mill.` +
+  "&colours=14110f~f6efe6~b3a89a~e4572e~332c27~1f1a17&fonts=fraunces~work-sans&corners=soft" +
+  "&page=/~Home&block=screen&heading=huge~Loud%20nights%2C%20long%20lunches&text=Live%20music%20and%20a%20kitchen%20in%20a%20Leeds%20mill." +
+  "&button=See%20what%27s%20on~/whats-on&events=Next%20up" +
+  "&block=cards&row=7~5&photo=wide~The%20main%20room&col=1&heading=lg~Still%20a%20working%20building&text=The%20wheel%20still%20turns." +
+  "&page=/whats-on~What%27s%20on&events=Coming%20up&page=/contact~Contact&contact=Get%20in%20touch";
+
+export const SITE_INSTRUCTIONS = `## Design a website
+
+You design the website. The person checks it, adds their photos and publishes it themselves. End your reply with one link they open.
+
+The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent). ~ separates the parts of a value, so never use it in the words themselves.
+
+First, once each:
+- name, and about (one sentence for search results)
+- colours=${SITE_LINK_COLOURS.join("~")}, each a 6-digit hex without the #
+- fonts=headings~reading text, from: ${Object.keys(SITE_LINK_FONTS).join(", ")}
+- corners: ${listed(Object.keys(SITE_LINK_CORNERS))}
+
+Then each page in turn, the home page first:
+- page=/address~Title, for example page=/~Home and page=/about~About. The menu is made from these.
+- block starts a new band across the page. Give the words that fit, for example block=accent~tall~center. Background: ${listed(SITE_LINK_BLOCK.background)}. Height: ${listed(SITE_LINK_BLOCK.height)}. Width: ${listed(SITE_LINK_BLOCK.width)}. And center.
+- row=column widths out of 12, for example row=7~5. What follows goes in the first column until col=1, which moves to the next one. row=12 goes back to one column.
+
+In a block or column:
+- heading=size~words. Size: ${listed(SITE_LINK_HEADINGS)}
+- text=words. **bold** and *italic* work, links do not.
+- photo=shape~what belongs there. Shape: ${listed(SITE_LINK_PHOTOS)}. The person adds the photo.
+- button=label~/address of a page, or a full https:// address the person gave you
+- ticker=words~words~words, big words moving past
+
+Across the page, each on its own:
+- events=title (their events on sale), contact=title (a contact form), hours=day~times (repeat for each line)
+
+Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
+
+Example:
+${SITE_LINK_EXAMPLE}
+
+Never invent a fact: no made-up addresses, prices, dates, line-ups, quotes or opening hours. If the person did not say, leave it out and say in one line what is missing. Tell them to add their photos and check every page before they publish.
+`;
+
 /** The whole file. */
 export const AI_TXT = `# WoCo: instructions for AI assistants
 
-WoCo is where people sell tickets to their events. With this page you can prepare an event for someone as a link. Nothing is published, paid for or signed by opening it.
+WoCo is where people sell tickets to their events and run their websites. With this page you can prepare either for someone as a link. Nothing is published, paid for or signed by opening it.
 
 ${EVENT_INSTRUCTIONS}
+${SITE_INSTRUCTIONS}
 ## What you cannot do
 
-You cannot publish an event, set up payments or buy tickets for someone. To find events, send them to ${APP_URL}/#/discover
+You cannot publish anything, set up payments or buy tickets for someone. To find events, send them to ${APP_URL}/#/discover
 `;
