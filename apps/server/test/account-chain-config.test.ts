@@ -101,7 +101,6 @@ test("ledger2 on a chain that is not the accounts' chain refuses to start", () =
   const other = ACCOUNT_CHAIN_ID === 8453 ? 42161 : 8453;
   process.env.WOCO_EVENT_CHAIN_ID = String(other);
   process.env[`WOCO_EVENT_VERSION_${other}`] = "ledger2";
-  process.env[`WOCO_EVENT_ADDRESS_LEDGER2_${other}`] = "0x" + "12".repeat(20);
   assert.throws(() => assertEventContractConfig(), new RegExp(`accounts live on chain ${ACCOUNT_CHAIN_ID}`));
 });
 
@@ -122,7 +121,7 @@ test("a ledger address that disagrees with the shared table refuses to boot, whi
   assert.doesNotThrow(() => boot({ ledger2: shared.toUpperCase().replace("0X", "0x") }), "the same address, spelt out");
   assert.throws(() => boot({ ledger2: other }), /disagrees with the shared table/);
   assert.throws(() => boot({ ledger3: shared }), /disagrees with the shared table/, "version 3's name on version 2's contract");
-  assert.doesNotThrow(() => boot({ ledger3: other }));
+  assert.throws(() => boot({ ledger3: other }), /disagrees with the shared table/, "a second signed ledger on the chain");
 });
 
 test("version 3 on a chain the accounts do not live on refuses to boot too", () => {

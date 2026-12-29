@@ -478,16 +478,15 @@ export async function getOnChainEventAt(
 export function assertEventContractConfig(): void {
   const chainId = getActiveChainId();
   // Browsers sign and move organiser keys on the shared address: a server registering on
-  // another would leave every key move it sponsors pointing at the wrong ledger. Both
-  // versions' overrides are checked, selected or not: `ledger2Address` and `signedLedger`
-  // read one env does not select, and either version's address under the other's name would
-  // send it calls its contract does not have.
+  // another would leave every key move it sponsors pointing at the wrong ledger. Where the
+  // table has a ledger, the other version's name may hold nothing at all: a chain has one
+  // signed ledger, and `ledger2Address` reads its own name whatever env selects.
   const shared = ticketLedger2Deployment(chainId);
   for (const v of ["ledger2", "ledger3"] as const) {
     const name = addressEnvName(v, chainId);
     const override = process.env[name]?.trim().toLowerCase();
     if (!shared || !override) continue;
-    if (v === shared.version ? override !== shared.address : override === shared.address) {
+    if (v !== shared.version || override !== shared.address) {
       throw new EventContractConfigError(
         `${name} (${override}) disagrees with the shared table, which has ${shared.version} at ${shared.address} on chain ${chainId}. ` +
         `Remove the override, or change LEDGER2_DEPLOYMENTS in @woco/shared/ticket/ledger2.`,

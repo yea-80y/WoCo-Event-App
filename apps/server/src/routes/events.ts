@@ -1128,7 +1128,7 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   // The organiser KEY goes beside the organiser: the key that signs the event's terms from
   // then on. Our sponsor wallet names it on chain only once it has signed for this account
   // at its current keys; the key itself never leaves the browser.
-  let organiserKey: { key: string; gen: number } | undefined;
+  let organiserKey: { key: string; gen: number; ring: string | null } | undefined;
   if (does.organiserKey !== "none") {
     const check = await checkOrganiserKeyBinding(body.organiserKeyBinding, parentAddress);
     if (!check.ok) {
@@ -1140,7 +1140,7 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
       }[check.reason];
       return c.json({ ok: false, error: refusal.error, message: refusal.message }, refusal.status as 400 | 409 | 503);
     }
-    organiserKey = { key: check.key, gen: check.gen };
+    organiserKey = { key: check.key, gen: check.gen, ring: check.ring };
   }
 
   const tReg = Date.now();

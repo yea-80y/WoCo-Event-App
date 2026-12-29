@@ -21,7 +21,8 @@ import { verifyOrganiserKeyBinding } from "@woco/shared";
 import { currentRing as realCurrentRing, type CurrentRing } from "../keyring/current-ring.js";
 
 export type OrganiserKeyCheck =
-  | { ok: true; key: string; gen: number }
+  /** `ring`: the reference (64 hex) of the key ring `gen` was read from, null for an account with none. */
+  | { ok: true; key: string; gen: number; ring: string | null }
   | { ok: false; reason: "missing" | "invalid" | "stale" | "unavailable" };
 
 export interface OrganiserKeyDeps {
@@ -45,7 +46,7 @@ export async function checkOrganiserKeyBinding(
   // still holds (audit 1157 H-1). This path writes onchain anyway; one read is cheap.
   const ring = await deps.currentRing(parent, { fresh: true, strict: true });
   if (ring.status === "unavailable") return { ok: false, reason: "unavailable" };
-  const gen = ring.status === "ring" ? ring.ring.gen : 0;
+  const [gen, ref] = ring.status === "ring" ? [ring.ring.gen, ring.ref] : [0, null];
   if (proven.gen !== gen) return { ok: false, reason: "stale" };
-  return { ok: true, key: proven.key, gen };
+  return { ok: true, key: proven.key, gen, ring: ref };
 }

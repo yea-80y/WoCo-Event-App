@@ -58,6 +58,8 @@ export interface AccountKeyRequest {
   /** What `checkOrganiserKeyBinding` proved: the key, at the account's current generation. */
   key: string;
   gen: number;
+  /** The key ring that generation was read from (64 hex), null for none. */
+  ring: string | null;
 }
 
 export interface AccountKeyDeps {
@@ -97,6 +99,9 @@ async function refusal(r: AccountKeyRequest, lane: string, deps: AccountKeyDeps)
   if (latest.accountKey.key !== ZERO) return latest.accountKey.key === r.key ? null : "mismatch";
 
   if (r.gen !== 0) {
+    // One operation moves the ring and sets the account key. So an account read that does not
+    // name the ring this generation came from is a node behind, and its zero key proves nothing.
+    if (safe.ring !== r.ring || latest.ring !== r.ring) return "moving";
     noteRotationWithoutKey(r.organiser);
     return "rotated_without_key";
   }

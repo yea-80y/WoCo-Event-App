@@ -29,18 +29,19 @@ beforeEach(() => _resetAccountKeyRuleForTests());
 
 type Key = { key: string; epoch: bigint } | null;
 const never: Key = { key: ZERO, epoch: 0n };
-function deps(o: { safe?: Key; latest?: Key; earlier?: string[]; over?: Partial<Deps> } = {}): Deps {
-  const at = (k: Key | undefined) => ({ owners: [OWNER], accountKey: k === undefined ? never : k }) as unknown as SafeAccountState;
+const RING = "77".repeat(32);
+function deps(o: { safe?: Key; latest?: Key; safeRing?: string | null; latestRing?: string | null; earlier?: string[]; over?: Partial<Deps> } = {}): Deps {
+  const at = (k: Key | undefined, ring: string | null = RING) => ({ owners: [OWNER], ring, accountKey: k === undefined ? never : k }) as unknown as SafeAccountState;
   return {
     isOurAccount: () => true,
-    readState: async (_t, _a, tag) => at(tag === "safe" ? o.safe : o.latest),
+    readState: async (_t, _a, tag) => (tag === "safe" ? at(o.safe, o.safeRing) : at(o.latest, o.latestRing)),
     registrationKeysOf: async () => o.earlier ?? [],
     platformKeys: () => [PLATFORM],
     ...o.over,
   };
 }
 const req = (over: Partial<Req> = {}): Req =>
-  ({ target: TARGET, organiser: ME, parentKind: "safe" as Req["parentKind"], key: K1, gen: 0, ...over });
+  ({ target: TARGET, organiser: ME, parentKind: "safe" as Req["parentKind"], key: K1, gen: 0, ring: RING, ...over });
 
 /** The refusal's reason, or "sent"; a refused registration must never have been sent. */
 async function outcome(r: Req, d: Deps): Promise<string> {
@@ -102,6 +103,16 @@ test("two first registrations at once, under two keys: one is sent", async () =>
   await first;
   assert.equal(await second, "mismatch");
   assert.deepEqual(sent, [K1]);
+});
+
+test("a rotation the account read has not caught up with waits, and raises no alarm", async () => {
+  const before = "66".repeat(32);
+  for (const behind of [{ latestRing: before }, { safeRing: before }, { safeRing: null, latestRing: null }]) {
+    assert.equal(await outcome(req({ gen: 1 }), deps(behind)), "moving");
+  }
+  const set: Key = { key: K1, epoch: 1n };
+  assert.equal(await outcome(req({ gen: 1 }), deps({ safe: set, latest: set, safeRing: before })), "sent", "with its key set, only the key decides");
+  assert.equal((onchainRegistryHealth() as { rotatedWithoutKey?: number }).rotatedWithoutKey, undefined);
 });
 
 test("a rotated account with no key onchain is refused and turns the registry's health red", async () => {
