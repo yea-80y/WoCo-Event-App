@@ -20,7 +20,7 @@
  */
 
 import { createHmac, randomBytes } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -59,9 +59,9 @@ interface MintSeed {
   at: number;
 }
 
-/** `again`: nothing is settled, so the same order may ask once more. */
+/** `again`: nothing is settled, so the same order may ask once more. `begun`: it had keys before, so tickets may exist under them. */
 export class MintKeysError extends Error {
-  constructor(message: string, readonly again: boolean) {
+  constructor(message: string, readonly again: boolean, readonly begun = false) {
     super(message);
     this.name = "MintKeysError";
   }
@@ -113,42 +113,105 @@ function read(id: string): MintSeed | null {
     raw = readFileSync(join(DIR, `${id}.json`), "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw new MintKeysError("the order's ticket keys could not be read", true);
+    throw new MintKeysError("the order's ticket keys could not be read", true, true);
   }
   const seed = parse(raw, id);
   // Never overwritten: tickets may already be on the chain under the keys it makes.
-  if (!seed) throw new MintKeysError("the order's ticket keys are unreadable", false);
+  if (!seed) throw new MintKeysError("the order's ticket keys are unreadable", false, true);
   return seed;
 }
 
 /**
  * The order's private keys, one per ticket in ticket order: the same ones every time it is asked for the
  * same order. The first call writes the value they come from, and gives no keys unless that is on disk.
+ * `mustExist`: for an order signed for already - new keys would open none of its tickets.
  */
-export function orderKeys(order: MintKeyOrder): Uint8Array[] {
+export function orderKeys(order: MintKeyOrder, mustExist = false): Uint8Array[] {
   // The id becomes a file name.
   if (!CHECKOUT_SESSION_RE.test(order.id)) throw new MintKeysError("not a checkout session", false);
   if (!Number.isInteger(order.quantity) || order.quantity < 1) throw new MintKeysError("no tickets to make keys for", false);
   const key = secret();
-  if (!key) throw new MintKeysError(`${SECRET_NAME} is not set`, false);
+  if (!key) throw new MintKeysError(`${SECRET_NAME} is not set`, false, mustExist);
   const secretFp = fingerprint(key);
   const of = { chainId: order.contract.chainId, ledger: order.contract.address.toLowerCase(), onChainEventId: order.onChainEventId.toLowerCase(), quantity: order.quantity };
 
   let seed = read(order.id);
   if (!seed) {
+    if (mustExist) throw new MintKeysError("the order's ticket keys are gone", false, true);
     seed = { v: 1, id: order.id, ...of, salt: randomBytes(32).toString("hex"), secretFp, at: Date.now() };
-    if (!writeJsonAtomic(join(DIR, `${order.id}.json`), seed, TAG)) {
+    if (!writeJsonAtomic(join(DIR, `${order.id}.json`), seed, TAG, { strictDir: true })) {
+      // Perhaps in place all the same, but not surely on disk: the next try starts afresh. No key was given out.
+      forgetMintKeys(order.id);
       throw new MintKeysError("the order's ticket keys could not be saved", true);
     }
   } else if (seed.secretFp !== secretFp) {
-    throw new MintKeysError(`the order's ticket keys were made under another ${SECRET_NAME}`, false);
+    throw new MintKeysError(`the order's ticket keys were made under another ${SECRET_NAME}`, false, true);
   } else if (seed.chainId !== of.chainId || seed.ledger !== of.ledger || seed.onChainEventId !== of.onChainEventId || seed.quantity !== of.quantity) {
-    throw new MintKeysError("the order's ticket keys were made for another mint", false);
+    throw new MintKeysError("the order's ticket keys were made for another mint", false, true);
   }
   const salt = Buffer.from(seed.salt, "hex");
   return Array.from({ length: of.quantity }, (_, i) =>
     scalarToPrivateKey(scalarFromOkm48(hkdf(sha256, key, salt, utf8ToBytes(`woco/ledger3-mint-key/v1/${of.chainId}/${of.ledger}/${of.onChainEventId}/${order.id}/${i}`), 48))));
 }
+
+/** What the sweep needs of an order whose keys can still be made. Never the value. */
+export type OpenMintKeys = Pick<MintSeed, "id" | "chainId" | "ledger" | "onChainEventId" | "at">;
+
+/** Every readable one. Throws when the folder cannot be listed. */
+export function openMintKeys(): OpenMintKeys[] {
+  const out: OpenMintKeys[] = [];
+  for (const name of listed()) {
+    try {
+      const s = read(name.slice(0, -".json".length));
+      if (s) out.push({ id: s.id, chainId: s.chainId, ledger: s.ledger, onChainEventId: s.onChainEventId, at: s.at });
+    } catch {
+      // `mintSeedsHealth` counts it; nothing here may delete what it cannot read.
+    }
+  }
+  return out;
+}
+
+/** From here nobody can make this order's codes again (`finish.ts` says when that is right). */
+export function forgetMintKeys(id: string): boolean {
+  if (!CHECKOUT_SESSION_RE.test(id)) return false;
+  try {
+    unlinkSync(join(DIR, `${id}.json`));
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+    console.error(`[${TAG}] ${id}: its ticket-key value could not be deleted:`, (err as NodeJS.ErrnoException).code);
+    return false;
+  }
+}
+
+/** A write that was cut off leaves its value in a file nothing else looks at. */
+export function forgetHalfWritten(now: number = Date.now()): void {
+  let names: string[];
+  try {
+    names = readdirSync(DIR).filter((f) => f.endsWith(".tmp"));
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    try {
+      if (now - statSync(join(DIR, name)).mtimeMs > 60 * 60_000) unlinkSync(join(DIR, name));
+    } catch {
+      // Tried again at the next pass.
+    }
+  }
+}
+
+function listed(): string[] {
+  try {
+    return readdirSync(DIR).filter((f) => f.endsWith(".json"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+}
+
+/** Delivered and safe on the chain takes minutes. Past this, something is stuck or the sweep is not running. */
+export const KEYS_OLD_MS = 3 * 60 * 60_000;
 
 export interface MintSeedsHealth {
   ok: boolean;
@@ -176,18 +239,17 @@ function keysNeeded(): boolean {
 export function mintSeedsHealth(needed: boolean = keysNeeded(), now: number = Date.now()): MintSeedsHealth {
   const key = secret();
   const secretFp = key ? fingerprint(key) : null;
-  let names: string[] = [];
-  let listed = true;
+  let names: string[] | null = null;
   try {
-    names = readdirSync(DIR).filter((f) => f.endsWith(".json"));
-  } catch (err) {
-    listed = (err as NodeJS.ErrnoException).code === "ENOENT";
+    names = listed();
+  } catch {
+    // Said below.
   }
   let open = 0;
   let unreadable = 0;
   let otherSecret = 0;
   let oldest: number | null = null;
-  for (const name of names) {
+  for (const name of names ?? []) {
     let seed: MintSeed | null;
     try {
       seed = read(name.slice(0, -".json".length));
@@ -200,10 +262,11 @@ export function mintSeedsHealth(needed: boolean = keysNeeded(), now: number = Da
     if (seed.secretFp !== secretFp) otherSecret++;
     oldest = Math.min(oldest ?? seed.at, seed.at);
   }
-  const reason = !listed ? "the ticket-key values cannot be listed"
+  const reason = !names ? "the ticket-key values cannot be listed"
     : needed && !key ? `${SECRET_NAME} is not set: card sales are refused`
     : unreadable > 0 ? `${unreadable} ticket-key value(s) unreadable`
     : otherSecret > 0 ? `${otherSecret} order(s) have ticket keys made under another ${SECRET_NAME}`
+    : oldest !== null && now - oldest > KEYS_OLD_MS ? "an order's ticket keys can still be made hours after it was paid: see /api/ops/unfinished-sales"
     : null;
   return {
     ok: reason === null, secretFp, open, oldestAgeMs: oldest === null ? null : Math.max(0, now - oldest), unreadable, otherSecret,

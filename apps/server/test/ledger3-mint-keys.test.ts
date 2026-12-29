@@ -139,9 +139,9 @@ test("health: red without a secret only where it is needed, and when an open ord
 const HERE = fileURLToPath(new URL("..", import.meta.url));
 
 test("only the live wiring knows this store: nothing that keeps an order's record may import it", () => {
-  const users = execFileSync("grep", ["-rl", "ledger3-mint/keys", join(HERE, "src"), "--include=*.ts"], { encoding: "utf-8" })
+  const users = execFileSync("grep", ["-rlE", "ledger3-mint/keys|\"\\./keys\\.js\"", join(HERE, "src"), "--include=*.ts"], { encoding: "utf-8" })
     .trim().split("\n").map((f) => f.slice(join(HERE, "src").length + 1)).filter((f) => f !== "lib/ledger3-mint/keys.ts").sort();
-  assert.deepEqual(users, ["index.ts", "lib/chain/sponsor-wallet.ts", "lib/stripe/fulfilment-live.ts"]);
+  assert.deepEqual(users, ["index.ts", "lib/chain/sponsor-wallet.ts", "lib/ledger3-mint/finish-live.ts", "lib/ledger3-mint/finish.ts", "lib/stripe/fulfilment-live.ts"]);
 });
 
 test("a backup carries every other file of .data and none of these", () => {

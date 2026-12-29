@@ -1,6 +1,7 @@
 /** Production wiring for unfinished sales, apart from `unfinished-sales.ts` so its tests import no env or network. */
 
 import { readSentMint } from "../chain/event-contract-ledger.js";
+import { resumable, whatBecameOf } from "../ledger3-mint/look.js";
 import { liveReplaceDeps } from "../ticket-move/live.js";
 import { replaceOrder } from "../ticket-move/replace.js";
 import { buyerEmailNow } from "../ticket-hold/contact-live.js";
@@ -16,7 +17,8 @@ import { mintQuery, paidOrderProblems, resolvePaidOrder } from "./paid-orders-li
 import type { FulfilmentOutcome } from "./fulfilment.js";
 import { isAnEnd, isUnfinished, mintVerdict, redeliver, unfinishedSalesHealth, type Redelivery } from "./unfinished-sales.js";
 
-const readMint = (order: PaidOrder) => readSentMint(mintQuery(order));
+// Where an organiser can replace a ticket on their own, "not with its first key" is not "never minted".
+const readMint = (order: PaidOrder) => (resumable({ kind: "record", order }) ? whatBecameOf(order) : readSentMint(mintQuery(order)));
 
 /** Fulfilment returned: the mark goes only at a real end. */
 export function settleFulfilment(outcome: FulfilmentOutcome): void {

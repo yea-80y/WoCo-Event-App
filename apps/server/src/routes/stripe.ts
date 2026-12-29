@@ -81,14 +81,12 @@ import { marketingMetadata, marketingWordingHash } from "../lib/marketing/checko
 import { checkAndConsumeSession, sessionRegistryReadable } from "../lib/stripe/session-registry.js";
 import { signCheckoutTag, classifyPaidSession, noteProvenanceVerdict } from "../lib/stripe/checkout-provenance.js";
 import { liveProvenanceReads, refundTamperedSession } from "../lib/stripe/checkout-provenance-live.js";
-import { fulfilPaidSession } from "../lib/stripe/fulfilment.js";
+import { runFulfilment } from "../lib/stripe/run-fulfilment.js";
 import { getSale, recordSaleStub, saleUnitPrice, orderRefInOtherSale } from "../lib/stripe/ticket-sales.js";
 import { alreadyApplied, noteApplied, reconcileChargeEvent } from "../lib/stripe/sale-refunds.js";
 import { liveSaleRefundReads } from "../lib/stripe/sale-refunds-live.js";
-import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
 import { paidOrdersWritable, testPaidOrderWrite } from "../lib/stripe/paid-orders.js";
-import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { endPaid, getReservation, heldBefore, heldFor, isHeld, markPaid, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
 import { expireCheckoutSession } from "../lib/stripe/checkout-session-expire.js";
@@ -1730,25 +1728,7 @@ stripe.post("/webhook", async (c) => {
         // mint is the result of that confirmation, not a prerequisite.
         // Fulfilment never rejects: every failure is a refund reason, a
         // degraded accessory, or a ledgered email failure (lib/stripe/fulfilment.ts).
-        markPaid(session.id, true);
-        const work = fulfilPaidSession(session, event.created, liveFulfilmentDeps, verdict.feeId)
-          .then((outcome) => {
-            settleFulfilment(outcome);
-            if (outcome.kind === "processed" && (outcome.stoppedReason || outcome.email === "failed")) {
-              console.warn(
-                `[stripe-webhook] fulfilment ${session.id}: issued=${outcome.issued}/${outcome.quantity} ` +
-                  `refund=${outcome.refund.kind} email=${outcome.email}` +
-                  (outcome.stoppedReason ? ` — ${outcome.stoppedReason}` : ""),
-              );
-            }
-          })
-          .catch((err) => {
-            // Cannot happen by contract; if it ever does, the log is the only trace.
-            console.error("[stripe-webhook] fulfilPaidSession rejected — INVARIANT BROKEN:", err);
-          })
-          // It used its hold up, unless it ended before it came to that.
-          .finally(() => endPaid(session.id));
-        trackFulfilment(session.id, work);
+        void runFulfilment(session, event.created, verdict.feeId);
       }
       break;
     }

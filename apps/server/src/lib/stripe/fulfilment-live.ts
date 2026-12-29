@@ -25,7 +25,8 @@ import { fetchOrderKey } from "@woco/shared";
 import { BEE_URL } from "../../config/swarm.js";
 import { batchClaimForOnChain, batchClaimSeatsOnChain, generateBurner, ON_CHAIN_BATCH_MAX } from "../chain/sponsor-wallet.js";
 import { orderKeys } from "../ledger3-mint/keys.js";
-import { bindTicket } from "../gate/store.js";
+import { signedBefore } from "../ledger3-mint/look.js";
+import { bindingOf, bindTicket } from "../gate/store.js";
 import { claimSeatedHold, consume as consumeReservation, holdFilled, settleSeatedHold } from "../event/reservation-store.js";
 import { captureCheckoutConsent } from "../marketing/consent-capture.js";
 import { recordAttendeeEmail } from "../event/attendee-index.js";
@@ -36,7 +37,7 @@ import { sealDoorEntries } from "../checkin/door-entries.js";
 import { holdTickets } from "../ticket-hold/store.js";
 import { recordFailure } from "../email/failure-ledger.js";
 import { takingSales } from "./in-flight.js";
-import { beginPaidOrder, closePaidOrder } from "./paid-orders.js";
+import { beginPaidOrder, closePaidOrder, paidOrder } from "./paid-orders.js";
 import { mintJournal, orderTaken } from "./paid-orders-live.js";
 import { recordPendingRefund } from "./pending-refunds.js";
 import { noteFeeReturned } from "./first-sales.js";
@@ -107,7 +108,7 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   fetchOrderKey: (ref) => fetchOrderKey(ref, BEE_URL),
   orderRefInOtherSale,
   generateBurner: () => burnerOf(generateBurner()),
-  orderBurners: (order) => orderKeys(order).map((key) => burnerOf(new Wallet("0x" + Buffer.from(key).toString("hex")))),
+  orderBurners: (order, mustExist) => orderKeys(order, mustExist).map((key) => burnerOf(new Wallet("0x" + Buffer.from(key).toString("hex")))),
   holdingReceiptsOn: () => FEATURES.holdingReceiptsAllowed,
   holdingRequest: (sessionId) => {
     const r = getHolding(sessionId);
@@ -132,6 +133,7 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   },
   batchClaimSeatsOnChain,
   orderTaken,
+  signedBefore: (sessionId) => signedBefore(paidOrder(sessionId)),
   beginPaidOrder,
   mintJournal,
   closePaidOrder: (sessionId, how) => void closePaidOrder(sessionId, how),
@@ -145,7 +147,12 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
     recordTicketsEmailed(sessionId);
   },
   recordAutoRefund,
-  bindTicket,
+  // Bound by an earlier run of this order is bound.
+  bindTicket: (b) => {
+    if (bindTicket(b)) return true;
+    const had = bindingOf(b.eventId, b.seriesId, b.edition);
+    return had?.parentAddress === b.parentAddress.toLowerCase() && had.owner === b.owner?.toLowerCase();
+  },
   consumeReservation,
   cancellationGate,
   enqueueCancellationRefund: ({ eventId, sessionId, paymentIntentId, account }) => {

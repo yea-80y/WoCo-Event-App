@@ -128,6 +128,7 @@ import { ledger2RelayRoutes } from "./routes/ledger2-relay.js";
 import { seatMovedRoutes } from "./routes/seat-moved.js";
 import { ledger2RelayHealth } from "./lib/health/ledger2-relay-health.js";
 import { relayKeyConflict } from "./lib/chain/ledger2-relay-chain.js";
+import { startFinishingOrders } from "./lib/ledger3-mint/finish-live.js";
 import { mintSeedSecretProblem, mintSeedsHealth } from "./lib/ledger3-mint/keys.js";
 import { saleRefundEventsHealth } from "./lib/stripe/sale-refunds.js";
 import { alarmGate } from "./lib/health/alarm-gate.js";
@@ -1187,6 +1188,7 @@ const checkProofNode = () => void checkMintProofNode(getActiveChainId()).catch((
 setTimeout(checkProofNode, 20_000).unref();
 setInterval(checkProofNode, 10 * 60_000).unref();
 startPaidOrders();
+startFinishingOrders();
 // Whoever is owed for a resold ticket is paid back, whatever the resale switch says by then.
 setTimeout(() => void resumeResales(), 45_000).unref();
 setInterval(() => void resumeResales(), 60_000).unref();
