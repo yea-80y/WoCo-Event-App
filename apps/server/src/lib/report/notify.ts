@@ -79,7 +79,8 @@ const sending = new Set<string>();
 
 /** Never throws: the report is on disk already, and `/api/health` alarms while its email is owed. */
 export async function notifyReport(r: StoredReport): Promise<boolean> {
-  if (sending.has(r.id) || !mails.peek("all")) return false;
+  // Those on their way count too, or a burst arriving together would all pass.
+  if (sending.has(r.id) || !mails.peek("all", Date.now(), sending.size + 1)) return false;
   sending.add(r.id);
   try {
     await send(buildReportEmail(r));

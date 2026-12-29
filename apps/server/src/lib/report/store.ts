@@ -27,7 +27,7 @@ export const CLOSED_RETENTION_MS = 365 * 24 * 60 * 60_000;
 /** An email that has not gone out by now is an alarm: nobody has been told about the report. */
 export const UNSENT_ALARM_MS = 30 * 60_000;
 
-/** Bounds the disk (about 20 KB each at most). Far above what a person can work through, so reaching it is an alarm. */
+/** Bounds the disk (about 20 KB each at most). At half of it the alarm goes off, while reports are still being taken. */
 export const MAX_OPEN = 5_000;
 
 /** What was done. `nothing-found` is a decision too, and the reporter may appeal it. */
@@ -190,8 +190,8 @@ export function contentReportsHealth(now = Date.now()) {
   const overdue = open.filter((r) => now >= dueAt(r)).length;
   const unsent = open.filter((r) => !r.sentAt && now - Date.parse(r.createdAt) >= UNSENT_ALARM_MS).length;
   return {
-    ok: !dirUnreadable && unreadable.size === 0 && overdue === 0 && unsent === 0 && open.length < MAX_OPEN,
-    full: open.length >= MAX_OPEN,
+    ok: !dirUnreadable && unreadable.size === 0 && overdue === 0 && unsent === 0 && open.length < MAX_OPEN / 2,
+    filling: open.length >= MAX_OPEN / 2,
     overdue,
     unsent,
     unreadable: dirUnreadable ? "all" : unreadable.size,

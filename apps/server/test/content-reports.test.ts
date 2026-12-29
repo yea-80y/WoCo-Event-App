@@ -168,12 +168,25 @@ describe("taking a report", () => {
     assert.equal((await send(a, good, "2001:db8:8:1::1")).status, 200);
   });
 
-  test("a full store says so and alarms", () => {
+  test("the inbox bound counts the emails still on their way", async () => {
+    let started = 0;
+    const release: (() => void)[] = [];
+    notify._setReportSenderForTest(() => { started++; return new Promise((r) => release.push(r)); });
+    const all = Array.from({ length: 70 }, () => notify.notifyReport(store.addReport(good as never)!));
+    assert.equal(started, 60);
+    for (const r of release) r();
+    assert.equal((await Promise.all(all)).filter(Boolean).length, 60);
+  });
+
+  test("the store alarms at half full, while it still takes reports, and stops at its limit", () => {
     const now = Date.now();
-    const open = store.listReports("open").length;
-    for (let i = open; i < store.MAX_OPEN; i++) assert.ok(store.addReport(good as never, now));
+    const half = store.MAX_OPEN / 2;
+    for (let i = store.listReports("open").length; i < half - 1; i++) assert.ok(store.addReport(good as never, now));
+    assert.deepEqual([store.contentReportsHealth(now).ok, store.contentReportsHealth(now).filling], [true, false]);
+    assert.ok(store.addReport(good as never, now));
+    assert.deepEqual([store.contentReportsHealth(now).ok, store.contentReportsHealth(now).filling], [false, true]);
+    for (let i = half; i < store.MAX_OPEN; i++) assert.ok(store.addReport(good as never, now));
     assert.equal(store.addReport(good as never, now), null);
-    assert.deepEqual([store.contentReportsHealth(now).ok, store.contentReportsHealth(now).full], [false, true]);
   });
 
   test("an oversized body is refused before it is read", async () => {
@@ -281,7 +294,7 @@ describe("nothing waits unseen", () => {
 
   test("the public health answer counts and never describes", () => {
     store.addReport({ target: { kind: "profile", id: ADDR.toLowerCase() }, reason: "personal", details: "my address", email: "a@b.example" });
-    assert.deepEqual(Object.keys(store.contentReportsHealth()).sort(), ["full", "ok", "overdue", "unreadable", "unsent"]);
+    assert.deepEqual(Object.keys(store.contentReportsHealth()).sort(), ["filling", "ok", "overdue", "unreadable", "unsent"]);
   });
 });
 
