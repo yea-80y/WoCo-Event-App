@@ -112,3 +112,53 @@ export function removalLeaves(read: RemovalRead, going: readonly string[], self:
   if (openersLeft.length > 0) return "ok";
   return goingSet.has(lower(self)) ? "refused" : "last-opener";
 }
+
+/** What {@link doorsDurable} reads: one FRESH read of the account (a lagging read can show a ring from before a code
+ *  was replaced), plus what each listed owner's door-kind record says (`door-kind.ts`). */
+export interface DurableRead extends RemovalRead {
+  /**
+   * Per listed owner, any case: "code" when its door-kind record reads code for this account; "not-code" when a
+   * THOROUGH read found none or another; "unread" when the read could not finish. A lenient "absent" is "unread":
+   * our gateway's "absent" is not proof. An owner missing from the map counts as "unread".
+   */
+  kinds: Readonly<Record<string, "code" | "not-code" | "unread">>;
+}
+
+/** Whose rule: an organiser's account holds other people's data and needs the code; an attendee's may also count
+ *  an email sign-in that still opens the account. */
+export type DurableRole = "organiser" | "attendee";
+
+/** "unread" is never yes and never a refusal on screen: it says "couldn't check". */
+export type DurableVerdict = "yes" | "no" | "unread";
+
+/**
+ * Does this account have a second way in that does not fail with its passkey (two doors, Fable 12-12 Q4, 12-28 Q3,
+ * plan check 12-29 Q2 + Q6)? Pure, like the rest of this file: it reads the account, never the login kind.
+ *
+ * - A recovery code counts when its owner is listed AND has an entry in the ring the chain names now AND its record
+ *   reads "code". A record without a ring entry is "no"; an entry without a record is "no" (typing the code heals it).
+ * - Organiser: only that.
+ * - Attendee: that, OR an email sign-in that still opens the account beside a passkey: the key the account was made
+ *   from is listed with no ring entry, the ring is at generation 0 (so the email key's own seed IS the current secret)
+ *   and another listed owner has an entry. Past generation 0 the email key opens nothing, so it is not a way in.
+ *   (A passkey pair from different managers on different kinds of device joins here with the sealed source record.)
+ * - "unread" when no read could be made, or no code was found while some candidate's record could not be read.
+ *
+ * What it cannot see, by design: whether the code's sealed box actually opens (only the code opens it - the same is
+ * true of every added passkey), or whether Swarm keeps the ring for good. The yearly "enter your code" check is a
+ * dry-run recovery for that reason.
+ */
+export function doorsDurable(read: DurableRead | null, role: DurableRole): DurableVerdict {
+  if (read === null) return "unread";
+  const owners = [...new Set(read.owners.map(lower))];
+  const entries = new Set((read.ringEntries ?? []).map(lower));
+  const kinds = new Map(Object.entries(read.kinds).map(([k, v]) => [lower(k), v] as const));
+  const withEntry = owners.filter((o) => entries.has(o));
+  if (withEntry.some((o) => kinds.get(o) === "code")) return "yes";
+  if (role === "attendee" && read.ringGen === 0 && read.creator !== null) {
+    const creator = lower(read.creator);
+    if (owners.includes(creator) && !entries.has(creator) && withEntry.length > 0) return "yes";
+  }
+  if (withEntry.some((o) => (kinds.get(o) ?? "unread") === "unread")) return "unread";
+  return "no";
+}

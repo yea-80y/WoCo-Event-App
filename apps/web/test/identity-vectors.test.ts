@@ -72,6 +72,8 @@ import {
 } from "@woco/shared";
 import { createHash } from "node:crypto";
 import { keccak256 } from "ethers";
+import { RECOVERY_CODE_PREFIX, RECOVERY_CODE_ROOT_INFO } from "@woco/shared/crypto/recovery-code";
+import { DOOR_KIND_TOPIC } from "@woco/shared/keyring/door-kind";
 
 // --- minimal in-memory IndexedDB, same shim as identity-seed.test.ts ----------
 function installFakeIndexedDB() {
@@ -477,3 +479,19 @@ test("the passkey code paths route through the frozen module, and no passkey pat
 // The twin guard against the RETIRED pre-2026-09-10 account-keys constants was
 // removed here: naming them is exactly what the shared source-noun ratchet now
 // forbids across every source root, comments included, so it subsumes this.
+
+test("FROZEN: the recovery code's labels, and its owner keys cross-checked with ethers (two doors PR 1)", () => {
+  assert.equal(RECOVERY_CODE_PREFIX, "WOCO1");
+  assert.equal(RECOVERY_CODE_ROOT_INFO, "woco/recovery-code/v1/root");
+  assert.equal(DOOR_KIND_TOPIC, "woco/door-kind/v1");
+  // The shared vectors were made with noble; keccak and the address here are ethers', a second implementation.
+  const file = fileURLToPath(new URL("../../../packages/shared/test/crypto/recovery-code-v1.json", import.meta.url));
+  const { vectors } = JSON.parse(readFileSync(file, "utf8")) as {
+    vectors: { root: string; ownerKey: string; ownerAddress: string }[];
+  };
+  assert.equal(vectors.length, 3);
+  for (const v of vectors) {
+    assert.equal(keccak256(`0x${v.root}`), `0x${v.ownerKey}`, "owner key = keccak256(root)");
+    assert.equal(new Wallet(`0x${v.ownerKey}`).address.toLowerCase(), v.ownerAddress);
+  }
+});
