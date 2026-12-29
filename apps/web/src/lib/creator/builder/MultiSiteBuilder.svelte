@@ -5,7 +5,7 @@
   import { multisiteFeedTopic, newSiteFromTemplate, siteConfigTopic, siteEventsIndexTopic, subEnsName, FEATURES } from "@woco/shared";
   import { siteIdForSave, siteIsLive } from "./owned-site-id.js";
   import { logFeedToManifest } from "../../manifest/feed-log.js";
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { publishSite, deploySite, loadSite, getSiteEvents, uploadSiteImage, type DeploySiteResult } from "../../api/sites.js";
   import { getMySitesSWR } from "../../api/creator-cache.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
@@ -14,6 +14,8 @@
   import type { MySiteRecord } from './types.js';
   import MySitesScreen from './MySitesScreen.svelte';
   import BuilderStripeGate from './BuilderStripeGate.svelte';
+  import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from './site-drafts.js';
+  import { forgetUnusedPhotos, isHeld, loadHeldPhotos, uploadHeldPhotos, withHeldUrls } from './held-photos.svelte.js';
   import LivePreviewPane from './LivePreviewPane.svelte';
   import TemplateTab from "./tabs/TemplateTab.svelte";
   import BrandTab from "./tabs/BrandTab.svelte";
@@ -40,8 +42,6 @@
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
   }
 
-  const DRAFT_KEY     = 'woco:site-draft';
-  const EVENTS_KEY    = 'woco:site-events-draft';
   const PREVIEW_KEY   = 'woco:site-preview';
   const LAST_SITE_KEY = 'woco:last-site-id';
   const FEED_HASH_KEY = 'woco:site-feed-hash';
@@ -49,24 +49,8 @@
   const API_URL     = import.meta.env.VITE_API_URL ?? 'http://localhost:3001';
   const WOCO_APP_URL = import.meta.env.VITE_APP_URL ?? 'https://woco.eth.limo';
 
-  function loadDraft(): Site {
-    if (typeof window === 'undefined') {
-      return newSiteFromTemplate({ siteId: uid(), ownerAddress: '0x0', templateId: 'pub-venue-v1', idGen: uid });
-    }
-    const raw = localStorage.getItem(DRAFT_KEY);
-    if (raw) {
-      try { return JSON.parse(raw) as Site; } catch { /* fall through */ }
-    }
-    return newSiteFromTemplate({ siteId: uid(), ownerAddress: '0x0', templateId: 'pub-venue-v1', idGen: uid });
-  }
-
-  function loadEventsDraft(): SiteEventEntry[] {
-    if (typeof window === 'undefined') return [];
-    const raw = localStorage.getItem(EVENTS_KEY);
-    if (raw) {
-      try { return JSON.parse(raw) as SiteEventEntry[]; } catch {}
-    }
-    return [];
+  function blankSite(templateId: TemplateId = 'pub-venue-v1'): Site {
+    return newSiteFromTemplate({ siteId: uid(), ownerAddress: '0x0', templateId, idGen: uid });
   }
 
   // Sites list is stored in the shared per-address SWR cache
@@ -102,8 +86,8 @@
   }
 
   // ── State ─────────────────────────────────────────────────────────────────────
-  let site       = $state<Site>(loadDraft());
-  let siteEvents = $state<SiteEventEntry[]>(loadEventsDraft());
+  let site       = $state<Site>(blankSite());
+  let siteEvents = $state<SiteEventEntry[]>([]);
   // Initial paint: empty. We only read the per-address cache once auth.parent is
   // known (the auth effect below). Reading at module init time would risk
   // showing whichever address last wrote to localStorage on a shared device.
@@ -111,10 +95,10 @@
   /** Swarm hash -> the WoCo name pointed at it, so a My Sites card shows its address (#576). */
   let siteNames  = $state<Record<string, string>>({});
   let screen     = $state<'my-sites' | 'builder'>('my-sites');
-  /** The builder opens only for a Stripe-verified organiser (BuilderStripeGate).
-   *  Each answer is kept under the account the gate was opened for, so a verdict
-   *  for one account can never open the builder for the next ('' = signed out,
-   *  which the gate always answers false). Missing = still checking. */
+  /** Anyone may design (owner 2026-12-28); saving to WoCo and publishing need a
+   *  Stripe-verified organiser, and the server refuses them without it. Each answer
+   *  is kept under the account it was asked for, so one account's verdict is never
+   *  used for the next ('' = signed out, always false). Missing = still checking. */
   const gateAccount = $derived(auth.isConnected && auth.parent ? auth.parent.toLowerCase() : '');
   let stripeVerdicts = $state<Record<string, boolean | null>>({});
   const stripeVerified = $derived(stripeVerdicts[gateAccount] ?? null);
@@ -194,7 +178,6 @@
   // Sites are always stored on and served by Etherna (owner decision 2026-09-22).
   const gatewayUrl      = ETHERNA_GATEWAY_URL;
   let purchaseOpen      = $state(false);
-  let pendingLogoBase64 = $state<string | null>(null);
 
   let openingId = $state<string | undefined>(undefined); // card spinner
   let openError = $state(''); // surfaced when a draft can't be opened
@@ -213,34 +196,79 @@
     }).catch(() => { stripeConnected = false; });
   });
 
-  // Autosave drafts
-  $effect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify($state.snapshot(site)));
-    }
-  });
+  // ── The draft on this device ──────────────────────────────────────────────────
+  /** Whose drafts these are: the account on screen, '' = signed out. Set together with
+   *  `site` when the identity changes, so a design is never filed under the next account. */
+  let draftOwner = '';
+  /** `site` + events as last opened, started or published: the same again is not a draft. */
+  let savedAs = '';
+  let draftUnsaved = $state(false);
+  let draftsVersion = $state(0);
+  const draftText = () => JSON.stringify([$state.snapshot(site), $state.snapshot(siteEvents)]);
 
   $effect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(EVENTS_KEY, JSON.stringify($state.snapshot(siteEvents)));
-    }
+    const text = draftText();
+    if (screen !== 'builder' || text === savedAs) return;
+    const [s, ev] = JSON.parse(text) as [Site, SiteEventEntry[]];
+    draftUnsaved = !saveDraft(draftOwner, s, ev);
+    savedAs = ''; // a draft from here on: an edit taken back is saved too
   });
+
+  /** Put a site on screen as the one being worked on. */
+  function show(next: Site, events: SiteEventEntry[]) {
+    site = next;
+    siteEvents = events;
+    savedAs = draftText();
+    draftUnsaved = false;
+    void loadHeldPhotos(next);
+  }
+
+  /** My Sites: what WoCo holds, plus designs that exist only here. */
+  const siteCards = $derived.by<MySiteRecord[]>(() => {
+    void draftsVersion;
+    void screen;
+    const known = new Set(mySites.map((r) => r.siteId));
+    const drafts = listDrafts(gateAccount).filter((d) => !known.has(d.site.siteId)).map((d) => ({
+      siteId: d.site.siteId,
+      brandName: d.site.theme.brandName || 'Untitled site',
+      accentColor: d.site.theme.palette.accent,
+      ...(isHeld(d.site.theme.logoSwarmRef) ? {} : { logoSwarmRef: d.site.theme.logoSwarmRef }),
+      updatedAt: d.updatedAt,
+    }));
+    return [...drafts, ...mySites];
+  });
+
+  function handleDeleteDraft(rec: MySiteRecord) {
+    if (!confirm(`Delete “${rec.brandName}”? It is only on this device, so it can't be brought back.`)) return;
+    dropDraft(draftOwner, rec.siteId);
+    mySites = mySites.filter((r) => r.siteId !== rec.siteId);
+    saveMySites(auth.parent, mySites);
+    draftsVersion++;
+  }
+
+  onMount(() => { void forgetUnusedPhotos(allDraftText()); });
 
   // React to identity changes. We track `auth.parent` (not just isConnected) so
   // a same-tab account switch (A → B without an intermediate logout) repaints
   // with the right user's sites instead of B briefly seeing A's data.
-  let _prevAddr = $state<string | null>(null);
+  let _prevAddr = $state<string | null | undefined>(undefined);
   $effect(() => {
+    if (!auth.ready) return;
     const addr = auth.isConnected && auth.parent ? auth.parent.toLowerCase() : null;
     if (addr === _prevAddr) return;
+    const signedOutBefore = !_prevAddr;
     _prevAddr = addr;
     siteNames = {};
-
-    if (!addr) {
-      mySites = [];
-      screen = 'builder'; // nothing to list; the Stripe gate covers the screen until sign-in
-      return;
+    mySites = [];
+    if (addr) claimDeviceDrafts(addr);
+    draftOwner = addr ?? '';
+    untrack(() => draftsVersion++);
+    // Signing in keeps the design on screen; any other change of account clears it.
+    if (!addr || !signedOutBefore) {
+      untrack(() => show(blankSite(), []));
+      screen = 'my-sites';
     }
+    if (!addr) return;
 
     // Logged in (or switched to a new identity). Force EIP-712 before any
     // per-address site list is on screen: cache is keyed by address but its
@@ -284,11 +312,10 @@
 
   function buildPreviewData(): string {
     return JSON.stringify({
-      site: $state.snapshot(site),
+      site: withHeldUrls($state.snapshot(site) as Site),
       gatewayUrl,
       apiUrl: API_URL,
       previewEvents: $state.snapshot(siteEvents),
-      previewLogoDataUrl: pendingLogoBase64 ?? undefined,
     });
   }
 
@@ -296,7 +323,7 @@
     if (typeof window === 'undefined') return;
     const data = buildPreviewData();
     lastPreviewData = data;
-    // localStorage fast-path (same-origin only; can quota-fail with large logo base64).
+    // localStorage fast-path (same-origin only).
     try {
       localStorage.setItem(PREVIEW_KEY, data);
       localStorage.setItem('woco:preview-timestamp', String(Date.now()));
@@ -446,6 +473,8 @@
     if (id === placeholder) return;
     site.siteId = id;
     site.eventsIndexTopic = siteEventsIndexTopic(id);
+    // The draft moves to its real id: written first, so it is never in neither place.
+    if (saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents))) dropDraft(draftOwner, placeholder);
     // The draft's card on My Sites, if it has one, is under the placeholder.
     if (mySites.some((r) => r.siteId === placeholder)) {
       mySites = mySites.filter((r) => r.siteId !== placeholder);
@@ -457,8 +486,26 @@
    *  tap would otherwise start a second publish behind the same sheet. */
   let publishArming = false;
 
+  /** Ask Stripe again and, if this account is not verified, open its set-up. True = carry on.
+   *  An answer that can't be read carries on: the server checks every save anyway. */
+  async function stripeLetsPublish(): Promise<boolean> {
+    const account = gateAccount;
+    const s = await getStripeAccountStatus().catch(() => null);
+    if (!s?.ok || account !== gateAccount) return account === gateAccount;
+    recordStripeVerdict(account, s.onboardingComplete === true);
+    if (s.onboardingComplete) return true;
+    stripeModalOpen = true;
+    return false;
+  }
+
   async function handlePublish() {
     if (publishState === 'publishing' || subEnsPointing || publishArming) return;
+    // Known unverified: Stripe before any passkey sheet. Nothing is read here - a wait
+    // would cost the tap its sheet - and the set-up window asks Stripe again itself.
+    if (auth.isConnected && auth.hasSession && stripeVerified === false) {
+      stripeModalOpen = true;
+      return;
+    }
     // First, while the tap still lets a passkey sheet open (the notice check below reads
     // the network): the confirm, and the key that signs the name's pointer later. Not
     // signed in yet, the sign-in is that sheet.
@@ -482,6 +529,7 @@
       const ok = await auth.ensureSession();
       if (!ok) return;
     }
+    if (stripeVerified !== true && !(await stripeLetsPublish())) return;
     if (!(await noticeLetsPublish())) return;
 
     publishState = 'publishing';
@@ -502,22 +550,19 @@
     deployedUrl = '';
     let signedWith: string | null = null;
 
-    /** Logo upload → publish config/feeds → deploy. Throws the sentinel errors
+    /** Photo uploads → publish config/feeds → deploy. Throws the sentinel errors
      * above when the server raises a gate, so the outer flow can react (open
      * the right modal) and retry. */
     const publishSequence = async () => {
       await auth.ensureOrganiserUnlock();
       adoptOwnedSiteId();
-      if (pendingLogoBase64) {
-        const imgRes = await uploadSiteImage(pendingLogoBase64, gatewayUrl);
-        if (!imgRes.ok) {
-          if (imgRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
-          if (imgRes.code === 'STRIPE_VERIFICATION_REQUIRED') throw new StripeVerificationNeeded(imgRes.error);
-          throw new Error(imgRes.error ?? 'Logo upload failed');
-        }
-        site.theme.logoSwarmRef = imgRes.data!.imageRef;
-        pendingLogoBase64 = null;
-      }
+      await uploadHeldPhotos(site, async (dataUrl) => {
+        const imgRes = await uploadSiteImage(dataUrl, gatewayUrl);
+        if (imgRes.ok && imgRes.data) return imgRes.data.imageRef;
+        if (imgRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
+        if (imgRes.code === 'STRIPE_VERIFICATION_REQUIRED') throw new StripeVerificationNeeded(imgRes.error);
+        throw new Error(imgRes.error ?? 'Photo upload failed');
+      });
 
       // Phase B: with a content-feed signer the site config becomes a
       // CLIENT-OWNED SOC (null → legacy platform-written path).
@@ -593,6 +638,9 @@
       // Refresh the instant-open copy — what was just published IS the latest.
       cacheSet(cacheKey.siteConfig(site.siteId), $state.snapshot(site), TTL.SITE_CONFIG);
       cacheSet(cacheKey.siteEventsIndex(site.siteId), $state.snapshot(siteEvents), TTL.SITE_CONFIG);
+      // WoCo holds it now: the copy here is no longer the only one.
+      savedAs = draftText();
+      dropDraft(draftOwner, site.siteId);
 
       // Manifest feed log (fire-and-forget; no-op without a feed signer). The
       // superseded deploy's contentHash is displaced → trash by the merge.
@@ -706,22 +754,10 @@
     await pointSiteName(subEnsPointer);
   }
 
-  /** The on-device draft (single slot), or null. A never-published site only
-   *  exists here — there's nothing on Swarm to load. */
-  function localDraftFor(siteId: string): Site | null {
-    try {
-      const raw = localStorage.getItem(DRAFT_KEY);
-      if (!raw) return null;
-      const draft = JSON.parse(raw) as Site;
-      return draft?.siteId === siteId ? draft : null;
-    } catch { return null; }
-  }
-
   /** Enter the builder with a loaded site + events, stamping all the per-site
    *  localStorage anchors the rest of the flow relies on. */
   function enterBuilder(rec: MySiteRecord, loaded: Site, events: SiteEventEntry[] | null) {
-    site = loaded;
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(loaded));
+    show(loaded, events ?? []);
     localStorage.setItem(LAST_SITE_KEY, rec.siteId);
     localStorage.setItem(FEED_HASH_KEY, rec.feedHash ?? '');
     feedHash = rec.feedHash ?? '';
@@ -730,10 +766,6 @@
       localStorage.getItem(`woco:site-content-hash:${rec.siteId}`) ??
       (rec.deployedUrl ?? '').match(/\/bzz\/([a-f0-9]{64})\//)?.[1] ??
       '';
-    if (events) {
-      siteEvents = events;
-      localStorage.setItem(EVENTS_KEY, JSON.stringify(events));
-    }
     // Another site: the last one's name state is not this one's.
     subEnsNotice = null;
     subEnsPointer = null;
@@ -753,12 +785,15 @@
    *  Slow path (first open on this device): blocking fetch with card spinner. */
   async function handleOpenSite(rec: MySiteRecord) {
     openError = '';
-    const cachedSite =
-      cacheGet<Site>(cacheKey.siteConfig(rec.siteId)) ?? localDraftFor(rec.siteId);
+    publishState = 'idle';
+    const draft = readDraft(draftOwner, rec.siteId);
+    // Never published: this device's copy is all there is.
+    if (draft && !siteIsLive(rec, false)) return enterBuilder(rec, draft.site, draft.events);
+    const cachedSite = cacheGet<Site>(cacheKey.siteConfig(rec.siteId)) ?? draft?.site;
 
     if (cachedSite) {
       const cachedEvents =
-        cacheGet<SiteEventEntry[]>(cacheKey.siteEventsIndex(rec.siteId)) ?? loadEventsDraft();
+        cacheGet<SiteEventEntry[]>(cacheKey.siteEventsIndex(rec.siteId)) ?? draft?.events ?? [];
       enterBuilder(rec, cachedSite, cachedEvents);
       const openedSite = JSON.stringify($state.snapshot(site));
       const openedEvents = JSON.stringify($state.snapshot(siteEvents));
@@ -774,8 +809,7 @@
             site.siteId === rec.siteId && screen === 'builder' &&
             JSON.stringify($state.snapshot(site)) === openedSite
           ) {
-            site = siteRes.data;
-            localStorage.setItem(DRAFT_KEY, JSON.stringify(siteRes.data));
+            show(siteRes.data, $state.snapshot(siteEvents));
           }
         }
         if (eventsRes.ok && eventsRes.data) {
@@ -784,8 +818,9 @@
             site.siteId === rec.siteId && screen === 'builder' &&
             JSON.stringify($state.snapshot(siteEvents)) === openedEvents
           ) {
+            const untouched = draftText() === savedAs;
             siteEvents = eventsRes.data.events;
-            localStorage.setItem(EVENTS_KEY, JSON.stringify(eventsRes.data.events));
+            if (untouched) savedAs = draftText();
           }
         }
       })();
@@ -815,8 +850,7 @@
 
   /** Start a brand-new site — open template picker so user chooses style first. */
   function handleNewSite() {
-    site = newSiteFromTemplate({ siteId: uid(), ownerAddress: '0x0', templateId: 'pub-venue-v1', idGen: uid });
-    siteEvents = [];
+    show(blankSite(), []);
     deployedUrl = '';
     feedHash = '';
     publishState = 'idle';
@@ -834,13 +868,10 @@
     if (!siteRes.ok || !siteRes.data) {
       throw new Error(siteRes.error ?? 'Site not found');
     }
-    site = siteRes.data;
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(siteRes.data));
+    show(siteRes.data, eventsRes.ok && eventsRes.data ? eventsRes.data.events : []);
     localStorage.setItem(LAST_SITE_KEY, id);
     cacheSet(cacheKey.siteConfig(id), siteRes.data, TTL.SITE_CONFIG);
     if (eventsRes.ok && eventsRes.data) {
-      siteEvents = eventsRes.data.events;
-      localStorage.setItem(EVENTS_KEY, JSON.stringify(eventsRes.data.events));
       cacheSet(cacheKey.siteEventsIndex(id), eventsRes.data.events, TTL.SITE_CONFIG);
     }
 
@@ -860,22 +891,25 @@
   }
 
   function goToMySites() {
-    // Refresh the name/logo/accent in the registry from the current draft state
-    upsertSiteRecord({
-      siteId: site.siteId,
-      brandName: site.theme.brandName || 'Untitled site',
-      logoSwarmRef: site.theme.logoSwarmRef,
-      accentColor: site.theme.palette.accent,
-      updatedAt: Date.now(),
-    });
+    // Refresh the card of a site WoCo holds; an unpublished one is listed from its draft.
+    if (mySites.some((r) => r.siteId === site.siteId)) {
+      upsertSiteRecord({
+        siteId: site.siteId,
+        brandName: site.theme.brandName || 'Untitled site',
+        ...(isHeld(site.theme.logoSwarmRef) ? {} : { logoSwarmRef: site.theme.logoSwarmRef }),
+        accentColor: site.theme.palette.accent,
+        updatedAt: Date.now(),
+      });
+    }
     screen = 'my-sites';
     publishState = 'idle';
   }
 
   function resetWithTemplate(templateId: TemplateId) {
     if (!confirm('Replace current draft with template defaults?')) return;
-    site = newSiteFromTemplate({ siteId: uid(), ownerAddress: '0x0', templateId, idGen: uid });
-    siteEvents = [];
+    // Agreed to above; a published site keeps its own copy on WoCo.
+    dropDraft(draftOwner, site.siteId);
+    show(blankSite(templateId), []);
     deployedUrl = '';
     feedHash = '';
     localStorage.removeItem(FEED_HASH_KEY);
@@ -900,7 +934,7 @@
 
   // Per-site shopId — persisted in localStorage so it survives page reloads.
   let siteShopId = $state<string | null>(
-    typeof window !== 'undefined' ? (localStorage.getItem(`woco:site-shopid:${loadDraft().siteId}`) ?? null) : null,
+    typeof window !== 'undefined' ? (localStorage.getItem(`woco:site-shopid:${untrack(() => site.siteId)}`) ?? null) : null,
   );
   $effect(() => {
     if (typeof window === 'undefined') return;
@@ -913,14 +947,20 @@
     <!-- Auth restoring from IndexedDB — avoid flashing the sign-in screen -->
     <div class="auth-loading" aria-label="Loading…"></div>
 
-  {:else if stripeVerified !== true}
+  {:else}
+  {#if stripeVerified !== true}
     {#key gateAccount}
       <BuilderStripeGate account={gateAccount} onverdict={recordStripeVerdict} />
     {/key}
+  {/if}
+  {#if draftUnsaved}
+    <div class="draft-unsaved" role="alert">Your browser is out of space, so your latest changes aren't saved on this device. Free up some space, or publish before you close this page.</div>
+  {/if}
 
-  {:else if screen === 'my-sites'}
+  {#if screen === 'my-sites'}
     <MySitesScreen
-      sites={mySites}
+      sites={siteCards}
+      ondelete={handleDeleteDraft}
       {siteNames}
       gatewayUrl={gatewayUrl}
       onopen={handleOpenSite}
@@ -1074,9 +1114,9 @@
           onselect={resetWithTemplate}
         />
       {:else if tab === 'brand'}
-        <BrandTab bind:site bind:pendingLogoBase64 {gatewayUrl} />
+        <BrandTab bind:site {gatewayUrl} />
       {:else if tab === 'pages'}
-        <PagesTab bind:site {gatewayUrl} />
+        <PagesTab bind:site {gatewayUrl} canUpload={stripeVerified === true} />
       {:else if tab === 'nav'}
         <NavTab bind:site />
       {:else if tab === 'events'}
@@ -1151,6 +1191,7 @@
       </button>
     {/if}
   {/if}
+  {/if}
 </div>
 
 {#if mobilePreviewOpen && screen === 'builder'}
@@ -1170,7 +1211,8 @@
 
 <StripeConnectModal
   bind:open={stripeModalOpen}
-  onconnected={() => { stripeConnected = true; stripeModalOpen = false; }}
+  reason={tab === 'domain' ? undefined : "Publishing a website needs a verified Stripe account. Your design is saved on this device."}
+  onconnected={() => { stripeConnected = true; stripeModalOpen = false; recordStripeVerdict(gateAccount, true); }}
   onclose={() => { stripeModalOpen = false; }}
 />
 
@@ -1180,6 +1222,14 @@
     min-height: calc(100vh - 10rem);
     display: flex;
     flex-direction: column;
+  }
+
+  .draft-unsaved {
+    padding: 0.625rem 1.5rem;
+    font-size: 0.8125rem;
+    color: var(--error);
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
   }
 
   /* ── Editor split: controls rail + live canvas ── */

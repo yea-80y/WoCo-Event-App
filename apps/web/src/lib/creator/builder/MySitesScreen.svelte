@@ -12,12 +12,14 @@
     gatewayUrl: string;
     onopen: (record: MySiteRecord) => void;
     onnew: () => void;
+    /** A design that exists only on this device. */
+    ondelete: (record: MySiteRecord) => void;
     onloadbyid: (id: string) => void;
     loadingId?: string;
     error?: string;
   }
 
-  let { sites, siteNames = {}, gatewayUrl, onopen, onnew, onloadbyid, loadingId, error }: Props = $props();
+  let { sites, siteNames = {}, gatewayUrl, onopen, onnew, ondelete, onloadbyid, loadingId, error }: Props = $props();
 
   /** The name a site is live at, if one points at its feed or its last content. A
    *  site is never shown at a gateway path (#576): no name, no address. */
@@ -150,7 +152,7 @@
               {#if rec.publishedAt}
                 <p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>
               {:else}
-                <p class="card-meta">Not yet published</p>
+                <p class="card-meta">Not yet published - saved on this device only</p>
               {/if}
 
               {#if runtimeUpdateAvailable(rec, latestRuntime)}
@@ -182,6 +184,9 @@
                   Open Builder →
                 {/if}
               </button>
+              {#if !rec.publishedAt && !rec.feedHash && !rec.deployedUrl}
+                <button class="delete-btn" onclick={() => ondelete(rec)} aria-label="Delete the draft {rec.brandName}">Delete</button>
+              {/if}
             </div>
           </article>
         {/each}
@@ -526,6 +531,17 @@
     padding: 0.75rem 1.125rem 1rem;
     border-top: 1px solid var(--border);
   }
+
+  .delete-btn {
+    margin-top: 0.5rem;
+    width: 100%;
+    padding: 0.375rem;
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+    background: none;
+  }
+
+  .delete-btn:hover { color: var(--error); }
 
   .open-btn {
     width: 100%;

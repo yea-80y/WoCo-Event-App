@@ -394,8 +394,8 @@ PUBLISH FLOW (two-step):
 AUTH: all write endpoints require the same EIP-712 session delegation used by events. Owner
 is stamped server-side from the verified parentAddress. Save, logo upload, deploy and adding an event also need a Stripe-verified
 organiser, on EVERY gateway (2026-10-02 — the router's free-hosting check alone covered only the Etherna
-fallback). An own Etherna batch no longer lets an account past (2026-12-15), and the builder itself opens
-only for a verified organiser (`builder/BuilderStripeGate.svelte`).
+fallback). An own Etherna batch no longer lets an account past (2026-12-15). Designing is open to anyone (2026-12-28):
+until Publish the site and its photos stay in the browser (`builder/{site-drafts,held-photos.svelte}.ts`).
 
 SITE IDS PROVE THEIR OWNER: `s2-{nonce}-{tag}`, the tag derived from the owner's account address
 (`@woco/shared` `site/site-id.ts`, format FROZEN). Every site write checks the id against the verified

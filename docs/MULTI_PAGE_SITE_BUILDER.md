@@ -16,8 +16,8 @@ need a full website (Black Prince pub is the first concrete client).
 > - No `PATCH /api/sites/:id`: `POST /api/sites` creates and updates. The config feed holds a
 >   pointer to a client-signed `Site` when the owner has a feed signer; pages split into
 >   `woco/site/pages/{siteId}` on the legacy path.
-> - Sites are stored on Etherna; the builder, save, logo upload and deploy need a Stripe-verified
->   organiser (an own Etherna batch no longer counts, 2026-12-15).
+> - Sites are stored on Etherna; save, photo upload and deploy need a Stripe-verified organiser (an own
+>   Etherna batch no longer counts, 2026-12-15). Designing is open to anyone (2026-12-28).
 
 
 Goal: let an organiser build a multi-page website from templates, then funnel them
