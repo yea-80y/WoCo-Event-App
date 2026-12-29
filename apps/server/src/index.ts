@@ -109,6 +109,7 @@ import { expireCheckoutSession } from "./lib/stripe/checkout-session-expire.js";
 import { saleSupplyHealth } from "./lib/chain/sale-supply.js";
 import { seatAssignMismatches } from "./lib/chain/mint-resolve.js";
 import { paidOrdersHealth, startPaidOrders } from "./lib/stripe/paid-orders-live.js";
+import { sponsorAccountHealth } from "./lib/chain/sponsor-account.js";
 import { mintProofHealth } from "./lib/chain/mint-proof.js";
 import { checkMintProofNode } from "./lib/chain/event-contract-ledger.js";
 
@@ -403,6 +404,7 @@ function healthReport() {
     // One payment, one set of tickets. Alarm: a key owns two slots, or the chain node cannot
     // support the proof a second mint needs (orders then wait, and refund at the bound).
     mintProof: mintProofHealth(),
+    sponsorAccount: sponsorAccountHealth(),
     // What was signed for each paid order. Alarm: it cannot be written or read (sales are paused),
     // or an order that had ended minted after all (`/api/ops/unfinished-sales` `ended`).
     paidOrders: paidOrdersHealth(),
