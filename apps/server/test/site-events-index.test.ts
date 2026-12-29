@@ -208,6 +208,22 @@ test("a lookup that FAILED is not an empty index: bee's 404 'lookup at failed' r
   }
 });
 
+test("the public list says it cannot be read, never that the site has no events", async () => {
+  const owner = await organiser();
+  const list = async (siteId: string) => {
+    const resp = await app.request(`/api/sites/${siteId}/events`);
+    return { status: resp.status, json: (await resp.json()) as { ok: boolean; data?: { events: unknown[] } } };
+  };
+  const faulty = await list(site(owner, "error"));
+  assert.equal(faulty.status, 503);
+  assert.equal(faulty.json.ok, false);
+  chunkReads500 = true;
+  try { assert.equal((await list(site(owner, "lookup-failed"))).status, 503); } finally { chunkReads500 = false; }
+  const none = await list(site(owner, "absent"));
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.json.data?.events, [], "a site with no events yet");
+});
+
 test("two quick adds both land, though bee never serves back what was written", async () => {
   const owner = await organiser();
   const siteId = site(owner, "absent");

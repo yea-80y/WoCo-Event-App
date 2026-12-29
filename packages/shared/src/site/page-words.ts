@@ -15,7 +15,7 @@ const tag = (name: string, v: unknown): string => (text(v) ? `<${name}>${esc(tex
 
 /** The addresses the site has, found once rather than for each link. */
 type Paths = ReadonlySet<string>;
-const pathsOf = (site: Site): Paths => new Set(["", ...pagesWithPaths(site).map((p) => p.path)]);
+const pathsOf = (site: Site, eventPaths?: boolean): Paths => new Set(["", ...pagesWithPaths(site, eventPaths).map((p) => p.path)]);
 
 /**
  * Markdown marks removed; the words of a link are kept. The server runs this on organisers' text,
@@ -76,8 +76,8 @@ function sectionWords(paths: Paths, s: Section): string {
   }
 }
 
-export function pageWordsHtml(site: Site, page: Page): string {
-  const paths = pathsOf(site);
+export function pageWordsHtml(site: Site, page: Page, eventPaths?: boolean): string {
+  const paths = pathsOf(site, eventPaths);
   const nav = (site.nav ?? []).map((n) => link(paths, n?.label, `#${text(n?.pageSlug)}`)).join("");
   const body = (page.sections ?? []).map((s) => sectionWords(paths, s)).join("");
   // Every page has one main heading: its first big one, else its title.

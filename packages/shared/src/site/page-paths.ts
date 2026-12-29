@@ -9,13 +9,15 @@
 import type { Page, Site } from "./types.js";
 
 /** Names the site's own files and `#/` routes use, now or soon. */
-const RESERVED = new Set(["assets", "icons", "bzz", "bytes", "api", "event", "events", "shop", "product", "products", "privacy-notice"]);
+const RESERVED = new Set(["assets", "icons", "bzz", "bytes", "api", "event", "shop", "product", "products", "privacy-notice"]);
 const PATH_MAX = 80;
 /** Pages past this stay `#/` pages: it bounds what one publish stores. */
 export const SITE_PAGES_MAX = 100;
 
 /** What marks a runtime release that can open a site at its page addresses (multi-site.html). */
 export const PAGE_PATHS_MARK = '<meta name="woco-page" content="">';
+/** What marks one that can also open `/events` and the event addresses below it (event-paths.ts). */
+export const EVENT_PATHS_MARK = '<meta name="woco-event" content="">';
 
 /** The file a page's slug is stored as, "" for home, null when it can only be a `#/` page. */
 export function pagePath(slug: string): string | null {
@@ -24,13 +26,16 @@ export function pagePath(slug: string): string | null {
   return name.length <= PATH_MAX && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && !RESERVED.has(name) ? name : null;
 }
 
-/** Every page with an address of its own, home excluded; the first of two that share one keeps it. */
-export function pagesWithPaths(site: Pick<Site, "pages">): { path: string; page: Page }[] {
+/**
+ * Every page with an address of its own, home excluded; the first of two that share one keeps it.
+ * Without `eventPaths`, `/events` stays a `#/` page, as apps and runtimes from before it have it.
+ */
+export function pagesWithPaths(site: Pick<Site, "pages">, eventPaths = true): { path: string; page: Page }[] {
   const seen = new Set<string>();
   const out: { path: string; page: Page }[] = [];
   for (const page of site.pages ?? []) {
     const path = typeof page?.slug === "string" ? pagePath(page.slug) : null;
-    if (!path || seen.has(path) || out.length >= SITE_PAGES_MAX) continue;
+    if (!path || seen.has(path) || out.length >= SITE_PAGES_MAX || (path === "events" && !eventPaths)) continue;
     seen.add(path);
     out.push({ path, page });
   }

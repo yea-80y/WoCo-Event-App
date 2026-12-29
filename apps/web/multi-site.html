@@ -5,6 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Site</title>
     <meta name="woco-page" content="">
+    <meta name="woco-event" content="">
+    <script>
+      // Opened deeper than the site's root: its files are linked from there (site-links.ts, siteRoot).
+      (function () {
+        var page = document.querySelector('meta[name="woco-page"]');
+        if (page.content.charAt(0) !== "/" || document.querySelector("base")) return;
+        var root = (/^\/bzz\/[^/]+\//.exec(location.pathname) || ["/"])[0];
+        if (location.pathname.indexOf("/", root.length) < 0) return;
+        var base = document.createElement("base");
+        base.href = root;
+        document.head.appendChild(base);
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>
