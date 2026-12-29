@@ -517,7 +517,7 @@ profiles. Reasons:
 2. **Blast radius.** The platform batch already stamps recovery data, tickets, profiles and site
    pointers (`project_woco_batch_blast_radius`). Putting a short TTL on that is catastrophic — a
    missed top-up destroys the platform, not just old orders. There is already precedent: an expired
-   batch killed `forkmate.co.uk`'s feed manifest.
+   batch killed a test site's feed manifest.
 3. **Legal.** "We can delete attendee data on request" is only true if attendee data sits on
    something that can be allowed to expire independently.
 
