@@ -60,6 +60,42 @@ test("an event from a link is published only once the list is confirmed", () => 
   assert.equal(src.split("<PublishButton").length, 2, "one publish button, the gated one");
 });
 
+test("what is sent is what was there at the press", () => {
+  const src = code(read("src/lib/creator/events/PublishButton.svelte"));
+  const publish = src.slice(src.indexOf("async function handlePublish()"), src.indexOf("async function registerAndFinalise()"));
+  const at = (what: string) => { const i = publish.indexOf(what); assert.ok(i > 0, what); return i; };
+  assert.ok(at("const pressed = asItStands();") < at("await "), "taken before anything waits");
+  const guard = at("if (asItStands() !== pressed || auth.parent !== account || !canPublish || disabled) {");
+  const send = at("await createEventStreaming(");
+  assert.ok(guard < send && !publish.slice(guard, send).includes("await"), "nothing waits between the check and the sending");
+  // Every prop that reaches the request is compared.
+  const compared = /const asItStands = \(\) => JSON\.stringify\(\[([^\]]*)\]\);/.exec(src)![1]!.split(",").map((s) => s.trim()).filter(Boolean);
+  const all = ["title", "tagline", "description", "startDate", "endDate", "location", "geo", "tags", "series", "orderFields", "claimMode", "imageDataUrl"];
+  assert.deepEqual(compared, all);
+  const props = /let \{([\s\S]*?)\}: Props = \$props\(\);/.exec(src)![1]!.split(",").map((s) => /\w+/.exec(s)?.[0] ?? "").filter(Boolean);
+  const settings = ["disabled", "disabledReason", "apiUrl", "skipAutoList", "label", "gatewayUrl", "onpublished"];
+  assert.deepEqual(props.filter((p) => !all.includes(p)).sort(), settings.sort(), "a new prop is either part of the event or a setting of the button");
+});
+
+test("the form says what was not kept, whose Stripe it asked about, and what another tab published", () => {
+  const form = code(read("src/lib/creator/SiteBuilder.svelte"));
+  assert.match(form, /keepDraftPhoto\(key, photo\)\.catch\(\(\) => \{ if \(photoKey === key\) photoUnsaved = true; \}\);/);
+  assert.match(form, /\{#if draftUnsaved \|\| photoUnsaved\}/);
+  assert.match(form, /\{#key account\}<StripeVerifyGate bind:verified=\{stripeVerified\} \/>\{\/key\}/);
+  assert.match(form, /<svelte:window onstorage=\{onOtherTab\} \/>/);
+  assert.match(form, /if \(e\.newValue === eventPublishedFrom\(draftOwner, draftId\)\) publishedBefore = e\.newValue;/);
+  const gate = code(read("src/lib/creator/events/StripeVerifyGate.svelte"));
+  assert.match(gate, /const s = await getStripeAccountStatus\(\);\s*if \(auth\.parent !== asked\) return;/);
+  assert.match(gate, /if \(auth\.parent === asked\) verified = false;/);
+});
+
+test("a link's venue is looked up only once the place search is used", () => {
+  assert.match(code(read("src/lib/creator/SiteBuilder.svelte")), /fromLink=\{!!linkOrigin\}/);
+  assert.match(code(read("src/lib/creator/events/EventEditor.svelte")), /<LocationPicker bind:geo bind:location \{fromLink\} \/>/);
+  assert.match(code(read("src/lib/creator/events/LocationPicker.svelte")), /waitForFocus=\{fromLink && seed === initial\.location\}/);
+  assert.match(code(read("src/lib/creator/events/PlaceSearch.svelte")), /if \(!waitForFocus\) void runSearch\(s\);/);
+});
+
 test("the form waits for the sign-in, and another link is another form", () => {
   const src = code(read("src/CreatorApp.svelte"));
   assert.match(src, /route === "site-builder"\}\s*\{#if auth\.ready\}\s*\{#key `\$\{router\.params\.link \?\? ""\}\|\$\{router\.params\.draft \?\? ""\}`\}\s*<SiteBuilder \/>/);

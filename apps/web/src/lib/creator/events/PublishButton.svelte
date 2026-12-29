@@ -168,8 +168,14 @@
     }
   }
 
+  /** Everything the event is made from, as the form stands now. */
+  const asItStands = () => JSON.stringify([
+    title, tagline, description, startDate, endDate, location, geo, tags, series, orderFields, claimMode, imageDataUrl,
+  ]);
+
   async function handlePublish() {
     if (!canPublish || publishing || disabled) return;
+    const pressed = asItStands();
     publishing = true;
     error = null;
     progress = 0;
@@ -182,6 +188,7 @@
         const ok = await loginRequest.request();
         if (!ok) { error = "Login cancelled"; return; }
       }
+      const account = auth.parent;
       progress = 1;
 
       // One gate: how many signatures this takes depends on the login kind and
@@ -216,6 +223,38 @@
       const issuing = await ensureIssuingKey();
       progress = 8;
 
+      phase = "building";
+      step = "Creating your tickets…";
+
+      // Allocated seating: the plan is stored first, because each seated ticket
+      // type's manifest names it (and so does the on-chain record of that manifest).
+      const seatPlans = new Map<string, import("@woco/shared/seating/template").SeatPlanTemplate>();
+      if (series.some((s) => s.seating)) {
+        step = "Saving your seating plan…";
+        const { uploadSeatPlan } = await import("../../api/seating.js");
+        for (const s of series) {
+          if (s.seating) seatPlans.set(s.seriesId, await uploadSeatPlan(s.seating.plan, gatewayUrl));
+        }
+        step = "Creating your tickets…";
+      }
+
+      // Phase B: the event feed is ALWAYS client-owned. We never platform-sign an
+      // event feed — the platform signer's only job now is the WoCo directory entry.
+      // `apiUrl` (the same default API the server stamps against) and `skipAutoList`
+      // (the "don't list on WoCo" opt-out) are DIRECTORY concerns, not signing ones;
+      // neither must gate signing. Only kinds holding a deterministic raw key
+      // (passkey/web3auth/local) return a signer today; web3/coinbase return null
+      // until they get a feed-signer path, and the server legacy-writes those.
+      const feedSigner = await auth.getContentFeedSigner();
+
+      // Everything above waited on a person or the network, with the form still live behind it: a
+      // late answer from Stripe can change the currency under the same numbers. What is sent must be
+      // what was there at the press, so nothing may wait between here and the request.
+      if (asItStands() !== pressed || auth.parent !== account || !canPublish || disabled) {
+        error = "The event changed while it was getting ready, so nothing was published. Check it and press again.";
+        return;
+      }
+
       // Convert the datetime-local picker values (local wall-clock, no zone) to
       // absolute UTC instants for storage. This is what makes dates unambiguous:
       // the server reads the same instant regardless of its own timezone, and
@@ -232,21 +271,6 @@
       };
 
       // ── Build manifests ───────────────────────────────────────────────
-      phase = "building";
-      step = "Creating your tickets…";
-
-      // Allocated seating: the plan is stored first, because each seated ticket
-      // type's manifest names it (and so does the on-chain record of that manifest).
-      const seatPlans = new Map<string, import("@woco/shared/seating/template").SeatPlanTemplate>();
-      if (series.some((s) => s.seating)) {
-        step = "Saving your seating plan…";
-        const { uploadSeatPlan } = await import("../../api/seating.js");
-        for (const s of series) {
-          if (s.seating) seatPlans.set(s.seriesId, await uploadSeatPlan(s.seating.plan, gatewayUrl));
-        }
-        step = "Creating your tickets…";
-      }
-
       // Strip data: URL prefix to get raw base64, then upload image to get hash.
       // The image hash is embedded in object metadata so it matches the event feed.
       // We pass an empty string if the image isn't available yet (rare edge case).
@@ -267,15 +291,6 @@
       phase = "uploading";
       step = "Publishing your event…";
       progress = 20;
-
-      // Phase B: the event feed is ALWAYS client-owned. We never platform-sign an
-      // event feed — the platform signer's only job now is the WoCo directory entry.
-      // `apiUrl` (the same default API the server stamps against) and `skipAutoList`
-      // (the "don't list on WoCo" opt-out) are DIRECTORY concerns, not signing ones;
-      // neither must gate signing. Only kinds holding a deterministic raw key
-      // (passkey/web3auth/local) return a signer today; web3/coinbase return null
-      // until they get a feed-signer path, and the server legacy-writes those.
-      const feedSigner = await auth.getContentFeedSigner();
 
       const result = await createEventStreaming(
         {
