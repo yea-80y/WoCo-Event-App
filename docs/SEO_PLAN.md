@@ -48,10 +48,14 @@ assumption in the plumbing, so organiser copy quality is not the binding constra
   injection (`apps/server/src/routes/sites.ts`, the `headLines` block in the deploy route) writes `og:*`, `twitter:*` and
   `meta description` but **never `<title>`**. Real title is set only by JS at runtime
   (`MultiSiteApp.svelte`, `document.title = site.theme.brandName`).
+- ✅ **DONE 2026-12-29 (websites' pages):** each page is a file at its own address, `/about`, with its own title,
+  description, canonical and words (`packages/shared/src/site/page-{paths,words,html}.ts`); a site gets it when next
+  republished. Still `#/`: events, the shop and privacy notices inside a website. The finding as it was:
 - **Hash routing** — `#/about`, `#/contact` (`MultiSiteApp.svelte` `parseHash()`). Crawlers discard
   the fragment, so an N-page site is ONE indexable URL. Parts 1+2 above have nowhere to land.
 - `Page.metaDescription` is defined (`packages/shared/src/site/types.ts:254`) and read at
-  runtime (`MultiSiteApp.svelte:219`) but **has no editor field anywhere in the builder**.
+  runtime (`MultiSiteApp.svelte:219`) but **has no editor field anywhere in the builder**. (It has one since
+  2026-12-29: "Search and sharing" on each page, `builder/PageSearchPanel.svelte`.)
 - H1s are accidental: `HeroSection.svelte:25` emits one, and (⚠️ omitted originally)
   `components/site/EventPage.svelte` emits `<h1 class="event-title">` (line 398 on 2026-10-05). A page without a hero has no
   H1; `RichTextSection.svelte:14` turns a user's `# ` into a second H1. No warnings.

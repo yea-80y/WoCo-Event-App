@@ -88,7 +88,11 @@ POST /api/sites
 POST /api/sites/:id/deploy   (body carries the browser's build: `collection`)
   · rebuilds the site (SITE_CONFIG + SEO/PWA meta, release linked) from its
     own inputs and its own copy of the release; refuses unless the browser's
-    six objects are byte-identical; an app without a build gets CLIENT_BUILD_REQUIRED
+    objects are byte-identical; an app without a build gets CLIENT_BUILD_REQUIRED
+  · each page is a file at its own address (`/whats-on`) with its own words and meta, when the request says
+    `pagePaths` and the release's template has the `woco-page` mark; otherwise the one-file site, as before.
+    A slug that cannot be one plain level (`pagePath`) stays a `#/` page of the home file. An address with no
+    file opens the site's home page, because the gateway answers it with the index document
   · stores its build with /bytes (Etherna: the owner's own batch, else the
     shared platform batch as free hosting)
   · advances the per-site pointer feed (client-signed when the site is)

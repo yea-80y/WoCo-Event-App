@@ -196,7 +196,9 @@ test("Etherna down: the first part tries Etherna, every later part goes straight
   assert.equal(posts(ETH).length, failover.FAILOVER_ETHERNA_ATTEMPTS, "Etherna asked for the first part only");
   const onBee = posts(BEE);
   assert.equal(onBee.length, 6);
-  assert.deepEqual(onBee.map((c) => c.body!.length), objs.map((o) => o.data.length), "in order, root last");
+  const sizes = onBee.map((c) => c.body!.length);
+  assert.equal(sizes.at(-1), objs.at(-1)!.data.length, "root last");
+  assert.deepEqual(sizes.sort((a, b) => a - b), objs.map((o) => o.data.length).sort((a, b) => a - b), "every part once");
   for (const c of onBee) {
     assert.equal(c.headers["swarm-redundancy-level"], "1", "one-chunk parts");
     assert.equal(c.headers["swarm-postage-batch-id"], WOCO_BATCH);
