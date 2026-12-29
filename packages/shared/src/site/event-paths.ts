@@ -1,8 +1,9 @@
 /**
  * An event's address inside a website: `/events/summer-party-1a2b3c4d`. The last part, the first
  * eight characters of the event's id, is what opens the event. The words before it are for people
- * and search engines and decide nothing, so no renaming, adding or removing of events can make an
- * address show another one.
+ * and search engines and decide nothing, so renaming an event changes no address. Two events of one
+ * site that share a code (about 1 in 4 billion for any two) are opened by neither address; if one
+ * then leaves the site, the code opens the other.
  */
 
 /** The code of an event id, or null when the id is not one of ours (a UUID). */
