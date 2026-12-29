@@ -89,6 +89,7 @@ import { firstWriteRetryHealth } from "./lib/swarm/first-write-retry.js";
 import { apiBodyLimit } from "./lib/http/body-limit.js";
 import { agentCard, agentOpenApi, agentBaseUrl } from "./agent/discovery.js";
 import { startDomainPoller } from "./lib/domains/poller.js";
+import { startDomainLiveNotices } from "./lib/domains/live-notice-live.js";
 import { onchainRegistryHealth } from "./lib/event/onchain-registry.js";
 import { issuerBindingHealth } from "./lib/issuer/binding.js";
 import { directoryHealth, startSnapshotMaintenance } from "./lib/event/directory-snapshot.js";
@@ -1313,6 +1314,7 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 // by the first buyer whose ticket never arrived. Non-fatal by design.
 checkEmailProviderConfig();
 checkMarketingSenderConfig();
+startDomainLiveNotices();
 startDomainPoller();
 // Fail fast on a bad event-contract config. Deliberately NOT inside a catch:
 // every runtime reader of this config sits behind a handler that fails open or

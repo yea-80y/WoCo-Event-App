@@ -1,882 +1,636 @@
+<!--
+  "Your own domain": the ONE domain card, for websites (DomainTab) and event pages (SiteBuilder).
+
+  Three stages, each saying exactly what to do next: add the records (copied from here, checked by the server),
+  the secure connection being set up, live. A root domain brings its www and the reverse; the www sends visitors to
+  the address the organiser chose. While the card is open it checks every 15 seconds for 15 minutes; after that the
+  server keeps checking every 15 minutes and emails the organiser when it is live.
+-->
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import type { DomainEntry } from '../../api/domains.js';
-  import { registerSiteDomain, verifyDomainDns, getSiteDomains, removeDomain } from '../../api/domains.js';
+  import { onDestroy, onMount } from 'svelte';
+  import { normaliseHostname, planDomain, type DomainCheck, type DomainDnsTarget, type DomainRecord } from '@woco/shared/site/custom-domain';
+  import {
+    checkDomainNow, connectDomain, DomainProofRequired, getDnsTarget, getPageDomains, removeDomain,
+    type DomainEntry, type DomainPage,
+  } from '../../api/domains.js';
   import { getProviderInstructions } from './domain-instructions.js';
+  import { problemNote, recordsHeading, stageOf, STAGE_LABEL } from './domain-copy.js';
   import { auth } from '../../auth/auth-store.svelte.js';
 
   interface Props {
-    siteId: string;
-    contentHash: string;
-    feedManifestHash?: string;
+    page: DomainPage;
+    /** The feed manifest of the page's last publish: the server binds only to a publish it recorded. */
+    feedManifestHash: string;
   }
 
-  let { siteId, contentHash, feedManifestHash = '' }: Props = $props();
+  let { page, feedManifestHash }: Props = $props();
 
-  let hostnameInput = $state('');
-  let entry       = $state<DomainEntry | null>(null);
-  let loadingInit = $state(true);
-  let registering = $state(false);
-  let verifying   = $state(false);
-  let removing    = $state(false);
-  let error       = $state('');
-  let copied      = $state<string | null>(null);
+  const POLL_EVERY_MS = 15_000;
+  const POLL_FOR_MS = 15 * 60_000;
 
-  const instr = $derived(entry ? getProviderInstructions(entry.provider ?? 'Unknown') : null);
+  let loading = $state(true);
+  let loadError = $state('');
+  let dns = $state<DomainDnsTarget | null>(null);
+  let primary = $state<DomainEntry | null>(null);
+  let partner = $state<DomainEntry | null>(null);
+  let others = $state<DomainEntry[]>([]);
+  let checks = $state<Record<string, DomainCheck>>({});
 
-  const CC_SLDS = new Set(['co', 'org', 'net', 'gov', 'ac', 'me', 'ltd', 'plc', 'sch', 'com', 'edu', 'mil']);
+  let editing = $state(false);
+  let input = $state('');
+  let inputError = $state('');
+  let error = $state('');
+  let busy = $state<'connect' | 'check' | 'remove' | null>(null);
+  let confirmRemove = $state(false);
+  let copied = $state<string | null>(null);
+  /** Another account holds (or last held) the domain: the record that proves it is this organiser's. */
+  let proof = $state<{ record: DomainRecord; message: string } | null>(null);
+  const proofShown = $derived(proof && proof.record.hostname === `_woco-verify.${normaliseHostname(input) ?? ''}` ? proof : null);
 
-  function apexDomain(hostname: string): string {
-    const parts = hostname.split('.');
-    if (parts.length <= 2) return hostname;
-    const tld = parts[parts.length - 1];
-    const sld = parts[parts.length - 2];
-    if (tld.length === 2 && CC_SLDS.has(sld)) return parts.slice(-3).join('.');
-    return parts.slice(-2).join('.');
+  let pollUntil = $state(0);
+  let polling = $state(false);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const noun = $derived(page.kind === 'site' ? 'website' : 'page');
+
+  function storedCheck(e: DomainEntry): DomainCheck {
+    return {
+      hostname: e.hostname,
+      verified: e.verified,
+      live: e.live === true,
+      ...(e.problem ? { problem: e.problem } : {}),
+      ...(e.found ? { found: e.found } : {}),
+      ...(e.checkedAt ? { checkedAt: e.checkedAt } : {}),
+    };
   }
 
-  const isApex = $derived(entry ? entry.hostname === apexDomain(entry.hostname) : false);
+  function adopt(entries: DomainEntry[]) {
+    const primaries = entries.filter((e) => !e.redirectTo);
+    primary = primaries[0] ?? null;
+    others = primaries.slice(1);
+    partner = primary ? entries.find((e) => e.redirectTo === primary!.hostname) ?? null : null;
+    const next: Record<string, DomainCheck> = {};
+    for (const e of entries) next[e.hostname] = storedCheck(e);
+    checks = next;
+  }
 
-  const cnameNameField = $derived((() => {
-    if (!entry) return 'www';
-    const apex = apexDomain(entry.hostname);
-    if (entry.hostname === apex) return '@';
-    return entry.hostname.slice(0, -(apex.length + 1));
-  })());
-
-  const providerLabel = $derived(
-    entry?.provider && entry.provider !== 'Unknown' ? entry.provider : 'your DNS provider'
+  const plan = $derived(primary && dns ? planDomain(primary.hostname, dns) : null);
+  /** The records to add: the primary's, and the partner's only when that name was connected with it. */
+  const records = $derived<DomainRecord[]>(
+    plan ? plan.records.filter((r) => r.hostname === primary!.hostname || r.hostname === partner?.hostname) : [],
+  );
+  const primaryCheck = $derived(primary ? checks[primary.hostname] ?? null : null);
+  const partnerCheck = $derived(partner ? checks[partner.hostname] ?? null : null);
+  const stage = $derived(stageOf(primaryCheck));
+  const provider = $derived(primary?.provider && primary.provider !== 'Unknown' ? primary.provider : undefined);
+  const steps = $derived(primary && dns ? getProviderInstructions(primary.provider ?? 'Unknown', dns) : null);
+  const recordOf = (hostname: string) => records.find((r) => r.hostname === hostname);
+  const partnerRecord = $derived(partner ? recordOf(partner.hostname) : undefined);
+  /** The provider's steps for the primary's record type (a root domain's A record, else a CNAME). */
+  const stepList = $derived(
+    steps ? (records[0]?.type === 'A' ? (steps.aRecordSteps ?? steps.cnameSteps) : steps.cnameSteps) : [],
+  );
+  const notes = $derived(
+    [primaryCheck, partnerCheck]
+      .map((c) => (c ? problemNote(c, recordOf(c.hostname), primary?.provider) : null))
+      .filter((n): n is { title: string; body: string } => n !== null),
   );
 
   onMount(async () => {
     try {
-      const domains = await getSiteDomains(siteId);
-      if (domains.length > 0) {
-        entry = domains[0];
-        hostnameInput = entry.hostname;
-      }
-    } catch { /* non-fatal */ }
-    loadingInit = false;
+      const entries = await getPageDomains(page);
+      dns = entries.find((e) => e.dns)?.dns ?? (await getDnsTarget());
+      adopt(entries);
+      if (primary && !primaryCheck?.live) startPolling();
+    } catch (e) {
+      loadError = e instanceof Error ? e.message : 'Could not load your domain.';
+    } finally {
+      loading = false;
+    }
   });
 
-  async function connect() {
-    const h = hostnameInput.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
-    if (!h || registering) return;
-    if (!contentHash) {
-      error = 'Re-publish your site first — the deploy hash is needed to link a domain.';
+  onDestroy(stopPolling);
+
+  function stopPolling() {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    polling = false;
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollUntil = Date.now() + POLL_FOR_MS;
+    polling = true;
+    void tick();
+  }
+
+  async function tick() {
+    if (!primary || checks[primary.hostname]?.live && (!partner || checks[partner.hostname]?.live)) {
+      stopPolling();
       return;
     }
-    error = '';
-    registering = true;
+    if (document.visibilityState === 'visible') await runCheck(false);
+    if (Date.now() >= pollUntil) {
+      stopPolling();
+      return;
+    }
+    timer = setTimeout(tick, POLL_EVERY_MS);
+  }
+
+  async function runCheck(byHand: boolean) {
+    if (!primary) return;
+    if (byHand) busy = 'check';
     try {
-      await auth.ensureOrganiserUnlock();
-      entry = await registerSiteDomain(h, siteId, contentHash, feedManifestHash);
+      const r = await checkDomainNow(primary.hostname);
+      const next = { ...checks, [r.hostname]: r };
+      for (const p of r.partners) next[p.hostname] = p;
+      checks = next;
+      if (byHand) error = '';
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Registration failed';
+      if (byHand) error = e instanceof Error ? e.message : 'We couldn\'t check just now.';
     } finally {
-      registering = false;
+      if (byHand) busy = null;
     }
   }
 
-  async function verify() {
-    if (!entry || verifying) return;
+  function beginEdit() {
+    input = primary?.hostname ?? '';
+    inputError = '';
     error = '';
-    verifying = true;
+    editing = true;
+  }
+
+  async function connect() {
+    if (busy) return;
+    const h = normaliseHostname(input);
+    if (!h) {
+      inputError = 'That doesn\'t look like a domain - try one like tickets.yourvenue.com or yourvenue.com.';
+      return;
+    }
+    if (primary && h === primary.hostname) {
+      editing = false;
+      return;
+    }
+    inputError = '';
+    error = '';
+    busy = 'connect';
     try {
-      const res = await verifyDomainDns(entry.hostname);
-      if (res.verified) {
-        entry = { ...entry, verified: true, verifiedAt: new Date().toISOString() };
-      } else {
-        error = res.error ?? "DNS not found yet — it can take a few minutes to propagate";
+      await auth.ensureOrganiserUnlock();
+      const res = await connectDomain(h, page, feedManifestHash);
+      const old = primary;
+      dns = res.dns;
+      adopt([res, ...(res.partner ? [res.partner] : [])]);
+      editing = false;
+      // Switching: the old domain stops showing this page now, unless it is the new one's www.
+      if (old && old.hostname !== res.hostname && old.hostname !== res.partner?.hostname) {
+        try {
+          await removeDomain(old.hostname);
+        } catch {
+          error = `${res.hostname} is connected, but ${old.hostname} could not be disconnected. Connect it again and choose Disconnect.`;
+        }
       }
+      proof = null;
+      startPolling();
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Check failed';
+      if (e instanceof DomainProofRequired) {
+        // Asked again with the record still missing: same record, so say why nothing moved.
+        const again = proof?.record.value === e.proof.value;
+        proof = { record: e.proof, message: again ? 'We can\'t see that record yet. New records usually show up within a few minutes - try again shortly.' : e.message };
+      } else {
+        inputError = e instanceof Error ? e.message : 'We couldn\'t connect that domain - try again.';
+      }
     } finally {
-      verifying = false;
+      busy = null;
     }
   }
 
-  function copy(text: string, key: string) {
-    navigator.clipboard.writeText(text);
-    copied = key;
-    setTimeout(() => { if (copied === key) copied = null; }, 2000);
-  }
-
-  function editDomain() {
-    hostnameInput = entry?.hostname ?? '';
-    entry = null;
-    error = '';
-  }
-
-  async function disconnect() {
-    if (!entry || removing) return;
-    removing = true;
+  async function disconnect(hostname: string) {
+    if (busy) return;
+    busy = 'remove';
     error = '';
     try {
       await auth.ensureOrganiserUnlock();
-      await removeDomain(entry.hostname);
-      hostnameInput = '';
-      entry = null;
+      await removeDomain(hostname);
+      if (primary?.hostname === hostname) {
+        stopPolling();
+        primary = null;
+        partner = null;
+        input = '';
+      } else {
+        others = others.filter((o) => o.hostname !== hostname);
+      }
+      confirmRemove = false;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to remove domain';
+      error = e instanceof Error ? e.message : 'We couldn\'t disconnect it - try again.';
     } finally {
-      removing = false;
+      busy = null;
     }
   }
 
-  function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Enter') connect();
+  async function copy(text: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = key;
+      setTimeout(() => { if (copied === key) copied = null; }, 1800);
+    } catch { /* the value is on screen to select by hand */ }
   }
 
-  const PROVIDER_COLORS: Record<string, string> = {
-    Cloudflare:          '#f48120',
-    GoDaddy:             '#00a4a6',
-    Namecheap:           '#de3c25',
-    Squarespace:         '#000000',
-    IONOS:               '#003d8f',
-    'AWS Route 53':      '#ff9900',
-    Porkbun:             '#ef4444',
-    OVHcloud:            '#123f82',
-    Gandi:               '#00bcd4',
-    Bluehost:            '#2563eb',
-    HostGator:           '#f97316',
-    DreamHost:           '#47b5e6',
-    'Heart Internet':    '#d6284f',
-    'Hetzner DNS':       '#d50c2d',
-    'Network Solutions': '#005a9c',
-    '123-reg':           '#e11d48',
-    'One.com':           '#1d4ed8',
-    Strato:              '#e83e2e',
-    Fasthosts:           '#ff3c00',
-    'Name.com':          '#6d28d9',
-    Hover:               '#374151',
-  };
+  function recordState(r: DomainRecord): 'ok' | 'wait' {
+    const c = checks[r.hostname];
+    return c && (c.verified || c.live) ? 'ok' : 'wait';
+  }
 
-  const providerColor = $derived(
-    entry?.provider ? (PROVIDER_COLORS[entry.provider] ?? '#6b7280') : '#6b7280'
-  );
+  const STAGES = [
+    { key: 'add', label: 'Add the records' },
+    { key: 'securing', label: 'Secure connection' },
+    { key: 'live', label: 'Live' },
+  ] as const;
+  const stageIndex = $derived(stage === 'live' ? 3 : stage === 'securing' ? 1 : 0);
 </script>
 
-<!-- Only shown once the site has been deployed (parent controls visibility) -->
-<div class="domain-linker">
-
-  <!-- ── Top row — always visible ──────────────────────────────────────── -->
-  <div class="top-row">
-    <div class="row-left">
-      <svg class="link-icon" width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-        <path d="M5.5 7.5a3.5 3.5 0 0 0 5 0l1.5-1.5a3.536 3.536 0 0 0-5-5L6 2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M7.5 5.5a3.5 3.5 0 0 0-5 0L1 7a3.536 3.536 0 0 0 5 5L7 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <span class="row-label">Your own domain</span>
-    </div>
-
-    {#if loadingInit}
-      <span class="loading-pulse"></span>
-
-    {:else if !entry}
-      <!-- Input form -->
-      <div class="input-wrap">
-        <input
-          class="domain-input"
-          type="text"
-          placeholder="events.mybar.com or mybar.com"
-          bind:value={hostnameInput}
-          onkeydown={handleKeydown}
-          disabled={registering}
-          spellcheck={false}
-          autocapitalize="none"
-          autocomplete="off"
-        />
-        <button
-          class="connect-btn"
-          onclick={connect}
-          disabled={registering || !hostnameInput.trim()}
-        >
-          {#if registering}
-            <span class="btn-spinner" aria-hidden="true"></span>Checking…
-          {:else}
-            Connect
-          {/if}
-        </button>
-      </div>
-      <span class="row-hint">Visitors use your URL</span>
-
-    {:else if entry.verified}
-      <!-- Verified — compact success row -->
-      <span class="hostname-text">{entry.hostname}</span>
-      <span class="badge badge--live">✓ Live</span>
-      <button class="ghost-btn" onclick={editDomain}>Change</button>
-      <button class="ghost-btn ghost-btn--danger" onclick={disconnect} disabled={removing}>
-        {removing ? '…' : 'Disconnect'}
-      </button>
-
-    {:else}
-      <!-- Registered but awaiting DNS -->
-      <span class="hostname-text">{entry.hostname}</span>
-      {#if entry.provider && entry.provider !== 'Unknown'}
-        <span class="provider-pill" style="--pc: {providerColor}">
-          {entry.provider}
-        </span>
-      {/if}
-      <span class="badge badge--pending">Awaiting DNS</span>
-      <button class="ghost-btn" onclick={editDomain}>Change</button>
-      <button class="ghost-btn ghost-btn--danger" onclick={disconnect} disabled={removing}>
-        {removing ? '…' : 'Disconnect'}
-      </button>
+<section class="dc" aria-label="Your own domain">
+  <header class="dc-head">
+    <span class="dc-title">Your own domain</span>
+    {#if primary && !editing}
+      <span class="chip chip--{stage}" aria-live="polite">{STAGE_LABEL[stage]}</span>
     {/if}
-  </div>
+  </header>
 
-  <!-- ── Error bar ───────────────────────────────────────────────────── -->
-  {#if error}
-    <div class="error-bar">{error}</div>
-  {/if}
+  {#if loading}
+    <div class="dc-loading" aria-label="Loading"><span></span><span></span><span></span></div>
 
-  <!-- ── Instructions — shown when registered but not yet verified ──── -->
-  {#if entry && !entry.verified}
-    <div class="instr-panel">
+  {:else if loadError}
+    <p class="note note--error">{loadError}</p>
 
-      <!-- Where to make changes -->
-      <div class="where-header">
-        <span class="where-label">Where to make changes</span>
-        {#if entry.provider && entry.provider !== 'Unknown'}
-          <span class="provider-target" style="--pc: {providerColor}">{entry.provider}</span>
-        {:else}
-          <span class="provider-target" style="--pc: #6b7280">Your DNS provider</span>
-        {/if}
-        {#if entry.provider && entry.provider !== 'Unknown'}
-          <span class="registrar-note">— not your domain registrar</span>
-        {/if}
-      </div>
+  {:else if !primary || editing}
+    <!-- ── Connect ─────────────────────────────────────────────────────── -->
+    <p class="lead">
+      Show this {noun} at a domain you already own, like <span class="mono">tickets.yourvenue.com</span>
+      or <span class="mono">yourvenue.com</span>.
+    </p>
+    <form class="connect" onsubmit={(e) => { e.preventDefault(); void connect(); }}>
+      <label class="sr" for="dc-input-{page.id}">Domain</label>
+      <input
+        id="dc-input-{page.id}"
+        class="connect-input"
+        type="text"
+        inputmode="url"
+        placeholder="tickets.yourvenue.com"
+        bind:value={input}
+        disabled={busy === 'connect'}
+        spellcheck={false}
+        autocapitalize="none"
+        autocomplete="off"
+        aria-invalid={inputError ? 'true' : undefined}
+        aria-describedby={inputError ? `dc-err-${page.id}` : `dc-hint-${page.id}`}
+      />
+      <button class="btn btn--primary" type="submit" disabled={busy === 'connect' || !input.trim()}>
+        {busy === 'connect' ? 'Connecting…' : proofShown ? 'Check and connect' : 'Connect'}
+      </button>
+    </form>
+    {#if inputError}
+      <p class="note note--error" id="dc-err-{page.id}">{inputError}</p>
+    {:else if proofShown}
+      <div class="note note--info" role="status" id="dc-hint-{page.id}"><strong>Prove this domain is yours.</strong> {proofShown.message}</div>
+      {@render recordTable([proofShown.record], false)}
+      <p class="hint">Add it where your domain's records are managed, then press Check and connect. You can delete it once the domain is connected.</p>
+    {:else if editing && primary}
+      <p class="hint" id="dc-hint-{page.id}">Switching stops <span class="mono">{primary.hostname}</span> showing this {noun}. Delete its records at your domain provider afterwards.</p>
+    {:else}
+      <p class="hint" id="dc-hint-{page.id}">Next you add one or two records where your domain is managed. We show you exactly what to copy, and check them for you.</p>
+    {/if}
+    {#if editing}
+      <button class="btn btn--quiet" onclick={() => { editing = false; inputError = ''; }}>Cancel</button>
+    {/if}
 
-      <!-- DNS record block -->
-      <div class="dns-record-block">
-        <div class="dns-record-header">
-          <span class="dns-record-title">DNS RECORD</span>
-          <span class="dns-type-tag">{isApex ? 'A' : 'CNAME'}</span>
-        </div>
-        {#if isApex}
-          <div class="dns-field">
-            <span class="dns-field-label">Name</span>
-            <span class="dns-field-value mono">@</span>
-            <button class="copy-btn" onclick={() => copy('@', 'name')}>
-              {copied === 'name' ? '✓ Copied' : 'Copy'}
-            </button>
-          </div>
-          <div class="dns-field">
-            <span class="dns-field-label">Value</span>
-            <span class="dns-field-value mono">46.225.174.72</span>
-            <button class="copy-btn" onclick={() => copy('46.225.174.72', 'target')}>
-              {copied === 'target' ? '✓ Copied' : 'Copy'}
-            </button>
-          </div>
-        {:else}
-          <div class="dns-field">
-            <span class="dns-field-label">Name</span>
-            <span class="dns-field-value mono">{cnameNameField}</span>
-            <button class="copy-btn" onclick={() => copy(cnameNameField, 'name')}>
-              {copied === 'name' ? '✓ Copied' : 'Copy'}
-            </button>
-          </div>
-          <div class="dns-field">
-            <span class="dns-field-label">Target</span>
-            <span class="dns-field-value mono">sites.woco-net.com</span>
-            <button class="copy-btn" onclick={() => copy('sites.woco-net.com', 'target')}>
-              {copied === 'target' ? '✓ Copied' : 'Copy'}
-            </button>
-          </div>
-        {/if}
-      </div>
-
-      <!-- Cloudflare proxy warning -->
-      {#if entry.provider === 'Cloudflare'}
-        <div class="proxy-warning">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-2.75a.75.75 0 0 1 .75.75v4a.75.75 0 0 1-1.5 0V6A.75.75 0 0 1 8 5.25ZM8 4a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z" fill="currentColor"/>
-          </svg>
-          <span><strong>Proxy must be off.</strong> In Cloudflare, click the orange cloud next to this record to make it grey (DNS Only). Orange cloud will break the connection.</span>
-        </div>
+  {:else}
+    <!-- ── Connected ───────────────────────────────────────────────────── -->
+    <div class="host-row">
+      {#if stage === 'live'}
+        <a class="host host--live" href="https://{primary.hostname}" target="_blank" rel="noopener">
+          {primary.hostname}<span aria-hidden="true"> ↗</span>
+        </a>
+      {:else}
+        <span class="host">{primary.hostname}</span>
       {/if}
-
-      <!-- Existing site warning -->
-      <p class="existing-site-warning">
-        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M6 1L1 10h10L6 1Zm0 3v3m0 1.5v.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-        If this domain currently points to another website, changing the record will redirect it here.
-      </p>
-
-      <!-- HTTPS auto note -->
-      <p class="ssl-note">
-        <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M6 1a3.5 3.5 0 0 0-3.5 3.5V5H2a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-.5v-.5A3.5 3.5 0 0 0 6 1Zm2 4v-.5a2 2 0 1 0-4 0V5h4Z" fill="currentColor"/>
-        </svg>
-        HTTPS is issued automatically on first visit. DNS usually propagates within 15 minutes, but can take up to a few hours.
-      </p>
-
-      <!-- Step-by-step walkthrough -->
-      {#if instr}
-        {@const steps = isApex ? (instr.aRecordSteps ?? instr.cnameSteps) : instr.cnameSteps}
-        {#if steps.length > 0}
-          <details class="steps-details" open>
-            <summary class="steps-summary">
-              <svg class="steps-chevron" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                <path d="M2 4l3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
-              Step-by-step in {instr.provider}
-            </summary>
-            <ol class="steps-list">
-              {#each steps as step}
-                <li>{step}</li>
-              {/each}
-            </ol>
-            {#if instr.gotcha}
-              <p class="steps-gotcha">
-                <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                  <path d="M6 1L1 10h10L6 1Zm0 3v3m0 1.5v.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-                {instr.gotcha}
-              </p>
-            {/if}
-          </details>
-        {/if}
-      {/if}
-
-      <!-- Verify CTA -->
-      <div class="verify-row">
-        <button class="verify-btn" onclick={verify} disabled={verifying}>
-          {#if verifying}
-            <span class="btn-spinner" aria-hidden="true"></span>
-            Checking DNS…
-          {:else}
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
-              <path d="M6.5 1a5.5 5.5 0 1 0 0 11A5.5 5.5 0 0 0 6.5 1Zm2.7 4.2-3 3a.5.5 0 0 1-.7 0l-1.5-1.5a.5.5 0 0 1 .7-.7l1.15 1.14 2.65-2.65a.5.5 0 0 1 .7.71Z" fill="currentColor"/>
-            </svg>
-            Check DNS now
-          {/if}
-        </button>
-        <span class="verify-hint">Auto-checked every 15 min</span>
-      </div>
     </div>
+
+    <ol class="stages" aria-label="Progress">
+      {#each STAGES as s, i}
+        <li class={['stage', { 'stage--done': i < stageIndex, 'stage--now': i === stageIndex }]}>
+          <span class="stage-dot" aria-hidden="true"></span>{s.label}
+        </li>
+      {/each}
+    </ol>
+
+    {#if stage === 'live'}
+      <p class="lead">
+        Your {noun} is live at <span class="mono">{primary.hostname}</span> with a secure connection.
+        {#if partner && partnerCheck?.live}
+          <span class="mono">{partner.hostname}</span> sends visitors here too.
+        {/if}
+      </p>
+      {#if partner && !partnerCheck?.live && partnerRecord}
+        <p class="hint">To make <span class="mono">{partner.hostname}</span> work too, add this record:</p>
+        {@render recordTable([partnerRecord])}
+      {/if}
+    {:else}
+      <h3 class="sub">{recordsHeading(records.length, provider, stage)}</h3>
+      {#if provider && stage === 'add'}
+        <p class="hint">That's where your domain's records are managed - it may not be where you bought the domain.</p>
+      {/if}
+      {@render recordTable(records)}
+
+      {#each notes as n}
+        <div class={['note', { 'note--info': stage === 'securing' }]} role="status"><strong>{n.title}.</strong> {n.body}</div>
+      {/each}
+
+      {#if steps && stage === 'add'}
+        <details class="how">
+          <summary>Step by step at {provider ?? 'your domain provider'}</summary>
+          <ol>{#each stepList as step}<li>{step}</li>{/each}</ol>
+          {#if steps.gotcha}<p class="hint">{steps.gotcha}</p>{/if}
+        </details>
+        <p class="hint">If {primary.hostname} shows another website now, it switches to this {noun} once the records change.</p>
+      {/if}
+
+      <div class="check-row">
+        {#if polling}
+          <span class="pulse" aria-hidden="true"></span>
+          <span class="hint">Checking every few seconds…</span>
+        {:else}
+          <span class="hint">We keep checking every 15 minutes and email you when it's live.</span>
+        {/if}
+        <button class="btn btn--quiet" onclick={() => runCheck(true)} disabled={busy === 'check'}>
+          {busy === 'check' ? 'Checking…' : 'Check now'}
+        </button>
+      </div>
+    {/if}
+
+    {#if error}<p class="note note--error">{error}</p>{/if}
+
+    <div class="actions">
+      <button class="btn btn--quiet" onclick={beginEdit} disabled={busy !== null}>Use a different domain</button>
+      {#if confirmRemove}
+        <span class="confirm">
+          Disconnect {primary.hostname}{partner ? ` and ${partner.hostname}` : ''}? Visitors there will see an error - delete the records at your domain provider too.
+          <button class="btn btn--danger" onclick={() => disconnect(primary!.hostname)} disabled={busy === 'remove'}>
+            {busy === 'remove' ? 'Disconnecting…' : 'Disconnect'}
+          </button>
+          <button class="btn btn--quiet" onclick={() => (confirmRemove = false)}>Keep it</button>
+        </span>
+      {:else}
+        <button class="btn btn--quiet btn--danger-text" onclick={() => (confirmRemove = true)} disabled={busy !== null}>Disconnect</button>
+      {/if}
+    </div>
+
+    {#if others.length}
+      <div class="others">
+        <span class="hint">Also connected to this {noun}:</span>
+        {#each others as o (o.hostname)}
+          <span class="other"><span class="mono">{o.hostname}</span>
+            <button class="btn btn--quiet btn--danger-text" onclick={() => disconnect(o.hostname)} disabled={busy !== null}>Disconnect</button>
+          </span>
+        {/each}
+      </div>
+    {/if}
   {/if}
-</div>
+</section>
+
+{#snippet recordTable(rows: DomainRecord[], withState = true)}
+  <div class="records" role="table" aria-label="Records to add">
+    <div class="rec rec--head" role="row">
+      <span role="columnheader">Type</span><span role="columnheader">Name</span><span role="columnheader">Value</span><span role="columnheader" class="sr">Status</span>
+    </div>
+    {#each rows as r (r.hostname)}
+      <div class="rec" role="row">
+        <span role="cell" class="rec-cell"><span class="rec-label" aria-hidden="true">Type</span><span class="mono rec-type">{r.type}</span></span>
+        <span role="cell" class="rec-cell">
+          <span class="rec-label" aria-hidden="true">Name</span>
+          <span class="mono">{r.name}</span>
+          <button class="copy" onclick={() => copy(r.name, `${r.hostname}-name`)} aria-label="Copy name {r.name}">
+            {copied === `${r.hostname}-name` ? 'Copied' : 'Copy'}
+          </button>
+        </span>
+        <span role="cell" class="rec-cell">
+          <span class="rec-label" aria-hidden="true">Value</span>
+          <span class="mono">{r.value}</span>
+          <button class="copy" onclick={() => copy(r.value, `${r.hostname}-value`)} aria-label="Copy value {r.value}">
+            {copied === `${r.hostname}-value` ? 'Copied' : 'Copy'}
+          </button>
+        </span>
+        {#if withState}
+          <span role="cell" class="rec-state rec-state--{recordState(r)}">
+            {recordState(r) === 'ok' ? 'Found' : 'Not yet'}
+          </span>
+        {:else}
+          <span role="cell"></span>
+        {/if}
+      </div>
+    {/each}
+  </div>
+{/snippet}
 
 <style>
-  /* ── Shell ──────────────────────────────────────────────────────────────── */
-  .domain-linker {
-    border-top: 1px solid var(--border);
-    background: color-mix(in srgb, var(--accent) 3%, var(--bg));
-    border-left: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
-  }
-
-  /* ── Top row ─────────────────────────────────────────────────────────────── */
-  .top-row {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.4rem 1.25rem;
-    flex-wrap: wrap;
-    min-height: 2.5rem;
-  }
-
-  .row-left {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    flex-shrink: 0;
-  }
-
-  .link-icon {
-    color: var(--accent);
-    flex-shrink: 0;
-  }
-
-  .row-label {
-    font-size: 0.8125rem;
-    font-weight: 700;
-    color: var(--accent);
-    white-space: nowrap;
-  }
-
-  /* ── Input form ──────────────────────────────────────────────────────────── */
-  .input-wrap {
-    display: flex;
-    align-items: center;
-    gap: 0;
-    flex: 1;
-    max-width: 28rem;
-    min-width: 14rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-    background: var(--bg-elevated);
-    transition: border-color 150ms;
-  }
-
-  .input-wrap:focus-within {
-    border-color: var(--accent);
-  }
-
-  .domain-input {
-    flex: 1;
-    min-width: 0;
-    padding: 0.375rem 0.625rem;
-    font-size: 0.8125rem;
-    font-family: monospace;
-    background: transparent;
-    color: var(--text);
-    border: none;
-    outline: none;
-  }
-
-  .domain-input::placeholder {
-    color: var(--text-muted);
-    font-family: inherit;
-    opacity: 0.6;
-  }
-
-  .connect-btn {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    padding: 0.375rem 0.75rem;
-    font-size: 0.8125rem;
-    font-weight: 700;
-    background: var(--accent);
-    color: #000;
-    border-left: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
-    white-space: nowrap;
-    flex-shrink: 0;
-    transition: opacity 150ms;
-  }
-
-  .connect-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .row-hint {
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    white-space: nowrap;
-  }
-
-  /* ── Verified / pending row elements ─────────────────────────────────────── */
-  .hostname-text {
-    font-size: 0.8125rem;
-    font-family: monospace;
-    color: var(--text);
-    font-weight: 600;
-  }
-
-  .provider-pill {
-    font-size: 0.6875rem;
-    font-weight: 700;
-    padding: 0.15em 0.5em;
-    border-radius: 9999px;
-    background: color-mix(in srgb, var(--pc, #6b7280) 18%, transparent);
-    color: color-mix(in srgb, var(--pc, #6b7280) 90%, #fff);
-    border: 1px solid color-mix(in srgb, var(--pc, #6b7280) 30%, transparent);
-    white-space: nowrap;
-  }
-
-  .badge {
-    font-size: 0.6875rem;
-    font-weight: 700;
-    padding: 0.15em 0.5em;
-    border-radius: 9999px;
-    white-space: nowrap;
-  }
-
-  .badge--live {
-    background: color-mix(in srgb, #22c55e 15%, transparent);
-    color: #22c55e;
-    border: 1px solid color-mix(in srgb, #22c55e 30%, transparent);
-  }
-
-  .badge--pending {
-    background: color-mix(in srgb, #f59e0b 12%, transparent);
-    color: #f59e0b;
-    border: 1px solid color-mix(in srgb, #f59e0b 25%, transparent);
-  }
-
-  .ghost-btn {
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--text-muted);
-    padding: 0.2rem 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    transition: color 150ms, border-color 150ms;
-    white-space: nowrap;
-  }
-
-  .ghost-btn:hover {
-    color: var(--text);
-    border-color: var(--accent);
-  }
-
-  .ghost-btn--danger:hover {
-    color: #f87171;
-    border-color: #f87171;
-  }
-
-  /* ── Error bar ───────────────────────────────────────────────────────────── */
-  .error-bar {
-    padding: 0.375rem 1.25rem;
-    font-size: 0.8125rem;
-    color: #f87171;
-    background: color-mix(in srgb, #ef4444 8%, var(--bg));
-    border-top: 1px solid color-mix(in srgb, #ef4444 20%, transparent);
-  }
-
-  /* ── Instructions panel ─────────────────────────────────────────────────── */
-  .instr-panel {
-    padding: 0.875rem 1.25rem 1rem;
-    border-top: 1px solid var(--border);
+  .dc {
     display: flex;
     flex-direction: column;
-    gap: 0.875rem;
+    gap: 0.75rem;
+    padding: 1rem 1.25rem 1.25rem;
+    border-top: 1px solid var(--border);
+    border-left: 2px solid var(--accent);
+    background: var(--bg-surface);
   }
 
-  /* ── Where header ──────────────────────────────────────────────────────── */
-  .where-header {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-
-  .where-label {
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--text-muted);
-    white-space: nowrap;
-  }
-
-  .provider-target {
-    font-size: 0.8125rem;
-    font-weight: 800;
-    color: color-mix(in srgb, var(--pc, #6b7280) 90%, #fff);
-    white-space: nowrap;
-  }
-
-  .registrar-note {
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    white-space: nowrap;
-  }
-
-  /* ── DNS record block ──────────────────────────────────────────────────── */
-  .dns-record-block {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-    background: var(--bg-elevated);
-  }
-
-  .dns-record-header {
+  .dc-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0.3rem 0.75rem;
-    background: color-mix(in srgb, var(--accent) 6%, var(--bg-elevated));
-    border-bottom: 1px solid color-mix(in srgb, var(--accent) 20%, var(--border));
-  }
-
-  .dns-record-title {
-    font-size: 0.625rem;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-  }
-
-  .dns-type-tag {
-    font-size: 0.625rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
-    padding: 0.1em 0.45em;
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-    color: var(--accent);
-    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-    border-radius: 3px;
-  }
-
-  .dns-field {
-    display: flex;
-    align-items: center;
-    gap: 0.625rem;
-    padding: 0.45rem 0.75rem;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .dns-field:last-child {
-    border-bottom: none;
-  }
-
-  .dns-field-label {
-    font-size: 0.6875rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--text-muted);
-    width: 3.5rem;
-    flex-shrink: 0;
-  }
-
-  .dns-field-value {
-    font-size: 0.8125rem;
-    color: var(--text);
-    flex: 1;
-  }
-
-  .dns-field-value.mono {
-    font-family: monospace;
-    font-size: 0.8125rem;
-  }
-
-  .copy-btn {
-    font-size: 0.6875rem;
-    font-weight: 700;
-    padding: 0.2rem 0.55rem;
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--text-muted);
-    border-radius: var(--radius-sm);
-    white-space: nowrap;
-    transition: all 150ms;
-    flex-shrink: 0;
-    min-width: 4rem;
-    text-align: center;
-  }
-
-  .copy-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  /* ── Proxy warning ───────────────────────────────────────────────────────── */
-  .proxy-warning {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.5rem;
-    font-size: 0.8125rem;
-    color: #f59e0b;
-    background: color-mix(in srgb, #f59e0b 8%, var(--bg));
-    border: 1px solid color-mix(in srgb, #f59e0b 30%, transparent);
-    border-radius: var(--radius-sm);
-    padding: 0.5rem 0.75rem;
-    line-height: 1.5;
-  }
-
-  .proxy-warning svg {
-    flex-shrink: 0;
-    margin-top: 0.2em;
-  }
-
-  /* ── Existing site warning ──────────────────────────────────────────────── */
-  .existing-site-warning {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    font-size: 0.75rem;
-    color: color-mix(in srgb, #f59e0b 80%, var(--text-muted));
-    margin: 0;
-    line-height: 1.5;
-  }
-
-  .existing-site-warning svg {
-    flex-shrink: 0;
-    color: #f59e0b;
-    opacity: 0.8;
-  }
-
-  /* ── SSL note ────────────────────────────────────────────────────────────── */
-  .ssl-note {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    font-size: 0.75rem;
-    color: var(--text-muted);
-    margin: 0;
-    line-height: 1.5;
-  }
-
-  .ssl-note svg {
-    flex-shrink: 0;
-    opacity: 0.6;
-  }
-
-  /* ── Steps ───────────────────────────────────────────────────────────────── */
-  .steps-details {
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    overflow: hidden;
-  }
-
-  .steps-summary {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-    padding: 0.5rem 0.75rem;
-    font-size: 0.8125rem;
-    font-weight: 700;
-    color: var(--text);
-    cursor: pointer;
-    user-select: none;
-    background: color-mix(in srgb, var(--accent) 5%, var(--bg-elevated));
-    border-bottom: 1px solid transparent;
-    list-style: none;
-    transition: background 150ms;
-  }
-
-  .steps-summary::-webkit-details-marker { display: none; }
-
-  .steps-details[open] .steps-summary {
-    border-bottom-color: var(--border);
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
-  }
-
-  .steps-chevron {
-    flex-shrink: 0;
-    color: var(--accent);
-    transition: transform 150ms;
-  }
-
-  .steps-details[open] .steps-chevron {
-    transform: rotate(180deg);
-  }
-
-  .steps-list {
-    margin: 0;
-    padding: 0.625rem 0.75rem 0.625rem 0.75rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-    background: var(--bg-elevated);
-    list-style: none;
-    counter-reset: step-counter;
-  }
-
-  .steps-list li {
-    counter-increment: step-counter;
-    position: relative;
-    padding: 0.375rem 0 0.375rem 2rem;
-    font-size: 0.8125rem;
-    color: var(--text);
-    line-height: 1.5;
-    border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
-  }
-
-  .steps-list li:last-child {
-    border-bottom: none;
-    padding-bottom: 0.25rem;
-  }
-
-  .steps-list li::before {
-    content: counter(step-counter);
-    position: absolute;
-    left: 0;
-    top: 0.45rem;
-    width: 1.25rem;
-    height: 1.25rem;
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    color: var(--accent);
-    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
-    border-radius: 50%;
-    font-size: 0.625rem;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .steps-gotcha {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.4rem;
-    margin: 0;
-    padding: 0.5rem 0.75rem;
-    font-size: 0.75rem;
-    color: #f59e0b;
-    background: color-mix(in srgb, #f59e0b 6%, var(--bg-elevated));
-    border-top: 1px solid color-mix(in srgb, #f59e0b 15%, transparent);
-    line-height: 1.5;
-  }
-
-  .steps-gotcha svg {
-    flex-shrink: 0;
-    margin-top: 0.15em;
-  }
-
-  /* ── Verify row ──────────────────────────────────────────────────────────── */
-  .verify-row {
-    display: flex;
-    align-items: center;
     gap: 0.75rem;
-    flex-wrap: wrap;
   }
 
-  .verify-btn {
+  .dc-title {
+    font-family: var(--font-tag);
+    font-size: 0.6875rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent-text);
+  }
+
+  .chip {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .chip--securing { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 40%, var(--border)); }
+  .chip--live { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+
+  .lead { margin: 0; font-size: 0.875rem; line-height: 1.55; color: var(--text); }
+  .hint { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text-muted); }
+  .sub { margin: 0.25rem 0 0; font-size: 0.875rem; font-weight: 600; color: var(--text); }
+  .mono { font-family: var(--font-mono); font-size: 0.92em; word-break: break-all; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* ── Connect ─────────────────────────────────────────────────────────── */
+  .connect {
+    display: flex;
+    max-width: 32rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    transition: border-color var(--transition-fast);
+  }
+  .connect:focus-within { border-color: var(--border-focus); }
+  .connect-input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.625rem 0.75rem;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    outline: none;
+  }
+  .connect-input::placeholder { color: var(--text-dim); }
+
+  /* ── Buttons ─────────────────────────────────────────────────────────── */
+  .btn {
+    font: inherit;
+    font-size: 0.8125rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+  }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn--primary {
+    padding: 0 1rem;
+    border: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  .btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .btn--quiet {
+    align-self: flex-start;
+    padding: 0.3125rem 0.625rem;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-secondary);
+  }
+  .btn--quiet:hover:not(:disabled) { border-color: var(--border-hover); color: var(--text); }
+  .btn--danger { padding: 0.3125rem 0.625rem; border: 1px solid var(--error); background: var(--error); color: var(--bg); font-weight: 600; }
+  .btn--danger-text { color: var(--error); }
+
+  /* ── Connected ───────────────────────────────────────────────────────── */
+  .host-row { display: flex; align-items: baseline; gap: 0.5rem; }
+  .host { font-family: var(--font-mono); font-size: 1.0625rem; color: var(--text); word-break: break-all; }
+  .host--live { color: var(--accent-text); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+  .host--live:hover { border-bottom-color: var(--accent); }
+
+  .stages { display: flex; gap: 0; margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .stage {
+    flex: 1;
     display: flex;
     align-items: center;
-    gap: 0.4rem;
-    padding: 0.45rem 1rem;
-    font-size: 0.8125rem;
-    font-weight: 800;
-    background: var(--accent);
-    color: #000;
-    border-radius: var(--radius-sm);
-    white-space: nowrap;
-    transition: opacity 150ms;
-    letter-spacing: 0.01em;
-  }
-
-  .verify-btn:hover:not(:disabled) {
-    opacity: 0.88;
-  }
-
-  .verify-btn:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .verify-hint {
+    gap: 0.4375rem;
+    padding: 0.4375rem 0.625rem;
     font-size: 0.75rem;
-    color: var(--text-muted);
+    color: var(--text-dim);
   }
+  .stage + .stage { border-left: 1px solid var(--border); }
+  .stage-dot { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; border: 1px solid currentColor; flex-shrink: 0; }
+  .stage--now { color: var(--text); }
+  .stage--now .stage-dot { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-subtle); }
+  .stage--done { color: var(--text-secondary); }
+  .stage--done .stage-dot { background: var(--accent); border-color: var(--accent); }
 
-  /* ── Spinners ─────────────────────────────────────────────────────────────── */
-  .btn-spinner {
-    display: inline-block;
-    width: 0.75rem;
-    height: 0.75rem;
-    border: 1.5px solid rgba(0,0,0,0.25);
-    border-top-color: #000;
-    border-radius: 50%;
-    animation: spin 0.6s linear infinite;
+  .records { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); }
+  .rec {
+    display: grid;
+    grid-template-columns: 3.5rem minmax(5rem, 0.7fr) minmax(8rem, 1.3fr) 4.5rem;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8125rem;
+  }
+  .rec + .rec { border-top: 1px solid var(--border); }
+  .rec--head { font-family: var(--font-tag); font-size: 0.625rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-dim); padding-block: 0.375rem; }
+  .rec-type { color: var(--accent-text); }
+  .rec-cell { display: flex; align-items: center; gap: 0.375rem; min-width: 0; color: var(--text); }
+  .copy {
     flex-shrink: 0;
-  }
-
-  .loading-pulse {
-    display: inline-block;
-    width: 5rem;
-    height: 0.75rem;
-    background: var(--border);
+    padding: 0.125rem 0.375rem;
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    animation: pulse 1.2s ease-in-out infinite;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 0.6875rem;
+    cursor: pointer;
+  }
+  .copy:hover { color: var(--text); border-color: var(--border-hover); }
+  .rec-state { font-size: 0.75rem; text-align: right; }
+  .rec-state--ok { color: var(--success); }
+  .rec-state--wait { color: var(--text-dim); }
+
+  .note {
+    margin: 0;
+    padding: 0.5rem 0.75rem;
+    border-left: 2px solid var(--warning);
+    background: color-mix(in srgb, var(--warning) 7%, transparent);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    color: var(--text);
+  }
+  .note--error { border-left-color: var(--error); background: var(--error-subtle); }
+  .note--info { border-left-color: var(--accent); background: var(--accent-subtle); }
+  .rec-label { display: none; }
+
+  .how { font-size: 0.8125rem; color: var(--text-secondary); }
+  .how summary { cursor: pointer; color: var(--text); }
+  .how ol { margin: 0.5rem 0; padding-left: 1.25rem; line-height: 1.6; }
+
+  .check-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+  .check-row .btn--quiet { margin-left: auto; }
+  .pulse { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--accent); animation: pulse 1.4s var(--ease-out) infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+
+  .actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; padding-top: 0.25rem; border-top: 1px dashed var(--border); }
+  .confirm { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.8125rem; color: var(--text); }
+
+  .others { display: flex; flex-direction: column; gap: 0.25rem; }
+  .other { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8125rem; }
+
+  .dc-loading { display: flex; gap: 0.25rem; }
+  .dc-loading span { width: 0.375rem; height: 0.375rem; border-radius: 50%; background: var(--text-dim); animation: pulse 1.2s infinite; }
+  .dc-loading span:nth-child(2) { animation-delay: 0.15s; }
+  .dc-loading span:nth-child(3) { animation-delay: 0.3s; }
+
+  @media (max-width: 540px) {
+    .rec { grid-template-columns: 1fr; gap: 0.375rem; }
+    .rec--head { display: none; }
+    .rec-label {
+      display: inline-block;
+      width: 3rem;
+      flex-shrink: 0;
+      font-family: var(--font-tag);
+      font-size: 0.625rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-dim);
+    }
+    .rec-state { text-align: left; }
+    .stage { font-size: 0.6875rem; padding: 0.375rem 0.4375rem; }
   }
 
-  @keyframes spin  { to { transform: rotate(360deg); } }
-  @keyframes pulse { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
-
-  /* ── Responsive ──────────────────────────────────────────────────────────── */
-  @media (max-width: 540px) {
-    .top-row { padding: 0.4rem 0.875rem; }
-    .instr-panel { padding: 0.75rem 0.875rem 1rem; }
-    .input-wrap { max-width: none; flex: 1 0 100%; }
-    .row-hint { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse, .dc-loading span { animation: none; }
   }
 </style>

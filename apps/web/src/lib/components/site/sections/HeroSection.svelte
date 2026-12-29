@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { siteImageUrl } from '../site-image-url.js';
   import { safeHref, safeSwarmRef, type HeroSection as HeroSectionType } from '@woco/shared';
 
   interface Props {
@@ -10,8 +11,9 @@
 
   // Organiser input: a link that is not an ordinary one renders as no button at all.
   const ctaHref = $derived(safeHref(section.ctaHref));
-  const bgRef = $derived(safeSwarmRef(section.bgImageRef));
-  const bgStyle = $derived(bgRef ? `background-image: url(${gatewayUrl}/bytes/${bgRef})` : '');
+  // A blob: address (the builder's preview) holds no character that could leave the url().
+  const bgRef = $derived(/^blob:[\w:/.-]+$/.test(section.bgImageRef ?? '') ? section.bgImageRef! : safeSwarmRef(section.bgImageRef));
+  const bgStyle = $derived(bgRef ? `background-image: url(${siteImageUrl(gatewayUrl, bgRef)})` : '');
 </script>
 
 <section

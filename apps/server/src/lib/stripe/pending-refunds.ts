@@ -21,6 +21,12 @@
  *     as fulfilment would have: the fee Stripe kept is netted, not voided (#781).
  *   - `pendingRefundsHealth` is on `/api/health`: a non-zero `pending` or
  *     `abandoned` is an alarm — somebody paid and has neither ticket nor money.
+ *     Its `ok` is false then, and while the file will not load or a write has
+ *     failed, so `/api/health/alarms` pages on it. Before 2026-12-28 it had no
+ *     `ok` at all: the gate pages only on `ok: false`, so this alarm reached no one.
+ *   - A file that is there but will not load is never written over: it may hold
+ *     refunds still owed. It used to read as "no file yet", and the next failed
+ *     refund replaced it with a file holding only that one.
  *
  * Retries stop after MAX_ATTEMPTS (status `abandoned`) but the row stays and
  * the alarm stays up until an operator resolves it through the ops route —
@@ -34,7 +40,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Stripe } from "stripe";
-import { writeJsonAtomic } from "../marketing/persist.js";
+import { recordRefusedWrite, writeJsonAtomic } from "../marketing/persist.js";
 
 const DATA_DIR = join(process.cwd(), ".data");
 const STORE_FILE = join(DATA_DIR, "pending-refunds.json");
@@ -77,21 +83,55 @@ export interface PendingRefund {
 
 let store: Record<string, PendingRefund> = {};
 let loaded = false;
+/** The file is there but would not load. Never written over; the alarm is red until it is restored and the server restarted. */
+let unreadable = false;
+/** The last write did not reach disk: a refund owed is in memory only, and a restart would lose it. */
+let unsaved = false;
 
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
+  let text: string;
   try {
-    store = JSON.parse(readFileSync(STORE_FILE, "utf-8")) as Record<string, PendingRefund>;
-    const pending = Object.values(store).filter((e) => e.status === "pending").length;
-    if (pending > 0) console.warn(`[pending-refunds] ${pending} auto-refund(s) still pending on disk — retry will run`);
-  } catch {
+    text = readFileSync(STORE_FILE, "utf-8");
+  } catch (err) {
     // No file yet — nothing has ever failed to refund.
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return;
+    unreadable = true;
+    console.error(`[pending-refunds] ${STORE_FILE} could not be read — it will not be written over; restore it:`, err);
+    return;
   }
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Judged below with every other shape that is not a store.
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    unreadable = true;
+    console.error(`[pending-refunds] ${STORE_FILE} is not a pending-refunds store — it will not be written over; restore it`);
+    return;
+  }
+  store = parsed as Record<string, PendingRefund>;
+  const pending = Object.values(store).filter((e) => e.status === "pending").length;
+  if (pending > 0) console.warn(`[pending-refunds] ${pending} auto-refund(s) still pending on disk — retry will run`);
 }
 
 function persist(): boolean {
-  return writeJsonAtomic(STORE_FILE, store, "pending-refunds", { pretty: true });
+  if (unreadable) {
+    // Writing memory over a file that would not load could drop refunds still owed.
+    unsaved = true;
+    return recordRefusedWrite(STORE_FILE, "pending-refunds");
+  }
+  const ok = writeJsonAtomic(STORE_FILE, store, "pending-refunds", { pretty: true });
+  unsaved = !ok;
+  return ok;
+}
+
+/** A write that failed is tried again on every retry tick, owed or not. Exported for the test. */
+export function saveIfUnsaved(): void {
+  ensureLoaded();
+  if (unsaved) persist();
 }
 
 export function idempotencyKeyFor(sessionId: string): string {
@@ -292,6 +332,7 @@ const health = { lastRunAt: null as string | null, runs: 0, lastError: null as s
 export function startPendingRefundRetryJob(gateway: RefundGateway): void {
   if (timer) return;
   const tick = () => {
+    saveIfUnsaved();
     // Nothing pending → no Stripe call at all. The common case.
     if (!listPendingRefunds().some((e) => e.status === "pending")) {
       health.lastRunAt = new Date().toISOString();
@@ -321,14 +362,39 @@ export function startPendingRefundRetryJob(gateway: RefundGateway): void {
 }
 
 export interface PendingRefundsHealth {
+  /** false pages the monitor: a buyer is owed money we have not paid, or we cannot tell. */
+  ok: boolean;
+  reason?: string;
   /** Either non-zero is an alarm: a buyer paid and has neither ticket nor money. */
   pending: number;
   abandoned: number;
   oldestPendingAt: string | null;
+  /** The file is there but would not load: never written over until restored. */
+  unreadable: boolean;
+  /** A write failed: a refund owed is in memory only. Do not restart until this clears. */
+  unsaved: boolean;
   running: boolean;
   lastRunAt: string | null;
   runs: number;
   lastError: string | null;
+}
+
+/** Counts only in the reason: /api/health is public. */
+export function pendingRefundsVerdict(s: { unreadable: boolean; unsaved: boolean; pending: number; abandoned: number }): {
+  ok: boolean;
+  reason?: string;
+} {
+  if (s.unreadable) {
+    return { ok: false, reason: "pending-refunds file would not load: it is not written over - restore it, then restart" };
+  }
+  if (s.unsaved) return { ok: false, reason: "a refund owed is not on disk yet: do not restart until this clears" };
+  if (s.abandoned > 0) {
+    return { ok: false, reason: `${s.abandoned} refund(s) given up on: an operator must refund the buyer (/api/ops/pending-refunds)` };
+  }
+  if (s.pending > 0) {
+    return { ok: false, reason: `${s.pending} refund(s) still being retried: a buyer paid and has neither ticket nor money` };
+  }
+  return { ok: true };
 }
 
 export function pendingRefundsHealth(): PendingRefundsHealth {
@@ -338,9 +404,12 @@ export function pendingRefundsHealth(): PendingRefundsHealth {
   const abandoned = open.filter((e) => e.status === "abandoned");
   const oldest = [...pending, ...abandoned].sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
   return {
+    ...pendingRefundsVerdict({ unreadable, unsaved, pending: pending.length, abandoned: abandoned.length }),
     pending: pending.length,
     abandoned: abandoned.length,
     oldestPendingAt: oldest?.createdAt ?? null,
+    unreadable,
+    unsaved,
     running: timer !== null,
     lastRunAt: health.lastRunAt,
     runs: health.runs,
@@ -352,6 +421,8 @@ export function pendingRefundsHealth(): PendingRefundsHealth {
 export function __resetForTests(): void {
   store = {};
   loaded = false;
+  unreadable = false;
+  unsaved = false;
   if (timer) {
     clearTimeout(timer);
     clearInterval(timer);

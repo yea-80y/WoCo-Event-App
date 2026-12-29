@@ -1,8 +1,12 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import dns from "node:dns/promises";
 import { writeJsonAtomic } from "../marketing/persist.js";
 import { servedBuild } from "./deploy-record.js";
+import {
+  proofRecord, registrableDomain, type DomainCheck, type DomainDnsTarget, type DomainProblem, type DomainRecord,
+} from "@woco/shared/site/custom-domain";
+import { checkDomain, productionCheckDeps, type CheckDeps } from "./check.js";
+import { newProofValue, PROOF_TTL_MS, txtHasValue } from "./proof.js";
 
 const DOMAINS_FILE = join(process.cwd(), ".data", "domains.json");
 
@@ -40,11 +44,50 @@ export interface DomainEntry {
   trialExpiresAt?: string;
   /** Set by poller when grace period expires and no CF DNS + no subscription */
   deactivated?: boolean;
+  /** A root domain's www (or the root of a www address): sends visitors to this hostname once that one is live. */
+  redirectTo?: string;
+  /** Visitors reach the page over HTTPS, checked end to end (check.ts). */
+  live?: boolean;
+  /** When it first went live. */
+  liveAt?: string;
+  /** What the last check found wrong (DomainProblem), and where the records lead. */
+  problem?: DomainProblem;
+  found?: string[];
+  checkedAt?: string;
+  /** When the owner was emailed that it is live (once). */
+  notifiedAt?: string;
+}
+
+/** Another account connected the hostname first (a race the connect route's checks lost): a 409, not a 500. */
+export class DomainTakenError extends Error {
+  constructor() {
+    super("This domain is already connected to another WoCo account.");
+    this.name = "DomainTakenError";
+  }
+}
+
+/** Who last held a disconnected domain. Its records may still point here, so another account must prove control. */
+interface ReleasedDomain {
+  hostname: string;
+  ownerAddress: string;
+  releasedAt: string;
+}
+
+/** The TXT value one account was asked to publish to prove control of a hostname (proof.ts). */
+interface ProofChallenge {
+  hostname: string;
+  ownerAddress: string;
+  value: string;
+  expiresAt: string;
 }
 
 interface DomainsStore {
   v: 1;
   domains: DomainEntry[];
+  /** One per hostname, kept until someone connects it again: a record left pointing here can last for years. */
+  released?: ReleasedDomain[];
+  /** Open claims, dropped when they expire or when anyone connects the hostname. */
+  challenges?: ProofChallenge[];
 }
 
 // ---------------------------------------------------------------------------
@@ -52,19 +95,33 @@ interface DomainsStore {
 // ---------------------------------------------------------------------------
 
 let cache: DomainsStore = { v: 1, domains: [] };
-let loaded = false;
+let loading: Promise<DomainsStore> | null = null;
 
-async function loadDomains(): Promise<DomainsStore> {
-  if (loaded) return cache;
-  try {
-    const raw = await fs.readFile(DOMAINS_FILE, "utf-8");
-    cache = JSON.parse(raw);
-    loaded = true;
-  } catch {
-    cache = { v: 1, domains: [] };
-    loaded = true;
-  }
-  return cache;
+/**
+ * Missing = no domains yet. Unreadable = every domain request fails (throws) and nothing is written: the file also
+ * says who last held each disconnected name, and an empty store saved over it would let a record left pointing here
+ * be claimed without the proof. One load shared by concurrent first callers, so none of them edits a copy that is
+ * then thrown away; a failed load is retried on the next request (once the file is restored).
+ */
+function loadDomains(): Promise<DomainsStore> {
+  loading ??= (async () => {
+    let raw: string;
+    try {
+      raw = await fs.readFile(DOMAINS_FILE, "utf-8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      cache = { v: 1, domains: [] };
+      return cache;
+    }
+    const parsed = JSON.parse(raw) as DomainsStore;
+    if (!parsed || !Array.isArray(parsed.domains)) throw new Error("custom-domain registry is unreadable");
+    cache = parsed;
+    return cache;
+  })().catch((err) => {
+    loading = null;
+    throw err;
+  });
+  return loading;
 }
 
 async function saveDomains(): Promise<void> {
@@ -83,6 +140,8 @@ async function saveDomains(): Promise<void> {
 
 export const CNAME_TARGET = "sites.woco-net.com";
 export const SERVER_IP = "46.225.174.72";
+/** Where an organiser's records point: the ONE copy (the app reads it from the API). */
+export const DNS_TARGET: DomainDnsTarget = { ipv4: SERVER_IP, cnameTarget: CNAME_TARGET };
 
 // ---------------------------------------------------------------------------
 // NS detection
@@ -112,19 +171,8 @@ const NS_PATTERNS: Array<{ test: (ns: string) => boolean; provider: string }> = 
   { test: (n) => n === "hydrogen.ns.hetzner.com" || n === "helium.ns.hetzner.de" || n.includes(".ns.hetzner."), provider: "Hetzner DNS" },
 ];
 
-export /** Strip subdomain prefix to get the registrable domain for NS lookup.
- *  Handles ccSLDs like .co.uk, .org.uk, .com.au by keeping 3 labels. */
-function rootDomain(hostname: string): string {
-  const parts = hostname.split(".");
-  if (parts.length <= 2) return hostname;
-  const tld = parts[parts.length - 1];
-  const sld = parts[parts.length - 2];
-  const ccSLDs = new Set(["co", "org", "net", "gov", "ac", "me", "ltd", "plc", "sch", "com", "edu", "mil"]);
-  if (tld.length === 2 && ccSLDs.has(sld)) {
-    return parts.slice(-3).join(".");
-  }
-  return parts.slice(-2).join(".");
-}
+/** The registered domain (shared heuristic, `@woco/shared/site/custom-domain`). */
+export const rootDomain = registrableDomain;
 
 export async function detectProvider(hostname: string): Promise<{
   onCloudflare: boolean;
@@ -132,7 +180,7 @@ export async function detectProvider(hostname: string): Promise<{
 }> {
   try {
     const root = rootDomain(hostname);
-    const nsRecords = await dns.resolveNs(root);
+    const nsRecords = await checkDeps.reader.ns(root);
     const normalized = nsRecords.map((n) => n.toLowerCase().replace(/\.$/, ""));
     for (const { test, provider } of NS_PATTERNS) {
       if (normalized.some(test)) {
@@ -155,17 +203,29 @@ export async function registerDomain(
   feedManifestHash: string,
   contentHash: string,
   ownerAddress: string,
+  opts: { redirectTo?: string } = {},
 ): Promise<DomainEntry & { onCloudflare: boolean; provider: string }> {
   const store = await loadDomains();
   const normalized = hostname.toLowerCase().trim();
 
   const { onCloudflare, provider } = await detectProvider(normalized);
 
+  const owner = ownerAddress.toLowerCase();
   const existing = store.domains.find((d) => d.hostname === normalized);
+  if (existing && existing.ownerAddress !== owner) throw new DomainTakenError();
+
+  // Whoever holds it now is who a later claim must prove against. Open claims are spent only when the name
+  // changes hands (a record left in the zone must not move it again later); the holder connecting it again, or
+  // moving it to another page, leaves another account's claim in progress alone.
+  const lastHolder = existing?.ownerAddress ?? store.released?.find((r) => r.hostname === normalized)?.ownerAddress;
+  if (store.released) store.released = store.released.filter((r) => r.hostname !== normalized);
+  if (lastHolder !== owner && store.challenges) store.challenges = store.challenges.filter((c) => c.hostname !== normalized);
+
   if (existing) {
-    if (existing.ownerAddress !== ownerAddress.toLowerCase()) {
-      throw new Error("Domain already registered by another organiser");
-    }
+    // Its records and certificate belong to the hostname, not the page: whether it
+    // is verified or live carries over a move to another page.
+    if (opts.redirectTo) existing.redirectTo = opts.redirectTo;
+    else delete existing.redirectTo;
     // Update existing entry. Clear the OTHER target id: an entry carrying both
     // is re-pointed silently by `updateDomainsForSite`, which matches on
     // `siteId` alone — so a hostname its owner deliberately moved from a site to
@@ -181,7 +241,6 @@ export async function registerDomain(
     }
     existing.feedManifestHash = feedManifestHash;
     existing.contentHash = contentHash;
-    existing.verified = false;
     existing.onCloudflare = onCloudflare;
     existing.provider = provider;
     await saveDomains();
@@ -198,6 +257,7 @@ export async function registerDomain(
     onCloudflare,
     provider,
     ...("eventId" in target ? { eventId: target.eventId } : { siteId: target.siteId }),
+    ...(opts.redirectTo ? { redirectTo: opts.redirectTo } : {}),
   };
 
   store.domains.push(entry);
@@ -205,60 +265,94 @@ export async function registerDomain(
   return { ...entry, onCloudflare, provider };
 }
 
-export async function verifyDomain(hostname: string): Promise<{
-  verified: boolean;
-  error?: string;
-}> {
-  const store = await loadDomains();
-  const normalized = hostname.toLowerCase().trim();
-  const entry = store.domains.find((d) => d.hostname === normalized);
+// ---------------------------------------------------------------------------
+// Checks (DNS + end to end), the owner's email when it goes live
+// ---------------------------------------------------------------------------
 
-  if (!entry) {
-    return { verified: false, error: "Domain not registered" };
-  }
+/** One check per hostname per window, however many open builders ask: each can cost a DNS round and a TLS handshake. */
+export const CHECK_COOLDOWN_MS = 10_000;
+const lastCheck = new Map<string, { at: number; result: DomainCheck }>();
+const inFlight = new Map<string, Promise<DomainCheck | null>>();
 
-  const isApex = rootDomain(normalized) === normalized;
+let checkDeps: CheckDeps = productionCheckDeps(DNS_TARGET);
+/** Tests only. */
+export function __setCheckDepsForTest(deps: CheckDeps): void {
+  checkDeps = deps;
+  lastCheck.clear();
+  inFlight.clear();
+}
 
-  // Try CNAME first (works for subdomains)
-  try {
-    const records = await dns.resolveCname(normalized);
-    if (records.some((r) => r.toLowerCase().replace(/\.$/, "") === CNAME_TARGET)) {
-      entry.verified = true;
-      entry.verifiedAt = new Date().toISOString();
-      await saveDomains();
-      return { verified: true };
-    }
-  } catch {
-    // CNAME lookup failed — may be an apex domain with Cloudflare CNAME flattening,
-    // or the record genuinely doesn't exist yet. Fall through.
-  }
+type LiveNotifier = (entry: DomainEntry) => Promise<void>;
+let liveNotifier: LiveNotifier | null = null;
+/** Wired at boot (live-notice.ts): told once per domain, when it first goes live. Never awaited by a check. */
+export function setDomainLiveNotifier(fn: LiveNotifier | null): void {
+  liveNotifier = fn;
+}
 
-  // Apex/bare domains can't use CNAME — verify via A record pointing to our server
-  if (isApex) {
-    try {
-      const aRecords = await dns.resolve4(normalized);
-      if (aRecords.includes(SERVER_IP)) {
-        entry.verified = true;
-        entry.verifiedAt = new Date().toISOString();
-        await saveDomains();
-        return { verified: true };
-      }
-      return {
-        verified: false,
-        error: `A record found but points to ${aRecords[0]} — change it to ${SERVER_IP}`,
-      };
-    } catch {
-      return {
-        verified: false,
-        error: `No A record found yet for ${normalized}. Add one pointing to ${SERVER_IP} and wait a few minutes for DNS to propagate.`,
-      };
-    }
-  }
-
+function statusOf(entry: DomainEntry): DomainCheck {
   return {
-    verified: false,
-    error: `No CNAME record found yet for ${normalized}. Add one pointing to ${CNAME_TARGET} and wait a few minutes for DNS to propagate.`,
+    hostname: entry.hostname,
+    verified: entry.verified,
+    live: entry.live === true,
+    ...(entry.problem ? { problem: entry.problem } : {}),
+    ...(entry.found ? { found: entry.found } : {}),
+    ...(entry.checkedAt ? { checkedAt: entry.checkedAt } : {}),
   };
+}
+
+/** The stored status, without checking. */
+export async function domainStatus(hostname: string): Promise<DomainCheck | null> {
+  const entry = await getDomainByHostname(hostname);
+  return entry ? statusOf(entry) : null;
+}
+
+/**
+ * Check a registered domain now and record what was found. Null = not registered. Within the cooldown the last
+ * answer is returned; `force` (the poller) skips it.
+ */
+export function runDomainCheck(hostname: string, opts: { force?: boolean } = {}): Promise<DomainCheck | null> {
+  const normalized = hostname.toLowerCase().trim();
+  const recent = lastCheck.get(normalized);
+  if (!opts.force && recent && Date.now() - recent.at < CHECK_COOLDOWN_MS) return Promise.resolve(recent.result);
+  const running = inFlight.get(normalized);
+  if (running) return running;
+  const run = (async () => {
+    const entry = await getDomainByHostname(normalized);
+    if (!entry) return null;
+    const result = await checkDomain(entry, DNS_TARGET, checkDeps);
+    // Disconnected (or moved to another account) while the check ran: its answer, and any "live" email, belong to
+    // nobody now.
+    if (!(await loadDomains()).domains.includes(entry)) return null;
+    // A DNS read that timed out is not an answer: keep what we last knew.
+    if (result.unreadable) {
+      const kept = { ...statusOf(entry), unreadable: true };
+      lastCheck.set(normalized, { at: Date.now(), result: kept });
+      return kept;
+    }
+    const wentLive = result.live && !entry.live;
+    entry.verified = result.verified;
+    if (result.verified && !entry.verifiedAt) entry.verifiedAt = result.checkedAt;
+    entry.live = result.live;
+    if (wentLive && !entry.liveAt) entry.liveAt = result.checkedAt;
+    if (result.problem) entry.problem = result.problem;
+    else delete entry.problem;
+    if (result.found) entry.found = result.found;
+    else delete entry.found;
+    entry.checkedAt = result.checkedAt;
+    await saveDomains();
+    lastCheck.set(normalized, { at: Date.now(), result });
+    if (result.live && !entry.notifiedAt && !entry.redirectTo && liveNotifier) {
+      // Claimed before sending: two checks at once send one email.
+      entry.notifiedAt = result.checkedAt;
+      await saveDomains();
+      const notify = liveNotifier;
+      void notify({ ...entry }).catch((e) =>
+        console.warn("[domains] live notice not sent:", e instanceof Error ? e.name : "unknown"));
+    }
+    return result;
+  })().finally(() => inFlight.delete(normalized));
+  inFlight.set(normalized, run);
+  return run;
 }
 
 export async function getDomainByHostname(
@@ -294,20 +388,17 @@ export async function getDomainsForOwner(
   );
 }
 
-export async function getAllUnverifiedDomains(): Promise<DomainEntry[]> {
+/** Every domain the poller checks: live ones too, so one whose owner points it away stops reading live. */
+export async function getAllActiveDomains(): Promise<DomainEntry[]> {
   const store = await loadDomains();
-  return store.domains.filter((d) => !d.verified && !d.deactivated);
+  return store.domains.filter((d) => !d.deactivated);
 }
 
-export async function markDomainVerified(hostname: string): Promise<void> {
+/** The www (or root) connected with `hostname`, sending visitors to it. */
+export async function getPartnersOf(hostname: string): Promise<DomainEntry[]> {
   const store = await loadDomains();
-  const entry = store.domains.find(
-    (d) => d.hostname === hostname.toLowerCase(),
-  );
-  if (!entry) return;
-  entry.verified = true;
-  entry.verifiedAt = new Date().toISOString();
-  await saveDomains();
+  const h = hostname.toLowerCase().trim();
+  return store.domains.filter((d) => d.redirectTo === h);
 }
 
 /**
@@ -346,15 +437,111 @@ export async function removeDomain(
 ): Promise<boolean> {
   const store = await loadDomains();
   const normalized = hostname.toLowerCase().trim();
-  const idx = store.domains.findIndex(
-    (d) =>
-      d.hostname === normalized &&
-      d.ownerAddress === ownerAddress.toLowerCase(),
-  );
+  const owner = ownerAddress.toLowerCase();
+  const idx = store.domains.findIndex((d) => d.hostname === normalized && d.ownerAddress === owner);
   if (idx === -1) return false;
-  store.domains.splice(idx, 1);
+  // Its www (or root) goes with it: left behind, it would send visitors to a domain that shows nothing.
+  const goes = (d: DomainEntry) => d.hostname === normalized || (d.redirectTo === normalized && d.ownerAddress === owner);
+  const gone = store.domains.filter(goes);
+  store.domains = store.domains.filter((d) => !goes(d));
+  const at = new Date().toISOString();
+  const names = new Set(gone.map((d) => d.hostname));
+  store.released = [
+    ...(store.released ?? []).filter((r) => !names.has(r.hostname)),
+    ...gone.map((d) => ({ hostname: d.hostname, ownerAddress: d.ownerAddress, releasedAt: at })),
+  ];
   await saveDomains();
+  for (const h of names) lastCheck.delete(h);
   return true;
+}
+
+/**
+ * Whether `ownerAddress` may connect `hostname` as it is ("free"), or must first prove control of its DNS ("proof",
+ * proof.ts): another account holds it, or held it last (its records may still point here), or - for a name nobody
+ * held - holds or held another name under the same domain (a wildcard or a record set up ahead may point here).
+ */
+export async function claimNeed(hostname: string, ownerAddress: string): Promise<"free" | "proof"> {
+  const store = await loadDomains();
+  const owner = ownerAddress.toLowerCase();
+  const holder = store.domains.find((d) => d.hostname === hostname)?.ownerAddress
+    ?? store.released?.find((r) => r.hostname === hostname)?.ownerAddress;
+  if (holder !== undefined) return holder === owner ? "free" : "proof";
+  const root = registrableDomain(hostname);
+  const neighbours = [...store.domains, ...(store.released ?? [])].filter((d) => registrableDomain(d.hostname) === root);
+  return neighbours.some((d) => d.ownerAddress !== owner) ? "proof" : "free";
+}
+
+const domainLocks = new Map<string, Promise<void>>();
+
+/**
+ * Who may hold a name is decided across its whole registrable domain (claimNeed), and a connect checks then writes
+ * across DNS reads (the proof's TXT, the provider's NS). So every connect and disconnect under one registrable domain
+ * runs alone, in arrival order: a verdict read at the start still holds when its write lands. Not re-entrant: the
+ * service functions inside never take it themselves.
+ */
+export async function withDomainLock<T>(hostname: string, fn: () => Promise<T>): Promise<T> {
+  const key = registrableDomain(hostname.toLowerCase().trim());
+  const prev = domainLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((r) => { release = r; });
+  const tail = prev.then(() => mine);
+  domainLocks.set(key, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (domainLocks.get(key) === tail) domainLocks.delete(key);
+  }
+}
+
+export const MAX_OPEN_CLAIMS = 20;
+
+/** Why a proof is asked for, for the message: the name is held, was held, or another account uses its domain. */
+export async function proofReason(hostname: string): Promise<"held" | "released" | "neighbour"> {
+  const store = await loadDomains();
+  if (store.domains.some((d) => d.hostname === hostname)) return "held";
+  if (store.released?.some((r) => r.hostname === hostname)) return "released";
+  return "neighbour";
+}
+
+/** The record this account adds to prove control of `hostname`: the same one until it expires or it changes hands. */
+export async function proofRecordFor(hostname: string, ownerAddress: string, now = Date.now()): Promise<DomainRecord> {
+  const store = await loadDomains();
+  const owner = ownerAddress.toLowerCase();
+  const open = (store.challenges ?? []).filter((c) => Date.parse(c.expiresAt) > now);
+  let claim = open.find((c) => c.hostname === hostname && c.ownerAddress === owner);
+  if (!claim) {
+    claim = { hostname, ownerAddress: owner, value: newProofValue(), expiresAt: new Date(now + PROOF_TTL_MS).toISOString() };
+    open.push(claim);
+  }
+  // A bounded store: an account's oldest open claims make room past MAX_OPEN_CLAIMS (an organiser proves a few
+  // names at a time, never dozens).
+  const mine = open.filter((c) => c.ownerAddress === owner).sort((x, y) => x.expiresAt.localeCompare(y.expiresAt));
+  const drop = new Set(mine.slice(0, Math.max(0, mine.length - MAX_OPEN_CLAIMS)));
+  store.challenges = open.filter((c) => !drop.has(c));
+  await saveDomains();
+  return proofRecord(hostname, claim.value);
+}
+
+/** True when the domain's DNS carries the value this account was given, and it has not expired. */
+export async function hasDomainProof(hostname: string, ownerAddress: string, now = Date.now()): Promise<boolean> {
+  const store = await loadDomains();
+  const owner = ownerAddress.toLowerCase();
+  const claim = store.challenges?.find((c) => c.hostname === hostname && c.ownerAddress === owner);
+  if (!claim || Date.parse(claim.expiresAt) <= now) return false;
+  return txtHasValue(hostname, claim.value, checkDeps.reader);
+}
+
+/**
+ * A proven claim: the other account's hold on `hostname` ends, with its partners (removeDomain). So when the other
+ * account had the www as its address and the root redirecting to it, a proof of the www alone also disconnects that
+ * root: it would redirect to a name the account no longer holds. The root is NOT moved to the prover (a proof flows
+ * down only); its last holder can reconnect it freely.
+ */
+export async function releaseFromOtherAccount(hostname: string, ownerAddress: string): Promise<void> {
+  const entry = await getDomainByHostname(hostname);
+  if (entry && entry.ownerAddress !== ownerAddress.toLowerCase()) await removeDomain(hostname, entry.ownerAddress);
 }
 
 /**

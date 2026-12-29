@@ -8,6 +8,7 @@
   import OrganiserNotice from './lib/legal/OrganiserNotice.svelte';
   import { accentInk } from './lib/utils/accent-ink.js';
   import { setTitle } from './lib/seo/head.js';
+  import { siteImageUrl } from './lib/components/site/site-image-url.js';
   // True when config arrives via the builder preview channel (localStorage
   // handoff or postMessage) rather than the baked-at-deploy SITE_CONFIG. Only
   // preview contexts keep listening for config messages — a deployed site must
@@ -41,10 +42,9 @@
   const wocoAppUrl = $derived(config?.wocoAppUrl ?? 'https://woco.eth.limo');
 
   function logoUrl(): string | null {
-    if (config?.previewLogoDataUrl) return config.previewLogoDataUrl;
     const ref = site?.theme?.logoSwarmRef;
     if (!ref || /^0+$/.test(ref)) return null;
-    return `${gatewayUrl}/bytes/${ref}`;
+    return siteImageUrl(gatewayUrl, ref);
   }
 
   type Route =

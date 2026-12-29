@@ -1,56 +1,33 @@
-import dns from "node:dns/promises";
-import {
-  getAllUnverifiedDomains,
-  markDomainVerified,
-  CNAME_TARGET,
-  SERVER_IP,
-  rootDomain,
-} from "./service.js";
+import { getAllActiveDomains, runDomainCheck } from "./service.js";
 
 const POLL_INTERVAL_MS = 15 * 60_000; // 15 minutes
+/** A few at a time: each check is a DNS round and, when the records are right, one TLS handshake with our own front. */
+const CONCURRENCY = 4;
 
-async function checkDomain(hostname: string): Promise<boolean> {
-  // Subdomains: CNAME → sites.woco-net.com
+/**
+ * Every active domain, live ones too: an organiser who points a live domain away should see it stop reading live,
+ * and one still waiting hears by email the first time it works (service.ts `runDomainCheck`).
+ */
+export async function pollDomainsOnce(): Promise<void> {
+  let domains: Awaited<ReturnType<typeof getAllActiveDomains>>;
   try {
-    const records = await dns.resolveCname(hostname);
-    if (records.some((r) => r.toLowerCase().replace(/\.$/, "") === CNAME_TARGET)) {
-      return true;
-    }
-  } catch { /* fall through */ }
-
-  // Apex/bare domains: A record → our server IP
-  const isApex = rootDomain(hostname) === hostname;
-  if (isApex) {
-    try {
-      const a = await dns.resolve4(hostname);
-      return a.includes(SERVER_IP);
-    } catch { /* not configured */ }
-  }
-
-  return false;
-}
-
-async function tick(): Promise<void> {
-  let domains: Awaited<ReturnType<typeof getAllUnverifiedDomains>>;
-  try {
-    domains = await getAllUnverifiedDomains();
+    domains = await getAllActiveDomains();
   } catch (err) {
     console.warn("[domains/poller] failed to load domains:", err);
     return;
   }
-
-  await Promise.allSettled(
-    domains.map(async (entry) => {
-      const dnsOk = await checkDomain(entry.hostname);
-
-      if (dnsOk) {
-        await markDomainVerified(entry.hostname);
-        // No owner notification: identity here is a wallet address, and we hold
-        // no email for it. Restore once organiser contact addresses exist.
-        console.log(`[domains/poller] verified: ${entry.hostname}`);
+  const queue = domains.map((d) => d.hostname);
+  const worker = async () => {
+    for (let h = queue.shift(); h !== undefined; h = queue.shift()) {
+      try {
+        const r = await runDomainCheck(h, { force: true });
+        if (r?.live) console.log(`[domains/poller] live: ${h}`);
+      } catch (err) {
+        console.warn(`[domains/poller] check failed for ${h}:`, err instanceof Error ? err.message : err);
       }
-    }),
-  );
+    }
+  };
+  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -58,9 +35,9 @@ let timer: ReturnType<typeof setInterval> | null = null;
 export function startDomainPoller(): void {
   if (timer) return;
   // First run after a short delay to let the server finish booting
-  setTimeout(() => tick().catch((e) => console.warn("[domains/poller] tick error:", e)), 30_000);
+  setTimeout(() => pollDomainsOnce().catch((e) => console.warn("[domains/poller] tick error:", e)), 30_000);
   timer = setInterval(
-    () => tick().catch((e) => console.warn("[domains/poller] tick error:", e)),
+    () => pollDomainsOnce().catch((e) => console.warn("[domains/poller] tick error:", e)),
     POLL_INTERVAL_MS,
   );
 }

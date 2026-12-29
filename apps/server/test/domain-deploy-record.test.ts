@@ -193,7 +193,8 @@ test("a verified organiser cannot bind a domain to a page they have not deployed
 test("the route registers the deploy record's build and never reads a hash from the request", () => {
   const src = readFileSync(new URL("../src/routes/domains.ts", import.meta.url), "utf8");
   assert.doesNotMatch(src, /body\.contentHash/);
-  assert.match(src, /registerDomain\(\s*hostname,\s*target,\s*content\.feedManifestHash,\s*content\.contentHash,/);
+  assert.match(src, /registerDomain\(\s*plan\.primary,\s*target,\s*content\.feedManifestHash,\s*content\.contentHash,/);
+  assert.match(src, /registerDomain\(plan\.partner, target, content\.feedManifestHash, content\.contentHash, parentAddress,/);
 });
 
 // ── Serving ──────────────────────────────────────────────────────────────────

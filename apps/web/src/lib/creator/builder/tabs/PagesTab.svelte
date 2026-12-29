@@ -6,9 +6,11 @@
   interface Props {
     site: Site;
     gatewayUrl?: string;
+    /** A Stripe-verified organiser's photos upload as they are added; anyone else's wait for Publish. */
+    canUpload?: boolean;
   }
 
-  let { site = $bindable(), gatewayUrl }: Props = $props();
+  let { site = $bindable(), gatewayUrl, canUpload = false }: Props = $props();
 
   // ── State ─────────────────────────────────────────────────────────────────────
   let selectedPageIdx = $state(0);
@@ -322,6 +324,7 @@
                   section={sec}
                   onpatch={(patch) => patchSection(i, patch)}
                   {gatewayUrl}
+                  {canUpload}
                 />
               {/if}
             </div>

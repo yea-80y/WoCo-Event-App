@@ -1,19 +1,18 @@
 <script lang="ts">
   import type { Site, FontFamilyId, RadiusScale, SitePalette, NavStyleId, LogoSize } from "@woco/shared";
   import { compressImage, imgPreset } from "../../../utils.js";
+  import { builderImageUrl, holdPhoto, isHeld } from "../held-photos.svelte.js";
   import ColorField from "../ColorField.svelte";
   import { routeHref } from "../../../router/router.svelte.js";
 
   interface Props {
     site: Site;
     gatewayUrl?: string;
-    pendingLogoBase64?: string | null;
   }
 
-  let { site = $bindable(), gatewayUrl, pendingLogoBase64 = $bindable(null) }: Props = $props();
+  let { site = $bindable(), gatewayUrl }: Props = $props();
 
   // ── Logo ──────────────────────────────────────────────────────────────────
-  let logoPreviewUrl = $state<string | null>(null);
   let logoError = $state('');
   let fileInput: HTMLInputElement | undefined = $state();
 
@@ -22,7 +21,7 @@
   function existingLogoUrl(): string | null {
     const ref = site.theme.logoSwarmRef;
     if (!ref || /^0+$/.test(ref)) return null;
-    return `${gatewayUrl || WOCO_GATEWAY}/bytes/${ref}`;
+    return builderImageUrl(gatewayUrl || WOCO_GATEWAY, ref) || null;
   }
 
   async function handleLogoFile(e: Event) {
@@ -34,20 +33,21 @@
     }
 
     logoError = '';
-    logoPreviewUrl = URL.createObjectURL(file);
-    pendingLogoBase64 = await compressImage(file, imgPreset.logo);
+    try {
+      site.theme.logoSwarmRef = await holdPhoto(await compressImage(file, imgPreset.logo));
+    } catch (err) {
+      logoError = err instanceof Error ? err.message : 'Could not add the logo';
+    }
   }
 
   function removeLogo() {
     site.theme.logoSwarmRef = undefined;
-    pendingLogoBase64 = null;
-    logoPreviewUrl = null;
     logoError = '';
     if (fileInput) fileInput.value = '';
   }
 
-  const displayLogoUrl = $derived(logoPreviewUrl ?? existingLogoUrl());
-  const logoPending = $derived(!!pendingLogoBase64);
+  const displayLogoUrl = $derived(existingLogoUrl());
+  const logoPending = $derived(isHeld(site.theme.logoSwarmRef));
 
   const FONT_OPTIONS: { id: FontFamilyId; label: string; sample: string }[] = [
     { id: 'system', label: 'System', sample: 'Aa' },
@@ -158,7 +158,7 @@
         <img class="logo-preview" src={displayLogoUrl} alt="Logo preview" />
         <div class="logo-actions">
           {#if logoPending}
-            <span class="logo-status">Ready — will upload on publish</span>
+            <span class="logo-status">On this device - uploads when you publish</span>
           {:else if site.theme.logoSwarmRef}
             <span class="logo-status ok">Saved to Swarm</span>
           {:else}

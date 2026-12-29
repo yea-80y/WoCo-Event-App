@@ -1,0 +1,171 @@
+/**
+ * Unpublished websites and their photos live only in the browser until a verified organiser
+ * publishes, so losing one here loses it for good, and showing one to the wrong account shows
+ * someone's unpublished work.
+ */
+import { beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { newSiteFromTemplate, type Site } from "@woco/shared";
+import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from "../src/lib/creator/builder/site-drafts.js";
+
+let full = false;
+const items = new Map<string, string>();
+const g = globalThis as Record<string, unknown>;
+Object.defineProperty(globalThis, "localStorage", {
+  configurable: true,
+  value: {
+    get length() { return items.size; },
+    key: (i: number) => [...items.keys()][i] ?? null,
+    getItem: (k: string) => items.get(k) ?? null,
+    setItem: (k: string, v: string) => { if (full) throw new Error("quota"); items.set(k, v); },
+    removeItem: (k: string) => void items.delete(k),
+  },
+});
+
+// A minimal IndexedDB: one store, commits on the next tick.
+const photos = new Map<string, unknown>();
+let diskFull = false;
+g.indexedDB = {
+  open() {
+    const req: Record<string, any> = {};
+    req.result = {
+      createObjectStore() {},
+      close() {},
+      transaction() {
+        const tx: Record<string, any> = {};
+        const done = (result: unknown) => {
+          const r = { result };
+          setTimeout(() => (diskFull ? tx.onabort?.() : tx.oncomplete?.()));
+          return r;
+        };
+        tx.error = new Error("full");
+        tx.objectStore = () => ({
+          put: (v: unknown, k: string) => { if (!diskFull) photos.set(k, v); return done(k); },
+          get: (k: string) => done(photos.get(k)),
+          getAllKeys: () => done([...photos.keys()]),
+          delete: (k: string) => { photos.delete(k); return done(undefined); },
+        });
+        return tx;
+      },
+    };
+    setTimeout(() => req.onsuccess?.());
+    return req;
+  },
+};
+g.$state = <T>(v: T) => v;
+g.FileReader = class {
+  result = ""; onload?: () => void;
+  readAsDataURL(b: Blob) { void b.arrayBuffer().then((a) => { this.result = `data:${b.type};base64,${Buffer.from(a).toString("base64")}`; this.onload?.(); }); }
+};
+const held = await import("../src/lib/creator/builder/held-photos.svelte.js");
+
+const A = "0xAAAA", B = "0xbbbb";
+const PNG = `data:image/png;base64,${Buffer.from("picture").toString("base64")}`;
+const site = (id: string, name = id): Site => {
+  let n = 0;
+  const s = newSiteFromTemplate({ siteId: id, ownerAddress: "0x0", templateId: "pub-venue-v1", idGen: () => `${id}-${n++}` });
+  s.theme.brandName = name;
+  return s;
+};
+beforeEach(() => { items.clear(); photos.clear(); full = false; diskFull = false; });
+
+test("each site keeps its own draft, newest first", () => {
+  saveDraft(A, site("one"), [], 1);
+  saveDraft(A, site("two"), [], 2);
+  assert.deepEqual(listDrafts(A).map((d) => d.site.siteId), ["two", "one"]);
+  dropDraft(A, "two");
+  assert.deepEqual(listDrafts(A).map((d) => d.site.siteId), ["one"]);
+});
+
+test("an account sees only its own, whatever case its address arrives in", () => {
+  saveDraft(A, site("mine"), []);
+  assert.equal(listDrafts(B).length, 0);
+  assert.equal(listDrafts("").length, 0);
+  assert.equal(readDraft(B, "mine"), null);
+  assert.equal(readDraft(A.toLowerCase(), "mine")?.site.siteId, "mine");
+});
+
+test("a design made signed out goes to the account that signs in, and stops being the device's", () => {
+  saveDraft(A, site("old"), []);
+  saveDraft("", site("new"), [], 9);
+  claimDeviceDrafts(A);
+  assert.deepEqual(listDrafts(A).map((d) => d.site.siteId).sort(), ["new", "old"]);
+  assert.equal(listDrafts("").length, 0);
+});
+
+test("a claim the browser refuses leaves the design where it was", () => {
+  saveDraft("", site("new"), []);
+  full = true;
+  claimDeviceDrafts(A);
+  assert.equal(listDrafts("").length, 1);
+});
+
+test("a refused save says so, and a damaged entry is skipped", () => {
+  full = true;
+  assert.equal(saveDraft(A, site("x"), []), false);
+  full = false;
+  saveDraft(A, site("good"), []);
+  items.set("woco:site-design:0xaaaa:bad", "{not json");
+  assert.deepEqual(listDrafts(A).map((d) => d.site.siteId), ["good"]);
+});
+
+function withPhotos(ref: string): Site {
+  const s = site("p");
+  s.theme.logoSwarmRef = ref;
+  s.pages[0].sections = [
+    { id: "h", type: "hero", heading: "x", bgImageRef: ref },
+    { id: "i", type: "image", ref, alt: "" },
+    { id: "g", type: "gallery", images: [{ ref: "a".repeat(64), alt: "" }, { ref, alt: "" }] },
+  ] as Site["pages"][0]["sections"];
+  return s;
+}
+
+test("publishing uploads a held photo once and leaves no held reference anywhere", async () => {
+  const s = withPhotos(await held.holdPhoto(PNG));
+  const sent: string[] = [];
+  await held.uploadHeldPhotos(s, async (d) => { sent.push(d); return "b".repeat(64); });
+  assert.deepEqual(sent, [PNG]);
+  assert.doesNotMatch(JSON.stringify(s), /held:/);
+  assert.equal(JSON.stringify(s).split("b".repeat(64)).length - 1, 4);
+  assert.match(JSON.stringify(s), new RegExp("a".repeat(64)));
+});
+
+test("a failed upload keeps what is left, and the retry sends only that", async () => {
+  const s = withPhotos(await held.holdPhoto(PNG));
+  s.theme.logoSwarmRef = await held.holdPhoto(PNG);
+  let calls = 0;
+  await assert.rejects(held.uploadHeldPhotos(s, async () => { if (++calls === 2) throw new Error("offline"); return "b".repeat(64); }), /offline/);
+  assert.equal(held.heldRefs(s).length, 1);
+  await held.uploadHeldPhotos(s, async () => { calls++; return "c".repeat(64); });
+  assert.equal(calls, 3);
+  assert.equal(held.heldRefs(s).length, 0);
+});
+
+test("a photo that has gone from this device stops the publish", async () => {
+  await assert.rejects(held.uploadHeldPhotos(withPhotos("held:gone"), async () => "b".repeat(64)), /no longer on this device/);
+});
+
+test("a photo the browser can't keep is refused, not half-added", async () => {
+  diskFull = true;
+  await assert.rejects(held.holdPhoto(PNG), /couldn't keep the photo/);
+});
+
+test("the preview's copy draws from this page, never a held reference", async () => {
+  const ref = await held.holdPhoto(PNG);
+  const shown = JSON.stringify(held.withHeldUrls(withPhotos(ref)));
+  assert.doesNotMatch(shown, /held:/);
+  assert.match(shown, /blob:/);
+  assert.match(held.builderImageUrl("https://gw", ref), /^blob:/);
+  assert.equal(held.builderImageUrl("https://gw", "ab"), "https://gw/bytes/ab");
+});
+
+test("only photos no account's draft uses are deleted, and none when drafts can't be read", async () => {
+  const kept = await held.holdPhoto(PNG);
+  const loose = await held.holdPhoto(PNG);
+  saveDraft(B, withPhotos(kept), []);
+  await held.forgetUnusedPhotos(null);
+  assert.equal(photos.size, 2);
+  await held.forgetUnusedPhotos(allDraftText());
+  assert.deepEqual([...photos.keys()], [kept]);
+  assert.notEqual(kept, loose);
+});

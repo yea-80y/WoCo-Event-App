@@ -394,8 +394,8 @@ PUBLISH FLOW (two-step):
 AUTH: all write endpoints require the same EIP-712 session delegation used by events. Owner
 is stamped server-side from the verified parentAddress. Save, logo upload, deploy and adding an event also need a Stripe-verified
 organiser, on EVERY gateway (2026-10-02 — the router's free-hosting check alone covered only the Etherna
-fallback). An own Etherna batch no longer lets an account past (2026-12-15), and the builder itself opens
-only for a verified organiser (`builder/BuilderStripeGate.svelte`).
+fallback). An own Etherna batch no longer lets an account past (2026-12-15). Designing is open to anyone (2026-12-28):
+until Publish the site and its photos stay in the browser (`builder/{site-drafts,held-photos.svelte}.ts`).
 
 SITE IDS PROVE THEIR OWNER: `s2-{nonce}-{tag}`, the tag derived from the owner's account address
 (`@woco/shared` `site/site-id.ts`, format FROZEN). Every site write checks the id against the verified
@@ -613,7 +613,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   stripe-unledgered-charges.json (#805 — WoCo charges with no ledger row; each holds its account's
     surplus. Losing it costs one full rescan of our fees and re-opens operator resolutions; never pays)
   pending-refunds.json (#367 — auto-refunds Stripe refused to create; losing it = a buyer
-    charged with no ticket and no refund, and no alarm; `/api/health` `pendingRefunds`)
+    charged with no ticket and no refund, and no alarm. `/api/health` `pendingRefunds` is red while
+    any refund is owed; unreadable = never overwritten, red. It had no `ok` until 2026-12-28, so it never paged)
   referral-payout-journal.json (#12 — referral payouts made + withholds, append-only. Losing it
     forgets every payout, so the next statement offers to pay them all again. Unreadable = never
     overwritten, payouts refused, `/api/health` `referralEarnings` alarm. docs/REFERRAL_EARNINGS.md)
@@ -700,6 +701,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
     fails SAFE: every such name shows the app and every custom domain shows nothing until republished.
     Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm)
+  domains.json (custom domains; also who last held each disconnected name and the open TXT-proof claims. Losing
+    it disconnects every domain AND forgets the holders: a record left pointing here could then be claimed by
+    any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects.
+    Unreadable = never overwritten, every domain request and custom-domain page fails until restored)
   device-grants.json (#746 — each account's added passkeys: owner-signed grants, signed removals
     and every nonce used. Losing it signs every added device out (re-add from the main passkey);
     nothing leaks or is granted. Losing the NONCES lets an old removal or grant be replayed.
