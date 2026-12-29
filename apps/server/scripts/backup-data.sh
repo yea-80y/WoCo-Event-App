@@ -15,7 +15,9 @@
 # It also carries the gateway's state from PROXY_DATA_DIR (bee-proxy, default
 # /opt/woco/proxy-data): whitelist.json + whitelist.json.log are DATA-PLANE
 # state - the gateway serves only the hashes they list, and a client reads its
-# refusal as "this chunk does not exist" - and feed-marks.json keeps feed
+# refusal as "this chunk does not exist" - pages.json + pages.json.log say which
+# of them it shows as web pages at /bzz (losing them refuses every website and
+# event page there once its PAGE_GATE is enforce) - and feed-marks.json keeps feed
 # answers from stepping back after a restart. Manual *.bak* copies beside them
 # are left out. A failure here never costs the .data backup: it is still
 # published, without proxy-data/, and the script then exits 1.
@@ -47,8 +49,9 @@
 # The gateway's files, likewise with bee-proxy STOPPED (it folds its log into
 # whitelist.json on stop):
 #   (cd proxy-data && sha256sum -c ../MANIFEST-proxy-data.sha256)
-# then copy proxy-data/ over PROXY_DATA_DIR. Restore BOTH whitelist files: the
-# snapshot alone can be missing everything added since its last compaction.
+# then copy proxy-data/ over PROXY_DATA_DIR. Restore BOTH whitelist files, and
+# both pages files: a snapshot alone can be missing everything added since its
+# last compaction.
 
 set -euo pipefail
 
