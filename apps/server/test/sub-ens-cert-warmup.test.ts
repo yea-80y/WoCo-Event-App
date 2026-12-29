@@ -551,14 +551,20 @@ test("an event-page deploy whitelists its page and feed on our gateway", () => {
   // Without it our gateway refuses the organiser's own page (403), exactly as a
   // site deploy would have been refused before sites.ts whitelisted its hashes.
   // The deploy route only: the page-config route above it answers too.
+  // The page is listed as a page (this server's own build), the feed manifest as data.
   const file = sourceOf("../src/routes/site.ts");
   const src = file.slice(file.indexOf('site.post("/deploy"'));
-  const call = /whitelistHashes\(\s*\[\s*contentHash,\s*feedManifestHash\s*\]/.exec(src);
-  assert.ok(call, "the deploy must whitelist contentHash and feedManifestHash");
   const ret = src.search(/return c\.json\(\{\s*ok: true,/);
   assert.ok(ret > 0);
-  assert.ok(call.index < ret, "whitelisted before the deploy answers");
-  // Fire-and-forget: a whitelist failure must not fail a deploy that has landed.
-  assert.match(src.slice(call.index - 20, call.index), /void\s+$/);
-  assert.match(src.slice(call.index, call.index + 200), /\.catch\(/);
+  for (const [re, what] of [
+    [/whitelistPages\(\s*\[\s*contentHash\s*\]\s*\)/, "the page as a page"],
+    [/whitelistHashes\(\s*\[\s*feedManifestHash\s*\]/, "the feed manifest as data"],
+  ] as const) {
+    const call = re.exec(src);
+    assert.ok(call, `the deploy must whitelist ${what}`);
+    assert.ok(call.index < ret, `${what}: whitelisted before the deploy answers`);
+    // Fire-and-forget: a whitelist failure must not fail a deploy that has landed.
+    assert.match(src.slice(call.index - 20, call.index), /void\s+$/);
+    assert.match(src.slice(call.index, call.index + 200), /\.catch\(/);
+  }
 });

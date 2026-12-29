@@ -52,7 +52,9 @@
       draftDescription = objectEntry.description ?? "";
       draftCategoryId = objectEntry.categoryId ?? "";
       draftImage = objectEntry.image;
-      previewSrc = objectEntry.image ? `${BEE_GATEWAY}/bzz/${objectEntry.image}/` : undefined;
+      // /bytes, as ObjectCreateModal: the picture is stored as plain bytes, and the gateway
+      // shows at /bzz only what it lists as a page.
+      previewSrc = objectEntry.image ? `${BEE_GATEWAY}/bytes/${objectEntry.image}` : undefined;
       error = "";
       saving = false;
       uploading = false;
@@ -76,7 +78,7 @@
         const res = await uploadSiteImage(base64);
         if (!res.ok || !res.data) throw new Error(res.error ?? "Upload failed");
         draftImage = res.data.imageRef;
-        previewSrc = `${BEE_GATEWAY}/bzz/${draftImage}/`;
+        previewSrc = `${BEE_GATEWAY}/bytes/${draftImage}`;
       } catch (e) {
         error = e instanceof Error ? e.message : "Image upload failed";
       } finally {

@@ -2,7 +2,8 @@ import { PROXY_URL, UPLOAD_SECRET } from "../../config/swarm.js";
 import { readCappedJson } from "../http/read-capped.js";
 
 /**
- * Ask the WoCo gateway proxy to allow public reads of these Swarm hashes.
+ * Ask the WoCo gateway proxy to allow public reads of these Swarm hashes, as DATA:
+ * readable at `/bytes` and `/chunks`, never served as a page at `/bzz` (`whitelistPages`).
  *
  * The proxy 403s unwhitelisted hashes, so anything rendered through it — event
  * images, object artwork, deployed-site assets, ticket cards — must be whitelisted
@@ -11,6 +12,22 @@ import { readCappedJson } from "../http/read-capped.js";
  * decides fatal vs. fire-and-forget (most callers `.catch` it as non-critical).
  */
 export async function whitelistHashes(hashes: string[]): Promise<void> {
+  await postToList(hashes, "data");
+}
+
+/**
+ * List these as web PAGES: the gateway also serves them at `/bzz`, on the one browser
+ * origin every page there shares. Only for a collection this server built itself (a site
+ * or event page deploy, rebuilt from its own copy of the release and stored only when
+ * identical): never for anything a caller uploaded or signed. Anything else listed is
+ * data, readable at `/bytes` and `/chunks` only. `test/whitelist-pages.test.ts` keeps the
+ * callers to the two deploy routes.
+ */
+export async function whitelistPages(hashes: string[]): Promise<void> {
+  await postToList(hashes, "page");
+}
+
+async function postToList(hashes: string[], kind: "page" | "data"): Promise<void> {
   const list = hashes.filter(Boolean);
   if (list.length === 0) return;
   // THROW rather than no-op when the proxy is configured but the secret is not.
@@ -29,7 +46,8 @@ export async function whitelistHashes(hashes: string[]): Promise<void> {
   const resp = await fetch(`${PROXY_URL}/admin/whitelist`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-upload-secret": UPLOAD_SECRET },
-    body: JSON.stringify({ hashes: list }),
+    // A gateway without the page gate ignores `kind`; one with it reads no kind as data.
+    body: JSON.stringify(kind === "page" ? { hashes: list, kind } : { hashes: list }),
     signal: AbortSignal.timeout(10_000),
   });
   if (!resp.ok) throw new Error(`whitelist responded ${resp.status}`);

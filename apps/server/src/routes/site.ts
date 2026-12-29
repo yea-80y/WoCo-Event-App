@@ -24,7 +24,7 @@ import {
   isEthernaGateway,
 } from "../lib/etherna/batch-router.js";
 import { recordUpload } from "../lib/swarm/storage-ledger.js";
-import { whitelistHashes } from "../lib/swarm/whitelist.js";
+import { whitelistHashes, whitelistPages } from "../lib/swarm/whitelist.js";
 import { registerEthernaOffer } from "../lib/etherna/upload.js";
 import { feedIndexUnavailableBody, isStorageBusy, storageBusyBody, STORAGE_BUSY_RETRY_AFTER_HEADER } from "../lib/swarm/storage-busy.js";
 import { routeSave } from "../lib/etherna/failover.js";
@@ -341,8 +341,12 @@ site.post("/deploy", requireAuth, async (c) => {
     // (sites.ts). Without it our gateway refuses an event page outright - 403
     // for `eventtest` on 2026-09-21 - so only other people's nodes can serve
     // the organiser's own page (#613). Fire-and-forget: a whitelist failure
-    // must not fail a deploy that has already landed.
-    void whitelistHashes([contentHash, feedManifestHash].filter(Boolean)).catch((e) =>
+    // must not fail a deploy that has already landed. The page is this server's
+    // own build; the feed manifest follows the organiser's own feed: data.
+    void whitelistPages([contentHash]).catch((e) =>
+      console.warn("[site/deploy] page whitelist call failed:", e),
+    );
+    void whitelistHashes([feedManifestHash].filter(Boolean)).catch((e) =>
       console.warn("[site/deploy] whitelist call failed:", e),
     );
 
