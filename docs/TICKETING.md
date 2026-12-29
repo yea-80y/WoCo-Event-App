@@ -524,7 +524,7 @@ charge (`mintBuilt`, `/api/health` `ticketMinting.checks.mintBuilt`). What a ver
   a random value in `.data/no-backup/ledger3-mint-seeds/`, written BEFORE any key exists; with
   `LEDGER3_MINT_SEED_SECRET` from the environment it makes the order's keys, and neither does alone. No
   value on disk = nothing is sent. The keys move nothing onchain: they sign the door code, which is then
-  emailed. `scripts/backup-data.sh` leaves `.data/no-backup/` out, always. `/api/health` `ticketKeys`.
+  emailed. `apps/server/scripts/backup-data.sh` leaves `.data/no-backup/` out, always. `/api/health` `ticketKeys`.
 - **An order the server stopped in the middle of is finished by the server** (`lib/ledger3-mint/finish.ts`:
   25 s after boot, then every two minutes; `redeliver` does one now). The chain is read, and the SAME
   fulfilment runs again with the same keys: minted = its tickets are signed and emailed (identical codes,
@@ -534,7 +534,8 @@ charge (`mintBuilt`, `/api/health` `ticketMinting.checks.mintBuilt`). What a ver
   organiser can replace a ticket without this server hearing of it, so "its key holds nothing" is never
   read as "never minted": a ticket keeps the order reference it was minted with, and that is looked for
   (`look.ts`). Such an order, one whose keys cannot be made again, one whose refund was begun and one
-  whose event ended before its tickets went out are left to an operator. An order stopped before anything was signed is too.
+  whose event ended before its tickets went out are left to an operator, as is an order stopped before
+  anything was signed.
 - **The value its keys come from is deleted** once the sale is over and its tickets are at a `safe` block,
   or nothing of it can land; at the latest a day after its record closed, or two days after the event.
 - **Every mint names a receipt fingerprint.** Ours is one fixed public value, `NO_RECEIPT_ROOT`
