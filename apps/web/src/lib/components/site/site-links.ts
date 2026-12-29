@@ -1,15 +1,29 @@
-import { pagePath, pagesWithPaths, type Site } from "@woco/shared";
+import { eventCodeAt, pagePath, pagesWithPaths, type Site } from "@woco/shared";
 
 /**
  * Links between a published site's pages. A site published with a file per page names the one it
  * is in `<meta name="woco-page">` (shared `site/page-html.ts`); there a page is a real address
- * (`./whats-on`). Everywhere else - the builder's preview, sites published before - it is `#/whats-on`.
+ * (`/whats-on`). Everywhere else - the builder's preview, sites published before - it is `#/whats-on`.
  * Organisers' links are stored as `#/…` either way.
+ *
+ * A link here is always written out in full from the site's root: a page can be open at an address
+ * two levels down (`/events/…`), where `./` and `#/` would mean somewhere else.
  */
 const site = (): Site | undefined => window.SITE_CONFIG?.site as Site | undefined;
 
 export const hasPageAddresses = (): boolean =>
   document.querySelector<HTMLMetaElement>('meta[name="woco-page"]')?.content.startsWith("/") ?? false;
+
+/**
+ * Where the site starts: `/` on a domain or a name, `/bzz/…/` on a gateway. The script in
+ * multi-site.html has the same rule: a page's files are linked as `./assets/…`, and a page can be
+ * opened deeper than the root - an event at `/events/…`, a slash too many (`/about/`), or any unknown
+ * address, which gateways answer with the home page.
+ */
+export const siteRoot = (): string => new URL(/^\/bzz\/[^/]+\//.exec(window.location.pathname)?.[0] ?? "/", window.location.href).href;
+
+/** The address below the site's root, without its slashes: "" at home, `events/summer-party-1a2b3c4d`. */
+const addressPath = (): string => window.location.pathname.slice(new URL(siteRoot()).pathname.length).replace(/^\/+|\/+$/g, "");
 
 /** The file a page is stored as ("" = home), or null when this site has none for it. */
 export function pageFile(slug: string): string | null {
@@ -18,17 +32,35 @@ export function pageFile(slug: string): string | null {
   return path === "" || pagesWithPaths(site() ?? { pages: [] }).some((p) => p.path === path) ? path : null;
 }
 
+export const pageUrl = (file: string): string => siteRoot() + file;
+
 /** A stored link as this site should show it. */
 export function siteLink(href: string): string {
-  const file = href.startsWith("#/") ? pageFile(href.slice(1)) : null;
-  return file === null ? href : `./${file}`;
+  if (!href.startsWith("#/") || !hasPageAddresses()) return href;
+  return pageUrl(pageFile(href.slice(1)) ?? href);
 }
 
-/** The page named by the address itself; one that is not a page of the site opens home. */
-export function slugAtAddress(): string {
-  const slug = `/${window.location.pathname.split("/").pop() ?? ""}`;
-  return pageFile(slug) ? slug : "/";
+/** Whether a full address is one this site draws itself, without loading a page again. */
+export function isSiteAddress(href: string): boolean {
+  const root = siteRoot();
+  if (!hasPageAddresses() || !href.startsWith(root)) return false;
+  const rest = href.slice(root.length);
+  return rest.startsWith("#/") || pageFile(`/${rest}`) !== null || eventCodeAt(rest) !== null;
 }
 
-/** Every page is one level down, so "./" is the site's root from any of them. */
-export const pageUrl = (file: string): string => new URL(`./${file}`, window.location.href.split(/[?#]/)[0]).href;
+/** The page that lists the site's events: `/events`, else the first other page with an events grid, else home. */
+export function eventsPageSlug(): string {
+  const pages = site()?.pages ?? [];
+  if (pages.some((p) => p.slug === "/events")) return "/events";
+  return pages.find((p) => p.slug !== "/" && p.sections?.some((s) => s.type === "eventsGrid"))?.slug ?? "/";
+}
+
+/** The page named by the address itself, or null when it names none of this site's. */
+export function slugAtAddress(): string | null {
+  const slug = `/${addressPath()}`;
+  if (pageFile(slug) !== null) return slug;
+  return slug === "/events" ? eventsPageSlug() : null;
+}
+
+/** The code of the event the address names, if it names one. */
+export const eventCodeAtAddress = (): string | null => eventCodeAt(addressPath());

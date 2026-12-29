@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { hasPageAddresses, pageFile, pageUrl, siteLink, slugAtAddress } from './lib/components/site/site-links.js';
+  import { eventCodeAtAddress, eventsPageSlug, hasPageAddresses, isSiteAddress, pageFile, pageUrl, siteLink, slugAtAddress } from './lib/components/site/site-links.js';
+  import { knownEvent } from './lib/components/site/event-at-address.js';
+  import EventAtAddress from './lib/components/site/EventAtAddress.svelte';
   import { onMount } from 'svelte';
   import type { Site, SiteRuntimeConfig, NavStyleId } from '@woco/shared';
   import { FEATURES, pageExcerpt } from '@woco/shared';
@@ -68,6 +70,7 @@
   type Route =
     | { type: 'page'; slug: string }
     | { type: 'event'; eventId: string; seats?: string }
+    | { type: 'find-event'; code: string }
     | { type: 'privacy'; eventId?: string }
     | { type: 'shop-order'; shopId: string; code: string };
 
@@ -77,29 +80,52 @@
   let showIntro  = $state(false);
   let configReady = $state(false);
 
-  /** The route the address names. A `#/page` link of a site whose pages have addresses becomes that address. */
+  /** The route the address names. A page reached by another address (`#/about`, `/about/`) gets its own. */
   function readRoute(): Route {
     if (!hasPageAddresses()) return parseHash();
-    if (!window.location.hash.startsWith('#/')) return { type: 'page', slug: slugAtAddress() };
-    const r = parseHash();
-    const file = r.type === 'page' ? pageFile(r.slug) : null;
-    if (file !== null) history.replaceState(history.state, '', new URL(pageUrl(file) + window.location.search, window.location.href).href);
-    return r;
+    let slug: string | null;
+    // What is after the # wins: old links, a seat map, the privacy notice and the way back from Stripe.
+    if (window.location.hash.startsWith('#/')) {
+      const r = parseHash();
+      if (r.type !== 'page') return r;
+      slug = r.slug;
+    } else {
+      const code = eventCodeAtAddress();
+      if (code) {
+        const eventId = knownEvent(code, site!.siteId);
+        return eventId ? { type: 'event', eventId } : { type: 'find-event', code };
+      }
+      slug = slugAtAddress();
+    }
+    const file = slug === null ? null : pageFile(slug);
+    if (file !== null) {
+      const to = pageUrl(file) + window.location.search;
+      if (to !== window.location.href) history.replaceState(history.state, '', new URL(to, window.location.href).href);
+    }
+    return { type: 'page', slug: slug ?? '/' };
+  }
+
+  /** Go to one of this site's own addresses. The entry is marked, so Back on an event knows there is a page of ours behind it. */
+  function openAddress(to: string): void {
+    if (to !== window.location.href) history.pushState({ wocoFrom: 'site' }, '', new URL(to, window.location.href).href);
+    route = readRoute();
+    menuOpen = false;
+    window.scrollTo({ top: 0 });
+  }
+
+  /** Back from an event: to where the visitor was on this site, or to its events when they came from elsewhere. */
+  function leaveEvent(): void {
+    if (!hasPageAddresses() || history.state?.wocoFrom === 'site') history.back();
+    else openAddress(siteLink('#' + eventsPageSlug()));
   }
 
   /** A link to another page of this site is drawn here, without loading it again. */
   function followPageLink(e: MouseEvent): void {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = (e.target as Element | null)?.closest?.('a');
-    const href = a?.getAttribute('href');
-    if (!href?.startsWith('./') || a!.target || !hasPageAddresses()) return;
-    const file = pageFile('/' + href.slice(2));
-    if (file === null) return;
+    if (!a || a.target || typeof a.href !== 'string' || !isSiteAddress(a.href)) return;
     e.preventDefault();
-    history.pushState(null, '', new URL(pageUrl(file), window.location.href).href);
-    route = { type: 'page', slug: '/' + file };
-    menuOpen = false;
-    window.scrollTo({ top: 0 });
+    openAddress(a.href);
   }
 
   function parseHash(): Route {
@@ -486,6 +512,16 @@
         />
       </main>
     {/key}
+  {:else if route.type === 'find-event'}
+    {#key route.code}
+      <EventAtAddress
+        code={route.code}
+        siteId={site.siteId}
+        {apiUrl}
+        eventsHref={siteLink('#' + eventsPageSlug())}
+        onfound={(eventId) => { route = { type: 'event', eventId }; }}
+      />
+    {/key}
   {:else if route.type === 'event'}
     <!-- Keyed for the same reason the page branch below is: EventPage reads its
          feed in onMount and captures its cache key at instance init, so moving
@@ -496,7 +532,7 @@
         <EventPage
           eventId={route.eventId}
           {apiUrl}
-          onback={() => history.back()}
+          onback={leaveEvent}
           seats={route.seats}
           onseats={(seriesId) => openSeats(route.type === 'event' ? route.eventId : '', seriesId)}
         />
@@ -535,7 +571,7 @@
       {#if site.contact.email}
         <a class="footer-link" href="mailto:{site.contact.email}">{site.contact.email}</a>
       {/if}
-      <a class="footer-link" href="#/privacy-notice">Privacy notice</a>
+      <a class="footer-link" href={siteLink('#/privacy-notice')}>Privacy notice</a>
       <a class="footer-link" href="{wocoAppUrl}/#/legal/privacy" target="_blank" rel="noopener noreferrer">WoCo Privacy Policy</a>
       <a class="footer-link" href="{wocoAppUrl}/#/legal/terms" target="_blank" rel="noopener noreferrer">Terms</a>
       <span class="footer-powered">Powered by <a href={wocoAppUrl} target="_blank" rel="noopener">WoCo</a></span>

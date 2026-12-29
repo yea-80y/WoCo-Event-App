@@ -11,6 +11,7 @@
   import { headlinePriceRange } from '@woco/shared';
   import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
+  import { siteLink } from '../site-links.js';
   import { buildEventJsonLd } from '@woco/shared';
   import { setJsonLd } from '../../../seo/head.js';
 
@@ -179,11 +180,10 @@
       return;
     }
 
-    const base = window.location.href.split('#')[0];
     const items = events
       .map((ev, i) => {
         const item = buildEventJsonLd(ev, {
-          url: `${base}#/events/${ev.eventId}`,
+          url: new URL(siteLink(`#/events/${ev.eventId}`), window.location.href).href,
           imageUrl: gatewayImageUrl(ev.imageHash, ev.gatewayUrl),
           organiserName: site.theme?.brandName,
         });
@@ -252,7 +252,7 @@
               <span class="card-price">{priceLabel(ev)}</span>
               <a
                 class="card-cta"
-                href={'#/events/' + ev.eventId}
+                href={siteLink('#/events/' + ev.eventId)}
                 aria-label="Get tickets for {ev.title}"
               >Tickets →</a>
             </div>
