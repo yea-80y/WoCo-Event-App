@@ -7,7 +7,8 @@
  */
 
 /** The code of an event id, or null when the id is not one of ours (a UUID). */
-export const eventCode = (eventId: string): string | null => /^([0-9a-f]{8})-/.exec(eventId)?.[1] ?? null;
+export const eventCode = (eventId: string): string | null =>
+  /^([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.exec(eventId)?.[1] ?? null;
 
 /** The code an address names; `path` is below the site's root, with no slash at either end. */
 export const eventCodeAt = (path: string): string | null => /^events\/(?:[a-z0-9-]{1,100}-)?([0-9a-f]{8})$/.exec(path)?.[1] ?? null;

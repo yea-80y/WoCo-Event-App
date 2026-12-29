@@ -18,7 +18,7 @@ test("an event's address is read by its code alone", () => {
   for (const path of ["events", "events/", "events/summer-party", "events/1a2b3c4", "events/x1a2b3c4d", "events/1a2b3c4d-x", "events/1A2B3C4D", `events/${A}`, "event/a-1a2b3c4d", "x/events/a-1a2b3c4d", "events/a/1a2b3c4d", "/events/a-1a2b3c4d", `events/${"a".repeat(500)}-1a2b3c4d`]) {
     assert.equal(eventCodeAt(path), null, path);
   }
-  for (const id of ["1a2b3c4d", "1A2B3C4D-0000", "x1a2b3c4d-0000", ""]) assert.equal(eventCode(id), null, id);
+  for (const id of ["1a2b3c4d", "1a2b3c4d-", A.toUpperCase(), `x${A}`, `${A}x`, `${A}\n`, "1a2b3c4d-/../../other", ""]) assert.equal(eventCode(id), null, id);
 });
 
 test("a code opens the one event that has it, and none when two do", () => {
