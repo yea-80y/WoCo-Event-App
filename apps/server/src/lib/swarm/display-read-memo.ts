@@ -21,10 +21,16 @@
  * `ttlMs`, a populated entry is answered at once for up to `staleMs` more while
  * one read refreshes it behind; an empty entry never is, so something just
  * created is not hidden for that long.
+ *
+ * `keep: "briefly"` is for an answer with something missing (a list one of whose items
+ * could not be read). It never replaces a whole one still held, which is tried again after
+ * `ttlMs`; with nothing held it is reused for `ttlMs` and never answered stale, so a part
+ * that stays unreadable costs one read per `ttlMs`, not one per visitor.
  */
 
-/** `keep: false`: an answer the caller may show but that must not be memoized (it leaned on a fallback). */
-export type DisplayRead<T> = { status: "ok"; data: T; keep?: false } | { status: "error" };
+/** `keep: false`: an answer the caller may show but that must not be memoized (it leaned on a fallback).
+ *  `keep: "briefly"`: something is missing from it (see the header). */
+export type DisplayRead<T> = { status: "ok"; data: T; keep?: false | "briefly" } | { status: "error" };
 
 export interface DisplayReadMemoOptions<T> {
   ttlMs: number;
@@ -41,8 +47,10 @@ export interface DisplayReadMemo<T> {
   invalidate(key: string): void;
   /** `invalidate` for every key that starts with `prefix`. */
   invalidatePrefix(prefix: string): void;
-  /** Drops every memoized entry `match` picks, and detaches EVERY read in flight (its data is not known yet). */
-  invalidateWhere(match: (data: T, key: string) => boolean): void;
+  /** Drops every memoized entry `match` picks, and one it throws on: what is kept is other people's data,
+   *  and one bad entry must not fail the save that called this. A read in flight has no data to match yet, so every
+   *  one is detached, or only those whose key `mayMatch` picks. Returns the keys of both. */
+  invalidateWhere(match: (data: T, key: string) => boolean, mayMatch?: (key: string) => boolean): string[];
 }
 
 let clock = () => Date.now();
@@ -57,7 +65,7 @@ export const __displayReadMemoTestHooks = {
 export function createDisplayReadMemo<T>(opts: DisplayReadMemoOptions<T>): DisplayReadMemo<T> {
   const maxKeys = opts.maxKeys ?? 1024;
   const staleMs = opts.staleMs ?? 0;
-  const memo = new Map<string, { at: number; data: T }>();
+  const memo = new Map<string, { at: number; data: T; partial?: true; retryAt?: number }>();
   const inFlight = new Map<string, Promise<DisplayRead<T>>>();
 
   function start(key: string, load: () => Promise<DisplayRead<T>>): Promise<DisplayRead<T>> {
@@ -67,9 +75,14 @@ export function createDisplayReadMemo<T>(opts: DisplayReadMemoOptions<T>): Displ
     inFlight.set(key, p);
     return p.then((res) => {
       if (res.status === "ok" && res.keep !== false && inFlight.get(key) === p) {
-        memo.delete(key);
-        memo.set(key, { at: clock(), data: res.data });
-        if (memo.size > maxKeys) memo.delete(memo.keys().next().value!);
+        const partial = res.keep === "briefly";
+        const held = memo.get(key);
+        if (partial && held && !held.partial && clock() - held.at < opts.ttlMs + staleMs) held.retryAt = clock() + opts.ttlMs;
+        else {
+          memo.delete(key);
+          memo.set(key, { at: clock(), data: res.data, ...(partial ? { partial } : {}) });
+          if (memo.size > maxKeys) memo.delete(memo.keys().next().value!);
+        }
       }
       if (inFlight.get(key) === p) inFlight.delete(key);
       return res;
@@ -83,8 +96,8 @@ export function createDisplayReadMemo<T>(opts: DisplayReadMemoOptions<T>): Displ
         const age = clock() - m.at;
         const empty = opts.isEmpty(m.data);
         if (age < (empty ? opts.emptyTtlMs : opts.ttlMs)) return { status: "ok", data: m.data };
-        if (!empty && age < opts.ttlMs + staleMs) {
-          if (!inFlight.has(key)) void start(key, load);
+        if (!empty && !m.partial && age < opts.ttlMs + staleMs) {
+          if (!inFlight.has(key) && clock() >= (m.retryAt ?? 0)) void start(key, load);
           return { status: "ok", data: m.data };
         }
       }
@@ -98,9 +111,19 @@ export function createDisplayReadMemo<T>(opts: DisplayReadMemoOptions<T>): Displ
       for (const key of [...memo.keys()]) if (key.startsWith(prefix)) memo.delete(key);
       for (const key of [...inFlight.keys()]) if (key.startsWith(prefix)) inFlight.delete(key);
     },
-    invalidateWhere(match) {
-      for (const [key, m] of [...memo.entries()]) if (match(m.data, key)) memo.delete(key);
-      inFlight.clear();
+    invalidateWhere(match, mayMatch = () => true) {
+      const picked = (data: T, key: string) => {
+        try {
+          return match(data, key);
+        } catch {
+          return true;
+        }
+      };
+      const dropped = [...memo].filter(([key, m]) => picked(m.data, key)).map(([key]) => key);
+      const detached = [...inFlight.keys()].filter(mayMatch);
+      for (const key of dropped) memo.delete(key);
+      for (const key of detached) inFlight.delete(key);
+      return [...new Set([...dropped, ...detached])];
     },
   };
 }

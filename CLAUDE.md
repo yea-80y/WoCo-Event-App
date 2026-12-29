@@ -408,8 +408,9 @@ gives a draft its id at the first signed-in save (`builder/owned-site-id.ts`), n
 MY SITES: `GET /api/sites/mine` reads the creator's Swarm directory. localStorage
 `woco:my-sites` is a write-through cache seeded for instant paint; the API is truth.
 
-EVENT LOADING (deployed site): `GET /api/sites/:id/events-full` — bundled, 5-min server cache
-+ Cache-Control for CF edge; client 2h stale-while-revalidate. Preview mode skips cache.
+EVENT LOADING (deployed site): `GET /api/sites/:id/events-full` — bundled, kept on the
+server a day and re-read behind after 5 min (`lib/site/site-events-list.ts`: a new way to change an event must
+drop the list) + Cache-Control for CF edge; client 2h stale-while-revalidate. Preview mode skips cache.
 
 SEO: `siteDescription` injected at DEPLOY time (meta description, og:*, twitter:card;
 ogImage = logo Swarm ref); MultiSiteApp updates meta description per-page at runtime.
