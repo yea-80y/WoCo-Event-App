@@ -34,11 +34,11 @@ test("linking and adding put the new key on the list BEFORE its device record (a
   // #186: the key ring is ready BEFORE the grant, so it rides in the same op.
   inOrder(approve, "const ring = await _ringForChange([], { coOwnerAdded: true });", "runApproveDeviceLink(");
   // A key already on the list sends no op, so the ring planned for it never lands: held only when the op went.
-  assert.match(approve, /if \(ring && sent\) await _adoptOwnRing\(ring\.chain\)/);
+  assert.match(approve, /if \(ring && sent\) await _adoptOwnRing\(parent, ring\.chain\)/);
   assert.doesNotMatch(approve, /if \(ring\) await _adoptOwnRing/);
   // An add from a sign-in with no box key (email, 5b4b-3 PR 2) holds no ring of its own: it records the anchor instead.
   const addFlow = body(STORE, "async function _addPasskeyHere(");
-  assert.match(addFlow, /if \(ring && sent && boxKey\) await _adoptOwnRing\(ring\.chain\)/);
+  assert.match(addFlow, /if \(ring && sent && boxKey\) await _adoptOwnRing\(parent, ring\.chain\)/);
   assert.match(addFlow, /if \(ring && sent && !boxKey\) _seedOnlyRingNamed\(parent, ring\.chain\.ringRef\);/);
   assert.doesNotMatch(addFlow, /if \(ring\) await _adoptOwnRing|if \(ring && !boxKey\)/);
   assert.match(body(FLOWS, "export async function addCoOwnerWithRecord<T>("), /return \{ value: result, sent: added \};/);

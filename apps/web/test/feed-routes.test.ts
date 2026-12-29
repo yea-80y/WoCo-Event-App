@@ -99,6 +99,7 @@ const RAILS: Record<string, string[]> = {
   "lib/social/social-core.ts": ["social"],
   "lib/campaign/records.ts": ["campaignIssuer", "referral"],
   "lib/auth/recovery-portability.ts": ["recoveryPortability"],
+  "lib/auth/door-kinds.ts": ["recoveryPortability"],
   "lib/swarm/recovery-feed.ts": ["recoveryEnvelope"],
   "lib/swarm/guardian-index-feed.ts": ["guardianIndex"],
   "lib/credits/credits.ts": ["credits"],

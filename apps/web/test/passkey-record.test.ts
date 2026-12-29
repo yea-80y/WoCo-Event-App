@@ -40,6 +40,7 @@ const {
   signInRecordOutcome,
   PasskeyRecordMismatchError,
   PasskeyRecordUnreadableError,
+  requirePasskeyRecord,
 } = await import("../src/lib/auth/passkey-record.ts");
 const { PasskeyIsBackupError, PasskeyFromAnotherDeviceError } = await import("../src/lib/auth/passkey-account.ts");
 
@@ -358,4 +359,68 @@ test("ensure: writes version 0 once; leaves an existing record; retries when unr
     "unavailable",
   );
   assert.equal(writes.length, 1, "only the absent case may write");
+});
+
+// ── The strict rule, before a recovery code is made (two doors PR 3) ──
+
+const V1 = passkeyRecordFormat("kernel");
+type Reads = (ContentFeedResult<unknown> | Error)[];
+function strictDeps(reads: Reads, write: () => Promise<void> = async () => {}) {
+  const log: string[] = [];
+  return {
+    log,
+    deps: {
+      read: async (_id: Uint8Array, opts?: { thorough?: boolean }) => {
+        log.push(opts?.thorough ? "read" : "LENIENT read");
+        const r = reads.shift();
+        if (!r) assert.fail("one read too many");
+        if (r instanceof Error) throw r;
+        return r;
+      },
+      write: async (_id: Uint8Array, rec: PasskeyRecord) => {
+        log.push(`write:${rec.kind}`);
+        await write();
+      },
+    } as never,
+  };
+}
+const ABSENT = { status: "absent" } as unknown as ContentFeedResult<unknown>;
+const DOWN = { status: "unavailable" } as unknown as ContentFeedResult<unknown>;
+const quietly = async <T>(f: () => Promise<T>): Promise<T> => {
+  const w = console.warn;
+  console.warn = () => {};
+  try {
+    return await f();
+  } finally {
+    console.warn = w;
+  }
+};
+
+test("strict record check: present only when it names this account; anything else that is there is a conflict, unreadable is unknown", async () => {
+  const cases: [ContentFeedResult<unknown> | Error, string][] = [
+    [found(record(PARENT)), "present"],
+    [found(record(OTHER)), "conflict"],
+    [found(record(PARENT, "backup")), "conflict"],
+    [found({ v: 9, kind: "main", commit: "0x" }), "conflict"],
+    [DOWN, "unavailable"],
+    [new Error("gateway"), "unavailable"],
+  ];
+  for (const [read, want] of cases) {
+    const { log, deps } = strictDeps([read]);
+    assert.equal(await quietly(() => requirePasskeyRecord({ credentialId: CRED, parent: PARENT, kind: "main" }, deps, V1)), want);
+    assert.deepEqual(log, ["read"], "thorough, and nothing written over what is there");
+  }
+});
+
+test("strict record check: absent is written, then READ BACK - another record already there wins, and is a conflict", async () => {
+  const run = (back: ContentFeedResult<unknown> | Error, write?: () => Promise<void>) => {
+    const d = strictDeps([ABSENT, back], write);
+    return quietly(() => requirePasskeyRecord({ credentialId: CRED, parent: PARENT, kind: "added" }, d.deps, V1)).then((v) => ({ v, log: d.log }));
+  };
+  assert.deepEqual(await run(found(record(PARENT, "added"))), { v: "written", log: ["read", "write:added", "read"] });
+  assert.equal((await run(found(record(OTHER)))).v, "conflict");
+  assert.equal((await run(ABSENT)).v, "unavailable", "not served yet: nothing is claimed");
+  assert.equal((await run(DOWN)).v, "unavailable");
+  const failed = await run(ABSENT, () => Promise.reject(new Error("relay")));
+  assert.deepEqual(failed, { v: "unavailable", log: ["read", "write:added"] });
 });

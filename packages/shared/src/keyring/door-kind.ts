@@ -13,9 +13,10 @@
  * address exists on every chain.
  *
  * READ RULE (frozen): version 0 only; the chunk's owner must be the door's owner address (the caller reads it at that
- * owner); exactly the two fields; `kind` "code"; `parent` equal to the account being read. Anything else - other
- * fields, another kind, another account, unparseable - is "not a code". A read that could not finish is the caller's
- * "unread", never "not a code": our gateway's "absent" is not proof (`doorsDurable`).
+ * owner); the payload is byte for byte what {@link doorKindRecordBytes} gives for the account being read. Anything
+ * else - another account, another kind, another field, the same JSON spelled any other way - is "not a code". A read
+ * that could not finish is the caller's "unread", never "not a code": our gateway's "absent" is not proof
+ * (`doorsDurable`).
  *
  * The record grants nothing. The code's owner key signs nothing else on Swarm: a second chunk type under an owner key
  * needs the plan check's signatures pass again (a chunk signature and a Safe operation hash would have to collide).
@@ -63,15 +64,10 @@ export function doorKindSocIdentifier(): Uint8Array {
 }
 
 /**
- * What a record read at a door's owner says about the door, for the account `parent`. Untrusted input: exact fields,
- * exact values, else "not-code".
+ * What the payload read at a door's owner says about the door, for the account `parent`. The BYTES are compared, never
+ * a parsed value: there is one right payload per account, and nothing here parses untrusted input.
  */
-export function doorKindOf(x: unknown, parent: string): "code" | "not-code" {
-  // An array fails the exact-fields check below (its keys are indices).
-  if (typeof x !== "object" || x === null) return "not-code";
-  const o = x as Record<string, unknown>;
-  if (Object.keys(o).sort().join(",") !== "kind,parent") return "not-code";
-  if (o.kind !== DOOR_KIND_CODE) return "not-code";
-  // Exact equality with the lowercase account: a record in any other case is not canonical, so not a code.
-  return o.parent === account(parent) ? "code" : "not-code";
+export function doorKindOf(payload: Uint8Array, parent: string): "code" | "not-code" {
+  const want = doorKindRecordBytes(parent);
+  return payload.length === want.length && want.every((b, i) => payload[i] === b) ? "code" : "not-code";
 }

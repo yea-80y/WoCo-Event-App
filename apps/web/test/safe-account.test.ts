@@ -114,6 +114,17 @@ test("limits (rule 9): threshold != 1 refuses everything; past ten owners refuse
   assert.equal(r.state.owners.length, 9);
 });
 
+test("the last slot (two doors PR 3): an ordinary add stops one short of ten, only an add that says so takes it", async () => {
+  const at = (n: number) => chainWith([S1.address, ...Array.from({ length: n - 1 }, (_, i) => `0x${(0x200 + i).toString(16).padStart(40, "0")}`)]);
+  const add = (c: FakeSafeChain, lastSlot?: true) => prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: S3.address, ...(lastSlot ? { lastSlot } : {}) });
+  assert.equal((await add(at(8))).kind, "op");
+  const nine = at(9);
+  await assert.rejects(add(nine), (e: unknown) => e instanceof SafeOpRefusedError && /as many ways in as it can hold/.test(e.message));
+  assert.equal(nine.log.length, 0, "refused before anything is signed or sponsored");
+  assert.equal((await add(at(9), true)).kind, "op");
+  await assert.rejects(add(at(10), true), SafeOpRefusedError);
+});
+
 test("shape (rule 6): an extra module, handler or guard refuses an add and an upgrade; a removal proceeds and reports", async () => {
   for (const twist of [{ modules: ["0x" + "e".repeat(40)] }, { fallbackHandler: `0x${"0".repeat(63)}1` }, { guard: `0x${"0".repeat(63)}1` }]) {
     const c = chainWith([S1.address, S2.address]);
@@ -709,7 +720,7 @@ test("Fable 14: the read-back is the new key at the planned epoch; another key o
 
 test("removing the last passkey is refused in words", async () => {
   const c = chainWith();
-  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S1.address] }), /only passkey/);
+  await assert.rejects(prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "removeOwners", keys: [S1.address] }), /only way into the account/);
 });
 
 test("holder signing (rule 16): refused before any read unless it is a registry statement; owners only", async () => {
