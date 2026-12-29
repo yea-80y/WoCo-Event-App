@@ -232,11 +232,18 @@ three cache layers:
 
 | Layer | Window |
 |---|---|
-| Server (`SITE_EVENTS_FULL_TTL_MS`) | 5 minutes |
-| HTTP / CDN edge | `max-age=300, stale-while-revalidate=86400` |
+| Server (`lib/site/site-events-list.ts`) | 5 minutes, then answered at once for a day while it is read again |
+| HTTP / CDN edge | `max-age=30, stale-while-revalidate=60` |
 | Client (`cache.ts` → `SITE_EVENTS`) | 2 hours, stale-while-revalidate |
 
 Preview mode skips the cache.
+
+The server's copy may live for a day only because everything that changes a list drops it: a write
+of the site's index, an event this server creates, edits, deletes or confirms on chain, an event
+its organiser signs in the browser and sends through `/api/swarm/soc`, and a change of the
+organiser's keys. **A new way to change an event must do the same.** A list missing an event that
+could not be read never replaces a whole one, and a list that cannot be read is a 503, never "no
+events". Cancelled events are filtered on every answer; tickets left are never in it.
 
 A deployed site does therefore reach the API for *events* — the pages themselves need no server,
 but a live event list is live data.

@@ -722,7 +722,8 @@ an unreadable chain never blocks the removal - leaving the removed passkey in ch
 What one op could not carry, or a failed read missed, is the `organiser` after-step: it runs only on
 a complete scan, else stays pending and is retried at every unlock. On ledger version 3 the key belongs
 to the account (`setAccountKey`, in the ring's own operation), so no event is moved one by one
-(`ledgerWithEventKeys`).
+(`ledgerWithEventKeys`), and before that operation an owner key signs which organiser key the account's
+first events are registered under (`woco-organiser-key-owner-v1`, a plain personal message - TICKETING.md).
 
 **The server follows the anchor** (`lib/keyring/current-ring.ts`, `event-keys.ts`): events are read
 from the ring's signer and sold under its order key whatever a feed says; a box declares the key it

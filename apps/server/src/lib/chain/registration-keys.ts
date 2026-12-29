@@ -96,8 +96,12 @@ async function walk(k: string, sponsor: string, reads: RegistrationKeyReads): Pr
     if (got.length !== to - from) throw new Error("a registration read came back short");
     return got;
   };
-  const older = [...known, ...(await page(known.length, safeCount, safe))];
-  settled.set(k, older);
+  // Kept page by page: a walk that fails part-way goes on from there next time.
+  let older = known;
+  while (older.length < safeCount) {
+    older = [...older, ...(await page(older.length, Math.min(older.length + PAGE, safeCount), safe))];
+    settled.set(k, older);
+  }
   return [...older, ...(await page(safeCount, count, latest))];
 }
 
