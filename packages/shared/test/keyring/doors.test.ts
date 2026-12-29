@@ -96,7 +96,14 @@ test("doorsReason is words only: no gate imports it (Fable PR 3 rule 3.2 source 
   assert.deepEqual(hits.sort(), ["web/src/lib/auth/safe-store.ts"]);
 });
 
-const read = (owners: string[], ringEntries: string[] | null, ringGen: number, creator: string | null = null) => ({ owners, ringEntries, ringGen, creator });
+/** Every key a passkey or an email sign-in unless `kinds` says otherwise. */
+const read = (
+  owners: string[],
+  ringEntries: string[] | null,
+  ringGen: number,
+  creator: string | null = null,
+  kinds: Record<string, "code" | "not-code" | "unread"> = Object.fromEntries(owners.map((o) => [o, "not-code" as const])),
+) => ({ owners, ringEntries, ringGen, creator, kinds });
 
 test("removalLeaves (Guard G): a sign-in cannot remove itself as the last key that opens the data", () => {
   // TG.1 [email, P1] at generation 1: P1 removing itself would leave only the email key, which opens nothing past 0.
@@ -128,9 +135,51 @@ test("removalLeaves compares in any case", () => {
   assert.equal(removalLeaves(read([E, P1], [P1], 0, up(E)), [up(P1)], P1), "ok");
 });
 
-// doorsDurable (two doors PR 1; plan check 12-29 Q2 + Q6). C is a recovery code's door key.
+// C is a recovery code's door key, C2 another's.
 const C = "0x" + "c0".repeat(20);
+const C2 = "0x" + "c2".repeat(20);
 type Kind = "code" | "not-code" | "unread";
+
+test("removalLeaves (two doors PR 3): the last recovery code never just goes, whoever asks", () => {
+  const code = { [P1]: "not-code", [P2]: "not-code", [C]: "code" } as const;
+  assert.equal(removalLeaves(read([P1, C], [P1, C], 1, P1, code), [C], P1), "last-code");
+  assert.equal(removalLeaves(read([P1, P2, C], [P1, P2, C], 0, P1, code), [C], P1), "last-code", "two passkeys are not a code");
+  assert.equal(removalLeaves(read([E, P1, C], [P1, C], 1, E, { ...code, [E]: "not-code" }), [C], E), "last-code", "from an email sign-in");
+  assert.equal(removalLeaves(read([P1, P2, C], [P1, P2, C], 1, P1, code), [C, P2], P1), "last-code", "with another key");
+  // Replaced: another code that opens the account stays.
+  const two = { ...code, [C2]: "code" } as const;
+  assert.equal(removalLeaves(read([P1, C, C2], [P1, C, C2], 1, P1, two), [C], P1), "ok");
+  assert.equal(removalLeaves(read([P1, C, C2], [P1, C, C2], 1, P1, two), [C, C2], P1), "last-code", "both at once");
+  // The other code never took the keys, or could not be read: not a code to fall back on.
+  assert.equal(removalLeaves(read([P1, C, C2], [P1, C], 1, P1, two), [C], P1), "last-code");
+  assert.equal(removalLeaves(read([P1, C, C2], [P1, C, C2], 1, P1, { ...code, [C2]: "unread" }), [C], P1), "last-code");
+  // A code with no entry in the ring opens nothing: nothing is lost by taking it off.
+  assert.equal(removalLeaves(read([P1, C], [P1], 1, P1, code), [C], P1), "ok");
+});
+
+test("removalLeaves (two doors PR 3): a sign-in cannot leave only codes behind, nor leave it unread", () => {
+  const code = { [P1]: "not-code", [C]: "code" } as const;
+  assert.equal(removalLeaves(read([P1, C], [P1, C], 1, P1, code), [P1], P1), "refused", "a code is no sign-in");
+  assert.equal(removalLeaves(read([P1, C], [P1, C], 1, P1, code), [P1, C], P1), "refused", "refused before last-code: never bypassed");
+  assert.equal(removalLeaves(read([P1, P2, C], [P1, P2, C], 1, P1, { ...code, [P2]: "not-code" }), [P1], P1), "ok", "a passkey stays");
+  assert.equal(removalLeaves(read([P1, P2, C], [P1, P2, C], 1, P1, { ...code, [P2]: "unread" }), [P1], P1), "unread", "what stays could not be read");
+  assert.equal(removalLeaves(read([P1, P2], [P1, P2], 1, P1, {}), [P1], P1), "unread", "a key missing from the map is unread");
+  // The creator is never a code, so at generation 0 it is a sign-in that stays, read or not.
+  assert.equal(removalLeaves(read([E, P1], [P1], 0, E, {}), [P1], P1), "ok");
+  // Its entry is a passkey's too: the creator listed in a later ring.
+  assert.equal(removalLeaves(read([P1, P2], [P1, P2], 2, P1, {}), [P2], P2), "ok");
+});
+
+test("removalLeaves (two doors PR 3): an unread kind never stops the removal of ANOTHER key (a stolen passkey)", () => {
+  assert.equal(removalLeaves(read([P1, P2], [P1, P2], 1, P1, {}), [P2], P1), "ok");
+  assert.equal(removalLeaves(read([P1, P2, C], [P1, P2, C], 1, P1, { [C]: "code" }), [P2], P1), "ok");
+  assert.equal(removalLeaves(read([E, P1], [P1], 1, E, {}), [P1], E), "last-opener");
+  // The kinds are matched in any case.
+  const up = (a: string) => a.toUpperCase().replace("0X", "0x");
+  assert.equal(removalLeaves(read([P1, C], [P1, C], 1, P1, { [up(C)]: "code" }), [up(C)], P1), "last-code");
+});
+
+// doorsDurable (two doors PR 1; plan check 12-29 Q2 + Q6).
 const durable = (
   owners: string[],
   ringEntries: string[] | null,

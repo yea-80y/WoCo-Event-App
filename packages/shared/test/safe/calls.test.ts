@@ -21,12 +21,14 @@ import {
   SAFE_CALL_PINS,
   SAFE_SENTINEL,
   SafeCallRefused,
+  TOO_MANY_OWNERS_MESSAGE,
   type SafeAccountCall,
   type SafeCallPins,
 } from "../../src/safe/calls.js";
 import {
   ENTRY_POINT_V07_ADDRESS,
   MAX_CO_OWNERS,
+  MAX_ORDINARY_OWNERS,
   MULTI_SEND_CALL_ONLY_ADDRESS,
   SAFE_4337_MODULE_ADDRESS,
   SAFE_L2_SINGLETON_ADDRESS,
@@ -347,8 +349,11 @@ test("adds: not twice, not past the limit; swaps only the only owner", () => {
   assert.throws(() => planAddOwner([K1, K2], K2), SafeCallRefused);
   assert.equal(MAX_CO_OWNERS, 10, "WoCo's limit; the ring format caps members at the same number");
   const full = Array.from({ length: 10 }, (_, i) => a(0x100 + i));
-  assert.throws(() => planAddOwner(full, K1), SafeCallRefused);
+  assert.throws(() => planAddOwner(full, K1), { name: "SafeCallRefused", message: TOO_MANY_OWNERS_MESSAGE });
+  // The sponsor re-plans every add with this function: the last slot must pass here, for a recovery.
   assert.doesNotThrow(() => planAddOwner(full.slice(1), K1));
+  assert.equal(MAX_ORDINARY_OWNERS, MAX_CO_OWNERS - 1, "an ordinary add leaves the last slot to a recovery");
+  for (const m of [TOO_MANY_OWNERS_MESSAGE, LAST_OWNER_MESSAGE]) assert.doesNotMatch(m, /only passkey|\d/, "an owner is a way in, not always a passkey");
   assert.deepEqual(planSwapOwner([K1], K1, K2), [swap]);
   assert.throws(() => planSwapOwner([K1, K3], K1, K2), SafeCallRefused, "a third owner");
   assert.throws(() => planSwapOwner([K2], K1, K2), SafeCallRefused, "already swapped");

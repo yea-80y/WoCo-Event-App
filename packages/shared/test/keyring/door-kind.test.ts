@@ -30,23 +30,34 @@ test("a parent that is not an address is refused at writing", () => {
   }
 });
 
-test("the read rule: an exact record for this account is a code; everything else is not (T2.7)", () => {
-  assert.equal(doorKindOf({ parent: A, kind: "code" }, A), "code");
-  assert.equal(doorKindOf({ kind: "code", parent: A }, A), "code", "key order is the writer's job, not the reader's");
-  assert.equal(doorKindOf({ parent: A, kind: "code" }, A.toUpperCase().replace("0X", "0x")), "code", "the account any case");
-  const notCode: unknown[] = [
-    { parent: B, kind: "code" }, // another account's door
-    { parent: A, kind: "passkey" },
-    { parent: A, kind: "Code" },
-    { parent: A.toUpperCase().replace("0X", "0x"), kind: "code" }, // the record must be canonical
-    { parent: A, kind: "code", at: 1 }, // an extra field
-    { parent: A },
-    { kind: "code" },
-    [A, "code"],
-    "code",
-    null,
-    undefined,
-    42,
-  ];
-  for (const x of notCode) assert.equal(doorKindOf(x, A), "not-code", JSON.stringify(x));
+test("the read rule compares the bytes: this account's own record is a code; everything else is not (T2.7)", () => {
+  const upper = (a: string) => a.toUpperCase().replace("0X", "0x");
+  const text = `{"parent":"${A}","kind":"code"}`;
+  const bytes = (s: string) => new TextEncoder().encode(s);
+  assert.equal(doorKindOf(bytes(text), A), "code");
+  assert.equal(doorKindOf(bytes(text), upper(A)), "code", "the account any case");
+  const notCode: Record<string, string> = {
+    "another account's door": `{"parent":"${B}","kind":"code"}`,
+    "another kind": `{"parent":"${A}","kind":"passkey"}`,
+    "the kind in another case": `{"parent":"${A}","kind":"Code"}`,
+    "the account not in lower case": `{"parent":"${upper(A)}","kind":"code"}`,
+    "the same JSON, keys the other way round": `{"kind":"code","parent":"${A}"}`,
+    "the same JSON, spaced": `{"parent": "${A}", "kind": "code"}`,
+    "an extra field": `{"parent":"${A}","kind":"code","at":1}`,
+    "a key twice": `{"parent":"${A}","kind":"code","kind":"code"}`,
+    "a byte after it": `${text}\n`,
+    "zero bytes after it": `${text}\0\0`,
+    "a byte before it": ` ${text}`,
+    "cut short": text.slice(0, -1),
+    "not JSON": "code",
+    empty: "",
+  };
+  for (const [name, x] of Object.entries(notCode)) assert.equal(doorKindOf(bytes(x), A), "not-code", name);
+  // One bit off anywhere in the record.
+  for (let i = 0; i < text.length; i++) {
+    const off = bytes(text);
+    off[i]! ^= 1;
+    assert.equal(doorKindOf(off, A), "not-code", `byte ${i}`);
+  }
+  assert.throws(() => doorKindOf(bytes(text), "0x1234"), /20-byte address/, "an account that is not one is a bug, not an answer");
 });
