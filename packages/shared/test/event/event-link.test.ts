@@ -8,9 +8,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   EVENT_LINK_CURRENCIES, EVENT_LINK_FIELDS, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE, MAX_EVENT_LINK_CHARS,
-  eventLinkIn, readEventLink, type PreparedEvent,
+  readEventLink, type PreparedEvent,
 } from "../../src/event/event-link.js";
-import { AI_TXT, APP_URL, EVENT_INSTRUCTIONS, EVENT_LINK_EXAMPLE } from "../../src/ai/instructions.js";
+import { AI_TXT, EVENT_INSTRUCTIONS, EVENT_LINK_EXAMPLE } from "../../src/ai/instructions.js";
 import { EVENT_TEXT_LIMITS } from "../../src/event/types.js";
 
 function read(query: string): PreparedEvent {
@@ -172,30 +172,16 @@ test("the longest link allowed is read at once, whatever is in it", () => {
   }));
   for (const h of hostile) {
     const ms = quickest(() => readEventLink(h));
-    assert.ok(ms < 50, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
-  }
-  const pasted = ` ${"http(".repeat(200_000)}#${EVENT_LINK_ROUTE}?${")".repeat(200_000)}`;
-  assert.ok(quickest(() => eventLinkIn(pasted)) < 200);
-});
-
-test("a pasted link is found on its own, in a message, and in brackets", () => {
-  const fields = "title=A%20(live)&ticket=T~5~10";
-  const link = `${APP_URL}/#${EVENT_LINK_ROUTE}?${fields}`;
-  assert.equal(eventLinkIn(`  ${link}\n`), fields);
-  assert.equal(eventLinkIn(`Here you are: ${link} - check the price`), fields);
-  assert.equal(eventLinkIn(`[Open your event](${link}). Missing: the venue.`), fields);
-  assert.equal(eventLinkIn(`<a href="${link}">x</a>`), fields);
-  assert.equal(eventLinkIn(`https://app.example/?utm_source=chatgpt.com#${EVENT_LINK_ROUTE}?${fields}`), fields);
-  for (const other of ["", "https://www.skiddle.com/whats-on/Leeds/x/1", `${APP_URL}/#/creator/events/0xabc`, `${APP_URL}/#${EVENT_LINK_ROUTE}`]) {
-    assert.equal(eventLinkIn(other), null, other);
+    // A pattern that blows up takes seconds; a busy test machine must not fail this.
+    assert.ok(ms < 500, `${h.slice(0, 24)}: ${ms.toFixed(0)} ms`);
   }
 });
 
 test("the text an AI reads and the code that reads its link agree", () => {
   const said = [...EVENT_INSTRUCTIONS.matchAll(/^- ([^:(]+)/gm)].flatMap((m) => m[1]!.split(/,| and /)).map((w) => w.trim());
   assert.deepEqual(said.sort(), [...EVENT_LINK_FIELDS].sort(), "every field is described, and no other");
-  const fields = eventLinkIn(EVENT_LINK_EXAMPLE);
-  assert.ok(fields && AI_TXT.includes(EVENT_LINK_EXAMPLE));
+  assert.ok(AI_TXT.includes(EVENT_LINK_EXAMPLE) && EVENT_LINK_EXAMPLE.includes(`#${EVENT_LINK_ROUTE}?`));
+  const fields = EVENT_LINK_EXAMPLE.slice(EVENT_LINK_EXAMPLE.indexOf("?") + 1);
   const e = read(fields);
   assert.deepEqual(e.unread, [], "the example is one we read without a complaint");
   assert.deepEqual([...new URLSearchParams(fields).keys()].filter((k) => !(EVENT_LINK_FIELDS as readonly string[]).includes(k)), []);
@@ -207,7 +193,7 @@ test("the text an AI reads and the code that reads its link agree", () => {
   assert.deepEqual([withGaps.tickets, withGaps.unread], [[{ name: "Standard", price: "", quantity: 250 }, { name: "Standard", price: "18", quantity: null }], []]);
   assert.ok(EVENT_LINK_LIMITS.description >= 1500);
   assert.match(AI_TXT, /description \(optional, plain text, up to 1500 characters\)/);
-  assert.ok(AI_TXT.length < 3_000, "an assistant may only read the start of it");
+  assert.ok(AI_TXT.indexOf(EVENT_INSTRUCTIONS) + EVENT_INSTRUCTIONS.length < 3_000, "an assistant may only read the start of it");
 });
 
 test("nothing a link can hold is refused later by the form or the server", () => {

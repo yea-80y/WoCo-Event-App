@@ -5,7 +5,7 @@
   import { multisiteFeedTopic, newSiteFromTemplate, siteConfigTopic, siteEventsIndexTopic, subEnsName, FEATURES } from "@woco/shared";
   import { siteIdForSave, siteIsLive } from "./owned-site-id.js";
   import { logFeedToManifest } from "../../manifest/feed-log.js";
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { publishSite, deploySite, loadSite, getSiteEvents, uploadSiteImage, type DeploySiteResult } from "../../api/sites.js";
   import { getMySitesSWR } from "../../api/creator-cache.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
@@ -14,7 +14,12 @@
   import type { MySiteRecord } from './types.js';
   import MySitesScreen from './MySitesScreen.svelte';
   import BuilderStripeGate from './BuilderStripeGate.svelte';
-  import { allDraftText, claimDeviceDrafts, dropDraft, listDrafts, readDraft, saveDraft } from './site-drafts.js';
+  import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
+  import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
+  import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
+  import LinkSiteNote from './LinkSiteNote.svelte';
+  import SiteLinkBox from './SiteLinkBox.svelte';
+  import { replaceRoute } from '../../router/router.svelte.js';
   import { applySiteEdit, findPart, type SiteEdit } from '../../components/site/layout/site-edit.js';
   import { addSitePhoto } from './add-photo.js';
   import { History } from './history.js';
@@ -40,6 +45,12 @@
   import { createNameCheck } from "../../sub-ens/name-check.svelte.js";
   import { describeSubEnsError, subEnsErrorDetail, subEnsErrorFrom } from "../../sub-ens/errors.js";
   import { ApiError } from "../../api/errors.js";
+
+  interface Props {
+    /** The fields of a website link that was opened (`@woco/shared/site/site-link`). */
+    link?: string;
+  }
+  let { link }: Props = $props();
 
   // ── Helpers ───────────────────────────────────────────────────────────────────
   function uid(): string {
@@ -119,6 +130,9 @@
   /** The running publish's wait: nothing more is sent once the builder is gone. */
   let publishAbort: AbortController | null = null;
   onDestroy(() => publishAbort?.abort());
+  /** Left, or taken off the screen by a sign-in that cannot organise yet: nothing goes out from here any more. */
+  let gone = false;
+  onDestroy(() => { gone = true; });
   /** What the last deploy did with this site's sub-ENS name. The name update is
    *  fire-and-forget on the server, so a skip used to leave no trace anywhere
    *  the organiser could see it (#484). */
@@ -208,20 +222,27 @@
   let savedAs = '';
   let draftUnsaved = $state(false);
   let draftsVersion = $state(0);
-  const draftText = () => JSON.stringify([$state.snapshot(site), $state.snapshot(siteEvents)]);
+  /** What the design on screen still carries from the link it came in, if it did. */
+  let fromLink = $state<SiteLinkOrigin | null>(null);
+  const draftText = () => JSON.stringify([$state.snapshot(site), $state.snapshot(siteEvents), $state.snapshot(fromLink)]);
 
   $effect(() => {
     const text = draftText();
     if (screen !== 'builder' || text === savedAs) return;
-    const [s, ev] = JSON.parse(text) as [Site, SiteEventEntry[]];
-    draftUnsaved = !saveDraft(draftOwner, s, ev);
+    const [s, ev, origin] = JSON.parse(text) as [Site, SiteEventEntry[], SiteLinkOrigin | null];
+    draftUnsaved = !saveDraft(draftOwner, s, ev, undefined, origin);
     savedAs = ''; // a draft from here on: an edit taken back is saved too
   });
 
   /** Put a site on screen as the one being worked on. */
-  function show(next: Site, events: SiteEventEntry[]) {
+  function show(next: Site, events: SiteEventEntry[], origin: SiteLinkOrigin | null = null) {
     site = next;
     siteEvents = events;
+    fromLink = origin;
+    addressesUrged = 0;
+    // The same link has the same id in every account, so the id alone does not tell designs apart.
+    historyOf = '';
+    canUndo = canRedo = false;
     savedAs = draftText();
     draftUnsaved = false;
     void loadHeldPhotos(next);
@@ -245,12 +266,119 @@
   function handleDeleteDraft(rec: MySiteRecord) {
     if (!confirm(`Delete “${rec.brandName}”? It is only on this device, so it can't be brought back.`)) return;
     dropDraft(draftOwner, rec.siteId);
-    mySites = mySites.filter((r) => r.siteId !== rec.siteId);
-    saveMySites(auth.parent, mySites);
+    // Only a list that holds it: one not read yet is empty, and would be saved over the real one.
+    if (mySites.some((r) => r.siteId === rec.siteId)) {
+      mySites = mySites.filter((r) => r.siteId !== rec.siteId);
+      saveMySites(auth.parent, mySites);
+    }
     draftsVersion++;
   }
 
   onMount(() => { void forgetUnusedPhotos(allDraftText()); });
+
+  // ── A design written in a link ────────────────────────────────────────────────
+  // Opening one publishes, signs and saves nothing. It becomes a draft of its own once the
+  // person changes it or goes back to their list, so a page that keeps sending links here
+  // cannot fill the browser with them.
+  /** Addresses from the link that its buttons still lead to and nobody has agreed to. */
+  const outsideToCheck = $derived(linksToAgree(site, fromLink));
+  let addressesUrged = $state(0);
+  const linkToDo = $derived(fromLink ? leftToDo(site, siteEvents) : []);
+  /** The website `owner` published from a link. The id is noted before the first save, which may yet fail. */
+  function publishedFrom(owner: string, linkId: string): string | null {
+    const made = siteMadeFrom(owner, linkId);
+    return made && siteIsLive(mySites.find((r) => r.siteId === made), localStorage.getItem(`woco:site-content-hash:${made}`) !== null) ? made : null;
+  }
+  /** The website this account already made from the link on screen. */
+  const madeBefore = $derived.by(() => {
+    void draftsVersion;
+    return isLinkSiteId(site.siteId) ? publishedFrom(gateAccount, site.siteId) : null;
+  });
+  const MADE_BEFORE = 'you already made a website from this link. Open that one, or press Publish again to make a second.';
+  /** A link opened again after it was published: the choice stands over My Sites. */
+  let madeFromLink = $state<{ siteId: string; prepared: PreparedSite } | null>(null);
+
+  function openLink(query: string) {
+    if (screen === 'builder' && draftUnsaved && !confirm(`Your latest changes to “${site.theme.brandName || 'your website'}” aren't saved on this device. Open the link and lose them?`)) return;
+    const reading = readSiteLink(query);
+    openError = 'refused' in reading ? reading.refused : '';
+    madeFromLink = null;
+    if ('refused' in reading) {
+      screen = 'my-sites';
+      return;
+    }
+    const prepared = reading.site;
+    const id = linkSiteId(prepared);
+    const made = siteMadeFrom(draftOwner, id);
+    // The person's own copy of this link wins over the link, edits and all.
+    const kept = (made && readDraft(draftOwner, made)) || readDraft(draftOwner, id);
+    if (kept) return openDesign(kept.site, kept.events, kept.link ?? null);
+    const live = publishedFrom(draftOwner, id);
+    if (live) {
+      madeFromLink = { siteId: live, prepared };
+      screen = 'my-sites';
+      return;
+    }
+    const fresh = siteFromLink(prepared, id);
+    openDesign(fresh, [], linkOriginOf(prepared, fresh));
+  }
+
+  function openDesign(next: Site, events: SiteEventEntry[], origin: SiteLinkOrigin | null) {
+    clearPublished();
+    show(next, events, origin);
+    screen = 'builder';
+    tab = 'pages';
+    // The website first, the tools behind it.
+    canvasCollapsed = false;
+    mobilePreviewOpen = !window.matchMedia('(min-width: 1100px)').matches;
+  }
+
+  function openMadeSite(siteId: string) {
+    if (publishPressed) return;
+    leaveLink();
+    void handleOpenSite(mySites.find((r) => r.siteId === siteId) ?? { siteId, brandName: site.theme.brandName || 'Your website', accentColor: site.theme.palette.accent, updatedAt: Date.now() });
+  }
+
+  function makeAnother(prepared: PreparedSite) {
+    leaveLink();
+    const fresh = siteFromLink(prepared, uid());
+    openDesign(fresh, [], linkOriginOf(prepared, fresh));
+  }
+
+  /** The person has moved on from the link: a reload must not bring it back over what they do next. */
+  function leaveLink() {
+    madeFromLink = null;
+    if (link && link === openedLink) replaceRoute('/creator/sites');
+    if (auth.isConnected && auth.parent) void loadMySites(auth.parent.toLowerCase());
+  }
+
+  function showPlace(place: Place) {
+    if ('tab' in place) tab = place.tab;
+    else {
+      tab = 'pages';
+      openSection = { id: place.section };
+    }
+  }
+
+  /** Signed in with a link's design on screen, untouched: the account's own copy of that link takes its place. */
+  function takeOwnCopy() {
+    if (screen !== 'builder' || !isLinkSiteId(site.siteId) || draftText() !== savedAs) return;
+    const own = readDraft(draftOwner, site.siteId);
+    if (own) show(own.site, own.events, own.link ?? null);
+  }
+
+  /**
+   * The same design open in two tabs. Every change is saved as it is made, so the stored one is
+   * the newest and this tab, which holds nothing more, goes on from it instead of over it.
+   */
+  function onOtherTab(e: StorageEvent) {
+    const change = draftChange(e.key, draftOwner, site.siteId);
+    if (!change && !e.key?.startsWith('woco:site-content-hash:')) return;
+    draftsVersion++;
+    if (change !== 'this' || screen !== 'builder' || publishPressed || draftUnsaved) return;
+    const newer = readDraft(draftOwner, site.siteId);
+    if (newer) show(newer.site, newer.events, newer.link ?? null);
+  }
 
   // React to identity changes. We track `auth.parent` (not just isConnected) so
   // a same-tab account switch (A → B without an intermediate logout) repaints
@@ -271,42 +399,66 @@
     if (!addr || !signedOutBefore) {
       untrack(() => show(blankSite(), []));
       screen = 'my-sites';
-    }
+      madeFromLink = null;
+      openedLink = '';
+    } else untrack(takeOwnCopy);
+    listFor = '';
     if (!addr) return;
-
-    // Logged in (or switched to a new identity). Force EIP-712 before any
-    // per-address site list is on screen: cache is keyed by address but its
-    // contents are user-private, so painting before the session is signed
-    // would skip the boundary that proves wallet control this session.
-    (async () => {
-      if (!auth.hasSession) {
-        const ok = await auth.ensureSession();
-        if (!ok || _prevAddr !== addr) return;
-      }
-
-      // A list that could not be checked leaves the names off the cards (a label, never an action).
-      import('../../sub-ens/own-names-source.js').then((m) => m.ownNames()).then((res) => {
-        if (_prevAddr !== addr || res.status !== 'ok') return;
-        siteNames = Object.fromEntries(
-          res.rows
-            .filter((n) => n.contentHash && n.role !== 'profile')
-            .map((n) => [n.contentHash!.toLowerCase(), n.label]),
-        );
-      }).catch(() => {});
-
-      const swr = getMySitesSWR(addr);
-      mySites = swr.cached ? [...swr.cached] : [];
-
-      // Refresh from Swarm in the background. On failure the cached view stays.
-      const apiSites = (await swr.refresh()).data;
-      if (_prevAddr !== addr) return;
-      if (!apiSites) return;
-      const apiIds = new Set(apiSites.map((s) => s.siteId));
-      const localOnly = mySites.filter((s) => !apiIds.has(s.siteId));
-      mySites = [...apiSites, ...localOnly];
-      saveMySites(addr, mySites);
-    })();
+    // Reading the list may ask for a signature, which opening a link never does: it waits
+    // until the person leaves the link.
+    if (untrack(() => !link || auth.hasSession)) void untrack(() => loadMySites(addr));
   });
+
+  /** `link` as last opened: whatever has been done since is never poured over. */
+  let openedLink = '';
+  // Stays below the account's effect, which clears the screen: a link opens under the account it is for.
+  $effect(() => {
+    if (!auth.ready || publishPressed) return;
+    void _prevAddr;
+    const asked = link ?? '';
+    untrack(() => {
+      if (asked === openedLink) return;
+      openedLink = asked;
+      if (asked) openLink(asked);
+    });
+  });
+
+  /** The account My Sites was last read for. */
+  let listFor = '';
+  // Force EIP-712 before any per-address site list is on screen: cache is keyed by address but
+  // its contents are user-private, so painting before the session is signed would skip the
+  // boundary that proves wallet control this session.
+  async function loadMySites(addr: string) {
+    if (listFor === addr) return;
+    listFor = addr;
+    if (!auth.hasSession) {
+      const ok = await auth.ensureSession();
+      if (!ok && listFor === addr) listFor = ''; // declined: asked again when it is next needed
+      if (!ok || _prevAddr !== addr) return;
+    }
+
+    // A list that could not be checked leaves the names off the cards (a label, never an action).
+    import('../../sub-ens/own-names-source.js').then((m) => m.ownNames()).then((res) => {
+      if (_prevAddr !== addr || res.status !== 'ok') return;
+      siteNames = Object.fromEntries(
+        res.rows
+          .filter((n) => n.contentHash && n.role !== 'profile')
+          .map((n) => [n.contentHash!.toLowerCase(), n.label]),
+      );
+    }).catch(() => {});
+
+    const swr = getMySitesSWR(addr);
+    mySites = swr.cached ? [...swr.cached] : [];
+
+    // Refresh from Swarm in the background. On failure the cached view stays.
+    const apiSites = (await swr.refresh()).data;
+    if (_prevAddr !== addr) return;
+    if (!apiSites) return;
+    const apiIds = new Set(apiSites.map((s) => s.siteId));
+    const localOnly = mySites.filter((s) => !apiIds.has(s.siteId));
+    mySites = [...apiSites, ...localOnly];
+    saveMySites(addr, mySites);
+  }
 
   // ── Actions ───────────────────────────────────────────────────────────────────
   // Latest snapshot served to the preview tab on demand. The preview tab pulls
@@ -539,7 +691,8 @@
     site.siteId = id;
     site.eventsIndexTopic = siteEventsIndexTopic(id);
     // The draft moves to its real id: written first, so it is never in neither place.
-    if (saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents))) dropDraft(draftOwner, placeholder);
+    if (saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink))) dropDraft(draftOwner, placeholder);
+    if (isLinkSiteId(placeholder)) rememberMadeFrom(draftOwner, placeholder, id);
     // The draft's card on My Sites, if it has one, is under the placeholder.
     if (mySites.some((r) => r.siteId === placeholder)) {
       mySites = mySites.filter((r) => r.siteId !== placeholder);
@@ -563,8 +716,35 @@
     return false;
   }
 
+  /**
+   * From the press of Publish to its end, its sign-in and checks included. The publish reads
+   * the design on screen as it goes, so no other may take its place until it is over.
+   */
+  let publishPressed = $state(false);
+  async function pressPublish() {
+    if (publishPressed) return;
+    publishPressed = true;
+    try {
+      await handlePublish();
+    } finally {
+      publishPressed = false;
+    }
+  }
+
   async function handlePublish() {
     if (publishState === 'publishing' || subEnsPointing || publishArming) return;
+    if (outsideToCheck.length > 0) {
+      addressesUrged++;
+      return;
+    }
+    // Published from another tab meanwhile, and not on screen here yet: said once, as after a sign-in.
+    const knewOfFirst = madeBefore;
+    draftsVersion++;
+    if (madeBefore && !knewOfFirst) {
+      showPublishError(new Error(MADE_BEFORE));
+      return;
+    }
+    const pressedSite = site.siteId;
     // Known unverified: Stripe before any passkey sheet. Nothing is read here - a wait
     // would cost the tap its sheet - and the set-up window asks Stripe again itself.
     if (auth.isConnected && auth.hasSession && stripeVerified === false) {
@@ -587,16 +767,31 @@
     }
 
     if (!auth.isConnected) {
+      const pressed = isLinkSiteId(site.siteId) ? draftText() : null;
       const ok = await loginRequest.request();
       if (!ok) return;
+      await tick(); // the account's own drafts are in
+      if (gone) return;
+      // This account opened the same link before: what they pressed Publish on is not all there is.
+      if (pressed !== null && (draftText() !== pressed || madeBefore)) {
+        showPublishError(new Error(madeBefore
+          ? MADE_BEFORE
+          : 'you had already started this website on this account, so that version is open now. Look it over, then publish.'));
+        return;
+      }
     }
     if (!auth.hasSession) {
       const ok = await auth.ensureSession();
       if (!ok) return;
     }
+    // A list not read yet would be saved over with this one site in it.
+    if (auth.parent) void loadMySites(auth.parent.toLowerCase());
     if (stripeVerified !== true && !(await stripeLetsPublish())) return;
     if (!(await noticeLetsPublish())) return;
+    // A change of account meanwhile puts another design on screen.
+    if (gone || site.siteId !== pressedSite || outsideToCheck.length > 0) return;
 
+    const publisher = draftOwner;
     publishState = 'publishing';
     publishError = '';
     publishWaitNote = '';
@@ -615,12 +810,24 @@
     deployedUrl = '';
     let signedWith: string | null = null;
 
+    /** The id this publish is for. Its own passkey sheet and uploads take time: the account may
+     *  change under them, and undo may bring back an address that was taken out. */
+    let goingOut = pressedSite;
+    const stillThatSite = () => {
+      if (gone || site.siteId !== goingOut) throw new Error('the website on screen changed, so nothing went online.');
+      if (outsideToCheck.length === 0) return;
+      addressesUrged++;
+      throw new Error('a button leads to an address you have not agreed to yet. Check it, then publish again.');
+    };
+
     /** Photo uploads → publish config/feeds → deploy. Throws the sentinel errors
      * above when the server raises a gate, so the outer flow can react (open
      * the right modal) and retry. */
     const publishSequence = async () => {
       await auth.ensureOrganiserUnlock();
+      stillThatSite();
       adoptOwnedSiteId();
+      goingOut = site.siteId;
       await uploadHeldPhotos(site, async (dataUrl) => {
         const imgRes = await uploadSiteImage(dataUrl, gatewayUrl);
         if (imgRes.ok && imgRes.data) return imgRes.data.imageRef;
@@ -632,13 +839,16 @@
       // Phase B: with a content-feed signer the site config becomes a
       // CLIENT-OWNED SOC (null → legacy platform-written path).
       const feedSigner = await auth.getContentFeedSigner();
-      const feedRes = await publishSite($state.snapshot(site), $state.snapshot(siteEvents), feedSigner, gatewayUrl, retry);
+      stillThatSite();
+      // One copy for every step below: a change made from here on belongs to the next publish.
+      const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
+      const feedRes = await publishSite(sent.site, sent.events, feedSigner, gatewayUrl, retry);
       publishWaitNote = '';
       if (feedRes.code === 'STRIPE_VERIFICATION_REQUIRED') throw new StripeVerificationNeeded(feedRes.error);
       if (!feedRes.ok) throw new Error(feedRes.error ?? 'Publish failed');
 
       // parentAddress: build the site here on the shared runtime (#1032); the server checks it.
-      const deployRes = await deploySite(site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: $state.snapshot(site), parentAddress: auth.parent }, feedSigner, retry);
+      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, parentAddress: auth.parent }, feedSigner, retry);
       publishWaitNote = '';
       if (!deployRes.ok || !deployRes.data) {
         if (deployRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
@@ -647,13 +857,13 @@
       }
       // deploySite signed the site feed's update with this key: the feed a name may follow.
       signedWith = deployRes.data.multisiteFeed && feedSigner ? feedSigner.address : null;
-      return deployRes.data;
+      return { deployed: deployRes.data, sent };
     };
 
     try {
-      let deployed;
+      let result;
       try {
-        deployed = await publishSequence();
+        result = await publishSequence();
       } catch (err) {
         if (err instanceof BatchPurchaseNeeded) {
           const purchased = await requestBatchPurchase();
@@ -662,7 +872,7 @@
             publishState = 'idle';
             return;
           }
-          deployed = await publishSequence();
+          result = await publishSequence();
         } else if (err instanceof StripeVerificationNeeded) {
           // Free hosting needs a verified Stripe account — open the connect
           // modal; the user verifies there and publishes again.
@@ -673,25 +883,33 @@
         }
       }
 
+      const { deployed, sent } = result;
+      localStorage.setItem(`woco:site-content-hash:${sent.site.siteId}`, deployed.contentHash);
+      // Online, but the account on screen is no longer the one it belongs to: its list is not touched.
+      if (draftOwner !== publisher) {
+        dropDraft(publisher, sent.site.siteId);
+        publishState = 'idle';
+        return;
+      }
+
       subEnsNotice = describeDeploySubEns(deployed.subEns);
       subEnsPointer = deployed.subEns?.status === 'awaiting_signature' ? deployed.subEns : null;
       if (deployed.subEns?.status === 'ok') setFollowingName(deployed.subEns.label);
-      subEnsPointerFeed = signedWith ? { owner: signedWith, topic: multisiteFeedTopic(site.siteId) } : null;
+      subEnsPointerFeed = signedWith ? { owner: signedWith, topic: multisiteFeedTopic(sent.site.siteId) } : null;
       if (subEnsPointer) void pointSiteName(subEnsPointer);
       deployedUrl  = deployed.siteUrl;
       deployedHash = deployed.contentHash;
-      localStorage.setItem(`woco:site-content-hash:${site.siteId}`, deployedHash);
       if (deployed.feedManifestHash) {
         feedHash = deployed.feedManifestHash;
         localStorage.setItem(FEED_HASH_KEY, feedHash);
       }
-      localStorage.setItem(LAST_SITE_KEY, site.siteId);
+      localStorage.setItem(LAST_SITE_KEY, sent.site.siteId);
 
       upsertSiteRecord({
-        siteId: site.siteId,
-        brandName: site.theme.brandName || 'Untitled site',
-        logoSwarmRef: site.theme.logoSwarmRef,
-        accentColor: site.theme.palette.accent,
+        siteId: sent.site.siteId,
+        brandName: sent.site.theme.brandName || 'Untitled site',
+        logoSwarmRef: sent.site.theme.logoSwarmRef,
+        accentColor: sent.site.theme.palette.accent,
         feedHash: feedHash || deployed.feedManifestHash,
         deployedUrl: deployed.siteUrl,
         publishedAt: Date.now(),
@@ -701,18 +919,22 @@
       });
 
       // Refresh the instant-open copy — what was just published IS the latest.
-      cacheSet(cacheKey.siteConfig(site.siteId), $state.snapshot(site), TTL.SITE_CONFIG);
-      cacheSet(cacheKey.siteEventsIndex(site.siteId), $state.snapshot(siteEvents), TTL.SITE_CONFIG);
-      // WoCo holds it now: the copy here is no longer the only one.
-      savedAs = draftText();
-      dropDraft(draftOwner, site.siteId);
+      cacheSet(cacheKey.siteConfig(sent.site.siteId), sent.site, TTL.SITE_CONFIG);
+      cacheSet(cacheKey.siteEventsIndex(sent.site.siteId), sent.events, TTL.SITE_CONFIG);
+      // WoCo holds it now: the copy here is no longer the only one. Changes made while it went
+      // out stay a draft, with their list to go through.
+      if (JSON.stringify([$state.snapshot(site), $state.snapshot(siteEvents)]) === JSON.stringify([sent.site, sent.events])) {
+        fromLink = null;
+        savedAs = draftText();
+        dropDraft(draftOwner, sent.site.siteId);
+      }
 
       // Manifest feed log (fire-and-forget; no-op without a feed signer). The
       // superseded deploy's contentHash is displaced → trash by the merge.
       void logFeedToManifest({
         kind: "site",
-        topic: siteConfigTopic(site.siteId),
-        label: site.theme.brandName || 'Untitled site',
+        topic: siteConfigTopic(sent.site.siteId),
+        label: sent.site.theme.brandName || 'Untitled site',
         siteMeta: {
           contentHash: deployed.contentHash,
           ...(deployed.feedManifestHash ? { feedManifestHash: deployed.feedManifestHash } : {}),
@@ -721,6 +943,7 @@
       });
 
       publishState = 'done';
+      leaveLink();
     } catch (err) {
       // The builder is gone (or a new publish replaced this one): nothing to show.
       if (abort.signal.aborted) return;
@@ -819,10 +1042,23 @@
     await pointSiteName(subEnsPointer);
   }
 
+  /** What is on screen next has not been published: nothing of the last site's stays up. */
+  function clearPublished() {
+    deployedUrl = '';
+    feedHash = '';
+    publishState = 'idle';
+    subEnsNotice = null;
+    subEnsPointer = null;
+    subEnsPointerNote = null;
+    subEnsPointerFeed = null;
+    localStorage.removeItem(FEED_HASH_KEY);
+  }
+
   /** Enter the builder with a loaded site + events, stamping all the per-site
    *  localStorage anchors the rest of the flow relies on. */
-  function enterBuilder(rec: MySiteRecord, loaded: Site, events: SiteEventEntry[] | null) {
-    show(loaded, events ?? []);
+  function enterBuilder(rec: MySiteRecord, loaded: Site, events: SiteEventEntry[] | null, origin: SiteLinkOrigin | null = null) {
+    leaveLink();
+    show(loaded, events ?? [], origin);
     localStorage.setItem(LAST_SITE_KEY, rec.siteId);
     localStorage.setItem(FEED_HASH_KEY, rec.feedHash ?? '');
     feedHash = rec.feedHash ?? '';
@@ -853,7 +1089,7 @@
     publishState = 'idle';
     const draft = readDraft(draftOwner, rec.siteId);
     // Never published: this device's copy is all there is.
-    if (draft && !siteIsLive(rec, false)) return enterBuilder(rec, draft.site, draft.events);
+    if (draft && !siteIsLive(rec, false)) return enterBuilder(rec, draft.site, draft.events, draft.link);
     const cachedSite = cacheGet<Site>(cacheKey.siteConfig(rec.siteId)) ?? draft?.site;
 
     if (cachedSite) {
@@ -915,11 +1151,9 @@
 
   /** Start a brand-new site — open template picker so user chooses style first. */
   function handleNewSite() {
+    leaveLink();
+    clearPublished();
     show(blankSite(), []);
-    deployedUrl = '';
-    feedHash = '';
-    publishState = 'idle';
-    localStorage.removeItem(FEED_HASH_KEY);
     screen = 'builder';
     tab = 'template'; // show template picker first on new sites
   }
@@ -933,6 +1167,7 @@
     if (!siteRes.ok || !siteRes.data) {
       throw new Error(siteRes.error ?? 'Site not found');
     }
+    leaveLink();
     show(siteRes.data, eventsRes.ok && eventsRes.data ? eventsRes.data.events : []);
     localStorage.setItem(LAST_SITE_KEY, id);
     cacheSet(cacheKey.siteConfig(id), siteRes.data, TTL.SITE_CONFIG);
@@ -956,6 +1191,12 @@
   }
 
   function goToMySites() {
+    if (publishPressed) return;
+    // A design from a link is theirs once they go back to their list, changed or not.
+    if (fromLink && savedAs) {
+      draftUnsaved = !saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink));
+    }
+    leaveLink();
     // Refresh the card of a site WoCo holds; an unpublished one is listed from its draft.
     if (mySites.some((r) => r.siteId === site.siteId)) {
       upsertSiteRecord({
@@ -971,13 +1212,13 @@
   }
 
   function resetWithTemplate(templateId: TemplateId) {
+    if (publishPressed) return;
     if (!confirm('Replace current draft with template defaults?')) return;
     // Agreed to above; a published site keeps its own copy on WoCo.
     dropDraft(draftOwner, site.siteId);
+    leaveLink();
+    clearPublished();
     show(blankSite(templateId), []);
-    deployedUrl = '';
-    feedHash = '';
-    localStorage.removeItem(FEED_HASH_KEY);
     tab = 'brand';
   }
 
@@ -1007,7 +1248,7 @@
   });
 </script>
 
-<svelte:window onkeydown={onUndoKey} />
+<svelte:window onkeydown={onUndoKey} onstorage={onOtherTab} />
 
 <div class="builder" class:canvas-collapsed={canvasCollapsed}>
   {#if !auth.ready}
@@ -1025,6 +1266,14 @@
   {/if}
 
   {#if screen === 'my-sites'}
+    {#if madeFromLink}
+      {@const again = madeFromLink}
+      <div class="made-before" role="status">
+        <p>You already made a website from this link.</p>
+        <button onclick={() => openMadeSite(again.siteId)}>Open it</button>
+        <button onclick={() => makeAnother(again.prepared)}>Make another from the link</button>
+      </div>
+    {/if}
     <MySitesScreen
       sites={siteCards}
       ondelete={handleDeleteDraft}
@@ -1036,12 +1285,13 @@
       loadingId={openingId}
       error={openError}
     />
+    <div class="from-ai"><SiteLinkBox /></div>
 
   {:else}
     <!-- Builder header -->
     <div class="tab-bar" bind:clientHeight={tabBarH}>
       <div class="tab-bar-left">
-        <button class="back-btn" onclick={goToMySites} title="Back to My Sites">
+        <button class="back-btn" onclick={goToMySites} disabled={publishPressed} title={publishPressed ? 'Wait for the publish to finish' : 'Back to My Sites'}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M9 2L4 7l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="back-label">Sites</span>
         </button>
@@ -1095,7 +1345,7 @@
           class:publishing={publishState === 'publishing'}
           class:done={publishState === 'done'}
           class:error={publishState === 'error'}
-          onclick={handlePublish}
+          onclick={pressPublish}
           disabled={publishState === 'publishing' || subEnsPointing}
         >
           {#if publishState === 'publishing'}
@@ -1132,13 +1382,27 @@
       </div>
     {/if}
 
+    {#if fromLink && (!fromLink.hidden || outsideToCheck.length > 0)}
+      <LinkSiteNote
+        todo={linkToDo}
+        outside={outsideToCheck}
+        unread={fromLink.unread}
+        madeBefore={!!madeBefore}
+        urge={addressesUrged}
+        onshow={showPlace}
+        onagree={() => { if (fromLink) fromLink.outside = []; }}
+        onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
+        onhide={() => { if (fromLink) fromLink.hidden = true; }}
+      />
+    {/if}
+
     {#if noticePrompt && publishState !== 'publishing'}
       <NoticeConfirmPrompt
         status={noticePrompt}
         what="site"
         checking={noticeChecking}
-        onrecheck={() => void handlePublish()}
-        onpublishanyway={() => { publishBeforeNotice = true; noticePrompt = null; void handlePublish(); }}
+        onrecheck={() => void pressPublish()}
+        onpublishanyway={() => { publishBeforeNotice = true; noticePrompt = null; void pressPublish(); }}
       />
     {/if}
 
@@ -1182,6 +1446,7 @@
     <!-- Tab content -->
     <div class="tab-content">
       {#if tab === 'template'}
+        <div class="from-ai rail"><SiteLinkBox /></div>
         <TemplateTab
           currentTemplateId={site.templateId}
           onselect={resetWithTemplate}
@@ -1239,7 +1504,7 @@
             onstripesetup={() => { stripeModalOpen = true; }}
           />
         {/if}
-        <DomainTab feedHash={feedHash} onpublish={handlePublish}>
+        <DomainTab feedHash={feedHash} onpublish={pressPublish}>
           <DomainLinker page={{ kind: 'site', id: site.siteId }} feedManifestHash={feedHash} />
         </DomainTab>
       {/if}
@@ -1310,6 +1575,16 @@
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
   }
+
+  .made-before {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; padding: 0.875rem 1.5rem;
+    background: var(--bg-elevated); border-bottom: 1px solid var(--border); font-size: 0.9375rem; color: var(--text);
+  }
+  .made-before p { margin: 0 auto 0 0; }
+  .made-before button { padding: 0.5rem 0.875rem; font-size: 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
+
+  .from-ai { width: 100%; max-width: 960px; margin: 0 auto; padding: 1rem 1.5rem; box-sizing: border-box; }
+  .from-ai.rail { padding: 0 0 1.25rem; }
 
   /* ── Editor split: controls rail + live canvas ── */
   .editor-split {
