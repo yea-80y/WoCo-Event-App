@@ -1053,6 +1053,9 @@ export async function fulfilPaidSession(
   let tries = 0;
   const tryAgain: TryAgain = async (what, err) => {
     if (!deps.takingSales()) return false;
+    // The sponsor's hourly cap (seconds): one that lifts after the last try is not worth waiting for.
+    const lifts = (err as { cause?: { retryAt?: unknown } } | null)?.cause?.retryAt;
+    if (typeof lifts === "number" && lifts * 1000 >= retryUntil) return false;
     const wait = PAID_RETRY_WAITS_MS[Math.min(tries++, PAID_RETRY_WAITS_MS.length - 1)]!;
     if (deps.now() + wait >= retryUntil) return false;
     console.warn(`[fulfilment] ${session.id}: ${what} failed with nothing sent - trying again in ${wait / 1000} s: ${errMessage(err)}`);

@@ -526,18 +526,20 @@ charge (`mintBuilt`, `/api/health` `ticketMinting.checks.mintBuilt`). What a ver
   value on disk = nothing is sent. The keys move nothing onchain: they sign the door code, which is then
   emailed. `apps/server/scripts/backup-data.sh` leaves `.data/no-backup/` out, always. `/api/health` `ticketKeys`.
 - **An order the server stopped in the middle of is finished by the server** (`lib/ledger3-mint/finish.ts`:
-  25 s after boot, then every two minutes; `redeliver` does one now). The chain is read, and the SAME
+  25 s after boot, then every two minutes, and every half hour for an order that has waited an hour; `redeliver`
+  does one now). The chain is read, and the SAME
   fulfilment runs again with the same keys: minted = its tickets are signed and emailed (identical codes,
   should an email go twice); proved at a FINALISED block that it can never land = refunded; not known =
   the signed transaction is handed to the node again and the order waits. Once something is signed,
   nothing here refunds it earlier than that proof, a mint that failed in front of us included. The
   organiser can replace a ticket without this server hearing of it, so "its key holds nothing" is never
   read as "never minted": a ticket keeps the order reference it was minted with, and that is looked for
-  (`look.ts`). Such an order, one whose keys cannot be made again, one whose refund was begun and one
-  whose event ended before its tickets went out are left to an operator, as is an order stopped before
+  (`look.ts`). Such an order, one whose keys cannot be made again, one whose refund was begun, one
+  whose tickets got other numbers in a reorganisation and one whose event ended before its tickets went out are left to an operator, as is an order stopped before
   anything was signed.
 - **The value its keys come from is deleted** once the sale is over and its tickets are at a `safe` block,
-  or nothing of it can land; at the latest a day after its record closed, or two days after the event.
+  or nothing of it can land; for an order with no tickets at the latest a day after its record closed; and
+  always two days after the event. Tickets whose email failed and of which no copy is held keep it until then.
 - **Every mint names a receipt fingerprint.** Ours is one fixed public value, `NO_RECEIPT_ROOT`
   (`@woco/shared/holding/no-receipt`), so anybody can see that the sale carried no receipt.
 - **No sale on an end that is not known** (`lib/event/sale-end.ts`): the end is read fresh and must be 5

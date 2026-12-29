@@ -10,8 +10,9 @@
  *
  * FORGET. The value goes once it has done its work: the sale is over and its tickets are at a `safe`
  * block (a mint dropped from a block before that lands again with the same bytes, for the same keys), or
- * nothing of it can ever land; a day after its record closed whatever the chain says; and in any case
- * two days after the event.
+ * nothing of it can ever land; for an order with no tickets a day after its record closed, whatever the
+ * chain says; and in any case two days after the event. Tickets that reached neither the buyer nor the
+ * copies kept for the organiser keep it until then: nothing else can make their codes.
  */
 
 import type { OrderOnRecord, PaidOrder } from "../stripe/paid-orders.js";
@@ -44,6 +45,8 @@ export interface FinishDeps {
   finished(id: string): boolean;
 
   keys(): OpenMintKeys[];
+  /** Its tickets are still wanted, no email of them was accepted, and no copy is held. Throws when that could not be read. */
+  undelivered(sale: TicketSale): boolean;
   /** At a `safe` block. Throws when it could not be read. */
   safe(o: PaidOrder, slots: readonly number[]): Promise<boolean>;
   /** The event's end on the chain, null when it has none there. Throws when it could not be read. */
@@ -69,6 +72,8 @@ export async function finishOrder(id: string, d: FinishDeps): Promise<Finish> {
   try {
     const o = record.order;
     const seen = await d.look(o);
+    // Money that went back without us hearing of it: no mint and no tickets for it, and no second refund.
+    if ((await d.refundedNow(sale)) > 0) return { kind: "waiting", why: "some of its payment was given back in Stripe: a person has to look at it" };
     if (seen.kind === "unknown") {
       await d.sendAgain(o, sale);
       return { kind: "waiting", why: seen.why };
@@ -79,8 +84,6 @@ export async function finishOrder(id: string, d: FinishDeps): Promise<Finish> {
       // A ticket for an event that is over is worth nothing to its buyer: not sent as if all were well.
       if (end !== null && d.now() >= end) return { kind: "waiting", why: "its tickets were never sent and the event is over: a person has to settle it with the buyer" };
     }
-    // Money that went back without us hearing of it: no tickets for it, and no second refund.
-    if ((await d.refundedNow(sale)) > 0) return { kind: "waiting", why: "some of its payment was given back in Stripe: a person has to look at it" };
     await d.fulfil(sale, o);
     const now = d.getSale(id);
     return now && d.unfinished(now) ? { kind: "waiting", why: "it was run again and did not reach an end: see the log" } : { kind: "done" };
@@ -103,25 +106,42 @@ async function forgetOne(k: OpenMintKeys, d: FinishDeps): Promise<void> {
   }
   const sale = d.getSale(k.id);
   if (!sale || d.unfinished(sale)) return;
+  const ticketed = sale.slots.length > 0;
+  if (ticketed && d.undelivered(sale)) return;
   const record = d.order(k.id);
   if (record.kind === "unreadable") return;
   // No record: nothing was signed, or its own sweep dropped it on proof.
   if (record.kind === "none" || record.order.mint.attempts.length === 0) return void d.forget(k.id);
   const o = record.order;
-  if (o.closed && d.now() >= Date.parse(o.closed.at) + FORGET_AFTER_CLOSED_MS) return void d.forget(k.id);
-  const over = sale.slots.length > 0 ? await d.safe(o, sale.slots) : (await d.look(o)).kind === "not-minted";
+  if (!ticketed && o.closed && d.now() >= Date.parse(o.closed.at) + FORGET_AFTER_CLOSED_MS) return void d.forget(k.id);
+  const over = ticketed ? await d.safe(o, sale.slots) : (await d.look(o)).kind === "not-minted";
   // The reads take a while: it may have been taken up meanwhile.
   if (over && !finishing.has(k.id) && !d.beingFulfilled(k.id)) d.forget(k.id);
 }
 
 let passing = false;
 
+/** Passes each order has waited. After an hour of them it is a person's, or the chain is down: looked at every half hour. */
+const waited = new Map<string, number>();
+export const WAITS_AT_EVERY_PASS = 30;
+export const THEN_EVERY = 15;
+
 /** Never throws. One pass at a time, one order at a time. */
 export async function finishPass(d: FinishDeps): Promise<void> {
   if (passing) return;
   passing = true;
   try {
-    for (const o of d.orders()) await finishOrder(o.id, d);
+    const orders = d.orders();
+    for (const id of waited.keys()) if (!orders.some((o) => o.id === id)) waited.delete(id);
+    for (const { id } of orders) {
+      const n = waited.get(id) ?? 0;
+      const r = n >= WAITS_AT_EVERY_PASS && n % THEN_EVERY !== 0 ? "not now" : await finishOrder(id, d).catch((err) => {
+        console.error(`[ledger3-mint] ${id}: could not be looked at:`, (err as { code?: unknown } | null)?.code ?? (err as Error | null)?.name);
+        return "failed" as const;
+      });
+      if (typeof r === "string" || r?.kind === "waiting") waited.set(id, n + 1);
+      else waited.delete(id);
+    }
     for (const k of d.keys()) {
       await forgetOne(k, d).catch((err) => console.warn(`[ledger3-mint] ${k.id}: its keys are kept for now:`, (err as { code?: unknown } | null)?.code ?? "read failed"));
     }

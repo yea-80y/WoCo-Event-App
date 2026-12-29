@@ -6,18 +6,19 @@
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeAddress, hexlify } from "ethers";
+import { makeStoreDir } from "../src/lib/marketing/persist.js";
 
 const cwd = process.cwd();
 const root = mkdtempSync(join(tmpdir(), "woco-mint-keys-"));
 process.chdir(root);
 after(() => process.chdir(cwd));
 const DIR = join(root, ".data", "no-backup", "ledger3-mint-seeds");
-const { forgetHalfWritten, forgetMintKeys, KEYS_OLD_MS, openMintKeys, orderKeys, mintSeedSecretProblem, mintSeedSecretSet, mintSeedsHealth, MintKeysError } = await import("../src/lib/ledger3-mint/keys.js");
+const { forgetHalfWritten, forgetMintKeys, KEYS_OLD_MS, makeMintKeyFolder, openMintKeys, orderKeys, mintSeedSecretProblem, mintSeedSecretSet, mintSeedsHealth, MintKeysError } = await import("../src/lib/ledger3-mint/keys.js");
 
 const SECRET = "5e".repeat(32);
 const CONTRACT = { chainId: 8453, address: "0x8F5794FE12067930D7DE07Da5d0E71d5D98D30b8" };
@@ -31,6 +32,17 @@ const refusal = (o: Parameters<typeof orderKeys>[0]) => {
   return assert.fail("gave keys");
 };
 beforeEach(() => { process.env.LEDGER3_MINT_SEED_SECRET = SECRET; });
+
+test("its folder is made at boot, for its owner alone, and only where it is needed; one that cannot be made says so", () => {
+  makeMintKeyFolder(false);
+  assert.equal(existsSync(join(root, ".data")), false);
+  makeMintKeyFolder(true);
+  assert.equal(statSync(DIR).mode & 0o777, 0o700);
+  const file = join(root, "a-file");
+  writeFileSync(file, "");
+  assert.equal(makeStoreDir(join(file, "x"), "test-dir"), false);
+  assert.equal(makeStoreDir(join(root, ".data", "y"), "test-dir"), true);
+});
 
 test("a server that sells on another ledger is green without the secret, one that needs it is red", () => {
   delete process.env.LEDGER3_MINT_SEED_SECRET;

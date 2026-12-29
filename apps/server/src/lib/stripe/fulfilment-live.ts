@@ -25,7 +25,7 @@ import { fetchOrderKey } from "@woco/shared";
 import { BEE_URL } from "../../config/swarm.js";
 import { batchClaimForOnChain, batchClaimSeatsOnChain, generateBurner, ON_CHAIN_BATCH_MAX } from "../chain/sponsor-wallet.js";
 import { orderKeys } from "../ledger3-mint/keys.js";
-import { signedBefore } from "../ledger3-mint/look.js";
+import { signedBefore, whatBecameOf } from "../ledger3-mint/look.js";
 import { bindingOf, bindTicket } from "../gate/store.js";
 import { claimSeatedHold, consume as consumeReservation, holdFilled, settleSeatedHold } from "../event/reservation-store.js";
 import { captureCheckoutConsent } from "../marketing/consent-capture.js";
@@ -134,7 +134,7 @@ export const liveFulfilmentDeps: FulfilmentDeps = {
   },
   batchClaimSeatsOnChain,
   orderTaken,
-  signedBefore: (sessionId) => signedBefore(paidOrder(sessionId)),
+  signedBefore: (sessionId) => signedBefore(paidOrder(sessionId), (o) => whatBecameOf(o, getSale(sessionId)?.slots ?? [])),
   beginPaidOrder,
   mintJournal,
   closePaidOrder: (sessionId, how) => void closePaidOrder(sessionId, how),

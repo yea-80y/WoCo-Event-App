@@ -7,8 +7,8 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { Interface } from "ethers";
-import { finishOrder, finishPass, FORGET_AFTER_CLOSED_MS, FORGET_AFTER_END_MS, type FinishDeps } from "../src/lib/ledger3-mint/finish.js";
-import { mintedForOrder, signedBefore, whatBecameOf, REPLACED, type Look } from "../src/lib/ledger3-mint/look.js";
+import { finishOrder, finishPass, FORGET_AFTER_CLOSED_MS, FORGET_AFTER_END_MS, THEN_EVERY, WAITS_AT_EVERY_PASS, type FinishDeps } from "../src/lib/ledger3-mint/finish.js";
+import { mintedForOrder, signedBefore, whatBecameOf, MOVED, REPLACED, type Look } from "../src/lib/ledger3-mint/look.js";
 import type { OpenMintKeys } from "../src/lib/ledger3-mint/keys.js";
 import { forgetPassed, slotsOfOrderAt, type Rpc } from "../src/lib/chain/mint-proof.js";
 import type { OrderOnRecord, PaidOrder } from "../src/lib/stripe/paid-orders.js";
@@ -60,22 +60,34 @@ function chain(blocks: Array<{ slots: Slot[]; nonce: number; time?: number }>, a
   return { rpc, asked };
 }
 const MC = new Interface(["function aggregate3((address target, bool allowFailure, bytes callData)[] calls) payable returns ((bool success, bytes returnData)[])"]);
-const said = (r: object) => (async () => r) as unknown as Parameters<typeof whatBecameOf>[1];
+const said = (r: object) => (async () => r) as unknown as Parameters<typeof whatBecameOf>[2];
 const ours: Slot[] = [[OTHER, OTHER_REF], [A, REF], [B, REF]];
 beforeEach(() => forgetPassed());
 
 test("minted: only while each key still holds the slot it was minted", async () => {
   const minted = said({ kind: "minted", slots: [1, 2] });
   const o = order();
-  assert.deepEqual(await whatBecameOf(o, minted, chain([{ slots: ours, nonce: 8 }]).rpc), { kind: "minted", slots: [1, 2], mint: o.mint });
+  assert.deepEqual(await whatBecameOf(o, [], minted, chain([{ slots: ours, nonce: 8 }]).rpc), { kind: "minted", slots: [1, 2], mint: o.mint });
   for (const slots of [[[OTHER, OTHER_REF], [OTHER, REF], [B, REF]], [[OTHER, OTHER_REF], [B, REF], [A, REF]], [[OTHER, OTHER_REF]]] as Slot[][]) {
-    assert.deepEqual(await whatBecameOf(o, minted, chain([{ slots, nonce: 8 }]).rpc), { kind: "unknown", why: REPLACED });
+    assert.deepEqual(await whatBecameOf(o, [], minted, chain([{ slots, nonce: 8 }]).rpc), { kind: "unknown", why: REPLACED });
+  }
+});
+
+test("minted under other numbers than its sale has: a person's, or a refund of it would void a stranger's tickets", async () => {
+  const minted = said({ kind: "minted", slots: [1, 2] });
+  const ask = async (onSale: number[], landed?: number[]) => (await whatBecameOf(order(landed ? { landed: { slots: landed } } : {}), onSale, minted, chain([{ slots: ours, nonce: 8 }]).rpc));
+  for (const [onSale, landed] of [[[5, 6], [5, 6]], [[5, 6], undefined], [[2, 6], [2, 6]]] as Array<[number[], number[]?]>) {
+    assert.deepEqual(await ask(onSale, landed), { kind: "unknown", why: MOVED });
+  }
+  // Seen under other numbers, but never put on the sale; the same ones; and one that came from elsewhere.
+  for (const [onSale, landed] of [[[], [5, 6]], [[2, 1], [1, 2]], [[1, 2], undefined], [[40], [1, 2]]] as Array<[number[], number[]?]>) {
+    assert.equal((await ask(onSale, landed)).kind, "minted");
   }
 });
 
 test("never minted: only when a final block has its number used and no ticket of its order, whoever holds it", async () => {
   const none = said({ kind: "not-minted" });
-  const ask = (slots: Slot[], nonce = 8, time?: number) => whatBecameOf(order(), none, chain([{ slots, nonce, ...(time ? { time } : {}) }]).rpc);
+  const ask = (slots: Slot[], nonce = 8, time?: number) => whatBecameOf(order(), [], none, chain([{ slots, nonce, ...(time ? { time } : {}) }]).rpc);
   assert.deepEqual(await ask([[OTHER, OTHER_REF]]), { kind: "not-minted" });
   for (const held of [[[OTHER, REF], [OTHER, REF]], [[OTHER, OTHER_REF], [B, REF]]] as Slot[][]) {
     assert.deepEqual(await ask(held), { kind: "unknown", why: REPLACED }, "the organiser gave its tickets new keys");
@@ -89,13 +101,13 @@ test("a node behind the one that proved it cannot turn existing tickets into a r
   // Block 0 is before the mint; block 1 has it, both tickets replaced since.
   const blocks = [{ slots: [[OTHER, OTHER_REF]] as Slot[], nonce: 7 }, { slots: [[OTHER, OTHER_REF], [OTHER, REF], [OTHER, REF]] as Slot[], nonce: 8 }];
   const c = chain(blocks, { finalized: 0 });
-  assert.equal((await whatBecameOf(order(), said({ kind: "not-minted" }), c.rpc)).kind, "unknown");
+  assert.equal((await whatBecameOf(order(), [], said({ kind: "not-minted" }), c.rpc)).kind, "unknown");
   assert.deepEqual(c.asked, ["finalized"]);
 });
 
 test("not known stays not known, and a read that fails is no answer", async () => {
-  assert.deepEqual(await whatBecameOf(order(), said({ kind: "unknown", why: "open" }), chain([{ slots: [], nonce: 0 }]).rpc), { kind: "unknown", why: "open" });
-  await assert.rejects(whatBecameOf(order(), said({ kind: "minted", slots: [1, 2] }), async () => { throw new Error("rpc"); }));
+  assert.deepEqual(await whatBecameOf(order(), [], said({ kind: "unknown", why: "open" }), chain([{ slots: [], nonce: 0 }]).rpc), { kind: "unknown", why: "open" });
+  await assert.rejects(whatBecameOf(order(), [], said({ kind: "minted", slots: [1, 2] }), async () => { throw new Error("rpc"); }));
 });
 
 test("only an order signed for on a version whose keys can be made again is looked at", async () => {
@@ -105,7 +117,7 @@ test("only an order signed for on a version whose keys can be made again is look
   assert.equal(await signedBefore(rec(order()), async () => ({ kind: "unknown", why: "x" })), null);
   assert.equal(await signedBefore(rec(order()), async () => { throw new Error("https://node.example/key"); }), null);
   const never = async () => assert.fail("looked");
-  for (const r of [rec(order({ version: "ledger2" })), rec(order({ version: "ledger" })), rec(order({ attempts: [] })), { kind: "none" }, { kind: "unreadable" }] as OrderOnRecord[]) {
+  for (const r of [rec(order({ version: "ledger2" })), rec(order({ version: "ledger" })), rec(order({ version: "ledger9" })), rec(order({ attempts: [] })), { kind: "none" }, { kind: "unreadable" }] as OrderOnRecord[]) {
     assert.equal(await signedBefore(r, never), null);
   }
 });
@@ -147,6 +159,7 @@ function setUp(over: Partial<FinishDeps> & { o?: PaidOrder | null; s?: TicketSal
     refundedNow: async () => { did.push("refunds"); return 0; },
     fulfil: async () => { did.push("fulfil"); state.sale = sale({ fulfilling: undefined, slots: [1, 2], emailed: true }); },
     finished: () => { did.push("mark"); return true; },
+    undelivered: (s) => !s.emailed,
     keys: () => [key()],
     safe: async (_o, slots) => { did.push(`safe ${slots.join()}`); return true; },
     endMs: async () => { did.push("end"); return NOW + 1; },
@@ -161,11 +174,11 @@ test("an order whose mint is known, either way, is run again; one that is not kn
   for (const seen of [undefined, { kind: "not-minted" }] as Array<Look | undefined>) {
     const { d, did } = setUp(seen ? { seen } : {});
     assert.deepEqual(await finishOrder("cs_1", d), { kind: "done" });
-    assert.deepEqual(did, seen ? ["look", "refunds", "fulfil"] : ["look", "end", "refunds", "fulfil"]);
+    assert.deepEqual(did, seen ? ["look", "refunds", "fulfil"] : ["look", "refunds", "end", "fulfil"]);
   }
   const { d, did } = setUp({ seen: { kind: "unknown", why: "open" } });
   assert.deepEqual(await finishOrder("cs_1", d), { kind: "waiting", why: "open" });
-  assert.deepEqual(did, ["look", "send"]);
+  assert.deepEqual(did, ["look", "refunds", "send"]);
 });
 
 test("what this cannot finish is the operator's: null, and nothing is read or run", async () => {
@@ -206,11 +219,11 @@ test("never two runs of one order, none while it is being fulfilled or the serve
 });
 
 test("money that went back in Stripe without us hearing of it: no tickets and no second refund, nor when that cannot be read", async () => {
-  for (const seen of [undefined, { kind: "not-minted" }] as Array<Look | undefined>) {
+  for (const seen of [undefined, { kind: "not-minted" }, { kind: "unknown", why: "open" }] as Array<Look | undefined>) {
     for (const refundedNow of [async () => 1, async () => { throw new Error("stripe"); }]) {
       const { d, did } = setUp({ refundedNow, ...(seen ? { seen } : {}) });
       assert.equal((await finishOrder("cs_1", d))!.kind, "waiting");
-      assert.deepEqual(did, seen ? ["look"] : ["look", "end"]);
+      assert.deepEqual(did, ["look"]);
     }
   }
 });
@@ -252,13 +265,21 @@ test("delivered: forgotten once its tickets are at a safe block, not before", as
 });
 
 test("kept while its sale is unfinished, unknown, or its record unreadable", async () => {
-  assert.deepEqual(await forgets({ seen: { kind: "unknown", why: "open" } }), ["look", "send"]);
+  assert.deepEqual(await forgets({ seen: { kind: "unknown", why: "open" } }), ["look", "refunds", "send"]);
   assert.deepEqual(await forgets({ ...over, s: undefined }), []);
   assert.deepEqual(await forgets({ ...over, s: undefined, o: null }), [], "nothing on record is not a sale that is over");
   assert.deepEqual(await forgets({ ...over, order: () => ({ kind: "unreadable" }) as OrderOnRecord }), []);
   assert.deepEqual(await forgets({ ...over, beingFulfilled: () => true }), []);
   let busy = 0;
   assert.deepEqual(await forgets({ ...over, beingFulfilled: () => ++busy > 1 }), ["safe 1,2"], "taken up while the chain was read");
+});
+
+test("tickets no email took and no copy is held of: kept, whatever else is true, until two days after the event", async () => {
+  const s = sale({ fulfilling: undefined, slots: [1, 2] });
+  for (const o of [order(), null, order({ closed: { at: new Date(0).toISOString(), how: "minted" } })]) assert.deepEqual(await forgets({ s, o }), []);
+  assert.deepEqual(await forgets({ s, undelivered: () => { throw new Error("unreadable"); } }), []);
+  assert.deepEqual(await forgets({ s, undelivered: () => false }), ["safe 1,2", "forget"], "a copy is held, or its money goes back");
+  assert.deepEqual(await forgets({ s, keys: () => [key({ at: 0 })], endMs: async () => NOW - FORGET_AFTER_END_MS }), ["forget"]);
 });
 
 test("over with nothing minted: forgotten when it can never land, or nothing was ever signed", async () => {
@@ -269,17 +290,19 @@ test("over with nothing minted: forgotten when it can never land, or nothing was
   assert.deepEqual(await forgets({ ...refunded, o: null }), ["forget"]);
 });
 
-test("a day after its record closed, and two days after the event, it goes whatever else is true", async () => {
+test("with no tickets a day after its record closed, and always two days after the event, it goes whatever else is true", async () => {
   const closed = (ago: number) => order({ closed: { at: new Date(NOW - ago).toISOString(), how: "operator" } });
   const stuck = { s: sale({ fulfilling: undefined }), seen: { kind: "unknown", why: REPLACED } as Look };
   assert.deepEqual(await forgets({ ...stuck, o: closed(FORGET_AFTER_CLOSED_MS) }), ["forget"]);
   assert.deepEqual(await forgets({ ...stuck, o: closed(FORGET_AFTER_CLOSED_MS - 1) }), ["look"]);
+  // Tickets that are not at a safe block after a day still need it.
+  assert.deepEqual(await forgets({ ...over, o: closed(FORGET_AFTER_CLOSED_MS), safe: async () => false }), []);
   // The event's end is asked only of a value old enough for it to matter.
   const old = { ...stuck, s: sale(), keys: () => [key({ at: NOW - FORGET_AFTER_END_MS })] };
-  assert.deepEqual(await forgets({ ...old, endMs: async () => NOW - FORGET_AFTER_END_MS }), ["look", "send", "forget"]);
-  assert.deepEqual(await forgets({ ...old, endMs: async () => NOW - FORGET_AFTER_END_MS + 1 }), ["look", "send"]);
-  assert.deepEqual(await forgets({ ...old, endMs: async () => null }), ["look", "send"]);
-  assert.deepEqual(await forgets({ ...old, endMs: async () => { throw new Error("rpc"); } }), ["look", "send"]);
+  assert.deepEqual(await forgets({ ...old, endMs: async () => NOW - FORGET_AFTER_END_MS }), ["look", "refunds", "send", "forget"]);
+  assert.deepEqual(await forgets({ ...old, endMs: async () => NOW - FORGET_AFTER_END_MS + 1 }), ["look", "refunds", "send"]);
+  assert.deepEqual(await forgets({ ...old, endMs: async () => null }), ["look", "refunds", "send"]);
+  assert.deepEqual(await forgets({ ...old, endMs: async () => { throw new Error("rpc"); } }), ["look", "refunds", "send"]);
 });
 
 test("one that fails does not stop the rest, and a pass already running is not joined", async () => {
@@ -297,4 +320,29 @@ test("one that fails does not stop the rest, and a pass already running is not j
   assert.deepEqual([gone, did], [["cs_1"], []]);
   await finishPass({ ...d, orders: () => { throw new Error("unlistable"); } });
   assert.deepEqual(await forgets(over), ["safe 1,2", "forget"], "the next pass runs");
+});
+
+test("one order that cannot be looked at stops neither the others nor the forgetting", async () => {
+  const seen: string[] = [];
+  const { d, did } = setUp({ s: sale({ fulfilling: undefined, slots: [1, 2], emailed: true }) });
+  await finishPass({ ...d, orders: () => [order({ id: "cs_bad" }), order()], getSale: (id) => { seen.push(id); if (id === "cs_bad") throw new TypeError("x"); return d.getSale(id); } });
+  assert.deepEqual(seen, ["cs_bad", "cs_1", "cs_1"]);
+  assert.deepEqual(did, ["safe 1,2", "forget"]);
+});
+
+test("an order that has waited an hour of passes is looked at every half hour, by its button at once, and afresh once it moved on", async () => {
+  const id = "cs_parked";
+  let looks = 0, seen: Look = { kind: "unknown", why: REPLACED };
+  const { d } = setUp({ keys: () => [] });
+  const parked = { ...d, orders: () => [order({ id })], look: async () => { looks++; return seen; } };
+  for (let i = 0; i < WAITS_AT_EVERY_PASS; i++) await finishPass(parked);
+  assert.equal(looks, WAITS_AT_EVERY_PASS);
+  for (let i = 0; i < 2 * THEN_EVERY; i++) await finishPass(parked);
+  assert.equal(looks, WAITS_AT_EVERY_PASS + 2);
+  await finishOrder(id, parked);
+  assert.equal(looks, WAITS_AT_EVERY_PASS + 3);
+  await finishPass({ ...parked, orders: () => [] });
+  await finishPass(parked);
+  await finishPass(parked);
+  assert.equal(looks, WAITS_AT_EVERY_PASS + 5, "gone from the record and back: counted afresh");
 });

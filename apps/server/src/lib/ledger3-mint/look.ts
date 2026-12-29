@@ -6,7 +6,7 @@
  * a replaced ticket keeps is the order reference it was minted with.
  */
 
-import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
+import { isLedgerVersion, ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { ledgerRpc, readSentMint } from "../chain/event-contract-ledger.js";
 import { chainFault, isAfter, newestBlock, numbersPassed, slotsHeldAt, slotsOfOrderAt, type Rpc } from "../chain/mint-proof.js";
 import type { SignedBefore } from "../stripe/fulfilment.js";
@@ -17,15 +17,21 @@ export type Look = SignedBefore | { kind: "unknown"; why: string };
 type ReadSent = (q: Parameters<typeof readSentMint>[0]) => ReturnType<typeof readSentMint>;
 
 export const REPLACED = "its tickets are not with the keys they were made for: replaced by the organiser, or the node is behind";
+export const MOVED = "a reorganisation gave its tickets other numbers than its sale has on record";
 
 const queryOf = ({ mint }: PaidOrder) => ({ txs: mint.attempts, eventId: mint.onChainEventId, contract: mint.contract.address, owners: mint.owners, chainId: mint.contract.chainId });
 
-/** Throws when the chain could not be read. */
-export async function whatBecameOf(o: PaidOrder, readSent: ReadSent = readSentMint, rpc: Rpc = ledgerRpc(o.mint.contract.chainId)): Promise<Look> {
+/**
+ * Throws when the chain could not be read. `onSale`: the slots its sale has. The sale would keep those
+ * beside the ones found now, and a refund of it would then void another buyer's tickets.
+ */
+export async function whatBecameOf(o: PaidOrder, onSale: readonly number[], readSent: ReadSent = readSentMint, rpc: Rpc = ledgerRpc(o.mint.contract.chainId)): Promise<Look> {
   const q = queryOf(o);
   const r = await readSent(q);
   if (r.kind === "unknown") return r;
   if (r.kind === "minted") {
+    const first = o.mint.landed?.slots ?? onSale;
+    if (first.some((s) => onSale.includes(s) && !r.slots.includes(s))) return { kind: "unknown", why: MOVED };
     const held = await slotsHeldAt(rpc, q, await newestBlock(rpc, "latest"));
     const theirs = q.owners.every((owner, i) => held.get(owner.toLowerCase())!.includes(r.slots[i]!));
     return theirs ? { kind: "minted", slots: r.slots, mint: o.mint } : { kind: "unknown", why: REPLACED };
@@ -40,11 +46,14 @@ export async function whatBecameOf(o: PaidOrder, readSent: ReadSent = readSentMi
 
 /** An order something was signed for, on a version where its keys can be made again: the only kind finished here. */
 export function resumable(r: OrderOnRecord): r is Extract<OrderOnRecord, { kind: "record" }> {
-  return r.kind === "record" && ledgerTraits(r.order.mint.contract.version).keysRemade && r.order.mint.attempts.length > 0;
+  if (r.kind !== "record") return false;
+  // A later build's record, after a rollback, can name a version this one does not know.
+  const { version } = r.order.mint.contract;
+  return isLedgerVersion(version) && ledgerTraits(version).keysRemade && r.order.mint.attempts.length > 0;
 }
 
 /** `FulfilmentDeps.signedBefore`. Never throws. */
-export async function signedBefore(r: OrderOnRecord, look: (o: PaidOrder) => Promise<Look> = whatBecameOf): Promise<SignedBefore | null> {
+export async function signedBefore(r: OrderOnRecord, look: (o: PaidOrder) => Promise<Look>): Promise<SignedBefore | null> {
   if (!resumable(r)) return null;
   try {
     const seen = await look(r.order);

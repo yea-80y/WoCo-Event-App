@@ -29,7 +29,7 @@ import { CHECKOUT_SESSION_RE } from "@woco/shared";
 import { scalarFromOkm48, scalarToPrivateKey } from "@woco/shared/crypto/secp-scalar";
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { getDefaultEventContract } from "../chain/event-contract.js";
-import { writeJsonAtomic } from "../marketing/persist.js";
+import { makeStoreDir, writeJsonAtomic } from "../marketing/persist.js";
 
 const DIR = join(process.cwd(), ".data", "no-backup", "ledger3-mint-seeds");
 const TAG = "ledger3-mint-seeds";
@@ -234,6 +234,11 @@ function keysNeeded(): boolean {
   } catch {
     return false; // no contract to sell on: `ticketMinting` says so
   }
+}
+
+/** At boot, long before the first order needs it. */
+export function makeMintKeyFolder(needed: boolean = keysNeeded()): void {
+  if (needed) makeStoreDir(DIR, TAG);
 }
 
 export function mintSeedsHealth(needed: boolean = keysNeeded(), now: number = Date.now()): MintSeedsHealth {

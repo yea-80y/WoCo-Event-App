@@ -9,11 +9,12 @@ import { getStripe } from "../stripe/client.js";
 import { isBeingFulfilled, takingSales } from "../stripe/in-flight.js";
 import { paidOrder, paidOrdersOnRecord } from "../stripe/paid-orders.js";
 import { runFulfilment } from "../stripe/run-fulfilment.js";
-import { getSale, markFulfilled } from "../stripe/ticket-sales.js";
+import { getSale, isSaleVoid, markFulfilled } from "../stripe/ticket-sales.js";
 import { isUnfinished } from "../stripe/unfinished-sales.js";
 import { refundedNow } from "../stripe/unfinished-sales-live.js";
+import { getTicketHold } from "../ticket-hold/store.js";
 import { finishOrder, finishPass, type Finish, type FinishDeps } from "./finish.js";
-import { forgetHalfWritten, forgetMintKeys, openMintKeys } from "./keys.js";
+import { forgetHalfWritten, forgetMintKeys, makeMintKeyFolder, openMintKeys } from "./keys.js";
 import { mintedForOrder, whatBecameOf } from "./look.js";
 
 const live: FinishDeps = {
@@ -23,7 +24,7 @@ const live: FinishDeps = {
   unfinished: isUnfinished,
   beingFulfilled: isBeingFulfilled,
   takingSales,
-  look: (o) => whatBecameOf(o),
+  look: (o) => whatBecameOf(o, getSale(o.id)?.slots ?? []),
   sendAgain: async ({ mint }, sale) => {
     const last = mint.attempts.at(-1);
     if (!last || last.dead) return;
@@ -51,6 +52,7 @@ const live: FinishDeps = {
   },
   finished: (id) => markFulfilled(id),
   keys: openMintKeys,
+  undelivered: (sale) => !sale.emailed && !isSaleVoid(sale) && !(sale.eventId && cancellationGate(sale.eventId) === "cancelled") && !getTicketHold(sale.sessionId),
   safe: (o, slots) => mintedForOrder(o, slots, "safe"),
   endMs: async (k) => {
     const secs = await getOnChainEventEndLedger(k.onChainEventId, k.ledger, k.chainId);
@@ -64,6 +66,7 @@ const live: FinishDeps = {
 export const finishNow = (id: string): Promise<Finish> => finishOrder(id, live);
 
 export function startFinishingOrders(): void {
+  makeMintKeyFolder();
   const pass = () => {
     forgetHalfWritten();
     void finishPass(live);

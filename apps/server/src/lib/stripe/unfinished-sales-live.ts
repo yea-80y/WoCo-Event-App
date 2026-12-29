@@ -18,7 +18,7 @@ import type { FulfilmentOutcome } from "./fulfilment.js";
 import { isAnEnd, isUnfinished, mintVerdict, redeliver, unfinishedSalesHealth, type Redelivery } from "./unfinished-sales.js";
 
 // Where an organiser can replace a ticket on their own, "not with its first key" is not "never minted".
-const readMint = (order: PaidOrder) => (resumable({ kind: "record", order }) ? whatBecameOf(order) : readSentMint(mintQuery(order)));
+const readMint = (order: PaidOrder) => (resumable({ kind: "record", order }) ? whatBecameOf(order, getSale(order.id)?.slots ?? []) : readSentMint(mintQuery(order)));
 
 /** Fulfilment returned: the mark goes only at a real end. */
 export function settleFulfilment(outcome: FulfilmentOutcome): void {

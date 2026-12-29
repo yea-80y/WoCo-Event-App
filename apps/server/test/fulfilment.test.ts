@@ -260,6 +260,8 @@ interface FakeOpts {
   cancellation?: "open" | "cancelled" | "unknown";
   /** Mint calls (either kind) that fail with nothing sent, and order-box stores that throw, before one works. */
   notSent?: number;
+  /** Why not: the sponsor's hourly cap, which lifts this long after the start. */
+  capLiftsMs?: number;
   storeThrows?: number;
   /** Times the order's ticket keys cannot be kept before they can, and whether that may be asked again. */
   keysFail?: { times: number; again: boolean };
@@ -359,7 +361,9 @@ function fakeDeps(o: FakeOpts = {}) {
   const sleeps: number[] = [], burnersTried: string[][] = [];
   const mintTry = (burners: string[]) => {
     burnersTried.push(burners);
-    if (notSent-- > 0) throw new MintNotSentError(new Error("could not reach the node"));
+    if (notSent-- > 0) {
+      throw new MintNotSentError(o.capLiftsMs === undefined ? new Error("could not reach the node") : Object.assign(new Error("the hourly cap"), { retryAt: o.capLiftsMs / 1000 }));
+    }
   };
 
   const boom = (step: Step) => {
@@ -2184,6 +2188,13 @@ describe("trying again", () => {
     assertInvariant(outcome, s, f);
     assert.equal(f.minted.length, 0);
     assert.equal(outcome.refund.kind, "refunded-elsewhere");
+  });
+
+  test("the hourly cap: waited for when it lifts before the last try, refunded at once when it does not", async () => {
+    const soon = await run({}, { notSent: 3, capLiftsMs: PAID_RETRY_MS - 1_000 });
+    assert.deepEqual([soon.outcome.issued, soon.f.sleeps.length], [2, 3]);
+    const late = await run({}, { notSent: 3, capLiftsMs: PAID_RETRY_MS });
+    assert.deepEqual([late.outcome.stoppedReason, late.outcome.refund.kind, late.f.sleeps.length], ["the hourly cap", "created", 0]);
   });
 
   test("the time spent before the mint, and inside a try, counts against the bound", async () => {
