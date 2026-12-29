@@ -93,6 +93,7 @@ const chainAt = (count: number, t: number) => checkSponsorAccounts(async () => c
 test("the wallet's next transaction has not run for two minutes: red, naming the number the chain waits for", async () => {
   noteSponsorSent(1, A, 7, 0);
   noteSponsorSent(1, A.toUpperCase().replace("0X", "0x"), 9, 0);
+  noteSponsorSent(1, A, 8, 0);
   await chainAt(7, 1_000);
   assert.deepEqual(sponsorAccountHealth(2 * MIN), { ok: true, stuckAt: null });
   assert.deepEqual(sponsorAccountHealth(2 * MIN + 1_001), { ok: false, stuckAt: 7 });

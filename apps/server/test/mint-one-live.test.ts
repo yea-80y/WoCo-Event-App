@@ -312,14 +312,15 @@ test("nothing is sent again after the last moment to send", async () => {
 test("a node that answers for a block it has not got proves nothing: no second is signed", async () => {
   rivals = 1;
   answersAnyBlock = true;
-  void order().catch(() => {});
+  const p = order();
   await new Promise((r) => setTimeout(r, 5_000));
   assert.equal(signed.length, 1);
   assert.equal(mintProofHealth().nodeAnswersAnyBlock, true);
   assert.equal(mintProofHealth().ok, false);
   // Honest again: the waiting order is freed. The alarm stays up an hour: there may be other nodes.
   answersAnyBlock = false;
-  while (held()[0] === 0) await new Promise((r) => setTimeout(r, 50));
+  // To its end: a reply after the next test's reset would leave its number behind for that one.
+  await p;
   assert.deepEqual(held(), [1, 1]);
   assert.equal(mintProofHealth().ok, false);
   assert.equal(mintProofHealth(later()).ok, true);
