@@ -27,6 +27,7 @@ Object.defineProperty(globalThis, "localStorage", {
 // A minimal IndexedDB: one store, commits on the next tick.
 const photos = new Map<string, unknown>();
 let diskFull = false;
+let tooBig = false;
 (globalThis as Record<string, unknown>).indexedDB = {
   open() {
     const req: Record<string, any> = {};
@@ -40,7 +41,7 @@ let diskFull = false;
           return { result };
         };
         tx.objectStore = () => ({
-          put: (v: unknown, k: string) => { if (!diskFull) photos.set(k, v); return done(k); },
+          put: (v: unknown, k: string) => { if (tooBig) throw new Error("too large"); if (!diskFull) photos.set(k, v); return done(k); },
           get: (k: string) => done(photos.get(k)),
           getAllKeys: () => done([...photos.keys()]),
           delete: (k: string) => { photos.delete(k); return done(undefined); },
@@ -155,6 +156,27 @@ test("a photo goes when no event on the device names it, whoever's event that is
   assert.deepEqual([...photos.keys()], ["mine", "theirs"]);
   assert.equal(await readDraftPhoto("mine"), "data:mine");
   assert.equal(await readDraftPhoto("nobody"), null);
+});
+
+test("a photo another tab adds while the tidy-up runs is kept", async () => {
+  await keepDraftPhoto("old", "data:old");
+  // As the photos are about to be listed, the other tab saves an entry and then its photo.
+  const list = photos.keys.bind(photos);
+  photos.keys = () => {
+    saveEventDraft(A, draft("two", "Two", 1, { photo: "new" }));
+    photos.set("new", "data:new");
+    return list();
+  };
+  try { await forgetUnusedDraftPhotos(); } finally { photos.keys = list; }
+  assert.deepEqual([...photos.keys()], ["new"]);
+});
+
+test("a photo the browser refuses on the spot is reported too, not left unanswered", async () => {
+  tooBig = true;
+  try {
+    const late = new Promise((_, no) => { setTimeout(() => no(new Error("no answer")), 200); });
+    await assert.rejects(Promise.race([keepDraftPhoto("p", "data:big"), late]), /too large/);
+  } finally { tooBig = false; }
 });
 
 test("a photo the browser would not keep is an error, never a silent loss", async () => {

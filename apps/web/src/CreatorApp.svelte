@@ -172,8 +172,9 @@
   {:else if router.route === "site-builder"}
     <!-- Not before the sign-in is restored: whose started events these are decides what a link or draft opens. -->
     {#if auth.ready}
-      <!-- Another link or draft is another event: a fresh form, never one poured over the last. -->
-      {#key `${router.params.link ?? ""}|${router.params.draft ?? ""}`}
+      <!-- Another link or draft is another event: a fresh form, never one poured over the last. A draft asked for by name is
+           looked up again once someone signs in: it may be theirs. -->
+      {#key `${router.params.link ?? ""}|${router.params.draft ?? ""}|${router.params.draft ? (auth.parent ?? "") : ""}`}
         <SiteBuilder />
       {/key}
     {/if}

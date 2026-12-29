@@ -32,7 +32,7 @@
       </li>
     {/each}
   </ul>
-  <p>Kept on this device only until you publish.</p>
+  <p>Kept in this browser only: clearing it, or changing device, loses them.</p>
 </section>
 
 <style>

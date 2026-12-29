@@ -8,11 +8,17 @@ export function photoStore(dbName: string) {
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result;
-        const tx = db.transaction(STORE, mode);
-        const req = run(tx.objectStore(STORE));
-        // Resolved on the commit: a full disk fails the transaction after the request succeeded.
-        tx.oncomplete = () => { db.close(); resolve(req.result); };
-        tx.onabort = () => { db.close(); reject(tx.error ?? req.error); };
+        // A photo the browser finds too big is thrown here, outside the promise: unanswered, nobody is told.
+        try {
+          const tx = db.transaction(STORE, mode);
+          const req = run(tx.objectStore(STORE));
+          // Resolved on the commit: a full disk fails the transaction after the request succeeded.
+          tx.oncomplete = () => { db.close(); resolve(req.result); };
+          tx.onabort = () => { db.close(); reject(tx.error ?? req.error); };
+        } catch (e) {
+          db.close();
+          reject(e);
+        }
       };
     });
   };

@@ -164,8 +164,10 @@ export function readDraftPhoto(key: string): Promise<string | null> {
 /** Deletes photos no draft on this device names, whoever's draft it is. */
 export async function forgetUnusedDraftPhotos(): Promise<void> {
   try {
-    const drafts = keys(PREFIX).map((k) => localStorage.getItem(k) ?? "").join("\n");
+    // Photos first: an event names its photo before the photo is kept, so one another tab adds
+    // in between is not on this list. The other way round it would look unused.
     const stored = await photos("readonly", (s) => s.getAllKeys());
+    const drafts = keys(PREFIX).map((k) => localStorage.getItem(k) ?? "").join("\n");
     for (const key of stored) {
       if (!drafts.includes(String(key))) await photos("readwrite", (s) => s.delete(key));
     }

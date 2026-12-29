@@ -70,7 +70,10 @@
     }
     if (draft) {
       const kept = readEventDraft(draftOwner, draft);
-      return { draft: kept, refused: kept ? "" : "That event is not kept on this device any more. If it was published, it is in your events." };
+      const gone = draftOwner
+        ? "That event is not kept in this browser any more. If it was published, it is in your events."
+        : "Sign in to open this event, if you started it while signed in.";
+      return { draft: kept, refused: kept ? "" : gone };
     }
     return { draft: null, refused: "" };
   }
@@ -83,6 +86,8 @@
   let hasEvent = $state(!!asked.draft);
   let publishedBefore = $state(untrack(() => (linkOrigin ? eventPublishedFrom(draftOwner, draftId) : null)));
   let draftUnsaved = $state(false);
+  /** Apart from the text: the next word typed saves fine, and must not hide that the photo did not. */
+  let photoUnsaved = $state(false);
   let draftsVersion = $state(0);
 
   let eventTitle = $state(form.title);
@@ -150,7 +155,8 @@
     photoKept = photo;
     const key = photo ? crypto.randomUUID() : "";
     photoKey = key;
-    if (photo) keepDraftPhoto(key, photo).catch(() => { draftUnsaved = true; });
+    photoUnsaved = false;
+    if (photo) keepDraftPhoto(key, photo).catch(() => { if (photoKey === key) photoUnsaved = true; });
   });
   onMount(async () => {
     const key = photoKey;
@@ -197,6 +203,12 @@
       }
     });
   });
+  /** Published from this link in another tab: said here too, before it is published twice. */
+  function onOtherTab(e: StorageEvent) {
+    if (!linkOrigin || step !== 1 || !e.newValue) return;
+    if (e.newValue === eventPublishedFrom(draftOwner, draftId)) publishedBefore = e.newValue;
+  }
+
   function clearForm() {
     const blank = blankEventForm();
     draftId = crypto.randomUUID();
@@ -603,6 +615,8 @@
   function copyText(text: string) { navigator.clipboard.writeText(text); }
 </script>
 
+<svelte:window onstorage={onOtherTab} />
+
 <!-- ── Wizard shell ──────────────────────────────────────────────────────────── -->
 <div class="wizard">
 
@@ -665,7 +679,7 @@
           {/if}
 
           {#if auth.isConnected && anyCardEnabled}
-            <StripeVerifyGate bind:verified={stripeVerified} />
+            {#key account}<StripeVerifyGate bind:verified={stripeVerified} />{/key}
           {/if}
 
           {#if !linkOrigin}
@@ -696,8 +710,8 @@
             />
           {/key}
 
-          {#if draftUnsaved}
-            <p class="link-refused" role="alert">This browser could not keep a copy of your event. Publish before you close this page, or it is lost.</p>
+          {#if draftUnsaved || photoUnsaved}
+            <p class="link-refused" role="alert">This browser could not keep a copy of your {draftUnsaved ? "event" : "photo"}. Publish before you close this page, or it is lost.</p>
           {/if}
 
           {#if linkOrigin}

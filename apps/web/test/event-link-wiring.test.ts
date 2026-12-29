@@ -98,7 +98,7 @@ test("a link's venue is looked up only once the place search is used", () => {
 
 test("the form waits for the sign-in, and another link is another form", () => {
   const src = code(read("src/CreatorApp.svelte"));
-  assert.match(src, /route === "site-builder"\}\s*\{#if auth\.ready\}\s*\{#key `\$\{router\.params\.link \?\? ""\}\|\$\{router\.params\.draft \?\? ""\}`\}\s*<SiteBuilder \/>/);
+  assert.match(src, /route === "site-builder"\}\s*\{#if auth\.ready\}\s*\{#key `\$\{router\.params\.link \?\? ""\}\|\$\{router\.params\.draft \?\? ""\}\|\$\{router\.params\.draft \? \(auth\.parent \?\? ""\) : ""\}`\}\s*<SiteBuilder \/>/);
   // It would take the imported details meant for the form the redirect is on its way to.
   assert.match(src, /route === "create"\}\s*\{#if IN_APP_CREATOR\}<EventForm \/>\{\/if\}/);
 });
