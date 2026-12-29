@@ -1,8 +1,8 @@
 import { JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError } from "ethers";
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
-import { broadcastMint, MINT_RESOLVE_BOUND_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, settleMint, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
-import { chainFault, checkNodeForProofs, newestBlock, numbersPassed, proveMint, readAt, rpcOf, watchForTwice, type MintProof, type Rpc } from "./mint-proof.js";
+import { broadcastMint, MINT_RESOLVE_BOUND_MS, MINT_RESOLVE_POLL_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, settleMint, type MintLog, type MintResolveIo, type SeatSlot } from "./mint-resolve.js";
+import { chainFault, checkNodeForProofs, isAfter, newestBlock, numbersPassed, proveMint, readAt, rpcOf, watchForTwice, type MintProof, type Rpc } from "./mint-proof.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
 
 /**
@@ -643,6 +643,16 @@ export async function batchClaimSeatsBearerLedger2(
   return seatsBySlot(r.slots, seats, r.receiptLogs, contractAddress, onChainEventId);
 }
 
+/** Null when nothing was settled by `until` (epoch ms). */
+async function proveUntil(prove: () => Promise<MintProof>, until: number): Promise<Exclude<MintProof, { kind: "unknown" }> | null> {
+  for (;;) {
+    const p = await prove().catch(() => null);
+    if (p && p.kind !== "unknown") return p;
+    if (Date.now() >= until) return null;
+    await new Promise((r) => setTimeout(r, MINT_RESOLVE_POLL_MS));
+  }
+}
+
 /** For a caller that names no deadline. */
 const SEND_WITHIN_MS = 5 * 60_000;
 
@@ -717,14 +727,15 @@ async function mintBatchLedger(
     }
 
     const prove = () => proveMint({ chainId, contract: contractAddress, eventId: onChainEventId, owners: burners, txs }, rpc);
+    // Counted from the deadline too: the send itself can hang for minutes.
+    const readUntil = Math.min(Date.now(), sendBy) + MINT_RESOLVE_BOUND_MS;
     let outcome;
     try {
       outcome = await settleMint(
         { hash: tx.hash, contract: contractAddress, eventId: onChainEventId, owners: burners, fromBlock: Math.min(...txs.map((x) => x.fromBlock)) },
         io,
         prove,
-        // Counted from the deadline, not from now: the send itself can hang for minutes.
-        { eager: sent.kind === "refused", boundMs: Math.min(MINT_RESOLVE_BOUND_MS, sendBy + MINT_RESOLVE_BOUND_MS - Date.now()) },
+        { eager: sent.kind === "refused", boundMs: readUntil - Date.now() },
       );
     } catch (err) {
       if (err instanceof MintUnresolvedError) {
@@ -745,7 +756,8 @@ async function mintBatchLedger(
     }
     if (outcome.kind === "not-minted") {
       // It may have reverted BECAUSE an earlier one landed after all (a reorg after its proof).
-      const earlier = txs.length > 1 ? await prove().catch(() => null) : null;
+      const earlier = txs.length > 1 ? await proveUntil(prove, readUntil) : null;
+      if (txs.length > 1 && !earlier) throw new MintUnresolvedError(tx.hash, burners, MINT_RESOLVE_BOUND_MS);
       if (earlier?.kind !== "minted") throw new Error(`ledger ${method} did not mint: ${outcome.why}`);
       outcome = earlier;
     }
@@ -864,16 +876,17 @@ export async function readSentMint(
 const SLOT_OWNER_ABI = new Interface(["function slotOwner(bytes32 eventId, uint256 slot) view returns (address)"]);
 
 /**
- * Proof that none of `txs` moved the slot, or ever can: at ONE block, named by its hash, the
- * slot is still `owner`'s and every sender is past its transaction's nonce. A node that does
- * not hold that block refuses, so the answers are never a mix.
+ * Proof that none of `txs` moved the slot, or ever can: every sender is past its transaction's
+ * nonce, and at a block after that was first seen the slot is still `owner`'s (`mint-proof.ts`).
+ * False also means "not yet": ask again.
  */
 export async function reissueNeverLanded(
   a: { onChainEventId: string; slot: number; owner: string; contract: string; chainId: number; txs: ReadonlyArray<{ nonce: number; from: string }> },
   rpc: Rpc = rpcOf(getProvider(a.chainId)),
 ): Promise<boolean> {
   const at = await newestBlock(rpc, "latest");
-  if ((await numbersPassed(rpc, a.txs, at)) === null) return false;
+  const passed = await numbersPassed(rpc, a.chainId, a.txs, at);
+  if (!passed || !isAfter(at, passed.since)) return false;
   const data = SLOT_OWNER_ABI.encodeFunctionData("slotOwner", [a.onChainEventId, a.slot]);
   const [word] = await readAt(rpc, a.chainId, at, [[{ target: a.contract, data }, 32]]);
   const [owner] = SLOT_OWNER_ABI.decodeFunctionResult("slotOwner", word!);

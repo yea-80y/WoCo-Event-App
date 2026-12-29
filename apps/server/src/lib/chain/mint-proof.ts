@@ -2,8 +2,8 @@
  * Proof that a signed mint can never land, so its order may sign another.
  *
  * A node's own words prove nothing: "nonce too low" can be about our own transaction, already
- * taken. What proves it is one block at which the account is past every number this order used
- * and none of its keys owns a slot. The ledger never clears an owner and numbers are used once,
+ * taken. What proves it: the account is past every number this order used, and at a block after
+ * that none of its keys owns a slot. The ledger never clears an owner and numbers are used once,
  * so no later block changes that.
  *
  * The block is named by its HASH (EIP-1898): a node behind, or on another fork, has to refuse,
@@ -46,13 +46,15 @@ export type MintProof =
 type BlockRef = { blockHash: string; requireCanonical: true };
 export interface Block {
   number: number;
+  /** Epoch ms, to the second. */
+  time: number;
   ref: BlockRef;
 }
 
 export async function newestBlock(rpc: Rpc, tag: "latest" | "finalized"): Promise<Block> {
-  const head = (await rpc("eth_getBlockByNumber", [tag, false])) as { hash?: unknown; number?: unknown } | null;
-  if (typeof head?.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(head.hash) || typeof head.number !== "string") throw new Error(`no ${tag} block`);
-  return { number: Number(head.number), ref: { blockHash: head.hash, requireCanonical: true } };
+  const head = (await rpc("eth_getBlockByNumber", [tag, false])) as { hash?: unknown; number?: unknown; timestamp?: unknown } | null;
+  if (typeof head?.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(head.hash) || typeof head.number !== "string" || typeof head.timestamp !== "string") throw new Error(`no ${tag} block`);
+  return { number: Number(head.number), time: Number(head.timestamp) * 1000, ref: { blockHash: head.hash, requireCanonical: true } };
 }
 
 async function accountNumberAt(rpc: Rpc, account: string, at: Block): Promise<number> {
@@ -61,16 +63,44 @@ async function accountNumberAt(rpc: Rpc, account: string, at: Block): Promise<nu
   return Number(raw);
 }
 
-/** Whether every sender is past its number at `at`; the highest count, or null while one may still run. */
-export async function numbersPassed(rpc: Rpc, txs: readonly SentTx[], at: Block): Promise<number | null> {
+/** What our clock may be behind the chain's. */
+const CLOCK_MARGIN_MS = 5_000;
+/** `chain:sender:number` -> when that number was first seen used (epoch ms). Lost at a restart: only the wait starts again. */
+const passedAt = new Map<string, number>();
+const PASSED_KEPT = 1_000;
+
+/** Tests only. */
+export const forgetPassed = (): void => passedAt.clear();
+
+/**
+ * Whether every sender is past its number at `at`: the highest count, and when the last of them was
+ * first seen past. Null while one may still run.
+ *
+ * A count cannot say which block it was read at. A node ahead that ignores the block named would
+ * report a transaction whose slots that block does not have yet, so slots decide only at a block
+ * `isAfter` that moment.
+ */
+export async function numbersPassed(rpc: Rpc, chainId: number, txs: readonly SentTx[], at: Block): Promise<{ next: number; since: number } | null> {
   let next = 0;
+  let since = -Infinity;
   for (const from of new Set(txs.map((t) => t.from.toLowerCase()))) {
     const count = await accountNumberAt(rpc, from, at);
-    if (txs.some((t) => t.from.toLowerCase() === from && t.nonce >= count)) return null;
+    for (const t of txs) {
+      if (t.from.toLowerCase() !== from) continue;
+      if (t.nonce >= count) return null;
+      const key = `${chainId}:${from}:${t.nonce}`;
+      if (!passedAt.has(key)) {
+        if (passedAt.size >= PASSED_KEPT) passedAt.delete(passedAt.keys().next().value!);
+        passedAt.set(key, Date.now());
+      }
+      since = Math.max(since, passedAt.get(key)!);
+    }
     next = Math.max(next, count);
   }
-  return next;
+  return { next, since };
 }
+
+export const isAfter = (at: Block, since: number): boolean => at.time > since + CLOCK_MARGIN_MS;
 
 const LEDGER = new Interface([
   "function getEvent(bytes32) view returns (uint64 totalSupply, uint64 nextSlot, address organiser, bytes32 manifestRef)",
@@ -224,14 +254,16 @@ export async function checkNodeForProofs(rpc: Rpc, chainId: number): Promise<voi
 export async function proveMint(q: MintProofQuery, rpc: Rpc, tag: "latest" | "finalized" = "latest"): Promise<MintProof> {
   const at = await newestBlock(rpc, tag);
   // First, and cheap: while a number is open there is nothing to scan for.
-  const next = await numbersPassed(rpc, q.txs, at);
-  if (next === null) return { kind: "unknown", why: "its transaction may still land" };
+  const passed = await numbersPassed(rpc, q.chainId, q.txs, at);
+  if (!passed) return { kind: "unknown", why: "its transaction may still land" };
   if (!(await refusesUnknownBlock(rpc, q.chainId))) return { kind: "unknown", why: "the chain node cannot be trusted to say" };
   const held = await slotsHeldAt(rpc, q, at);
   noteTwice(q, held);
   const slots: Array<number | undefined> = q.owners.map((o) => held.get(o.toLowerCase())![0]);
   if (slots.every((s): s is number => s !== undefined)) return { kind: "minted", slots };
-  if (!slots.some((s) => s !== undefined)) return { kind: "dead", next };
+  if (!slots.some((s) => s !== undefined)) {
+    return isAfter(at, passed.since) ? { kind: "dead", next: passed.next } : { kind: "unknown", why: "its number was used only just now: look again in a minute" };
+  }
   console.error(`[mint-proof] event=${q.eventId}: only some of an order's keys own a slot`);
   return { kind: "unknown", why: "only some of its tickets are on the chain" };
 }

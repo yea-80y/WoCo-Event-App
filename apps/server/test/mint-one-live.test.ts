@@ -28,7 +28,7 @@ type Fail = { code: number; message: string };
 type SendRule = { mine: boolean; say?: Fail };
 const LOW: Fail = { code: -32000, message: "nonce too low" };
 
-interface State { nonce: number; slots: string[]; }
+interface State { nonce: number; slots: string[]; ended?: number; }
 let states: State[];
 let receipts: Map<string, { block: number; slots: number[]; status: number }>;
 let seen: string[];
@@ -52,13 +52,20 @@ let badSlot: number | null;
 let forgotten: number | null;
 /** A second node behind the same address, this many blocks behind, answering calls for any block from its own head. */
 let strayBehind: number;
+/** Who names the newest block is this far behind; account numbers come from a node at the head, whatever block was asked. */
+let headBehind: number;
+let numbersAhead: boolean;
 /** The next mints run and revert. */
 let reverting: number;
 
+/** This chain's clock is ahead of ours, inside what the proof allows for: a displaced order waits 1-2 s here, not 5. */
+const SKEW = 4_000;
+const settle = () => new Promise((r) => setTimeout(r, 2_300));
 const hashOf = (n: number) => "0x" + (n + 1).toString(16).padStart(64, "0");
 const head = () => states.length - 1;
 const step = (change: (s: State) => void) => {
   const s = { nonce: states[head()]!.nonce, slots: [...states[head()]!.slots] };
+  states[head()]!.ended = Date.now();
   change(s);
   states.push(s);
 };
@@ -66,7 +73,7 @@ beforeEach(() => {
   // A block for every test, so nothing ethers remembers from the last one fits this one.
   states = [{ nonce: 7, slots: ["0x" + "77".repeat(20), "0x" + "78".repeat(20)] }];
   receipts = new Map(); seen = []; rules = []; rivals = 0; pendingLie = null;
-  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0; badSlot = null; forgotten = null; strayBehind = 0; reverting = 0;
+  answersAnyBlock = false; byHash = true; noBlock = { code: -32000, message: "header not found" }; blindLogs = false; finalisedBehind = 0; badSlot = null; forgotten = null; strayBehind = 0; reverting = 0; headBehind = 0; numbersAhead = false;
   estimate = () => "0x5208"; pool.clear();
 });
 
@@ -156,12 +163,13 @@ function answer(m: string, p: any[]): unknown {
     case "eth_maxPriorityFeePerGas": return "0x1";
     case "eth_estimateGas": return estimate();
     case "eth_getBlockByNumber": {
-      const n = p[0] === "finalized" ? Math.max(0, head() - finalisedBehind) : Math.max(0, head() - (chaos ? Math.floor(chaos() * 3) : 0));
-      return { hash: hashOf(n), parentHash: hashOf(0), number: hex(n), timestamp: "0x68000000", nonce: "0x0000000000000000", difficulty: "0x0", gasLimit: "0x1c9c380", gasUsed: "0x0", miner: LEDGER, extraData: "0x", baseFeePerGas: "0x1", transactions: [] };
+      const n = p[0] === "finalized" ? Math.max(0, head() - finalisedBehind) : Math.max(0, head() - (chaos ? Math.floor(chaos() * 3) : headBehind));
+      return { hash: hashOf(n), parentHash: hashOf(0), number: hex(n), timestamp: hex(Math.floor(((states[n]!.ended ?? Date.now()) + SKEW) / 1000)), nonce: "0x0000000000000000", difficulty: "0x0", gasLimit: "0x1c9c380", gasUsed: "0x0", miner: LEDGER, extraData: "0x", baseFeePerGas: "0x1", transactions: [] };
     }
     case "eth_getTransactionCount": {
       if (p[1] === "pending" && pendingLie !== null) return hex(pendingLie);
-      let n = stateAt(p[1]).nonce;
+      const asked = stateAt(p[1]);
+      let n = (numbersAhead ? states[head()]! : asked).nonce;
       // An honest node counts what is waiting; one in five here does not.
       if (p[1] === "pending" && chaos && chaos() < 0.8) while (pool.has(n)) n++;
       return hex(n);
@@ -213,12 +221,12 @@ after(() => { node.closeAllConnections(); node.close(); setTimeout(() => process
 
 const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
 const { resetSponsorNonce } = await import("../src/lib/chain/sponsor-nonce.js");
-const { chainFault, mintProofHealth, mintProofHealth: proofHealth } = await import("../src/lib/chain/mint-proof.js");
+const { chainFault, forgetPassed, mintProofHealth, mintProofHealth: proofHealth } = await import("../src/lib/chain/mint-proof.js");
 const SPONSOR = computeAddress(KEY);
 /** Past the hour a wrong answer is remembered for. */
 const later = () => Date.now() + 61 * 60_000;
 // ethers answers a repeated request from memory for 250 ms.
-beforeEach(async () => { resetSponsorNonce(CHAIN, SPONSOR); await new Promise((r) => setTimeout(r, 300)); });
+beforeEach(async () => { resetSponsorNonce(CHAIN, SPONSOR); forgetPassed(); await new Promise((r) => setTimeout(r, 300)); });
 
 const signed: Array<{ hash: string; nonce: number; from: string; fromBlock: number }> = [];
 beforeEach(() => { signed.length = 0; });
@@ -294,6 +302,49 @@ test("one node of several answers from its own head: seen in its answer, and no 
   assert.deepEqual([held(), seen.length], [[1, 1], 1]);
 });
 
+test("the number from a node ahead, the block from one behind: the slots are read later than both", async () => {
+  rules = [{ mine: true, say: LOW }];
+  blindLogs = true;
+  headBehind = 1;
+  numbersAhead = true;
+  const p = order();
+  await new Promise((r) => setTimeout(r, 4_000));
+  assert.equal(signed.length, 1);
+  headBehind = 0;
+  assert.deepEqual(await p, [2, 3]);
+  assert.deepEqual([held(), seen.length], [[1, 1], 1]);
+});
+
+test("a second that reverts while nothing can be proved: asked again, never called unminted", async () => {
+  rivals = 1;
+  const p = order();
+  while (signed.length < 1) await new Promise((r) => setTimeout(r, 5));
+  reverting = 1;
+  while (signed.length < 2) await new Promise((r) => setTimeout(r, 5));
+  noBlock = { code: -32005, message: "rate limited" };
+  step((s) => { s.slots.push(...OWNERS); });
+  await new Promise((r) => setTimeout(r, 2_500));
+  noBlock = { code: -32000, message: "header not found" };
+  assert.deepEqual(await p, [2, 3]);
+});
+
+test("a second that reverts and is never proved either way: unresolved at the bound, so its hold is kept", async () => {
+  rivals = 1;
+  const p = order();
+  while (signed.length < 1) await new Promise((r) => setTimeout(r, 5));
+  reverting = 1;
+  while (signed.length < 2) await new Promise((r) => setTimeout(r, 5));
+  noBlock = { code: -32005, message: "rate limited" };
+  await new Promise((r) => setTimeout(r, 1_000));
+  const t = Date.now;
+  Date.now = () => t() + 16 * 60_000;
+  try {
+    await assert.rejects(p, (e: Error) => e.name === "MintUnresolvedError");
+  } finally {
+    Date.now = t;
+  }
+});
+
 test("a second that reverts because the first landed after all: the first's slots, not a refund", async () => {
   rivals = 1;
   reverting = 0;
@@ -349,6 +400,7 @@ test("a fault while asking for an unknown block is not a refusal: nothing is pro
     noBlock = f;
     await assert.rejects(readSentMint(q), undefined, f.message);
   }
+  await settle();
   for (const f of [{ code: -32001, message: "block not found: hash 0x11" }, { code: -32000, message: "unknown block" }, { code: -32000, message: "header for hash not found" }]) {
     noBlock = f;
     assert.deepEqual(await readSentMint(q), { kind: "not-minted" }, f.message);
@@ -418,8 +470,16 @@ test("the operator's look: refund only when it is final", async () => {
   assert.equal((await readSentMint(q)).kind, "unknown", "its number is still free");
   step((s) => { s.nonce++; });
   finalisedBehind = 1;
-  const soon = await readSentMint(q);
-  assert.ok(soon.kind === "unknown" && /not final/.test(soon.why));
+  const first = await readSentMint(q);
+  assert.ok(first.kind === "unknown" && /only just now/.test(first.why));
+  await settle();
+  // The second time, the number at the finalised block is answered by a node ahead of it.
+  for (numbersAhead of [false, true]) {
+    const soon = await readSentMint(q);
+    assert.ok(soon.kind === "unknown" && /not final/.test(soon.why));
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  numbersAhead = false;
   forgotten = 0;
   const unread = await readSentMint(q);
   assert.ok(unread.kind === "unknown" && /could not be read .*missing trie node.*block explorer/.test(unread.why));
