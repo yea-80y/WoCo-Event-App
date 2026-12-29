@@ -346,7 +346,7 @@ test("after one is proved dead, a failure is the next one's: tried again, or the
 
 /** `ORDERS` and `SEED`: a longer run by hand. */
 const ORDERS = Number(process.env.ORDERS ?? 12);
-test(`${ORDERS} orders at once on a chain that lies, loses, delays and lags: one set each`, async () => {
+test(`${ORDERS} orders at once on a chain that lies, loses, delays and lags: one set each`, { skip: ORDERS === 0 }, async () => {
   let s = Number(process.env.SEED ?? 20261229);
   const rnd = () => ((s = (Math.imul(s, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff);
   chaos = rnd;
