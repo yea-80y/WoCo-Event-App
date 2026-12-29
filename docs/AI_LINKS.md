@@ -66,8 +66,8 @@ Whoever wrote it is unknown.
 ## What the person does with a website
 
 1. **Opens it, signed in or not.** The builder shows the website, with a list of what only they can do: photos, the
-   contact form's email address, which events to show, opening hours to check. The list is worked out from the
-   design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off.
+   contact form's email address, which events to show, opening hours to check. It also shows the description search
+   results will use, which is on no page. The list is worked out from the design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off.
 2. **Changes anything by hand**, on every page.
 3. **Publishes**, with the same rules as any website: signed in, Stripe verified.
 
@@ -76,7 +76,7 @@ A link never replaces a design. It is kept in the browser once the person change
 with its edits. If it was already published, the person chooses between that website and a second one.
 
 If links do not work where they are, they can paste one, or the AI's whole message, into the box on the events or
-websites page. Either box takes either link.
+websites page. Either box takes either link. One with a space in the middle is refused: the rest of it would be lost.
 
 ## Started events
 
