@@ -60,6 +60,15 @@ test("addresses that came with a link stop Publish until they are agreed to", ()
   assert.match(code("src/lib/creator/builder/LinkSiteNote.svelte"), /\{#if outside\.length === 0\}<button type="button" class="hide"/, "the list cannot be put away with them open");
 });
 
+test("no other design takes the screen while one is being published", () => {
+  for (const name of ["goToMySites", "resetWithTemplate"]) {
+    const src = body(name);
+    const stop = src.indexOf("if (publishState === 'publishing') return;");
+    assert.ok(stop > 0 && src.slice(src.indexOf("{") + 1, stop).trim() === "", name);
+  }
+  assert.match(builder, /if \(!auth\.ready \|\| publishState === 'publishing'\) return;\s*void _prevAddr;/, "a link waits too");
+});
+
 test("both paste boxes read a link through the shared reader and follow it as an address", () => {
   for (const f of ["src/lib/creator/builder/SiteLinkBox.svelte", "src/lib/creator/events/ImportUrlPanel.svelte"]) {
     assert.match(code(f), /const to = preparedLinkIn\(text\);[\s\S]{0,120}navigate\(to\);/, f);

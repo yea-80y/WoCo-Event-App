@@ -1105,6 +1105,8 @@
   }
 
   function goToMySites() {
+    // A publish reads the design on screen until it ends: no other may take its place.
+    if (publishState === 'publishing') return;
     // A design from a link is theirs once they go back to their list, changed or not.
     if (fromLink && savedAs) {
       draftUnsaved = !saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink));
@@ -1125,6 +1127,7 @@
   }
 
   function resetWithTemplate(templateId: TemplateId) {
+    if (publishState === 'publishing') return;
     if (!confirm('Replace current draft with template defaults?')) return;
     // Agreed to above; a published site keeps its own copy on WoCo.
     dropDraft(draftOwner, site.siteId);
@@ -1203,7 +1206,7 @@
     <!-- Builder header -->
     <div class="tab-bar" bind:clientHeight={tabBarH}>
       <div class="tab-bar-left">
-        <button class="back-btn" onclick={goToMySites} title="Back to My Sites">
+        <button class="back-btn" onclick={goToMySites} disabled={publishState === 'publishing'} title={publishState === 'publishing' ? 'Wait for the publish to finish' : 'Back to My Sites'}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M9 2L4 7l5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span class="back-label">Sites</span>
         </button>
