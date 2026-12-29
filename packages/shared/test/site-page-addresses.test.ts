@@ -158,7 +158,7 @@ test("a huge site is refused before its pages are rendered, and a huge menu befo
   const read = JSON.stringify(big) && rendered;
   assert.throws(() => build(big), /too large/);
   assert.ok(rendered - read <= 1, "read once, to measure the site; never drawn");
-  const menu = { ...site, nav: Array.from({ length: 4000 }, () => ({ label: "x".repeat(60), pageSlug: "/about" })), pages: Array.from({ length: 100 }, (_, i) => page(`/p${i}`, "")) } as unknown as Site;
+  const menu = { ...site, nav: Array.from({ length: 2000 }, () => ({ label: "x".repeat(20), pageSlug: "/about" })), pages: Array.from({ length: 100 }, (_, i) => page(`/p${i}`, "")) } as unknown as Site;
   const at = performance.now();
   assert.throws(() => build(menu), /too large/);
   assert.ok(performance.now() - at < 1500);
@@ -166,6 +166,7 @@ test("a huge site is refused before its pages are rendered, and a huge menu befo
 
 test("markdown reads as its words: headings, lists, links and line ends of any kind", () => {
   const words = pageWordsHtml(site, page("/x", "T", [{ type: "richText", markdown: "# One\r\nfirst\nsecond\r\n\r\n- a [b](https://x.test/(c)\n2. ![pic](d) **e**\n## Two\n> last" }]));
+  assert.match(pageWordsHtml(site, page("/x", "T", [{ type: "richText", markdown: "# A\rb\u2028# C" }])), /<h2>A<\/h2><p>b<\/p><h2>C<\/h2>/);
   assert.match(words, /<h2>One<\/h2><p>first second<\/p><p>a \[b\]\(https:\/\/x\.test\/\(c\) pic e<\/p><h2>Two<\/h2><p>last<\/p>/);
 });
 
