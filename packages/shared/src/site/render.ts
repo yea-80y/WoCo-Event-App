@@ -71,7 +71,7 @@ export function escapeForInlineScript(source: string): string {
 }
 
 /**
- * The `<script>` element the deploy injects, assigning `window.SITE_CONFIG`.
+ * The statement a published site runs to set `window.SITE_CONFIG`, inline or as a file.
  *
  * The payload is emitted as a STRING passed to `JSON.parse`, not as a bare object
  * literal, and that difference is load-bearing rather than stylistic.
@@ -99,7 +99,7 @@ export function escapeForInlineScript(source: string): string {
  * literal (which handles quotes and backslashes) and the result is escaped for the
  * HTML context (which handles `<`).
  */
-export function siteConfigScript(config: unknown): string {
+export function siteConfigJs(config: unknown): string {
   // Three distinct steps, each doing one job:
   //   1. the JSON text the page will parse,
   //   2. wrapped as a JS string literal — this is what handles quotes and
@@ -107,7 +107,12 @@ export function siteConfigScript(config: unknown): string {
   //   3. escaped for the HTML context — this is what handles `<`.
   const json = JSON.stringify(config) ?? "null";
   const literal = JSON.stringify(json);
-  return `<script>window.SITE_CONFIG=JSON.parse(${escapeForInlineScript(literal)});</script>`;
+  return `window.SITE_CONFIG=JSON.parse(${escapeForInlineScript(literal)});`;
+}
+
+/** The same, as the `<script>` element a page carries. */
+export function siteConfigScript(config: unknown): string {
+  return `<script>${siteConfigJs(config)}</script>`;
 }
 
 /**
@@ -168,15 +173,15 @@ export function withDocumentTitle(html: string, titleEsc: string): string {
  * No `og:url` beside it: a share card follows that one, and until the holder signs
  * the pointer the name may show nothing.
  */
-export function canonicalLinkLine(label: string | undefined): string {
-  const url = canonicalPageUrl(label);
+export function canonicalLinkLine(label: string | undefined, path = ""): string {
+  const url = canonicalPageUrl(label, path);
   return url ? `  <link rel="canonical" href="${escapeHtmlAttribute(url)}">` : "";
 }
 
 /** The canonical address itself, for markup that states it too (an event's JSON-LD `url`). */
-export function canonicalPageUrl(label: string | undefined): string | undefined {
+export function canonicalPageUrl(label: string | undefined, path = ""): string | undefined {
   if (!label || validateLabel(label)) return undefined;
-  return `${subEnsWebUrl(label)}/`;
+  return `${subEnsWebUrl(label)}/${path}`;
 }
 
 /** A site's name as its head carries it (`<title>`, og:title, twitter:title), escaped. */
@@ -184,10 +189,13 @@ function siteTitleEsc(site: Site): string {
   return escapeHtmlAttribute(site.theme.brandName?.trim() || "WoCo Site");
 }
 
+/** What one page says about itself in its head, where it differs from the site's own. */
+export interface PageHead { title: string; description: string; path: string }
+
 /** The SEO + PWA head tags baked into a deployed site. Every interpolation is escaped. */
-export function deployHeadLines(site: Site, gatewayUrl: string): string {
-  const desc = site.theme.siteDescription?.trim() ?? "";
-  const brandNameEsc = siteTitleEsc(site);
+export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead): string {
+  const desc = page?.description ?? site.theme.siteDescription?.trim() ?? "";
+  const brandNameEsc = page ? escapeHtmlAttribute(page.title) : siteTitleEsc(site);
   const descEsc = escapeHtmlAttribute(desc);
   const logoRef = site.theme.logoSwarmRef;
   // Organiser logo when set; WoCo brand image (always bundled in the collection) otherwise.
@@ -199,7 +207,7 @@ export function deployHeadLines(site: Site, gatewayUrl: string): string {
   return [
     `  <link rel="manifest" href="./manifest.json">`,
     thumbnailUrl ? `  <link rel="icon" href="${thumbnailUrl}">` : "",
-    canonicalLinkLine(site.subEnsLabel),
+    canonicalLinkLine(site.subEnsLabel, page?.path),
     `  <meta name="theme-color" content="${themeColorEsc}">`,
     desc ? `  <meta name="description" content="${descEsc}">` : "",
     `  <meta property="og:type" content="website">`,

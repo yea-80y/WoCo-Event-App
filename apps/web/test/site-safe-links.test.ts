@@ -17,7 +17,7 @@ const hero = readFileSync(join(SRC, "lib/components/site/sections/HeroSection.sv
 
 test("the hero button only ever links through safeHref", () => {
   assert.match(hero, /const ctaHref = \$derived\(safeHref\(section\.ctaHref\)\)/);
-  assert.match(hero, /href=\{ctaHref\}/);
+  assert.match(hero, /href=\{siteLink\(ctaHref\)\}/); // the same link, or a page of this site
   assert.ok(!/href=\{section\./.test(hero), "no raw organiser value in an href");
   assert.match(hero, /safeImageUrl\([^)]*section\.bgImageRef\)/);
 });

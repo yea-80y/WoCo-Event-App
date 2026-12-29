@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { newPageSlug } from "@woco/shared";
+  import PageSearchPanel from "../PageSearchPanel.svelte";
   import { tick, untrack } from "svelte";
   import type { Site, Section, SectionType, Page } from "@woco/shared";
   import { FEATURES } from "@woco/shared";
@@ -44,17 +46,13 @@
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
   }
 
-  function slugify(title: string): string {
-    return '/' + title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `page-${uid()}`;
-  }
-
   const selectedPage = $derived(site.pages[selectedPageIdx] ?? site.pages[0]);
   const pi = $derived(site.pages.indexOf(selectedPage));
 
   // ── Page mutations ────────────────────────────────────────────────────────────
   function addPage() {
     if (!addPageTitle.trim()) return;
-    const slug = slugify(addPageTitle.trim());
+    const slug = newPageSlug(addPageTitle.trim(), site.pages.map((p) => p.slug));
     const title = addPageTitle.trim();
     site.pages.push({ slug, title, sections: [] });
     // Only auto-add nav item if the page isn't already in the nav
@@ -297,6 +295,7 @@
         <h3 class="sections-title">{selectedPage.title}</h3>
         <span class="sections-slug">{selectedPage.slug}</span>
       </div>
+      {#key selectedPage.slug}<PageSearchPanel {site} bind:page={site.pages[pi]} />{/key}
 
       {#if selectedPage.sections.length === 0}
         <div class="empty-sections">

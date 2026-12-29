@@ -78,6 +78,9 @@ export const customDomainProxy: MiddlewareHandler = async (c, next) => {
     return permanentRedirect(c, `https://${host}${url.pathname}${url.search}`);
   }
 
+  // A page is the file `whats-on`; `whats-on/` would read its scripts from a folder that is not there.
+  if (/^\/[\w-]+\/$/.test(url.pathname)) return permanentRedirect(c, `https://${host}${url.pathname.slice(0, -1)}${url.search}`);
+
   // The last deploy's build, never a hash stored from a request (lib/domains/deploy-record.ts).
   const build = servedBuild(page);
   if (!build) return c.text("This website is not available right now.", 503);

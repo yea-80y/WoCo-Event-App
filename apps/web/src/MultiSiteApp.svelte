@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { hasPageAddresses, pageFile, pageUrl, siteLink, slugAtAddress } from './lib/components/site/site-links.js';
   import { onMount } from 'svelte';
   import type { Site, SiteRuntimeConfig, NavStyleId } from '@woco/shared';
-  import { FEATURES } from '@woco/shared';
+  import { FEATURES, pageExcerpt } from '@woco/shared';
   import SectionRenderer from './lib/components/site/sections/SectionRenderer.svelte';
   import EventPage from './lib/components/site/EventPage.svelte';
   import ShopOrderScreen from './lib/attendee/shop/ShopOrderScreen.svelte';
@@ -83,6 +84,31 @@
   let showIntro  = $state(false);
   let configReady = $state(false);
 
+  /** The route the address names. A `#/page` link of a site whose pages have addresses becomes that address. */
+  function readRoute(): Route {
+    if (!hasPageAddresses()) return parseHash();
+    if (!window.location.hash.startsWith('#/')) return { type: 'page', slug: slugAtAddress() };
+    const r = parseHash();
+    const file = r.type === 'page' ? pageFile(r.slug) : null;
+    if (file !== null) history.replaceState(history.state, '', new URL(pageUrl(file) + window.location.search, window.location.href).href);
+    return r;
+  }
+
+  /** A link to another page of this site is drawn here, without loading it again. */
+  function followPageLink(e: MouseEvent): void {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = (e.target as Element | null)?.closest?.('a');
+    const href = a?.getAttribute('href');
+    if (!href?.startsWith('./') || a!.target || !hasPageAddresses()) return;
+    const file = pageFile('/' + href.slice(2));
+    if (file === null) return;
+    e.preventDefault();
+    history.pushState(null, '', new URL(pageUrl(file), window.location.href).href);
+    route = { type: 'page', slug: '/' + file };
+    menuOpen = false;
+    window.scrollTo({ top: 0 });
+  }
+
   function parseHash(): Route {
     const raw = window.location.hash.replace(/^#/, '') || '/';
     const h = raw.split('?')[0];
@@ -160,19 +186,22 @@
     if (configReady) return;
     configReady = true;
     window.SITE_CONFIG = config!;
-    route = parseHash();
+    route = readRoute();
     const intro = navStyle === 'center-logo' && (site?.theme?.introAnimation !== false);
     applyTheme(); // must run before showIntro so CSS vars are set before the intro renders
     showIntro = intro;
     if (intro) setTimeout(() => { showIntro = false; }, 2400);
     window.addEventListener('hashchange', () => {
       const prev = route;
-      route = parseHash();
+      route = readRoute();
       menuOpen = false;
       // Opening or closing a seat map stays where the buyer was on the event page.
       const sameEvent = prev.type === 'event' && route.type === 'event' && prev.eventId === route.eventId;
       if (!sameEvent) window.scrollTo({ top: 0, behavior: 'smooth' });
     });
+    // Back and Forward between page addresses; the browser puts the scroll back itself.
+    window.addEventListener('popstate', () => { if (hasPageAddresses()) { route = readRoute(); menuOpen = false; } });
+    window.addEventListener('click', followPageLink);
   }
 
   /** Seat map open (a series id) or closed (null): Back if this page opened it, else replace. */
@@ -286,7 +315,7 @@
       // published HTML already carries the brand name for crawlers that run no script.
       const brand = site.theme.brandName;
       setTitle(page.slug === '/' || !page.title ? brand : page.title, brand);
-      const desc = page.metaDescription || site.theme.siteDescription || '';
+      const desc = page.metaDescription || (page.slug === '/' ? site.theme.siteDescription : '') || pageExcerpt(site, page);
       let metaDesc = document.querySelector<HTMLMetaElement>('meta[name="description"]');
       if (!metaDesc) {
         metaDesc = document.createElement('meta');
@@ -326,7 +355,7 @@
   {#if navStyle === 'topbar'}
     <nav class="site-nav nav-topbar">
       <div class="nav-inner">
-        <a class="brand" href="#/">
+        <a class="brand" href={siteLink('#/')}>
           {#if logoUrl() && !logoFailed}
             <img class="brand-logo" src={logoUrl()!} alt={site.theme.brandName} onerror={() => { logoFailed = true; }} />
           {:else}
@@ -344,7 +373,7 @@
           {#each site.nav as item}
             <li>
               <a
-                href={'#' + item.pageSlug}
+                href={siteLink('#' + item.pageSlug)}
                 class:active={route.type === 'page' && route.slug === item.pageSlug}
                 onclick={() => { menuOpen = false; }}
               >{item.label}</a>
@@ -368,7 +397,7 @@
           <span class:bar-open={menuOpen}></span>
         </button>
 
-        <a class="brand brand-center" href="#/" onclick={() => { menuOpen = false; }}>
+        <a class="brand brand-center" href={siteLink('#/')} onclick={() => { menuOpen = false; }}>
           {#if logoUrl() && !logoFailed}
             <img class="brand-logo" src={logoUrl()!} alt={site.theme.brandName} onerror={() => { logoFailed = true; }} />
           {:else}
@@ -387,7 +416,7 @@
           {#each site.nav as item, i}
             <li style="--i: {i}">
               <a
-                href={'#' + item.pageSlug}
+                href={siteLink('#' + item.pageSlug)}
                 class:active={route.type === 'page' && route.slug === item.pageSlug}
                 onclick={() => { menuOpen = false; }}
               >{item.label}</a>
@@ -401,7 +430,7 @@
   {:else}
     <nav class="site-nav nav-drawer">
       <div class="nav-inner-drawer">
-        <a class="brand" href="#/" onclick={() => { menuOpen = false; }}>
+        <a class="brand" href={siteLink('#/')} onclick={() => { menuOpen = false; }}>
           {#if logoUrl() && !logoFailed}
             <img class="brand-logo" src={logoUrl()!} alt={site.theme.brandName} onerror={() => { logoFailed = true; }} />
           {:else}
@@ -427,7 +456,7 @@
           {#each site.nav as item, i}
             <li style="--i: {i}">
               <a
-                href={'#' + item.pageSlug}
+                href={siteLink('#' + item.pageSlug)}
                 class:active={route.type === 'page' && route.slug === item.pageSlug}
                 onclick={() => { menuOpen = false; }}
               >{item.label}</a>
@@ -498,7 +527,7 @@
       {:else}
         <main class="not-found">
           <h1>Page not found</h1>
-          <a href="#/">← Home</a>
+          <a href={siteLink('#/')}>← Home</a>
         </main>
       {/if}
     {/key}

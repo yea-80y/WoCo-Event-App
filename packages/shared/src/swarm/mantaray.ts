@@ -152,6 +152,47 @@ export function encodeMantarayNode(entry: string | null, forks: Uint8Array[]): U
   return out;
 }
 
+/** A file or a linked directory to lay out: `node` is its own manifest node's address. */
+export interface MantarayPath {
+  path: string;
+  type: number;
+  node: string;
+  metadata?: Record<string, string>;
+  /** The data the node's entry names. Needed only when another path continues this one. */
+  entry?: string;
+}
+
+/**
+ * Lay paths out as bee does: paths that start alike share an edge down to where they part, and
+ * a run past 30 bytes continues in a node of its own. `store` is given each new node and
+ * returns its address. Returns the forks of the top node.
+ */
+export function layOutMantarayPaths(paths: readonly MantarayPath[], store: (node: Uint8Array) => string): Uint8Array[] {
+  const groups = new Map<string, MantarayPath[]>();
+  for (const p of paths) {
+    if (!/^[\x20-\x7e]+$/.test(p.path)) throw new Error("mantaray: a path here is plain ASCII");
+    const first = p.path[0]!;
+    groups.set(first, [...(groups.get(first) ?? []), p]);
+  }
+  return [...groups.keys()].sort().map((first) => {
+    const group = groups.get(first)!;
+    let prefix = group[0]!.path;
+    for (const p of group) while (!p.path.startsWith(prefix)) prefix = prefix.slice(0, -1);
+    prefix = prefix.slice(0, PREFIX_MAX);
+    const here = group.filter((p) => p.path === prefix);
+    if (here.length > 1) throw new Error(`mantaray: two files at "${prefix}"`);
+    const own = here[0];
+    const below = group.filter((p) => p !== own).map((p) => ({ ...p, path: p.path.slice(prefix.length) }));
+    if (own && below.length === 0) {
+      return encodeMantarayFork({ type: own.type, prefix, ref: own.node, ...(own.metadata ? { metadata: own.metadata } : {}) });
+    }
+    if (own && !own.entry) throw new Error(`mantaray: "${prefix}" cannot hold paths below it`);
+    const ref = store(encodeMantarayNode(own?.entry ?? null, layOutMantarayPaths(below, store)));
+    const separator = prefix.indexOf("/") > 0 ? MANTARAY_TYPE_PATH_SEPARATOR : 0;
+    return encodeMantarayFork({ type: (own?.type ?? 0) | MANTARAY_TYPE_EDGE | separator, prefix, ref, ...(own?.metadata ? { metadata: own.metadata } : {}) });
+  });
+}
+
 /** A node's address: the `/bytes` root of its encoding. */
 export function mantarayNodeAddress(node: Uint8Array): string {
   return bytesTreeRoot(node);
