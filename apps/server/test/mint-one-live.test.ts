@@ -225,7 +225,7 @@ await new Promise<void>((r) => node.listen(0, "127.0.0.1", r));
 process.env[`RPC_URL_${CHAIN}`] = `http://127.0.0.1:${(node.address() as AddressInfo).port}`;
 after(() => { node.closeAllConnections(); node.close(); setTimeout(() => process.exit(), 200).unref(); });
 
-const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
+const { batchClaimBearerLedger2, batchClaimSeatsBearerLedger2, readSentMint, finalMint, checkMintProofNode } = await import("../src/lib/chain/event-contract-ledger.js");
 const { resetSponsorNonce } = await import("../src/lib/chain/sponsor-nonce.js");
 const { chainFault, forgetPassed, mintProofHealth, mintProofHealth: proofHealth } = await import("../src/lib/chain/mint-proof.js");
 const { __restartForTests, beginPaidOrder, paidOrdersOnRecord } = await import("../src/lib/stripe/paid-orders.js");
@@ -491,6 +491,28 @@ test("the record hears each step with its proof: the bytes before they are sent,
   assert.deepEqual([dead.hash, dead.count, dead.blockHash], [signed[0]!.hash, 8, hashOf(dead.number)]);
   const landed = told[3]![1] as { slots: number[]; number: number; blockHash: string };
   assert.deepEqual([landed.slots, landed.number, landed.blockHash], [[2, 3], receipts.get(signed[1]!.hash)!.block, hashOf(landed.number)]);
+});
+
+test("a record that throws at what the chain said changes nothing: the tickets are there, and reported", async () => {
+  rivals = 1;
+  const boom = () => { throw new Error("disk"); };
+  const slots = await batchClaimBearerLedger2(EVENT, OWNERS, EVENT, LEDGER, KEY, CHAIN, { ...journal, dead: boom, landed: boom });
+  assert.deepEqual([slots, held()], [[2, 3], [1, 1]]);
+});
+
+test("a day later, by the first keys: a ticket moved to a new key reads as partly there, all moved as dead", async () => {
+  await order();
+  step(() => {});
+  await settle();
+  step(() => {});
+  const q = { eventId: EVENT, contract: LEDGER, owners: OWNERS, chainId: CHAIN, txs: [...signed] };
+  assert.equal((await finalMint(q)).kind, "minted");
+  step((s) => { s.slots[2] = "0x" + "e1".repeat(20); });
+  assert.partialDeepStrictEqual(await finalMint(q), { kind: "unknown", partly: true });
+  step((s) => { s.slots[3] = "0x" + "e2".repeat(20); });
+  await settle();
+  step(() => {});
+  assert.equal((await finalMint(q)).kind, "dead");
 });
 
 test("the operator's look covers every transaction of the order: one of them still open is not known", async () => {

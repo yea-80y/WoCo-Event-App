@@ -14,7 +14,7 @@
  * nothing more, and `/api/health` `paidOrders` alarms. Deleted by `paid-orders-sweep.ts`.
  */
 
-import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { keccak256 } from "ethers";
 import type { EventContractTarget } from "../chain/event-contract.js";
@@ -74,29 +74,31 @@ let loaded = false;
 let writesFail = false;
 
 const isHex = (x: unknown, bytes: number): x is string => typeof x === "string" && x.length === 2 + bytes * 2 && /^0x[0-9a-f]+$/i.test(x);
+const isTime = (x: unknown): x is string => typeof x === "string" && !Number.isNaN(Date.parse(x));
 const isCount = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) >= 0;
 
 function isOrder(x: unknown, id: string): x is PaidOrder {
   const o = x as Partial<PaidOrder> | null;
   const m = o?.mint;
   return (
-    !!o && o.v === 1 && o.id === id && typeof o.startedAt === "string" && typeof o.sendBy === "string" &&
+    !!o && o.v === 1 && o.id === id && isTime(o.startedAt) && isTime(o.sendBy) &&
     !!m && typeof m.contract?.address === "string" && isCount(m.contract.chainId) && typeof m.contract.version === "string" &&
     isHex(m.onChainEventId, 32) && Array.isArray(m.owners) && m.owners.length > 0 && m.owners.every((a) => isHex(a, 20)) &&
     Array.isArray(m.attempts) &&
     m.attempts.every((a) => isHex(a?.hash, 32) && isCount(a.nonce) && isHex(a.from, 20) && isCount(a.fromBlock) && typeof a.raw === "string") &&
-    (o.closed === undefined || typeof o.closed?.how === "string")
+    (o.closed === undefined || (typeof o.closed?.how === "string" && isTime(o.closed.at)))
   );
 }
 
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
-  if (!existsSync(DIR)) return;
   let names: string[];
   try {
     names = readdirSync(DIR).filter((n) => n.endsWith(".json") && ID_RE.test(n.slice(0, -5)));
   } catch (err) {
+    // Only "not there" is empty: any other fault would read as "nothing was signed" for every order.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     dirUnreadable = true;
     console.error(`[paid-orders] ${DIR} cannot be listed - sales are paused until it is restored:`, err);
     return;
@@ -123,6 +125,11 @@ function write(file: string, value: unknown): boolean {
 
 /** Memory changes only once the disk has it. */
 function save(o: PaidOrder): boolean {
+  const { id } = o;
+  if (!isOrder(o, id)) {
+    console.error(`[paid-orders] ${id}: not written: it could not be read back`);
+    return false;
+  }
   if (!write(join(DIR, `${o.id}.json`), o)) return false;
   orders.set(o.id, o);
   return true;
@@ -134,10 +141,15 @@ export function paidOrdersWritable(): boolean {
   return !dirUnreadable && !writesFail;
 }
 
-/** Tried on a timer while sales are paused. */
-export function tryWritingAgain(now = Date.now()): void {
+/** Asks the disk itself. Nothing is written between orders, so the flags alone would let the first paid order find the fault. */
+export function testPaidOrderWrite(now = Date.now()): boolean {
   ensureLoaded();
-  if (writesFail && !dirUnreadable) write(TEST_FILE, { at: new Date(now).toISOString() });
+  return write(TEST_FILE, { at: new Date(now).toISOString() });
+}
+
+/** Tried on a timer while sales are paused. */
+export function tryWritingAgain(): void {
+  if (!paidOrdersWritable()) testPaidOrderWrite();
 }
 
 export type OrderOnRecord = { kind: "none" } | { kind: "unreadable" } | { kind: "record"; order: PaidOrder };
@@ -162,7 +174,7 @@ export function paidOrdersOnRecord(): PaidOrder[] {
 export function beginPaidOrder(id: string, mint: OrderMint, times: { startedAt: number; sendBy: number }): "begun" | "taken" | "not-written" {
   ensureLoaded();
   if (!ID_RE.test(id)) throw new Error("not an order id");
-  if (unreadable.has(id)) return "taken";
+  if (dirUnreadable || unreadable.has(id)) return "taken";
   const old = orders.get(id);
   if (old && (old.mint.attempts.length > 0 || old.closed)) return "taken";
   return save({
@@ -232,13 +244,15 @@ export function dropPaidOrder(id: string): boolean {
 }
 
 /** Counts only: the health endpoint is public. */
-export function paidOrdersStoreHealth() {
+export function paidOrdersStoreHealth(now = Date.now()) {
   ensureLoaded();
   const all = [...orders.values()];
   return {
     ok: !dirUnreadable && unreadable.size === 0 && !writesFail,
     open: all.filter((o) => !o.closed).length,
     closed: all.filter((o) => o.closed).length,
+    /** Healthy is about a day: older means the sweep cannot settle one. */
+    oldestClosedHours: all.reduce((h, o) => (o.closed ? Math.max(h, Math.floor((now - Date.parse(o.closed.at)) / 3_600_000)) : h), 0),
     unreadable: unreadable.size,
     dirUnreadable,
     writesFail,

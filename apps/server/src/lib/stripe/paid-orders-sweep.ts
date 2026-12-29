@@ -34,9 +34,20 @@ const problems = new Map<string, string>();
 export const paidOrderProblems = (): Array<{ sessionId: string; why: string }> => [...problems].map(([sessionId, why]) => ({ sessionId, why }));
 export const clearPaidOrderProblem = (id: string): boolean => problems.delete(id);
 
-function endOf(o: PaidOrder): MintEnd {
+/** What its record says became of the mint. */
+export function endOf(o: PaidOrder): MintEnd {
   if (o.mint.landed) return "minted";
   return o.mint.attempts.every((a) => a.dead) ? "not-minted" : "unresolved";
+}
+
+/**
+ * One of its tickets has a new key since (a replacement, or a resale), so asking for the first keys no
+ * longer finds it. The chain took that change: the ticket was there.
+ */
+function movedOn(o: PaidOrder, sale: TicketSale | undefined): boolean {
+  if (!sale) return false;
+  const slots = o.mint.landed?.slots ?? sale.slots;
+  return slots.every((s) => sale.slots.includes(s)) && slots.some((s) => sale.reissued?.[String(s)] !== undefined || sale.released?.[String(s)] !== undefined);
 }
 
 function note(id: string, why: string): void {
@@ -54,9 +65,10 @@ async function sweepOne(o: PaidOrder, d: SweepDeps): Promise<void> {
   if (d.now() < Date.parse(o.closed.at) + KEEP_CLOSED_MS) return;
   if (o.mint.attempts.length > 0 && d.provable(o)) {
     const p = await d.finalMint(o);
-    if (p.kind === "unknown") return;
+    const moved = movedOn(o, sale);
+    if (p.kind === "unknown" && !(moved && p.partly)) return;
     if (o.closed.how !== "operator") {
-      if (p.kind === "dead" && o.mint.landed) return note(o.id, "its tickets were seen on the chain, and a final block does not have them");
+      if (p.kind === "dead" && o.mint.landed && !moved) return note(o.id, "its tickets were seen on the chain, and a final block does not have them");
       if (p.kind === "minted" && p.twice) return note(o.id, "one payment got two sets of tickets");
       if (p.kind === "minted" && !p.slots.every((s) => sale?.slots.includes(s))) return note(o.id, `minted slots ${p.slots.join(",")}, which its sale does not have: it may have been refunded`);
     }

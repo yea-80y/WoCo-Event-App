@@ -3,9 +3,9 @@
 import { isTicketLedger } from "@woco/shared/ticket/ledger-traits";
 import { finalMint, type MintJournal } from "../chain/event-contract-ledger.js";
 import { isBeingFulfilled } from "./in-flight.js";
-import { closePaidOrder, dropPaidOrder, paidOrder, paidOrdersOnRecord, paidOrdersStoreHealth, recordAttempt, recordDead, recordLanded, tryWritingAgain, type PaidOrder } from "./paid-orders.js";
+import { closePaidOrder, dropPaidOrder, paidOrder, paidOrdersOnRecord, paidOrdersStoreHealth, recordAttempt, recordDead, recordLanded, testPaidOrderWrite, tryWritingAgain, type PaidOrder } from "./paid-orders.js";
 export { paidOrderProblems } from "./paid-orders-sweep.js";
-import { clearPaidOrderProblem, paidOrderProblems, sweepPaidOrders } from "./paid-orders-sweep.js";
+import { clearPaidOrderProblem, endOf, paidOrderProblems, sweepPaidOrders } from "./paid-orders-sweep.js";
 import { getSale } from "./ticket-sales.js";
 import { isUnfinished } from "./unfinished-sales.js";
 
@@ -37,6 +37,8 @@ const sweep = () =>
   });
 
 export function startPaidOrders(): void {
+  // Makes the folder too, long before an order needs it.
+  testPaidOrderWrite();
   setTimeout(sweep, 4 * 60_000).unref();
   setInterval(sweep, 60 * 60_000).unref();
   setInterval(() => tryWritingAgain(), 30_000).unref();
@@ -48,10 +50,18 @@ export function paidOrdersHealth() {
   return { ...store, ok: store.ok && problems === 0, problems };
 }
 
-/** The operator has dealt with it. False when there was nothing wrong on record. */
+/**
+ * The operator has dealt with it. False when there was nothing wrong on record: "operator" silences the
+ * sweep, so an order whose mint may still land is closed as what it is, and alarms if it does.
+ */
 export function resolvePaidOrder(id: string): boolean {
-  const wrong = paidOrderProblems().some((p) => p.sessionId === id);
-  if (paidOrder(id).kind !== "record" || !closePaidOrder(id, "operator")) return false;
+  const r = paidOrder(id);
+  if (r.kind !== "record") return false;
+  if (!paidOrderProblems().some((p) => p.sessionId === id)) {
+    if (!r.order.closed) closePaidOrder(id, endOf(r.order));
+    return false;
+  }
+  if (!closePaidOrder(id, "operator")) return false;
   clearPaidOrderProblem(id);
-  return wrong;
+  return true;
 }

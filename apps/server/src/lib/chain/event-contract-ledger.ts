@@ -597,6 +597,15 @@ export interface MintJournal {
   landed(slots: number[], at?: SeenAt): void;
 }
 
+/** Notes only: a fault in one must never turn a mint that landed into a failure, which is refunded. */
+function tell(note: () => void): void {
+  try {
+    note();
+  } catch (err) {
+    console.error("[sponsor ledger] the order's record could not take a note:", err);
+  }
+}
+
 export async function batchClaimForLedger(
   onChainEventId: string,
   burners: string[],
@@ -754,8 +763,9 @@ async function mintBatchLedger(
       throw err;
     }
     if (outcome.kind === "dead") {
+      const { next, at } = outcome;
       console.warn(`[sponsor ledger] ${method} ${tx.hash}: nonce ${tx.nonce} is used and none of its keys owns a slot, so it can never mint`);
-      for (const x of txs) journal?.dead(x.hash, outcome.next, outcome.at);
+      for (const x of txs) tell(() => journal?.dead(x.hash, next, at));
       if (Date.now() >= sendBy) throw new Error(`ledger ${method} did not mint: its transaction was displaced, and it is too late for another`);
       minNonce = outcome.next;
       continue;
@@ -769,7 +779,8 @@ async function mintBatchLedger(
     }
 
     console.log(`[sponsor ledger] ${method} confirmed txHash=${tx.hash} slots=${outcome.slots[0]}..${outcome.slots[outcome.slots.length - 1]}`);
-    journal?.landed(outcome.slots, outcome.at);
+    const { slots, at } = outcome;
+    tell(() => journal?.landed(slots, at));
     if (txs.length > 1) watchForTwice({ chainId, contract: contractAddress, eventId: onChainEventId, owners: burners }, rpc);
     const receiptLogs = (outcome as { receiptLogs?: readonly MintLog[] }).receiptLogs;
     return { slots: outcome.slots, ...(receiptLogs ? { receiptLogs } : {}) };

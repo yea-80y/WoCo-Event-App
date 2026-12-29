@@ -42,7 +42,8 @@ export type MintProof =
   | MintDead
   /** `twice`: a key owns two slots, so one payment got two sets. */
   | { kind: "minted"; slots: number[]; at: SeenAt; twice: boolean }
-  | { kind: "unknown"; why: string };
+  /** `partly`: some of the keys own a slot and some do not. */
+  | { kind: "unknown"; why: string; partly?: true };
 
 /** Reads at one block; a node that does not hold it refuses. */
 type BlockRef = { blockHash: string; requireCanonical: true };
@@ -268,7 +269,7 @@ export async function proveMint(q: MintProofQuery, rpc: Rpc, tag: "latest" | "fi
     return isAfter(at, passed.since) ? { kind: "dead", next: passed.next, at: seen } : { kind: "unknown", why: "its number was used only just now: look again in a minute" };
   }
   console.error(`[mint-proof] event=${q.eventId}: only some of an order's keys own a slot`);
-  return { kind: "unknown", why: "only some of its tickets are on the chain" };
+  return { kind: "unknown", why: "only some of its tickets are on the chain", partly: true };
 }
 
 /** When an order that signed more than once is looked at again: a reorg can still land both. */

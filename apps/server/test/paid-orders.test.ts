@@ -133,7 +133,7 @@ test("written, but its folder could not be synced: a power cut could lose it, so
 });
 
 test("a file that cannot be read: that order alone signs nothing, the file is left as it is, health is red", () => {
-  for (const bytes of ["", '{"v":1,"id":"cs_', "{}", '{"v":2}']) {
+  for (const bytes of ["", '{"v":1,"id":"cs_', "{}", '{"v":2}', JSON.stringify({ v: 1, id: `cs_${n + 6}`, startedAt: new Date(0).toISOString(), sendBy: "soon", mint: { ...mint, attempts: [] } })]) {
     const id = fresh();
     mkdirSync(DIR, { recursive: true });
     writeFileSync(join(DIR, `${id}.json`), bytes);
@@ -141,7 +141,7 @@ test("a file that cannot be read: that order alone signs nothing, the file is le
     assert.deepEqual([p.paidOrder(id).kind, live.orderTaken(id), p.beginPaidOrder(id, mint, times), p.closePaidOrder(id, "operator"), p.dropPaidOrder(id)], ["unreadable", true, "taken", false, false]);
     assert.equal(readFileSync(join(DIR, `${id}.json`), "utf-8"), bytes);
     assert.deepEqual([live.paidOrdersHealth().ok, p.paidOrdersWritable()], [false, true], "other orders go on");
-    writeFileSync(join(DIR, `${id}.json`), JSON.stringify({ v: 1, id, startedAt: "", sendBy: "", mint: { ...mint, attempts: [] } }));
+    writeFileSync(join(DIR, `${id}.json`), JSON.stringify({ v: 1, id, startedAt: new Date(0).toISOString(), sendBy: new Date(0).toISOString(), mint: { ...mint, attempts: [] } }));
   }
 });
 
@@ -151,11 +151,37 @@ test("a folder that cannot be listed: nothing is known, nothing is written, sale
   renameSync(DIR, `${DIR}-aside`);
   writeFileSync(DIR, "not a folder");
   p.__restartForTests();
-  assert.deepEqual([p.paidOrder(id).kind, live.orderTaken(fresh()), p.beginPaidOrder(fresh(), mint, times), p.paidOrdersWritable()], ["unreadable", true, "not-written", false]);
+  assert.deepEqual([p.paidOrder(id).kind, live.orderTaken(fresh()), p.beginPaidOrder(fresh(), mint, times), p.paidOrdersWritable()], ["unreadable", true, "taken", false]);
   p.tryWritingAgain();
   assert.equal(p.paidOrdersWritable(), false);
   renameSync(DIR, `${DIR}-file`);
   renameSync(`${DIR}-aside`, DIR);
+});
+
+test("a folder that cannot be looked at is not an empty one", () => {
+  const id = fresh();
+  p.beginPaidOrder(id, mint, times);
+  p.recordAttempt(id, tx(4));
+  p.__restartForTests();
+  chmodSync(".data", 0o000);
+  try {
+    assert.deepEqual([p.paidOrder(id).kind, live.orderTaken(id), p.paidOrdersWritable(), live.paidOrdersHealth().ok], ["unreadable", true, false, false]);
+  } finally {
+    chmodSync(".data", 0o700);
+  }
+});
+
+test("a record that could not be read back is never written", () => {
+  const id = fresh();
+  assert.equal(p.beginPaidOrder(id, { ...mint, onChainEventId: "0x12" }, times), "not-written");
+  assert.deepEqual([existsSync(join(DIR, `${id}.json`)), p.paidOrdersWritable()], [false, true], "the disk is not at fault: other orders go on");
+});
+
+test("health tells how long the oldest ended order has been kept", () => {
+  const id = fresh();
+  p.beginPaidOrder(id, mint, times);
+  p.closePaidOrder(id, "minted", 0);
+  assert.equal(p.paidOrdersStoreHealth(50 * 3_600_000).oldestClosedHours, 50);
 });
 
 test("a field this build does not know survives every rewrite", () => {
@@ -193,7 +219,7 @@ test("a paid order that could not be written down is left for Stripe to bring ag
     body: JSON.stringify({ id: "evt_1", type: "checkout.session.completed", created: 1_800_000_000, account: "acct_1", data: Object.fromEntries([["object", session]]) }),
   });
   block();
-  p.beginPaidOrder(fresh(), mint, times);
+  assert.equal(p.paidOrdersWritable(), true, "nobody has tried to write yet: the first to pay must not be the one to find out");
   const no = await pay();
   assert.deepEqual([no.status, await no.text(), getSale("cs_pause")], [503, "Order record unavailable", undefined]);
   unblock();
@@ -231,11 +257,11 @@ function setUp(o: { sign?: number; landed?: number[]; closed?: "minted" | "not-m
   if (o.closed) p.closePaidOrder(id, o.closed, 0);
   return id;
 }
-async function sweep(id: string, over: Partial<SweepDeps> & { slots?: number[] | null; final?: Final } = {}) {
+async function sweep(id: string, over: Partial<SweepDeps> & { slots?: number[] | null; sale?: Partial<TicketSale>; final?: Final } = {}) {
   let asked = 0;
   await sweeper.sweepPaidOrders({
     orders: () => p.paidOrdersOnRecord().filter((o) => o.id === id),
-    getSale: () => (over.slots === null ? undefined : ({ slots: over.slots ?? [] } as unknown as TicketSale)),
+    getSale: () => (over.slots === null ? undefined : ({ slots: over.slots ?? [], ...over.sale } as unknown as TicketSale)),
     unfinished: () => false, beingFulfilled: () => false, provable: () => true,
     finalMint: async () => { asked++; if (!over.final) throw new Error("rpc"); return over.final; },
     close: p.closePaidOrder, drop: p.dropPaidOrder, now: () => DAY, ...over,
@@ -280,6 +306,39 @@ test("a mint that turns out otherwise stays and alarms, until an operator resolv
     assert.equal(live.resolvePaidOrder(id), false, "nothing is wrong any more");
     p.closePaidOrder(id, "operator", 0);
     assert.deepEqual(await sweep(id, { final, slots }), { asked: 1, there: false, wrong: undefined });
+  }
+});
+
+test("a ticket given a new key since is not a ticket the chain lost", async () => {
+  const partly: Final = { kind: "unknown", why: "only some", partly: true };
+  const gone = { asked: 1, there: false, wrong: undefined }, kept = { asked: 1, there: true, wrong: undefined };
+  const id = () => setUp({ closed: "minted", landed: [7, 8] });
+  const replaced = { reissued: { "8": A } }, resold = { released: { "7": { toSession: "cs_x", at: "" } } };
+  for (const sale of [replaced, resold]) {
+    assert.deepEqual(await sweep(id(), { final: partly, slots: [7, 8], sale }), gone);
+    assert.deepEqual(await sweep(id(), { final: dead, slots: [7, 8], sale }), gone);
+  }
+  assert.deepEqual(await sweep(setUp({ closed: "minted" }), { final: partly, slots: [7, 8], sale: replaced }), gone, "the note that it landed was lost");
+  // Everything else is judged as before.
+  assert.deepEqual(await sweep(id(), { final: partly, slots: [7, 8] }), kept);
+  assert.deepEqual(await sweep(id(), { final: partly, slots: [7, 8], sale: { reissued: { "3": A } } }), kept, "another order's ticket");
+  assert.deepEqual(await sweep(id(), { final: partly, slots: [8], sale: replaced }), kept, "the sale lacks one");
+  assert.deepEqual(await sweep(id(), { final: { kind: "unknown", why: "open" }, slots: [7, 8], sale: replaced }), kept, "one may still land");
+  const two = id();
+  assert.match((await sweep(two, { final: landed([9, 10]), slots: [7, 8], sale: replaced })).wrong ?? "", /minted slots 9,10/, "a second set is still seen");
+  live.resolvePaidOrder(two);
+});
+
+test("resolve silences only what is wrong: a mint that lands afterwards still alarms", async () => {
+  for (const [o, how] of [[{}, "unresolved"], [{ closed: "unresolved" }, "unresolved"], [{ closed: "not-minted" }, "not-minted"], [{ landed: [7, 8] }, "minted"]] as Array<[Parameters<typeof setUp>[0], string]>) {
+    const id = setUp(o);
+    const at = onDisk(id).closed?.at;
+    assert.equal(live.resolvePaidOrder(id), false);
+    assert.equal(onDisk(id).closed!.how, how);
+    if (at) assert.equal(onDisk(id).closed!.at, at);
+    p.closePaidOrder(id, onDisk(id).closed!.how, 0);
+    assert.match((await sweep(id, { final: landed([7, 8]), slots: [] })).wrong ?? "", /does not have/);
+    assert.equal(live.resolvePaidOrder(id), true);
   }
 });
 

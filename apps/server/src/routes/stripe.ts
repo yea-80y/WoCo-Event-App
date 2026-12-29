@@ -87,7 +87,7 @@ import { alreadyApplied, noteApplied, reconcileChargeEvent } from "../lib/stripe
 import { liveSaleRefundReads } from "../lib/stripe/sale-refunds-live.js";
 import { liveFulfilmentDeps } from "../lib/stripe/fulfilment-live.js";
 import { takingSales, trackFulfilment } from "../lib/stripe/in-flight.js";
-import { paidOrdersWritable } from "../lib/stripe/paid-orders.js";
+import { paidOrdersWritable, testPaidOrderWrite } from "../lib/stripe/paid-orders.js";
 import { settleFulfilment } from "../lib/stripe/unfinished-sales-live.js";
 import { resolveSiteEventSigner } from "../lib/site/service.js";
 import { endPaid, getReservation, heldBefore, heldFor, isHeld, markPaid, MAX_SESSIONS_PER_HOLD, releaseForExpiredSession, releasePayingHold, RESERVATION_TTL_MS, reservationsPersisting, SEATED_HOLD_GRACE_MS, type Reservation } from "../lib/event/reservation-store.js";
@@ -1659,7 +1659,7 @@ stripe.post("/webhook", async (c) => {
           return c.text("Session record unavailable", 503);
         }
         // Not taken while its record could not be written: it would be refunded. Stripe asks again for days.
-        if (!paidOrdersWritable()) {
+        if (!testPaidOrderWrite()) {
           console.error(`[stripe-webhook] Session ${session.id}: the paid-order record cannot be written - asking Stripe to retry`);
           return c.text("Order record unavailable", 503);
         }
