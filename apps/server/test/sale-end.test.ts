@@ -73,3 +73,12 @@ test("create-checkout asks before it charges, and refuses each answer but open",
     assert.match(block, new RegExp(`saleEnd\\.kind === "${kind}"[\\s\\S]*?${code}\\b`), kind);
   }
 });
+
+test("a failed read is logged without the node's address, which holds its key", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const refused = Object.assign(new Error("server response 403 (requestUrl=\"https://node.example/v2/K3Y\")"), {
+    code: "SERVER_ERROR", shortMessage: "server response 403", info: { requestUrl: "https://node.example/v2/K3Y" },
+  });
+  await ask("ledger3", { status: async () => { throw refused; } });
+  assert.deepEqual(warn.mock.calls.map((c) => c.arguments), [["[sale-end] chain-end read failed:", "server response 403"]]);
+});
