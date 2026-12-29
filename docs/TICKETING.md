@@ -496,9 +496,10 @@ whole batch, and holds one relay per on-chain event at a time (`lib/event/ledger
   only then, so a dependent seat rearrangement cannot be landed part-way (audit 1156 L-1).
 
 **Version 3 (`ledger3`) - on Base at `0x8F5794FE12067930D7DE07Da5d0E71d5D98D30b8` (block 67082295).**
-The app reads it, registers on it and relays its signed changes, but **this build cannot mint on it**:
-the checkout refuses before any charge (`mint-not-built`) and `/api/health`
-`ticketMinting.checks.mintBuilt` is red while the server is pointed at it. What a version does is ONE
+The app reads it, registers and mints on it and relays its signed changes, but **sells nothing there
+yet**: the checkout refuses before any charge (`mint-not-built`) and `/api/health`
+`ticketMinting.checks.mintBuilt` is red while the server is pointed at it, until an order the server
+stopped in the middle of can be finished (`mintBuilt` in the table below). What a version does is ONE
 table, `@woco/shared/ticket/ledger-traits`; nothing compares a version's name
 (`packages/shared/test/no-ledger-version-literals.test.ts`). What differs from version 2:
 - **One organiser key per account**, not per event. Until the account sets it (`setAccountKey`, in the
@@ -519,6 +520,20 @@ table, `@woco/shared/ticket/ledger-traits`; nothing compares a version's name
   signed seat moves are `reseatWithSignature` / `reseatBearerWithSignature`.
 - Tickets are replaced by the organiser's signature, not by our sponsor (`reissue` is gone), so ticket
   moves and resale refuse there. Who holds a ticket is read from its slot, never from claim logs.
+- **A ticket's one-off key can be made again until the ticket is delivered** (`lib/ledger3-mint/keys.ts`),
+  because we could not replace a ticket whose key was lost between the mint and the email. Each order gets
+  a random value in `.data/no-backup/ledger3-mint-seeds/`, written BEFORE any key exists; with
+  `LEDGER3_MINT_SEED_SECRET` from the environment it makes the order's keys, and neither does alone. No
+  value on disk = nothing is sent. The keys move nothing onchain: they sign the door code, which is then
+  emailed. `scripts/backup-data.sh` leaves `.data/no-backup/` out, always. `/api/health` `ticketKeys`.
+- **Every mint names a receipt fingerprint.** Ours is one fixed public value, `NO_RECEIPT_ROOT`
+  (`@woco/shared/holding/no-receipt`), so anybody can see that the sale carried no receipt.
+- **No sale on an end that is not known** (`lib/event/sale-end.ts`): the end is read fresh and must be 5
+  minutes ahead; when it cannot be read, one read earlier must be 30 minutes ahead, else the buyer is
+  asked to try again. Earlier versions let the sale go on when the read fails.
+
+On every ledger version, a mint refused by the sponsor's hourly cap waits when the cap lifts while the
+order may still be sent, instead of refunding.
 
 > **Superseded (kept for the record).** Until 2026-09-24 the ledger was "written, reviewed and
 > merged, and not deployed", and `DEPLOYED_LEDGER` was empty so that selecting it early failed
