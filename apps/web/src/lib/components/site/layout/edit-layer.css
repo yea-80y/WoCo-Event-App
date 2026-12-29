@@ -24,7 +24,6 @@
 .wle-dots { display: flex; gap: 4px; align-items: center; height: 30px; }
 .wle-bar .wle-dots button { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid #71717a; } .wle-bar .wle-dots button[aria-pressed="true"] { border-color: #fff; }
 .wle-dots input { width: 26px; height: 26px; padding: 0; border: 0; background: none; }
-.wle-add { display: flex; gap: 4px; align-items: center; }
 .wle-type { position: absolute; z-index: 2147482995; margin: 0; padding: 0; border: 0; outline: 2px solid #3b82f6; outline-offset: 4px; background: rgb(127 127 127 / 18%); resize: none; overflow: hidden; }
 .wle-tab { position: fixed; z-index: 2147482992; display: flex; align-items: center; gap: 4px; padding: 4px; background: #17171a; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / 35%); transform: scale(var(--k)); transform-origin: 100% 0; }
 .wle-tab span { padding: 0 6px; color: #d4d4d8; white-space: nowrap; }
@@ -41,3 +40,4 @@
   .wle-tab [data-sec="up"], .wle-tab [data-sec="down"], .wle-tab [data-sec="copy"] { display: none; }
   .wle-tab button { height: 34px; min-width: 34px; }
 }
+.wle-bar [data-new] { width: 58px; }

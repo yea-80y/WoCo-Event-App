@@ -12,7 +12,7 @@ need a full website (Black Prince pub is the first concrete client).
 >   `MultiSiteBuilder.svelte` at `#/creator/sites` (`#/build` is an alias), with a Domain tab
 >   and no Preview/Publish tabs.
 > - Three templates (`pub-venue-v1`, `nightlife-v1`, `clean-modern-v1`); sections added since:
->   `image`, `productGrid`. `Site.eventsIndexFeed` is `eventsIndexTopic`; `subEnsLabel` added.
+>   `image`, `productGrid`, `layout` (edited by hand on the preview). `Site.eventsIndexFeed` is `eventsIndexTopic`; `subEnsLabel` added.
 > - No `PATCH /api/sites/:id`: `POST /api/sites` creates and updates. The config feed holds a
 >   pointer to a client-signed `Site` when the owner has a feed signer; pages split into
 >   `woco/site/pages/{siteId}` on the legacy path.

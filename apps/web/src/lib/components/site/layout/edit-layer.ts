@@ -93,65 +93,71 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
   const fonts = [["", "Site font"], ...Object.entries(FONTS).map(([k, f]) => [k, f.label] as const)] as [string, string][];
 
   let built = "";
+  let full = false; // More is open
   function build(): void {
     const s = selected ? sectionOf(selected) : null;
     const p = s && place(s, selected);
     if (!p) { built = ""; bar.innerHTML = ""; return; }
     // Rebuilt only when what it shows has changed: a rebuild would close a list being chosen from.
-    const now = JSON.stringify([p.item, { ...p.column, items: 0 }]);
+    const now = JSON.stringify([full, p.item, { ...p.column, items: 0 }]);
     if (now === built) return;
     built = now;
     const focus = bar.contains(document.activeElement) ? Object.entries((document.activeElement as HTMLElement).dataset)[0] : undefined;
     const i = p.item;
-    const rows: string[] = [];
+    const words = i.kind === "heading" || i.kind === "text" || i.kind === "button";
+    // The few controls used most; the rest wait behind More, so the bar covers little of the page.
+    const main: string[] = words ? ['<button type="button" data-do="type">Edit words</button>'] : [];
+    const more: string[] = [];
+    const size = (now: string, big = false) => pick("size", "Size", [["sm", "Small"], ["md", "Medium"], ["lg", "Large"], ...(big ? [["xl", "Extra large"], ["huge", "Huge"]] as [string, string][] : [])], now);
     if (i.kind === "heading") {
-      rows.push(
-        pick("size", "Size", [["sm", "Small"], ["md", "Medium"], ["lg", "Large"], ["xl", "Extra large"], ["huge", "Huge"]], i.size),
-        pick("font", "Font", fonts, i.font ?? ""),
-        pick("weight", "Weight", [["light", "Light"], ["normal", "Normal"], ["bold", "Bold"], ["black", "Heavy"]], i.weight ?? "bold"),
-        colours(i.colour), flip("upper", "AA", i.upper), flip("outline", "Hollow", i.outline), flip("tight", "Tight", i.tight),
-      );
+      main.push(size(i.size, true), pick("font", "Font", fonts, i.font ?? ""), colours(i.colour));
+      more.push(pick("weight", "Weight", [["light", "Light"], ["normal", "Normal"], ["bold", "Bold"], ["black", "Heavy"]], i.weight ?? "bold"), flip("upper", "AA", i.upper), flip("outline", "Hollow", i.outline), flip("tight", "Tight", i.tight));
     } else if (i.kind === "text") {
-      rows.push(pick("size", "Size", [["sm", "Small"], ["md", "Medium"], ["lg", "Large"]], i.size ?? "md"), pick("font", "Font", fonts, i.font ?? ""), colours(i.colour), flip("upper", "AA", i.upper));
+      main.push(size(i.size ?? "md"), pick("font", "Font", fonts, i.font ?? ""), colours(i.colour));
+      more.push(flip("upper", "AA", i.upper));
     } else if (i.kind === "image") {
-      rows.push(
+      main.push(
         `<button type="button" data-do="photo">${i.ref ? "Change photo" : "Add photo"}</button>`,
         pick("shape", "Shape", [["natural", "As it is"], ["square", "Square"], ["wide", "Wide"], ["tall", "Tall"], ["banner", "Banner"], ["circle", "Circle"]], i.shape),
+      );
+      more.push(
         pick("corners", "Corners", [["square", "Square"], ["rounded", "Rounded"]], i.corners ?? "square"),
+        `<label class="wle-link"><span>What it shows (read aloud, and by search engines)</span><input type="text" maxlength="160" data-alt value="${esc(i.alt)}"></label>`,
       );
     } else if (i.kind === "button") {
-      rows.push(
-        pick("look", "Style", [["solid", "Filled"], ["outline", "Outline"], ["underline", "Underlined"]], i.look ?? "solid"),
-        pick("shape", "Shape", [["", "Site default"], ["square", "Square"], ["rounded", "Rounded"], ["pill", "Pill"]], i.shape ?? ""),
-        pick("size", "Size", [["sm", "Small"], ["md", "Medium"], ["lg", "Large"]], i.size ?? "md"),
-        pick("shadow", "Shadow", [["none", "None"], ["soft", "Soft"], ["hard", "Hard"]], i.shadow ?? "none"),
-        pick("font", "Font", fonts, i.font ?? ""),
-        colours(i.colour ?? "accent"), flip("upper", "AA", i.upper), flip("wide", "Full width", i.wide),
-        `<label class="wle-link"><span>Link</span><input type="text" data-link value="${esc(i.href)}" placeholder="#/tickets or https://"></label>`,
+      main.push(
+        `<label class="wle-link"><span>Link</span><input type="text" data-link value="${esc(i.href)}" placeholder="#/page or https://"></label>`,
+        pick("look", "Style", [["solid", "Filled"], ["outline", "Outline"], ["underline", "Underlined"]], i.look ?? "solid"), colours(i.colour ?? "accent"),
+      );
+      more.push(
+        pick("shape", "Shape", [["", "Site default"], ["square", "Square"], ["rounded", "Rounded"], ["pill", "Pill"]], i.shape ?? ""), size(i.size ?? "md"),
+        pick("shadow", "Shadow", [["none", "None"], ["soft", "Soft"], ["hard", "Hard"]], i.shadow ?? "none"), pick("font", "Font", fonts, i.font ?? ""),
+        flip("upper", "AA", i.upper), flip("wide", "Full width", i.wide),
       );
     } else if (i.kind === "ticker") {
-      rows.push(
-        `<label class="wle-link"><span>Words, separated by commas</span><input type="text" data-words value="${esc(i.words.join(", "))}"></label>`,
-        pick("between", "Between", [["arrow", "Arrow"], ["dot", "Dot"], ["star", "Star"], ["slash", "Slash"], ["none", "Nothing"]], i.between ?? "arrow"),
-        pick("size", "Size", [["md", "Medium"], ["lg", "Large"], ["xl", "Extra large"]], i.size ?? "lg"), pick("font", "Font", fonts, i.font ?? ""), colours(i.colour), flip("upper", "AA", i.upper),
+      main.push(`<label class="wle-link"><span>Words, separated by commas</span><input type="text" data-words value="${esc(i.words.join(", "))}"></label>`, pick("font", "Font", fonts, i.font ?? ""), colours(i.colour));
+      more.push(
+        pick("size", "Size", [["md", "Medium"], ["lg", "Large"], ["xl", "Extra large"]], i.size ?? "lg"),
+        pick("between", "Between", [["arrow", "Arrow"], ["dot", "Dot"], ["star", "Star"], ["slash", "Slash"], ["none", "Nothing"]], i.between ?? "arrow"), flip("upper", "AA", i.upper),
       );
     } else if (i.kind === "line") {
-      rows.push(colours(i.colour), pick("thick", "Thickness", [["1", "Fine"], ["3", "Medium"], ["8", "Thick"]], String(i.thick ?? 1)));
-    } else rows.push(pick("size", "Size", [["sm", "Small"], ["md", "Medium"], ["lg", "Large"]], i.size));
-    if ("tilt" in i || i.kind === "heading" || i.kind === "image" || i.kind === "button") {
-      rows.push(`<label><span>Tilt</span><input type="range" min="-8" max="8" step="1" data-tilt value="${Number("tilt" in i && i.tilt) || 0}"></label>`);
+      main.push(colours(i.colour), pick("thick", "Thickness", [["1", "Fine"], ["3", "Medium"], ["8", "Thick"]], String(i.thick ?? 1)));
+    } else main.push(size(i.size));
+    if (i.kind === "heading" || i.kind === "image" || i.kind === "button") {
+      more.push(`<label><span>Tilt</span><input type="range" min="-8" max="8" step="1" data-tilt value="${Number(i.tilt) || 0}"></label>`);
     }
-    rows.push(pick("@align", "Column", [["left", "Left"], ["center", "Centre"], ["right", "Right"]], p.column.align ?? "left"));
-    rows.push(pick("@valign", "Height in row", [["", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], p.column.valign ?? ""));
-    rows.push(pick("@bg", "Column colour", [["", "None"], ["card", "Card"], ["accent", "Accent"], ["text", "Text"], ["bg", "Background"]], p.column.bg ?? ""));
-    const typed = i.kind === "heading" || i.kind === "text" || i.kind === "button";
-    bar.innerHTML = `<div class="wle-row">
-      ${typed ? '<button type="button" data-do="type">Edit words</button>' : ""}
-      <button type="button" data-do="up" aria-label="Move up">↑</button><button type="button" data-do="down" aria-label="Move down">↓</button>
-      <button type="button" data-do="prev" aria-label="Move to the column before">←</button><button type="button" data-do="next" aria-label="Move to the next column">→</button>
-      <span class="wle-add"><span>Add below</span><button type="button" data-add="heading">Heading</button><button type="button" data-add="text">Text</button><button type="button" data-add="image">Photo</button><button type="button" data-add="button">Button</button><button type="button" data-add="ticker">Moving words</button></span>
-      <button type="button" data-do="copy">Duplicate</button><button type="button" data-do="delete">Delete</button>
-      <button type="button" data-do="undo">Undo</button><button type="button" data-do="close" aria-label="Done">✕</button></div><div class="wle-row">${rows.join("")}</div>`;
+    more.push(
+      pick("@align", "Column", [["left", "Left"], ["center", "Centre"], ["right", "Right"]], p.column.align ?? "left"),
+      pick("@valign", "Height in row", [["", "Top"], ["middle", "Middle"], ["bottom", "Bottom"]], p.column.valign ?? ""),
+      pick("@bg", "Column colour", [["", "None"], ["card", "Card"], ["accent", "Accent"], ["text", "Text"], ["bg", "Background"]], p.column.bg ?? ""),
+      '<button type="button" data-do="up" aria-label="Move up">↑</button><button type="button" data-do="down" aria-label="Move down">↓</button>',
+      '<button type="button" data-do="prev" aria-label="Move to the column before">←</button><button type="button" data-do="next" aria-label="Move to the next column">→</button>',
+      '<button type="button" data-do="copy">Duplicate</button>',
+    );
+    bar.innerHTML = `<div class="wle-row">${main.join("")}
+      <label><span>Add below</span><select data-new><option value="">+</option><option value="heading">Heading</option><option value="text">Text</option><option value="image">Photo</option><option value="button">Button</option><option value="ticker">Moving words</option><option value="line">Line</option><option value="space">Space</option></select></label>
+      <button type="button" data-do="more" aria-expanded="${full}">${full ? "Less" : "More"}</button><button type="button" data-do="undo">Undo</button>
+      <button type="button" data-do="delete">Delete</button><button type="button" data-do="close" aria-label="Done">✕</button></div>${full ? `<div class="wle-row">${more.join("")}</div>` : ""}`;
     if (focus) bar.querySelector<HTMLElement>(`[data-${focus[0]}="${CSS.escape(focus[1] ?? "")}"]`)?.focus();
   }
 
@@ -161,6 +167,8 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
     if (kind === "image") return { id, kind, ref: "", alt: "", shape: "wide" };
     if (kind === "button") return { id, kind, label: "Read more", href: "#/" };
     if (kind === "ticker") return { id, kind, words: ["Your words", "Go here"], size: "lg", upper: true };
+    if (kind === "line") return { id, kind };
+    if (kind === "space") return { id, kind, size: "md" };
     return { id, kind: "text", text: "Write something here." };
   };
   function add(kind: string, columnId: string, index: number): string {
@@ -204,10 +212,10 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
     const s = sectionOf(selected);
     const p = s && place(s, selected);
     if (!p) return;
-    const { flip: key, colour, do: act, add: kind } = b.dataset;
+    const { flip: key, colour, do: act } = b.dataset;
     if (key) edit(selected, { [key]: (p.item as unknown as Record<string, unknown>)[key] ? undefined : true });
     else if (colour) edit(selected, { colour });
-    else if (kind) { add(kind, p.column.id, p.column.items.findIndex((i) => i.id === selected) + 1); return; }
+    else if (act === "more") { full = !full; build(); refresh(); }
     else if (act === "type") return type(selected);
     else if (act === "photo") return picker.click();
     else if (act === "delete") return remove(selected);
@@ -221,7 +229,10 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
   bar.addEventListener("change", (e) => {
     const t = e.target as HTMLInputElement;
     const key = t.dataset.set;
-    if (key?.startsWith("@")) {
+    if ("new" in t.dataset) {
+      const p = place(sectionOf(selected)!, selected);
+      if (p && t.value) add(t.value, p.column.id, p.column.items.findIndex((i) => i.id === selected) + 1);
+    } else if (key?.startsWith("@")) {
       change(selected, (s) => {
         const col = place(s, selected)?.column as Record<string, unknown> | undefined;
         if (col) { if (t.value) col[key.slice(1)] = t.value; else delete col[key.slice(1)]; }
@@ -229,6 +240,7 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
     }
     else if (key) edit(selected, { [key]: t.value === "" ? undefined : key === "thick" ? Number(t.value) : t.value });
     else if ("hex" in t.dataset) edit(selected, { colour: t.value });
+    else if ("alt" in t.dataset) edit(selected, { alt: t.value.trim() });
     else if ("link" in t.dataset) edit(selected, { href: t.value.trim() });
     else if ("words" in t.dataset) {
       const words = t.value.split(",").map((w) => w.trim().slice(0, 40)).filter(Boolean).slice(0, 12);
