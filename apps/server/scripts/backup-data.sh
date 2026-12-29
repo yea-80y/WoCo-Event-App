@@ -107,9 +107,11 @@ fi
 # with the new, emptied log - losing every add in between. The inode moves on
 # every rename, so an unchanged one means the pair is consistent; otherwise copy
 # again. The JSON check also catches a gateway build that still writes the file
-# in place. Prints the entry count; any failure is reported on stderr.
+# in place. pages.json (the page gate's list, same store) gets the same check
+# when it exists; it may be empty, and a gateway without the page gate has none.
+# Prints the entry count; any failure is reported on stderr.
 copy_proxy_data() {
-  local dest="$WORK/proxy-data" attempt before after
+  local dest="$WORK/proxy-data" attempt before after pages_before pages_after
   if [[ ! -f "$PROXY_DATA_DIR/whitelist.json" ]]; then
     echo "'$PROXY_DATA_DIR/whitelist.json' does not exist" >&2
     return 1
@@ -117,6 +119,7 @@ copy_proxy_data() {
   for attempt in 1 2 3 4 5; do
     rm -rf "$dest"
     before=$(stat -c %i "$PROXY_DATA_DIR/whitelist.json") || return 1
+    pages_before=$(stat -c %i "$PROXY_DATA_DIR/pages.json" 2>/dev/null || echo none)
     # A file changing under rsync (the log emptied mid-copy) is the case this loop
     # exists for, so an rsync error is another attempt, not the end of the night.
     if ! rsync -a --exclude='*.bak*' --exclude='*.tmp' "$PROXY_DATA_DIR/" "$dest/"; then
@@ -125,16 +128,22 @@ copy_proxy_data() {
       continue
     fi
     after=$(stat -c %i "$PROXY_DATA_DIR/whitelist.json") || return 1
-    if [[ "$before" == "$after" ]] && python3 -I -c '
-import json, re, sys
-try:
-    entries = json.load(open(sys.argv[1]))
-except ValueError:
-    sys.exit(1)
-if not isinstance(entries, list) or not entries or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{64}", h) for h in entries):
-    sys.exit(1)
+    pages_after=$(stat -c %i "$PROXY_DATA_DIR/pages.json" 2>/dev/null || echo none)
+    if [[ "$before" == "$after" && "$pages_before" == "$pages_after" ]] && python3 -I -c '
+import json, os, re, sys
+def hashes(path, may_be_empty):
+    try:
+        entries = json.load(open(path))
+    except ValueError:
+        sys.exit(1)
+    if not isinstance(entries, list) or (not entries and not may_be_empty) or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-fA-F]{64}", h) for h in entries):
+        sys.exit(1)
+    return entries
+entries = hashes(sys.argv[1], False)
+if os.path.exists(sys.argv[2]):
+    hashes(sys.argv[2], True)
 print(len(entries))
-' "$dest/whitelist.json"; then
+' "$dest/whitelist.json" "$dest/pages.json"; then
       return 0
     fi
     echo "proxy-data copy $attempt was inconsistent or not a non-empty hash list, retrying" >&2
