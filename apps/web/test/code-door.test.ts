@@ -169,6 +169,8 @@ test("a change with nothing to send is no new code", async () => {
 
 test("'ready' only from what is read back: each check is tried a few times, and one missing says so", async () => {
   let reads = 0;
+  // The numbers, not the constant: a gateway may trail the write by several seconds (a single look said "not ready").
+  assert.deepEqual([...CODE_DOOR_TRIES_MS], [0, 2_000, 5_000, 10_000]);
   const slow = flow({ opensAccount: async () => ++reads === CODE_DOOR_TRIES_MS.length });
   assert.equal((await addCodeDoor(slow.io)).proved, true, "a chunk not served yet is waited for");
   for (const over of [
