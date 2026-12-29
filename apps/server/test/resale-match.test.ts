@@ -168,6 +168,7 @@ function world(o: Opts = {}) {
     hashEmail: (e: string) => `h:${e}`, resolveSiteEventSigner: async () => null, eventKeys: async () => { await step(); return { kind: "record", creator: ORG, feedSigner: ORG, orderKeyRef: "0b".repeat(32) }; },
     getEvent: async () => { await step(); return { title: "T", startDate: "2099-06-01T20:00:00Z", endDate: "2099-06-02T02:00:00Z", creatorAddress: ORG, series: [{ seriesId: "s", name: "G", totalSupply: 50, onChainEventId: EV }] }; },
     chainEventEndMs: async () => { await step(); return null; }, saleContractFor: () => ({ ok: true, contract }), lookupOnChainEventId: () => EV, registrationSeatingFor: () => null,
+    takingSales: () => true, saleRefunded: () => false, now: () => Date.now(), sleep: async () => {},
     recordHeldPayout: () => {}, flagPayoutRecheck: () => { w.flagged++; }, getOrganiserByStripeAccount: () => ORG,
     orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.hold.push("box"); w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
     generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), onChainBatchMax: 100,

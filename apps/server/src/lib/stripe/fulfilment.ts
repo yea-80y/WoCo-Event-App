@@ -203,6 +203,11 @@ export interface FulfilmentDeps {
   ): Promise<Array<{ slot: number; seat: number }>>;
   /** The mint transaction, before it is sent: how a mint is found if this process stops (unfinished-sales.ts). */
   recordMintSent(sessionId: string, sent: MintSent): boolean;
+  /** Trying again (`PAID_RETRY_MS`): false once this process is stopping; whether the payment was refunded meanwhile. */
+  takingSales(): boolean;
+  saleRefunded(sessionId: string): boolean;
+  now(): number;
+  sleep(ms: number): Promise<void>;
   settleSeatedHold(reservationId: string, sessionId: string, outcome: "minted" | "unresolved" | "not-minted"): void;
 
   /**
@@ -976,6 +981,32 @@ export async function fulfilPaidSession(
     if (gate === "cancelled") stopForCancellation();
   }
 
+  // ── 3b'. Trying again ──
+  // Asked after a step that left nothing behind. False = give up, and the refund below runs.
+  const retryUntil = deps.now() + PAID_RETRY_MS;
+  let tries = 0;
+  const tryAgain: TryAgain = async (what, err) => {
+    if (!deps.takingSales()) return false;
+    const wait = PAID_RETRY_WAITS_MS[Math.min(tries++, PAID_RETRY_WAITS_MS.length - 1)]!;
+    if (deps.now() + wait >= retryUntil) return false;
+    console.warn(`[fulfilment] ${session.id}: ${what} failed with nothing sent - trying again in ${wait / 1000} s: ${errMessage(err)}`);
+    await deps.sleep(wait);
+    if (!deps.takingSales()) return false;
+    try {
+      if (deps.cancellationGate(eventId) === "cancelled") {
+        stopForCancellation();
+        return false;
+      }
+      if (deps.saleRefunded(session.id)) {
+        stoppedReason = "The payment was refunded before its tickets were issued";
+        return false;
+      }
+    } catch (checkErr) {
+      console.error("[fulfilment] the checks before another try threw (continuing):", checkErr);
+    }
+    return true;
+  };
+
   // ── 3c. No order key on record (issue 896) ──
   // A readable record with no order key: the order box, if any, was sealed to the
   // key the event feed named, which the server cannot vouch for. Refunded, and a held
@@ -1010,9 +1041,9 @@ export async function fulfilPaidSession(
     if (stoppedReason || !isV2 || !mintContract) {
       resales.giveUp();
     } else {
-      earlyOrderRef = await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths });
+      earlyOrderRef = await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths, tryAgain });
       if (!earlyOrderRef) {
-        stoppedReason = "No orderRef available for on-chain claim";
+        stoppedReason ??= "No orderRef available for on-chain claim";
         resales.giveUp();
       } else if ((await resales.take(earlyOrderRef)) === "cancelled") {
         stopForCancellation();
@@ -1038,7 +1069,7 @@ export async function fulfilPaidSession(
     // Every ticket is somebody's that was up for resale: nothing to mint.
   } else if (isV2 && mintContract) {
     try {
-      const orderRef = earlyOrderRef ?? await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths });
+      const orderRef = earlyOrderRef ?? await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths, tryAgain });
       const minted = await mintV2({
         deps,
         sessionId: session.id,
@@ -1060,9 +1091,11 @@ export async function fulfilPaidSession(
             console.error("[fulfilment] the hold's count was not updated (continuing):", err);
           }
         },
+        // `tryAgain` may have said why already (the event was cancelled meanwhile).
         setStopped: (reason) => {
-          stoppedReason = reason;
+          stoppedReason ??= reason;
         },
+        tryAgain,
       });
       accountClaimBound = minted.accountClaimBound;
       mintUnresolved = minted.unresolved;
@@ -1504,6 +1537,15 @@ export async function fulfilPaidSession(
 // v2 mint
 // ---------------------------------------------------------------------------
 
+/**
+ * How long a paid order goes on trying a step that left nothing behind. With the 10 minutes a
+ * sent mint is then read for (`MINT_RESOLVE_BOUND_MS`), inside the 20 its hold is kept
+ * (`FULFIL_PIN_MS`): after that its tickets can be sold to somebody else.
+ */
+export const PAID_RETRY_MS = 5 * 60_000;
+export const PAID_RETRY_WAITS_MS = [2_000, 4_000, 8_000, 15_000] as const;
+type TryAgain = (what: string, err: unknown) => Promise<boolean>;
+
 interface MintV2Args {
   deps: FulfilmentDeps;
   /** The sale the minted slots are recorded under (#645 part C). */
@@ -1528,6 +1570,7 @@ interface MintV2Args {
   /** Hears how many are minted so far, as each lot lands: they have left the stock. Must not throw. */
   onMinted(tickets: number): void;
   setStopped(reason: string): void;
+  tryAgain: TryAgain;
 }
 
 /**
@@ -1605,10 +1648,12 @@ async function resolveOrderRef(
     emailHash: string | undefined;
     /** Checkout's snapshot of the notice's period (#547), recorded with the fallback order. */
     retainMonths: number | undefined;
+    tryAgain: TryAgain;
   },
 ): Promise<string | undefined> {
   if (a.prefetchedOrderRef || !a.encryptedOrder) return a.prefetchedOrderRef;
-  try {
+  // Storing it again is safe: the store keeps one record per box.
+  for (;;) try {
     const ref = await deps.storeOrderBlob(JSON.stringify(a.encryptedOrder), {
       eventId: a.eventId,
       seriesId: a.seriesId,
@@ -1618,6 +1663,7 @@ async function resolveOrderRef(
     console.log(`[fulfilment/v2] Fallback order uploaded: ${ref}`);
     return ref;
   } catch (err) {
+    if (await a.tryAgain("storing the order", err)) continue;
     console.warn("[fulfilment/v2] Fallback order upload failed:", err);
     return undefined;
   }
@@ -1714,6 +1760,11 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
         `→ slots=${chunkSlots[0]}..${chunkSlots[chunkSlots.length - 1]}`,
       );
     } catch (err) {
+      // Only this one: after a send, a second mint can give one payment two sets of tickets.
+      if ((err as { name?: unknown } | null)?.name === "MintNotSentError" && (await a.tryAgain("the mint", err))) {
+        chunkStart -= deps.onChainBatchMax;
+        continue;
+      }
       const msg = errMessage(err);
       console.error(`[fulfilment/v2] batchClaimFor failed at chunk ${chunkStart}:`, msg);
       // Insufficient supply / Sold out / Event not found are all unrecoverable.
