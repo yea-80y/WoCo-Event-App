@@ -41,6 +41,8 @@ const HTML_TYPE = "text/html; charset=utf-8";
 const MANIFEST_TYPE = "application/json";
 /** One intermediate chunk: the most a `/bytes` tree here may span (bytes-tree.ts). */
 export const SITE_HTML_MAX_BYTES = 128 * 4096;
+/** A site's own files together: its menu is in every page, so 100 pages could each repeat a huge one. */
+export const SITE_FILES_MAX_BYTES = 3 * SITE_HTML_MAX_BYTES;
 
 /** One stored object, written with `/bytes` and addressed by its plain (redundancy 0) tree root. */
 export interface SiteCollectionObject {
@@ -206,14 +208,20 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   const shared = parseMantarayNode(input.releaseRootNode).forks;
   const enc = new TextEncoder();
   const config = siteDeployConfig(site, urls);
-  const files: [name: string, type: string, data: Uint8Array][] = [
-    ...sitePages(site).map(({ path, page }): [string, string, Uint8Array] => [
-      path || SITE_INDEX_DOCUMENT, HTML_TYPE, enc.encode(renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page })),
-    ]),
-    [SITE_CONFIG_FILE, "text/javascript; charset=utf-8", enc.encode(siteConfigJs(config))],
-    ["manifest.json", MANIFEST_TYPE, enc.encode(JSON.stringify(sitePwaManifest(site)))],
-  ];
-  if (files.some(([, , data]) => data.length > SITE_HTML_MAX_BYTES)) throw new Error("site is too large to publish");
+  const files: [name: string, type: string, data: Uint8Array][] = [];
+  let total = 0;
+  const add = (name: string, type: string, body: string) => {
+    const data = enc.encode(body);
+    total += data.length;
+    if (data.length > SITE_HTML_MAX_BYTES || total > SITE_FILES_MAX_BYTES) throw new Error("site is too large to publish");
+    files.push([name, type, data]);
+  };
+  // The whole site first: one too large is refused before any page of it is rendered.
+  add(SITE_CONFIG_FILE, "text/javascript; charset=utf-8", siteConfigJs(config));
+  add("manifest.json", MANIFEST_TYPE, JSON.stringify(sitePwaManifest(site)));
+  for (const { path, page } of sitePages(site)) {
+    add(path || SITE_INDEX_DOCUMENT, HTML_TYPE, renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page }));
+  }
 
   const objects = new Map<string, SiteCollectionObject>(); // two pages alike are one object
   const keep = (data: Uint8Array): string => {

@@ -137,6 +137,38 @@ test("a site too large to publish is refused", () => {
   assert.throws(() => build(big), /too large/);
 });
 
+test("no text an organiser can write makes a page slow to build", () => {
+  const n = 400_000;
+  const run = (unit: string) => unit.repeat(Math.ceil(n / unit.length));
+  const texts = ["[", "![", "[](", "[a](", "[a]", "](", "#", "# ", "\n", "\n ", "\r", "\u2028", " ", "- ", "\n- ", "\n# ", "1", "1.", ">", "*", "&", "<"].map(run);
+  texts.push(`# ${run(" ")}x\ry`, `${run("\u2028")}x`, `x${run(" ")}y`, `x${run("\n ")}y`, `[${run("a")}`, `[](${run("a")}`);
+  for (const t of texts) {
+    const p = page("/x", t, [{ type: "richText", markdown: t }, { type: "hero", heading: t, ctaLabel: t, ctaHref: t }]);
+    const at = performance.now();
+    pageWordsHtml(site, p);
+    pageExcerpt(site, p);
+    assert.ok(performance.now() - at < 1500, `${JSON.stringify(t.slice(0, 12))}: ${Math.round(performance.now() - at)} ms`);
+  }
+});
+
+test("a huge site is refused before its pages are rendered, and a huge menu before every page repeats it", () => {
+  let rendered = 0;
+  const watched = { slug: "/", title: "", get sections() { rendered++; return []; } };
+  const big = { ...site, theme: { ...site.theme, siteDescription: "x".repeat(SITE_HTML_MAX_BYTES) }, pages: [watched] } as unknown as Site;
+  const read = JSON.stringify(big) && rendered;
+  assert.throws(() => build(big), /too large/);
+  assert.ok(rendered - read <= 1, "read once, to measure the site; never drawn");
+  const menu = { ...site, nav: Array.from({ length: 4000 }, () => ({ label: "x".repeat(60), pageSlug: "/about" })), pages: Array.from({ length: 100 }, (_, i) => page(`/p${i}`, "")) } as unknown as Site;
+  const at = performance.now();
+  assert.throws(() => build(menu), /too large/);
+  assert.ok(performance.now() - at < 1500);
+});
+
+test("markdown reads as its words: headings, lists, links and line ends of any kind", () => {
+  const words = pageWordsHtml(site, page("/x", "T", [{ type: "richText", markdown: "# One\r\nfirst\nsecond\r\n\r\n- a [b](https://x.test/(c)\n2. ![pic](d) **e**\n## Two\n> last" }]));
+  assert.match(words, /<h2>One<\/h2><p>first second<\/p><p>a \[b\]\(https:\/\/x\.test\/\(c\) pic e<\/p><h2>Two<\/h2><p>last<\/p>/);
+});
+
 test("the layout holds a file and paths below it, and a run past 30 bytes", async () => {
   const nodes = new Map<string, Uint8Array>();
   const keep = (n: Uint8Array) => { const a = mantarayNodeAddress(n); nodes.set(a, n); return a; };
