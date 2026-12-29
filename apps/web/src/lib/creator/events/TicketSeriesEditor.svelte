@@ -8,46 +8,10 @@
   import { isWalletAvailable } from "../../wallet/provider.js";
   import { getConnectedAddress } from "../../wallet/connection.js";
   import { onMount } from "svelte";
-  import type { ImportTier } from "./ImportUrlPanel.svelte";
   import { getStripeAccountStatus, type StripeAccountStatus } from "../../api/stripe.js";
-  import { importedSaleBound, saleWindowError } from "./date.js";
+  import { saleWindowError } from "./date.js";
+  import { newTier, newWave, type TierGroup } from "./ticket-tiers.js";
   import { ALL_CURRENCIES, currencyChoices, feeSettings, type Ccy } from "./payment-settings.js";
-
-  interface WaveItem {
-    id: string;
-    label: string;
-    totalSupply: number;
-    saleStart: string;
-    saleEnd: string;
-    showSaleWindow: boolean;
-  }
-
-  interface TierGroup {
-    id: string;
-    tierName: string;
-    description: string;
-    waves: WaveItem[];
-    /** Whether this tier is a paid ticket */
-    isPaid: boolean;
-    /** Price as decimal string (fiat) */
-    price: string;
-    /** Fiat currency for pricing */
-    currency: "USD" | "GBP" | "EUR";
-    /** Accept crypto payments (ETH/USDC, converted from fiat at claim time) */
-    cryptoEnabled: boolean;
-    /** Accepted chains for crypto */
-    acceptedChains: PaymentChainId[];
-    /** Accept Stripe card payments */
-    stripeEnabled: boolean;
-    /** Pass processing fees to the buyer (default: true) */
-    feePassedToCustomer: boolean;
-    /** Organiser-set buyer-pays fee % (≥ BUYER_FEE_FLOOR_PCT). Default BUYER_FEE_DEFAULT_PCT. */
-    buyerFeePercent: number;
-    /** "Buyer pays fees": a booking fee that covers the fees, instead of a % (only with feePassedToCustomer). */
-    coverFees: boolean;
-    /** Optional object-holdings gate — applies to every wave in this tier. */
-    gate?: ObjectGate | ObjectGateGroup;
-  }
 
   interface SeriesDraft {
     seriesId: string;
@@ -69,12 +33,8 @@
      * disabled until the organiser provides a recipient address.
      */
     cryptoRecipientMissing?: boolean;
-    /**
-     * One-shot trigger: when set to a non-empty array, replaces the current
-     * tier groups with imported tiers (Skiddle/Fatsoma/Eventbrite). The editor
-     * resets this back to `null` after applying, so re-import works.
-     */
-    importedTiers?: ImportTier[] | null;
+    /** The ticket types being edited. The parent's own state, so an unfinished event can be kept. */
+    tiers: TierGroup[];
     /**
      * The event's start date (datetime-local string). Read only to warn about
      * far-future on-sales — see `releasesBeforeEvent` (#87).
@@ -87,7 +47,7 @@
   let {
     series = $bindable(),
     cryptoRecipientMissing = $bindable(false),
-    importedTiers = $bindable(null),
+    tiers: tierGroups = $bindable(),
     startDate = "",
     endDate = "",
   }: Props = $props();
@@ -240,99 +200,30 @@
     stripeModalTierId = null;
   }
 
-  onMount(async () => {
-    if (!auth.isConnected) {
-      stripeStatusLoading = false;
-      return;
-    }
-    try {
-      const resp = await getStripeAccountStatus();
-      if (resp.ok) stripeStatus = resp;
-    } catch {
+  // Asked per account, not once: a prepared event is open before anyone has signed in.
+  $effect(() => {
+    const account = auth.isConnected ? auth.parent : null;
+    stripeStatus = null;
+    stripeStatusLoading = !!account;
+    if (!account) return;
+    let current = true;
+    getStripeAccountStatus()
+      .then((resp) => { if (current && resp.ok) stripeStatus = resp; })
       // non-fatal — server gate enforces the real check
-    } finally {
-      stripeStatusLoading = false;
-    }
+      .catch(() => {})
+      .finally(() => { if (current) stripeStatusLoading = false; });
+    return () => { current = false; };
   });
-
-  function newTier(name = "General Admission"): TierGroup {
-    return {
-      id: crypto.randomUUID(),
-      tierName: name,
-      description: "",
-      isPaid: !FEATURES.freeEventsAllowed,
-      price: "",
-      currency: "GBP",
-      cryptoEnabled: false,
-      acceptedChains: [8453] as PaymentChainId[],
-      stripeEnabled: true,
-      feePassedToCustomer: true,
-      buyerFeePercent: BUYER_FEE_DEFAULT_PCT,
-      coverFees: false,
-      waves: [{
-        id: crypto.randomUUID(),
-        label: "",
-        totalSupply: 10,
-        saleStart: "",
-        saleEnd: "",
-        showSaleWindow: false,
-      }],
-    };
-  }
-
-  let tierGroups = $state<TierGroup[]>([newTier()]);
 
   // Snap any tier already priced in a currency the picker no longer offers.
   // Without this an editor opened before the Stripe status loaded keeps a stale
   // value and the publish is rejected server-side with no visible cause.
-  // Declared AFTER tierGroups so it reads the real state, not a stale binding.
   $effect(() => {
     const options = currencyOptions;
     if (options.length !== 1) return;
     for (const tier of tierGroups) {
       if (tier.currency !== options[0]) tier.currency = options[0];
     }
-  });
-
-  // Apply imported tiers (Skiddle/Fatsoma/Eventbrite) exactly once per assignment.
-  $effect(() => {
-    const tiers = importedTiers;
-    if (!tiers || tiers.length === 0) return;
-    const VALID = ["GBP", "USD", "EUR"] as const;
-    tierGroups = tiers.map((t) => {
-      const priceStr = (t.price ?? "").trim();
-      const priceNum = parseFloat(priceStr);
-      // When free events aren't allowed, importer rows with no/zero price still
-      // start as paid (empty price field) so the organiser sets one before publish.
-      const importedPaid = !Number.isNaN(priceNum) && priceNum > 0;
-      const isPaid = !FEATURES.freeEventsAllowed || importedPaid;
-      const ccy = (t.currency ?? "GBP").toUpperCase();
-      const currency: "USD" | "GBP" | "EUR" =
-        (VALID as readonly string[]).includes(ccy) ? (ccy as "USD" | "GBP" | "EUR") : "GBP";
-      return {
-        id: crypto.randomUUID(),
-        tierName: t.name?.trim() || "General Admission",
-        description: "",
-        isPaid,
-        price: importedPaid ? priceStr : "",
-        currency,
-        cryptoEnabled: false,
-        acceptedChains: [8453] as PaymentChainId[],
-        stripeEnabled: isPaid,
-        feePassedToCustomer: true,
-        buyerFeePercent: BUYER_FEE_DEFAULT_PCT,
-        coverFees: false,
-        waves: [{
-          id: crypto.randomUUID(),
-          label: "",
-          totalSupply: 50,
-          saleStart: importedSaleBound(t.saleStart, "start"),
-          saleEnd: importedSaleBound(t.saleEnd, "end"),
-          showSaleWindow: Boolean(t.saleStart || t.saleEnd),
-        }],
-      };
-    });
-    importedTiers = null; // consume the trigger so re-imports work
   });
 
   /** True when at least one tier has crypto enabled — controls whether to show the recipient prompt */
@@ -373,7 +264,7 @@
             ? `${tier.tierName.trim()} — ${wave.label.trim()}`
             : tier.tierName.trim(),
           description: tier.description.trim(),
-          totalSupply: wave.totalSupply,
+          totalSupply: wave.totalSupply ?? 0,
           ...(tier.waves.length > 1 && wave.label.trim() ? { wave: wave.label.trim() } : {}),
           ...(wave.saleStart ? { saleStart: wave.saleStart } : {}),
           ...(wave.saleEnd ? { saleEnd: wave.saleEnd } : {}),
@@ -459,14 +350,7 @@
   function addWave(tierId: string) {
     const tier = tierGroups.find(t => t.id === tierId);
     if (tier) {
-      tier.waves.push({
-        id: crypto.randomUUID(),
-        label: "",
-        totalSupply: 10,
-        saleStart: "",
-        saleEnd: "",
-        showSaleWindow: false,
-      });
+      tier.waves.push(newWave());
     }
   }
 

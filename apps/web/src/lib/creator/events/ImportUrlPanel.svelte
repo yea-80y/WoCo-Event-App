@@ -23,15 +23,36 @@
 
 <script lang="ts">
   import { authPost } from "../../api/client.js";
+  import { navigate } from "../../router/router.svelte.js";
+  import { EVENT_LINK_ROUTE, eventLinkIn } from "@woco/shared/event/event-link";
 
   interface Props {
     /** Label for the apply button in the preview card. */
     applyLabel?: string;
     /** Called with the preview when the user clicks apply. */
-    onapply: (preview: ImportPreview) => void;
+    onapply?: (preview: ImportPreview) => void;
+    /** Signed out: only a WoCo link can be read here. Other pages are fetched by our server, for organisers. */
+    linkOnly?: boolean;
   }
 
-  let { applyLabel = "✓ Fill form with these details", onapply }: Props = $props();
+  let { applyLabel = "✓ Fill form with these details", onapply, linkOnly = false }: Props = $props();
+
+  const ASK = "Read woco.eth.limo/ai.txt, then prepare my event.";
+  let copied = $state(false);
+
+  /** A WoCo event link opens as if it had been followed. True when it was one. */
+  function openEventLink(text: string): boolean {
+    const fields = eventLinkIn(text);
+    if (fields === null) return false;
+    reset();
+    navigate(`${EVENT_LINK_ROUTE}?${fields}`);
+    return true;
+  }
+
+  // A whole message pasted into one line loses its line breaks, and with them where the link ends.
+  function onPaste(e: ClipboardEvent) {
+    if (openEventLink(e.clipboardData?.getData("text") ?? "")) e.preventDefault();
+  }
 
   let importUrl = $state("");
   let importState = $state<"idle" | "loading" | "done" | "error">("idle");
@@ -40,7 +61,12 @@
 
   async function runImport() {
     const url = importUrl.trim();
-    if (!url) return;
+    if (!url || openEventLink(url)) return;
+    if (linkOnly) {
+      importError = "That is not a WoCo event link. To fill the form in from another site's page, sign in first.";
+      importState = "error";
+      return;
+    }
     importState = "loading";
     importError = "";
     importPreview = null;
@@ -78,7 +104,7 @@
 
   function handleApply() {
     if (!importPreview) return;
-    onapply(importPreview);
+    onapply?.(importPreview);
     reset();
   }
 
@@ -95,15 +121,17 @@
       <path d="M7 1a6 6 0 1 1 0 12A6 6 0 0 1 7 1z" stroke="currentColor" stroke-width="1.4" fill="none" opacity=".5"/>
       <path d="M5 7l2 2 4-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity=".7"/>
     </svg>
-    <span>Already listed on Skiddle, Fatsoma, Eventbrite?</span>
+    <span>{linkOnly ? "Have a link from your AI?" : "Have a link from your AI, or a page on Skiddle, Fatsoma or Eventbrite?"}</span>
   </div>
 
   <div class="import-row">
     <input
       class="import-input"
       type="url"
-      placeholder="Paste event URL to auto-fill the form…"
+      placeholder="Paste it here to fill in the form…"
+      aria-label="Event link or page address"
       bind:value={importUrl}
+      onpaste={onPaste}
       onkeydown={(e) => { if (e.key === "Enter") runImport(); }}
       disabled={importState === "loading"}
     />
@@ -112,9 +140,18 @@
       onclick={runImport}
       disabled={importState === "loading" || !importUrl.trim()}
     >
-      {importState === "loading" ? "Fetching…" : "Import"}
+      {importState === "loading" ? "Fetching…" : linkOnly ? "Open" : "Import"}
     </button>
   </div>
+
+  <p class="import-ask">
+    To have Claude, ChatGPT or another AI prepare it, tell it about your event and add: “{ASK}”
+    <button
+      type="button"
+      class="import-copy"
+      onclick={() => void navigator.clipboard.writeText(ASK).then(() => { copied = true; }, () => {})}
+    >{copied ? "Copied" : "Copy"}</button>
+  </p>
 
   {#if importState === "error"}
     <p class="import-error">⚠ {importError}</p>
@@ -190,6 +227,8 @@
   }
   .import-btn:hover:not(:disabled) { background: var(--accent-hover); }
   .import-btn:disabled { opacity: 0.5; }
+  .import-ask { margin: 0; font-size: 0.8125rem; line-height: 1.5; color: var(--text-secondary); }
+  .import-copy { padding: 0 0.25rem; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
   .import-error { font-size: 0.8125rem; color: #ef4444; margin: 0; }
   .import-preview {
     display: flex;

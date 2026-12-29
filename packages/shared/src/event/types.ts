@@ -8,6 +8,9 @@ import type { IssuerBindingV1 } from "../crypto/issuing.js";
 import type { MarketingMode } from "../legal/consent.js";
 import type { LedgerVersion } from "../ticket/ledger-traits.js";
 
+/** The longest each piece of an event's text may be; the server refuses more. */
+export const EVENT_TEXT_LIMITS = { title: 200, tagline: 200, description: 10_000, location: 300 } as const;
+
 /** How attendees can claim tickets for an event */
 export type ClaimMode = "wallet" | "email" | "both";
 

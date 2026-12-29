@@ -43,7 +43,7 @@
  *     /dashboard, /dashboard/:id        dashboard-index / dashboard (legacy)
  *     /event/:id/dashboard              dashboard (legacy)
  *     /event/:id/embed                  embed-setup (legacy)
- *     /site-builder                     site-builder (legacy single-event builder)
+ *     /site-builder                     site-builder (the event form; ?draft=:id opens one started on this device)
  *     /stripe/return, /stripe/refresh   stripe-return / stripe-refresh
  */
 
@@ -116,7 +116,12 @@ function matchRoute(pathWithQuery: string): Match {
   // ── Creator surface (explicit /creator/* prefix) ─────────────────────────
   if (path === "/creator") return { route: "creator-home", params: {}, surface: "creator" };
   if (path === "/creator/events") return { route: "dashboard-index", params: {}, surface: "creator" };
-  if (path === "/creator/events/new") return { route: "create", params: {}, surface: "creator" };
+  if (path === "/creator/events/new") {
+    // With fields, an event prepared in a link. Kept in the address bar as it came: a reload
+    // finds its draft again, and a chat app's own "Open in browser" carries it along.
+    if (query.includes("=")) return { route: "site-builder", params: { link: query }, surface: "creator" };
+    return { route: "create", params: {}, surface: "creator" };
+  }
   if (path === "/creator/sites") return { route: "build", params: {}, surface: "creator" };
   if (path === "/creator/objects") return { route: "creator-objects", params: {}, surface: "creator" };
   if (path === "/creator/payouts") return { route: "payouts", params: {}, surface: "creator" };
@@ -218,6 +223,9 @@ function matchRoute(pathWithQuery: string): Match {
   if (path === "/site-builder") {
     const params: Record<string, string> = {};
     if (query.split("&").includes("advanced=1")) params.advanced = "1";
+    // An event started on this device (event-drafts.ts).
+    const draft = new URLSearchParams(query).get("draft");
+    if (draft) params.draft = draft;
     return { route: "site-builder", params, surface: "creator" };
   }
   if (path === "/stripe/return") return { route: "stripe-return", params: {}, surface: "creator" };

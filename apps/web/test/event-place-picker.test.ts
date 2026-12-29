@@ -119,7 +119,7 @@ test("manual entry is offered only for the query a finished search answered", ()
 test("the place comes from the picker alone - no free-text location box is left", () => {
   for (const [name, src] of [["EventEditor", EDITOR], ["EditEventPanel", PANEL]] as const) {
     assert.doesNotMatch(src, /bind:value=\{location\}/, `${name} must not keep a separate location box`);
-    assert.match(src, /<LocationPicker bind:geo bind:location \/>/, `${name} must render the picker`);
+    assert.match(src, /<LocationPicker bind:geo bind:location(?: \{fromLink\})? \/>/, `${name} must render the picker`);
   }
 });
 

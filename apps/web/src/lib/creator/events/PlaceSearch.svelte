@@ -8,12 +8,14 @@
     placeholder: string;
     /** Text to search for when it changes - an imported or previously typed location. */
     seed?: string;
+    /** Show the seed but look it up only once the box is used: a link wrote it, and nobody has read it yet. */
+    waitForFocus?: boolean;
     onpick: (r: PlaceResult) => void;
     /** Offered only once a search has ANSWERED: never for a slow or failed one. */
     onmanual?: (query: string) => void;
   }
 
-  let { kind, label, placeholder, seed = "", onpick, onmanual }: Props = $props();
+  let { kind, label, placeholder, seed = "", waitForFocus = false, onpick, onmanual }: Props = $props();
 
   const listId = $props.id();
 
@@ -32,7 +34,7 @@
     untrack(() => {
       if (s.length >= 3 && s !== query.trim()) {
         query = s;
-        void runSearch(s);
+        if (!waitForFocus) void runSearch(s);
       }
     });
   });
@@ -133,7 +135,12 @@
       bind:value={query}
       oninput={onQueryInput}
       onkeydown={onKeydown}
-      onfocus={() => { if (results.length > 0 && query.trim().length >= 3) open = true; }}
+      onfocus={() => {
+        const q = query.trim();
+        if (q.length < 3) return;
+        if (results.length > 0) open = true;
+        else if (waitForFocus && !answered && !loading) void runSearch(q);
+      }}
       onblur={() => setTimeout(() => (open = false), 150)}
     />
     {#if loading}
