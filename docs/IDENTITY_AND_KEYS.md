@@ -754,7 +754,40 @@ a login. `@woco/shared/crypto/recovery-code`, every constant FROZEN, vectors in
   the door's owner key) says `{"parent":"0x...","kind":"code"}` and nothing else, so typing the code
   again rewrites the same bytes. `doorsDurable` (`keyring/doors.ts`) reads it: a code counts when it is
   listed, has a ring entry and its record reads "code".
-The flows that make and use a code (the sign-in window, the account op, recovery) are not built yet.
+
+**Putting one on the account** (`apps/web/src/lib/auth/code-door.ts`, live half `code-door-live.ts`; Safe accounts
+only, so off until the account stack is Safe):
+1. Before the code exists, everything that can refuse: room on the account and in the key ring, this passkey's own
+   record read back strictly (a record naming another account stops it for good, an unreadable one for now), a fresh
+   passkey confirm, the current keys.
+2. The code is made and checked in the sign-in window. No passkey prompt follows it: the next one would open over it.
+3. The key ring of the same generation, with the code's entry (and this passkey's, when there was no ring), is stored,
+   read back and opened with the code's own key. Then one op adds the owner and names the ring; the code's envelope
+   (it holds the identity seed) is written last before the send, because it cannot be taken back.
+4. The door-kind record is written only once the chain lists the key. "Ready" is said from what is read back: the
+   owner list, the ring it names, the envelope, the record.
+5. The four keys' bytes are zeroed however it ends (text copies made while signing last until the browser frees them,
+   as a passkey's do). Nothing of the code is stored on the device, and it has no device record.
+
+A failure after step 2 says what to do with the code just saved: delete it (certainly not added), or keep it and look
+again (the op may still land). After the envelope, only a final read of the chain without the key is "certainly": a
+refusal is not, because reading back a change already sent can refuse too. A code whose change failed may have an
+envelope: like an added passkey's in the same place, it would open the first secret, so the words say to destroy it.
+
+**Replacing it.** The account's only code is never just removed. Replace adds the new one, proves it, then takes the old
+one off as a passkey removal does: new keys, which the old code never sees. One owner slot is kept free for this
+(`MAX_ORDINARY_OWNERS` is one under `MAX_CO_OWNERS`). An old code's envelope opens the first secret for good, like a
+removed passkey's, so the words say to delete it; and what they say of the old code comes from the removal's own result.
+
+**What a removal asks** (`removalLeaves`, `_removalGuard`): besides Guard G, what each key is, read fresh and
+thoroughly. A sign-in never removes itself leaving only codes, whether or not it holds the keys; the last code that opens the account is replaced, not
+just removed. That a key is a code is the KEY'S OWN CLAIM: whoever holds a stolen passkey can write that record for it.
+So the claim can slow a removal down, never forbid it: "I didn't add it - remove it" is always offered, and a key the
+account knows as a passkey (a device record, this sign-in, the key it was made from) is removed as one whatever it says.
+A key that only did not read as a code is not "known": it may be one by now. A kind that could not be read never blocks removing some
+other key: a stolen passkey must go even while Swarm is slow.
+
+Getting back in with a code is not built yet.
 
 ---
 

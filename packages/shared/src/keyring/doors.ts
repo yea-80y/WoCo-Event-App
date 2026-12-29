@@ -85,37 +85,8 @@ export interface RemovalRead extends DoorsRead {
   creator: string | null;
 }
 
-/**
- * What a removal may leave (Fable PR 3 consult, Guard G; the two-doors hook, Q10). An OPENER is a listed key that can
- * open the account's current secret: one with an entry in the ring the chain names, or - at generation 0 - the key
- * that created the account, whose own seed IS that generation's secret.
- * - "refused": this sign-in removes ITSELF and no other opener would remain. Its private data would be locked for
- *   good: whatever is left (an email sign-in past generation 0, a passkey without the keys) cannot open it or add a
- *   passkey. Refused before any op.
- * - "last-opener": the removal takes the last opener, and it is not this sign-in (a stolen phone, removed from an
- *   email sign-in): allowed, with a plain warning - getting a thief out comes before the data.
- * - "ok": an opener stays.
- * The two-doors gate (owner decision pending) becomes a change to this one function and its words. No login kind is
- * asked (rule (a)).
- */
-export type RemovalVerdict = "ok" | "last-opener" | "refused";
-
-export function removalLeaves(read: RemovalRead, going: readonly string[], self: string): RemovalVerdict {
-  const owners = read.owners.map(lower);
-  const entries = new Set((read.ringEntries ?? []).map(lower));
-  const creator = read.creator ? lower(read.creator) : null;
-  const goingSet = new Set(going.map(lower));
-  const opens = (o: string) => entries.has(o) || (read.ringGen === 0 && o === creator);
-  // A removal that takes no opener loses nothing, even where none is listed (Fable PR 3a sign-off S4).
-  if (!owners.some((o) => opens(o) && goingSet.has(o))) return "ok";
-  const openersLeft = owners.filter((o) => opens(o) && !goingSet.has(o));
-  if (openersLeft.length > 0) return "ok";
-  return goingSet.has(lower(self)) ? "refused" : "last-opener";
-}
-
-/** What {@link doorsDurable} reads: one FRESH read of the account (a lagging read can show a ring from before a code
- *  was replaced), plus what each listed owner's door-kind record says (`door-kind.ts`). */
-export interface DurableRead extends RemovalRead {
+/** What each listed owner's door-kind record says (`door-kind.ts`). */
+export interface DoorKinds {
   /**
    * Per listed owner, any case: "code" when its door-kind record reads code for this account; "not-code" when a
    * THOROUGH read found none or another; "unread" when the read could not finish. A lenient "absent" is "unread":
@@ -123,6 +94,61 @@ export interface DurableRead extends RemovalRead {
    */
   kinds: Readonly<Record<string, "code" | "not-code" | "unread">>;
 }
+
+/**
+ * What a removal may leave (Fable PR 3 consult, Guard G; the two-doors rule since the recovery code, two doors PR 3).
+ * An OPENER is a listed key that can open the account's current secret: one with an entry in the ring the chain names,
+ * or - at generation 0 - the key that created the account, whose own seed IS that generation's secret.
+ * - "refused": this sign-in removes ITSELF and nothing it could sign in with would open the data: no other opener, or
+ *   only recovery codes. A code is no sign-in, so the person would be left with a recovery to run, not an account.
+ *   Never bypassed, and refused before any op.
+ * - "unread": this sign-in removes itself and whether another PASSKEY opener stays could not be read. Asked again.
+ * - "last-code": the removal takes the account's last recovery code that opens it, whoever asks: a code goes by being
+ *   replaced (add the new one, then remove this one - "ok", as another code stays). The one other way out is a code
+ *   the person says they never added ("No - remove it"): a thief's code must go, and a caller says so.
+ * - "last-opener": the removal takes the last opener, and it is not this sign-in (a stolen phone, removed from an
+ *   email sign-in): allowed, with a plain warning - getting a thief out comes before the data.
+ * - "ok": an opener stays.
+ *
+ * An unread kind never stops the removal of ANOTHER key: a stolen passkey must go even while Swarm cannot say what
+ * every key is. No login kind is asked (rule (a)): a code is known by its record, and the key that created the account
+ * and this sign-in's own key are never codes (a code never makes an account and is never a sign-in).
+ */
+export type RemovalVerdict = "ok" | "last-opener" | "last-code" | "refused" | "unread";
+
+export function removalLeaves(read: RemovalRead & DoorKinds, going: readonly string[], self: string): RemovalVerdict {
+  const owners = read.owners.map(lower);
+  const entries = new Set((read.ringEntries ?? []).map(lower));
+  const creator = read.creator ? lower(read.creator) : null;
+  const me = lower(self);
+  const goingSet = new Set(going.map(lower));
+  const kinds = kindsOf(read);
+  const kindOf = (o: string) => (o === me || o === creator ? "not-code" : (kinds.get(o) ?? "unread"));
+  const opens = (o: string) => entries.has(o) || (read.ringGen === 0 && o === creator);
+  // A sign-in that never took the keys leaves only codes behind just as badly (Fable two doors PR 3, recommended 3).
+  if (goingSet.has(me) && !opens(me)) {
+    const left = owners.filter((o) => !goingSet.has(o)).map(kindOf);
+    if (!left.includes("not-code")) return left.includes("unread") ? "unread" : "refused";
+  }
+  // A removal that takes no opener loses nothing, even where none is listed (Fable PR 3a sign-off S4).
+  if (!owners.some((o) => opens(o) && goingSet.has(o))) return "ok";
+  const openersLeft = owners.filter((o) => opens(o) && !goingSet.has(o));
+  if (goingSet.has(me)) {
+    const left = openersLeft.map(kindOf);
+    if (!left.includes("not-code")) return left.includes("unread") ? "unread" : "refused";
+  }
+  const isCode = (o: string) => kindOf(o) === "code";
+  if (owners.some((o) => opens(o) && goingSet.has(o) && isCode(o)) && !openersLeft.some(isCode)) return "last-code";
+  return openersLeft.length > 0 ? "ok" : "last-opener";
+}
+
+function kindsOf(read: DoorKinds): Map<string, "code" | "not-code" | "unread"> {
+  return new Map(Object.entries(read.kinds).map(([k, v]) => [lower(k), v] as const));
+}
+
+/** What {@link doorsDurable} reads: one FRESH read of the account (a lagging read can show a ring from before a code
+ *  was replaced), plus what each listed owner's door-kind record says. */
+export type DurableRead = RemovalRead & DoorKinds;
 
 /** Whose rule: an organiser's account holds other people's data and needs the code; an attendee's may also count
  *  an email sign-in that still opens the account. */
@@ -154,7 +180,7 @@ export function doorsDurable(read: DurableRead | null, role: DurableRole): Durab
   if (read === null) return "unread";
   const owners = [...new Set(read.owners.map(lower))];
   const entries = new Set((read.ringEntries ?? []).map(lower));
-  const kinds = new Map(Object.entries(read.kinds).map(([k, v]) => [lower(k), v] as const));
+  const kinds = kindsOf(read);
   const withEntry = owners.filter((o) => entries.has(o));
   if (withEntry.some((o) => kinds.get(o) === "code")) return "yes";
   if (role === "attendee" && read.ringGen === 0 && read.creator !== null) {

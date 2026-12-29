@@ -104,6 +104,13 @@ export interface HoldingRequestView {
  * orchestration relies on those contracts, so keep them true in the live
  * wiring.
  */
+/** An order an earlier run signed a mint for (lib/ledger3-mint/finish.ts). */
+export type SignedBefore =
+  /** `slots` in the order of `mint.owners`, each still held by that key. */
+  | { kind: "minted"; slots: number[]; mint: OrderMint }
+  /** Proved at a finalised block: it can never land. */
+  | { kind: "not-minted" };
+
 export interface FulfilmentDeps {
   /** HMAC of a buyer email — the privacy-safe identifier everything stores. */
   hashEmail(email: string): string;
@@ -174,6 +181,12 @@ export interface FulfilmentDeps {
 
   /** Chain. `batchClaimForOnChain` rejects on a revert; partial state is never left. */
   generateBurner(): Burner;
+  /**
+   * The order's keys where a lost one could not be replaced by us (`keysRemade` in `ledger-traits.ts`):
+   * the same ones each time it is asked. Throws when they cannot be kept; `again` on the error = may be asked
+   * again, `begun` = it had keys before. `mustExist`: never make new ones.
+   */
+  orderBurners(order: { id: string; contract: EventContractTarget; onChainEventId: string; quantity: number }, mustExist?: boolean): Burner[];
   batchClaimForOnChain(
     onChainEventId: string,
     burners: string[],
@@ -211,6 +224,11 @@ export interface FulfilmentDeps {
    * run signed something for it, or that cannot be read.
    */
   orderTaken(sessionId: string): boolean;
+  /**
+   * What the chain says of an order signed for already. Null: not known yet, or not one this server
+   * can finish - it is then left as it is. Must not throw; fenced anyway.
+   */
+  signedBefore(sessionId: string): Promise<SignedBefore | null>;
   beginPaidOrder(sessionId: string, mint: OrderMint, times: { startedAt: number; sendBy: number }): "begun" | "taken" | "not-written";
   mintJournal(sessionId: string): MintJournal;
   closePaidOrder(sessionId: string, how: MintEnd): void;
@@ -514,7 +532,17 @@ export async function fulfilPaidSession(
 
   // Before anything is touched: a second mint could issue twice, and a refund, or letting its seats
   // or order box go, could take back tickets that are already on their way.
-  if (deps.orderTaken(session.id)) {
+  let before: SignedBefore | null = null;
+  const taken = deps.orderTaken(session.id);
+  if (taken) {
+    try {
+      before = await deps.signedBefore(session.id);
+    } catch (err) {
+      // Never the message: a chain error can carry the node's address and key.
+      console.error(`[fulfilment] ${session.id}: what became of its mint could not be read:`, (err as Error | null)?.name);
+    }
+  }
+  if (taken && !before) {
     console.error(`[fulfilment] ${session.id}: a mint was signed for this order before - nothing done, see /api/ops/unfinished-sales`);
     return {
       sessionId: session.id,
@@ -989,7 +1017,9 @@ export async function fulfilPaidSession(
   // refunded by the cancellation's own job (same fee policy as every other sale
   // of the event); if it cannot be handed over, the auto-refund below runs.
   let refundByCancellation = false;
+  let cancelled = false;
   const stopForCancellation = (): void => {
+    cancelled = true;
     stoppedReason = "Event cancelled — refunded with every other sale";
     const piForCancel = paymentIntentId(session);
     if (piForCancel && metaConnectedAccountId) {
@@ -1007,7 +1037,7 @@ export async function fulfilPaidSession(
     }
     console.warn(`[fulfilment] ${session.id}: event ${eventId.slice(0, 8)} is cancelled — not minting`);
   };
-  if (!stoppedReason) {
+  if (!stoppedReason || before) {
     let gate: "open" | "cancelled" | "unknown" = "open";
     try {
       gate = deps.cancellationGate(eventId);
@@ -1023,6 +1053,9 @@ export async function fulfilPaidSession(
   let tries = 0;
   const tryAgain: TryAgain = async (what, err) => {
     if (!deps.takingSales()) return false;
+    // The sponsor's hourly cap (seconds): one that lifts after the last try is not worth waiting for.
+    const lifts = (err as { cause?: { retryAt?: unknown } } | null)?.cause?.retryAt;
+    if (typeof lifts === "number" && lifts * 1000 >= retryUntil) return false;
     const wait = PAID_RETRY_WAITS_MS[Math.min(tries++, PAID_RETRY_WAITS_MS.length - 1)]!;
     if (deps.now() + wait >= retryUntil) return false;
     console.warn(`[fulfilment] ${session.id}: ${what} failed with nothing sent - trying again in ${wait / 1000} s: ${errMessage(err)}`);
@@ -1101,6 +1134,24 @@ export async function fulfilPaidSession(
     stoppedReason = "The ticket put up for resale was gone";
   }
 
+  // An order signed for by an earlier run: only the chain says whether its tickets exist. Nothing found
+  // above may turn one that does into a refund, or send one of a cancelled event.
+  const minted = before?.kind === "minted" ? before : null;
+  if (minted) {
+    isV2 = true;
+    v2OnChainEventId = minted.mint.onChainEventId;
+    mintContract = minted.mint.contract;
+    if (cancelled) noteMinted(deps, session.id, minted.mint, minted.slots);
+    else stoppedReason = null;
+  } else if (before) {
+    stoppedReason ??= "Its mint never reached the chain";
+    try {
+      deps.closePaidOrder(session.id, "not-minted");
+    } catch (err) {
+      console.error(`[fulfilment] ${session.id}: its order record was not closed (the sweep will):`, err);
+    }
+  }
+
   // ── 4. Mint (the whole block is fenced: an unexpected throw becomes a
   //       stoppedReason, never an escape past the refund) ──
   if (stoppedReason) {
@@ -1110,9 +1161,10 @@ export async function fulfilPaidSession(
     // Every ticket is somebody's that was up for resale: nothing to mint.
   } else if (isV2 && mintContract) {
     try {
-      const orderRef = earlyOrderRef ?? await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths, tryAgain });
-      const minted = await mintV2({
+      const orderRef = minted?.mint.orderRef ?? earlyOrderRef ?? await resolveOrderRef(deps, { eventId, seriesId, prefetchedOrderRef, encryptedOrder, emailHash, retainMonths, tryAgain });
+      const made = await mintV2({
         deps,
+        ...(minted ? { before: minted } : {}),
         sessionId: session.id,
         eventId,
         seriesId,
@@ -1125,9 +1177,9 @@ export async function fulfilPaidSession(
         ...(seated ? { seated } : {}),
         ...(holdingPlan ? { holding: holdingPlan } : {}),
         receipts: holdingReceipts,
-        onMinted: (minted) => {
+        onMinted: (tickets) => {
           try {
-            noteFound({ minted });
+            noteFound({ minted: tickets });
           } catch (err) {
             console.error("[fulfilment] the hold's count was not updated (continuing):", err);
           }
@@ -1140,9 +1192,9 @@ export async function fulfilPaidSession(
         startedAt,
         sendBy: startedAt + PAID_LAST_SEND_MS,
       });
-      accountClaimBound = minted.accountClaimBound;
-      leftOpen = minted.taken === true;
-      mintUnresolved = minted.unresolved;
+      accountClaimBound = made.accountClaimBound;
+      leftOpen = made.taken === true;
+      mintUnresolved = made.unresolved;
     } catch (err) {
       // Nothing inside mintV2 is meant to reach here — every known failure sets
       // stoppedReason and returns. This is the fence for the unknown one: a
@@ -1159,6 +1211,9 @@ export async function fulfilPaidSession(
       stoppedReason = `Fulfilment failed: ${msg}`;
       // Seats may be on chain already: their hold is kept, never released to resell.
       mintUnresolved = true;
+      // Where its keys can be made again it is finished later, whole: no half of it is sent or refunded now.
+      leftOpen = finishedLater(deps, session.id, mintContract);
+      if (leftOpen) claimedResults.length = 0;
     }
   } else {
     // No fallback rail: the contract is the only ticket ledger, and a series
@@ -1627,6 +1682,28 @@ interface MintV2Args {
   startedAt: number;
   /** Epoch ms: `PAID_LAST_SEND_MS` after the order began. */
   sendBy: number;
+  /** An earlier run's mint, read back from the chain: nothing is minted, these are signed and sent. */
+  before?: Extract<SignedBefore, { kind: "minted" }>;
+}
+
+/** The sale and the order's record both learn what was minted: a refund must reach these slots whatever happens next. */
+function noteMinted(deps: FulfilmentDeps, sessionId: string, mint: Omit<OrderMint, "contract"> & { contract: EventContractTarget }, slots: number[], seats = mint.seats): void {
+  try {
+    // The record stays open until the sale has them.
+    if (deps.recordSaleSlots(sessionId, mint.onChainEventId, contractKey(mint.contract), slots, mint.orderRef, seats, mint.owners)) {
+      deps.closePaidOrder(sessionId, "minted");
+    }
+  } catch (err) {
+    console.error(`[fulfilment/v2] recordSaleSlots threw — a refund will not void these slots:`, err);
+  }
+}
+
+/**
+ * Something was signed for this order, its keys can be made again, and nothing here proves what became
+ * of it: it stays open. The sweep (lib/ledger3-mint/finish.ts) sends its tickets, or refunds it on proof.
+ */
+function finishedLater(deps: FulfilmentDeps, sessionId: string, contract: EventContractTarget | undefined): boolean {
+  return !!contract && ledgerTraits(contract.version).keysRemade && deps.orderTaken(sessionId);
 }
 
 /**
@@ -1750,7 +1827,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
     return { accountClaimBound: false, unresolved };
   }
   // An order is ONE mint, all or nothing, and one record.
-  if (quantity > deps.onChainBatchMax || (a.seated && a.seated.seats.length !== quantity)) {
+  if (!a.before && (quantity > deps.onChainBatchMax || (a.seated && a.seated.seats.length !== quantity))) {
     a.setStopped("The order does not fit one mint — refunding");
     return { accountClaimBound: false, unresolved };
   }
@@ -1760,11 +1837,37 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
   // Generate ALL burners up front. Keys live in memory only for as long
   // as it takes to sign their canonical message; the array is discarded
   // when this scope exits. Nothing about the burner is persisted apart
-  // from its address (recorded on-chain as slotOwner).
-  const burners = Array.from({ length: quantity }, () => deps.generateBurner());
+  // from its address (recorded on-chain as slotOwner) - except on a version
+  // where a lost key could not be replaced by us: there they can be made again
+  // until the tickets are delivered, and nothing is sent unless they can.
+  let burners: Burner[];
+  if (ledgerTraits(a.mintContract.version).keysRemade) {
+    for (;;) try {
+      burners = deps.orderBurners({ id: a.sessionId, contract: a.mintContract, onChainEventId: a.v2OnChainEventId, quantity }, !!a.before);
+      break;
+    } catch (err) {
+      // It had keys before, and these cannot be made: tickets may exist under them.
+      if (a.before || (err as { begun?: unknown } | null)?.begun === true) {
+        console.error(`[fulfilment/v2] ${a.sessionId}: signed for before, and its ticket keys cannot be made again:`, errMessage(err));
+        a.setStopped(errMessage(err));
+        return { accountClaimBound: false, unresolved: true, taken: true };
+      }
+      if ((err as { again?: unknown } | null)?.again === true && (await a.tryAgain("keeping the ticket keys", err))) continue;
+      console.error(`[fulfilment/v2] ${a.sessionId}: no ticket keys:`, errMessage(err));
+      a.setStopped(errMessage(err));
+      return { accountClaimBound: false, unresolved };
+    }
+  } else {
+    burners = Array.from({ length: quantity }, () => deps.generateBurner());
+  }
 
   const owners = burners.map((w) => w.address);
-  for (;;) {
+  if (a.before && a.before.mint.owners.join() !== owners.join().toLowerCase()) {
+    console.error(`[fulfilment/v2] ${a.sessionId}: its tickets were minted to other keys than these - nothing sent`);
+    a.setStopped("Its tickets were minted to other keys");
+    return { accountClaimBound: false, unresolved: true, taken: true };
+  }
+  while (!a.before) {
     const r = deps.beginPaidOrder(a.sessionId, {
       contract: a.mintContract,
       onChainEventId: a.v2OnChainEventId,
@@ -1787,8 +1890,14 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
   const slotsForBurners: number[] = [];
   /** Seated only: the seat each of `slotsForBurners` was minted in. */
   const seatsForBurners: number[] = [];
+  if (a.before) {
+    slotsForBurners.push(...a.before.slots);
+    seatsForBurners.push(...(a.before.mint.seats ?? []));
+    noteMinted(deps, a.sessionId, a.before.mint, a.before.slots);
+    console.log(`[fulfilment/v2] ${a.sessionId}: finishing a mint sent earlier, slots=${slotsForBurners.join(",")}`);
+  }
   const journal = deps.mintJournal(a.sessionId);
-  for (;;) {
+  while (!a.before) {
     try {
       let seats: number[] | undefined;
       if (a.seated) {
@@ -1799,15 +1908,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
         slotsForBurners.push(...(await deps.batchClaimForOnChain(a.v2OnChainEventId, owners, orderRefBytes32, a.mintContract, journal, a.sendBy)));
       }
       a.onMinted(slotsForBurners.length);
-      // From the contract's own answer: these slots exist on chain whatever happens next, so a
-      // refund must reach them. Its record stays open until the sale has them.
-      try {
-        if (deps.recordSaleSlots(a.sessionId, a.v2OnChainEventId, contractKey(a.mintContract), slotsForBurners, batchOrderRef, seats, owners)) {
-          deps.closePaidOrder(a.sessionId, "minted");
-        }
-      } catch (err) {
-        console.error(`[fulfilment/v2] recordSaleSlots threw — a refund will not void these slots:`, err);
-      }
+      noteMinted(deps, a.sessionId, { contract: a.mintContract, onChainEventId: a.v2OnChainEventId, orderRef: batchOrderRef, owners }, slotsForBurners, seats);
       console.log(`[fulfilment/v2] minted slots=${slotsForBurners[0]}..${slotsForBurners[slotsForBurners.length - 1]}`);
       break;
     } catch (err) {
@@ -1817,6 +1918,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
       const msg = errMessage(err);
       console.error("[fulfilment/v2] the mint failed:", msg);
       a.setStopped(msg);
+      if (finishedLater(deps, a.sessionId, a.mintContract)) return { accountClaimBound: false, unresolved: true, taken: true };
       // #994: it may yet land - a seated hold is then kept, never resold.
       unresolved = name === "MintUnresolvedError";
       deps.closePaidOrder(a.sessionId, unresolved ? "unresolved" : "not-minted");

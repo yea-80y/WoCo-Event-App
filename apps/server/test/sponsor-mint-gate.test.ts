@@ -309,16 +309,23 @@ test("a mint refused by a STOPPED sponsor is explained with no retry time", asyn
   );
 });
 
-test("a mint refused by a spent window is explained with its reset time", async () => {
-  answer = mintReverting(iface.encodeErrorResult("MintCapExceeded", [SPONSOR, NOW_S]), 25);
+test("a mint refused by a spent window that lifts too late is explained with its reset time", async () => {
+  const later = Math.floor(Date.now() / 1000) + 7200;
+  answer = mintReverting(iface.encodeErrorResult("MintCapExceeded", [SPONSOR, later]), 25);
   await assert.rejects(
     () => batchClaimForLedger("0x" + "a2".repeat(32), ["0x" + "22".repeat(20)], "0x" + "33".repeat(32), LEDGER.address, SPONSOR_KEY, CHAIN),
     (err) => {
       assert.ok(err instanceof MintCapExceededError);
-      assert.equal(err.retryAt, NOW_S);
+      assert.equal(err.retryAt, later);
       assert.match(err.message, /25\/h/);
       return true;
     },
+  );
+  // Lifting in time, it is a wait and not an end - with the same words.
+  answer = mintReverting(iface.encodeErrorResult("MintCapExceeded", [SPONSOR, NOW_S]), 25);
+  await assert.rejects(
+    () => batchClaimForLedger("0x" + "a6".repeat(32), ["0x" + "22".repeat(20)], "0x" + "33".repeat(32), LEDGER.address, SPONSOR_KEY, CHAIN),
+    (err) => (err as Error).name === "MintNotSentError" && (err as Error).cause instanceof MintCapExceededError && /25\/h/.test((err as Error).message),
   );
 });
 

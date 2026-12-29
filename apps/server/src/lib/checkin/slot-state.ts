@@ -18,7 +18,6 @@ import {
 import { NO_SEAT_INDEX } from "@woco/shared";
 import { LEDGER2_NO_SEAT } from "@woco/shared/ticket/ledger2-terms";
 import { getChainRpcUrl, type EventContractTarget } from "../chain/event-contract.js";
-import { mapWithConcurrency } from "../util/concurrency.js";
 import { cachedSlots, type SlotRead } from "./slot-owners.js";
 
 const SEL = { slotOwner: "17e7f2ff", seatOf: "4eb29918", isSeated: "b2db691d", getEvent: "8c172fa2" } as const;
@@ -172,31 +171,6 @@ export async function readSeatIndexes(
     });
   }
   return out;
-}
-
-/**
- * The owner (lowercase, "" for none) of each of the first `count` slots, read now and never
- * from the door's cache: for a caller that grants something on the answer. Throws unless
- * every one was read.
- */
-export async function readSlotOwners(
-  contract: Pick<EventContractTarget, "chainId" | "address">,
-  onChainEventId: string,
-  count: number,
-  call: MulticallFn = liveCall,
-): Promise<string[]> {
-  const chunks = Array.from({ length: Math.ceil(count / SLOTS_PER_BATCH) }, (_, i) => i * SLOTS_PER_BATCH);
-  const read = await mapWithConcurrency(chunks, BATCH_CONCURRENCY, async (from) => {
-    const slots = Array.from({ length: Math.min(SLOTS_PER_BATCH, count - from) }, (_, i) => from + i);
-    const calls = slots.map((slot) => ({ target: contract.address, data: staticCall(SEL.slotOwner, onChainEventId, slot) }));
-    const results = await call(contract.chainId, calls, calls.map(() => 32));
-    return slots.map((slot, i) => {
-      const r = results[i];
-      if (!r) throw new Error(`owner of slot ${slot} could not be read`);
-      return ownerOf(r);
-    });
-  });
-  return read.flat();
 }
 
 function ownerOf(word: CallResult): string {

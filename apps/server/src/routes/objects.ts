@@ -337,6 +337,10 @@ objectsRouter.put("/:manifestRef", requireAuth, async (c) => {
   }
 });
 
+/** One lookup can read every slot of an event, and nobody signs in for it. */
+export const HOLDINGS_READS = [{ limit: 20, windowMs: 60_000 }, { limit: 200, windowMs: 60 * 60_000 }] as const;
+const holdingsReads = new SlidingWindowLimiter(HOLDINGS_READS);
+
 /**
  * GET /api/objects/holdings — public read of a wallet's trustless on-chain holding
  * of one object type. Used by the client to preview "you hold N" / whether a gate
@@ -355,6 +359,10 @@ objectsRouter.get("/holdings", async (c) => {
       { ok: false, error: "holder, onChainEventId, manifestRef, chainId required" },
       400,
     );
+  }
+
+  if (!holdingsReads.allow(clientIp(c))) {
+    return c.json({ ok: false, error: "Too many lookups - please try again in a minute." }, 429);
   }
 
   try {

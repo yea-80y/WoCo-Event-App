@@ -174,7 +174,7 @@ function world(o: Opts = {}) {
     takingSales: () => true, saleRefunded: () => false, now: () => Date.now(), sleep: async () => {},
     recordHeldPayout: () => {}, flagPayoutRecheck: () => { w.flagged++; }, getOrganiserByStripeAccount: () => ORG,
     orderRefInOtherSale: () => false, claimHeldOrder: () => true, isOrderStored: () => true, storeHeldOrder: async (r: string) => { w.hold.push("box"); w.stored.push(r); return r; }, releaseHeldOrder: () => { w.released++; return true; },
-    generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), onChainBatchMax: 100,
+    generateBurner: () => ({ address: "0x" + (0xb000000 + id * 100 + ++burner).toString(16).padStart(40, "0"), signMessage: async () => "sig" }), orderBurners: () => assert.fail("not on this version"), onChainBatchMax: 100,
     batchClaimForOnChain: async (_e: string, owners: string[], _r: string, _c: unknown, journal?: MintJournal) => {
       await step();
       const raw = "0x" + (++n).toString(16).padStart(8, "0");

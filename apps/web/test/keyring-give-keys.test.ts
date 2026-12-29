@@ -82,7 +82,7 @@ test("giving keys: only a passkey already on the list, never this one, in one op
   const listed = give.indexOf(".includes(who)");
   assert.ok(listed > 0 && listed < give.indexOf("await ringForChange(h, [member])"), "on the list BEFORE the ring is built");
   assert.match(give, /if \(who === self\) throw/);
-  assert.match(give, /setKeyRingAlone\(kernel, \{ prev: ring\.prev, next: ring\.next \}\);\s*if \(!res\.confirmed\) throw[\s\S]*await adoptOwnRing\(h, ring\.chain\);/);
+  assert.match(give, /setKeyRingAlone\(kernel, \{ prev: ring\.prev, next: ring\.next \}\);\s*if \(!res\.confirmed\) throw[\s\S]*await adoptOwnRing\(h, parent, ring\.chain\);/);
   const store = readFileSync(new URL("../src/lib/auth/auth-store.svelte.ts", import.meta.url), "utf8");
   assert.match(store, /giveKeys: async \(code: Uint8Array, offer: import\("\.\/device-link\.js"\)\.KeysOffer\) => \{\s*if \(_deviceRole\) throw new MainPasskeyRequiredError\(\);\s*await _freshMainPasskey\(\);/);
 });

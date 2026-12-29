@@ -13,6 +13,7 @@
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { getEventStatusLedger } from "../chain/event-contract-ledger.js";
+import { rememberChainEnd } from "./end-date-guard.js";
 
 export interface SaleStatus {
   endMs: number;
@@ -23,7 +24,9 @@ export interface SaleStatus {
 export async function ledger2SaleStatus(contract: EventContractTarget, onChainEventId: string): Promise<SaleStatus | null> {
   if (!ledgerTraits(contract.version).termsMove) return null;
   const s = await getEventStatusLedger(onChainEventId, contract.address, contract.chainId);
-  return s ? { endMs: s.eventEndTs * 1000, cancelled: s.cancelled } : null;
+  if (!s) return null;
+  rememberChainEnd(contract, onChainEventId, s.eventEndTs * 1000);
+  return { endMs: s.eventEndTs * 1000, cancelled: s.cancelled };
 }
 
 const MAX_NOTED = 100;

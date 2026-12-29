@@ -3,6 +3,7 @@
 import { isTicketLedger } from "@woco/shared/ticket/ledger-traits";
 import { accountCount, finalMint, type MintJournal } from "../chain/event-contract-ledger.js";
 import { checkSponsorAccounts, noteSponsorSent } from "../chain/sponsor-account.js";
+import { mintedForOrder } from "../ledger3-mint/look.js";
 import { isBeingFulfilled } from "./in-flight.js";
 import { closePaidOrder, dropPaidOrder, paidOrder, paidOrdersOnRecord, paidOrdersStoreHealth, recordAttempt, recordDead, recordLanded, testPaidOrderWrite, tryWritingAgain, type PaidOrder } from "./paid-orders.js";
 export { paidOrderProblems } from "./paid-orders-sweep.js";
@@ -32,6 +33,7 @@ const sweep = () =>
     beingFulfilled: isBeingFulfilled,
     provable: (o) => isTicketLedger(o.mint.contract.version),
     finalMint: (o) => finalMint(mintQuery(o)),
+    mintedFor: (o, slots) => mintedForOrder(o, slots, "finalized"),
     close: closePaidOrder,
     drop: dropPaidOrder,
     now: () => Date.now(),

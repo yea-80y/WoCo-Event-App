@@ -155,7 +155,7 @@ test("the store's removal: refused while another runs (the resume at open leaves
   // Nothing is said to an account no longer signed in here: no done box, no "finish removing", no second run.
   assert.match(
     rot,
-    /res = opts\.owed \? await finishOwedRemoval\(steps\) : await rotateOnRemoval\(steps, going, \{ resume: opts\.resume, emailSignIn: opts\.emailSignIn \}\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res, \{ owed: opts\.owed \}\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/,
+    /res = opts\.owed \? await finishOwedRemoval\(steps\) : await rotateOnRemoval\(steps, going, \{ resume: opts\.resume, emailSignIn: opts\.emailSignIn, code: opts\.code \}\);[^]*?if \(alive\(\)\) \{\s*h\.setPendingRemoval\(null\);\s*if \(res\.ran\) h\.setRemovalDone\(removalDoneOf\(res, \{ owed: opts\.owed \}\)\);\s*if \(res\.finishing\) h\.setRemovalFinishing\(/,
   );
   assert.match(rot, /if \(alive\(\) && !\(e instanceof RotationRefusedError\) && !\(e instanceof RemovalStoppedError\)\) \{\s*await notePendingRemoval\(/);
   assert.match(rot, /if \(!alive\(\)\) return res;\n\s+return await secondRunAfter\(h, res, opts\);/);
@@ -219,10 +219,13 @@ test("T4.5 'Turn off email sign-in': its done screen and its box say so, from th
   assert.deepEqual(pendingRemovalOf({ going: ["0xe"], emailSignIn: true }, true), { going: ["0xe"], confirming: true, emailSignIn: true });
   assert.deepEqual(pendingRemovalOf({ going: [] }, false), { going: [], confirming: false, owed: true });
   assert.deepEqual(pendingRemovalOf({ going: ["0xb"] }), { going: ["0xb"] });
+  // A recovery code's words travel the same way (two doors PR 3).
+  assert.deepEqual(pendingRemovalOf({ going: ["0xc"], code: true }), { going: ["0xc"], code: true });
+  assert.equal(removalDoneOf({ unfinished: [], keyless: [], relisted: [], removed: true, events: 0, code: true }).code, true);
   // The screens: "Email sign-in is off", never "Passkey removed", for this row (rule 4.4).
   const status = read("../src/lib/components/passkeys/KeyRingStatus.svelte");
-  assert.match(status, /\{#if done\.removed && done\.emailSignIn\}\s*<p class="title">\{EMAIL_OFF_TITLE\}<\/p>\s*<p class="body">\{EMAIL_OFF_DONE_LINE\}<\/p>\s*\{:else if done\.removed\}\s*<p class="title">Passkey removed\.<\/p>/);
-  assert.match(status, /\{done\.emailSignIn \? EMAIL_OFF_PARTLY_TITLE : "The passkey isn't fully removed yet\."\}/);
+  assert.match(status, /\{#if done\.removed && done\.emailSignIn\}\s*<p class="title">\{EMAIL_OFF_TITLE\}<\/p>\s*<p class="body">\{EMAIL_OFF_DONE_LINE\}<\/p>\s*\{:else if done\.removed && done\.code\}\s*<p class="title">Recovery code removed\.<\/p>\s*<p class="body">[^<]*<\/p>\s*\{:else if done\.removed\}\s*<p class="title">Passkey removed\.<\/p>/);
+  assert.match(status, /\{done\.emailSignIn \? EMAIL_OFF_PARTLY_TITLE : done\.code \? "The recovery code isn't fully removed yet\." : "The passkey isn't fully removed yet\."\}/);
   assert.match(status, /\{:else if auth\.pendingRemoval\.emailSignIn\}\s*<!--[^]*?-->\s*<p class="title">\{EMAIL_OFF_UNFINISHED_TITLE\}<\/p>/);
 });
 

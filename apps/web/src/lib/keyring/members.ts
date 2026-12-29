@@ -17,6 +17,9 @@ export interface PasskeyKeys {
   seedKek: Uint8Array;
 }
 
+/** What makes a key a member of the ring: no seed lock, which a recovery code has none of (two doors PR 3). */
+export type MemberKeys = Pick<PasskeyKeys, "address" | "privateKey" | "boxSeed">;
+
 function bytes(hex: string): Uint8Array {
   const h = hex.startsWith("0x") ? hex.slice(2) : hex;
   const out = new Uint8Array(h.length / 2);
@@ -56,8 +59,8 @@ export async function memberFromWire(x: unknown, parent: string): Promise<KeyRin
   return { statement, boxPublicKey };
 }
 
-/** This passkey as a ring member of `parent`. */
-export async function memberOf(parent: string, key: PasskeyKeys): Promise<KeyRingMember> {
+/** This key - a passkey's, or a recovery code's - as a ring member of `parent`. */
+export async function memberOf(parent: string, key: MemberKeys): Promise<KeyRingMember> {
   const [{ passkeyBoxKeypairFromSeed }, { signBoxKeyStatement }, { boxKeyRefOf }] = await Promise.all([
     import("@woco/shared/keyring/account-secret"),
     import("@woco/shared/keyring/box-key"),
@@ -98,7 +101,7 @@ function priorSecrets(seed: string, chain: AccountChain | null, gen: number): (U
  * removal drops them.
  */
 export const RING_FULL_MESSAGE =
-  "Your account can't hold another passkey until a removal is finished. Press \"Finish removing\" in Your passkeys first.";
+  "Your account can't hold another way in until a removal is finished. Press \"Finish removing\" in Your passkeys first.";
 
 /**
  * The account's ring with `add` put in, at the SAME generation - or, with no ring yet,
