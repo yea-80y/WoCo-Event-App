@@ -10,6 +10,9 @@
  *  - treat `enabled: false` as maybe -> "enabled false is a no, with no second tap";
  *  - skip the second tap -> "a creation with no PRF value asks for one more tap";
  *  - add: drop platform attachment, the exclude list or the cross-platform refusal -> the add tests;
+ *  - create: drop the platform attachment, the client-device hint or the cross-platform refusal -> the create tests;
+ *  - backup: gain the platform attachment -> "a backup passkey is tagged" (a backup may live on a security key);
+ *  - run a code action as a ceremony -> "a code action is never a ceremony";
  *  - backup: drop the backup handle -> "a backup passkey is tagged";
  *  - keep the PRF buffer -> "the PRF output is zeroed once derived".
  */
@@ -180,18 +183,28 @@ test("restore asks for the pinned passkey, and opens the picker after a refusal 
   assert.equal(stay.calls.length, 1, "restore without fallback stays refused");
 });
 
-test("create: today's options, the AAGUID, and the keys", async () => {
+test("create: this device only, the AAGUID, and the keys", async () => {
   const { d, calls, taps } = deps({ create: [cred()] });
   const r = (await runCeremony(req("create"), d)) as PasskeyWindowAccountResult;
   const o = calls[0]!.options.publicKey;
   assert.deepEqual(o.rp, { name: "WoCo", id: "auth.woco.eth.limo" });
   assert.equal(o.user.name, "WoCo Account");
   assert.equal(o.user.id.length, 32);
-  assert.deepEqual(o.authenticatorSelection, { residentKey: "required", userVerification: "required" });
+  assert.deepEqual(o.authenticatorSelection, { residentKey: "required", userVerification: "required", authenticatorAttachment: "platform" });
+  assert.deepEqual(o.hints, ["client-device"]);
   assert.deepEqual(o.pubKeyCredParams.map((p: { alg: number }) => p.alg), [-7, -257]);
   assert.equal(r.aaguid, "abababab-abab-abab-abab-abababababab");
   assert.equal(hex(r.keys.ownerKey), hex(passkeyAccountKeys(PRF()).ownerKey));
   assert.equal(taps(), 0);
+});
+
+test("create: a passkey another device made (a QR code, a security key) is refused before anything is derived", async () => {
+  const { d, calls, taps } = deps({ create: [cred({ attachment: "cross-platform" })], get: [cred()] });
+  assert.deepEqual(await refusal(runCeremony(req("create"), d)), { name: "NotOnThisDevice" });
+  assert.equal(calls.length, 1, "no follow-up read of its PRF value");
+  assert.equal(taps(), 0);
+  // A browser that names no attachment (an older one) is not refused: the attachment is a hint there too.
+  assert.equal((await runCeremony(req("create"), deps({ create: [cred({ attachment: null })] }).d) as PasskeyWindowAccountResult).aaguid, "abababab-abab-abab-abab-abababababab");
 });
 
 test("a creation with no PRF value asks for one more tap, then reads it from this credential", async () => {
@@ -223,6 +236,7 @@ test("add: platform only, refusing every passkey the account has, tagged as adde
   const r = (await runCeremony(req("add", { exclude: [other], createdOn: "21 Oct 2026" }), d)) as PasskeyWindowAccountResult;
   const o = calls[0]!.options.publicKey;
   assert.equal(o.authenticatorSelection.authenticatorAttachment, "platform");
+  assert.deepEqual(o.hints, ["client-device"]);
   assert.deepEqual(o.excludeCredentials.map((c: { id: Uint8Array }) => hex(c.id)), [hex(new Uint8Array(20).fill(3))]);
   assert.equal(o.user.name, "WoCo Account - added 21 Oct 2026");
   assert.ok(isAddedUserHandle(o.user.id));
@@ -245,8 +259,19 @@ test("a backup passkey is tagged, and answers with guardian keys only", async ()
   const o = calls[0]!.options.publicKey;
   assert.equal(o.user.name, "WoCo Backup");
   assert.ok(isBackupUserHandle(o.user.id));
+  assert.equal(o.authenticatorSelection.authenticatorAttachment, undefined, "a backup may live on a security key");
+  assert.equal(o.hints, undefined);
   assert.deepEqual(Object.keys(r), ["keys"]);
   assert.equal(hex(r.keys.escrowMaster), hex(passkeyGuardianKeys(PRF()).escrowMaster));
   const got = (await runCeremony(req("backup-get"), deps({ get: [cred()] }).d)) as PasskeyWindowGuardianResult;
   assert.deepEqual(Object.keys(got.keys).sort(), ["escrowMaster", "ownerKey"]);
+});
+
+test("a code action is never a ceremony: refused, with no passkey asked for", async () => {
+  for (const action of ["code-make", "code-recover"] as const) {
+    const { d, calls, taps } = deps({ get: [cred()], create: [cred()] });
+    assert.deepEqual(await refusal(runCeremony(req(action), d)), { name: "UnsupportedRequest", detail: "not a passkey ceremony" }, action);
+    assert.equal(calls.length, 0, action);
+    assert.equal(taps(), 0, action);
+  }
 });

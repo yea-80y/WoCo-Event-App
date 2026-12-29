@@ -30,13 +30,15 @@ const STATE_FILE = path.resolve(__dirname, '../.swarm/auth-window.json');
 /**
  * Why `index` is not a production sign-in window, or [] when it is: the BUILD's own
  * checker (apps/web/vite-plugins/auth-window.ts), run on the exact bytes being sent,
- * so the two can never drift; plus the error document carrying no script.
+ * so the two can never drift; plus the error document carrying no script, and the Done
+ * page (where a recovery code ends) being exactly the build's own scriptless page.
  */
-async function windowProblems(index, notFound) {
+async function windowProblems(index, notFound, done) {
   const { tsImport } = require('tsx/esm/api');
   const plugin = await tsImport('../apps/web/vite-plugins/auth-window.ts', __filename);
   const problems = plugin.authWindowProblems(index, plugin.AUTH_WINDOW_PRODUCTION);
   if (/<script/i.test(notFound)) problems.push('404.html carries a script');
+  if (done !== plugin.donePageHtml()) problems.push(`${plugin.AUTH_WINDOW_DONE_PAGE} is not the build's own scriptless page`);
   return problems;
 }
 
@@ -67,7 +69,8 @@ if (require.main === module) {
   (async () => {
     const index = fs.readFileSync(path.join(UPLOAD_DIR, 'index.html'), 'utf8');
     const notFound = fs.readFileSync(path.join(UPLOAD_DIR, '404.html'), 'utf8');
-    const problems = await windowProblems(index, notFound);
+    const done = fs.readFileSync(path.join(UPLOAD_DIR, 'done.html'), 'utf8');
+    const problems = await windowProblems(index, notFound, done);
     if (problems.length) {
       console.error(`REFUSED - not a production sign-in window:\n  - ${problems.join('\n  - ')}`);
       process.exit(1);
@@ -103,7 +106,7 @@ if (require.main === module) {
 
     try {
       const auth = UPLOAD_SECRET ? { 'x-upload-secret': UPLOAD_SECRET } : {};
-      const stream = tar.create({ cwd: UPLOAD_DIR, portable: true, gzip: false }, ['index.html', '404.html']);
+      const stream = tar.create({ cwd: UPLOAD_DIR, portable: true, gzip: false }, ['index.html', '404.html', 'done.html']);
       const body = Buffer.from(await new Response(stream).arrayBuffer());
       const resp = await axios.post(`${BEE_URL}/bzz`, body, {
         headers: {
@@ -123,6 +126,8 @@ if (require.main === module) {
       if (page.data !== index) throw new Error('the uploaded index.html does not read back byte for byte');
       const missing = await axios.get(`${BEE_URL}/bzz/${ref}/no-such-page`, { responseType: 'text', headers: auth, validateStatus: () => true });
       if (!String(missing.data).includes('Nothing here')) throw new Error('an unknown path is not answered with 404.html');
+      const donePage = await axios.get(`${BEE_URL}/bzz/${ref}/done.html`, { responseType: 'text', headers: auth });
+      if (donePage.data !== done) throw new Error('the uploaded done.html does not read back byte for byte');
 
       const previous = fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) : null;
       fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
