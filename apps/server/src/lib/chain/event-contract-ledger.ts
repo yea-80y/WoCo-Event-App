@@ -1,8 +1,9 @@
-import { JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError } from "ethers";
+import { FetchRequest, JsonRpcProvider, Contract, Interface, Transaction, Wallet, id, isError } from "ethers";
 import { getChainRpcUrl } from "./event-contract.js";
 import { isNonceError, sendSponsorTx } from "./sponsor-nonce.js";
-import { broadcastMint, MINT_RESOLVE_BOUND_MS, MINT_RESOLVE_POLL_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, settleMint, type MintLog, type MintResolveIo, type SeatSlot, type SeenAt } from "./mint-resolve.js";
+import { broadcastMint, MINT_RESOLVE_BOUND_MS, MINT_RESOLVE_POLL_MS, MintNotSentError, MintUnresolvedError, resolveMint, seatsBySlot, sendAgain, settleMint, type MintLog, type MintResolveIo, type SeatSlot, type SeenAt } from "./mint-resolve.js";
 import { chainFault, checkNodeForProofs, isAfter, newestBlock, numbersPassed, proveMint, readAt, rpcOf, watchForTwice, type MintProof, type Rpc } from "./mint-proof.js";
+import { noteSponsorSent } from "./sponsor-account.js";
 import type { OnChainEvent, SlotData } from "./event-contract.js";
 
 /**
@@ -179,7 +180,10 @@ const _providers = new Map<number, JsonRpcProvider>();
 function getProvider(chainId: number): JsonRpcProvider {
   let p = _providers.get(chainId);
   if (!p) {
-    p = new JsonRpcProvider(getChainRpcUrl(chainId));
+    // ethers waits 5 minutes for an answer: longer than an order has left to send in.
+    const req = new FetchRequest(getChainRpcUrl(chainId));
+    req.timeout = 30_000;
+    p = new JsonRpcProvider(req);
     _providers.set(chainId, p);
   }
   return p;
@@ -703,11 +707,13 @@ async function mintBatchLedger(
   const io = liveMintIo(provider);
   const from = wallet.address.toLowerCase();
   const txs: Array<{ hash: string; nonce: number; from: string; fromBlock: number }> = [];
+  const isRefusal = (err: unknown) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS");
   let minNonce = 0;
   for (;;) {
     // #994: signed here and sent raw, so the hash is known before broadcast and a
     // failure is placed by phase (see lib/chain/mint-resolve.ts).
     let signedTx: (typeof txs)[number] | null = null;
+    let raw = "";
     const sent = await broadcastMint({
       queue: (send) => sendSponsorTx({ chainId, address: wallet.address, provider, label: method, minNonce }, send),
       prepare: async (o) => {
@@ -723,10 +729,11 @@ async function mintBatchLedger(
         const hash = Transaction.from(signed).hash!;
         if (journal && !journal.signed({ hash, nonce: o.nonce, from, fromBlock, raw: signed })) throw new Error("this mint could not be written down");
         signedTx = { hash, nonce: o.nonce, from, fromBlock };
+        raw = signed;
         return { signed, hash, fromBlock };
       },
       sendRaw: (signed) => provider.send("eth_sendRawTransaction", [signed]),
-      isRefusal: (err) => isNonceError(err) || isError(err, "INSUFFICIENT_FUNDS"),
+      isRefusal,
     });
     // Nothing of this try went out, and every earlier one is proved dead.
     if (sent.kind === "not-sent") {
@@ -735,21 +742,26 @@ async function mintBatchLedger(
     const tx = signedTx as (typeof txs)[number] | null;
     if (!tx) throw new Error(`${method}: sent without a signed transaction`);
     txs.push(tx);
+    if (sent.kind !== "refused") noteSponsorSent(chainId, from, tx.nonce);
     // Whatever the node said, it was handed one: from here only the chain answers.
     if (sent.kind !== "sent") {
       console.warn(`[sponsor ledger] ${method} send of ${tx.hash} failed after broadcast began - reading the chain: ${chainFault(sent.err)}`);
     }
 
     const prove = () => proveMint({ chainId, contract: contractAddress, eventId: onChainEventId, owners: burners, txs }, rpc);
-    // Counted from the deadline too: the send itself can hang for minutes.
-    const readUntil = Math.min(Date.now(), sendBy) + MINT_RESOLVE_BOUND_MS;
+    const again = sendAgain({
+      now: io.now,
+      send: () => provider.send("eth_sendRawTransaction", [raw]),
+      isUsed: isNonceError,
+      isRefusal,
+    }, { sendBy });
     let outcome;
     try {
       outcome = await settleMint(
         { hash: tx.hash, contract: contractAddress, eventId: onChainEventId, owners: burners, fromBlock: Math.min(...txs.map((x) => x.fromBlock)) },
         io,
         prove,
-        { eager: sent.kind === "refused", boundMs: readUntil - Date.now() },
+        { eager: sent.kind === "refused", again },
       );
     } catch (err) {
       if (err instanceof MintUnresolvedError) {
@@ -772,7 +784,7 @@ async function mintBatchLedger(
     }
     if (outcome.kind === "not-minted") {
       // It may have reverted BECAUSE an earlier one landed after all (a reorg after its proof).
-      const earlier = txs.length > 1 ? await proveUntil(prove, readUntil) : null;
+      const earlier = txs.length > 1 ? await proveUntil(prove, again.readUntil()) : null;
       if (txs.length > 1 && !earlier) throw new MintUnresolvedError(tx.hash, burners, MINT_RESOLVE_BOUND_MS);
       if (earlier?.kind !== "minted") throw new Error(`ledger ${method} did not mint: ${outcome.why}`);
       outcome = earlier;
@@ -917,6 +929,9 @@ export async function reissueNeverLanded(
   const [owner] = SLOT_OWNER_ABI.decodeFunctionResult("slotOwner", word!);
   return (owner as string).toLowerCase() === a.owner;
 }
+
+/** How many transactions of this account have run. */
+export const accountCount = (chainId: number, address: string): Promise<number> => getProvider(chainId).getTransactionCount(address, "latest");
 
 /** Whether the node behind `chainId` can support these proofs (`/api/health` `mintProof`). */
 export const checkMintProofNode = (chainId: number): Promise<void> => checkNodeForProofs(rpcOf(getProvider(chainId)), chainId);

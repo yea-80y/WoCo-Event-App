@@ -237,28 +237,77 @@ export async function resolveMint(
 /** Proved at `at` that nothing signed so far can run. `next`: the account's number there. */
 export type MintDead = { kind: "dead"; next: number; at: SeenAt };
 
+const SEND_AGAIN_AFTER_MS = 5_000;
+const SEND_AGAIN_EVERY_MS = 15_000;
+
+/**
+ * The same signed bytes, handed over again while its order is read for: a transaction the network lost
+ * lands after all, and can only ever run once. Outside the queue; its answer or its silence never
+ * reaches the caller, because an earlier copy may be landing.
+ */
+export interface SendAgain {
+  /** Sends if it is time to. Never waits. */
+  look(): void;
+  /** When reading may end: a full bound after the last moment a node may have been given it. */
+  readUntil(): number;
+  /** A node said the number is taken: worth asking for the proof. */
+  used(): boolean;
+}
+
+export function sendAgain(
+  io: { now(): number; send(): Promise<unknown>; isUsed(err: unknown): boolean; isRefusal(err: unknown): boolean },
+  o: { sendBy: number; boundMs?: number },
+): SendAgain {
+  const lastMoment = () => Math.min(io.now(), o.sendBy);
+  let handed = lastMoment();
+  let next = io.now() + SEND_AGAIN_AFTER_MS;
+  let waiting = false;
+  let used = false;
+  return {
+    look() {
+      const now = io.now();
+      if (waiting || now < next || now >= o.sendBy) return;
+      waiting = true;
+      next = now + SEND_AGAIN_EVERY_MS;
+      void Promise.resolve()
+        .then(io.send)
+        .then(
+          () => { handed = lastMoment(); },
+          (err: unknown) => {
+            if (io.isUsed(err)) used = true;
+            // "Taken" can be about this very copy, sent twice by a gateway.
+            if (io.isUsed(err) || !io.isRefusal(err)) handed = lastMoment();
+          },
+        )
+        .finally(() => { waiting = false; });
+    },
+    readUntil: () => (waiting ? lastMoment() : handed) + (o.boundMs ?? MINT_RESOLVE_BOUND_MS),
+    used: () => used,
+  };
+}
+
 /** Between proofs for a mint the node took: its receipt or its logs answer long before. */
 const PROVE_EVERY_POLLS = 5;
 
 /**
  * As `resolveMint`, and also asks whether the mint can still land at all: `dead` is the only
  * answer on which its order may sign another. `eager`: the node refused it, so ask at every look.
+ * `again`: sends it once more at intervals, and says how long that keeps the reading open.
  */
 export async function settleMint(
   attempt: MintAttempt,
   io: MintResolveIo,
   prove: () => Promise<MintDead | { kind: "minted"; slots: number[]; at: SeenAt } | { kind: "unknown"; why: string }>,
-  opts: { eager: boolean; boundMs?: number; pollMs?: number },
+  opts: { eager: boolean; again: SendAgain; pollMs?: number },
 ): Promise<MintResolution | MintDead> {
-  const boundMs = opts.boundMs ?? MINT_RESOLVE_BOUND_MS;
-  const deadline = io.now() + boundMs;
+  const began = io.now();
   for (let look = 1; ; look++) {
     try {
       return await resolveMint(attempt, io, { boundMs: 0 });
     } catch (err) {
       if (!(err instanceof MintUnresolvedError)) throw err;
     }
-    if (opts.eager || look % PROVE_EVERY_POLLS === 0) {
+    if (opts.eager || opts.again.used() || look % PROVE_EVERY_POLLS === 0) {
       try {
         const p = await prove();
         if (p.kind !== "unknown") return p;
@@ -266,7 +315,8 @@ export async function settleMint(
         // not an answer
       }
     }
-    if (io.now() >= deadline) throw new MintUnresolvedError(attempt.hash, attempt.owners, boundMs);
+    if (io.now() >= opts.again.readUntil()) throw new MintUnresolvedError(attempt.hash, attempt.owners, io.now() - began);
+    opts.again.look();
     await io.sleep(opts.pollMs ?? MINT_RESOLVE_POLL_MS);
   }
 }

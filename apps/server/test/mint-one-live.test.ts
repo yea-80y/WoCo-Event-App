@@ -288,6 +288,27 @@ test("sent, silent, and displaced: found out without the node ever refusing it",
   assert.deepEqual(held(), [1, 1]);
 });
 
+test("the network loses it: the same bytes are sent again, and it mints with no second signature", async () => {
+  rules = [{ mine: false }];
+  assert.deepEqual(await order(), [2, 3]);
+  assert.deepEqual([held(), signed.length, new Set(seen).size, seen.length], [[1, 1], 1, 1, 2]);
+});
+
+test("the wallet is out of gas, then topped up: the same bytes go through", async () => {
+  rules = [{ mine: false, say: { code: -32000, message: "insufficient funds for gas * price + value" } }];
+  assert.deepEqual(await order(), [2, 3]);
+  assert.deepEqual([held(), signed.length], [[1, 1], 1]);
+});
+
+test("nothing is sent again after the last moment to send", async () => {
+  rules = [{ mine: false }];
+  const p = assert.rejects(order(Date.now() + 3_000), /too late for another/);
+  await new Promise((r) => setTimeout(r, 9_000));
+  assert.deepEqual([seen.length, held()], [1, [0, 0]]);
+  step((s) => { s.nonce++; });
+  await p;
+});
+
 test("a node that answers for a block it has not got proves nothing: no second is signed", async () => {
   rivals = 1;
   answersAnyBlock = true;
