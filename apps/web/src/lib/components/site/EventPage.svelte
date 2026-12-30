@@ -8,7 +8,7 @@
   import { isPastEvent } from "../../utils/events.js";
   import { onMount, onDestroy } from "svelte";
   import { buildEventJsonLd, eventMetaDescription, EVENT_DESCRIPTION_MAX } from "@woco/shared";
-  import { setJsonLd, setMetaDescription, setTitle } from "../../seo/head.js";
+  import { setJsonLd, setMetaDescription, setNoIndex, setTitle } from "../../seo/head.js";
   import ClaimButton from "../../attendee/events/ClaimButton.svelte";
   import { FEATURES } from "@woco/shared";
   import { apiBase } from "../../api/http.js";
@@ -131,11 +131,13 @@
   // single-event page also bakes its Event at publish (#55, site/event-page.ts):
   // this replaces that block with live values, from the same facts projection.
   $effect(() => {
+    if (!shown) return;
+    setTitle(shown.title, siteName ?? undefined);
+    setMetaDescription(eventMetaDescription(shown, EVENT_DESCRIPTION_MAX - 1));
+  });
+  $effect(() => {
     if (!event) return;
     const ev = event;
-
-    setTitle(ev.title, siteName ?? undefined);
-    setMetaDescription(eventMetaDescription(ev, EVENT_DESCRIPTION_MAX - 1));
     setJsonLd(
       "event",
       buildEventJsonLd(ev, {
@@ -150,6 +152,7 @@
   onDestroy(() => {
     setJsonLd("event", null);
     setMetaDescription(null);
+    setNoIndex(false);
   });
 
   function dismissPurchaseSuccess() {
@@ -290,6 +293,7 @@
           event = null;
           error = "Event not found";
           setJsonLd("event", null);
+          setNoIndex(true);
           return;
         }
         if (!fresh) {

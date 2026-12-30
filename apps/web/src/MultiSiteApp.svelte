@@ -67,7 +67,9 @@
     return siteImageUrl(gatewayUrl, ref) || null;
   }
 
-  let route      = $state<Route>({ type: 'page', slug: '/' });
+  // Read before anything is drawn: else the home page is, with its pictures and requests, on the way to every other address.
+  // svelte-ignore state_referenced_locally
+  let route      = $state<Route>(site ? readRoute(site.siteId) : { type: 'page', slug: '/' });
   let menuOpen   = $state(false);
   let logoFailed = $state(false);
   let showIntro  = $state(false);
