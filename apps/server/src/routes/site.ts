@@ -111,7 +111,7 @@ export function suggestedHead(event: EventFeed | null, facts = false, details = 
     if (ld) head.ld = ld;
     if (!parseEventPageHead(head)) return base;
     // A title the head had to cut would be the page's own heading: then no details.
-    if (details && event.title.trim() === title) {
+    if (details && event.title?.trim() === title) {
       const shown = shownDetails(event);
       if (shown && parseEventPageHead({ ...head, event: shown })) head.event = shown;
     }
