@@ -17,7 +17,7 @@ const NO_READ: Record<string, string> = {
   "lib/creator/audience/MarketingComposer.svelte": "an email's picture, opened by somebody else",
 };
 const files = (readdirSync(SRC, { recursive: true }) as string[]).filter((f) => /\.(ts|svelte)$/.test(f));
-const code = (f: string) => readFileSync(new URL(f, SRC), "utf-8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, "");
+const code = (f: string) => readFileSync(new URL(f, SRC), "utf-8").replace(/\/\*[\s\S]*?\*\/|^\s*(?:\/\/|import \{ swarmFetch).*$/gm, "");
 export const bareRead = (s: string): boolean => /(?<![\w$])fetch\(\s*(`[^`]*|"[^"]*|'[^']*)\/(bytes|chunks)\//.test(s);
 
 test("no read by Swarm address uses fetch directly", () => {

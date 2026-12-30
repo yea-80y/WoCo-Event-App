@@ -16,8 +16,8 @@ const cssUrl = (background: string): string | undefined => /url\(["']?([^"')]+)/
 
 export function watchPictures(node: string, doc: Document = document): void {
   const asked = new WeakMap<Element, string>();
-  /** Pictures the own node is still to answer for: not asked yet (off screen), being asked, or `failed` on the page meanwhile. */
-  const open = new WeakMap<Element, { ask: () => void; failed?: true }>();
+  /** Pictures the own node is still to answer for, each with what asks it: one off screen waits until it is near. */
+  const open = new WeakMap<Element, () => void>();
 
   /** `stop` ends the search when the gateway's copy arrived first. */
   const load = (ref: string, done: (url: string | null) => void): (() => void) => {
@@ -39,25 +39,25 @@ export function watchPictures(node: string, doc: Document = document): void {
       near?.disconnect();
       stop?.();
       img.removeEventListener("load", end);
-      if (open.get(img) === mine) open.delete(img);
+      if (open.get(img) === ask) open.delete(img);
     };
-    const mine: { ask: () => void; failed?: true } = { ask() {
+    const ask = () => {
       if (started) return;
       started = true;
       stop = load(ref, (url) => {
-        const current = open.get(img) === mine && pictureRef(img.getAttribute("src")) === ref;
+        const current = open.get(img) === ask && pictureRef(img.getAttribute("src")) === ref;
         stop = undefined;
         end();
         if (!current) return;
-        if (url) { img.src = url; return; }
-        asked.delete(img);
-        if (mine.failed) img.dispatchEvent(new Event("error"));
+        if (!url) { asked.delete(img); return; }
+        img.loading = "eager"; // a block hidden because the gateway failed would never come near
+        img.src = url;
       });
-    } };
-    open.set(img, mine);
+    };
+    open.set(img, ask);
     img.addEventListener("load", end);
-    if (img.loading !== "lazy") return mine.ask();
-    near = new IntersectionObserver((seen) => { if (seen.some((s) => s.isIntersecting)) mine.ask(); }, { rootMargin: "200px" });
+    if (img.loading !== "lazy" || img.complete) return ask(); // complete without a picture: its gateway has failed
+    near = new IntersectionObserver((seen) => { if (seen.some((s) => s.isIntersecting)) ask(); }, { rootMargin: "200px" });
     near.observe(img);
   };
 
@@ -81,17 +81,8 @@ export function watchPictures(node: string, doc: Document = document): void {
     for (const inside of el.querySelectorAll("img, [style*='background']")) look(inside);
   };
 
-  // A gateway's failure is no reason to wait any longer. A picture that names no second address (`data-only-address`) would
-  // be taken off the page by its own handler, so that one hears of the failure only when the own node has none either.
-  doc.addEventListener("error", (e) => {
-    const img = e.target as HTMLImageElement | null;
-    const mine = img && open.get(img);
-    if (!mine) return;
-    mine.ask();
-    if (!("onlyAddress" in img.dataset)) return;
-    mine.failed = true;
-    e.stopImmediatePropagation();
-  }, true);
+  // A gateway's failure is no reason to wait until the picture is near.
+  doc.addEventListener("error", (e) => { open.get(e.target as Element)?.(); }, true);
 
   new MutationObserver((changes) => {
     for (const c of changes) {

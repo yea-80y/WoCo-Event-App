@@ -41,8 +41,8 @@ function page(...els: El[]) {
   copies = []; near = [];
   let error!: Fn;
   watchPictures(NODE, { querySelectorAll: () => els, addEventListener: (_: string, f: Fn, capture: boolean) => { assert.equal(capture, true); error = f; } } as never);
-  /** The gateway's copy failed. True when the picture's own handler hears of it. */
-  const fails = (img: Img) => { let through = true; error({ target: img, stopImmediatePropagation: () => { through = false; } }); return through; };
+  /** The gateway's copy failed; the picture's own handler hears of it as ever. */
+  const fails = (img: Img) => error({ target: img });
   return { asked: () => copies.map((c) => c.src), own: (i = 0) => copies[i], fails, src: (img: Img) => mutate([{ type: "attributes", target: img }]) };
 }
 const pic = (src: string, more: Partial<Img> = {}) => Object.assign(new Img(), { src }, more);
@@ -75,22 +75,26 @@ test("a picture already there, or not from Swarm, is left alone", () => {
 
 test("the gateway fails and the picture moves on to its next address: the own node is still in time", () => {
   const img = pic(`${GW}/bytes/${A}`), p = page(img);
-  assert.equal(p.fails(img), true, "its own handler picks the next address at once");
+  p.fails(img);
   img.src = `${ETHERNA}/bytes/${A}`; p.src(img);
   assert.equal(p.asked().length, 1, "the same picture is not asked for twice");
   p.own().onload!();
   assert.equal(img.src, `${NODE}/bytes/${A}`);
 });
 
-test("a picture with one address only is not given up while the own node looks, and is when that has none", () => {
-  const img = pic(`${GW}/bytes/${A}`, { dataset: { onlyAddress: "" } }), p = page(img);
-  assert.equal(p.fails(img), false);
-  p.own().onerror!();
-  assert.deepEqual(img.heard, ["error"]);
-  assert.equal(p.fails(img), true, "nobody is left to ask");
-  const other = pic(`${GW}/bytes/${A}`, { dataset: { onlyAddress: "" } }), q = page(other);
-  q.fails(other); q.own().onload!();
-  assert.deepEqual([other.src, other.heard], [`${NODE}/bytes/${A}`, []]);
+test("the gateway had failed before this was listening: the own node is asked, off screen or not", () => {
+  const img = pic(`${GW}/bytes/${A}`, { loading: "lazy", complete: true }), p = page(img);
+  assert.equal(p.asked().length, 1);
+  p.own().onload!();
+  assert.deepEqual([img.src, img.loading], [`${NODE}/bytes/${A}`, "eager"]);
+});
+
+test("a picture the own node has not got is left as it was, and asked for again when the page tries again", () => {
+  const img = pic(`${GW}/bytes/${A}`), p = page(img);
+  p.fails(img); p.own().onerror!();
+  assert.equal(img.src, `${GW}/bytes/${A}`);
+  p.src(img);
+  assert.equal(p.asked().length, 2);
 });
 
 test("a picture further down the page is asked for when it comes near, or when its gateway fails", () => {
