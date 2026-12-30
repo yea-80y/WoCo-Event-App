@@ -268,6 +268,11 @@ test("T2.6: an envelope whose seed is not the ring's generation 0 is refused, at
   }
 });
 
+test("the account the code's own envelope names wins over an address typed or filled in beside it", async () => {
+  const w = await world();
+  assert.equal((await openWithCode(w.io, w.door, addr(0xdead))).account, w.account);
+});
+
 test("T3.3: with no envelope, or one that cannot be read, the account address from the kit is enough", async () => {
   const none = await world({ envelope: null });
   await assert.rejects(openWithCode(none.io, none.door, null), refused("no-account"));
@@ -325,6 +330,26 @@ test("a full account: the code may bring it to twelve ways in; at twelve it is r
   await putPasskeyOn(eleven.io, eleven.door, await openWithCode(eleven.io, eleven.door, null), passkey("c3"));
   assert.equal(eleven.chain.sim.owners.length, MAX_RECOVERY_OWNERS);
   await assert.rejects(openWithCode(eleven.io, eleven.door, null), refused("full"));
+});
+
+test("a key taken off but not finished stays in the ring the recovery writes: the only trace that it still reads", async () => {
+  const w = await world({ others: 1 });
+  w.chain.sim.owners = w.chain.sim.owners.filter((o) => o !== w.before.address.toLowerCase());
+  const fresh = passkey("c3");
+  const { chain } = await putPasskeyOn(w.io, w.door, await openWithCode(w.io, w.door, null), fresh);
+  const entries = (await w.io.fetchRing(chain.ringRef!)).entries.map((e) => e.statement.coOwner);
+  assert.equal(entries.length, 4);
+  for (const a of [w.before.address, w.door.address, fresh.address]) assert.ok(entries.includes(a.toLowerCase()), a);
+});
+
+test("closed, the code signs nothing: no session and no device record", async () => {
+  const w = await world();
+  await w.io.begin(w.door, w.account);
+  w.close();
+  await assert.rejects(w.io.begin(w.door, w.account), { message: RECOVER_CLOSED_MESSAGE });
+  await assert.rejects(w.io.grant(w.door, w.account, passkey("c3"), 1), { message: RECOVER_CLOSED_MESSAGE });
+  await assert.rejects(w.io.revoke(w.door, w.account, passkey("c3"), "n"), { message: RECOVER_CLOSED_MESSAGE });
+  assert.deepEqual(w.posts, []);
 });
 
 test("a ring full of keys taken off but not finished counts too", async () => {
