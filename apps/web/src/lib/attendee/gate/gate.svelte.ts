@@ -15,7 +15,9 @@ let _prefillTicket = $state<string | undefined>(undefined);
 let _resolve: ((success: boolean) => void) | null = null;
 
 let _status = $state<GateStatusData | null>(null);
-let _statusFor: string | null = null;
+// State too: a screen that reads `status` before the first answer stops at this comparison, so a
+// change to `_status` alone would never redraw it.
+let _statusFor = $state<string | null>(null);
 let _refreshInFlight: Promise<GateStatusData | null> | null = null;
 
 export const gate = {
