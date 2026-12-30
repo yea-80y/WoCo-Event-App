@@ -2,8 +2,8 @@
  * What a visitor to an organiser's website or a single event's page downloads: no login code, and no
  * more than it needs. Both are really built here, because what ships is decided by the bundler.
  *
- * MUTATION: take signedOut() out of either config, or import the login store from a website's code by
- * another path, and a case goes red.
+ * MUTATION: take signedOut() out of either config, or import anything of the login
+ * from a website's code, and a case goes red.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -18,6 +18,9 @@ const web = fileURLToPath(new URL("..", import.meta.url));
 /** First script, compressed, in KB. Raise one only for something every visitor needs at once. */
 const PAGES = { "vite.multisite.config.ts": 90, "vite.site.config.ts": 70 };
 
+/** All of src/lib/auth that may ship: nobody is signed in, and the buy button's question about it. */
+const ACCOUNT_FILES = new Set(["signed-out.ts", "ensure-action.ts", "login-request.svelte.ts"]);
+
 for (const [config, limitKb] of Object.entries(PAGES)) {
   test(`${config}: no login code, no Node stand-ins, and a first script under ${limitKb} KB`, { timeout: 180_000 }, async () => {
     const cwd = process.cwd();
@@ -26,7 +29,8 @@ for (const [config, limitKb] of Object.entries(PAGES)) {
     const chunks = output.filter((o): o is Rollup.OutputChunk => o.type === "chunk");
     const shipped = chunks.flatMap((c) => Object.entries(c.modules).filter(([, m]) => m.renderedLength > 0).map(([id]) => id));
     assert.ok(shipped.some((id) => id.endsWith("/ClaimButton.svelte")), "the buy button is there");
-    for (const never of [/\/auth-store\.svelte\.ts$/, /\/lib\/auth\/signers\//, /@web3auth|@walletconnect|@metamask|@zerodev|permissionless/, /node-polyfills|crypto-browserify/]) {
+    assert.deepEqual(shipped.filter((id) => id.includes("/lib/auth/")).map((id) => id.split("/lib/auth/")[1]).filter((f) => !ACCOUNT_FILES.has(f)), []);
+    for (const never of [/@web3auth|@walletconnect|@metamask|@zerodev|permissionless/, /node-polyfills|crypto-browserify/]) {
       assert.deepEqual(shipped.filter((id) => never.test(id)), [], String(never));
     }
     const kb = gzipSync(chunks.find((c) => c.isEntry)!.code).length / 1024;
