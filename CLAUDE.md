@@ -216,7 +216,8 @@ Login methods. AUTHORITATIVE LIST = `AuthKind` in `packages/shared/src/auth/type
 
 REMOVED — do not reintroduce from old docs: Para embedded wallet and the local browser
 account (secp256k1 in IndexedDB) were both deleted in `e127c97` to cut eager bundle size.
-`SiteLoginModal.svelte:3` and `backup-signer.ts:173` carry comments explaining why.
+`backup-signer.ts:173` carries a comment explaining why. Websites and event pages carry NO login code:
+their builds swap the store for `lib/auth/signed-out.ts` (`vite-plugins/signed-out.ts`).
 
 Deferred signing: login just connects; the signatures are asked for on the first action
 that needs them, through ONE entry point — `auth.ensureAccountSetup({ identity })`, which
