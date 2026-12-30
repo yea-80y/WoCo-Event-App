@@ -14,6 +14,10 @@ const RESERVED = new Set(["assets", "icons", "bzz", "bytes", "api", "event", "sh
 const PATH_MAX = 80;
 /** Pages past this stay `#/` pages: it bounds what one publish stores. */
 export const SITE_PAGES_MAX = 100;
+/** Most lists of events a site can be built with. Each can hold every event it has. */
+export const SITE_EVENT_LISTS_MAX = 100;
+/** One file of a site at most: one intermediate chunk, the most a `/bytes` tree here may span (bytes-tree.ts). */
+export const SITE_HTML_MAX_BYTES = 128 * 4096;
 
 /** What marks a runtime release that can open a site at its page addresses (multi-site.html). */
 export const PAGE_PATHS_MARK = '<meta name="woco-page" content="">';

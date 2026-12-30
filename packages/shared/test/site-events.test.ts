@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { buildSiteCollection, SITE_EVENT_FILES_MAX_BYTES, SITE_HTML_MAX_BYTES } from "../src/site/collection.js";
-import { addressWords, eventCodeAt, eventPath, eventWithCode } from "../src/site/event-paths.js";
+import { addressWords, eventAddresses, eventCodeAt, eventPath, eventWithCode } from "../src/site/event-paths.js";
 import { cardPrice, eventCard, eventsOnGrid, eventsShown } from "../src/site/events-grid.js";
 import { cardsOf, parseSiteEventCopies, planSiteEvents, SITE_EVENTS_MAX, type SiteEventCopy } from "../src/site/site-events.js";
 import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "../src/site/page-paths.js";
@@ -55,6 +55,7 @@ test("an event with no name, a name that is no such words, or a shared code has 
   assert.equal(eventPath({ [SOON]: "a", [twin]: "b" }, twin), null);
   for (const names of [undefined, {}, { [LATER]: "a" }, "names", []] as never[]) assert.equal(eventPath(names, SOON), null);
   for (const words of ["Up", "a/b", "../x", "a--b", "-a", "a-", "a b", "a\n", `"><b>`, "x".repeat(61), 5, null, {}] as never[]) assert.equal(eventPath({ [SOON]: words }, SOON), null, String(words));
+  assert.equal(eventAddresses(Object.fromEntries(Array.from({ length: 50_000 }, (_e, i) => [id(i), "x"]))).size, 50_000, "found once for all of them");
   assert.equal(eventPath({ __proto__: "a", constructor: "b" } as never, "constructor"), null);
   assert.equal(eventPath(Object.create({ [SOON]: "inherited" }), SOON), null);
 });
@@ -243,6 +244,17 @@ test("events past the size limit have no file, and the site still publishes", as
   assert.ok(files.every((t) => new TextEncoder().encode(t).length <= SITE_HTML_MAX_BYTES));
   await opener(c)(`events/big-${id(249).slice(0, 8)}`);
   await assert.rejects(opener(c)(`events/big-${id(100).slice(0, 8)}`), "the oldest go first");
+});
+
+test("a site made of lists is refused before the work of writing them out", () => {
+  const many = copies(Array.from({ length: SITE_EVENTS_MAX }, (_e, i) => copy(id(i), `"${"'".repeat(150)}${i}`, i + 1, { location: "'".repeat(300) })));
+  const lists = (n: number) => ({ ...SITE, pages: [page("/", "Home"), page("/events", "Events", ...Array.from({ length: n }, () => ({ type: "eventsGrid", mode: "all" })))], eventNames: {} });
+  const started = process.cpuUsage();
+  assert.throws(() => build({ site: lists(101), events: copies() }), /too many lists/);
+  assert.throws(() => build({ site: lists(5_000), events: many }), /too many lists/);
+  assert.throws(() => build({ site: lists(100), events: many }), /too large/);
+  const { user } = process.cpuUsage(started);
+  assert.ok(user < 2_000_000, `${Math.round(user / 1000)} ms`);
 });
 
 test("the largest list the app can send is built in good time", () => {

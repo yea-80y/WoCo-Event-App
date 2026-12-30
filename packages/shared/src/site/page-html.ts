@@ -1,6 +1,6 @@
 /** One published page's HTML: its own title, description, canonical and words (page-words.ts). */
 import { deployHeadLines, escapeHtmlAttribute, injectBeforeHeadClose, siteConfigScript, withDocumentTitle, type PageHead } from "./render.js";
-import { SITE_EVENTS_FILE } from "./events-grid.js";
+import { isEventList, SITE_EVENTS_FILE } from "./events-grid.js";
 import { PAGE_PATHS_MARK, pagesWithPaths } from "./page-paths.js";
 import { pageExcerpt, pageWordsHtml, type ListedEvents } from "./page-words.js";
 import type { Page, Site } from "./types.js";
@@ -43,7 +43,7 @@ export function renderPageHtml(input: { template: string; config: unknown; site:
   const title = !path || !name ? brand : withBrand(name, brand);
   const description = page.metaDescription?.trim() || (path ? "" : site.theme.siteDescription?.trim()) || pageExcerpt(site, page, undefined, events);
   // Asked for with the page itself, so its events are there by the time the site draws them.
-  const lists = events && page.sections?.some((s) => s?.type === "eventsGrid" || s?.type === "featuredEvent");
+  const lists = events && page.sections?.some(isEventList);
   return fillTemplate({
     template: input.template, site, gatewayUrl: input.gatewayUrl, head: { title, description, path },
     scripts: `${path ? `<script src="./${SITE_CONFIG_FILE}"></script>` : siteConfigScript(input.config)}` +

@@ -830,16 +830,11 @@ test("event page: page-config is a signed GET with a query string, and the serve
 });
 
 test("event page: the suggested head never ends on half of an emoji", async () => {
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const { EVENT_PAGE_TITLE_MAX, parseEventPageHead } = await import("@woco/shared");
-  // getEvent is unavailable here, so test the shaping through the shared parser's rule directly:
-  // a title cut at the limit inside a surrogate pair must still round-trip as text.
-  const title = "x".repeat(EVENT_PAGE_TITLE_MAX - 1) + "\u{1F389}";
-  let cut = title.slice(0, EVENT_PAGE_TITLE_MAX);
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  assert.equal(cut, "x".repeat(EVENT_PAGE_TITLE_MAX - 1));
-  assert.ok(parseEventPageHead({ title: cut }));
-  const src = readFileSync(new URL("../src/routes/site.ts", import.meta.url), "utf8");
-  assert.match(src, /if \(\/\[\\uD800-\\uDBFF\]\$\/\.test\(title\)\) title = title\.slice\(0, -1\);/, "the route drops a trailing high surrogate");
+  const { title } = suggestedHead(feedEvent({ title: "x".repeat(EVENT_PAGE_TITLE_MAX - 1) + "\u{1F389}" }));
+  assert.equal(title, "x".repeat(EVENT_PAGE_TITLE_MAX - 1));
+  assert.ok(parseEventPageHead({ title }));
 });
 
 test("event page: only the creator gets the page config or publishes the page", async () => {
@@ -872,7 +867,7 @@ function feedEvent(over: Record<string, unknown> = {}) {
 }
 
 test("event page: the suggested head adds the description and facts only for an app that asks (head=2, #55)", async () => {
-  const { suggestedHead } = await import("../src/routes/site.js");
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const { eventLdFacts, parseEventPageHead } = await import("@woco/shared");
   const ev = feedEvent();
   // An app from before #55 passes the head through and renders title + image only.
@@ -902,7 +897,7 @@ test("event page: the suggested head adds the description and facts only for an 
 });
 
 test("event page: a build with the facts is admitted; one that dropped or changed them is refused before any upload (#55)", async () => {
-  const { suggestedHead } = await import("../src/routes/site.js");
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const who = await organiser();
   const eventId = eventOf(who);
   const head = suggestedHead(feedEvent(), true);
@@ -935,7 +930,7 @@ async function registered(eventId: string, seriesId: string, version: string, co
 }
 
 test("event page: the event itself goes in the suggested head only for an app that asks (details=1)", async () => {
-  const { suggestedHead } = await import("../src/routes/site.js");
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const { parseEventPageHead, EVENT_PAGE_TITLE_MAX } = await import("@woco/shared");
   const eventId = `evt-${randomUUID().slice(0, 12)}`;
   const ledger = await registered(eventId, "s1", "ledger2");
@@ -957,8 +952,67 @@ test("event page: the event itself goes in the suggested head only for an app th
   }
 });
 
+// ---------------------------------------------------------------------------
+// Websites with a page per event
+// ---------------------------------------------------------------------------
+
+test("website: a page is stored only for an event on the site's own list, or a cancelled one of its owner's", async () => {
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
+  const { recordEventFeedSigner } = await import("../src/lib/event/feed-signer-record.js");
+  const { recordCancellation } = await import("../src/lib/event/cancellations.js");
+  const sites = await import("../src/routes/sites.js");
+  const v1 = { version: 1, line: "site" as const, store: "etherna" as const, release: RELEASE.release, rootNode: RELEASE_ROOT_NODE, template: RELEASE.template };
+  const template = (RELEASE.template as string).replace("</title>", `</title>${shared.PAGE_PATHS_MARK}${shared.EVENT_PATHS_MARK}${shared.EVENT_FILES_MARK}`);
+  sites.__sitesDeployTestHooks.setRuntimeKit(async () => ({ ...v1, template }));
+
+  const [who, other] = [await organiser(), await organiser()];
+  const siteId = newSiteId(who);
+  const [listed, cancelled, elsewhere, theirs] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, by] of [[listed, who], [cancelled, who], [elsewhere, who], [theirs, other]] as const) recordEventFeedSigner(id, PAGE_SIGNER, by.address);
+  for (const id of [cancelled, theirs]) assert.ok(recordCancellation({ eventId: id, by: "0x0", feeReturned: false }));
+  const ledger = await registered(listed, "s1", "ledger2");
+  assert.equal((await publish(who, siteId, [{ eventId: listed }])).status, 200);
+
+  const copyOf = (eventId: string) => ({ eventId, head: suggestedHead(feedEvent({ eventId }), true, true) });
+  const deployWith = async (events: unknown[], change: Record<string, unknown> = {}) => {
+    const site = { ...siteFor(siteId), ownerAddress: who.address.toLowerCase(), eventNames: Object.fromEntries((events as { eventId: string }[]).map((e) => [e.eventId, "friday-gig"])) };
+    const siteEvents = { at: 1_790_000_000_000, events };
+    const built = buildSiteCollection({
+      site, urls: siteRenderUrls({ apiUrl: PUBLIC_BASE, gatewayUrl: ETHERNA_URL, wocoAppUrl: "https://woco.eth.limo" }), template, release: RELEASE.release, releaseRootNode: RELEASE_ROOT_NODE,
+      pagePaths: true, eventPaths: true, events: siteEvents as never,
+    });
+    const objects = built.objects.map((o) => Buffer.from(o.data).toString("base64"));
+    const r = await call(who, `/api/sites/${siteId}/deploy`, { apiUrl: PUBLIC_BASE, gatewayUrl: ETHERNA_URL, site, collection: { runtimeVersion: 1, objects }, pagePaths: true, eventPaths: true, siteEvents, ...change });
+    return { r, built };
+  };
+  const before = contents.size;
+  for (const [why, events] of [["an event the site does not list", [copyOf(elsewhere)]], ["somebody else's cancelled event", [copyOf(theirs)]], ["one good and one not", [copyOf(listed), copyOf(elsewhere)]]] as const) {
+    const { r } = await deployWith([...events]);
+    assert.deepEqual([r.status, r.json.error], [409, "The events on this website have changed - reload the page, then publish again."], why);
+  }
+  const copy = copyOf(listed);
+  assert.deepEqual(copy.head.event!.series[0]!.ledger, ledger);
+  const lie = { ...copy, head: { ...copy.head, event: { ...copy.head.event!, series: [{ ...copy.head.event!.series[0]!, ledger: { ...ledger, contract: `0x${"99".repeat(20)}` } }] } } };
+  assert.equal((await deployWith([lie])).r.status, 409, "tickets said to sell at another contract");
+  const other2 = { at: 1_790_000_000_000, events: [{ ...copy, head: { ...copy.head, title: "Other words" } }] };
+  assert.deepEqual([(await deployWith([copy], { siteEvents: other2 })).r.json.code, (await deployWith([copy], { siteEvents: undefined })).r.json.code], ["COLLECTION_MISMATCH", "COLLECTION_MISMATCH"], "built with other events than it says");
+  assert.equal((await deployWith([copy], { siteEvents: { events: [] } })).r.status, 400);
+  assert.equal(contents.size, before, "nothing stored");
+
+  const { r, built } = await deployWith([copy, copyOf(cancelled)]);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data!.contentHash, built.root);
+  const { resolveMantarayPath } = await import("@woco/shared/swarm/mantaray");
+  for (const id of [listed, cancelled]) {
+    const data = await resolveMantarayPath(built.rootNode, `events/friday-gig-${id.slice(0, 8)}`, async (a) => contents.get(a)!.subarray(8));
+    assert.ok(contents.has(data), "its page is stored, for anyone to read");
+  }
+  sites.__sitesDeployTestHooks.setRuntimeKit(async (store) => ({ ...v1, store }));
+  await settle();
+});
+
 test("event page: a page may say only what this server recorded about where its tickets sell", async () => {
-  const { suggestedHead, registeredLedger, ledgersAreOurs } = await import("../src/routes/site.js");
+  const { suggestedHead, registeredLedger, ledgersAreOurs } = await import("../src/lib/site/event-head.js");
   const { recordOnChainEventId } = await import("../src/lib/event/onchain-registry.js");
   const who = await organiser();
   const eventId = eventOf(who);

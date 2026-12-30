@@ -11,7 +11,7 @@
  * sign-off 12-07 S2: source pins did not catch R1).
  */
 import { ETHERNA_GATEWAY_URL, FEATURES, SUB_ENS_DEPLOYMENTS, eventPageFeedTopic, multisiteFeedTopic } from "@woco/shared";
-import type { ApiResponse, EventFeed, Site, SiteEventEntry } from "@woco/shared";
+import type { ApiResponse, EventFeed, Site, SiteEventCopies, SiteEventEntry } from "@woco/shared";
 import { buildEnv } from "../build-env.js";
 import { bindWritesTo, holdWritesBy } from "../swarm/write-hold.js";
 import { keepCarriedHold, takeCarriedHold } from "./carried-hold.js";
@@ -118,10 +118,11 @@ export interface RotationIO {
   /** Writes signed by `owner` refused at send time once `alive()` is false (F4, `write-hold.ts`). */
   bindWrites(owner: string, alive: () => boolean): () => void;
   siteEvents(siteId: string): Promise<SiteEventEntry[] | null>;
+  readSiteEvents(site: Site, events: SiteEventEntry[]): Promise<ApiResponse<{ copies: SiteEventCopies }>>;
   publishSitePointer(site: Site, events: SiteEventEntry[], signer: string, gatewayUrl: string): Promise<{ ok: boolean; code?: string; error?: string }>;
   deploySite(
     siteId: string,
-    opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl: string; site: Site; parentAddress: string; paced: true },
+    opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl: string; site: Site; events: SiteEventCopies; parentAddress: string; paced: true },
     signer: ContentFeedSigner,
   ): Promise<ApiResponse<DeploySiteResult>>;
   deployEventPage(
@@ -659,9 +660,13 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
       if (!pub.ok && pub.code === "SITE_ID_RETIRED") return;
       if (!pub.ok) throw new Error(pub.error ?? `site ${siteId} not republished`);
       guard();
+      // The addresses its events have already: the settings, which are not written here, hold no others.
+      const read = await io.readSiteEvents(site, events);
+      if (!read.ok || !read.data) throw new Error(read.error ?? `site ${siteId} events not read`);
+      guard();
       const dep = await io.deploySite(
         siteId,
-        { apiUrl: io.apiUrl, gatewayUrl: io.siteGateway, wocoAppUrl: io.appUrl, site, parentAddress: parent, paced: true },
+        { apiUrl: io.apiUrl, gatewayUrl: io.siteGateway, wocoAppUrl: io.appUrl, site, events: read.data.copies, parentAddress: parent, paced: true },
         keys.feedSigner,
       );
       if (!dep.ok || !dep.data) throw new Error(dep.error ?? `site ${siteId} not redeployed`);
@@ -746,6 +751,7 @@ export function liveRotationIO(): RotationIO {
       const { publishSitePointer } = await import("../api/sites.js");
       return publishSitePointer(site, events, signer, gatewayUrl);
     },
+    readSiteEvents: async (site, events) => (await import("../api/site-events.js")).readSiteEvents(site, events),
     deploySite: async (siteId, opts, signer) => (await import("../api/sites.js")).deploySite(siteId, opts, signer),
     deployEventPage: async (eventId, opts, signer) => (await import("../api/sites.js")).deployEventPage(eventId, opts, signer),
     mayPointSilently: async (label) => (await import("../sub-ens/pointer-policy.js")).pointerBlockedReason("passkey", "site", "client", true, label) === null,

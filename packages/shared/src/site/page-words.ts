@@ -6,9 +6,9 @@
  * Organiser text goes straight into HTML here, so every value passes `escapeHtmlAttribute`.
  */
 import { escapeHtmlAttribute as esc } from "./render.js";
-import { eventPath } from "./event-paths.js";
+import { eventAddresses } from "./event-paths.js";
 import { eventsOnGrid, type EventCard } from "./events-grid.js";
-import { pagePath, pagesWithPaths } from "./page-paths.js";
+import { pagePath, pagesWithPaths, SITE_HTML_MAX_BYTES } from "./page-paths.js";
 import { safeHref } from "./safe-href.js";
 import type { Page, Section, Site } from "./types.js";
 
@@ -19,9 +19,9 @@ const tag = (name: string, v: unknown): string => (text(v) ? `<${name}>${esc(tex
 export interface ListedEvents { at: number; cards: readonly (EventCard & { when: string })[] }
 
 /** What the words of a page are made with: the addresses the site has, found once, and its events. */
-interface Around { paths: ReadonlySet<string>; names: Site["eventNames"]; events?: ListedEvents }
+interface Around { paths: ReadonlySet<string>; eventAt: ReadonlyMap<string, string>; events?: ListedEvents }
 const around = (site: Site, eventPaths?: boolean, events?: ListedEvents): Around =>
-  ({ paths: new Set(["", ...pagesWithPaths(site, eventPaths).map((p) => p.path)]), names: site.eventNames, events });
+  ({ paths: new Set(["", ...pagesWithPaths(site, eventPaths).map((p) => p.path)]), eventAt: eventAddresses(site.eventNames), events });
 
 /**
  * Markdown marks removed; the words of a link are kept. The server runs this on organisers' text,
@@ -59,8 +59,8 @@ function link({ paths }: Around, label: unknown, href: unknown): string {
 }
 
 /** An event in a list: its name, leading to its own page, and what the list's card says of it. */
-function listed({ names }: Around, e: ListedEvents["cards"][number]): string {
-  const path = eventPath(names, e.eventId);
+function listed({ eventAt }: Around, e: ListedEvents["cards"][number]): string {
+  const path = eventAt.get(e.eventId);
   const title = path ? `<a href="./${esc(path)}">${esc(e.title)}</a>` : esc(e.title);
   return `<h3>${title}</h3>${tag("p", [e.when, e.location, e.price].filter(Boolean).join(" - "))}`;
 }
@@ -101,7 +101,12 @@ export const siteNavHtml = (site: Site): string => navWords(site, around(site, t
 
 export function pageWordsHtml(site: Site, page: Page, eventPaths?: boolean, events?: ListedEvents): string {
   const a = around(site, eventPaths, events);
-  const body = (page.sections ?? []).map((s) => sectionWords(a, s)).join("");
+  let body = "";
+  for (const s of page.sections ?? []) {
+    body += sectionWords(a, s);
+    // Each list may repeat every event the site has: stop once no file can hold them.
+    if (events && body.length > SITE_HTML_MAX_BYTES) throw new Error("site is too large to publish");
+  }
   // Every page has one main heading: its first big one, else its title.
   const h1 = body.includes("<h1>") ? "" : tag("h1", page.slug === "/" ? site.theme.brandName : page.title);
   return `${navWords(site, a)}<main>${h1}${body}</main>`;
@@ -110,9 +115,12 @@ export function pageWordsHtml(site: Site, page: Page, eventPaths?: boolean, even
 /** The start of what a page says, for a description its organiser did not write. */
 export function pageExcerpt(site: Site, page: Page, max = 155, events?: ListedEvents): string {
   const a = around(site, true, events);
-  const words = (page.sections ?? [])
-    .map((s) => sectionWords(a, s).replace(/<h[12]>.*?<\/h[12]>|<p><a .*?<\/p>/g, "").replace(/<\/h3>/g, ": ").replace(/<\/p>/g, " ").replace(/<[^>]*>/g, ""))
-    .join(" ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  let words = "";
+  for (const s of page.sections ?? []) {
+    if (words.length > max) break;
+    words = `${words} ${sectionWords(a, s).replace(/<h[12]>.*?<\/h[12]>|<p><a .*?<\/p>/g, "").replace(/<\/h3>/g, ": ").replace(/<\/p>/g, " ").replace(/<[^>]*>/g, "")
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")}`.replace(/\s+/g, " ").trim();
+  }
   if (words.length <= max) return words;
   const cut = words.slice(0, max - 1);
   return `${cut.slice(0, cut.lastIndexOf(" ") > 80 ? cut.lastIndexOf(" ") : cut.length).replace(/[\s,.;:-]+$/, "")}…`;

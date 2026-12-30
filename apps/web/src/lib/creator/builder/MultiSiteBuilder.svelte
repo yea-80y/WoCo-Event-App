@@ -842,13 +842,18 @@
       stillThatSite();
       // One copy for every step below: a change made from here on belongs to the next publish.
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
+      // Without a feed signer the settings have no room for the addresses its events keep.
+      const read = feedSigner ? await (await import('../../api/site-events.js')).readSiteEvents(sent.site, sent.events) : null;
+      if (read && !read.ok) throw new Error(read.error);
+      stillThatSite();
+      if (read?.data) sent.site.eventNames = site.eventNames = read.data.names;
       const feedRes = await publishSite(sent.site, sent.events, feedSigner, gatewayUrl, retry);
       publishWaitNote = '';
       if (feedRes.code === 'STRIPE_VERIFICATION_REQUIRED') throw new StripeVerificationNeeded(feedRes.error);
       if (!feedRes.ok) throw new Error(feedRes.error ?? 'Publish failed');
 
       // parentAddress: build the site here on the shared runtime (#1032); the server checks it.
-      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, parentAddress: auth.parent }, feedSigner, retry);
+      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, parentAddress: auth.parent }, feedSigner, retry);
       publishWaitNote = '';
       if (!deployRes.ok || !deployRes.data) {
         if (deployRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();

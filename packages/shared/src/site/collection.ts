@@ -29,11 +29,12 @@ import {
 import { isEthernaGatewayUrl, isWocoGatewayUrl, WOCO_GATEWAY_URL } from "../swarm/feed-routes.js";
 import { isSiteRuntimeFileType, SITE_RUNTIME_INDEX_DOCUMENT, type SiteRuntimeRoot, type SiteRuntimeStore } from "./runtime-release.js";
 import { renderSiteHtml, siteConfigJs, sitePwaManifest } from "./render.js";
-import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "./page-paths.js";
+import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK, SITE_EVENT_LISTS_MAX, SITE_HTML_MAX_BYTES } from "./page-paths.js";
 import { renderPageHtml, sitePages, SITE_CONFIG_FILE } from "./page-html.js";
 import { renderEventFileHtml } from "./event-file.js";
-import { eventPath } from "./event-paths.js";
-import { eventsShown, SITE_EVENTS_FILE } from "./events-grid.js";
+import { eventAddresses } from "./event-paths.js";
+import { siteNavHtml } from "./page-words.js";
+import { eventsShown, isEventList, SITE_EVENTS_FILE } from "./events-grid.js";
 import { cardsOf, type SiteEventCopies } from "./site-events.js";
 import { eventPagePwaManifest, renderEventPageHtml, type EventPageConfig, type EventPageHead } from "./event-page.js";
 import type { Site } from "./types.js";
@@ -43,8 +44,7 @@ export const SITE_INDEX_DOCUMENT = SITE_RUNTIME_INDEX_DOCUMENT.site;
 const SITE_FILES_EDGE = "m";
 const HTML_TYPE = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json";
-/** One intermediate chunk: the most a `/bytes` tree here may span (bytes-tree.ts). */
-export const SITE_HTML_MAX_BYTES = 128 * 4096;
+export { SITE_HTML_MAX_BYTES };
 /** A site's own files together: its menu is in every page, so 100 pages could each repeat a huge one. */
 export const SITE_FILES_MAX_BYTES = 3 * SITE_HTML_MAX_BYTES;
 /** Its events' files together, beside those. One is about 10 KB, and 60 KB with the longest description. */
@@ -235,6 +235,8 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   const when = new Map(copies?.events.map((e) => [e.eventId, e.head.event.when]));
   const events = copies && { at: copies.at, cards: cards.map((c) => ({ ...c, when: when.get(c.eventId)! })) };
   if (copies) {
+    const lists = (site.pages ?? []).reduce((n, p) => n + (p?.sections ?? []).filter(isEventList).length, 0);
+    if (lists > SITE_EVENT_LISTS_MAX) throw new Error("site has too many lists of events to publish");
     const shown = eventsShown(site, cards, copies.at);
     add(SITE_EVENTS_FILE, JSON_TYPE, JSON.stringify(cards.filter((c) => shown.has(c.eventId))));
   }
@@ -270,12 +272,14 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
  */
 function eventFiles({ site, urls, template }: Parameters<typeof buildSiteCollection>[0], copies: SiteEventCopies | undefined): [string, string, Uint8Array][] {
   const out: [string, string, Uint8Array][] = [];
+  const eventAt = eventAddresses(site.eventNames);
+  const nav = siteNavHtml(site);
   let left = SITE_EVENT_FILES_MAX_BYTES;
   const latestFirst = [...(copies?.events ?? [])].sort((a, b) => Date.parse(b.head.event.startDate) - Date.parse(a.head.event.startDate));
   for (const event of latestFirst) {
-    const path = eventPath(site.eventNames, event.eventId);
+    const path = eventAt.get(event.eventId);
     if (!path) continue;
-    const html = renderEventFileHtml({ template, site, gatewayUrl: urls.gatewayUrl, contentGatewayUrl: urls.contentGatewayUrl ?? urls.gatewayUrl, path, event });
+    const html = renderEventFileHtml({ template, site, gatewayUrl: urls.gatewayUrl, contentGatewayUrl: urls.contentGatewayUrl ?? urls.gatewayUrl, path, event, nav });
     const data = new TextEncoder().encode(html);
     if (data.length > SITE_HTML_MAX_BYTES || data.length > left) continue;
     left -= data.length;

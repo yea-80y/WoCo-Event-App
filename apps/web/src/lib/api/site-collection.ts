@@ -8,7 +8,7 @@
  * Every website is published this way; a failure here is the publish's answer.
  */
 
-import type { EventPageConfig, EventPageHead, Site, SiteRuntimeLine, SiteRuntimeRoot, SiteRuntimeStore } from "@woco/shared";
+import type { EventPageConfig, EventPageHead, Site, SiteEventCopies, SiteRuntimeLine, SiteRuntimeRoot, SiteRuntimeStore } from "@woco/shared";
 import { buildEventPageCollection, buildSiteCollection, siteRenderUrls, siteStoreForGateway } from "@woco/shared/site/collection";
 
 interface RuntimeKit {
@@ -74,6 +74,7 @@ export async function buildClientSiteCollection(input: {
   apiUrl: string;
   gatewayUrl: string;
   wocoAppUrl: string;
+  events?: SiteEventCopies;
 }): Promise<ClientSiteBuild> {
   const store = siteStoreForGateway(input.gatewayUrl);
   const read = await readKit(input.apiUrl, store);
@@ -90,12 +91,15 @@ export async function buildClientSiteCollection(input: {
       releaseRootNode: fromBase64(kit.rootNode),
       pagePaths: true,
       eventPaths: true,
+      events: input.events,
     });
     return { ok: true, built: { site, root: built.root, body: { runtimeVersion: kit.version, objects: built.objects.map((o) => toBase64(o.data)) } } };
   } catch (e) {
     // A kit that does not match its own release, or a site too large to publish.
     console.warn("[site publish] building in the browser failed:", e);
-    return { ok: false, error: e instanceof Error && /too large/.test(e.message) ? "This website is too large to publish." : OFFLINE };
+    const why = e instanceof Error ? e.message : "";
+    if (/too large/.test(why)) return { ok: false, error: "This website is too large to publish." };
+    return { ok: false, error: /too many lists/.test(why) ? "This website shows its events in too many places to publish. Take some of them out." : OFFLINE };
   }
 }
 

@@ -1,7 +1,7 @@
 /** Which events a website's lists show, and in what order: at publish and when a visitor opens it. */
 import { headlinePriceLine } from "../event/fees.js";
 import type { EventFeed } from "../event/types.js";
-import type { EventsGridSection, Site } from "./types.js";
+import type { EventsGridSection, Section, Site } from "./types.js";
 
 /** The published lists' events, for a page to draw them from, wherever the site was opened. */
 export const SITE_EVENTS_FILE = "site-events.json";
@@ -38,6 +38,9 @@ export function cardPrice(price: string | undefined, none: string): string {
   const [least, most] = (price ?? "").split(" - ");
   return !least ? none : most ? `From ${least}` : least;
 }
+
+/** A part of a page that shows events. */
+export const isEventList = (s: Section): boolean => s?.type === "eventsGrid" || s?.type === "featuredEvent";
 
 /** The cards one events list shows, of events given in the organiser's order. */
 export function eventsOnGrid<T extends { startDate: string; featured?: boolean }>(

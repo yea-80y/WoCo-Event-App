@@ -8,7 +8,6 @@ import { eventImageUrl } from "./event-page.js";
 import { eventPageWordsHtml, type EventPageShown } from "./event-page-details.js";
 import { EVENT_FILES_MARK } from "./page-paths.js";
 import { fillTemplate, HIDDEN_WORDS, siteBrand, SITE_CONFIG_FILE, withBrand } from "./page-html.js";
-import { siteNavHtml } from "./page-words.js";
 import { canonicalPageUrl, jsonForInlineScript, setGlobalJs } from "./render.js";
 import type { SiteEventCopy } from "./site-events.js";
 import type { Site } from "./types.js";
@@ -33,8 +32,8 @@ function look(site: Site): string | null {
   );
 }
 
-/** `contentGatewayUrl`: where event pictures are, which can be another gateway than the site's. */
-export function renderEventFileHtml(input: { template: string; site: Site; gatewayUrl: string; contentGatewayUrl: string; path: string; event: SiteEventCopy }): string {
+/** `contentGatewayUrl`: where event pictures are, which can be another gateway than the site's. `nav`: `siteNavHtml`. */
+export function renderEventFileHtml(input: { template: string; site: Site; gatewayUrl: string; contentGatewayUrl: string; path: string; event: SiteEventCopy; nav: string }): string {
   const { site, path, event: { eventId, head } } = input;
   const brand = siteBrand(site);
   const name = head.title.trim();
@@ -56,6 +55,6 @@ export function renderEventFileHtml(input: { template: string; site: Site; gatew
     head: { title: withBrand(name, brand), description: head.description ?? "", path, imageUrl },
     scripts: `<script defer src="./${SITE_CONFIG_FILE}"></script>\n  <script>${setGlobalJs("SITE_EVENT", shown)}</script>` +
       (ld ? `\n  <script type="application/ld+json" data-woco-seo="event">${jsonForInlineScript(ld)}</script>` : ""),
-    words: `${style ? "" : HIDDEN_WORDS}${eventPageWordsHtml(shown, imageUrl, { nav: siteNavHtml(site), look: style ?? "" })}`,
+    words: `${style ? "" : HIDDEN_WORDS}${eventPageWordsHtml(shown, imageUrl, { nav: input.nav, look: style ?? "" })}`,
   });
 }

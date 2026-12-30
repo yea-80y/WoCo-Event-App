@@ -248,7 +248,9 @@ export async function until(done: () => boolean | Promise<boolean>, what: string
   assert.fail(`never happened: ${what}`);
 }
 
-export async function save(o: Organiser, body: Record<string, string>) {
+export const save = (o: Organiser, body: Record<string, string>) => send(o, "/api/swarm/soc", body);
+/** A signed-in request of the organiser's. */
+export async function send(o: Organiser, path: string, body: unknown) {
   const session = Wallet.createRandom();
   const nonce = randomUUID();
   const message = {
@@ -261,13 +263,13 @@ export async function save(o: Organiser, body: Record<string, string>) {
   const text = JSON.stringify(body);
   const ts = String(Date.now());
   const reqNonce = randomUUID();
-  const resp = await app.request("/api/swarm/soc", {
+  const resp = await app.request(path, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Session-Address": session.address,
       "X-Session-Delegation": Buffer.from(JSON.stringify({ message, parentSig })).toString("base64"),
-      "X-Session-Sig": await session.signMessage(["woco-session-v1", "POST", "/api/swarm/soc", ts, reqNonce, createHash("sha256").update(text).digest("hex")].join("\n")),
+      "X-Session-Sig": await session.signMessage(["woco-session-v1", "POST", path, ts, reqNonce, createHash("sha256").update(text).digest("hex")].join("\n")),
       "X-Session-Nonce": reqNonce,
       "X-Session-Timestamp": ts,
     },

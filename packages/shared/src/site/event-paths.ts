@@ -27,17 +27,24 @@ export const addressWords = (title: string): string =>
     .replace(/[^a-z0-9]+/g, "-").slice(0, WORDS_MAX).replace(/^-|-$/g, "");
 
 /**
- * The file an event is stored as below the site's root, or null when it has none: it is not named,
- * its words are not such words, or another named event has the same code.
+ * The file each named event is stored as below the site's root, by event id. Without one: words
+ * that are no such words, and every event whose code another named event has too.
  */
-export function eventPath(names: EventNames | undefined, eventId: string): string | null {
-  const code = eventCode(eventId);
-  if (!code || !names || !Object.prototype.hasOwnProperty.call(names, eventId)) return null;
-  const words: unknown = names[eventId];
-  if (typeof words !== "string" || words.length > WORDS_MAX || !/^(?:[a-z0-9]+(?:-[a-z0-9]+)*)?$/.test(words)) return null;
-  if (Object.keys(names).some((id) => id !== eventId && id.startsWith(code))) return null;
-  return `events/${words ? `${words}-` : ""}${code}`;
+export function eventAddresses(names: EventNames | undefined): ReadonlyMap<string, string> {
+  const ids = names && typeof names === "object" ? Object.keys(names) : [];
+  const sharing = new Map<string, number>();
+  for (const id of ids) sharing.set(id.slice(0, 8), (sharing.get(id.slice(0, 8)) ?? 0) + 1);
+  const out = new Map<string, string>();
+  for (const id of ids) {
+    const code = eventCode(id);
+    const words: unknown = names![id];
+    if (!code || sharing.get(code) !== 1 || typeof words !== "string") continue;
+    if (words.length > WORDS_MAX || !/^(?:[a-z0-9]+(?:-[a-z0-9]+)*)?$/.test(words)) continue;
+    out.set(id, `events/${words ? `${words}-` : ""}${code}`);
+  }
+  return out;
 }
+export const eventPath = (names: EventNames | undefined, eventId: string): string | null => eventAddresses(names).get(eventId) ?? null;
 
 /** The one event of a site with this code. Two that share it are never told apart by guessing. */
 export function eventWithCode(code: string, eventIds: Iterable<string>): string | null {
