@@ -41,7 +41,7 @@ interface Pay { amount: number; disputed?: boolean; refunds: ChargeRefund[]; dis
 function world() {
   let now = T0, made = 0;
   const w = {
-    busy: false, sold: true, move: null as null | Partial<TicketMove>, checkins: [] as Array<string | { at: string; owner: string }>,
+    busy: false, sold: true, move: null as null | Partial<TicketMove>, moves: [] as TicketMove[], checkins: [] as Array<string | { at: string; owner: string }>,
     pays: {} as Record<string, Pay>, asked: [] as Array<{ pi: string; kind: string; amount: number; key: string }>,
     createAs: "succeeded" as string, createError: null as null | string, lostReply: false, readError: false, takeBackOk: true, takenBack: [] as string[], told: [] as string[],
     tick: (ms: number) => { now += ms; },
@@ -50,6 +50,7 @@ function world() {
   const deps: WorkerDeps = {
     isBeingFulfilled: () => w.busy,
     moveOf: () => w.move as TicketMove | null,
+    movesOfSale: (id) => w.moves.filter((m) => m.toSession === id),
     soldOn: () => w.sold,
     takeBack: (r) => { if (w.takeBackOk) w.takenBack.push(`${r.buyer.sessionId}:${r.slot}:${w.asked.length}`); return w.takeBackOk; },
     checkins: () => w.checkins.map((c) => ({ seriesId: "s", edition: 1, ...(typeof c === "string" ? { at: c } : c), deviceId: "d", method: "scan" as const })),
@@ -176,6 +177,19 @@ test("whose code was let in decides, not the phone's clock", async () => {
     await stepResale(r.id, deps);
     assert.equal(got(r.id).state, state, name);
     assert.deepEqual(w.takenBack, state === "unwound" ? [`${r.buyer.sessionId}:${r.slot}:0`] : [], "a refunded buyer's ticket is dead before the money goes");
+  }
+});
+
+test("let in on a code the seller's order had before its last: that was the seller", async () => {
+  const [FIRST, SECOND, BUYER_CODE] = ["a0", "a1", "b2"].map((b) => "0x" + b.repeat(20)) as [string, string, string];
+  for (const [within, state] of [[true, "unwound"], [false, "paid"]] as const) {
+    const { w, deps } = world();
+    const r = claim();
+    w.move = { ...landed(), fromOwner: SECOND, toOwner: BUYER_CODE };
+    w.moves = [{ slot: r.slot, fromSession: within ? r.seller.sessionId : "cs_before", toSession: r.seller.sessionId, fromOwner: FIRST, state: "delivered" } as TicketMove];
+    w.checkins = [{ at: new Date(T0).toISOString(), owner: FIRST }];
+    await stepResale(r.id, deps);
+    assert.equal(got(r.id).state, state);
   }
 });
 

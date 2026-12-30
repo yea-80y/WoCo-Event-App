@@ -1,6 +1,7 @@
 /** Production wiring for match.ts, apart from its rules so their tests import no env, disk or network. */
 
 import { FEATURES } from "@woco/shared";
+import { isLetIn } from "../checkin/store.js";
 import { contractKey } from "../chain/event-contract.js";
 import { cancellationGate } from "../event/cancellations.js";
 import { holdsOnReturns, isHeld } from "../event/reservation-store.js";
@@ -24,6 +25,7 @@ export const liveMatchDeps: MatchDeps = {
   openListings,
   claimResale,
   matchListing,
+  isLetIn: (l) => isLetIn(l.eventId, l.seriesId, l.slot + 1, l.owner),
   dropResale,
   resalesOfBuyer,
   settleListings: () => void settleListings(),

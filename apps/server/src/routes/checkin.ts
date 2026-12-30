@@ -44,6 +44,8 @@ import {
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { isTicketVoid, reissuedOwner, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
+import { letInAtDoor } from "../lib/resale/door.js";
+import { liveDoorDeps } from "../lib/resale/door-live.js";
 import { openMoveOf } from "../lib/ticket-move/store.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
@@ -496,10 +498,11 @@ checkin.post("/:eventId/claim", async (c) => {
   }
   // A list made before a ticket changed hands still takes its old code, and the first claim
   // wins: admitting it would leave the new holder outside. The same from the moment it starts to
-  // change hands: the old code may be dead before the door's list says so. No await from here to
-  // the record: `startMove` relies on it.
+  // change hands: the old code may be dead before the door's list says so. Asked again after every
+  // wait, and none comes between it and the record: `startMove` relies on it.
   let now: string | undefined;
-  if (typeof body?.seriesId === "string" && Number.isSafeInteger(body.edition)) {
+  const refusal = (): Response | null => {
+    if (typeof body?.seriesId !== "string" || !Number.isSafeInteger(body.edition)) return null;
     const slot = body.edition! - 1;
     now = openMoveOf(c.req.param("eventId"), body.seriesId, slot)?.toOwner ?? reissuedOwner(c.req.param("eventId"), body.seriesId, slot);
     if (now !== undefined && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
@@ -510,7 +513,8 @@ checkin.post("/:eventId/claim", async (c) => {
     if (sale && isTicketVoid(sale, slot)) {
       return c.json({ ok: false, error: "This ticket was refunded - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
     }
-  }
+    return null;
+  };
   const record: CheckinRecord = {
     seriesId: body?.seriesId as string,
     edition: body?.edition as number,
@@ -521,9 +525,19 @@ checkin.post("/:eventId/claim", async (c) => {
     ...(body?.owner !== undefined ? { owner: body.owner } : {}),
   };
 
-  let result;
+  const claim = (): Response => {
+    const result = claimCheckin(c.req.param("eventId"), record, now);
+    const data: CheckinClaimResponse = { ...result, serverTime: new Date().toISOString() };
+    return c.json({ ok: true, data });
+  };
   try {
-    result = claimCheckin(c.req.param("eventId"), record, now);
+    const ticket = { eventId: c.req.param("eventId"), seriesId: record.seriesId, slot: record.edition - 1, ...(typeof body?.owner === "string" ? { owner: body.owner } : {}) };
+    const a = await letInAtDoor(ticket, refusal, claim, liveDoorDeps);
+    if (a.kind === "done") return a.value;
+    // No `reason`: every scanner there is shows these words, neither green nor red.
+    return a.kind === "selling"
+      ? c.json({ ok: false, error: "This ticket is being sold right now - scan again in a moment" }, 409)
+      : c.json({ ok: false, error: "Can't confirm this ticket yet - scan again" }, 409);
   } catch (err) {
     if (err instanceof Error && err.message === "invalid check-in claim") {
       return c.json({ ok: false, error: "Malformed check-in claim" }, 400);
@@ -533,8 +547,6 @@ checkin.post("/:eventId/claim", async (c) => {
     console.error("[checkin] claim could not be recorded:", err);
     return c.json({ ok: false, error: "Check-in could not be recorded" }, 503);
   }
-  const data: CheckinClaimResponse = { ...result, serverTime: new Date().toISOString() };
-  return c.json({ ok: true, data });
 });
 
 export { checkin, checkinOrganiser };

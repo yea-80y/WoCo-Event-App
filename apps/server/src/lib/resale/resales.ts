@@ -238,13 +238,18 @@ export function dropCardTags(now = Date.now()): number {
   return n;
 }
 
+/** A paid order has this ticket and it has not changed hands yet. */
+export function isBeingBought(at: { eventId: string; seriesId: string; slot: number }): boolean {
+  ensureLoaded();
+  for (const r of rows.values()) {
+    if ((r.state === "claimed" || r.state === "moving") && r.eventId === at.eventId && r.seriesId === at.seriesId && r.slot === at.slot) return true;
+  }
+  return false;
+}
+
 /** Nobody has this listing's ticket or is being given it. False when the rows cannot be read. */
 export function isClaimable(listingId: string, at: { eventId: string; seriesId: string; slot: number }): boolean {
-  if (fateOfListing(listingId)?.kind !== "free") return false;
-  for (const r of rows.values()) {
-    if ((r.state === "claimed" || r.state === "moving") && r.eventId === at.eventId && r.seriesId === at.seriesId && r.slot === at.slot) return false;
-  }
-  return true;
+  return fateOfListing(listingId)?.kind === "free" && !isBeingBought(at);
 }
 
 /**

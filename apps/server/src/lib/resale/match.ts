@@ -58,6 +58,8 @@ export interface MatchDeps {
   openListings(): ResaleListing[];
   claimResale(r: NewResale): Resale | null;
   matchListing(id: string, sessionId: string): boolean;
+  /** Its seller was let in on it. Throws when that cannot be read. */
+  isLetIn(l: ResaleListing): boolean;
   dropResale(id: string, closeAs?: string): boolean;
   /** Every row of this order. Throws when they cannot be read. */
   resalesOfBuyer(sessionId: string): Resale[];
@@ -132,6 +134,14 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
       console.error(`[resale] ${o.sessionId}: the hold's count was not updated:`, err);
     }
   };
+  /** Not known is not "used": `sellable` asks again before the ticket moves, and waits for an answer. */
+  const usedAtDoor = (l: ResaleListing): boolean => {
+    try {
+      return deps.isLetIn(l);
+    } catch {
+      return false;
+    }
+  };
   const claimNext = (position: number): Unit | null => {
     const saleOf = (l: ResaleListing): TicketSale | null => {
       if (tried.has(l.id) || l.eventId !== o.eventId || l.seriesId !== o.seriesId) return null;
@@ -153,6 +163,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
       const theirs = saleOf(listing);
       if (!theirs || needed(listing)) continue;
       tried.add(listing.id);
+      if (usedAtDoor(listing)) continue;
       const row = deps.claimResale({
         listingId: listing.id,
         eventId: o.eventId,
@@ -268,7 +279,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
         if (s && s.reason !== "busy" && accountAt === position) accountAt = null;
         if (s?.reason === "too-late") return drop(u);
         if (s && s.reason !== "busy") {
-          next(s.reason === "owner-changed" ? "TICKET_CHANGED" : "NOT_RESELLABLE");
+          next(s.reason === "owner-changed" ? "TICKET_CHANGED" : s.reason === "checked-in" ? "CHECKED_IN" : "NOT_RESELLABLE");
           continue;
         }
       }

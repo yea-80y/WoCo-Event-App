@@ -17,7 +17,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
-const EVENTS = Array.from({ length: 60 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 120 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -96,6 +96,8 @@ const M = await import("../src/lib/resale/match.js");
 const { liveMatchDeps } = await import("../src/lib/resale/match-live.js");
 const { liveListDeps } = await import("../src/lib/resale/live.js");
 const { invalidateChainEnd } = await import("../src/lib/event/end-date-guard.js");
+const { checkin } = await import("../src/routes/checkin.js");
+const door = await import("../src/lib/checkin/store.js");
 const { noRings } = await import("./helpers/key-ring.js");
 const { confirmedNotices } = await import("./helpers/notice.js");
 const { readyAttendeeStore } = await import("./helpers/attendee-store.js");
@@ -109,6 +111,7 @@ await readyAttendeeStore();
 const app = new Hono();
 app.route("/api/stripe", stripeRoutes);
 app.route("/api/events", reservations);
+app.route("/api/checkin", checkin);
 
 type Sent = Record<string, any>;
 let sent: Sent[] = [];
@@ -123,10 +126,12 @@ let whileStripeWorks: null | (() => void) = null;
 let shut: string[] = [];
 let paidAlready: string[] = [];
 getStripe().checkout.sessions.expire = (async (id: string) => {
-  if (paidAlready.includes(id) || shut.includes(id)) throw new Error("not open");
+  onShut?.(id);
+  if (stripeDown || paidAlready.includes(id) || shut.includes(id)) throw new Error("not open");
   shut.push(id);
 }) as never;
-getStripe().checkout.sessions.retrieve = (async (id: string) => ({ status: paidAlready.includes(id) ? "complete" : "expired" })) as never;
+let stripeDown = false, onShut: null | ((id: string) => void) = null;
+getStripe().checkout.sessions.retrieve = (async (id: string) => { if (stripeDown) throw new Error("no answer"); return { status: paidAlready.includes(id) ? "complete" : "expired" }; }) as never;
 
 const CREATOR = ("0x" + "aa".repeat(20)) as `0x${string}`, KEY = "0a".repeat(32);
 accounts.setStripeAccount(CREATOR, "acct_1", true);
@@ -143,6 +148,8 @@ beforeEach(() => {
   shut = [];
   paidAlready = [];
   whileStripeWorks = null;
+  stripeDown = false;
+  onShut = null;
   // A sweep reads the event of every listing that is up, and only the current test's can be read here.
   for (const l of listings.openListings()) listings.closeListing(l.id, "TEST");
 });
@@ -916,4 +923,201 @@ test("paid, its hold gone: one too late for it still serves the buyer who may ha
   await releasePayingHold(g.holdId!, async () => "expired");
   assert.ok(isHeld(first));
   assert.deepEqual([await pay(g), moved], [0, [other.slot]]);
+});
+
+// ── The seller at the door (lib/resale/door.ts) ─────────────────────────────
+
+let scans = 0;
+const passes = new Map<string, string>();
+type Listed = ReturnType<typeof up>;
+/** The ticket's code shown at the door: what the phone hears. */
+async function scan(l: Pick<Listed, "eventId" | "slot" | "owner">, over: Record<string, unknown> = {}): Promise<string> {
+  let token = passes.get(l.eventId);
+  if (!token) passes.set(l.eventId, (token = door.issueDoorPass(l.eventId, Math.floor(Date.now() / 1000) + 90 * 86_400)));
+  const res = await app.request(`/api/checkin/${l.eventId}/claim`, {
+    method: "POST", headers: { "content-type": "application/json", "x-door-pass": token, "x-scanner-device": "phoneaaaaaaaaaaa", "x-scanner-pack": "2" },
+    body: JSON.stringify({ seriesId: SERIES, edition: l.slot + 1, method: "scan", claimId: `c${++scans}`, at: new Date().toISOString(), owner: l.owner, ...over }),
+  });
+  const b = (await res.json()) as { data?: { status: string }; error?: string; reason?: string };
+  assert.ok(res.status === 200 || (res.status === 409 && b.error), JSON.stringify(b));
+  return b.data?.status ?? (b.reason ?? (/being sold/.test(b.error!) ? "selling" : "scan again"));
+}
+const SHORT = () => { const was = console.warn, err = console.error; console.warn = console.error = () => {}; return () => { console.warn = was; console.error = err; }; };
+
+test("the door: a listed ticket nobody is buying lets its seller in, and comes off sale", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), other = up(id);
+  assert.deepEqual([await scan(l), state(l), state(other), shut], ["admitted", "CHECKED_IN", "open", []]);
+  assert.deepEqual([await scan(l), await refused(id)], ["already-in", false]);
+});
+
+test("the door: another one covers the buyer, whose page stays open", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), other = up(id), g = (await page(id, await hold(id)))!;
+  assert.deepEqual([await scan(l), payable(g)], ["admitted", true]);
+  assert.deepEqual([await pay(g), moved], [0, [other.slot]]);
+});
+
+test("the door: a cover that could not be sold is none", async (t) => {
+  await clock(t);
+  for (const spoil of [
+    (o: Listed) => { sales.getSale(o.sessionId)!.dispute = { state: "open" } as never; },
+    (o: Listed) => { sales.getSale(o.sessionId)!.takenBack = [o.slot]; },
+    (o: Listed) => { door.mergeCheckins(o.eventId, [{ seriesId: SERIES, edition: o.slot + 1, at: new Date().toISOString(), deviceId: "phonebbbbbbbbbbb", method: "scan", owner: o.owner }], new Map()); },
+  ]) {
+    const id = liveEvent(), l = up(id), other = up(id), g = (await page(id, await hold(id)))!;
+    spoil(other);
+    assert.deepEqual([await scan(l), payable(g)], ["admitted", false], "nothing was paid: the page is closed, not left to end in a refund");
+  }
+});
+
+test("the door: somebody is only on the payment page, so it is closed and the seller goes in", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), held = await hold(id), g = (await page(id, held))!;
+  assert.deepEqual([await scan(l), payable(g), isHeld(held), state(l)], ["admitted", false, false, "CHECKED_IN"]);
+});
+
+test("the door: a hold with no page ends, a checkout on its way for it leaves nothing payable, and holding again keeps nobody out", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), held = await hold(id);
+  let said = "";
+  whileStripeWorks = () => { whileStripeWorks = null; onDoor = scan(l).then((s) => void (said = s)); };
+  let onDoor: Promise<void> | null = null;
+  const g = await page(id, held);
+  await onDoor;
+  assert.equal(said, "admitted");
+  assert.ok(g === null || !payable(g));
+  assert.ok(shut.includes(last()), "the page made meanwhile was closed at Stripe");
+
+  const two = liveEvent(), m = up(two);
+  await hold(two);
+  stripeDown = false;
+  assert.equal(await scan(m), "admitted");
+});
+
+test("the door: already paid is the buyer's, and nobody else's page is closed for nothing", async (t) => {
+  await clock(t);
+  const id = liveEvent(), a = up(id), b = up(id), g = (await page(id, await hold(id)))!, h = (await page(id, await hold(id)))!;
+  charge(g), charge(h);
+  assert.deepEqual([await scan(a), await scan(b)], ["selling", "selling"]);
+  assert.deepEqual([await pay(g), await pay(h), moved.length], [0, 0, 2]);
+});
+
+test("the door: known to be paid for, no other hold is ended in vain", async (t) => {
+  await clock(t);
+  const id = liveEvent(), a = up(id), b = up(id), g = (await page(id, await hold(id)))!, h = (await page(id, await hold(id)))!;
+  charge(g), markPaid(g.id);
+  assert.equal(await scan(a), "admitted", "the other page is closed, and the ticket left is the payer's");
+  assert.deepEqual([payable(h), await scan(b)], [false, "selling"]);
+  assert.deepEqual([await pay(g), moved], [0, [b.slot]]);
+
+  const two = liveEvent(), l = up(two), paid = (await page(two, await hold(two)))!;
+  markPaid(paid.id);
+  shut = [];
+  assert.deepEqual([await scan(l), shut], ["selling", []]);
+});
+
+test("the door: a payment lands while its page is being closed", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+  onShut = () => { onShut = null; charge(g); };
+  assert.equal(await scan(l), "selling");
+  assert.deepEqual([await pay(g), moved], [0, [l.slot]]);
+});
+
+test("the door: Stripe gives no answer, so nothing is decided; when it does, the same scan works and nobody new was given the ticket", async (t) => {
+  t.after(SHORT());
+  await clock(t);
+  const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+  stripeDown = true;
+  assert.deepEqual([await scan(l), state(l), door.isLetIn(id, SERIES, l.slot + 1, l.owner)], ["scan again", "open", false]);
+  assert.ok(payable(g));
+  stripeDown = false;
+  const other = up(id);
+  assert.equal(await refused(id), true, "the one just put up is the payer's: the ticket at the door is not offered");
+  assert.deepEqual([await scan(l), payable(g), await pay(g), moved], ["admitted", true, 0, [other.slot]]);
+});
+
+test("the door: who goes first - no payment page, then a page past its ten minutes, then the newest; one at a time", async (t) => {
+  await clock(t);
+  const id = liveEvent(), up4 = [up(id), up(id), up(id), up(id)] as const;
+  const soft = await hold(id), softPage = (await page(id, soft))!;
+  pass(11);
+  const bare = await hold(id), firm = await hold(id), firmPage = (await page(id, firm))!, newest = await hold(id), newestPage = (await page(id, newest))!;
+  const left = () => [isHeld(bare), payable(softPage), payable(newestPage), payable(firmPage)];
+  assert.deepEqual([await scan(up4[0]), left()], ["admitted", [false, true, true, true]]);
+  assert.deepEqual([await scan(up4[1]), left()], ["admitted", [false, false, true, true]]);
+  assert.deepEqual([await scan(up4[2]), left()], ["admitted", [false, false, false, true]]);
+  assert.deepEqual([await pay(firmPage), moved], [0, [up4[3].slot]]);
+});
+
+test("the door: a paid order that has the ticket, before it changes hands", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+  let said = "";
+  onMove = () => { onMove = null; };
+  const row = resales.claimResale({ listingId: l.id, eventId: id, seriesId: SERIES, slot: l.slot, seller: { sessionId: l.sessionId, paymentIntentId: "pi_x", account: "acct_1" }, buyer: { sessionId: g.id, paymentIntentId: "pi_y", account: "acct_1" }, currency: "gbp", refundMinor: 1000, unwindMinor: 1000 })!;
+  said = await scan(l);
+  assert.equal(said, "selling");
+  resales.dropResale(row.id);
+  assert.notEqual(await scan(l), "selling", "it fell through: the seller's again");
+});
+
+test("the door: an old code, or resale switched off in the build, closes no page", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+  assert.equal(await scan({ ...l, owner: "0x" + "99".repeat(20) }), "admitted", "a listing for another code is not this ticket's");
+  assert.ok(payable(g));
+  const two = liveEvent(), m = up(two), h = (await page(two, await hold(two)))!;
+  flag(false);
+  assert.deepEqual([await scan(m), payable(h)], ["admitted", true]);
+});
+
+test("the door: two phones on one listed ticket, one gets in", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id);
+  await page(id, await hold(id));
+  assert.deepEqual((await Promise.all([scan(l), scan(l)])).sort(), ["admitted", "already-in"]);
+  assert.equal(shut.length, 1, "Stripe asked once");
+});
+
+test("the door, at random: nobody is let in on a ticket that sells, and everybody who paid gets one", async (t) => {
+  t.after(SHORT());
+  let seed = 20261229;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+  await clock(t);
+  const seen = { admitted: 0, selling: 0, sold: 0 };
+  for (let run = 0; run < 40; run++) {
+    const id = liveEvent(), all = Array.from({ length: 1 + rnd(3) }, () => up(id));
+    const holds: string[] = [], pages: Page[] = [], charged: Page[] = [], inside = new Set<number>(), log: string[] = [];
+    moved = [];
+    const maybeCharge = () => { const can = pages.filter(payable), g = can[rnd(Math.max(1, can.length))]; if (g) { charge(g); charged.push(g); log.push(`charge ${g.id}`); } };
+    onShut = () => { if (rnd(3) === 0) maybeCharge(); };
+    const done = new Set<string>();
+    const settle = async (g: Page) => { done.add(g.id); assert.equal(await pay(g), 0, `run ${run}: ${log.join(", ")} | ${said.slice(-4)}`); };
+    const show = async (l: Listed) => {
+      if (moved.includes(l.slot)) return;
+      const s = await scan(l);
+      log.push(`scan ${l.slot} ${s}`);
+      if (s === "admitted") { inside.add(l.slot); seen.admitted++; }
+      if (s === "selling") seen.selling++;
+    };
+    for (let i = 0; i < 18; i++) {
+      const what = rnd(12);
+      if (what <= 2) { const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 1, resale: true }); if (r.status === 200) { holds.push((r.json.data ?? r.json).reservationId); log.push("hold"); } }
+      else if (what <= 4 && holds.length) { const g = await page(id, holds[rnd(holds.length)]); if (g) { pages.push(g); log.push(`page ${g.id}`); } }
+      else if (what <= 6) maybeCharge();
+      else if (what === 7) { const g = charged.find((x) => !done.has(x.id)); if (g) { log.push(`pay ${g.id}`); await settle(g); } }
+      else if (what === 8) { stripeDown = rnd(4) === 0; }
+      else if (what === 9) { pass(rnd(6)); log.push("time"); }
+      else await show(all[rnd(all.length)]!);
+    }
+    stripeDown = false;
+    // The doors open with some orders still on their way to us.
+    for (const l of all) await show(l);
+    for (const g of charged) if (!done.has(g.id)) await settle(g);
+    seen.sold += moved.length;
+    for (const s of moved) assert.ok(!inside.has(s), `run ${run}: ${s} let in and sold: ${log.join(", ")}`);
+  }
+  assert.ok(seen.admitted > 8 && seen.selling > 2 && seen.sold > 5, JSON.stringify(seen));
 });
