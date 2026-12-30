@@ -42,6 +42,8 @@ const PAGE_RELEASE = JSON.parse(readFileSync(new URL("../../../packages/shared/t
 const PAGE_SIGNER = "0x" + "5e".repeat(20);
 /** eventIds the injected gate lets through; anything else is refused as the real gate would. */
 const PAGE_CREATORS = new Map<string, string>();
+/** Events pinned to a signer the test holds the key of. */
+const PAGE_SIGNERS = new Map<string, string>();
 
 enableFeature("walletLoginAllowed");
 
@@ -274,7 +276,7 @@ before(async () => {
     const creator = PAGE_CREATORS.get(eventId);
     if (!creator) return { ok: false, status: 404, error: "Event not found" };
     if (creator !== parentAddress.toLowerCase()) return { ok: false, status: 403, error: "Only the event's creator can publish its page" };
-    return { ok: true, signer: PAGE_SIGNER };
+    return { ok: true, signer: PAGE_SIGNERS.get(eventId) ?? PAGE_SIGNER };
   });
   app = new Hono();
   app.route("/api/sites", sites.sitesRouter);
@@ -704,12 +706,21 @@ const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, 
 test("publishing to the end: the relay takes the pointer an event page's deploy asks for, and the feed shows that page", async () => {
   const [who, signer, stranger] = [await organiser(), Wallet.createRandom(), await organiser()];
   const eventId = eventOf(who);
+  PAGE_SIGNERS.set(eventId, signer.address);
   const d = await pageDeployBody(who, eventId, { title: "Friday Gig" });
   const topic = shared.eventPageFeedTopic(eventId);
-  assert.equal((await signPointer(who, signer, topic, 0, d.rootNode)).status, 400, "not before this server has built the page");
-  assert.equal((await call(who, "/api/site/deploy", d.body)).status, 200);
-  assert.equal((await signPointer(stranger, signer, topic, 0, d.rootNode)).status, 400, "nor for another account");
-  const r = await signPointer(who, signer, topic, 0, d.rootNode);
+  const refused = (r: Reply, why: string) => {
+    assert.equal(r.status, 400, why);
+    assert.match(String(r.json.error), /would be served as a website/, why);
+  };
+  refused(await signPointer(who, signer, topic, 0, d.rootNode), "not before this server has built the page");
+  const ok = await call(who, "/api/site/deploy", d.body);
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const feed = ok.json.data!.pageFeed as { owner: string; nextIndex: number };
+  assert.equal(feed.owner, signer.address, "the feed is the event's own signer's");
+  assert.equal(ok.json.data!.feedManifestHash, feedManifestFor(signer.address, topic), "and the one the page's address names");
+  refused(await signPointer(stranger, signer, topic, feed.nextIndex, d.rootNode), "nor for another account");
+  const r = await signPointer(who, signer, topic, feed.nextIndex, d.rootNode);
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(d.rootNode)]);
   await settle();

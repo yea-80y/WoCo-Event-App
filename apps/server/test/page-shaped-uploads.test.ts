@@ -8,7 +8,8 @@
  * write) on keyed nodes, and against bee 2.8.3's rule for both versions (bee-js reads v0.2 only).
  *
  * MUTATION: drop either route check, the key XOR, either version hash, or the 64-byte floor,
- * and a case goes red. So does letting a page through for the wrong account, or one no deploy stored.
+ * and a case goes red. So does letting a page through for the wrong account, or one no deploy stored,
+ * or letting a built page skip the whole-chunk check.
  */
 
 import { test, before } from "node:test";
@@ -288,20 +289,36 @@ test("the SOC relay takes the root of a page this server built for the same acco
   assert.match((await post("/api/swarm/soc", soc(altered), owner)).error, A_PAGE, "one byte off the page that was stored");
   record(uploader.parent, "site-image", root);
   assert.match((await post("/api/swarm/soc", soc(root), uploader)).error, A_PAGE, "an upload that is no deploy");
-  // The whole chunk read as a page is refused whatever its payload is.
-  const node = keyed(siteRoot(), randomBytes(32));
-  const inside = node.subarray(97);
-  record(owner.parent, "site-deploy", inside);
-  const whole = {
-    owner: "0x" + "11".repeat(20),
-    identifier: Buffer.concat([randomBytes(8), node.subarray(0, 24)]).toString("hex"),
-    signature: Buffer.from(node.subarray(24, 89)).toString("hex"),
-    span: Buffer.from(node.subarray(89, 97)).toString("hex"),
-    payload: Buffer.from(inside).toString("hex"),
-  };
-  assert.match((await post("/api/swarm/soc", whole, owner)).error, A_PAGE);
   // The raw bytes relay has no such step to finish: it takes no page at all.
   assert.match((await post("/api/swarm/bytes", { dataB64: b64(root) }, owner)).error, A_PAGE);
+});
+
+test("a page this server built does not carry a chunk that reads as a page as a whole", async () => {
+  const { recordUpload } = await import("../src/lib/swarm/storage-ledger.js");
+  const { mantarayNodeAddress } = await import("@woco/shared/swarm/mantaray");
+  const owner = await verifiedAccount();
+  const root = siteRoot();
+  recordUpload(owner.parent, { ref: mantarayNodeAddress(root), bytes: 1, kind: "site-deploy", batchId: "aa".repeat(32), target: "etherna" });
+  // The chunk as bee reads it: identifier bytes 8-31, signature, span, payload. Its bytes 0-31 are
+  // a free key, and bytes 32-62 (in the signature) are made the version hash under that key.
+  const key = randomBytes(32);
+  const hash = versionHash("mantaray:0.2");
+  const signature = new Uint8Array(65);
+  signature.set(key.subarray(24), 0);
+  for (let i = 0; i < 31; i++) signature[8 + i] = key[i]! ^ hash[i]!;
+  const span = Buffer.alloc(8);
+  span.writeUInt32LE(root.length, 0);
+  const chunk = {
+    owner: "0x" + "11".repeat(20),
+    identifier: Buffer.concat([randomBytes(8), key.subarray(0, 24)]).toString("hex"),
+    signature: Buffer.from(signature).toString("hex"),
+    span: span.toString("hex"),
+    payload: Buffer.from(root).toString("hex"),
+  };
+  assert.equal(servesAsPage(Uint8Array.from([...key.subarray(0, 24), ...signature, ...span, ...root])), true);
+  const ordinary = { ...chunk, identifier: "22".repeat(32), signature: "33".repeat(65) };
+  assert.doesNotMatch((await post("/api/swarm/soc", ordinary, owner)).error, A_PAGE, "the same payload in an ordinary chunk is taken");
+  assert.match((await post("/api/swarm/soc", chunk, owner)).error, A_PAGE);
 });
 
 test("the raw bytes relay refuses a page and takes other bytes", async () => {
