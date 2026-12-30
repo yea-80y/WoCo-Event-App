@@ -6,6 +6,7 @@
  * One level only: a page's files are linked as `./assets/…`, which resolves to the same place
  * from every one-level address, on a domain, a name or a gateway path alike.
  */
+import { addressWords } from "./event-paths.js";
 import type { Page, Site } from "./types.js";
 
 /** Names the site's own files and `#/` routes use, now or soon. */
@@ -18,6 +19,8 @@ export const SITE_PAGES_MAX = 100;
 export const PAGE_PATHS_MARK = '<meta name="woco-page" content="">';
 /** What marks one that can also open `/events` and the event addresses below it (event-paths.ts). */
 export const EVENT_PATHS_MARK = '<meta name="woco-event" content="">';
+/** What marks one that can draw an event from a file of its own below `/events/` (event-file.ts). */
+export const EVENT_FILES_MARK = '<meta name="woco-event-file" content="">';
 
 /** The file a page's slug is stored as, "" for home, null when it can only be a `#/` page. */
 export function pagePath(slug: string): string | null {
@@ -45,8 +48,7 @@ export function pagesWithPaths(site: Pick<Site, "pages">, eventPaths = true): { 
 /** A new page's slug from its title: never home's, a reserved one or one already taken. */
 export function newPageSlug(title: string, taken: Iterable<string>): string {
   const used = new Set(taken);
-  const words = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-").slice(0, 60).replace(/^-+|-+$/g, "") || "page";
+  const words = addressWords(title) || "page";
   const base = pagePath(`/${words}`) ? words : `${words}-page`;
   for (let n = 1; ; n++) {
     const slug = `/${base}${n > 1 ? `-${n}` : ""}`;

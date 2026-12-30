@@ -99,15 +99,18 @@ export function escapeForInlineScript(source: string): string {
  * literal (which handles quotes and backslashes) and the result is escaped for the
  * HTML context (which handles `<`).
  */
-export function siteConfigJs(config: unknown): string {
+export const siteConfigJs = (config: unknown): string => setGlobalJs("SITE_CONFIG", config);
+
+/** The same for any of the page's own globals. */
+export function setGlobalJs(name: "SITE_CONFIG" | "SITE_EVENT", value: unknown): string {
   // Three distinct steps, each doing one job:
   //   1. the JSON text the page will parse,
   //   2. wrapped as a JS string literal — this is what handles quotes and
   //      backslashes, so the argument to JSON.parse cannot be broken out of,
   //   3. escaped for the HTML context — this is what handles `<`.
-  const json = JSON.stringify(config) ?? "null";
+  const json = JSON.stringify(value) ?? "null";
   const literal = JSON.stringify(json);
-  return `window.SITE_CONFIG=JSON.parse(${escapeForInlineScript(literal)});`;
+  return `window.${name}=JSON.parse(${escapeForInlineScript(literal)});`;
 }
 
 /** The same, as the `<script>` element a page carries. */
@@ -190,7 +193,13 @@ function siteTitleEsc(site: Site): string {
 }
 
 /** What one page says about itself in its head, where it differs from the site's own. */
-export interface PageHead { title: string; description: string; path: string }
+export interface PageHead {
+  title: string;
+  description: string;
+  path: string;
+  /** A picture of its own for shared links, instead of the site's logo. */
+  imageUrl?: string;
+}
 
 /** The SEO + PWA head tags baked into a deployed site. Every interpolation is escaped. */
 export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead): string {
@@ -202,6 +211,7 @@ export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead)
   const thumbnailUrl = escapeHtmlAttribute(
     logoRef && !/^0+$/.test(logoRef) ? `${gatewayUrl}/bytes/${logoRef}` : "./logo.png",
   );
+  const shareUrl = page?.imageUrl ? escapeHtmlAttribute(page.imageUrl) : thumbnailUrl;
   const themeColorEsc = escapeHtmlAttribute(site.theme.palette.accent ?? "");
 
   return [
@@ -213,11 +223,11 @@ export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead)
     `  <meta property="og:type" content="website">`,
     `  <meta property="og:title" content="${brandNameEsc}">`,
     desc ? `  <meta property="og:description" content="${descEsc}">` : "",
-    thumbnailUrl ? `  <meta property="og:image" content="${thumbnailUrl}">` : "",
-    `  <meta name="twitter:card" content="${thumbnailUrl ? "summary_large_image" : "summary"}">`,
+    shareUrl ? `  <meta property="og:image" content="${shareUrl}">` : "",
+    `  <meta name="twitter:card" content="${shareUrl ? "summary_large_image" : "summary"}">`,
     `  <meta name="twitter:title" content="${brandNameEsc}">`,
     desc ? `  <meta name="twitter:description" content="${descEsc}">` : "",
-    thumbnailUrl ? `  <meta name="twitter:image" content="${thumbnailUrl}">` : "",
+    shareUrl ? `  <meta name="twitter:image" content="${shareUrl}">` : "",
   ].filter(Boolean).join("\n");
 }
 

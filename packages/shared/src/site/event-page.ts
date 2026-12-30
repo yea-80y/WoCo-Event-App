@@ -101,16 +101,20 @@ function stripTrailingSlash(raw: string): string {
 }
 
 /** The event's own picture, or undefined when it has none. */
-function eventImageUrl(event: EventPageHead | null, contentGatewayUrl: string): string | undefined {
+export function eventImageUrl(event: EventPageHead | null, contentGatewayUrl: string): string | undefined {
   const ref = event?.imageHash ?? "";
   return /^[0-9a-f]{64}$/i.test(ref) && !/^0+$/.test(ref) ? `${stripTrailingSlash(contentGatewayUrl)}/bytes/${ref}` : undefined;
 }
+
+/** The template's own icon links, taken out before any organiser text goes in: that is never searched for one. */
+const withoutIcons = (template: string): string =>
+  template.replace(/(?<!\s)\s*<link\b[^>]*\brel=["']?(?:shortcut )?icon["']?[^>]*>/gi, "");
 
 /**
  * The title, icon + share tags baked into a single-event page. The event's own image
  * when it has one, WoCo's logo (bundled in dist-site) otherwise - the same rule
  * `deployHeadLines` (render.ts) applies to a site's logo. Any icon link the
- * template carries is dropped first, so the event's is the only one a browser
+ * template carries is dropped before (`withoutIcons`), so the event's is the only one a browser
  * or the iOS home screen can pick. The `<title>` is written here, not only by the
  * runtime, because crawlers that run no script read the HTML as served (#70), and
  * so is the canonical when the page is published under a WoCo name (`name`, the
@@ -161,9 +165,7 @@ export function withEventPageHead(
     `  <meta name="twitter:image" content="${share}">`,
     ld ? `  <script type="application/ld+json" data-woco-seo="event">${jsonForInlineScript(ld)}</script>` : "",
   ].filter(Boolean).join("\n");
-  // `(?<!\s)`: tried once per run of spaces, not at each of them - a description may be all spaces.
-  const stripped = html.replace(/(?<!\s)\s*<link\b[^>]*\brel=["']?(?:shortcut )?icon["']?[^>]*>/gi, "");
-  return injectBeforeHeadClose(withDocumentTitle(stripped, title), lines);
+  return injectBeforeHeadClose(withDocumentTitle(html, title), lines);
 }
 
 /**
@@ -173,7 +175,7 @@ export function withEventPageHead(
  */
 export function renderEventPageHtml(input: { template: string; config: EventPageConfig; head: EventPageHead | null; name?: string }): string {
   const { head } = input;
-  let { template } = input;
+  let template = withoutIcons(input.template);
   let config: EventPageConfig & { eventPage?: EventPageShown } = input.config;
   if (head?.event && template.includes(EVENT_DETAILS_MARK)) {
     if (!template.includes(APP_ROOT)) throw new Error("site runtime: the template has nowhere for the page");

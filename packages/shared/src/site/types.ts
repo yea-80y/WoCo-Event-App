@@ -1,4 +1,5 @@
 import type { Hex64, Hex0x } from "../types.js";
+import type { SiteEventShown } from "./event-file.js";
 import type { EventPageShown } from "./event-page-details.js";
 import type { LayoutSection } from "./layout.js";
 
@@ -330,6 +331,11 @@ export interface Site {
    * the on-chain contenthash after each Swarm upload.
    */
   subEnsLabel?: string;
+  /**
+   * The events with an address of their own on this site, and the words in each (`event-paths.ts`).
+   * Set when the site is published; an event keeps its words for good.
+   */
+  eventNames?: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -482,5 +488,7 @@ export interface SiteRuntimeConfig {
 declare global {
   interface Window {
     SITE_CONFIG?: SiteRuntimeConfig;
+    /** In an event's own file on a website: that event, as it was at publish (event-file.ts). */
+    SITE_EVENT?: SiteEventShown;
   }
 }
