@@ -65,6 +65,7 @@ for (const [path, mod, name] of [
   app.route(path, m[name]);
 }
 const ops = (await import("../src/routes/ops.js"));
+const moderation = await import("../src/routes/moderation.js");
 
 const ip = { "cf-connecting-ip": "203.0.113.50" };
 const get = (path: string) => app.request(path, { headers: ip });
@@ -216,7 +217,7 @@ test("a name or a domain stops showing a page that is down, and shows it again a
 test("the ops routes: look, take down, put back - and nothing without the token, a name or the code from the preview", async () => {
   const auth = { authorization: `Bearer ${process.env.OPS_TOKEN}`, ...ip };
   const asked: string[] = [];
-  ops._setTakedownDepsForTest({
+  moderation._setTakedownDepsForTest({
     event: async () => ({ title: "Big Night", creator: me, imageHash: PIC }), creatorOf: () => me, signerOf: () => undefined, site: async () => null, pagesUnread: () => false, creatorEvents: async () => [],
     isListed: () => true, isCancelled: () => false, ticketsSold: () => 3,
     eventMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }), accountMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }),
@@ -248,7 +249,7 @@ test("the ops routes: look, take down, put back - and nothing without the token,
     await letThrough(get(`/api/events/${EV}`), "put back");
     assert.deepEqual(asked, [`list ${EV}`, `list ${EV}`]);
   } finally {
-    ops._setTakedownDepsForTest(null);
+    moderation._setTakedownDepsForTest(null);
   }
 });
 
