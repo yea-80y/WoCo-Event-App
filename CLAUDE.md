@@ -812,8 +812,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
   takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
-    Losing one puts it back up. A file unreadable = what it names stays down; the folder unreadable = events are neither shown nor
-    sold, websites and names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
+    Losing one puts it back up. A file unreadable = what it names stays down, and while it is an account's, every event with no
+    feed-signer record is neither shown nor sold; the folder unreadable = events are neither shown nor sold, websites and
+    names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
     expired after 10 min or the gateway's own list is behind. Restoring an old backup: compare `takedowns.down` first, a later
     takedown would be undone. `/api/ops/takedowns`. ROLLBACK: an older build ignores it: everything is back up except at the gateway,
     a blocked account works again, and held payouts go out at the next sweep. It also drops `past` from `name-targets.json` on its

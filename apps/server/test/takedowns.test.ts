@@ -3,7 +3,7 @@
  * nothing else goes down with it, and an undo puts it back.
  */
 
-import { test, describe, before, beforeEach, after } from "node:test";
+import { test, describe, before, beforeEach, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +20,7 @@ let actions: typeof import("../src/lib/takedown/actions.js");
 let deny: typeof import("../src/lib/takedown/gateway-deny.js");
 let signers: typeof import("../src/lib/event/feed-signer-record.js");
 let cancellations: typeof import("../src/lib/event/cancellations.js");
+let listing: typeof import("../src/lib/event/listing-state.js");
 
 const originalCwd = process.cwd();
 const EVENT = "3f2b1c9e-1111-4222-8333-444455556666";
@@ -47,6 +48,7 @@ before(async () => {
   deny = await import("../src/lib/takedown/gateway-deny.js");
   signers = await import("../src/lib/event/feed-signer-record.js");
   cancellations = await import("../src/lib/event/cancellations.js");
+  listing = await import("../src/lib/event/listing-state.js");
 });
 after(() => process.chdir(originalCwd));
 
@@ -54,6 +56,7 @@ const reload = () => {
   store._reloadForTest();
   signers.__resetFeedSignerRecordForTest();
   cancellations.__resetForTests();
+  listing.__resetListingStateForTest();
 };
 beforeEach(() => {
   putAside();
@@ -227,6 +230,22 @@ describe("whose event", () => {
     assert.equal(gate.eventVerdict(OTHER), "open");
   });
 
+  test("its own list never got the event: the listing written when it was made says whose it is", () => {
+    listing.setListed(OTHER, false, { eventId: OTHER, title: "x", creatorAddress: CREATOR.toUpperCase().replace("0X", "0x") } as never);
+    assert.equal(gate.eventVerdict(OTHER), "open");
+    down({ kind: "account", id: CREATOR });
+    assert.deepEqual([gate.eventVerdict(OTHER), gate.eventVerdict(THIRD)], ["removed", "open"]);
+    // The maker of one listed from elsewhere is its own word: naming somebody in good standing opens nothing.
+    listing.setListed(THIRD, true, { eventId: THIRD, title: "x", creatorAddress: "0x" + "66".repeat(20) } as never);
+    down({ kind: "account", id: CREATOR, events: [THIRD] });
+    assert.equal(gate.eventVerdict(THIRD), "removed");
+  });
+
+  test("a list with something in it that is not an id takes the account down all the same", () => {
+    assert.ok(down({ kind: "account", id: CREATOR, events: [7, null, {}, OTHER] as never }).ok);
+    assert.deepEqual(store.getTakedown("account", CREATOR)?.events, [OTHER]);
+  });
+
   test("only an account's row takes events with it", () => {
     down({ id: EVENT, events: [OTHER] });
     down({ kind: "account", id: "0x" + "55".repeat(20) });
@@ -278,6 +297,7 @@ function world(over: Partial<TakedownDeps> = {}) {
     signerOf: (id) => (id === EVENT ? "0x" + "11".repeat(20) : undefined),
     site: async (id) => (id === "s2-site-one" ? { owner: CREATOR, name: "Big Venue", feedSigner: "0x" + "22".repeat(20), pictures: [PIC, PIC2, PIC, "0".repeat(64), "blob:x"] } : null),
     creatorEvents: async () => [{ eventId: EVENT, title: w.title }],
+    stored: () => [],
     isListed: () => true,
     isCancelled: () => false,
     ticketsSold: () => 7,
@@ -411,6 +431,84 @@ describe("taking it down", () => {
     assert.ok(r.ok);
     assert.deepEqual(store.deniedRefs().sort(), [SITE_PAGE, SITE_FEED, PIC].sort());
     assert.deepEqual([r.ok && r.picturesLeft, r.ok && r.row.about], [[PIC2], { owner: CREATOR, feedSigner: "0x" + "22".repeat(20), picturesLeft: [PIC2] }]);
+  });
+
+  test("a picture its saved design no longer has is shown to the operator, never taken unasked", async () => {
+    const site = { kind: "site" as const, id: "s2-site-one" };
+    const older = "0a".repeat(32), many = Array.from({ length: 101 }, (_, i) => (i + 1).toString(16).padStart(64, "f"));
+    const has = (refs: string[]) => world({ stored: (a) => (a === CREATOR ? refs.map((ref) => ({ kind: "picture" as const, ref })) : []) }).deps;
+    const p = (await actions.previewTakedown("site", site.id, has([older, PIC, older])))!;
+    assert.deepEqual(p.pictures.map((f) => [f.ref, !!f.notInDesign]), [[PIC, false], [PIC2, false], [older, true]]);
+    assert.match(p.pictures[2].warning ?? "", /not in this one's saved design/);
+    const r = await actions.takeDown({ ...site, by: "op", reason: "scam", picture: "down", confirm: p.confirm }, has([many[0], older, PIC]));
+    assert.deepEqual([r.ok, r.ok && r.picturesLeft], [true, [many[0], older]], "one more stored since does not refuse it, and what stays up is said");
+    assert.ok(!store.isRefDenied(older));
+    const named = await press(has([older]), { ...site, refs: [older] });
+    assert.deepEqual([named.ok && named.picturesLeft, store.isRefDenied(older)], [[], true]);
+    const lots = (await actions.previewTakedown("site", site.id, has(many)))!;
+    assert.deepEqual([lots.pictures.filter((f) => f.notInDesign).length, lots.notes.some((n) => /^1 older pictures/.test(n))], [100, true]);
+    // Nothing in the design to say "down" or "leave" about: not asked.
+    const bare = world({ site: async () => ({ owner: CREATOR, pictures: [] }), stored: () => [{ kind: "picture", ref: older }] }).deps;
+    store.restoreTakedown("site", site.id, "op", "next");
+    assert.ok((await press(bare, { ...site, picture: undefined })).ok);
+  });
+
+  test("every page the server built for it comes down, also one its record of pages no longer names", async () => {
+    const [mine, others, event] = ["1b".repeat(32), "2b".repeat(32), "3b".repeat(32)];
+    const { deps } = world({ stored: () => [
+      { kind: "page", of: "site", id: "s2-site-one", ref: mine }, { kind: "page", of: "site", id: "s2-other-1", ref: others }, { kind: "page", of: "event", id: EVENT, ref: event },
+    ] });
+    const refs = async (kind: "site" | "event" | "account", id: string) => (await actions.previewTakedown(kind, id, deps))!.refs.filter((h) => [mine, others, event].includes(h));
+    assert.deepEqual(await refs("site", "s2-site-one"), [mine]);
+    assert.deepEqual(await refs("event", EVENT), [event]);
+    assert.deepEqual(await refs("account", CREATOR), [mine, others, event]);
+  });
+
+  test("a picture written another way still shows on the page, so it is found, and the operator is told to look", async () => {
+    const odd = (n: string) => /not written as a plain address/.test(n);
+    for (const [signed, ref] of [[`${PIC}?x`, PIC], [`../bytes/${PIC.toUpperCase()}`, PIC], [`${PIC}${PIC2}`, PIC], ["blob:x", null], [7, null], [{ a: 1 }, null]] as const) {
+      const p = (await actions.previewTakedown("event", EVENT, world({ event: async () => ({ title: "t", creator: CREATOR, imageHash: signed }) }).deps))!;
+      assert.deepEqual([p.pictures.map((f) => f.ref), p.notes.filter(odd).length], [ref ? [ref] : [], 1], String(signed));
+    }
+    for (const none of [undefined, "", "0".repeat(64), PIC, `0x${PIC}`]) {
+      const p = (await actions.previewTakedown("event", EVENT, world({ event: async () => ({ title: "t", creator: CREATOR, imageHash: none }) }).deps))!;
+      assert.ok(!p.notes.some(odd), String(none));
+    }
+  });
+
+  test("pressed again: what an earlier press took is never said to be up", async () => {
+    const { deps } = world();
+    const left = async (picture: string) => { const r = await press(deps, { picture }); return r.ok && [r.picturesLeft, store.getTakedown("event", EVENT)?.about?.picturesLeft]; };
+    assert.deepEqual(await left("leave"), [[PIC], [PIC]]);
+    assert.deepEqual(await left("down"), [[], undefined], "taken now, and the record no longer says it was left");
+    assert.deepEqual(await left("leave"), [[], undefined], "a repeat only adds: it is still refused");
+    assert.ok(store.isRefDenied(PIC));
+    assert.equal(store.getTakedown("event", EVENT)?.about?.owner, CREATOR);
+    store.restoreTakedown("event", EVENT, "op", "next");
+    down({ kind: "ref", id: PIC });
+    assert.deepEqual(await left("leave"), [[], [PIC]], "another takedown refuses it now; this one did leave it");
+  });
+
+  test("a store that does not answer holds nobody up: it goes on without, and says so", async () => {
+    const never = () => new Promise<never>(() => {});
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      for (const [kind, id, over] of [
+        ["event", EVENT, { event: never }], ["site", "s2-site-one", { site: never }], ["account", CREATOR, { creatorEvents: never }],
+      ] as const) {
+        let p: Awaited<ReturnType<typeof actions.previewTakedown>> | undefined;
+        void actions.previewTakedown(kind, id, world(over).deps).then((x) => { p = x; });
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        mock.timers.tick(14_999);
+        for (let i = 0; i < 20; i++) await Promise.resolve();
+        assert.equal(p, undefined, `${kind}: a slow one is still waited for`);
+        mock.timers.tick(1);
+        for (let i = 0; i < 200 && !p; i++) await Promise.resolve();
+        assert.ok(p?.notes.some((n) => /could not be read/.test(n)), kind);
+      }
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   test("a website that cannot be read still comes down, and the preview says its pictures do not", async () => {
@@ -677,6 +775,26 @@ describe("the gateway's never-show list", () => {
     g.setAside = "/data/never-show.json.unreadable-2";
     await deny.syncDenied(io, 26 * 60 * MIN);
     assert.equal(deny.gatewayDenyHealth(26 * 60 * MIN).ok, false, "another one is");
+  });
+
+  test("a gateway whose list is gone altogether says nothing itself: seen by what it no longer has", async () => {
+    down({ refs: [PIC] });
+    const { g, io } = gateway([PAGE]);
+    await deny.syncDenied(io, 0);
+    await deny.syncDenied(io, MIN);
+    assert.equal(deny.gatewayDenyHealth(MIN).lostItsList, false, "the first time it is sent is no loss");
+    g.set.clear();
+    await deny.syncDenied(io, 2 * MIN);
+    assert.ok(g.set.has(PIC));
+    assert.deepEqual([deny.gatewayDenyHealth(3 * MIN).ok, deny.gatewayDenyHealth(3 * MIN).lostItsList], [false, true]);
+    await deny.syncDenied(io, 25 * 60 * MIN);
+    assert.ok(deny.gatewayDenyHealth(25 * 60 * MIN).ok);
+    // Put back and taken down again between two rounds: it was let go on purpose.
+    store.restoreTakedown("event", EVENT, "op", "ok");
+    await deny.releaseDenied([PIC], io);
+    down({ refs: [PIC] });
+    await deny.syncDenied(io, 26 * 60 * MIN);
+    assert.ok(deny.gatewayDenyHealth(26 * 60 * MIN).ok);
   });
 
   test("a gateway that does not answer: red after ten minutes, and tried again until it does", async () => {
