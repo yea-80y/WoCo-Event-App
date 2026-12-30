@@ -20,7 +20,7 @@
     markLinkPublished, readDraftPhoto, readEventDraft, saveEventDraft, worthKeeping,
     type EventDraft, type EventFormState, type LinkOrigin,
   } from "./events/event-drafts.js";
-  import { tierFromImport, type TierGroup } from "./events/ticket-tiers.js";
+  import { tierFromImport, wavesAlike, type TierGroup } from "./events/ticket-tiers.js";
   import AdvancedSetup from "./builder/AdvancedSetup.svelte";
   import SiteSelector from "./builder/SiteSelector.svelte";
   import EventDomainPicker, { type EventDomainIntent } from "./builder/EventDomainPicker.svelte";
@@ -117,6 +117,8 @@
   let seatedDraft = $state<SeatedDraft>(form.seated);
   let standingToo = $state(form.standingToo);
   // Seats always sell by card.
+  /** The ticket types are on sale (a seated event sells them only with standing), with two waves under one label. */
+  const waveLabelsMissing = $derived((admission === "general" || standingToo) && eventTiers.some(wavesAlike));
   const anyCardEnabled = $derived(admission === "seated" || eventSeries.some((s) => s.payment?.stripeEnabled === true));
   let createdEventId = $state<string | null>(null);
 
@@ -750,14 +752,16 @@
               {gatewayUrl}
               skipAutoList
               label="Create event →"
-              disabled={cryptoRecipientMissing || (anyCardEnabled && stripeVerified !== true) || (!!linkOrigin && !confirmed)}
+              disabled={cryptoRecipientMissing || (anyCardEnabled && stripeVerified !== true) || waveLabelsMissing || (!!linkOrigin && !confirmed)}
               disabledReason={anyCardEnabled && stripeVerified !== true
                 ? "Verify your Stripe account above to accept card payments — or turn card payments off."
                 : cryptoRecipientMissing
                   ? "Connect a wallet for crypto payouts above, or disable crypto on all tiers."
-                  : linkOrigin && !confirmed
-                    ? "Check the details above and tick the box to publish."
-                    : undefined}
+                  : waveLabelsMissing
+                    ? "Give each sale wave its own label, so buyers can tell them apart."
+                    : linkOrigin && !confirmed
+                      ? "Check the details above and tick the box to publish."
+                      : undefined}
               onpublished={onEventPublished}
             />
           {/if}
