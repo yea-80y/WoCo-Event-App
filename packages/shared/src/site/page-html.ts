@@ -5,7 +5,8 @@ import { pageExcerpt, pageWordsHtml } from "./page-words.js";
 import type { Page, Site } from "./types.js";
 
 export const SITE_CONFIG_FILE = "site-config.js";
-const APP_ROOT = '<div id="app"></div>';
+/** Where a runtime template draws itself, and where the words it replaces are put. */
+export const APP_ROOT = '<div id="app"></div>';
 
 /** Home first, then every page with an address of its own. */
 export function sitePages(site: Site, eventPaths = true): { path: string; page: Page }[] {

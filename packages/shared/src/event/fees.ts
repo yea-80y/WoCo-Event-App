@@ -235,6 +235,13 @@ export function headlinePriceRange(
   return min && max ? { min, max } : null;
 }
 
+/** "£5.50 - £12.00", or one price when they are all the same; null when nothing has a price. */
+export function headlinePriceLine(series: readonly { payment?: PaymentConfig }[]): string | null {
+  const range = headlinePriceRange(series);
+  if (!range) return null;
+  return range.min.amount === range.max.amount ? range.min.label : `${range.min.label} - ${range.max.label}`;
+}
+
 export function calculateBuyerFees(
   payment: PaymentConfig | undefined,
   quantity: number,
