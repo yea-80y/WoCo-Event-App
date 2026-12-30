@@ -2,15 +2,17 @@
  * The ticket types as the editor holds them, before they become the series that publish
  * sends. Plain data, so an unfinished event can be kept and opened again with every choice.
  */
-import { BUYER_FEE_DEFAULT_PCT, FEATURES, type ObjectGate, type ObjectGateGroup, type PaymentChainId } from "@woco/shared";
-import type { PreparedTicket } from "@woco/shared/event/event-link";
+import { BUYER_FEE_DEFAULT_PCT, FEATURES, isTicketPrice, type Hex0x, type ObjectGate, type ObjectGateGroup, type PaymentChainId, type PaymentConfig } from "@woco/shared";
+import type { PreparedTicket, PreparedWave } from "@woco/shared/event/event-link";
 import { importedSaleBound } from "./date.js";
-import { ALL_CURRENCIES, type Ccy } from "./payment-settings.js";
+import { ALL_CURRENCIES, feeSettings, type Ccy } from "./payment-settings.js";
 import type { ImportTier } from "./ImportUrlPanel.svelte";
 
 export interface WaveItem {
   id: string;
   label: string;
+  /** Decimal string (fiat), "" while the box is empty. Each stage of one ticket sells at its own price. */
+  price: string;
   /** Null = the box is empty: nobody has said how many. */
   totalSupply: number | null;
   saleStart: string;
@@ -25,8 +27,6 @@ export interface TierGroup {
   waves: WaveItem[];
   /** Whether this tier is a paid ticket */
   isPaid: boolean;
-  /** Price as decimal string (fiat) */
-  price: string;
   /** Fiat currency for pricing */
   currency: Ccy;
   /** Accept crypto payments (ETH/USDC, converted from fiat at claim time) */
@@ -45,8 +45,8 @@ export interface TierGroup {
   gate?: ObjectGate | ObjectGateGroup;
 }
 
-export function newWave(totalSupply: number | null = 10): WaveItem {
-  return { id: crypto.randomUUID(), label: "", totalSupply, saleStart: "", saleEnd: "", showSaleWindow: false };
+export function newWave(totalSupply: number | null = 10, price = ""): WaveItem {
+  return { id: crypto.randomUUID(), label: "", price, totalSupply, saleStart: "", saleEnd: "", showSaleWindow: false };
 }
 
 export function newTier(name = "General Admission"): TierGroup {
@@ -55,7 +55,6 @@ export function newTier(name = "General Admission"): TierGroup {
     tierName: name,
     description: "",
     isPaid: !FEATURES.freeEventsAllowed,
-    price: "",
     currency: "GBP",
     cryptoEnabled: false,
     acceptedChains: [8453] as PaymentChainId[],
@@ -79,11 +78,10 @@ export function tierFromImport(t: ImportTier): TierGroup {
   return {
     ...newTier(t.name?.trim() || "General Admission"),
     isPaid,
-    price: importedPaid ? priceStr : "",
     currency: ALL_CURRENCIES.find((c) => c === ccy) ?? "GBP",
     stripeEnabled: isPaid,
     waves: [{
-      ...newWave(50),
+      ...newWave(50, importedPaid ? priceStr : ""),
       saleStart: importedSaleBound(t.saleStart, "start"),
       saleEnd: importedSaleBound(t.saleEnd, "end"),
       showSaleWindow: Boolean(t.saleStart || t.saleEnd),
@@ -91,7 +89,64 @@ export function tierFromImport(t: ImportTier): TierGroup {
   };
 }
 
-/** A ticket type from an event link. Only name, price and number: everything else is our default. */
+/** A ticket type from an event link, its sale times already on this device's clock. The rest is our default. */
 export function tierFromLink(t: PreparedTicket, currency: Ccy): TierGroup {
-  return { ...newTier(t.name), isPaid: true, price: t.price, currency, waves: [newWave(t.quantity)] };
+  const wave = (w: PreparedWave): WaveItem => ({
+    ...newWave(w.quantity, w.price), label: w.name, saleStart: w.saleStart, saleEnd: w.saleEnd, showSaleWindow: !!(w.saleStart || w.saleEnd),
+  });
+  return { ...newTier(t.name), description: t.includes, isPaid: true, currency, waves: t.waves.map(wave) };
+}
+
+/** One ticket type as publish sends it: every wave is a ticket type of its own. */
+export interface TicketSeries {
+  seriesId: string;
+  name: string;
+  description: string;
+  totalSupply: number;
+  wave?: string;
+  saleStart?: string;
+  saleEnd?: string;
+  payment?: PaymentConfig;
+  gate?: ObjectGate | ObjectGateGroup;
+}
+
+/** A price that can be charged has been typed. */
+export const hasPrice = (wave: WaveItem): boolean => isTicketPrice(wave.price) && Number(wave.price) > 0;
+
+/** Two stages with one label would go on sale under one name, at two prices. */
+export function wavesAlike(tier: TierGroup): boolean {
+  return new Set(tier.waves.map((w) => w.label.trim().toLowerCase())).size < tier.waves.length;
+}
+
+/** `recipient`: where crypto sales are paid, null while no wallet is connected. */
+export function seriesFromTiers(tiers: readonly TierGroup[], recipient: string | null): TicketSeries[] {
+  return tiers.flatMap((tier) => tier.waves.map((wave): TicketSeries => {
+    // The only wave of a ticket is that ticket: its label is not on screen, so it is not used.
+    const label = tier.waves.length > 1 ? wave.label.trim() : "";
+    const name = tier.tierName.trim();
+    return {
+      seriesId: wave.id,
+      // Still nameless when only its waves are named: publish waits for the ticket's own name.
+      name: name && label ? `${name} — ${label}` : name,
+      description: tier.description.trim(),
+      totalSupply: wave.totalSupply ?? 0,
+      ...(label ? { wave: label } : {}),
+      ...(wave.saleStart ? { saleStart: wave.saleStart } : {}),
+      ...(wave.saleEnd ? { saleEnd: wave.saleEnd } : {}),
+      ...(tier.gate ? { gate: tier.gate } : {}),
+      ...(tier.isPaid && hasPrice(wave) ? {
+        payment: {
+          price: wave.price.trim(),
+          currency: tier.currency,
+          // Never used for a card sale. Publish is held while crypto is on with no wallet connected.
+          recipientAddress: (recipient ?? "0x0") as Hex0x,
+          acceptedChains: tier.cryptoEnabled ? tier.acceptedChains : [],
+          escrow: tier.cryptoEnabled,
+          cryptoEnabled: tier.cryptoEnabled,
+          stripeEnabled: tier.stripeEnabled,
+          ...feeSettings(tier),
+        },
+      } : {}),
+    };
+  }));
 }

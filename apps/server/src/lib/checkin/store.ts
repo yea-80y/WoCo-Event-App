@@ -314,6 +314,13 @@ export function isLetIn(eventId: string, seriesId: string, edition: number, owne
   return loadCheckins(eventId).some((r) => ticketKey(r) === key && letInUnder(r, owner));
 }
 
+/** `isLetIn` for many tickets of one event, over one walk of its check-ins. Throws when they cannot be read. */
+export function letInOf(eventId: string): (seriesId: string, edition: number, owner: string) => boolean {
+  const byTicket = new Map<string, CheckinRecord[]>();
+  for (const r of loadCheckins(eventId)) byTicket.set(ticketKey(r), [...(byTicket.get(ticketKey(r)) ?? []), r]);
+  return (seriesId, edition, owner) => !!byTicket.get(ticketKey({ seriesId, edition }))?.some((r) => letInUnder(r, owner));
+}
+
 const OWNER_RE = /^0x[0-9a-f]{40}$/i;
 
 /** An owner that is not an address is dropped, not the admission it came with. */

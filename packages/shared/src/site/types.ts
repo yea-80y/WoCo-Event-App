@@ -1,4 +1,5 @@
 import type { Hex64, Hex0x } from "../types.js";
+import type { EventPageShown } from "./event-page-details.js";
 import type { LayoutSection } from "./layout.js";
 
 // ---------------------------------------------------------------------------
@@ -474,6 +475,8 @@ export interface SiteRuntimeConfig {
    *  where the site itself is hosted). Always https://gateway.woco-net.com when set.
    *  Falls back to gatewayUrl when absent (WoCo-hosted sites). */
   contentGatewayUrl?: string;
+  /** A single-event page's own copy of its event, as it was at publish (event-page-details.ts). */
+  eventPage?: EventPageShown;
 }
 
 declare global {

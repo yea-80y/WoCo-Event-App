@@ -215,13 +215,21 @@ export const hasOpenMove = (sessionId: string): boolean =>
   openMoves().some((m) => m.fromSession === sessionId || m.toSession === sessionId);
 
 /** This ticket is changing hands or codes, or its whole order is being given new codes. */
-export const ticketMoving = (sessionId: string, slot: number): boolean =>
-  openMoves().some((m) => (m.fromSession === sessionId || m.toSession === sessionId) && (m.slot === slot || m.fromSession === m.toSession));
+export const ticketMoving = (sessionId: string, slot: number, among: TicketMove[] = openMoves()): boolean =>
+  among.some((m) => (m.fromSession === sessionId || m.toSession === sessionId) && (m.slot === slot || m.fromSession === m.toSession));
 
 /** Every move that brought a ticket to this sale, open or done. */
 export function movesOfSale(sessionId: string): TicketMove[] {
   ensureLoaded();
   return [...rows.values()].filter((m) => m.toSession === sessionId).map((m) => ({ ...m }));
+}
+
+/** `movesOfSale` for every sale, in one walk. */
+export function movesBySale(): Map<string, TicketMove[]> {
+  ensureLoaded();
+  const out = new Map<string, TicketMove[]>();
+  for (const m of rows.values()) out.set(m.toSession, [...(out.get(m.toSession) ?? []), { ...m }]);
+  return out;
 }
 
 /** An open move this old needs a person: somebody is waiting for a ticket. */

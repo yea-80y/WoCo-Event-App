@@ -1,7 +1,8 @@
 # AI by link
 
 A person asks their own AI (Claude, ChatGPT, any other) to prepare something on WoCo. The AI reads
-`https://woco.eth.limo/ai.txt`, writes what it prepared into a link and hands that back. The person opens the
+`https://woco.eth.limo/ai.txt` (the front page's text points to it, and `/llms.txt` is the same file), writes what it
+prepared into a link and hands that back. The person opens the
 link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
 no account for the AI.
 
@@ -20,6 +21,15 @@ https://woco.eth.limo/#/creator/events/new?title=...&start=2027-03-06T22:00&tz=E
 - `packages/shared/src/event/event-link.ts` is the one description of it. The form reads links with it, and
   `packages/shared/src/ai/instructions.ts` writes `ai.txt` from its limits (only the description is asked for shorter
   than it is read, because assistants run over). Anything else that lets an AI prepare an event reuses this file.
+- **A few fields repeat, and belong to what is written before them**: `includes`, `wave`, `saleopens` and
+  `salecloses` to a `ticket`, `required` to a question (`ask`, `choose`, `tick`). One that follows nothing is left out
+  and said.
+- **Waves**: one ticket sold in stages, early bird then standard. Each has its own price, number and dates, and is
+  published as a ticket type of its own, so 20 is the limit on both together. Until a wave gives a date of its own it
+  has its ticket's.
+- **Questions for buyers**: at most 10. The email WoCo always asks for is not repeated, and a question that `event/order-field-kinds.ts`
+  recognises as private, by its words or its answers, stays optional whatever the link says. That list is in English
+  and cannot know every wording, so the organiser confirms each question and sees which must be answered.
 
 ## The website link
 
@@ -50,17 +60,20 @@ Whoever wrote it is unknown.
 - A time zone is a place (`Europe/London`). Short names are refused: a browser takes BST as Bangladesh.
 - Text is only ever shown as text.
 - Opening a link publishes, signs, pays and connects nothing, and sends its words nowhere: the venue is looked up
-  only once the organiser uses the place search.
+  only once the organiser presses "Find it on the map" or uses the search box.
 
 ## What the person does with an event
 
 1. **Opens it, signed in or not** (an account that cannot host yet is shown how first). The event form shows it
    filled in. `lib/creator/events/prepared-event.ts` turns the venue's clock into this device's, which the date
    boxes use.
-2. **Adds a photo and picks the venue** in the place search.
-3. **Confirms the list**: date, time zone, venue, ticket numbers, prices, refund terms. It is worked out from what
+2. **Adds a photo and picks the venue**: "Find it on the map" looks up the link's own words, and they tap the match.
+   Where the map has only the road or the town, the link's venue name and house number are kept
+   (`lib/creator/events/link-place.ts`); where it has nothing, the boxes for typing it in are already filled.
+3. **Confirms the list**: date, time zone, venue, ticket numbers, prices, when each is on sale, what buyers are asked,
+   refund terms. It is worked out from what
    publish will send, not from the link. The tick is for exactly what is shown: any change takes it away, and it
-   cannot be given while something is blank. Publishing stops if anything changed between the press and the sending.
+   cannot be given while something is blank or a sale would already be over. Publishing stops if anything changed between the press and the sending.
 4. **Publishes**, with the same rules as any event: signed in, Stripe verified.
 
 ## What the person does with a website

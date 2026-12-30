@@ -17,9 +17,10 @@ auth.registerUpgradeFlow(() =>
 // The same for the automatic collection of signed-in ticket receipts (spec-receipt-note 5.1).
 auth.registerReceiptCollector(() => import('./lib/holding/collect-live.js'))
 
-const app = mount(App, {
-  target: document.getElementById('app')!,
-})
+// The page holds a few words for readers that never run it; Svelte adds beside them.
+const target = document.getElementById('app')!
+target.replaceChildren()
+const app = mount(App, { target })
 
 // Dev-only console hook for verifying cross-device feed-signer determinism —
 // exposes only public addresses (never private keys). Not shipped to prod builds.

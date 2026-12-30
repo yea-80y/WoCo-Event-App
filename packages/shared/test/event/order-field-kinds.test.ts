@@ -22,6 +22,24 @@ import { isHealthField, isKeptOnList, listKeeps, listPlacement, orderFieldKind }
 import { ORDER_EMAIL_FIELD_ID, orderFieldRequired } from "../../src/event/order-email.js";
 import type { OrderField } from "../../src/crypto/types.js";
 
+test("the answers to pick from are read with the question", () => {
+  const health = (label: string, options?: string[]) => orderFieldKind(label, options).health;
+  assert.equal(health("Which of these applies to you?", ["Wheelchair user", "Diabetic", "None"]), true);
+  assert.equal(health("Lunch option", ["Chicken", "Halal", "Kosher"]), true);
+  assert.equal(health("T-shirt", ["S", "M", "L"]), false);
+  assert.equal(health("Union", ["Member", "Guest"]), false, "each is read by itself, not run together");
+  assert.equal(orderFieldKind("Mobile number", ["a"]).slot, "phone");
+});
+
+test("a word that only looks like another to a computer is read as the buyer reads it", () => {
+  for (const label of ["Any aller\u200dgies?", "Disa\u200cbility details", "Reli\u034fgion", "Sexu\ufe00al orientation", "Any \u0430llergies?", "\uff21llergies", "All\u0435rgi\u0435s"]) {
+    assert.equal(orderFieldKind(label).health, true, JSON.stringify(label));
+  }
+  for (const label of ["Pr\u00e9nom", "\u0418\u043c\u044f (Name)", "Team \u{1f469}\u200d\u{1f469}\u200d\u{1f467} name", "\u038c\u03bd\u03bf\u03bc\u03b1", "I am over 18"]) {
+    assert.equal(orderFieldKind(label).health, false, JSON.stringify(label));
+  }
+});
+
 test("health questions are recognised from everyday labels", () => {
   for (const label of ["Allergies", "Any food allergies?", "Dietary requirements", "Diet", "Access needs",
     "Accessibility requirements", "Wheelchair user?", "Medical conditions we should know about", "Special requirements"]) {

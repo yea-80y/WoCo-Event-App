@@ -14,7 +14,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { importedSaleBound, localInputToIso, saleWindowError, toLocalInput } from "../src/lib/creator/events/date.ts";
+import { importedSaleBound, localInputToIso, saleWindowError as windowError, toLocalInput } from "../src/lib/creator/events/date.ts";
 
 function inZone<T>(tz: string, run: () => T): T {
   const before = process.env.TZ;
@@ -78,6 +78,8 @@ test("imported date-only bounds cover the whole day; timed ones are kept", () =>
 // ---------------------------------------------------------------------------
 
 const EVENT_END = "2026-10-20T22:00";
+const NOW = new Date("2026-09-15T12:00").getTime();
+const saleWindowError = (w: { saleStart?: string; saleEnd?: string }, eventEnd: string, now = NOW) => windowError(w, eventEnd, now);
 
 test("no window, or one inside the event, is fine", () => {
   assert.equal(saleWindowError({}, EVENT_END), null);
@@ -85,6 +87,15 @@ test("no window, or one inside the event, is fine", () => {
   assert.equal(saleWindowError({ saleEnd: "2026-10-20T20:30" }, EVENT_END), null);
   assert.equal(saleWindowError({ saleEnd: EVENT_END }, EVENT_END), null, "closing AT the end is allowed");
   assert.equal(saleWindowError({ saleStart: "2026-10-01T09:00", saleEnd: "2026-10-20T20:30" }, EVENT_END), null);
+});
+
+test("a sale that is already over is refused: nobody could buy one", () => {
+  const over = "Sales have already closed, so nobody could buy it. Change the closing time or clear it.";
+  assert.equal(saleWindowError({ saleEnd: "2026-09-15T11:59" }, EVENT_END), over);
+  assert.equal(saleWindowError({ saleEnd: "2026-09-15T12:00" }, EVENT_END), over, "to the minute");
+  assert.equal(saleWindowError({ saleEnd: "2026-09-15T12:01" }, EVENT_END), null);
+  assert.equal(saleWindowError({ saleStart: "2026-09-01T09:00" }, EVENT_END), null, "one that has opened is on sale");
+  assert.equal(windowError({ saleEnd: "2020-01-01T00:00" }, ""), over, "by the clock now, unless told another");
 });
 
 test("a close after the event's end is refused, and says why", () => {
