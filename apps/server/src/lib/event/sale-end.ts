@@ -13,6 +13,7 @@
 
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import type { EventContractTarget } from "../chain/event-contract.js";
+import { chainFault } from "../chain/mint-proof.js";
 import { chainEventEndMsAt, lastKnownChainEndMs } from "./end-date-guard.js";
 import { ledger2SaleStatus } from "./ledger2-sale-status.js";
 
@@ -54,7 +55,7 @@ export async function readSaleEnd(contract: EventContractTarget, onChainEventId:
       endMs = await deps.endMs(contract, onChainEventId);
     }
   } catch (err) {
-    console.warn("[sale-end] chain-end read failed:", err);
+    console.warn("[sale-end] chain-end read failed:", chainFault(err));
     if (!saleNeedsKnownEnd) return { kind: "open" };
     const known = deps.lastKnownEndMs(contract, onChainEventId);
     return known !== undefined && deps.now() + REMEMBERED_END_MARGIN_MS < known ? { kind: "open" } : { kind: "unknown" };
