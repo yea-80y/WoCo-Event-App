@@ -9,7 +9,7 @@ import { isBeingFulfilled } from "../stripe/in-flight.js";
 import { flagForRecheck } from "../stripe/payout-ledger.js";
 import { reconcileChargeEvent } from "../stripe/sale-refunds.js";
 import { liveSaleRefundReads } from "../stripe/sale-refunds-live.js";
-import { getSale, isPersisting } from "../stripe/ticket-sales.js";
+import { getSale, isPersisting, takeBackTicket } from "../stripe/ticket-sales.js";
 import { moveOfResale } from "../ticket-move/store.js";
 import { resaleMarkOn, resaleRefundMetadata } from "./refund-mark.js";
 import { settleListings } from "./settle-listings.js";
@@ -22,6 +22,7 @@ export const liveWorkerDeps: WorkerDeps = {
     if (!isPersisting()) throw new Error("the sale record cannot be read");
     return getSale(r.seller.sessionId)?.released?.[String(r.slot)]?.toSession === r.buyer.sessionId;
   },
+  takeBack: (r) => takeBackTicket(r.buyer.sessionId, r.slot),
   checkins: (r) => readCheckins(r.eventId).filter((c) => c.seriesId === r.seriesId && c.edition === r.slot + 1),
   charge: readLatestCharge,
   async refunds(chargeId, account) {

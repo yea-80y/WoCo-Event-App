@@ -15,8 +15,8 @@
  * are all kept per event, so setting one up never touches another.
  */
 
-import type { CheckinPack, CheckinRecord, CheckinConflict, RosterEntry } from "@woco/shared";
-import { eventKeyBounds, placementOf, scopeV1Claims, scopeV1Records, storeKey } from "./scope.js";
+import { letInUnder, type CheckinPack, type CheckinRecord, type CheckinConflict, type RosterEntry } from "@woco/shared";
+import { eventKeyBounds, placementOf, recordKey, scopeV1Claims, scopeV1Records, storeKey, ticketKeyBounds } from "./scope.js";
 import { endedAtMs, endedEventAction, hasExpired, type EndedAction } from "./events.js";
 import type { StoredDoorEntries } from "./door-entries.js";
 
@@ -577,23 +577,24 @@ export const getAllPendingKeys = () =>
   tx<IDBValidKey[]>("pending", "readonly", (s) => s.getAllKeys()).then((keys) => keys.map(String));
 
 /**
- * Atomic check-and-mark: returns the existing record if the ticket was
- * already checked in (duplicate), otherwise records it (nullifier + pending
- * sync queue) in one transaction and returns null.
+ * Atomic check-and-mark: returns the existing record if the ticket was already
+ * checked in under the code it has now (duplicate), otherwise records it (nullifier
+ * + pending sync queue) in one transaction and returns null.
  */
 export async function checkAndMark(eventId: string, record: CheckinRecord): Promise<CheckinRecord | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const t = db.transaction(["checkins", "pending"], "readwrite");
-    const key = storeKey(eventId, record.seriesId, record.edition);
     const store = t.objectStore("checkins");
-    const getReq = store.get(key) as IDBRequest<CheckinRecord | undefined>;
+    const [lower, upper] = ticketKeyBounds(eventId, record.seriesId, record.edition);
+    const getReq = store.getAll(IDBKeyRange.bound(lower, upper, false, true)) as IDBRequest<CheckinRecord[]>;
     getReq.onsuccess = () => {
-      const existing = getReq.result;
+      const existing = getReq.result.find((r) => letInUnder(r, record.owner));
       if (existing) {
         resolve(existing);
         return;
       }
+      const key = recordKey(eventId, record);
       store.put(record, key);
       t.objectStore("pending").put(record, key);
       t.oncomplete = () => resolve(null);
@@ -619,25 +620,22 @@ export const clearPendingClaimId = (eventId: string, seriesId: string, edition: 
 
 /**
  * Fold an event's server set in (server records win only where we have none),
- * and drop the unsynced records the server acknowledged (`ticketKey`s).
+ * and drop the unsynced records the server acknowledged.
  */
-export async function absorbServerCheckins(eventId: string, records: CheckinRecord[], ackedPendingKeys: string[]): Promise<void> {
+export async function absorbServerCheckins(eventId: string, records: CheckinRecord[], acked: Pick<CheckinRecord, "seriesId" | "edition" | "owner">[]): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const t = db.transaction(["checkins", "pending"], "readwrite");
     const checkins = t.objectStore("checkins");
     for (const r of records) {
-      const key = storeKey(eventId, r.seriesId, r.edition);
+      const key = recordKey(eventId, r);
       const getReq = checkins.get(key) as IDBRequest<CheckinRecord | undefined>;
       getReq.onsuccess = () => {
         if (!getReq.result || r.at < getReq.result.at) checkins.put(r, key);
       };
     }
     const pending = t.objectStore("pending");
-    for (const key of ackedPendingKeys) {
-      const at = key.lastIndexOf(" ");
-      pending.delete(storeKey(eventId, key.slice(0, at), Number(key.slice(at + 1))));
-    }
+    for (const r of acked) pending.delete(recordKey(eventId, r));
     t.oncomplete = () => resolve();
     t.onerror = () => reject(t.error);
   });

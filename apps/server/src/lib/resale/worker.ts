@@ -35,6 +35,8 @@ export interface WorkerDeps {
   moveOf(r: Resale): TicketMove | null;
   /** Whether the seller's sale record says this ticket went to the buyer's sale. */
   soldOn(r: Resale): boolean;
+  /** The buyer's new code lets nobody in. False when that did not reach disk. */
+  takeBack(r: Resale): boolean;
   /** The ticket's admissions at the door. Throws when they cannot be read. */
   checkins(r: Resale): CheckinRecord[];
   /** The payment's charge, null when it has none. Every Stripe read throws on a transport failure. */
@@ -82,10 +84,13 @@ function stepTicket(r: Resale, deps: WorkerDeps): Resale {
   if (!move) return note(r, "the ticket move is not on record", deps);
   if (move.state === "aborted") return updateResale(r.id, { state: "buyer-owed" }, deps.now());
   if (move.state === "moving" || !deps.soldOn(r)) return r;
-  // The new code is sent only after the move is seen to land, so anyone let in before that was
-  // the seller. An admission whose time cannot be read counts as before: the seller is not paid on it.
+  // Whose code was let in says who it was. A record that does not say: the new code is sent only
+  // after the move is seen to land, so anyone let in before that was the seller. An admission whose
+  // time cannot be read counts as before: the seller is not paid on it.
   const landed = Date.parse(move.movedAt ?? move.updatedAt);
-  if (deps.checkins(r).some((c) => !(Date.parse(c.at) > landed))) {
+  if (deps.checkins(r).some((c) => (c.owner ? c.owner === move.fromOwner : !(Date.parse(c.at) > landed)))) {
+    // First: the money goes back on a ticket that no longer works, never on one that does.
+    if (!deps.takeBack(r)) return note(r, "the buyer's ticket could not be taken back", deps);
     console.warn(`[resale] ${r.id}: the seller was let in before the ticket moved - the buyer is refunded, not the seller`);
     return updateResale(r.id, { state: "buyer-owed" }, deps.now());
   }

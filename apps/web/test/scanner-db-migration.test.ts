@@ -214,7 +214,7 @@ test("a legacy record is merged once: after it synced, or its event was reset, i
   db.useIndexedDbForTests(f);
   assert.deepEqual(editions(await db.getPending(EVENT)), [1]);
 
-  await db.absorbServerCheckins(EVENT, [], ["ser-now 1"]); // the server acknowledged it
+  await db.absorbServerCheckins(EVENT, [], [rec("ser-now", 1)]); // the server acknowledged it
   db.useIndexedDbForTests(f);
   assert.deepEqual(await db.getPending(EVENT), [], "not queued again from the legacy queue, which still holds it");
   assert.deepEqual(editions(await db.getAllCheckins(EVENT)), [1]);

@@ -43,7 +43,8 @@ import {
   type EncryptedRoster,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { reissuedOwner } from "../lib/stripe/ticket-sales.js";
+import { isTicketVoid, reissuedOwner, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
+import { openMoveOf } from "../lib/ticket-move/store.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -59,8 +60,9 @@ import {
   verifyDoorPass,
   storeRoster,
   readRoster,
-  readCheckins,
+  countedCheckins,
   mergeCheckins,
+  ticketKey,
   claimCheckin,
   bindSinglePassDevice,
   doorPassIdUsed,
@@ -221,7 +223,7 @@ checkinOrganiser.get("/:id/checkin-status", requireAuth, async (c) => {
   // Records another event's scanner sent here before /sync checked series stay on
   // disk, but never count: the event's own series are known right here.
   const own = new Set(event.series.map((s) => s.seriesId));
-  const checkins = readCheckins(eventId).filter((r) => own.has(r.seriesId));
+  const checkins = countedCheckins(eventId, reissuedOwners(eventId, ticketKey)).filter((r) => own.has(r.seriesId));
   const uniqueTickets = new Set(checkins.map((r) => `${r.seriesId} ${r.edition}`));
   const bySeries: Record<string, number> = {};
   for (const key of uniqueTickets) {
@@ -376,7 +378,7 @@ checkin.get("/:eventId/pack", async (c) => {
       eventDate: event.startDate,
       series,
       roster: readRoster(eventId) ?? undefined,
-      checkins: ofEventSeries(eventId, readCheckins(eventId)),
+      checkins: ofEventSeries(eventId, countedCheckins(eventId, reissuedOwners(eventId, ticketKey))),
       doorMode: auth.mode,
       generatedAt: new Date().toISOString(),
     };
@@ -411,7 +413,7 @@ checkin.post("/:eventId/sync", async (c) => {
     // per-event storage still gets its own event's records through.
     const eventId = c.req.param("eventId");
     const own = ofEventSeries(eventId, body.checkins);
-    const result = mergeCheckins(eventId, own);
+    const result = mergeCheckins(eventId, own, reissuedOwners(eventId, ticketKey));
     if (auth.expired) {
       const ack: CheckinUploadAck = { acknowledged: own.length };
       return c.json({ ok: true, data: ack });
@@ -493,11 +495,20 @@ checkin.post("/:eventId/claim", async (c) => {
     return c.json({ ok: false, error: OUTDATED, reason: SCANNER_OUTDATED_REASON }, 400);
   }
   // A list made before a ticket changed hands still takes its old code, and the first claim
-  // wins: admitting it would leave the new holder outside.
+  // wins: admitting it would leave the new holder outside. The same from the moment it starts to
+  // change hands: the old code may be dead before the door's list says so. No await from here to
+  // the record: `startMove` relies on it.
+  let now: string | undefined;
   if (typeof body?.seriesId === "string" && Number.isSafeInteger(body.edition)) {
-    const now = reissuedOwner(c.req.param("eventId"), body.seriesId, body.edition! - 1);
+    const slot = body.edition! - 1;
+    now = openMoveOf(c.req.param("eventId"), body.seriesId, slot)?.toOwner ?? reissuedOwner(c.req.param("eventId"), body.seriesId, slot);
     if (now !== undefined && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
       return c.json({ ok: false, error: "This ticket has a new code - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
+    }
+    // Refunded since the phone's list was made: the same answer has it fetch the list, which says so.
+    const sale = saleHolding(c.req.param("eventId"), body.seriesId, slot);
+    if (sale && isTicketVoid(sale, slot)) {
+      return c.json({ ok: false, error: "This ticket was refunded - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
     }
   }
   const record: CheckinRecord = {
@@ -507,11 +518,12 @@ checkin.post("/:eventId/claim", async (c) => {
     method: body?.method as CheckinRecord["method"],
     claimId: body?.claimId as string,
     deviceId: device,
+    ...(body?.owner !== undefined ? { owner: body.owner } : {}),
   };
 
   let result;
   try {
-    result = claimCheckin(c.req.param("eventId"), record);
+    result = claimCheckin(c.req.param("eventId"), record, now);
   } catch (err) {
     if (err instanceof Error && err.message === "invalid check-in claim") {
       return c.json({ ok: false, error: "Malformed check-in claim" }, 400);
