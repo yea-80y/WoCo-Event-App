@@ -1506,6 +1506,11 @@ export async function fulfilPaidSession(
     email = resold > 0 ? "moved-only" : "nothing-issued";
   } else if (!claimerEmail) {
     email = "no-address";
+    // Checkout refuses an order with no email (#1156), so this is a fault of ours: a buyer
+    // who paid and has no code to show at the door.
+    console.error(
+      `[fulfilment] ${session.id}: ${claimedResults.length} ticket(s) of event ${eventId} issued with no email to send them to`,
+    );
   } else {
     // Held for the organiser BEFORE the email, so even a send that throws leaves a copy
     // to resend from (#983). Only to the authoritative key - the one sales seal to.
