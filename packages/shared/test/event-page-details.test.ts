@@ -19,6 +19,7 @@ import {
 } from "../src/site/event-page-details.js";
 import { eventPageDeployConfig, parseEventPageHead, renderEventPageHtml, type EventPageHead } from "../src/site/event-page.js";
 import { SITE_HTML_MAX_BYTES } from "../src/site/collection.js";
+import { escapeHtmlAttribute } from "../src/site/render.js";
 import type { EventFeed } from "../src/event/types.js";
 
 const LEDGER: EventPageLedger = { chainId: 42161, contract: `0x${"ab".repeat(20)}`, onChainEventId: `0x${"cd".repeat(32)}` };
@@ -120,6 +121,7 @@ test("organiser text stays text wherever it is put", () => {
   assert.equal((html.match(/<script/g) ?? []).length, 1);
   assert.equal((app.match(/<img/g) ?? []).length, 1);
   assert.doesNotMatch(app, /<!--/);
+  assert.equal(app.split(escapeHtmlAttribute(evil)).length - 1, 7, "whole, everywhere it is put: title, picture, tagline, place, description and one ticket type's name and description");
   const shown = configOf(html).eventPage as EventPageDetails & { title: string };
   assert.deepEqual([shown.title, shown.tagline, shown.description, shown.series[0]!.name], [evil, evil, evil, evil], "and arrives whole as data");
 });
@@ -155,6 +157,9 @@ test("an event that does not fit gets no details at all, never half of them", ()
     { series: series(1, { totalSupply: "10" }) }, { series: series(1, { totalSupply: -1 }) }, { series: series(1, { seriesId: "a b" }) },
     { description: "x".repeat(20_001) }, { series: series(40, { description: "x".repeat(1_000) }) }, { location: "x".repeat(301) }, { gatewayUrl: "http://plain.test" },
   ]) assert.equal(eventPageDetails(feed(over), known), null, JSON.stringify(over).slice(0, 80));
+  let looked = 0;
+  eventPageDetails(feed({ series: series(100_000) }), { cancelled: false, ledger: () => (looked++, null) });
+  assert.equal(looked, 0, "and is turned away before any of it is worked on");
 });
 
 test("what a browser sends back is taken only in exactly this shape", () => {
@@ -166,7 +171,7 @@ test("what a browser sends back is taken only in exactly this shape", () => {
     null, [], "x", { ...good, extra: 1 }, { ...good, startDate: undefined }, { ...good, when: "" }, { ...good, series: {} }, { ...good, cancelled: false },
     { ...good, tagline: "" }, { ...good, tagline: 7 }, { ...good, endDate: "tomorrow" }, { ...good, storedOn: "javascript:alert(1)" },
     JSON.parse(JSON.stringify(good).replace("{", '{"__proto__":{"x":1},')),
-    { ...good, series: [s, s] }, withSeries({ price: "" }), withSeries({ supply: 1.5 }), withSeries({ supply: Infinity }), withSeries({ seriesId: "../x" }), withSeries({ note: "x" }),
+    { ...good, series: [s, s] }, { ...good, series: Array.from({ length: EVENT_PAGE_SERIES_MAX + 1 }, (_, i) => ({ seriesId: `s${i}`, name: "GA", supply: 1 })) }, withSeries({ price: "" }), withSeries({ supply: 1.5 }), withSeries({ supply: Infinity }), withSeries({ seriesId: "../x" }), withSeries({ note: "x" }),
     withSeries({ ledger: { ...LEDGER, contract: LEDGER.contract.toUpperCase() } }), withSeries({ ledger: { ...LEDGER, chainId: 0 } }),
     withSeries({ ledger: { ...LEDGER, onChainEventId: "0x1" } }), withSeries({ ledger: { chainId: 1, contract: LEDGER.contract } }), withSeries({ ledger: { ...LEDGER, rpc: "https://x.test" } }),
     { ...good, description: "\u0001".repeat(EVENT_PAGE_DETAILS_MAX_CHARS / 6) },
