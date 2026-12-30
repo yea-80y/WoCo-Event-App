@@ -94,6 +94,8 @@ POST /api/sites/:id/deploy   (body carries the browser's build: `collection`)
     A slug that cannot be one plain level (`pagePath`) stays a `#/` page of the home file. An address with no
     file opens the site's home page, because the gateway answers it with the index document
   · `/events` is such a page when the request also says `eventPaths` and the template has the `woco-event` mark
+  · with `siteEvents` in the request and the `woco-event-file` mark in the template, each event is a file too, and the
+    lists say their events ("Events as files" below)
   · stores its build with /bytes (Etherna: the owner's own batch, else the
     shared platform batch as free hosting)
   · advances the per-site pointer feed (client-signed when the site is)
@@ -112,6 +114,22 @@ code alone, the first eight characters of the event id (`event-paths.ts`), and o
 list. After a `#`, `#/events/<id>` wins over the path: old links, seat maps and the way back from Stripe use it
 (`site-route.ts`).
 `/events` on a site with no such page is the first other page with an events grid.
+
+**Events as files.** A website is published with a copy of its events, so a visitor, a search engine and somebody on
+their own Bee node read them with no script and no server of ours.
+
+- The browser asks `POST /api/sites/event-copies` what each event says now, plans what to store (`planSiteEvents`,
+  `site-events.ts`) and sends the copies with its build. The server checks which events may be there (on the site's own
+  list, or a cancelled one of the owner's) and where their tickets are said to sell, then rebuilds as for the rest.
+- An event gets a page only when a page of the site shows it. Its words are kept in `Site.eventNames` from the first
+  publish, so a new title moves nothing. Cancelled and past events keep their page and say so; one taken off the site or
+  deleted loses it; one that could not be read keeps its address and has no file this time.
+- `events/<words>-<code>` holds the event as words, as schema.org facts and as data (`event-file.ts`);
+  `site-events.json` holds the lists' cards. All of it is what was true at publish: the site draws from it at once and
+  puts the live event in its place. A ticket is only ever chosen, held and paid for on the live event.
+- Limits: 200 events, 100 lists, 512 KB a file and 3 MB for the event files together. An event past the last one has no
+  file, and its address still opens it by script.
+- An older app or runtime release gets exactly the site it always did.
 
 They are separate because they fail differently. Publishing is a data write and is cheap to
 retry; deploying uploads megabytes and touches the gateway. Splitting them means a failed deploy
