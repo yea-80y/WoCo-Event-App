@@ -46,6 +46,8 @@ import { reportsRoutes } from "./routes/reports.js";
 import { verdictRoute } from "./routes/verdict.js";
 import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
 import { ncaRecordsHealth, sweepNcaRecords } from "./lib/report/nca-record.js";
+import { deskConfig, deskHealth, deskKeys } from "./lib/desk/access.js";
+import { deskApp } from "./lib/desk/app.js";
 import { eventRefusal } from "./lib/takedown/gate.js";
 import { takedownsHealth } from "./lib/takedown/store.js";
 import { gatewayDenyHealth } from "./lib/takedown/gateway-deny.js";
@@ -498,6 +500,7 @@ function healthReport() {
     // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
     contentReports: contentReportsHealth(),
     ncaReports: ncaRecordsHealth(),
+    desk: deskHealth(),
     // What WoCo has taken down. Red = a record cannot be read (what it names stays down; the whole
     // folder unreadable = events are neither shown nor sold), or a follow-up step keeps failing.
     // `down` is how many, never what: after restoring `.data` from a backup, compare it.
@@ -1190,6 +1193,18 @@ app.get("/woco-embed.js", (c) => {
 const port = Number(process.env.PORT) || 3001;
 console.log(`WoCo server listening on :${port}`);
 const server = serve({ fetch: app.fetch, port });
+
+// The safety desk, on its own port and only when it is set up (lib/desk/app.ts). In production the container's port is
+// published to the host alone, and only Cloudflare's tunnel is pointed at it.
+{
+  const { config, problem } = deskConfig();
+  if (problem) console.error(`[desk] not started: ${problem}`);
+  if (config) {
+    const deskPort = Number(process.env.DESK_PORT) || 3002;
+    serve({ fetch: deskApp(config, deskKeys(config)).fetch, port: deskPort });
+    console.log(`[desk] listening on :${deskPort}`);
+  }
+}
 
 // #546: follow the attendee batch's chain TTL. A top-up extends it and the price
 // oracle moves it; checkout refuses an hour before the recorded expiry.
