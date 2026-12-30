@@ -40,7 +40,8 @@ function look(site: Site): string | null {
   const { bg, text, muted, border } = site.theme.palette;
   if (![bg, text, muted, border].every((c) => typeof c === "string" && COLOUR.test(c))) return null;
   return (
-    `:root{--bg:${bg};--text:${text};--text-secondary:${muted}}` +
+    // `html` too: the stylesheet that comes after these words has a `:root` of its own.
+    `html:root{--bg:${bg};--text:${text};--text-secondary:${muted}}` +
     ".page-words{max-width:none;padding:0 0 5rem}" +
     `.page-words nav{display:flex;align-items:center;gap:1.75rem;box-sizing:border-box;height:61px;padding:0 1.5rem;overflow:hidden;border-bottom:1px solid ${border}}` +
     ".page-words nav p{margin:0;white-space:nowrap}.page-words nav a{color:inherit;text-decoration:none}" +

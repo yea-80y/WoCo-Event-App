@@ -169,7 +169,7 @@ test("every event opens at its own address, and says which event it is", async (
   assert.equal(ld.name, "Summer Party");
   assert.match(html, /<nav><p><a href="\.\/events">What&#39;s On<\/a><\/p><\/nav><main><img/);
   assert.match(html, /<h1>Summer Party<\/h1><p><time datetime="[^"]*">Day 5<\/time><\/p><p>The Cellar<\/p><p>£5\.50 - £12\.00<\/p>/);
-  assert.match(html, /:root\{--bg:#101010;--text:rgb\(240, 240, 240\);--text-secondary:hsl\(0 0% 60% \/ 0\.9\)\}/);
+  assert.match(html, /html:root\{--bg:#101010;--text:rgb\(240, 240, 240\);--text-secondary:hsl\(0 0% 60% \/ 0\.9\)\}/);
   assert.ok(!html.includes("visibility:hidden"), "it is there to be read at once");
 
   const published = eventInFile(html, SOON)!;

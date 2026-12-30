@@ -23,7 +23,11 @@
   <body>
     <script>
       // The site's background from the start: the stylesheet comes after the page (words-first.ts).
-      try { document.documentElement.style.backgroundColor = SITE_CONFIG.site.theme.palette.bg; } catch (e) {}
+      try {
+        var bg = SITE_CONFIG.site.theme.palette.bg, look = document.documentElement.style;
+        look.setProperty("--bg", bg);
+        look.backgroundColor = bg;
+      } catch (e) {}
     </script>
     <div id="app"></div>
     <script type="module" src="/src/multi-site-main.ts"></script>
