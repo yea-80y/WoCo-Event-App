@@ -32,12 +32,20 @@ export interface EventFormState {
   standingToo: boolean;
 }
 
+/** Where a link said the event is. The organiser still picks the real place. */
+export interface LinkPlace {
+  /** All of it on one line: what the place search looks up. */
+  place: string;
+  /** Its parts. Missing from a draft kept before links carried an address. */
+  venue?: string;
+  address?: string;
+  city?: string;
+}
+
 /** What an event filled in from a link remembers of it. */
-export interface LinkOrigin {
+export interface LinkOrigin extends LinkPlace {
   /** The venue's zone, or "" when the link gave none. */
   timeZone: string;
-  /** The place as the link worded it: the organiser still picks the real one. */
-  place: string;
   /** The currency its prices were written in, or "". */
   currency: string;
   unread: string[];

@@ -92,7 +92,7 @@
   // Authoritative date validation (the input `min` attrs are only a soft guard).
   // A past end date silently blocks ticket sales — the event reads as already
   // passed — so we refuse to publish one. Returns a message when invalid, else null.
-  const dateError = $derived.by(() => {
+  function findDateError(): string | null {
     if (!startDate || !endDate) return null; // empty handled by canPublish below
     const s = new Date(startDate).getTime();
     const e = new Date(endDate).getTime();
@@ -104,7 +104,8 @@
       if (problem) return `${s.name.trim() || "A ticket type"}: ${problem}`;
     }
     return null;
-  });
+  }
+  const dateError = $derived(findDateError());
 
   const hasPlace = $derived(eventHasPlace(geo));
 
@@ -179,6 +180,9 @@
 
   async function handlePublish() {
     if (!canPublish || publishing || disabled) return;
+    // The form was judged when it last changed; a sale or the event can have ended since.
+    const ended = findDateError();
+    if (ended) { error = ended; return; }
     const pressed = asItStands();
     publishing = true;
     error = null;
@@ -257,6 +261,11 @@
       // what was there at the press, so nothing may wait between here and the request.
       if (asItStands() !== pressed || auth.parent !== account || !canPublish || disabled) {
         error = "The event changed while it was getting ready, so nothing was published. Check it and press again.";
+        return;
+      }
+      const endedMeanwhile = findDateError();
+      if (endedMeanwhile) {
+        error = endedMeanwhile;
         return;
       }
 

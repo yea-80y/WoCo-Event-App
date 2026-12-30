@@ -9,6 +9,7 @@
  * it is read, because assistants run over.
  */
 import { EVENT_LINK_CURRENCIES, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE } from "../event/event-link.js";
+import { EVENT_GENRES_MAX, GENRE_VOCAB } from "../event/tags.js";
 import { MIN_TICKET_PRICE } from "../features.js";
 import {
   SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_PHOTOS, SITE_LINK_ROUTE,
@@ -21,7 +22,12 @@ const listed = (words: readonly string[]) => `${words.slice(0, -1).join(", ")} o
 /** The worked example, read back by the tests: an AI copies its shape. */
 export const EVENT_LINK_EXAMPLE =
   `${APP_URL}/#${EVENT_LINK_ROUTE}?title=Warehouse%20Night&start=2027-03-06T22:00&end=2027-03-07T04:00` +
-  `&tz=Europe/London&venue=The%20Old%20Mill&city=Leeds&country=GB&ticket=Early%20bird~12.50~100&ticket=Standard~18~250&currency=GBP`;
+  `&tz=Europe/London&venue=The%20Old%20Mill&address=12%20Mill%20Lane%2C%20LS1%204AB&city=Leeds&country=GB&genre=Music~Nightlife` +
+  `&ticket=Standing~18~250&ticket=Balcony~26~60&currency=GBP`;
+
+/** One ticket sold in stages, each at its own price: read back by the tests as well. */
+export const EVENT_WAVES_EXAMPLE =
+  "ticket=Standing~~&wave=Early%20bird~12.50~100&salecloses=2027-02-01T10:00&wave=Standard~18~150&saleopens=2027-02-01T10:00";
 
 export const EVENT_INSTRUCTIONS = `## Prepare an event
 
@@ -33,14 +39,27 @@ The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined wi
 - description (optional, plain text, up to 1500 characters)
 - start and end: local time at the venue, YYYY-MM-DDTHH:MM. A night that finishes after midnight ends on the next day.
 - tz: the venue's time zone by place, for example Europe/London, never a short name like BST
-- venue, city, country (two letters, for example GB)
-- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Early%20bird~12.50~100. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If you were not told the price or the number, leave that part empty and keep both ~, for example ticket=Standard~~250 or ticket=Standard~18~
+- venue, address, city, country: the address is the street and postcode, the country is two letters, for example GB. Look the address up if you can, and say in your reply which one you used, so they can tell you if it is wrong.
+- genre: the ones that fit, up to ${EVENT_GENRES_MAX}, joined with ~. From: ${GENRE_VOCAB.join(", ")}
+- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Standing~18~250. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If you were not told the price or the number, leave that part empty and keep both ~, for example ticket=Standard~~250 or ticket=Standard~18~
 - currency: ${listed(EVENT_LINK_CURRENCIES)}, one for the whole event
+
+Only if they asked for it, straight after the ticket it belongs to:
+- includes: one line on what the ticket gives
+- wave: name~price~quantity, one stage of that ticket's sale. Early bird then standard is one ticket with two waves, each with its own price and number; the ticket's own stay empty.
+- saleopens and salecloses: when that ticket or wave goes on and comes off sale, written like start. Without them it is on sale from publishing until the event ends. After a wave they are for that wave alone: to set one for every wave, put it before the first wave.
+For example ${EVENT_WAVES_EXAMPLE}
+
+Only if they asked for it, what each buyer is asked (WoCo already asks for their email):
+- ask: a question they answer in words, for example ask=Name%20of%20your%20team
+- choose: question~answer~answer, for example choose=T-shirt~S~M~L
+- tick: a box to tick, for example tick=I%20am%20over%2018
+- required: required=yes, straight after a question that must be answered. Leave it off anything about health, diet, access needs, religion or anything else private: those must stay optional.
 
 Example:
 ${EVENT_LINK_EXAMPLE}
 
-Never invent a fact. If the person did not give a price, a date, a venue or a number of tickets, leave it out and say in one line what is missing. Tell them to check the date, times and prices before they publish.
+Never invent a fact. If the person did not give a price, a date, a venue or a number of tickets, leave it out and say in one line what is missing. Tell them to check the date, times, address and prices before they publish.
 `;
 
 /** The worked example, read back by the tests: an AI copies its shape. */
@@ -88,7 +107,7 @@ Never invent a fact: no made-up addresses, prices, dates, line-ups, quotes or op
 `;
 
 /** The whole file. */
-export const AI_TXT = `# WoCo: instructions for AI assistants
+export const AI_TXT = `# WoCo World Computer: for AI assistants
 
 WoCo is where people sell tickets to their events and run their websites. With this page you can prepare either for someone as a link. Nothing is published, paid for or signed by opening it.
 

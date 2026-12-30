@@ -3,7 +3,7 @@
  * sends. Plain data, so an unfinished event can be kept and opened again with every choice.
  */
 import { BUYER_FEE_DEFAULT_PCT, FEATURES, isTicketPrice, type Hex0x, type ObjectGate, type ObjectGateGroup, type PaymentChainId, type PaymentConfig } from "@woco/shared";
-import type { PreparedTicket } from "@woco/shared/event/event-link";
+import type { PreparedTicket, PreparedWave } from "@woco/shared/event/event-link";
 import { importedSaleBound } from "./date.js";
 import { ALL_CURRENCIES, feeSettings, type Ccy } from "./payment-settings.js";
 import type { ImportTier } from "./ImportUrlPanel.svelte";
@@ -89,9 +89,12 @@ export function tierFromImport(t: ImportTier): TierGroup {
   };
 }
 
-/** A ticket type from an event link. Only name, price and number: everything else is our default. */
+/** A ticket type from an event link, its sale times already on this device's clock. The rest is our default. */
 export function tierFromLink(t: PreparedTicket, currency: Ccy): TierGroup {
-  return { ...newTier(t.name), isPaid: true, currency, waves: [newWave(t.quantity, t.price)] };
+  const wave = (w: PreparedWave): WaveItem => ({
+    ...newWave(w.quantity, w.price), label: w.name, saleStart: w.saleStart, saleEnd: w.saleEnd, showSaleWindow: !!(w.saleStart || w.saleEnd),
+  });
+  return { ...newTier(t.name), description: t.includes, isPaid: true, currency, waves: t.waves.map(wave) };
 }
 
 /** One ticket type as publish sends it: every wave is a ticket type of its own. */

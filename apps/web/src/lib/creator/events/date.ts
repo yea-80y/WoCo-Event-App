@@ -37,17 +37,20 @@ export function importedSaleBound(value: string | undefined, edge: "start" | "en
 /**
  * What is wrong with a ticket type's sale window, in the organiser's words, or null.
  * All three values are picker values. The event's end stops every sale on its own
- * (the contract refuses mints after it), so a later close would never take effect.
+ * (the contract refuses mints after it), so a later close would never take effect. One
+ * that has already passed would publish a ticket nobody can buy.
  */
 export function saleWindowError(
   window: { saleStart?: string; saleEnd?: string },
   eventEnd: string,
+  now = Date.now(),
 ): string | null {
   const opens = window.saleStart ? localInputToIso(window.saleStart) : undefined;
   const closes = window.saleEnd ? localInputToIso(window.saleEnd) : undefined;
   if (opens === null) return "Enter a valid time for sales to open.";
   if (closes === null) return "Enter a valid time for sales to close.";
   const end = eventEnd ? localInputToIso(eventEnd) : null;
+  if (closes && Date.parse(closes) <= now) return "Sales have already closed, so nobody could buy it. Change the closing time or clear it.";
   if (opens && closes && Date.parse(closes) <= Date.parse(opens)) return "Sales must close after they open.";
   if (end && closes && Date.parse(closes) > Date.parse(end)) {
     return "Sales can't close after the event ends - ticket sales stop when the event ends anyway.";
