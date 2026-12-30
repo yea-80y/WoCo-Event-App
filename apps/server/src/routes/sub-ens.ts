@@ -1,6 +1,7 @@
 import { Hono } from "hono";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import { isError } from "ethers";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import {
   isLabelAvailable,
   getLabelOwner,
@@ -294,7 +295,7 @@ subEnsRoutes.get("/check/:label", async (c) => {
  *
  * Response: { names: { label, ensName, contentHash?, previewUrl? }[] }
  */
-subEnsRoutes.get("/owned", requireAuth, async (c) => {
+subEnsRoutes.get("/owned", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     const owned = await getOwnedLabels(parentAddress);
@@ -436,6 +437,8 @@ subEnsRoutes.post("/stamp-event", requireAuth, async (c) => {
   const eventId = body.eventId?.trim() ?? "";
   if (!label) return c.json({ ok: false, error: "label is required" }, 400);
   if (!eventId) return c.json({ ok: false, error: "eventId is required" }, 400);
+  const removed = eventRefusal(eventId);
+  if (removed) return c.json(removed.body, removed.status);
   const validationError = validateLabel(label);
   if (validationError) return c.json({ ok: false, error: validationError }, 400);
 
@@ -586,7 +589,7 @@ subEnsRoutes.post("/set-contenthash", requireAuth, async (c) => {
  * spends nothing on a signature the chain would refuse. That check is a GAS
  * POLICY, not the security boundary.
  */
-subEnsRoutes.post("/relay-release", requireAuth, async (c) => {
+subEnsRoutes.post("/relay-release", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = await c.req.json<{ label?: string; expiration?: number; signature?: string }>();
 

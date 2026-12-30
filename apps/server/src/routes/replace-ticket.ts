@@ -7,14 +7,14 @@
 
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { errorClass } from "../lib/http/error-class.js";
 import { replaceTickets, type ReplaceDeps } from "../lib/ticket-move/replace.js";
 import { liveReplaceDeps } from "../lib/ticket-move/live.js";
 
 export function replaceTicketRoutes(deps: ReplaceDeps = liveReplaceDeps): Hono<AppEnv> {
   const r = new Hono<AppEnv>();
-  r.post("/:id/tickets/replace", requireAuth, async (c) => {
+  r.post("/:id/tickets/replace", requireAuthEvenIfBlocked, async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => null);
     if (!body || typeof body !== "object") return c.json({ ok: false, error: "Expected a JSON body", code: "BAD_BODY" }, 400);
     try {

@@ -8,6 +8,7 @@
  *     /legal, /legal/:doc          legal (privacy, terms, organiser-terms, dpa, cookies)
  *     /about                       about (how WoCo works — the technical companion)
  *     /privacy-notice/:eventId     privacy-notice (the ORGANISER's notice for an event - every checkout links here)
+ *     /report, /report/:kind/:id    report (report an event, a website or a profile; or complain about WoCo)
  *     /ref/:token                  invite (an invite link: stores the invite, shows who sent it)
  *
  *   ATTENDEE surface
@@ -96,6 +97,18 @@ function matchRoute(pathWithQuery: string): Match {
   const legalMatch = path.match(/^\/legal(?:\/([a-z-]+))?$/);
   if (legalMatch) {
     return { route: "legal", params: { doc: legalMatch[1] ?? "index" }, surface: "neutral" };
+  }
+
+  // ── Reporting (neutral: opened from an organiser's own website by someone with no account) ──
+  const reportMatch = path.match(/^\/report(?:\/([a-z]+)\/([^/?#]+))?$/);
+  if (reportMatch) {
+    let id = "";
+    try {
+      id = decodeURIComponent(reportMatch[2] ?? "");
+    } catch {
+      // A malformed escape is a broken link: the page asks what the report is about instead.
+    }
+    return { route: "report", params: { kind: reportMatch[1] ?? "other", id }, surface: "neutral" };
   }
 
   if (path === "/about") return { route: "about", params: {}, surface: "neutral" };

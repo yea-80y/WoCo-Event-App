@@ -12,6 +12,7 @@
  */
 
 import type { Context, Next } from "hono";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import type { AppEnv } from "../types.js";
 import type { PaymentChainId } from "@woco/shared";
 import { USDC_ADDRESSES } from "@woco/shared";
@@ -66,6 +67,9 @@ export async function x402ClaimMiddleware(c: Context<AppEnv>, next: Next) {
     // The main claim handler will see paymentProof in the body
     return next();
   }
+
+  const removed = eventRefusal(eventId, true);
+  if (removed) return c.json(removed.body, removed.status);
 
   // Fetch event to check if series requires USDC payment
   const event = await getEvent(eventId);

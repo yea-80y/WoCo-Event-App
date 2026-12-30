@@ -2,7 +2,7 @@ import { Hono, type Context, type Next } from "hono";
 import { FEATURES, type OrderEntry } from "@woco/shared";
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEventForOwner } from "../lib/event/service.js";
 import { getBindingsForEvent, toAttendeeKeyRows } from "../lib/gate/store.js";
 import { downloadFromBytes } from "../lib/swarm/bytes.js";
@@ -62,7 +62,7 @@ async function soldSlots(eventId: string, series: OwnedEvent["series"][number]) 
 // gives it another buyer without selling a slot. Cheap: one ledger read per series, no slot reads,
 // no Swarm downloads. The audience sync asks this first and reads `/orders` only
 // when the count moved (Fable sign-off 2026-10-14).
-orders.get("/:id/orders/count", requireAuth, async (c) => {
+orders.get("/:id/orders/count", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = c.get("parentAddress");
   try {
@@ -90,7 +90,7 @@ orders.get("/:id/orders/count", requireAuth, async (c) => {
 // server knows about the event's orders, with no chain or Swarm read per ticket:
 // the browser reads slots and sealed orders itself, and sends the order roots it
 // read so erasure is answered for each by root (#965, lib/event/orders-status.ts).
-orders.post("/:id/orders/status", requireAuth, async (c) => {
+orders.post("/:id/orders/status", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = c.get("parentAddress");
   const roots = parseStatusRoots((c.get("body") as { roots?: unknown } | undefined)?.roots);
@@ -111,7 +111,7 @@ orders.post("/:id/orders/status", requireAuth, async (c) => {
 });
 
 // GET /api/events/:id/orders — authenticated, organizer-only
-orders.get("/:id/orders", requireAuth, async (c) => {
+orders.get("/:id/orders", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = c.get("parentAddress");
   // As /orders/status: an unreadable ledger would serve every box, erased ones included.
@@ -273,7 +273,7 @@ orders.get("/:id/orders", requireAuth, async (c) => {
  * EVERY edition with a binding is returned. A picker that received a short list
  * could not tell "nobody qualifies" from "the read came back truncated".
  */
-orders.get("/:id/attendee-keys", requireAuth, async (c) => {
+orders.get("/:id/attendee-keys", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = c.get("parentAddress");
 
