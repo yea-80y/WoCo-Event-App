@@ -15,6 +15,7 @@ import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { currentRing, MAX_KEY_RING_BYTES } from "../lib/keyring/current-ring.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
+import { safeAccountUnlockedOnce } from "../lib/auth/safe-accounts.js";
 import { RedundancyLevel } from "@ethersphere/bee-js";
 import { uploadToBytes } from "../lib/swarm/bytes.js";
 import { whitelistHashes } from "../lib/swarm/whitelist.js";
@@ -51,6 +52,12 @@ keyring.post("/refresh", requireAuth, async (c) => {
 const RING_PER_ACCOUNT = new SlidingWindowLimiter([
   { limit: 10, windowMs: 60 * 60_000 },
   { limit: 30, windowMs: 24 * 60 * 60_000 },
+]);
+// An account that has locked again stores rings only for the few changes WoCo still pays for it (`lib/safe-gas/policy.ts`),
+// and one refunded ticket would otherwise buy the full allowance for ever. Room for a bad connection's tries.
+const RING_LOCKED_AGAIN = new SlidingWindowLimiter([
+  { limit: 6, windowMs: 60 * 60_000 },
+  { limit: 12, windowMs: 24 * 60 * 60_000 },
 ]);
 
 /**
@@ -95,8 +102,15 @@ keyring.post("/ring", jsonBodyLimit(MAX_KEY_RING_BYTES * 2), requireAuth, async 
     c.header("Retry-After", "3600");
     return c.json({ ok: false, error: "Too many key changes - try again later." }, 429);
   }
-  // Every key change is a sponsored op only an unlocked account gets; the ring rides on it.
-  if (!(await checkAttendeeGate(account)).gated) return c.json({ ok: false, error: "ticket_required" }, 403);
+  // The ring rides on a sponsored op, so it is stored for whom that op is paid for (`lib/safe-gas/policy.ts`): an
+  // unlocked account, or a Safe one that was unlocked before and is getting back in. The mark is Safe's alone.
+  if (!(await checkAttendeeGate(account)).gated) {
+    if (!safeAccountUnlockedOnce(account)) return c.json({ ok: false, error: "ticket_required" }, 403);
+    if (!RING_LOCKED_AGAIN.allow(account)) {
+      c.header("Retry-After", "3600");
+      return c.json({ ok: false, error: "Too many key changes - try again later." }, 429);
+    }
+  }
   RING_PER_ACCOUNT.record(account);
   try {
     const chunks = bytesTreeChunks(bytes);

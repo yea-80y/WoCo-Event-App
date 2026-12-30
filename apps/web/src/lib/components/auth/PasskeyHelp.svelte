@@ -4,7 +4,7 @@
    * manager that made it. Sync managers reach this device once signed in; the ones
    * that stay put need this device added from a phone instead. Loaded when opened.
    */
-  let { busy, onretry, onlink }: { busy: boolean; onretry: () => void; onlink?: () => void } = $props();
+  let { busy, onretry, onlink, oncode }: { busy: boolean; onretry: () => void; onlink?: () => void; oncode?: () => void } = $props();
 </script>
 
 <div class="help" role="region" aria-label="Can't find your passkey on this device?">
@@ -21,6 +21,13 @@
       <button class="option-btn" onclick={onlink} disabled={busy}>Add this device</button>
     {/if}
   </div>
+  {#if oncode}
+    <div class="help-option">
+      <p><strong>Lost it, or it has stopped working</strong></p>
+      <p>If you made a recovery code, it gets you back in.</p>
+      <button class="option-btn" onclick={oncode} disabled={busy}>Use your recovery code</button>
+    </div>
+  {/if}
 </div>
 
 <style>

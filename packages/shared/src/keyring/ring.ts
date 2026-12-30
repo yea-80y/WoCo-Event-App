@@ -49,7 +49,7 @@
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils.js";
-import { MAX_CO_OWNERS } from "../safe/stack.js";
+import { MAX_RECOVERY_OWNERS } from "../safe/stack.js";
 import { isOrderKeyRef, orderKeyRef } from "../event/order-key.js";
 import { openBox, sealBox, type SealContext } from "../crypto/sealed-box.js";
 import { isSealedBoxV2, type SealedBoxV2 } from "../crypto/sealed-box-shape.js";
@@ -309,7 +309,7 @@ function isPlainObject(x: unknown): x is Record<string, unknown> {
 
 /**
  * A v1 ring from untrusted JSON (or its bytes), or a throw. Closed schema, lowercase
- * hex, 1..MAX_CO_OWNERS entries, one per passkey, every statement verifying and naming
+ * hex, 1..MAX_RECOVERY_OWNERS entries, one per passkey, every statement verifying and naming
  * this account, the back blob exactly as long as `gen` secrets. Any other `v` is
  * `UnsupportedKeyRingError`.
  */
@@ -332,8 +332,8 @@ export function parseKeyRing(x: unknown): KeyRing {
   if (typeof feedSigner !== "string" || !ADDRESS.test(feedSigner)) malformed("feedSigner");
   if (!isOrderKeyRef(okr)) malformed("orderKeyRef");
 
-  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_CO_OWNERS) {
-    malformed(`entries must hold 1..${MAX_CO_OWNERS}`);
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_RECOVERY_OWNERS) {
+    malformed(`entries must hold 1..${MAX_RECOVERY_OWNERS}`);
   }
   const seen = new Set<string>();
   const parsedEntries: KeyRingEntry[] = entries.map((e) => {

@@ -328,9 +328,10 @@ test("T6.3: the switch IS the link sign-in's check, with the add's block as the 
 
 test("T6.4: the email session goes before the kind flips, and again after it; the pin moves only once switched", () => {
   const sw = body("async function _switchToAddedSafe(");
-  inOrder(sw, "await _safeCarriedCheck(", "await resetSession();", 'await _commitSafePasskey(login, commit, "signin");', "await _restoreAuthAfterRotation();", "await pinPasskeyCredential(");
+  inOrder(sw, "await _safeCarriedCheck(", "await resetSession();", 'await _commitSafePasskey(login, commit, "signin", on);', "await _restoreAuthAfterRotation();", "await pinPasskeyCredential(");
   // R4: the check can take its whole read budget; a sign-out meanwhile stops the press before anything is committed.
-  inOrder(sw, "const commit = await _safeCarriedCheck(", 'if (!still()) throw new (await import("./one-press.js")).OnePressStoppedError();', "await resetSession();");
+  assert.match(sw, /const on = \(\) => \{\s*if \(!still\(\)\) throw new OnePressStoppedError\(\);\s*\};/);
+  inOrder(sw, "const commit = await _safeCarriedCheck(", "\n    on();", "await resetSession();", "\n    on();\n    await _commitSafePasskey(");
   assert.match(body("async function _upgradeToPasskeySafe("), /await _switchToAddedSafe\(a, login, \(\) => stillOn\(emailKey\)\);/);
   assert.match(body("async function _commitSafePasskey("), /_kind = "passkey";/, "the flip is inside the commit");
   assert.match(sw, /if \(_busy\) throw new Error\("A sign-in is already in progress\."\);\n\s+_busy = true;/);
@@ -394,7 +395,7 @@ test("rule 6.3 + 4.3: the second answer is by the new credential, unpinned; the 
   }
   const add = stepAt("add");
   inOrder(add, "await _addPasskeyHere(step);", "if (!stillOn(emailKey)) throw new m.OnePressStoppedError();");
-  assert.match(body("async function _upgradeToPasskeySafe("), /const stillOn = \(key: string \| null\) => \{\n\s+const now = _safeWho\(\);\n\s+return !!who && !!key && now\?\.account === who\.account && now\.key === key\.toLowerCase\(\);\n\s+\};/);
+  assert.match(body("async function _upgradeToPasskeySafe("), /const stillOn = \(key: string \| null\) => \{\n\s+const now = _safeWho\(\);\n\s+return _signOuts === outs && !!who && !!key && now\?\.account === who\.account && now\.key === key\.toLowerCase\(\);\n\s+\};/);
   assert.match(press, /passkey = a\.address;/, "the retire's check names the passkey the switch committed");
 });
 

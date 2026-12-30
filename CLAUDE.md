@@ -612,6 +612,12 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     passkey a co-owner): losing it lets a REMOVED first passkey back in through its
     counterfactual during an RPC outage. A build older than #746 ignores the field
     and refuses co-owned accounts - fails closed on a rollback)
+  safe-accounts.json (Safe stack only: what `kernel-deployed.json` is for Kernels - each account's owner set as last
+    read, and the keys seen leaving it. Losing it lets a REMOVED first key back in while Base cannot be read, and an
+    account that has locked again loses WoCo's help to get back in until it unlocks. Unreadable = moved aside, red on health)
+  safe-gas-months.json (Safe stack only: the changes to each account's ways in WoCo paid for in the last 30 days, adds
+    and removals apart; the limits are `SAFE_SPONSOR_LIMITS`. Losing it only starts everybody's count again. Unreadable =
+    never overwritten, counted in memory, nobody locked out, `/api/health` `safeSponsor` alarm)
   stripe-accounts.json · stripe-payout-ledger.json · stripe-payout-intents.json
   stripe-payout-surplus.json (#781 part 2 — surplus clocks. Losing it only restarts the 7-day
     wait before money the ledger cannot explain is paid out; it never pays early)

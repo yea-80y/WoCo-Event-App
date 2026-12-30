@@ -266,8 +266,8 @@ export interface SafePasskeySignInDeps {
   readEnvelope(): Promise<SafePortabilityRead>;
   /** `signInStanding`, bounded. */
   readStanding(account: string, key: string): Promise<SafeStanding>;
-  /** The credential's v2 record (thorough when the passkey answered from another device). */
-  readRecord(): Promise<ContentFeedResult<unknown>>;
+  /** The credential's v2 record. `thorough`: past the gateway's first answer (always so for an answer from another device). */
+  readRecord(thorough?: boolean): Promise<ContentFeedResult<unknown>>;
   /** The seed copy locked under this passkey for `account`, or null. */
   openLockedSeed(account: string): Promise<string | null>;
 }
@@ -343,7 +343,16 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
   }
 
   const standing = source && account ? await deps.readStanding(account, key) : null;
-  const reading = safeRecordReading(await recordRead, input.credentialId, account);
+  const pendingMatches = account !== null && pendingRecordMatches(input.pendingRecord, input.credentialId, account);
+  let reading = safeRecordReading(await recordRead, input.credentialId, account);
+  // "No record" from the quick read, for an account the chain does not name this key on either: a passkey whose secret
+  // has changed looks exactly like this, and would open a new, empty account. The full read decides (two doors T5.4).
+  if (reading === "absent" && source === "own" && standing?.standing !== "owner" && input.attachment !== "cross-platform" && !pendingMatches) {
+    const again: ContentFeedResult<unknown> = await deps.readRecord(true).catch((e: unknown) => ({ status: "unavailable", reason: String(e) }));
+    // Unread: the quick "no record" was the answer this asks about, so nothing has confirmed it. Tried again later.
+    if (again.status !== "found" && again.status !== "absent") return refuse("record-unreadable");
+    reading = safeRecordReading(again, input.credentialId, account);
+  }
 
   // A backup or a record naming another account explains the rest: it wins (C2). With no account
   // resolved, a record explains only a wrong PRF answer: an envelope this answer cannot find, given over
@@ -357,7 +366,7 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
   const decision = safeStandingDecision(source, standing.standing);
   if (!decision.commit) return refuse(decision.refusal);
 
-  const outcome = signInRecordOutcome(reading, input.attachment, pendingRecordMatches(input.pendingRecord, input.credentialId, account));
+  const outcome = signInRecordOutcome(reading, input.attachment, pendingMatches);
   if (outcome === "other-device") return refuse("record-other-device");
   if (outcome === "unreadable") return refuse("record-unreadable");
 

@@ -17,11 +17,12 @@ import { requireAuth } from "../middleware/auth.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { checkAttendeeGate, type GateStatus } from "../lib/gate/check.js";
+import { safeAccountUnlockedOnce } from "../lib/auth/safe-accounts.js";
 import { noteSafeAccountSponsored } from "../lib/auth/safe-signer.js";
 import { baseChain } from "../lib/safe-gas/base-chain.js";
 import { BundlerError } from "../lib/safe-gas/bundler.js";
 import { PimlicoBundler } from "../lib/safe-gas/pimlico.js";
-import { SafeSponsorError, SafeSponsorPolicy } from "../lib/safe-gas/policy.js";
+import { liveMonthlyChanges, SafeSponsorError, SafeSponsorPolicy } from "../lib/safe-gas/policy.js";
 
 /** The env cap, honoured only below the shared one (rule 20). A bad value is ignored, never fatal. */
 function envMaxOpCost(): bigint | undefined {
@@ -81,7 +82,9 @@ export function createSafeSponsorPolicy(opts: { requireConfigured?: boolean } = 
     bundler,
     requireConfigured: opts.requireConfigured === true,
     isUnlocked: async (account) => gateUnlocks(await checkAttendeeGate(account)),
+    wasUnlocked: safeAccountUnlockedOnce,
     noteSponsored: noteSafeAccountSponsored,
+    monthly: liveMonthlyChanges(),
     pins: SAFE_CALL_PINS,
     maxOpCostWei: envMaxOpCost(),
   });
