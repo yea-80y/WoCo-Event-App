@@ -125,6 +125,16 @@ test("plain text decodes entities without double-decoding", () => {
   assert.equal(htmlToPlainText("<p>&amp;lt;</p>"), "&lt;");
 });
 
+test("plain text of a full-size body of broken tags is made quickly", () => {
+  // 50,000 characters is the campaign body limit (routes/marketing.ts); this took seconds, on the server's one thread.
+  for (const unit of ["<", "<p ", "<script>", "<head><style>"]) {
+    const from = performance.now();
+    htmlToPlainText(unit.repeat(50_000 / unit.length));
+    const ms = performance.now() - from;
+    assert.ok(ms < 300, `${unit}: ${ms.toFixed(0)} ms`);
+  }
+});
+
 test("plain text collapses runaway blank lines", () => {
   const text = htmlToPlainText("<p>A</p><br/><br/><br/><br/><p>B</p>");
   assert.equal(text, "A\n\nB");

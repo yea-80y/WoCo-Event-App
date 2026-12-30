@@ -313,6 +313,17 @@ test("an allowed origin carrying a path is refused", () =>
     assert.ok(isAllowedGatewayUrl("https://gateway.woco-net.com/"));
   }));
 
+test("a long run of slashes in a submitted URL is read quickly", () =>
+  withEnv({ ETHERNA_GATEWAY_URL: "", FRONTEND_URL: "", NODE_ENV: "production" }, () => {
+    // URL ignores extra slashes before the host, so this is an allowed origin and reaches the trim.
+    // A megabyte is well inside the request limit; the pattern used before took minutes on it.
+    const from = performance.now();
+    assert.ok(isAllowedGatewayUrl(`https:${"/".repeat(1024 * 1024)}gateway.woco-net.com`));
+    const ms = performance.now() - from;
+    assert.ok(ms < 1500, `${ms.toFixed(0)} ms`);
+    assert.equal(canonicalOrigin(" https://woco.eth.limo/// "), "https://woco.eth.limo");
+  }));
+
 test("blob: and userinfo do not sneak past on a borrowed origin", () =>
   withEnv({ ETHERNA_GATEWAY_URL: "", FRONTEND_URL: "", NODE_ENV: "production" }, () => {
     // new URL("blob:https://gateway.woco-net.com/1").origin IS the allowed
