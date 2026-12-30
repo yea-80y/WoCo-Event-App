@@ -109,7 +109,7 @@ function isText(v: unknown): v is string {
   return typeof v === "string" && v.length >= 1 && v.length <= EVENT_LD_TEXT_MAX;
 }
 
-function isLdDate(v: unknown): v is string {
+export function isLdDate(v: unknown): v is string {
   return typeof v === "string" && LD_DATE.test(v) && !Number.isNaN(Date.parse(v));
 }
 
@@ -175,7 +175,7 @@ function capText(raw: string | undefined, max = EVENT_LD_TEXT_MAX): string | und
 }
 
 /** A stored date as an ISO instant, or undefined when it does not parse. */
-function ldDate(raw: string | undefined): string | undefined {
+export function ldDate(raw: string | undefined): string | undefined {
   if (!raw?.trim()) return undefined;
   const t = Date.parse(raw.trim());
   if (Number.isNaN(t)) return undefined;

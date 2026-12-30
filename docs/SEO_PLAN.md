@@ -18,8 +18,10 @@ Issue #55 (schema.org/Event ld+json) predates this doc and is folded in below.
   and one schema.org Event (`data-woco-seo="event"`, which the runtime replaces with live
   values). The server projects the facts (`eventLdFacts`: dates, place, headline prices, strings
   only) and suggests them only to an app that asks (`page-config?head=2`); `eventLdObject` is the
-  one serialiser for both halves. Not baked, because they change after publish: availability,
-  eventStatus. `url` = the canonical, else none. Websites still set JSON-LD at runtime only.
+  one serialiser for both halves. Not baked, because it changes after publish: availability.
+  eventStatus is baked only for an event cancelled when its page was published. `url` = the canonical, else none. Websites still set JSON-LD at runtime only.
+- **The event's own words are in its page (event pages only):** title, date, place, prices, ticket
+  types and description, readable without any script (SITE_BUILDER.md, "The event is in its page").
 - **Sub-ENS is live in the website builder** (Domain tab, `SubENSPicker`). D3's condition -
   "return together with canonical injection" - is met for names since #70; a page with no name
   emits no canonical.
