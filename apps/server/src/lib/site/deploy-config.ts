@@ -44,8 +44,13 @@ export function isSafeIdParam(raw: string): boolean {
 }
 
 
+/** A loop, not `/\/+$/`: these strings come from a request body, and on a long run of slashes with
+ *  anything after it that pattern's time grows with the square of the run. */
 function stripTrailingSlash(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+  const s = raw.trim();
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "/") end--;
+  return s.slice(0, end);
 }
 
 /**

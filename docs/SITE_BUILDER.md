@@ -357,6 +357,26 @@ is the organiser's own signed data, so it reads nothing of it to admit), rebuild
 and stores only an identical build. The browser signs the page feed's update over the root node it
 built itself (the response no longer carries a root chunk). No build = 400 `CLIENT_BUILD_REQUIRED`.
 
+**The event is in its page** (`site/event-page-details.ts`), twice: as plain words where the page will
+draw itself, for a crawler and for a visitor while the script loads, and as data in `SITE_CONFIG`
+(`eventPage`) that the page draws from at once. An app that renders it asks `page-config?details=1`;
+the server projects the event to final display values (dates in UK time with the zone named, prices in
+words), so nothing two builds could work out differently runs in the render. Only a runtime release
+carrying `EVENT_DETAILS_MARK` gets it; on an older one the page is what it was. An event that does not
+fit the limits gets a page with its head only, never half an event.
+
+- The copy is what was true at publish. The page asks for the live event straight away and shows that
+  instead. **Nobody buys from the copy**: a ticket type chosen before the live event arrives is
+  remembered and opens when it does. If the server cannot be reached the event stays up and the buy
+  box says tickets cannot be loaded. It is taken down only when the server says the event was deleted
+  (404 with code `EVENT_GONE`), not on a plain "not found", which can be a read that did not get through.
+- Tickets left are read from the chain by the page itself (`getEvent` on the ledger), beside our
+  server's `claim-status`; the smaller number shows. Where each ticket type sells is in the page, and
+  the server refuses a page that names anything but its own registration record.
+- The stylesheet link sits below the page's root (`vite-plugins/words-first.ts`), so the words, which
+  bring their own few lines of style, do not wait for it. The script does (`site-main.ts`): Safari
+  would run it before the stylesheet is there.
+
 ---
 
 ## 7. Related

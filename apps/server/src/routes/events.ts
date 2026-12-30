@@ -38,7 +38,10 @@ import { isOwnPublicApiUrl, sanitisePublicApiUrl } from "../lib/url/public-api-u
 import { isValidSeriesId } from "../lib/swarm/topics.js";
 import { issueJoinedBadge } from "../lib/campaign/badges.js";
 import { clientIp } from "../lib/http/client-ip.js";
-import { SWARM_READ_MAX_BYTES, readCappedJson, readPrefix } from "../lib/http/read-capped.js";
+import { SWARM_READ_MAX_BYTES, readCappedJson } from "../lib/http/read-capped.js";
+import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
+import { PageAddressError, PageTimeoutError, fetchPublicPage, type PublicPage } from "../lib/url/public-page-fetch.js";
+import { readEventPage, type ImportPreview, type ImportTier } from "../lib/event/import-page.js";
 import { failureSentence } from "../lib/http/error-class.js";
 import { orderFieldsRefusal } from "../lib/event/order-fields.js";
 import { saleBoundsRefusal } from "../lib/event/series-window.js";
@@ -65,6 +68,10 @@ function checkReadRate(ip: string): boolean {
   readRateMap.set(ip, recent);
   return true;
 }
+
+/** Imports per account: each one is a fetch to a host the caller chose, and a page read here. */
+const importLimiter = new SlidingWindowLimiter([{ limit: 10, windowMs: 60_000 }, { limit: 60, windowMs: 3_600_000 }]);
+const IMPORT_URL_MAX = 2048;
 
 /** True when an event has definitively ended. Uses endDate if present and valid, falls back to startDate. */
 function isPastEntry(e: EventDirectoryEntry, now: number): boolean {
@@ -178,7 +185,12 @@ events.get("/:id", async (c) => {
     const read = await readEventDetails(eventId, validHint);
     if (read.status === "error") return c.json({ ok: false, error: "Failed to get event" }, 500);
     const event = read.data;
-    if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
+    if (!event) {
+      // `EVENT_GONE`: read for certain and deleted, so a page that shows its own copy takes it down.
+      // Without it "not found" can also be a read that did not get through, and the copy stays.
+      const gone = read.keep !== false && getRecordedFeedSigner(eventId) !== null;
+      return c.json({ ok: false, error: "Event not found", ...(gone ? { code: "EVENT_GONE" } : {}) }, 404);
+    }
     // #644: the server's record of a cancellation wins over the feed's field.
     return c.json({ ok: true, data: withCancellation(event) });
   } catch (err) {
@@ -1255,14 +1267,6 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
 // ra.co serves a DataDome captcha to non-browser clients, so the HTML route is
 // unreachable. The public GraphQL endpoint is unprotected and returns the same
 // event data. Called for hostnames matching ra.co/events/{id}.
-type ImportTier = { name: string; price?: string; currency?: string; saleStart?: string; saleEnd?: string; status?: string };
-type ImportPreview = {
-  name: string; tagline: string; description: string; imageUrl: string;
-  startDate: string; endDate: string; location: string;
-  price: string | null; currency: string; tiers: ImportTier[];
-  organiser: string; sourceUrl: string;
-};
-
 async function fetchRaEvent(eventId: string, sourceUrl: string): Promise<{ ok: true; preview: ImportPreview } | { ok: false; error: string }> {
   const query = `query GET_EVENT_DETAIL($id: ID!) {
     event(id: $id) {
@@ -1352,25 +1356,21 @@ async function fetchRaEvent(eventId: string, sourceUrl: string): Promise<{ ok: t
 // Auth required — creators only, not publicly accessible to prevent abuse.
 // Must be registered BEFORE /:id.
 events.post("/import-url", requireAuth, async (c) => {
-  let body: { url?: string };
+  let body: { url?: unknown };
   try { body = await c.req.json(); } catch {
     return c.json({ ok: false, error: "Invalid JSON" }, 400);
   }
 
-  const rawUrl = body?.url?.trim() ?? "";
+  const rawUrl = typeof body?.url === "string" ? body.url.trim() : "";
   if (!rawUrl) return c.json({ ok: false, error: "url is required" }, 400);
+  if (rawUrl.length > IMPORT_URL_MAX || !URL.canParse(rawUrl)) return c.json({ ok: false, error: "Invalid URL" }, 400);
 
-  // Basic SSRF protection — allow only public http/https URLs
-  let parsed: URL;
-  try { parsed = new URL(rawUrl); } catch {
-    return c.json({ ok: false, error: "Invalid URL" }, 400);
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return c.json({ ok: false, error: "Only http/https URLs allowed" }, 400);
-  }
-  const h = parsed.hostname.toLowerCase();
-  if (h === "localhost" || h === "127.0.0.1" || /^192\.168\./.test(h) || /^10\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || h.endsWith(".local") || h.endsWith(".internal")) {
-    return c.json({ ok: false, error: "Private addresses not allowed" }, 400);
+  // Which addresses may be read is decided where the connection is made (`fetchPublicPage`), not from the name here.
+  const parsed = new URL(rawUrl);
+  const h = parsed.hostname;
+
+  if (!importLimiter.allow((c.get("parentAddress") as string).toLowerCase())) {
+    return c.json({ ok: false, error: "Too many imports - try again a little later" }, 429);
   }
 
   // ── ra.co special case: page is DataDome-protected, GraphQL is public ─────
@@ -1385,12 +1385,14 @@ events.post("/import-url", requireAuth, async (c) => {
     return c.json({ ok: false, error: data.error }, 422);
   }
 
-  let html: string;
+  const wantsType = (type: string) => type.includes("text/html") || type.includes("text/plain");
+  let page: PublicPage;
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const resp = await fetch(rawUrl, {
-      signal: controller.signal,
+    page = await fetchPublicPage(parsed, {
+      timeoutMs: 8000,
+      // The first 512 KB only; the rest of a huge page is never downloaded.
+      maxBytes: 512 * 1024,
+      wantsType,
       // Browser-like UA — some hosts (Eventbrite, Fatsoma) gate JSON-LD on this.
       headers: {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -1398,206 +1400,16 @@ events.post("/import-url", requireAuth, async (c) => {
         "Accept-Language": "en-GB,en;q=0.9",
       },
     });
-    // The timer stays armed through the body read below: a slow body is a
-    // timeout too. On an early return it fires later and aborts the unread body.
-    if (!resp.ok) return c.json({ ok: false, error: `Fetch failed: ${resp.status}` }, 422);
-    const ct = resp.headers.get("content-type") ?? "";
-    if (!ct.includes("text/html") && !ct.includes("text/plain")) {
-      return c.json({ ok: false, error: "URL does not appear to be an HTML page" }, 422);
-    }
-    // The first 512 KB only; the rest of a huge page is never downloaded.
-    html = new TextDecoder().decode(await readPrefix(resp, 512 * 1024));
-    clearTimeout(timeout);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("abort") || msg.includes("Abort")) {
-      return c.json({ ok: false, error: "Request timed out — the page took too long to respond" }, 422);
-    }
+    if (err instanceof PageAddressError) return c.json({ ok: false, error: err.message }, 400);
+    if (err instanceof PageTimeoutError) return c.json({ ok: false, error: `Request timed out - ${err.message}` }, 422);
+    const msg = (err instanceof Error ? err.message : String(err)) || "the page could not be read";
     return c.json({ ok: false, error: `Could not fetch URL: ${msg}` }, 422);
   }
+  if (page.status < 200 || page.status > 299) return c.json({ ok: false, error: `Fetch failed: ${page.status}` }, 422);
+  if (!wantsType(page.contentType)) return c.json({ ok: false, error: "URL does not appear to be an HTML page" }, 422);
 
-  // ── Parse helpers ────────────────────────────────────────────────────────
-  function getMeta(name: string): string {
-    // <meta name="..."> or <meta property="...">
-    const re = new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']+)["']`, "i");
-    const m = re.exec(html) ?? new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["']${name}["']`, "i").exec(html);
-    return m ? decodeHtmlEntities(m[1].trim()) : "";
-  }
-
-  // Schema.org Event subtypes — Eventbrite uses "Festival", music sites use
-  // "MusicEvent", etc. Match anything inheriting from Event.
-  const EVENT_TYPES = new Set([
-    "Event", "BusinessEvent", "ChildrensEvent", "ComedyEvent", "DanceEvent",
-    "DeliveryEvent", "EducationEvent", "EventSeries", "ExhibitionEvent",
-    "Festival", "FoodEvent", "Hackathon", "LiteraryEvent", "MusicEvent",
-    "PublicationEvent", "SaleEvent", "ScreeningEvent", "SocialEvent",
-    "SportsEvent", "TheaterEvent", "VisualArtsEvent",
-  ]);
-
-  function isEventType(t: unknown): boolean {
-    if (typeof t === "string") return EVENT_TYPES.has(t);
-    if (Array.isArray(t)) return t.some((x) => typeof x === "string" && EVENT_TYPES.has(x));
-    return false;
-  }
-
-  function getSchemaEvent(): Record<string, unknown> | null {
-    const ldRe = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = ldRe.exec(html)) !== null) {
-      try {
-        const raw: unknown = JSON.parse(m[1]);
-        const candidates: unknown[] = [];
-        if (Array.isArray(raw)) {
-          candidates.push(...raw);
-        } else if (raw && typeof raw === "object") {
-          const obj = raw as Record<string, unknown>;
-          if (obj["@graph"] && Array.isArray(obj["@graph"])) candidates.push(...(obj["@graph"] as unknown[]));
-          else candidates.push(raw);
-        }
-        for (const node of candidates) {
-          if (node && typeof node === "object" && isEventType((node as Record<string, unknown>)["@type"])) {
-            return node as Record<string, unknown>;
-          }
-        }
-      } catch { /* malformed JSON-LD — skip */ }
-    }
-    return null;
-  }
-
-  function decodeHtmlEntities(s: string): string {
-    return s.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ");
-  }
-
-  // ── Extract fields ───────────────────────────────────────────────────────
-  const schema = getSchemaEvent();
-
-  const name =
-    getMeta("og:title") ||
-    getMeta("twitter:title") ||
-    (schema?.name as string | undefined) ||
-    (() => { const m = /<title[^>]*>([^<]+)<\/title>/i.exec(html); return m ? decodeHtmlEntities(m[1].trim()) : ""; })() ||
-    "";
-
-  // Split tagline (short subtitle) from description (long body).
-  // og:description is typically a one-line teaser; schema.description is the full body.
-  // If only one source is present, fall through so we don't lose information.
-  const ogDescription = getMeta("og:description") || getMeta("twitter:description") || getMeta("description") || "";
-  const schemaDescription = (schema?.description as string | undefined) ?? "";
-
-  let tagline = "";
-  let description = "";
-  if (ogDescription && schemaDescription && ogDescription.trim() !== schemaDescription.trim()) {
-    tagline = ogDescription;
-    description = schemaDescription;
-  } else if (schemaDescription) {
-    description = schemaDescription;
-  } else {
-    description = ogDescription;
-  }
-
-  const image =
-    getMeta("og:image") ||
-    getMeta("twitter:image") ||
-    (() => {
-      const img = (schema?.image as string | { url?: string } | undefined);
-      return typeof img === "string" ? img : (img?.url ?? "");
-    })() ||
-    "";
-
-  // Parse start/end date — return datetime-local format when a time is present, else date-only.
-  // Avoid `new Date(...).toISOString()` because it shifts to UTC and can roll the date back/forward.
-  function toLocalIso(val: unknown): string {
-    if (typeof val !== "string" || !val) return "";
-    const s = val.trim();
-    // Date-only: YYYY-MM-DD
-    const dateOnly = /^(\d{4}-\d{2}-\d{2})$/.exec(s);
-    if (dateOnly) return dateOnly[1];
-    // ISO with time (with or without zone): keep the wall-clock components.
-    const withTime = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(s);
-    if (withTime) return `${withTime[1]}T${withTime[2]}`;
-    return "";
-  }
-
-  const startDate = toLocalIso(schema?.startDate);
-  const endDate   = toLocalIso(schema?.endDate);
-
-  // Location
-  let location = "";
-  if (schema?.location) {
-    const loc = schema.location as Record<string, unknown>;
-    if (typeof loc === "string") location = loc;
-    else location = [loc.name, (loc.address as Record<string, unknown>)?.streetAddress, (loc.address as Record<string, unknown>)?.addressLocality].filter(Boolean).join(", ");
-  }
-
-  // ── Ticket tiers (offers[]) ──────────────────────────────────────────────
-  // Skiddle / Eventbrite expose multiple tiers as `offers: Offer[]`.
-  // We pass the full list through so the client can render a series-per-tier.
-  function parseOffer(raw: unknown): ImportTier | null {
-    if (!raw || typeof raw !== "object") return null;
-    const o = raw as Record<string, unknown>;
-    const t: ImportTier = {
-      name: (typeof o.name === "string" && o.name)
-        || (typeof o.description === "string" && o.description)
-        || (typeof o.category === "string" && o.category)
-        || "Ticket",
-    };
-    // Single Offer: `price`. AggregateOffer (Eventbrite): `lowPrice`/`highPrice`.
-    const rawPrice = o.price ?? o.lowPrice;
-    if (rawPrice !== undefined && rawPrice !== null) {
-      const p = String(rawPrice);
-      if (p && !isNaN(parseFloat(p))) t.price = p;
-    }
-    if (typeof o.priceCurrency === "string") t.currency = o.priceCurrency;
-    const start = toLocalIso(o.availabilityStarts ?? o.validFrom);
-    const end   = toLocalIso(o.availabilityEnds   ?? o.validThrough);
-    if (start) t.saleStart = start;
-    if (end)   t.saleEnd   = end;
-    if (typeof o.availability === "string") {
-      // schema.org enums: InStock, SoldOut, PreOrder, etc. Normalise to short tags.
-      const a = o.availability.toLowerCase();
-      if (a.includes("soldout"))  t.status = "soldout";
-      else if (a.includes("preorder")) t.status = "preorder";
-      else if (a.includes("instock"))  t.status = "available";
-    }
-    return t;
-  }
-
-  const tiers: ImportTier[] = [];
-  if (schema?.offers) {
-    const offerList = Array.isArray(schema.offers) ? schema.offers : [schema.offers];
-    for (const o of offerList) {
-      const tier = parseOffer(o);
-      if (tier) tiers.push(tier);
-    }
-  }
-
-  // Legacy single-price fields (kept for callers that read them)
-  const price = tiers.find(t => t.price)?.price ?? null;
-  const currency = tiers.find(t => t.currency)?.currency ?? "";
-
-  // Organiser
-  let organiser = "";
-  if (schema?.organizer) {
-    const org = schema.organizer as Record<string, unknown>;
-    organiser = typeof org === "string" ? org : (org.name as string) ?? "";
-  }
-
-  const data = {
-    name:        name.slice(0, 200),
-    tagline:     tagline.slice(0, 200),
-    description: description.slice(0, 2000),
-    imageUrl:    image.slice(0, 500),
-    startDate,
-    endDate,
-    location:    location.slice(0, 300),
-    price,
-    currency,
-    tiers,
-    organiser:   organiser.slice(0, 200),
-    sourceUrl:   rawUrl,
-  };
-
-  return c.json({ ok: true, data });
+  return c.json({ ok: true, data: readEventPage(new TextDecoder().decode(page.body), rawUrl) });
 });
 
 export { events };

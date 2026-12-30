@@ -1,13 +1,13 @@
 <script lang="ts">
   import type { EventFeed, SeriesSummary, SeriesClaimStatus } from "@woco/shared";
-  import { getEvent, getClaimStatus } from "../../api/events.js";
+  import { getEventOrGone, getClaimStatus } from "../../api/events.js";
   import { getCheckoutStatus } from "../../api/stripe.js";
   import { checkoutSessionIdIn, paidBanner } from "./stripe-return.js";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
+  import { cacheGet, cacheSet, cacheDel, cacheKey, TTL } from "../../cache/cache.js";
   import { isPastEvent } from "../../utils/events.js";
   import { onMount, onDestroy } from "svelte";
-  import { buildEventJsonLd, eventMetaDescription, headlinePrice, headlinePriceRange, EVENT_DESCRIPTION_MAX } from "@woco/shared";
+  import { buildEventJsonLd, eventMetaDescription, EVENT_DESCRIPTION_MAX } from "@woco/shared";
   import { setJsonLd, setMetaDescription, setTitle } from "../../seo/head.js";
   import ClaimButton from "../../attendee/events/ClaimButton.svelte";
   import { FEATURES } from "@woco/shared";
@@ -15,9 +15,10 @@
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
   import { REPORT_LINK_LABEL, reportUrl } from "../../report/report-link.js";
   import { EVENT_REMOVED_TEXT, WOCO_POLICY_LINK_LABEL } from "@woco/shared";
-  import { forgetEvent, takenDown } from "../../takedown/taken-down.js";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
+  import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
+  import { leftOnChain, ticketsLeft } from "./tickets-left.js";
 
   interface Props {
     eventId: string;
@@ -53,35 +54,53 @@
   const _KEY = cacheKey.event(eventId);
   const _cached = cacheGet<EventFeed>(_KEY);
 
+  // What a single-event page was published with: drawn at once, until the live event is read.
+  // Shown only - choosing a ticket waits for `event`, which alone decides what is sold.
+  // svelte-ignore state_referenced_locally
+  const published = publishedEvent(eventId);
+
   let event = $state<EventFeed | null>(_cached ?? null);
-  let loading = $state(_cached === null);
+  const shown = $derived(event ? shownFromFeed(event) : published ? shownFromPage(published) : null);
+  let loading = $state(_cached === null && !published);
   let error = $state<string | null>(null);
-  let removed = $state(false);
+  /** The live event could not be read: the page's own copy stays, and nothing can be bought from it. */
+  let unread = $state(false);
 
   // ── Ticket selection ──────────────────────────────────────────────────────
   let selectedSeries = $state<SeriesSummary | null>(null);
+  /** Chosen before the live event came: selected from it as soon as it does. */
+  let chosenSeriesId = $state<string | null>(null);
 
   // ── Claim status (per-series availability) ────────────────────────────────
   // Keyed by seriesId — fetched lazily when series is selected or on mount.
   // Anonymous data (supply counts only) — the server returns no per-user state.
   let seriesStatus = $state<Record<string, SeriesClaimStatus>>({});
 
-  function getSeriesStatus(s: SeriesSummary): SeriesClaimStatus | null {
+  function getSeriesStatus(s: { seriesId: string }): SeriesClaimStatus | null {
     return seriesStatus[s.seriesId] ?? null;
   }
 
-  function fetchSeriesStatus(s: SeriesSummary) {
+  /** Tickets left as the page read them from the chain, by ticket type (tickets-left.ts). */
+  let onChain = $state<Record<string, number>>({});
+  const leftOf = (s: { seriesId: string }) => ticketsLeft(getSeriesStatus(s), onChain[s.seriesId]);
+
+  /** Ticket types already asked about: the page's own copy asks first, the live event only for the rest. */
+  const asked = new Set<string>();
+
+  function fetchSeriesStatus(s: { seriesId: string }) {
+    if (asked.has(s.seriesId)) return;
+    asked.add(s.seriesId);
     const sk = cacheKey.claimStatus(eventId, s.seriesId, "anon");
     const cached = cacheGet<SeriesClaimStatus>(sk);
     if (cached) seriesStatus = { ...seriesStatus, [s.seriesId]: cached };
 
     getClaimStatus(eventId, s.seriesId, undefined, undefined, apiUrl)
       .then((fresh) => {
-        if (!fresh) return;
+        if (!fresh) return void asked.delete(s.seriesId);
         cacheSet(sk, fresh, TTL.CLAIM_STATUS);
         seriesStatus = { ...seriesStatus, [s.seriesId]: fresh };
       })
-      .catch(() => {});
+      .catch(() => { asked.delete(s.seriesId); });
   }
 
   // ── Purchase panel state ──────────────────────────────────────────────────
@@ -162,7 +181,7 @@
   const anySelected = $derived(Object.values(ticketQty).some((v) => v > 0));
 
   // ── Sale window helpers ───────────────────────────────────────────────────
-  function saleStatus(s: SeriesSummary): "active" | "future" | "past" {
+  function saleStatus(s: { saleStart?: string; saleEnd?: string }): "active" | "future" | "past" {
     const now = Date.now();
     if (s.saleStart && new Date(s.saleStart).getTime() > now) return "future";
     if (s.saleEnd && new Date(s.saleEnd).getTime() < now) return "past";
@@ -194,38 +213,32 @@
     });
   }
 
-  function priceRange(series: SeriesSummary[]): string {
-    const range = headlinePriceRange(series);
-    if (!range) return "Free";
-    return range.min.amount === range.max.amount
-      ? range.min.label
-      : `${range.min.label} – ${range.max.label}`;
-  }
-
   function mapsUrl(location: string): string {
     return `https://maps.google.com/?q=${encodeURIComponent(location)}`;
   }
 
   // True once the event itself has ended — locks down qty selection + Get Tickets.
-  const eventIsPast = $derived(event ? isPastEvent(event) : false);
+  const eventIsPast = $derived(shown ? isPastEvent(shown) : false);
   // #644: cancelled, from the (re-signed) feed or from the server via
   // claim-status. Display only: the server refuses the sale regardless.
   const eventIsCancelled = $derived(
-    !!event?.cancelledAt || (event?.series ?? []).some((s) => getSeriesStatus(s)?.cancelled === true),
+    !!shown?.cancelled || (shown?.series ?? []).some((s) => getSeriesStatus(s)?.cancelled === true),
   );
 
   // ── Ticket quantity + Get Tickets ─────────────────────────────────────────
-  function handleQtyChange(s: SeriesSummary, qty: number) {
+  function handleQtyChange(s: ShownSeries, qty: number) {
     const next: Record<string, number> = {};
     for (const k of Object.keys(ticketQty)) next[k] = 0;
     next[s.seriesId] = qty;
     ticketQty = next;
     claimOpen = false;
+    stripeReturnSeriesId = null; // the buyer's own choice, made before the return could be shown
 
     if (qty > 0) {
       selectSeries(s);
     } else {
       selectedSeries = null;
+      chosenSeriesId = null;
     }
   }
 
@@ -237,11 +250,62 @@
   }
 
   // ── Ticket selection ──────────────────────────────────────────────────────
-  function selectSeries(s: SeriesSummary) {
-    if (saleStatus(s) !== "active") return;
-    const ss = getSeriesStatus(s);
-    if (ss != null && ss.available === 0) return;
-    selectedSeries = s;
+  function selectSeries(s: ShownSeries) {
+    if (saleStatus(s) !== "active" || leftOf(s) === 0) return;
+    selectedSeries = event?.series.find((x) => x.seriesId === s.seriesId) ?? null;
+    chosenSeriesId = selectedSeries ? null : s.seriesId;
+  }
+
+  // Phase B carrier baked into SITE_CONFIG at deploy time: lets the server read
+  // this event's client-signed SOC directly. Required for unlisted (skipAutoList)
+  // events — they aren't in the global directory, so a no-signer read can't
+  // resolve the carrier and 404s. Also skips the slow directory scan when listed.
+  const eventSigner = (typeof window !== "undefined" && window.SITE_CONFIG?.eventSigner) || undefined;
+
+  /** On a page with its own copy, a read that hangs must end in "Try again", not in "Loading tickets" for good. A cold one takes 4 to 11 s. */
+  const LIVE_READ_MS = published ? 30_000 : undefined;
+
+  function loadEvent() {
+    unread = false;
+    getEventOrGone(eventId, apiUrl, eventSigner, { timeoutMs: LIVE_READ_MS })
+      .then(({ event: fresh, gone }) => {
+        loading = false;
+        if (gone) {
+          // Deleted or taken down, the server says for certain: no copy of it is shown any more, to anybody.
+          cacheDel(_KEY);
+          event = null;
+          error = EVENT_REMOVED_TEXT;
+          setTitle("Event removed", siteName ?? undefined);
+          setJsonLd("event", null);
+          setMetaDescription(null);
+          return;
+        }
+        if (!fresh) {
+          if (!shown) error = "Event not found";
+          unread = true;
+          return;
+        }
+        cacheSet(_KEY, fresh, TTL.EVENT);
+        event = fresh;
+        error = null;
+        if (stripeReturnSeriesId) {
+          const match = fresh.series.find(s => s.seriesId === stripeReturnSeriesId);
+          if (match) { selectedSeries = match; stripeReturnSeriesId = null; claimOpen = true; }
+        }
+        if (chosenSeriesId) {
+          const chosen = shown?.series.find((s) => s.seriesId === chosenSeriesId);
+          chosenSeriesId = null;
+          // Still on sale, as the live event has it: the page's copy may have been out of date.
+          if (chosen && !eventIsPast && !eventIsCancelled) selectSeries(chosen);
+          if (!selectedSeries) ticketQty = {};
+        }
+        for (const s of fresh.series) fetchSeriesStatus(s);
+      })
+      .catch((e) => {
+        loading = false;
+        unread = true;
+        if (!shown) error = e instanceof Error ? e.message : "Failed to load event";
+      });
   }
 
   onMount(() => {
@@ -337,52 +401,12 @@
       }
     }
 
-    // Phase B carrier baked into SITE_CONFIG at deploy time: lets the server read
-    // this event's client-signed SOC directly. Required for unlisted (skipAutoList)
-    // events — they aren't in the global directory, so a no-signer read can't
-    // resolve the carrier and 404s. Also skips the slow directory scan when listed.
-    const eventSigner = (typeof window !== "undefined" && window.SITE_CONFIG?.eventSigner) || undefined;
-    void takenDown("event", eventId, apiUrl).then((yes) => {
-      if (!yes) return;
-      forgetEvent(eventId);
-      event = null;
-      removed = true;
-      setTitle("Event removed", siteName ?? undefined);
-      setJsonLd("event", null);
-      setMetaDescription(null);
-    });
-    getEvent(eventId, apiUrl, eventSigner)
-      .then((fresh) => {
-        if (removed) return;
-        if (!fresh) {
-          if (_cached === null) error = "Event not found";
-          loading = false;
-          return;
-        }
-        cacheSet(_KEY, fresh, TTL.EVENT);
-        event = fresh;
-        loading = false;
-        error = null;
-        if (stripeReturnSeriesId) {
-          const match = fresh.series.find(s => s.seriesId === stripeReturnSeriesId);
-          if (match) { selectedSeries = match; stripeReturnSeriesId = null; claimOpen = true; }
-        }
-        for (const s of fresh.series) {
-          fetchSeriesStatus(s);
-        }
-      })
-      .catch((e) => {
-        if (_cached === null) {
-          error = e instanceof Error ? e.message : "Failed to load event";
-          loading = false;
-        }
-      });
+    loadEvent();
 
-    if (_cached) {
-      for (const s of _cached.series) {
-        fetchSeriesStatus(s);
-      }
+    if (published && !isPastEvent(published)) {
+      void leftOnChain(publishedLedgers(published)).then((left) => { onChain = left; }).catch(() => {});
     }
+    for (const s of _cached?.series ?? published?.series ?? []) fetchSeriesStatus(s);
   });
 </script>
 
@@ -396,11 +420,7 @@
     </button>
   {/if}
 
-  {#if removed}
-    <div class="state-wrap">
-      <p class="state-text">{EVENT_REMOVED_TEXT}</p>
-    </div>
-  {:else if loading}
+  {#if loading}
     <div class="state-wrap">
       <div class="loader"></div>
       <p class="state-text">Loading event…</p>
@@ -409,25 +429,25 @@
     <div class="state-wrap">
       <p class="state-error">{error}</p>
     </div>
-  {:else if event}
+  {:else if shown}
 
     <!-- Hero image — full bleed, no border radius -->
-    {#if event.imageHash}
+    {#if shown.imageHash}
       <div class="hero-wrap">
         <img
-          src={firstImageUrl(event.imageHash, BEE_GATEWAY, event.gatewayUrl)}
-          alt={event.title}
+          src={firstImageUrl(shown.imageHash, BEE_GATEWAY, shown.gatewayUrl)}
+          alt={shown.title}
           class="hero-img"
           data-image-gateway-index="0"
-          use:imageHeadStart={{ imageHash: event.imageHash, preferredGateway: BEE_GATEWAY, storedOn: event.gatewayUrl }}
-          onerror={(e) => useNextImageUrl(e, event?.imageHash, BEE_GATEWAY, event?.gatewayUrl)}
+          use:imageHeadStart={{ imageHash: shown.imageHash, preferredGateway: BEE_GATEWAY, storedOn: shown.gatewayUrl }}
+          onerror={(e) => useNextImageUrl(e, shown?.imageHash, BEE_GATEWAY, shown?.gatewayUrl)}
         />
         <div class="hero-fade"></div>
       </div>
     {/if}
 
     <!-- Organizer creator bar -->
-    {#if ondashboard && auth.parent?.toLowerCase() === event.creatorAddress.toLowerCase()}
+    {#if ondashboard && event && auth.parent?.toLowerCase() === event.creatorAddress.toLowerCase()}
       <div class="creator-bar">
         <span class="creator-bar-label">You are the organizer</span>
         <button class="creator-bar-btn" onclick={ondashboard}>Dashboard →</button>
@@ -436,9 +456,9 @@
 
     <!-- Event title + meta -->
     <div class="event-header">
-      <h1 class="event-title">{event.title}</h1>
-      {#if event.tagline}
-        <p class="event-tagline">{event.tagline}</p>
+      <h1 class="event-title">{shown.title}</h1>
+      {#if shown.tagline}
+        <p class="event-tagline">{shown.tagline}</p>
       {/if}
 
       <div class="meta-stack">
@@ -451,15 +471,15 @@
             </svg>
           </span>
           <span class="meta-text">
-            {formatDate(event.startDate)} · {formatTime(event.startDate)}
-            {#if event.endDate && event.endDate !== event.startDate}
-              <span class="meta-dim"> – {formatTime(event.endDate)}</span>
+            {formatDate(shown.startDate)} · {formatTime(shown.startDate)}
+            {#if shown.endDate && shown.endDate !== shown.startDate}
+              <span class="meta-dim"> – {formatTime(shown.endDate)}</span>
             {/if}
           </span>
         </div>
 
         <!-- Location -->
-        {#if event.location}
+        {#if shown.location}
           <div class="meta-item">
             <span class="meta-icon">
               <svg width="13" height="15" viewBox="0 0 14 16" fill="none" aria-hidden="true">
@@ -467,12 +487,12 @@
                 <circle cx="7" cy="6" r="1.5" stroke="currentColor" stroke-width="1.2"/>
               </svg>
             </span>
-            <span class="meta-text">{event.location}</span>
+            <span class="meta-text">{shown.location}</span>
           </div>
         {/if}
 
         <!-- Price range -->
-        {#if event.series.length}
+        {#if shown.series.length}
           <div class="meta-item">
             <span class="meta-icon">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -480,7 +500,7 @@
                 <path d="M8 4.5v1M8 10.5v1M6 7.5c0-.828.672-1.5 2-1.5s2 .672 2 1.5S9.328 9 8 9s-2 .672-2 1.5S7 12 8 12" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
               </svg>
             </span>
-            <span class="meta-text">{priceRange(event.series)}</span>
+            <span class="meta-text">{shown.price ?? "Free"}</span>
           </div>
         {/if}
       </div>
@@ -497,13 +517,12 @@
       <h2 class="tickets-heading">Tickets</h2>
 
       <div class="ticket-rows">
-        {#each event.series as s, i}
+        {#each shown.series as s, i}
           {@const sale = saleStatus(s)}
-          {@const ss = getSeriesStatus(s)}
-          {@const physRemaining = ss?.available ?? s.totalSupply}
-          {@const soldOut = ss != null && ss.available === 0}
+          {@const left = leftOf(s)}
+          {@const physRemaining = left ?? s.totalSupply}
+          {@const soldOut = left === 0}
           {@const isUnavailable = eventIsCancelled || eventIsPast || sale !== "active" || soldOut}
-          {@const isPaid = s.payment && parseFloat(s.payment.price) > 0}
           {@const qty = ticketQty[s.seriesId] ?? 0}
           {@const maxQty = isUnavailable ? 0 : Math.min(physRemaining, 10)}
 
@@ -537,13 +556,12 @@
                 <span class="ticket-status">Sold Out</span>
               {/if}
 
-              {#if isPaid}
-                {@const headline = headlinePrice(s.payment)}
+              {#if s.price}
                 <span class="ticket-price" class:ticket-price--dim={isUnavailable}>
-                  {headline?.label}
+                  {s.price.label}
                 </span>
-                {#if headline?.feeLabel}
-                  <span class="ticket-fee-note">incl. {headline.feeLabel} booking fee</span>
+                {#if s.price.feeLabel}
+                  <span class="ticket-fee-note">incl. {s.price.feeLabel} booking fee</span>
                 {/if}
               {:else}
                 <span class="ticket-price ticket-price--free" class:ticket-price--dim={isUnavailable}>
@@ -554,7 +572,7 @@
             </div>
 
             <!-- Right: qty selector (a seated ticket type is chosen on its plan, below) -->
-            {#if !(FEATURES.seatedEventsAllowed && s.seating)}
+            {#if !(FEATURES.seatedEventsAllowed && s.seated)}
             <div class="ticket-row-right">
               <div class="qty-box" class:qty-box--dim={isUnavailable}>
                 <select
@@ -573,13 +591,14 @@
             </div>
             {/if}
           </div>
-          {#if FEATURES.seatedEventsAllowed && s.seating && !isUnavailable}
+          {@const live = event?.series.find((x) => x.seriesId === s.seriesId)}
+          {#if FEATURES.seatedEventsAllowed && s.seated && live && !isUnavailable}
             <!-- Allocated seating: loaded only for a seated ticket type. -->
             {#await import("../seating/SeatedSeries.svelte") then { default: SeatedSeries }}
               <SeatedSeries
                 {eventId}
-                eventTitle={event.title}
-                series={s}
+                eventTitle={shown.title}
+                series={live}
                 apiUrl={apiUrl ?? apiBase}
                 open={onseats ? seats === s.seriesId : undefined}
                 onopen={onseats ? () => onseats(s.seriesId) : undefined}
@@ -592,7 +611,7 @@
                     encryptionKeyRef={event?.encryptionKeyRef}
                     orderFields={event?.orderFields}
                     {apiUrl}
-                    payment={s.payment}
+                    payment={live.payment}
                     quantity={h.quantity}
                     hold={h}
                     onholdlost={lost}
@@ -628,7 +647,7 @@
     </div>
 
     <!-- ── Claim / checkout panel ────────────────────────────────────────── -->
-    {#if selectedSeries && claimOpen}
+    {#if event && selectedSeries && claimOpen}
       <div class="claim-panel" id="claim-section">
         <div class="claim-panel-header">
           <h3 class="claim-panel-title">
@@ -663,28 +682,38 @@
           <p class="claim-unavailable">Tickets for this event are not currently on sale.</p>
         {/if}
       </div>
+    {:else if chosenSeriesId && claimOpen}
+      <!-- Chosen on the page's own copy: a purchase waits for the live event. -->
+      <div class="claim-panel" id="claim-section" aria-live="polite">
+        {#if unread}
+          <p class="claim-unavailable">Tickets can't be loaded right now.</p>
+          <button class="get-tickets-btn get-tickets-btn--active" onclick={loadEvent}>Try again</button>
+        {:else}
+          <p class="claim-unavailable">Loading tickets…</p>
+        {/if}
+      </div>
     {/if}
     {/if}
 
     <!-- ── About section ─────────────────────────────────────────────────── -->
-    {#if event.description}
+    {#if shown.description}
       <div class="about-section">
         <h2 class="section-heading">About</h2>
-        <p class="about-text">{event.description}</p>
+        <p class="about-text">{shown.description}</p>
       </div>
     {/if}
 
     <!-- ── Venue section ──────────────────────────────────────────────────── -->
-    {#if event.location}
+    {#if shown.location}
       <div class="venue-section">
         <h2 class="section-heading">Venue</h2>
         <div class="venue-card">
           <div class="venue-info">
-            <p class="venue-name">{event.location}</p>
+            <p class="venue-name">{shown.location}</p>
           </div>
           <a
             class="maps-btn"
-            href={mapsUrl(event.location)}
+            href={mapsUrl(shown.location)}
             target="_blank"
             rel="noopener noreferrer"
           >
