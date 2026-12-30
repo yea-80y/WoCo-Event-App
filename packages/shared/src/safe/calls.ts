@@ -47,7 +47,7 @@ import { MULTICALL3_ADDRESS } from "../chain/multicall.js";
 import { ticketLedgerAddressOf } from "../ticket/ledger2.js";
 import {
   ENTRY_POINT_V07_ADDRESS,
-  MAX_CO_OWNERS,
+  MAX_RECOVERY_OWNERS,
   MULTI_SEND_CALL_ONLY_ADDRESS,
   SAFE_4337_MODULE_ADDRESS,
   SAFE_ACCOUNT_CHAIN_ID,
@@ -417,15 +417,15 @@ function listOf(owners: readonly string[]): string[] {
 }
 
 /**
- * Add `key` (and move the ring in the same op). `owners` in the account's LIST order. The hard limit only: the client
- * stops an ordinary add one sooner (`MAX_ORDINARY_OWNERS`), and the sponsor re-plans every add with this function, so
- * a recovery's - the one that may fill the last slot - must pass here.
+ * Add `key` (and move the ring in the same op). `owners` in the account's LIST order. The hard limit only
+ * (`MAX_RECOVERY_OWNERS`): the client stops every add but a recovery's sooner, and the sponsor re-plans every add with
+ * this function, so a recovery's must pass here.
  */
 export function planAddOwner(owners: readonly string[], key: string, ring?: SafeRingMove): SafeAccountCall[] {
   const list = listOf(owners);
   const k = address(key, "the new owner");
   if (list.includes(k)) throw new SafeCallRefused("safe call: already an owner");
-  if (list.length >= MAX_CO_OWNERS) throw new SafeCallRefused(TOO_MANY_OWNERS_MESSAGE);
+  if (list.length >= MAX_RECOVERY_OWNERS) throw new SafeCallRefused(TOO_MANY_OWNERS_MESSAGE);
   return ring ? [{ fn: "addOwner", owner: k }, ringCall(ring)] : [{ fn: "addOwner", owner: k }];
 }
 

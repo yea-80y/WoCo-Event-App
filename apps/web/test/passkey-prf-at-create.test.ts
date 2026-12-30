@@ -100,8 +100,9 @@ test("backup passkeys answer with the guardian's owner and escrow master, and pi
 test("the unlock asks for the pinned passkey; the picker only when told to", async () => {
   await putKV(StorageKeys.PASSKEY_CREDENTIAL, { credentialId: ID, rpId: RP_ID });
   win.answer(accountResult({ credentialId: ID }), accountResult({ credentialId: ID }));
-  await restorePasskeyAccount({ retryDiscoverable: false });
+  assert.equal((await restorePasskeyAccount({ retryDiscoverable: false })).credentialId, ID, "a restore always says which one answered");
   await restorePasskeyAccount();
+  assert.deepEqual(await getKV(StorageKeys.PASSKEY_CREDENTIAL), { credentialId: ID, rpId: RP_ID }, "the pinned passkey's own answer never rewrites its pin");
   assert.deepEqual(win.requests.slice(-2).map((r) => r.params), [
     { credentialId: ID, fallback: false },
     { credentialId: ID, fallback: true },
@@ -111,16 +112,17 @@ test("the unlock asks for the pinned passkey; the picker only when told to", asy
 test("a pin from before the window (another RP ID) is not asked for: the picker is", async () => {
   await putKV(StorageKeys.PASSKEY_CREDENTIAL, { credentialId: ID, rpId: "woco.eth.limo" });
   win.answer(accountResult({ credentialId: "BBBBBBBBBBBBBBBBBBBBBB" }));
-  await restorePasskeyAccount({ retryDiscoverable: false });
+  const answered = await restorePasskeyAccount({ retryDiscoverable: false });
   assert.equal(win.requests.at(-1)!.action, "signin");
-  assert.deepEqual(await getKV(StorageKeys.PASSKEY_CREDENTIAL), { credentialId: "BBBBBBBBBBBBBBBBBBBBBB", rpId: RP_ID });
+  assert.deepEqual(await getKV(StorageKeys.PASSKEY_CREDENTIAL), { credentialId: "BBBBBBBBBBBBBBBBBBBBBB", rpId: RP_ID, key: answered.address.toLowerCase() });
 });
 
 test("when the picker answers an unlock, what answered is pinned", async () => {
   await putKV(StorageKeys.PASSKEY_CREDENTIAL, { credentialId: ID, rpId: RP_ID });
   win.answer(accountResult({ credentialId: "CCCCCCCCCCCCCCCCCCCCCC" }));
-  await restorePasskeyAccount();
-  assert.deepEqual(await getKV(StorageKeys.PASSKEY_CREDENTIAL), { credentialId: "CCCCCCCCCCCCCCCCCCCCCC", rpId: RP_ID });
+  const answered = await restorePasskeyAccount();
+  assert.equal(answered.credentialId, "CCCCCCCCCCCCCCCCCCCCCC");
+  assert.deepEqual(await getKV(StorageKeys.PASSKEY_CREDENTIAL), { credentialId: "CCCCCCCCCCCCCCCCCCCCCC", rpId: RP_ID, key: answered.address.toLowerCase() });
 });
 
 test("sign-in hands back the pin it replaced, so a refused sign-in can put it back", async () => {

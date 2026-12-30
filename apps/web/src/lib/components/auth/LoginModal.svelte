@@ -11,6 +11,7 @@
   // that deliberately-lazy module into the entry chunk.
   import { AUTH_NOTICE_KEY } from "../../auth/auth-notice.js";
   import { router, navigate } from "../../router/router.svelte.js";
+  import { RECOVERY_CODE_RAIL } from "../../auth/backup-prompt.js";
   import { isOrganiserSignIn, ORGANISER_NEW_PASSKEY_NOTE } from "../../auth/organiser-account.js";
   import { canonicalUrl } from "../../sub-ens/host-label.js";
   import { mustSignInElsewhere } from "../../auth/sign-in-host.js";
@@ -389,6 +390,7 @@
             onstart={(mode) => start("passkey", mode === "create")}
             onsettle={settle}
             onlink={() => { close(); navigate("/link"); }}
+            oncode={RECOVERY_CODE_RAIL ? () => { close(); navigate("/recovery-code"); } : undefined}
           >
             <!-- Placed by PasskeyLogin right under its own button: the two main ways in, together. -->
             {#snippet alternative()}

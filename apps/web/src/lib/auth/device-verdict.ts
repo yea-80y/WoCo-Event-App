@@ -18,7 +18,7 @@
  */
 
 import { AuthErrorCode, type SessionDelegation } from "@woco/shared";
-import { requestChallenge, sha256Hex } from "./request-challenge.js";
+import { memorySessionHeaders } from "./session-headers.js";
 
 export type DeviceVerdict = "device" | "owner" | "removed" | "invalid" | "unreachable";
 
@@ -32,25 +32,11 @@ export async function deviceVerdict(args: {
 }): Promise<DeviceVerdict> {
   const fetchFn = args.fetchFn ?? fetch;
   try {
-    const { Wallet } = await import("ethers");
-    const session = new Wallet(args.sessionPrivateKey);
     const body = "";
-    const nonce = crypto.randomUUID();
-    const timestamp = Date.now().toString();
-    const signature = await session.signMessage(
-      requestChallenge("POST", WHOAMI_PATH, timestamp, nonce, await sha256Hex(body)),
-    );
-    const delegationJson = JSON.stringify(args.delegation);
+    const headers = await memorySessionHeaders(args, "POST", WHOAMI_PATH, body);
     const res = await fetchFn(`${args.base}${WHOAMI_PATH}`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Session-Address": session.address,
-        "X-Session-Delegation": btoa(unescape(encodeURIComponent(delegationJson))),
-        "X-Session-Sig": signature,
-        "X-Session-Nonce": nonce,
-        "X-Session-Timestamp": timestamp,
-      },
+      headers: { "Content-Type": "application/json", ...headers },
       body,
     });
     const json = (await res.json().catch(() => null)) as

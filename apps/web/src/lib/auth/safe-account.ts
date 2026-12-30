@@ -53,7 +53,7 @@ import {
   type SafeOrganiserKeyMove,
   type SafeRingMove,
 } from "@woco/shared/safe/calls";
-import { MAX_ORDINARY_OWNERS } from "@woco/shared/safe/stack";
+import { MAX_CO_OWNERS, MAX_ORDINARY_OWNERS, MAX_RECOVERY_OWNERS } from "@woco/shared/safe/stack";
 import { holderTypedDataDigest, signHolderStatement, type HolderPins, type HolderTypedData } from "@woco/shared/safe/message";
 import { SafeShapeError } from "@woco/shared/safe/owner-read";
 import {
@@ -238,6 +238,7 @@ export const SPONSOR_REFUSAL_ACTION: Readonly<Record<SafeSponsorRefusal, Sponsor
   not_payable: "self_pay",
   unavailable: "self_pay",
   rate_limited: "wait",
+  monthly_limit: "wait",
   bad_request: "refused",
   not_your_account: "refused",
   unknown_op: "refused",
@@ -447,11 +448,11 @@ export interface SafeAccountKeyMove {
 
 export type SafeIntent =
   /**
-   * `lastSlot`: this add may fill the account's last owner slot, which every other add leaves free for a recovery
-   * (`MAX_ORDINARY_OWNERS`). Said by the caller, never the default: a recovery's own add, or a recovery code being
-   * replaced, whose old code goes in the same press.
+   * Every add stops at `MAX_ORDINARY_OWNERS`, but for two the caller names. `lastSlot`: a recovery code being replaced,
+   * whose old code goes in the same press (`MAX_CO_OWNERS`). `recovery`: getting back in with a recovery code, on an
+   * account that may be full already (`MAX_RECOVERY_OWNERS`, owner 12-30).
    */
-  | { kind: "addOwner"; key: string; ring?: SafeRingMove; lastSlot?: true }
+  | { kind: "addOwner"; key: string; ring?: SafeRingMove; lastSlot?: true; recovery?: true }
   /**
    * Keys not on the list are dropped; with none left, the ring (and the organiser key) still go
    * when given. The key rides only with the ring: the ring's read-back is its proof of landing.
@@ -498,7 +499,9 @@ function plan(s: SafeAccountState, account: string, signer: string, intent: Safe
       case "addOwner":
         // Listed already: the ring still moves when asked (as a removal's does).
         if (owners.includes(intent.key.toLowerCase())) return intent.ring ? planRing(intent.ring, undefined, pins) : null;
-        if (!intent.lastSlot && owners.length >= MAX_ORDINARY_OWNERS) throw new SafeCallRefused(TOO_MANY_OWNERS_MESSAGE);
+        if (owners.length >= (intent.recovery ? MAX_RECOVERY_OWNERS : intent.lastSlot ? MAX_CO_OWNERS : MAX_ORDINARY_OWNERS)) {
+          throw new SafeCallRefused(TOO_MANY_OWNERS_MESSAGE);
+        }
         return planAddOwner(owners, intent.key, intent.ring);
       case "removeOwners": {
         const going = intent.keys.map((k) => k.toLowerCase()).filter((k) => owners.includes(k));
@@ -719,7 +722,8 @@ export async function prepareSafeOp(
           return prepareOnce(own, account, signer, intent);
         }
         case "wait":
-          throw new SafeOpRefusedError(SPONSOR_RATE_LIMITED_MESSAGE, e.code);
+          // The month's limit names the day one is free again: only the server knows it, so its words are shown.
+          throw new SafeOpRefusedError(e.code === "monthly_limit" && e.message ? e.message : SPONSOR_RATE_LIMITED_MESSAGE, e.code);
         case "refused":
           // An auth refusal is already worded for the person (the session client acted on it).
           throw new SafeOpRefusedError(AUTH_CODES.includes(e.code) ? e.message : SPONSOR_REFUSED_MESSAGE, e.code);

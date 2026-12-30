@@ -16,6 +16,7 @@ import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { deriveFeedSignerKey } from "../../src/crypto/feed-signer.js";
 import { deriveXWingKeypairFromSeed } from "../../src/crypto/xwing.js";
 import { orderKeyRef } from "../../src/event/order-key.js";
+import { MAX_RECOVERY_OWNERS } from "../../src/safe/stack.js";
 import { PASSKEY_BOX_INFO } from "../../src/crypto/passkey-prf.js";
 import { passkeyBoxKeypair } from "../../src/keyring/passkey-box.js";
 import {
@@ -283,6 +284,22 @@ test("a ring whose stated keys are not its secret's is never adopted", async () 
   );
 });
 
+test("a ring holds as many ways in as a recovery may bring the account to, and not one more", async () => {
+  const members = Array.from({ length: MAX_RECOVERY_OWNERS + 1 }, (_, i) => passkey(i + 1)).map((p) => ({
+    statement: statementFor(p),
+    boxPublicKey: p.box.publicKey,
+  }));
+  const base = { parent: PARENT, gen: 0, prev: NO_RING, secret: newAccountSecret(), prior: [] };
+  const full = await buildKeyRing({ ...base, members: members.slice(0, MAX_RECOVERY_OWNERS) });
+  assert.equal(parseKeyRing(encodeKeyRing(full)).entries.length, 12);
+  assert.ok(encodeKeyRing(full).length < MAX_KEY_RING_BYTES);
+  // The extra entry is a good one, so only the count can refuse it.
+  const extra = await buildKeyRing({ ...base, members: members.slice(1) });
+  const last = extra.entries.find((e) => !full.entries.some((f) => f.statement.coOwner === e.statement.coOwner))!;
+  const over = [...full.entries, last].sort((x, y) => (x.statement.coOwner < y.statement.coOwner ? -1 : 1));
+  assert.throws(() => parseKeyRing({ ...full, entries: over }), /entries must hold 1\.\.12/);
+});
+
 test("holes: a generation the writer never had stays null, never zero bytes", async () => {
   const a = passkey(1);
   const s0 = newAccountSecret();
@@ -324,7 +341,6 @@ test("parse: closed schema, exact sizes, and a newer version is refused, never r
   const bad: unknown[] = [
     { ...ring, extra: 1 },
     { ...ring, entries: [] },
-    { ...ring, entries: Array(11).fill(ring.entries[0]) },
     { ...ring, entries: [ring.entries[0], ring.entries[0]] },
     { ...ring, entries: [{ ...ring.entries[0], statement: { ...ring.entries[0]!.statement, issuedAt: 1 } }] },
     { ...ring, entries: [{ ...ring.entries[0], box: { ...ring.entries[0]!.box, ct: ring.entries[0]!.box.ct + "00" } }] },
