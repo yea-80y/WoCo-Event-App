@@ -148,6 +148,7 @@ const bee: Server = createServer(async (req, res) => {
   if (req.method === "POST" && path.startsWith("/soc/")) return socPost(req, res);
   if (req.method === "POST" && path === "/bytes") return bytesPost(req, res, "bee");
   if (req.method === "POST" && path.startsWith("/feeds/")) return json(res, 201, { reference: "ee".repeat(32) });
+  if (req.method === "POST" && path === "/admin/whitelist") return json(res, 200, { ok: true }); // our gateway's list: a signed chunk is refused without it
   if (req.method === "GET" && path.startsWith("/chunks/")) {
     const addr = path.split("/")[2]!.toLowerCase();
     const stored = chunks.get(addr) ?? contents.get(addr);
@@ -223,7 +224,8 @@ before(async () => {
   await new Promise<void>((r) => etherna.listen(0, "127.0.0.1", r));
   const ethernaUrl = `http://127.0.0.1:${(etherna.address() as AddressInfo).port}`;
   process.env.BEE_URL = `http://127.0.0.1:${(bee.address() as AddressInfo).port}`;
-  process.env.PROXY_URL = DEAD;
+  process.env.PROXY_URL = process.env.BEE_URL;
+  process.env.UPLOAD_SECRET = "s";
   process.env.ETHERNA_ENABLED = "true";
   process.env.ETHERNA_API_KEY = "id.secret";
   process.env.ETHERNA_GATEWAY_URL = ethernaUrl;
@@ -277,6 +279,7 @@ before(async () => {
   app = new Hono();
   app.route("/api/sites", sites.sitesRouter);
   app.route("/api/site", siteRoute);
+  app.route("/api/swarm", (await import("../src/routes/swarm.js")).swarmRoutes);
 });
 
 after(async () => {
@@ -686,6 +689,51 @@ test("event page: page-config names the server's own carrier; the browser's buil
   const ledger = JSON.parse(readFileSync(join(dir, ".data", "storage-ledger.json"), "utf8")) as Record<string, { uploads: Array<Record<string, unknown>> }>;
   const rec = Object.values(ledger).flatMap((o) => o.uploads).find((u) => u.ref === d.root);
   assert.deepEqual([rec?.kind, rec?.links], ["event-site-deploy", [PAGE_RELEASE.release.root]]);
+  await settle();
+});
+
+/** The browser's own signing and what it sends the relay (`signAndUploadSoc`). */
+async function signAndSend(who: Wallet, signer: Wallet, identifier: Uint8Array, payload: Uint8Array): Promise<Reply> {
+  const { signSoc } = await import("../../web/src/lib/swarm/soc-sign.js");
+  return call(who, "/api/swarm/soc", { ...signSoc({ signerPrivKey: signer.privateKey, identifier, payload }), gatewayUrl: ETHERNA_URL });
+}
+/** Publishing's last step: the page's root node, signed into the page's feed. */
+const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, payload: Uint8Array) =>
+  signAndSend(who, signer, shared.beeFeedUpdateIdentifier(topic, index), payload);
+
+test("publishing to the end: the relay takes the pointer an event page's deploy asks for, and the feed shows that page", async () => {
+  const [who, signer, stranger] = [await organiser(), Wallet.createRandom(), await organiser()];
+  const eventId = eventOf(who);
+  const d = await pageDeployBody(who, eventId, { title: "Friday Gig" });
+  const topic = shared.eventPageFeedTopic(eventId);
+  assert.equal((await signPointer(who, signer, topic, 0, d.rootNode)).status, 400, "not before this server has built the page");
+  assert.equal((await call(who, "/api/site/deploy", d.body)).status, 200);
+  assert.equal((await signPointer(stranger, signer, topic, 0, d.rootNode)).status, 400, "nor for another account");
+  const r = await signPointer(who, signer, topic, 0, d.rootNode);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(d.rootNode)]);
+  await settle();
+});
+
+test("publishing to the end: the relay takes the pointer a website's deploy asks for", async () => {
+  const [who, signer] = [await organiser(), Wallet.createRandom()];
+  const siteId = newSiteId(who);
+  // The owner's own signed settings, one chunk of them, then the server's pointer to their feed.
+  const settings = { ...siteFor(siteId), ownerAddress: who.address.toLowerCase(), pages: [] };
+  const signed = await signAndSend(who, signer, shared.contentFeedSocIdentifier(shared.siteConfigTopic(siteId)), new TextEncoder().encode(JSON.stringify(settings)));
+  assert.equal(signed.status, 200, JSON.stringify(signed.json));
+  const saved = await call(who, "/api/sites", { site: siteFor(siteId), events: [], siteFeedSigner: signer.address, gatewayUrl: ETHERNA_URL });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  const { body } = deployBody(who, siteId, ETHERNA_URL);
+  const ok = await call(who, `/api/sites/${siteId}/deploy`, { ...body, clientFeed: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const feed = ok.json.data!.multisiteFeed as { nextIndex: number; rootChunkPayloadB64: string };
+  assert.ok(feed, "the owner is asked to sign the pointer");
+  const payload = Uint8Array.from(Buffer.from(feed.rootChunkPayloadB64, "base64"));
+  const topic = shared.multisiteFeedTopic(siteId);
+  const r = await signPointer(who, signer, topic, feed.nextIndex, payload);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(payload)]);
   await settle();
 });
 

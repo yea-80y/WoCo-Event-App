@@ -112,6 +112,14 @@ export function getFreeHostedBytes(ownerAddress: string, opts: { excludeSite?: s
   return sum;
 }
 
+/**
+ * Whether `ref` is the root of a website or event page this server built, compared byte for byte
+ * and stored for `ownerAddress` (both deploy routes record it before they answer).
+ */
+export function builtPageOf(ownerAddress: string, ref: string): boolean {
+  return getUploads(ownerAddress).some((u) => u.ref === ref && (u.kind === "site-deploy" || u.kind === "event-site-deploy"));
+}
+
 /** The owner's full upload history — the migration manifest. */
 export function getUploads(ownerAddress: string): StoredUpload[] {
   ensureLoaded();
