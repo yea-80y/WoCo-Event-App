@@ -3955,7 +3955,7 @@ async function _signInRecovered(
     if (before) await resetSession();
     // That can wait for a session being signed.
     still();
-    await _commitSafePasskey(login, commit, "signin");
+    await _commitSafePasskey(login, commit, "signin", still);
     if (before) await _restoreAuthAfterRotation();
     if (before?.key && before.key !== passkey.address.toLowerCase()) {
       if (before.kind === "web3auth") {
@@ -4221,10 +4221,18 @@ async function _loginPasskeySafe(account: PasskeyLogin, mode: "signin" | "create
   await _commitSafePasskey(account, commit, mode);
 }
 
-async function _commitSafePasskey(account: PasskeyLogin, c: SafePasskeyCommit, mode: "signin" | "create"): Promise<void> {
+/** `still`, from a sign-in that replaces one already here: throws once a sign-out has begun. */
+async function _commitSafePasskey(account: PasskeyLogin, c: SafePasskeyCommit, mode: "signin" | "create", still: () => void = () => {}): Promise<void> {
   await putKV(StorageKeys.AUTH_KIND, "passkey" as AuthKind);
   await putKV(StorageKeys.PARENT_ADDRESS, c.account);
   await putKV(StorageKeys.SEED_ADDRESS, account.address);
+  try {
+    still();
+  } catch (e) {
+    // The sign-out may have cleared these before they were written: left, a reload would sign in again.
+    await Promise.all([delKV(StorageKeys.AUTH_KIND), delKV(StorageKeys.PARENT_ADDRESS), delKV(StorageKeys.SEED_ADDRESS)]);
+    throw e;
+  }
   _kind = "passkey";
   _parent = c.account;
   _passkeyPrivateKey = account.privateKey;
@@ -6791,9 +6799,14 @@ async function _switchToAddedSafe(a: AddedHere, login: import("./device-link.js"
   try {
     const secret = { parent: a.parent, seed: a.seed, chain: a.ring.chain, listedAt: a.listedAt };
     const commit = await _safeCarriedCheck(login, secret, a.listedAt);
-    if (!still()) throw new (await import("./one-press.js")).OnePressStoppedError();
+    const { OnePressStoppedError } = await import("./one-press.js");
+    const on = () => {
+      if (!still()) throw new OnePressStoppedError();
+    };
+    on();
     await resetSession();
-    await _commitSafePasskey(login, commit, "signin");
+    on();
+    await _commitSafePasskey(login, commit, "signin", on);
     await _restoreAuthAfterRotation();
   } finally {
     _busy = false;

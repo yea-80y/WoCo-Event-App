@@ -92,7 +92,7 @@ test("PR 4: the recovered passkey signs in by the linked device's rule - checked
     "const before = isConnected ? {",
     "if (before) await resetSession();",
     "still();\n    await _commit",
-    'await _commitSafePasskey(login, commit, "signin");',
+    'await _commitSafePasskey(login, commit, "signin", still);',
     "if (before) await _restoreAuthAfterRotation();",
     // What opened the account here without the old sign-in: a later sign-out clears only the new key's.
     'if (before.kind === "web3auth") {',
@@ -106,6 +106,17 @@ test("PR 4: the recovered passkey signs in by the linked device's rule - checked
     return i;
   });
   assert.deepEqual(order, [...order].sort((x, y) => x - y));
+});
+
+test("a sign-out begun while a replacing sign-in is being saved stands: asked after the writes, before memory, and the writes go", () => {
+  const b = body("async function _commitSafePasskey(");
+  assert.match(
+    b,
+    /await putKV\(StorageKeys\.SEED_ADDRESS, account\.address\);\s*try \{\s*still\(\);\s*\} catch \(e\) \{[^}]*await Promise\.all\(\[delKV\(StorageKeys\.AUTH_KIND\), delKV\(StorageKeys\.PARENT_ADDRESS\), delKV\(StorageKeys\.SEED_ADDRESS\)\]\);\s*throw e;\s*\}\s*_kind = "passkey";/,
+  );
+  // Nothing is awaited between that question and the whole of memory's switch.
+  const flip = b.slice(b.indexOf('_kind = "passkey";'), b.indexOf("_deviceRole = false;"));
+  assert.ok(flip.includes("_seedAddress = account.address;") && !flip.includes("await "));
 });
 
 test("T2.8 a recovery code is no way to sign in: no login kind names it", () => {
