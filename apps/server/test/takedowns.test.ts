@@ -418,6 +418,16 @@ describe("the gateway's never-show list", () => {
     assert.ok(deny.gatewayDenyHealth().ok);
   });
 
+  test("a long list goes in calls the gateway can take, and all of it", async () => {
+    const many = Array.from({ length: 2_001 }, (_, i) => i.toString(16).padStart(64, "0"));
+    down({ refs: many });
+    const { g, io } = gateway();
+    assert.ok(await deny.syncDenied(io));
+    assert.deepEqual(g.added.map((a) => a.length), [1_000, 1_000, 1]);
+    assert.deepEqual(g.added.flat().sort(), many);
+    assert.ok(g.added.every((hashes) => JSON.stringify({ hashes }).length < 100 * 1024));
+  });
+
   test("one refused there and denied by nothing here is reported, never released by itself", async () => {
     const { g, io } = gateway([PIC]);
     await deny.syncDenied(io);

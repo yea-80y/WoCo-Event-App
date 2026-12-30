@@ -16,6 +16,8 @@ import { deniedRefs } from "./store.js";
 
 const ALARM_MS = 10 * 60_000;
 const LIST_MAX_BYTES = 8 * 1024 * 1024;
+/** 67 bytes each, and the gateway takes a body of 100 KB. */
+const PER_CALL = 1_000;
 
 export interface DenyGateway {
   list(): Promise<Set<string>>;
@@ -62,7 +64,7 @@ export async function syncDenied(gateway: DenyGateway | null = live, now = Date.
     const theirs = await gateway.list();
     const ours = deniedRefs();
     const missing = ours.filter((h) => !theirs.has(h));
-    if (missing.length > 0) await gateway.add(missing);
+    for (let i = 0; i < missing.length; i += PER_CALL) await gateway.add(missing.slice(i, i + PER_CALL));
     const known = new Set(ours);
     extra = [...theirs].filter((h) => !known.has(h));
     failingSince = null;

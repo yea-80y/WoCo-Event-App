@@ -106,7 +106,10 @@ for (const [name, ask] of DOORS) {
 
   test(`${name}: down with the account that made it, and back with it`, async () => {
     down("account", me);
-    assert.equal((await ask(EV)).status, 410);
+    const res = await ask(EV);
+    // Building a page is signed in, and that is refused before the event is asked about.
+    const building = name === "a page built for it";
+    assert.deepEqual([res.status, ((await res.json()) as { code?: string }).code], building ? [403, "ACCOUNT_BLOCKED"] : [410, "CONTENT_REMOVED"]);
     store.restoreTakedown("account", me, "op", "ok");
     await letThrough(ask(EV), name);
   });
