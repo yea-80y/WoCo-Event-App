@@ -107,7 +107,7 @@ Never invent a fact: no made-up addresses, prices, dates, line-ups, quotes or op
 `;
 
 /** The whole file. */
-export const AI_TXT = `# WoCo: instructions for AI assistants
+export const AI_TXT = `# WoCo World Computer: for AI assistants
 
 WoCo is where people sell tickets to their events and run their websites. With this page you can prepare either for someone as a link. Nothing is published, paid for or signed by opening it.
 

@@ -114,9 +114,14 @@ test("a link's venue is looked up only when the organiser asks", () => {
 
 test("an AI sent to the front page finds the instructions, written out in full", () => {
   const page = code(read("index.html"));
-  const hidden = page.slice(page.indexOf("<noscript>"), page.indexOf("</noscript>"));
-  assert.ok(page.indexOf("<noscript>") > page.indexOf('<div id="app"></div>'));
-  assert.match(hidden, />https:\/\/woco\.eth\.limo\/ai\.txt<\/a>/, "the address itself, not a word linking to it");
+  // What a page reader keeps: neither the head nor a noscript reaches the assistant.
+  const kept = page.slice(page.indexOf("<body>")).replace(/<noscript>[\s\S]*?<\/noscript>/g, "");
+  assert.match(kept, />https:\/\/woco\.eth\.limo\/ai\.txt<\/a>/, "the address itself, not a word linking to it");
+  assert.match(kept, /WoCo World Computer \(WoCo\)/, "the name people give their assistant");
+  assert.doesNotMatch(kept, /display: none|\bhidden\b(?!;)|aria-hidden/, "some readers drop what is marked as not shown");
+  const main = code(read("src/main.ts"));
+  assert.ok(main.indexOf("target.replaceChildren()") > 0 && main.indexOf("target.replaceChildren()") < main.indexOf("mount(App, { target })"), "gone once the app runs");
+  assert.match(read("../../README.md"), /WoCo World Computer[\s\S]*https:\/\/woco\.eth\.limo\/ai\.txt/, "where a search for the name ends up");
   assert.match(page.slice(0, page.indexOf("</head>")), /<link rel="alternate" type="text\/plain"[^>]*href="https:\/\/woco\.eth\.limo\/ai\.txt"/);
 });
 

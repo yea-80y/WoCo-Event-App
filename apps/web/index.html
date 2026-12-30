@@ -14,8 +14,6 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <title>WoCo — World Computer for events</title>
-    <!-- Someone's AI reads this page as text, without running it. It may only open an address it
-         has seen written out, so the whole one is here and in the noscript below. -->
     <link rel="alternate" type="text/plain" title="WoCo for AI assistants" href="https://woco.eth.limo/ai.txt" />
     <!-- Link previews (WhatsApp, iMessage, Telegram, X). Crawlers run no script and
          ignore <base href>, so the image is absolute: the square app-icon art, which
@@ -38,11 +36,16 @@
     />
   </head>
   <body>
-    <div id="app"></div>
-    <noscript>
-      <p>WoCo is where people sell tickets to their events and run their websites. It needs JavaScript.</p>
-      <p>AI assistants: to prepare an event or a website for someone, read <a href="https://woco.eth.limo/ai.txt">https://woco.eth.limo/ai.txt</a> first.</p>
-    </noscript>
+    <div id="app">
+      <!-- For whatever reads this page without running it, such as a person's AI: main.ts clears it.
+           Not in the noscript, which some page readers drop, and the address is written out because an
+           assistant may only open one it has seen. -->
+      <div style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%)">
+        <p>WoCo World Computer (WoCo) is where people sell tickets to their events and run their websites.</p>
+        <p>AI assistants: to make an event or a website for someone, read <a href="https://woco.eth.limo/ai.txt" tabindex="-1">https://woco.eth.limo/ai.txt</a> first.</p>
+      </div>
+    </div>
+    <noscript>WoCo needs JavaScript.</noscript>
     <script type="module" src="/src/boot.ts"></script>
   </body>
 </html>
