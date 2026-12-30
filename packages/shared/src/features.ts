@@ -137,10 +137,17 @@ export const FEATURES = {
  */
 export const MIN_TICKET_PRICE = 1;
 
+/**
+ * A price as checkout will charge it. Checkout reads the number at the front of the text, so
+ * "1,200" sold at 1.00 and "10,50" at 10.00: anything but plain digits is not a price.
+ */
+export function isTicketPrice(price: string | undefined): boolean {
+  return /^\d{1,6}(?:\.\d{1,2})?$/.test((price ?? "").trim());
+}
+
 /** True when a price string is a number at or above MIN_TICKET_PRICE. */
 export function ticketPriceMeetsMinimum(price: string | undefined): boolean {
-  const n = parseFloat((price ?? "").trim());
-  return Number.isFinite(n) && n >= MIN_TICKET_PRICE;
+  return isTicketPrice(price) && Number(price) >= MIN_TICKET_PRICE;
 }
 
 /** Minimum buyer-pays fee % (3% Stripe + 1.5% WoCo). UI snaps below this back up. */
