@@ -89,6 +89,14 @@
       });
   });
 
+  /** The email as it goes out: only once the event's own name has been looked for. */
+  async function htmlToSend(): Promise<string> {
+    const ev = selectedEvent;
+    const url = ev ? await nameByEvent.get(ev.eventId) : null;
+    if (ev && url) eventLink = { eventId: ev.eventId, url };
+    return buildHtml();
+  }
+
   function buildHtml(): string {
     const brand = fromName.trim() || "Your brand";
     const text = body.trim();
@@ -281,7 +289,7 @@
     testSending = true;
     try {
       await auth.ensureOrganiserUnlock();
-      const res = await sendMarketingTest(fromName.trim(), subject.trim(), buildHtml(), to);
+      const res = await sendMarketingTest(fromName.trim(), subject.trim(), await htmlToSend(), to);
       localStorage.setItem(TEST_EMAIL_KEY, to);
       if (res.sent > 0) {
         testNote = `Test sent to ${to} — check that inbox before broadcasting.`;
@@ -337,7 +345,7 @@
         onUpload: (n) => { uploaded = n; },
         ...(resumeOf
           ? { resumeOf }
-          : { fromName: fromName.trim(), subject: subject.trim(), htmlBody: buildHtml() }),
+          : { fromName: fromName.trim(), subject: subject.trim(), htmlBody: await htmlToSend() }),
       });
       // Clear the draft as soon as it is safely queued: leaving it in the box
       // invites a second send of the same message.
