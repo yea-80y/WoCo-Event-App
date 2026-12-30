@@ -1387,7 +1387,7 @@ export type Freed = "fits" | "paid" | "silent" | "unknown";
  */
 export async function freeForDoor(eventId: string, seriesId: string, stock: () => number | null, expireSession: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<Freed> {
   ensureLoaded();
-  const paid = new Set<string>(), silent = new Set<string>();
+  const paid = new Set<string>();
   const seats = (rs: Reservation[]): number => rs.reduce((n, r) => n + seatsOf(r), 0);
   for (;;) {
     const have = stock();
@@ -1396,8 +1396,8 @@ export async function freeForDoor(eventId: string, seriesId: string, stock: () =
     const held = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === "resale" && isActive(r, now) && seatsOf(r) > 0);
     let over = seats(held) - have;
     if (over <= 0) return "fits";
-    const may = held.filter((r) => !r.checkout?.paid && !paid.has(r.id) && !silent.has(r.id));
-    if (seats(may) < over) return silent.size > 0 ? "silent" : "paid";
+    const may = held.filter((r) => !r.checkout?.paid && !paid.has(r.id));
+    if (seats(may) < over) return "paid";
     const rank = (r: Reservation): number => (!hasPage(r) ? 0 : firmUntil(r) <= now ? 1 : 2);
     const close: Reservation[] = [];
     for (const r of may.reverse().sort((a, b) => rank(a) - rank(b))) {
@@ -1412,11 +1412,10 @@ export async function freeForDoor(eventId: string, seriesId: string, stock: () =
     const said = await Promise.all(close.map(async (r) => {
       const as = await closeOnce(r, "no-ticket", expireSession);
       if (as === "kept") paid.add(r.id);
-      if (as === "error") silent.add(r.id);
       return as;
     }));
     // Not on to the next page: that buyer would lose theirs only because Stripe did not answer for another's.
-    if (said.length > 0 && said.every((s) => s === "error")) return "silent";
+    if (said.includes("error")) return "silent";
   }
 }
 

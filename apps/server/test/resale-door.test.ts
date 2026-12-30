@@ -106,3 +106,8 @@ test("the holds are gone, says one count, and not the other: an answer at once, 
   assert.deepEqual(await scan(), { kind: "unsure" });
   assert.ok(performance.now() - began < 1_000 && w.freed <= 5, `${w.freed} rounds`);
 });
+
+test("somebody held it again while the holds were being ended: ended again, then in", async () => {
+  const { w, scan } = world({ free: async () => { if (++w.freed === 2) w.held = 0; return "fits"; } });
+  assert.deepEqual([(await scan()).kind, w.freed], ["done", 2]);
+});

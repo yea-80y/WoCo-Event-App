@@ -132,7 +132,8 @@ getStripe().checkout.sessions.expire = (async (id: string) => {
   shut.push(id);
 }) as never;
 let stripeDown = false, onShut: null | ((id: string) => void) = null;
-getStripe().checkout.sessions.retrieve = (async (id: string) => { if (stripeDown) throw new Error("no answer"); return { status: paidAlready.includes(id) ? "complete" : "expired" }; }) as never;
+const retrieve = (async (id: string) => { if (stripeDown) throw new Error("no answer"); return { status: paidAlready.includes(id) ? "complete" : "expired" }; }) as never;
+getStripe().checkout.sessions.retrieve = retrieve;
 
 const CREATOR = ("0x" + "aa".repeat(20)) as `0x${string}`, KEY = "0a".repeat(32);
 accounts.setStripeAccount(CREATOR, "acct_1", true);
@@ -1149,6 +1150,15 @@ test("the door: no answer from Stripe for one buyer closes no other's page", asy
   assert.deepEqual([await scan(ups[0]!), pages.map(payable)], ["scan again", [true, true, true]]);
   onShut = null, stripeDown = false;
   assert.deepEqual([await scan(ups[0]!), pages.map(payable)], ["admitted", [true, true, false]], "the newest's, once Stripe answers");
+
+  // Two pages have to go, and Stripe answers for one: the third buyer's is not closed for the other's silence.
+  const two = liveEvent(), more = [up(two), up(two), up(two)], three: Page[] = [];
+  for (const _ of more) three.push((await page(two, await hold(two)))!);
+  sales.getSale(more[2]!.sessionId)!.dispute = { state: "open" } as never;
+  onShut = (s) => { stripeDown = s === three[2]!.id; };
+  getStripe().checkout.sessions.retrieve = (async (s: string) => { if (s === three[2]!.id) throw new Error("no answer"); return { status: "expired" }; }) as never;
+  t.after(() => { getStripe().checkout.sessions.retrieve = retrieve; });
+  assert.deepEqual([await scan(more[0]!), three.map(payable)], ["scan again", [true, false, true]]);
 });
 
 test("the door: two phones on one listed ticket, one gets in", async (t) => {

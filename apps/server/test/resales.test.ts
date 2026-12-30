@@ -577,6 +577,18 @@ test("a listing closes for the reason one order found, whichever order its own f
   assert.deepEqual([listings.getListing(l.id)!.state, listings.getListing(l.id)!.closedFor], ["closed", "CHECKED_IN"]);
 });
 
+test("asked for many listings in one walk, the answer is the one for each", () => {
+  const paths: Array<Array<"moving" | "dropped" | "owed" | "paid" | "buyer-owed" | "unwound">> = [[], ["moving"], ["dropped"], ["moving", "owed"], ["moving", "owed", "paid"], ["buyer-owed"], ["buyer-owed", "unwound"]];
+  const rs = paths.map((p) => { const r = claim(); for (const state of p) if (state === "moving") store.moveMade(r.id, `m-${r.id}`); else store.updateResale(r.id, { state }); return got(r.id); });
+  const free = store.claimableNow(), seen = new Set<boolean>();
+  for (const r of rs) for (const listingId of [r.listingId, "another"]) for (const at of [r, { ...r, eventId: "ev2" }, { ...r, seriesId: "s2" }, { ...r, slot: 9_999 }]) {
+    const one = store.isClaimable(listingId, at);
+    seen.add(one);
+    assert.equal(free(listingId, at), one, `${r.state} ${listingId === "another" ? "another listing" : "its listing"} ${at.eventId} ${at.seriesId} ${at.slot}`);
+  }
+  assert.equal(seen.size, 2);
+});
+
 test("nothing is settled on a record that cannot be read", () => {
   const i = input();
   const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
@@ -595,6 +607,7 @@ test("nothing is settled on a record that cannot be read", () => {
   writeFileSync(badMove, "{");
   moves.__restartForTests();
   assert.deepEqual([settleListings(), store.fateOfListing(l.id), listings.getListing(l.id)!.state, store.mayMove(r.id)], [0, null, "matched", false]);
+  assert.deepEqual([l.id, "another"].map((id) => store.claimableNow()(id, { ...i, slot: 9_999 })), [false, true], "not known is not free, and holds back no other");
   rmSync(badMove);
   moves.__restartForTests();
   assert.equal(settleListings(), 1);
