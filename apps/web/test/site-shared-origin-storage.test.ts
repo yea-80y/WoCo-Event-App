@@ -14,7 +14,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { onSharedOrigin, MemoryStorage, keepStorageOffSharedOrigin } from "../src/lib/components/site/shared-origin-storage.js";
 import { checkoutSessionIdIn, paidBanner } from "../src/lib/components/site/stripe-return.js";
-import { FEATURES } from "@woco/shared";
 
 const read = (rel: string) => readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8");
 
@@ -139,11 +138,6 @@ test("back from Stripe with no note from before the redirect, the page asks the 
   assert.match(page, /on the way\{#if stripeBanner\.email\}\{" "\}to <strong>/);
 });
 
-test("an event page restores a sign-in only where signing in is offered, which is nowhere at launch", () => {
-  const app = read("SiteApp.svelte");
-  assert.match(app, /const signInHere = FEATURES\.walletLoginAllowed;/);
-  const inits = app.match(/auth\.init\(\)/g) ?? [];
-  assert.equal(inits.length, 1, "one call");
-  assert.match(app, /if \(signInHere\) auth\.init\(\);/);
-  assert.equal(FEATURES.walletLoginAllowed, false);
+test("a website or an event page never restores a sign-in: one could be there that the buyer never made", () => {
+  for (const app of ["SiteApp.svelte", "MultiSiteApp.svelte"]) assert.doesNotMatch(read(app), /auth\.init|auth-store/, app);
 });
