@@ -16,6 +16,8 @@ import { ACCOUNT_STACK } from "@woco/shared/account/stack";
  * its own in Phase 6; until then every surface of it is dark there (5b3 D12), never "no backup yet".
  */
 export const RECOVERY_RAIL = ACCOUNT_STACK === "kernel";
+/** A Safe account's own way back: the recovery code (`/recovery-code`, two doors PR 4). */
+export const RECOVERY_CODE_RAIL = ACCOUNT_STACK === "safe";
 
 export function canProtectAccount(kind: string | null | undefined, rail: boolean = RECOVERY_RAIL): boolean {
   if (!rail) return false;

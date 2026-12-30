@@ -139,7 +139,7 @@ test("sign-off fixes: list reads floored, record removal retried, removed passke
   // ...and the request carries it, in the session-signed body (never in the signed statement).
   assert.match(
     read("../src/lib/api/device-grants.ts"),
-    /authPost\("\/api\/auth\/device-grants\/revoke", bind \? \{ revoke, revokeSig, grantNonce: bind\.grantNonce \} : \{ revoke, revokeSig \}\)/,
+    /post: GrantPost = signedIn,\n\): Promise<ApiResponse<unknown>> \{\n  return post\("\/api\/auth\/device-grants\/revoke", bind \? \{ revoke, revokeSig, grantNonce: bind\.grantNonce \} : \{ revoke, revokeSig \}\)/,
   );
   const retry = body(STORE, "async function _retryPendingRemovals(");
   assert.match(retry, /revokeDeviceGrant\(p\.revoke, p\.revokeSig, p\.bind\)/);

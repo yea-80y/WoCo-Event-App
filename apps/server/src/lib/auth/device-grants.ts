@@ -33,6 +33,7 @@ import {
   type DeviceGrantMessage,
   type DeviceGrantRevokeMessage,
 } from "@woco/shared";
+import { MAX_RECOVERY_OWNERS } from "@woco/shared/safe/stack";
 import { writeJsonAtomic } from "../marketing/persist.js";
 
 const FILE = join(process.cwd(), ".data", "device-grants.json");
@@ -215,7 +216,8 @@ export function listDeviceGrants(parent: string): DeviceGrantRecord[] | null {
  * last removal forward as `notBefore`.
  *
  * `listed` (Safe: the owners of the route's fresh read, every passkey one of them): the cap is the ACCOUNT's, as the
- * chain has it - other owners past the first + MAX_DEVICE_GRANTS refuse (Fable 3b consult Q3). Records do not count:
+ * chain has it - the new key would be past MAX_RECOVERY_OWNERS (Fable 3b consult Q3; owner 12-30: the count a recovery
+ * may reach, since nothing here says which add is one). Records do not count:
  * one for a key off the account (an add that never landed, a removal whose revoke met a newer record) admits nothing
  * and would hold a slot nobody can see; and per signer, every passkey would bring ten more, past the 32 owners the
  * server's reader takes before it refuses every key. Absent (Kernel): the live records under this signer, as before.
@@ -246,7 +248,7 @@ export async function submitDeviceGrant(
   const entry = account(grant.parent);
   if (opts.listed) {
     const others = opts.listed.filter((o) => o.toLowerCase() !== grant.grantee).length;
-    if (others > MAX_DEVICE_GRANTS) return { ok: false, refusal: "cap-reached" };
+    if (others >= MAX_RECOVERY_OWNERS) return { ok: false, refusal: "cap-reached" };
   } else {
     // Live under THIS owner only: grants from a previous owner are dead weight and
     // must not hold the new owner's slots.

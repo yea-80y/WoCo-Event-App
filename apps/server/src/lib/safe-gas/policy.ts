@@ -41,6 +41,7 @@ import {
   SAFE_OP_SEND_MAX_SECS,
   safeOpClass,
   safeOpMaxCost,
+  safeOpSequence,
   splitSafeOpSignature,
   type SafeOpClass,
 } from "@woco/shared/safe/sponsorship";
@@ -55,6 +56,7 @@ import { SlidingWindowLimiter } from "../http/rate-limit.js";
 import { RollingDayCount, RollingDayWei } from "../http/rolling-day-count.js";
 import { BundlerError, type BundlerErrorKind, type BundlerFees, type SafeBundler, type UnpackedUserOp } from "./bundler.js";
 import { USER_OPERATION_EVENT_TOPIC, type SafeGasChain } from "./base-chain.js";
+import { MonthlyChanges, type ChangeKind, type MonthlyFile } from "./monthly-changes.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -67,7 +69,14 @@ export const SAFE_SPONSOR_LIMITS = Object.freeze({
   /** Per account, standard ops (rule 14); removals have the same again, apart. */
   perAccountPerHour: 6,
   perAccountPerDay: 20,
-  /** The locked swap, per network (rule 17). */
+  /**
+   * Per account over 30 days, kept on disk (owner 12-30, `monthly-changes.ts`): about 3p of gas a month at most. An
+   * add is every change but a removal (`safeOpClass`), so a key-ring write alone counts as one.
+   */
+  addsPerAccountPerMonth: 10,
+  removalsPerAccountPerMonth: 10,
+  monthMs: 30 * DAY,
+  /** What is paid for a locked account - the creator's swap, or getting back in - per network (rule 17). */
   lockedPerIpPerDay: 10,
   /** Rule 18: Pimlico calls per minute, two lanes. */
   generalLanePerMinute: 120,
@@ -114,6 +123,7 @@ export const REFUSAL_STATUS: Readonly<Record<SafeSponsorRefusal, 400 | 403 | 404
   stale: 409,
   in_flight: 409,
   rate_limited: 429,
+  monthly_limit: 429,
   busy: 429,
   unknown_op: 404,
   unavailable: 503,
@@ -130,6 +140,23 @@ export class SafeSponsorError extends Error {
   get status(): number {
     return REFUSAL_STATUS[this.code];
   }
+}
+
+/** The month's limits over the file on disk; a test passes its own file. */
+export function liveMonthlyChanges(file?: MonthlyFile): MonthlyChanges {
+  const { addsPerAccountPerMonth, removalsPerAccountPerMonth, monthMs } = SAFE_SPONSOR_LIMITS;
+  return new MonthlyChanges({ add: addsPerAccountPerMonth, removal: removalsPerAccountPerMonth }, monthMs, file);
+}
+
+/** Shown to the person as it is: the app does not know the numbers, so they change with a server deploy alone. */
+function monthlyLimitMessage(kind: ChangeKind, untilMs: number): string {
+  const [n, what, verb] =
+    kind === "removal"
+      ? [SAFE_SPONSOR_LIMITS.removalsPerAccountPerMonth, "removals from", "remove another"]
+      : [SAFE_SPONSOR_LIMITS.addsPerAccountPerMonth, "additions or changes to", "make another"]; // an "add" is every change but a removal
+  // The day after it lapses, so nobody is told a day and refused on its morning.
+  const day = new Date(untilMs + DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return `WoCo pays for ${n} ${what} your account's ways in every ${SAFE_SPONSOR_LIMITS.monthMs / DAY} days, and you have used them. You can ${verb} from ${day}. Nothing was changed.`;
 }
 
 function refuse(code: SafeSponsorRefusal, message: string): never {
@@ -319,6 +346,20 @@ interface OpRecord {
   receipt?: { success: boolean; block: number };
   lastReceiptCheckMs?: number;
   swept?: boolean;
+  slot: MonthSlot;
+}
+
+/**
+ * The place one change takes in its account's month (`monthly-changes.ts`). The change may be signed for more than once
+ * (rule 15), each time another op, and any one of them may be what lands: the place is given back only when every one
+ * is past its window and not on the chain, so a bad connection uses up nobody's month.
+ */
+interface MonthSlot {
+  kind: ChangeKind;
+  atMs: number;
+  signed: number;
+  dead: number;
+  givenBack: boolean;
 }
 
 interface OpKeyEntry {
@@ -326,6 +367,7 @@ interface OpKeyEntry {
   atMs: number;
   calls: number;
   counted: boolean;
+  slot?: MonthSlot;
 }
 
 /** Insertion-ordered, capped: the oldest goes first. */
@@ -361,8 +403,12 @@ export interface SafeSponsorDeps {
   requireConfigured?: boolean;
   /** The unlock (`checkAttendeeGate`, `via: "disabled"` counted as locked). Throws = unknown. */
   isUnlocked(account: string): Promise<boolean>;
+  /** `safeAccountUnlockedOnce`: WoCo paid for a change to this account while it was unlocked. */
+  wasUnlocked(account: string): boolean;
   /** `noteSafeAccountSponsored`: false = the mark did not hold (rule 23). */
-  noteSponsored(account: string): boolean;
+  noteSponsored(account: string, opts: { unlocked: boolean }): boolean;
+  /** The month's paid changes per account (`liveMonthlyChanges` on a mounted server). */
+  monthly: MonthlyChanges;
   pins: SafeCallPins;
   /** Env value; only LOWER than the shared cap counts (rule 20). */
   maxOpCostWei?: bigint;
@@ -374,6 +420,7 @@ const keccakHex = (hex: string) => bytesToHex(keccak_256(hexToBytes(hex.slice(2)
 
 export class SafeSponsorPolicy {
   private readonly now: () => number;
+  private readonly monthly: MonthlyChanges;
   readonly maxOpCostWei: bigint;
 
   private readonly ops = new Capped<OpRecord>(STORE_MAX);
@@ -434,6 +481,7 @@ export class SafeSponsorPolicy {
 
   constructor(private readonly deps: SafeSponsorDeps) {
     this.now = deps.nowMs ?? Date.now;
+    this.monthly = deps.monthly;
     const env = deps.maxOpCostWei;
     this.maxOpCostWei = env !== undefined && env > 0n && env < SAFE_MAX_OP_COST_WEI ? env : SAFE_MAX_OP_COST_WEI;
   }
@@ -493,7 +541,9 @@ export class SafeSponsorPolicy {
       }
       if (!fits) refuse("stale", "the change no longer fits the account");
 
-      // Owner 12-02: unlocked accounts only, but for the creator's one swap.
+      // Owner 12-02: unlocked accounts only, but for the creator's one swap; and (owner 12-30) an account that was
+      // unlocked before and has locked again: a key put on it, or taken off it, so its owner can get back in and the
+      // lost key can go. A recovery's add looks like any other here, so any add is paid, within the month's limit.
       let unlocked: boolean;
       try {
         unlocked = await this.deps.isUnlocked(sender);
@@ -508,11 +558,12 @@ export class SafeSponsorPolicy {
           safeAccountAddress(swap.oldOwner).toLowerCase() === sender &&
           owners.length === 1 &&
           owners[0] === swap.oldOwner;
-        if (!creatorSwap) refuse("locked", "gas is paid once the account is unlocked");
-        if (this.lockedInFlightIps.has(caller.ip)) refuse("in_flight", "an upgrade from this network is already being prepared");
+        const gettingBackIn = (cls === "protective" || /^AR?$/.test(safeOpSequence(calls))) && this.deps.wasUnlocked(sender);
+        if (!creatorSwap && !gettingBackIn) refuse("locked", "gas is paid once the account is unlocked");
+        if (this.lockedInFlightIps.has(caller.ip)) refuse("in_flight", "a change from this network is already being prepared");
         if (!this.lockedPerIp.peek(caller.ip, now)) {
           this.stats.lockedRefusedByNetwork.record(now);
-          refuse("rate_limited", "too many upgrades from this network today");
+          refuse("rate_limited", "too many changes from this network today");
         }
         this.lockedInFlightIps.add(caller.ip);
         ipHeld = true;
@@ -521,6 +572,10 @@ export class SafeSponsorPolicy {
       // Rule 14: the account's budget, removals apart; charged once per op.
       const budget = cls === "protective" ? this.protectiveBudget : this.accountBudget;
       const counted = seen?.counted === true;
+      const kind: ChangeKind = cls === "protective" ? "removal" : "add";
+      const held = seen?.slot && !seen.slot.givenBack ? seen.slot : null;
+      const until = held ? null : this.monthly.fullUntil(sender, kind, now);
+      if (until !== null) refuse("monthly_limit", monthlyLimitMessage(kind, until));
       if (!counted && !budget.peek(sender, now)) refuse("rate_limited", "too many changes to this account: try again later");
 
       // Rule 18: the bundler-call lanes.
@@ -599,7 +654,7 @@ export class SafeSponsorPolicy {
         refuse("unavailable", "the paymaster's signature did not check out");
       }
       // Rule 23: the account is marked sponsored before anyone can use the answer.
-      if (!this.deps.noteSponsored(sender)) {
+      if (!this.deps.noteSponsored(sender, { unlocked })) {
         this.stats.markFailures.record(now);
         refuse("unavailable", "could not record the sponsorship");
       }
@@ -616,8 +671,13 @@ export class SafeSponsorPolicy {
         },
         userOpHash: hash,
       };
+      const slot: MonthSlot = held ?? { kind, atMs: now, signed: 0, dead: 0, givenBack: false };
+      if (!held) this.monthly.record(sender, kind, now);
+      slot.signed += 1;
+      entry.slot = slot;
       this.ops.set(hash, {
         hash,
+        slot,
         sender,
         cls,
         op,
@@ -865,6 +925,8 @@ export class SafeSponsorPolicy {
   /**
    * Once a paymaster window has passed, an op can no longer land: look once more for a sent op
    * with no receipt (counted never-landed when there is none), and drop records past their grace.
+   * One never sent through us is looked for too: its answer could have gone to any bundler, and only
+   * an op known not to be on the chain gives its place in the month back.
    */
   async sweep(): Promise<void> {
     const now = this.now();
@@ -872,16 +934,26 @@ export class SafeSponsorPolicy {
     for (const [hash, rec] of [...this.ops.map]) {
       if (!rec.swept && rec.paymasterValidUntil < nowSecs) {
         rec.swept = true;
-        // Any op forwarded may have landed (an unanswered forward too), so look once; only one the
-        // bundler ACCEPTED and that is not there is "never landed" (finding 6: a refusal is not).
-        if ((rec.forwards ?? 0) > 0 && !rec.receipt) {
-          const found = await this.lookUp(rec, now).catch(() => null);
-          if (!found && rec.accepted) this.stats.neverLanded.record(now);
+        // Any op may have landed (an unanswered forward too), so look once; only one the bundler
+        // ACCEPTED and that is not there is "never landed" (finding 6: a refusal is not).
+        if (!rec.receipt) {
+          const found = await this.lookUp(rec, now).catch(() => "unread" as const);
+          if (found === null) this.notOnChain(rec, now);
+          if ((found === null || found === "unread") && rec.accepted) this.stats.neverLanded.record(now);
         }
       }
       if (rec.keepUntilMs < now) this.ops.delete(hash);
     }
+    this.monthly.retryUnsaved(now);
     for (const [k, e] of [...this.opKeys.map]) if (now - e.atMs > HOUR + RECORD_GRACE_MS) this.opKeys.delete(k);
+  }
+
+  private notOnChain(rec: OpRecord, now: number): void {
+    const slot = rec.slot;
+    slot.dead += 1;
+    if (slot.givenBack || slot.dead < slot.signed) return;
+    slot.givenBack = true;
+    this.monthly.giveBack(rec.sender, slot.kind, slot.atMs, now);
   }
 
   /**
@@ -936,6 +1008,7 @@ export class SafeSponsorPolicy {
       if (!rec.sent && rec.paymasterValidUntil * 1000 > now) pending++;
       else if (rec.accepted && !rec.receipt && !rec.swept) awaiting++;
     }
+    const monthly = this.monthly.health();
     const red =
       recentError === "balance" ||
       recentError === "chain" ||
@@ -946,9 +1019,11 @@ export class SafeSponsorPolicy {
       this.probes.keyRingCode === false ||
       this.bundlerFailuresInARow >= IN_A_ROW_PAGES ||
       this.chainCheckFailuresInARow >= IN_A_ROW_PAGES ||
-      this.overCapInARow >= IN_A_ROW_PAGES;
+      this.overCapInARow >= IN_A_ROW_PAGES ||
+      !monthly.ok;
     return {
       ok: configured ? !red : this.deps.requireConfigured ? false : null,
+      monthly,
       ...(!configured && this.deps.requireConfigured
         ? { reason: "no usable PIMLICO_API_KEY: every sponsored change is refused" }
         : {}),

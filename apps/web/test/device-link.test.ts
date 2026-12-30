@@ -579,7 +579,7 @@ test("store: a passkey sheet every time on the main; the new device never links 
   const fresh = body(STORE, "async function _freshMainPasskey(");
   assert.match(fresh, /if \(_kind !== "passkey" \|\| _deviceRole \|\| !_seedAddress\) throw new MainPasskeyRequiredError\(\);/);
   // With the key already in memory there is no silent path: it asks again and checks the answer.
-  assert.match(fresh, /\} else \{\s*const material = await restorePasskeyAccount\(\{ retryDiscoverable: false \}\)\.catch\(\(e\) => \{\s*throw asCeremonyCancel\(e\);\s*\}\);\s*if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\)/);
+  assert.match(fresh, /\} else \{\s*const pinned = await _pinnedForThisSignIn\(\);\s*const material = await restorePasskeyAccount\(\{ retryDiscoverable: false \}\)\.catch\(\(e\) => \{\s*throw asCeremonyCancel\(e\);\s*\}\);\s*if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\)/);
   assert.doesNotMatch(fresh, /ensureOrganiserUnlock/);
   const approve = body(STORE, "async function approveDeviceLink(");
   inOrder(approve, "await _freshMainPasskey();", "runApproveDeviceLink");

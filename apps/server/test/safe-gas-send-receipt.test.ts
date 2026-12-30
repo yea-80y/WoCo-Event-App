@@ -380,18 +380,18 @@ test("matchUserOpEvent: the real event of the key-ring deploy on Base (12-03)", 
 test("sweep: a sent op that never landed is counted once its paymaster window passes; records then age out", async () => {
   const { h, b, answer } = await sponsored();
   await h.policy.send({ userOpHash: answer.userOpHash, signature: ownerSignature(b, answer, K1).signature }, IP);
-  // An op sponsored and never sent is not "never landed".
+  // An op sponsored and never sent is not "never landed", but is looked for: another bundler may have had it.
   h.chain.state = deployedState({ owners: [A2, A1], nonce: 6n });
   await h.policy.sponsor(body(planAddOwner([A2, A1], "0x00000000000000000000000000000000000000c5"), { nonce: "6" }), h.caller);
   assert.deepEqual(h.policy.health().inFlight, { preparing: 0, sponsoredNotSent: 1, sentAwaitingReceipt: 1 });
   h.clock.ms += 601_000;
   await h.policy.sweep();
   assert.equal(h.policy.health().neverLanded24h, 1);
-  assert.equal(h.chain.counts.logs, 1, "looked once more before counting it");
+  assert.equal(h.chain.counts.logs, 2, "each looked for once");
   h.clock.ms += 20 * 60_000;
   await h.policy.sweep();
   assert.equal(await h.policy.receipt(answer.userOpHash, IP), null);
-  assert.equal(h.chain.counts.logs, 1, "an aged-out record is not looked up");
+  assert.equal(h.chain.counts.logs, 2, "an aged-out record is not looked up");
 });
 
 test("no refusal, health field or forwarded op carries anything but the op (no key material)", async () => {

@@ -103,9 +103,9 @@ test("recording what is already held is a no-op: no rewrite", async () => {
   s.recordSafeOwnerSet(ACCOUNT, [A], 1, 160, [B]);
   assert.equal(hasMarker(), false, "a new floor is a write");
   assert.equal(s.getSafeOwnerRecord(ACCOUNT)?.block, 100, "a floor alone moves no change-point");
-  s.markSafeAccountSponsored(ACCOUNT);
+  s.markSafeAccountSponsored(ACCOUNT, { unlocked: true });
   writeFileSync(file(), JSON.stringify({ ...JSON.parse(readFileSync(file(), "utf8")), marker: true }));
-  s.markSafeAccountSponsored(ACCOUNT);
+  s.markSafeAccountSponsored(ACCOUNT, { unlocked: true });
   assert.equal(hasMarker(), true, "marking a sponsored account again wrote nothing");
 });
 
@@ -118,7 +118,7 @@ test("a floor is taken only by a RECORDED account: unconfirmed traffic cannot gr
 
 test("sponsored: marked once, survives a restart, and is NOT a deployment", async () => {
   const s = await store();
-  s.markSafeAccountSponsored(ACCOUNT);
+  s.markSafeAccountSponsored(ACCOUNT, { unlocked: true });
   assert.equal(s.isSafeAccountSponsored(ACCOUNT), true);
   assert.equal(s.isSafeAccountKnownDeployed(ACCOUNT), false);
   assert.equal(s.getSafeOwnerRecord(ACCOUNT), undefined);
@@ -128,6 +128,20 @@ test("sponsored: marked once, survives a restart, and is NOT a deployment", asyn
   s.recordSafeOwnerSet(ACCOUNT, [A], 1, 100, []);
   assert.equal(s.isSafeAccountSponsored(ACCOUNT), true, "a later set keeps the mark");
   assert.equal(s.isSafeAccountKnownDeployed(ACCOUNT), true);
+});
+
+test("unlockedOnce: set only by an op paid for while unlocked, never cleared by one paid for while locked, and on disk", async () => {
+  const s = await store();
+  s.markSafeAccountSponsored(ACCOUNT, { unlocked: false });
+  assert.equal(s.isSafeAccountSponsored(ACCOUNT), true);
+  assert.equal(s.safeAccountUnlockedOnce(ACCOUNT), false, "the creator's swap is paid while locked: no mark");
+  s.markSafeAccountSponsored(ACCOUNT, { unlocked: true });
+  assert.equal(s.safeAccountUnlockedOnce(ACCOUNT), true, "an account already sponsored still gets it");
+  s.markSafeAccountSponsored(ACCOUNT, { unlocked: false });
+  s.recordSafeOwnerSet(ACCOUNT, [A], 1, 100, []);
+  s._resetSafeAccountsForTests();
+  assert.equal(s.safeAccountUnlockedOnce(ACCOUNT), true);
+  assert.equal(s.safeAccountUnlockedOnce("0x2222222222222222222222222222222222222222"), false);
 });
 
 test("per chain: another chain's record is ignored for deployed, and counts for a key moved off", async () => {
@@ -168,22 +182,22 @@ test("Phase 4 rule 23: a sponsored mark that did not reach disk says so, and is 
   const orig = console.error;
   console.error = () => {};
   try {
-    assert.equal(s.markSafeAccountSponsored(ACCOUNT), false);
+    assert.equal(s.markSafeAccountSponsored(ACCOUNT, { unlocked: true }), false);
     assert.equal(s.isSafeAccountSponsored(ACCOUNT), false, "undone in memory");
-    assert.equal(s.markSafeAccountSponsored(ACCOUNT), false, "a retry writes again, never reads 'already marked'");
+    assert.equal(s.markSafeAccountSponsored(ACCOUNT, { unlocked: true }), false, "a retry writes again, never reads 'already marked'");
     // An account with a record keeps it when the mark fails.
     rmSync(join(dir, ".data", "safe-accounts.json.tmp"), { recursive: true });
     s.recordSafeOwnerSet(ACCOUNT, [A], 1, 100, []);
     mkdirSync(join(dir, ".data", "safe-accounts.json.tmp"));
-    assert.equal(s.markSafeAccountSponsored(ACCOUNT), false);
+    assert.equal(s.markSafeAccountSponsored(ACCOUNT, { unlocked: true }), false);
     assert.equal(s.getSafeOwnerRecord(ACCOUNT)?.block, 100);
     assert.equal(s.isSafeAccountSponsored(ACCOUNT), false);
   } finally {
     console.error = orig;
   }
   rmSync(join(dir, ".data", "safe-accounts.json.tmp"), { recursive: true });
-  assert.equal(s.markSafeAccountSponsored(ACCOUNT), true);
-  assert.equal(s.markSafeAccountSponsored(ACCOUNT), true, "already marked = held");
+  assert.equal(s.markSafeAccountSponsored(ACCOUNT, { unlocked: true }), true);
+  assert.equal(s.markSafeAccountSponsored(ACCOUNT, { unlocked: true }), true, "already marked = held");
   s._resetSafeAccountsForTests();
   assert.equal(s.isSafeAccountSponsored(ACCOUNT), true);
 });
@@ -196,13 +210,13 @@ test("Phase 4 rule 23: no sponsorship is noted on a store that failed to load", 
   const orig = console.error;
   console.error = () => {};
   try {
-    assert.equal(signer.noteSafeAccountSponsored(ACCOUNT), false);
+    assert.equal(signer.noteSafeAccountSponsored(ACCOUNT, { unlocked: true }), false);
     assert.equal(s.isSafeAccountSponsored(ACCOUNT), false);
   } finally {
     console.error = orig;
   }
   s._resetSafeAccountsForTests();
-  assert.equal(signer.noteSafeAccountSponsored(ACCOUNT), true, "a store that loads (the bad file was quarantined) marks");
+  assert.equal(signer.noteSafeAccountSponsored(ACCOUNT, { unlocked: true }), true, "a store that loads (the bad file was quarantined) marks");
 });
 
 test("an unreadable store fails OPEN, says so, is quarantined and never overwritten", async () => {

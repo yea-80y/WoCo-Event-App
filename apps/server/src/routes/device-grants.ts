@@ -19,6 +19,7 @@ import { isAccountSigner, noteCoOwnerRemoved } from "../lib/auth/kernel-owner.js
 import { isSafeSigner, noteSafeOwnerRemoved, refreshSafeAccount } from "../lib/auth/safe-signer.js";
 import { takeOwnerReadBudget } from "../lib/auth/owner-read-budget.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
+import { safeAccountUnlockedOnce } from "../lib/auth/safe-accounts.js";
 import {
   listDeviceGrants,
   submitDeviceGrant,
@@ -85,10 +86,14 @@ function answer(c: Context<AppEnv>, result: DeviceGrantResult) {
 // gas, which nothing locked may do. An account that has a device record already
 // passed, so it keeps managing its devices - an unlock that lapses mid-handover must
 // not leave its devices signed out. Removal is never gated.
+// A Safe account that was unlocked before passes too (owner 12-30): neither its first passkey nor its recovery code has
+// a device record, so without this the code of an account that has locked again could put no passkey on it - the change
+// the sponsor pays for (`lib/safe-gas/policy.ts`, whose monthly limit is what bounds it).
 const LOCKED = "Linking another device unlocks once a ticket is in your account, or once you or someone you invited verifies with Stripe.";
 
-async function canAddDevices(parent: string, records: readonly unknown[]): Promise<boolean> {
-  return records.length > 0 || (await checkAttendeeGate(parent)).gated;
+async function mayAddDevices(stack: AccountStack, parent: string, records: readonly unknown[]): Promise<boolean> {
+  if (records.length > 0 || (stack === "safe" && safeAccountUnlockedOnce(parent))) return true;
+  return (await checkAttendeeGate(parent)).gated;
 }
 
 const CHAIN_UNAVAILABLE = "Couldn't read your account from the network - try again.";
@@ -139,7 +144,7 @@ export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<A
     if (!records) return c.json({ ok: false, error: REFUSALS["store-unavailable"].error }, 503);
     return c.json({
       ok: true,
-      data: { grants: records, sessionRank: c.get("sessionRank"), canAddDevices: await canAddDevices(parent, records) },
+      data: { grants: records, sessionRank: c.get("sessionRank"), canAddDevices: await mayAddDevices(stack, parent, records) },
     });
   });
 
@@ -148,7 +153,7 @@ export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<A
     if (writeLimited(c, account)) return c.json({ ok: false, error: "Rate limited" }, 429);
     const records = listDeviceGrants(account);
     if (!records) return answer(c, { ok: false, refusal: "store-unavailable" });
-    if (!(await canAddDevices(account, records))) {
+    if (!(await mayAddDevices(stack, account, records))) {
       return c.json({ ok: false, error: LOCKED, code: "ticket_required" }, 403);
     }
     const body = c.get("body") as { grant?: unknown; grantSig?: unknown; minBlock?: unknown };

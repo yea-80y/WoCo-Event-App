@@ -6,6 +6,7 @@
  * and nobody can enrol a key in another passkey's name.
  */
 import type { KeyRing, KeyRingMember } from "@woco/shared/keyring/ring";
+import type { ApiResponse } from "@woco/shared";
 import type { AccountChain } from "../auth/account-chain.js";
 
 /** What this passkey brings to the ring: its owner key (keccak256(prf)), its box seed,
@@ -96,9 +97,9 @@ function priorSecrets(seed: string, chain: AccountChain | null, gen: number): (U
 }
 
 /**
- * A same-generation ring write would hold more entries than a ring may (`MAX_CO_OWNERS`): the carried entries of
- * passkeys taken off count too, and none is ever dropped to make room (Fable PR 3 consult rule 2.2). Finishing the
- * removal drops them.
+ * A same-generation ring write would hold more entries than it may (`MAX_CO_OWNERS`; for a recovery
+ * `MAX_RECOVERY_OWNERS`): the carried entries of passkeys taken off count too, and none is ever dropped to make room
+ * (Fable PR 3 consult rule 2.2). Finishing the removal drops them.
  */
 export const RING_FULL_MESSAGE =
   "Your account can't hold another way in until a removal is finished. Press \"Finish removing\" in Your passkeys first.";
@@ -123,8 +124,10 @@ export async function ringWithMembers(args: {
   onChain: readonly string[];
   add: KeyRingMember[];
   carryUnlisted?: boolean;
+  /** Getting back in with a recovery code: the two spare entries may be used (owner 12-30). */
+  recovery?: true;
 }): Promise<KeyRing> {
-  const [{ buildKeyRing, keyRingMembers, NO_RING }, { MAX_CO_OWNERS }] = await Promise.all([
+  const [{ buildKeyRing, keyRingMembers, NO_RING }, { MAX_CO_OWNERS, MAX_RECOVERY_OWNERS }] = await Promise.all([
     import("@woco/shared/keyring/ring"),
     import("@woco/shared/safe/stack"),
   ]);
@@ -139,7 +142,7 @@ export async function ringWithMembers(args: {
     ),
     ...args.add,
   ];
-  if (members.length > MAX_CO_OWNERS) throw new Error(RING_FULL_MESSAGE);
+  if (members.length > (args.recovery ? MAX_RECOVERY_OWNERS : MAX_CO_OWNERS)) throw new Error(RING_FULL_MESSAGE);
   const secret = bytes(gen === 0 ? args.seed : args.chain!.secrets[gen - 1]!);
   const prior = priorSecrets(args.seed, args.chain, gen);
   try {
@@ -167,12 +170,15 @@ export async function ringWithMembers(args: {
   }
 }
 
+/** How a ring reaches the server: the signed-in account's session, or a recovery's own (`code-session.ts`). */
+export type RingPost = (path: string, body: Record<string, unknown>) => Promise<ApiResponse<{ ref: string }>>;
+
 /** Store a ring for the account to name onchain; returns its reference, checked against its own bytes. */
-export async function storeKeyRing(ring: KeyRing, orderPublicKey?: Uint8Array): Promise<string> {
-  const [{ encodeKeyRing }, { bytesTreeRoot }, { authPost }] = await Promise.all([
+export async function storeKeyRing(ring: KeyRing, orderPublicKey?: Uint8Array, post?: RingPost): Promise<string> {
+  const [{ encodeKeyRing }, { bytesTreeRoot }, send] = await Promise.all([
     import("@woco/shared/keyring/ring"),
     import("@woco/shared/swarm/bytes-tree"),
-    import("../api/client.js"),
+    post ?? import("../api/client.js").then((m): RingPost => (path, body) => m.authPost(path, body)),
   ]);
   const encoded = encodeKeyRing(ring);
   const expected = bytesTreeRoot(encoded);
@@ -180,7 +186,7 @@ export async function storeKeyRing(ring: KeyRing, orderPublicKey?: Uint8Array): 
   for (let i = 0; i < encoded.length; i += 0x8000) b64 += String.fromCharCode(...encoded.subarray(i, i + 0x8000));
   let keyB64 = "";
   if (orderPublicKey) for (let i = 0; i < orderPublicKey.length; i += 0x8000) keyB64 += String.fromCharCode(...orderPublicKey.subarray(i, i + 0x8000));
-  const res = await authPost<{ ref: string }>("/api/keyring/ring", {
+  const res = await send("/api/keyring/ring", {
     dataB64: btoa(b64),
     ...(orderPublicKey ? { orderKeyB64: btoa(keyB64) } : {}),
   });

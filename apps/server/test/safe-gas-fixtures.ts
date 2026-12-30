@@ -14,7 +14,8 @@ import { paymasterVerifyingHash, SAFE_PAYMASTER_ADDRESS } from "@woco/shared/saf
 import { SAFE_4337_MODULE_ADDRESS, SAFE_L2_SINGLETON_ADDRESS, SAFE_PROXY_RUNTIME_HASH } from "@woco/shared/safe/stack";
 import { BundlerError, type BundlerFees, type BundlerSponsorship, type SafeBundler, type UnpackedUserOp } from "../src/lib/safe-gas/bundler.js";
 import type { SafeGasChain } from "../src/lib/safe-gas/base-chain.js";
-import { SafeSponsorPolicy, type SafeSponsorDeps, type SponsorCaller } from "../src/lib/safe-gas/policy.js";
+import type { MonthlyChanges, MonthlyFile, MonthlyRows } from "../src/lib/safe-gas/monthly-changes.js";
+import { liveMonthlyChanges, SafeSponsorPolicy, type SafeSponsorDeps, type SponsorCaller } from "../src/lib/safe-gas/policy.js";
 
 export const addressOf = (key: Uint8Array) => privateKeyToAddress(`0x${bytesToHex(key)}`).toLowerCase();
 
@@ -213,18 +214,32 @@ export interface Harness {
   policy: SafeSponsorPolicy;
   chain: FakeChain;
   bundler: FakeBundler;
-  unlocked: { value: boolean; throws: boolean };
-  mark: { ok: boolean; calls: string[] };
+  unlocked: { value: boolean; throws: boolean; before: boolean };
+  mark: { ok: boolean; calls: string[]; unlocked: boolean[] };
   clock: { ms: number };
   caller: SponsorCaller;
+}
+
+/** The live monthly limits over a file in memory. */
+export function monthlyInMemory(file: MonthlyFile = memoryFile()): MonthlyChanges {
+  return liveMonthlyChanges(file);
+}
+
+export function memoryFile(): MonthlyFile & { json: string } {
+  const f = {
+    json: "{}",
+    load: () => JSON.parse(f.json) as MonthlyRows,
+    save: (rows: MonthlyRows) => ((f.json = JSON.stringify(rows)), true),
+  };
+  return f;
 }
 
 export function harness(over: Partial<SafeSponsorDeps> = {}): Harness {
   const clock = { ms: NOW_MS };
   const chain = new FakeChain();
   const bundler = new FakeBundler(() => clock.ms);
-  const unlocked = { value: true, throws: false };
-  const mark = { ok: true, calls: [] as string[] };
+  const unlocked = { value: true, throws: false, before: false };
+  const mark = { ok: true, calls: [] as string[], unlocked: [] as boolean[] };
   const policy = new SafeSponsorPolicy({
     chain,
     bundler,
@@ -232,11 +247,14 @@ export function harness(over: Partial<SafeSponsorDeps> = {}): Harness {
       if (unlocked.throws) throw new Error("gate down");
       return unlocked.value;
     },
-    noteSponsored: (a) => {
+    wasUnlocked: () => unlocked.before,
+    noteSponsored: (a, opts) => {
       mark.calls.push(a);
+      mark.unlocked.push(opts.unlocked);
       return mark.ok;
     },
     pins: PINS,
+    monthly: monthlyInMemory(),
     nowMs: () => clock.ms,
     ...over,
   });

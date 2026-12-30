@@ -41,8 +41,9 @@ export async function requestSessionDelegation(
   expectedSigner?: string,
   /** `persist: false` signs and returns the session WITHOUT storing it, for a
    *  sign-in that must hear the server's verdict before it commits anything (an
-   *  added passkey, #746): the caller stores it with `storeSession` on success. */
-  opts: { persist?: boolean } = {},
+   *  added passkey, #746): the caller stores it with `storeSession` on success.
+   *  `lifetimeMs`: shorter than a sign-in's, for a session made for one job (`code-session.ts`). */
+  opts: { persist?: boolean; lifetimeMs?: number } = {},
 ): Promise<{ sessionAddress: string; delegation: SessionDelegation; sessionPrivateKey: string }> {
   const { Wallet, ZeroHash, verifyTypedData } = await import("ethers");
 
@@ -54,7 +55,7 @@ export async function requestSessionDelegation(
   const host = getHost();
   const nonce = crypto.randomUUID();
   const issuedAt = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + SESSION_EXPIRY_MS).toISOString();
+  const expiresAt = new Date(Date.now() + (opts.lifetimeMs ?? SESSION_EXPIRY_MS)).toISOString();
   const sessionProof = await sessionWallet.signMessage(`${host}:${nonce}`);
 
   const message: SessionDelegationMessage = {

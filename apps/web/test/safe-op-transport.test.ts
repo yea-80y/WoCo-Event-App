@@ -343,7 +343,7 @@ function sendRig(server: FakeServer, chain: FakeSafeChain) {
   });
   return { t, slept, setNow: (s: number) => (now = s) };
 }
-const REFUSAL = (code: string, status: number): ApiResponse<never> => ({ ok: false, error: `refused: ${code}`, code, status });
+const REFUSAL = (code: string, status: number, error = `refused: ${code}`): ApiResponse<never> => ({ ok: false, error, code, status });
 
 test("send: the SAME signed op is sent again on 'unavailable' while it is valid, until the server takes it", async () => {
   const { server, chain, prepare } = setup();
@@ -453,6 +453,7 @@ test("every code of the shared union has an action; the table is frozen and exac
       not_payable: "self_pay",
       unavailable: "self_pay",
       rate_limited: "wait",
+      monthly_limit: "wait",
       bad_request: "refused",
       not_your_account: "refused",
       unknown_op: "refused",
@@ -605,6 +606,16 @@ test("rate_limited: told to wait; no retry, no hook", async () => {
   assert.equal(m.server.bodies.length, 1);
   assert.equal(hooked, 0);
   assert.deepEqual(m.slept, []);
+});
+
+test("monthly_limit: told in the server's own words, which name the day; no retry, no hook", async () => {
+  const words = "WoCo pays for 10 additions to your account's ways in every 30 days, and you have used them. You can add again from 3 February 2027. Nothing was changed.";
+  let hooked = 0;
+  const m = mapped({ unlock: async () => (hooked++, true), offerSelfPay: async () => (hooked++, null) });
+  m.server.refuse = REFUSAL("monthly_limit", 429, words);
+  await assert.rejects(m.prepare(), (e: unknown) => e instanceof SafeOpRefusedError && e.message === words && e.detail === "monthly_limit");
+  assert.equal(m.server.bodies.length, 1);
+  assert.equal(hooked, 0);
 });
 
 test("refused: the union's own refusals say 'couldn't prepare'; an auth refusal keeps the server's words", async () => {
