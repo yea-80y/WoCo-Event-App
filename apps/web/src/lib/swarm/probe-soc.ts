@@ -1,6 +1,7 @@
 /**
- * Reading a single-owner chunk (SOC): our gateway first, then our server, and
- * the same signature check on whatever either returns.
+ * Reading a single-owner chunk (SOC): our gateway first - with it the visitor's own
+ * node, when the page came from one (own-node.ts) - then our server, and the same
+ * signature check on whatever any of them returns.
  *
  * Split from `client-soc.ts` (#658). That module signs and uploads, which needs
  * the authenticated API client and through it the Svelte auth store - a runes
@@ -16,6 +17,7 @@ import { countProbe, countGatewayMissStatus } from "./probe-stats.js";
 import { isOurGateDenial } from "./gate-denial.js";
 import { verifyServedSoc } from "./soc-verify.js";
 import { WOCO_GATEWAY_URL } from "./gateways.js";
+import { ownNodeUrl } from "./own-node.js";
 import { calculateSocAddress, splitStoredSoc, type SocReadOutcome } from "@woco/shared";
 import { get } from "../api/http.js";
 
@@ -36,7 +38,7 @@ type GatewayRead =
   | { kind: "miss"; status?: number; ourGateDenied: boolean; reason: string };
 
 /**
- * Our gateway's copy of the SOC at `keccak(identifier‖owner)`, verified here.
+ * One node's copy of the SOC at `keccak(identifier‖owner)`, verified here.
  *
  * A chunk that fails verification is a MISS with no status, never a verdict:
  * it proves only that this source served something else, so the probe asks the
@@ -49,7 +51,7 @@ type GatewayRead =
  * big for one chunk writes each page as its own SOC (`writeContentFeed`), and the
  * server read path already required it (soc-read.ts).
  */
-async function readFromGateway(owner: string, identifier: Uint8Array): Promise<GatewayRead> {
+async function readFromGateway(owner: string, identifier: Uint8Array, nodeUrl: string): Promise<GatewayRead> {
   // The bee-js reader threw on a malformed owner, so the probe asked the server,
   // which refuses it (400) and the probe answered `unavailable`. Same here: never
   // throw out of the probe, and never probe an address built from bad hex.
@@ -59,7 +61,7 @@ async function readFromGateway(owner: string, identifier: Uint8Array): Promise<G
   try {
     const address = bytesToHex(calculateSocAddress(identifier, hexToBytes(owner)));
     // The Accept bee-js sent, so the gateway sees the same request it always has.
-    const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${address}`, {
+    const res = await fetch(`${nodeUrl}/chunks/${address}`, {
       headers: { accept: "application/json, text/plain, */*" },
     });
     if (!res.ok) {
@@ -89,6 +91,19 @@ async function readFromGateway(owner: string, identifier: Uint8Array): Promise<G
   } catch (e) {
     return { kind: "miss", ourGateDenied: false, reason: `gateway unreachable: ${(e as Error)?.message ?? String(e)}` };
   }
+}
+
+/**
+ * Our gateway's answer, or the own node's when it has found the chunk and ours has not.
+ * Its miss is never the answer, and ours is never held back for it.
+ */
+async function ownNodeOrOurs(own: Promise<GatewayRead>, ours: Promise<GatewayRead>): Promise<GatewayRead> {
+  const first = await Promise.race([own, ours]);
+  if (first.kind === "found") return first;
+  const answer = await ours;
+  if (answer.kind === "found" || answer.status !== undefined) return answer;
+  const other = await own;
+  return other.kind === "found" ? other : answer;
 }
 
 /**
@@ -132,7 +147,9 @@ export async function probeSoc(
   const owner = (ownerAddress.startsWith("0x") ? ownerAddress.slice(2) : ownerAddress).toLowerCase();
 
   // 1. Gateway-first: self-verifying SOC read straight from our Bee gateway.
-  const gateway = await readFromGateway(owner, identifier);
+  const own = ownNodeUrl();
+  const ours = readFromGateway(owner, identifier, WOCO_GATEWAY_URL);
+  const gateway = await (own ? ownNodeOrOurs(readFromGateway(owner, identifier, own), ours) : ours);
   if (gateway.kind === "found") {
     countProbe("gatewayHit");
     return { status: "found", bytes: gateway.payload };

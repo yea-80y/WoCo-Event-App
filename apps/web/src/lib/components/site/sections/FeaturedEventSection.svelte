@@ -7,7 +7,7 @@
   import type { FeaturedEventSection as FeaturedEventSectionType, EventFeed } from '@woco/shared';
   import { onMount, onDestroy } from 'svelte';
   import { cacheGet, cacheSet, cacheKey, TTL } from '../../../cache/cache.js';
-  import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
+  import { firstImageUrl, publicImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
   import { siteLink } from '../site-links.js';
   import { buildEventJsonLd, headlinePriceRange } from '@woco/shared';
@@ -37,7 +37,7 @@
       jsonLdId,
       buildEventJsonLd(event, {
         url: new URL(siteLink(`#/events/${event.eventId}`), window.location.href).href,
-        imageUrl: firstImageUrl(event.imageHash, gatewayUrl, event.gatewayUrl),
+        imageUrl: publicImageUrl(event.imageHash, gatewayUrl, event.gatewayUrl),
         organiserName: (typeof window !== 'undefined' && window.SITE_CONFIG?.site?.theme?.brandName) || undefined,
       }),
     );

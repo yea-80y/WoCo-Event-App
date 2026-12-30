@@ -14,7 +14,7 @@
   import { apiBase } from "../../api/http.js";
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
   import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
-  import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
+  import { firstImageUrl, publicImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
   import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
   import { leftOnChain, ticketsLeft } from "./tickets-left.js";
@@ -139,7 +139,7 @@
       "event",
       buildEventJsonLd(ev, {
         url: pageUrl === undefined ? window.location.href : (pageUrl ?? undefined),
-        imageUrl: ev.imageHash ? firstImageUrl(ev.imageHash, BEE_GATEWAY, ev.gatewayUrl) : undefined,
+        imageUrl: ev.imageHash ? publicImageUrl(ev.imageHash, BEE_GATEWAY, ev.gatewayUrl) : undefined,
         organiserName: siteName ?? undefined,
         cancelled: !!ev.cancelledAt,
       }),

@@ -16,7 +16,7 @@
   import { getEventsByCreator } from "../../api/events.js";
   import { eventNameUrl, liveEventNameDeps } from "../../sub-ens/event-name-link.js";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { firstImageUrl } from "../../components/site/image-fallback.js";
+  import { publicImageUrl } from "../../components/site/image-fallback.js";
   import { WOCO_GATEWAY_URL } from "../../swarm/gateways.js";
   import {
     buildEventAnnouncementHtml,
@@ -102,7 +102,7 @@
         tagline: ev.tagline,
         startDate: ev.startDate,
         location: ev.location,
-        imageUrl: firstImageUrl(ev.imageHash, WOCO_GATEWAY_URL),
+        imageUrl: publicImageUrl(ev.imageHash, WOCO_GATEWAY_URL),
       },
       eventUrl: eventLink?.eventId === ev.eventId ? eventLink.url : publicEventUrl(ev.eventId),
     });

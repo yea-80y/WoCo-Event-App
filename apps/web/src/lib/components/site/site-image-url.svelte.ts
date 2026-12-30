@@ -1,4 +1,5 @@
 import { safeSwarmRef } from "@woco/shared";
+import { ownNodeUrl } from "../../swarm/own-node.js";
 
 /**
  * Where a site draws its images from. A published site holds only Swarm references. In the
@@ -16,10 +17,28 @@ export function takePreviewPhotos(photos: unknown): void {
   }
 }
 
+/** The visitor's own node, asked for every picture until it fails to give one. */
+const own = $state({ node: ownNodeUrl() });
+
+/**
+ * From the first picture that node could not give, all of them come from the site's gateway, the
+ * CSS ones too, whose failures nobody is told of. Heard before the picture's own handler, which
+ * would take it off the page.
+ */
+export function watchOwnNodePictures(target: Pick<Document, "addEventListener"> = document): void {
+  if (!own.node) return;
+  target.addEventListener("error", (e) => {
+    const src = (e.target as Partial<HTMLImageElement> | null)?.src;
+    if (!own.node || typeof src !== "string" || !src.startsWith(`${own.node}/bytes/`)) return;
+    e.stopImmediatePropagation();
+    own.node = null;
+  }, true);
+}
+
 /** A site image's address; empty when its picture has not arrived. */
 export function siteImageUrl(gatewayUrl: string, ref: string): string {
   if (ref.startsWith("held:")) return Object.hasOwn(sent, ref) ? sent[ref] : "";
-  return `${gatewayUrl}/bytes/${ref}`;
+  return `${own.node ?? gatewayUrl}/bytes/${ref}`;
 }
 
 /** The same, safe inside a CSS url() too: only a Swarm reference or a picture the builder sent. */
