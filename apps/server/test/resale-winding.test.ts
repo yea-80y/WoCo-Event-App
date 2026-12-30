@@ -17,7 +17,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
-const EVENTS = Array.from({ length: 120 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 240 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -98,6 +98,7 @@ const { liveListDeps } = await import("../src/lib/resale/live.js");
 const { invalidateChainEnd } = await import("../src/lib/event/end-date-guard.js");
 const { checkin } = await import("../src/routes/checkin.js");
 const door = await import("../src/lib/checkin/store.js");
+const moves = await import("../src/lib/ticket-move/store.js");
 const { noRings } = await import("./helpers/key-ring.js");
 const { confirmedNotices } = await import("./helpers/notice.js");
 const { readyAttendeeStore } = await import("./helpers/attendee-store.js");
@@ -155,8 +156,11 @@ beforeEach(() => {
 });
 
 let ev = 0;
+/** One test's own, read by several of its helpers. */
+const SHARED = EVENTS.at(-1)!;
 function liveEvent(over: Record<string, unknown> = {}, type: Record<string, unknown> = {}): string {
   const eventId = EVENTS[ev++]!;
+  assert.ok(eventId && eventId !== SHARED, "out of events: two tests would share one");
   record.recordEventFeedSigner(eventId, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
   prime(eventId, over, type);
   return eventId;
@@ -774,7 +778,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
   await clock(t);
   const seeds = Number(process.env.WINDING_SEEDS ?? 60), first = Number(process.env.WINDING_FIRST ?? 1);
   assert.ok(seeds <= 300, "the clock runs on from seed to seed: past this the order storage has expired, and nothing is sold");
-  record.recordEventFeedSigner(EVENTS[59]!, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
+  record.recordEventFeedSigner(SHARED, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
   let paid = 0, wound = 0, refusals = 0, late = 0, plain = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0, gone = 0;
   let due: Array<{ g: Page; at: number; paidAt: number }> = [];
   onMove = (slot, g) => {
@@ -788,8 +792,8 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
   const { readSale } = await import("../src/lib/resale/trim.js"), { returnsHeld } = await import("../src/lib/resale/stock.js");
   /** Tickets left for this hold once those before it have theirs; with none named, those no hold needs. */
   const spare = async (holdId?: string) => {
-    const s = (await readSale(EVENTS[59]!, SERIES))!;
-    return returnsHeld(s.event, s.series, s.onChainEventId, s.contract)! - heldBefore(EVENTS[59]!, SERIES, "resale", holdId);
+    const s = (await readSale(SHARED, SERIES))!;
+    return returnsHeld(s.event, s.series, s.onChainEventId, s.contract)! - heldBefore(SHARED, SERIES, "resale", holdId);
   };
   for (let seed = first; seed < first + seeds; seed++) {
     let x = seed * 2654435761 >>> 0;
@@ -798,7 +802,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     chain.sold = BigInt(48 + rnd(3));
     supply.__resetSaleSupplyForTests();
     sent = []; shut = []; paidAlready = []; moved = []; said = []; due = [];
-    const id = EVENTS[59]!;
+    const id = SHARED;
     // One event for all: its records start clean each time.
     for (const l of listings.liveListings()) if (l.eventId === id) listings.closeListing(l.id, "TEST");
     const ups = Array.from({ length: 1 + rnd(3) }, () => up(id));
@@ -958,11 +962,16 @@ test("the door: another one covers the buyer, whose page stays open", async (t) 
   assert.deepEqual([await pay(g), moved], [0, [other.slot]]);
 });
 
+const aMove = (o: Listed, fromSession: string) => moves.createMove({
+  eventId: o.eventId, seriesId: SERIES, onChainEventId: onChainIdOf(o.eventId), contract: { version: "ledger2", address: LEDGER2, chainId: CHAIN }, slot: o.slot, fromOwner: "0x" + "77".repeat(20), toOwner: o.owner, fromSession, toSession: o.sessionId, qr: "q",
+})!;
 test("the door: a cover that could not be sold is none", async (t) => {
   await clock(t);
   for (const spoil of [
     (o: Listed) => { sales.getSale(o.sessionId)!.dispute = { state: "open" } as never; },
     (o: Listed) => { sales.getSale(o.sessionId)!.takenBack = [o.slot]; },
+    (o: Listed) => void aMove(o, o.sessionId),
+    (o: Listed) => { moves.updateMove(aMove(o, "cs_before").id, { state: "delivered", qr: undefined }); },
     (o: Listed) => { door.mergeCheckins(o.eventId, [{ seriesId: SERIES, edition: o.slot + 1, at: new Date().toISOString(), deviceId: "phonebbbbbbbbbbb", method: "scan", owner: o.owner }], new Map()); },
   ]) {
     const id = liveEvent(), l = up(id), other = up(id), g = (await page(id, await hold(id)))!;

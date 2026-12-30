@@ -637,9 +637,12 @@ export function reissuedOwners(eventId: string, key: (t: { seriesId: string; edi
 
 /** The address a ticket was last issued to, by the sale it belongs to now; undefined when not on record. */
 export function issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined {
-  const sale = saleHolding(eventId, seriesId, slot);
-  return sale?.reissued?.[String(slot)] ?? sale?.issuedTo?.[sale.slots.indexOf(slot)];
+  return ownerIn(saleHolding(eventId, seriesId, slot), slot);
 }
+
+/** The address of a ticket this sale holds. */
+export const ownerIn = (sale: TicketSale | undefined, slot: number): string | undefined =>
+  sale?.reissued?.[String(slot)] ?? sale?.issuedTo?.[sale.slots.indexOf(slot)];
 
 export function isSaleVoid(sale: TicketSale): boolean {
   return !!(sale.voids?.refund || sale.voids?.dispute);
