@@ -37,15 +37,15 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
 /** null = no gateway configured (local dev). */
 const live: DenyGateway | null = !PROXY_URL ? null : {
   async list() {
-    const { hashes } = await readCappedJson<{ hashes?: unknown }>(await call("/admin/deny"), LIST_MAX_BYTES, "gateway deny list");
+    const { hashes } = await readCappedJson<{ hashes?: unknown }>(await call("/admin/never-show"), LIST_MAX_BYTES, "gateway deny list");
     if (!Array.isArray(hashes)) throw new Error("gateway deny list: no hashes array");
     return new Set(hashes.filter((h): h is string => typeof h === "string").map((h) => h.toLowerCase()));
   },
   async add(refs) {
-    await call("/admin/deny", { method: "POST", body: JSON.stringify({ hashes: refs }) });
+    await call("/admin/never-show", { method: "POST", body: JSON.stringify({ hashes: refs }) });
   },
   async remove(ref) {
-    await call(`/admin/deny/${ref}`, { method: "DELETE" });
+    await call(`/admin/never-show/${ref}`, { method: "DELETE" });
   },
 };
 

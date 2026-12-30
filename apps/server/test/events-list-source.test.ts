@@ -32,11 +32,13 @@ process.env.EMAIL_HASH_SECRET = "test-secret-events-list-source";
 
 /** Every fetch to a test host, with its options. Anything else falls through to DEAD addresses. */
 const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+let answer: unknown = null;
 const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith(PUBLIC_BASE) || url.startsWith(ELSEWHERE)) {
     calls.push({ url, redirect: init?.redirect });
+    if (answer) return new Response(JSON.stringify(answer));
     return new Response(JSON.stringify({ ok: false, error: "stub" }), { status: 404 });
   }
   return realFetch(input, init);
@@ -122,6 +124,26 @@ test("/list never fetches a private or plain-http source: it asks this server's 
   const eventId = randomUUID();
   await post(Wallet.createRandom(), `/api/events/${eventId}/list`, { sourceApiUrl: "http://127.0.0.1:1633" });
   assert.deepEqual(calls, [{ url: `${PUBLIC_BASE}/api/events/${eventId}`, redirect: "error" }]);
+});
+
+test("/list: our own address with a path of the caller's choosing is our own address", async () => {
+  calls.length = 0;
+  const eventId = randomUUID();
+  await post(Wallet.createRandom() as unknown as Wallet, `/api/events/${eventId}/list`, { sourceApiUrl: `${PUBLIC_BASE}/api/elsewhere?x=` });
+  assert.deepEqual(calls, [{ url: `${PUBLIC_BASE}/api/events/${eventId}`, redirect: "error" }]);
+});
+
+test("/list: a host that answers with another event's id is refused", async () => {
+  const organiser = await verified();
+  const eventId = randomUUID();
+  answer = { ok: true, data: { eventId: randomUUID(), creatorAddress: organiser.address, title: "x", series: [] } };
+  try {
+    const { status, json } = await post(organiser, `/api/events/${eventId}/list`, { sourceApiUrl: ELSEWHERE });
+    assert.equal(status, 400);
+    assert.match(String(json.error), /another event/);
+  } finally {
+    answer = null;
+  }
 });
 
 async function verified(): Promise<Wallet> {

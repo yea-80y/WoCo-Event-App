@@ -27,6 +27,10 @@ const OTHER = "9a9a9a9a-1111-4222-8333-444455556666";
 const CREATOR = "0xabcdef0123456789abcdef0123456789abcdef01";
 const PIC = "ab".repeat(32);
 const PAGE = "cd".repeat(32);
+const FEED = "c1".repeat(32);
+const SITE_PAGE = "ef".repeat(32);
+const SITE_FEED = "e1".repeat(32);
+const APP = "aa".repeat(32);
 const MIN = 60_000;
 
 const dir = () => join(process.cwd(), ".data", "takedowns");
@@ -224,9 +228,12 @@ function world(over: Partial<TakedownDeps> = {}) {
     eventMoney: () => ({ heldSales: 3, held: { gbp: 9_000 }, paidOutSales: 1 }),
     accountMoney: () => ({ heldSales: 5, held: { gbp: 12_000 }, paidOutSales: 1 }),
     builds: () => [
-      { kind: "event", id: EVENT, owner: CREATOR, latestRef: PAGE },
-      { kind: "site", id: "s2-site-one", owner: CREATOR, latestRef: "ef".repeat(32) },
+      { kind: "event", id: EVENT, owner: CREATOR, latestRef: PAGE, manifest: FEED },
+      { kind: "site", id: "s2-site-one", owner: CREATOR, latestRef: SITE_PAGE, manifest: SITE_FEED },
     ],
+    pictureAt: async () => "picture",
+    eventsShowing: async () => [{ eventId: EVENT, title: w.title }],
+    appRef: () => APP,
     stripeAccountOf: (a) => (a === CREATOR ? "acct_1" : undefined),
     expireSessions: async (account, eventId) => { if (w.stripeDown) throw new Error("stripe is down"); w.expired.push([account, eventId]); return 2; },
     endSends: (org, eventId) => { w.ended.push([org, eventId]); return 1; },
@@ -249,7 +256,7 @@ describe("taking it down", () => {
     const { w, deps } = world();
     const p = (await actions.previewTakedown("event", EVENT, deps))!;
     assert.deepEqual([p.title, p.owner, p.ticketsSold, p.money?.held.gbp, p.verdict, p.found], ["Big Night", CREATOR, 7, 9_000, "open", true]);
-    assert.deepEqual(p.refs.sort(), [PIC, PAGE].sort());
+    assert.deepEqual([p.refs.sort(), p.leftUp], [[PIC, PAGE, FEED].sort(), undefined]);
     assert.equal(live().length, 0);
     assert.deepEqual([w.expired, w.ended, w.rebuilt, w.synced], [[], [], [], 0]);
     const account = (await actions.previewTakedown("account", CREATOR, deps))!;
@@ -269,7 +276,51 @@ describe("taking it down", () => {
     const { w, deps } = world();
     assert.ok((await press(deps, { kind: "account", id: CREATOR })).ok);
     assert.deepEqual([w.rebuilt, w.ended, w.expired], [[null], [[CREATOR, null]], [["acct_1", null]]]);
-    assert.deepEqual(store.deniedRefs().sort(), [PAGE, "ef".repeat(32)].sort());
+    assert.deepEqual(store.deniedRefs().sort(), [PAGE, FEED, SITE_PAGE, SITE_FEED].sort());
+  });
+
+  test("a picture somebody else's event shows, or that is not one, stays up unless the operator names it", async () => {
+    const cases: Array<[Partial<TakedownDeps>, RegExp]> = [
+      [{ eventsShowing: async () => [{ eventId: EVENT, title: "Big Night" }, { eventId: OTHER, title: "The Real One" }] }, /The Real One/],
+      [{ eventsShowing: async () => { throw new Error("no list"); } }, /could not be checked/],
+      [{ pictureAt: async () => "other" }, /not a picture/],
+      [{ pictureAt: async () => "unreadable" }, /could not be checked/],
+      [{ pictureAt: async () => { throw new Error("down"); } }, /could not be checked/],
+      [{ appRef: () => PIC }, /not a picture/],
+      [{ builds: () => [{ kind: "site", id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: PIC }] }, /not a picture/],
+    ];
+    for (const [over, why] of cases) {
+      const { deps } = world(over);
+      const p = (await actions.previewTakedown("event", EVENT, deps))!;
+      assert.ok(!p.refs.includes(PIC), String(why));
+      assert.equal(p.leftUp?.ref, PIC);
+      assert.match(p.leftUp!.why, why);
+    }
+    const { deps } = world(cases[0][0]);
+    assert.ok((await press(deps)).ok);
+    assert.ok(!store.isRefDenied(PIC));
+    assert.ok((await press(deps, { refs: [PIC] })).ok, "named: down as well");
+    assert.ok(store.isRefDenied(PIC));
+  });
+
+  test("the app and somebody else's page cannot be named, by an event or by hand", async () => {
+    const theirs = { kind: "site" as const, id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: SITE_FEED };
+    const { deps } = world({ builds: () => [theirs] });
+    for (const over of [{ refs: [APP] }, { refs: [SITE_PAGE] }, { refs: ["0x" + SITE_FEED.toUpperCase()] }, { kind: "ref" as const, id: APP }, { kind: "ref" as const, id: SITE_PAGE }]) {
+      const r = await press(deps, over);
+      assert.equal(!r.ok && r.status, 400, JSON.stringify(over));
+    }
+    assert.equal(live().length, 0);
+    assert.ok((await press(deps, { kind: "ref", id: PIC })).ok);
+  });
+
+  test("what comes down changed since the preview: pressed on nothing", async () => {
+    const { deps } = world();
+    const p = (await actions.previewTakedown("event", EVENT, deps))!;
+    const swapped: TakedownDeps = { ...deps, event: async () => ({ title: "Big Night", creator: CREATOR, imageHash: "99".repeat(32) }) };
+    const r = await press(swapped, { confirm: p.confirm });
+    assert.equal(!r.ok && r.status, 409);
+    assert.equal(live().length, 0);
   });
 
   test("refused, with nothing done: no confirm, an old confirm, a made-up reason, a bad address", async () => {
@@ -329,7 +380,7 @@ describe("taking it down", () => {
     w.rebuilt.length = 0;
     const hidden = (id: string) => gate.eventVerdict(id) !== "open";
     const r = await actions.putBack("event", EVENT, "op", "real after all", deps, hidden);
-    assert.deepEqual(r, { ok: true, stillRefused: [PAGE], stillHidden: true });
+    assert.deepEqual({ ...r, stillRefused: r.ok ? r.stillRefused.sort() : [] }, { ok: true, stillRefused: [FEED, PAGE], stillHidden: true });
     assert.deepEqual([w.rebuilt, w.released], [[EVENT], [PIC]], "the page is still the account's");
     const acc = await actions.putBack("account", CREATOR, "op", "ok", deps, hidden);
     assert.ok(acc.ok);

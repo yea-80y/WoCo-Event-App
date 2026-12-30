@@ -7,7 +7,11 @@ import { cancellationGate } from "../event/cancellations.js";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
 import { isListedForSnapshot } from "../event/listing-state.js";
 import { scheduleSnapshotRebuild } from "../event/directory-snapshot.js";
-import { getCreatorEvents, getEvent } from "../event/service.js";
+import { getCreatorEvents, getEvent, listEvents } from "../event/service.js";
+import { getApexContenthash } from "../chain/sub-ens-apex.js";
+import { isAvatarPicture } from "../profile/avatar-picture.js";
+import { sniffPhoto } from "../ticket/event-photo.js";
+import { BEE_URL } from "../../config/swarm.js";
 import { endJobsOf } from "../email/drain-worker.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { expireCheckoutSession } from "../stripe/checkout-session-expire.js";
@@ -40,6 +44,17 @@ export const liveTakedownDeps: TakedownDeps = {
   eventMoney: (eventId) => moneyOf(listEntriesForEvent(eventId)),
   accountMoney: (address) => moneyOf(listByOrganiser(address)),
   builds: allNameTargets,
+  async pictureAt(ref) {
+    const resp = await fetch(`${BEE_URL}/bytes/${ref}`, { signal: AbortSignal.timeout(8_000) });
+    const reader = resp.body?.getReader();
+    const first = resp.ok ? (await reader?.read())?.value : undefined;
+    await reader?.cancel().catch(() => {});
+    if (!first) return "unreadable";
+    return isAvatarPicture(first) || sniffPhoto(first) ? "picture" : "other";
+  },
+  eventsShowing: async (ref) =>
+    (await listEvents()).filter((e) => e.imageHash?.toLowerCase() === ref).map((e) => ({ eventId: e.eventId, title: e.title })),
+  appRef: getApexContenthash,
   stripeAccountOf: (address) => getStripeAccount(address)?.stripeAccountId,
   async expireSessions(account, eventId) {
     let expired = 0;

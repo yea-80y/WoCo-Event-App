@@ -826,6 +826,8 @@ events.post("/:id/list", requireAuth, async (c) => {
         resp, SWARM_READ_MAX_BYTES, "source event",
       );
       if (!json.ok || !json.data) return c.json({ ok: false, error: json.error || "Event not found on source server" }, 404);
+      // A card is taken down by the id it shows, so it must show the one it is listed under.
+      if (json.data.eventId !== eventId) return c.json({ ok: false, error: "The source server answered with another event" }, 400);
       eventFeed = json.data;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unknown error";

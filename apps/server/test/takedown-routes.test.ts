@@ -78,6 +78,13 @@ beforeEach(() => {
   outbound.length = 0;
 });
 
+/** A refusal comes before any read, so whatever is still reading after a moment was let through. */
+const letThrough = async (asked: Response | Promise<Response>, what: string): Promise<void> => {
+  const body = await Promise.race([Promise.resolve(asked).then((r) => r.text()), new Promise<string>((r) => setTimeout(r, 400, "reading").unref())]);
+  // By its code: a sale is refused here for want of Stripe too.
+  assert.doesNotMatch(body, /CONTENT_(REMOVED|UNCHECKED)/, what);
+};
+
 /** Everywhere a stranger or a buyer can ask for one event. */
 const DOORS: Array<[string, (id: string) => Response | Promise<Response>]> = [
   ["the event", (id) => get(`/api/events/${id}`)],
@@ -94,14 +101,14 @@ for (const [name, ask] of DOORS) {
     assert.equal(res.status, 410);
     assert.deepEqual(await res.json(), { ok: false, error: "This event has been removed.", code: "CONTENT_REMOVED" });
     assert.deepEqual(outbound, []);
-    assert.notEqual((await ask(OPEN)).status, 410);
+    await letThrough(ask(OPEN), name);
   });
 
   test(`${name}: down with the account that made it, and back with it`, async () => {
     down("account", me);
     assert.equal((await ask(EV)).status, 410);
     store.restoreTakedown("account", me, "op", "ok");
-    assert.notEqual((await ask(EV)).status, 410);
+    await letThrough(ask(EV), name);
   });
 }
 
@@ -119,7 +126,7 @@ test("the organiser cannot list it again, name it or email its guests, but still
   assert.equal((await mine("POST", `/api/events/${EV}/list`, {})).status, 410);
   const stamp = await mine("POST", "/api/sub-ens/stamp-event", { eventId: EV, label: "bignight", feedManifestHash: "cd".repeat(32) });
   assert.equal(stamp.status, 410);
-  assert.notEqual((await mine("GET", `/api/events/${EV}/owned`)).status, 410);
+  await letThrough(mine("GET", `/api/events/${EV}/owned`), "their own copy");
 });
 
 test("the question the app asks: one thing at a time, never kept, and it reads nothing", async () => {
@@ -173,7 +180,7 @@ test("the ops routes: look, take down, put back - and nothing without the token,
     event: async () => ({ title: "Big Night", creator: me, imageHash: PIC }), creatorOf: () => me, creatorEvents: async () => [],
     isListed: () => true, isCancelled: () => false, ticketsSold: () => 3,
     eventMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }), accountMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }),
-    builds: () => [], stripeAccountOf: () => undefined, expireSessions: async () => 0, endSends: () => 0,
+    builds: () => [], pictureAt: async () => "picture", eventsShowing: async () => [], appRef: () => null, stripeAccountOf: () => undefined, expireSessions: async () => 0, endSends: () => 0,
     rebuildList: (id) => { asked.push(`list ${id}`); }, syncGateway: async () => true, releaseFromGateway: async (r) => r,
   });
   try {
@@ -193,7 +200,7 @@ test("the ops routes: look, take down, put back - and nothing without the token,
     assert.deepEqual(listed.data.takedowns.map((t) => t.id), [EV]);
     assert.equal((await post("/api/ops/takedowns/restore", { kind: "event", id: EV, by: "op" }, auth)).status, 400, "why is asked for");
     assert.equal((await post("/api/ops/takedowns/restore", { kind: "event", id: EV, by: "op", note: "real" }, auth)).status, 200);
-    assert.notEqual((await get(`/api/events/${EV}`)).status, 410);
+    await letThrough(get(`/api/events/${EV}`), "put back");
     assert.deepEqual(asked, [`list ${EV}`, `list ${EV}`]);
   } finally {
     ops._setTakedownDepsForTest(null);

@@ -148,9 +148,9 @@ export function lookupNameTarget(feedManifestHash: string): string | null {
 }
 
 /** Every page this server last published. Empty while the store is unreadable. */
-export function allNameTargets(): NameTarget[] {
+export function allNameTargets(): Array<NameTarget & { manifest: string }> {
   ensureLoaded();
-  return fileUnreadable ? [] : [...targets.values()].map((t) => ({ ...t }));
+  return fileUnreadable ? [] : [...targets].map(([manifest, t]) => ({ manifest, ...t }));
 }
 
 /**

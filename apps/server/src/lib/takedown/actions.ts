@@ -41,8 +41,14 @@ export interface TakedownDeps {
   ticketsSold(eventId: string): number;
   eventMoney(eventId: string): Money;
   accountMoney(address: string): Money;
-  /** The last page this server published for it: `site` and `event` targets. */
-  builds(): Array<{ kind: "site" | "event"; id: string; owner: string; latestRef: string }>;
+  /** The last page this server published for each website and event page, and the feed it sits behind. */
+  builds(): Array<{ kind: "site" | "event"; id: string; owner: string; latestRef: string; manifest: string }>;
+  /** What is stored there. `unreadable` = nobody could say just now. */
+  pictureAt(ref: string): Promise<"picture" | "other" | "unreadable">;
+  /** Public events showing this picture. Rejects when the list cannot be read. */
+  eventsShowing(ref: string): Promise<Array<{ eventId: string; title: string }>>;
+  /** The WoCo app itself. */
+  appRef(): string | null;
   stripeAccountOf(address: string): string | undefined;
   /** Rejects when Stripe could not be asked. Resolves with how many were expired. */
   expireSessions(account: string, eventId: string | null): Promise<number>;
@@ -71,15 +77,40 @@ export interface Preview {
   sites?: string[];
   /** What our gateway will refuse. */
   refs: string[];
+  /** Its picture, when that stays up, and why. To take it down as well, name it in `refs`. */
+  leftUp?: { ref: string; why: string };
   /** Send this back to confirm: it changes when what is behind the id does. */
   confirm: string;
 }
 
 const codeOf = (p: Omit<Preview, "confirm">): string =>
   createHash("sha256")
-    .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? []]))
+    .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? [], [...p.refs].sort(), p.leftUp ?? null]))
     .digest("hex")
     .slice(0, 8);
+
+/**
+ * Whether an event's picture comes down with it. The organiser signs that address, so it may name
+ * anything: a genuine event's poster (a copied event uses the very same file), somebody else's page,
+ * or the app. Only a picture that no other public event shows is refused without being asked for.
+ */
+async function pictureLeftUp(ref: string, eventId: string, deps: TakedownDeps): Promise<string | null> {
+  if (isOthers(ref, null, deps)) return "It is not a picture: it is a page or the app";
+  const [what, shown] = await Promise.all([
+    deps.pictureAt(ref).catch(() => "unreadable" as const),
+    deps.eventsShowing(ref).catch(() => null),
+  ]);
+  if (what === "other") return "It is not a picture";
+  if (what === "unreadable" || shown === null) return "It could not be checked just now";
+  const others = shown.filter((e) => e.eventId !== eventId);
+  return others.length === 0 ? null : `Another event shows it too: ${others.slice(0, 5).map((e) => `${e.title} (${e.eventId})`).join(", ")}`;
+}
+
+/** The app, or a page of somebody other than `owner`: a takedown never names those. */
+function isOthers(ref: string, owner: string | null, deps: TakedownDeps): boolean {
+  if (ref === deps.appRef()) return true;
+  return deps.builds().some((b) => (b.latestRef === ref || b.manifest === ref) && b.owner !== owner);
+}
 
 export async function previewTakedown(kind: TakedownKind, rawId: string, deps: TakedownDeps): Promise<Preview | null> {
   const id = canonicalId(kind, rawId);
@@ -96,7 +127,7 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   if (kind === "ref") return done({ found: true, refs: [id] });
 
   const builds = deps.builds().filter((b) => (kind === "account" ? b.owner === id : b.kind === kind && b.id === id));
-  const pages = builds.map((b) => b.latestRef);
+  const pages = builds.flatMap((b) => [b.manifest, b.latestRef]);
 
   if (kind === "site") {
     const owner = builds[0]?.owner;
@@ -109,6 +140,8 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   }
   const event = await deps.event(id).catch(() => null);
   const owner = deps.creatorOf(id) ?? event?.creator?.toLowerCase();
+  const picture = event?.imageHash && !/^0+$/.test(event.imageHash) ? canonicalId("ref", event.imageHash) : null;
+  const why = picture ? await pictureLeftUp(picture, id, deps) : null;
   return done({
     found: !!event || !!owner,
     ...(event?.title ? { title: event.title } : {}),
@@ -118,7 +151,8 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     ticketsSold: deps.ticketsSold(id),
     money: deps.eventMoney(id),
     events: await eventsOf(owner),
-    refs: [...(event?.imageHash && !/^0+$/.test(event.imageHash) ? [event.imageHash] : []), ...pages],
+    refs: [...(picture && !why ? [picture] : []), ...pages],
+    ...(picture && why ? { leftUp: { ref: picture, why } } : {}),
   });
 }
 
@@ -145,6 +179,10 @@ export async function takeDown(req: TakedownRequest, deps: TakedownDeps): Promis
   if (extra.includes(null)) return { ok: false, status: 400, error: "`refs` are 64-character Swarm addresses" };
   const p = await previewTakedown(req.kind, req.id, deps);
   if (!p) return { ok: false, status: 400, error: `Not a valid ${req.kind} id` };
+  const named = [...(extra as string[]), ...(req.kind === "ref" ? [p.id] : [])];
+  if (named.some((h) => isOthers(h, req.kind === "ref" ? null : p.owner ?? null, deps))) {
+    return { ok: false, status: 400, error: "One of those is the WoCo app or somebody else's page. Take a page down by its website or event id." };
+  }
   if (req.confirm !== p.confirm) {
     return { ok: false, status: 409, error: "`confirm` does not match. Preview it again: what is behind this id is not what you saw." };
   }
