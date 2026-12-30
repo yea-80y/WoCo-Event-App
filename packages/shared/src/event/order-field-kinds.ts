@@ -76,9 +76,16 @@ export interface OrderFieldKind {
   slot: ListSlot;
 }
 
-export function orderFieldKind(label: string): OrderFieldKind {
+/** One letter from another alphabet makes a word read the same to a person and not to the list above. */
+const MIXED_WORD = (word: string): boolean => /\p{Script=Latin}/u.test(word) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word);
+
+/** `options`: the answers to pick from. "Which applies to you?" says nothing until they are read too. */
+export function orderFieldKind(label: string, options: readonly string[] = []): OrderFieldKind {
   const text = label.replace(/\s+/g, " ").trim();
-  if (SENSITIVE_RE.test(text)) return { health: true, slot: null };
+  // Whatever prints as nothing would hide a word from the list, not from the buyer.
+  const seen = [text, ...options].map((s) => s.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, ""));
+  const plain = seen.map((s) => s.normalize("NFKD").replace(/\p{M}/gu, "").replace(/\s+/g, " "));
+  if (plain.some((s) => SENSITIVE_RE.test(s)) || seen.some((s) => s.split(/[^\p{L}\p{M}]+/u).some(MIXED_WORD))) return { health: true, slot: null };
   return { health: false, slot: SLOTS.find(([, re]) => re.test(text))?.[0] ?? null };
 }
 

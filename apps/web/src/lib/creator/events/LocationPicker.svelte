@@ -3,17 +3,19 @@
   import type { EventGeo } from "@woco/shared";
   import { countryName } from "@woco/shared";
   import { locationLineFor, rememberPlace, type PlaceResult } from "../../geo/photon.js";
+  import { withLinkNames } from "./link-place.js";
+  import type { LinkPlace } from "./event-drafts.js";
   import PlaceSearch from "./PlaceSearch.svelte";
 
   interface Props {
     geo: EventGeo | undefined;
     /** The display line, written from the chosen place - there is no separate box for it. */
     location: string;
-    /** The starting words came from a link: look them up only once the box is used. */
-    fromLink?: boolean;
+    /** The starting words came from a link: looked up only when the organiser asks. */
+    linkPlace?: LinkPlace;
   }
 
-  let { geo = $bindable(undefined), location = $bindable(""), fromLink = false }: Props = $props();
+  let { geo = $bindable(undefined), location = $bindable(""), linkPlace }: Props = $props();
 
   interface Place {
     venue?: string;
@@ -44,6 +46,7 @@
   let manualVenue = $state("");
   let manualAddress = $state("");
   let town = $state<Place | null>(null);
+  let townSeed = $state("");
   // An event saved before places were required has only its old text: search for it.
   let seed = $state(!initialPlace && !initial.geo?.online ? initial.location : "");
 
@@ -97,7 +100,11 @@
     return { venue: r.venue, address: r.address, city: r.city, country: r.countryCode, lat: r.lat, lng: r.lng };
   }
 
-  function pickPlace(r: PlaceResult) {
+  /** What was searched for is the link's own wording, so what the link calls the place still holds. */
+  const isLinks = (searched: string) => !!linkPlace?.venue && searched === linkPlace.place;
+
+  function pickPlace(found: PlaceResult, searched: string) {
+    const r = isLinks(searched) ? withLinkNames(found, linkPlace!) : found;
     place = toPlace(r);
     const fallbackCountry = r.secondary.split(",").filter(Boolean).pop()?.trim();
     placeLine = locationLineFor(r, countryName(r.countryCode ?? "") ?? fallbackCountry);
@@ -111,7 +118,14 @@
 
   function enterManually(query: string) {
     mode = "manual";
-    if (!manualVenue.trim()) manualVenue = query;
+    if (manualVenue.trim()) return;
+    if (!isLinks(query)) {
+      manualVenue = query;
+      return;
+    }
+    manualVenue = linkPlace!.venue!;
+    manualAddress = linkPlace!.address ?? "";
+    townSeed = linkPlace!.city ?? "";
   }
 
   function backToSearch() {
@@ -180,7 +194,7 @@
         label="Venue or address"
         placeholder="Search for the venue or address…"
         {seed}
-        waitForFocus={fromLink && seed === initial.location}
+        waitToBeAsked={!!linkPlace && seed === linkPlace.place}
         onpick={pickPlace}
         onmanual={enterManually}
       />
@@ -207,7 +221,7 @@
           </div>
         </div>
       {:else}
-        <PlaceSearch kind="town" label="Town or city" placeholder="Search for the town…" onpick={pickTown} />
+        <PlaceSearch kind="town" label="Town or city" placeholder="Search for the town…" seed={townSeed} onpick={pickTown} />
       {/if}
       <p class="manual-note">Distance is measured from the town.</p>
       <button type="button" class="back-link" onclick={backToSearch}>Back to search</button>

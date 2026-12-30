@@ -9,6 +9,10 @@ storage with keys the platform never holds.
 **Live app:** [woco.eth.limo](https://woco.eth.limo/) · **API:** `https://events-api.woco-net.com`
 · **Health:** [`/api/health`](https://events-api.woco-net.com/api/health)
 
+**With an AI assistant:** ask it to make your event or website with WoCo World Computer (woco.eth.limo). It
+hands you a link that opens filled in; you check it and publish it yourself. Assistants: read
+<https://woco.eth.limo/ai.txt> first, it says how to write the link.
+
 > ### Status: live
 > Card payments run on Stripe **live** keys, email and social sign-in on Web3Auth's **mainnet**
 > network, and tickets mint on the ticket ledger on **Arbitrum One**.

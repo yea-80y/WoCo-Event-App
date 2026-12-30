@@ -8,7 +8,7 @@
  */
 import type { ClaimMode, EventGeo, EventTag, OrderField } from "@woco/shared";
 import type { Admission, SeatedDraft } from "../seating/seated-draft.js";
-import type { TierGroup } from "./ticket-tiers.js";
+import type { TierGroup, WaveItem } from "./ticket-tiers.js";
 import { photoStore } from "../builder/photo-store.js";
 
 /** Everything the form holds, as the form holds it. */
@@ -32,12 +32,20 @@ export interface EventFormState {
   standingToo: boolean;
 }
 
+/** Where a link said the event is. The organiser still picks the real place. */
+export interface LinkPlace {
+  /** All of it on one line: what the place search looks up. */
+  place: string;
+  /** Its parts. Missing from a draft kept before links carried an address. */
+  venue?: string;
+  address?: string;
+  city?: string;
+}
+
 /** What an event filled in from a link remembers of it. */
-export interface LinkOrigin {
+export interface LinkOrigin extends LinkPlace {
   /** The venue's zone, or "" when the link gave none. */
   timeZone: string;
-  /** The place as the link worded it: the organiser still picks the real one. */
-  place: string;
   /** The currency its prices were written in, or "". */
   currency: string;
   unread: string[];
@@ -65,7 +73,13 @@ function parse(raw: string | null): EventDraft | null {
   if (!raw) return null;
   try {
     const d = JSON.parse(raw) as EventDraft;
-    return d?.v === 1 && typeof d.id === "string" && Array.isArray(d.form?.tiers) && !!d.form.seated ? d : null;
+    if (!(d?.v === 1 && typeof d.id === "string" && Array.isArray(d.form?.tiers) && !!d.form.seated)) return null;
+    // Kept while a ticket type had one price for all its waves.
+    for (const t of d.form.tiers as (TierGroup & { price?: string })[]) {
+      for (const w of t.waves as (Omit<WaveItem, "price"> & { price?: string })[]) w.price ??= t.price ?? "";
+      delete t.price;
+    }
+    return d;
   } catch {
     return null;
   }
@@ -128,7 +142,7 @@ export function claimDeviceEventDrafts(owner: DraftOwner): void {
 export function worthKeeping(f: EventFormState, photo?: string): boolean {
   return !!(
     f.title.trim() || f.tagline.trim() || f.description.trim() || f.startDate || f.endDate || f.geo || photo ||
-    f.tags.length || f.tiers.length !== 1 || f.tiers[0]!.price || f.tiers[0]!.description.trim() || f.tiers[0]!.waves.length > 1 ||
+    f.tags.length || f.tiers.length !== 1 || f.tiers[0]!.waves[0]?.price || f.tiers[0]!.description.trim() || f.tiers[0]!.waves.length > 1 ||
     f.seated.layout
   );
 }
