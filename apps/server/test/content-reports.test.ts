@@ -14,6 +14,8 @@ process.env.EMAIL_HASH_SECRET ??= "test-secret-content-reports";
 let store: typeof import("../src/lib/report/store.js");
 let notify: typeof import("../src/lib/report/notify.js");
 let routes: typeof import("../src/routes/reports.js");
+let queue: typeof import("../src/lib/report/queue.js");
+let nca: typeof import("../src/lib/report/nca-record.js");
 let ops: typeof import("../src/routes/ops.js");
 
 const HOUR = 60 * 60_000;
@@ -35,6 +37,8 @@ before(async () => {
   store = await import("../src/lib/report/store.js");
   notify = await import("../src/lib/report/notify.js");
   routes = await import("../src/routes/reports.js");
+  queue = await import("../src/lib/report/queue.js");
+  nca = await import("../src/lib/report/nca-record.js");
   ops = await import("../src/routes/ops.js");
 });
 
@@ -322,5 +326,158 @@ describe("the operator's side", () => {
     assert.deepEqual([done.state, done.outcome, done.closedBy, done.note], ["closed", "removed", "me", "scam"]);
     assert.equal((await close({ by: "me", outcome: "removed" })).status, 409);
     assert.equal((await call("/content-reports/NOSUCHREF2/close", { method: "POST", body: JSON.stringify({ by: "me", outcome: "removed" }) })).status, 404);
+  });
+
+  const close = async (id: string, body: Record<string, unknown>) => (await call(`/content-reports/${id}/close`, { method: "POST", body: JSON.stringify({ by: "me", outcome: "removed", ...body }) })).status;
+  const post = async (path: string, body: unknown) => (await call(`/content-reports/${path}`, { method: "POST", body: JSON.stringify(body) })).status;
+
+  test("a closed report can be opened again, and says what was decided before", async () => {
+    const r = store.addReport(good as never)!;
+    assert.equal(await post(`${r.id}/reopen`, { by: "me", note: "x" }), 409, "it is open");
+    await close(r.id, { outcome: "nothing-found", note: "looked fine" });
+    assert.equal(await post(`${r.id}/reopen`, { by: "me" }), 400, "why is asked for");
+    assert.equal(await post(`${r.id}/reopen`, { by: "you", note: "it was not" }), 200);
+    const open = store.getReport(r.id)!;
+    assert.deepEqual([open.state, open.outcome, open.note, open.closedAt], ["open", undefined, undefined, undefined]);
+    assert.deepEqual([open.past?.length, open.past?.[0].outcome, open.past?.[0].note, open.past?.[0].closedBy, open.past?.[0].reopenedBy, open.past?.[0].why], [1, "nothing-found", "looked fine", "me", "you", "it was not"]);
+    store._reloadForTest();
+    assert.equal(store.getReport(r.id)?.past?.length, 1, "after a restart too");
+    await close(r.id, {});
+    assert.equal(await post(`${r.id}/reopen`, { by: "me", note: "again" }), 200);
+    assert.equal(store.getReport(r.id)?.past?.length, 2);
+    assert.equal(await post("NOSUCHREF2/reopen", { by: "me", note: "x" }), 404);
+  });
+
+  test("handled as another kind: ours decides the time, the reporter's stays", async () => {
+    const at = Date.now(), r = store.addReport({ ...good, reason: "other" } as never, at)!;
+    assert.equal(store.dueAt(store.getReport(r.id)!), at + 7 * DAY);
+    for (const kind of [undefined, "nonsense"]) assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind }), 400);
+    assert.equal(await post(`${r.id}/handle-as`, { kind: "child-abuse" }), 400);
+    assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "child-abuse" }), 200);
+    const now = store.getReport(r.id)!;
+    assert.deepEqual([now.reason, now.handledAs, now.handledBy, store.dueAt(now)], ["other", "child-abuse", "me", at + DAY]);
+    assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "intimate-complaint" }), 200);
+    assert.equal(store.dueAt(store.getReport(r.id)!), at + DAY, "how we handled a private image is answered in a day");
+    await close(r.id, {});
+    assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "scam" }), 409);
+    assert.equal(await post("NOSUCHREF2/handle-as", { by: "me", kind: "scam" }), 404);
+  });
+
+  test("one about a child closes only with the agency's number, or why nothing was sent, and that is kept on its own", async () => {
+    const r = store.addReport({ ...good, reason: "other" } as never)!;
+    store.handleReportAs(r.id, "me", "child-abuse");
+    const soon = new Date(Date.now() + 2 * DAY).toISOString().slice(0, 10);
+    for (const bad of [{}, { note: "done" }, { ncaNumber: "N-1" }, { ncaNumber: "N-1", ncaDate: "yesterday" }, { ncaNumber: "N-1", ncaDate: soon }, { ncaDate: "2026-12-01" }, { ncaNumber: "N-1", ncaDate: "2026-12-01", ncaNone: "both" }]) {
+      assert.equal(await close(r.id, bad), 400, JSON.stringify(bad));
+    }
+    assert.deepEqual([store.getReport(r.id)!.state, nca.ncaRecord(r.id)], ["open", null]);
+    assert.equal(await close(r.id, { ncaNumber: "N-1", ncaDate: "2026-12-01" }), 200);
+    const kept = nca.ncaRecord(r.id)!;
+    assert.deepEqual(kept.entries.map((e) => [(e as { number: string }).number, e.by]), [["N-1", "me"]]);
+    assert.deepEqual(kept.target, good.target);
+    assert.ok(!JSON.stringify(kept).includes(good.details), "nothing the reporter wrote");
+    assert.equal(statSync(join(process.cwd(), ".data", "nca-reports", `${r.id}.json`)).mode & 0o777, 0o600);
+    store.reopenReport(r.id, "me", "more to send");
+    await close(r.id, { ncaNumber: "N-1", ncaDate: "2026-12-01" });
+    assert.equal(nca.ncaRecord(r.id)!.entries.length, 1, "said twice, kept once");
+    store.reopenReport(r.id, "me", "again");
+    await close(r.id, { ncaNone: "a mistake: it was a cartoon" });
+    assert.equal(nca.ncaRecord(r.id)!.entries.length, 2);
+  });
+
+  test("the agency's record outlives the report by years, and a damaged one is left alone", async () => {
+    const r = store.addReport({ ...good, reason: "child-abuse" } as never)!;
+    const file = join(process.cwd(), ".data", "nca-reports", `${r.id}.json`);
+    await close(r.id, { ncaNumber: "N-2", ncaDate: "2026-12-01" });
+    nca.sweepNcaRecords(Date.now() + 5 * 365 * DAY);
+    assert.ok(nca.ncaRecord(r.id), "five years on");
+    writeFileSync(file, "{ torn");
+    assert.equal(nca.ncaRecordsHealth().ok, false);
+    store.reopenReport(r.id, "me", "again");
+    assert.equal(await close(r.id, { ncaNone: "x" }), 503, "not saved, so it stays open");
+    assert.deepEqual([store.getReport(r.id)!.state, readFileSync(file, "utf8")], ["open", "{ torn"]);
+    nca.sweepNcaRecords(Date.now() + 9 * 365 * DAY);
+    assert.equal(readFileSync(file, "utf8"), "{ torn", "nor swept away unread");
+    writeFileSync(file, JSON.stringify({ v: 1, reportId: r.id, target: good.target, entries: [{ none: "x", at: new Date().toISOString(), by: "me" }] }));
+    assert.equal(nca.ncaRecordsHealth().ok, true);
+    nca.sweepNcaRecords(Date.now() + 6 * 366 * DAY);
+    assert.equal(nca.ncaRecord(r.id), null);
+  });
+
+  test("a private image is closed with a sentence, never with a press alone", async () => {
+    const r = store.addReport({ ...good, reason: "intimate", reporter: "subject" } as never)!;
+    assert.equal(await close(r.id, {}), 400);
+    assert.equal(await close(r.id, { note: "down at 14:10" }), 200);
+  });
+
+  test("the queue goes out with no address and nothing anybody typed", async () => {
+    store.addReport({ ...good, details: "SECRET-WORDS", link: "https://typed.example", email: "reporter@example.com" } as never);
+    const text = await (await call("/content-reports/queue")).text();
+    assert.ok(JSON.parse(text).data.lines.length === 1);
+    assert.ok(!/SECRET-WORDS|typed\.example|reporter@/.test(text), text);
+    assert.equal((await call("/content-reports/queue", {}, "wrong")).status, 404);
+  });
+});
+
+describe("the order they are met in", () => {
+  const NOW = Date.parse("2026-12-30T12:00:00Z");
+  let n = 0;
+  const report = (reason: string, hoursAgo: number, over: Record<string, unknown> = {}) => ({
+    v: 1, id: `R${String(n++).padStart(9, "0")}`, state: "open", details: "", reason, target: { kind: "event", id: `event-${n}` },
+    createdAt: new Date(NOW - hoursAgo * HOUR).toISOString(), ...over,
+  }) as never as Parameters<typeof queue.reportQueue>[0][number];
+  const same = { target: { kind: "event", id: EVENT } };
+  const order = (rs: ReturnType<typeof report>[]) => queue.reportQueue(rs, NOW).lines.map((l) => l.kind);
+
+  test("by what it is, then by time: one about a child never waits behind scams that came first", () => {
+    assert.deepEqual(order([report("copyright", 160), report("scam", 30), report("scam", 50), report("intimate", 1), report("child-abuse", 0)]), ["child-abuse", "intimate", "scam", "scam", "copyright"]);
+    const [a, b] = [report("scam", 2), report("violence", 5)];
+    assert.deepEqual(order([a, b]), ["violence", "scam"], "the same day for both: the longest waiting first");
+    assert.deepEqual(order([report("scam", 9), report("other", 1, { handledAs: "child-abuse" })]), ["child-abuse", "scam"]);
+    assert.deepEqual(order([report("copyright", 1), report("a-kind-since-retired", 1)]), ["a-kind-since-retired", "copyright"]);
+  });
+
+  test("one line for a page, standing where its worst report does and naming every kind", () => {
+    const { lines } = queue.reportQueue([...Array.from({ length: 14 }, () => report("scam", 3, same)), report("violence", 20), report("child-abuse", 1, same)], NOW);
+    assert.deepEqual(lines.map((l) => [l.kind, l.reports.length]), [["child-abuse", 15], ["violence", 1]]);
+    assert.deepEqual(lines[0].kinds, [{ kind: "child-abuse", count: 1 }, { kind: "scam", count: 14 }]);
+    assert.equal(lines[0].dueAt, new Date(NOW + 23 * HOUR).toISOString());
+    assert.deepEqual([lines[0].firstAt, lines[0].lastAt], [new Date(NOW - 3 * HOUR).toISOString(), new Date(NOW - HOUR).toISOString()]);
+  });
+
+  test("a late one is seen, whichever report on the line it is", () => {
+    const { lines, overdue } = queue.reportQueue([report("child-abuse", 1, same), report("scam", 25, same), report("scam", 1)], NOW);
+    assert.deepEqual([lines.map((l) => l.overdue), overdue], [[true, false], 1]);
+  });
+
+  test("closed together only when they are one complaint, and never the two kinds looked at one by one", () => {
+    const together = (...rs: ReturnType<typeof report>[]) => queue.reportQueue(rs, NOW).lines[0].closeTogether;
+    assert.equal(together(report("scam", 1, same), report("scam", 2, same)), true);
+    assert.equal(together(report("scam", 1, same), report("violence", 2, same)), false);
+    assert.equal(together(report("child-abuse", 1, same), report("child-abuse", 2, same)), false);
+    assert.equal(together(report("intimate", 1, same), report("intimate", 2, same)), false);
+    assert.equal(together(report("scam", 1, same)), false);
+  });
+
+  test("reports that name no page are never taken for one another", () => {
+    const other = { target: { kind: "other" } };
+    assert.equal(queue.reportQueue([report("scam", 1, other), report("scam", 1, other)], NOW).lines.length, 2);
+  });
+
+  test("the counts at the top: every kind, the late ones, and those nobody was emailed about", () => {
+    const q = queue.reportQueue([report("scam", 25), report("scam", 1, { sentAt: "2026-12-30T11:00:00Z" }), report("intimate", 1), report("scam", 99, { state: "closed" })], NOW);
+    assert.deepEqual([q.open, q.overdue, q.unsent, q.kinds], [3, 1, 2, [{ kind: "intimate", count: 1 }, { kind: "scam", count: 2 }]]);
+  });
+
+  test("opened again: a day to look, and never more time than it still had", () => {
+    const again = (hoursAgo: number) => ({ past: [{ outcome: "removed", closedAt: "2026-12-01T00:00:00Z", closedBy: "a", reopenedBy: "a", why: "x", reopenedAt: new Date(NOW - hoursAgo * HOUR).toISOString() }] });
+    assert.equal(store.dueAt(report("copyright", 3 * 24, again(1))), NOW + 4 * DAY, "closed by mistake: its own time runs on");
+    assert.equal(store.dueAt(report("copyright", 30 * 24, again(1))), NOW + 23 * HOUR);
+  });
+
+  test("the hour's emails go to the worst first", async () => {
+    mailFails = true;
+    const scam = store.addReport(good as never, Date.now() - 5 * HOUR)!, child = store.addReport({ ...good, reason: "child-abuse" } as never)!;
+    assert.deepEqual(store.unsentReports().map((r) => r.id), [child.id, scam.id]);
   });
 });

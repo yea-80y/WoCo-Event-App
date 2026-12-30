@@ -45,6 +45,7 @@ import { accountHealthSections } from "./lib/health/account-sections.js";
 import { reportsRoutes } from "./routes/reports.js";
 import { verdictRoute } from "./routes/verdict.js";
 import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
+import { ncaRecordsHealth, sweepNcaRecords } from "./lib/report/nca-record.js";
 import { eventRefusal } from "./lib/takedown/gate.js";
 import { takedownsHealth } from "./lib/takedown/store.js";
 import { gatewayDenyHealth } from "./lib/takedown/gateway-deny.js";
@@ -496,6 +497,7 @@ function healthReport() {
     // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
     // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
     contentReports: contentReportsHealth(),
+    ncaReports: ncaRecordsHealth(),
     // What WoCo has taken down. Red = a record cannot be read (what it names stays down; the whole
     // folder unreadable = events are neither shown nor sold), or a follow-up step keeps failing.
     // `down` is how many, never what: after restoring `.data` from a backup, compare it.
@@ -1210,6 +1212,7 @@ setTimeout(() => void retryUnsentReports(), 30_000).unref();
 setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
 setTimeout(sweepClosedReports, 9 * 60_000).unref();
 setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
+setInterval(sweepNcaRecords, 24 * 60 * 60 * 1000).unref();
 startTakedowns();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();
