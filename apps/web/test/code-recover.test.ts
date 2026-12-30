@@ -419,6 +419,23 @@ test("a change that is certainly dead is 'not added', though its envelope was wr
   assert.equal((await putPasskeyOn(w.io, w.door, opened, passkey("c3"))).parent, w.account, "and trying again adds it");
 });
 
+test("the change is planned on nothing older than what the code opened: an endpoint that is behind is not believed", async () => {
+  const w = await world({ rotated: true });
+  const opened = await openWithCode(w.io, w.door, null);
+  const before = opened.state;
+  // An endpoint still on the account as it was before its keys moved: it answers whoever does not say how new is new enough.
+  const stale = { ...before, block: before.block - 5, ring: "ab".repeat(32) };
+  const floors: number[] = [];
+  const io: typeof w.io = {
+    ...w.io,
+    read: async (a, min) => (floors.push(min ?? 0), (min ?? 0) > stale.block ? w.io.read(a, min) : stale),
+    fetchRing: async (ref) => (assert.notEqual(ref, stale.ring, "the old ring was asked for"), w.io.fetchRing(ref)),
+  };
+  const answer = await putPasskeyOn(io, w.door, opened, passkey("c3"));
+  assert.ok(floors.length > 0 && floors.every((f) => f >= before.block), `${floors} against ${before.block}`);
+  assert.equal(answer.chain.ringRef, w.chain.sim.ring);
+});
+
 test("another device changed the account in between: read and planned again, once", async () => {
   const w = await world();
   const opened = await openWithCode(w.io, w.door, null);
