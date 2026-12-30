@@ -62,21 +62,29 @@ export const cardsOf = (copies: SiteEventCopies): EventCard[] =>
     ...(head.event.price ? { price: head.event.price } : {}),
   }));
 
-/** What the server says of one event: its display values, or that it was deleted. Absent: it could not be read. */
-export type SiteEventAnswer = { eventId: string; head: SiteEventCopy["head"] } | { eventId: string; gone: true };
+/**
+ * What the server says of one event: its display values, that it was deleted, or that it could not
+ * be read just now. Absent: it can have no page. `keep`: it is cancelled and the asker's own, so
+ * its page may stay once it has left the site's list; the server takes no other event from off it.
+ */
+export type SiteEventAnswer =
+  | { eventId: string; head: SiteEventCopy["head"]; keep?: true }
+  | { eventId: string; gone: true }
+  | { eventId: string; unread: true };
 
 /**
  * What a publish of `site` stores of its events: those a page shows, and those with an address from
  * an earlier publish. A cancelled event leaves the site's list, and its page stays to say so. One
- * the organiser took off, or deleted, loses its page. One that could not be read keeps its address
- * (the site still opens it by its code) and has no file this time.
+ * the organiser took off, or deleted, loses its page. One with no answer keeps its address (the
+ * site still opens it by its code) and has no file this time: `unread` names those on the site's
+ * list that a second try may bring.
  */
 export function planSiteEvents(input: {
   site: Pick<Site, "pages" | "eventNames">;
   events: readonly SiteEventEntry[];
   answers: readonly SiteEventAnswer[];
   at: number;
-}): { names: Record<string, string>; copies: SiteEventCopies } {
+}): { names: Record<string, string>; copies: SiteEventCopies; unread: string[] } {
   const { site, at } = input;
   const kept: EventNames = site.eventNames ?? {};
   const named = (eventId: string) => eventPath({ [eventId]: kept[eventId]! }, eventId) !== null;
@@ -91,8 +99,8 @@ export function planSiteEvents(input: {
   }
   for (const eventId of Object.keys(kept)) {
     const a = answers.get(eventId);
-    if (!a && named(eventId)) names[eventId] = kept[eventId]!;
-    if (!listed.has(eventId) && a && "head" in a && a.head.event.cancelled) all.push({ eventId, head: a.head });
+    if ((!a || "unread" in a) && named(eventId)) names[eventId] = kept[eventId]!;
+    if (!listed.has(eventId) && a && "head" in a && a.keep) all.push({ eventId, head: a.head });
   }
 
   const shown = eventsShown(site, cardsOf({ at, events: all }), at);
@@ -100,5 +108,6 @@ export function planSiteEvents(input: {
   for (const { eventId, head } of events) {
     if (eventCode(eventId)) names[eventId] = named(eventId) ? kept[eventId]! : addressWords(head.title);
   }
-  return { names, copies: { at, events: events.filter((e) => eventCode(e.eventId)) } };
+  const unread = input.answers.filter((a) => "unread" in a && listed.has(a.eventId)).map((a) => a.eventId);
+  return { names, copies: { at, events: events.filter((e) => eventCode(e.eventId)) }, unread };
 }

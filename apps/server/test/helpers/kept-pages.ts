@@ -160,9 +160,9 @@ export const topicHex = (topic: string) => Topic.fromString(topic).toHex().repla
 export const indexTopic = (siteId: string) => topicHex(shared.siteEventsIndexTopic(siteId));
 
 export interface Organiser { account: Wallet; signer: Wallet; versions: Map<string, number> }
-export function organiser(): Organiser {
+export function organiser({ verified = true } = {}): Organiser {
   const account = new Wallet(Wallet.createRandom().privateKey);
-  setStripeAccount(account.address.toLowerCase(), `acct_${randomUUID().slice(0, 8)}`, true);
+  if (verified) setStripeAccount(account.address.toLowerCase(), `acct_${randomUUID().slice(0, 8)}`, true);
   return { account, signer: new Wallet(Wallet.createRandom().privateKey), versions: new Map() };
 }
 

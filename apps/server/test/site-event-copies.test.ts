@@ -33,21 +33,47 @@ test("each event answers with what its page is built from, in a shape the publis
   assert.deepEqual([first.head.title, first.head.event.location, first.head.event.when], ["Friday Gig", "The Lock Tavern", "Sunday 1 August 2027, 20:00 - 00:00 BST"]);
 });
 
-test("a deleted event is said to be gone, a cancelled one to be cancelled; one that cannot be read is left out", async () => {
+test("a deleted event is said to be gone, a cancelled one to be cancelled, one that cannot be read to be unread", async () => {
   const o = organiser();
-  const [gone, cancelled, unread] = [await fullEvent(o), await fullEvent(o), await fullEvent(o)];
+  const [gone, cancelled, changed, unread] = [await fullEvent(o), await fullEvent(o), await fullEvent(o), await event(o)];
+  faulty.add([...chunks.keys()].at(-1)!);
   assert.equal((await save(o, (await signed(o, gone, { deleted: true })).body)).status, 200);
   const { recordCancellation } = await import("../src/lib/event/cancellations.js");
   assert.ok(recordCancellation({ eventId: cancelled, by: o.account.address, feeReturned: false }));
-  const soc = await signed(o, unread, FULL);
+  const soc = await signed(o, changed, { ...FULL, title: "A new date" });
   chunks.set(soc.address, soc.raw);
   saved.organiserSaved(o.account.address.toLowerCase());
   faulty.add(soc.address);
-  const { answers } = await ask(o, [gone, cancelled, unread, randomUUID(), "evt-not-ours"]);
+  const { answers } = await ask(o, [gone, cancelled, changed, unread, randomUUID(), "evt-not-ours"]);
   assert.deepEqual(answers![0], { eventId: gone, gone: true });
   assert.equal((answers![1] as { head: { event: { cancelled?: boolean } } }).head.event.cancelled, true);
   assert.equal(answers!.filter((a) => "gone" in a).length, 1, "only a deletion is one");
-  assert.ok(!answers!.some((a) => a.eventId === unread && "gone" in a));
+  assert.deepEqual(answers!.slice(2), [changed, unread].map((eventId) => ({ eventId, unread: true })), "also when only the version before a change could be read; an unknown id has no answer");
+});
+
+test("a cancelled event's page may stay on its own organiser's website, and the publish takes what was said here", async () => {
+  const [o, other] = [organiser(), organiser()];
+  const [on, cancelled] = [await fullEvent(o), await fullEvent(o)];
+  const { recordCancellation } = await import("../src/lib/event/cancellations.js");
+  assert.ok(recordCancellation({ eventId: cancelled, by: o.account.address, feeReturned: false }));
+  const { siteEventsRefusal } = await import("../src/lib/site/site-event-copies.js");
+  for (const [asker, keeps] of [[o, true], [other, false]] as const) {
+    const answers = (await ask(asker, [on, cancelled])).answers! as { eventId: string; head: never; keep?: true }[];
+    assert.deepEqual(answers.map((a) => a.keep), [undefined, keeps || undefined]);
+    const siteId = shared.newOwnedSiteId(asker.account.address);
+    const refusal = await siteEventsRefusal(siteId, asker.account.address, { at: 1, events: [{ eventId: cancelled, head: answers[1]!.head }] });
+    assert.equal(refusal?.status, keeps ? undefined : 409);
+  }
+});
+
+test("only an organiser who may publish a website asks, and not without end", async () => {
+  const o = organiser();
+  const id = randomUUID();
+  for (let i = 0; i < 20; i++) assert.equal((await ask(o, [id])).status, 200);
+  assert.equal((await ask(o, [id])).status, 429);
+  assert.equal((await ask(organiser(), [id])).status, 200, "each organiser has their own count");
+  const { json, status } = await send(organiser({ verified: false }), "/api/sites/event-copies", { eventIds: [id] });
+  assert.deepEqual([status, (json as { code?: string }).code], [403, "STRIPE_VERIFICATION_REQUIRED"]);
 });
 
 test("only a signed-in organiser asks, and only for ids, as many as a site can have", async () => {

@@ -82,6 +82,7 @@ import { companyFooterHtml } from "../lib/email/company-footer.js";
 import { readSiteEventsList, siteEventsChanged } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
 import { siteEventAnswers, siteEventsRefusal } from "../lib/site/site-event-copies.js";
+import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
 
 const sitesRouter = new Hono();
@@ -668,15 +669,23 @@ sitesRouter.get("/:id", async (c) => {
 // ---------------------------------------------------------------------------
 // POST /api/sites/event-copies — what each of these events says now, for the
 // organiser's browser to build a website's event pages and lists from (auth).
-// Public details of any event, as GET /api/events/:id gives: no ownership rule.
+// Public details of any event, as GET /api/events/:id gives: no ownership rule. Only a
+// publish needs them, so only an organiser who may publish asks, and not without end:
+// one request can be 200 reads from Swarm.
 // ---------------------------------------------------------------------------
+const eventCopiesLimiter = new SlidingWindowLimiter([{ limit: 20, windowMs: 60_000 }, { limit: 200, windowMs: 3_600_000 }]);
+
 sitesRouter.post("/event-copies", requireAuth, async (c) => {
+  const parentAddress = (c.get("parentAddress") as string).toLowerCase();
+  const refusal = await websiteStorageRefusal(parentAddress);
+  if (refusal) return c.json(refusal, 403);
   const body = await c.req.json().catch(() => null) as { eventIds?: unknown } | null;
   const ids = body?.eventIds;
   if (!Array.isArray(ids) || ids.length > SITE_EVENTS_MAX || !ids.every((id) => typeof id === "string" && isSafeIdParam(id))) {
     return c.json({ ok: false, error: "eventIds is malformed" }, 400);
   }
-  const answers = await siteEventAnswers([...new Set(ids as string[])]);
+  if (!eventCopiesLimiter.allow(parentAddress)) return c.json({ ok: false, error: "Too many tries - wait a minute, then try again" }, 429);
+  const answers = await siteEventAnswers([...new Set(ids as string[])], parentAddress);
   // This clock, not the browser's, says which events are still to come.
   return c.json({ ok: true, data: { at: Date.now(), answers } });
 });

@@ -90,7 +90,7 @@ test("a live event's card is what a published one's is", () => {
 
 const GRID = { pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "upcoming" }] }] } as unknown as Pick<Site, "pages">;
 const entries = (...ids: string[]) => ids.map((eventId) => ({ eventId, addedAt: 1 }));
-const answers = EVENTS.map(({ eventId, head }) => ({ eventId, head }));
+const answers = EVENTS.map(({ eventId, head }) => ({ eventId, head, ...(eventId === CALLED_OFF ? { keep: true as const } : {}) }));
 
 test("only events a page of the site shows get an address, from the title they had then", () => {
   const { names, copies: c } = planSiteEvents({ site: GRID, events: entries(LATER, SOON, OVER), answers, at: NOW });
@@ -99,7 +99,7 @@ test("only events a page of the site shows get an address, from the title they h
   const featured = { pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "featured" }] }] } as unknown as Pick<Site, "pages">;
   const [first, second] = entries(LATER, SOON);
   assert.deepEqual(planSiteEvents({ site: featured, events: [first!, { ...second!, featured: true }], answers, at: NOW }).copies.events.map((e) => [e.eventId, e.featured]), [[SOON, true]], "a list of featured events shows those alone");
-  assert.deepEqual(planSiteEvents({ site: { pages: [] }, events: entries(SOON), answers, at: NOW }), { names: {}, copies: { at: NOW, events: [] } });
+  assert.deepEqual(planSiteEvents({ site: { pages: [] }, events: entries(SOON), answers, at: NOW }), { names: {}, copies: { at: NOW, events: [] }, unread: [] });
 });
 
 test("an address stays as it was first published, also once the event is over or cancelled", () => {
@@ -107,6 +107,20 @@ test("an address stays as it was first published, also once the event is over or
   const { names, copies: c } = planSiteEvents({ site, events: entries(LATER, SOON, OVER), answers, at: NOW });
   assert.deepEqual(names, { [LATER]: "later-night", [SOON]: "first-title", [OVER]: "old-do", [CALLED_OFF]: "called-off" });
   assert.deepEqual(new Set(c.events.map((e) => e.eventId)), new Set([LATER, SOON, OVER, CALLED_OFF]));
+});
+
+test("a cancelled event off the site's list keeps its page only when the server will take it", () => {
+  const site = { ...GRID, eventNames: { [CALLED_OFF]: "called-off", [SOON]: "a" } };
+  const plan = planSiteEvents({ site, events: entries(SOON), answers: EVENTS.map(({ eventId, head }) => ({ eventId, head })), at: NOW });
+  assert.deepEqual([plan.names, plan.copies.events.map((e) => e.eventId)], [{ [SOON]: "a" }, [SOON]], "sent anyway, it would have the whole publish refused, every time");
+});
+
+test("an event that could not be read just now is named, and keeps its address", () => {
+  const site = { ...GRID, eventNames: { [SOON]: "a", [CALLED_OFF]: "d" } };
+  const plan = planSiteEvents({ site, events: entries(SOON, LATER, OVER), at: NOW, answers: [{ eventId: SOON, unread: true }, ...answers.filter((a) => a.eventId === LATER), { eventId: CALLED_OFF, unread: true }] });
+  assert.deepEqual(plan.unread, [SOON], "of those on the site's list; one with no answer at all can have no page");
+  assert.deepEqual(plan.names, { [SOON]: "a", [LATER]: "later-night", [CALLED_OFF]: "d" });
+  assert.deepEqual(plan.copies.events.map((e) => e.eventId), [LATER]);
 });
 
 test("one taken off the site or deleted loses its page; one that could not be read keeps its address", () => {

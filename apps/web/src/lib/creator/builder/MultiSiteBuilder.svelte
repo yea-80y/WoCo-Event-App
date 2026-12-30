@@ -844,7 +844,7 @@
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
       // Without a feed signer the settings have no room for the addresses its events keep.
       const read = feedSigner ? await (await import('../../api/site-events.js')).readSiteEvents(sent.site, sent.events) : null;
-      if (read && !read.ok) throw new Error(read.error);
+      if (read && !read.ok) throw read.code === 'STRIPE_VERIFICATION_REQUIRED' ? new StripeVerificationNeeded(read.error) : new Error(read.error);
       stillThatSite();
       if (read?.data) sent.site.eventNames = site.eventNames = read.data.names;
       const feedRes = await publishSite(sent.site, sent.events, feedSigner, gatewayUrl, retry);
