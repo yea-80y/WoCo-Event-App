@@ -8,6 +8,7 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import http from "node:http";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
@@ -133,7 +134,13 @@ process.env.BEE_URL = "http://127.0.0.1:1";
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
 process.env.FEED_PRIVATE_KEY ??= "11".repeat(32);
 delete process.env.PROXY_URL;
-globalThis.fetch = (() => { throw new Error("no network in this suite"); }) as unknown as typeof fetch;
+const outbound: string[] = [];
+const refuse = (what: unknown) => {
+  outbound.push(String(what));
+  throw new Error("no network in this suite");
+};
+globalThis.fetch = refuse as unknown as typeof fetch;
+(http as unknown as Record<string, unknown>)["request"] = refuse;
 
 const { requireAuth, requireAuthEvenIfBlocked, tryVerifyAuth } = await import("../src/middleware/auth.js");
 const store = await import("../src/lib/takedown/store.js");
@@ -181,10 +188,14 @@ test("a block says nothing about the signature: a wrong one is still refused as 
 
 test("its profile reads as an account that has none, before anything is read", async () => {
   assert.ok(store.recordTakedown({ kind: "account", id: BAD.address, reason: "scam", by: "op" }).ok);
+  outbound.length = 0;
   for (const address of [BAD.address, BAD.address.toLowerCase()]) {
     const r = await app.request(`/api/profile/${address}`);
     assert.deepEqual([r.status, await r.json()], [200, { ok: true, data: null }]);
   }
+  assert.deepEqual(outbound, []);
+  await app.request(`/api/profile/${GOOD.address}`);
+  assert.ok(outbound.length > 0, "anybody else's is read");
 });
 
 test("the list cannot be read: nobody is locked out, and nothing new is shown or sold meanwhile", async () => {

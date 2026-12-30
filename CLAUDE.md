@@ -805,6 +805,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
+  takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
+    Losing one puts it back up. A file unreadable = what it names stays down; the folder unreadable = events are neither shown nor
+    sold, websites and names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
+    expired after 10 min or the gateway's own list is behind. Restoring an old backup: compare `takedowns.down` first, a later
+    takedown would be undone. `/api/ops/takedowns`. ROLLBACK: an older build ignores it, and everything is back up except at the gateway)
   attendee-gate-bindings.json (which account each ticket is saved to: the profile unlock, and who may resell it. Losing it
     lets a ticket unlock a second account. Unreadable = never overwritten, nothing can be saved, replaced or put up for
     resale, `/api/health` `gateBindings` alarms)
@@ -826,6 +831,10 @@ SVELTE 5 / BEE-JS:
 
 RUNTIME:
 - Local account sign-out clears session but keeps keypair for re-login
+- A blocked account: `requireAuth` refuses it by default. Only its own safety, its own things and people who already paid use
+  `requireAuthEvenIfBlocked`, each named in `test/takedown-account.test.ts`. A new route that shows or sells an event asks
+  `lib/takedown/gate.ts` (`test/takedown-edges.test.ts` fails until somebody has chosen). The app asks `GET /api/verdict` beside
+  its Swarm read (`lib/takedown/taken-down.ts`): only "removed" hides, no answer shows
 - The passport (Profile tab, `#/tickets`) never prompts on open: its tickets are the unlock
   status's linked tickets, read only when a session is already on the device
 - Embed widget is card-only (#141 decision): guest Stripe checkout, no wallet/passkey/account.

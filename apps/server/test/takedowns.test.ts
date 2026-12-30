@@ -311,6 +311,23 @@ describe("taking it down", () => {
     assert.equal(!app.ok && app.status, 400, "whatever the event calls its picture");
   });
 
+  test("republished between the look and the press: look again, or the new page would stay up unseen", async () => {
+    const pages = { latestRef: PAGE };
+    const { deps } = world({ builds: () => [{ kind: "event", id: EVENT, owner: CREATOR, latestRef: pages.latestRef, manifest: FEED }] });
+    const seen = (await actions.previewTakedown("event", EVENT, deps))!;
+    pages.latestRef = SITE_PAGE;
+    const r = await press(deps, { confirm: seen.confirm });
+    assert.equal(!r.ok && r.status, 409);
+    assert.equal(live().length, 0);
+  });
+
+  test("one file, already refused with the event that showed it, says so", async () => {
+    const { deps } = world();
+    assert.equal((await actions.previewTakedown("ref", PIC, deps))!.verdict, "open");
+    assert.ok((await press(deps)).ok);
+    assert.equal((await actions.previewTakedown("ref", PIC, deps))!.verdict, "removed");
+  });
+
   test("the app and somebody else's page cannot be named, by an event or by hand", async () => {
     const theirs = { kind: "site" as const, id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: SITE_FEED };
     const { deps } = world({ builds: () => [theirs] });

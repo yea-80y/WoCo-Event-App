@@ -417,8 +417,6 @@
     if (!viewAddress) { loading = false; return; }
     const seq = ++_loadSeq;
     const addr = viewAddress;
-    blocked = false;
-    void takenDown("account", addr).then((yes) => { if (yes && seq === _loadSeq) blocked = true; });
     try {
       const p = await getProfile(addr);
       if (seq !== _loadSeq) return;
@@ -427,6 +425,11 @@
     }
     catch { /* no profile yet */ }
     finally { if (seq === _loadSeq) loading = false; }
+  }
+
+  async function askBlocked(addr: string) {
+    const yes = await takenDown("account", addr);
+    if (addr === viewAddress) blocked = yes;
   }
 
   async function loadEvents() {
@@ -488,7 +491,7 @@
     _prevView = key;
     _wasOwnView = isOwner;
     saveLifetime?.abort();
-    profile = null; events = []; eventsLoaded = false; eventsLoading = false; eventsFailed = false;
+    profile = null; blocked = false; events = []; eventsLoaded = false; eventsLoading = false; eventsFailed = false;
     eventsSubTab = "upcoming";
     avatarPreviewUrl = null; pendingAvatarDataUrl = null;
     // Writes only - reading the form here would make this effect track it. Text
@@ -512,6 +515,7 @@
     }
     loading = true;
     loadProfile();
+    void askBlocked(v);
   });
 
   // Our own profile reads again once this device knows the account's signer: a device just linked loads this

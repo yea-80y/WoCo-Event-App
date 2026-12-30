@@ -226,4 +226,6 @@ test("the list cannot be read: events are neither shown nor sold, websites and n
   }
   assert.deepEqual(await (await get(`/api/verdict?event=${EV}`)).json(), { ok: true, data: { verdict: "unknown" } });
   assert.equal(targets.lookupNameTarget("cd".repeat(32)), "ef".repeat(32));
+  const { siteRefusal } = await import("../src/lib/takedown/gate.js");
+  assert.equal(siteRefusal(SITE, me), null);
 });
