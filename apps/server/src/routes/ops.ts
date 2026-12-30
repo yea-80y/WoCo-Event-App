@@ -45,7 +45,11 @@ import {
   type EmailFailure,
 } from "../lib/email/failure-ledger.js";
 import { forgetRetries } from "../lib/email/retry-queue.js";
-import { closeReport, contentReportsHealth, listReports, REPORT_OUTCOMES, type ReportOutcome } from "../lib/report/store.js";
+import { previewTakedown, putBack, takeDown, type TakedownDeps } from "../lib/takedown/actions.js";
+import { liveTakedownDeps, stillHidden } from "../lib/takedown/actions-live.js";
+import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.js";
+import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
+import { closeReport, contentReportsHealth, getReport, listReports, REPORT_OUTCOMES, type ReportOutcome } from "../lib/report/store.js";
 import {
   listPendingRefunds,
   resolvePendingRefund,
@@ -831,6 +835,80 @@ ops.post("/content-reports/:id/close", async (c) => {
   }
   console.log(`[ops] content report ${closed.report.id} closed by ${by}: ${outcome}`);
   return c.json({ ok: true, data: { report: closed.report, health: contentReportsHealth() } });
+});
+
+// Reaches Stripe, Swarm and the gateway, so tests swap it.
+let takedownDeps: TakedownDeps = liveTakedownDeps;
+export function _setTakedownDepsForTest(fake: TakedownDeps | null): void {
+  takedownDeps = fake ?? liveTakedownDeps;
+}
+
+const takedownKind = (x: unknown): TakedownKind | undefined => TAKEDOWN_KINDS.find((k) => k === x);
+const KINDS_TEXT = `\`kind\` is one of ${TAKEDOWN_KINDS.join(", ")}`;
+
+/** GET /api/ops/takedowns - what is down now, and any file the gateway refuses that nothing here denies. */
+ops.get("/takedowns", (c) =>
+  c.json({ ok: true, data: { health: { ...takedownsHealth(), gateway: gatewayDenyHealth() }, takedowns: listTakedowns(), gatewayExtras: gatewayExtras() } }));
+
+/**
+ * POST /api/ops/takedowns/preview   { kind: event|site|account|ref, id }
+ *
+ * What it is, whose, what it has sold and what money is still held. Changes nothing. Its `confirm`
+ * goes into the takedown: a takedown is always of something somebody has just looked at.
+ */
+ops.post("/takedowns/preview", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const kind = takedownKind(body?.kind);
+  if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
+  const p = await previewTakedown(kind, typeof body?.id === "string" ? body.id : "", takedownDeps);
+  return p ? c.json({ ok: true, data: p }) : c.json({ ok: false, error: `Not a valid ${kind} id` }, 400);
+});
+
+/**
+ * POST /api/ops/takedowns   { kind, id, by, reason, confirm, report?, note?, refs? }
+ *
+ * Down at once and until put back. It cancels and refunds nothing: for a scam, cancel the event in
+ * the same sitting (`/events/:id/cancel`). `refs` adds single pictures to refuse on our gateway.
+ */
+ops.post("/takedowns", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const kind = takedownKind(body?.kind);
+  const [id, by, reason, confirm, report] = [field(body, "id", 100), field(body, "by", 100), field(body, "reason", 40), field(body, "confirm", 20), field(body, "report", 20)];
+  if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  if (report && !getReport(report)) return c.json({ ok: false, error: "No report with that reference" }, 404);
+  const refs = body?.refs ?? [];
+  if (!Array.isArray(refs) || refs.length > 200 || !refs.every((h) => typeof h === "string")) {
+    return c.json({ ok: false, error: "`refs` is a list of at most 200 Swarm addresses" }, 400);
+  }
+  const done = await takeDown({ kind, id, by, reason, confirm, note: field(body, "note", 2_000), refs: refs as string[], ...(report ? { report } : {}) }, takedownDeps);
+  if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
+  return c.json({ ok: true, data: { created: done.created, takedown: done.row, gatewayTold: done.gatewayTold } });
+});
+
+/** POST /api/ops/takedowns/restore   { kind, id, by, note } - put it back, and say why. */
+ops.post("/takedowns/restore", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const kind = takedownKind(body?.kind);
+  const [by, note] = [field(body, "by", 100), field(body, "note", 2_000)];
+  if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
+  if (!by || !note) return c.json({ ok: false, error: "`by` and `note` are required — who decided this, and why?" }, 400);
+  const done = await putBack(kind, field(body, "id", 100), by, note, takedownDeps, stillHidden);
+  if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
+  return c.json({ ok: true, data: { stillRefused: done.stillRefused, stillHidden: done.stillHidden } });
+});
+
+/** POST /api/ops/takedowns/gateway-release   { by, ref } - let the gateway serve a file nothing here denies. */
+ops.post("/takedowns/gateway-release", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const by = field(body, "by", 100);
+  const ref = canonicalId("ref", field(body, "ref", 80));
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  if (!ref) return c.json({ ok: false, error: "`ref` is a 64-character Swarm address" }, 400);
+  const released = await takedownDeps.releaseFromGateway([ref]);
+  if (released.length === 0) return c.json({ ok: false, error: "Not released: a takedown still needs it, or the gateway did not answer" }, 409);
+  console.warn(`[ops] gateway serves ${ref} again, by ${by}`);
+  return c.json({ ok: true, data: { ref } });
 });
 
 /** POST /api/ops/directory/rebuild   { by } — a full reconcile now, instead of waiting for the 30-minute timer. */

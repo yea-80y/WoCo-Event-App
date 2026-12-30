@@ -1,0 +1,123 @@
+/**
+ * Our gateway's "never show" list, kept in step with the takedowns here.
+ *
+ * Taking an address off the gateway's list of what it may serve does not hold: a republish, a
+ * re-upload or the gateway itself lists it again. So the gateway keeps a second list that wins
+ * over the first, and this sends it.
+ *
+ * ADDS ONLY. An address the gateway refuses and nothing here denies is reported, never released:
+ * it is either an undo that did not reach the gateway, or a takedown record lost from `.data` -
+ * and releasing it would put the second kind back up. An operator decides (`/api/ops/takedowns`).
+ */
+
+import { PROXY_URL, UPLOAD_SECRET } from "../../config/swarm.js";
+import { readCappedJson } from "../http/read-capped.js";
+import { deniedRefs } from "./store.js";
+
+const ALARM_MS = 10 * 60_000;
+const LIST_MAX_BYTES = 8 * 1024 * 1024;
+
+export interface DenyGateway {
+  list(): Promise<Set<string>>;
+  add(refs: string[]): Promise<void>;
+  remove(ref: string): Promise<void>;
+}
+
+async function call(path: string, init: RequestInit = {}): Promise<Response> {
+  if (!UPLOAD_SECRET) throw new Error("UPLOAD_SECRET is not set but PROXY_URL is");
+  const resp = await fetch(`${PROXY_URL}${path}`, {
+    ...init,
+    headers: { "x-upload-secret": UPLOAD_SECRET, ...(init.body ? { "Content-Type": "application/json" } : {}) },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!resp.ok) throw new Error(`gateway deny list responded ${resp.status}`);
+  return resp;
+}
+
+/** null = no gateway configured (local dev). */
+const live: DenyGateway | null = !PROXY_URL ? null : {
+  async list() {
+    const { hashes } = await readCappedJson<{ hashes?: unknown }>(await call("/admin/deny"), LIST_MAX_BYTES, "gateway deny list");
+    if (!Array.isArray(hashes)) throw new Error("gateway deny list: no hashes array");
+    return new Set(hashes.filter((h): h is string => typeof h === "string").map((h) => h.toLowerCase()));
+  },
+  async add(refs) {
+    await call("/admin/deny", { method: "POST", body: JSON.stringify({ hashes: refs }) });
+  },
+  async remove(ref) {
+    await call(`/admin/deny/${ref}`, { method: "DELETE" });
+  },
+};
+
+let failingSince: number | null = null;
+let lastError: string | null = null;
+let lastOkAt: number | null = null;
+/** Refused by the gateway, denied by nothing here. */
+let extra: string[] = [];
+
+/** Send what the gateway lacks. Never throws: the outcome is on `/api/health`. */
+export async function syncDenied(gateway: DenyGateway | null = live, now = Date.now()): Promise<boolean> {
+  if (!gateway) return true;
+  try {
+    const theirs = await gateway.list();
+    const ours = deniedRefs();
+    const missing = ours.filter((h) => !theirs.has(h));
+    if (missing.length > 0) await gateway.add(missing);
+    const known = new Set(ours);
+    extra = [...theirs].filter((h) => !known.has(h));
+    failingSince = null;
+    lastError = null;
+    lastOkAt = now;
+    return true;
+  } catch (err) {
+    failingSince ??= now;
+    lastError = err instanceof Error ? err.message : String(err);
+    console.error("[takedowns] the gateway's never-show list was not updated:", lastError);
+    return false;
+  }
+}
+
+/** Let the gateway serve these again. Refuses any a takedown still needs. Returns those released. */
+export async function releaseDenied(refs: string[], gateway: DenyGateway | null = live): Promise<string[]> {
+  if (!gateway) return refs;
+  const needed = new Set(deniedRefs());
+  const done: string[] = [];
+  for (const ref of refs.filter((h) => !needed.has(h))) {
+    try {
+      await gateway.remove(ref);
+      done.push(ref);
+      extra = extra.filter((h) => h !== ref);
+    } catch (err) {
+      // Found again by the next sync, as an extra: red until somebody releases it.
+      console.error(`[takedowns] ${ref} is still refused by the gateway:`, err instanceof Error ? err.message : err);
+    }
+  }
+  return done;
+}
+
+export function gatewayExtras(): string[] {
+  return [...extra];
+}
+
+/** Counts only: the endpoint is public. */
+export function gatewayDenyHealth(now = Date.now()) {
+  const failing = failingSince !== null && now - failingSince >= ALARM_MS;
+  return {
+    ok: !failing && extra.length === 0,
+    lastOkAt: lastOkAt === null ? null : new Date(lastOkAt).toISOString(),
+    failing,
+    extra: extra.length,
+  };
+}
+
+/** While the last try failed, so an outage is made up within a minute of ending. */
+export function denySyncDue(): boolean {
+  return failingSince !== null;
+}
+
+export function _resetGatewayDenyForTest(): void {
+  failingSince = null;
+  lastError = null;
+  lastOkAt = null;
+  extra = [];
+}

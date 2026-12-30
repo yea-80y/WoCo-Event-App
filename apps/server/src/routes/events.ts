@@ -6,6 +6,8 @@ import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_TEXT_LIMITS, MIN_
 import type { AppEnv } from "../types.js";
 import { requireAuth } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
+import { accountVerdict, eventRefusal, listRefusal, showable, withTakedown } from "../lib/takedown/gate.js";
+import { canonicalId } from "../lib/takedown/store.js";
 import { createEventV2, getEvent, getEventForDisplayMemo, getEventForOwner, resolveOwnEventLocally, listEvents, getCreatorEvents, isOrganiserTrusted, updateEventMetadata, deleteEventIfNoOrders, type EventMetaUpdates } from "../lib/event/service.js";
 import { DeleteBlockedError } from "../lib/event/delete-safety.js";
 import { AccountKeysChangedError, AccountKeysUnavailableError } from "../lib/keyring/event-keys.js";
@@ -31,7 +33,7 @@ import { verifyAndPinIssuerBinding } from "../lib/issuer/binding.js";
 import { deleteStripeAccount, getStripeAccount, syncStripeVerdict } from "../lib/stripe/accounts.js";
 import { currencyAllowedFor } from "../lib/stripe/currency-policy.js";
 import { getStripe } from "../lib/stripe/client.js";
-import { sanitisePublicApiUrl } from "../lib/url/public-api-url.js";
+import { isOwnPublicApiUrl, sanitisePublicApiUrl } from "../lib/url/public-api-url.js";
 import { isValidSeriesId } from "../lib/swarm/topics.js";
 import { issueJoinedBadge } from "../lib/campaign/badges.js";
 import { clientIp } from "../lib/http/client-ip.js";
@@ -74,8 +76,11 @@ function isPastEntry(e: EventDirectoryEntry, now: number): boolean {
 // ?filter=upcoming (default) | past | all
 events.get("/", async (c) => {
   if (!checkReadRate(clientIp(c))) return c.json({ ok: false, error: "Rate limit exceeded" }, 429);
+  const unchecked = listRefusal();
+  if (unchecked) return c.json(unchecked.body, unchecked.status);
   try {
-    const all = await listEvents();
+    // Asked on every answer: the snapshot kept in memory may be from before a takedown.
+    const all = (await listEvents()).filter(showable);
     const filter = c.req.query("filter") ?? "all";
     const now = Date.now();
     const data = filter === "all" ? all : all.filter((e) => isPastEntry(e, now) === (filter === "past"));
@@ -123,7 +128,7 @@ events.get("/mine", requireAuth, async (c) => {
     const now = Date.now();
     const data = filter === "all" ? merged : merged.filter((e) => isPastEntry(e, now) === (filter === "past"));
 
-    return c.json({ ok: true, data: data.map(withCancellation) });
+    return c.json({ ok: true, data: data.map((e) => withTakedown(withCancellation(e))) });
   } catch (err) {
     console.error("[api] getCreatorEvents error:", err);
     return c.json({ ok: false, error: "Failed to list events" }, 500);
@@ -138,8 +143,11 @@ events.get("/mine", requireAuth, async (c) => {
 events.get("/by-creator/:address", async (c) => {
   if (!checkReadRate(clientIp(c))) return c.json({ ok: false, error: "Rate limit exceeded" }, 429);
   const address = c.req.param("address").toLowerCase();
+  const unchecked = listRefusal();
+  if (unchecked) return c.json(unchecked.body, unchecked.status);
+  if (accountVerdict(address) !== "open") return c.json({ ok: true, data: [] });
   try {
-    const entries = await getCreatorEvents(address);
+    const entries = (await getCreatorEvents(address)).filter(showable);
     const seen = new Set<string>();
     const merged = entries.filter(e => { if (seen.has(e.eventId)) return false; seen.add(e.eventId); return true; });
     const filter = c.req.query("filter") ?? "all";
@@ -156,6 +164,8 @@ events.get("/by-creator/:address", async (c) => {
 events.get("/:id", async (c) => {
   if (!checkReadRate(clientIp(c))) return c.json({ ok: false, error: "Rate limit exceeded" }, 429);
   const eventId = c.req.param("id");
+  const removed = eventRefusal(eventId);
+  if (removed) return c.json(removed.body, removed.status);
   // Phase B carrier: the caller may pass the organiser's content-feed-signer
   // (?signer=) when it navigated from a directory/site entry that already has it —
   // resolves skipAutoList events that aren't in the global directory.
@@ -189,7 +199,7 @@ events.get("/:id/owned", requireAuth, async (c) => {
   try {
     const event = await getEventForOwner(eventId, parentAddress);
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
-    return c.json({ ok: true, data: withCancellation(event) });
+    return c.json({ ok: true, data: withTakedown(withCancellation(event)) });
   } catch (err) {
     console.error("[api] getOwnedEvent error:", err);
     return c.json({ ok: false, error: "Failed to get event" }, 500);
@@ -768,6 +778,8 @@ events.post("/:id/list", requireAuth, async (c) => {
   if (cancellationGate(eventId) !== "open") {
     return c.json({ ok: false, error: "This event has been cancelled" }, 409);
   }
+  const removed = eventRefusal(eventId);
+  if (removed) return c.json(removed.body, removed.status);
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = c.get("body") as { sourceApiUrl?: string; signer?: string };
 
@@ -797,6 +809,13 @@ events.post("/:id/list", requireAuth, async (c) => {
   // Same rule as /discover: a public https source only, no redirects (#186).
   const apiBase = sanitisePublicApiUrl(body.sourceApiUrl);
   if (!eventFeed && body.sourceApiUrl && apiBase) {
+    // Our own organisers prove who they are to Stripe before they can publish; an event hosted
+    // elsewhere reaches the same public list, and its host can change it afterwards.
+    const unverified = isOwnPublicApiUrl(apiBase) ? null
+      : await refuseUnlessVerifiedOrganiser(parentAddress, "Connect and verify Stripe before listing an event on WoCo.");
+    if (unverified) return c.json(unverified, 403);
+    // Its id is the other host's choice, and one that cannot be filed could never be taken down.
+    if (!canonicalId("event", eventId)) return c.json({ ok: false, error: "This event's id is malformed" }, 400);
     try {
       const resp = await fetch(`${apiBase}/api/events/${encodeURIComponent(eventId)}`, {
         redirect: "error",
@@ -827,7 +846,9 @@ events.post("/:id/list", requireAuth, async (c) => {
   try {
     // Substitute the server's own PUBLIC_API_BASE for any localhost / private /
     // non-https value the client supplied. Federated public URLs pass through.
-    const directoryApiUrl = sanitisePublicApiUrl(body.sourceApiUrl);
+    // One of our own events never opens from another host, whatever address the caller names.
+    const publicApiUrl = sanitisePublicApiUrl(body.sourceApiUrl);
+    const directoryApiUrl = localBasis && publicApiUrl && !isOwnPublicApiUrl(publicApiUrl) ? null : publicApiUrl;
     // #37: listing is now a small overlay flag + a snapshot rebuild, not an O(n)
     // directory rewrite. The card seed (built from the resolved feed) is the
     // builder's fallback — essential for FEDERATED events (apiUrl set), which the
@@ -1030,6 +1051,8 @@ events.post("/:id/register-on-chain", requireAuth, async (c) => {
   if (cancellationGate(eventId) !== "open") {
     return c.json({ ok: false, error: REGISTER_REFUSALS.cancelled }, 409);
   }
+  const removed = eventRefusal(eventId);
+  if (removed) return c.json(removed.body, removed.status);
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = c.get("body") as { seriesId: string; signer?: string; organiserKeyBinding?: unknown };
   const { seriesId } = body;

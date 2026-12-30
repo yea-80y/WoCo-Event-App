@@ -22,6 +22,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { buildVerdict } from "../takedown/gate.js";
 
 const FILE = join(process.cwd(), ".data", "name-targets.json");
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -135,11 +136,21 @@ export function recordNameTarget(
   return true;
 }
 
-/** The latest WoCo-built collection behind a feed manifest, or null. Zero I/O after load. */
+/**
+ * The latest WoCo-built collection behind a feed manifest, or null. Zero I/O after load. Null too for a
+ * page WoCo has taken down: its name then opens the app, and stays its holder's.
+ */
 export function lookupNameTarget(feedManifestHash: string): string | null {
   ensureLoaded();
   if (fileUnreadable) return null;
-  return targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase())?.latestRef ?? null;
+  const t = targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase());
+  return t && buildVerdict(t) !== "removed" ? t.latestRef : null;
+}
+
+/** Every page this server last published. Empty while the store is unreadable. */
+export function allNameTargets(): NameTarget[] {
+  ensureLoaded();
+  return fileUnreadable ? [] : [...targets.values()].map((t) => ({ ...t }));
 }
 
 /**

@@ -9,6 +9,7 @@
  */
 
 import { TICKET_IMAGE_GATEWAYS } from "@woco/shared";
+import { isRefDenied } from "../takedown/store.js";
 
 export interface EventPhoto {
   bytes: Buffer;
@@ -100,6 +101,8 @@ export async function fetchEventPhoto(
   deps: EventPhotoDeps = { fetch },
 ): Promise<EventPhoto | null> {
   if (!hash || !HASH_RE.test(hash) || /^0+$/.test(hash)) return null;
+  // Taken down: the ticket still goes to whoever paid for it, without the picture.
+  if (isRefDenied(hash)) return null;
   const order = [preferredGateway, ...TICKET_IMAGE_GATEWAYS.keys()].filter(
     (g, i, all) => g >= 0 && g < TICKET_IMAGE_GATEWAYS.length && all.indexOf(g) === i,
   );

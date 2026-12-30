@@ -141,7 +141,7 @@ site.get("/:eventId/page-config", requireAuth, async (c) => {
   const apiUrl = resolveDeployApiUrl(c.req.query("apiUrl") ?? "");
   if (!apiUrl) return c.json({ ok: false, error: "PUBLIC_API_BASE is not configured on the server" }, 400);
   const gate = await pageGate(eventId, parentAddress);
-  if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
+  if (!gate.ok) return c.json({ ok: false, error: gate.error, ...(gate.code ? { code: gate.code } : {}) }, gate.status);
   // The event's title and image, best effort: a failed read suggests WoCo's logo.
   const event = await getEvent(eventId, gate.signer).catch(() => null);
   const head = suggestedHead(event, c.req.query("head") === "2");
@@ -205,7 +205,7 @@ site.post("/deploy", requireAuth, async (c) => {
     // owned by the key the event is read under (the ring's after a removal, else
     // the signer pinned at create) - never a request value.
     const gate = await pageGate(eventId, parentAddress);
-    if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
+    if (!gate.ok) return c.json({ ok: false, error: gate.error, ...(gate.code ? { code: gate.code } : {}) }, gate.status);
 
     // The page feed's index is resolved before the upload and held through it
     // (below): one deploy of a page at a time (deploy-guard.ts).

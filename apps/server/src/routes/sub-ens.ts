@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import { isError } from "ethers";
 import { requireAuth } from "../middleware/auth.js";
 import {
@@ -436,6 +437,8 @@ subEnsRoutes.post("/stamp-event", requireAuth, async (c) => {
   const eventId = body.eventId?.trim() ?? "";
   if (!label) return c.json({ ok: false, error: "label is required" }, 400);
   if (!eventId) return c.json({ ok: false, error: "eventId is required" }, 400);
+  const removed = eventRefusal(eventId);
+  if (removed) return c.json(removed.body, removed.status);
   const validationError = validateLabel(label);
   if (validationError) return c.json({ ok: false, error: validationError }, 400);
 

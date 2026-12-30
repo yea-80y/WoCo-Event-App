@@ -124,10 +124,26 @@ test("/list never fetches a private or plain-http source: it asks this server's 
   assert.deepEqual(calls, [{ url: `${PUBLIC_BASE}/api/events/${eventId}`, redirect: "error" }]);
 });
 
+async function verified(): Promise<Wallet> {
+  const { setStripeAccount } = await import("../src/lib/stripe/accounts.js");
+  const organiser = Wallet.createRandom() as unknown as Wallet;
+  setStripeAccount(organiser.address.toLowerCase(), `acct_${organiser.address.slice(2, 12)}`, true);
+  return organiser;
+}
+
+test("/list: an event hosted elsewhere needs a Stripe-verified organiser and an id we can file, before we ask its host", async () => {
+  calls.length = 0;
+  const stranger = await post(Wallet.createRandom() as unknown as Wallet, `/api/events/${randomUUID()}/list`, { sourceApiUrl: ELSEWHERE });
+  assert.equal(stranger.status, 403);
+  assert.match(String(stranger.json.error), /verify Stripe/);
+  assert.equal((await post(await verified(), "/api/events/ab.cd~ef/list", { sourceApiUrl: ELSEWHERE })).status, 400);
+  assert.deepEqual(calls, []);
+});
+
 test("/list fetches a public https source only without following redirects", async () => {
   calls.length = 0;
   const eventId = randomUUID();
-  await post(Wallet.createRandom(), `/api/events/${eventId}/list`, { sourceApiUrl: ELSEWHERE });
+  await post(await verified(), `/api/events/${eventId}/list`, { sourceApiUrl: ELSEWHERE });
   assert.deepEqual(calls, [{ url: `${ELSEWHERE}/api/events/${eventId}`, redirect: "error" }]);
 });
 

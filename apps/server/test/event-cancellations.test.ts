@@ -519,9 +519,9 @@ describe("cancelEvent", () => {
 describe("site listings (events-full)", () => {
   test("a cancelled event leaves both the index and the events of every site's listing", async () => {
     cancel();
-    const { withoutCancelled } = await import("../src/routes/sites.js");
+    const { withoutHidden } = await import("../src/routes/sites.js");
     const ev = (eventId: string) => ({ eventId }) as never;
-    const out = withoutCancelled({
+    const out = withoutHidden({
       index: { siteId: "s", events: [{ eventId: EV }, { eventId: "ev_open" }], updatedAt: 0, schemaVersion: 1 } as never,
       events: [ev(EV), ev("ev_open")],
     });

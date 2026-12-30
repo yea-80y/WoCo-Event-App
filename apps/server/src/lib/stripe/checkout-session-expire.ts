@@ -22,11 +22,13 @@ const liveApi: SessionApi = {
   status: async (id, account) => (await getStripe().checkout.sessions.retrieve(id, {}, { stripeAccount: account, ...QUICK })).status,
 };
 
-export async function expireCheckoutSession(c: HoldCheckout, api: SessionApi = liveApi): Promise<SessionExpiry> {
+type OpenPage = Pick<HoldCheckout, "sessionId" | "account">;
+
+export async function expireCheckoutSession(c: OpenPage, api: SessionApi = liveApi): Promise<SessionExpiry> {
   return attempt(c, api, true);
 }
 
-async function attempt(c: HoldCheckout, api: SessionApi, again: boolean): Promise<SessionExpiry> {
+async function attempt(c: OpenPage, api: SessionApi, again: boolean): Promise<SessionExpiry> {
   try {
     await api.expire(c.sessionId, c.account);
     return "expired";

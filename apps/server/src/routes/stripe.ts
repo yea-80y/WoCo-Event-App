@@ -12,6 +12,7 @@
  */
 
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { businessProfileForNotice } from "../lib/legal/organiser-notice.js";
 import type { AppEnv } from "../types.js";
@@ -537,6 +538,8 @@ stripe.post("/prepare-order", async (c) => {
     : undefined;
   // A client that names no event is checked at create-checkout, before anything is stored.
   if (typeof body.eventId === "string" && body.eventId) {
+    const removed = eventRefusal(body.eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
     const keyVerdict = sellableKeys(await eventKeys(body.eventId));
     if (!keyVerdict.ok) return c.json(keyVerdict.body, keyVerdict.status);
     const refusal = orderKeyRefusal(keyVerdict.keys, declaredKey);
@@ -663,6 +666,8 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
     const gate = cancellationGate(eventId);
     if (gate === "cancelled") return c.json({ ok: false, error: "This event has been cancelled" }, 409);
     if (gate === "unknown") return c.json({ ok: false, error: "Ticket sales are temporarily unavailable" }, 503);
+    const removed = eventRefusal(eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
   }
 
   // Validate reservation if one was supplied. The reservation is expected to

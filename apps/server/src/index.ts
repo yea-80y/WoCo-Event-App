@@ -43,7 +43,12 @@ import { assertSafeSponsorConfig, createSafeSponsorPolicy, safeOpRoutes } from "
 import { safeAccountsLoadFailed } from "./lib/auth/safe-accounts.js";
 import { accountHealthSections } from "./lib/health/account-sections.js";
 import { reportsRoutes } from "./routes/reports.js";
+import { verdictRoute } from "./routes/verdict.js";
 import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
+import { eventRefusal } from "./lib/takedown/gate.js";
+import { takedownsHealth } from "./lib/takedown/store.js";
+import { gatewayDenyHealth } from "./lib/takedown/gateway-deny.js";
+import { startTakedowns } from "./lib/takedown/actions-live.js";
 import { retryUnsentReports } from "./lib/report/notify.js";
 import { AccountChainProbe, RETRY_AFTER_MS as ACCOUNT_CHAIN_RETRY_AFTER_MS } from "./lib/health/account-chain.js";
 import { getChainRpcUrl } from "./lib/chain/event-contract.js";
@@ -97,7 +102,7 @@ import { onchainRegistryHealth } from "./lib/event/onchain-registry.js";
 import { issuerBindingHealth } from "./lib/issuer/binding.js";
 import { directoryHealth, startSnapshotMaintenance } from "./lib/event/directory-snapshot.js";
 import { listingStateHealth } from "./lib/event/listing-state.js";
-import { startPayoutReleaseJob, payoutSweepHealth, payoutSweepRunning } from "./lib/stripe/payout-release.js";
+import { startPayoutReleaseJob, payoutSweepHealth, payoutSweepRunning, takedownMoneyDue } from "./lib/stripe/payout-release.js";
 import { firstSalesHealth } from "./lib/stripe/first-sales.js";
 import { startPendingRefundRetryJob, pendingRefundsHealth } from "./lib/stripe/pending-refunds.js";
 import { stopTakingSales, waitForFulfilments } from "./lib/stripe/in-flight.js";
@@ -490,6 +495,14 @@ function healthReport() {
     // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
     // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
     contentReports: contentReportsHealth(),
+    // What WoCo has taken down. Red = a record cannot be read (what it names stays down; the whole
+    // folder unreadable = events are neither shown nor sold), or a follow-up step keeps failing.
+    // `down` is how many, never what: after restoring `.data` from a backup, compare it.
+    // `moneyDue` = sales held by a takedown that Stripe will release within two weeks unless somebody decides.
+    // `gateway.extra` = files our gateway refuses that nothing here denies: a "put back" that did not
+    // reach it, or a takedown record lost from `.data`. `/api/ops/takedowns` lists them.
+    takedowns: ((h, moneyDue, gateway) => ({ ...h, ok: h.ok && moneyDue === 0 && gateway.ok, moneyDue, gateway }))(
+      takedownsHealth(), takedownMoneyDue(), gatewayDenyHealth()),
     // The sections that follow the account stack (Phase 5, lib/health/account-sections.ts):
     // a section exists only on the stack it watches.
     // Kernel:
@@ -828,6 +841,9 @@ app.post("/api/payment/quote", async (c) => {
       return c.json({ ok: false, error: "Missing eventId, seriesId, chainId, or currency" }, 400);
     }
 
+    const removed = eventRefusal(body.eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
+
     const { getEvent } = await import("./lib/event/service.js");
     const event = await getEvent(body.eventId);
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
@@ -1126,6 +1142,7 @@ app.route("/api/privacy-notice", privacyNotice);
 
 // "Report this": illegal content and complaints (unauthenticated)
 app.route("/api/reports", reportsRoutes());
+app.route("/api/verdict", verdictRoute);
 
 // Passkey-account recovery escrow (sealed identity-seed bundle) — see
 // docs/PASSKEY_RECOVERY_PLAN.md §11.6.
@@ -1192,6 +1209,7 @@ setTimeout(() => void retryUnsentReports(), 30_000).unref();
 setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
 setTimeout(sweepClosedReports, 9 * 60_000).unref();
 setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
+startTakedowns();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();
 // A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.

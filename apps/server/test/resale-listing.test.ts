@@ -68,6 +68,7 @@ function world() {
     isSaleVoid: (s) => !!(s as unknown as { voided?: boolean }).voided,
     isOrderErased: () => false,
     cancellationGate: () => "open",
+    contentVerdict: () => "open",
     getEvent: async () => w.event,
     contractFor: () => ({ chainId: 1, address: "0x1", version: "ledger2" }) as never,
     eventEndMs: async () => Date.parse("2027-01-21T02:00:00Z"),

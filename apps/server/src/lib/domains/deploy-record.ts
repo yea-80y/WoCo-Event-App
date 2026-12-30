@@ -10,6 +10,7 @@
  */
 
 import { nameTargetFor, type NameTarget } from "../sub-ens/name-targets.js";
+import { buildVerdict } from "../takedown/gate.js";
 
 export const DEPLOY_RECORD_MISSING = "DEPLOY_RECORD_MISSING";
 
@@ -64,4 +65,13 @@ export function servedBuild(
   const id = record.kind === "site" ? entry.siteId : entry.eventId;
   if (record.id !== id || record.owner !== entry.ownerAddress.toLowerCase()) return null;
   return record.latestRef;
+}
+
+/** WoCo has taken down what the domain shows. The domain stays connected, so putting the page back brings it back. */
+export function domainTakenDown(
+  entry: { feedManifestHash: string },
+  lookup: (manifest: string) => NameTarget | null = nameTargetFor,
+): boolean {
+  const record = entry.feedManifestHash ? lookup(entry.feedManifestHash) : null;
+  return !!record && buildVerdict(record) === "removed";
 }

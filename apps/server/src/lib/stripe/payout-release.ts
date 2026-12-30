@@ -76,6 +76,7 @@ import {
 import { currentLivemode, liveFirstSaleReads, scanFirstSales } from "./first-sales.js";
 import { OPEN_DISPUTE_STATUSES } from "./dispute-status.js";
 import { cancellationGate, getCancellation, isSaleRefundSettled } from "../event/cancellations.js";
+import { accountVerdict, takedownHoldsPayout } from "../takedown/gate.js";
 import { payoutMinimum } from "./payout-minimums.js";
 import { resaleRefundedSince, resaleReserve } from "../resale/resales.js";
 import { getSale, isPersisting } from "./ticket-sales.js";
@@ -172,6 +173,16 @@ export interface PayoutGateway {
    * knows nothing of cancellations holds nothing.
    */
   cancellationHold?(eventId: string, sessionId: string): boolean;
+  /**
+   * True while WoCo has the event taken down, or cannot tell: what it took is not paid out. Lifts
+   * when the event is put back, or is cancelled and its refunds own the money. Zero I/O.
+   */
+  takedownHold?(eventId: string): boolean;
+  /**
+   * True while WoCo has this account's organiser blocked, or cannot tell. Nothing at all is paid:
+   * a surplus and a sale with no event on record belong to the account, not to an event. Zero I/O.
+   */
+  accountHeld?(stripeAccountId: string): boolean;
   /** The buyer may have neither ticket nor refund (unfinished-sales.ts): the organiser is not paid for it yet. */
   unfinishedSale?(sessionId: string): boolean;
   /**
@@ -611,6 +622,13 @@ export const liveGateway: PayoutGateway = {
     return gate === "unknown" || (gate === "cancelled" && !isSaleRefundSettled(eventId, sessionId));
   },
 
+  takedownHold: takedownHoldsPayout,
+
+  accountHeld(stripeAccountId) {
+    const organiser = organiserForAccount(stripeAccountId);
+    return !!organiser && accountVerdict(organiser) !== "open";
+  },
+
   unfinishedSale(sessionId) {
     // Unreadable: any sale may be one. Held, as for an unreadable cancellation record.
     if (!isPersisting()) return true;
@@ -793,6 +811,12 @@ async function settlePendingIntent(
         `[payout-release] Intent ${intent.idempotencyKey} not replayed: ${cancelled.length} sale(s) belong to a ` +
           `cancelled event (or the cancellation record is unreadable). The group waits until the intent can be abandoned.`,
       );
+      return false;
+    }
+    // And for an event taken down since: the set was chosen while it was up. The group waits, as above.
+    if (intent.sessionIds.some((id) => { const eventId = getEntry(id)?.eventId; return !!eventId && gateway.takedownHold?.(eventId) === true; })) {
+      outcome.deferred.push(...intent.sessionIds);
+      console.warn(`[payout-release] Intent ${intent.idempotencyKey} not replayed: a sale in it belongs to an event that is taken down.`);
       return false;
     }
     // The same for a resale refund already made: the balance no longer shows it as owed.
@@ -1031,6 +1055,13 @@ export async function releaseForAccount(
   const nowMs = now.getTime();
   const key = groupKey(stripeAccountId, currency);
 
+  // Before a pending payout is settled, so one journalled before the block is not replayed either.
+  if (gateway.accountHeld?.(stripeAccountId) === true) {
+    outcome.deferred.push(...entries.filter((e) => e.status === "held").map((e) => e.sessionId));
+    keepRefusalPaging(outcome, key);
+    return outcome;
+  }
+
   // The country picks the hold ceiling and the minimum payout. A group with
   // nothing held and no intent reads it only if it comes to pay (a surplus).
   const pending = getIntent(stripeAccountId, currency);
@@ -1064,6 +1095,7 @@ export async function releaseForAccount(
     // worse than a late payout. `heldPastCeiling` still counts them.
     const refundHold =
       (!!entry.eventId && gateway.cancellationHold?.(entry.eventId, entry.sessionId) === true) ||
+      (!!entry.eventId && gateway.takedownHold?.(entry.eventId) === true) ||
       gateway.unfinishedSale?.(entry.sessionId) === true;
     if (refundHold) outcome.deferred.push(entry.sessionId);
     const eventDue = nowMs >= new Date(entry.releaseAfter).getTime();
@@ -1484,6 +1516,22 @@ export function heldPastCeiling(now: Date = new Date()): { count: number; oldest
     if (!oldest || ceiling < oldest) oldest = ceiling;
   }
   return { count, oldestBreachedAt: oldest };
+}
+
+/** Warned this long before `holdCeilingAt`: time to put the event back, or cancel it and refund everyone. */
+const TAKEDOWN_DECISION_DAYS = 14;
+
+/**
+ * Held sales of a taken-down event or a blocked account that near the end of Stripe's hold. A
+ * takedown never pays out by itself, and Stripe releases the money whatever we decided, so
+ * somebody has to choose before then. A debt holds nothing.
+ */
+export function takedownMoneyDue(now: Date = new Date()): number {
+  const soon = now.getTime() + TAKEDOWN_DECISION_DAYS * 86_400_000;
+  return listHeld().filter((e) =>
+    !(typeof e.netAmount === "number" && e.netAmount <= 0) &&
+    ((!!e.eventId && takedownHoldsPayout(e.eventId)) || accountVerdict(e.organiserAddress) !== "open") &&
+    soon >= new Date(holdCeilingAt(e.recordedAt, countryCache.get(e.stripeAccountId))).getTime()).length;
 }
 
 /**
