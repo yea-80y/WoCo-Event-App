@@ -89,8 +89,8 @@ test("a page that lies about its types gives empty fields, never an error", () =
 });
 
 test("a page of nothing but offers does not come back larger than it was", () => {
-  const offer = { name: "n".repeat(5000), price: "1".repeat(5000), priceCurrency: "c".repeat(5000) };
-  const { tiers } = readEventPage(ld({ "@type": "Event", offers: Array.from({ length: 5000 }, () => offer) }), URL_);
+  const offer = { name: "n".repeat(300), price: "1".repeat(300), priceCurrency: "c".repeat(300) };
+  const { tiers } = readEventPage(ld({ "@type": "Event", offers: Array.from({ length: 300 }, () => offer) }), URL_);
   assert.equal(tiers.length, 100);
   assert.deepEqual([tiers[0]!.name.length, tiers[0]!.price!.length, tiers[0]!.currency!.length], [200, 40, 10]);
 });

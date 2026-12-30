@@ -96,11 +96,33 @@ test("an address is at most 254 characters, and a huge one is refused at once", 
   const address = (length: number) => `${"a".repeat(length - 6)}@b.com`;
   assert.equal(normalizeEmails([address(254)], MAX)?.unmailableCount, 0);
   assert.equal(normalizeEmails([address(255)], MAX)?.unmailableCount, 1);
-  // Any signed-in account can send this to /check; at a tenth of the size it used to hold the server for minutes.
+  // Any signed-in account can send this to /check; a tenth of it used to hold the server for half a minute.
   const from = performance.now();
   assert.equal(normalizeEmails([`a@${"a.".repeat(500_000)}@`], MAX)?.unmailableCount, 1);
   const ms = performance.now() - from;
   assert.ok(ms < 5000, `${ms.toFixed(0)} ms`);
+});
+
+test("a full list of the slowest addresses is checked quickly", () => {
+  // Against ordinary addresses on the same machine, not a clock: trying every dot made this list hundreds of times slower.
+  const time = (entry: string) => {
+    const list = new Array<string>(MAX).fill(entry);
+    const from = performance.now();
+    const out = normalizeEmails(list, MAX);
+    return { ms: performance.now() - from, unmailable: out?.unmailableCount };
+  };
+  const ordinary = `${"a".repeat(248)}@b.com`;
+  time(ordinary); // the first run pays for compiling the pattern
+  const good = time(ordinary);
+  const bad = time(`xxxx@${".".repeat(248)}@`);
+  assert.deepEqual([good.unmailable, bad.unmailable], [0, MAX]);
+  assert.ok(bad.ms < 1000 + good.ms * 20, `${bad.ms.toFixed(0)} ms against ${good.ms.toFixed(0)} ms`);
+});
+
+test("which addresses can be mailed", () => {
+  const bad = (entry: string) => normalizeEmails([entry], MAX)?.unmailableCount === 1;
+  for (const ok of ["a@b.c", "a@b.c.d", "a@.b.c", "a@b..c", "a@..c", "a.b+c@d-e.co.uk"]) assert.ok(!bad(ok), ok);
+  for (const no of ["", "a", "a@b", "a@b.", "a@.b", "a@..", "@b.c", "a@b@c.d", "a b@c.d", "a@b c.d"]) assert.ok(bad(no), no);
 });
 
 test("non-string entries are counted, never echoed", () => {

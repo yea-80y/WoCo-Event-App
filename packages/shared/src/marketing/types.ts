@@ -34,11 +34,12 @@ export const MARKETING_MAX_LIST_EMAILS = 20_000;
  *
  * No `g` flag: a shared regex with one would carry `lastIndex` between callers.
  *
- * The length comes first, and here rather than at each caller: 254 is the longest
- * address SMTP can carry, and past it the rest of the pattern takes time that grows
- * with the square of the text (40 KB of "a.a.a." held the server for seconds).
+ * Cheap on any text, because a caller can send 20,000 of them at once. The length
+ * comes first, here rather than at each caller (254 is the longest address SMTP can
+ * carry). `[^\s@][^\s@.]*\.` then names WHICH dot, the first that can be one: with
+ * `[^\s@]+\.` every dot was tried in turn, each time to the end of the text.
  */
-export const MAILABLE_EMAIL_RE = /^(?=\S{1,254}$)[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MAILABLE_EMAIL_RE = /^(?=\S{1,254}$)[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/;
 
 /**
  * One contact in an organiser's audience.
