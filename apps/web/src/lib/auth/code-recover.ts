@@ -73,6 +73,7 @@ export class CodeRecoverRefusedError extends ShownError {
   }
 }
 
+export const RECOVER_CLOSED_MESSAGE = "Your recovery was closed. Enter your code again to start over.";
 export const PASSKEY_NOT_ADDED_MESSAGE = "Your new passkey wasn't added to your account. Try again - your recovery code still works.";
 export const PASSKEY_MAYBE_ADDED_MESSAGE =
   "We couldn't tell yet whether your new passkey was added. Wait a minute, then press Try again. Your recovery code still works.";

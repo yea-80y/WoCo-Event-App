@@ -217,6 +217,8 @@ function deps(over: Partial<{
   envelope: SafePortabilityRead;
   standing: SafeKeyStanding | ((account: string) => SafeKeyStanding);
   record: ContentFeedResult<unknown> | Error;
+  /** What the full read finds, where it differs from the quick one. */
+  thorough: ContentFeedResult<unknown> | Error;
   locked: string | null;
 }> = {}): { deps: SafePasskeySignInDeps; calls: Calls } {
   const calls: Calls = { envelope: 0, standing: [], record: 0, locked: [], binding: 0 };
@@ -230,9 +232,9 @@ function deps(over: Partial<{
         const s = over.standing ?? "owner";
         return at(typeof s === "function" ? s(account) : s);
       },
-      readRecord: async () => {
+      readRecord: async (thorough) => {
         calls.record++;
-        const r = over.record ?? ABSENT;
+        const r = (thorough ? over.thorough : undefined) ?? over.record ?? ABSENT;
         if (r instanceof Error) throw r;
         return r;
       },
@@ -455,6 +457,33 @@ test("16: cross-platform needs a match or this device's pending record; a backup
   }
   // Platform: absent or unreadable proceeds (an outage never locks anyone out).
   assert.ok((await decideSafePasskeySignIn(signIn(), deps({ record: new Error("net") }).deps)).commit);
+});
+
+test("T5.4: 'no record' is read again in full before a sign-in opens an account the chain does not name this key on", async () => {
+  // The passkey now gives another secret: another key, whose own account nobody made. Its record says so.
+  const elsewhere = v2record(CARRIED, "main");
+  for (const standing of ["counterfactual", "unread"] as const) {
+    const d = deps({ standing, record: ABSENT, thorough: elsewhere });
+    assert.deepEqual(await decideSafePasskeySignIn(signIn(), d.deps), { commit: false, refusal: "record-mismatch", dropBinding: false }, standing);
+    assert.equal(d.calls.record, 2);
+    // Nothing there in full either, or no answer: an outage never locks anyone out.
+    for (const thorough of [ABSENT, new Error("net")]) {
+      assert.ok((await decideSafePasskeySignIn(signIn(), deps({ standing, record: ABSENT, thorough }).deps)).commit);
+    }
+  }
+  // The chain lists the key: there is nothing left to doubt. And one read is enough where it was full already, where it
+  // failed (not "absent"), and where this device made the account and has not written the record yet.
+  const own = { credentialId: CRED, parent: OWN };
+  for (const [input, over] of [
+    [{}, { standing: "owner", record: ABSENT }],
+    [{ attachment: "cross-platform", pendingRecord: own }, { standing: "counterfactual", record: ABSENT }],
+    [{}, { standing: "counterfactual", record: new Error("net") }],
+    [{ pendingRecord: own }, { standing: "counterfactual", record: ABSENT }],
+  ] as const) {
+    const d = deps({ ...over, thorough: elsewhere });
+    assert.ok((await decideSafePasskeySignIn(signIn(input), d.deps)).commit);
+    assert.equal(d.calls.record, 1);
+  }
 });
 
 test("the record read starts with the sign-in, not after the chain read", async () => {

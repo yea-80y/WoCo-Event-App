@@ -553,6 +553,14 @@ export async function makeRecoveryCode(opts: { account: string; first: PasskeyWi
   return ceremony("creation", async () => ((await inWindow("code-make", opts)) as PasskeyWindowCodeResult).keys);
 }
 
+/**
+ * A recovery code, entered in the window (two doors PR 4): its door's keys, and the address saved beside it when there
+ * was one - a hint, never trusted. The caller zeroes the keys.
+ */
+export async function enterRecoveryCode(opts: { account?: string } = {}): Promise<PasskeyWindowCodeResult> {
+  return ceremony("authentication", async () => (await inWindow("code-recover", opts)) as PasskeyWindowCodeResult);
+}
+
 // ---------------------------------------------------------------------------
 // Backup passkey (account-recovery guardian)
 // ---------------------------------------------------------------------------

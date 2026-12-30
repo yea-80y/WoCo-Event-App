@@ -11,6 +11,9 @@ import { ACCOUNT_STACK } from "@woco/shared/account/stack";
 
 const key = (parent: string) => `woco:passkeys:seen:${parent.toLowerCase()}`;
 
+/** When this device last remembered a list it had read, ms. Its own key: the list's format is on live devices. */
+const lookedKey = (parent: string) => `woco:passkeys:looked:${parent.toLowerCase()}`;
+
 function readSeen(parent: string): string[] | null {
   try {
     const raw = globalThis.localStorage?.getItem(key(parent));
@@ -27,6 +30,36 @@ function writeSeen(parent: string, keys: readonly string[]): void {
   } catch {
     /* private window or blocked storage: the alert simply stays quiet */
   }
+}
+
+function writeLooked(parent: string): void {
+  try {
+    globalThis.localStorage?.setItem(lookedKey(parent), String(Date.now()));
+  } catch {
+    /* as writeSeen */
+  }
+}
+
+/** The last time this device saw nothing new, or null (never, or before it kept the time). */
+export function lastLooked(parent: string): number | null {
+  try {
+    const at = Number(globalThis.localStorage?.getItem(lookedKey(parent)));
+    return Number.isSafeInteger(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The alert's title. A Safe account's list holds more than passkeys, and only the key's own record can say which, so
+ * there it is "a new way in" unless every one of them says it is a recovery code (two doors PR 4, must-do 7). The chain
+ * gives no date of its own: "since" is when this device last looked.
+ */
+export function addedTitle(n: number, o: { safe: boolean; codes: boolean; since: string | null }): string {
+  const one = o.codes ? "recovery code" : o.safe ? "way in" : "passkey";
+  const many = o.codes ? "recovery codes" : o.safe ? "ways in" : "passkeys";
+  const since = o.since ? ` since ${o.since}` : "";
+  return n === 1 ? `A new ${one} was added to your account${since}` : `${n} new ${many} were added to your account${since}`;
 }
 
 /** This device just put `added` on the list itself: never alert for it. */
@@ -66,11 +99,15 @@ export async function passkeysAddedSinceLastLook(parent: string, self: string, r
   const seen = readSeen(parent);
   if (seen === null) {
     writeSeen(parent, now);
+    writeLooked(parent);
     return [];
   }
   const added = newSince(seen, now, self);
   // Removals and nothing-new are remembered at once; additions only once answered.
-  if (added.length === 0) writeSeen(parent, now);
+  if (added.length === 0) {
+    writeSeen(parent, now);
+    writeLooked(parent);
+  }
   return added;
 }
 

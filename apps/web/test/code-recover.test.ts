@@ -30,11 +30,14 @@ import {
   PasskeyMaybeAddedError,
   PasskeyNotAddedError,
   putPasskeyOn,
+  RECOVER_CLOSED_MESSAGE,
   type CodeRecoverRefusal,
   type OpenedAccount,
   type PutPasskeyIo,
+  type RecoveredAccount,
 } from "../src/lib/auth/code-recover.ts";
-import { liveCodeRecoverIo, RECOVER_CLOSED_MESSAGE, type RecoveryPasskey } from "../src/lib/auth/code-recover-live.ts";
+import { RecoveredNotSignedInError, RECOVERY_LIMIT_MS, startRecovery, type CodeRecoveryHost } from "../src/lib/auth/code-recovery.ts";
+import { liveCodeRecoverIo, type RecoveryPasskey } from "../src/lib/auth/code-recover-live.ts";
 import { readDoorKind } from "../src/lib/auth/door-kinds.ts";
 import { checkLinkAnswer } from "../src/lib/auth/link-answer-check.ts";
 import { credentialIdBytes } from "../src/lib/auth/passkey-record.ts";
@@ -440,6 +443,131 @@ test("closed: the code's key signs nothing, though the screen still holds the fl
   await assert.rejects(w.io.storeRing(opened.ring), closed);
   await assert.rejects(w.io.grant(w.door, w.account, passkey("c3"), 1), closed);
   assert.deepEqual(w.posts, []);
+});
+
+// ── What the screen holds (code-recovery.ts) ────────────────────────────────
+
+async function held(w: Awaited<ReturnType<typeof world>>, over: Partial<CodeRecoveryHost<RecoveryPasskey>> & { hint?: string } = {}) {
+  const log: string[] = [];
+  const signedIn: RecoveredAccount[] = [];
+  let expire = () => {};
+  let open = () => true;
+  const recovery = await startRecovery<RecoveryPasskey>({
+    enterCode: async () => ({ keys: w.door.keys, account: over.hint ?? null }),
+    addressOf: appOwnerAddress,
+    io: (o) => ((open = o), w.io),
+    mayOpen: () => {},
+    makePasskey: async () => (log.push("make"), passkey("c3")),
+    signIn: async (_p, got) => (log.push("sign in"), signedIn.push(got), { finished: true }),
+    after: (ms, fn) => (log.push(`limit ${ms}`), (expire = fn), () => void log.push("limit off")),
+    ...over,
+  });
+  return { recovery, log, signedIn, expire: () => expire(), open: () => open() };
+}
+const zeroed = (w: Awaited<ReturnType<typeof world>>) => (Object.values(w.door.keys) as Uint8Array[]).every((k) => k.every((x) => x === 0));
+
+test("held: code, account, passkey, signed in - and the code's keys are gone the moment it is done", async () => {
+  const w = await world({ rotated: true });
+  const h = await held(w);
+  assert.deepEqual([h.recovery.account, h.log], [null, [`limit ${RECOVERY_LIMIT_MS}`]]);
+  assert.equal(await h.recovery.open(), w.account);
+  const steps: string[] = [];
+  assert.deepEqual(await h.recovery.addPasskey((s) => steps.push(s)), { finished: true });
+  assert.deepEqual(steps, ["making", "checking", "saving", "adding", "signing-in"]);
+  assert.deepEqual([h.signedIn[0]!.parent, h.signedIn[0]!.seed, h.signedIn[0]!.chain.gen], [w.account, w.seed, 1]);
+  assert.ok(zeroed(w) && h.recovery.ended && !h.recovery.passkeyWaiting && h.log.includes("limit off"));
+  await assert.rejects(h.recovery.open(), { message: RECOVER_CLOSED_MESSAGE });
+});
+
+test("held: a sign-in that fails after the change is told apart, and another try neither makes a passkey nor sends a change", async () => {
+  const w = await world();
+  let fail = true;
+  const h = await held(w, {
+    signIn: async () => {
+      if (fail) throw new Error("ring not read");
+      return { finished: true };
+    },
+  });
+  await h.recovery.open();
+  await assert.rejects(h.recovery.addPasskey(), RecoveredNotSignedInError);
+  // On the account, so nothing to delete; kept, so no window is needed.
+  assert.deepEqual([h.recovery.passkeyWaiting, h.recovery.passkeyMade, h.recovery.ended], [false, true, false]);
+  fail = false;
+  assert.deepEqual(await h.recovery.addPasskey(), { finished: true });
+  assert.equal(h.log.filter((l) => l === "make").length, 1);
+  assert.equal(w.chain.log.filter((l) => l.kind === "send").length, 1);
+});
+
+test("held: a passkey the server refused stays for another try, and is said to be waiting", async () => {
+  const w = await world();
+  const h = await held(w);
+  await h.recovery.open();
+  w.refuse.set("/api/keyring/ring", { status: 503, body: { ok: false, error: "busy" } });
+  await assert.rejects(h.recovery.addPasskey(), PasskeyNotAddedError);
+  assert.equal(h.recovery.passkeyWaiting, true);
+  w.refuse.clear();
+  await h.recovery.addPasskey();
+  assert.deepEqual([h.log.filter((l) => l === "make").length, h.recovery.passkeyWaiting], [1, false]);
+});
+
+test("held: signed in to another account here - refused before a passkey is made, and the code is kept", async () => {
+  const w = await world();
+  let other = true;
+  const h = await held(w, {
+    mayOpen: (a) => {
+      assert.equal(a, w.account);
+      if (other) throw new Error("signed in elsewhere");
+    },
+  });
+  await assert.rejects(h.recovery.open(), /signed in elsewhere/);
+  assert.equal(h.recovery.account, null);
+  other = false;
+  await h.recovery.open();
+  other = true;
+  await assert.rejects(h.recovery.addPasskey(), /signed in elsewhere/);
+  assert.deepEqual([h.log.includes("make"), w.posts, h.recovery.ended], [false, [], false]);
+});
+
+test("held: with no envelope the address saved beside the code finds the account, and the one typed from the kit wins over it", async () => {
+  const hinted = await world({ envelope: null });
+  assert.equal(await (await held(hinted, { hint: hinted.account })).recovery.open(), hinted.account);
+  const wrong = await world({ envelope: null });
+  const h = await held(wrong, { hint: addr(0xdead) });
+  await assert.rejects(h.recovery.open(), refused("not-at-address"));
+  assert.equal(await h.recovery.open(wrong.account), wrong.account);
+});
+
+test("held: closed while idle, the keys go at once; closed or out of time mid-change, the change is finished first", async () => {
+  const idle = await world();
+  const h = await held(idle);
+  await h.recovery.open();
+  h.recovery.close();
+  assert.ok(zeroed(idle) && h.recovery.ended && !h.open());
+  await assert.rejects(h.recovery.addPasskey(), { message: RECOVER_CLOSED_MESSAGE });
+
+  for (const how of ["close", "limit"] as const) {
+    const w = await world();
+    const m = await held(w);
+    await m.recovery.open();
+    let during = false;
+    await m.recovery.addPasskey((s) => {
+      if (s !== "adding") return;
+      if (how === "close") m.recovery.close();
+      else m.expire();
+      during = m.open() && !zeroed(w);
+    });
+    assert.ok(during, `${how}: the code's keys were taken from under the change`);
+    assert.equal(w.owners().length, 3);
+    assert.ok(zeroed(w) && m.recovery.ended);
+  }
+});
+
+test("held: left while the passkey was being made - nothing is changed, and the passkey is known to open nothing", async () => {
+  const w = await world();
+  const h = await held(w, { makePasskey: async () => (h.recovery.close(), passkey("c3")) });
+  await h.recovery.open();
+  await assert.rejects(h.recovery.addPasskey(), { message: RECOVER_CLOSED_MESSAGE });
+  assert.deepEqual([w.posts, w.owners().length, h.recovery.passkeyWaiting, zeroed(w)], [[], 2, true, true]);
 });
 
 // ── The seam ────────────────────────────────────────────────────────────────

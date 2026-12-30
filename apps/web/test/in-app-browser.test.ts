@@ -179,6 +179,7 @@ test("a route with a query, or any shape not on the list, never travels", () => 
     "#/event/abc?x=1",
     "#/link",
     "#/recover",
+    "#/recovery-code",
     "#/soon/thing",
     "#/coaster/0x" + "a".repeat(64),
     "#/event/a b",

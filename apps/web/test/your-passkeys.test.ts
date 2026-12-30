@@ -353,7 +353,7 @@ test("T4.4 the email sign-in goes only once the passkey that stays has just give
   assert.match(remove, /if \(!_deviceRole\) await _freshMainPasskey\(\);\s*await _removePasskeyConfirmed\(grantee, words\);/);
   const fresh = body(STORE, "async function _freshMainPasskey(");
   // The key in memory: a new answer compared against it.
-  assert.match(fresh, /if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\) \{\n\s+throw new Error\(/);
+  assert.match(fresh, /if \(material\.address\.toLowerCase\(\) !== _seedAddress\.toLowerCase\(\)\) \{\n\s+if \(answeredByPinned\(pinned, material\)\) throw _passkeyMovedError\(\);\n\s+throw new Error\(/);
   // The key not in memory: `_ensurePasskeyKey`, which compares against the in-memory address `_freshMainPasskey` requires.
   assert.match(fresh, /if \(_kind !== "passkey" \|\| _deviceRole \|\| !_seedAddress\) throw new MainPasskeyRequiredError\(\);/);
   const ensure = body(STORE, "async function _ensurePasskeyKey(");

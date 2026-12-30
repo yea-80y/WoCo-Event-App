@@ -13,6 +13,7 @@
     passkeyRefusalAdvice,
   } from "../../auth/passkey-refusal-copy.js";
   import { PASSKEY_PROVIDERS } from "@woco/shared";
+  import { refusalOffersCode } from "../../auth/code-offer.js";
   import type { SheetState } from "../../auth/sign-in-hint.js";
   import PasskeyReadyNotice from "./PasskeyReadyNotice.svelte";
   import { onMount, tick, type Snippet } from "svelte";
@@ -25,6 +26,8 @@
     onsettle?: () => void;
     /** "Link this device" (#746 step 4) was chosen: the modal closes for its screen. */
     onlink?: () => void;
+    /** "Use your recovery code" (two doors PR 4) was chosen; absent where accounts have none. */
+    oncode?: () => void;
     /** An organiser sign-in (`isOrganiserSignIn`): a passkey is the only way in, so say so where it can't work. */
     organiser?: boolean;
     /** The sheet's other main way in (email / Google), placed right under the passkey button. */
@@ -33,7 +36,7 @@
     sheet?: SheetState;
   }
 
-  let { oncomplete, onstart, onsettle, onlink, organiser = false, alternative, sheet = "new" }: Props = $props();
+  let { oncomplete, onstart, onsettle, onlink, oncode, organiser = false, alternative, sheet = "new" }: Props = $props();
   /** Where focus goes when a sign-in found nothing: the create choice this sheet shows. */
   let createChoice = $state<HTMLButtonElement | undefined>();
   let createLink = $state<HTMLButtonElement | undefined>();
@@ -45,6 +48,8 @@
   let offerCreate = $state(false);
   /** A sign-in from another device that could not be confirmed (#746): points at "Add this device". */
   let otherDevice = $state(false);
+  /** This passkey does not open the account (any more): points at the recovery code (must-do 4). */
+  let offerCode = $state(false);
   /** "Can't find your passkey on this device?" (#746), opened by its link or after a sign-in found nothing. */
   let showHelp = $state(false);
   /** After a new account: its passkey stays on this kind of device (Samsung Pass, Windows Hello). */
@@ -72,6 +77,7 @@
     let apple: ReturnType<typeof appleDevice> = null;
     error = null;
     otherDevice = false;
+    offerCode = false;
     onstart?.(mode);
     try {
       const res = await auth.loginPasskeyResult(mode);
@@ -85,6 +91,7 @@
         oncomplete?.();
         return;
       }
+      offerCode = mode === "signin" && refusalOffersCode(res.error);
       if (res.orphaned || res.removed) {
         // The modal's one-shot notice explains this refusal (#255, and an added
         // passkey removed from its account, #746) - a red line here would say
@@ -229,13 +236,17 @@
         </button>
       {/if}
 
+      {#if oncode}
+        <button class="create-btn" class:emphasised={offerCode} onclick={oncode} disabled={auth.busy}>Use your recovery code</button>
+      {/if}
+
       {#if !showHelp}
         <button class="help-link" onclick={() => (showHelp = true)} disabled={auth.busy}>
           Can't find your passkey?
         </button>
       {:else}
         {#await import("./PasskeyHelp.svelte") then { default: PasskeyHelp }}
-          <PasskeyHelp busy={auth.busy} onretry={() => run("signin")} {onlink} />
+          <PasskeyHelp busy={auth.busy} onretry={() => run("signin")} {onlink} {oncode} />
         {/await}
       {/if}
     </div>

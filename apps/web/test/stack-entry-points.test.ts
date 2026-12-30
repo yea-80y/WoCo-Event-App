@@ -54,10 +54,12 @@ const STACK_READS: Record<string, number> = {
   // the owed move when nothing of this device's was left (Safe only; the owed state itself is the doors', Safe's).
   // 5b4b-3 PR 3b: +1 - the one press's offer is Safe's (the Kernel card plans its own).
   // Two doors PR 3: +4 - a recovery code is added, offered and named only under Safe, and its removal's words.
-  "lib/auth/auth-store.svelte.ts": 43,
+  // Two doors PR 4: +2 - getting back in with a code is Safe's, and so is naming it when a passkey's secret moved.
+  "lib/auth/auth-store.svelte.ts": 45,
   "lib/auth/stack-key.ts": 2,
   "lib/auth/passkey-record.ts": 1,
-  "lib/auth/backup-prompt.ts": 1,
+  // Two doors PR 4: +1 - the recovery code's own rail.
+  "lib/auth/backup-prompt.ts": 2,
   "lib/auth/new-passkey-alert.ts": 1,
   // 5b4b-1: Your passkeys reads the Safe owner list. Two doors PR 3: +1 - which of them are recovery codes.
   "lib/auth/your-passkeys-data.ts": 2,

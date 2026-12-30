@@ -104,6 +104,7 @@ import {
   hasStoredPasskeyCredential,
   clearPasskeyCredential,
   createAddedPasskey,
+  enterRecoveryCode,
   asCeremonyCancel,
   PasskeyCeremonyCancelledError,
 } from "./passkey-account.js";
@@ -123,6 +124,7 @@ import {
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
+import { answeredByPinned, PasskeyMovedError } from "./passkey-moved.js";
 import { DOORS_UNREAD_MESSAGE, LAST_CODE_MESSAGE, LAST_OPENER_SELF_MESSAGE, OPENERS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
 import { nextDoorsAnswer, owedFinish, reusableDoorsAnswer, type DoorsAnswer, type OwedFinish } from "./doors-answer.js";
 import { WRITES_HELD_MESSAGE, writesHeld, writesHeldBy } from "../swarm/write-hold.js";
@@ -1292,6 +1294,8 @@ async function _restoreAuthAfterRotation(): Promise<void> {
  * Do not restore the old claim; it is the assumption that produced the bug.
  */
 async function _clearStaleAuthForSwitch(address: string): Promise<void> {
+  // Every sign-in that commits comes through here: whatever the last passkey answered no longer matters.
+  _passkeyMoved = null;
   const priorParent = await getKV<string>(StorageKeys.PARENT_ADDRESS);
   if (priorParent && priorParent.toLowerCase() !== address.toLowerCase()) {
     const priorSeedAddr = await getKV<string>(StorageKeys.SEED_ADDRESS);
@@ -1334,12 +1338,35 @@ let _passkeyKeyInFlight: Promise<void> | null = null;
 // straight after: cancelling the passkey sheet must not open a second one (#746 fix 1).
 let _offerPickerNext = false;
 
+/** This sign-in's passkey now gives another secret (must-do 9): what the banner says, until a passkey answers right,
+ *  a new sign-in starts, or the account is left. */
+let _passkeyMoved = $state<string | null>(null);
+
+function _passkeyMovedError(): PasskeyMovedError {
+  const e = new PasskeyMovedError(ACCOUNT_STACK === "safe");
+  _passkeyMoved = e.message;
+  return e;
+}
+
+/** The credential pinned here, only while the pin is this sign-in's own: another tab signing in as someone else moves
+ *  the pin and this device's stored sign-in key together. */
+async function _pinnedForThisSignIn(): Promise<string | null> {
+  const [pin, stored] = await Promise.all([
+    getKV<PasskeyCredentialHandle>(StorageKeys.PASSKEY_CREDENTIAL),
+    getKV<string>(StorageKeys.SEED_ADDRESS),
+  ]).catch(() => [null, null] as const);
+  return pin && stored && stored.toLowerCase() === _seedAddress?.toLowerCase() ? pin.credentialId : null;
+}
+
+
 async function _ensurePasskeyKey(): Promise<void> {
   _expireUnlockIfDue();
   if (_passkeyPrivateKey && _passkeyKeys && _seedAddress) return;
   if (_passkeyKeyInFlight) return _passkeyKeyInFlight;
   _passkeyKeyInFlight = (async () => {
     let result: Awaited<ReturnType<typeof restorePasskeyAccount>>;
+    // Read before the sheet: a picker that answers with another passkey moves the pin.
+    const pinned = await _pinnedForThisSignIn();
     try {
       result = await restorePasskeyAccount({ retryDiscoverable: _offerPickerNext });
     } catch (e) {
@@ -1378,6 +1405,9 @@ async function _ensurePasskeyKey(): Promise<void> {
     // recoverAndRekey), so it is the authority; KV is only a cold-start fallback.
     const sessionSeedAddr = _seedAddress ?? (await getKV<string>(StorageKeys.SEED_ADDRESS));
     if (sessionSeedAddr && sessionSeedAddr.toLowerCase() !== result.address.toLowerCase()) {
+      // The very passkey this device signed in with, giving another secret than it did: not a wrong pick, so its pin
+      // stays, and there is no other account to switch to (two doors PR 4, must-do 9).
+      if (answeredByPinned(pinned, result)) throw _passkeyMovedError();
       // Unpin the credential we just proved wrong. `authenticatePasskey` writes
       // PASSKEY_CREDENTIAL for whatever the picker returned BEFORE this guard can
       // run, so a wrong pick leaves the wrong credential pinned: the next ceremony
@@ -1408,6 +1438,7 @@ async function _ensurePasskeyKey(): Promise<void> {
     _passkeyPrivateKey = result.privateKey;
     _passkeyKeys = result.keys;
     _seedAddress = result.address; // PRF-EOA address — seed slot/AAD key
+    _passkeyMoved = null;
   })();
   const inFlight = _passkeyKeyInFlight;
   try {
@@ -3855,6 +3886,69 @@ async function _settleLinkedPasskeySafe(
   return { finished };
 }
 
+// ---------------------------------------------------------------------------
+// Getting back in with a recovery code (two doors PR 4). The flow lives in the
+// lazily loaded `code-recovery.ts`; only what needs this store's state is here.
+// ---------------------------------------------------------------------------
+
+/** The code is entered now, inside the tap: this opens its window. The caller ends the recovery with `close()`. */
+async function startCodeRecovery(): Promise<import("./code-recovery.js").CodeRecovery> {
+  if (ACCOUNT_STACK !== "safe") throw new ShownError(NOT_YET_MESSAGE);
+  const [m, live, { appOwnerAddress }] = await Promise.all([
+    import("./code-recovery.js"),
+    import("./code-recover-live.js"),
+    import("./safe-account.js"),
+  ]);
+  const mayOpen = (account: string) => {
+    if (isConnected && _parent?.toLowerCase() !== account.toLowerCase()) throw new ShownError(m.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE);
+  };
+  return m.startRecovery<import("./passkey-account.js").AddedPasskey>({
+    enterCode: () => enterRecoveryCode(),
+    addressOf: (ownerKey) => appOwnerAddress(ownerKey),
+    io: (open) => live.liveCodeRecoverIo({ open }),
+    mayOpen,
+    // Nothing excluded: the passkey that stopped working may sit in this same manager, and must not block a new one.
+    makePasskey: () =>
+      createAddedPasskey({
+        exclude: [],
+        createdOn: new Date().toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
+      }),
+    signIn: (passkey, got) => _signInRecovered(passkey, got, () => mayOpen(got.parent)),
+    after: (ms, fn) => {
+      const t = setTimeout(fn, ms);
+      return () => clearTimeout(t);
+    },
+  });
+}
+
+/**
+ * This device signs in with the passkey a recovery just put on the account, by the link sign-in's own rule
+ * (`_safeCarriedCheck`): the chain lists it, and the ring it anchors names these keys. Signed in to the same account
+ * already - with the passkey that stopped working - the old session goes first and after, as at the one press's switch.
+ */
+async function _signInRecovered(
+  passkey: import("./passkey-account.js").AddedPasskey,
+  got: import("./code-recover.js").RecoveredAccount,
+  still: () => void,
+): Promise<import("./device-link.js").LinkSettled> {
+  if (_busy) throw new Error("A sign-in is already in progress.");
+  const login: import("./device-link.js").LinkingPasskey = { ...passkey, handleKind: "added", attachment: "platform" };
+  _busy = true;
+  try {
+    const commit = await _safeCarriedCheck(login, got, got.listedAt);
+    // The check can take its whole read budget: another account signed in meanwhile is not replaced by this one.
+    still();
+    const before = isConnected;
+    if (before) await resetSession();
+    await _commitSafePasskey(login, commit, "signin");
+    if (before) await _restoreAuthAfterRotation();
+  } finally {
+    _busy = false;
+  }
+  const { credentialIdBytes } = await import("./passkey-record.js");
+  return _settleLinkedPasskeySafe(login, got, credentialTagOf(credentialIdBytes(passkey.credentialId)));
+}
+
 /** A link's answer against the account's key ring on its own chain (`link-answer-check.ts`); the chain to keep. */
 async function _checkLinkAnswer(secret: import("./pairing-channel.js").LinkSecret): Promise<import("./account-chain.js").AccountChain> {
   const [{ checkLinkAnswer }, { fetchKeyRing }] = await Promise.all([import("./link-answer-check.js"), import("../keyring/ring-read.js")]);
@@ -3875,10 +3969,12 @@ async function _freshMainPasskey(): Promise<void> {
       throw asCeremonyCancel(e);
     });
   } else {
+    const pinned = await _pinnedForThisSignIn();
     const material = await restorePasskeyAccount({ retryDiscoverable: false }).catch((e) => {
       throw asCeremonyCancel(e);
     });
     if (material.address.toLowerCase() !== _seedAddress.toLowerCase()) {
+      if (answeredByPinned(pinned, material)) throw _passkeyMovedError();
       throw new Error("That passkey opens a different account. Use the one you signed in with.");
     }
   }
@@ -6968,6 +7064,7 @@ async function clearAllAuth(): Promise<void> {
   _keyRingNotice = null;
   _linkNotice = null;
   _linkUnfinished = false;
+  _passkeyMoved = null;
   _onePressNotice = null;
   _pendingRemoval = null;
   _removalDone = null;
@@ -7076,6 +7173,9 @@ export const auth = {
     return (await import("./door-kinds.js")).readDoorKinds(account, keys);
   },
   linkThisDevice,
+  startCodeRecovery,
+  /** This sign-in's passkey gives another secret than it did (must-do 9): what to tell the person, or null. */
+  get passkeyMoved() { return _passkeyMoved; },
   approveDeviceLink,
   /** Safe: this passkey was linked but its envelope is not written yet - it signs in on this device only. */
   get linkUnfinished() { return _linkUnfinished; },

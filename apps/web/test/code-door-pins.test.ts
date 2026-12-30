@@ -30,7 +30,10 @@ function body(decl: string): string {
 }
 
 test("T2.8 nothing on the code's path writes to this device", () => {
-  const files = ["lib/auth/code-door.ts", "lib/auth/code-door-live.ts", "lib/auth/door-kinds.ts", "lib/components/passkeys/RecoveryCodePanel.svelte"];
+  const files = ["lib/auth/code-door.ts", "lib/auth/code-door-live.ts", "lib/auth/door-kinds.ts", "lib/components/passkeys/RecoveryCodePanel.svelte",
+    // Getting back in (PR 4).
+    "lib/auth/code-recover.ts", "lib/auth/code-recover-live.ts", "lib/auth/code-recovery.ts", "lib/auth/code-session.ts", "lib/components/passkeys/RecoverWithCode.svelte",
+  ];
   for (const f of files) {
     assert.doesNotMatch(code(read(f)), /localStorage|sessionStorage|indexedDB|putKV|delKV|caches\.|document\.cookie/, f);
   }
@@ -50,6 +53,47 @@ test("T2.8 the code's keys leave the window for one caller, which hands them to 
   // Nothing logs the door or its keys.
   assert.doesNotMatch(LIVE, /console\./);
   assert.doesNotMatch(code(read("lib/auth/code-door.ts")), /console\.\w+\([^)]*\bdoor\b/);
+});
+
+test("PR 4: an entered code's keys leave the window for one caller, which holds them until the recovery ends", () => {
+  const using = (re: RegExp) =>
+    walk(SRC)
+      .filter((f) => !f.includes("auth-window") && re.test(code(readFileSync(f, "utf8"))))
+      .map((f) => f.slice(SRC.length))
+      .sort();
+  assert.deepEqual(using(/(?:inWindow|passkeyWindow|_runWindow)\("code-recover"|\benterRecoveryCode\b/), ["lib/auth/auth-store.svelte.ts", "lib/auth/passkey-account.ts"]);
+  assert.deepEqual(using(/\bstartRecovery\b/), ["lib/auth/auth-store.svelte.ts", "lib/auth/code-recovery.ts"]);
+  const b = body("async function startCodeRecovery(");
+  assert.match(b, /\{\s*if \(ACCOUNT_STACK !== "safe"\) throw new ShownError\(NOT_YET_MESSAGE\);/);
+  assert.match(b, /enterCode: \(\) => enterRecoveryCode\(\),/);
+  // Another account signed in here is never replaced; the passkey that stopped working never blocks a new one.
+  assert.match(b, /if \(isConnected && _parent\?\.toLowerCase\(\) !== account\.toLowerCase\(\)\) throw new ShownError\(m\.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE\);/);
+  assert.match(b, /createAddedPasskey\(\{\s*exclude: \[\],/);
+  // The two spare places are a recovery's alone, whatever else learns to add a way in.
+  // Twice: the ring that carries the passkey, and the change that adds it.
+  assert.deepEqual(using(/recovery: true/), ["lib/auth/code-recover-live.ts", "lib/auth/code-recover.ts"]);
+  for (const f of ["lib/auth/code-recover.ts", "lib/auth/code-recover-live.ts", "lib/auth/code-recovery.ts", "lib/auth/code-session.ts"]) {
+    assert.doesNotMatch(code(read(f)), /console\.\w+\([^)]*\b(?:door|keys)\b[^."']/, f);
+  }
+});
+
+test("PR 4: the recovered passkey signs in by the linked device's rule - checked before anything is kept, another account never replaced", () => {
+  const b = body("async function _signInRecovered(");
+  const order = [
+    'if (_busy) throw new Error("A sign-in is already in progress.");',
+    "const commit = await _safeCarriedCheck(login, got, got.listedAt);",
+    "still();",
+    "const before = isConnected;",
+    "if (before) await resetSession();",
+    'await _commitSafePasskey(login, commit, "signin");',
+    "if (before) await _restoreAuthAfterRotation();",
+    "return _settleLinkedPasskeySafe(",
+  ].map((s) => {
+    const i = b.indexOf(s);
+    assert.ok(i >= 0, `missing: ${s}`);
+    return i;
+  });
+  assert.deepEqual(order, [...order].sort((x, y) => x - y));
 });
 
 test("T2.8 a recovery code is no way to sign in: no login kind names it", () => {

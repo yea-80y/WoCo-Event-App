@@ -8,13 +8,14 @@ import { SAFE_ACCOUNT_CHAIN_ID } from "@woco/shared/safe/stack";
 import { get, post } from "../api/http.js";
 import { safeOpApi } from "../api/safe-op.js";
 import { registerDeviceGrantInTime, revokeDeviceGrant } from "../api/device-grants.js";
+import { ShownError } from "../shown-error.js";
 import { memberOf, storeKeyRing } from "../keyring/members.js";
 import { fetchKeyRing } from "../keyring/ring-read.js";
 import { chainLogRpcs } from "../chain/read-rpc.js";
 import { signDeviceGrant, signDeviceGrantRevoke } from "./device-grant-sign.js";
 import type { CodeDoor } from "./code-door.js";
 import { openCodeSession, type CodeSession } from "./code-session.js";
-import type { PutPasskeyIo } from "./code-recover.js";
+import { RECOVER_CLOSED_MESSAGE, type PutPasskeyIo } from "./code-recover.js";
 import { readDoorKind, writeDoorKind } from "./door-kinds.js";
 import type { PasskeyKeyMaterial } from "./passkey-account.js";
 import { credentialIdBytes } from "./passkey-record.js";
@@ -28,8 +29,6 @@ import { safeReadRpcs, safeSignInReader, safeUnlockSigner } from "./safe-store.j
 
 /** The passkey a recovery puts on the account: its keys and which credential it is. */
 export type RecoveryPasskey = PasskeyKeyMaterial & { credentialId: string };
-
-export const RECOVER_CLOSED_MESSAGE = "Your recovery was closed. Enter your code again to start over.";
 
 const keyHex = (b: Uint8Array) => {
   let s = "0x";
@@ -55,12 +54,12 @@ export interface CodeRecoverLiveOpts {
 export function liveCodeRecoverIo(o: CodeRecoverLiveOpts): PutPasskeyIo<RecoveryPasskey> {
   let session: CodeSession | null = null;
   const send = async <T>(path: string, body: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<ApiResponse<T>> => {
-    if (!session || !o.open()) throw new Error(RECOVER_CLOSED_MESSAGE);
+    if (!session || !o.open()) throw new ShownError(RECOVER_CLOSED_MESSAGE);
     return session.post<T>(path, body, opts);
   };
   const relay = async (body: object) => must(await send("/api/swarm/soc", { ...body }), "the relay refused the record");
   const ownerKey = (door: CodeDoor) => {
-    if (!o.open()) throw new Error(RECOVER_CLOSED_MESSAGE);
+    if (!o.open()) throw new ShownError(RECOVER_CLOSED_MESSAGE);
     return keyHex(door.keys.ownerKey);
   };
   return {
