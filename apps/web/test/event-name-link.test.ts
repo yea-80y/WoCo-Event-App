@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { eventNameUrl, feedOfManifestChunk, type EventNameDeps } from "../src/lib/sub-ens/event-name-link.js";
 
 const HACKATHON_MANIFEST = Uint8Array.from(Buffer.from(
@@ -60,4 +61,13 @@ test("no feed signer, or an unreadable chunk, falls back (null) rather than gues
   const names = [{ label: "hackathon", contentHash: HASH, role: "url" }];
   assert.equal(await eventNameUrl({ eventId: EVENT_ID }, deps(names, { [HASH]: HACKATHON_MANIFEST })), null);
   assert.equal(await eventNameUrl({ eventId: EVENT_ID, creatorFeedSigner: SIGNER }, deps(names, {})), null);
+});
+
+test("an announcement is sent only once the event's own name has been looked for", () => {
+  const src = readFileSync(new URL("../src/lib/creator/audience/MarketingComposer.svelte", import.meta.url), "utf8");
+  assert.match(src, /sendMarketingTest\([^)]*await htmlToSend\(\)/, "a test email");
+  assert.match(src, /htmlBody: await htmlToSend\(\)/, "the broadcast");
+  const send = src.slice(src.indexOf("async function htmlToSend"), src.indexOf("function buildHtml(): string"));
+  assert.ok(send.indexOf("await nameByEvent.get(ev.eventId)") > 0 && send.indexOf("await nameByEvent.get(ev.eventId)") < send.indexOf("eventLink = {"));
+  assert.ok(send.indexOf("eventLink = {") < send.indexOf("return buildHtml();"));
 });
