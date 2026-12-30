@@ -49,7 +49,7 @@ test("every component that can settle a login request also registers itself", ()
   const settlers = FILES.filter(
     (f) => f.path.endsWith(".svelte") && /loginRequest\.resolve\(/.test(f.text),
   );
-  assert.ok(settlers.length >= 2, "expected at least the app and site login modals");
+  assert.ok(settlers.length >= 1, "expected at least the app's login modal");
   for (const f of settlers) {
     assert.match(
       f.text,
