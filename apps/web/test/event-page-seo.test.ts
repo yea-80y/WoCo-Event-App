@@ -5,7 +5,7 @@
  *
  * By SOURCE SCAN (the components declare `$state`, which Node cannot load).
  *
- * MUTATION: drop `&head=2` from the page-config request and "the app asks for the
+ * MUTATION: drop `&head=2` or `&details=1` from the page-config request and "the app asks for the
  * head it renders" goes red; pass `window.location.href` from SiteApp, or stop
  * reading the baked canonical, and "a single-event page states its canonical" goes
  * red; drop `cancelled` from EventPage and "the runtime says when it is cancelled"
@@ -19,8 +19,8 @@ const SRC = new URL("../src/", import.meta.url).pathname;
 const read = (p: string) => readFileSync(SRC + p, "utf-8");
 const code = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/<!--[\s\S]*?-->/g, "").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
 
-test("the app asks for the head it renders (head=2): an app that does not ask never gets one", () => {
-  assert.match(code(read("lib/api/sites.ts")), /\/page-config\?apiUrl=\$\{encodeURIComponent\(opts\.apiUrl\)\}&head=2`/);
+test("the app asks for the head it renders (head=2, details=1): an app that does not ask never gets one", () => {
+  assert.match(code(read("lib/api/sites.ts")), /\/page-config\?apiUrl=\$\{encodeURIComponent\(opts\.apiUrl\)\}&head=2&details=1`/);
 });
 
 test("a single-event page states its baked canonical as the Event's url, or none - never the URL it is read through", () => {

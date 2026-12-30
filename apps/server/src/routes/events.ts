@@ -175,7 +175,12 @@ events.get("/:id", async (c) => {
     const read = await readEventDetails(eventId, validHint);
     if (read.status === "error") return c.json({ ok: false, error: "Failed to get event" }, 500);
     const event = read.data;
-    if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
+    if (!event) {
+      // `EVENT_GONE`: read for certain and deleted, so a page that shows its own copy takes it down.
+      // Without it "not found" can also be a read that did not get through, and the copy stays.
+      const gone = read.keep !== false && getRecordedFeedSigner(eventId) !== null;
+      return c.json({ ok: false, error: "Event not found", ...(gone ? { code: "EVENT_GONE" } : {}) }, 404);
+    }
     // #644: the server's record of a cancellation wins over the feed's field.
     return c.json({ ok: true, data: withCancellation(event) });
   } catch (err) {

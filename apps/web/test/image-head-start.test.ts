@@ -56,7 +56,7 @@ function src(rel: string): string {
 
 test("each published-page image gives the head start the same inputs as its fallback", () => {
   const page = src("../src/lib/components/site/EventPage.svelte");
-  assert.match(page, /use:imageHeadStart=\{\{ imageHash: event\.imageHash, preferredGateway: BEE_GATEWAY, storedOn: event\.gatewayUrl \}\}\s*onerror=\{\(e\) => useNextImageUrl\(e, event\?\.imageHash, BEE_GATEWAY, event\?\.gatewayUrl\)\}/);
+  assert.match(page, /use:imageHeadStart=\{\{ imageHash: shown\.imageHash, preferredGateway: BEE_GATEWAY, storedOn: shown\.gatewayUrl \}\}\s*onerror=\{\(e\) => useNextImageUrl\(e, shown\?\.imageHash, BEE_GATEWAY, shown\?\.gatewayUrl\)\}/);
   const grid = src("../src/lib/components/site/sections/EventsGridSection.svelte");
   assert.match(grid, /use:imageHeadStart=\{\{ imageHash: ev\.imageHash, storedOn: ev\.gatewayUrl \}\}\s*onerror=\{\(e\) => useNextImageUrl\(e, ev\.imageHash, undefined, ev\.gatewayUrl\)\}/);
   const featured = src("../src/lib/components/site/sections/FeaturedEventSection.svelte");
