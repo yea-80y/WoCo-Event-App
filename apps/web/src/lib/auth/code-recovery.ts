@@ -42,11 +42,14 @@ export interface CodeRecoveryHost<P extends { address: string }> {
   /** The address of an owner key, lowercase. */
   addressOf(ownerKey: Uint8Array): string;
   io(open: () => boolean): PutPasskeyIo<P>;
-  /** Throws, in words, while this device is signed in to another account. */
-  mayOpen(account: string): void;
+  /** Throws, in words, while this device is signed in to another account. Its answer throws once this device's sign-in
+   *  is no longer what it was: a sign-out, or another sign-in, during a recovery stands. */
+  mayOpen(account: string): () => void;
   /** A new passkey on this device, never pinned or signed in with here. */
   makePasskey(): Promise<P>;
-  signIn(passkey: P, got: RecoveredAccount): Promise<{ finished: boolean }>;
+  /** `still`: called again right before anything of the new sign-in is kept. */
+  signIn(passkey: P, got: RecoveredAccount, still: () => void): Promise<{ finished: boolean }>;
+  /** `fn` once `ms` of real time have passed, sleep included; the answer calls it off. */
   after(ms: number, fn: () => void): () => void;
 }
 
@@ -70,6 +73,7 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
   const entered = await h.enterCode();
   const door: CodeDoor = { address: h.addressOf(entered.keys.ownerKey), keys: entered.keys };
   const hint = entered.account ?? null;
+  const deadline = Date.now() + RECOVERY_LIMIT_MS;
   let ended = false;
   let closing = false;
   let running = false;
@@ -91,10 +95,16 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
   const stopClock = h.after(RECOVERY_LIMIT_MS, close);
   const io = h.io(() => !ended);
 
+  /** By the clock, not the timer: a laptop that slept wakes with the timer late. */
+  const live = () => {
+    if (Date.now() >= deadline) close();
+    if (ended || closing) throw new ShownError(RECOVER_CLOSED_MESSAGE);
+  };
+
   /** One step at a time; a close meanwhile takes effect when it settles. */
   async function step<T>(run: () => Promise<T>): Promise<T> {
-    if (ended || closing) throw new ShownError(RECOVER_CLOSED_MESSAGE);
     if (running) throw new Error("recovery: a step is already running");
+    live();
     running = true;
     try {
       return await run();
@@ -129,13 +139,13 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
         const o = opened;
         if (!o) throw new Error("recovery: no account opened yet");
         // Before a passkey is made: a refusal after it would leave one that opens nothing.
-        h.mayOpen(o.account);
+        const still = h.mayOpen(o.account);
         if (!made) {
           onStep("making");
           made = await h.makePasskey();
           waiting = true;
           // Left, or out of time, while the passkey was being made: nothing has been changed, so nothing is.
-          if (closing) throw new ShownError(RECOVER_CLOSED_MESSAGE);
+          live();
         }
         const passkey = made;
         const got = await putPasskeyOn(io, door, o, passkey, onStep);
@@ -143,8 +153,8 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
         onStep("signing-in");
         let settled: { finished: boolean };
         try {
-          h.mayOpen(o.account);
-          settled = await h.signIn(passkey, got);
+          still();
+          settled = await h.signIn(passkey, got, still);
         } catch (e) {
           console.warn("[auth] recovery: the passkey is on the account, the sign-in did not finish:", e);
           throw new RecoveredNotSignedInError(e);

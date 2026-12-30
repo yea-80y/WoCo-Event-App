@@ -456,7 +456,7 @@ async function held(w: Awaited<ReturnType<typeof world>>, over: Partial<CodeReco
     enterCode: async () => ({ keys: w.door.keys, account: over.hint ?? null }),
     addressOf: appOwnerAddress,
     io: (o) => ((open = o), w.io),
-    mayOpen: () => {},
+    mayOpen: () => () => {},
     makePasskey: async () => (log.push("make"), passkey("c3")),
     signIn: async (_p, got) => (log.push("sign in"), signedIn.push(got), { finished: true }),
     after: (ms, fn) => (log.push(`limit ${ms}`), (expire = fn), () => void log.push("limit off")),
@@ -517,6 +517,7 @@ test("held: signed in to another account here - refused before a passkey is made
     mayOpen: (a) => {
       assert.equal(a, w.account);
       if (other) throw new Error("signed in elsewhere");
+      return () => {};
     },
   });
   await assert.rejects(h.recovery.open(), /signed in elsewhere/);
@@ -560,6 +561,33 @@ test("held: closed while idle, the keys go at once; closed or out of time mid-ch
     assert.equal(w.owners().length, 3);
     assert.ok(zeroed(w) && m.recovery.ended);
   }
+});
+
+test("held: a sign-out during the change stands - the passkey is on the account, and this device is not signed in with it", async () => {
+  const w = await world();
+  let signedOut = false;
+  const h = await held(w, {
+    mayOpen: () => () => {
+      if (signedOut) throw new Error("signed out");
+    },
+  });
+  await h.recovery.open();
+  await assert.rejects(h.recovery.addPasskey((s) => (signedOut ||= s === "adding")), RecoveredNotSignedInError);
+  assert.deepEqual([h.log.includes("sign in"), w.owners().length], [false, 3]);
+});
+
+test("held: out of time by the clock, though the timer never fired - the laptop slept", async () => {
+  const now = Date.now;
+  const w = await world();
+  const h = await held(w);
+  await h.recovery.open();
+  try {
+    Date.now = () => now() + RECOVERY_LIMIT_MS;
+    await assert.rejects(h.recovery.addPasskey(), { message: RECOVER_CLOSED_MESSAGE });
+  } finally {
+    Date.now = now;
+  }
+  assert.ok(zeroed(w) && h.recovery.ended && !h.log.includes("make"));
 });
 
 test("held: left while the passkey was being made - nothing is changed, and the passkey is known to open nothing", async () => {

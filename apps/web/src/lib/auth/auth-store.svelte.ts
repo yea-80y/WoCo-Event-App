@@ -3901,6 +3901,10 @@ async function startCodeRecovery(): Promise<import("./code-recovery.js").CodeRec
   ]);
   const mayOpen = (account: string) => {
     if (isConnected && _parent?.toLowerCase() !== account.toLowerCase()) throw new ShownError(m.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE);
+    const [kind, parent, key] = [_kind, _parent, _getSeedAddress()];
+    return () => {
+      if (_kind !== kind || _parent !== parent || _getSeedAddress() !== key) throw new Error("recovery: this device's sign-in changed meanwhile");
+    };
   };
   return m.startRecovery<import("./passkey-account.js").AddedPasskey>({
     enterCode: () => enterRecoveryCode(),
@@ -3913,10 +3917,15 @@ async function startCodeRecovery(): Promise<import("./code-recovery.js").CodeRec
         exclude: [],
         createdOn: new Date().toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }),
       }),
-    signIn: (passkey, got) => _signInRecovered(passkey, got, () => mayOpen(got.parent)),
+    signIn: _signInRecovered,
     after: (ms, fn) => {
-      const t = setTimeout(fn, ms);
-      return () => clearTimeout(t);
+      const at = Date.now() + ms;
+      const t = setInterval(() => {
+        if (Date.now() < at) return;
+        clearInterval(t);
+        fn();
+      }, 15_000);
+      return () => clearInterval(t);
     },
   });
 }
@@ -3924,7 +3933,8 @@ async function startCodeRecovery(): Promise<import("./code-recovery.js").CodeRec
 /**
  * This device signs in with the passkey a recovery just put on the account, by the link sign-in's own rule
  * (`_safeCarriedCheck`): the chain lists it, and the ring it anchors names these keys. Signed in to the same account
- * already - with the passkey that stopped working - the old session goes first and after, as at the one press's switch.
+ * already - with the passkey that stopped working - the old session goes first and after, as at the one press's switch,
+ * and what opened the account here without that sign-in goes with it: a later sign-out clears only the key signed in then.
  */
 async function _signInRecovered(
   passkey: import("./passkey-account.js").AddedPasskey,
@@ -3936,12 +3946,20 @@ async function _signInRecovered(
   _busy = true;
   try {
     const commit = await _safeCarriedCheck(login, got, got.listedAt);
-    // The check can take its whole read budget: another account signed in meanwhile is not replaced by this one.
+    // The check can take its whole read budget: a sign-out or another sign-in meanwhile stands.
     still();
-    const before = isConnected;
+    const before = isConnected ? { kind: _kind, key: _getSeedAddress()?.toLowerCase() ?? null } : null;
     if (before) await resetSession();
     await _commitSafePasskey(login, commit, "signin");
     if (before) await _restoreAuthAfterRotation();
+    if (before?.key && before.key !== passkey.address.toLowerCase()) {
+      if (before.kind === "web3auth") {
+        await _forgetEmailSignIn(before.key).catch((e) => console.warn("[auth] the email sign-in here was not ended:", e));
+      } else {
+        await clearDeviceUnlock(before.key).catch(() => {});
+        await clearChainWindow(before.key).catch(() => {});
+      }
+    }
   } finally {
     _busy = false;
   }

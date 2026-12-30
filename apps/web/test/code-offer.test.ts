@@ -70,6 +70,19 @@ test("must-do 4: every place says exactly what the kits say, and only where acco
   assert.match(read("AttendeeApp.svelte"), /router\.route === "recovery-code"\}\s*<LazyRoute loader=\{loadRecoverWithCode\}/);
 });
 
+test("must-do 10: each window opens inside its own tap, before anything is awaited - and none for a passkey already made", () => {
+  const s = read("lib/components/passkeys/RecoverWithCode.svelte");
+  const fn = (name: string) => s.slice(s.indexOf(`async function ${name}(`), s.indexOf("\n  }\n", s.indexOf(`async function ${name}(`)));
+  for (const [name, prime] of [
+    ["enter", "    primePasskeyWindow();"],
+    ["addPasskey", "if (!recovery.passkeyMade && !recovery.ended) primePasskeyWindow();"],
+  ] as const) {
+    const b = fn(name);
+    assert.ok(b.includes(prime), name);
+    assert.ok(b.indexOf(prime) < b.indexOf("await "), name);
+  }
+});
+
 test("must-do 9: the pinned passkey's own answer is told apart from a pick of another one", () => {
   const material = { address: "0x01", privateKey: "0x02", keys: {} };
   assert.equal(answeredByPinned("cred", material), true, "the pinned passkey answered: the answer names no credential");

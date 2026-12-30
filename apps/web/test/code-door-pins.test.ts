@@ -69,6 +69,10 @@ test("PR 4: an entered code's keys leave the window for one caller, which holds 
   // Another account signed in here is never replaced; the passkey that stopped working never blocks a new one.
   assert.match(b, /if \(isConnected && _parent\?\.toLowerCase\(\) !== account\.toLowerCase\(\)\) throw new ShownError\(m\.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE\);/);
   assert.match(b, /createAddedPasskey\(\{\s*exclude: \[\],/);
+  // The answer it hands on throws once this device's sign-in is another, a sign-out included.
+  assert.match(b, /const \[kind, parent, key\] = \[_kind, _parent, _getSeedAddress\(\)\];\s*return \(\) => \{\s*if \(_kind !== kind \|\| _parent !== parent \|\| _getSeedAddress\(\) !== key\) throw/);
+  // By the clock: a timer sleeps with the laptop.
+  assert.match(b, /setInterval\(\(\) => \{\s*if \(Date\.now\(\) < at\) return;/);
   // The two spare places are a recovery's alone, whatever else learns to add a way in.
   // Twice: the ring that carries the passkey, and the change that adds it.
   assert.deepEqual(using(/recovery: true/), ["lib/auth/code-recover-live.ts", "lib/auth/code-recover.ts"]);
@@ -83,10 +87,15 @@ test("PR 4: the recovered passkey signs in by the linked device's rule - checked
     'if (_busy) throw new Error("A sign-in is already in progress.");',
     "const commit = await _safeCarriedCheck(login, got, got.listedAt);",
     "still();",
-    "const before = isConnected;",
+    "const before = isConnected ? {",
     "if (before) await resetSession();",
     'await _commitSafePasskey(login, commit, "signin");',
     "if (before) await _restoreAuthAfterRotation();",
+    // What opened the account here without the old sign-in: a later sign-out clears only the new key's.
+    'if (before.kind === "web3auth") {',
+    "await _forgetEmailSignIn(before.key)",
+    "await clearDeviceUnlock(before.key)",
+    "await clearChainWindow(before.key)",
     "return _settleLinkedPasskeySafe(",
   ].map((s) => {
     const i = b.indexOf(s);
