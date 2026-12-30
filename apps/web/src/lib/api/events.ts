@@ -421,9 +421,14 @@ export async function getEventsByCreatorResult(address: string) {
  *   directory scan. Omit it and the server resolves the carrier itself (cold load).
  */
 export async function getEvent(eventId: string, apiUrl?: string, signer?: string): Promise<EventFeed | null> {
+  return (await getEventOrGone(eventId, apiUrl, signer)).event;
+}
+
+/** As `getEvent`, and `gone` when the server says for certain that the event was deleted. */
+export async function getEventOrGone(eventId: string, apiUrl?: string, signer?: string): Promise<{ event: EventFeed | null; gone: boolean }> {
   const q = signer ? `?signer=${encodeURIComponent(signer)}` : "";
   const resp = await get<EventFeed>(`/api/events/${eventId}${q}`, apiUrl);
-  return resp.data ?? null;
+  return { event: resp.data ?? null, gone: resp.code === "EVENT_GONE" };
 }
 
 export async function getClaimStatus(
