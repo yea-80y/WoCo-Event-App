@@ -9,8 +9,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
-  HOUR, MIN, chunks, details, event, eventReads, faulty, openEvent, organiser, passkeyRemoved, publishedPages, save, saved, service, shared, signed, until, withoutSwarm, world,
+  HOUR, MIN, app, chunks, details, event, eventReads, faulty, openEvent, organiser, passkeyRemoved, publishedPages, save, saved, service, shared, signed, until, withoutSwarm, world,
 } from "./helpers/kept-pages.js";
+
+/** The answer for an event that is not there: its status, and whether it says the event was deleted. */
+async function missing(eventId: string) {
+  const resp = await app.request(`/api/events/${eventId}`);
+  return [resp.status, ((await resp.json()) as { code?: string }).code];
+}
 
 /** As if written elsewhere: nothing tells this server. */
 async function changedElsewhere(o: Parameters<typeof signed>[0], eventId: string, title: string) {
@@ -75,7 +81,7 @@ test("a passkey removed (a new key ring) drops the organiser's copies: the old k
   const [mine, theirs] = [await event(o), await event(other)];
   await Promise.all([openEvent(mine), openEvent(theirs)]);
   await passkeyRemoved(o);
-  assert.equal((await openEvent(mine)).status, 404, "nothing is signed under the new keys yet");
+  assert.deepEqual(await missing(mine), [404, undefined], "nothing is signed under the new keys yet, which is not a deletion");
   await withoutSwarm(async () => assert.equal((await openEvent(theirs)).status, 200));
 });
 
@@ -113,7 +119,7 @@ test("a deleted event is gone at once, and a cancellation is on the very next an
   const eventId = await event(o);
   await openEvent(eventId);
   assert.equal((await save(o, (await signed(o, eventId, { deleted: true })).body)).status, 200);
-  assert.equal((await openEvent(eventId)).status, 404);
+  assert.deepEqual(await missing(eventId), [404, "EVENT_GONE"], "a page that shows its own copy takes it down");
 
   const other = await event(o);
   await openEvent(other);
