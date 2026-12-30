@@ -117,12 +117,27 @@ test("organiser text stays text wherever it is put", () => {
   });
   const html = page(headOf(e));
   const app = appOf(html);
-  assert.deepEqual([...new Set([...app.matchAll(/<\/?([a-z0-9]+)/gi)].map((m) => m[1]))].sort(), ["br", "div", "h1", "h2", "img", "li", "main", "p", "strong", "style", "time", "ul"]);
+  const tagsIn = (h: string) => [...new Set([...h.matchAll(/<\/?([a-z0-9]+)/gi)].map((m) => m[1]))].sort();
+  const ours = ["br", "div", "h1", "h2", "img", "li", "main", "p", "strong", "style", "time", "ul"];
+  assert.deepEqual(tagsIn(app), ours);
   assert.equal((html.match(/<script/g) ?? []).length, 1);
   assert.equal((app.match(/<img/g) ?? []).length, 1);
   assert.doesNotMatch(app, /<!--/);
   assert.equal(app.split(escapeHtmlAttribute(evil)).length - 1, 7, "whole, everywhere it is put: title, picture, tagline, place, description and one ticket type's name and description");
   const shown = configOf(html).eventPage as EventPageDetails & { title: string };
+
+  // A head made by hand: what the server writes itself is the organiser's text there too.
+  const own = headOf(e).event!;
+  const short = `</p><script>alert(2)</script>"'&$&$1<!--`; // a price takes 60 characters
+  const made = { ...own, when: evil, price: short, series: [{ ...own.series[0]!, price: short, fee: short }] };
+  assert.deepEqual(parseEventPageDetails(made), made, "the check lets it through");
+  const theirs = appOf(page({ ...headOf(e), event: made }));
+  assert.deepEqual(tagsIn(theirs), ours);
+  assert.equal(theirs.split(escapeHtmlAttribute(evil)).length - 1, 8, "whole: the seven above and the time");
+  assert.equal(theirs.split(escapeHtmlAttribute(short)).length - 1, 3, "whole: the prices, and one ticket type's price and fee");
+  // The parser takes a date only; were that to change, the date is still escaped.
+  assert.ok(eventPageWordsHtml({ title: "Gig", startDate: evil, when: "Saturday", series: [] }, evil).includes(`<img src="${escapeHtmlAttribute(evil)}"`));
+  assert.ok(eventPageWordsHtml({ title: "Gig", startDate: evil, when: "Saturday", series: [] }, undefined).includes(`datetime="${escapeHtmlAttribute(evil)}"`));
   assert.deepEqual([shown.title, shown.tagline, shown.description, shown.series[0]!.name], [evil, evil, evil, evil], "and arrives whole as data");
 });
 
@@ -142,10 +157,9 @@ test("the largest event that is accepted still fits its page, whatever its chara
 test("a description of nothing but spaces is rendered as fast as any other", () => {
   for (const ch of [" ", "\n", "\u2028"]) {
     const event = eventPageDetails(feed({ description: `a${ch.repeat(ch === " " ? 19_000 : 4_000)}a` }), known)!;
-    const started = performance.now();
-    page({ title: "Gig", event });
-    // Trying at every space took over 4 s for the longest of these.
-    assert.ok(performance.now() - started < 1_000, `${JSON.stringify(ch)}: ${Math.round(performance.now() - started)} ms`);
+    // The best of three, so that a busy machine does not count: some 4 ms, and about a second when tried at every space.
+    const took = Math.min(...[1, 2, 3].map(() => { const started = performance.now(); page({ title: "Gig", event }); return performance.now() - started; }));
+    assert.ok(took < 100, `${JSON.stringify(ch)}: ${Math.round(took)} ms`);
   }
 });
 
@@ -168,10 +182,10 @@ test("what a browser sends back is taken only in exactly this shape", () => {
   const s = good.series[0]!;
   const withSeries = (over: object) => ({ ...good, series: [{ ...s, ...over }] });
   for (const bad of [
-    null, [], "x", { ...good, extra: 1 }, { ...good, startDate: undefined }, { ...good, when: "" }, { ...good, series: {} }, { ...good, cancelled: false },
+    null, [], "x", { ...good, extra: 1 }, { ...good, startDate: undefined }, { ...good, when: "" }, { ...good, when: "x".repeat(161) }, { ...good, price: "x".repeat(61) }, { ...good, series: {} }, { ...good, cancelled: false },
     { ...good, tagline: "" }, { ...good, tagline: 7 }, { ...good, endDate: "tomorrow" }, { ...good, storedOn: "javascript:alert(1)" },
     JSON.parse(JSON.stringify(good).replace("{", '{"__proto__":{"x":1},')),
-    { ...good, series: [s, s] }, { ...good, series: Array.from({ length: EVENT_PAGE_SERIES_MAX + 1 }, (_, i) => ({ seriesId: `s${i}`, name: "GA", supply: 1 })) }, withSeries({ price: "" }), withSeries({ supply: 1.5 }), withSeries({ supply: Infinity }), withSeries({ seriesId: "../x" }), withSeries({ note: "x" }),
+    { ...good, series: [s, s] }, { ...good, series: Array.from({ length: EVENT_PAGE_SERIES_MAX + 1 }, (_, i) => ({ seriesId: `s${i}`, name: "GA", supply: 1 })) }, withSeries({ price: "" }), withSeries({ price: "x".repeat(61) }), withSeries({ fee: "x".repeat(61) }), withSeries({ supply: 1.5 }), withSeries({ supply: Infinity }), withSeries({ seriesId: "../x" }), withSeries({ note: "x" }),
     withSeries({ ledger: { ...LEDGER, contract: LEDGER.contract.toUpperCase() } }), withSeries({ ledger: { ...LEDGER, chainId: 0 } }),
     withSeries({ ledger: { ...LEDGER, onChainEventId: "0x1" } }), withSeries({ ledger: { chainId: 1, contract: LEDGER.contract } }), withSeries({ ledger: { ...LEDGER, rpc: "https://x.test" } }),
     { ...good, description: "\u0001".repeat(EVENT_PAGE_DETAILS_MAX_CHARS / 6) },
