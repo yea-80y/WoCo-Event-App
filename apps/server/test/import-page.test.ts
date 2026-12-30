@@ -112,10 +112,19 @@ for (const [what, html] of [
   });
 }
 
+test("removing an element that never closes looks for its end once", () => {
+  const html = "<style>".repeat(400_000);
+  const from = performance.now();
+  assert.equal(dropElement(html, "style"), html);
+  const ms = performance.now() - from;
+  assert.ok(ms < 1500, `${ms.toFixed(0)} ms`);
+});
+
 test("the scanner's own edges", () => {
   assert.equal(asciiLower("İA").length, 2, "indexes must still line up with the original");
   assert.equal(readOpenTag("</p>", 0), null);
   assert.equal(readOpenTag("<p", 0), "unterminated");
+  assert.equal(readOpenTag(`<p a="x> <b c='y'>`, 0), "unterminated", "an open quote runs to the end, as in a browser");
   assert.deepEqual(readOpenTag("<A =x B B=2 b=3/>z", 0), { name: "a", attrs: new Map([["=x", ""], ["b", ""]]), end: 17 });
   assert.equal(dropElement("<header>H</header><HEAD a>x</Head>y", "head"), "<header>H</header>y");
   assert.equal(dropElement("a<style>b</style>c<style>d", "style"), "ac<style>d");
