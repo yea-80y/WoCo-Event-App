@@ -16,6 +16,7 @@ import { countProbe, countGatewayMissStatus } from "./probe-stats.js";
 import { isOurGateDenial } from "./gate-denial.js";
 import { verifyServedSoc } from "./soc-verify.js";
 import { fromEitherNode } from "./own-node.js";
+import type { FeedRoute } from "./gateways.js";
 import { calculateSocAddress, splitStoredSoc, type SocReadOutcome } from "@woco/shared";
 import { get } from "../api/http.js";
 
@@ -127,7 +128,7 @@ async function readFromGateway(owner: string, identifier: Uint8Array, nodeUrl: s
 export async function probeSoc(
   ownerAddress: string,
   identifier: Uint8Array,
-  opts: { thorough?: boolean; gatewayUrl?: string } = {},
+  opts: { thorough?: boolean; gatewayUrl?: string; own?: FeedRoute["own"] } = {},
 ): Promise<SocReadOutcome> {
   if (identifier.length !== 32) throw new Error("SOC identifier must be 32 bytes");
   const owner = (ownerAddress.startsWith("0x") ? ownerAddress.slice(2) : ownerAddress).toLowerCase();
@@ -136,6 +137,7 @@ export async function probeSoc(
   const gateway = await fromEitherNode(
     (nodeUrl, signal) => readFromGateway(owner, identifier, nodeUrl, signal),
     (r) => (r.kind === "found" ? "found" : r.status === 404 || r.status === 403 ? "none" : "unsure"),
+    { own: opts.own },
   );
   if (gateway.kind === "found") {
     countProbe("gatewayHit");

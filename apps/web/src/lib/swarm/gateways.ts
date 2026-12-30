@@ -40,14 +40,18 @@ export interface FeedRoute {
    *  a call that reads through another family's route is detectable even while
    *  both are stamped in the same place. */
   readonly family: string;
+  /** Sealed personal data: a visitor's own node is asked only once our gateway has failed (own-node.ts). */
+  readonly own?: "after";
   readonly [feedRouteBrand]: true;
 }
 /** Feeds whose gateway is recorded on the feed itself - see `feedRouteFor`. */
 export const ETHERNA_ROUTE = Object.freeze({ gatewayUrl: ETHERNA_GATEWAY_URL, target: "etherna", family: "etherna" }) as FeedRoute;
 export const WOCO_ROUTE = Object.freeze({ gatewayUrl: WOCO_GATEWAY_URL, target: "woco", family: "woco" }) as FeedRoute;
 
+const SEALED: readonly string[] = ["holding", "recoveryPortability", "recoveryEnvelope"] satisfies FeedFamily[];
+
 function familyRoute(family: string, store: FeedRoute): FeedRoute {
-  return Object.freeze({ gatewayUrl: store.gatewayUrl, target: store.target, family }) as FeedRoute;
+  return Object.freeze({ gatewayUrl: store.gatewayUrl, target: store.target, family, ...(SEALED.includes(family) ? { own: "after" } : {}) }) as FeedRoute;
 }
 
 /**

@@ -3,6 +3,7 @@ import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { ETHERNA_GATEWAY_URL, WOCO_GATEWAY_URL, contentFeedSocIdentifier, versionedSocIdentifier } from "@woco/shared";
 import { ownNodeUrl, startOwnNode, swarmFetch } from "../src/lib/swarm/own-node.js";
+import { FEED_ROUTES } from "../src/lib/swarm/gateways.js";
 import { probeSoc } from "../src/lib/swarm/probe-soc.js";
 import { OTHER_KEY, OWNER, soc } from "./fake-swarm-net.js";
 
@@ -145,6 +146,18 @@ test("sealed personal data is asked of the own node only once ours has failed", 
   network(real, "down");
   assert.equal(await got(swarmFetch(URL_, undefined, "after")), true);
   assert.deepEqual(asked, ["ours", "own"]);
+});
+
+test("so are the feeds of sealed personal data; every other family is asked of both at once", async () => {
+  openedAt(NODE);
+  for (const [family, route] of Object.entries(FEED_ROUTES)) {
+    const sealed = ["holding", "recoveryPortability", "recoveryEnvelope"].includes(family);
+    network(real, real);
+    assert.equal(await text({ ...route, thorough: true }), "signed", family);
+    assert.deepEqual(asked, sealed ? ["ours"] : ["ours", "own"], family);
+    network(real, "down");
+    assert.equal(await text({ ...route, thorough: true }), "signed", family);
+  }
 });
 
 test("anything that is not a Swarm address on our gateway is a plain fetch", async () => {

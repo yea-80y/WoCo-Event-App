@@ -10,7 +10,10 @@
  */
 import { ETHERNA_GATEWAY_URL, WOCO_GATEWAY_URL } from "@woco/shared";
 
-/** The node this page came from; null on a name, on a domain and on the two gateways every page already asks. */
+/**
+ * The node this page came from; null on a name, on a domain and on the two gateways every page already asks. It may be
+ * somebody else's gateway: it served the page's own script, and is given no more trust than that.
+ */
 export function ownNodeUrl(location: Pick<Location, "origin" | "pathname"> | undefined = globalThis.location): string | null {
   if (!location || !/^https?:\/\//.test(location.origin ?? "") || !location.pathname.startsWith("/bzz/")) return null;
   return location.origin === WOCO_GATEWAY_URL || location.origin === ETHERNA_GATEWAY_URL ? null : location.origin;
