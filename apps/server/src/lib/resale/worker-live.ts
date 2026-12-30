@@ -10,7 +10,7 @@ import { flagForRecheck } from "../stripe/payout-ledger.js";
 import { reconcileChargeEvent } from "../stripe/sale-refunds.js";
 import { liveSaleRefundReads } from "../stripe/sale-refunds-live.js";
 import { getSale, isPersisting, takeBackTicket } from "../stripe/ticket-sales.js";
-import { moveOfResale } from "../ticket-move/store.js";
+import { moveOfResale, movesOfSale } from "../ticket-move/store.js";
 import { resaleMarkOn, resaleRefundMetadata } from "./refund-mark.js";
 import { settleListings } from "./settle-listings.js";
 import { runResales, type WorkerDeps } from "./worker.js";
@@ -18,6 +18,7 @@ import { runResales, type WorkerDeps } from "./worker.js";
 export const liveWorkerDeps: WorkerDeps = {
   isBeingFulfilled,
   moveOf: (r) => moveOfResale(r.id),
+  movesOfSale,
   soldOn: (r) => {
     if (!isPersisting()) throw new Error("the sale record cannot be read");
     return getSale(r.seller.sessionId)?.released?.[String(r.slot)]?.toSession === r.buyer.sessionId;
