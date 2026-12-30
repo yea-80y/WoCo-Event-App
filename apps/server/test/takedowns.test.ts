@@ -248,7 +248,7 @@ const press = async (deps: TakedownDeps, over: Partial<Parameters<typeof actions
   const kind = over.kind ?? "event";
   const id = over.id ?? EVENT;
   const p = await actions.previewTakedown(kind, id, deps);
-  return actions.takeDown({ kind, id, by: "op", reason: "scam", confirm: p?.confirm ?? "", ...over }, deps);
+  return actions.takeDown({ kind, id, by: "op", reason: "scam", picture: "down", confirm: p?.confirm ?? "", ...over }, deps);
 };
 
 describe("taking it down", () => {
@@ -256,7 +256,7 @@ describe("taking it down", () => {
     const { w, deps } = world();
     const p = (await actions.previewTakedown("event", EVENT, deps))!;
     assert.deepEqual([p.title, p.owner, p.ticketsSold, p.money?.held.gbp, p.verdict, p.found], ["Big Night", CREATOR, 7, 9_000, "open", true]);
-    assert.deepEqual([p.refs.sort(), p.leftUp], [[PIC, PAGE, FEED].sort(), undefined]);
+    assert.deepEqual([p.refs.sort(), p.picture], [[PAGE, FEED].sort(), { ref: PIC }]);
     assert.equal(live().length, 0);
     assert.deepEqual([w.expired, w.ended, w.rebuilt, w.synced], [[], [], [], 0]);
     const account = (await actions.previewTakedown("account", CREATOR, deps))!;
@@ -279,28 +279,36 @@ describe("taking it down", () => {
     assert.deepEqual(store.deniedRefs().sort(), [PAGE, FEED, SITE_PAGE, SITE_FEED].sort());
   });
 
-  test("a picture somebody else's event shows, or that is not one, stays up unless the operator names it", async () => {
-    const cases: Array<[Partial<TakedownDeps>, RegExp]> = [
+  test("an event's picture: the operator says whether it comes down, and is told what is known about it", async () => {
+    const cases: Array<[Partial<TakedownDeps>, RegExp | null]> = [
+      [{}, null],
       [{ eventsShowing: async () => [{ eventId: EVENT, title: "Big Night" }, { eventId: OTHER, title: "The Real One" }] }, /The Real One/],
       [{ eventsShowing: async () => { throw new Error("no list"); } }, /could not be checked/],
       [{ pictureAt: async () => "other" }, /not a picture/],
       [{ pictureAt: async () => "unreadable" }, /could not be checked/],
       [{ pictureAt: async () => { throw new Error("down"); } }, /could not be checked/],
-      [{ appRef: () => PIC }, /not a picture/],
-      [{ builds: () => [{ kind: "site", id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: PIC }] }, /not a picture/],
+      [{ appRef: () => PIC }, /a page or the app/],
+      [{ builds: () => [{ kind: "site", id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: PIC }] }, /a page or the app/],
     ];
-    for (const [over, why] of cases) {
-      const { deps } = world(over);
-      const p = (await actions.previewTakedown("event", EVENT, deps))!;
-      assert.ok(!p.refs.includes(PIC), String(why));
-      assert.equal(p.leftUp?.ref, PIC);
-      assert.match(p.leftUp!.why, why);
+    for (const [over, warning] of cases) {
+      const p = (await actions.previewTakedown("event", EVENT, world(over).deps))!;
+      assert.equal(p.picture?.ref, PIC);
+      assert.ok(!p.refs.includes(PIC));
+      if (warning) assert.match(p.picture!.warning ?? "", warning);
+      else assert.equal(p.picture!.warning, undefined);
     }
-    const { deps } = world(cases[0][0]);
-    assert.ok((await press(deps)).ok);
+    const { deps } = world();
+    for (const picture of [undefined, "", "yes"]) {
+      const r = await press(deps, { picture });
+      assert.equal(!r.ok && r.status, 400, String(picture));
+    }
+    assert.equal(live().length, 0);
+    assert.ok((await press(deps, { picture: "leave" })).ok);
     assert.ok(!store.isRefDenied(PIC));
-    assert.ok((await press(deps, { refs: [PIC] })).ok, "named: down as well");
+    assert.ok((await press(deps, { picture: "down" })).ok);
     assert.ok(store.isRefDenied(PIC));
+    const app = await press(world({ appRef: () => PIC }).deps, { picture: "down" });
+    assert.equal(!app.ok && app.status, 400, "whatever the event calls its picture");
   });
 
   test("the app and somebody else's page cannot be named, by an event or by hand", async () => {

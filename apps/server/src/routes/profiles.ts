@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { accountVerdict } from "../lib/takedown/gate.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getProfile, updateProfile, uploadAvatar } from "../lib/profile/service.js";
 import { PlatformBatchUnavailable } from "../lib/etherna/batch-router.js";
 import {
@@ -25,7 +26,7 @@ export const profiles = new Hono<AppEnv>();
 // MUST stay above `/:address`: Hono matches in registration order, so a
 // parameter route registered first would swallow "name-status" and answer
 // "Invalid address" (same trap as GET /api/sites/mine vs /:id).
-profiles.get("/name-status", requireAuth, (c) => {
+profiles.get("/name-status", requireAuthEvenIfBlocked, (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   return c.json({ ok: true, data: nameChangeStatus(parentAddress) });
 });
@@ -36,6 +37,8 @@ profiles.get("/:address", async (c) => {
   if (!/^0x[a-fA-F0-9]{40}$/.test(address)) {
     return c.json({ ok: false, error: "Invalid address" }, 400);
   }
+  // As an account with no profile: other pages show its short address. The profile page asks why.
+  if (accountVerdict(address) === "removed") return c.json({ ok: true, data: null });
 
   try {
     const profile = await getProfile(address);
@@ -261,7 +264,7 @@ profiles.post("/verify-label", requireAuth, async (c) => {
 // make the account claim LESS. Deliberately does not touch the rename clock —
 // an unbind is not a change, the next different bind is, or unbind-then-bind
 // would be a free rename for anyone who noticed.
-profiles.post("/unbind-name", requireAuth, (c) => {
+profiles.post("/unbind-name", requireAuthEvenIfBlocked, (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   unbindProfileName(parentAddress);
   return c.json({ ok: true, data: nameChangeStatus(parentAddress) });

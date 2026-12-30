@@ -14,7 +14,8 @@
   import { apiBase } from "../../api/http.js";
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
   import { REPORT_LINK_LABEL, reportUrl } from "../../report/report-link.js";
-  import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
+  import { EVENT_REMOVED_TEXT, WOCO_POLICY_LINK_LABEL } from "@woco/shared";
+  import { forgetEvent, takenDown } from "../../takedown/taken-down.js";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
 
@@ -55,6 +56,7 @@
   let event = $state<EventFeed | null>(_cached ?? null);
   let loading = $state(_cached === null);
   let error = $state<string | null>(null);
+  let removed = $state(false);
 
   // ── Ticket selection ──────────────────────────────────────────────────────
   let selectedSeries = $state<SeriesSummary | null>(null);
@@ -340,8 +342,18 @@
     // events — they aren't in the global directory, so a no-signer read can't
     // resolve the carrier and 404s. Also skips the slow directory scan when listed.
     const eventSigner = (typeof window !== "undefined" && window.SITE_CONFIG?.eventSigner) || undefined;
+    void takenDown("event", eventId, apiUrl).then((yes) => {
+      if (!yes) return;
+      forgetEvent(eventId);
+      event = null;
+      removed = true;
+      setTitle("Event removed", siteName ?? undefined);
+      setJsonLd("event", null);
+      setMetaDescription(null);
+    });
     getEvent(eventId, apiUrl, eventSigner)
       .then((fresh) => {
+        if (removed) return;
         if (!fresh) {
           if (_cached === null) error = "Event not found";
           loading = false;
@@ -384,7 +396,11 @@
     </button>
   {/if}
 
-  {#if loading}
+  {#if removed}
+    <div class="state-wrap">
+      <p class="state-text">{EVENT_REMOVED_TEXT}</p>
+    </div>
+  {:else if loading}
     <div class="state-wrap">
       <div class="loader"></div>
       <p class="state-text">Loading event…</p>

@@ -865,10 +865,11 @@ ops.post("/takedowns/preview", async (c) => {
 });
 
 /**
- * POST /api/ops/takedowns   { kind, id, by, reason, confirm, report?, note?, refs? }
+ * POST /api/ops/takedowns   { kind, id, by, reason, confirm, picture: "down"|"leave", report?, note?, refs? }
  *
  * Down at once and until put back. It cancels and refunds nothing: for a scam, cancel the event in
- * the same sitting (`/events/:id/cancel`). `refs` adds single pictures to refuse on our gateway.
+ * the same sitting (`/events/:id/cancel`). `picture` is asked for when the event has one; `refs` adds
+ * other files to refuse on our gateway.
  */
 ops.post("/takedowns", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -881,7 +882,7 @@ ops.post("/takedowns", async (c) => {
   if (!Array.isArray(refs) || refs.length > 200 || !refs.every((h) => typeof h === "string")) {
     return c.json({ ok: false, error: "`refs` is a list of at most 200 Swarm addresses" }, 400);
   }
-  const done = await takeDown({ kind, id, by, reason, confirm, note: field(body, "note", 2_000), refs: refs as string[], ...(report ? { report } : {}) }, takedownDeps);
+  const done = await takeDown({ kind, id, by, reason, confirm, note: field(body, "note", 2_000), picture: field(body, "picture", 10), refs: refs as string[], ...(report ? { report } : {}) }, takedownDeps);
   if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
   return c.json({ ok: true, data: { created: done.created, takedown: done.row, gatewayTold: done.gatewayTold } });
 });

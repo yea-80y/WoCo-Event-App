@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { FEATURES, FEED_FAMILY_STORES } from "@woco/shared";
 import type { AppEnv } from "./types.js";
 import { buildInfo } from "./config/build-info.js";
-import { requireAuth } from "./middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "./middleware/auth.js";
 import { apiNoStoreByDefault, securityHeaders, FRAME_CSP, SEATMAP_FRAME_CSP } from "./lib/http/security-headers.js";
 import { CORS_ALLOW_HEADERS, CORS_ALLOW_METHODS, CORS_EXPOSE_HEADERS, corsOrigin } from "./lib/http/cors.js";
 import { buildFramePage } from "./lib/embed/frame-page.js";
@@ -976,7 +976,7 @@ app.get("/embed/assets/:file", (c) => {
 });
 
 // Authenticated: returns the verified parent address
-app.post("/api/auth/whoami", requireAuth, (c) => {
+app.post("/api/auth/whoami", requireAuthEvenIfBlocked, (c) => {
   return c.json({
     ok: true,
     data: {
@@ -988,7 +988,7 @@ app.post("/api/auth/whoami", requireAuth, (c) => {
 });
 
 // Revoke current session (requires valid delegation to prove ownership)
-app.post("/api/auth/revoke-session", requireAuth, (c) => {
+app.post("/api/auth/revoke-session", requireAuthEvenIfBlocked, (c) => {
   // requireAuth already verified the delegation — read its nonce from the header.
   const header = c.req.header("x-session-delegation");
   if (!header) {
@@ -1010,7 +1010,7 @@ app.post("/api/auth/revoke-session", requireAuth, (c) => {
 });
 
 // Revoke all sessions for the authenticated parent address
-app.post("/api/auth/revoke-all", requireAuth, (c) => {
+app.post("/api/auth/revoke-all", requireAuthEvenIfBlocked, (c) => {
   const parentAddress = c.get("parentAddress") as string;
   try {
     revokeAllSessions(parentAddress);

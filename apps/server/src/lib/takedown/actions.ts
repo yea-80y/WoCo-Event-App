@@ -77,33 +77,33 @@ export interface Preview {
   sites?: string[];
   /** What our gateway will refuse. */
   refs: string[];
-  /** Its picture, when that stays up, and why. To take it down as well, name it in `refs`. */
-  leftUp?: { ref: string; why: string };
+  /** The event's picture, and anything to know first. The takedown must say whether it comes down too. */
+  picture?: { ref: string; warning?: string };
   /** Send this back to confirm: it changes when what is behind the id does. */
   confirm: string;
 }
 
 const codeOf = (p: Omit<Preview, "confirm">): string =>
   createHash("sha256")
-    .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? [], [...p.refs].sort(), p.leftUp ?? null]))
+    .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? [], [...p.refs].sort(), p.picture?.ref ?? null]))
     .digest("hex")
     .slice(0, 8);
 
 /**
- * Whether an event's picture comes down with it. The organiser signs that address, so it may name
- * anything: a genuine event's poster (a copied event uses the very same file), somebody else's page,
- * or the app. Only a picture that no other public event shows is refused without being asked for.
+ * What an operator should know before an event's picture comes down with it. The organiser signs that
+ * address, so it may name anything: a genuine event's poster (a copied event uses the very same file),
+ * somebody's profile photo, a page. No record says whose it is, so a person looks and decides.
  */
-async function pictureLeftUp(ref: string, eventId: string, deps: TakedownDeps): Promise<string | null> {
+async function pictureWarning(ref: string, eventId: string, deps: TakedownDeps): Promise<string | undefined> {
   if (isOthers(ref, null, deps)) return "It is not a picture: it is a page or the app";
   const [what, shown] = await Promise.all([
     deps.pictureAt(ref).catch(() => "unreadable" as const),
     deps.eventsShowing(ref).catch(() => null),
   ]);
+  const others = (shown ?? []).filter((e) => e.eventId !== eventId);
+  if (others.length > 0) return `Another event shows it too: ${others.slice(0, 5).map((e) => `${e.title} (${e.eventId})`).join(", ")}`;
   if (what === "other") return "It is not a picture";
-  if (what === "unreadable" || shown === null) return "It could not be checked just now";
-  const others = shown.filter((e) => e.eventId !== eventId);
-  return others.length === 0 ? null : `Another event shows it too: ${others.slice(0, 5).map((e) => `${e.title} (${e.eventId})`).join(", ")}`;
+  return what === "unreadable" || shown === null ? "It could not be checked just now" : undefined;
 }
 
 /** The app, or a page of somebody other than `owner`: a takedown never names those. */
@@ -141,7 +141,7 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   const event = await deps.event(id).catch(() => null);
   const owner = deps.creatorOf(id) ?? event?.creator?.toLowerCase();
   const picture = event?.imageHash && !/^0+$/.test(event.imageHash) ? canonicalId("ref", event.imageHash) : null;
-  const why = picture ? await pictureLeftUp(picture, id, deps) : null;
+  const warning = picture ? await pictureWarning(picture, id, deps) : undefined;
   return done({
     found: !!event || !!owner,
     ...(event?.title ? { title: event.title } : {}),
@@ -151,8 +151,8 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     ticketsSold: deps.ticketsSold(id),
     money: deps.eventMoney(id),
     events: await eventsOf(owner),
-    refs: [...(picture && !why ? [picture] : []), ...pages],
-    ...(picture && why ? { leftUp: { ref: picture, why } } : {}),
+    refs: pages,
+    ...(picture ? { picture: { ref: picture, ...(warning ? { warning } : {}) } } : {}),
   });
 }
 
@@ -164,6 +164,9 @@ export interface TakedownRequest {
   confirm: string;
   note?: string;
   report?: string;
+  /** Required for an event that has one. */
+  picture?: string;
+  /** Other files to refuse on our gateway. */
   refs?: string[];
 }
 
@@ -179,6 +182,10 @@ export async function takeDown(req: TakedownRequest, deps: TakedownDeps): Promis
   if (extra.includes(null)) return { ok: false, status: 400, error: "`refs` are 64-character Swarm addresses" };
   const p = await previewTakedown(req.kind, req.id, deps);
   if (!p) return { ok: false, status: 400, error: `Not a valid ${req.kind} id` };
+  if (p.picture && req.picture !== "down" && req.picture !== "leave") {
+    return { ok: false, status: 400, error: 'Look at its picture, then say `picture`: "down" or "leave"' };
+  }
+  if (p.picture && req.picture === "down") extra.push(p.picture.ref);
   const named = [...(extra as string[]), ...(req.kind === "ref" ? [p.id] : [])];
   if (named.some((h) => isOthers(h, req.kind === "ref" ? null : p.owner ?? null, deps))) {
     return { ok: false, status: 400, error: "One of those is the WoCo app or somebody else's page. Take a page down by its website or event id." };

@@ -6,8 +6,8 @@ import { denySyncDue, releaseDenied, syncDenied } from "./gateway-deny.js";
 import { cancellationGate } from "../event/cancellations.js";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
 import { isListedForSnapshot } from "../event/listing-state.js";
-import { scheduleSnapshotRebuild } from "../event/directory-snapshot.js";
-import { getCreatorEvents, getEvent, listEvents } from "../event/service.js";
+import { getEventsSnapshot, scheduleSnapshotRebuild } from "../event/directory-snapshot.js";
+import { getCreatorEvents, getEvent } from "../event/service.js";
 import { getApexContenthash } from "../chain/sub-ens-apex.js";
 import { isAvatarPicture } from "../profile/avatar-picture.js";
 import { sniffPhoto } from "../ticket/event-photo.js";
@@ -52,8 +52,12 @@ export const liveTakedownDeps: TakedownDeps = {
     if (!first) return "unreadable";
     return isAvatarPicture(first) || sniffPhoto(first) ? "picture" : "other";
   },
-  eventsShowing: async (ref) =>
-    (await listEvents()).filter((e) => e.imageHash?.toLowerCase() === ref).map((e) => ({ eventId: e.eventId, title: e.title })),
+  async eventsShowing(ref) {
+    const list = await getEventsSnapshot();
+    // Not an empty list: that would say nobody else shows it.
+    if (!list) throw new Error("the public events list cannot be read");
+    return list.cards.filter((e) => e.imageHash?.toLowerCase() === ref).map((e) => ({ eventId: e.eventId, title: e.title }));
+  },
   appRef: getApexContenthash,
   stripeAccountOf: (address) => getStripeAccount(address)?.stripeAccountId,
   async expireSessions(account, eventId) {
@@ -95,5 +99,6 @@ export function startTakedowns(): void {
   };
   setTimeout(() => void pass(true), 20_000).unref();
   setInterval(() => void pass(false), 60_000).unref();
-  setInterval(() => void pass(true), 60 * 60_000).unref();
+  // Often, because a gateway that lost its copy shows everything again until this runs.
+  setInterval(() => void pass(true), 5 * 60_000).unref();
 }

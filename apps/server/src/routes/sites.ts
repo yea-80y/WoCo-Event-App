@@ -3,7 +3,7 @@ import { eventRefusal, eventVerdict, listRefusal, siteRefusal, siteVerdict } fro
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { FeedIndex, Topic, Reference } from "@ethersphere/bee-js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate } from "../lib/event/cancellations.js";
 import { getEvent, getCreatorEvents } from "../lib/event/service.js";
 import { getCreatorSites, upsertCreatorSite, resolveSiteConfig, resolveSiteConfigOrNull } from "../lib/site/service.js";
@@ -601,7 +601,7 @@ sitesRouter.post("/", requireAuth, async (c) => {
 // Must be registered before /:id to avoid "mine" being treated as a siteId.
 // ---------------------------------------------------------------------------
 
-sitesRouter.get("/mine", requireAuth, async (c) => {
+sitesRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     const sites = await getCreatorSites(parentAddress);

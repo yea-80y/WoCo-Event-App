@@ -187,10 +187,10 @@ test("the ops routes: look, take down, put back - and nothing without the token,
     assert.equal((await post("/api/ops/takedowns/preview", { kind: "event", id: EV })).status, 404, "no token");
     const looked = await post("/api/ops/takedowns/preview", { kind: "event", id: EV }, auth);
     assert.equal(looked.status, 200);
-    const { data } = (await looked.json()) as { data: { confirm: string; title: string; refs: string[] } };
-    assert.deepEqual([data.title, data.refs], ["Big Night", [PIC]]);
-    const good = { kind: "event", id: EV, by: "op", reason: "scam", confirm: data.confirm };
-    for (const [bad, status] of [[{ ...good, by: "" }, 400], [{ ...good, confirm: "00000000" }, 409], [{ ...good, kind: "thing" }, 400], [{ ...good, report: "ABCDEFGH23" }, 404], [{ ...good, refs: "x" }, 400]] as const) {
+    const { data } = (await looked.json()) as { data: { confirm: string; title: string; picture: { ref: string } } };
+    assert.deepEqual([data.title, data.picture.ref], ["Big Night", PIC]);
+    const good = { kind: "event", id: EV, by: "op", reason: "scam", picture: "down", confirm: data.confirm };
+    for (const [bad, status] of [[{ ...good, by: "" }, 400], [{ ...good, confirm: "00000000" }, 409], [{ ...good, kind: "thing" }, 400], [{ ...good, report: "ABCDEFGH23" }, 404], [{ ...good, refs: "x" }, 400], [{ ...good, picture: undefined }, 400]] as const) {
       assert.equal((await post("/api/ops/takedowns", bad, auth)).status, status, JSON.stringify(bad));
     }
     assert.equal(store.listTakedowns().length, 0);

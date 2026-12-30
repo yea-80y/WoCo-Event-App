@@ -4,7 +4,7 @@ import type { Hex0x, CreateEventV3Request, UpdateEventMetaRequest, EventDirector
 import { isValidXWingPublicKey } from "@woco/shared/crypto/xwing";
 import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
 import { accountVerdict, eventRefusal, listRefusal, showable, withTakedown } from "../lib/takedown/gate.js";
 import { canonicalId } from "../lib/takedown/store.js";
@@ -117,7 +117,7 @@ events.get("/organiser-nonce/:address", async (c) => {
 // Unlisted events still appear because the creator index is never trimmed by
 // the unlist operation — only the global directory is.
 // Must be registered BEFORE /:id to prevent "mine" being treated as an eventId.
-events.get("/mine", requireAuth, async (c) => {
+events.get("/mine", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     const creatorEntries = await getCreatorEvents(parentAddress);
@@ -193,7 +193,7 @@ events.get("/:id", async (c) => {
 // from their own creator index instead — trusted, server-resolved, no client input.
 // No 403: the feed is the same public event data GET /:id serves (private order
 // data lives behind /orders); the dashboard keeps its own organiser-mismatch UX.
-events.get("/:id/owned", requireAuth, async (c) => {
+events.get("/:id/owned", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = c.get("parentAddress") as string;
   try {
@@ -669,7 +669,7 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
 // holds — server-verified, fail-closed). Tombstones the feed and removes both
 // directory entries. Phase B: the owner overwrites their SOC with the returned
 // tombstoned feed, exactly like update-meta.
-events.post("/:id/delete", requireAuth, async (c) => {
+events.post("/:id/delete", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = c.get("body") as { signer?: unknown };
@@ -875,7 +875,7 @@ events.post("/:id/list", requireAuth, async (c) => {
 // POST /api/events/:id/unlist — authenticated
 // Removes the event from WoCo directory. Verifies the caller is the creator
 // by checking the WoCo directory entry or fetching from sourceApiUrl.
-events.post("/:id/unlist", requireAuth, async (c) => {
+events.post("/:id/unlist", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = c.get("body") as { sourceApiUrl?: string };

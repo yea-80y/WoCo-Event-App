@@ -2,7 +2,8 @@
   import { isStandalone } from "../../pwa/install-capture.js";
   import NamePointerPrompt from "../sub-ens/NamePointerPrompt.svelte";
   import type { UserProfile, EventDirectoryEntry } from "@woco/shared";
-  import { socialProfileSubject, FEATURES } from "@woco/shared";
+  import { ACCOUNT_BLOCKED_TEXT, socialProfileSubject, FEATURES } from "@woco/shared";
+  import { takenDown } from "../../takedown/taken-down.js";
   import { getProfile, updateProfile, uploadAvatar, getProfileNameStatus } from "../../api/profiles.js";
   import { changedProfileFields, type ProfileFormFields } from "../../api/profile-save.js";
   import { LateRetryCancelled, type LateRetry } from "../../swarm/late-retry.js";
@@ -66,6 +67,8 @@
 
   let profile = $state<UserProfile | null>(null);
   let loading = $state(true);
+  /** WoCo has blocked this account: a visitor sees no profile, its owner sees why. */
+  let blocked = $state(false);
   let saving = $state(false);
   /** A save is waiting out bee's one-minute skip list before its one retry (#943). */
   let saveWaiting = $state(false);
@@ -414,6 +417,8 @@
     if (!viewAddress) { loading = false; return; }
     const seq = ++_loadSeq;
     const addr = viewAddress;
+    blocked = false;
+    void takenDown("account", addr).then((yes) => { if (yes && seq === _loadSeq) blocked = true; });
     try {
       const p = await getProfile(addr);
       if (seq !== _loadSeq) return;
@@ -537,6 +542,12 @@
 </script>
 
 <div class="profile-page">
+{#if blocked && !isOwner}
+  <p class="blocked-note">This profile isn't shown on WoCo.</p>
+{:else}
+  {#if blocked}
+    <p class="blocked-note">{ACCOUNT_BLOCKED_TEXT} Think that's wrong? <a href={routeHref(reportPath("profile", viewAddress))}>Tell us</a>.</p>
+  {/if}
 
   <!-- ── Banner ─────────────────────────────────────────────── -->
   <div
@@ -1070,6 +1081,7 @@
       <a href={routeHref(reportPath("profile", viewAddress))}>{REPORT_LINK_LABEL}</a>
     </footer>
   {/if}
+{/if}
 </div>
 
 {#if discardOpen && discardOffer}
@@ -1085,6 +1097,14 @@
   .profile-page {
     max-width: 640px;
     margin: -0.25rem auto 3rem;
+  }
+
+  .blocked-note {
+    margin: 1.5rem 0;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    line-height: 1.5;
   }
 
   .profile-report {

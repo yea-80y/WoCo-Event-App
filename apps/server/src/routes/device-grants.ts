@@ -11,7 +11,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { AccountStack } from "@woco/shared/account/stack";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
@@ -127,10 +127,10 @@ async function freshSafeRead(
 
 /**
  * The routes for `stack`, mounted ONCE in index.ts with the build's constant (a source test pins
- * that). `auth` is `requireAuth` there; a test passes a stand-in to reach the Safe side while the
+ * that). `auth` is the default there; a test passes a stand-in to reach the Safe side while the
  * selector is "kernel".
  */
-export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<AppEnv> = requireAuth): Hono<AppEnv> {
+export function deviceGrantRoutes(stack: AccountStack, auth: MiddlewareHandler<AppEnv> = requireAuthEvenIfBlocked): Hono<AppEnv> {
   const deviceGrants = new Hono<AppEnv>();
 
   deviceGrants.get("/", auth, async (c) => {

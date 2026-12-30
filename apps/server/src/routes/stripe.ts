@@ -16,7 +16,7 @@ import { eventRefusal } from "../lib/takedown/gate.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { businessProfileForNotice } from "../lib/legal/organiser-notice.js";
 import type { AppEnv } from "../types.js";
-import { requireAuth, tryVerifyAuth } from "../middleware/auth.js";
+import { tryVerifyAuth, requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, reopenRefundRow } from "../lib/event/cancellations.js";
 import { kickCancellationRefunds } from "../lib/stripe/cancellation-refunds.js";
 import { liveCancellationRefundDeps } from "../lib/stripe/cancellation-refunds-live.js";
@@ -267,7 +267,7 @@ function launchRateView(stripeAccountId: string): { bp: number; lastDay: string 
   return { bp: platformFeeBpAt(first, Date.now()), lastDay: first === null ? null : launchRateEnd(first).lastDay };
 }
 
-stripe.get("/account-status", requireAuth, async (c) => {
+stripe.get("/account-status", requireAuthEvenIfBlocked, async (c) => {
   const organiserAddress = c.get("parentAddress").toLowerCase();
   const record = getStripeAccount(organiserAddress);
   if (!record) {
@@ -394,7 +394,7 @@ stripe.delete("/account", requireAuth, async (c) => {
  *
  * Amounts are minor units, as Stripe reports them.
  */
-stripe.get("/payouts", requireAuth, async (c) => {
+stripe.get("/payouts", requireAuthEvenIfBlocked, async (c) => {
   const organiserAddress = c.get("parentAddress").toLowerCase();
   try {
     const data: PayoutsResponse = buildPayoutsResponse(listPayoutsByOrganiser(organiserAddress), belowMinimumFor);

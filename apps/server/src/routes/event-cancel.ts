@@ -19,7 +19,7 @@
 import { Hono, type Context } from "hono";
 import { ORGANISER_CANCEL_WINDOW_DAYS } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEventForOwnerRead } from "../lib/event/service.js";
 import { getStripeAccount } from "../lib/stripe/accounts.js";
 import { cancelEvent, organiserCancelClosed } from "../lib/event/cancel-event.js";
@@ -47,7 +47,7 @@ async function loadOwned(c: Context<AppEnv>, eventId: string, opts: { fresh?: bo
   return { event, parentAddress, resignable };
 }
 
-eventCancel.post("/:id/cancel", requireAuth, async (c) => {
+eventCancel.post("/:id/cancel", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const { event, parentAddress, resignable, error } = await loadOwned(c, eventId, { fresh: true });
   if (error) return error;
@@ -117,7 +117,7 @@ eventCancel.post("/:id/cancel", requireAuth, async (c) => {
   });
 });
 
-eventCancel.get("/:id/cancellation", requireAuth, async (c) => {
+eventCancel.get("/:id/cancellation", requireAuthEvenIfBlocked, async (c) => {
   const eventId = c.req.param("id");
   const { error } = await loadOwned(c, eventId);
   if (error) return error;
