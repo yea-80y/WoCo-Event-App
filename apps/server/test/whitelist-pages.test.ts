@@ -91,7 +91,8 @@ test("only the two deploy routes record a page as built here, and each records i
     'routes/sites.ts "site-deploy" contentHash',
     'routes/sites.ts "site-image" imageRef',
   ]);
-  // Every call is one of those: none is written in a shape the search above misses.
+  // Every call is one of those: none in another shape, and nobody imports it under another name.
+  for (const p of sources(SRC)) assert.doesNotMatch(readFileSync(p, "utf8"), /\brecordUpload\s+as\b/, p);
   const calls = sources(SRC).flatMap((p) => [...readFileSync(p, "utf8").matchAll(/(?<!function )\brecordUpload\(/g)]);
   assert.equal(calls.length, found.length);
 });
