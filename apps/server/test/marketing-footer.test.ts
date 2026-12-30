@@ -125,6 +125,17 @@ test("plain text decodes entities without double-decoding", () => {
   assert.equal(htmlToPlainText("<p>&amp;lt;</p>"), "&lt;");
 });
 
+test("plain text of a full-size body of broken tags is made quickly", () => {
+  // Four times the campaign body limit (routes/marketing.ts), where the old patterns took over 20 seconds. Elements
+  // that never close are `dropElement`'s: import-page.test.ts.
+  for (const unit of ["<", "<p "]) {
+    const from = performance.now();
+    htmlToPlainText(unit.repeat(200_000 / unit.length));
+    const ms = performance.now() - from;
+    assert.ok(ms < 5000, `${unit}: ${ms.toFixed(0)} ms`);
+  }
+});
+
 test("plain text collapses runaway blank lines", () => {
   const text = htmlToPlainText("<p>A</p><br/><br/><br/><br/><p>B</p>");
   assert.equal(text, "A\n\nB");
