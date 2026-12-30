@@ -22,7 +22,7 @@
   import { onMount, onDestroy } from "svelte";
   import { isPastEvent as checkPast } from "../../utils/events.js";
   import { seriesSaleStatus, formatSaleDate } from "../../utils/sale-window.js";
-  import { firstImageUrl, publicImageUrl, useNextImageUrl } from "../../components/site/image-fallback.js";
+  import { firstImageUrl, useNextImageUrl } from "../../components/site/image-fallback.js";
   import { buildEventJsonLd, eventMetaDescription } from "@woco/shared";
   import { setJsonLd, setMetaDescription, setTitle } from "../../seo/head.js";
 
@@ -191,7 +191,7 @@
       "event",
       buildEventJsonLd(ev, {
         url: window.location.href,
-        imageUrl: ev.imageHash ? publicImageUrl(ev.imageHash, BEE_GATEWAY, ev.gatewayUrl) : undefined,
+        imageUrl: ev.imageHash ? firstImageUrl(ev.imageHash, BEE_GATEWAY, ev.gatewayUrl) : undefined,
         organiserName: creatorProfile?.displayName || undefined,
       }),
     );

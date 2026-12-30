@@ -24,6 +24,7 @@
         {src}
         alt={section.alt || ''}
         loading="lazy"
+        data-only-address
         onerror={() => { loadFailed = true; }}
       />
       {#if section.caption}

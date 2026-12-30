@@ -55,6 +55,7 @@ import {
   readContentFeedAtVersion,
 } from "../swarm/content-feed";
 import { FEED_ROUTES, WOCO_GATEWAY_URL } from "../swarm/gateways";
+import { swarmFetch } from "../swarm/own-node";
 import { writeContentFeedVerified } from "../swarm/verified-write";
 import { contentFeedSignerFromPrivKey } from "../swarm/content-feed";
 
@@ -594,7 +595,7 @@ export async function loadBadgeManifest(
   // passing `validateSignedManifestV2`, never by a cast.
   let blob: { signedManifest?: unknown };
   try {
-    const res = await fetch(`${gatewayUrl}/bytes/${swarmManifestRef}`);
+    const res = await swarmFetch(`${gatewayUrl}/bytes/${swarmManifestRef}`);
     if (!res.ok) {
       // A TAGGED 403 IS NOT A BAD MINUTE. The chunk gate refuses precisely the
       // addresses it was never told about, so "try again" would be advice that

@@ -16,6 +16,7 @@ import type { PickupResult } from "../api/holdings.js";
 import { buildEnv } from "../build-env.js";
 import { boxFromBytes, MAX_BOX_BYTES } from "../creator/dashboard/order-box.js";
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
+import { swarmFetch } from "../swarm/own-node.js";
 
 export type BoxSourceResult =
   | { kind: "ok"; box: HoldingBoxV1; receipts: CheckedReceipt[]; boxRoot: string }
@@ -89,7 +90,7 @@ async function fetchSealedBox(root: string): Promise<unknown | null> {
   const gateway = buildEnv(() => import.meta.env.VITE_GATEWAY_URL as string | undefined) || WOCO_GATEWAY_URL;
   let resp: Response;
   try {
-    resp = await fetch(`${gateway}/bytes/${root}`, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
+    resp = await swarmFetch(`${gateway}/bytes/${root}`, { cache: "no-store", signal: AbortSignal.timeout(20_000) }, "after");
   } catch {
     return null;
   }

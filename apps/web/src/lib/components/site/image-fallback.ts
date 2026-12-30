@@ -1,5 +1,3 @@
-import { ownNodeUrl } from "../../swarm/own-node.js";
-
 const KNOWN_IMAGE_GATEWAYS = [
   "https://gateway.woco-net.com",
   "https://gateway.etherna.io",
@@ -31,21 +29,12 @@ function cleanGateway(url: string | undefined | null): string | null {
  * picture are one download. An image edited a moment ago that our bee cannot find
  * yet costs one 404 (~1.3 s) before `storedOn` is tried; a slow answer is covered
  * by the head start (`image-head-start.ts`).
- *
- * A page opened from the visitor's own node asks that one first of all. An address that leaves
- * the page (search markup, an email) is `publicImageUrl`, which never names it.
  */
 export function imageUrlCandidates(
   imageHash: string | undefined,
   preferredGateway?: string,
   storedOn?: string,
 ): string[] {
-  const own = ownNodeUrl();
-  const others = publicCandidates(imageHash, preferredGateway, storedOn);
-  return own && others.length ? [`${own}/bytes/${imageHash}`, ...others] : others;
-}
-
-function publicCandidates(imageHash: string | undefined, preferredGateway?: string, storedOn?: string): string[] {
   if (!imageHash || /^0+$/.test(imageHash)) return [];
 
   const runtime = typeof window !== "undefined" ? window.SITE_CONFIG : undefined;
@@ -81,11 +70,6 @@ export function firstImageUrl(
   storedOn?: string,
 ): string | undefined {
   return imageUrlCandidates(imageHash, preferredGateway, storedOn)[0];
-}
-
-/** The picture's address for anybody else to open: never one on the visitor's own machine. */
-export function publicImageUrl(imageHash: string | undefined, preferredGateway?: string, storedOn?: string): string | undefined {
-  return publicCandidates(imageHash, preferredGateway, storedOn)[0];
 }
 
 /** Wait before each retry: about a minute in all. */

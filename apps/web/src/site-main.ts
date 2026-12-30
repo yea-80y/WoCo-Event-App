@@ -2,6 +2,7 @@ import './lib/components/site/shared-origin-storage.js' // first: before anythin
 import { mount } from 'svelte'
 import './app.css'
 import SiteApp from './SiteApp.svelte'
+import { startOwnNode } from './lib/swarm/own-node.js'
 
 /**
  * The stylesheet link sits below the event's words (vite-plugins/words-first.ts). Chromium and
@@ -19,6 +20,7 @@ async function styled(): Promise<void> {
   })
 }
 
+startOwnNode()
 void styled().then(() => {
   const target = document.getElementById('app')!
   target.replaceChildren() // the event's words, there until the page could draw itself

@@ -2,12 +2,12 @@ import './lib/components/site/shared-origin-storage.js' // first: before anythin
 import { mount } from 'svelte'
 import './multi-site.css'
 import MultiSiteApp from './MultiSiteApp.svelte'
-import { watchOwnNodePictures } from './lib/components/site/site-image-url.svelte.js'
+import { startOwnNode } from './lib/swarm/own-node.js'
+
+startOwnNode()
 
 const target = document.getElementById('app')!
 target.replaceChildren() // the page's plain words, there for readers that run no script
-
-watchOwnNodePictures()
 
 const app = mount(MultiSiteApp, {
   target,
