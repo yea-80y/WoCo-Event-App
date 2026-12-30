@@ -355,10 +355,10 @@ describe("the operator's side", () => {
     assert.equal(await post(`${r.id}/handle-as`, { kind: "child-abuse" }), 400);
     assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "child-abuse" }), 200);
     const now = store.getReport(r.id)!;
-    assert.deepEqual([now.reason, now.handledAs, now.handledBy, store.dueAt(now)], ["other", "child-abuse", "me", at + DAY]);
-    assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "intimate-complaint" }), 200);
+    assert.deepEqual([now.reason, now.handledAs, now.regraded?.map((s) => [s.from, s.to, s.by]), store.dueAt(now)], ["other", "child-abuse", [["other", "child-abuse", "me"]], at + DAY]);
+    assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "intimate-complaint", note: "it is about our answer" }), 200);
     assert.equal(store.dueAt(store.getReport(r.id)!), at + DAY, "how we handled a private image is answered in a day");
-    await close(r.id, {});
+    await close(r.id, { ncaNone: "never was" });
     assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "scam" }), 409);
     assert.equal(await post("NOSUCHREF2/handle-as", { by: "me", kind: "scam" }), 404);
   });
@@ -383,6 +383,27 @@ describe("the operator's side", () => {
     store.reopenReport(r.id, "me", "again");
     await close(r.id, { ncaNone: "a mistake: it was a cartoon" });
     assert.equal(nca.ncaRecord(r.id)!.entries.length, 2);
+  });
+
+  test("said not to be about a child after all: why is asked for, kept, and the agency's question still has to be answered", async () => {
+    for (const [reason, first] of [["child-abuse", null], ["scam", "child-abuse"]] as const) {
+      const r = store.addReport({ ...good, reason } as never)!;
+      if (first) assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: first }), 200, "worse needs no reason");
+      assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "copyright" }), 400);
+      assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "intimate" }), 400);
+      assert.notEqual(store.getReport(r.id)!.handledAs, "copyright");
+      assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "copyright", note: "a poster of a cartoon" }), 200);
+      assert.equal(await post(`${r.id}/handle-as`, { by: "me", kind: "copyright" }), 200, "nothing to change");
+      const last = store.getReport(r.id)!.regraded!;
+      assert.deepEqual([last.length, last.at(-1)!.from, last.at(-1)!.why], [first ? 2 : 1, "child-abuse", "a poster of a cartoon"]);
+      assert.equal(await close(r.id, { note: "done" }), 400);
+      assert.equal(await close(r.id, { ncaNone: "a poster of a cartoon" }), 200);
+    }
+    const image = store.addReport({ ...good, reason: "intimate", reporter: "other" } as never)!;
+    assert.equal(await post(`${image.id}/handle-as`, { by: "me", kind: "scam" }), 400);
+    assert.equal(await post(`${image.id}/handle-as`, { by: "me", kind: "scam", note: "stock photo" }), 200);
+    assert.equal(await close(image.id, {}), 400, "and still a sentence to close it");
+    assert.equal(await close(image.id, { note: "stock photo" }), 200);
   });
 
   test("the agency's record outlives the report by years, and a damaged one is left alone", async () => {

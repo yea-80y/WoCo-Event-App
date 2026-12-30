@@ -69,7 +69,8 @@ export interface StoredReport extends ContentReportInput {
   closedBy?: string;
   /** Our own reading of what it is. `reason` stays what the reporter chose. */
   handledAs?: HandledKind;
-  handledBy?: string;
+  /** Each time that reading changed, oldest first. */
+  regraded?: { from: string; to: HandledKind; by: string; at: string; why?: string }[];
   /** Oldest first. */
   past?: PastDecision[];
 }
@@ -188,7 +189,7 @@ export function closeReport(id: string, by: string, outcome: ReportOutcome, note
   return save(closed) ? { ok: true, report: { ...closed } } : { ok: false, why: "not-saved" };
 }
 
-export type ChangeResult = { ok: true; report: StoredReport } | { ok: false; why: "missing" | "open" | "closed" | "not-saved" };
+export type ChangeResult = { ok: true; report: StoredReport } | { ok: false; why: "missing" | "open" | "closed" | "not-saved" | "no-reason" };
 
 /** Closing is one press, so it can be taken back. What was decided stays on the report. */
 export function reopenReport(id: string, by: string, why: string, now = Date.now()): ChangeResult {
@@ -205,13 +206,20 @@ export function reopenReport(id: string, by: string, why: string, now = Date.now
   return save(open) ? { ok: true, report: { ...open } } : { ok: false, why: "not-saved" };
 }
 
-/** A reporter picks the kind in a hurry, and the kind decides how long it may wait. */
-export function handleReportAs(id: string, by: string, kind: HandledKind): ChangeResult {
+/**
+ * A reporter picks the kind in a hurry, and the kind decides how long it may wait. Making one of the
+ * two worst into something less needs a sentence.
+ */
+export function handleReportAs(id: string, by: string, kind: HandledKind, why = "", now = Date.now()): ChangeResult {
   ensureLoaded();
   const r = rows.get(id);
   if (!r) return { ok: false, why: "missing" };
   if (r.state === "closed") return { ok: false, why: "closed" };
-  const next: StoredReport = { ...r, handledAs: kind, handledBy: by };
+  const from = kindOf(r);
+  if (from === kind) return { ok: true, report: { ...r } };
+  if (!why && rankOf(from) < 2 && rankOf(kind) > rankOf(from)) return { ok: false, why: "no-reason" };
+  const step = { from, to: kind, by, at: new Date(now).toISOString(), ...(why ? { why } : {}) };
+  const next: StoredReport = { ...r, handledAs: kind, regraded: [...(r.regraded ?? []), step] };
   return save(next) ? { ok: true, report: { ...next } } : { ok: false, why: "not-saved" };
 }
 
@@ -233,6 +241,10 @@ export function sweepClosedReports(now = Date.now()): number {
 }
 
 export const kindOf = (r: StoredReport): string => r.handledAs ?? r.reason;
+
+/** The worst it was ever said to be, by the reporter or by us: what has to be answered before it may close. */
+export const worstRankOf = (r: StoredReport): number =>
+  Math.min(...[r.reason, kindOf(r), ...(r.regraded ?? []).flatMap((s) => [s.from, s.to])].map(rankOf));
 
 /** An id a later build retired is treated as urgent rather than as nothing. */
 const hoursFor = (kind: string): number => HANDLED_KINDS.find((k) => k.id === kind)?.dueHours ?? 24;

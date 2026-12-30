@@ -11,7 +11,7 @@ import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.j
 import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
 import { recordNca, type NcaAnswer } from "../lib/report/nca-record.js";
 import { reportQueue } from "../lib/report/queue.js";
-import { closeReport, contentReportsHealth, getReport, HANDLED_KINDS, handleReportAs, kindOf, listReports, rankOf, reopenReport, REPORT_OUTCOMES, type ReportOutcome } from "../lib/report/store.js";
+import { closeReport, contentReportsHealth, getReport, HANDLED_KINDS, handleReportAs, listReports, reopenReport, REPORT_OUTCOMES, worstRankOf, type ReportOutcome } from "../lib/report/store.js";
 
 type Body = Record<string, unknown> | null;
 
@@ -39,7 +39,7 @@ function namedRefs(body: Body): string[] | null {
 }
 const NOT_CHANGED = {
   missing: "No report with that reference", open: "It is already open", closed: "It is closed: open it again first",
-  "not-saved": "Not saved to disk: nothing changed",
+  "not-saved": "Not saved to disk: nothing changed", "no-reason": "`note` is required — why is it not what it was said to be?",
 } as const;
 const KINDS_TEXT = `\`kind\` is one of ${TAKEDOWN_KINDS.join(", ")}`;
 
@@ -65,14 +65,18 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
   /** GET /content-reports/queue - the open ones, a line for each page, most serious first. No addresses, nothing anybody typed. */
   routes.get("/content-reports/queue", (c) => c.json({ ok: true, data: { ...reportQueue(listReports("open")), health: contentReportsHealth() } }));
 
-  /** POST /content-reports/:id/handle-as   { by, kind } - our own reading of what it is. The reporter's choice stays beside it. */
+  /**
+   * POST /content-reports/:id/handle-as   { by, kind, note? } - our own reading of what it is. The reporter's choice
+   * stays beside it. `note` is asked for when it was about a child or a private image and is said not to be.
+   */
   routes.post("/content-reports/:id/handle-as", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Body;
     const by = who(c, body);
     if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
     const kind = HANDLED_KINDS.find((k) => k.id === body?.kind)?.id;
     if (!kind) return c.json({ ok: false, error: `\`kind\` is one of ${HANDLED_KINDS.map((k) => k.id).join(", ")}` }, 400);
-    const done = handleReportAs(c.req.param("id"), by, kind);
+    const done = handleReportAs(c.req.param("id"), by, kind, field(body, "note", 2_000));
+    if (!done.ok && done.why === "no-reason") return c.json({ ok: false, error: NOT_CHANGED[done.why] }, 400);
     if (!done.ok) return c.json({ ok: false, error: NOT_CHANGED[done.why] }, done.why === "missing" ? 404 : done.why === "not-saved" ? 503 : 409);
     console.log(`[moderation] content report ${done.report.id} handled as ${kind} by ${by}`);
     return c.json({ ok: true, data: { report: done.report, health: contentReportsHealth() } });
@@ -94,7 +98,7 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
    *
    * Records the decision; it removes nothing by itself. `note` says why, for an appeal, and is asked
    * for with a private image. One about a child closes only with the National Crime Agency's number
-   * and its date, or a sentence on why nothing was sent.
+   * and its date, or a sentence on why nothing was sent. Both also when it was only once said to be one.
    */
   routes.post("/content-reports/:id/close", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Body;
@@ -104,11 +108,11 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
     if (!outcome) return c.json({ ok: false, error: `\`outcome\` is one of ${REPORT_OUTCOMES.join(", ")}` }, 400);
     const note = field(body, "note", 2_000);
     const report = getReport(c.req.param("id"));
-    if (report?.state === "open" && rankOf(kindOf(report)) === 0) {
+    if (report?.state === "open" && worstRankOf(report) === 0) {
       const answer = ncaAnswer(body);
       if (!answer) return c.json({ ok: false, error: "Say what the National Crime Agency was told: `ncaNumber` and `ncaDate` (YYYY-MM-DD, not in the future), or `ncaNone`, why nothing was sent" }, 400);
       if (!recordNca(report.id, report.target, by, answer)) return c.json({ ok: false, error: "The National Crime Agency record was not saved: the report is still open" }, 503);
-    } else if (report?.state === "open" && rankOf(kindOf(report)) === 1 && !note) {
+    } else if (report?.state === "open" && worstRankOf(report) === 1 && !note) {
       return c.json({ ok: false, error: "`note` is required for a private image — what was done, and when?" }, 400);
     }
     const closed = closeReport(c.req.param("id"), by, outcome, note);
