@@ -73,6 +73,8 @@ test("PR 4: an entered code's keys leave the window for one caller, which holds 
   assert.match(b, /const \[kind, parent, key, outs\] = \[_kind, _parent, _getSeedAddress\(\), _signOuts\];\s*return \(\) => \{\s*if \(_kind !== kind \|\| _parent !== parent \|\| _getSeedAddress\(\) !== key \|\| _signOuts !== outs\) throw/);
   // Counted as it begins: the account leaves memory only at a sign-out's end.
   assert.match(STORE, /async function logout\(opts: \{ force\?: boolean \} = \{\}\): Promise<void> \{\s*_signOuts\+\+;/);
+  // A stale session cleared after start-up never passes through `logout`.
+  assert.match(STORE, /async function clearAllAuth\(\): Promise<void> \{\s*\/\/[^\n]*\n\s*_signOuts\+\+;/);
   // By the clock: a timer sleeps with the laptop.
   assert.match(b, /setInterval\(\(\) => \{\s*if \(Date\.now\(\) < at\) return;/);
   // The two spare places are a recovery's alone, whatever else learns to add a way in.

@@ -53,6 +53,12 @@ const RING_PER_ACCOUNT = new SlidingWindowLimiter([
   { limit: 10, windowMs: 60 * 60_000 },
   { limit: 30, windowMs: 24 * 60 * 60_000 },
 ]);
+// An account that has locked again stores rings only for the few changes WoCo still pays for it (`lib/safe-gas/policy.ts`),
+// and one refunded ticket would otherwise buy the full allowance for ever. Room for a bad connection's tries.
+const RING_LOCKED_AGAIN = new SlidingWindowLimiter([
+  { limit: 6, windowMs: 60 * 60_000 },
+  { limit: 12, windowMs: 24 * 60 * 60_000 },
+]);
 
 /**
  * POST /api/keyring/ring {dataB64} - store a key ring so any device can read it back
@@ -98,7 +104,13 @@ keyring.post("/ring", jsonBodyLimit(MAX_KEY_RING_BYTES * 2), requireAuth, async 
   }
   // The ring rides on a sponsored op, so it is stored for whom that op is paid for (`lib/safe-gas/policy.ts`): an
   // unlocked account, or a Safe one that was unlocked before and is getting back in. The mark is Safe's alone.
-  if (!(await checkAttendeeGate(account)).gated && !safeAccountUnlockedOnce(account)) return c.json({ ok: false, error: "ticket_required" }, 403);
+  if (!(await checkAttendeeGate(account)).gated) {
+    if (!safeAccountUnlockedOnce(account)) return c.json({ ok: false, error: "ticket_required" }, 403);
+    if (!RING_LOCKED_AGAIN.allow(account)) {
+      c.header("Retry-After", "3600");
+      return c.json({ ok: false, error: "Too many key changes - try again later." }, 429);
+    }
+  }
   RING_PER_ACCOUNT.record(account);
   try {
     const chunks = bytesTreeChunks(bytes);

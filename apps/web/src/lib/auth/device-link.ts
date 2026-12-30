@@ -237,7 +237,7 @@ export async function runLinkThisDevice(opts: LinkThisDeviceOptions, deps: LinkT
 
 /** Best-effort past the sign-in: the device already works without any of these. */
 async function settleLinkedPasskey(account: LinkingPasskey, secret: LinkSecret, credentialTag: string): Promise<void> {
-  await pinPasskeyCredential(passkeyHandleOnThisOrigin(account.credentialId, account.provider));
+  await pinPasskeyCredential(passkeyHandleOnThisOrigin(account.credentialId, account.provider, account.address));
   // Its own envelope, so it signs in wherever its manager syncs. Awaited (Fable
   // consult 7); if it fails, the back-fill retries it with the next session.
   try {

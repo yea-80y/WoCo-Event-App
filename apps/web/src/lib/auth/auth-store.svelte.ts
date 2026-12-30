@@ -124,7 +124,7 @@ import {
 import { cacheClearByPrefix, USER_SCOPED_PREFIXES } from "../cache/cache.js";
 import { BackupInventoryMemo } from "../manifest/backup-inventory-memo.js";
 import { ShownError } from "../shown-error.js";
-import { answeredByPinned, PasskeyMovedError } from "./passkey-moved.js";
+import { answeredByPinned, PasskeyMovedError, pinOfSignIn } from "./passkey-moved.js";
 import { DOORS_UNREAD_MESSAGE, LAST_CODE_MESSAGE, LAST_OPENER_SELF_MESSAGE, OPENERS_UNREAD_MESSAGE, organiserRefusal } from "./organiser-account.js";
 import { nextDoorsAnswer, owedFinish, reusableDoorsAnswer, type DoorsAnswer, type OwedFinish } from "./doors-answer.js";
 import { WRITES_HELD_MESSAGE, writesHeld, writesHeldBy } from "../swarm/write-hold.js";
@@ -1351,14 +1351,9 @@ function _passkeyMovedError(): PasskeyMovedError {
   return e;
 }
 
-/** The credential pinned here, only while the pin is this sign-in's own: another tab signing in as someone else moves
- *  the pin and this device's stored sign-in key together. */
+/** The credential pinned here, only while the pin is this sign-in's own. */
 async function _pinnedForThisSignIn(): Promise<string | null> {
-  const [pin, stored] = await Promise.all([
-    getKV<PasskeyCredentialHandle>(StorageKeys.PASSKEY_CREDENTIAL),
-    getKV<string>(StorageKeys.SEED_ADDRESS),
-  ]).catch(() => [null, null] as const);
-  return pin && stored && stored.toLowerCase() === _seedAddress?.toLowerCase() ? pin.credentialId : null;
+  return pinOfSignIn(await getKV<PasskeyCredentialHandle>(StorageKeys.PASSKEY_CREDENTIAL).catch(() => null), _seedAddress);
 }
 
 
@@ -3877,7 +3872,7 @@ async function _settleLinkedPasskeySafe(
   const id = rec.credentialIdBytes(account.credentialId);
   const finished = await settleSafeLink({
     here: () => _kind === "passkey" && _parent?.toLowerCase() === parent && _seedAddress?.toLowerCase() === seedAddr,
-    pin: () => pinPasskeyCredential(passkeyHandleOnThisOrigin(account.credentialId, account.provider)),
+    pin: () => pinPasskeyCredential(passkeyHandleOnThisOrigin(account.credentialId, account.provider, account.address)),
     session: () => ensureSession(),
     envelope: () => _safeBackfillEnvelope(),
     mark: () => _markLinkEnvelope(seedAddr, parent),
@@ -4000,6 +3995,7 @@ async function _freshMainPasskey(): Promise<void> {
       if (answeredByPinned(pinned, material)) throw _passkeyMovedError();
       throw new Error("That passkey opens a different account. Use the one you signed in with.");
     }
+    _passkeyMoved = null;
   }
   if (!(await _unlockPasskeySeed(_seedAddress))) throw new Error(_seedLockedMessage());
   // That sheet is a confirm too: a full window from now, so the keys cannot lock
@@ -6812,7 +6808,7 @@ async function _switchToAddedSafe(a: AddedHere, login: import("./device-link.js"
     _busy = false;
   }
   const { pinPasskeyCredential, passkeyHandleOnThisOrigin } = await import("./passkey-account.js");
-  await pinPasskeyCredential(passkeyHandleOnThisOrigin(login.credentialId, login.provider)).catch((e) =>
+  await pinPasskeyCredential(passkeyHandleOnThisOrigin(login.credentialId, login.provider, login.address)).catch((e) =>
     console.warn("[auth] new passkey not pinned on this device (non-fatal):", e),
   );
 }
@@ -6987,6 +6983,8 @@ async function logout(opts: { force?: boolean } = {}): Promise<void> {
 }
 
 async function clearAllAuth(): Promise<void> {
+  // Also counted here: a stale session cleared after start-up is a sign-out nobody pressed.
+  _signOuts++;
   // Capture the active account's addresses BEFORE the slot wipes below reset them —
   // needed to target this account's per-account identity-seed / feed-signer slots.
   const seedAddr = _getSeedAddress() ?? undefined;

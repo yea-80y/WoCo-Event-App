@@ -466,9 +466,12 @@ test("T5.4: 'no record' is read again in full before a sign-in opens an account 
     const d = deps({ standing, record: ABSENT, thorough: elsewhere });
     assert.deepEqual(await decideSafePasskeySignIn(signIn(), d.deps), { commit: false, refusal: "record-mismatch", dropBinding: false }, standing);
     assert.equal(d.calls.record, 2);
-    // Nothing there in full either, or no answer: an outage never locks anyone out.
-    for (const thorough of [ABSENT, new Error("net")]) {
-      assert.ok((await decideSafePasskeySignIn(signIn(), deps({ standing, record: ABSENT, thorough }).deps)).commit);
+    // Nothing there in full either: a real new account.
+    assert.ok((await decideSafePasskeySignIn(signIn(), deps({ standing, record: ABSENT, thorough: ABSENT }).deps)).commit);
+    // No answer in full: nothing has confirmed the quick "no record", so the empty account is not opened on it.
+    for (const thorough of [new Error("net"), { status: "unavailable", reason: "gateway" } as const]) {
+      const v = await decideSafePasskeySignIn(signIn(), deps({ standing, record: ABSENT, thorough }).deps);
+      assert.deepEqual(v, { commit: false, refusal: "record-unreadable", dropBinding: false }, standing);
     }
   }
   // The chain lists the key: there is nothing left to doubt. And one read is enough where it was full already, where it

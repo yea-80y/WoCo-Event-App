@@ -1,6 +1,6 @@
 <script lang="ts">
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { CodeRecoverRefusedError, kitAddress, PasskeyMaybeAddedError } from "../../auth/code-recover.js";
+  import { CodeRecoverRefusedError, kitAddress } from "../../auth/code-recover.js";
   import type { CodeRecovery } from "../../auth/code-recovery.js";
   import { primePasskeyWindow } from "../../auth/passkey-window.js";
   import { accountPath, navigate } from "../../router/router.svelte.js";
@@ -22,8 +22,9 @@
   let askAddress = $state(false);
   let typed = $state("");
   let label = $state("");
-  /** A passkey was made and is not on the account: kept for another try, or to be deleted. */
-  let spare = $state(false);
+  /** A passkey made here that has not signed in: "off" = not on the account, kept for another try or to be deleted;
+   *  "maybe" = it may be on, so never "delete it". */
+  let spare = $state<CodeRecovery["passkeyLeft"]>(null);
   let unfinished = $state(false);
   let recovery: CodeRecovery | null = null;
   let left = false;
@@ -50,7 +51,7 @@
     recovery = null;
     error = null;
     askAddress = false;
-    spare = false;
+    spare = null;
     stage = "entering";
     try {
       const r = await auth.startCodeRecovery();
@@ -98,12 +99,11 @@
     try {
       const { finished } = await recovery.addPasskey((s) => (step = s));
       unfinished = !finished;
-      spare = false;
+      spare = null;
       stage = "done";
     } catch (e) {
       error = cancelled(e) ? "No passkey was made. Try again when you're ready." : said(e, UNREAD);
-      // Never "delete it" while the change that adds it may still land.
-      spare = recovery.passkeyWaiting && !(e instanceof PasskeyMaybeAddedError);
+      spare = recovery.passkeyLeft;
       stage = recovery.ended ? "intro" : "opened";
     }
   }
@@ -125,7 +125,11 @@
     </p>
     <p class="muted">Do this on your own device, never a shared one: the new passkey stays on it and opens your account.</p>
     {#if error}<p class="err" role="alert">{error}</p>{/if}
-    {#if spare}<p class="muted">The passkey you made isn't on your account. Delete it from your password manager.</p>{/if}
+    {#if spare === "off"}
+      <p class="muted">The passkey you made isn't on your account. Delete it from your password manager.</p>
+    {:else if spare === "maybe"}
+      <p class="muted">We couldn't tell whether the passkey you made was added, so keep it for now. Enter your code again to get back in, then check Your passkeys and remove any you don't use.</p>
+    {/if}
     <button class="btn btn--primary" onclick={enter} disabled={stage === "entering"}>
       {stage === "entering" ? "Enter it in the window that opened…" : "Enter your code"}
     </button>
@@ -147,7 +151,11 @@
     <p class="ok">Your code opens your account, {label}.</p>
     {#if error}
       <p class="err" role="alert">{error}</p>
-      {#if spare}<p class="muted">The passkey you made is kept for another try. If you stop here, delete it from your password manager: it doesn't open your account.</p>{/if}
+      {#if spare === "off"}
+        <p class="muted">The passkey you made is kept for another try. If you stop here, delete it from your password manager: it doesn't open your account.</p>
+      {:else if spare === "maybe"}
+        <p class="muted">The passkey you made may already be on your account, so keep it. Press Try again in a minute to find out.</p>
+      {/if}
       <button class="btn btn--primary" onclick={addPasskey}>Try again</button>
     {:else}
       <p class="muted">Now make a new passkey. It becomes a way into your account, and signs you in on this device.</p>
@@ -161,7 +169,7 @@
       <p class="muted">One last step didn't finish. WoCo finishes it the next time you use your passkey here.</p>
     {/if}
     <p class="muted">Your recovery code still works, so keep it somewhere safe.</p>
-    <p class="muted">If a passkey was lost or has stopped working, take it off your account now.</p>
+    <p class="muted">If a passkey was lost or has stopped working, take it off your account now. Once it's off, you can delete it from your password manager.</p>
     <button class="btn btn--primary" onclick={() => navigate(accountPath())}>Check your passkeys</button>
     <button class="btn btn--ghost" onclick={() => navigate("/home")}>Continue</button>
   {/if}

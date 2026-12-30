@@ -27,6 +27,7 @@ const { xwing, isValidXWingPublicKey } = await import("@woco/shared/crypto/xwing
 const { orderKeyRef } = await import("@woco/shared");
 const { servesAsPage } = await import("../src/lib/swarm/page-shaped.js");
 const { markSafeAccountSponsored } = await import("../src/lib/auth/safe-accounts.js");
+const { bindTicket } = await import("../src/lib/gate/store.js");
 
 const app = new Hono();
 app.route("/api/keyring", keyring);
@@ -186,6 +187,16 @@ test("ring store: an account that was unlocked before and has locked again gets 
     // On to the upload, which has no bee here.
     const res = await post("/api/keyring/ring", s, body);
     assert.equal(res.status, 503, JSON.stringify(res.json));
+    // Its own, smaller allowance: six an hour, where an unlocked account has ten.
+    for (let i = 2; i <= 6; i++) assert.equal((await post("/api/keyring/ring", s, body)).status, 503, `ring ${i}`);
+    assert.equal((await post("/api/keyring/ring", s, body)).status, 429);
+    const unlocked = await walletSession();
+    await installRing(unlocked.parent);
+    const u = await currentRing(unlocked.parent);
+    const ring = { dataB64: Buffer.from(encodeKeyRing(u.status === "ring" ? u.ring : (null as never))).toString("base64") };
+    bindTicket({ seriesId: "series", edition: 1, eventId: "event", route: "claim", parentAddress: unlocked.parent });
+    for (let i = 1; i <= 10; i++) assert.equal((await post("/api/keyring/ring", unlocked, ring)).status, 503, `unlocked ring ${i}`);
+    assert.equal((await post("/api/keyring/ring", unlocked, ring)).status, 429);
   } finally {
     console.error = orig;
   }

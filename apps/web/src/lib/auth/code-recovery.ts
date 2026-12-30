@@ -12,6 +12,7 @@ import { ShownError } from "../shown-error.js";
 import type { CodeDoor } from "./code-door.js";
 import {
   openWithCode,
+  PasskeyMaybeAddedError,
   putPasskeyOn,
   RECOVER_CLOSED_MESSAGE,
   type OpenedAccount,
@@ -58,8 +59,9 @@ export interface CodeRecovery {
   readonly account: string | null;
   /** The passkey is made: another try needs no window. */
   readonly passkeyMade: boolean;
-  /** A passkey was made and is not known to be on the account; still said once the recovery has ended. */
-  readonly passkeyWaiting: boolean;
+  /** What is known of a passkey made here that has not signed in: "off" = certainly not on the account; "maybe" = a
+   *  change that adds it was sent and nothing has said how it ended. Null: none. Still said once the recovery is over. */
+  readonly passkeyLeft: "off" | "maybe" | null;
   /** Over: the code must be entered again. */
   readonly ended: boolean;
   /** Step A. A refusal keeps the code, so the screen can ask for the kit's address and call again. */
@@ -79,7 +81,7 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
   let running = false;
   let opened: OpenedAccount | null = null;
   let made: P | null = null;
-  let waiting = false;
+  let left: CodeRecovery["passkeyLeft"] = null;
 
   const end = () => {
     ended = true;
@@ -121,8 +123,8 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
     get passkeyMade() {
       return made !== null;
     },
-    get passkeyWaiting() {
-      return waiting;
+    get passkeyLeft() {
+      return left;
     },
     get ended() {
       return ended;
@@ -143,13 +145,17 @@ export async function startRecovery<P extends { address: string }>(h: CodeRecove
         if (!made) {
           onStep("making");
           made = await h.makePasskey();
-          waiting = true;
+          left = "off";
           // Left, or out of time, while the passkey was being made: nothing has been changed, so nothing is.
           live();
         }
         const passkey = made;
-        const got = await putPasskeyOn(io, door, o, passkey, onStep);
-        waiting = false;
+        // A later try that stops before its own send says nothing about an earlier one: "maybe" stays until this returns.
+        const got = await putPasskeyOn(io, door, o, passkey, onStep).catch((e) => {
+          if (e instanceof PasskeyMaybeAddedError) left = "maybe";
+          throw e;
+        });
+        left = null;
         onStep("signing-in");
         let settled: { finished: boolean };
         try {

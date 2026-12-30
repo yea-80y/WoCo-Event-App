@@ -41,7 +41,7 @@ import { liveCodeRecoverIo, type RecoveryPasskey } from "../src/lib/auth/code-re
 import { readDoorKind } from "../src/lib/auth/door-kinds.ts";
 import { checkLinkAnswer } from "../src/lib/auth/link-answer-check.ts";
 import { credentialIdBytes } from "../src/lib/auth/passkey-record.ts";
-import { appOwnerAddress, appOwnerSigner, readAccount, SafeOpDeadError, SafeOpRefusedError } from "../src/lib/auth/safe-account.ts";
+import { appOwnerAddress, appOwnerSigner, readAccount, SafeOpDeadError, SafeOpRefusedError, SPONSOR_LOCKED_MESSAGE } from "../src/lib/auth/safe-account.ts";
 import { readSafePortability, writeSafePortability } from "../src/lib/auth/safe-portability.ts";
 import { decideSafePasskeySignIn, signInStanding } from "../src/lib/auth/safe-signin.ts";
 import { runSafeLinkSignIn, type SafeStoreHost } from "../src/lib/auth/safe-store.ts";
@@ -369,6 +369,16 @@ test("a refusal before the change is certain: said in its own words when it has 
     // The device record written before the envelope failed is taken back.
     if (path === "/api/swarm/soc") assert.ok(w.paths().includes("/api/auth/device-grants/revoke"));
   }
+  // An account that was never unlocked: the ring's refusal and the record's, each as the server words it.
+  for (const [path, body] of [
+    ["/api/keyring/ring", { ok: false, error: "ticket_required" }],
+    ["/api/auth/device-grants", { ok: false, error: "Linking another device unlocks once ...", code: "ticket_required" }],
+  ] as const) {
+    const w = await world();
+    const opened = await openWithCode(w.io, w.door, null);
+    w.refuse.set(path, { status: 403, body });
+    await assert.rejects(putPasskeyOn(w.io, w.door, opened, passkey("c3")), (e: Error) => e instanceof PasskeyNotAddedError && e.message === SPONSOR_LOCKED_MESSAGE, path);
+  }
   const worded = await world();
   const opened = await openWithCode(worded.io, worded.door, null);
   const io = { ...worded.io, add: () => Promise.reject(new SafeOpRefusedError("WoCo pays for 10 additions. Come back on Monday.", "monthly_limit")) };
@@ -500,7 +510,7 @@ test("held: code, account, passkey, signed in - and the code's keys are gone the
   assert.deepEqual(await h.recovery.addPasskey((s) => steps.push(s)), { finished: true });
   assert.deepEqual(steps, ["making", "checking", "saving", "adding", "signing-in"]);
   assert.deepEqual([h.signedIn[0]!.parent, h.signedIn[0]!.seed, h.signedIn[0]!.chain.gen], [w.account, w.seed, 1]);
-  assert.ok(zeroed(w) && h.recovery.ended && !h.recovery.passkeyWaiting && h.log.includes("limit off"));
+  assert.ok(zeroed(w) && h.recovery.ended && h.recovery.passkeyLeft === null && h.log.includes("limit off"));
   await assert.rejects(h.recovery.open(), { message: RECOVER_CLOSED_MESSAGE });
 });
 
@@ -516,23 +526,23 @@ test("held: a sign-in that fails after the change is told apart, and another try
   await h.recovery.open();
   await assert.rejects(h.recovery.addPasskey(), RecoveredNotSignedInError);
   // On the account, so nothing to delete; kept, so no window is needed.
-  assert.deepEqual([h.recovery.passkeyWaiting, h.recovery.passkeyMade, h.recovery.ended], [false, true, false]);
+  assert.deepEqual([h.recovery.passkeyLeft, h.recovery.passkeyMade, h.recovery.ended], [null, true, false]);
   fail = false;
   assert.deepEqual(await h.recovery.addPasskey(), { finished: true });
   assert.equal(h.log.filter((l) => l === "make").length, 1);
   assert.equal(w.chain.log.filter((l) => l.kind === "send").length, 1);
 });
 
-test("held: a passkey the server refused stays for another try, and is said to be waiting", async () => {
+test("held: a passkey the server refused stays for another try, and is known to be off the account", async () => {
   const w = await world();
   const h = await held(w);
   await h.recovery.open();
   w.refuse.set("/api/keyring/ring", { status: 503, body: { ok: false, error: "busy" } });
   await assert.rejects(h.recovery.addPasskey(), PasskeyNotAddedError);
-  assert.equal(h.recovery.passkeyWaiting, true);
+  assert.equal(h.recovery.passkeyLeft, "off");
   w.refuse.clear();
   await h.recovery.addPasskey();
-  assert.deepEqual([h.log.filter((l) => l === "make").length, h.recovery.passkeyWaiting], [1, false]);
+  assert.deepEqual([h.log.filter((l) => l === "make").length, h.recovery.passkeyLeft], [1, null]);
 });
 
 test("held: signed in to another account here - refused before a passkey is made, and the code is kept", async () => {
@@ -620,7 +630,51 @@ test("held: left while the passkey was being made - nothing is changed, and the 
   const h = await held(w, { makePasskey: async () => (h.recovery.close(), passkey("c3")) });
   await h.recovery.open();
   await assert.rejects(h.recovery.addPasskey(), { message: RECOVER_CLOSED_MESSAGE });
-  assert.deepEqual([w.posts, w.owners().length, h.recovery.passkeyWaiting, zeroed(w)], [[], 2, true, true]);
+  assert.deepEqual([w.posts, w.owners().length, h.recovery.passkeyLeft, zeroed(w)], [[], 2, "off", true]);
+});
+
+test("held: a change that may have landed is never forgotten - no later failure says the passkey is off the account", async () => {
+  const now = Date.now;
+  for (const how of ["out of time", "unread"] as const) {
+    const w = await world();
+    const fresh = passkey("c3");
+    let [lost, down] = [true, false];
+    const io: typeof w.io = {
+      ...w.io,
+      add: async (...a) => {
+        const done = await w.io.add(...a);
+        if (lost) throw new Error("the answer never came");
+        return done;
+      },
+      read: async (a, min) => {
+        if (down) throw new Error("rpc down");
+        return w.io.read(a, min);
+      },
+    };
+    const h = await held(w, { io: () => io, makePasskey: async () => fresh });
+    await h.recovery.open();
+    await assert.rejects(h.recovery.addPasskey(), PasskeyMaybeAddedError);
+    assert.ok(w.owners().includes(fresh.address.toLowerCase()), "it landed");
+    assert.equal(h.recovery.passkeyLeft, "maybe");
+    if (how === "out of time") {
+      try {
+        Date.now = () => now() + RECOVERY_LIMIT_MS;
+        await assert.rejects(h.recovery.addPasskey(), { message: RECOVER_CLOSED_MESSAGE });
+      } finally {
+        Date.now = now;
+      }
+      assert.deepEqual([h.recovery.ended, h.recovery.passkeyLeft], [true, "maybe"], how);
+      continue;
+    }
+    down = true;
+    await assert.rejects(h.recovery.addPasskey(), refused("unread"));
+    assert.equal(h.recovery.passkeyLeft, "maybe", how);
+    // The account is read again and lists it: found out, and signed in.
+    [lost, down] = [false, false];
+    assert.deepEqual(await h.recovery.addPasskey(), { finished: true });
+    assert.equal(h.recovery.passkeyLeft, null);
+    assert.equal(w.chain.log.filter((l) => l.kind === "send").length, 1);
+  }
 });
 
 // ── The seam ────────────────────────────────────────────────────────────────

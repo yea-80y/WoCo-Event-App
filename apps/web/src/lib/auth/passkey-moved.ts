@@ -7,7 +7,7 @@
 
 const SAID = "This passkey has stopped opening your account on this device. Stay signed in here and keep the passkey.";
 export const PASSKEY_MOVED_MESSAGE = `${SAID} If WoCo works on another of your devices, use that one.`;
-export const PASSKEY_MOVED_CODE_MESSAGE = `${SAID} To get full use of your account back, use your recovery code, or add this device again from another device where WoCo works.`;
+export const PASSKEY_MOVED_CODE_MESSAGE = `${PASSKEY_MOVED_MESSAGE} To get it working here again, use your recovery code.`;
 
 export class PasskeyMovedError extends Error {
   /** `codes`: this account stack has recovery codes. */
@@ -18,11 +18,15 @@ export class PasskeyMovedError extends Error {
 }
 
 /**
- * Was the answer the pinned passkey's own? `pinned`: the credential this sign-in had pinned before the sheet, null when
- * there was none. An answer from the picker names its credential; the pinned passkey's own does not.
+ * The credential pinned here, only when it is certainly this sign-in's own: it gave `signedInKey` when it was pinned. A
+ * pin can belong to another sign-in - another tab's, one closed half-way, or one whose own pin never saved - and that
+ * passkey gives another key because it opens another account, not because it stopped working.
  */
-export function answeredByPinned(pinned: string | null, answer: object): boolean {
-  if (!pinned) return false;
-  const id = (answer as { credentialId?: unknown }).credentialId;
-  return id === undefined || id === pinned;
+export function pinOfSignIn(pin: { credentialId: string; key?: string } | null | undefined, signedInKey: string | null): string | null {
+  return pin?.key && signedInKey && pin.key === signedInKey.toLowerCase() ? pin.credentialId : null;
+}
+
+/** Was the answer the pinned passkey's own? `pinned`: {@link pinOfSignIn}, read before the sheet. */
+export function answeredByPinned(pinned: string | null, answer: { credentialId: string }): boolean {
+  return pinned !== null && answer.credentialId === pinned;
 }

@@ -18,7 +18,7 @@ import {
   PasskeyFromAnotherDeviceError,
   PasskeyPrfUnsupportedError,
 } from "../src/lib/auth/passkey-account.ts";
-import { answeredByPinned, PasskeyMovedError, PASSKEY_MOVED_CODE_MESSAGE, PASSKEY_MOVED_MESSAGE } from "../src/lib/auth/passkey-moved.ts";
+import { answeredByPinned, PasskeyMovedError, pinOfSignIn, PASSKEY_MOVED_CODE_MESSAGE, PASSKEY_MOVED_MESSAGE } from "../src/lib/auth/passkey-moved.ts";
 import { PasskeyRecordMismatchError, PasskeyRecordUnreadableError } from "../src/lib/auth/passkey-record.ts";
 import { SAFE_SIGNIN_REFUSALS, SafeSignInRefusedError } from "../src/lib/auth/safe-signin.ts";
 
@@ -83,16 +83,35 @@ test("must-do 10: each window opens inside its own tap, before anything is await
   }
 });
 
+test("a passkey that may be on the account is never one to delete: only 'off' says so, and 'maybe' says keep it", () => {
+  const s = read("lib/components/passkeys/RecoverWithCode.svelte");
+  assert.match(s, /spare = recovery\.passkeyLeft;/);
+  const said = (state: string) => [...s.matchAll(new RegExp(`\\{[#:](?:else )?if spare === "${state}"\\}\\s*<p class="muted">([^<]*)</p>`, "g"))].map((m) => m[1]!);
+  assert.deepEqual([said("off").length, said("maybe").length, (s.match(/spare === /g) ?? []).length], [2, 2, 4]);
+  for (const line of said("off")) assert.match(line, /delete it from your password manager/i);
+  for (const line of said("maybe")) {
+    assert.match(line, /keep it/);
+    assert.doesNotMatch(line, /delete|isn't on|doesn't open/i);
+  }
+});
+
 test("must-do 9: the pinned passkey's own answer is told apart from a pick of another one", () => {
-  const material = { address: "0x01", privateKey: "0x02", keys: {} };
-  assert.equal(answeredByPinned("cred", material), true, "the pinned passkey answered: the answer names no credential");
-  assert.equal(answeredByPinned("cred", { ...material, credentialId: "cred" }), true);
-  assert.equal(answeredByPinned("cred", { ...material, credentialId: "another" }), false);
-  assert.equal(answeredByPinned(null, material), false, "no pin of this sign-in's own: nothing is known");
+  assert.equal(answeredByPinned("cred", { credentialId: "cred" }), true);
+  assert.equal(answeredByPinned("cred", { credentialId: "another" }), false);
+  assert.equal(answeredByPinned(null, { credentialId: "cred" }), false, "no pin of this sign-in's own: nothing is known");
+  // The pin is this sign-in's own only when it gave this sign-in's key: another tab's sign-in, one closed half-way, and
+  // one whose pin never saved all leave a pin that opens another account and works perfectly well.
+  const key = `0x${"ab".repeat(20)}`;
+  assert.equal(pinOfSignIn({ credentialId: "cred", key }, key.toUpperCase().replace("0X", "0x")), "cred");
+  assert.equal(pinOfSignIn({ credentialId: "cred", key: `0x${"cd".repeat(20)}` }, key), null);
+  assert.equal(pinOfSignIn({ credentialId: "cred" }, key), null, "a pin from before it kept the key");
+  for (const [pin, k] of [[null, key], [{ credentialId: "cred", key }, null]] as const) assert.equal(pinOfSignIn(pin, k), null);
   // Stay signed in, keep the passkey; a code is named only where there are any.
   for (const m of [PASSKEY_MOVED_MESSAGE, PASSKEY_MOVED_CODE_MESSAGE]) assert.match(m, /Stay signed in here and keep the passkey/);
   assert.doesNotMatch(new PasskeyMovedError(false).message, /code/);
   assert.match(new PasskeyMovedError(true).message, /use your recovery code/);
+  // Linking this device again needs it signed out, which the same message says not to do.
+  assert.doesNotMatch(PASSKEY_MOVED_CODE_MESSAGE, /add this device/);
 });
 
 test("must-do 9: a moved passkey keeps its pin - the check comes before the unpin, on a pin read before the sheet", () => {
@@ -106,8 +125,15 @@ test("must-do 9: a moved passkey keeps its pin - the check comes before the unpi
   ].map((s) => b.indexOf(s));
   assert.ok(order.every((i) => i >= 0), String(order));
   assert.deepEqual(order, [...order].sort((x, y) => x - y));
-  // Another tab signed in as someone else moved the pin and the stored key together: then the pin says nothing here.
-  assert.match(STORE, /return pin && stored && stored\.toLowerCase\(\) === _seedAddress\?\.toLowerCase\(\) \? pin\.credentialId : null;/);
+  assert.match(STORE, /return pinOfSignIn\(await getKV<PasskeyCredentialHandle>\(StorageKeys\.PASSKEY_CREDENTIAL\)\.catch\(\(\) => null\), _seedAddress\);/);
+  // Every pin made past a sign-in names its key too.
+  for (const f of ["lib/auth/auth-store.svelte.ts", "lib/auth/device-link.ts"]) {
+    const pins = read(f).match(/pinPasskeyCredential\(passkeyHandleOnThisOrigin\([^)]*\)\)/g) ?? [];
+    assert.ok(pins.length > 0 && pins.every((x) => /, \w+\.address\)\)$/.test(x)), `${f}: ${pins.join(" | ")}`);
+  }
+  // A right answer takes the banner down, whichever confirm it was given to.
+  assert.match(b, /_seedAddress = result\.address;[^\n]*\n\s+_passkeyMoved = null;/);
+  assert.match(STORE, /throw new Error\("That passkey opens a different account\. Use the one you signed in with\."\);\n\s+\}\n\s+_passkeyMoved = null;/);
   for (const shell of ["lib/layouts/AttendeeShell.svelte", "lib/layouts/CreatorShell.svelte"]) {
     assert.match(read(shell), /\{#if auth\.passkeyMoved\}\s*\{#await import\("\.\.\/components\/passkeys\/PasskeyMovedBanner\.svelte"\)/, shell);
   }

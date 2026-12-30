@@ -19,7 +19,7 @@ import { RECOVER_CLOSED_MESSAGE, type PutPasskeyIo } from "./code-recover.js";
 import { readDoorKind, writeDoorKind } from "./door-kinds.js";
 import type { PasskeyKeyMaterial } from "./passkey-account.js";
 import { credentialIdBytes } from "./passkey-record.js";
-import { addRecordCanGo, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
+import { addRecordCanGo, SafeOpLockedError, type SafeAccountEnv, type SafeOwnerSigner } from "./safe-account.js";
 import { liveSafeAccountEnv } from "./safe-account-env.js";
 import { addCoOwnerWithRecord } from "./safe-co-owner-flows.js";
 import type { SafeOpApi } from "./safe-op-transport.js";
@@ -55,7 +55,11 @@ export function liveCodeRecoverIo(o: CodeRecoverLiveOpts): PutPasskeyIo<Recovery
   let session: CodeSession | null = null;
   const send = async <T>(path: string, body: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<ApiResponse<T>> => {
     if (!session || !o.open()) throw new ShownError(RECOVER_CLOSED_MESSAGE);
-    return session.post<T>(path, body, opts);
+    const res = await session.post<T>(path, body, opts);
+    // An account that was never unlocked: the ring and the device record are refused before the sponsor is asked. The
+    // same words as its refusal; the ring's names it only in `error`.
+    if (!res.ok && (res.code === "ticket_required" || res.error === "ticket_required")) throw new SafeOpLockedError();
+    return res;
   };
   const relay = async (body: object) => must(await send("/api/swarm/soc", { ...body }), "the relay refused the record");
   const ownerKey = (door: CodeDoor) => {

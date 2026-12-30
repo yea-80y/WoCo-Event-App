@@ -277,15 +277,14 @@ test("an account NEVER unlocked: its code signs in, but neither the record nor t
 });
 
 test("an account that has LOCKED AGAIN: the code gets the new passkey its record and gas, and the lost one can go", async () => {
-  // Unlocked when the code was made: that change wrote the code's record and was paid for.
+  // Unlocked when the code was made: that change was paid for. Neither the first passkey nor a code has a device record.
   unlock();
-  assert.equal((await grants.submitDeviceGrant(PARENT, await recordBody(LOST, CODE), (k, p) => signer.isSafeSigner(k, p))).ok, true);
   signer.noteSafeAccountSponsored(PARENT, { unlocked: true });
   // Its ticket is replaced or sold on.
   assert.equal(releaseMovedTicket(`event-${PARENT}`, `series-${PARENT}`, 1, `0x${"99".repeat(20)}`), true);
   assert.equal(gateUnlocks(await checkAttendeeGate(PARENT)), false);
-  const s = await signIn(CODE, Date.now() + 1_000);
-  assert.equal(s.valid, true, s.error);
+  const s = await admitted();
+  assert.deepEqual(grants.listDeviceGrants(PARENT), [], "no record of any kind to lean on");
   const r = await appFor(s)("/grants", await recordBody(CODE, FRESH));
   assert.equal(r.status, 200, JSON.stringify(r.json));
   const add = sponsorFor(s);

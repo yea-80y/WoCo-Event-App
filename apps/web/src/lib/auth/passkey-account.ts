@@ -34,6 +34,9 @@ interface PasskeyCredentialMeta {
   /** The password manager that made it, read at creation and kept on this device
    *  only (#746). Absent on passkeys made before that, which cannot be identified later. */
   provider?: PasskeyProviderId;
+  /** The owner address it gave when it was pinned (lowercase): the only thing that tells a passkey whose secret has
+   *  changed from a pin that belongs to another sign-in (`passkey-moved.ts`). Absent: not known. */
+  key?: string;
 }
 
 /**
@@ -425,14 +428,16 @@ async function _authenticatePasskeyImpl(): Promise<PasskeyLogin> {
  *  same passkey rather than erase it. */
 async function pinSignIn(r: PasskeyWindowAccountResult): Promise<PasskeyLogin> {
   const prev = await getKV<PasskeyCredentialMeta>(StorageKeys.PASSKEY_CREDENTIAL);
+  const material = await materialOf(r.keys);
   const meta: PasskeyCredentialMeta = {
     credentialId: r.credentialId,
     rpId: PASSKEY_RP_ID,
+    key: material.address.toLowerCase(),
     ...(prev?.credentialId === r.credentialId && prev.provider ? { provider: prev.provider } : {}),
   };
   await putKV(StorageKeys.PASSKEY_CREDENTIAL, meta);
   return {
-    ...(await materialOf(r.keys)),
+    ...material,
     credentialId: r.credentialId,
     attachment: r.attachment,
     handleKind: r.handleKind,
@@ -492,8 +497,14 @@ async function _mintPasskeyAccountImpl(): Promise<
   PasskeyKeyMaterial & { credential: PasskeyCredentialMeta; attachment: PasskeyAttachment }
 > {
   const r = await account("create");
-  const meta: PasskeyCredentialMeta = { credentialId: r.credentialId, rpId: PASSKEY_RP_ID, provider: passkeyProviderFromAaguid(r.aaguid) };
-  return { ...(await materialOf(r.keys)), credential: meta, attachment: r.attachment };
+  const material = await materialOf(r.keys);
+  const meta: PasskeyCredentialMeta = {
+    credentialId: r.credentialId,
+    rpId: PASSKEY_RP_ID,
+    provider: passkeyProviderFromAaguid(r.aaguid),
+    key: material.address.toLowerCase(),
+  };
+  return { ...material, credential: meta, attachment: r.attachment };
 }
 
 // ---------------------------------------------------------------------------
@@ -601,6 +612,9 @@ export async function getPasskeyBackupKey(): Promise<PasskeyGuardianMaterial> {
 // Restore (used by init() to re-derive key silently when session exists)
 // ---------------------------------------------------------------------------
 
+/** What a restore answered with: always which credential it was. */
+export type RestoredPasskey = PasskeyKeyMaterial & { credentialId: string };
+
 /**
  * Authenticate with a stored passkey credential (pinned by ID).
  * Used for re-derivation after a reload, when we know which credential to use.
@@ -610,7 +624,7 @@ export async function getPasskeyBackupKey(): Promise<PasskeyGuardianMaterial> {
  */
 export async function restorePasskeyAccount(
   opts: { retryDiscoverable?: boolean; credential?: PasskeyCredentialHandle } = {},
-): Promise<PasskeyKeyMaterial> {
+): Promise<RestoredPasskey> {
   return withCeremonyLock(() => _restorePasskeyAccountImpl(opts.retryDiscoverable ?? true, opts.credential));
 }
 
@@ -633,15 +647,15 @@ export function asCeremonyCancel(e: unknown): unknown {
 
 /** A credential made under the passkey host's RP ID, as the pin and
  *  `restorePasskeyAccount` take it - for a passkey not (yet) pinned here: one being
- *  linked (#746 step 4). */
-export function passkeyHandleOnThisOrigin(credentialId: string, provider?: PasskeyProviderId): PasskeyCredentialHandle {
-  return { credentialId, rpId: PASSKEY_RP_ID, ...(provider ? { provider } : {}) };
+ *  linked (#746 step 4). `address`: the key it gave, for a handle about to be pinned. */
+export function passkeyHandleOnThisOrigin(credentialId: string, provider?: PasskeyProviderId, address?: string): PasskeyCredentialHandle {
+  return { credentialId, rpId: PASSKEY_RP_ID, ...(provider ? { provider } : {}), ...(address ? { key: address.toLowerCase() } : {}) };
 }
 
 async function _restorePasskeyAccountImpl(
   retryDiscoverable: boolean,
   credential?: PasskeyCredentialHandle,
-): Promise<PasskeyKeyMaterial> {
+): Promise<RestoredPasskey> {
   const meta = credential ?? (await getKV<PasskeyCredentialMeta>(StorageKeys.PASSKEY_CREDENTIAL));
   // No pin, or one made under another RP ID (a passkey from before the window, which
   // the window's host cannot use): the picker, sign-in only, never creates.
@@ -649,7 +663,7 @@ async function _restorePasskeyAccountImpl(
   const r = await account("restore", { credentialId: meta.credentialId, fallback: retryDiscoverable });
   // The picker answered instead of the pinned passkey: pin what answered, as a sign-in does.
   if (r.credentialId !== meta.credentialId && !credential) return pinSignIn(r);
-  return materialOf(r.keys);
+  return { ...(await materialOf(r.keys)), credentialId: r.credentialId };
 }
 
 // ---------------------------------------------------------------------------

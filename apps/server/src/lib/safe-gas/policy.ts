@@ -152,11 +152,11 @@ export function liveMonthlyChanges(file?: MonthlyFile): MonthlyChanges {
 function monthlyLimitMessage(kind: ChangeKind, untilMs: number): string {
   const [n, what, verb] =
     kind === "removal"
-      ? [SAFE_SPONSOR_LIMITS.removalsPerAccountPerMonth, "removals from", "remove"]
-      : [SAFE_SPONSOR_LIMITS.addsPerAccountPerMonth, "additions to", "add"];
+      ? [SAFE_SPONSOR_LIMITS.removalsPerAccountPerMonth, "removals from", "remove another"]
+      : [SAFE_SPONSOR_LIMITS.addsPerAccountPerMonth, "additions or changes to", "make another"]; // an "add" is every change but a removal
   // The day after it lapses, so nobody is told a day and refused on its morning.
   const day = new Date(untilMs + DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  return `WoCo pays for ${n} ${what} your account's ways in every ${SAFE_SPONSOR_LIMITS.monthMs / DAY} days, and you have used them. You can ${verb} again from ${day}. Nothing was changed.`;
+  return `WoCo pays for ${n} ${what} your account's ways in every ${SAFE_SPONSOR_LIMITS.monthMs / DAY} days, and you have used them. You can ${verb} from ${day}. Nothing was changed.`;
 }
 
 function refuse(code: SafeSponsorRefusal, message: string): never {

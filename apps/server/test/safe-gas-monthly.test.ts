@@ -104,7 +104,7 @@ test("the refusal is worded for the person: the number, and a day it will work",
   await tenAdds(h);
   const e = await refused(change(h, 60, add(60)), "monthly_limit");
   const day = new Date(start + MONTH + DAY).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
-  assert.equal(e.message, `WoCo pays for 10 additions to your account's ways in every 30 days, and you have used them. You can add again from ${day}. Nothing was changed.`);
+  assert.equal(e.message, `WoCo pays for 10 additions or changes to your account's ways in every 30 days, and you have used them. You can make another from ${day}. Nothing was changed.`);
   assert.equal(e.status, 429);
 });
 

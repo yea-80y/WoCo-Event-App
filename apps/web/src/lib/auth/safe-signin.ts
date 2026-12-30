@@ -349,6 +349,8 @@ export async function decideSafePasskeySignIn(input: SafePasskeySignInInput, dep
   // has changed looks exactly like this, and would open a new, empty account. The full read decides (two doors T5.4).
   if (reading === "absent" && source === "own" && standing?.standing !== "owner" && input.attachment !== "cross-platform" && !pendingMatches) {
     const again: ContentFeedResult<unknown> = await deps.readRecord(true).catch((e: unknown) => ({ status: "unavailable", reason: String(e) }));
+    // Unread: the quick "no record" was the answer this asks about, so nothing has confirmed it. Tried again later.
+    if (again.status !== "found" && again.status !== "absent") return refuse("record-unreadable");
     reading = safeRecordReading(again, input.credentialId, account);
   }
 
