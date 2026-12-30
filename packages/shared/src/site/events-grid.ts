@@ -17,7 +17,13 @@ export interface EventCard {
   location?: string;
   /** Cheapest to dearest, in words. */
   price?: string;
+  /** The start of its description, which only a featured event shows. */
+  about?: string;
 }
+const ABOUT_MAX = 500;
+/** `about` for a card; never ending on half of an emoji. */
+export const cardAbout = (description: string | undefined): string | undefined =>
+  description?.trim().slice(0, ABOUT_MAX).replace(/[\uD800-\uDBFF]$/, "") || undefined;
 
 /** A live event as a card. */
 export function eventCard(ev: EventFeed, featured = false): EventCard {
@@ -30,6 +36,7 @@ export function eventCard(ev: EventFeed, featured = false): EventCard {
     startDate: ev.startDate,
     location: ev.location,
     price: headlinePriceLine(ev.series ?? []) ?? undefined,
+    about: cardAbout(ev.description),
   };
 }
 
@@ -64,12 +71,15 @@ export function eventsOnGrid<T extends { startDate: string; featured?: boolean }
   return grid.max && grid.max > 0 ? out.slice(0, grid.max) : out;
 }
 
-/** The events some page of the site shows at `now`: the only ones a publish may give a page. */
-export function eventsShown(site: Pick<Site, "pages">, cards: readonly EventCard[], now: number): Set<string> {
+/**
+ * The events some page of the site shows at `now`: the only ones a publish may give a page. In
+ * `featured` too, those shown one by one.
+ */
+export function eventsShown(site: Pick<Site, "pages">, cards: readonly EventCard[], now: number, featured = new Set<string>()): Set<string> {
   const shown = new Set<string>();
   for (const s of (site.pages ?? []).flatMap((p) => p?.sections ?? [])) {
     if (s?.type === "eventsGrid") for (const e of eventsOnGrid(s, cards, now)) shown.add(e.eventId);
-    if (s?.type === "featuredEvent" && cards.some((e) => e.eventId === s.eventId)) shown.add(s.eventId);
+    if (s?.type === "featuredEvent" && cards.some((e) => e.eventId === s.eventId)) shown.add(s.eventId), featured.add(s.eventId);
   }
   return shown;
 }

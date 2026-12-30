@@ -11,6 +11,7 @@ import test from "node:test";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { buildSiteCollection, SITE_EVENT_FILES_MAX_BYTES, SITE_HTML_MAX_BYTES } from "../src/site/collection.js";
 import { addressWords, eventAddresses, eventCodeAt, eventPath, eventWithCode } from "../src/site/event-paths.js";
+import { eventInFile } from "../src/site/event-file.js";
 import { cardPrice, eventCard, eventsOnGrid, eventsShown } from "../src/site/events-grid.js";
 import { cardsOf, parseSiteEventCopies, planSiteEvents, SITE_EVENTS_MAX, type SiteEventCopy } from "../src/site/site-events.js";
 import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "../src/site/page-paths.js";
@@ -35,7 +36,7 @@ function copy(eventId: string, title: string, days: number, more: Partial<SiteEv
     },
   };
 }
-const EVENTS = [copy(LATER, "Later Night", 20), copy(SOON, "Summer Party", 5), copy(OVER, "Old Do", -30), copy(CALLED_OFF, "Called Off", 9, { cancelled: true })];
+const EVENTS = [copy(LATER, "Later Night", 20), copy(SOON, "Summer Party", 5), copy(OVER, "Old Do", -30, { description: "Bring a coat." }), copy(CALLED_OFF, "Called Off", 9, { cancelled: true })];
 const copies = (events = EVENTS) => ({ at: NOW, events });
 
 // ── Addresses ───────────────────────────────────────────────────────────────
@@ -171,10 +172,12 @@ test("every event opens at its own address, and says which event it is", async (
   assert.match(html, /:root\{--bg:#101010;--text:rgb\(240, 240, 240\);--text-secondary:hsl\(0 0% 60% \/ 0\.9\)\}/);
   assert.ok(!html.includes("visibility:hidden"), "it is there to be read at once");
 
-  const win: { SITE_EVENT?: Record<string, unknown> } = {};
-  new Function("window", /<script>(window\.SITE_EVENT=.*?)<\/script>/.exec(html)![1]!)(win);
-  assert.equal(win.SITE_EVENT!.eventId, SOON);
-  assert.equal(win.SITE_EVENT!.title, "Summer Party");
+  const published = eventInFile(html, SOON)!;
+  assert.deepEqual(published, { title: "Summer Party", imageHash: "ab".repeat(32), ...EVENTS[1]!.head.event }, "the event as data, for the site's script");
+  assert.equal(eventInFile(html, LATER), null, "never as another event");
+  assert.equal(eventInFile(await open("about"), SOON), null);
+  const config = html.indexOf('<script defer src="./site-config.js"></script>');
+  assert.ok(config > 0 && config < html.indexOf('type="module"'), "the config runs before the site's script");
 
   const off = await open("events/called-off-10000004");
   assert.match(off, /This event has been cancelled/);
@@ -192,7 +195,8 @@ test("the site's lists say their events and lead to them, on that page alone", a
   assert.match(html, /<link rel="preload" as="fetch" crossorigin href="\.\/site-events\.json">/);
   const about = await open("about");
   assert.ok(!about.includes("Summer Party") && !about.includes("site-events.json"));
-  assert.deepEqual(JSON.parse(await open("site-events.json")).map((e: { eventId: string }) => e.eventId), [LATER, SOON, OVER]);
+  const cards = JSON.parse(await open("site-events.json")) as { eventId: string; about?: string }[];
+  assert.deepEqual(cards.map((e) => [e.eventId, e.about]), [[LATER, undefined], [SOON, undefined], [OVER, "Bring a coat."]], "only a featured one with its description");
   assert.match(html, /<meta name="description" content="Summer Party: Day 5 - The Cellar - £5\.50 - £12\.00 Later Night: Day 20/);
 });
 
@@ -238,7 +242,7 @@ test("events past the size limit have no file, and the site still publishes", as
   const big = Array.from({ length: 150 }, (_e, i) => copy(id(100 + i), `Big ${i}`, i, { description: "&".repeat(14_000) }));
   const site = { ...SITE, eventNames: Object.fromEntries(big.map((e) => [e.eventId, "big"])) };
   const c = build({ site, events: copies(big) });
-  const files = c.objects.map((o) => new TextDecoder().decode(o.data)).filter((t) => t.includes("window.SITE_EVENT="));
+  const files = c.objects.map((o) => new TextDecoder().decode(o.data)).filter((t) => t.includes('id="woco-event-data"'));
   const size = files.reduce((n, t) => n + new TextEncoder().encode(t).length, 0);
   assert.ok(files.length > 10 && files.length < 150 && size <= SITE_EVENT_FILES_MAX_BYTES, `${files.length} files, ${size} bytes`);
   assert.ok(files.every((t) => new TextEncoder().encode(t).length <= SITE_HTML_MAX_BYTES));

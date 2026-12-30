@@ -34,7 +34,7 @@ import { renderPageHtml, sitePages, SITE_CONFIG_FILE } from "./page-html.js";
 import { renderEventFileHtml } from "./event-file.js";
 import { eventAddresses } from "./event-paths.js";
 import { siteNavHtml } from "./page-words.js";
-import { eventsShown, isEventList, SITE_EVENTS_FILE } from "./events-grid.js";
+import { cardAbout, eventsShown, isEventList, SITE_EVENTS_FILE } from "./events-grid.js";
 import { cardsOf, type SiteEventCopies } from "./site-events.js";
 import { eventPagePwaManifest, renderEventPageHtml, type EventPageConfig, type EventPageHead } from "./event-page.js";
 import type { Site } from "./types.js";
@@ -237,8 +237,10 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   if (copies) {
     const lists = (site.pages ?? []).reduce((n, p) => n + (p?.sections ?? []).filter(isEventList).length, 0);
     if (lists > SITE_EVENT_LISTS_MAX) throw new Error("site has too many lists of events to publish");
-    const shown = eventsShown(site, cards, copies.at);
-    add(SITE_EVENTS_FILE, JSON_TYPE, JSON.stringify(cards.filter((c) => shown.has(c.eventId))));
+    const featured = new Set<string>();
+    const shown = eventsShown(site, cards, copies.at, featured);
+    const about = new Map(copies.events.map((e) => [e.eventId, featured.has(e.eventId) ? cardAbout(e.head.event.description) : undefined]));
+    add(SITE_EVENTS_FILE, JSON_TYPE, JSON.stringify(cards.filter((c) => shown.has(c.eventId)).map((c) => ({ ...c, about: about.get(c.eventId) }))));
   }
   for (const { path, page } of sitePages(site, eventPaths)) {
     add(path || SITE_INDEX_DOCUMENT, HTML_TYPE, renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page, eventPaths, events }));

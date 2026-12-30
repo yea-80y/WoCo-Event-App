@@ -99,18 +99,15 @@ export function escapeForInlineScript(source: string): string {
  * literal (which handles quotes and backslashes) and the result is escaped for the
  * HTML context (which handles `<`).
  */
-export const siteConfigJs = (config: unknown): string => setGlobalJs("SITE_CONFIG", config);
-
-/** The same for any of the page's own globals. */
-export function setGlobalJs(name: "SITE_CONFIG" | "SITE_EVENT", value: unknown): string {
+export function siteConfigJs(config: unknown): string {
   // Three distinct steps, each doing one job:
   //   1. the JSON text the page will parse,
   //   2. wrapped as a JS string literal — this is what handles quotes and
   //      backslashes, so the argument to JSON.parse cannot be broken out of,
   //   3. escaped for the HTML context — this is what handles `<`.
-  const json = JSON.stringify(value) ?? "null";
+  const json = JSON.stringify(config) ?? "null";
   const literal = JSON.stringify(json);
-  return `window.${name}=JSON.parse(${escapeForInlineScript(literal)});`;
+  return `window.SITE_CONFIG=JSON.parse(${escapeForInlineScript(literal)});`;
 }
 
 /** The same, as the `<script>` element a page carries. */
