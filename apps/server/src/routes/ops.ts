@@ -53,6 +53,7 @@ import {
 } from "../lib/stripe/pending-refunds.js";
 import { liveRefundGateway } from "../lib/stripe/pending-refunds-live.js";
 import { acknowledgePartialRefund, isPersisting, listFlaggedSales, salesResentTo, ticketSalesHealth } from "../lib/stripe/ticket-sales.js";
+import { finishNow } from "../lib/ledger3-mint/finish-live.js";
 import { listUnfinishedSales, liveUnfinishedSalesHealth, paidOrderProblems, redeliverSale, resolveUnfinishedSale } from "../lib/stripe/unfinished-sales-live.js";
 import { decideManual, openResales, resalesHealth } from "../lib/resale/resales.js";
 import { handOver } from "../lib/resale/worker.js";
@@ -413,7 +414,9 @@ ops.post("/pending-refunds/:sessionId/resolve", async (c) => {
  *   not-minted         no ticket exists: refund in Stripe (that closes the row by itself); read `why` first
  *   none-sent          nothing was ever signed for it: the same
  *   unknown            look again shortly. Still unknown after an hour: refunding is safe, since the keys
- *                      of those tickets died with the process and nobody can show one
+ *                      of those tickets died with the process and nobody can show one - except on ledger
+ *                      version 3, where the server finishes these by itself every two minutes and `redeliver`
+ *                      does it now: refund only what `why` says cannot be finished
  * A refund by hand returns WoCo's fee as well, as the automatic one does.
  * `ended`: sales that are over and whose mint turned out otherwise (`paidOrders` on /api/health);
  * resolve one once it is dealt with.
@@ -429,6 +432,13 @@ ops.post("/unfinished-sales/:sessionId/redeliver", async (c) => {
   const sessionId = c.req.param("sessionId");
   const by = opsText(((await c.req.json().catch(() => null)) as { by?: unknown } | null)?.by, 100);
   if (!by) return c.json({ ok: false, error: "`by` is required - who actioned this?" }, 400);
+  const f = await finishNow(sessionId);
+  if (f) {
+    console.log(`[ops] unfinished sale ${sessionId} finished by ${by}: ${f.kind === "done" ? "done" : f.why}`);
+    return f.kind === "done"
+      ? c.json({ ok: true, data: { finished: true } })
+      : c.json({ ok: false, error: `Not finished yet: ${f.why}`, code: "NOT_YET" }, 409);
+  }
   const r = await redeliverSale(sessionId, by);
   console.log(`[ops] unfinished sale ${sessionId} redelivered by ${by}: ${r.ok ? JSON.stringify(r.data) : r.code}`);
   return r.ok ? c.json(r) : c.json({ ok: false, error: r.error, code: r.code }, r.status);

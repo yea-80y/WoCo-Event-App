@@ -186,6 +186,15 @@ export function openMoves(): TicketMove[] {
   return [...rows.values()].filter(isOpen).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map((m) => ({ ...m }));
 }
 
+/** The move this ticket is in the middle of, if any. */
+export function openMoveOf(eventId: string, seriesId: string, slot: number): TicketMove | null {
+  ensureLoaded();
+  for (const m of rows.values()) {
+    if (m.slot === slot && isOpen(m) && m.eventId === eventId && m.seriesId === seriesId) return { ...m };
+  }
+  return null;
+}
+
 /** Every move that happened or still may: all but the ones called off. */
 export function liveMoves(): TicketMove[] {
   ensureLoaded();

@@ -232,11 +232,23 @@ three cache layers:
 
 | Layer | Window |
 |---|---|
-| Server (`SITE_EVENTS_FULL_TTL_MS`) | 5 minutes |
-| HTTP / CDN edge | `max-age=300, stale-while-revalidate=86400` |
+| Server (`lib/site/site-events-list.ts`) | 5 minutes, then answered at once for a day while it is read again |
+| HTTP / CDN edge | `max-age=30, stale-while-revalidate=60` |
 | Client (`cache.ts` → `SITE_EVENTS`) | 2 hours, stale-while-revalidate |
 
 Preview mode skips the cache.
+
+The server's copy may live for a day only because everything that changes a list drops it: a write
+of the site's index, an event this server creates, edits, deletes or confirms on chain, an event
+its organiser signs in the browser and sends through `/api/swarm/soc`, and a change of the
+organiser's keys. **A new way to change an event must do the same.** A list missing an event that
+could not be read never replaces a whole one, and a list that cannot be read is a 503, never "no
+events". Cancelled events are filtered on every answer; tickets left are never in it.
+
+**A single event's details** (`GET /api/events/:id`, what an event page asks for) are kept the same
+way and dropped by the same changes (`lib/event/event-details.ts`), for every event whose organiser
+this server recorded at create. Both are read a minute after a start and twice a day after, for
+everything published, so a page nobody has opened for days is still answered at once.
 
 A deployed site does therefore reach the API for *events* — the pages themselves need no server,
 but a live event list is live data.
@@ -344,6 +356,26 @@ with the head it rendered. The server checks the head's format only (`parseEvent
 is the organiser's own signed data, so it reads nothing of it to admit), rebuilds from its own config
 and stores only an identical build. The browser signs the page feed's update over the root node it
 built itself (the response no longer carries a root chunk). No build = 400 `CLIENT_BUILD_REQUIRED`.
+
+**The event is in its page** (`site/event-page-details.ts`), twice: as plain words where the page will
+draw itself, for a crawler and for a visitor while the script loads, and as data in `SITE_CONFIG`
+(`eventPage`) that the page draws from at once. An app that renders it asks `page-config?details=1`;
+the server projects the event to final display values (dates in UK time with the zone named, prices in
+words), so nothing two builds could work out differently runs in the render. Only a runtime release
+carrying `EVENT_DETAILS_MARK` gets it; on an older one the page is what it was. An event that does not
+fit the limits gets a page with its head only, never half an event.
+
+- The copy is what was true at publish. The page asks for the live event straight away and shows that
+  instead. **Nobody buys from the copy**: a ticket type chosen before the live event arrives is
+  remembered and opens when it does. If the server cannot be reached the event stays up and the buy
+  box says tickets cannot be loaded. It is taken down only when the server says the event was deleted
+  (404 with code `EVENT_GONE`), not on a plain "not found", which can be a read that did not get through.
+- Tickets left are read from the chain by the page itself (`getEvent` on the ledger), beside our
+  server's `claim-status`; the smaller number shows. Where each ticket type sells is in the page, and
+  the server refuses a page that names anything but its own registration record.
+- The stylesheet link sits below the page's root (`vite-plugins/words-first.ts`), so the words, which
+  bring their own few lines of style, do not wait for it. The script does (`site-main.ts`): Safari
+  would run it before the stylesheet is there.
 
 ---
 

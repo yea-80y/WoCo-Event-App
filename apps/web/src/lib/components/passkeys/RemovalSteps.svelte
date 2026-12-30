@@ -4,6 +4,8 @@
 
   /** A passkey removal's steps as it runs (#186): one list, shown wherever the removal is being watched. */
 
+  let { what = "passkey" }: { what?: "passkey" | "recovery code" } = $props();
+
   const progress = $derived(auth.removalProgress);
   const at = $derived(progress ? removalStepIndex(progress) : -1);
   const count = $derived(progress ? removalStepCount(progress) : null);
@@ -13,7 +15,7 @@
   <ol class="steps">
     {#each REMOVAL_STEPS as s, i (s.id)}
       <li class:done={i < at} class:now={i === at}>
-        {s.label}{#if i === at && count}&nbsp;({count.done} of {count.total}){/if}
+        {s.label.replace("passkey", what)}{#if i === at && count}&nbsp;({count.done} of {count.total}){/if}
       </li>
     {/each}
   </ol>

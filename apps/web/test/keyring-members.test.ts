@@ -12,6 +12,9 @@ import { openKeyRing, type KeyRing } from "@woco/shared/keyring/ring";
 import { verifyBoxKeyStatement } from "@woco/shared/keyring/box-key";
 import { newAccountSecret } from "@woco/shared/keyring/account-secret";
 import { passkeyBoxKeypair } from "@woco/shared/keyring/passkey-box";
+import { newRecoveryCode, recoveryCodeDoorKeys } from "@woco/shared/crypto/recovery-code";
+import { passkeyBoxKeypairFromSeed } from "@woco/shared/keyring/account-secret";
+import { doorsSealed } from "@woco/shared/keyring/doors";
 import { memberOf, ringWithMembers } from "../src/lib/keyring/members.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
@@ -173,4 +176,22 @@ test("T2.5 source pin: both Safe same-generation writers carry; the Kernel's doe
   const body = (name: string) => src.slice(src.indexOf(`export async function ${name}(`), src.indexOf("\n}\n", src.indexOf(`export async function ${name}(`)));
   assert.match(body("ringForChange"), /carryUnlisted: h\.safe\(\) !== null/);
   assert.match(body("ringForSeedOnlyAdd"), /carryUnlisted: true/);
+});
+
+test("T2.3 a recovery code added at generation 0 with no ring: the ring holds this passkey and the code, and the doors read sealed", async () => {
+  const code = recoveryCodeDoorKeys(newRecoveryCode().bytes);
+  const privateKey = hex(code.ownerKey);
+  const address = new Wallet(privateKey).address.toLowerCase();
+  // No seed lock: a code has none, and a member needs none.
+  const member = await memberOf(PARENT, { address, privateKey, boxSeed: code.boxSeed });
+  assert.deepEqual(verifyBoxKeyStatement(member.statement), member.statement);
+  const ring = await ringWithMembers({ parent: PARENT, seed: SEED, chain: null, current: null, onChain: [A.address], add: [await memberOf(PARENT, A), member] });
+  assert.equal(ring.gen, 0);
+  assert.deepEqual(ring.entries.map((e) => e.statement.coOwner).sort(), [A.address, address].sort());
+  assert.equal(hex((await opens(ring, A)).secret), SEED);
+  const opened = await openKeyRing(ring, { expectedParent: PARENT, coOwner: address, boxSecretKey: passkeyBoxKeypairFromSeed(code.boxSeed).secretKey });
+  assert.equal(hex(opened.secret), SEED);
+  const read = { owners: [A.address, address], ringEntries: ring.entries.map((e) => e.statement.coOwner) };
+  assert.equal(doorsSealed(read, { key: A.address, ownSeed: true }), true);
+  assert.equal(doorsSealed({ ...read, ringEntries: [A.address] }, { key: A.address, ownSeed: true }), false, "a code left out of the ring is a door without the keys");
 });

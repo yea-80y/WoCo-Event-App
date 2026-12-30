@@ -86,7 +86,9 @@ ARCHIVE="$WORK/woco-data-$STAMP.tar.gz"
 # Snapshot first, then archive: a direct tar of a live directory can capture
 # files written minutes apart, which is how you end up with a ledger that
 # disagrees with the intent journal.
-cp -a "$DATA_DIR" "$WORK/snapshot"
+# `no-backup/` stays out, always: what it holds makes a paid ticket's door code again for the minutes
+# until it is delivered, so a copy that outlives them must never exist (lib/ledger3-mint/keys.ts).
+rsync -a --exclude='/no-backup/' "$DATA_DIR/" "$WORK/snapshot/"
 
 # Fail loudly on an empty source rather than quietly shipping nothing and
 # reporting success for months. Counted on FILES, not on compressed bytes:

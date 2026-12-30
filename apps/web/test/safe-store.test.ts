@@ -35,13 +35,14 @@ import {
   safeUnlockSigner,
   checkSafeHolderStatement,
   signSafeHolder,
+  signSafeOrganiserKey,
   HOLDER_STATEMENT_REFUSED,
   HOLDER_KEY_NOT_ON_ACCOUNT,
   type SafeStoreHost,
 } from "../src/lib/auth/safe-store.js";
 import { HolderKeyLockedError, HolderSigningDeclinedError } from "../src/lib/auth/holder-key-locked.js";
 import { SAFE_HOLDER_PINS, type HolderTypedData } from "@woco/shared/safe/message";
-import { SUB_ENS_DEPLOYMENTS } from "@woco/shared";
+import { SUB_ENS_DEPLOYMENTS, recoverOrganiserKeyOwner } from "@woco/shared";
 import { ShownError } from "../src/lib/shown-error.js";
 import { FakeSafeChain } from "./fake-safe-chain.js";
 
@@ -732,6 +733,13 @@ test("names: a relock while the account read waits drops the signature", async (
     return read(a);
   };
   await assert.rejects(signSafeHolder(env, NAMES_K1, c.account, release(), () => unlocked), HolderKeyLockedError);
+});
+
+test("the organiser key: the owner key names it for the signed-in account, and never after a relock", () => {
+  const s = { chainId: 8453, ledger: `0x${"3f".repeat(20)}`, gen: 0, key: `0x${"c1".repeat(20)}` };
+  // For the account handed in, never one derived from the key: a carried passkey did not create its account.
+  assert.equal(recoverOrganiserKeyOwner({ ...s, account: ELSEWHERE }, signSafeOrganiserKey(NAMES_K1, ELSEWHERE, s, () => true)), NAMES_S1.toLowerCase());
+  assert.throws(() => signSafeOrganiserKey(NAMES_K1, ELSEWHERE, s, () => false), HolderKeyLockedError);
 });
 
 test("names: undeployed, only the key that creates the account signs, ERC-6492-wrapped", async () => {

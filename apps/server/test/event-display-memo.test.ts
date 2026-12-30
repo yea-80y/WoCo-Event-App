@@ -1,7 +1,8 @@
 /**
- * The public event detail (GET /api/events/:id) reads through a display memo
- * (`eventDisplayMemo`, service.ts) so an event page seen a few times an hour stops
- * paying a cold chain read + feed scan on almost every visit. Pinned here: the key
+ * The public event detail (GET /api/events/:id) of an event this server recorded no signer
+ * for reads through a display memo (`eventDisplayMemo`, service.ts), so a page seen a few
+ * times an hour stops paying a cold chain read + feed scan on almost every visit. Every
+ * other event: event-details.test.ts. Pinned here: the key
  * includes the caller's signer hint, a not-found is never answered stale, a
  * server-side edit clears every key of its event, and the route still applies the
  * cancellation record per request. The memo's own behaviour: display-read-memo.test.ts.
@@ -20,15 +21,13 @@ const between = (src: string, start: string, end: string) => {
 
 test("the memo key is the event AND the caller's signer hint, never the event alone", () => {
   const fn = between(service, "export async function getEventForDisplayMemo(", "\n}\n");
-  assert.match(fn, /eventDisplayMemo\.read\(`\$\{eventDisplayKeyPrefix\(eventId\)\}\$\{hintKey\}`/);
+  assert.match(fn, /eventDisplayMemo\.read\(`\$\{eventDisplayKeyPrefix\(eventId\)\}\$\{untrustedSigner \?\? ""\}`/);
   assert.match(service, /const eventDisplayKeyPrefix = \(eventId: string\) => `\$\{eventId\}\|`;/);
 });
 
-test("a recorded event's hinted callers share one key (the record decides the signer, not the hint)", () => {
-  const fn = between(service, "export async function getEventForDisplayMemo(", "\n}\n");
-  assert.match(fn, /const hintKey = untrustedSigner && getRecordedFeedSigner\(eventId\) \? "recorded" : \(untrustedSigner \?\? ""\);/);
+test("the signer recorded at create is the trusted carrier, ahead of any hint", () => {
   const resolve = between(service, "async function resolveCreatorFeedSigner(", "\n}\n");
-  assert.match(resolve, /getRecordedFeedSigner\(eventId\)/, "the record is the trusted carrier, ahead of any hint");
+  assert.match(resolve, /getRecordedFeedSigner\(eventId\)/);
 });
 
 test("a read that throws is logged with its cause and answered as an error, never memoized", () => {
@@ -81,9 +80,10 @@ test("a server-side edit (invalidateEventCache) clears every display key of that
 
 test("the public detail route reads through the memo, keeps its 500 and 404, and applies cancellations per request", () => {
   const handler = between(route, 'events.get("/:id", async (c) => {', "\n});\n");
-  assert.match(handler, /const read = await getEventForDisplayMemo\(eventId, validHint\);/);
+  assert.match(handler, /const read = await readEventDetails\(eventId, validHint\);/);
   assert.match(handler, /if \(read\.status === "error"\) return c\.json\(\{ ok: false, error: "Failed to get event" \}, 500\);/);
-  assert.match(handler, /if \(!event\) return c\.json\(\{ ok: false, error: "Event not found" \}, 404\);/);
+  // The 404 says when the event was deleted for certain (event-details.test.ts asks for both kinds).
+  assert.match(handler, /if \(!event\) \{[\s\S]*?return c\.json\(\{ ok: false, error: "Event not found", \.\.\.\(gone \? \{ code: "EVENT_GONE" \} : \{\}\) \}, 404\);/);
   assert.match(handler, /data: withCancellation\(event\)/);
   assert.doesNotMatch(handler, /getEventForDisplay\(/, "no uncached read left on the public route");
 });

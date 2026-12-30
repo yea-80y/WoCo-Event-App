@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -181,6 +181,13 @@ test("a proved key still has to pass the one-key rule: a wallet is no account of
   const r = await register("good");
   assert.deepEqual([r.status, r.json.error], [409, "organiser_not_account"]);
   assert.ok(!SENDING.some((m) => asked.includes(m)), `the chain was asked for ${asked.join()}`);
+});
+
+test("the owner's signature reaches the rule as it was sent", () => {
+  // A source scan: this file's session is a wallet's, which the rule refuses before it reads the signature.
+  const src = readFileSync(new URL("../src/routes/events.ts", import.meta.url), "utf-8");
+  assert.match(src, /ownerSig: \(body\.organiserKeyBinding as \{ ownerSig\?: unknown \}\)\.ownerSig,/);
+  assert.match(src, /registerUnderAccountKey\(\{ target, organiser: parentAddress, parentKind: c\.get\("parentKind"\), \.\.\.organiserKey \}, send\)/);
 });
 
 test("on version 2 the same request goes on to the chain: no such rule there", async () => {

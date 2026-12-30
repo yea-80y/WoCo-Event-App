@@ -10,3 +10,4 @@ export * from "./page-paths.js";
 export * from "./event-paths.js";
 export * from "./page-words.js";
 export * from "./event-page.js";
+export * from "./event-page-details.js";

@@ -139,11 +139,17 @@ export async function ownLedger2Deployment(): Promise<Ledger2Deployment | null> 
  * The same ledger, when a changed organiser key has to be moved event by event. Null on one that
  * keeps a single key per account: the key ring's own operation changes that one, for every event.
  */
-export async function ledgerWithEventKeys(
-  ours: () => Promise<Ledger2Deployment | null> = ownLedger2Deployment,
+export const ledgerWithEventKeys = (ours = ownLedger2Deployment) => ownLedgerKeyed("per-event", ours);
+
+/** The same ledger, when it keeps one organiser key per account; null on any other. */
+export const ledgerWithAccountKeys = (ours = ownLedger2Deployment) => ownLedgerKeyed("per-account", ours);
+
+async function ownLedgerKeyed(
+  how: "per-event" | "per-account",
+  ours: () => Promise<Ledger2Deployment | null>,
 ): Promise<Ledger2Deployment | null> {
   const [own, { ledgerTraits }] = await Promise.all([ours(), import("@woco/shared/ticket/ledger-traits")]);
-  return own && ledgerTraits(own.version).organiserKey === "per-event" ? own : null;
+  return own && ledgerTraits(own.version).organiserKey === how ? own : null;
 }
 
 /** The two reads `organiserKeysDue` makes - the live ones, or a test's. */

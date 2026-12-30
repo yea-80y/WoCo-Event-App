@@ -496,17 +496,20 @@ whole batch, and holds one relay per on-chain event at a time (`lib/event/ledger
   only then, so a dependent seat rearrangement cannot be landed part-way (audit 1156 L-1).
 
 **Version 3 (`ledger3`) - on Base at `0x8F5794FE12067930D7DE07Da5d0E71d5D98D30b8` (block 67082295).**
-The app reads it, registers on it and relays its signed changes, but **this build cannot mint on it**:
-the checkout refuses before any charge (`mint-not-built`) and `/api/health`
-`ticketMinting.checks.mintBuilt` is red while the server is pointed at it. What a version does is ONE
-table, `@woco/shared/ticket/ledger-traits`; nothing compares a version's name
+The app can read it, register, mint and sell on it, and relay its signed changes; no server is pointed
+at it yet. A version this build could not mint on, or finish a stopped order on, is refused before any
+charge (`mintBuilt`, `/api/health` `ticketMinting.checks.mintBuilt`). What a version does is ONE table,
+`@woco/shared/ticket/ledger-traits`; nothing compares a version's name
 (`packages/shared/test/no-ledger-version-literals.test.ts`). What differs from version 2:
 - **One organiser key per account**, not per event. Until the account sets it (`setAccountKey`, in the
   same operation as a passkey removal) each event follows the key its registration named, and only one
   of those is ever recorded as spent. So the server registers every event of an account under the same
   key (`lib/event/account-key-rule.ts`): the account's key read at `safe` and `latest`, or, while none
-  is set, the key our own earlier registrations gave it (`lib/chain/registration-keys.ts`). Anything
-  unreadable refuses. When the platform's sponsor key is replaced, its old address goes in
+  is set, the key our own earlier registrations gave it (`lib/chain/registration-keys.ts`). Until the
+  account names its key onchain, one of its OWNERS must also sign for it (`organiserKeyBinding.ownerSig`,
+  `buildOrganiserKeyOwnerMessage`, format FROZEN): that key holds the event's terms and tickets, and a
+  signed-in session alone must not choose it. The browser asks for the owner's confirm at the publish
+  tap and reads the event's key back from the chain after registering. Anything unreadable refuses. When the platform's sponsor key is replaced, its old address goes in
   `PAST_SPONSORS` there in the same change, or its events drop out of that check.
 - **The registered end** is the organiser's own date or a refusal, on the chain's clock, at most 730
   days ahead (`lib/event/registration-end.ts`). Version 2 raises a passed end to an hour from now.
@@ -516,6 +519,35 @@ table, `@woco/shared/ticket/ledger-traits`; nothing compares a version's name
   signed seat moves are `reseatWithSignature` / `reseatBearerWithSignature`.
 - Tickets are replaced by the organiser's signature, not by our sponsor (`reissue` is gone), so ticket
   moves and resale refuse there. Who holds a ticket is read from its slot, never from claim logs.
+- **A ticket's one-off key can be made again until the ticket is delivered** (`lib/ledger3-mint/keys.ts`),
+  because we could not replace a ticket whose key was lost between the mint and the email. Each order gets
+  a random value in `.data/no-backup/ledger3-mint-seeds/`, written BEFORE any key exists; with
+  `LEDGER3_MINT_SEED_SECRET` from the environment it makes the order's keys, and neither does alone. No
+  value on disk = nothing is sent. The keys move nothing onchain: they sign the door code, which is then
+  emailed. `apps/server/scripts/backup-data.sh` leaves `.data/no-backup/` out, always. `/api/health` `ticketKeys`.
+- **An order the server stopped in the middle of is finished by the server** (`lib/ledger3-mint/finish.ts`:
+  25 s after boot, then every two minutes, and every half hour for an order that has waited an hour; `redeliver`
+  does one now). The chain is read, and the SAME
+  fulfilment runs again with the same keys: minted = its tickets are signed and emailed (identical codes,
+  should an email go twice); proved at a FINALISED block that it can never land = refunded; not known =
+  the signed transaction is handed to the node again and the order waits. Once something is signed,
+  nothing here refunds it earlier than that proof, a mint that failed in front of us included. The
+  organiser can replace a ticket without this server hearing of it, so "its key holds nothing" is never
+  read as "never minted": a ticket keeps the order reference it was minted with, and that is looked for
+  (`look.ts`). Such an order, one whose keys cannot be made again, one whose refund was begun, one
+  whose tickets got other numbers in a reorganisation and one whose event ended before its tickets went out are left to an operator, as is an order stopped before
+  anything was signed.
+- **The value its keys come from is deleted** once the sale is over and its tickets are at a `safe` block,
+  or nothing of it can land; for an order with no tickets at the latest a day after its record closed; and
+  always two days after the event. Tickets whose email failed and of which no copy is held keep it until then.
+- **Every mint names a receipt fingerprint.** Ours is one fixed public value, `NO_RECEIPT_ROOT`
+  (`@woco/shared/holding/no-receipt`), so anybody can see that the sale carried no receipt.
+- **No sale on an end that is not known** (`lib/event/sale-end.ts`): the end is read fresh and must be 5
+  minutes ahead; when it cannot be read, one read earlier must be 30 minutes ahead, else the buyer is
+  asked to try again. Earlier versions let the sale go on when the read fails.
+
+On every ledger version, a mint refused by the sponsor's hourly cap waits when the cap lifts while the
+order may still be sent, instead of refunding.
 
 > **Superseded (kept for the record).** Until 2026-09-24 the ledger was "written, reviewed and
 > merged, and not deployed", and `DEPLOYED_LEDGER` was empty so that selecting it early failed

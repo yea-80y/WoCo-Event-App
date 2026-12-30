@@ -6,7 +6,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ledgerWithEventKeys, organiserKeysDue, scanOwnLedger2Events, type ScanClient } from "../src/lib/keyring/organiser-event-scan.ts";
+import { ledgerWithAccountKeys, ledgerWithEventKeys, organiserKeysDue, scanOwnLedger2Events, type ScanClient } from "../src/lib/keyring/organiser-event-scan.ts";
 
 const LEDGER = "0x" + "1e".repeat(20);
 const ORG = "0x" + "a1".repeat(20);
@@ -131,4 +131,7 @@ test("keys are moved event by event only on the ledger that keeps one per event"
   assert.deepEqual(await ledgerWithEventKeys(async () => at("ledger2")), at("ledger2"));
   assert.equal(await ledgerWithEventKeys(async () => at("ledger3")), null, "one key per account: the ring's own operation moves it");
   assert.equal(await ledgerWithEventKeys(async () => null), null);
+  assert.deepEqual(await ledgerWithAccountKeys(async () => at("ledger3")), at("ledger3"));
+  assert.equal(await ledgerWithAccountKeys(async () => at("ledger2")), null, "an owner's signature is asked for on version 3 only");
+  assert.equal(await ledgerWithAccountKeys(async () => null), null);
 });

@@ -54,7 +54,7 @@ export interface Block {
   ref: BlockRef;
 }
 
-export async function newestBlock(rpc: Rpc, tag: "latest" | "finalized"): Promise<Block> {
+export async function newestBlock(rpc: Rpc, tag: "latest" | "safe" | "finalized"): Promise<Block> {
   const head = (await rpc("eth_getBlockByNumber", [tag, false])) as { hash?: unknown; number?: unknown; timestamp?: unknown } | null;
   if (typeof head?.hash !== "string" || !/^0x[0-9a-f]{64}$/i.test(head.hash) || typeof head.number !== "string" || typeof head.timestamp !== "string") throw new Error(`no ${tag} block`);
   return { number: Number(head.number), time: Number(head.timestamp) * 1000, ref: { blockHash: head.hash, requireCanonical: true } };
@@ -110,6 +110,8 @@ const LEDGER = new Interface([
 ]);
 /** `slotOwner(bytes32,uint256)`. By hand: ethers' encoder takes seconds, on the one thread, for a big event. */
 const SLOT_OWNER = "0x17e7f2ff";
+/** `getSlotData(bytes32,uint256)`: the holder now, then the claimer and the order reference it was MINTED with. */
+const SLOT_DATA = "0x7bc1a811";
 const SLOTS_PER_CALL = 500;
 const CALLS_AT_ONCE = 4;
 
@@ -149,6 +151,27 @@ export async function slotsHeldAt(rpc: Rpc, q: Pick<MintProofQuery, "chainId" | 
   }
   for (const slots of held.values()) slots.sort((a, b) => a - b);
   return held;
+}
+
+/**
+ * Which slots carry `orderRef` at `at`: of `only`, or of the whole event. A ticket given a new key
+ * keeps the reference it was minted with, so this finds an order's tickets when its first keys no longer do.
+ */
+export async function slotsOfOrderAt(rpc: Rpc, q: Pick<MintProofQuery, "chainId" | "contract" | "eventId">, orderRef: string, at: Block, only?: readonly number[]): Promise<number[]> {
+  const want = orderRef.toLowerCase().replace(/^0x/, "");
+  if (!/^[0-9a-f]{64}$/.test(want) || /^0+$/.test(want)) throw new Error("no order reference to look for");
+  const [ev] = await readAt(rpc, q.chainId, at, [[{ target: q.contract, data: LEDGER.encodeFunctionData("getEvent", [q.eventId]) }, 128]]);
+  const minted = Number(LEDGER.decodeFunctionResult("getEvent", ev!).nextSlot);
+  const slots = only ? only.filter((s) => s < minted) : Array.from({ length: minted }, (_, i) => i);
+  const found: number[] = [];
+  for (let first = 0; first < slots.length; first += SLOTS_PER_CALL) {
+    const some = slots.slice(first, first + SLOTS_PER_CALL);
+    const out = await readAt(rpc, q.chainId, at, some.map((s) => [{ target: q.contract, data: staticCall(SLOT_DATA, q.eventId, s) }, 96] as const));
+    out.forEach((words, i) => {
+      if (Buffer.from(words.slice(64, 96)).toString("hex") === want) found.push(some[i]!);
+    });
+  }
+  return found;
 }
 
 // ── what health shows ───────────────────────────────────────────────────────

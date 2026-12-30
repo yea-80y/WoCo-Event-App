@@ -33,8 +33,13 @@ export const MARKETING_MAX_LIST_EMAILS = 20_000;
  * `drain-worker.ts` relies on to keep provider stop-reasons unforgeable.
  *
  * No `g` flag: a shared regex with one would carry `lastIndex` between callers.
+ *
+ * Cheap on any text, because a caller can send 20,000 of them at once. The length
+ * comes first, here rather than at each caller (254 is the longest address SMTP can
+ * carry). `[^\s@][^\s@.]*\.` then names WHICH dot, the first that can be one: with
+ * `[^\s@]+\.` every dot was tried in turn, each time to the end of the text.
  */
-export const MAILABLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MAILABLE_EMAIL_RE = /^(?=\S{1,254}$)[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/;
 
 /**
  * One contact in an organiser's audience.

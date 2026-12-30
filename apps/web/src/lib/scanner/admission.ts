@@ -10,7 +10,7 @@
  * - A dead pass admits nothing in either mode: it was revoked or moved to
  *   another phone, and admitting on would make this a second, uncoordinated door.
  */
-import type { CheckinPack, CheckinRecord, DoorMode } from "@woco/shared";
+import { letInUnder, type CheckinPack, type CheckinRecord, type DoorMode } from "@woco/shared";
 import type { ClaimAnswer } from "./claim.js";
 
 export type Admission =
@@ -59,6 +59,24 @@ export async function admit(i: AdmitInput): Promise<Admission> {
   if (answer.kind === "already-in") return { kind: "already-in", record: answer.record };
   return { kind: "cant-confirm", message: answer.message };
 }
+
+/** In-memory key of one record: the ticket (`db.ticketKey`), and the code it was let in under. */
+export function heldKey(r: Pick<CheckinRecord, "seriesId" | "edition" | "owner">): string {
+  return `${r.seriesId} ${r.edition}${r.owner ? ` ${r.owner}` : ""}`;
+}
+
+/** The record that says this ticket is in, under the code `owner` holds; under any code when that is not known. */
+export function letInAs(checkins: Map<string, CheckinRecord>, seriesId: string, edition: number, owner: string | undefined): CheckinRecord | undefined {
+  const plain = checkins.get(heldKey({ seriesId, edition }));
+  if (plain && letInUnder(plain, owner)) return plain;
+  if (owner) return checkins.get(heldKey({ seriesId, edition, owner: owner.toLowerCase() }));
+  for (const r of checkins.values()) if (r.seriesId === seriesId && r.edition === edition) return r;
+  return undefined;
+}
+
+/** How many tickets are in: one let in under two codes is one. */
+export const ticketsIn = (checkins: Map<string, CheckinRecord>): number =>
+  new Set([...checkins.values()].map((r) => heldKey({ seriesId: r.seriesId, edition: r.edition }))).size;
 
 /**
  * The in-memory check-in set after a confirmed server answer, or null when this

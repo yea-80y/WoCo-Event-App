@@ -4,6 +4,7 @@ import {
   eventLdFacts,
   eventMetaDescription,
   eventPageDeployConfig,
+  eventPageDetails,
   eventPageFeedTopic,
   parseEventPageHead,
   validateLabel,
@@ -12,9 +13,13 @@ import {
   type EventFeed,
   type EventPageConfig,
   type EventPageHead,
+  type EventPageLedger,
 } from "@woco/shared";
+import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { requireAuth } from "../middleware/auth.js";
 import { eventPageDeployGate, type PageDeployGate } from "../lib/event/page-deploy-gate.js";
+import { withCancellation } from "../lib/event/cancellations.js";
+import { lookupRegistration } from "../lib/event/onchain-registry.js";
 import { getEvent } from "../lib/event/service.js";
 import {
   batchForDeploy,
@@ -84,8 +89,12 @@ function pageConfig(apiUrl: string, eventId: string, signer: string): EventPageC
  * before them passes the head through but renders without them, so every publish it
  * made would be refused. A head the parser would refuse is never suggested - an
  * event's odd data costs its page the extra tags, never its publish.
+ *
+ * With `details` (`&details=1`, for the same reason) it adds what the page shows by itself
+ * (`site/event-page-details.ts`). Where each ticket type sells is this server's own record,
+ * never the event's word; the caller has put its record of a cancellation on the event.
  */
-export function suggestedHead(event: EventFeed | null, facts = false): EventPageHead {
+export function suggestedHead(event: EventFeed | null, facts = false, details = false): EventPageHead {
   let title = (event?.title?.trim() || "Event").slice(0, EVENT_PAGE_TITLE_MAX);
   // Never end on half of a surrogate pair (an emoji cut at the limit).
   if (/[\uD800-\uDBFF]$/.test(title)) title = title.slice(0, -1);
@@ -100,10 +109,47 @@ export function suggestedHead(event: EventFeed | null, facts = false): EventPage
     if (description) head.description = description;
     const ld = eventLdFacts(event);
     if (ld) head.ld = ld;
-    return parseEventPageHead(head) ? head : base;
+    if (!parseEventPageHead(head)) return base;
+    // A title the head had to cut would be the page's own heading: then no details.
+    if (details && event.title?.trim() === title) {
+      const shown = shownDetails(event);
+      if (shown && parseEventPageHead({ ...head, event: shown })) head.event = shown;
+    }
+    return head;
   } catch {
     return base;
   }
+}
+
+/** Never at the cost of the rest of the head. */
+function shownDetails(event: EventFeed) {
+  try {
+    return eventPageDetails(event, {
+      cancelled: !!event.cancelledAt,
+      ledger: (seriesId) => registeredLedger(event.eventId, seriesId),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a ticket type sells, for a browser to read its sold count: only a record that names its
+ * contract, and only a version whose `getEvent` starts with the supply and the seats sold.
+ */
+export function registeredLedger(eventId: string, seriesId: string): EventPageLedger | null {
+  const r = lookupRegistration(eventId, seriesId);
+  if (!r?.contract || !ledgerTraits(r.contract.version).ledger) return null;
+  return { chainId: r.contract.chainId, contract: r.contract.address.toLowerCase(), onChainEventId: r.onChainEventId.toLowerCase() };
+}
+
+/** Every place a page says its tickets sell is the one this server recorded. */
+export function ledgersAreOurs(eventId: string, head: EventPageHead): boolean {
+  return (head.event?.series ?? []).every(({ seriesId, ledger }) => {
+    if (!ledger) return true;
+    const ours = registeredLedger(eventId, seriesId);
+    return !!ours && ours.chainId === ledger.chainId && ours.contract === ledger.contract && ours.onChainEventId === ledger.onChainEventId;
+  });
 }
 
 /** The kit an event-page deploy builds against: the held release's `eventPage` line on Etherna. */
@@ -144,7 +190,7 @@ site.get("/:eventId/page-config", requireAuth, async (c) => {
   if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
   // The event's title and image, best effort: a failed read suggests WoCo's logo.
   const event = await getEvent(eventId, gate.signer).catch(() => null);
-  const head = suggestedHead(event, c.req.query("head") === "2");
+  const head = suggestedHead(event && withCancellation(event), c.req.query("head") === "2", c.req.query("details") === "1");
   return c.json({ ok: true, data: { config: pageConfig(apiUrl, eventId, gate.signer), head } });
 });
 
@@ -221,6 +267,7 @@ site.post("/deploy", requireAuth, async (c) => {
     if (!received) return c.json({ ok: false, error: "Malformed page collection", code: "COLLECTION_MISMATCH" }, 400);
     const head = parseEventPageHead(body.head);
     if (!head) return c.json({ ok: false, error: "The page's title or image is missing or malformed", code: "COLLECTION_MISMATCH" }, 400);
+    if (!ledgersAreOurs(eventId, head)) return c.json({ ok: false, error: "The page names another place its tickets are sold - publish it again", code: "COLLECTION_MISMATCH" }, 409);
 
     // With the Etherna failover (#912): a batch the chain refuses still takes the
     // page (stamped on WoCo, moved back to this organiser's batch).

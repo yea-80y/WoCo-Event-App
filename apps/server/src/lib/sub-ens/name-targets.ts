@@ -163,6 +163,13 @@ export function nameTargetOwnedBy(feedManifestHash: string, owner: string): bool
   return targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase())?.owner === owner.toLowerCase();
 }
 
+/** The websites or events whose pages this server published, the latest first. Zero I/O after load. */
+export function publishedIds(kind: NameTarget["kind"]): string[] {
+  ensureLoaded();
+  const ids = [...targets.values()].filter((t) => t.kind === kind).sort((a, b) => b.at.localeCompare(a.at)).map((t) => t.id);
+  return [...new Set(ids)]; // a page published under new keys has a second record
+}
+
 /** `/api/health` section. Counts only: this endpoint is public. */
 export function nameTargetsHealth(): {
   ok: boolean;

@@ -103,6 +103,8 @@ export interface TicketSale {
    * this sale delivered. The slot's owner now is the ledger's `slotOwner`, never this.
    */
   issuedTo?: string[];
+  /** Tickets of this sale taken back while the rest stands: a resale whose seller had got in, its buyer refunded. Void at the door. */
+  takenBack?: number[];
   /**
    * Slots of this sale whose ticket has since moved to another sale: slot -> that sale.
    * They stay in `slots` (this sale did mint or receive them) but are no longer this
@@ -189,9 +191,11 @@ function index(sale: TicketSale): void {
  * refused for them even when a lagging chain read still shows them free. Refunded sales
  * stay in: their seats stay taken on chain until reissue.
  */
-export function mintedSeats(onChainEventId: string, contract: string): ReadonlySet<number> {
+export function mintedSeats(onChainEventId: string, contract: string, exceptSession?: string): ReadonlySet<number> {
   ensureLoaded();
-  return seatsMinted.get(mintedKey(onChainEventId, contract)) ?? new Set();
+  const all = seatsMinted.get(mintedKey(onChainEventId, contract)) ?? new Set<number>();
+  const own = exceptSession ? store[exceptSession]?.seats : undefined;
+  return own?.length ? new Set([...all].filter((s) => !own.includes(s))) : all;
 }
 
 function ensureLoaded(): void {
@@ -617,6 +621,20 @@ export function reissuedOwner(eventId: string, seriesId: string, slot: number): 
   return saleHolding(eventId, seriesId, slot)?.reissued?.[String(slot)];
 }
 
+/** Every ticket of the event whose code has changed, by series and edition: one walk of the sales, for a whole set of check-ins. */
+export function reissuedOwners(eventId: string, key: (t: { seriesId: string; edition: number }) => string): Map<string, string> {
+  ensureLoaded();
+  const out = new Map<string, string>();
+  for (const s of Object.values(store)) {
+    if (s.eventId !== eventId || !s.seriesId || !s.reissued) continue;
+    const live = new Set(liveSlots(s));
+    for (const [slot, owner] of Object.entries(s.reissued)) {
+      if (live.has(Number(slot))) out.set(key({ seriesId: s.seriesId, edition: Number(slot) + 1 }), owner);
+    }
+  }
+  return out;
+}
+
 /** The address a ticket was last issued to, by the sale it belongs to now; undefined when not on record. */
 export function issuedOwner(eventId: string, seriesId: string, slot: number): string | undefined {
   const sale = saleHolding(eventId, seriesId, slot);
@@ -625,6 +643,17 @@ export function issuedOwner(eventId: string, seriesId: string, slot: number): st
 
 export function isSaleVoid(sale: TicketSale): boolean {
   return !!(sale.voids?.refund || sale.voids?.dispute);
+}
+
+export const isTicketVoid = (sale: TicketSale, slot: number): boolean => isSaleVoid(sale) || !!sale.takenBack?.includes(slot);
+
+/** This ticket lets nobody in any more; the rest of the sale is untouched. Safe to repeat. False unless it is on disk. */
+export function takeBackTicket(sessionId: string, slot: number): boolean {
+  ensureLoaded();
+  const sale = store[sessionId];
+  if (!sale || !liveSlots(sale).includes(slot)) return false;
+  if (!sale.takenBack?.includes(slot)) sale.takenBack = [...(sale.takenBack ?? []), slot];
+  return persist();
 }
 
 /** The state the refund handler moved a sale to. */
@@ -798,8 +827,8 @@ export function voidedSlots(onChainEventId: string, contract: string): number[] 
   const key = contract.toLowerCase();
   const out = new Set<number>();
   for (const sale of Object.values(store)) {
-    if (sale.onChainEventId !== id || sale.contract !== key || !isSaleVoid(sale)) continue;
-    for (const slot of liveSlots(sale)) out.add(slot);
+    if (sale.onChainEventId !== id || sale.contract !== key) continue;
+    for (const slot of liveSlots(sale)) if (isTicketVoid(sale, slot)) out.add(slot);
   }
   return [...out].sort((a, b) => a - b);
 }

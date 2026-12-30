@@ -7,11 +7,14 @@ import {
   type PasskeyProviderId,
   type PasskeyWindowAccountResult,
   type PasskeyWindowAction,
+  type PasskeyWindowCodeFirst,
+  type PasskeyWindowCodeResult,
   type PasskeyWindowError,
   type PasskeyWindowGuardianResult,
   type PasskeyWindowRequest,
   type PasskeyWindowResult,
 } from "@woco/shared";
+import type { RecoveryCodeDoorKeys } from "@woco/shared/crypto/recovery-code";
 import { getKV, putKV, delKV } from "./storage/indexeddb.js";
 import { PASSKEY_WINDOW, PasskeyWindowErrorReply, passkeyWindow, windowRefusal } from "./passkey-window.js";
 import { ShownError } from "../shown-error.js";
@@ -250,10 +253,11 @@ export class PasskeyAlreadyInManagerError extends Error {
 }
 
 /** "Add a passkey" or a new account's passkey was answered by another device (a QR code
- *  or a security key): the window makes passkeys on this device only. */
+ *  or a security key): the window makes passkeys on this device only. The refusal comes after
+ *  the other device saved it, so the words say one is left there (two doors PR 2 review). */
 export class PasskeyNotOnThisDeviceError extends Error {
   constructor() {
-    super("That passkey would live on another device. Pick a password manager on this one.");
+    super("That passkey was saved on another device, so it isn't used. Delete it there, then try again and pick a password manager on this device.");
     this.name = "PasskeyNotOnThisDeviceError";
   }
 }
@@ -324,7 +328,7 @@ export function errorFromWindow(e: PasskeyWindowError): unknown {
 
 type WindowRun = (
   action: PasskeyWindowAction,
-  params?: Pick<PasskeyWindowRequest, "credentialId" | "fallback" | "exclude" | "createdOn">,
+  params?: Pick<PasskeyWindowRequest, "credentialId" | "fallback" | "exclude" | "createdOn" | "account" | "first">,
 ) => Promise<PasskeyWindowResult>;
 
 let _runWindow: WindowRun = (action, params) => passkeyWindow(action, params);
@@ -539,6 +543,14 @@ async function _createAddedPasskeyImpl(opts: { exclude: readonly string[]; creat
     throw e;
   }
   return { ...(await materialOf(r.keys)), credentialId: r.credentialId, provider: passkeyProviderFromAaguid(r.aaguid) };
+}
+
+/**
+ * A recovery code, made and checked in the window (two doors PR 3): the four keys of its door, never the code. No
+ * passkey is involved; it runs here because the window does. The caller zeroes the keys.
+ */
+export async function makeRecoveryCode(opts: { account: string; first: PasskeyWindowCodeFirst }): Promise<RecoveryCodeDoorKeys> {
+  return ceremony("creation", async () => ((await inWindow("code-make", opts)) as PasskeyWindowCodeResult).keys);
 }
 
 // ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import { newAccountSecret } from "@woco/shared/keyring/account-secret";
 import { passkeyBoxKeypair } from "@woco/shared/keyring/passkey-box";
 import { signBoxKeyStatement } from "@woco/shared/keyring/box-key";
 import { adoptKeyRing } from "../src/lib/keyring/adopt.ts";
+import { adoptOwnRing, rotateOnRemovalFor, type AccountKeysHost } from "../src/lib/keyring/account-keys.ts";
 
 const PARENT = "0x" + "ab".repeat(20);
 function passkey(n: number) {
@@ -149,4 +150,32 @@ test("no chain held is generation 0: a gen-0 ring without this passkey's entry i
   assert.deepEqual(ours.status === "adopted" && ours.chain, { ringRef: ref, gen: 0, secrets: [] });
   const notOurs = await adoptKeyRing(input({ [ref]: r0 }, ref, { held: null, seed: hex(newAccountSecret()) }));
   assert.equal(notOurs.status, "keyless");
+});
+
+// ── Another account signed in since (security review 12-29) ──
+
+/** A host signed in to `parent`: anything past the check fails the test. */
+function signedInTo(parent: string) {
+  const keys = { address: A.address, boxSeed: new Uint8Array(32), seedKek: new Uint8Array(32) };
+  const base: Record<string, unknown> = {
+    unlocked: () => ({ seedAddress: A.address, parent, seed: hex(S0), chain: null }),
+    passkeyKeys: () => keys,
+    ownerKey: () => "0x" + "01".repeat(32),
+    self: () => A.address,
+    holdsBoxSeed: () => true,
+    requireCurrentKeys: async () => {},
+    seedLockedMessage: () => "locked",
+  };
+  return new Proxy(base, { get: (t, k) => t[k as string] ?? assert.fail(`${String(k)}: went on for the wrong account`) }) as unknown as AccountKeysHost;
+}
+const OTHER = "0x" + "cd".repeat(20);
+
+test("a ring named for one account is never taken as another's: signed in elsewhere since, it is left alone", async () => {
+  assert.equal(await adoptOwnRing(signedInTo(OTHER), PARENT, { ringRef: "aa".repeat(32), gen: 0, secrets: [] }), false);
+  const locked = { unlocked: () => null, passkeyKeys: () => null } as unknown as AccountKeysHost;
+  assert.equal(await adoptOwnRing(locked, PARENT, { ringRef: "aa".repeat(32), gen: 0, secrets: [] }), false);
+});
+
+test("a removal asked for on one account never starts on another", async () => {
+  await assert.rejects(rotateOnRemovalFor(signedInTo(OTHER), [B.address], { parent: PARENT }), /locked/);
 });

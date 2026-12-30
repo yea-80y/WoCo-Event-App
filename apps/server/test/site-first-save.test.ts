@@ -867,6 +867,73 @@ test("event page: a build with the facts is admitted; one that dropped or change
   await settle();
 });
 
+/** This server's own record of where a ticket type sells. */
+async function registered(eventId: string, seriesId: string, version: string, contract = "12".repeat(20)) {
+  const { recordOnChainEventId } = await import("../src/lib/event/onchain-registry.js");
+  const onChainEventId = `0x${Buffer.from(randomUUID().replaceAll("-", "")).toString("hex")}`;
+  recordOnChainEventId(eventId, seriesId, onChainEventId, { chainId: 42161, address: `0x${contract}`, version: version as never });
+  return { chainId: 42161, contract: `0x${contract}`, onChainEventId };
+}
+
+test("event page: the event itself goes in the suggested head only for an app that asks (details=1)", async () => {
+  const { suggestedHead } = await import("../src/routes/site.js");
+  const { parseEventPageHead, EVENT_PAGE_TITLE_MAX } = await import("@woco/shared");
+  const eventId = `evt-${randomUUID().slice(0, 12)}`;
+  const ledger = await registered(eventId, "s1", "ledger2");
+  const ev = feedEvent({ eventId });
+  assert.deepEqual(Object.keys(suggestedHead(ev, true)), ["title", "imageHash", "description", "ld"], "an app that does not ask is offered nothing new");
+  const head = suggestedHead(ev, true, true);
+  const { event, ...rest } = head;
+  assert.deepEqual(rest, suggestedHead(ev, true), "and the rest of the head is the same for one that does");
+  assert.equal(event!.when, "Saturday 1 August 2026, 20:00 - 00:00 BST");
+  assert.deepEqual(event!.series, [{ seriesId: "s1", name: "GA", price: "£12.50", supply: 10, ledger }]);
+  assert.deepEqual(parseEventPageHead(JSON.parse(JSON.stringify(head))), head, "what the server suggests, it admits");
+
+  assert.equal(suggestedHead(feedEvent({ eventId, cancelledAt: "2026-07-01T00:00:00.000Z" }), true, true).event!.cancelled, true);
+  // An event that does not fit costs its page the details, never the rest of the head.
+  for (const over of [{ title: "x".repeat(EVENT_PAGE_TITLE_MAX + 1) }, { description: "x".repeat(20_001) }, { startDate: "soon" }, { series: [{ seriesId: 7 }] }]) {
+    const odd = suggestedHead(feedEvent({ eventId, ...over }), true, true);
+    assert.equal(odd.event, undefined, Object.keys(over)[0]);
+    assert.ok(odd.title);
+  }
+});
+
+test("event page: a page may say only what this server recorded about where its tickets sell", async () => {
+  const { suggestedHead, registeredLedger, ledgersAreOurs } = await import("../src/routes/site.js");
+  const { recordOnChainEventId } = await import("../src/lib/event/onchain-registry.js");
+  const who = await organiser();
+  const eventId = eventOf(who);
+  const ours = await registered(eventId, "s1", "ledger2");
+  assert.deepEqual(registeredLedger(eventId, "s1"), ours);
+  await registered(eventId, "s2", "v2");
+  assert.equal(registeredLedger(eventId, "s2"), null, "a contract that counts its tickets another way");
+  recordOnChainEventId(eventId, "s3", `0x${"77".repeat(32)}`);
+  assert.equal(registeredLedger(eventId, "s3"), null, "a record that names no contract");
+  assert.equal(registeredLedger(eventId, "nobody"), null);
+
+  const head = suggestedHead(feedEvent({ eventId }), true, true);
+  const naming = (ledger: object | undefined, seriesId = "s1") => ({ ...head, event: { ...head.event!, series: [{ ...head.event!.series[0]!, seriesId, ledger }] } }) as typeof head;
+  assert.equal(ledgersAreOurs(eventId, head), true);
+  assert.equal(ledgersAreOurs(eventId, naming(undefined)), true, "leaving it out only costs the page a faster count");
+  assert.equal(ledgersAreOurs(eventId, { title: "Gig" }), true);
+  const d = await pageDeployBody(who, eventId, head);
+  const before = contents.size;
+  for (const [why, lie] of [
+    ["another contract", naming({ ...ours, contract: `0x${"99".repeat(20)}` })], ["another chain", naming({ ...ours, chainId: 1 })],
+    ["another event", naming({ ...ours, onChainEventId: `0x${"99".repeat(32)}` })], ["another ticket type", naming(ours, "s9")],
+  ] as const) {
+    assert.equal(ledgersAreOurs(eventId, lie), false, why);
+    const r = await call(who, "/api/site/deploy", { ...d.body, head: lie });
+    assert.deepEqual([r.status, r.json.code], [409, "COLLECTION_MISMATCH"], why);
+    assert.match(String(r.json.error), /another place its tickets are sold/, `${why}: refused for what it says, before it is built`);
+  }
+  assert.equal(contents.size, before, "nothing stored");
+  const r = await call(who, "/api/site/deploy", d.body);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data!.contentHash, d.root);
+  await settle();
+});
+
 // ---------------------------------------------------------------------------
 // The order, pinned at source for the branches a fake cannot reach offline
 // (client-owned pointers need the organiser's own site SOC on the network).

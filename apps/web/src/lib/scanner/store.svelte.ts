@@ -31,7 +31,7 @@ import { decryptRoster, pickRosterEntries } from "./roster-crypto.js";
 import { doorSeat, verifyTicket, type DoorSeat } from "./verify.js";
 import type { TicketSeat } from "@woco/shared/seating/ticket-seat";
 import { claimAdmission, newClaimId, type ClaimAnswer } from "./claim.js";
-import { admit, doorModeOf, EVENT_CHANGED_MESSAGE, withConfirmed, type Admission } from "./admission.js";
+import { admit, doorModeOf, EVENT_CHANGED_MESSAGE, heldKey, letInAs, ticketsIn, withConfirmed, type Admission } from "./admission.js";
 import {
   MISS_RECHECK_MS,
   onPackMiss,
@@ -121,7 +121,7 @@ class ScannerStore {
    * card name (door-entries.ts). Display only - no door decision reads them.
    */
   doorEntries = $state.raw<DoorEntriesState>(emptyDoorEntries());
-  /** ticketKey → record; mirrors the IndexedDB nullifier set for the UI. */
+  /** `heldKey` → record; mirrors the IndexedDB nullifier set for the UI. */
   checkins = $state<Map<string, CheckinRecord>>(new Map());
   conflicts = $state<CheckinConflict[]>([]);
 
@@ -168,7 +168,7 @@ class ScannerStore {
   /** The door's list: the organiser's roster, then later sales; an erased ticket shows nothing. */
   attendees = $derived(mergeDoorRoster(this.roster, this.doorEntries));
   doorMode = $derived<DoorMode>(doorModeOf(this.pack));
-  checkedInCount = $derived(this.checkins.size);
+  checkedInCount = $derived(ticketsIn(this.checkins));
 
   /**
    * Boot, and the boot screen's "Try again". A failure here - storage that will
@@ -491,7 +491,7 @@ class ScannerStore {
     if (place?.kind === "no-seat") return { kind: "no-seat" };
     if (place?.kind === "unread") return { kind: "cant-confirm", message: place.reason };
     this.lastScanAt = Date.now();
-    const owner = this.pack?.series.find((s) => s.seriesId === seriesId)?.slotOwners?.[edition - 1] || undefined;
+    const owner = this.listOwner(seriesId, edition);
     const answer = await this.admitTicket(seriesId, edition, "manual", owner);
     if (answer.kind === "admitted") return { kind: "checked-in" };
     if (answer.kind === "already-in") return { kind: "duplicate", record: answer.record };
@@ -510,8 +510,14 @@ class ScannerStore {
     return series?.voidSlots?.includes(edition - 1) ?? false;
   }
 
-  isCheckedIn(seriesId: string, edition: number): CheckinRecord | undefined {
-    return this.checkins.get(db.ticketKey(seriesId, edition));
+  /** Who has this ticket by the list held now. */
+  private listOwner(seriesId: string, edition: number): string | undefined {
+    return this.pack?.series.find((s) => s.seriesId === seriesId)?.slotOwners?.[edition - 1] || undefined;
+  }
+
+  /** Whoever got in on a code the ticket no longer has does not count. */
+  isCheckedIn(seriesId: string, edition: number, owner = this.listOwner(seriesId, edition)): CheckinRecord | undefined {
+    return letInAs(this.checkins, seriesId, edition, owner);
   }
 
   findAttendee(seriesId: string, edition: number): RosterEntry | undefined {
@@ -538,7 +544,7 @@ class ScannerStore {
       if (answer.kind === "acked") {
         // Only an expired pass is answered this way: the server's clock says so, if
         // this phone's does not. The records are in; the pass ends here as at expiry.
-        await db.absorbServerCheckins(pass.eventId, [], pending.map((r) => db.ticketKey(r.seriesId, r.edition)));
+        await db.absorbServerCheckins(pass.eventId, [], pending);
         await this.passRefused(pass, "Door pass expired", true);
         return;
       }
@@ -547,7 +553,7 @@ class ScannerStore {
       await db.absorbServerCheckins(
         pass.eventId,
         answer.data.checkins,
-        pending.map((r) => db.ticketKey(r.seriesId, r.edition)),
+        pending,
       );
       if (this.pass?.token !== pass.token) return;
       this.conflicts = answer.data.conflicts;
@@ -648,7 +654,6 @@ class ScannerStore {
         const live = isLive(pass, now);
         try {
           const answer = await this.postSync(pass, pending);
-          const acked = pending.map((r) => db.ticketKey(r.seriesId, r.edition));
           if (answer.kind === "dead") {
             // An expired pass's upload refused (past the server's window, or replaced):
             // it can never land, so stop trying; the records go with the event.
@@ -656,9 +661,9 @@ class ScannerStore {
             else await db.markPassDead(pass.eventId, answer.message, pass.token).catch(() => undefined);
             ended ||= !live;
           } else if (answer.kind === "ok") {
-            await db.absorbServerCheckins(pass.eventId, answer.data.checkins, acked);
+            await db.absorbServerCheckins(pass.eventId, answer.data.checkins, pending);
           } else if (answer.kind === "acked") {
-            await db.absorbServerCheckins(pass.eventId, [], acked);
+            await db.absorbServerCheckins(pass.eventId, [], pending);
             if (live) await db.markPassExpired(pass.eventId, pass.token, now).catch(() => undefined);
             ended = true;
           }
@@ -924,8 +929,8 @@ class ScannerStore {
       passDead: this.passDead,
       online: this.online,
       claimInFlight: this.claiming,
-      known: this.isCheckedIn(seriesId, edition),
-      markLocally: () => this.mark(seriesId, edition, method),
+      known: this.isCheckedIn(seriesId, edition, owner),
+      markLocally: () => this.mark(seriesId, edition, method, owner),
       claimAtServer: () => this.claimAtServer(seriesId, edition, method, owner),
     });
   }
@@ -973,7 +978,7 @@ class ScannerStore {
       // Final either way. Into memory first, before anything can yield; then the
       // pending claimId goes BEFORE the record is written, because a stale claimId
       // is the only thing that could replay this admission.
-      const next = withConfirmed(this.checkins, db.ticketKey(seriesId, edition), answer.record, pass.token, this.pass?.token);
+      const next = withConfirmed(this.checkins, heldKey(answer.record), answer.record, pass.token, this.pass?.token);
       if (next) this.checkins = next;
       try {
         await db.clearPendingClaimId(pass.eventId, seriesId, edition);
@@ -990,7 +995,7 @@ class ScannerStore {
     }
   }
 
-  private async mark(seriesId: string, edition: number, method: "scan" | "manual"): Promise<CheckinRecord | null> {
+  private async mark(seriesId: string, edition: number, method: "scan" | "manual", owner?: string): Promise<CheckinRecord | null> {
     const pass = this.pass;
     if (!pass) return null;
     const record: CheckinRecord = {
@@ -999,12 +1004,13 @@ class ScannerStore {
       at: new Date().toISOString(),
       deviceId: this.deviceId,
       method,
+      ...(owner ? { owner: owner.toLowerCase() } : {}),
     };
     const existing = await db.checkAndMark(pass.eventId, record);
     if (!existing) {
       // Stored under the event it was admitted at; a tab that switched while it
       // was written shows another event's set and count, which it is not part of.
-      const next = withConfirmed(this.checkins, db.ticketKey(seriesId, edition), record, pass.token, this.pass?.token);
+      const next = withConfirmed(this.checkins, heldKey(record), record, pass.token, this.pass?.token);
       if (next) {
         this.checkins = next;
         this.pendingCount += 1;
@@ -1056,7 +1062,7 @@ class ScannerStore {
     const eventId = this.pass.eventId;
     const all = await db.getAllCheckins(eventId);
     const map = new Map<string, CheckinRecord>();
-    for (const r of all) map.set(db.ticketKey(r.seriesId, r.edition), r);
+    for (const r of all) map.set(heldKey(r), r);
     // A union, never a replacement: the set only grows. A snapshot read before a
     // confirmed check-in reached storage must not drop it from memory, or a
     // re-scan could replay that claim (#641). `reset()` clears explicitly.

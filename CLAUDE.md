@@ -122,6 +122,8 @@ DEV COMMANDS:
   Ledger2 relay: `LEDGER2_RELAY_PRIVATE_KEY` pays the gas for organiser-SIGNED ledger2 changes (capacity,
   cutoff, seats, cancel; `routes/ledger2-relay.ts`); no role on any contract, boot refuses it equal to any
   other platform key; once ledger2 is configured, unset = those changes 503 and `ledger2Relay` red.
+  `LEDGER3_MINT_SEED_SECRET` (32 bytes hex, equal to no other value or boot refuses): half of what makes a paid order's ticket keys again on ledger
+  version 3 (`lib/ledger3-mint/keys.ts`); unset = no card sale there, `ticketKeys` red. Check `ticketKeys.secretFp` after an env change.
   Sponsorship (#758): `ZERODEV_POLICY_SECRET` + `ZERODEV_PROJECT_ID` — the ZeroDev custom gas policy
   webhook (`/api/zerodev/policy/:secret`); unset = every sponsored userOp refused, `zerodevPolicy` red.
   Optional `ZERODEV_POLICY_MAX_OP_COST_WEI` (per-op ceiling, default 5e14).
@@ -408,8 +410,10 @@ gives a draft its id at the first signed-in save (`builder/owned-site-id.ts`), n
 MY SITES: `GET /api/sites/mine` reads the creator's Swarm directory. localStorage
 `woco:my-sites` is a write-through cache seeded for instant paint; the API is truth.
 
-EVENT LOADING (deployed site): `GET /api/sites/:id/events-full` — bundled, 5-min server cache
-+ Cache-Control for CF edge; client 2h stale-while-revalidate. Preview mode skips cache.
+EVENT LOADING (deployed site): `GET /api/sites/:id/events-full` — bundled, kept on the
+server a day and re-read behind after 5 min (`lib/site/site-events-list.ts`; one event's details the same way,
+`lib/event/event-details.ts`: a new way to change an event must drop both, through `invalidateEventCache` or
+`organiserSaved`) + Cache-Control for CF edge; client 2h stale-while-revalidate. Preview mode skips cache.
 
 SEO: `siteDescription` injected at DEPLOY time (meta description, og:*, twitter:card;
 ogImage = logo Swarm ref); MultiSiteApp updates meta description per-page at runtime.
@@ -661,9 +665,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   ROLLBACK: an older build ignores the pending file and overwrites an unreadable listing: repair first. `directory` alarms when the public list is not being rebuilt
   (`DIRECTORY_PUBLISH=off` outside dev), is serving nothing, or 3 rebuilds failed
   ticket-sales.json (#645 part C — sessionId → payment intent + minted slots + what we
-    refunded ourselves + whether fulfilment finished (`/api/health` `unfinishedSales`, `/api/ops/unfinished-sales`). Refunds and chargebacks void tickets THROUGH it. Losing it fails OPEN:
+    refunded ourselves + single tickets taken back (`takenBack`) + whether fulfilment finished (`/api/health` `unfinishedSales`, `/api/ops/unfinished-sales`). Refunds and chargebacks void tickets THROUGH it. Losing it fails OPEN:
     every refunded ticket reads valid at the door again. The money side does not depend on
-    it (the payout sweep re-reads Stripe). Present-but-unreadable is never overwritten)
+    it (the payout sweep re-reads Stripe). Present-but-unreadable is never overwritten. ROLLBACK: a build before
+    2026-12-30 ignores `takenBack`: those tickets work again)
   paid-orders/ (one file per paid order, fsynced: every transaction signed for its mint, written BEFORE it is sent - no
     record = no send. Losing an open one = an unfinished sale reads "nothing was signed" when it may have minted, so its
     buyer could be refunded with tickets on the way. A file unreadable = never overwritten, that order signs nothing and
@@ -777,6 +782,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     lists unstored boxes under `receipts`, and `.../orders/:root/burn` deletes the file whole (refused while
     the attendee ledger is unreadable or has lost a stored box's slots). ROLLBACK: a build before 2b reads
     an erased signed-in file as unreadable (alarm, fails closed))
+  no-backup/ledger3-mint-seeds/ (ledger version 3 - per paid order, the random value its ticket keys are made from until they are
+    delivered. NEVER in a backup or copied off the server: with the env secret it makes a live door code. Losing an open one leaves
+    those tickets to be replaced by their organiser. Unreadable, or made under another secret = never overwritten, `/api/health`
+    `ticketKeys` alarm, also when one is still kept 3 h on. A server stopped mid-order finishes it from this + `paid-orders/`)
   ticket-holds/ (#983 — per sale, each emailed ticket's QR sealed to the organiser's order key: the ONLY copy
     a bounced ticket can be resent from (the signing key is discarded at mint). Losing it leaves those
     tickets reissue-only. Unreadable = never overwritten, `/api/health` `email.ticketHolds` alarm. Never restore
@@ -801,7 +810,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     open its file holds the ONLY copy of the new ticket, and the address it goes to; both leave the file once it
     is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket
     can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old
-    backup: each step reads the chain and the erasure record first; a restored open row may send its ticket twice)
+    backup: each step reads the chain and the erasure record first; a restored open row may send its ticket twice.
+    The door refuses a ticket's old code while its move is open; a replacement not on the chain in 5 min is called off)
+  checkins/ (who has been let in, one file per event, each record with the code it was for. Losing it lets everybody in a second
+    time. Unreadable = that event's door answers 503, never overwritten. ROLLBACK: a build before 2026-12-30 keeps one record per
+    ticket and phone and counts old codes again. Deploy the server BEFORE a scanner that records codes)
   checkin-door-entries/ (live door attendee list — per event, later buyers' email + card name sealed to the
     door pass's key, plus erasure removals. Losing it only empties the door's later-buyer list until the
     pass is regenerated (scanning unaffected); losing it after an erasure can leave a scanner showing that

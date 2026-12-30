@@ -12,7 +12,16 @@
  */
 
 import type { OrganiserKeyBindingV1 } from "@woco/shared";
+import { ledgerWithAccountKeys } from "../keyring/organiser-event-scan.js";
 import { auth } from "./auth-store.svelte.js";
+
+/**
+ * From the tap that starts a publish: whatever `organiserKeyBinding` will need, asked for now. A ledger that keeps one
+ * organiser key per account wants an OWNER's signature on it, and a passkey only gives that key to a sheet a tap opens.
+ */
+export async function confirmForOrganiserKey(): Promise<void> {
+  if (await ledgerWithAccountKeys()) await auth.ensureOwnerUnlock();
+}
 
 export async function organiserKeyBinding(): Promise<OrganiserKeyBindingV1> {
   await auth.ensureOrganiserUnlock();
@@ -21,10 +30,19 @@ export async function organiserKeyBinding(): Promise<OrganiserKeyBindingV1> {
   if (!parent || !secrets) {
     throw new Error("Your account's signing key isn't available on this device - sign in again and retry.");
   }
-  const { deriveOrganiserKey, signOrganiserKeyBinding } = await import("@woco/shared/crypto/organiser-key");
+  const [{ deriveOrganiserKey, signOrganiserKeyBinding }, { LEDGER_CHAIN_ID }, ledger] = await Promise.all([
+    import("@woco/shared/crypto/organiser-key"),
+    import("../chain/read-rpc.js"),
+    ledgerWithAccountKeys(),
+  ]);
   const key = deriveOrganiserKey(secrets.current);
   try {
-    return signOrganiserKeyBinding(key, parent, secrets.gen);
+    const binding = signOrganiserKeyBinding(key, parent, secrets.gen);
+    if (!ledger) return binding;
+    const ownerSig = await auth.signOrganiserKeyAsOwner({
+      chainId: LEDGER_CHAIN_ID, ledger: ledger.address.toLowerCase(), gen: secrets.gen, key: key.address,
+    });
+    return { ...binding, ownerSig };
   } finally {
     key.privateKey.fill(0);
   }

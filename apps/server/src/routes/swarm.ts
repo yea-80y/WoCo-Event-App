@@ -28,6 +28,7 @@ import {
 } from "../lib/swarm/soc-relay-limits.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
+import { organiserSaved } from "../lib/event/organiser-saved.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
@@ -90,10 +91,11 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
 
   // After the shape check (so a malformed flood is a 400, not a charge) and
   // BEFORE the signature verify + whitelist + upload, which is the cost.
+  const kind = classifyRelayPayload(b.payload);
   const gate = socRelayGate.decide({
     parent: (c.get("parentAddress") as string).toLowerCase(),
     ip: clientIp(c),
-    kind: classifyRelayPayload(b.payload),
+    kind,
   });
   if (!gate.allowed) return c.json({ ok: false, error: gate.reason }, gate.status);
 
@@ -143,6 +145,8 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
     // An organiser's seat state for their own event: the money path stops trusting
     // older reads at once (seat-state-gate.ts).
     if (seatSignal) await seatStateRelayed(seatSignal, parentAddress, b.owner);
+    // An edited event is signed in the organiser's browser and arrives only here.
+    if (kind === "other") organiserSaved(parentAddress);
     return c.json({ ok: true, data: ref });
   } catch (err) {
     if (err instanceof PlatformBatchUnavailable) return c.json({ ok: false, error: err.message, code: err.code }, 503);

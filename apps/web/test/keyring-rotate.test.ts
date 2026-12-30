@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import { Wallet, keccak256 } from "ethers";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { newAccountSecret } from "@woco/shared/keyring/account-secret";
-import { buildKeyRing, NO_RING, type KeyRing } from "@woco/shared/keyring/ring";
+import { buildKeyRing, NO_RING, openKeyRing, type KeyRing } from "@woco/shared/keyring/ring";
+import { passkeyBoxKeypairFromSeed } from "@woco/shared/keyring/account-secret";
+import { newRecoveryCode, recoveryCodeDoorKeys } from "@woco/shared/crypto/recovery-code";
 import { memberOf } from "../src/lib/keyring/members.ts";
 import {
   rotateOnRemoval,
@@ -260,7 +262,7 @@ test("refusals leave the account unchanged: nothing copied, stored or flipped", 
   const only = harness({ readCoOwners: async () => [A.address, R.address] });
   await rotateOnRemoval(only.steps, [R.address]); // fine: A remains
   const lone = harness({ readCoOwners: async () => [R.address, A.address].filter((a) => a === R.address) });
-  await assert.rejects(rotateOnRemoval(lone.steps, [R.address]), /only passkey/);
+  await assert.rejects(rotateOnRemoval(lone.steps, [R.address]), /only way into the account/);
 });
 
 test("a removal interrupted after the flip resumes with only what comes after - same secret, no new copies", async () => {
@@ -2027,4 +2029,46 @@ test("T4.5 rule 4.5: turning email sign-in off while a passkey is owed finishes 
   assert.ok(h.calls.includes(`store:gen1:${[A.address, B.address].sort().join(",")}`));
   assert.ok(h.calls.includes(`after:records:${E.address},${R.address}`), "both keys' steps run");
   assert.equal(res.emailSignIn, true);
+});
+
+// ── A recovery code on the account (two doors PR 3) ──
+
+test("T2.4 removing a passkey with a recovery code on the account: the new ring has the code's entry, which opens to the new secret and gives the seed back", async () => {
+  const keys = recoveryCodeDoorKeys(newRecoveryCode().bytes);
+  const privateKey = hex(keys.ownerKey);
+  const address = new Wallet(privateKey).address.toLowerCase();
+  const code = await memberOf(PARENT, { address, privateKey, boxSeed: keys.boxSeed });
+  const secretBytes = (h: string) => Uint8Array.from(Buffer.from(h.slice(2), "hex"));
+  const before = await buildKeyRing({ parent: PARENT, gen: 0, prev: NO_RING, secret: secretBytes(SEED), prior: [], members: [await memberOf(PARENT, A), await memberOf(PARENT, R), code] });
+  let after: KeyRing | null = null;
+  const h = harness({
+    readCoOwners: async () => [A.address, R.address, address],
+    fetchRing: async () => before,
+    storeRing: async (a) => {
+      after = await buildKeyRing({ parent: PARENT, gen: a.gen, prev: `0x${a.prevRing}`, secret: secretBytes(a.secret), prior: [secretBytes(SEED)], members: a.members });
+      return "b1".repeat(32);
+    },
+  });
+  const res = await rotateToEnd(h.steps, [R.address]);
+  assert.equal(res.removed, true);
+  assert.deepEqual(res.keyless, [], "the code is not left without the keys");
+  assert.deepEqual(after!.entries.map((e) => e.statement.coOwner).sort(), [A.address, address].sort());
+  const opened = await openKeyRing(after!, { expectedParent: PARENT, coOwner: address, boxSecretKey: passkeyBoxKeypairFromSeed(keys.boxSeed).secretKey });
+  assert.equal(opened.gen, 1);
+  assert.equal(hex(opened.secret), "0x" + "5e".repeat(32), "S1");
+  assert.equal(hex(opened.prior[0]!), SEED, "S0, for everything sealed before");
+});
+
+test("a recovery code's removal carries its words to the box, the done screen and a resume - and they decide nothing", async () => {
+  const h = harness({ flip: async () => Promise.reject(new Error("rpc down")) });
+  await assert.rejects(rotateOnRemoval(h.steps, [R.address], { code: true }));
+  assert.equal(h.pending!.code, true);
+  h.steps.flip = harness().steps.flip;
+  const res = await rotateOnRemoval(h.steps, [], { resume: true });
+  assert.equal(res.code, true);
+  assert.equal(res.removed, true);
+  await res.finishing;
+  const plain = await rotateOnRemoval(harness().steps, [R.address]);
+  assert.equal(plain.code, undefined);
+  await plain.finishing;
 });
