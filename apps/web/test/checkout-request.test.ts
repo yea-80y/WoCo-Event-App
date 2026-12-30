@@ -85,6 +85,29 @@ test("ClaimButton links only with a session key on the device, and asks every bu
   );
 });
 
+test("Pay never orders a number of tickets the buyer did not press it on", () => {
+  const claim = read("attendee/events/ClaimButton.svelte");
+  const start = claim.indexOf("async function handleStripeCheckout()");
+  const fn = claim.slice(start, claim.indexOf("</script>", start));
+  const at = (needle: string, from = 0) => {
+    const i = fn.indexOf(needle, from);
+    assert.ok(i >= 0, `missing: ${needle}`);
+    return i;
+  };
+  const guard = "if (quantity !== clickedQuantity) {";
+  // Read at the click, before anything is waited for.
+  assert.ok(at("const clickedQuantity = quantity;") < at("await "));
+  // Checked after the last wait, and before anything is kept or sent.
+  const first = at(guard);
+  const send = at("await createCheckoutSession({");
+  assert.ok(first > at("await holdingPrep;"));
+  assert.ok(first < at("sessionStorage.setItem(STRIPE_FORM_KEY"));
+  assert.doesNotMatch(fn.slice(first, send), /\bawait\b/, "no wait between the check and the order");
+  // The one automatic retry (a replaced order key) is not a new click.
+  const second = at(guard, first + 1);
+  assert.ok(second > at("await loadOrderKey(") && second < at("await handleStripeCheckout();"));
+});
+
 test("the return screen promises the passport only when the checkout it came from was linked", () => {
   const purchased = read("attendee/events/EventPurchased.svelte");
   assert.doesNotMatch(purchased, /auth\.isConnected/, "who is signed in now is not what was sent");

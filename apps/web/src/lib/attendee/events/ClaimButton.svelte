@@ -374,7 +374,12 @@
   // svelte-ignore state_referenced_locally
   const STRIPE_FORM_KEY = `woco:stripe-form:${eventId}:${seriesId}`;
 
+  const QUANTITY_CHANGED = "You changed the number of tickets. Check the total, then try again.";
+
   async function handleStripeCheckout() {
+    // The number on screen at this click. The page's ticket count stays editable while
+    // the hold and the sealing below are waited for, seconds on a slow connection.
+    const clickedQuantity = quantity;
     intentToCheckout = true;
     // An order form the organiser asked for, whose key we could not verify: no
     // form can render and nothing could be sealed, so do not take the order (#642).
@@ -492,6 +497,13 @@
 
       const holding = await holdingPrep;
 
+      // Never order a number the buyer did not press Pay on. Sending the old one is no
+      // answer either: its hold is already being swapped for the new number's.
+      if (quantity !== clickedQuantity) {
+        error = QUANTITY_CHANGED;
+        return;
+      }
+
       // Persist email + quantity so the success card can render after the
       // Stripe redirect even before the webhook has confirmed the claim.
       // `linked` tells the return screen whether the ticket goes into the
@@ -541,6 +553,11 @@
           orderKeyFor = err.current;
           orderKeyState = "ready";
           stripeLoading = false;
+          // The retry reads the number afresh, and nobody pressed Pay for a new one.
+          if (quantity !== clickedQuantity) {
+            error = QUANTITY_CHANGED;
+            return;
+          }
           await handleStripeCheckout();
           return;
         } catch (retryErr) {
