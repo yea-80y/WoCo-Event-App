@@ -965,12 +965,20 @@ test("the door: another one covers the buyer, whose page stays open", async (t) 
 const aMove = (o: Listed, fromSession: string) => moves.createMove({
   eventId: o.eventId, seriesId: SERIES, onChainEventId: onChainIdOf(o.eventId), contract: { version: "ledger2", address: LEDGER2, chainId: CHAIN }, slot: o.slot, fromOwner: "0x" + "77".repeat(20), toOwner: o.owner, fromSession, toSession: o.sessionId, qr: "q",
 })!;
+test("the door: somebody buying the organiser's own ticket has nothing to do with it", async (t) => {
+  await clock(t);
+  chain.sold = 40n;
+  const id = liveEvent(), l = up(id), g = (await ownPage(id, await own(id)))!;
+  assert.deepEqual([await scan(l), payable(g)], ["admitted", true]);
+});
+
 test("the door: a cover that could not be sold is none", async (t) => {
   await clock(t);
   for (const spoil of [
     (o: Listed) => { sales.getSale(o.sessionId)!.dispute = { state: "open" } as never; },
     (o: Listed) => { sales.getSale(o.sessionId)!.takenBack = [o.slot]; },
     (o: Listed) => void aMove(o, o.sessionId),
+    (o: Listed) => { sales.getSale(o.sessionId)!.reissued = { [String(o.slot)]: "0x" + "88".repeat(20) }; },
     (o: Listed) => { moves.updateMove(aMove(o, "cs_before").id, { state: "delivered", qr: undefined }); },
     (o: Listed) => { door.mergeCheckins(o.eventId, [{ seriesId: SERIES, edition: o.slot + 1, at: new Date().toISOString(), deviceId: "phonebbbbbbbbbbb", method: "scan", owner: o.owner }], new Map()); },
   ]) {
