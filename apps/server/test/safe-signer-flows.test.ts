@@ -333,7 +333,7 @@ test("budget can only withhold: over budget never admits a key the chain refuses
 
 test("sponsored: an unknown read gives the first key no fallback; a no-code read still does", async () => {
   const { store, setChain, allowed } = await setup(() => "error");
-  store.markSafeAccountSponsored(ACCOUNT);
+  store.markSafeAccountSponsored(ACCOUNT, { unlocked: true });
   assert.equal(await allowed(FIRST), false);
   assert.equal(await allowed(FIRST, ACCOUNT, { chainReadAllowed: () => false }), false, "over budget is unknown too");
   setChain(() => nocode(10));
@@ -525,13 +525,13 @@ test("Phase 4 note: marking an account sponsored ends a cached no-code confirmat
   const { signer, store, setChain, allowed } = await setup(() => nocode(10));
   assert.equal(await allowed(FIRST), true);
   setChain(() => dep([NEW], 20)); // deployed and swapped, within the 5-minute answer
-  signer.noteSafeAccountSponsored(ACCOUNT);
+  signer.noteSafeAccountSponsored(ACCOUNT, { unlocked: true });
   assert.equal(store.isSafeAccountSponsored(ACCOUNT), true);
   const before = reads;
   assert.equal(await allowed(FIRST), false);
   assert.equal(reads, before + 1, "the no-code answer no longer confirmed");
   assert.equal(await allowed(NEW), true);
-  signer.noteSafeAccountSponsored(ACCOUNT);
+  signer.noteSafeAccountSponsored(ACCOUNT, { unlocked: true });
   assert.equal(await allowed(NEW), true);
   assert.equal(reads, before + 1, "a deployed answer keeps confirming, before and after another mark");
 });

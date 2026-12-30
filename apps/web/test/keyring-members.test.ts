@@ -156,6 +156,21 @@ test("T2.3 a write past the ring's cap is refused, never made by dropping a carr
   assert.equal(back.entries.length, MAX_CO_OWNERS);
 });
 
+test("getting back in with a code (two doors PR 4) may fill the ring's two spare entries, and no more", async () => {
+  const { MAX_CO_OWNERS, MAX_RECOVERY_OWNERS } = await import("@woco/shared/safe/stack");
+  const { RING_FULL_MESSAGE } = await import("../src/lib/keyring/members.ts");
+  assert.equal(MAX_RECOVERY_OWNERS, MAX_CO_OWNERS + 2);
+  const ten = Array.from({ length: MAX_CO_OWNERS }, (_, i) => passkey(10 + i));
+  const { chain, current } = await ringAt1(ten);
+  const onChain = ten.map((p) => p.address);
+  const three = await Promise.all([40, 41, 42].map((n) => memberOf(PARENT, passkey(n))));
+  const put = (add: typeof three, recovery?: true) => ringWithMembers({ parent: PARENT, seed: SEED, chain, current, onChain, add, carryUnlisted: true, ...(recovery ? { recovery } : {}) });
+  assert.equal((await put(three.slice(0, 2), true)).entries.length, MAX_RECOVERY_OWNERS);
+  const full = (e: Error) => e.message === RING_FULL_MESSAGE;
+  await assert.rejects(put(three, true), full);
+  await assert.rejects(put(three.slice(0, 1)), full, "an ordinary add still stops at ten");
+});
+
 test("T2.4 a plain removal then an add: the removed key stays owed and the doors read 'no' (with the carry off they would read sealed)", async () => {
   const { doorsSealed, doorsReason } = await import("@woco/shared/keyring/doors");
   const { chain, current } = await ringAt1([A, B]);

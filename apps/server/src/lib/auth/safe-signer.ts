@@ -403,12 +403,12 @@ export async function noteSafeOwnerRemoved(
  * store's mark: the account may be deployed and its first key swapped within a cached "no
  * code" answer's 5 minutes, so that answer stops confirming now (sign-off, Phase 4 note).
  */
-export function noteSafeAccountSponsored(account: string): boolean {
+export function noteSafeAccountSponsored(account: string, opts: { unlocked: boolean }): boolean {
   const a = account.toLowerCase();
   // Rule 23: the op is paid for only when the mark holds. A store that failed to load is
   // failing open already (the fallback is back for every account): no new sponsorship on it.
   if (safeAccountsLoadFailed()) return false;
-  const held = markSafeAccountSponsored(a);
+  const held = markSafeAccountSponsored(a, opts);
   if (_cache.get(a)?.read.deployed === false) expire(a);
   return held;
 }

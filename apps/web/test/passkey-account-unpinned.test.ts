@@ -49,8 +49,8 @@ test("createPasskeyAccountUnpinned mints without pinning, and the handle pins ex
   );
   assert.deepEqual(
     fresh.credential,
-    { credentialId: RAW_ID_B64URL, rpId: RP_ID, provider: "samsung-pass" },
-    "the handle must carry the minted credential id and RP ID, so the caller can pin it later",
+    { credentialId: RAW_ID_B64URL, rpId: RP_ID, provider: "samsung-pass", key: fresh.address.toLowerCase() },
+    "the handle must carry the minted credential id, RP ID and key, so the caller can pin it later",
   );
   assert.match(fresh.address, /^0x[0-9a-f]{40}$/, "the PRF-EOA address is what becomes the new Kernel owner");
   assert.match(fresh.privateKey, /^0x[0-9a-f]{64}$/);
@@ -58,7 +58,7 @@ test("createPasskeyAccountUnpinned mints without pinning, and the handle pins ex
   await pinPasskeyCredential(fresh.credential);
   assert.deepEqual(
     await getKV(StorageKeys.PASSKEY_CREDENTIAL),
-    { credentialId: RAW_ID_B64URL, rpId: RP_ID, provider: "samsung-pass" },
+    { credentialId: RAW_ID_B64URL, rpId: RP_ID, provider: "samsung-pass", key: fresh.address.toLowerCase() },
     "pinPasskeyCredential must store the handle it was given, unchanged",
   );
 });
@@ -73,7 +73,7 @@ test("createPasskeyAccount still pins at mint time", async () => {
 
   assert.deepEqual(
     await getKV(StorageKeys.PASSKEY_CREDENTIAL),
-    { credentialId: RAW_ID_B64URL, rpId: RP_ID, provider: "samsung-pass" },
+    { credentialId: RAW_ID_B64URL, rpId: RP_ID, provider: "samsung-pass", key: account.address.toLowerCase() },
     "createPasskeyAccount must keep writing the pin itself",
   );
   assert.match(account.address, /^0x[0-9a-f]{40}$/);

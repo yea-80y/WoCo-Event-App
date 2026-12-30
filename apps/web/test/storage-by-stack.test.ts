@@ -44,6 +44,7 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:onboarding:": ["parent", "+ parent"],
   "woco:organiser:": ["parent", "+ parent"],
   "woco:passkeys:seen:": ["parent", "+ parent"],
+  "woco:passkeys:looked:": ["parent", "+ parent (when that list was last remembered)"],
   "woco:passkey-upgrade:": ["parent", "+ parent (the upgrade marker)"],
   "woco:passkey-removal:": ["parent", "+ parent (web lock name: one removal at a time per account)"],
   "woco:pending-record-removal:": ["parent", "+ parent"],
