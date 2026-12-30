@@ -178,6 +178,7 @@ test("a sale time after a wave that is not there belongs to no other wave", () =
     assert.deepEqual(e.unread.filter((n) => /salecloses/.test(n)), ['"salecloses" belongs straight after a ticket or a wave, so one that did not follow one was left out.']);
   }
   assert.deepEqual(read(inOrder(["ticket", "S~5~5"], ["wave", ""])).unread.filter((n) => /wave|ticket/.test(n)), [], "an empty wave alone loses nothing");
+  assert.deepEqual(read(inOrder(["title", "T"], ["wave", ""], ["wave", " "])).unread, [], "with or without a ticket before it");
   const many = read(inOrder(["ticket", "S~~"], ...Array.from({ length: 21 }, (_, i): [string, string] => ["wave", `W${i}~5~5`]), ["salecloses", "2027-02-01T10:00"], ["includes", "A drink"]));
   assert.deepEqual([many.tickets[0]!.waves.length, many.tickets[0]!.waves.at(-1)!.saleEnd, many.tickets[0]!.includes], [20, "", "A drink"]);
   assert.equal(many.unread.filter((n) => /salecloses/.test(n)).length, 0, "the note about the limit covers it");
