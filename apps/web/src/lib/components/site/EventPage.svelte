@@ -149,7 +149,10 @@
     );
   });
 
+  /** The visitor has gone on to another page: an answer that comes now must not mark that one. */
+  let left = false;
   onDestroy(() => {
+    left = true;
     setJsonLd("event", null);
     setMetaDescription(null);
     setNoIndex(false);
@@ -224,9 +227,10 @@
   // True once the event itself has ended — locks down qty selection + Get Tickets.
   const eventIsPast = $derived(shown ? isPastEvent(shown) : false);
   // #644: cancelled, from the (re-signed) feed or from the server via
-  // claim-status. Display only: the server refuses the sale regardless.
+  // claim-status, or from the page's own copy, which can be newer than an event kept from an earlier
+  // visit: a cancellation is final. Display only: the server refuses the sale regardless.
   const eventIsCancelled = $derived(
-    !!shown?.cancelled || (shown?.series ?? []).some((s) => getSeriesStatus(s)?.cancelled === true),
+    !!shown?.cancelled || !!published?.cancelled || (shown?.series ?? []).some((s) => getSeriesStatus(s)?.cancelled === true),
   );
 
   // ── Ticket quantity + Get Tickets ─────────────────────────────────────────
@@ -286,6 +290,7 @@
       .then(async ({ event: fresh, gone: deleted }) => {
         gone = deleted;
         if (!fresh && !gone) await fromFile;
+        if (left) return;
         loading = false;
         if (gone) {
           // Deleted, the server says for certain: no copy of it is shown any more, to anybody.
