@@ -184,7 +184,7 @@ test("what a browser sends back is taken only in exactly this shape", () => {
   for (const bad of [
     null, [], "x", { ...good, extra: 1 }, { ...good, startDate: undefined }, { ...good, when: "" }, { ...good, when: "x".repeat(161) }, { ...good, price: "x".repeat(61) }, { ...good, series: {} }, { ...good, cancelled: false },
     { ...good, tagline: "" }, { ...good, tagline: 7 }, { ...good, endDate: "tomorrow" }, { ...good, storedOn: "javascript:alert(1)" },
-    JSON.parse(JSON.stringify(good).replace("{", '{"__proto__":{"x":1},')),
+    JSON.parse(`{"__proto__":{"x":1},${JSON.stringify(good).slice(1)}`),
     { ...good, series: [s, s] }, { ...good, series: Array.from({ length: EVENT_PAGE_SERIES_MAX + 1 }, (_, i) => ({ seriesId: `s${i}`, name: "GA", supply: 1 })) }, withSeries({ price: "" }), withSeries({ price: "x".repeat(61) }), withSeries({ fee: "x".repeat(61) }), withSeries({ supply: 1.5 }), withSeries({ supply: Infinity }), withSeries({ seriesId: "../x" }), withSeries({ note: "x" }),
     withSeries({ ledger: { ...LEDGER, contract: LEDGER.contract.toUpperCase() } }), withSeries({ ledger: { ...LEDGER, chainId: 0 } }),
     withSeries({ ledger: { ...LEDGER, onChainEventId: "0x1" } }), withSeries({ ledger: { chainId: 1, contract: LEDGER.contract } }), withSeries({ ledger: { ...LEDGER, rpc: "https://x.test" } }),
