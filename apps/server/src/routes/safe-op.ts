@@ -13,7 +13,7 @@ import { Hono } from "hono";
 import type { AccountStack } from "@woco/shared/account/stack";
 import { SAFE_CALL_PINS } from "@woco/shared/safe/calls";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { checkAttendeeGate, type GateStatus } from "../lib/gate/check.js";
@@ -99,7 +99,7 @@ function refusal(c: { json: (body: unknown, status: number) => Response }, e: un
 export function safeOpRoutes(policy: SafeSponsorPolicy): Hono<AppEnv> {
   const r = new Hono<AppEnv>();
 
-  r.post("/sponsor", jsonBodyLimit(40 * 1024), requireAuth, async (c) => {
+  r.post("/sponsor", jsonBodyLimit(40 * 1024), requireAuthEvenIfBlocked, async (c) => {
     try {
       const data = await policy.sponsor(c.get("body"), {
         parentAddress: c.get("parentAddress"),

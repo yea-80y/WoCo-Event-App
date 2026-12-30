@@ -16,7 +16,7 @@
  */
 
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
-import { resaleStopsAt, type EventFeed, type SeriesSummary } from "@woco/shared";
+import { resaleStopsAt, type ContentVerdict, type EventFeed, type SeriesSummary } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { GateBinding } from "../gate/store.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
@@ -36,6 +36,8 @@ export interface EligibleDeps {
   isSaleVoid(sale: TicketSale): boolean;
   isOrderErased(sale: TicketSale): boolean;
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
+  /** Whether WoCo has taken the event down (`lib/takedown/gate.ts`). */
+  contentVerdict(eventId: string): ContentVerdict;
   /** Throws, or null, when it cannot be read FOR CERTAIN: an older version can say resale is off. */
   getEvent(eventId: string): Promise<EventFeed | null>;
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
@@ -84,6 +86,9 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const cancelled = deps.cancellationGate(eventId);
   if (cancelled === "cancelled") return no(409, "EVENT_CANCELLED", "This event is cancelled.");
   if (cancelled === "unknown") return later("this event");
+  // A 503 for both: the sweep closes a listing for good on any other refusal, and a takedown can be
+  // undone. A buyer who held in time has paid, so theirs is finished.
+  if (!held && deps.contentVerdict(eventId) !== "open") return no(503, "EVENT_REMOVED", "Tickets for this event can't be resold right now.");
 
   const event = await deps.getEvent(eventId).catch(() => null);
   if (!event) return later("this event");

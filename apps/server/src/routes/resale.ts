@@ -13,7 +13,7 @@
 
 import { FEATURES } from "@woco/shared";
 import { Hono, type Context } from "hono";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import type { AppEnv } from "../types.js";
 import { getBindingsForParent } from "../lib/gate/store.js";
 import { clientIp } from "../lib/http/client-ip.js";
@@ -64,14 +64,14 @@ export function resaleRoutes(
   r.post("/ticket", (c) => answer(c, "status", (b) => ticketStatus(deps, b.ticket)));
   r.post("/request", (c) => answer(c, "request", (b) => requestListing(deps, b.ticket)));
   r.post("/follow", (c) => answer(c, "link", (b) => followLink(deps, b.token)));
-  r.get("/mine", requireAuth, (c) =>
+  r.get("/mine", requireAuthEvenIfBlocked, (c) =>
     answer(c, "mine", async () => !deps.salesReadable() ? unreadable : ({ ok: true as const, data: await accountTickets(deps, bindingsOf(c.get("parentAddress")).slice(-MAX_MINE)) })));
   r.post("/list", requireAuth, (c) =>
     answer(c, "list", async (b) => {
       const t = ticketIn(b);
       return t ? listFromAccount(deps, c.get("parentAddress"), t) : badTicket;
     }));
-  r.post("/withdraw", requireAuth, (c) =>
+  r.post("/withdraw", requireAuthEvenIfBlocked, (c) =>
     answer(c, "withdraw", async (b) => {
       const t = ticketIn(b);
       return t ? withdrawFromAccount(deps, c.get("parentAddress"), t) : badTicket;

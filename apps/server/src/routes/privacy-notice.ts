@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { eventRefusal, siteRefusal } from "../lib/takedown/gate.js";
 import type { AppEnv } from "../types.js";
 import type { Site } from "@woco/shared";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -44,6 +45,9 @@ privacyNotice.get("/event/:eventId", async (c) => {
   if (!READS.allow(`ip:${clientIp(c)}`)) return c.json({ ok: false, error: "Rate limited" }, 429);
   const eventId = c.req.param("eventId");
   if (!isSafeIdParam(eventId)) return c.json({ ok: false, error: "Invalid event id" }, 400);
+  // Its title and questions are the event's own words. A ticket holder still has the organiser's notice, by account.
+  const removed = eventRefusal(eventId);
+  if (removed) return c.json(removed.body, removed.status);
 
   const [keys, feed] = await Promise.all([eventKeys(eventId), getEvent(eventId).catch(() => null)]);
   const carrier = carrierFromEventKeys(keys);
@@ -79,6 +83,8 @@ privacyNotice.get("/site/:siteId", async (c) => {
   if (resolved.status === "unavailable") return c.json({ ok: false, error: "Site unavailable" }, 503);
   const { site } = resolved;
   const creator = site.ownerAddress.toLowerCase();
+  const removed = siteRefusal(siteId, creator);
+  if (removed) return c.json(removed.body, removed.status);
   const signer = resolved.siteFeedSigner;
   const read: NoticeRead = signer ? await organiserNoticeRead(creator, signer) : { status: "absent" };
 

@@ -143,7 +143,7 @@ function world(o: Opts = {}) {
     if (o.between) await o.between(w);
   };
   const rules: Parameters<typeof sellable>[0] = {
-    salesReadable: () => true, saleHolding: sales.saleHolding, issuedOwner: sales.issuedOwner, isSaleVoid: sales.isSaleVoid, isOrderErased: () => false, cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
+    salesReadable: () => true, saleHolding: sales.saleHolding, issuedOwner: sales.issuedOwner, isSaleVoid: sales.isSaleVoid, isOrderErased: () => false, contentVerdict: () => "open", cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
     getEvent: async () => { await step(); return { startDate: "2099-06-01T20:00:00Z", resale: { stopsMinutesAfterStart: -60 }, series: [{ seriesId: "s", name: "G", payment: { price: "20.00", currency: "GBP" } }] } as never; },
     contractFor: () => contract, eventEndMs: async () => { await step(); return Date.parse("2099-06-02T02:00:00Z"); }, isLetIn: () => false, bindingOf: () => undefined,
     ticketMoving: moves.ticketMoving, movesOfSale: moves.movesOfSale, now: () => clock + 3_600_000,

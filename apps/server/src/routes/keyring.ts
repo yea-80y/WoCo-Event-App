@@ -9,7 +9,7 @@
  */
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { currentRing, MAX_KEY_RING_BYTES } from "../lib/keyring/current-ring.js";
@@ -30,7 +30,7 @@ export const keyring = new Hono<AppEnv>();
 const PER_ACCOUNT = new SlidingWindowLimiter([{ limit: 10, windowMs: 60_000 }]);
 const PER_IP = new SlidingWindowLimiter([{ limit: 30, windowMs: 60_000 }]);
 
-keyring.post("/refresh", requireAuth, async (c) => {
+keyring.post("/refresh", requireAuthEvenIfBlocked, async (c) => {
   const account = c.get("parentAddress").toLowerCase();
   const ik = `ip:${clientIp(c)}`;
   if (!PER_ACCOUNT.peek(account) || !PER_IP.peek(ik)) {
@@ -67,7 +67,7 @@ const RING_LOCKED_AGAIN = new SlidingWindowLimiter([
  * stamped on the platform batch (small, long-lived, ours to keep alive); the account
  * itself then names it onchain. Storing one changes nothing until the anchor does.
  */
-keyring.post("/ring", jsonBodyLimit(MAX_KEY_RING_BYTES * 2), requireAuth, async (c) => {
+keyring.post("/ring", jsonBodyLimit(MAX_KEY_RING_BYTES * 2), requireAuthEvenIfBlocked, async (c) => {
   const account = c.get("parentAddress").toLowerCase();
   const body = c.get("body") as { dataB64?: unknown; orderKeyB64?: unknown } | undefined;
   if (typeof body?.dataB64 !== "string") return c.json({ ok: false, error: "Missing dataB64" }, 400);

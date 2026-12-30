@@ -2276,3 +2276,107 @@ test("money held under the minimum is not reported as held past Stripe's ceiling
   assert.equal(outcome!.belowMinimum, 100);
   assert.equal(release.heldPastCeiling(at("2026-12-01T00:00:00.000Z")).count, 0, "Stripe keeps a balance under its minimum");
 });
+
+// ---------------------------------------------------------------------------
+// Taken down by WoCo
+// ---------------------------------------------------------------------------
+
+test("a taken-down event's sales are held, even past the ceiling, and paid by the first sweep after it is put back", async () => {
+  held("cs_td", { eventId: "ev_down", recordedAt: "2026-01-01T00:00:00.000Z", releaseAfter: "2026-02-01T00:00:00.000Z" });
+  held("cs_up", { eventId: "ev_fine" });
+  const { gateway, payouts } = fakeGateway({ country: "GB" });
+  let down = true;
+  gateway.takedownHold = (eventId) => eventId === "ev_down" && down;
+  const [outcome] = await release.runReleaseSweep(gateway, at("2026-04-10T00:00:00.000Z"));
+  assert.deepEqual(outcome!.deferred, ["cs_td"]);
+  assert.equal(payouts.length, 1, "the organiser's other event is paid as normal");
+  down = false;
+  await release.runReleaseSweep(gateway, at("2026-04-10T01:00:00.000Z"));
+  assert.equal(ledger.getEntry("cs_td")?.status, "released");
+});
+
+test("a held sale's money never leaves as a surplus, however long it is held", async () => {
+  held("cs_td", { eventId: "ev_down", releaseAfter: "2026-02-01T00:00:00.000Z" });
+  const { gateway, payouts } = fakeGateway({ country: "GB" });
+  gateway.takedownHold = () => true;
+  for (let day = 1; day <= 28; day += 3) {
+    const [o] = await release.runReleaseSweep(gateway, at(`2026-04-${String(day).padStart(2, "0")}T00:00:00.000Z`));
+    assert.equal(o!.rho ?? 0, 0, "the balance is exactly what the ledger holds");
+  }
+  assert.equal(payouts.length, 0);
+});
+
+test("a payout journalled before the takedown is not sent after it, and not lost when it is put back", async () => {
+  held("cs_a", { eventId: "ev_down", recordedAt: "2026-07-01T00:00:00.000Z", releaseAfter: "2026-07-10T00:00:00.000Z" });
+  const crash = fakeGateway({ country: "GB", failPayout: true });
+  await release.runReleaseSweep(crash.gateway, at("2026-07-11T00:00:00.000Z"));
+  assert.equal(intents.listIntents().length, 1, "journalled, and never confirmed");
+  const { gateway, payouts } = fakeGateway({ country: "GB" });
+  let down = true;
+  gateway.takedownHold = () => down;
+  await release.runReleaseSweep(gateway, at("2026-07-11T01:00:00.000Z"));
+  await release.runReleaseSweep(gateway, at("2026-07-13T01:00:00.000Z"));
+  assert.equal(payouts.length, 0, "nor once the journalled payout is given up");
+  assert.equal(ledger.getEntry("cs_a")?.status, "held");
+  down = false;
+  await release.runReleaseSweep(gateway, at("2026-07-13T02:00:00.000Z"));
+  assert.equal(payouts.length, 1);
+});
+
+test("a blocked account is paid nothing: not a sale, not a surplus, not a journalled payout", async () => {
+  held("cs_a", { recordedAt: "2026-07-01T00:00:00.000Z", releaseAfter: "2026-07-10T00:00:00.000Z" });
+  const crash = fakeGateway({ country: "GB", failPayout: true });
+  await release.runReleaseSweep(crash.gateway, at("2026-07-11T00:00:00.000Z"));
+  // Far more in the account than the ledger explains.
+  const { gateway, payouts, attempts } = fakeGateway({ country: "GB", available: 999_999, pending: 0 });
+  let blocked = true;
+  gateway.accountHeld = (acct) => { assert.equal(acct, ACCT); return blocked; };
+  for (const day of ["11T01", "12T01", "20T01", "30T01"]) {
+    const [o] = await release.runReleaseSweep(gateway, at(`2026-07-${day}:00:00.000Z`));
+    assert.deepEqual(o!.deferred, ["cs_a"]);
+  }
+  assert.deepEqual([payouts.length, attempts.length], [0, 0]);
+  blocked = false;
+  await release.runReleaseSweep(gateway, at("2026-07-30T02:00:00.000Z"));
+  assert.equal(ledger.getEntry("cs_a")?.status, "released");
+});
+
+test("the live gateway asks the takedown list, by event and by whose account it is", async () => {
+  const takedowns = await import("../src/lib/takedown/store.js");
+  const cancellations = await import("../src/lib/event/cancellations.js");
+  held("cs_live", { eventId: "ev_takedown_live" });
+  assert.equal(release.liveGateway.takedownHold!("ev_takedown_live"), false);
+  assert.equal(release.liveGateway.accountHeld!(ACCT), false);
+  takedowns.recordTakedown({ kind: "event", id: "ev_takedown_live", reason: "scam", by: "op" });
+  assert.equal(release.liveGateway.takedownHold!("ev_takedown_live"), true);
+  assert.equal(release.liveGateway.accountHeld!(ACCT), false, "one event is not the account");
+  cancellations.recordCancellation({ eventId: "ev_takedown_live", by: "op", feeReturned: true });
+  assert.equal(release.liveGateway.takedownHold!("ev_takedown_live"), false, "cancelled: the refunds own the money");
+  takedowns.recordTakedown({ kind: "account", id: ORG, reason: "scam", by: "op" });
+  assert.equal(release.liveGateway.accountHeld!(ACCT), true);
+  assert.equal(release.liveGateway.accountHeld!("acct_somebody_else"), false);
+  takedowns.restoreTakedown("account", ORG, "op", "test over");
+});
+
+test("money held by a takedown warns two weeks before Stripe would let it go", async () => {
+  const takedowns = await import("../src/lib/takedown/store.js");
+  held("cs_due", { eventId: "ev_takedown_due", recordedAt: "2026-01-01T00:00:00.000Z" });
+  const ceiling = Date.parse(policy.holdCeilingAt("2026-01-01T00:00:00.000Z"));
+  const day = 86_400_000;
+  assert.equal(release.takedownMoneyDue(new Date(ceiling)), 0, "not down: the ordinary alarms watch it");
+  takedowns.recordTakedown({ kind: "event", id: "ev_takedown_due", reason: "scam", by: "op" });
+  assert.equal(release.takedownMoneyDue(new Date(ceiling - 15 * day)), 0);
+  assert.equal(release.takedownMoneyDue(new Date(ceiling - 13 * day)), 1);
+  ledger.setNetAmount("cs_due", -200);
+  assert.equal(release.takedownMoneyDue(new Date(ceiling - 13 * day)), 0, "a debt holds nothing");
+
+  const cancellations = await import("../src/lib/event/cancellations.js");
+  held("cs_due_account", { eventId: "ev_account_due", recordedAt: "2026-01-01T00:00:00.000Z" });
+  takedowns.recordTakedown({ kind: "account", id: ORG, reason: "scam", by: "op" });
+  const near = new Date(ceiling - 13 * day);
+  const before = release.takedownMoneyDue(near);
+  assert.ok(before >= 1, "a blocked account's sale is waiting for a decision");
+  cancellations.recordCancellation({ eventId: "ev_account_due", by: "op", feeReturned: true });
+  assert.equal(release.takedownMoneyDue(near), before - 1, "cancelled is the decision: its refunds own the money");
+  takedowns.restoreTakedown("account", ORG, "op", "test over");
+});

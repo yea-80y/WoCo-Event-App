@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { MySiteRecord } from './types.js';
   import { subEnsWebUrl } from '@woco/shared';
+  import { routeHref } from '../../router/router.svelte.js';
+  import { reportPath } from '../../report/report-link.js';
   import { onMount } from 'svelte';
   import { getSiteRuntimeVersion } from '../../api/sites.js';
   import { runtimeUpdateAvailable } from './runtime-update.js';
@@ -139,7 +141,9 @@
             <div class="card-body">
               <div class="card-header-row">
                 <h2 class="card-name">{rec.brandName}</h2>
-                {#if rec.publishedAt}
+                {#if rec.removed}
+                  <span class="card-badge draft">Removed by WoCo</span>
+                {:else if rec.publishedAt}
                   <span class="card-badge live">
                     <span class="live-dot" aria-hidden="true"></span>
                     Live
@@ -149,7 +153,9 @@
                 {/if}
               </div>
 
-              {#if rec.publishedAt}
+              {#if rec.removed}
+                <p class="card-meta">WoCo took this website down. Think that's wrong? <a href={routeHref(reportPath("site", rec.siteId))}>Tell us</a>.</p>
+              {:else if rec.publishedAt}
                 <p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>
               {:else}
                 <p class="card-meta">Not yet published - saved on this device only</p>
