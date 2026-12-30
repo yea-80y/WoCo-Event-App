@@ -59,9 +59,7 @@
   const published = publishedEvent(eventId);
 
   let event = $state<EventFeed | null>(_cached ?? null);
-  /** Deleted, the server says for certain: no copy of it is shown any more. */
-  let gone = $state(false);
-  const shown = $derived(gone ? null : event ? shownFromFeed(event) : published ? shownFromPage(published) : null);
+  const shown = $derived(event ? shownFromFeed(event) : published ? shownFromPage(published) : null);
   let loading = $state(_cached === null && !published);
   let error = $state<string | null>(null);
   /** The live event could not be read: the page's own copy stays, and nothing can be bought from it. */
@@ -265,12 +263,14 @@
   function loadEvent() {
     unread = false;
     getEventOrGone(eventId, apiUrl, eventSigner)
-      .then(({ event: fresh, gone: deleted }) => {
+      .then(({ event: fresh, gone }) => {
         loading = false;
-        if (deleted) {
+        if (gone) {
+          // Deleted, the server says for certain: no copy of it is shown any more, to anybody.
           cacheDel(_KEY);
-          gone = true;
+          event = null;
           error = "Event not found";
+          setJsonLd("event", null);
           return;
         }
         if (!fresh) {
@@ -286,8 +286,10 @@
           if (match) { selectedSeries = match; stripeReturnSeriesId = null; claimOpen = true; }
         }
         if (chosenSeriesId) {
-          selectedSeries = fresh.series.find((s) => s.seriesId === chosenSeriesId) ?? null;
+          const chosen = shown?.series.find((s) => s.seriesId === chosenSeriesId);
           chosenSeriesId = null;
+          // Still on sale, as the live event has it: the page's copy may have been out of date.
+          if (chosen && !eventIsPast && !eventIsCancelled) selectSeries(chosen);
           if (!selectedSeries) ticketQty = {};
         }
         for (const s of fresh.series) fetchSeriesStatus(s);
