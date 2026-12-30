@@ -44,6 +44,8 @@ export interface DisplayReadMemoOptions<T> {
 
 export interface DisplayReadMemo<T> {
   read(key: string, load: () => Promise<DisplayRead<T>>): Promise<DisplayRead<T>>;
+  /** Reads it now, whatever is held; that is still answered meanwhile. */
+  refresh(key: string, load: () => Promise<DisplayRead<T>>): Promise<DisplayRead<T>>;
   invalidate(key: string): void;
   /** `invalidate` for every key that starts with `prefix`. */
   invalidatePrefix(prefix: string): void;
@@ -101,6 +103,9 @@ export function createDisplayReadMemo<T>(opts: DisplayReadMemoOptions<T>): Displ
           return { status: "ok", data: m.data };
         }
       }
+      return inFlight.get(key) ?? start(key, load);
+    },
+    async refresh(key, load) {
       return inFlight.get(key) ?? start(key, load);
     },
     invalidate(key) {

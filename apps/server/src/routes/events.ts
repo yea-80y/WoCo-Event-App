@@ -8,7 +8,8 @@ import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
 import { accountVerdict, eventRefusal, listRefusal, showable, withTakedown } from "../lib/takedown/gate.js";
 import { canonicalId } from "../lib/takedown/store.js";
-import { createEventV2, getEvent, getEventForDisplayMemo, getEventForOwner, resolveOwnEventLocally, listEvents, getCreatorEvents, isOrganiserTrusted, updateEventMetadata, deleteEventIfNoOrders, type EventMetaUpdates } from "../lib/event/service.js";
+import { readEventDetails } from "../lib/event/event-details.js";
+import { createEventV2, getEvent, getEventForOwner, resolveOwnEventLocally, listEvents, getCreatorEvents, isOrganiserTrusted, updateEventMetadata, deleteEventIfNoOrders, type EventMetaUpdates } from "../lib/event/service.js";
 import { DeleteBlockedError } from "../lib/event/delete-safety.js";
 import { AccountKeysChangedError, AccountKeysUnavailableError } from "../lib/keyring/event-keys.js";
 import { setListed } from "../lib/event/listing-state.js";
@@ -172,10 +173,9 @@ events.get("/:id", async (c) => {
   const signerHint = c.req.query("signer");
   const validHint = signerHint && /^0x[0-9a-fA-F]{40}$/.test(signerHint) ? signerHint.toLowerCase() : undefined;
   try {
-    // Client-supplied signer ⇒ display-only read, never the money-path cache. Trusted
-    // resolution (directory) still takes precedence. Memoized per (event, hint), one key
-    // for every hint when the event has a recorded signer (getEventForDisplayMemo).
-    const read = await getEventForDisplayMemo(eventId, validHint);
+    // Kept ready (event-details.ts). A client-supplied signer only ever decides a display-only
+    // read of an event this server recorded no signer for, kept per (event, signer).
+    const read = await readEventDetails(eventId, validHint);
     if (read.status === "error") return c.json({ ok: false, error: "Failed to get event" }, 500);
     const event = read.data;
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);

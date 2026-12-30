@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 process.chdir(mkdtempSync(join(tmpdir(), "woco-replace-")));
 process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
-const { allowReplacement, replaceOrder, replaceTickets } = await import("../src/lib/ticket-move/replace.js");
+const { allowReplacement, replaceOrder, replaceTickets, REPLACE_WITHIN_MS } = await import("../src/lib/ticket-move/replace.js");
 const { deliverMove, remediedRows, RETRY_EMAIL_MS } = await import("../src/lib/ticket-move/deliver.js");
 const holds = await import("../src/lib/ticket-hold/store.js");
 const store = await import("../src/lib/ticket-move/store.js");
@@ -29,7 +29,7 @@ function rdeps(over: Partial<RDeps> = {}) {
   const deps: RDeps = {
     eventKeys: async () => ({ kind: "record", creator: ME, feedSigner: "0x", orderKeyRef: "ab".repeat(32) }),
     salesReadable: () => true, saleHolding: () => sale(), issuedOwner: () => KEY, isSaleVoid: () => false, isOrderErased: () => false,
-    cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, checkedIn: () => new Set(),
+    cancellationGate: () => "open", contractFor: () => contract, eventEndMs: async () => 2_000, isLetIn: () => false,
     hashEmail: (e) => `h:${e}`, suppressionUnreadable: () => false, isGloballySuppressed: () => false,
     allowReplacement: () => true,
     hasOpenMove: () => false, offSale: async () => true,
@@ -49,6 +49,7 @@ test("every ticket the order still holds is replaced, from its known address, to
   assert.deepEqual(log.started.map((r) => r.slot), [0, 2], "never one that moved to another buyer");
   for (const r of log.started) {
     assert.equal(r.expectedOwner, KEY);
+    assert.equal(r.notAfter, new Date(1_000 + REPLACE_WITHIN_MS).toISOString(), "the door waits for it no longer than that");
     assert.deepEqual([r.fromSession, r.toSession, r.to], ["cs_1", "cs_1", { email: "right@example.com", buyerName: "Ada" }]);
   }
   assert.deepEqual([log.recorded, log.withdrawn], [1, 0], "one send of the order, whatever its size");
@@ -62,6 +63,7 @@ test("refused, with nothing changed", async () => {
     ["SALES_UNREADABLE", { salesReadable: () => false }],
     ["NO_SALE", { saleHolding: () => undefined }],
     ["SALE_VOID", { isSaleVoid: () => true }],
+    ["SALE_VOID", { saleHolding: () => ({ ...sale(), takenBack: [...sale().slots] }) }],
     ["ORDER_ERASED", { isOrderErased: () => true }],
     ["TOO_NEW", { saleHolding: () => ({ ...sale(), recordedAt: new Date(1_000 - 4 * 60_000).toISOString() }) }],
     ["HAS_RECEIPT", { saleHolding: () => ({ ...sale(), receipts: { "0": "d" } }) }],
@@ -69,7 +71,7 @@ test("refused, with nothing changed", async () => {
     ["CANCELLATIONS_UNREADABLE", { cancellationGate: () => "unknown" }],
     ["NOT_REPLACEABLE", { contractFor: () => ({ ...contract, version: "ledger" }) }],
     ["EVENT_ENDED", { eventEndMs: async () => 999 }],
-    ["CHECKED_IN", { checkedIn: () => new Set([3]) }],
+    ["CHECKED_IN", { isLetIn: (_e, _s, n) => [3].includes(n) }],
     ["NOT_REPLACEABLE", { issuedOwner: (_e, _s, slot) => (slot === 2 ? undefined : KEY) }],
     ["SUPPRESSION_UNREADABLE", { suppressionUnreadable: () => true }],
     ["ADDRESS_SUPPRESSED", { isGloballySuppressed: () => true }],
@@ -100,20 +102,20 @@ test("an operator is not held to the organiser's allowances, but to every other 
   const { deps, log } = rdeps({ allowReplacement: () => false, recordResend: (_s, e) => { by.push(e.by); return true; } });
   assert.equal((await replaceOrder(deps, spent, { email: "b@example.com" }, { operator: "ann" })).ok, true);
   assert.deepEqual([by, log.started.map((r) => r.slot)], [["ops:ann"], [0, 2]]);
-  for (const [code, over] of [["CHECKED_IN", { checkedIn: () => new Set([1]) }], ["SALE_VOID", { isSaleVoid: () => true }], ["SALES_UNREADABLE", { salesReadable: () => false }], ["ORDER_ERASED", { isOrderErased: () => true }]] as Array<[string, Partial<RDeps>]>) {
+  for (const [code, over] of [["CHECKED_IN", { isLetIn: (_e, _s, n) => [1].includes(n) }], ["SALE_VOID", { isSaleVoid: () => true }], ["SALES_UNREADABLE", { salesReadable: () => false }], ["ORDER_ERASED", { isOrderErased: () => true }]] as Array<[string, Partial<RDeps>]>) {
     const r = await replaceOrder(rdeps(over).deps, sale(), { email: "b@example.com" }, { operator: "ann" });
     assert.equal(!r.ok && r.code, code);
   }
 });
 
 test("an operator can name the tickets: the rest of the order is left as it is", async () => {
-  const { deps, log } = rdeps({ checkedIn: () => new Set([1]) });
+  const { deps, log } = rdeps({ isLetIn: (_e, _s, n) => [1].includes(n) });
   assert.equal((await replaceOrder(deps, sale(), { email: "b@example.com" }, { operator: "ann" }, [2, 1])).ok, true);
   assert.deepEqual(log.started.map((r) => r.slot), [2], "nor does another ticket's check-in matter");
 });
 
 test("a ticket already let in that belongs to someone else now does not stop this order", async () => {
-  assert.equal((await ask(rdeps({ checkedIn: () => new Set([2]) }).deps)).ok, true);
+  assert.equal((await ask(rdeps({ isLetIn: (_e, _s, n) => [2].includes(n) }).deps)).ok, true);
 });
 
 test("what could not start or finish is said, never counted as sent", async () => {
@@ -314,4 +316,12 @@ test("an order erased while the checks ran is not replaced", async () => {
 
 test("no copy when the key cannot be fetched", async () => {
   assert.equal(await holds.holdMovedTicket({ ...base, sessionId: "cs_test_" + "b".repeat(20), ticket: { edition: 1, qrContent: "x" } }, async () => { throw new Error("bee"); }), false);
+});
+
+test("a ticket taken back gets no new code; the rest of its order does", async () => {
+  const s = sale();
+  const { deps } = rdeps({ saleHolding: () => ({ ...s, takenBack: [s.slots[0]!] }) });
+  const r = await ask(deps);
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.data.tickets, 1, "of the two it still holds");
 });

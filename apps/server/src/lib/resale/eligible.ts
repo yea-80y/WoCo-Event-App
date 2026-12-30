@@ -42,8 +42,8 @@ export interface EligibleDeps {
   getEvent(eventId: string): Promise<EventFeed | null>;
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
   eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
-  /** Throws when it cannot be read. */
-  checkedIn(eventId: string, seriesId: string): Set<number>;
+  /** Whether the ticket was let in under the code `owner` holds. Throws when it cannot be read. */
+  isLetIn(eventId: string, seriesId: string, edition: number, owner: string): boolean;
   bindingOf(eventId: string, seriesId: string, edition: number): GateBinding | undefined;
   /** This ticket is getting a new holder or code, or its order new codes. Another ticket of the order being sold is no matter. */
   ticketMoving(sessionId: string, slot: number): boolean;
@@ -115,7 +115,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const sale = deps.saleHolding(eventId, seriesId, slot);
   const owner = deps.issuedOwner(eventId, seriesId, slot);
   if (!sale || !owner) return no(404, "NO_TICKET", "We can't find this ticket.");
-  if (deps.isSaleVoid(sale)) return no(409, "SALE_VOID", "This order was refunded or charged back.");
+  if (deps.isSaleVoid(sale) || sale.takenBack?.includes(slot)) return no(409, "SALE_VOID", "This order was refunded or charged back.");
   if (sale.dispute && sale.dispute.state !== "closed") return no(409, "DISPUTED", "There is an open question with the bank about this payment.");
   // What is left of the payment no longer says what each ticket is worth.
   if (sale.partialRefund) return no(409, "PART_REFUNDED", "Part of this order was already refunded. Ask the organiser.");
@@ -134,13 +134,13 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   if (deps.movesOfSale(sale.sessionId).some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
     return no(409, "BOUGHT_RECENTLY", "This ticket was itself just resold. It can be put up again 24 hours after that.");
   }
-  let inside: Set<number>;
+  let inside: boolean;
   try {
-    inside = deps.checkedIn(eventId, seriesId);
+    inside = deps.isLetIn(eventId, seriesId, slot + 1, owner);
   } catch {
     return later("this ticket");
   }
-  if (inside.has(slot + 1)) return no(409, "CHECKED_IN", "This ticket has already been used to get in.");
+  if (inside) return no(409, "CHECKED_IN", "This ticket has already been used to get in.");
 
   const account = deps.bindingOf(eventId, seriesId, slot + 1)?.parentAddress.toLowerCase();
   return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs, endKnown: endMs !== null, ...(endMs !== null ? { endMs } : {}) };

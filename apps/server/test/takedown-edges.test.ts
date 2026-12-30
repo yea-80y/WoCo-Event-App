@@ -12,7 +12,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
-const READS = /\b(getEvent|getEventForDisplayMemo|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSeriesPayment)\(/;
+const READS = /\b(getEvent|getEventOnce|getEventForDisplayMemo|readEventDetails|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSeriesPayment)\(/;
 const ASKS = /\b(eventRefusal|eventVerdict|siteVerdict|siteRefusal|listRefusal|accountVerdict|withoutHidden|pageGate)\(|filter\(showable\)/;
 
 const HOLDER = "somebody who paid: their ticket, their entry, their refund";
@@ -74,6 +74,7 @@ const ROUTES: Record<string, "asks" | string> = {
 const LIBS: Record<string, "asks" | string> = {
   "lib/event/cancellations.ts": "the cancellation record itself",
   "lib/event/directory-snapshot.ts": "asks",
+  "lib/event/event-details.ts": "a kept copy: the route asks before it reads one",
   "lib/event/ledger2-relay.ts": "the organiser's signed changes to supply and closing time",
   "lib/event/service.ts": "the read itself: asked at the edges, or the door would stop too",
   "lib/gate/check.ts": "whether an account may use WoCo, from tickets it holds",

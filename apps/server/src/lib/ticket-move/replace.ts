@@ -26,8 +26,8 @@ export interface ReplaceDeps {
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
   eventEndMs(c: EventContractTarget, onChainEventId: string): Promise<number | null>;
-  /** Editions of this series already let in. Throws when that cannot be read. */
-  checkedIn(eventId: string, seriesId: string): Set<number>;
+  /** Whether a ticket was let in under the code `owner` holds. Throws when that cannot be read. */
+  isLetIn(eventId: string, seriesId: string, edition: number, owner: string): boolean;
   hashEmail(email: string): string;
   suppressionUnreadable(): boolean;
   isGloballySuppressed(hash: string): boolean;
@@ -66,6 +66,12 @@ export interface ReplaceResult {
 
 /** No further ticket is waited for after this; each wait is itself bounded (live.ts). */
 const ANSWER_WITHIN_MS = 45_000;
+
+/**
+ * A new code not on the chain by then is called off, and the organiser told. Until it is, the door
+ * refuses the old one: a guest must not stand outside for as long as our node or wallet is down.
+ */
+export const REPLACE_WITHIN_MS = 5 * 60_000;
 
 /** Longer than minting and emailing an order takes. */
 export { SETTLE_MS };
@@ -128,11 +134,11 @@ export async function replaceOrder(
   const endMs = await deps.eventEndMs(contract, onChainEventId);
   if (endMs !== null && deps.now() > endMs) return no(409, "EVENT_ENDED", "It's too late to replace tickets for this event.");
 
-  const slots = liveSlots(sale).filter((s) => !only || only.includes(s));
-  const inside = deps.checkedIn(eventId, seriesId);
-  if (slots.some((s) => inside.has(s + 1))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");
+  const slots = liveSlots(sale).filter((s) => (!only || only.includes(s)) && !sale.takenBack?.includes(s));
+  if (slots.length === 0) return no(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
   const owners = slots.map((s) => deps.issuedOwner(eventId, seriesId, s));
   if (owners.some((o) => !o)) return no(409, "NOT_REPLACEABLE", "This order is too old to replace. Contact WoCo support.");
+  if (slots.some((s, i) => deps.isLetIn(eventId, seriesId, s + 1, owners[i]!))) return no(409, "CHECKED_IN", "A ticket in this order has already been let in.");
 
   const toHash = deps.hashEmail(to);
   if (deps.suppressionUnreadable()) return no(503, "SUPPRESSION_UNREADABLE", "Can't check that address right now - try again shortly.");
@@ -166,6 +172,7 @@ export async function replaceOrder(
       const s = await deps.start({
         eventId, seriesId, onChainEventId, contract, slot, expectedOwner: owners[i]!,
         fromSession: sale.sessionId, toSession: sale.sessionId, to: { email: to, ...(buyerName ? { buyerName } : {}) },
+        notAfter: new Date(deps.now() + REPLACE_WITHIN_MS).toISOString(),
       }).catch(() => ({ ok: false as const, reason: "unread" as const }));
       if (s.ok) started.push(s.move.id);
       else refused ??= s.reason;
@@ -174,6 +181,8 @@ export async function replaceOrder(
       deps.withdrawResend(sale.sessionId, at);
       return refused === "owner-changed"
         ? no(409, "OWNER_CHANGED", "This ticket has changed hands since this list was made. Reload and look again.")
+        : refused === "checked-in"
+        ? no(409, "CHECKED_IN", "A ticket in this order has already been let in.")
         : no(503, "NOT_STARTED", "Can't replace these tickets right now - nothing was changed. Try again shortly.");
     }
     let pending = 0;
