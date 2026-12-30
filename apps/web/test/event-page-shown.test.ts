@@ -83,6 +83,7 @@ test("the stylesheet comes after the place the page draws itself, so the words d
   assert.equal(out, `<head>\n    <script type="module" src="./a.js"></script>\n  </head><body><div id="app"></div>\n    ${link}</body>`);
   assert.throws(() => handler("<head></head><body><div id=\"app\"></div></body>"), /words-first/);
   assert.throws(() => handler(`<head>${link}</head><body></body>`), /words-first/);
+  assert.equal(wordsFirst().apply, "build", "a dev server's page has no stylesheet link to move");
 });
 
 test("the page's copy is never what a purchase is made from", () => {
@@ -92,6 +93,7 @@ test("the page's copy is never what a purchase is made from", () => {
   const claim = page.slice(page.indexOf("{#if event && selectedSeries && claimOpen}"));
   assert.doesNotMatch(claim.slice(0, claim.indexOf("{:else if chosenSeriesId")), /published|shown\.series/);
   const main = readFileSync(new URL("../src/site-main.ts", import.meta.url), "utf8");
+  assert.match(main, /void styled\(\)\.then\(\(\) => \{[\s\S]*replaceChildren\(\)[\s\S]*mount\(SiteApp/, "and not before its stylesheet is there, in a browser that does not wait by itself");
   assert.ok(main.indexOf("replaceChildren()") > 0 && main.indexOf("replaceChildren()") < main.indexOf("mount(SiteApp"), "the words go before the page is drawn");
   const html = readFileSync(new URL("../site.html", import.meta.url), "utf8");
   assert.match(html, /<meta name="woco-event-details" content="">/);

@@ -374,7 +374,8 @@ fit the limits gets a page with its head only, never half an event.
   server's `claim-status`; the smaller number shows. Where each ticket type sells is in the page, and
   the server refuses a page that names anything but its own registration record.
 - The stylesheet link sits below the page's root (`vite-plugins/words-first.ts`), so the words, which
-  bring their own few lines of style, do not wait for it. The script does.
+  bring their own few lines of style, do not wait for it. The script does (`site-main.ts`): Safari
+  would run it before the stylesheet is there.
 
 ---
 
