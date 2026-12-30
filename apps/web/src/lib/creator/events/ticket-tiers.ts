@@ -2,7 +2,7 @@
  * The ticket types as the editor holds them, before they become the series that publish
  * sends. Plain data, so an unfinished event can be kept and opened again with every choice.
  */
-import { BUYER_FEE_DEFAULT_PCT, FEATURES, type Hex0x, type ObjectGate, type ObjectGateGroup, type PaymentChainId, type PaymentConfig } from "@woco/shared";
+import { BUYER_FEE_DEFAULT_PCT, FEATURES, isTicketPrice, type Hex0x, type ObjectGate, type ObjectGateGroup, type PaymentChainId, type PaymentConfig } from "@woco/shared";
 import type { PreparedTicket } from "@woco/shared/event/event-link";
 import { importedSaleBound } from "./date.js";
 import { ALL_CURRENCIES, feeSettings, type Ccy } from "./payment-settings.js";
@@ -108,7 +108,12 @@ export interface TicketSeries {
 }
 
 /** A price that can be charged has been typed. */
-export const hasPrice = (wave: WaveItem): boolean => parseFloat(wave.price) > 0;
+export const hasPrice = (wave: WaveItem): boolean => isTicketPrice(wave.price) && Number(wave.price) > 0;
+
+/** Two stages with one label would go on sale under one name, at two prices. */
+export function wavesAlike(tier: TierGroup): boolean {
+  return new Set(tier.waves.map((w) => w.label.trim().toLowerCase())).size < tier.waves.length;
+}
 
 /** `recipient`: where crypto sales are paid, null while no wallet is connected. */
 export function seriesFromTiers(tiers: readonly TierGroup[], recipient: string | null): TicketSeries[] {
@@ -118,7 +123,8 @@ export function seriesFromTiers(tiers: readonly TierGroup[], recipient: string |
     const name = tier.tierName.trim();
     return {
       seriesId: wave.id,
-      name: label ? `${name} — ${label}` : name,
+      // Still nameless when only its waves are named: publish waits for the ticket's own name.
+      name: name && label ? `${name} — ${label}` : name,
       description: tier.description.trim(),
       totalSupply: wave.totalSupply ?? 0,
       ...(label ? { wave: label } : {}),
@@ -127,7 +133,7 @@ export function seriesFromTiers(tiers: readonly TierGroup[], recipient: string |
       ...(tier.gate ? { gate: tier.gate } : {}),
       ...(tier.isPaid && hasPrice(wave) ? {
         payment: {
-          price: wave.price,
+          price: wave.price.trim(),
           currency: tier.currency,
           // Never used for a card sale. Publish is held while crypto is on with no wallet connected.
           recipientAddress: (recipient ?? "0x0") as Hex0x,

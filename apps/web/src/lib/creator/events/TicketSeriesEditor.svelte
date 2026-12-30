@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PaymentChainId } from "@woco/shared";
   import ObjectGateEditor from "../../components/object/ObjectGateEditor.svelte";
-  import { CHAIN_NAMES, FEATURES, BUYER_FEE_FLOOR_PCT, BUYER_FEE_DEFAULT_PCT, CURRENCY_SYMBOLS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, STRIPE_UK_STANDARD_CARD, cardOrderAmounts, platformFeeMinor, PLATFORM_FEE_BP, LAUNCH_RATE_FEE_BP, type PlatformFeeBp } from "@woco/shared";
+  import { CHAIN_NAMES, FEATURES, BUYER_FEE_FLOOR_PCT, BUYER_FEE_DEFAULT_PCT, CURRENCY_SYMBOLS, isTicketPrice, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, STRIPE_UK_STANDARD_CARD, cardOrderAmounts, platformFeeMinor, PLATFORM_FEE_BP, LAUNCH_RATE_FEE_BP, type PlatformFeeBp } from "@woco/shared";
   import { auth } from "../../auth/auth-store.svelte.js";
   import StripeConnectModal from "../dashboard/StripeConnectModal.svelte";
   import ConnectWalletModal from "../../components/profile/ConnectWalletModal.svelte";
@@ -10,7 +10,7 @@
   import { onMount } from "svelte";
   import { getStripeAccountStatus, type StripeAccountStatus } from "../../api/stripe.js";
   import { saleWindowError } from "./date.js";
-  import { hasPrice, newTier, newWave, seriesFromTiers, type TicketSeries, type TierGroup } from "./ticket-tiers.js";
+  import { hasPrice, newTier, newWave, seriesFromTiers, wavesAlike, type TicketSeries, type TierGroup } from "./ticket-tiers.js";
   import { ALL_CURRENCIES, currencyChoices, feeSettings, type Ccy } from "./payment-settings.js";
 
   interface Props {
@@ -253,8 +253,8 @@
   // uses Stripe's standard UK consumer-card rate, as Organiser Terms §6's worked
   // example does; other cards cost more.
   function feeBreakdown(tier: TierGroup, price: string) {
-    const amount = parseFloat(price);
-    if (!amount || amount <= 0) return null;
+    const amount = isTicketPrice(price) ? Number(price) : 0;
+    if (amount <= 0) return null;
     const sym = CURRENCY_SYMBOLS[tier.currency] ?? "";
     const fmt = (minor: number) => `${sym}${(minor / 100).toFixed(2)}`;
     const unitMinor = Math.round(amount * 100);
@@ -314,7 +314,9 @@
 </script>
 
 {#snippet priceTooLow(tier: TierGroup, price: string)}
-  {#if price.trim() && !ticketPriceMeetsMinimum(price)}
+  {#if price.trim() && !isTicketPrice(price)}
+    <span class="price-min-hint">Write the price in plain numbers, like 12.50 or 1200</span>
+  {:else if price.trim() && !ticketPriceMeetsMinimum(price)}
     <span class="price-min-hint">The minimum ticket price is {CURRENCY_SYMBOLS[tier.currency] ?? ""}{MIN_TICKET_PRICE}.00</span>
   {/if}
 {/snippet}
@@ -757,6 +759,9 @@
             </div>
           {/each}
 
+          {#if wavesAlike(tier)}
+            <span class="price-min-hint">Give each wave its own label, so buyers can tell them apart</span>
+          {/if}
           <button class="add-wave-btn" type="button" onclick={() => addWave(tier.id)}>+ Add wave</button>
         </div>
       </div>

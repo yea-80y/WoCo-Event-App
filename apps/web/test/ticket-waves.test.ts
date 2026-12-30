@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { newTier, newWave, seriesFromTiers, type TierGroup, type WaveItem } from "../src/lib/creator/events/ticket-tiers.js";
+import { newTier, newWave, seriesFromTiers, wavesAlike, type TierGroup, type WaveItem } from "../src/lib/creator/events/ticket-tiers.js";
 
 const tier = (waves: Partial<WaveItem>[], change: Partial<TierGroup> = {}): TierGroup =>
   ({ ...newTier(" General "), waves: waves.map((w) => ({ ...newWave(), ...w })), ...change });
@@ -24,6 +24,22 @@ test("each wave is sold at its own price, with its own number and dates", () => 
 test("a wave with no price has none: it never takes another wave's", () => {
   const got = seriesFromTiers([tier([{ label: "Early", price: "12.50" }, { label: "Late", price: "" }, { label: "Door", price: "0" }])], null);
   assert.deepEqual(got.map((s) => s.payment?.price), ["12.50", undefined, undefined], "publish refuses a ticket with no price");
+});
+
+test("a price that would be charged as another number is not sent", () => {
+  const sent = (price: string) => seriesFromTiers([tier([{ price }])], null)[0]!.payment?.price;
+  assert.deepEqual(["1,200", "10,50", "12abc", "£12"].map(sent), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(["1200", " 10.50 "].map(sent), ["1200", "10.50"]);
+});
+
+test("waves buyers could not tell apart are held back, and a ticket with no name stays nameless", () => {
+  const labels = (...l: string[]) => wavesAlike(tier(l.map((label) => ({ label }))));
+  assert.deepEqual([labels("", ""), labels("Early", " early "), labels("Early", "", "")], [true, true, true]);
+  assert.deepEqual([labels(""), labels("Early", "Late"), labels("", "Final release")], [false, false, false]);
+  assert.deepEqual(seriesFromTiers([tier([{ label: "Early" }, { label: "Late" }], { tierName: " " })], null).map((s) => s.name), ["", ""], "publish refuses a ticket with no name");
+  const form = readFileSync(new URL("../src/lib/creator/SiteBuilder.svelte", import.meta.url), "utf8");
+  assert.match(form, /const waveLabelsMissing = \$derived\(\(admission === "general" \|\| standingToo\) && eventTiers\.some\(wavesAlike\)\);/);
+  assert.match(form, /disabled=\{[^\n]*\|\| waveLabelsMissing \|\|/);
 });
 
 test("a ticket with one wave is that ticket: no label, its one price", () => {
@@ -48,5 +64,7 @@ test("the form shows a price box for every wave, and sends what this makes of th
   assert.match(src, /\$effect\(\(\) => \{ series = seriesFromTiers\(tierGroups, cryptoRecipientAddress\); \}\);/);
   const row = src.slice(src.indexOf('<div class="wave-row">'), src.indexOf("+ Add wave"));
   assert.match(row, /bind:value=\{wave\.price\}/);
+  assert.match(src, /const amount = isTicketPrice\(price\) \? Number\(price\) : 0;/, "the figures never show a price that is not charged");
+  assert.match(src, /\{#if wavesAlike\(tier\)\}/);
   assert.match(src, /\{#if tier\.waves\.length === 1\}\s*<label class="field payment-price-field">/, "one box, by the currency, while there is one wave");
 });
