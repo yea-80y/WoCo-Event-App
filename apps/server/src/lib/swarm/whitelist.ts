@@ -1,5 +1,6 @@
 import { PROXY_URL, UPLOAD_SECRET } from "../../config/swarm.js";
 import { readCappedJson } from "../http/read-capped.js";
+import { isRefDenied } from "../takedown/store.js";
 
 /**
  * Ask the WoCo gateway proxy to allow public reads of these Swarm hashes, as DATA:
@@ -28,7 +29,9 @@ export async function whitelistPages(hashes: string[]): Promise<void> {
 }
 
 async function postToList(hashes: string[], kind: "page" | "data"): Promise<void> {
-  const list = hashes.filter(Boolean);
+  // Every way back onto the gateway comes through here, so nothing taken down is listed again by a
+  // re-upload, a republish or the read that lists what it finds.
+  const list = hashes.filter((h) => h && !isRefDenied(h));
   if (list.length === 0) return;
   // THROW rather than no-op when the proxy is configured but the secret is not.
   // This used to return silently, which in production means every write is

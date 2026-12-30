@@ -33,3 +33,8 @@ test("the runtime names the home page by the brand and every other page '{page} 
   assert.equal(titled("/events", "Acme Pub events", "Acme Pub"), "Acme Pub events", "no doubled brand");
   assert.equal(titled("/", "Home", "", "WoCo Site"), "WoCo Site", "no brand: the published title stays");
 });
+
+test("a removed website keeps neither its title nor the description it was published with", () => {
+  const removed = app.slice(app.indexOf("    if (removed) {\n"), app.indexOf("if (!site || route.type !== 'page') return;"));
+  for (const step of ["setTitle(SITE_REMOVED_TEXT);", "setMetaDescription(SITE_REMOVED_TEXT);", "return;"]) assert.ok(removed.includes(step), step);
+});

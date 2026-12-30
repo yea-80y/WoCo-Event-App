@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { FEATURES, FEED_FAMILY_STORES } from "@woco/shared";
 import type { AppEnv } from "./types.js";
 import { buildInfo } from "./config/build-info.js";
-import { requireAuth } from "./middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "./middleware/auth.js";
 import { apiNoStoreByDefault, securityHeaders, FRAME_CSP, SEATMAP_FRAME_CSP } from "./lib/http/security-headers.js";
 import { CORS_ALLOW_HEADERS, CORS_ALLOW_METHODS, CORS_EXPOSE_HEADERS, corsOrigin } from "./lib/http/cors.js";
 import { buildFramePage } from "./lib/embed/frame-page.js";
@@ -42,6 +42,14 @@ import { safeRefreshRoutes } from "./routes/safe-refresh.js";
 import { assertSafeSponsorConfig, createSafeSponsorPolicy, safeOpRoutes } from "./routes/safe-op.js";
 import { safeAccountsLoadFailed } from "./lib/auth/safe-accounts.js";
 import { accountHealthSections } from "./lib/health/account-sections.js";
+import { reportsRoutes } from "./routes/reports.js";
+import { verdictRoute } from "./routes/verdict.js";
+import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
+import { eventRefusal } from "./lib/takedown/gate.js";
+import { takedownsHealth } from "./lib/takedown/store.js";
+import { gatewayDenyHealth } from "./lib/takedown/gateway-deny.js";
+import { startTakedowns } from "./lib/takedown/actions-live.js";
+import { retryUnsentReports } from "./lib/report/notify.js";
 import { AccountChainProbe, RETRY_AFTER_MS as ACCOUNT_CHAIN_RETRY_AFTER_MS } from "./lib/health/account-chain.js";
 import { getChainRpcUrl } from "./lib/chain/event-contract.js";
 import { ACCOUNT_CHAIN_ID, ACCOUNT_STACK } from "@woco/shared/account/stack";
@@ -94,7 +102,7 @@ import { onchainRegistryHealth } from "./lib/event/onchain-registry.js";
 import { issuerBindingHealth } from "./lib/issuer/binding.js";
 import { directoryHealth, startSnapshotMaintenance } from "./lib/event/directory-snapshot.js";
 import { listingStateHealth } from "./lib/event/listing-state.js";
-import { startPayoutReleaseJob, payoutSweepHealth, payoutSweepRunning } from "./lib/stripe/payout-release.js";
+import { startPayoutReleaseJob, payoutSweepHealth, payoutSweepRunning, takedownMoneyDue } from "./lib/stripe/payout-release.js";
 import { firstSalesHealth } from "./lib/stripe/first-sales.js";
 import { startPendingRefundRetryJob, pendingRefundsHealth } from "./lib/stripe/pending-refunds.js";
 import { stopTakingSales, waitForFulfilments } from "./lib/stripe/in-flight.js";
@@ -485,6 +493,17 @@ function healthReport() {
     // no longer matched what the buyer read, or the event was unreadable. That
     // buyer is never mailed. Since boot, with the last time; reported, never paged.
     marketingOptInsDropped: droppedOptInsHealth(),
+    // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
+    // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
+    contentReports: contentReportsHealth(),
+    // What WoCo has taken down. Red = a record cannot be read (what it names stays down; the whole
+    // folder unreadable = events are neither shown nor sold), or a follow-up step keeps failing.
+    // `down` is how many, never what: after restoring `.data` from a backup, compare it.
+    // `moneyDue` = sales held by a takedown that Stripe will release within two weeks unless somebody decides.
+    // `gateway.extra` = files our gateway refuses that nothing here denies: a "put back" that did not
+    // reach it, or a takedown record lost from `.data`. `/api/ops/takedowns` lists them.
+    takedowns: ((h, moneyDue, gateway) => ({ ...h, ok: h.ok && moneyDue === 0 && gateway.ok, moneyDue, gateway }))(
+      takedownsHealth(), takedownMoneyDue(), gatewayDenyHealth()),
     // The sections that follow the account stack (Phase 5, lib/health/account-sections.ts):
     // a section exists only on the stack it watches.
     // Kernel:
@@ -823,6 +842,9 @@ app.post("/api/payment/quote", async (c) => {
       return c.json({ ok: false, error: "Missing eventId, seriesId, chainId, or currency" }, 400);
     }
 
+    const removed = eventRefusal(body.eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
+
     const { getEvent } = await import("./lib/event/service.js");
     const event = await getEvent(body.eventId);
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
@@ -955,7 +977,7 @@ app.get("/embed/assets/:file", (c) => {
 });
 
 // Authenticated: returns the verified parent address
-app.post("/api/auth/whoami", requireAuth, (c) => {
+app.post("/api/auth/whoami", requireAuthEvenIfBlocked, (c) => {
   return c.json({
     ok: true,
     data: {
@@ -967,7 +989,7 @@ app.post("/api/auth/whoami", requireAuth, (c) => {
 });
 
 // Revoke current session (requires valid delegation to prove ownership)
-app.post("/api/auth/revoke-session", requireAuth, (c) => {
+app.post("/api/auth/revoke-session", requireAuthEvenIfBlocked, (c) => {
   // requireAuth already verified the delegation — read its nonce from the header.
   const header = c.req.header("x-session-delegation");
   if (!header) {
@@ -989,7 +1011,7 @@ app.post("/api/auth/revoke-session", requireAuth, (c) => {
 });
 
 // Revoke all sessions for the authenticated parent address
-app.post("/api/auth/revoke-all", requireAuth, (c) => {
+app.post("/api/auth/revoke-all", requireAuthEvenIfBlocked, (c) => {
   const parentAddress = c.get("parentAddress") as string;
   try {
     revokeAllSessions(parentAddress);
@@ -1119,6 +1141,10 @@ app.route("/api/profile", profiles);
 // The organiser's privacy notice, read for the public pages (unauthenticated)
 app.route("/api/privacy-notice", privacyNotice);
 
+// "Report this": illegal content and complaints (unauthenticated)
+app.route("/api/reports", reportsRoutes());
+app.route("/api/verdict", verdictRoute);
+
 // Passkey-account recovery escrow (sealed identity-seed bundle) — see
 // docs/PASSKEY_RECOVERY_PLAN.md §11.6.
 app.route("/api/recovery", recovery);
@@ -1180,6 +1206,11 @@ const sweepConsents = () => {
 };
 setTimeout(sweepConsents, 5 * 60_000).unref();
 setInterval(sweepConsents, 24 * 60 * 60 * 1000).unref();
+setTimeout(() => void retryUnsentReports(), 30_000).unref();
+setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
+setTimeout(sweepClosedReports, 9 * 60_000).unref();
+setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
+startTakedowns();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();
 // A ticket move cut short by a restart, or waiting on the chain, is carried on from its row.

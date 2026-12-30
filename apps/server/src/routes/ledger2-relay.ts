@@ -14,7 +14,7 @@
 
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEventForOwner } from "../lib/event/service.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
@@ -57,7 +57,7 @@ export function ledger2RelayRoutes(
 ) {
   const routes = new Hono<AppEnv>();
 
-  routes.post("/:id/ledger2/relay", requireAuth, async (c) => {
+  routes.post("/:id/ledger2/relay", requireAuthEvenIfBlocked, async (c) => {
     const eventId = c.req.param("id");
     const parent = (c.get("parentAddress") as string).toLowerCase();
     const body = c.get("body") as { items?: Array<{ kind?: unknown }> } | undefined;

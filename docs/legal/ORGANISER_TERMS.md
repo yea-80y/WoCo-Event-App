@@ -1,7 +1,7 @@
 # Organiser Terms
 
-**Last updated:** 25 November 2026
-**Version:** 1.3
+**Last updated:** 29 December 2026
+**Version:** 1.4
 
 These terms apply if you use WoCo to **sell tickets, run events, publish a site, or contact an
 audience**. They are in addition to the [Terms of Service](./TERMS_OF_SERVICE.md).
@@ -48,6 +48,10 @@ that we reasonably consider harmful to attendees or to the platform.
 We may remove an event, suspend a site, or close an account that breaches these terms. Where money
 has been taken from attendees, we will act to protect them first — including releasing information
 to them and to payment providers.
+
+Your event pages and website carry a **Report this** link, so anyone can tell us about something they
+think is illegal. Section 7 of the [Terms of Service](./TERMS_OF_SERVICE.md) says what we remove, how
+quickly, and how to appeal if you think we got it wrong.
 
 ---
 

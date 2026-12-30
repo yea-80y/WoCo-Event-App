@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import type { AppEnv } from "../types.js";
 import { cancellationGate } from "../lib/event/cancellations.js";
 import { getEvent } from "../lib/event/service.js";
@@ -78,6 +79,8 @@ reservations.post("/:eventId/series/:seriesId/reserve", async (c) => {
   const gate = cancellationGate(eventId);
   if (gate === "cancelled") return c.json({ ok: false, error: "This event has been cancelled" }, 409);
   if (gate === "unknown") return c.json({ ok: false, error: "Ticket sales are temporarily unavailable" }, 503);
+  const removed = eventRefusal(eventId, true);
+  if (removed) return c.json(removed.body, removed.status);
 
   // Allocated seating: a series registered seated is held by SEAT (decision 4: keyed on
   // the registration record, never the feed), and only once seated sales are on.

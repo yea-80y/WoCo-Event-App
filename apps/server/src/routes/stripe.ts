@@ -12,10 +12,11 @@
  */
 
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { businessProfileForNotice } from "../lib/legal/organiser-notice.js";
 import type { AppEnv } from "../types.js";
-import { requireAuth, tryVerifyAuth } from "../middleware/auth.js";
+import { tryVerifyAuth, requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, reopenRefundRow } from "../lib/event/cancellations.js";
 import { kickCancellationRefunds } from "../lib/stripe/cancellation-refunds.js";
 import { liveCancellationRefundDeps } from "../lib/stripe/cancellation-refunds-live.js";
@@ -266,7 +267,7 @@ function launchRateView(stripeAccountId: string): { bp: number; lastDay: string 
   return { bp: platformFeeBpAt(first, Date.now()), lastDay: first === null ? null : launchRateEnd(first).lastDay };
 }
 
-stripe.get("/account-status", requireAuth, async (c) => {
+stripe.get("/account-status", requireAuthEvenIfBlocked, async (c) => {
   const organiserAddress = c.get("parentAddress").toLowerCase();
   const record = getStripeAccount(organiserAddress);
   if (!record) {
@@ -393,7 +394,7 @@ stripe.delete("/account", requireAuth, async (c) => {
  *
  * Amounts are minor units, as Stripe reports them.
  */
-stripe.get("/payouts", requireAuth, async (c) => {
+stripe.get("/payouts", requireAuthEvenIfBlocked, async (c) => {
   const organiserAddress = c.get("parentAddress").toLowerCase();
   try {
     const data: PayoutsResponse = buildPayoutsResponse(listPayoutsByOrganiser(organiserAddress), belowMinimumFor);
@@ -537,6 +538,8 @@ stripe.post("/prepare-order", async (c) => {
     : undefined;
   // A client that names no event is checked at create-checkout, before anything is stored.
   if (typeof body.eventId === "string" && body.eventId) {
+    const removed = eventRefusal(body.eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
     const keyVerdict = sellableKeys(await eventKeys(body.eventId));
     if (!keyVerdict.ok) return c.json(keyVerdict.body, keyVerdict.status);
     const refusal = orderKeyRefusal(keyVerdict.keys, declaredKey);
@@ -663,6 +666,8 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
     const gate = cancellationGate(eventId);
     if (gate === "cancelled") return c.json({ ok: false, error: "This event has been cancelled" }, 409);
     if (gate === "unknown") return c.json({ ok: false, error: "Ticket sales are temporarily unavailable" }, 503);
+    const removed = eventRefusal(eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
   }
 
   // Validate reservation if one was supplied. The reservation is expected to

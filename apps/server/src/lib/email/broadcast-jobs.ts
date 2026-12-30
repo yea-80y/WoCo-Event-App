@@ -501,6 +501,13 @@ export function liveJobsFor(org: string): BroadcastJob[] {
   return [...jobs.values()].filter((j) => j.org === o && (j.state === "queued" || j.state === "running"));
 }
 
+/** Those and the drafts: everything of theirs that could still be sent. */
+export function unfinishedJobsFor(org: string): BroadcastJob[] {
+  ensureLoaded();
+  const o = org.toLowerCase();
+  return [...jobs.values()].filter((j) => j.org === o && !isTerminal(j));
+}
+
 export interface BroadcastRecord {
   jobId: string;
   org: string;

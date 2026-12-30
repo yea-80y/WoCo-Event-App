@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { RECOVERY_STATUS_VERSION } from "@woco/shared";
 import { getRecoveryEnvelope, putRecoveryStatus, getRecoveryStatus } from "../lib/recovery/service.js";
 import { clientIp } from "../lib/http/client-ip.js";
@@ -53,7 +53,7 @@ function readLimited(c: { req: { header: (n: string) => string | undefined } }):
 // screen renders when the chain is unreadable. It takes no body fields: the
 // kernelAddress is the verified session parent, and the guardian + label that
 // used to be stored here were a public linkage leak.
-recovery.post("/escrow", jsonBodyLimit(RECOVERY_MAX_BODY_BYTES), requireAuth, async (c) => {
+recovery.post("/escrow", jsonBodyLimit(RECOVERY_MAX_BODY_BYTES), requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   if (writeLimited(c, parentAddress)) return c.json({ ok: false, error: "Rate limited" }, 429);
   try {
@@ -86,7 +86,7 @@ recovery.post("/escrow", jsonBodyLimit(RECOVERY_MAX_BODY_BYTES), requireAuth, as
 //
 // It clears a HINT ONLY. The revoke itself is the client's sudo userOp; a server
 // that could turn recovery off by itself would be a new attack surface.
-recovery.post("/escrow/clear", jsonBodyLimit(RECOVERY_MAX_BODY_BYTES), requireAuth, async (c) => {
+recovery.post("/escrow/clear", jsonBodyLimit(RECOVERY_MAX_BODY_BYTES), requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   if (writeLimited(c, parentAddress)) return c.json({ ok: false, error: "Rate limited" }, 429);
   const body = (c.get("body") ?? {}) as { keepStatus?: unknown };
