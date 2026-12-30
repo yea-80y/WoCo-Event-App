@@ -10,6 +10,7 @@ const one = (re: RegExp) => {
   return all[0]![1]!;
 };
 const NAME = "WoCo World Computer";
+const told = [...page.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]!));
 
 test("the name comes first, and a result shows the title whole", () => {
   const title = one(/<title>([^<]*)<\/title>/);
@@ -19,11 +20,18 @@ test("the name comes first, and a result shows the title whole", () => {
 });
 
 test("our name stands above our results, not the gateway's", () => {
-  const site = JSON.parse(one(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/));
-  assert.deepEqual(site, {
+  assert.equal(told.length, 2);
+  assert.deepEqual(told[0], {
     "@context": "https://schema.org", "@type": "WebSite", name: NAME, alternateName: ["WoCo", "woco.eth.limo"], url: "https://woco.eth.limo/",
   });
   assert.equal(one(/<meta property="og:site_name" content="([^"]*)"/), NAME);
+});
+
+test("the company is the site: same names and address, our logo, our own pages elsewhere", () => {
+  assert.deepEqual(told[1], {
+    "@context": "https://schema.org", "@type": "Organization", name: told[0].name, alternateName: told[0].alternateName, url: told[0].url,
+    logo: one(/<meta property="og:image" content="([^"]*)"/), sameAs: ["https://www.linkedin.com/company/woco-world-computer"],
+  });
 });
 
 test("the description says what WoCo does, in the front page's own words", () => {
