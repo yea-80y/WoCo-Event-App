@@ -216,7 +216,8 @@ Login methods. AUTHORITATIVE LIST = `AuthKind` in `packages/shared/src/auth/type
 
 REMOVED — do not reintroduce from old docs: Para embedded wallet and the local browser
 account (secp256k1 in IndexedDB) were both deleted in `e127c97` to cut eager bundle size.
-`SiteLoginModal.svelte:3` and `backup-signer.ts:173` carry comments explaining why.
+`backup-signer.ts:173` carries a comment explaining why. Websites and event pages carry NO login code:
+their builds swap the store for `lib/auth/signed-out.ts` (`vite-plugins/signed-out.ts`).
 
 Deferred signing: login just connects; the signatures are asked for on the first action
 that needs them, through ONE entry point — `auth.ensureAccountSetup({ identity })`, which
@@ -716,6 +717,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     restart cannot be handed an older (genuinely signed) release to build browser-built sites on.
     Losing it only reopens that window. Unreadable = never overwritten, no release accepted (browser
     builds refused, the old build path unaffected), `/api/health` `siteRuntime` red)
+  storage-ledger.json (what each account stored, on which batch: the website quota, the list a batch move walks, and
+    which pages this server built for whom. Losing it resets quotas, loses that list, and no page's pointer can be signed
+    until the page is published again. Unreadable = read as empty, with no alarm, and overwritten by the next upload)
   name-targets.json (feed manifest -> the collection a deploy last baked there: the ONLY thing a site or
     event-page name, or a custom domain, may show - the CCIP gateway's WoCo-built rule never signs the holder's
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it

@@ -105,14 +105,12 @@ export function checkoutRedirectUrls(i: CheckoutUrlInputs): { successUrl: string
     };
   }
 
-  // The same page rule for every WoCo bundle. A single-event page sends no
-  // siteId, so before this it fell to the platform base and success landed on
-  // the main app instead of its own sub-ENS name or custom domain.
+  // The same page rule for every WoCo bundle: a buyer comes back to the page they paid on, at
+  // whatever address they had it open - a name, a domain, a gateway path or their own node. Never
+  // to the main app in its place. Only a request that names no page gets the canonical app.
   const from = acceptablePageUrl(i.returnUrl);
   const fromBase = from ? `${from.origin}${from.pathname.replace(/\/$/, "")}` : null;
-  const base = i.siteId
-    ? (fromBase ?? i.frontendUrl())
-    : canonicalSuccessUrl(fromBase ?? i.frontendUrl());
+  const base = fromBase ?? (i.siteId ? i.frontendUrl() : canonicalSuccessUrl(i.frontendUrl()));
   // A site's page keeps its path exactly: `/about/` is another address than `/about`, one the
   // page's own files do not load from.
   const sitePage = from ? `${from.origin}${from.pathname}` : `${base}/`;

@@ -102,9 +102,12 @@ test("the returnUrl base keeps the path, without its trailing slash, query or ha
   assert.equal(r.successUrl, `https://tickets.venue.example/p/#/event/${EV}/purchased?stripe=success&session_id=${SID}`);
 });
 
-test("a platform returnUrl on the gateway bundle still succeeds onto the canonical app", () => {
-  const r = checkoutRedirectUrls({ eventId: EV, returnUrl: "https://gateway.woco-net.com/bzz/abc/", frontendUrl: unused });
-  assert.equal(r.successUrl, `https://woco.eth.limo/#/event/${EV}/purchased?stripe=success&session_id=${SID}`);
+test("a page open on a gateway path or somebody's own node is come back to there, never to the app", () => {
+  for (const returnUrl of ["https://gateway.woco-net.com/bzz/abc/", "https://gateway.etherna.io/bzz/abc/", "http://localhost:1633/bzz/abc/"]) {
+    const r = checkoutRedirectUrls({ eventId: EV, returnUrl, cancelUrl: returnUrl, frontendUrl: unused });
+    assert.equal(r.successUrl, `${returnUrl}#/event/${EV}/purchased?stripe=success&session_id=${SID}`);
+    assert.equal(r.cancelUrl, `${returnUrl}?stripe=cancelled`);
+  }
 });
 
 test("a refused platform returnUrl falls back to the resolved frontend base", () => {
