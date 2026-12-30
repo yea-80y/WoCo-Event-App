@@ -82,7 +82,8 @@ test("the public detail route reads through the memo, keeps its 500 and 404, and
   const handler = between(route, 'events.get("/:id", async (c) => {', "\n});\n");
   assert.match(handler, /const read = await readEventDetails\(eventId, validHint\);/);
   assert.match(handler, /if \(read\.status === "error"\) return c\.json\(\{ ok: false, error: "Failed to get event" \}, 500\);/);
-  assert.match(handler, /if \(!event\) return c\.json\(\{ ok: false, error: "Event not found" \}, 404\);/);
+  // The 404 says when the event was deleted for certain (event-details.test.ts asks for both kinds).
+  assert.match(handler, /if \(!event\) \{[\s\S]*?return c\.json\(\{ ok: false, error: "Event not found", \.\.\.\(gone \? \{ code: "EVENT_GONE" \} : \{\}\) \}, 404\);/);
   assert.match(handler, /data: withCancellation\(event\)/);
   assert.doesNotMatch(handler, /getEventForDisplay\(/, "no uncached read left on the public route");
 });
