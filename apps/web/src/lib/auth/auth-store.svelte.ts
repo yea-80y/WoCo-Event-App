@@ -7,9 +7,6 @@ import {
   deriveManifestSealKey,
   FEATURES,
   KERNEL_CHAIN_ID,
-  DEVICE_GRANT_DOMAIN,
-  DEVICE_GRANT_TYPES,
-  DEVICE_GRANT_REVOKE_TYPES,
   MAX_DEVICE_GRANTS,
   credentialTagOf,
   type DeviceGrantMessage,
@@ -3043,10 +3040,6 @@ async function _loginAddedPasskey(
 // More than one passkey (#746 step 3): add one on this device, remove one
 // ---------------------------------------------------------------------------
 
-function _randomNonce(): string {
-  return `0x${Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
-}
-
 function _grantRefusalMessage(res: { code?: string; error?: string; status?: number }): string {
   if (res.code === "cap-reached") return `This account already has ${MAX_DEVICE_GRANTS} added passkeys. Remove one first.`;
   if (res.code === "store-unavailable") return "Passkeys can't be changed right now - try again later.";
@@ -3159,39 +3152,11 @@ async function _grantDevice(
   credentialTag: string,
   plannedAt?: number,
 ): Promise<DeviceGrantMessage> {
-  const { grant, grantSig } = await _signGrant(ownerKey, parent, grantee, credentialTag);
-  const { registerDeviceGrant } = await import("../api/device-grants.js");
-  let res = await registerDeviceGrant(grant, grantSig, plannedAt);
-  for (const waitMs of plannedAt === undefined ? [] : [1_500, 4_000]) {
-    if (res.ok || res.code !== "chain_unavailable") break;
-    await new Promise((r) => setTimeout(r, waitMs));
-    res = await registerDeviceGrant(grant, grantSig, plannedAt);
-  }
+  const [{ signDeviceGrant }, { registerDeviceGrantInTime }] = await Promise.all([import("./device-grant-sign.js"), import("../api/device-grants.js")]);
+  const { grant, grantSig } = await signDeviceGrant(ownerKey, parent, grantee, credentialTag);
+  const res = await registerDeviceGrantInTime(grant, grantSig, plannedAt);
   if (!res.ok) throw new Error(_grantRefusalMessage(res));
   return grant;
-}
-
-/** A grant signed raw by `ownerKey`, not yet registered (`_grantDevice` registers it), with a fresh nonce: every add
- *  writes a new record, which a removal's bound revoke relies on (5b4b-2 2b). */
-async function _signGrant(
-  ownerKey: string,
-  parent: string,
-  grantee: string,
-  credentialTag: string,
-): Promise<{ grant: DeviceGrantMessage; grantSig: string }> {
-  const grant: DeviceGrantMessage = {
-    parent: parent.toLowerCase(),
-    grantee: grantee.toLowerCase(),
-    credentialTag,
-    issuedAt: Math.floor(Date.now() / 1000),
-    nonce: _randomNonce(),
-  };
-  const grantSig = await createLocalSigner(ownerKey, async () => true)(
-    { ...DEVICE_GRANT_DOMAIN },
-    DEVICE_GRANT_TYPES as unknown as Record<string, Array<{ name: string; type: string }>>,
-    grant as unknown as Record<string, unknown>,
-  );
-  return { grant, grantSig };
 }
 
 /**
@@ -3640,13 +3605,7 @@ async function _signRecordRemoval(parent: string, grantee: string): Promise<{ re
   // Whichever owner removes - an email sign-in too, under Safe (5b4b-3 PR 2, owner rule (b)).
   const key = _ownerKeyHex();
   if (!key) throw new Error(_seedLockedMessage());
-  const revoke: DeviceGrantRevokeMessage = { parent, grantee, nonce: _randomNonce() };
-  const revokeSig = await createLocalSigner(key, async () => true)(
-    { ...DEVICE_GRANT_DOMAIN },
-    DEVICE_GRANT_REVOKE_TYPES as unknown as Record<string, Array<{ name: string; type: string }>>,
-    revoke as unknown as Record<string, unknown>,
-  );
-  return { revoke, revokeSig };
+  return (await import("./device-grant-sign.js")).signDeviceGrantRevoke(key, parent, grantee);
 }
 
 const pendingRemovalKey = (parent: string) => `woco:pending-record-removal:${parent.toLowerCase()}`;

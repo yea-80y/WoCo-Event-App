@@ -212,8 +212,9 @@ test("5b4b-2 PR 3b (2b sign-off note 1): every Safe add writes a NEW grant befor
     /await _addCoOwnerWithRecord\(\s*grantee,\s*\(plannedAt\) => _grantDevice\(ownerKey, parent, grantee, credentialTag, plannedAt\),/,
   );
   assert.match(body("async function _addCoOwnerWithRecord("), /async \(plannedAt, secsLeft\) => \(written = await record\(plannedAt, secsLeft\)\),/);
-  assert.match(body("async function _grantDevice("), /const \{ grant, grantSig \} = await _signGrant\(ownerKey, parent, grantee, credentialTag\);/);
-  assert.match(body("async function _signGrant("), /nonce: _randomNonce\(\),/);
+  assert.match(body("async function _grantDevice("), /const \{ grant, grantSig \} = await signDeviceGrant\(ownerKey, parent, grantee, credentialTag\);/);
+  const signs = readFileSync(new URL("../src/lib/auth/device-grant-sign.ts", import.meta.url), "utf8");
+  assert.match(signs.slice(signs.indexOf("export async function signDeviceGrant("), signs.indexOf("export async function signDeviceGrantRevoke(")), /nonce: randomNonce\(\),/);
 });
 
 test("C7: no Kernel is built under Safe, whoever asks - and nothing prefetches or prebuilds one", () => {

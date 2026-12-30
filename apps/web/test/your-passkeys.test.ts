@@ -152,16 +152,17 @@ test("adding: envelope first, then on the list with its record, then the passkey
   const recordWrite = b.indexOf("await writePasskeyRecord(");
   assert.ok(envelope > 0 && register > envelope && safeEnvelope > register && recordWrite > safeEnvelope);
   const grant = body(STORE, "async function _grantDevice(");
-  assert.match(grant, /let res = await registerDeviceGrant\(grant, grantSig, plannedAt\);/);
+  assert.match(grant, /const res = await registerDeviceGrantInTime\(grant, grantSig, plannedAt\);/);
   assert.match(grant, /\n  if \(!res\.ok\) throw new Error\(_grantRefusalMessage\(res\)\);\n  return grant;$/);
   // Under Safe (5b4b-2 PR 3b) only "the server's read is behind" is asked again - the same signed grant, never on the
   // Kernel (no plannedAt there), and never past a real refusal.
-  assert.match(grant, /for \(const waitMs of plannedAt === undefined \? \[\] : \[1_500, 4_000\]\) \{\n\s+if \(res\.ok \|\| res\.code !== "chain_unavailable"\) break;/);
-  assert.doesNotMatch(grant.slice(grant.indexOf("for (const waitMs")), /_signGrant/, "the same grant, not a new one per try");
+  const inTime = body(read("../src/lib/api/device-grants.ts"), "export async function registerDeviceGrantInTime(");
+  assert.match(inTime, /for \(const waitMs of minBlock === undefined \? \[\] : GRANT_BEHIND_WAITS_MS\) \{\n\s+if \(res\.ok \|\| res\.code !== "chain_unavailable"\) break;/);
+  assert.equal(grant.split("signDeviceGrant(").length - 1, 1, "the same grant, not a new one per try");
   // The plan block reaches the server (the Safe route refuses a grant without one); the Kernel sends the old body.
   assert.match(
     read("../src/lib/api/device-grants.ts"),
-    /authPost\("\/api\/auth\/device-grants", minBlock !== undefined \? \{ grant, grantSig, minBlock \} : \{ grant, grantSig \}\);/,
+    /return post\("\/api\/auth\/device-grants", minBlock !== undefined \? \{ grant, grantSig, minBlock \} : \{ grant, grantSig \}\);/,
   );
   assert.match(
     body(STORE, "function _grantRefusalMessage("),
