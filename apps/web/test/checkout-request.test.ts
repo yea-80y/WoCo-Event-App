@@ -85,6 +85,34 @@ test("ClaimButton links only with a session key on the device, and asks every bu
   );
 });
 
+test("Pay never orders a number of tickets the buyer did not press it on", () => {
+  const claim = read("attendee/events/ClaimButton.svelte");
+  const start = claim.indexOf("async function handleStripeCheckout()");
+  const fn = claim.slice(start, claim.indexOf("</script>", start));
+  const at = (needle: string, from = 0) => {
+    const i = fn.indexOf(needle, from);
+    assert.ok(i >= 0, `missing: ${needle}`);
+    return i;
+  };
+  // Both checks, and what they do: a buyer who left, or a changed number, STOPS the order.
+  const checks = [...fn.matchAll(
+    /if \(gone\) return;\s*(?:\/\/[^\n]*\n\s*)*if \(quantity !== clickedQuantity\) \{\s*error = QUANTITY_CHANGED;\s*return;\s*\}/g,
+  )].map((m) => m.index);
+  assert.equal(checks.length, 2, "one before the order, one before the automatic retry");
+  const [first, second] = checks as [number, number];
+  // Read at the click, before anything is waited for.
+  assert.ok(at("const clickedQuantity = quantity;") < at("await "));
+  // Checked after the last wait, and before anything is kept or sent.
+  const send = at("await createCheckoutSession({");
+  assert.ok(first > at("await holdingPrep;"));
+  assert.ok(first < at("sessionStorage.setItem(STRIPE_FORM_KEY"));
+  assert.doesNotMatch(fn.slice(first, send), /\bawait\b/, "no wait between the check and the order");
+  // The one automatic retry (a replaced order key) is not a new click.
+  assert.ok(second > at("await loadOrderKey(") && second < at("await handleStripeCheckout();"));
+  // Leaving is noticed: a website page removes the button when the choice changes.
+  assert.match(claim, /onDestroy\(\(\) => \{ gone = true; \}\);/);
+});
+
 test("the return screen promises the passport only when the checkout it came from was linked", () => {
   const purchased = read("attendee/events/EventPurchased.svelte");
   assert.doesNotMatch(purchased, /auth\.isConnected/, "who is signed in now is not what was sent");
