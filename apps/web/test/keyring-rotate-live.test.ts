@@ -484,8 +484,22 @@ test("a website whose events cannot be read is not deployed without their pages"
   f.feeds.set(at(OLD0.address, siteConfigTopic("s2-a")), { value: { siteId: "s2-a" } });
   f.io.readSiteEvents = async () => ({ ok: false, error: "down" });
   const { keys } = await copy(f, true);
+  f.log.length = 0;
   await assert.rejects(f.steps.moveSite(keys, ctx(), "s2-a"), /down/);
-  assert.ok(!f.log.some((l) => l.startsWith("deploy:")));
+  assert.deepEqual(f.log.filter((l) => /^(publish|deploy):/.test(l)), [], "and nothing is written on the way to that");
+});
+
+test("one event that cannot be read does not keep a website on the removed passkey's feed", async () => {
+  const f = fakes({ io: { sites: async () => [{ siteId: "s2-a", siteFeedSigner: OLD0.address }] } });
+  f.feeds.set(at(OLD0.address, siteConfigTopic("s2-a")), { value: { siteId: "s2-a" } });
+  const copies = { at: 5, events: [] };
+  f.io.readSiteEvents = async () => ({ ok: false, error: "one unread", data: { copies } });
+  let sent: unknown;
+  const deploy = f.io.deploySite;
+  f.io.deploySite = async (...args) => { sent = args[1].events; return deploy(...args); };
+  const { keys } = await copy(f, true);
+  await f.steps.moveSite(keys, ctx(), "s2-a");
+  assert.equal(sent, copies);
 });
 
 test("a name is re-pointed only for the organiser's own label, a deploy this device signed, at that deploy's feed", async () => {

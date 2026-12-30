@@ -23,7 +23,7 @@ test("every event on the site, and every one with a page, is asked about once", 
 test("one event that could not be read stops the publish, by name: going on would take its page down", async () => {
   const read = await readSiteEvents(site, events, says({ eventId: A, unread: true }, { eventId: B, head: head("Quiz") }));
   assert.equal(read.ok, false);
-  assert.equal(read.data, undefined);
+  assert.deepEqual([read.data?.names, read.data?.copies.events.map((e) => e.eventId)], [{ [A]: "summer-party", [B]: "quiz" }, [B]], "what a publish without it would be");
   assert.match(read.error!, /"summer-party".*nothing was published - try again/);
   assert.match((await readSiteEvents(site, events, says({ eventId: A, head: head("x") }, { eventId: B, unread: true }))).error!, /one of this website's events/, "never published, it has no words yet");
   assert.equal((await readSiteEvents(site, events, says({ eventId: B, head: head("Quiz") }))).ok, true, "one that can have no page stops nothing");

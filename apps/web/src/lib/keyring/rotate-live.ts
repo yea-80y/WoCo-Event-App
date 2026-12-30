@@ -653,16 +653,17 @@ export function liveRotationSteps(h: RotationHost, io: RotationIO = liveRotation
       }
       const events = await io.siteEvents(siteId);
       if (!events) throw new Error(`site ${siteId} events unreadable`);
+      // The addresses its events have already: the settings, which are not written here, hold no others. One event that
+      // cannot be read does not hold the site back on the feed the removed passkey can still sign: its page is back at
+      // the next publish.
+      const read = await io.readSiteEvents(site, events);
+      if (!read.data) throw new Error(read.error ?? `site ${siteId} events not read`);
       guard();
       const pub = await io.publishSitePointer(site, events, keys.feedSigner.address, io.siteGateway);
       // A site from before ids proved their owner: refused before the server reads or writes anything, and nobody
       // can save it again - nothing to move, and it must not stop the sites after it.
       if (!pub.ok && pub.code === "SITE_ID_RETIRED") return;
       if (!pub.ok) throw new Error(pub.error ?? `site ${siteId} not republished`);
-      guard();
-      // The addresses its events have already: the settings, which are not written here, hold no others.
-      const read = await io.readSiteEvents(site, events);
-      if (!read.ok || !read.data) throw new Error(read.error ?? `site ${siteId} events not read`);
       guard();
       const dep = await io.deploySite(
         siteId,
