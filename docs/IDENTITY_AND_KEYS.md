@@ -519,7 +519,9 @@ holder authority outside the registry's own rules (audit 950 design review).
 
 **Removed, and not to be reintroduced from older docs:** the Para embedded wallet and the local
 encrypted browser account were both deleted to cut eager bundle size (`e127c97`).
-`SiteLoginModal.svelte` carries a comment explaining why.
+
+**Websites and event pages carry no login code.** Nobody signs in there: their builds swap the login
+store for `apps/web/src/lib/auth/signed-out.ts` (`vite-plugins/signed-out.ts`).
 
 ---
 
