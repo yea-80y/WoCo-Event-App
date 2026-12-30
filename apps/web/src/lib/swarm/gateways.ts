@@ -6,6 +6,7 @@ import {
   isEthernaGatewayUrl,
   type FeedFamily,
 } from "@woco/shared";
+import type { EitherNodeOptions } from "./own-node.js";
 
 /**
  * Canonical gateway URLs, from `@woco/shared` so client and server recognise the
@@ -40,18 +41,26 @@ export interface FeedRoute {
    *  a call that reads through another family's route is detectable even while
    *  both are stamped in the same place. */
   readonly family: string;
-  /** Sealed personal data: a visitor's own node is asked only once our gateway has failed (own-node.ts). */
-  readonly own?: "after";
+  /** When a visitor's own node is asked ({@link OWN_NODE}). None: beside our gateway. */
+  readonly own?: EitherNodeOptions["own"];
   readonly [feedRouteBrand]: true;
 }
 /** Feeds whose gateway is recorded on the feed itself - see `feedRouteFor`. */
 export const ETHERNA_ROUTE = Object.freeze({ gatewayUrl: ETHERNA_GATEWAY_URL, target: "etherna", family: "etherna" }) as FeedRoute;
 export const WOCO_ROUTE = Object.freeze({ gatewayUrl: WOCO_GATEWAY_URL, target: "woco", family: "woco" }) as FeedRoute;
 
-const SEALED: readonly string[] = ["holding", "recoveryPortability", "recoveryEnvelope"] satisfies FeedFamily[];
+/**
+ * When the node a page was opened on is asked (own-node.ts): at once, or, for what an account keeps for itself, only when
+ * our gateway has failed - that node keeps what it fetches and sees who asks, and may be a stranger's. Every family says which.
+ */
+const OWN_NODE: Record<FeedFamily, NonNullable<EitherNodeOptions["own"]>> = {
+  profile: "beside", privacyNotice: "beside", event: "beside", site: "beside", social: "beside", referral: "beside",
+  campaignIssuer: "beside", credits: "beside", cert: "beside", evidence: "beside",
+  manifest: "after", holding: "after", names: "after", recoveryPortability: "after", recoveryEnvelope: "after", guardianIndex: "after",
+};
 
-function familyRoute(family: string, store: FeedRoute): FeedRoute {
-  return Object.freeze({ gatewayUrl: store.gatewayUrl, target: store.target, family, ...(SEALED.includes(family) ? { own: "after" } : {}) }) as FeedRoute;
+function familyRoute(family: FeedFamily, store: FeedRoute): FeedRoute {
+  return Object.freeze({ gatewayUrl: store.gatewayUrl, target: store.target, family, own: OWN_NODE[family] }) as FeedRoute;
 }
 
 /**

@@ -148,10 +148,10 @@ test("sealed personal data is asked of the own node only once ours has failed", 
   assert.deepEqual(asked, ["ours", "own"]);
 });
 
-test("so are the feeds of sealed personal data; every other family is asked of both at once", async () => {
+test("so are the feeds an account keeps for itself; every other family is asked of both at once", async () => {
   openedAt(NODE);
   for (const [family, route] of Object.entries(FEED_ROUTES)) {
-    const sealed = ["holding", "recoveryPortability", "recoveryEnvelope"].includes(family);
+    const sealed = ["manifest", "holding", "names", "recoveryPortability", "recoveryEnvelope", "guardianIndex"].includes(family);
     network(real, real);
     assert.equal(await text({ ...route, thorough: true }), "signed", family);
     assert.deepEqual(asked, sealed ? ["ours"] : ["ours", "own"], family);
