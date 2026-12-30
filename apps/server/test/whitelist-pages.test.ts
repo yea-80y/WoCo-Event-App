@@ -79,3 +79,20 @@ test("the collection a deploy lists is the one this server built", () => {
     assert.doesNotMatch(src, /\bcontentHash\s*=(?!=)(?<!const contentHash =)/, `${file}: contentHash is never reassigned`);
   }
 });
+
+test("only the two deploy routes record a page as built here, and each records its own collection", () => {
+  // The relay lets an account sign the pointer of any page recorded this way (`builtPageOf`).
+  const found = sources(SRC).flatMap((p) => {
+    const src = readFileSync(p, "utf8");
+    return [...src.matchAll(/recordUpload\(\w+, \{\s*ref: (\w+),[^}]*?\bkind: ([^,\n]+),/g)].map((m) => [p.slice(SRC.length), m[2], m[1]].join(" "));
+  }).sort();
+  assert.deepEqual(found, [
+    'routes/site.ts "event-site-deploy" contentHash',
+    'routes/sites.ts "site-deploy" contentHash',
+    'routes/sites.ts "site-image" imageRef',
+  ]);
+  // Every call is one of those: none in another shape, and nobody imports it under another name.
+  for (const p of sources(SRC)) assert.doesNotMatch(readFileSync(p, "utf8"), /\brecordUpload\s+as\b/, p);
+  const calls = sources(SRC).flatMap((p) => [...readFileSync(p, "utf8").matchAll(/(?<!function )\brecordUpload\(/g)]);
+  assert.equal(calls.length, found.length);
+});

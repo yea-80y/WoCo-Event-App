@@ -30,6 +30,8 @@ import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
 import { organiserSaved } from "../lib/event/organiser-saved.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
+import { builtPageOf } from "../lib/swarm/storage-ledger.js";
+import { mantarayNodeAddress } from "@woco/shared/swarm/mantaray";
 import { hexToBytes } from "@noble/hashes/utils.js";
 
 /**
@@ -74,8 +76,10 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   // A stored SOC is listed on our gateway. Bee's /bzz reads a SOC root whole, taking its first
   // 8 bytes as the span (it never unwraps one: bee 2.8.3 file/joiner), which is within reach of
   // a writer who picks the identifier, the payload and the signature's nonce. A feed resolved
-  // at /bzz serves the chunk the SOC wraps, the payload. Every payload WoCo writes is JSON or a
-  // feed page, and neither reading of one can match.
+  // at /bzz serves the chunk the SOC wraps, the payload. The one page a payload may be is the last
+  // step of publishing a website or an event page: the owner signs the root node their page's feed
+  // moves to. It has to be a page this server built and stored for this same account, so nothing
+  // is served that it did not render. Every other payload WoCo writes is JSON or a feed page.
   const hex = (v: string, bytes?: number) => {
     const h = v.replace(/^0x/, "");
     return /^(?:[0-9a-fA-F]{2})*$/.test(h) && (bytes === undefined || h.length === bytes * 2) ? hexToBytes(h) : null;
@@ -85,7 +89,9 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   const asSoc = payload && identifier && signature && span
     ? Uint8Array.from([...identifier.subarray(8), ...signature, ...span, ...payload])
     : null;
-  if ((payload && servesAsPage(payload)) || (asSoc && servesAsPage(asSoc))) {
+  const foreignPage = payload && servesAsPage(payload)
+    && !builtPageOf(c.get("parentAddress") as string, mantarayNodeAddress(payload));
+  if (foreignPage || (asSoc && servesAsPage(asSoc))) {
     return c.json({ ok: false, error: "This payload would be served as a website; this route stores data only" }, 400);
   }
 
