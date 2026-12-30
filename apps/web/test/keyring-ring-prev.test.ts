@@ -132,6 +132,13 @@ test("the rotation: the ring it stores and the flip's compare-and-swap name the 
   assert.match(read("../src/lib/keyring/rotate-live.ts"), /storeRing: async \(\{ gen, secret, prevRing, members \}\) => \{[\s\S]*?prev: prevRing \? `0x\$\{prevRing\}` : NO_RING,/);
 });
 
+test("a recovery's ring names the one it replaces, and carries everyone on it (two doors PR 4)", () => {
+  // End to end in code-recover.test.ts: the simulated account takes a ring only over the one it anchors.
+  const put = read("../src/lib/auth/code-recover.ts");
+  assert.match(put, /const ring = await ringWithMembers\(\{[^}]*current: \{ ref: chain\.ringRef, ring: now\.ring \},[^}]*carryUnlisted: true,\s*recovery: true,\s*\}\);\s*const next = await io\.storeRing\(ring\);/);
+  assert.match(put, /\{ prev: chain\.ringRef, next \},/);
+});
+
 test("no other ring writer in the app: every call that builds or stores a ring, across apps/web/src - a new one must come with its own case here", () => {
   const src = fileURLToPath(new URL("../src", import.meta.url));
   const walk = (dir: string): string[] =>
@@ -147,6 +154,7 @@ test("no other ring writer in the app: every call that builds or stores a ring, 
     }
   }
   assert.deepEqual(calls.sort(), [
+    "lib/auth/code-recover-live.ts:storeKeyRing", // a recovery stores ringWithMembers' ring: its own case below
     "lib/keyring/account-keys.ts:storeKeyRing", // ringForChange stores ringWithMembers' ring
     "lib/keyring/account-keys.ts:storeKeyRing", // ringForSeedOnlyAdd (an email sign-in's add): its own case above
     "lib/keyring/members.ts:buildKeyRing", // ringWithMembers

@@ -394,7 +394,7 @@ test("rule 6.3 + 4.3: the second answer is by the new credential, unpinned; the 
   }
   const add = stepAt("add");
   inOrder(add, "await _addPasskeyHere(step);", "if (!stillOn(emailKey)) throw new m.OnePressStoppedError();");
-  assert.match(body("async function _upgradeToPasskeySafe("), /const stillOn = \(key: string \| null\) => \{\n\s+const now = _safeWho\(\);\n\s+return !!who && !!key && now\?\.account === who\.account && now\.key === key\.toLowerCase\(\);\n\s+\};/);
+  assert.match(body("async function _upgradeToPasskeySafe("), /const stillOn = \(key: string \| null\) => \{\n\s+const now = _safeWho\(\);\n\s+return _signOuts === outs && !!who && !!key && now\?\.account === who\.account && now\.key === key\.toLowerCase\(\);\n\s+\};/);
   assert.match(press, /passkey = a\.address;/, "the retire's check names the passkey the switch committed");
 });
 

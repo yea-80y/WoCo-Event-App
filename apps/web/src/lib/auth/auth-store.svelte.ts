@@ -242,6 +242,9 @@ let _deviceRole = $state(false);
 // Bumped by every relock and sign-out, so work that resumes after one - a Kernel
 // build that was waiting on the network - cannot put the keys back.
 let _lockGen = 0;
+/** Sign-outs begun. One takes several steps before the account is gone from memory, and a sign-in that runs beside it
+ *  must not outlive it. */
+let _signOuts = 0;
 
 // ZeroDev Kernel logins (passkey + web3auth). The Kernel smart-account address
 // is the parent identity; the identity seed stays on the raw signer key + its
@@ -3901,9 +3904,9 @@ async function startCodeRecovery(): Promise<import("./code-recovery.js").CodeRec
   ]);
   const mayOpen = (account: string) => {
     if (isConnected && _parent?.toLowerCase() !== account.toLowerCase()) throw new ShownError(m.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE);
-    const [kind, parent, key] = [_kind, _parent, _getSeedAddress()];
+    const [kind, parent, key, outs] = [_kind, _parent, _getSeedAddress(), _signOuts];
     return () => {
-      if (_kind !== kind || _parent !== parent || _getSeedAddress() !== key) throw new Error("recovery: this device's sign-in changed meanwhile");
+      if (_kind !== kind || _parent !== parent || _getSeedAddress() !== key || _signOuts !== outs) throw new Error("recovery: this device's sign-in changed meanwhile");
     };
   };
   return m.startRecovery<import("./passkey-account.js").AddedPasskey>({
@@ -3950,6 +3953,8 @@ async function _signInRecovered(
     still();
     const before = isConnected ? { kind: _kind, key: _getSeedAddress()?.toLowerCase() ?? null } : null;
     if (before) await resetSession();
+    // That can wait for a session being signed.
+    still();
     await _commitSafePasskey(login, commit, "signin");
     if (before) await _restoreAuthAfterRotation();
     if (before?.key && before.key !== passkey.address.toLowerCase()) {
@@ -6703,11 +6708,12 @@ async function _upgradeToPasskeySafe(onProgress?: (msg: string) => void): Promis
   const m = await import("./one-press.js");
   const who = _safeWho();
   const emailKey = who?.key ?? null;
+  const outs = _signOuts;
   // Each step runs only while this account is signed in the way the last one left it: a sign-out or another account
   // stops the press there.
   const stillOn = (key: string | null) => {
     const now = _safeWho();
-    return !!who && !!key && now?.account === who.account && now.key === key.toLowerCase();
+    return _signOuts === outs && !!who && !!key && now?.account === who.account && now.key === key.toLowerCase();
   };
   let passkey: string | null = null;
   await m.runOnePress<AddedHere & { address: string }, import("./device-link.js").LinkingPasskey>(
@@ -6921,6 +6927,7 @@ async function signRequest(
  * displaying "signed out" over a provider session that survived (#182).
  */
 async function logout(opts: { force?: boolean } = {}): Promise<void> {
+  _signOuts++;
   _cleanupAccountListener?.();
   _cleanupAccountListener = null;
   // Disconnect WalletConnect if it was used (no injected wallet present)

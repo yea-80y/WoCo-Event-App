@@ -70,7 +70,9 @@ test("PR 4: an entered code's keys leave the window for one caller, which holds 
   assert.match(b, /if \(isConnected && _parent\?\.toLowerCase\(\) !== account\.toLowerCase\(\)\) throw new ShownError\(m\.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE\);/);
   assert.match(b, /createAddedPasskey\(\{\s*exclude: \[\],/);
   // The answer it hands on throws once this device's sign-in is another, a sign-out included.
-  assert.match(b, /const \[kind, parent, key\] = \[_kind, _parent, _getSeedAddress\(\)\];\s*return \(\) => \{\s*if \(_kind !== kind \|\| _parent !== parent \|\| _getSeedAddress\(\) !== key\) throw/);
+  assert.match(b, /const \[kind, parent, key, outs\] = \[_kind, _parent, _getSeedAddress\(\), _signOuts\];\s*return \(\) => \{\s*if \(_kind !== kind \|\| _parent !== parent \|\| _getSeedAddress\(\) !== key \|\| _signOuts !== outs\) throw/);
+  // Counted as it begins: the account leaves memory only at a sign-out's end.
+  assert.match(STORE, /async function logout\(opts: \{ force\?: boolean \} = \{\}\): Promise<void> \{\s*_signOuts\+\+;/);
   // By the clock: a timer sleeps with the laptop.
   assert.match(b, /setInterval\(\(\) => \{\s*if \(Date\.now\(\) < at\) return;/);
   // The two spare places are a recovery's alone, whatever else learns to add a way in.
@@ -89,6 +91,7 @@ test("PR 4: the recovered passkey signs in by the linked device's rule - checked
     "still();",
     "const before = isConnected ? {",
     "if (before) await resetSession();",
+    "still();\n    await _commit",
     'await _commitSafePasskey(login, commit, "signin");',
     "if (before) await _restoreAuthAfterRotation();",
     // What opened the account here without the old sign-in: a later sign-out clears only the new key's.
