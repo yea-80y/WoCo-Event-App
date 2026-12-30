@@ -399,8 +399,8 @@ export type EmailOutcome =
   /** Mailer rejected it, or it never reached the mailer — either way a
    *  failure-ledger row exists for it. */
   | "failed"
-  /** Wallet-only buyer: nothing to send to. The first edition is bound to the
-   *  account at mint; there is no email to deliver. */
+  /** No email in the session. Checkout refuses such an order, so this is a fault of
+   *  ours, logged as an error: the buyer has no code to show. */
   | "no-address"
   /** Zero tickets issued — nothing to deliver. */
   | "nothing-issued"

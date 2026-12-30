@@ -922,10 +922,12 @@ describe("happy path", () => {
     // does, the buyer holds nothing that scans: the outcome says so rather than pretending
     // to deliver, and the log names the sale as an error.
     const logged = t.mock.method(console, "error", () => {});
-    const { f, outcome } = await run({ email: null, wallet: BUYER_WALLET });
+    const { s, f, outcome } = await run({ email: null, wallet: BUYER_WALLET });
     const lines = logged.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("no email to send them to"));
     assert.equal(lines.length, 1);
     assert.match(lines[0]!, /^\[fulfilment\] cs_test_1: 2 ticket\(s\) /);
+    assert.ok(lines[0]!.includes(s.metadata!.eventId!), "names the event");
+    assert.ok(!lines[0]!.toLowerCase().includes(BUYER_WALLET.toLowerCase()), "and never the buyer");
     assert.equal(outcome.issued, 2);
     assert.equal(outcome.email, "no-address");
     assert.equal(f.bindings.length, 1);
