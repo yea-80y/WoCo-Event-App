@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { REPORT_REASONS } from "@woco/shared";
 import {
-  canonicalId, getTakedown, recordSessionsStep, recordTakedown, restoreTakedown, unfinishedTakedowns, verdictOf,
+  canonicalId, getTakedown, isRefDenied, recordSessionsStep, recordTakedown, restoreTakedown, unfinishedTakedowns, verdictOf,
   type TakedownKind, type TakedownRow,
 } from "./store.js";
 
@@ -33,6 +33,8 @@ export interface Money {
   paidOutSales: number;
 }
 
+export type StoredFile = { kind: "picture"; ref: string } | { kind: "page"; of: "site" | "event"; id: string; ref: string };
+
 export interface TakedownDeps {
   /**
    * Null when it cannot be read: a takedown must not wait on the content. `unknown`, here and in `site`:
@@ -45,6 +47,11 @@ export interface TakedownDeps {
   signerOf(eventId: string): string | undefined;
   /** The website as published now. Null when there is none; rejects when it cannot be read. */
   site(siteId: string): Promise<{ owner: string; name?: unknown; feedSigner?: string; pictures: unknown[] } | null>;
+  /**
+   * What this server stored for the account, newest first: every page it built, and the pictures of its websites.
+   * The server's own record, so it also names what the account's saved designs no longer do.
+   */
+  stored(address: string): StoredFile[];
   /** Rejects when it cannot be read: an empty list would say the account has no events. */
   creatorEvents(address: string): Promise<Array<{ eventId: string; title: string }>>;
   isListed(eventId: string): boolean;
@@ -80,6 +87,8 @@ export interface FileCheck {
   notPicture?: true;
   /** Nobody could say just now what it is. */
   unread?: true;
+  /** Stored for a website of the same account, and not in this one's saved design. "down" leaves it: name it by hand. */
+  notInDesign?: true;
   /** Other public events that show it. */
   alsoShownBy?: string[];
 }
@@ -117,13 +126,27 @@ export interface Preview {
 }
 
 const codeOf = (p: Omit<Preview, "confirm">): string => {
-  // Not `unread`: a slow read would then refuse a takedown of exactly what was seen.
+  // Not `unread`: a slow read would then refuse a takedown of exactly what was seen. Nor what "down" leaves:
+  // somebody storing pictures without pause would then never be taken down.
   const looked = (files: FileCheck[]) => files.map((f) => [f.ref, !!f.notPicture, f.alsoShownBy ?? []]);
   return createHash("sha256")
-    .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? [], [...p.refs].sort(), looked(p.pictures), looked(p.files)]))
+    .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? [], [...p.refs].sort(), looked(p.pictures.filter((f) => !f.notInDesign)), looked(p.files)]))
     .digest("hex")
     .slice(0, 8);
 };
+
+/** Then it goes on without: something that must come down cannot wait for a store that does not answer. */
+const READ_WAIT_MS = 15_000;
+
+async function inTime<T>(read: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("no answer in time")), READ_WAIT_MS); });
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const CHECKS_AT_ONCE = 16;
 /** After this the rest are reported as unchecked, or a slow store would hold the operator's request. */
@@ -172,7 +195,37 @@ function isOthers(ref: string, owner: string | null, deps: TakedownDeps): boolea
 }
 
 const text = (x: unknown): string | undefined => (typeof x === "string" ? x : undefined);
-const pictureRef = (ref: unknown): string | null => (typeof ref === "string" && !/^0+$/.test(ref) ? canonicalId("ref", ref) : null);
+
+/**
+ * The files behind the pictures its maker signed. A page puts whatever they wrote behind our gateway's address, so one
+ * written another way (`<address>?x`) still shows. What cannot be told for certain is said, never dropped.
+ */
+function pictureRefs(signed: unknown[], notes: string[]): string[] {
+  const refs: string[] = [], odd: string[] = [];
+  for (const x of signed) {
+    if (!x || (typeof x === "string" && /^0*$/.test(x))) continue;
+    const plain = typeof x === "string" ? canonicalId("ref", x) : null;
+    const inside = plain ?? (typeof x === "string" ? /[0-9a-f]{64}/i.exec(x)?.[0].toLowerCase() : undefined);
+    if (inside) refs.push(inside);
+    if (!plain) odd.push(String(typeof x === "string" ? x : JSON.stringify(x)).slice(0, 100));
+  }
+  if (odd.length > 0) {
+    notes.push(`${odd.length} of its pictures ${odd.length === 1 ? "is" : "are"} not written as a plain address, so what the page shows may not be listed here: look at the page, and name the file in \`refs\`. ${odd.slice(0, 3).map((x) => JSON.stringify(x)).join(", ")}`);
+  }
+  return refs;
+}
+
+/** Enough to find one on a page by eye. The rest are counted in a note. */
+const MAX_STORED_PICTURES = 100;
+
+function notInDesign(stored: string[], shows: string[], notes: string[]): FileCheck[] {
+  const more = [...new Set(stored)].filter((h) => !shows.includes(h));
+  if (more.length > MAX_STORED_PICTURES) notes.push(`${more.length - MAX_STORED_PICTURES} older pictures its account stored are not listed.`);
+  return more.slice(0, MAX_STORED_PICTURES).map((ref) => ({
+    ref, notInDesign: true as const,
+    warning: "Its account stored this for a website, and it is not in this one's saved design. If the page shows it, name it in `refs`: \"down\" does not take it",
+  }));
+}
 
 /** Other files an operator names, in one spelling. Null when one is not an address. */
 export function cleanRefs(refs: string[]): string[] | null {
@@ -191,14 +244,14 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   if (deps.pagesUnread()) notes.push("The record of published pages cannot be read: this names none of its pages, and cannot tell if a file is somebody else's page. Press again once it is repaired.");
   const eventsOf = async (address: string | undefined) => {
     if (!address) return [];
-    return deps.creatorEvents(address).catch(() => {
+    return inTime(deps.creatorEvents(address)).catch(() => {
       notes.push(`The account's list of events could not be read.${kind === "account" ? " Some of its events may stay up: press again when it can be." : ""}`);
       return [];
     });
   };
-  const done = async (p: Omit<Preview, "confirm" | "kind" | "id" | "verdict" | "pictures" | "files" | "notes"> & { pictures?: string[] }): Promise<Preview> => {
-    const { pictures: shows = [], ...rest } = p;
-    const pictures = await checkFiles([...new Set(shows)], kind === "event" ? id : null, deps);
+  const done = async (p: Omit<Preview, "confirm" | "kind" | "id" | "verdict" | "pictures" | "files" | "notes"> & { pictures?: string[]; alsoStored?: string[] }): Promise<Preview> => {
+    const { pictures: shows = [], alsoStored = [], ...rest } = p;
+    const pictures = [...await checkFiles([...new Set(shows)], kind === "event" ? id : null, deps), ...notInDesign(alsoStored, shows, notes)];
     const files = await checkFiles([...new Set([...(kind === "ref" ? [id] : []), ...named])], kind === "event" ? id : null, deps);
     if (pictures.length + files.length > 0) notes.push("Files are checked against public events only: an unlisted event, a website or a profile may show the same one.");
     if (!p.found) notes.push("Nothing here knows this id. Check it before you go on.");
@@ -209,35 +262,42 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   if (kind === "ref") return done({ found: true, refs: [id] });
 
   const builds = deps.builds().filter((b) => (kind === "account" ? b.owner === id : b.kind === kind && b.id === id));
-  const pages = builds.flatMap((b) => [b.manifest, b.latestRef, ...(b.past ?? [])]);
+  const recordedPages = builds.flatMap((b) => [b.manifest, b.latestRef, ...(b.past ?? [])]);
+  /** With every page the server built for it, also one from before the record of pages kept earlier ones. */
+  const pagesFor = (address: string | undefined): string[] => {
+    const stored = address ? deps.stored(address) : [];
+    return [...recordedPages, ...stored.flatMap((u) => (u.kind === "page" && (kind === "account" || (u.of === kind && u.id === id)) ? [u.ref] : []))];
+  };
 
   if (kind === "site") {
-    const site = await deps.site(id).catch(() => {
+    const site = await inTime(deps.site(id)).catch(() => {
       notes.push("The website could not be read, so its pictures are not listed here and stay up. Preview it again later.");
       return null;
     });
     const owner = builds[0]?.owner ?? site?.owner.toLowerCase();
-    if (site) notes.push("Only the pictures it shows now are listed. Name an earlier one in `refs`.");
+    const pictures = pictureRefs(site?.pictures ?? [], notes);
+    if (site) notes.push("Its pictures are listed from its saved design. The published page may be older, or show one from elsewhere: look at the page, and name any other in `refs`.");
     return done({
       found: builds.length > 0 || !!site,
       ...(text(site?.name) ? { title: text(site?.name) } : {}),
       ...(owner ? { owner } : {}),
       ...(site?.feedSigner ? { feedSigner: site.feedSigner.toLowerCase() } : {}),
       events: await eventsOf(owner),
-      refs: pages,
-      pictures: (site?.pictures ?? []).map(pictureRef).filter((h) => h !== null),
+      refs: pagesFor(owner),
+      pictures,
+      alsoStored: owner ? deps.stored(owner).flatMap((u) => (u.kind === "picture" ? [u.ref] : [])) : [],
     });
   }
   if (kind === "account") {
     const events = await eventsOf(id);
     const sites = builds.filter((b) => b.kind === "site").map((b) => b.id).sort();
     notes.push("Its pictures stay on our gateway: take down the event or website that shows one, or name the file in `refs`.");
-    return done({ found: events.length > 0 || sites.length > 0, owner: id, events, sites, money: deps.accountMoney(id), refs: pages });
+    return done({ found: events.length > 0 || sites.length > 0, owner: id, events, sites, money: deps.accountMoney(id), refs: pagesFor(id) });
   }
-  const event = await deps.event(id).catch(() => null);
+  const event = await inTime(deps.event(id)).catch(() => null);
   const owner = deps.creatorOf(id) ?? canonicalId("account", text(event?.creator) ?? "") ?? undefined;
   const signer = deps.signerOf(id);
-  const picture = pictureRef(event?.imageHash);
+  const pictures = pictureRefs([event?.imageHash], notes);
   if (!event) notes.push("The event could not be read, so its picture is not listed here and stays up. Preview it again later.");
   return done({
     found: !!event || !!owner,
@@ -249,8 +309,8 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     ticketsSold: deps.ticketsSold(id),
     money: deps.eventMoney(id),
     events: await eventsOf(owner),
-    refs: pages,
-    pictures: picture ? [picture] : [],
+    refs: pagesFor(owner),
+    pictures,
   });
 }
 
@@ -280,17 +340,19 @@ export async function takeDown(req: TakedownRequest, deps: TakedownDeps): Promis
   if (!extra) return { ok: false, status: 400, error: "`refs` are 64-character Swarm addresses" };
   const p = await previewTakedown(req.kind, req.id, deps, extra);
   if (!p) return { ok: false, status: 400, error: `Not a valid ${req.kind} id` };
-  if (p.pictures.length > 0 && req.picture !== "down" && req.picture !== "leave") {
+  if (p.pictures.some((f) => !f.notInDesign) && req.picture !== "down" && req.picture !== "leave") {
     return { ok: false, status: 400, error: 'Look at its pictures, then say `picture`: "down" or "leave"' };
   }
-  const pictures = req.picture === "down" ? p.pictures.filter((f) => !f.notPicture && !f.unread).map((f) => f.ref) : [];
-  const picturesLeft = p.pictures.map((f) => f.ref).filter((h) => !pictures.includes(h) && !extra.includes(h));
+  const pictures = req.picture === "down" ? p.pictures.filter((f) => !f.notPicture && !f.unread && !f.notInDesign).map((f) => f.ref) : [];
   if (p.files.map((f) => f.ref).some((h) => isOthers(h, req.kind === "ref" ? null : p.owner ?? null, deps))) {
     return { ok: false, status: 400, error: "One of those is the WoCo app or somebody else's page. Take a page down by its website or event id." };
   }
   if (req.confirm !== p.confirm) {
     return { ok: false, status: 409, error: "`confirm` does not match. Preview it again, with the same `refs`: what is behind this id is not what you saw." };
   }
+  // Also what an earlier press took: a repeat only adds, so a "leave" after a "down" leaves nothing up.
+  const refs = [...p.refs, ...extra, ...pictures];
+  const picturesLeft = p.pictures.map((f) => f.ref).filter((h) => !refs.includes(h));
   const recorded = recordTakedown({
     kind: req.kind,
     id: p.id,
@@ -298,7 +360,7 @@ export async function takeDown(req: TakedownRequest, deps: TakedownDeps): Promis
     by: req.by,
     ...(req.note ? { note: req.note } : {}),
     ...(req.report ? { report: req.report } : {}),
-    refs: [...p.refs, ...extra, ...pictures],
+    refs,
     ...(req.kind === "account" ? { events: (p.events ?? []).map((e) => e.eventId) } : {}),
     about: {
       ...(p.owner ? { owner: p.owner } : {}),
@@ -329,7 +391,7 @@ export async function takeDown(req: TakedownRequest, deps: TakedownDeps): Promis
     deps.syncGateway().catch(() => false),
     Promise.race([expireFor(recorded.row, deps), new Promise((r) => setTimeout(r, SESSIONS_WAIT_MS).unref())]),
   ]);
-  return { ok: true, created: recorded.created, row: getTakedown(req.kind, p.id) ?? recorded.row, gatewayTold, picturesLeft, notes: p.notes };
+  return { ok: true, created: recorded.created, row: getTakedown(req.kind, p.id) ?? recorded.row, gatewayTold, picturesLeft: picturesLeft.filter((h) => !isRefDenied(h)), notes: p.notes };
 }
 
 function attempt(what: string, step: () => unknown): void {

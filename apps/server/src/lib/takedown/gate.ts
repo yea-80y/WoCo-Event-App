@@ -10,6 +10,7 @@
 import { CONTENT_REMOVED, CONTENT_UNCHECKED, CONTENT_UNCHECKED_TEXT, EVENT_REMOVED_TEXT, SALES_UNCHECKED_TEXT, SITE_REMOVED_TEXT, type ContentVerdict } from "@woco/shared";
 import { cancellationGate } from "../event/cancellations.js";
 import { feedSignerRecordHealth, getRecordedFeedSigner } from "../event/feed-signer-record.js";
+import { getListingSeed } from "../event/listing-state.js";
 import { accountEventVerdict, anyAccountDown, takedownsUnreadable, verdictOf } from "./store.js";
 
 export function accountVerdict(address: string): ContentVerdict {
@@ -26,6 +27,10 @@ export function eventVerdict(eventId: string): ContentVerdict {
   if (own !== "open" || !anyAccountDown()) return own;
   const recorded = getRecordedFeedSigner(eventId);
   if (recorded) return accountVerdict(recorded.creatorAddress);
+  // Written here when it was made, so it also answers for one the account's own list never got. Only ever a reason
+  // to refuse: an event listed from elsewhere names its own maker.
+  const seeded = getListingSeed(eventId)?.creatorAddress;
+  if (seeded && accountVerdict(seeded) === "removed") return "removed";
   const listed = accountEventVerdict(eventId);
   if (listed !== "open") return listed;
   // An account is down and who made this event cannot be read.

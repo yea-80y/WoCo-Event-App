@@ -21,6 +21,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ContentVerdict } from "@woco/shared";
 import { makeStoreDir, writeJsonAtomic } from "../marketing/persist.js";
 
@@ -250,13 +251,16 @@ export function recordTakedown(input: TakedownInput, now = Date.now()): RecordRe
   const wanted = [...(input.kind === "ref" ? [id] : []), ...(input.refs ?? []).map((h) => canonicalId("ref", h)).filter((h): h is string => h !== null)];
   const existing = rows.get(name);
   const refs = [...new Set([...(existing?.refs ?? []), ...wanted])].sort();
-  const mine = input.kind === "account" ? (input.events ?? []).filter((e) => canonicalId("event", e) === e) : [];
+  const mine = input.kind === "account" ? (input.events ?? []).filter((e) => typeof e === "string" && canonicalId("event", e) === e) : [];
   const events = [...new Set([...(existing?.events ?? []), ...mine])].sort();
+  // What an earlier press found stands, and what it left up stays named until a later one takes it.
+  const { picturesLeft: _, ...found } = { ...input.about, ...existing?.about };
+  const left = [...new Set([...(existing?.about?.picturesLeft ?? []), ...(input.about?.picturesLeft ?? [])])].filter((h) => !refs.includes(h));
+  const about: TakedownAbout = { ...found, ...(left.length > 0 ? { picturesLeft: left } : {}) };
   if (existing) {
-    if (refs.length === existing.refs.length && events.length === (existing.events ?? []).length) {
-      return { ok: true, created: false, row: structuredClone(existing) };
-    }
-    const grown = { ...existing, refs, ...(events.length > 0 ? { events } : {}) };
+    const { about: _before, ...kept } = existing;
+    const grown: TakedownRow = { ...kept, refs, ...(events.length > 0 ? { events } : {}), ...(Object.keys(about).length > 0 ? { about } : {}) };
+    if (isDeepStrictEqual(grown, existing)) return { ok: true, created: false, row: structuredClone(existing) };
     return save(name, grown) ? { ok: true, created: false, row: structuredClone(grown) } : { ok: false, why: "not-saved" };
   }
   const at = new Date(now).toISOString();
@@ -271,7 +275,7 @@ export function recordTakedown(input: TakedownInput, now = Date.now()): RecordRe
     at,
     refs,
     ...(events.length > 0 ? { events } : {}),
-    ...(input.about && Object.keys(input.about).length > 0 ? { about: input.about } : {}),
+    ...(Object.keys(about).length > 0 ? { about } : {}),
     ...(input.kind === "event" || input.kind === "account" ? { sessions: { done: false, at } } : {}),
   };
   return save(name, row) ? { ok: true, created: true, row: structuredClone(row) } : { ok: false, why: "not-saved" };

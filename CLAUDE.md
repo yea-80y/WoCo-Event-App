@@ -612,6 +612,12 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     passkey a co-owner): losing it lets a REMOVED first passkey back in through its
     counterfactual during an RPC outage. A build older than #746 ignores the field
     and refuses co-owned accounts - fails closed on a rollback)
+  safe-accounts.json (Safe stack only: what `kernel-deployed.json` is for Kernels - each account's owner set as last
+    read, and the keys seen leaving it. Losing it lets a REMOVED first key back in while Base cannot be read, and an
+    account that has locked again loses WoCo's help to get back in until it unlocks. Unreadable = moved aside, red on health)
+  safe-gas-months.json (Safe stack only: the changes to each account's ways in WoCo paid for in the last 30 days, adds
+    and removals apart; the limits are `SAFE_SPONSOR_LIMITS`. Losing it only starts everybody's count again. Unreadable =
+    never overwritten, counted in memory, nobody locked out, `/api/health` `safeSponsor` alarm)
   stripe-accounts.json · stripe-payout-ledger.json · stripe-payout-intents.json
   stripe-payout-surplus.json (#781 part 2 — surplus clocks. Losing it only restarts the 7-day
     wait before money the ledger cannot explain is paid out; it never pays early)
@@ -815,8 +821,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
   takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
-    Losing one puts it back up. A file unreadable = what it names stays down; the folder unreadable = events are neither shown nor
-    sold, websites and names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
+    Losing one puts it back up. A file unreadable = what it names stays down, and while it is an account's, every event with no
+    feed-signer record is neither shown nor sold; the folder unreadable = events are neither shown nor sold, websites and
+    names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
     expired after 10 min or the gateway's own list is behind. Restoring an old backup: compare `takedowns.down` first, a later
     takedown would be undone. `/api/ops/takedowns`. ROLLBACK: an older build ignores it: everything is back up except at the gateway,
     a blocked account works again, and held payouts go out at the next sweep. It also drops `past` from `name-targets.json` on its

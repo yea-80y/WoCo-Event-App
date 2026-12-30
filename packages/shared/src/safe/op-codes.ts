@@ -5,7 +5,9 @@
  *
  * Sponsor (`/api/safe-op/*`, `lib/safe-gas/policy.ts`) - every refusal:
  *   bad_request 400 · not_your_account 403 · locked 403 · not_payable 403 · unknown_op 404 ·
- *   stale 409 · in_flight 409 · rate_limited 429 · busy 429 · unavailable 503
+ *   stale 409 · in_flight 409 · rate_limited 429 · monthly_limit 429 · busy 429 · unavailable 503
+ *   (`monthly_limit`: the account's paid changes for the month are used; its message is for the person, with the day
+ *   one is free again, because the numbers live on the server only)
  *   (the server's `REFUSAL_STATUS` is the authority for each status)
  *
  * Refresh (`POST /api/auth/safe-refresh`, `routes/safe-refresh.ts`) - every refusal; its answers
@@ -22,6 +24,7 @@ export const SAFE_SPONSOR_REFUSALS = [
   "stale",
   "in_flight",
   "rate_limited",
+  "monthly_limit",
   "busy",
   "unknown_op",
   "unavailable",

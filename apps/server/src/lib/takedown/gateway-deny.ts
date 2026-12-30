@@ -64,6 +64,9 @@ let lastOkAt: number | null = null;
 let extra: string[] = [];
 /** When the gateway found its own copy unreadable, and which copy that was. */
 let setAsideSeen: { name: string; at: number } | null = null;
+/** What it held after the last good sync. One of ours gone since means it lost its list. */
+let held = new Set<string>();
+let lostAt: number | null = null;
 
 /** Send what the gateway lacks. Never throws: the outcome is on `/api/health`. */
 export async function syncDenied(gateway: DenyGateway | null = live, now = Date.now()): Promise<boolean> {
@@ -72,11 +75,17 @@ export async function syncDenied(gateway: DenyGateway | null = live, now = Date.
     const { refs: theirs, setAside } = await gateway.list();
     const ours = deniedRefs();
     const missing = ours.filter((h) => !theirs.has(h));
+    const lost = missing.filter((h) => held.has(h)).length;
+    if (lost > 0) {
+      lostAt = now;
+      console.error(`[takedowns] ALARM: the gateway no longer had ${lost} address(es) it was given, and served them until now. Sent again.`);
+    }
     for (let i = 0; i < missing.length; i += PER_CALL) await gateway.add(missing.slice(i, i + PER_CALL));
     if (setAside && setAsideSeen?.name !== setAside) {
       setAsideSeen = { name: setAside, at: now };
       console.error(`[takedowns] ALARM: the gateway could not read its never-show list and served everything on it until now. ${missing.length} address(es) sent again; its old copy is ${setAside}`);
     }
+    held = new Set([...theirs, ...missing]);
     const known = new Set(ours);
     extra = [...theirs].filter((h) => !known.has(h));
     failingSince = null;
@@ -100,6 +109,7 @@ export async function releaseDenied(refs: string[], gateway: DenyGateway | null 
     try {
       await gateway.remove(ref);
       done.push(ref);
+      held.delete(ref);
       extra = extra.filter((h) => h !== ref);
     } catch (err) {
       // Found again by the next sync, as an extra: red until somebody releases it.
@@ -116,7 +126,8 @@ export function gatewayExtras(): string[] {
 /** Counts only: the endpoint is public. */
 export function gatewayDenyHealth(now = Date.now()) {
   const failing = failingSince !== null && now - failingSince >= ALARM_MS;
-  const lostItsList = setAsideSeen !== null && now - setAsideSeen.at < SET_ASIDE_ALARM_MS;
+  const lately = (at: number | null | undefined): boolean => typeof at === "number" && now - at < SET_ASIDE_ALARM_MS;
+  const lostItsList = lately(setAsideSeen?.at) || lately(lostAt);
   return {
     ok: !failing && extra.length === 0 && !lostItsList,
     lastOkAt: lastOkAt === null ? null : new Date(lastOkAt).toISOString(),
@@ -137,4 +148,6 @@ export function _resetGatewayDenyForTest(): void {
   lastOkAt = null;
   extra = [];
   setAsideSeen = null;
+  held = new Set();
+  lostAt = null;
 }

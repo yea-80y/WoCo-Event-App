@@ -2,7 +2,7 @@
 
 import { eachSiteImage } from "@woco/shared";
 import { eventVerdict } from "./gate.js";
-import { finishTakedowns, type Money, type TakedownDeps } from "./actions.js";
+import { finishTakedowns, type Money, type StoredFile, type TakedownDeps } from "./actions.js";
 import { denySyncDue, releaseDenied, syncDenied } from "./gateway-deny.js";
 import { cancellationGate } from "../event/cancellations.js";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
@@ -21,6 +21,7 @@ import { getStripe } from "../stripe/client.js";
 import { listByOrganiser, listEntriesForEvent, type PayoutLedgerEntry } from "../stripe/payout-ledger.js";
 import { isSaleVoid, listSalesForEvent, liveSlots } from "../stripe/ticket-sales.js";
 import { allNameTargets, nameTargetsHealth } from "../sub-ens/name-targets.js";
+import { getUploads } from "../swarm/storage-ledger.js";
 
 function moneyOf(entries: PayoutLedgerEntry[]): Money {
   const held = entries.filter((e) => e.status === "held");
@@ -48,6 +49,11 @@ export const liveTakedownDeps: TakedownDeps = {
     eachSiteImage(read.site, (ref) => { pictures.push(ref); });
     return { owner: read.site.ownerAddress, name: read.site.theme?.brandName, ...(read.siteFeedSigner ? { feedSigner: read.siteFeedSigner } : {}), pictures };
   },
+  stored: (address) => getUploads(address).flatMap((u): StoredFile[] => {
+    if (u.kind === "site-image") return [{ kind: "picture", ref: u.ref }];
+    const of = u.kind === "site-deploy" ? "site" : u.kind === "event-site-deploy" ? "event" : null;
+    return of && u.note ? [{ kind: "page", of, id: u.note, ref: u.ref }] : [];
+  }).reverse(),
   async creatorEvents(address) {
     const list = await readCreatorEvents(address);
     if (!list) throw new Error("the account's list of events cannot be read");

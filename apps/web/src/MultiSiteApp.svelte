@@ -13,7 +13,7 @@
   import { addFontFaces, fontStack } from './lib/components/site/layout/fonts.js';
   import type { SiteEdit } from './lib/components/site/layout/site-edit.js';
   import { accentInk } from './lib/utils/accent-ink.js';
-  import { setTitle } from './lib/seo/head.js';
+  import { setMetaDescription, setTitle } from './lib/seo/head.js';
   import { takenDown } from './lib/takedown/taken-down.js';
   import { siteImageUrl, takePreviewPhotos } from './lib/components/site/site-image-url.svelte.js';
   // True when config arrives from the builder by postMessage rather than the
@@ -272,7 +272,12 @@
   });
 
   $effect(() => {
-    if (removed) return setTitle(SITE_REMOVED_TEXT);
+    if (removed) {
+      setTitle(SITE_REMOVED_TEXT);
+      // Written over, not taken away: the one put in when it was published would stay.
+      setMetaDescription(SITE_REMOVED_TEXT);
+      return;
+    }
     if (!site || route.type !== 'page') return;
     const page = currentPage(route.slug);
     if (page) {

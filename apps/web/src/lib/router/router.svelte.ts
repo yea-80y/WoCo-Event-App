@@ -49,7 +49,7 @@
  */
 
 import { FEATURES } from "@woco/shared";
-import { RECOVERY_RAIL } from "../auth/backup-prompt.js";
+import { RECOVERY_CODE_RAIL, RECOVERY_RAIL } from "../auth/backup-prompt.js";
 import { restoreEscapedRoute } from "../browser/in-app-route.js";
 import { installWeb3AuthRedirectCapture } from "../auth/web3auth-redirect.js";
 import { holdKeepLink, stripKeepLink } from "../holding/keep-capture.js";
@@ -205,6 +205,7 @@ function matchRoute(pathWithQuery: string): Match {
   // here: `update()` strips it first. Off, the path is an unknown one.
   if (path === "/keep" && FEATURES.holdingReceiptsAllowed) return { route: "keep", params: {}, surface: "attendee" };
   if (path === "/recover" && RECOVERY_RAIL) return { route: "recover", params: {}, surface: "attendee" };
+  if (path === "/recovery-code" && RECOVERY_CODE_RAIL) return { route: "recovery-code", params: {}, surface: "attendee" };
   if (path === "/profile") return { route: "profile", params: {}, surface: "attendee" };
   const soonMatch = path.match(/^\/soon\/(.+)$/);
   if (soonMatch) return { route: "soon", params: { feature: soonMatch[1] }, surface: "attendee" };

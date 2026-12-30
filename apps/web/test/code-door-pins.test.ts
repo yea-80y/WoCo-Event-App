@@ -30,7 +30,10 @@ function body(decl: string): string {
 }
 
 test("T2.8 nothing on the code's path writes to this device", () => {
-  const files = ["lib/auth/code-door.ts", "lib/auth/code-door-live.ts", "lib/auth/door-kinds.ts", "lib/components/passkeys/RecoveryCodePanel.svelte"];
+  const files = ["lib/auth/code-door.ts", "lib/auth/code-door-live.ts", "lib/auth/door-kinds.ts", "lib/components/passkeys/RecoveryCodePanel.svelte",
+    // Getting back in (PR 4).
+    "lib/auth/code-recover.ts", "lib/auth/code-recover-live.ts", "lib/auth/code-recovery.ts", "lib/auth/code-session.ts", "lib/components/passkeys/RecoverWithCode.svelte",
+  ];
   for (const f of files) {
     assert.doesNotMatch(code(read(f)), /localStorage|sessionStorage|indexedDB|putKV|delKV|caches\.|document\.cookie/, f);
   }
@@ -50,6 +53,72 @@ test("T2.8 the code's keys leave the window for one caller, which hands them to 
   // Nothing logs the door or its keys.
   assert.doesNotMatch(LIVE, /console\./);
   assert.doesNotMatch(code(read("lib/auth/code-door.ts")), /console\.\w+\([^)]*\bdoor\b/);
+});
+
+test("PR 4: an entered code's keys leave the window for one caller, which holds them until the recovery ends", () => {
+  const using = (re: RegExp) =>
+    walk(SRC)
+      .filter((f) => !f.includes("auth-window") && re.test(code(readFileSync(f, "utf8"))))
+      .map((f) => f.slice(SRC.length))
+      .sort();
+  assert.deepEqual(using(/(?:inWindow|passkeyWindow|_runWindow)\("code-recover"|\benterRecoveryCode\b/), ["lib/auth/auth-store.svelte.ts", "lib/auth/passkey-account.ts"]);
+  assert.deepEqual(using(/\bstartRecovery\b/), ["lib/auth/auth-store.svelte.ts", "lib/auth/code-recovery.ts"]);
+  const b = body("async function startCodeRecovery(");
+  assert.match(b, /\{\s*if \(ACCOUNT_STACK !== "safe"\) throw new ShownError\(NOT_YET_MESSAGE\);/);
+  assert.match(b, /enterCode: \(\) => enterRecoveryCode\(\),/);
+  // Another account signed in here is never replaced; the passkey that stopped working never blocks a new one.
+  assert.match(b, /if \(isConnected && _parent\?\.toLowerCase\(\) !== account\.toLowerCase\(\)\) throw new ShownError\(m\.RECOVER_SIGNED_IN_ELSEWHERE_MESSAGE\);/);
+  assert.match(b, /createAddedPasskey\(\{\s*exclude: \[\],/);
+  // The answer it hands on throws once this device's sign-in is another, a sign-out included.
+  assert.match(b, /const \[kind, parent, key, outs\] = \[_kind, _parent, _getSeedAddress\(\), _signOuts\];\s*return \(\) => \{\s*if \(_kind !== kind \|\| _parent !== parent \|\| _getSeedAddress\(\) !== key \|\| _signOuts !== outs\) throw/);
+  // Counted as it begins: the account leaves memory only at a sign-out's end.
+  assert.match(STORE, /async function logout\(opts: \{ force\?: boolean \} = \{\}\): Promise<void> \{\s*_signOuts\+\+;/);
+  // A stale session cleared after start-up never passes through `logout`.
+  assert.match(STORE, /async function clearAllAuth\(\): Promise<void> \{\s*\/\/[^\n]*\n\s*_signOuts\+\+;/);
+  // By the clock: a timer sleeps with the laptop.
+  assert.match(b, /setInterval\(\(\) => \{\s*if \(Date\.now\(\) < at\) return;/);
+  // The two spare places are a recovery's alone, whatever else learns to add a way in.
+  // Twice: the ring that carries the passkey, and the change that adds it.
+  assert.deepEqual(using(/recovery: true/), ["lib/auth/code-recover-live.ts", "lib/auth/code-recover.ts"]);
+  for (const f of ["lib/auth/code-recover.ts", "lib/auth/code-recover-live.ts", "lib/auth/code-recovery.ts", "lib/auth/code-session.ts"]) {
+    assert.doesNotMatch(code(read(f)), /console\.\w+\([^)]*\b(?:door|keys)\b[^."']/, f);
+  }
+});
+
+test("PR 4: the recovered passkey signs in by the linked device's rule - checked before anything is kept, another account never replaced", () => {
+  const b = body("async function _signInRecovered(");
+  const order = [
+    'if (_busy) throw new Error("A sign-in is already in progress.");',
+    "const commit = await _safeCarriedCheck(login, got, got.listedAt);",
+    "still();",
+    "const before = isConnected ? {",
+    "if (before) await resetSession();",
+    "still();\n    await _commit",
+    'await _commitSafePasskey(login, commit, "signin", still);',
+    "if (before) await _restoreAuthAfterRotation();",
+    // What opened the account here without the old sign-in: a later sign-out clears only the new key's.
+    'if (before.kind === "web3auth") {',
+    "await _forgetEmailSignIn(before.key)",
+    "await clearDeviceUnlock(before.key)",
+    "await clearChainWindow(before.key)",
+    "return _settleLinkedPasskeySafe(",
+  ].map((s) => {
+    const i = b.indexOf(s);
+    assert.ok(i >= 0, `missing: ${s}`);
+    return i;
+  });
+  assert.deepEqual(order, [...order].sort((x, y) => x - y));
+});
+
+test("a sign-out begun while a replacing sign-in is being saved stands: asked after the writes, before memory, and the writes go", () => {
+  const b = body("async function _commitSafePasskey(");
+  assert.match(
+    b,
+    /await putKV\(StorageKeys\.SEED_ADDRESS, account\.address\);\s*try \{\s*still\(\);\s*\} catch \(e\) \{[^}]*await Promise\.all\(\[delKV\(StorageKeys\.AUTH_KIND\), delKV\(StorageKeys\.PARENT_ADDRESS\), delKV\(StorageKeys\.SEED_ADDRESS\)\]\);\s*throw e;\s*\}\s*_kind = "passkey";/,
+  );
+  // Nothing is awaited between that question and the whole of memory's switch.
+  const flip = b.slice(b.indexOf('_kind = "passkey";'), b.indexOf("_deviceRole = false;"));
+  assert.ok(flip.includes("_seedAddress = account.address;") && !flip.includes("await "));
 });
 
 test("T2.8 a recovery code is no way to sign in: no login kind names it", () => {

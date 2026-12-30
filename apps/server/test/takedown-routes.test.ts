@@ -218,7 +218,7 @@ test("the ops routes: look, take down, put back - and nothing without the token,
   const auth = { authorization: `Bearer ${process.env.OPS_TOKEN}`, ...ip };
   const asked: string[] = [];
   moderation._setTakedownDepsForTest({
-    event: async () => ({ title: "Big Night", creator: me, imageHash: PIC }), creatorOf: () => me, signerOf: () => undefined, site: async () => null, pagesUnread: () => false, creatorEvents: async () => [],
+    event: async () => ({ title: "Big Night", creator: me, imageHash: PIC }), creatorOf: () => me, signerOf: () => undefined, site: async () => null, pagesUnread: () => false, creatorEvents: async () => [], stored: () => [],
     isListed: () => true, isCancelled: () => false, ticketsSold: () => 3,
     eventMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }), accountMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }),
     builds: () => [], pictureAt: async () => "picture", eventsShowing: async () => [], appRef: () => null, stripeAccountOf: () => undefined, expireSessions: async () => 0, endSends: () => 0,

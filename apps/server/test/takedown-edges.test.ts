@@ -12,7 +12,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
-const READS = /\b(getEvent|getEventOnce|getEventForDisplayMemo|readEventDetails|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSiteConfig|resolveSeriesPayment)\(/;
+const READS = /\b(getEvent|getEventOnce|getEventForDisplayMemo|readEventDetails|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSiteConfig|resolveSiteConfigOrNull|resolveSiteEventSigner|getSiteTheme|getCreatorSites|readCreatorEvents|getEventsSnapshot|getEventBySigner|getEventForOwnerRead|readSale|resolveSeriesPayment)\(/;
 const ASKS = /\b(eventRefusal|eventVerdict|siteVerdict|siteRefusal|listRefusal|accountVerdict|withoutHidden|pageGate)\(|filter\(showable\)/;
 
 const HOLDER = "somebody who paid: their ticket, their entry, their refund";
@@ -39,6 +39,7 @@ const ROUTES: Record<string, "asks" | string> = {
   "routes/claims.ts (top)": "which marketing wording applies: asked for only once claim-status has let the event through",
   "routes/claims.ts GET /:eventId/series/:seriesId/claim-status": "asks",
   "routes/domains.ts POST /": "connects a domain; what it shows is asked on every visit (middleware/custom-domain.ts)",
+  "routes/event-cancel.ts (top)": HOLDER,
   "routes/event-cancel.ts POST /:id/cancel": HOLDER,
   "routes/events.ts GET /": "asks",
   "routes/events.ts GET /mine": OWN,
@@ -61,6 +62,7 @@ const ROUTES: Record<string, "asks" | string> = {
   "routes/seat-moved.ts (top)": HOLDER,
   "routes/site.ts GET /:eventId/page-config": "asks",
   "routes/sites.ts (top)": "helpers: each route below asks for itself",
+  "routes/sites.ts GET /mine": "asks, and marks it: the organiser's own list",
   "routes/sites.ts GET /:id": "asks",
   "routes/sites.ts GET /:id/events": "asks",
   "routes/sites.ts GET /:id/events-full": "asks",
@@ -84,10 +86,12 @@ const LIBS: Record<string, "asks" | string> = {
   "lib/gate/check.ts": "whether an account may use WoCo, from tickets it holds",
   "lib/keyring/event-keys.ts": "the read itself",
   "lib/ledger3-mint/finish-live.ts": HOLDER,
+  "lib/resale/door.ts": HOLDER,
   "lib/resale/eligible.ts": "asks, through `contentVerdict`, unless the buyer held it in time",
   "lib/resale/list.ts": "through eligible.ts",
   "lib/resale/match.ts": "a paid order finishes; nothing new can be held (reserve asks)",
   "lib/resale/trim.ts": "only lowers what is up for resale",
+  "lib/resale/winding.ts": "takes a ticket off sale once nobody paying needs it",
   "lib/seating/seat-state-gate.ts": "which seats are free; the hold itself asks",
   "lib/site/service.ts": "the read itself",
   "lib/site/site-events-list.ts": "a kept list, filtered per answer (withoutHidden)",

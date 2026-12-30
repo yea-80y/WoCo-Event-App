@@ -135,6 +135,13 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
     },
   },
   {
+    store: "safe-gas/monthly-changes",
+    drive: async () => {
+      const m = await import("../src/lib/safe-gas/monthly-changes.js");
+      new m.MonthlyChanges({ add: 1, removal: 1 }, 1_000).record(OWNER, "add", Date.now());
+    },
+  },
+  {
     store: "issuer/binding",
     drive: async () => {
       const m = await import("../src/lib/issuer/binding.js");

@@ -181,7 +181,7 @@ export async function runSafePasskeySignIn(h: SafeStoreHost, login: PasskeyLogin
         binding: () => safeBindingFor(h, seedAddr),
         readEnvelope: () => h.readEnvelope(login.keys),
         readStanding: (account, key) => signInStanding(h.readState, account, key),
-        readRecord: () => h.readRecord(login.credentialId, login.attachment === "cross-platform"),
+        readRecord: (thorough) => h.readRecord(login.credentialId, thorough === true || login.attachment === "cross-platform"),
         openLockedSeed: (account) => h.openLockedSeed(seedAddr, account, login.keys.seedKek),
       },
     );
