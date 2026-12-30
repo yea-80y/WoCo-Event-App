@@ -9,26 +9,31 @@ import { ShownError } from "../shown-error.js";
 
 export const NOT_YOUR_KEY = "these tickets are controlled by a key that isn't yours. Please don't share this event, and contact support.";
 
+export const KEY_NOT_READ = "we couldn't check these tickets onchain yet. Nothing is lost - please try again in a minute.";
+
+/** Reads in all, each wait a second longer than the last: 15 s for a node that is behind. */
+const TRIES = 6;
+
 export type RegisteredRead = () => Promise<{ organiser: string; organiserKey: string } | null | undefined>;
 
 /**
- * Throws when the event names another account or another key. An event that cannot be read after three tries goes on:
- * the server refuses a key no owner of the account signed for, a node may be a few blocks behind, and the dashboard
- * compares the key again before it signs any change.
+ * Throws when the event names another account or another key, and when it cannot be read: an id nobody has registered
+ * yet reads the same as a node that is behind, and it could still be registered under another key. Trying again is
+ * safe: a registration that landed is adopted, never sent twice.
  */
 export async function requireOwnKey(
   mine: { organiser: string; key: string },
   read: RegisteredRead,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < TRIES; attempt++) {
     if (attempt > 0) await wait(1000 * attempt);
     const at = await read().catch(() => null);
     if (!at) continue;
     if (at.organiser.toLowerCase() === mine.organiser.toLowerCase() && at.organiserKey.toLowerCase() === mine.key.toLowerCase()) return;
     throw new ShownError(NOT_YOUR_KEY);
   }
-  console.warn("[publish] could not read the event's key onchain just now");
+  throw new ShownError(KEY_NOT_READ);
 }
 
 /**
