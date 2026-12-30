@@ -144,6 +144,8 @@ async function gate(deps: ResendDeps, eventId: string, sessionId: string): Promi
   const [row] = deps.unresolvedTicketFailures(eventId, sessionId);
   if (!row) return refuse(404, "NO_UNDELIVERED", "No undelivered ticket for this order.");
   if (deps.isSaleVoid(sale)) return refuse(409, "SALE_VOID", "This order was refunded or charged back - its tickets are void.");
+  // The held copy is of the whole order, the dead ticket with it.
+  if (sale.takenBack?.length) return refuse(409, "PART_REFUNDED", "A ticket of this order was refunded - send new tickets instead.");
   // Erasing takes the held copy too, but a copy it could not delete must still go nowhere.
   const erased = deps.isOrderErased(sale);
   if (erased === null) return refuse(503, "UNREADABLE", "Can't check this order right now - try again shortly.");

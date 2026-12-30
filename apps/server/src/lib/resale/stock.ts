@@ -20,7 +20,7 @@ import { errorClass } from "../http/error-class.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
 import { fits, forNewBuyers, goneFrom, type Wanted } from "./fits.js";
-import { isClaimable, resalesReadable } from "./resales.js";
+import { claimableNow, resalesReadable } from "./resales.js";
 import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js";
 
 /** What an order for this ticket type would ask for, or null where its tickets cannot be resold at all. `newBuyers`: resale is open now, by the event's onchain end where that has been read. */
@@ -38,7 +38,8 @@ export const resaleReadable = (): boolean => listingsReadable() && resalesReadab
 /** The listings an order may be given, in the order they sell. None while any record they rest on cannot be read. */
 export function returnsFor(w: Wanted): ResaleListing[] {
   if (!resaleReadable()) return [];
-  return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && isClaimable(l.id, l));
+  const free = claimableNow();
+  return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && free(l.id, l));
 }
 
 /**
@@ -51,19 +52,43 @@ export function resaleRefusal(series: SeriesSummary, window: SeriesSaleVerdict, 
 }
 
 /** For a page or a new hold: those a new buyer may count on. */
-export const returnsInStock = (...a: Of): number => counted(a, () => 0) ?? 0;
+export const returnsInStock = (...a: Of): number => counted(a, () => 0, (l) => !isAtDoor(l.id)) ?? 0;
 
 /** For the holds there are: those coming down too, as many as were held before they began to. Null = not known. */
-export const returnsHeld = (...a: Of): number | null => counted(a, (l) => heldFor(l.eventId, l.seriesId, "resale", goneFrom(l)));
+export const returnsHeld = (...a: Of): number | null => counted(a, heldBeforeGone);
+const heldBeforeGone = (l: ResaleListing): number => heldFor(l.eventId, l.seriesId, "resale", goneFrom(l));
 
-type Of = [event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget];
+/** The same if `without` were gone, of those `covers` still lets sell. Infinity = no order could be given that one anyway. */
+export function returnsWithout(without: string, a: Of, covers: (l: ResaleListing) => boolean): number | null {
+  let there = false;
+  const n = counted(a, heldBeforeGone, (l) => {
+    if (l.id !== without) return covers(l);
+    there = true;
+    return false;
+  });
+  return n === null || there ? n : Infinity;
+}
 
-function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number): number | null {
+/** Listings whose seller is at the door: until then (performance.now()) no new buyer counts on them. Longer than a second scan takes. */
+const AT_DOOR_MS = 60_000;
+const doorUntil = new Map<string, number>();
+export const noteAtDoor = (id: string): void => void doorUntil.set(id, performance.now() + AT_DOOR_MS);
+function isAtDoor(id: string): boolean {
+  const until = doorUntil.get(id);
+  if (until === undefined) return false;
+  if (performance.now() < until) return true;
+  doorUntil.delete(id);
+  return false;
+}
+
+export type Of = [event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget];
+
+function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number, only: (l: ResaleListing) => boolean = () => true): number | null {
   try {
     if (!resaleReadable()) return null;
     const w = wantedFor(event, series, onChainEventId, contract);
     if (!w) return 0;
-    const all = returnsFor(w), fresh = forNewBuyers(w, all), rest = all.filter((l) => !fresh.includes(l));
+    const all = returnsFor(w).filter(only), fresh = forNewBuyers(w, all), rest = all.filter((l) => !fresh.includes(l));
     // Each to a seat that may have it, the one fewest may have first.
     rest.sort((a, b) => (goneFrom(a) < goneFrom(b) ? -1 : 1));
     let served = 0;

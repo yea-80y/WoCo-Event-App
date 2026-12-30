@@ -1,7 +1,9 @@
 <script lang="ts">
   import { router, navigate } from "./lib/router/router.svelte.js";
   import { auth } from "./lib/auth/auth-store.svelte.js";
+  import { loginRequest } from "./lib/auth/login-request.svelte.js";
   import { canOrganise } from "./lib/auth/organiser-account.js";
+  import { openAccount } from "./lib/creator/open-account.js";
   import CreatorShell from "./lib/layouts/CreatorShell.svelte";
   import EventForm from "./lib/creator/events/EventForm.svelte";
   import EmbedSetup from "./lib/creator/embed/EmbedSetup.svelte";
@@ -68,6 +70,15 @@
       ? "All done — you can close this tab and carry on where you were"
       : "Stripe Setup",
   );
+
+  // Pages that read the account's own data the moment they open: only once its sign-in has finished, and from scratch for
+  // each account, so nothing of the last one stays on screen.
+  const ACCOUNT_PAGES: readonly string[] = ["dashboard-index", "dashboard", "privacy-notice-editor"];
+  let openFor = $state<string | null>(null);
+  $effect(() => {
+    openFor = openAccount(untrack(() => openFor), { ready: auth.ready, parent: auth.parent, busy: auth.busy });
+  });
+  const signedOut = $derived(auth.ready && !auth.isConnected);
 
   $effect(() => {
     if (router.route !== "stripe-return") {
@@ -161,10 +172,22 @@
   {:else if router.route === "create"}
     <!-- Nothing while the redirect runs: this form would take the details meant for the next one. -->
     {#if IN_APP_CREATOR}<EventForm />{/if}
+  {:else if ACCOUNT_PAGES.includes(router.route) && !openFor && !signedOut}
+    <p class="page-wait" role="status">Loading…</p>
+  {:else if signedOut && (router.route === "dashboard-index" || router.route === "dashboard")}
+    <section class="sign-in-first">
+      <h1>{router.route === "dashboard" ? "Orders Dashboard" : "Your events"}</h1>
+      <p>{router.route === "dashboard" ? "Sign in to see this event's orders and manage it." : "Sign in to see your events."}</p>
+      <button class="btn btn--primary" onclick={() => loginRequest.request({ context: "creator" })}>Sign in</button>
+    </section>
   {:else if router.route === "dashboard-index"}
-    <DashboardIndex />
+    {#key openFor}
+      <DashboardIndex />
+    {/key}
   {:else if router.route === "dashboard"}
-    <Dashboard eventId={router.params.id} />
+    {#key openFor}
+      <Dashboard eventId={router.params.id} />
+    {/key}
   {:else if router.route === "embed-setup"}
     <EmbedSetup eventId={router.params.id} />
   {:else if router.route === "site-events"}
@@ -247,6 +270,27 @@
 {/snippet}
 
 <style>
+  .page-wait {
+    text-align: center;
+    color: var(--text-muted);
+    padding: 3rem 0;
+  }
+  .sign-in-first {
+    display: grid;
+    gap: 0.85rem;
+    justify-items: start;
+    max-width: 34rem;
+    margin: 2rem auto;
+    padding: 0 1rem;
+  }
+  .sign-in-first h1 {
+    margin: 0;
+    font-family: var(--font-display);
+  }
+  .sign-in-first p {
+    margin: 0;
+    color: var(--text-secondary);
+  }
   .stripe-return-page {
     max-width: 480px;
     margin: 2rem auto;
