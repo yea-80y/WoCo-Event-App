@@ -11,7 +11,7 @@
 
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { errorClass } from "../lib/http/error-class.js";
 import { heldCopy, listUndelivered, resendTickets, undeliveredSummary, type ResendDeps, type Refusal } from "../lib/ticket-hold/resend.js";
 import { liveResendDeps } from "../lib/ticket-hold/resend-live.js";
@@ -21,7 +21,7 @@ export function undeliveredRoutes(deps: ResendDeps = liveResendDeps): Hono<AppEn
   const fail = (c: { json: (b: unknown, s: number) => Response }, v: Refusal) =>
     c.json({ ok: false, error: v.error, code: v.code }, v.status);
 
-  r.get("/:id/undelivered", requireAuth, async (c) => {
+  r.get("/:id/undelivered", requireAuthEvenIfBlocked, async (c) => {
     try {
       const v = await listUndelivered(deps, c.req.param("id"), c.get("parentAddress"));
       return v.ok ? c.json(v) : fail(c, v);
@@ -31,7 +31,7 @@ export function undeliveredRoutes(deps: ResendDeps = liveResendDeps): Hono<AppEn
     }
   });
 
-  r.get("/:id/undelivered/:sessionId/copy", requireAuth, async (c) => {
+  r.get("/:id/undelivered/:sessionId/copy", requireAuthEvenIfBlocked, async (c) => {
     c.header("Cache-Control", "no-store");
     try {
       const v = await heldCopy(deps, c.req.param("id"), c.req.param("sessionId"), c.get("parentAddress"));
@@ -42,7 +42,7 @@ export function undeliveredRoutes(deps: ResendDeps = liveResendDeps): Hono<AppEn
     }
   });
 
-  r.post("/:id/undelivered/:sessionId/resend", requireAuth, async (c) => {
+  r.post("/:id/undelivered/:sessionId/resend", requireAuthEvenIfBlocked, async (c) => {
     const body = await c.req.json<{ to?: unknown; tickets?: unknown; buyerName?: unknown }>().catch(() => null);
     if (!body) return c.json({ ok: false, error: "Expected a JSON body", code: "BAD_BODY" }, 400);
     try {
@@ -64,6 +64,6 @@ export function undeliveredRoutes(deps: ResendDeps = liveResendDeps): Hono<AppEn
 /** The dashboard index's badge: the caller's events with tickets that did not arrive. */
 export function undeliveredSummaryRoutes(deps: ResendDeps = liveResendDeps): Hono<AppEnv> {
   const r = new Hono<AppEnv>();
-  r.get("/summary", requireAuth, (c) => c.json({ ok: true, data: undeliveredSummary(deps, c.get("parentAddress")) }));
+  r.get("/summary", requireAuthEvenIfBlocked, (c) => c.json({ ok: true, data: undeliveredSummary(deps, c.get("parentAddress")) }));
   return r;
 }

@@ -18,7 +18,7 @@ import { FEATURES, MAILABLE_EMAIL_RE, MARKETING_MAX_LIST_EMAILS } from "@woco/sh
 import type { ListStorageVerdict, MarketingListResponse } from "@woco/shared";
 import { isSealedBoxV2, type SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
 import { hashEmail } from "../lib/event/claim-service.js";
 import { getList, putList, withOrgLock } from "../lib/marketing/list-store.js";
@@ -196,13 +196,13 @@ marketing.post("/list", requireAuth, async (c) => {
  * events, and `/list` would download the whole list from Swarm to answer it.
  * Memory only, so it cannot fail on a Swarm read.
  */
-marketing.get("/list/meta", requireAuth, (c) => {
+marketing.get("/list/meta", requireAuthEvenIfBlocked, (c) => {
   const entry = getList(c.get("parentAddress").toLowerCase());
   return c.json({ ok: true, data: entry ? { count: entry.count, updatedAt: entry.updatedAt } : null });
 });
 
 /** Fetch the stored list: meta + sealed blob (server passthrough from Swarm). */
-marketing.get("/list", requireAuth, async (c) => {
+marketing.get("/list", requireAuthEvenIfBlocked, async (c) => {
   const org = c.get("parentAddress").toLowerCase();
   try {
     const entry = getList(org);
@@ -300,7 +300,7 @@ marketing.post("/check", requireAuth, async (c) => {
 });
 
 /** Manual per-organiser suppression (contact delete + "also unsubscribe"). */
-marketing.post("/suppress", requireAuth, async (c) => {
+marketing.post("/suppress", requireAuthEvenIfBlocked, async (c) => {
   const org = c.get("parentAddress").toLowerCase();
   const body = c.get("body") as Record<string, unknown>;
 
@@ -531,7 +531,7 @@ marketing.post("/domain", domainsGate, requireAuth, async (c) => {
   }
 });
 
-marketing.get("/domain", domainsGate, requireAuth, (c) => {
+marketing.get("/domain", domainsGate, requireAuthEvenIfBlocked, (c) => {
   const org = c.get("parentAddress").toLowerCase();
   const entry = getDomain(org);
   return c.json({ ok: true, data: entry ? toInfo(entry) : null });
@@ -565,7 +565,7 @@ marketing.post("/domain/verify", domainsGate, requireAuth, async (c) => {
   }
 });
 
-marketing.delete("/domain", domainsGate, requireAuth, async (c) => {
+marketing.delete("/domain", domainsGate, requireAuthEvenIfBlocked, async (c) => {
   const org = c.get("parentAddress").toLowerCase();
   try {
     const entry = getDomain(org);

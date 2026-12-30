@@ -31,6 +31,7 @@ import {
   isTerminal,
   jobSignal,
   liveJobsFor,
+  unfinishedJobsFor,
   readChunk,
   recordChunkDrained,
   runnableJobs,
@@ -207,6 +208,20 @@ onPacingStateChange((sender, state) => {
     console.error(`[drain-worker] job ${job.id} stopped: sender ${sender} was stopped`);
   }
 });
+
+/**
+ * WoCo has blocked the account, or taken the event down: every email of theirs still going out, or
+ * written and not yet sent, ends now, attendee mail too. Unlike a sender stop, which is about how the
+ * mail was received and leaves a cancellation notice alone. WoCo's own notices are not these jobs.
+ */
+export function endJobsOf(org: string, eventId: string | null, reason: string): number {
+  const mine = unfinishedJobsFor(org).filter((j) => eventId === null || j.eventId === eventId);
+  for (const job of mine) {
+    settle(job, "stopped", reason);
+    console.error(`[drain-worker] job ${job.id} stopped: ${reason}`);
+  }
+  return mine.length;
+}
 
 /**
  * A run is going again: whatever the job was waiting for is over, so the view

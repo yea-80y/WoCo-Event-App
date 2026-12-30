@@ -659,6 +659,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   email-failures.json (the undelivered-ticket ledger — the /api/health alarm reads it)
   broadcast-jobs/*.json (hash-only send accounting — losing it loses the "resume the
     broadcast that died" path AND the /api/health alarm that says one did)
+  content-reports/ (one file per report of illegal content or complaint, fsynced before the reporter is thanked. Losing an open one =
+    something illegal nobody looks at, and for a private sexual image a missed 48-hour legal limit. Unreadable = never overwritten,
+    `/api/health` `contentReports` alarms; also red when one waits past its time (24 h, 7 days for the rest) or was not emailed to us.
+    Decide with `/api/ops/content-reports`. Closed ones are deleted after 12 months)
   event-listing-state.json (#37 global-directory overlay) — if lost or unreadable the listing is
   incomplete, and the builder restores a row for each event of the last snapshot that has none
   (directory-snapshot.ts) rather than publishing a directory without them; that only recovers
@@ -813,6 +817,14 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
+  takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
+    Losing one puts it back up. A file unreadable = what it names stays down, and while it is an account's, every event with no
+    feed-signer record is neither shown nor sold; the folder unreadable = events are neither shown nor sold, websites and
+    names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
+    expired after 10 min or the gateway's own list is behind. Restoring an old backup: compare `takedowns.down` first, a later
+    takedown would be undone. `/api/ops/takedowns`. ROLLBACK: an older build ignores it: everything is back up except at the gateway,
+    a blocked account works again, and held payouts go out at the next sweep. It also drops `past` from `name-targets.json` on its
+    next write, so a later takedown of those pages no longer names their earlier builds)
   attendee-gate-bindings.json (which account each ticket is saved to: the profile unlock, and who may resell it. Losing it
     lets a ticket unlock a second account. Unreadable = never overwritten, nothing can be saved, replaced or put up for
     resale, `/api/health` `gateBindings` alarms)
@@ -838,6 +850,10 @@ SVELTE 5 / BEE-JS:
 
 RUNTIME:
 - Local account sign-out clears session but keeps keypair for re-login
+- A blocked account: `requireAuth` refuses it by default. Only its own safety, its own things and people who already paid use
+  `requireAuthEvenIfBlocked`, each named in `test/takedown-account.test.ts`. A new route that shows or sells an event asks
+  `lib/takedown/gate.ts` (`test/takedown-edges.test.ts` fails until somebody has chosen). The app and the websites ask `GET /api/verdict`
+  beside their Swarm read (`lib/takedown/taken-down.ts`): only "removed" hides, no answer shows
 - The passport (Profile tab, `#/tickets`) never prompts on open: its tickets are the unlock
   status's linked tickets, read only when a session is already on the device
 - Embed widget is card-only (#141 decision): guest Stripe checkout, no wallet/passkey/account.

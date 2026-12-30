@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { getDomainByHostname, type DomainEntry } from "../lib/domains/service.js";
-import { servedBuild } from "../lib/domains/deploy-record.js";
+import { domainTakenDown, servedBuild } from "../lib/domains/deploy-record.js";
 import { PROBE_PATH, answerProbe } from "../lib/domains/serving-check.js";
 import { PROXY_URL } from "../config/swarm.js";
 
@@ -82,6 +82,7 @@ export const customDomainProxy: MiddlewareHandler = async (c, next) => {
   if (/^\/[\w-]+\/$/.test(url.pathname)) return permanentRedirect(c, `https://${host}${url.pathname.slice(0, -1)}${url.search}`);
 
   // The last deploy's build, never a hash stored from a request (lib/domains/deploy-record.ts).
+  if (domainTakenDown(page)) return c.text("This page has been removed.", 410);
   const build = servedBuild(page);
   if (!build) return c.text("This website is not available right now.", 503);
 

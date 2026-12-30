@@ -13,7 +13,8 @@
   import { FEATURES } from "@woco/shared";
   import { apiBase } from "../../api/http.js";
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
-  import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
+  import { REPORT_LINK_LABEL, reportUrl } from "../../report/report-link.js";
+  import { EVENT_REMOVED_TEXT, WOCO_POLICY_LINK_LABEL } from "@woco/shared";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
   import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
@@ -270,11 +271,14 @@
       .then(({ event: fresh, gone }) => {
         loading = false;
         if (gone) {
-          // Deleted, the server says for certain: no copy of it is shown any more, to anybody.
+          // Deleted or taken down, the server says for certain: no copy of it is shown any more, to anybody.
           cacheDel(_KEY);
           event = null;
-          error = "Event not found";
+          error = EVENT_REMOVED_TEXT;
+          setTitle("Event removed", siteName ?? undefined);
           setJsonLd("event", null);
+          // Written over, not taken away: the one put in when the page was published would stay.
+          setMetaDescription(EVENT_REMOVED_TEXT);
           return;
         }
         if (!fresh) {
@@ -730,6 +734,8 @@
       </button>
       <span aria-hidden="true">·</span>
       <a class="legal-link" href={WOCO_POLICY_URL} target="_blank" rel="noopener noreferrer">{WOCO_POLICY_LINK_LABEL}</a>
+      <span aria-hidden="true">·</span>
+      <a class="legal-link" href={reportUrl("event", eventId)} target="_blank" rel="noopener noreferrer">{REPORT_LINK_LABEL}</a>
     </footer>
 
   {/if}

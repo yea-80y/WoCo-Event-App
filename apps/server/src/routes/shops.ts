@@ -3,7 +3,7 @@ import type { Context, Next } from "hono";
 import { randomUUID } from "node:crypto";
 import { parseUnits, formatUnits, verifyTypedData, type TypedDataField } from "ethers";
 import type { AppEnv } from "../types.js";
-import { requireAuth, tryVerifyAuth } from "../middleware/auth.js";
+import { tryVerifyAuth, requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import {
   getShop,
   getShopStrict,
@@ -218,7 +218,7 @@ shopsRouter.post("/", requireAuth, async (c) => {
 // GET /api/shops/mine — merchant's own shops. MUST precede /:id.
 // ---------------------------------------------------------------------------
 
-shopsRouter.get("/mine", requireAuth, async (c) => {
+shopsRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     const shops = await getCreatorShops(parentAddress);
@@ -233,7 +233,7 @@ shopsRouter.get("/mine", requireAuth, async (c) => {
 // (their "spending wallet"). MUST precede /:id. Filtered by the authed Kernel.
 // ---------------------------------------------------------------------------
 
-shopsRouter.get("/spend-permissions/mine", requireAuth, (c) => {
+shopsRouter.get("/spend-permissions/mine", requireAuthEvenIfBlocked, (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     return c.json({ ok: true, data: listSpendPermissionsByKernel(parentAddress) });
@@ -384,7 +384,7 @@ shopsRouter.delete("/:id/products/:productId", requireAuth, async (c) => {
 // GET /api/shops/:id/orders — order log (owner only — sensitive)
 // ---------------------------------------------------------------------------
 
-shopsRouter.get("/:id/orders", requireAuth, async (c) => {
+shopsRouter.get("/:id/orders", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const shopId = c.req.param("id");
   try {
@@ -917,7 +917,7 @@ shopsRouter.post("/:id/spend-permission", requireAuth, async (c) => {
   }
 });
 
-shopsRouter.post("/:id/spend-permission/:permId/revoke", requireAuth, async (c) => {
+shopsRouter.post("/:id/spend-permission/:permId/revoke", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const result = revokeSpendPermission(c.req.param("permId"), parentAddress);
   if (!result.ok) return c.json({ ok: false, error: result.error }, result.code ?? 400);
@@ -1035,7 +1035,7 @@ shopsRouter.post("/:id/orders/:orderId/pay-spend-permission", requireAuth, async
 // PATCH /api/shops/:id/orders/:orderId — owner status transition (fulfil/cancel)
 // ---------------------------------------------------------------------------
 
-shopsRouter.patch("/:id/orders/:orderId", requireAuth, async (c) => {
+shopsRouter.patch("/:id/orders/:orderId", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const shopId = c.req.param("id");
   try {

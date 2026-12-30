@@ -1,8 +1,9 @@
 import { AccountKeysChangedError, AccountKeysUnavailableError, assertCurrentKeys } from "../lib/keyring/event-keys.js";
+import { eventRefusal, eventVerdict, listRefusal, siteRefusal, siteVerdict } from "../lib/takedown/gate.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { FeedIndex, Topic, Reference } from "@ethersphere/bee-js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate } from "../lib/event/cancellations.js";
 import { getEvent, getCreatorEvents } from "../lib/event/service.js";
 import { getCreatorSites, upsertCreatorSite, resolveSiteConfig, resolveSiteConfigOrNull } from "../lib/site/service.js";
@@ -73,7 +74,7 @@ import { sendEmail } from "../lib/email/send.js";
 import { uploadToBytes } from "../lib/swarm/bytes.js";
 import { whitelistHashes, whitelistPages } from "../lib/swarm/whitelist.js";
 import { checkSiteSubEns, type SiteDeploySubEns } from "../lib/sub-ens/site-pointer.js";
-import { recordNameTarget } from "../lib/sub-ens/name-targets.js";
+import { publisherOf, recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { BEE_CALL_TIMEOUT_MS, withTimeout } from "../lib/swarm/upload-queue.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { companyFooterHtml } from "../lib/email/company-footer.js";
@@ -438,6 +439,8 @@ sitesRouter.post("/", requireAuth, async (c) => {
     // Whose site this is, from the id alone and before any read (site-owner-rule.ts).
     const notOwner = siteOwnerRefusal(body.site.siteId, parentAddress);
     if (notOwner) return c.json({ ok: false, error: notOwner.error, ...(notOwner.code ? { code: notOwner.code } : {}) }, notOwner.status);
+    const removed = siteRefusal(body.site.siteId, parentAddress);
+    if (removed) return c.json(removed.body, removed.status);
     if (body.gatewayUrl !== undefined && typeof body.gatewayUrl !== "string") {
       return c.json({ ok: false, error: "Invalid gatewayUrl" }, 400);
     }
@@ -598,12 +601,12 @@ sitesRouter.post("/", requireAuth, async (c) => {
 // Must be registered before /:id to avoid "mine" being treated as a siteId.
 // ---------------------------------------------------------------------------
 
-sitesRouter.get("/mine", requireAuth, async (c) => {
+sitesRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     const sites = await getCreatorSites(parentAddress);
     c.header("Cache-Control", "private, no-cache");
-    return c.json({ ok: true, data: sites });
+    return c.json({ ok: true, data: sites.map((s) => (siteVerdict(s.siteId, parentAddress) === "removed" ? { ...s, removed: true } : s)) });
   } catch {
     return c.json({ ok: false, error: "Failed to read site directory" }, 500);
   }
@@ -656,6 +659,8 @@ sitesRouter.get("/:id", async (c) => {
   try {
     const site = await readSiteConfig(siteId);
     if (!site) return c.json({ ok: false, error: "Site not found" }, 404);
+    const removed = siteRefusal(siteId, site.ownerAddress);
+    if (removed) return c.json(removed.body, removed.status);
     return c.json({ ok: true, data: site });
   } catch {
     return c.json({ ok: false, error: "Failed to read site" }, 500);
@@ -669,9 +674,11 @@ sitesRouter.get("/:id", async (c) => {
 sitesRouter.get("/:id/events", async (c) => {
   const siteId = c.req.param("id");
   if (!isSafeIdParam(siteId)) return malformedId(c, "siteId");
+  const unchecked = listRefusal() ?? siteRefusal(siteId, publisherOf("site", siteId));
+  if (unchecked) return c.json(unchecked.body, unchecked.status);
   try {
     const fresh = freshWrittenEventsIndex(siteId);
-    if (fresh) return c.json({ ok: true, data: withoutCancelled({ index: fresh, events: [] }).index });
+    if (fresh) return c.json({ ok: true, data: withoutHidden({ index: fresh, events: [] }).index });
 
     const topic = Topic.fromString(siteEventsIndexTopic(siteId));
     const read = await readFeedPageStrict(topic, { forWrite: false });
@@ -688,7 +695,7 @@ sitesRouter.get("/:id/events", async (c) => {
 
     const index = decodeJsonFeed<SiteEventsIndex>(read.data);
     if (!index) return c.json({ ok: false, error: "Corrupt events index" }, 500);
-    return c.json({ ok: true, data: withoutCancelled({ index, events: [] }).index });
+    return c.json({ ok: true, data: withoutHidden({ index, events: [] }).index });
   } catch {
     return c.json({ ok: false, error: "Failed to read events index" }, 500);
   }
@@ -705,8 +712,9 @@ const SITE_EVENTS_FULL_CACHE_CONTROL = "public, max-age=30, stale-while-revalida
  * Cloudflare edge copy can still be up to its stale-while-revalidate window
  * old, and the buy button behind it refuses regardless (claim-status).
  */
-export function withoutCancelled(data: { index: SiteEventsIndex; events: EventFeed[] }) {
-  const open = (eventId: string) => cancellationGate(eventId) !== "cancelled";
+export function withoutHidden(data: { index: SiteEventsIndex; events: EventFeed[] }) {
+  // One removed by WoCo leaves the same way, and one nobody can vouch for just now is not shown.
+  const open = (eventId: string) => cancellationGate(eventId) !== "cancelled" && eventVerdict(eventId) === "open";
   return {
     index: { ...data.index, events: data.index.events.filter((e) => open(e.eventId)) },
     events: data.events.filter((e) => open(e.eventId)),
@@ -720,12 +728,14 @@ export function withoutCancelled(data: { index: SiteEventsIndex; events: EventFe
 sitesRouter.get("/:id/events-full", async (c) => {
   const siteId = c.req.param("id");
   if (!isSafeIdParam(siteId)) return malformedId(c, "siteId");
+  const unchecked = listRefusal() ?? siteRefusal(siteId, publisherOf("site", siteId));
+  if (unchecked) return c.json(unchecked.body, unchecked.status);
   try {
     const list = await readSiteEventsList(siteId);
     // Never an empty list for one that could not be read: a page would keep it and say there are no events.
     if (list.status === "error") return c.json({ ok: false, error: "The events cannot be read right now" }, 503);
     c.header("Cache-Control", SITE_EVENTS_FULL_CACHE_CONTROL);
-    return c.json({ ok: true, data: withoutCancelled(list.data) });
+    return c.json({ ok: true, data: withoutHidden(list.data) });
   } catch {
     return c.json({ ok: false, error: "Failed to read site events" }, 500);
   }
@@ -753,6 +763,8 @@ sitesRouter.post("/:id/events", requireAuth, async (c) => {
     if (cancellationGate(body.eventId) !== "open") {
       return c.json({ ok: false, error: "This event has been cancelled" }, 409);
     }
+    const removed = eventRefusal(body.eventId);
+    if (removed) return c.json(removed.body, removed.status);
 
     // One edit at a time per site, each on the latest index (events-index.ts).
     const written = await withEventsIndexLock(siteId, async () => {
@@ -871,6 +883,8 @@ sitesRouter.post("/:id/contact", async (c) => {
 
     const site = await readSiteConfig(siteId);
     if (!site) return c.json({ ok: false, error: "Site not found" }, 404);
+    const removed = siteRefusal(siteId, site.ownerAddress);
+    if (removed) return c.json(removed.body, removed.status);
 
     // WoCo sends this from its own address, so only for a site whose owner is a Stripe-verified organiser NOW
     // (owner 12-15: websites are for verified organisers). The settings are the owner's own feed, written past the
@@ -931,6 +945,8 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
   // Whose site this is, from the id alone and before any read (site-owner-rule.ts).
   const notOwner = siteOwnerRefusal(siteId, parentAddress);
   if (notOwner) return c.json({ ok: false, error: notOwner.error, ...(notOwner.code ? { code: notOwner.code } : {}) }, notOwner.status);
+  const removed = siteRefusal(siteId, parentAddress);
+  if (removed) return c.json(removed.body, removed.status);
 
   let endDeploy: ((holdMs?: number) => void) | null = null;
   let holdAfterMs = 0;

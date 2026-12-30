@@ -22,6 +22,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { buildVerdict } from "../takedown/gate.js";
 
 const FILE = join(process.cwd(), ".data", "name-targets.json");
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -35,6 +36,8 @@ export interface NameTarget {
   owner: string;
   /** The immutable collection the server baked on its latest deploy, 64-hex. */
   latestRef: string;
+  /** Its earlier builds. Each stays readable at its own address, so a takedown names them all. */
+  past?: string[];
   at: string;
 }
 
@@ -53,7 +56,8 @@ function parseTarget(v: unknown): NameTarget | null {
   if (typeof t.owner !== "string" || !ADDRESS.test(t.owner)) return null;
   if (typeof t.latestRef !== "string" || !HEX64.test(t.latestRef)) return null;
   if (typeof t.at !== "string") return null;
-  return { kind: t.kind, id: t.id, owner: t.owner, latestRef: t.latestRef, at: t.at };
+  const past = Array.isArray(t.past) ? t.past.filter((r) => typeof r === "string" && HEX64.test(r)) : [];
+  return { kind: t.kind, id: t.id, owner: t.owner, latestRef: t.latestRef, ...(past.length > 0 ? { past } : {}), at: t.at };
 }
 
 function refuseFile(why: string): void {
@@ -115,7 +119,8 @@ export function recordNameTarget(
     return false;
   }
   const prev = targets.get(manifest);
-  const next: NameTarget = { kind: t.kind, id: t.id, owner, latestRef, at: new Date().toISOString() };
+  const past = [...new Set(prev ? [...(prev.past ?? []), prev.latestRef] : [])].filter((ref) => ref !== latestRef);
+  const next: NameTarget = { kind: t.kind, id: t.id, owner, latestRef, ...(past.length > 0 ? { past } : {}), at: new Date().toISOString() };
   targets.set(manifest, next);
   // A fresh deploy repairs an unreadable record for the same manifest; kept, it
   // would be written over the new one and the name could never be fixed.
@@ -135,11 +140,28 @@ export function recordNameTarget(
   return true;
 }
 
-/** The latest WoCo-built collection behind a feed manifest, or null. Zero I/O after load. */
+/**
+ * The latest WoCo-built collection behind a feed manifest, or null. Zero I/O after load. Null too for a
+ * page WoCo has taken down: its name then opens the app, and stays its holder's.
+ */
 export function lookupNameTarget(feedManifestHash: string): string | null {
   ensureLoaded();
   if (fileUnreadable) return null;
-  return targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase())?.latestRef ?? null;
+  const t = targets.get(feedManifestHash.replace(/^0x/, "").toLowerCase());
+  return t && buildVerdict(t) !== "removed" ? t.latestRef : null;
+}
+
+/** Whose page this is, by whoever last published it. Zero I/O after load. */
+export function publisherOf(kind: NameTarget["kind"], id: string): string | undefined {
+  ensureLoaded();
+  for (const t of targets.values()) if (t.kind === kind && t.id === id) return t.owner;
+  return undefined;
+}
+
+/** Every page this server last published. Empty while the store is unreadable. */
+export function allNameTargets(): Array<NameTarget & { manifest: string }> {
+  ensureLoaded();
+  return fileUnreadable ? [] : [...targets].map(([manifest, t]) => ({ manifest, ...t }));
 }
 
 /**

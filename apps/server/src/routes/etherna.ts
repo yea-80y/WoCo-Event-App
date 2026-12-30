@@ -6,7 +6,7 @@
  */
 
 import { Hono } from "hono";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import {
   getUserBatch,
   saveUserBatch,
@@ -41,7 +41,7 @@ export function perUserBatchPurchaseEnabled(value = process.env.BATCH_PER_USER_A
 
 const ethernaRoutes = new Hono();
 
-ethernaRoutes.get("/my-batch", requireAuth, async (c) => {
+ethernaRoutes.get("/my-batch", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const entry = getUserBatch(parentAddress);
   return c.json({ ok: true, data: entry ?? null });

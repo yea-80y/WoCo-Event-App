@@ -46,7 +46,7 @@ import type { AppEnv } from "../types.js";
 import { isTicketVoid, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
 import { letInAtDoor } from "../lib/resale/door.js";
 import { codeNow, liveDoorDeps } from "../lib/resale/door-live.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
 import { getOnChainEventAt, getSlotDataAt } from "../lib/chain/event-contract.js";
@@ -139,7 +139,7 @@ const doorPassChallenges = new SlidingWindowLimiter([
   { limit: 60, windowMs: 3_600_000 },
 ]);
 
-checkinOrganiser.post("/:id/door-pass/challenge", requireAuth, async (c) => {
+checkinOrganiser.post("/:id/door-pass/challenge", requireAuthEvenIfBlocked, async (c) => {
   const { eventId, error } = await loadOwnedEvent(c, c.req.param("id"));
   if (error) return error;
   const parent = c.get("parentAddress").toLowerCase();
@@ -156,7 +156,7 @@ checkinOrganiser.post("/:id/door-pass/challenge", requireAuth, async (c) => {
   }
 });
 
-checkinOrganiser.post("/:id/door-pass", requireAuth, async (c) => {
+checkinOrganiser.post("/:id/door-pass", requireAuthEvenIfBlocked, async (c) => {
   const { event, eventId, error } = await loadOwnedEvent(c, c.req.param("id"));
   if (error) return error;
 
@@ -197,7 +197,7 @@ checkinOrganiser.post("/:id/door-pass", requireAuth, async (c) => {
   }
 });
 
-checkinOrganiser.post("/:id/checkin-roster", requireAuth, async (c) => {
+checkinOrganiser.post("/:id/checkin-roster", requireAuthEvenIfBlocked, async (c) => {
   const { eventId, error } = await loadOwnedEvent(c, c.req.param("id"));
   if (error) return error;
 
@@ -217,7 +217,7 @@ checkinOrganiser.post("/:id/checkin-roster", requireAuth, async (c) => {
   return c.json({ ok: true });
 });
 
-checkinOrganiser.get("/:id/checkin-status", requireAuth, async (c) => {
+checkinOrganiser.get("/:id/checkin-status", requireAuthEvenIfBlocked, async (c) => {
   const { event, eventId, error } = await loadOwnedEvent(c, c.req.param("id"));
   if (error) return error;
 
