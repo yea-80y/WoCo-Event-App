@@ -5,11 +5,12 @@
   import { nameIsVerified, verifyName } from "../../sub-ens/verify-name.js";
   import { getEvent } from "../../api/events.js";
   import { apiBase } from "../../api/http.js";
-  import { FEATURES } from "@woco/shared";
+  import { EVENT_REMOVED_TEXT, FEATURES } from "@woco/shared";
   import CheckoutNoticeLinks from "./claim/CheckoutNoticeLinks.svelte";
   import ClaimButton from "./ClaimButton.svelte";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { navigate } from "../../router/router.svelte.js";
+  import { navigate, routeHref } from "../../router/router.svelte.js";
+  import { REPORT_LINK_LABEL, reportPath } from "../../report/report-link.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
   import { getExternalEventApi, getEventFeedSigner } from "../../api/event-api-registry.js";
   import { readContentFeed } from "../../swarm/content-feed.js";
@@ -22,6 +23,7 @@
   import { onMount, onDestroy } from "svelte";
   import { isPastEvent as checkPast } from "../../utils/events.js";
   import { seriesSaleStatus, formatSaleDate } from "../../utils/sale-window.js";
+  import { forgetEvent, takenDown } from "../../takedown/taken-down.js";
   import { firstImageUrl, useNextImageUrl } from "../../components/site/image-fallback.js";
   import { buildEventJsonLd, eventMetaDescription } from "@woco/shared";
   import { setJsonLd, setMetaDescription, setTitle } from "../../seo/head.js";
@@ -83,6 +85,7 @@
   let event = $state<EventFeed | null>(_cached ?? null);
   let loading = $state(_cached === null);
   let error = $state<string | null>(null);
+  let removed = $state(false);
   let creatorProfile = $state<UserProfile | null>(null);
   // Point F. A feed's claimed name is rendered only once its on-chain owner is
   // confirmed to be the address the feed belongs to. Seeded synchronously from
@@ -150,9 +153,19 @@
 
   onMount(() => {
     clockTimer = setInterval(() => { now = Date.now(); }, 60_000);
+    void takenDown("event", eventId).then((yes) => {
+      if (!yes) return;
+      forgetEvent(eventId);
+      event = null;
+      removed = true;
+      setTitle("Event removed", "WoCo");
+      setJsonLd("event", null);
+      setMetaDescription(null);
+    });
     // Always fetch fresh — gateway-direct for client-owned feeds (see loadEventFeed).
     loadEventFeed()
       .then((fresh) => {
+        if (removed) return;
         if (!fresh) {
           if (_cached === null) error = "Event not found";
           loading = false;
@@ -212,7 +225,9 @@
   {:else}
   <button class="back-link" onclick={onback}>&larr; Back to events</button>
 
-  {#if loading}
+  {#if removed}
+    <p class="status">{EVENT_REMOVED_TEXT}</p>
+  {:else if loading}
     <p class="status">Loading event...</p>
   {:else if error}
     <p class="error">{error}</p>
@@ -453,6 +468,7 @@
          sits with the event, not only inside the checkout. -->
     <footer class="event-legal">
       <CheckoutNoticeLinks eventId={event.eventId} organiserName={creatorProfile?.displayName || undefined} />
+      <a class="report-link" href={routeHref(reportPath("event", event.eventId))}>{REPORT_LINK_LABEL}</a>
     </footer>
   {/if}
   {/if}
@@ -465,7 +481,13 @@
     border-top: 1px solid var(--border);
     font-size: 0.8125rem;
     color: var(--text-muted);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.375rem 1rem;
   }
+  .report-link { color: var(--text-muted); text-decoration: underline; }
+  .report-link:hover { color: var(--text); }
 
   .event-detail {
     max-width: 640px;

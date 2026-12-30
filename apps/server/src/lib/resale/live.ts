@@ -21,6 +21,7 @@ import { maskEmail } from "../stripe/checkout-status.js";
 import { isPersisting, issuedOwner, isSaleVoid, saleHolding } from "../stripe/ticket-sales.js";
 import { buyerEmailNow } from "../ticket-hold/contact-live.js";
 import { movesOfSale, ticketMoving } from "../ticket-move/store.js";
+import { eventVerdict } from "../takedown/gate.js";
 import { closeStaleListings, type ListDeps } from "./list.js";
 import { cardTag } from "./card-limit.js";
 import { dropCardTags, fateOfListing, soldForCard } from "./resales.js";
@@ -36,6 +37,7 @@ export const liveListDeps: ListDeps = {
   isSaleVoid,
   isOrderErased: (sale) => !!sale.orderRef && isOrderErased(sale.orderRef),
   cancellationGate,
+  contentVerdict: eventVerdict,
   getEvent: getSettledEvent,
   contractFor: registrationContractFor,
   eventEndMs: chainEventEndMsAt,

@@ -424,6 +424,8 @@ export interface SiteDirectoryEntry {
    * platform-written sites.
    */
   siteFeedSigner?: Hex0x;
+  /** Taken down by WoCo. Set on the answer to its owner, never stored. */
+  removed?: true;
   /**
    * The site runtime release the last deploy LINKED (#1032), set by a
    * browser-built deploy and cleared by a server build (a full copy). The

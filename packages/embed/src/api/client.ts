@@ -5,7 +5,7 @@ export interface RequestOptions {
 }
 
 export interface ApiClient {
-  get<T = unknown>(path: string): Promise<{ ok: boolean; data?: T; error?: string }>;
+  get<T = unknown>(path: string): Promise<{ ok: boolean; data?: T; error?: string; code?: string }>;
   post<T = unknown>(path: string, body: unknown, opts?: RequestOptions): Promise<{ ok: boolean; data?: T; error?: string } & Record<string, unknown>>;
 }
 
@@ -14,9 +14,9 @@ export interface ApiClient {
  * surface as a readable failure, not a JSON.parse throw — the widget runs on
  * organiser pages where an uncaught parse error reads as "the button is dead".
  */
-async function parseJson<T>(resp: Response): Promise<{ ok: boolean; data?: T; error?: string } & Record<string, unknown>> {
+async function parseJson<T>(resp: Response): Promise<{ ok: boolean; data?: T; error?: string; code?: string } & Record<string, unknown>> {
   try {
-    return await resp.json() as { ok: boolean; data?: T; error?: string } & Record<string, unknown>;
+    return await resp.json() as { ok: boolean; data?: T; error?: string; code?: string } & Record<string, unknown>;
   } catch {
     return { ok: false, error: `Request failed (HTTP ${resp.status})` };
   }

@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { eventVerdict } from "../lib/takedown/gate.js";
 import type { AppEnv } from "../types.js";
 import { cancellationGate } from "../lib/event/cancellations.js";
 import { getEvent } from "../lib/event/service.js";
@@ -10,7 +11,7 @@ import { checkSeriesSaleWindow } from "../lib/event/series-window.js";
 import { resaleRefusal, returnsInStock } from "../lib/resale/stock.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
 import { organiserNoticeRead } from "../lib/legal/notice-gate.js";
-import { noticeMarketingMode, type MarketingMode } from "@woco/shared";
+import { CONTENT_UNCHECKED, noticeMarketingMode, SALES_UNCHECKED_TEXT, type MarketingMode } from "@woco/shared";
 
 // The v1 claim rail lived here: POST /claim allocated an edition by scanning
 // the Swarm editions feed and writing the claims feed. Deleted 2026-08-08 —
@@ -48,6 +49,13 @@ claims.get("/:eventId/series/:seriesId/claim-status", async (c) => {
   // UI can read its availability. siteId is only a pointer; trust comes from
   // the server-written site index, never from this request value.
   const siteId = c.req.query("siteId");
+  // A buy button already published reads "nothing available" as sold out, as it does for a cancelled
+  // event; one that knows `removed` says so. Nothing else about the event is given out.
+  const verdict = eventVerdict(eventId);
+  if (verdict === "removed") {
+    return c.json({ ok: true, data: { seriesId, totalSupply: 0, claimed: 0, available: 0, held: 0, removed: true } });
+  }
+  if (verdict === "unknown") return c.json({ ok: false, error: SALES_UNCHECKED_TEXT, code: CONTENT_UNCHECKED }, 503);
   // Beside the event and chain reads, so a cold notice read costs no extra round trip.
   const marketing = marketingFor(eventId);
 

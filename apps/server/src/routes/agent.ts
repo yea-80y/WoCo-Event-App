@@ -20,6 +20,7 @@
  */
 
 import { Hono } from "hono";
+import { eventRefusal, listRefusal, showable } from "../lib/takedown/gate.js";
 import { parseUnits } from "ethers";
 import type { AppEnv } from "../types.js";
 import type { Context, Next } from "hono";
@@ -96,7 +97,7 @@ interface ResolvedPayment {
 
 type Resolved =
   | { ok: true; data: ResolvedPayment }
-  | { ok: false; error: string; code: 400 | 404 | 409 | 503 };
+  | { ok: false; error: string; code: 400 | 404 | 409 | 410 | 503 };
 
 /**
  * Resolve and PRICE a series for an agent purchase on the locked Arb Sepolia
@@ -109,6 +110,8 @@ async function resolveSeriesPayment(eventId: string, seriesId: string): Promise<
   // #644: gated now, while the rail is flagged off, so turning it on cannot
   // reopen sales for a cancelled event.
   if (cancellationGate(eventId) !== "open") return { ok: false, error: "This event has been cancelled", code: 409 };
+  const removed = eventRefusal(eventId, true);
+  if (removed) return { ok: false, error: removed.body.error, code: removed.status };
   // Allocated seating sells by seat (seated-sale.ts); this rail sells by quantity. Here, so quote and buy both refuse.
   const seated = seatedSaleRefusal(eventId, seriesId);
   if (seated) return { ok: false, error: seated.body.error, code: seated.status };
@@ -227,7 +230,9 @@ agentRouter.get("/events", async (c) => {
   if (rateLimited(clientIp(c))) return c.json({ ok: false, error: "Rate limited" }, 429);
   const organiser = c.req.query("organiser")?.toLowerCase();
   try {
-    let entries = await listEvents();
+    const unchecked = listRefusal();
+    if (unchecked) return c.json(unchecked.body, unchecked.status);
+    let entries = (await listEvents()).filter(showable);
     if (organiser) {
       entries = entries.filter((e) => e.creatorAddress.toLowerCase() === organiser);
     }
@@ -244,6 +249,8 @@ agentRouter.get("/events", async (c) => {
 
 agentRouter.get("/events/:eventId", async (c) => {
   if (rateLimited(clientIp(c))) return c.json({ ok: false, error: "Rate limited" }, 429);
+  const removed = eventRefusal(c.req.param("eventId"));
+  if (removed) return c.json(removed.body, removed.status);
   try {
     const event = await getEvent(c.req.param("eventId"));
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
@@ -298,6 +305,8 @@ agentRouter.post("/grant-params", async (c) => {
       return c.json({ ok: false, error: "Valid agentAddress is required" }, 400);
     }
     if (!eventId) return c.json({ ok: false, error: "eventId is required" }, 400);
+    const removed = eventRefusal(eventId, true);
+    if (removed) return c.json(removed.body, removed.status);
 
     const event = await getEvent(eventId);
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);

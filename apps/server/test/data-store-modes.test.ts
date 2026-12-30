@@ -95,6 +95,16 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
     },
   },
   {
+    store: "takedown/store",
+    drive: async () => {
+      const m = await import("../src/lib/takedown/store.js");
+      m.recordTakedown({ kind: "event", id: "ev_modes_01", reason: "other", by: "test" });
+      m.restoreTakedown("event", "ev_modes_01", "test", "over");
+      m.recordTakedown({ kind: "event", id: "ev_modes_02", reason: "other", by: "test" });
+      assert.equal(readdirSync(join(dataDir, "takedowns")).length, 2, "one down, and the folder of what was put back");
+    },
+  },
+  {
     store: "auth/revocation",
     drive: async () => {
       const m = await import("../src/lib/auth/revocation.js");

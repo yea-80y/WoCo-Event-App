@@ -1,7 +1,7 @@
 # Privacy Policy
 
-**Last updated:** 9 November 2026
-**Version:** 1.2
+**Last updated:** 29 December 2026
+**Version:** 1.3
 
 ---
 
@@ -70,6 +70,8 @@ We are the **controller** in our own right for:
 - **payment administration records** — the link between an organiser and their Stripe account
 - **the referral scheme** - who referred whom, the referral payouts we make, and the wallet and
   transaction each was paid to
+- **reports and complaints** - what you tell us when you report something or complain, and your email
+  address if you give one
 
 ### Where we are not involved at all
 
@@ -92,6 +94,7 @@ See [Stripe's privacy policy](https://stripe.com/privacy).
 | Marketing preference | Your choice at checkout (opted in, or did not opt out), when, and the exact wording shown | You, at checkout |
 | Social | Likes and follows | You, when you use those features |
 | Organiser (if you run events) | Business details, Stripe account link, payout records, sites published | You and Stripe |
+| Report (if you report something or complain) | What you reported and what you wrote, and your email address if you gave one | You, on the report form or by email |
 | Referral (if you refer an organiser) | Who you referred and when it was confirmed, your earnings and payouts | Created when an organiser you referred joins and sells |
 
 **We do not collect:** card or bank details, government ID (Stripe collects this from organisers
@@ -114,6 +117,7 @@ if you believe we have.
 | Send you marketing about an organiser's own similar events, if you bought a ticket and did not tick "Don't email me" | The organiser's legitimate interests, under the PECR "soft opt-in". You can object at any time and they must stop |
 | Keep our unsubscribe and suppression records | Legal obligation (PECR) and legitimate interests — we cannot honour your opt-out without remembering it |
 | Prevent fraud, abuse and spam | Legitimate interests — protecting the platform and its users |
+| Look into reports and complaints, take down illegal content, and tell you what we decided | Legal obligation (Online Safety Act 2023) |
 | Operate and improve the service | Legitimate interests — running a functioning platform |
 | Work out and pay referral earnings | Contract - the referral scheme in our Terms (section 9) |
 | Meet accounting and tax obligations | Legal obligation |
@@ -179,7 +183,8 @@ eth.limo, Google Fonts and the RPC providers receive requests directly from your
 
 We do not sell your personal data. We never have and we do not intend to.
 
-We may disclose data where legally required, or to establish or defend legal claims.
+We may disclose data where legally required, or to establish or defend legal claims. By law we report
+child sexual abuse content to the National Crime Agency, with the details we hold about who posted it.
 
 ---
 
@@ -279,6 +284,7 @@ We would rather you came to us first, but it is your right either way.
 | Marketing consent and soft opt-in records | While the organiser can still mail you on that basis, plus 6 months. A hashed record of the wording you were shown and when - it is how we can show your choice was real |
 | Your place on an organiser's contact list | Until the organiser removes you, or you unsubscribe. We hold only a hashed form of your address; the list itself is encrypted to the organiser. While an organiser's email to you is being sent, we also hold your address, encrypted under a key that exists only in the running system, until your message goes out and for at most 7 days |
 | Failed ticket-delivery records | Until put right, or 90 days at most. If every attempt to email your ticket fails, we keep your address on a restricted ledger — the one case where we hold an email in plaintext — so a human can still get you the ticket you paid for |
+| Reports and complaints | While we deal with them, then 12 months, in case you come back to us or appeal. The email that tells us about your report is deleted on the same clock |
 | Transaction records | 6 years (Companies Act 2006, HMRC) |
 | Organiser sale and payout records | 6 years (Companies Act 2006, HMRC) — what sold, what we released and when. Accounting evidence; it contains no attendee identifier |
 | Referral payout records | 6 years (Companies Act 2006, HMRC) |
@@ -297,9 +303,10 @@ encapsulation (ML-KEM-768 with X25519) and AES-256-GCM, to a key derived from th
 credentials. Our servers can create these
 encrypted records but have no code path to open them.
 
-Email addresses are stored as keyed HMAC-SHA256 hashes rather than plaintext, with two narrow
-exceptions. When every attempt to deliver a ticket email fails, we keep the address on a
-restricted failure ledger - the only readable plaintext copy we hold - until the delivery is put
+Email addresses are stored as keyed HMAC-SHA256 hashes rather than plaintext, with three narrow
+exceptions. If you report something and leave an address so we can answer, we keep it with your
+report. When every attempt to deliver a ticket email fails, we keep the address on a
+restricted failure ledger until the delivery is put
 right, or for at most 90 days, so that we can still get you the ticket you paid for. And while a
 broadcast an organiser has instructed is being sent, we hold its recipient addresses encrypted
 under a key that exists only in the running system, delete each batch as it is sent, and destroy

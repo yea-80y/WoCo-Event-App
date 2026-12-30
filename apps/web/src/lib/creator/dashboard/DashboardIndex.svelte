@@ -170,7 +170,7 @@
           {#each upcoming as ev}
             <button class="event-row" onclick={() => navigate(`/event/${ev.eventId}/dashboard`)}>
               <div class="event-info">
-                <span class="event-title">{ev.title}{#if ev.cancelledAt}<span class="cancelled-tag">Cancelled</span>{/if}{#if undelivered[ev.eventId]}<span class="undelivered-tag">{undelivered[ev.eventId] === 1 ? "1 ticket didn't arrive" : `${undelivered[ev.eventId]} tickets didn't arrive`}</span>{/if}</span>
+                <span class="event-title">{ev.title}{#if ev.removed}<span class="cancelled-tag">Removed by WoCo</span>{/if}{#if ev.cancelledAt}<span class="cancelled-tag">Cancelled</span>{/if}{#if undelivered[ev.eventId]}<span class="undelivered-tag">{undelivered[ev.eventId] === 1 ? "1 ticket didn't arrive" : `${undelivered[ev.eventId]} tickets didn't arrive`}</span>{/if}</span>
                 <span class="event-meta">
                   {new Date(ev.startDate).toLocaleDateString()} &middot;
                   {ev.totalTickets} ticket{ev.totalTickets !== 1 ? "s" : ""}
@@ -191,7 +191,7 @@
           {#each past as ev}
             <button class="event-row event-row--past" onclick={() => navigate(`/event/${ev.eventId}/dashboard`)}>
               <div class="event-info">
-                <span class="event-title">{ev.title}{#if ev.cancelledAt}<span class="cancelled-tag">Cancelled</span>{/if}{#if undelivered[ev.eventId]}<span class="undelivered-tag">{undelivered[ev.eventId] === 1 ? "1 ticket didn't arrive" : `${undelivered[ev.eventId]} tickets didn't arrive`}</span>{/if}</span>
+                <span class="event-title">{ev.title}{#if ev.removed}<span class="cancelled-tag">Removed by WoCo</span>{/if}{#if ev.cancelledAt}<span class="cancelled-tag">Cancelled</span>{/if}{#if undelivered[ev.eventId]}<span class="undelivered-tag">{undelivered[ev.eventId] === 1 ? "1 ticket didn't arrive" : `${undelivered[ev.eventId]} tickets didn't arrive`}</span>{/if}</span>
                 <span class="event-meta">
                   {new Date(ev.startDate).toLocaleDateString()} &middot;
                   {ev.totalTickets} ticket{ev.totalTickets !== 1 ? "s" : ""}
