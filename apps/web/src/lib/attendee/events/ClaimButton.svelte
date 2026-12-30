@@ -15,7 +15,7 @@
   import { isMarketingChanged, listKeeps, MARKETING_CURRENT_VERSION, marketingChoice, marketingWording as buildMarketingWording, shownMarketingMode } from "@woco/shared";
   import { buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { buildOrderSnapshot as buildOrderSnapshotPure } from "./claim/helpers.js";
   import StripeSuccessCard from "./claim/StripeSuccessCard.svelte";
   import ReservationPill from "./claim/ReservationPill.svelte";
@@ -376,6 +376,12 @@
 
   const QUANTITY_CHANGED = "You changed the number of tickets. Check the total, then try again.";
 
+  // The buyer has moved on: on a website page a new ticket count, another ticket type or
+  // the panel's X removes this button. A Pay still waiting would otherwise carry on, with
+  // its count frozen and the page's new ticket type, and take them to Stripe.
+  let gone = false;
+  onDestroy(() => { gone = true; });
+
   async function handleStripeCheckout() {
     // The number on screen at this click. The page's ticket count stays editable while
     // the hold and the sealing below are waited for, seconds on a slow connection.
@@ -438,7 +444,7 @@
       // sealed below, asking nothing and bounded. Null = this sale goes on as before.
       const holdingPrep: Promise<HoldingRequestV1 | null> =
         linkAccount && FEATURES.holdingReceiptsAllowed
-          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(quantity)).catch(() => null)
+          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(clickedQuantity)).catch(() => null)
           : Promise.resolve(null);
 
       // Pre-upload encrypted order to Swarm BEFORE the Stripe redirect. Fast
@@ -497,6 +503,7 @@
 
       const holding = await holdingPrep;
 
+      if (gone) return;
       // Never order a number the buyer did not press Pay on. Sending the old one is no
       // answer either: its hold is already being swapped for the new number's.
       if (quantity !== clickedQuantity) {
@@ -553,6 +560,7 @@
           orderKeyFor = err.current;
           orderKeyState = "ready";
           stripeLoading = false;
+          if (gone) return;
           // The retry reads the number afresh, and nobody pressed Pay for a new one.
           if (quantity !== clickedQuantity) {
             error = QUANTITY_CHANGED;
@@ -669,7 +677,7 @@
   {/if}
 
   {#if error}
-    <p class="error">{error}</p>
+    <p class="error" role="alert">{error}</p>
   {/if}
 </div>
 

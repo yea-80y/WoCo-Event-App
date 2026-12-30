@@ -354,7 +354,7 @@ const LIVE = src("../src/lib/holding/checkout-holding.ts");
 
 test("checkout sends a request only for a signed-in buyer with receipts on, made beside the order's sealing", () => {
   // Any failure on the way - the module, the store - is "no request", never a failed Pay.
-  assert.match(CLAIM, /linkAccount && FEATURES\.holdingReceiptsAllowed\s*\? import\("\.\.\/\.\.\/holding\/checkout-holding\.js"\)\.then\(\(m\) => m\.liveCheckoutHolding\(quantity\)\)\.catch\(\(\) => null\)\s*: Promise\.resolve\(null\);/);
+  assert.match(CLAIM, /linkAccount && FEATURES\.holdingReceiptsAllowed\s*\? import\("\.\.\/\.\.\/holding\/checkout-holding\.js"\)\.then\(\(m\) => m\.liveCheckoutHolding\(clickedQuantity\)\)\.catch\(\(\) => null\)\s*: Promise\.resolve\(null\);/, "for the number pressed, not the one on screen after the hold wait");
   const live = LIVE.slice(LIVE.indexOf("export async function liveCheckoutHolding("));
   assert.match(live, /\} catch \(e\) \{\s*console\.warn\("\[receipts\] this sale goes on without a receipt:", e\);\s*return null;\s*\}/);
   const pay = CLAIM.slice(CLAIM.indexOf("async function handleStripeCheckout()"));
