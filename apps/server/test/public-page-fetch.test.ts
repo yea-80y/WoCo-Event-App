@@ -72,6 +72,7 @@ test("only addresses on the public internet are public", () => {
   for (const a of [
     "0.0.0.0", "10.0.0.1", "100.64.0.1", "127.0.0.1", "127.0.0.2", "169.254.169.254", "172.16.0.1", "172.31.255.255",
     "192.168.1.1", "198.18.0.1", "224.0.0.1", "255.255.255.255",
+    "192.0.0.1", "192.0.2.1", "192.88.99.1", "198.51.100.1", "203.0.113.1", "3fff::1",
     "::", "::1", "fe80::1", "fd00:ec2::254", "::ffff:127.0.0.1", "::ffff:169.254.169.254", "64:ff9b::a9fe:a9fe",
     "2002:7f00:1::", "2001::1", "2001:db8::1", "bee-node", "",
   ]) {
@@ -164,6 +165,18 @@ test("only a successful page of the wanted type has a body", async () => {
   assert.deepEqual(await fetchPublicPage(site(), REQUEST, d), { status: 404, contentType: "text/html", body: new Uint8Array(0) });
   serve((_, res) => { res.writeHead(200, { "content-type": "application/json" }).end("{}"); });
   assert.deepEqual(await fetchPublicPage(site(), REQUEST, d), { status: 200, contentType: "application/json", body: new Uint8Array(0) });
+});
+
+test("an answer that is not a page ends the import, whatever shape it has", { timeout: 5000 }, async () => {
+  const { d } = deps({ "site.example": ["127.0.0.1"] });
+  for (const raw of [
+    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n", // neither "response" nor "error"
+    "not http at all\r\n\r\n",
+    "",
+  ]) {
+    serve((req) => { req.socket.end(raw); });
+    await assert.rejects(fetchPublicPage(site(), REQUEST, d), (e: Error) => e.message !== "" && !(e instanceof PageTimeoutError), JSON.stringify(raw));
+  }
 });
 
 test("the deadline covers a server that never answers and a body that never ends", { timeout: 5000 }, async () => {

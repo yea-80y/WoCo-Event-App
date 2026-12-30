@@ -122,6 +122,8 @@ function open(url: URL, headers: Record<string, string>, signal: AbortSignal, de
       resolve(res);
     });
     req.on("error", reject);
+    // A 101 answer closes the request with neither a response nor an error. After either, this does nothing.
+    req.on("close", () => reject(new Error("the connection closed before the page answered")));
     req.end();
   });
 }

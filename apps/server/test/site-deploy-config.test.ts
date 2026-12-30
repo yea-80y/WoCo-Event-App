@@ -320,7 +320,7 @@ test("a long run of slashes in a submitted URL is read quickly", () =>
     const from = performance.now();
     assert.ok(isAllowedGatewayUrl(`https:${"/".repeat(1024 * 1024)}gateway.woco-net.com`));
     const ms = performance.now() - from;
-    assert.ok(ms < 1500, `${ms.toFixed(0)} ms`);
+    assert.ok(ms < 10_000, `${ms.toFixed(0)} ms`);
     assert.equal(canonicalOrigin(" https://woco.eth.limo/// "), "https://woco.eth.limo");
   }));
 

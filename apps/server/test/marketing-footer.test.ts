@@ -126,12 +126,13 @@ test("plain text decodes entities without double-decoding", () => {
 });
 
 test("plain text of a full-size body of broken tags is made quickly", () => {
-  // 50,000 characters is the campaign body limit (routes/marketing.ts); this took seconds, on the server's one thread.
-  for (const unit of ["<", "<p ", "<script>", "<head><style>"]) {
+  // Four times the campaign body limit (routes/marketing.ts), where the old patterns took over 20 seconds. Elements
+  // that never close are `dropElement`'s: import-page.test.ts.
+  for (const unit of ["<", "<p "]) {
     const from = performance.now();
-    htmlToPlainText(unit.repeat(50_000 / unit.length));
+    htmlToPlainText(unit.repeat(200_000 / unit.length));
     const ms = performance.now() - from;
-    assert.ok(ms < 300, `${unit}: ${ms.toFixed(0)} ms`);
+    assert.ok(ms < 5000, `${unit}: ${ms.toFixed(0)} ms`);
   }
 });
 

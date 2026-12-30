@@ -1340,7 +1340,7 @@ events.post("/import-url", requireAuth, async (c) => {
   const h = parsed.hostname;
 
   if (!importLimiter.allow((c.get("parentAddress") as string).toLowerCase())) {
-    return c.json({ ok: false, error: "Too many imports - wait a minute and try again" }, 429);
+    return c.json({ ok: false, error: "Too many imports - try again a little later" }, 429);
   }
 
   // ── ra.co special case: page is DataDome-protected, GraphQL is public ─────
@@ -1373,7 +1373,7 @@ events.post("/import-url", requireAuth, async (c) => {
   } catch (err: unknown) {
     if (err instanceof PageAddressError) return c.json({ ok: false, error: err.message }, 400);
     if (err instanceof PageTimeoutError) return c.json({ ok: false, error: `Request timed out - ${err.message}` }, 422);
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = (err instanceof Error ? err.message : String(err)) || "the page could not be read";
     return c.json({ ok: false, error: `Could not fetch URL: ${msg}` }, 422);
   }
   if (page.status < 200 || page.status > 299) return c.json({ ok: false, error: `Fetch failed: ${page.status}` }, 422);

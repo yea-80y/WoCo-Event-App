@@ -88,6 +88,15 @@ test("a page that lies about its types gives empty fields, never an error", () =
   });
 });
 
+test("a page of nothing but offers does not come back larger than it was", () => {
+  const offer = { name: "n".repeat(5000), price: "1".repeat(5000), priceCurrency: "c".repeat(5000) };
+  const { tiers } = readEventPage(ld({ "@type": "Event", offers: Array.from({ length: 5000 }, () => offer) }), URL_);
+  assert.equal(tiers.length, 100);
+  assert.deepEqual([tiers[0]!.name.length, tiers[0]!.price!.length, tiers[0]!.currency!.length], [200, 40, 10]);
+});
+
+/** Each case takes well under a second, and took over half a minute before the scanner: room for a slow CI. */
+const LIMIT_MS = 10_000;
 const CAP = 512 * 1024;
 const fill = (unit: string) => unit.repeat(Math.floor(CAP / unit.length));
 for (const [what, html] of [
@@ -108,7 +117,7 @@ for (const [what, html] of [
     const from = performance.now();
     readEventPage(html, URL_);
     const ms = performance.now() - from;
-    assert.ok(ms < 1500, `${ms.toFixed(0)} ms`);
+    assert.ok(ms < LIMIT_MS, `${ms.toFixed(0)} ms`);
   });
 }
 
@@ -117,7 +126,7 @@ test("removing an element that never closes looks for its end once", () => {
   const from = performance.now();
   assert.equal(dropElement(html, "style"), html);
   const ms = performance.now() - from;
-  assert.ok(ms < 1500, `${ms.toFixed(0)} ms`);
+  assert.ok(ms < LIMIT_MS, `${ms.toFixed(0)} ms`);
 });
 
 test("the scanner's own edges", () => {

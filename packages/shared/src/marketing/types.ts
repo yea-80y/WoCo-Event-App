@@ -33,8 +33,12 @@ export const MARKETING_MAX_LIST_EMAILS = 20_000;
  * `drain-worker.ts` relies on to keep provider stop-reasons unforgeable.
  *
  * No `g` flag: a shared regex with one would carry `lastIndex` between callers.
+ *
+ * The length comes first, and here rather than at each caller: 254 is the longest
+ * address SMTP can carry, and past it the rest of the pattern takes time that grows
+ * with the square of the text (40 KB of "a.a.a." held the server for seconds).
  */
-export const MAILABLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MAILABLE_EMAIL_RE = /^(?=\S{1,254}$)[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * One contact in an organiser's audience.

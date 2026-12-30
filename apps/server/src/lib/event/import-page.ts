@@ -26,6 +26,9 @@ const EVENT_TYPES = new Set([
   "SportsEvent", "TheaterEvent", "VisualArtsEvent",
 ]);
 
+/** Far more than any event sells; without it a page of empty offers comes back several times its own size. */
+const TIERS_MAX = 100;
+
 /** Elements whose content is text, not markup: a tag written inside one is not a tag. */
 const TEXT_ELEMENTS = new Set(["script", "style", "title", "textarea"]);
 
@@ -121,14 +124,14 @@ function toLocalIso(val: unknown): string {
 function parseOffer(raw: unknown): ImportTier | null {
   const o = obj(raw);
   if (!o) return null;
-  const t: ImportTier = { name: str(o.name) || str(o.description) || str(o.category) || "Ticket" };
+  const t: ImportTier = { name: (str(o.name) || str(o.description) || str(o.category) || "Ticket").slice(0, 200) };
   // Single Offer: `price`. AggregateOffer (Eventbrite): `lowPrice`/`highPrice`.
   const rawPrice = o.price ?? o.lowPrice;
   if (typeof rawPrice === "string" || typeof rawPrice === "number") {
-    const p = String(rawPrice);
+    const p = String(rawPrice).slice(0, 40);
     if (p && !isNaN(parseFloat(p))) t.price = p;
   }
-  if (typeof o.priceCurrency === "string") t.currency = o.priceCurrency;
+  if (typeof o.priceCurrency === "string") t.currency = o.priceCurrency.slice(0, 10);
   const start = toLocalIso(o.availabilityStarts ?? o.validFrom);
   const end   = toLocalIso(o.availabilityEnds   ?? o.validThrough);
   if (start) t.saleStart = start;
@@ -167,7 +170,7 @@ export function readEventPage(html: string, sourceUrl: string): ImportPreview {
   // Skiddle / Eventbrite expose multiple tiers as `offers: Offer[]`.
   // We pass the full list through so the client can render a series-per-tier.
   const offers = schema?.offers ? (Array.isArray(schema.offers) ? schema.offers : [schema.offers]) : [];
-  const tiers = offers.map(parseOffer).filter((t): t is ImportTier => t !== null);
+  const tiers = offers.slice(0, TIERS_MAX).map(parseOffer).filter((t): t is ImportTier => t !== null);
 
   return {
     name:        name.slice(0, 200),

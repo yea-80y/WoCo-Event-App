@@ -92,6 +92,17 @@ test("addresses are trimmed and lowercased, duplicates preserved", () => {
   assert.equal(out.unmailableCount, 0);
 });
 
+test("an address is at most 254 characters, and a huge one is refused at once", () => {
+  const address = (length: number) => `${"a".repeat(length - 6)}@b.com`;
+  assert.equal(normalizeEmails([address(254)], MAX)?.unmailableCount, 0);
+  assert.equal(normalizeEmails([address(255)], MAX)?.unmailableCount, 1);
+  // Any signed-in account can send this to /check; at a tenth of the size it used to hold the server for minutes.
+  const from = performance.now();
+  assert.equal(normalizeEmails([`a@${"a.".repeat(500_000)}@`], MAX)?.unmailableCount, 1);
+  const ms = performance.now() - from;
+  assert.ok(ms < 5000, `${ms.toFixed(0)} ms`);
+});
+
 test("non-string entries are counted, never echoed", () => {
   const out = normalizeEmails(["a@b.com", 42, null, { email: "x@y.com" }], MAX);
   assert.ok(out);
