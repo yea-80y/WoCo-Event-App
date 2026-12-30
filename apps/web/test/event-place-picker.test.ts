@@ -9,7 +9,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { photonUrl, zoneBias, searchPlaces, cachedPlaces } from "../src/lib/geo/photon.js";
+import { photonUrl, zoneBias, searchPlaces, cachedPlaces, type PlaceResult } from "../src/lib/geo/photon.js";
+import type { LinkPlace } from "../src/lib/creator/events/event-drafts.js";
+import { withLinkNames } from "../src/lib/creator/events/link-place.js";
 
 const SRC = new URL("../src/", import.meta.url).pathname;
 const read = (p: string) => readFileSync(SRC + p, "utf-8");
@@ -19,6 +21,42 @@ const PUB_FEATURE = {
   properties: { name: "The Abington Public House", street: "Wellingborough Road", housenumber: "383", city: "Northampton", country: "United Kingdom", countrycode: "GB", osm_key: "amenity", osm_value: "pub" },
   geometry: { coordinates: [-0.8705699, 52.2457874] },
 };
+
+const found = async (properties: object) => {
+  stubFetch(async () => json({ features: [{ properties: { countrycode: "GB", city: "Leeds", ...properties }, geometry: { coordinates: [-1.5, 53.8] } }] }));
+  const r = await searchPlaces(`place ${JSON.stringify(properties)}`);
+  assert.equal(r.status, "ok");
+  return r.status === "ok" ? r.results[0]! : assert.fail();
+};
+
+test("a road is where a venue is, not its name", async () => {
+  const road = await found({ name: "Mill Lane", osm_key: "highway", osm_value: "residential" });
+  assert.deepEqual([road.label, road.venue, road.address], ["Mill Lane", undefined, "Mill Lane"]);
+  const house = await found({ street: "Mill Lane", housenumber: "12", osm_key: "place", osm_value: "house" });
+  assert.deepEqual([house.venue, house.address, house.city, house.label], [undefined, "12 Mill Lane", "Leeds", "12 Mill Lane"]);
+  const town = await found({ name: "Leeds", city: undefined, postcode: "LS1", osm_key: "place", osm_value: "city" });
+  assert.deepEqual([town.city, town.venue, town.address, town.secondary], ["Leeds", undefined, undefined, ""]);
+  const one = await found({ name: "Mill Lane", osm_key: "highway", postcode: "LS1 4AB" });
+  assert.equal(one.secondary, "Leeds, LS1 4AB", "two roads of one name are told apart");
+  const stop = await found({ name: "Mill Lane Stop", street: "Mill Lane", osm_key: "highway", osm_value: "bus_stop" });
+  assert.deepEqual([stop.venue, stop.address], ["Mill Lane Stop", "Mill Lane"], "a bus stop has a name of its own");
+});
+
+test("what the map cannot name is called what the link calls it", () => {
+  const link = { place: "x", venue: "The Old Mill", address: "12 Mill Lane, LS1 4AB", city: "Leeds" };
+  const at = (change: Partial<PlaceResult>): PlaceResult => ({ label: "l", secondary: "s", city: "Leeds", lat: 1, lng: 2, ...change });
+  const named = (change: Partial<PlaceResult>, from: LinkPlace = link) => { const r = withLinkNames(at(change), from); return [r.venue, r.address, r.city, r.lat]; };
+  assert.deepEqual(named({ address: "Mill Lane" }), ["The Old Mill", "12 Mill Lane, LS1 4AB", "Leeds", 1], "a road: the link has the number");
+  assert.deepEqual(named({}), ["The Old Mill", "12 Mill Lane, LS1 4AB", "Leeds", 1], "only the town");
+  assert.deepEqual(named({ address: "7 High Street" }), ["The Old Mill", "7 High Street", "Leeds", 1], "another road: the one they picked");
+  assert.deepEqual(named({ address: "Mill Lane", city: "Maidstone" }), [undefined, "Mill Lane", "Maidstone", 1], "another town: nothing of the link's");
+  assert.deepEqual(named({ city: "Mill Hill" }), [undefined, undefined, "Mill Hill", 1]);
+  assert.deepEqual(named({ address: "Mill Lane", city: "London" }, { ...link, city: "Shoreditch, London" }).slice(0, 2), ["The Old Mill", "12 Mill Lane, LS1 4AB"], "the same town said more closely");
+  assert.deepEqual(named({ address: "2 Mill Lane" }), ["The Old Mill", "2 Mill Lane", "Leeds", 1], "12 is not 2");
+  assert.deepEqual(named({ venue: "The Mill", address: "Mill Lane" }), ["The Mill", "Mill Lane", "Leeds", 1], "a place with a name keeps it");
+  assert.deepEqual(named({ address: "Mill Lane" }, { place: "x", venue: "The Old Mill", address: "" }), ["The Old Mill", "Mill Lane", "Leeds", 1]);
+  assert.deepEqual(named({}, { place: "x" }), [undefined, undefined, "Leeds", 1], "a draft kept before links had an address");
+});
 
 type FetchFn = typeof fetch;
 const realFetch = globalThis.fetch;
@@ -119,7 +157,7 @@ test("manual entry is offered only for the query a finished search answered", ()
 test("the place comes from the picker alone - no free-text location box is left", () => {
   for (const [name, src] of [["EventEditor", EDITOR], ["EditEventPanel", PANEL]] as const) {
     assert.doesNotMatch(src, /bind:value=\{location\}/, `${name} must not keep a separate location box`);
-    assert.match(src, /<LocationPicker bind:geo bind:location(?: \{fromLink\})? \/>/, `${name} must render the picker`);
+    assert.match(src, /<LocationPicker bind:geo bind:location(?: \{linkPlace\})? \/>/, `${name} must render the picker`);
   }
 });
 

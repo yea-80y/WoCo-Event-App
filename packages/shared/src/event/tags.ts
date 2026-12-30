@@ -26,6 +26,9 @@ export const GENRE_VOCAB = [
   "Wellness", "Community", "Markets", "Family", "Business & Networking", "Gaming",
 ] as const;
 
+/** How many of them one event may be filed under. */
+export const EVENT_GENRES_MAX = 6;
+
 /** Facets that enforce a controlled vocabulary at build time. `location` is
  *  intentionally absent — location discovery lives in EventGeo now, so any
  *  legacy `location` tag passes through as free text rather than being coerced. */

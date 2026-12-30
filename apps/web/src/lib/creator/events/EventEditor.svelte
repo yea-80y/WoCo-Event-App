@@ -6,6 +6,7 @@
   import OrderFieldsEditor from "./OrderFieldsEditor.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import GenreTagPicker from "./GenreTagPicker.svelte";
+  import type { LinkPlace } from "./event-drafts.js";
   import type { TierGroup } from "./ticket-tiers.js";
   import { localInputFromNow } from "./date.js";
   import AdmissionChoice from "../seating/AdmissionChoice.svelte";
@@ -38,8 +39,8 @@
     cryptoRecipientMissing: boolean;
     /** The ticket types as edited; `series` is what they publish as. */
     tiers: TierGroup[];
-    /** Filled in from a link: nothing in it is looked up anywhere before the organiser uses it. */
-    fromLink?: boolean;
+    /** Where a link said the event is: not looked up anywhere before the organiser asks. */
+    linkPlace?: LinkPlace;
     geo?: EventGeo;
     tags?: EventTag[];
     /** Which route (docs/SEATING.md). Offered only with seatedEventsAllowed and a `seated` draft. */
@@ -68,7 +69,7 @@
     collectInfo = $bindable(),
     cryptoRecipientMissing = $bindable(),
     tiers = $bindable(),
-    fromLink = false,
+    linkPlace,
     geo = $bindable(undefined),
     tags = $bindable([]),
   }: Props = $props();
@@ -134,7 +135,7 @@
   </div>
 </div>
 
-<LocationPicker bind:geo bind:location {fromLink} />
+<LocationPicker bind:geo bind:location {linkPlace} />
 <GenreTagPicker bind:tags />
 
 {#if FEATURES.seatedEventsAllowed && seated && admission === "seated"}

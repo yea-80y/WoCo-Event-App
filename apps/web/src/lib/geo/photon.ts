@@ -51,6 +51,7 @@ interface PhotonProperties {
   osm_value?: string;
   street?: string;
   housenumber?: string;
+  postcode?: string;
 }
 
 interface PhotonFeature {
@@ -60,7 +61,8 @@ interface PhotonFeature {
 
 /** Photon's `place` osm_key covers cities/towns/villages/etc — a bare area, not a venue. */
 function isAreaResult(props: PhotonProperties): boolean {
-  return props.osm_key === "place";
+  // A plain house number is filed under the same key; an area has no street.
+  return props.osm_key === "place" && !props.street && !props.housenumber;
 }
 
 function toResult(f: PhotonFeature): PlaceResult | null {
@@ -72,15 +74,20 @@ function toResult(f: PhotonFeature): PlaceResult | null {
   const validCountry = countryCode && isValidCountryCode(countryCode) ? countryCode : undefined;
   const area = isAreaResult(props);
 
+  // A road is where a venue is, never its name. A bus stop on one is filed the same way, but names its street.
+  const road = props.osm_key === "highway" && !props.street;
+
   const city = area ? props.name : props.city;
-  const venue = area ? undefined : props.name;
-  const address = !area && (props.street || props.housenumber)
-    ? [props.housenumber, props.street].filter(Boolean).join(" ")
+  const venue = area || road ? undefined : props.name;
+  const address = !area && (props.street || props.housenumber || road)
+    ? [props.housenumber, props.street ?? (road ? props.name : undefined)].filter(Boolean).join(" ")
     : undefined;
 
   const label = props.name || address || "Unnamed place";
   const secondary = [
     !area ? city : undefined,
+    // Towns repeat their road names: nothing else tells one from the next.
+    !area ? props.postcode : undefined,
     props.state,
     props.country,
   ].filter((p, i, arr) => p && arr.indexOf(p) === i && p !== label).join(", ");

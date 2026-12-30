@@ -38,11 +38,11 @@
     orderFields = orderFields.map((f, i) => (i === index ? { ...f, ...changes } : f));
   }
 
-  /** Pre-set the sensitive flag from what the label says it asks (owner 2026-10-13: defaults do the work). */
+  /** Pre-set the sensitive flag from what the label and its choices say it asks (owner 2026-10-13: defaults do the work). */
   function guessFlags(index: number) {
     const f = orderFields[index];
     if (!f || manual[f.id]) return;
-    const kind = orderFieldKind(f.label);
+    const kind = orderFieldKind(f.label, f.type === "select" ? f.options : []);
     update(index, { health: kind.health, ...(kind.health ? { required: false } : {}) });
   }
 
@@ -60,13 +60,14 @@
     const updated = [...orderFields];
     updated[index] = {
       ...updated[index],
-      options: text.split(",").map((o) => o.trim()).filter(Boolean),
+      options: text.split("\n").map((o) => o.trim()).filter(Boolean),
     };
     orderFields = updated;
+    guessFlags(index);
   }
 
   function getOptionsText(field: OrderField): string {
-    return field.options?.join(", ") ?? "";
+    return field.options?.join("\n") ?? "";
   }
 </script>
 
@@ -112,13 +113,13 @@
 
         {#if field.type === "select"}
           <label>
-            <span>Options (comma-separated)</span>
-            <input
-              type="text"
+            <span>Options, one on each line</span>
+            <textarea
+              rows={Math.max(3, field.options?.length ?? 0)}
               value={getOptionsText(field)}
-              oninput={(e) => updateOptionsText(i, (e.target as HTMLInputElement).value)}
-              placeholder="e.g. None, Vegetarian, Vegan"
-            />
+              oninput={(e) => updateOptionsText(i, e.currentTarget.value)}
+              placeholder={"None\nVegetarian\nVegan"}
+            ></textarea>
           </label>
         {/if}
 
@@ -162,6 +163,7 @@
 
   .toggle-row {
     display: flex;
+    flex-direction: row;
     align-items: center;
     gap: 0.5rem;
     cursor: pointer;
