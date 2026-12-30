@@ -252,6 +252,22 @@ export function isClaimable(listingId: string, at: { eventId: string; seriesId: 
   return fateOfListing(listingId)?.kind === "free" && !isBeingBought(at);
 }
 
+/** `isClaimable` for many listings, in one walk of the rows: they are kept for good, and this is asked on every page view and scan. */
+export function claimableNow(): typeof isClaimable {
+  if (!resalesReadable()) return () => false;
+  const taken = new Set<string>(), buying = new Set<string>();
+  const key = (t: { eventId: string; seriesId: string; slot: number }): string => JSON.stringify([t.eventId, t.seriesId, t.slot]);
+  for (const r of rows.values()) {
+    if (r.state === "claimed" || r.state === "moving") buying.add(key(r));
+    try {
+      if (fateOf(r).kind !== "free") taken.add(r.listingId);
+    } catch {
+      taken.add(r.listingId);
+    }
+  }
+  return (listingId, at) => !taken.has(listingId) && !buying.has(key(at));
+}
+
 /**
  * Give a listed ticket to a paid order. Synchronous and on disk before it returns, so it can
  * run before the webhook answers. Null = it must not be sold: another order has the listing or

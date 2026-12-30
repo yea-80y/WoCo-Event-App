@@ -43,10 +43,9 @@ import {
   type EncryptedRoster,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { isTicketVoid, reissuedOwner, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
+import { isTicketVoid, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
 import { letInAtDoor } from "../lib/resale/door.js";
-import { liveDoorDeps } from "../lib/resale/door-live.js";
-import { openMoveOf } from "../lib/ticket-move/store.js";
+import { codeNow, liveDoorDeps } from "../lib/resale/door-live.js";
 import { requireAuth } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -504,7 +503,7 @@ checkin.post("/:eventId/claim", async (c) => {
   const refusal = (): Response | null => {
     if (typeof body?.seriesId !== "string" || !Number.isSafeInteger(body.edition)) return null;
     const slot = body.edition! - 1;
-    now = openMoveOf(c.req.param("eventId"), body.seriesId, slot)?.toOwner ?? reissuedOwner(c.req.param("eventId"), body.seriesId, slot);
+    now = codeNow({ eventId: c.req.param("eventId"), seriesId: body.seriesId, slot });
     if (now !== undefined && (typeof body.owner !== "string" || body.owner.toLowerCase() !== now)) {
       return c.json({ ok: false, error: "This ticket has a new code - scan again in a moment", reason: SCANNER_TICKET_MOVED_REASON }, 409);
     }
@@ -531,7 +530,7 @@ checkin.post("/:eventId/claim", async (c) => {
     return c.json({ ok: true, data });
   };
   try {
-    const ticket = { eventId: c.req.param("eventId"), seriesId: record.seriesId, slot: record.edition - 1, ...(typeof body?.owner === "string" ? { owner: body.owner } : {}) };
+    const ticket = { eventId: c.req.param("eventId"), seriesId: record.seriesId, slot: record.edition - 1 };
     const a = await letInAtDoor(ticket, refusal, claim, liveDoorDeps);
     if (a.kind === "done") return a.value;
     // No `reason`: every scanner there is shows these words, neither green nor red.

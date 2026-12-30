@@ -1409,11 +1409,14 @@ export async function freeForDoor(eventId: string, seriesId: string, stock: () =
         persist(r);
       }
     }
-    await Promise.all(close.map(async (r) => {
-      const said = await closeOnce(r, "no-ticket", expireSession);
-      if (said === "kept") paid.add(r.id);
-      if (said === "error") silent.add(r.id);
+    const said = await Promise.all(close.map(async (r) => {
+      const as = await closeOnce(r, "no-ticket", expireSession);
+      if (as === "kept") paid.add(r.id);
+      if (as === "error") silent.add(r.id);
+      return as;
     }));
+    // Not on to the next page: that buyer would lose theirs only because Stripe did not answer for another's.
+    if (said.length > 0 && said.every((s) => s === "error")) return "silent";
   }
 }
 

@@ -1111,11 +1111,44 @@ test("the door: a paid order that has the ticket, before it changes hands", asyn
 test("the door: an old code, or resale switched off in the build, closes no page", async (t) => {
   await clock(t);
   const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
-  assert.equal(await scan({ ...l, owner: "0x" + "99".repeat(20) }), "admitted", "a listing for another code is not this ticket's");
+  const code = "0x" + "99".repeat(20);
+  sales.getSale(l.sessionId)!.reissued = { [String(l.slot)]: code };
+  assert.equal(await scan({ ...l, owner: code }), "admitted", "a listing for another code is not this ticket's");
   assert.ok(payable(g));
   const two = liveEvent(), m = up(two), h = (await page(two, await hold(two)))!;
   flag(false);
   assert.deepEqual([await scan(m), payable(h)], ["admitted", true]);
+});
+
+test("the door: whatever code the phone names, a paid buyer is looked for", async (t) => {
+  await clock(t);
+  for (const owner of ["not-an-address", "0x" + "99".repeat(20), undefined]) {
+    const id = liveEvent(), l = up(id), g = (await page(id, await hold(id)))!;
+    charge(g);
+    assert.equal(await scan(l, { owner }), "selling", String(owner));
+    assert.deepEqual([await pay(g), moved.at(-1)], [0, l.slot]);
+  }
+});
+
+test("the door: records that cannot be read close nobody's page", async (t) => {
+  t.after(SHORT());
+  await clock(t);
+  const id = liveEvent(), l = up(id), other = up(id), g = (await page(id, await hold(id)))!;
+  mkdirSync(join(dir, ".data", "checkins"), { recursive: true });
+  writeFileSync(join(dir, ".data", "checkins", `${door.eventKey(id)}.json`), "{broken");
+  assert.deepEqual([await scan(l), payable(g), state(l), state(other)], ["scan again", true, "open", "open"]);
+});
+
+test("the door: no answer from Stripe for one buyer closes no other's page", async (t) => {
+  t.after(SHORT());
+  await clock(t);
+  const id = liveEvent(), ups = [up(id), up(id), up(id)], pages: Page[] = [];
+  for (const _ of ups) pages.push((await page(id, await hold(id)))!);
+  stripeDown = true;
+  onShut = () => { onShut = () => { stripeDown = false; }; };
+  assert.deepEqual([await scan(ups[0]!), pages.map(payable)], ["scan again", [true, true, true]]);
+  onShut = null, stripeDown = false;
+  assert.deepEqual([await scan(ups[0]!), pages.map(payable)], ["admitted", [true, true, false]], "the newest's, once Stripe answers");
 });
 
 test("the door: two phones on one listed ticket, one gets in", async (t) => {

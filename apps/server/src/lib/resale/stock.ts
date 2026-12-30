@@ -20,7 +20,7 @@ import { errorClass } from "../http/error-class.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
 import { fits, forNewBuyers, goneFrom, type Wanted } from "./fits.js";
-import { isClaimable, resalesReadable } from "./resales.js";
+import { claimableNow, resalesReadable } from "./resales.js";
 import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js";
 
 /** What an order for this ticket type would ask for, or null where its tickets cannot be resold at all. `newBuyers`: resale is open now, by the event's onchain end where that has been read. */
@@ -38,7 +38,8 @@ export const resaleReadable = (): boolean => listingsReadable() && resalesReadab
 /** The listings an order may be given, in the order they sell. None while any record they rest on cannot be read. */
 export function returnsFor(w: Wanted): ResaleListing[] {
   if (!resaleReadable()) return [];
-  return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && isClaimable(l.id, l));
+  const free = claimableNow();
+  return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && free(l.id, l));
 }
 
 /**

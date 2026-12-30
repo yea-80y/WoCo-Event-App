@@ -12,13 +12,13 @@ function world(over: Partial<DoorDeps> = {}) {
   const id = `l${++n}`, w = { log: [] as string[], held: 1, left: 0 as number | null, freed: 0 };
   const listing = { id, eventId: "e", seriesId: "s", slot: 1, owner: "0xaa", state: "open" } as ResaleListing;
   const deps: DoorDeps = {
-    on: () => true, listingFor: () => listing, isBeingBought: () => false, held: () => w.held, readable: () => true,
+    on: () => true, listingFor: () => listing, isBeingBought: () => false, codeNow: () => undefined, held: () => w.held, readable: () => true,
     readSale: async () => ({}) as never, stockWithout: () => w.left, noteAtDoor: () => void w.log.push("off for new buyers"),
     free: async () => { w.freed++; w.held = 0; return "fits"; },
     closeListing: (_id, why) => { w.log.push(`closed ${why}`); return true; }, waitMs: 40, ...over,
   };
-  const scan = (owner: string | undefined = "0xAA", refused: () => string | null = () => null) =>
-    letInAtDoor<string>({ eventId: "e", seriesId: "s", slot: 1, ...(owner ? { owner } : {}) }, refused, () => { w.log.push("in"); return "in"; }, deps);
+  const scan = (refused: () => string | null = () => null) =>
+    letInAtDoor<string>({ eventId: "e", seriesId: "s", slot: 1 }, refused, () => { w.log.push("in"); return "in"; }, deps);
   return { w, listing, deps, scan };
 }
 const never = () => new Promise<never>(() => {});
@@ -65,7 +65,7 @@ test("two phones, and one scanning again while Stripe is slow: the holds are end
 test("the ticket changed hands while the door waited: refused, not recorded", async () => {
   let moved = false;
   const { w, scan } = world({ free: async () => { moved = true; w.held = 0; return "fits"; } });
-  assert.deepEqual(await scan("0xaa", () => (moved ? "new code" : null)), { kind: "done", value: "new code" });
+  assert.deepEqual(await scan(() => (moved ? "new code" : null)), { kind: "done", value: "new code" });
   assert.deepEqual(w.log, ["off for new buyers"]);
 });
 
@@ -77,16 +77,16 @@ test("bought while the door waited: the buyer's", async () => {
 
 test("nothing to decide: in at once, with no read and no hold ended", async () => {
   const no = { readSale: () => assert.fail("read"), free: () => assert.fail("freed") } as unknown as Partial<DoorDeps>;
-  for (const [name, over, owner, closed] of [
-    ["resale is off", { on: () => false }, "0xaa", false],
-    ["not up for sale", { listingFor: () => null }, "0xaa", false],
-    ["not up for sale, records unreadable", { listingFor: () => null, readable: () => false }, "0xaa", false],
-    ["another code was put up", {}, "0xbb", false],
-    ["no holds", { held: () => 0 }, "0xaa", true],
-    ["no holds, an old scanner", { held: () => 0 }, undefined, true],
-  ] as Array<[string, Partial<DoorDeps>, string | undefined, boolean]>) {
+  for (const [name, over, closed] of [
+    ["resale is off", { on: () => false }, false],
+    ["not up for sale", { listingFor: () => null }, false],
+    ["not up for sale, records unreadable", { listingFor: () => null, readable: () => false }, false],
+    ["its code has changed since it was put up", { codeNow: () => "0xbb" }, false],
+    ["no holds", { held: () => 0 }, true],
+    ["no holds, put up under the code it has now", { held: () => 0, codeNow: () => "0xaa" }, true],
+  ] as Array<[string, Partial<DoorDeps>, boolean]>) {
     const { w, deps } = world({ ...no, ...over });
-    const a = await letInAtDoor({ eventId: "e", seriesId: "s", slot: 1, ...(owner ? { owner } : {}) }, () => null, () => "in", deps);
+    const a = await letInAtDoor({ eventId: "e", seriesId: "s", slot: 1 }, () => null, () => "in", deps);
     assert.deepEqual([a, w.log], [{ kind: "done", value: "in" }, closed ? ["closed CHECKED_IN"] : []], name);
   }
   const { w, listing, scan } = world(no);
@@ -96,6 +96,13 @@ test("nothing to decide: in at once, with no read and no hold ended", async () =
 
 test("the check-in could not be written: the listing stays up", async () => {
   const { w, deps } = world({ held: () => 0 });
-  await assert.rejects(letInAtDoor({ eventId: "e", seriesId: "s", slot: 1, owner: "0xaa" }, () => null, () => { throw new Error("disk"); }, deps));
+  await assert.rejects(letInAtDoor({ eventId: "e", seriesId: "s", slot: 1 }, () => null, () => { throw new Error("disk"); }, deps));
   assert.deepEqual(w.log, []);
+});
+
+test("the holds are gone, says one count, and not the other: an answer at once, and the server is not held up", async () => {
+  const { w, scan } = world({ waitMs: 3_000, free: async () => { w.freed++; return "fits"; } });
+  const began = performance.now();
+  assert.deepEqual(await scan(), { kind: "unsure" });
+  assert.ok(performance.now() - began < 1_000 && w.freed <= 5, `${w.freed} rounds`);
 });

@@ -20,13 +20,13 @@ import type { ResaleListing } from "./store.js";
 
 /** The scanner gives up after 4 s. Pages still being closed by then are closed anyway, for the next scan. */
 export const DOOR_WAIT_MS = 3_000;
+/** Times holds are ended for one scan. Were they ever counted differently here and there, the loop would hold the whole server until the time is up. */
+const MAX_ROUNDS = 4;
 
 export interface DoorTicket {
   eventId: string;
   seriesId: string;
   slot: number;
-  /** The code shown, where the scanner said. */
-  owner?: string;
 }
 
 export interface OnSale {
@@ -40,6 +40,8 @@ export interface DoorDeps {
   on(): boolean;
   listingFor(eventId: string, seriesId: string, slot: number): ResaleListing | null;
   isBeingBought(t: DoorTicket): boolean;
+  /** The ticket's code by our own records, where it has changed. Never the phone's word: it would decide whether a buyer is looked for. */
+  codeNow(t: DoorTicket): string | undefined;
   /** Seats of the resale holds there are. */
   held(eventId: string, seriesId: string): number;
   readable(): boolean;
@@ -64,7 +66,7 @@ const freeing = new Map<string, Promise<Freed>>();
  */
 export async function letInAtDoor<T>(t: DoorTicket, refused: () => T | null, record: () => T, deps: DoorDeps): Promise<DoorAnswer<T>> {
   const until = performance.now() + (deps.waitMs ?? DOOR_WAIT_MS);
-  let sale: OnSale | null = null, freed: Freed | null = null;
+  let sale: OnSale | null = null, freed: Freed | null = null, rounds = 0;
   for (;;) {
     const no = refused();
     if (no !== null) return { kind: "done", value: no };
@@ -72,13 +74,14 @@ export async function letInAtDoor<T>(t: DoorTicket, refused: () => T | null, rec
     if (deps.isBeingBought(t)) return { kind: "selling" };
     const l = deps.listingFor(t.eventId, t.seriesId, t.slot);
     // `matched` with nobody buying: it fell through or its record is lost, and either way the ticket is still theirs.
-    const up = l && (t.owner === undefined || t.owner.toLowerCase() === l.owner) ? l : null;
+    const code = l ? deps.codeNow(t) : undefined;
+    const up = l && (code === undefined || code === l.owner) ? l : null;
     if (up && !deps.readable()) return { kind: "unsure" };
     const held = up?.state === "open" ? deps.held(t.eventId, t.seriesId) : 0;
     const left = held > 0 && sale ? deps.stockWithout(up!, sale) : null;
     if (held === 0 || (left !== null && held <= left)) {
       const value = record();
-      // Not taken down now, the sweep does it: a ticket somebody is in on never sells (eligible.ts).
+      // Not taken down now, checkout or the sweep does it: a ticket somebody is in on never sells (eligible.ts).
       if (up?.state === "open") deps.closeListing(up.id, "CHECKED_IN");
       return { kind: "done", value };
     }
@@ -91,7 +94,7 @@ export async function letInAtDoor<T>(t: DoorTicket, refused: () => T | null, rec
       if (!sale) return { kind: "unsure" };
       continue;
     }
-    if (left === null) return { kind: "unsure" };
+    if (left === null || ++rounds > MAX_ROUNDS) return { kind: "unsure" };
     deps.noteAtDoor(up!.id);
     freed = await within(freeOnce(up!, sale, deps), wait);
     if (freed === null) return { kind: "unsure" };
