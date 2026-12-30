@@ -45,6 +45,11 @@ https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block
   changed, whatever the link asked for.
 - Photos are empty boxes that say what belongs there. A contact form comes without its email address. There is no
   field for a map, an embed, a logo, code or styling.
+- **A website the person already has** can be remade: the assistant reads it, keeps its pages, words and order, and picks
+  the nearest colours and fonts. Tried in December 2026 on two live sites, a shop and a music venue. Assistants read a
+  page's words well but often cannot see its colours, so they are told to say they guessed and ask for a screenshot.
+  Photos, the logo and a shop's basket do not come across; events sold on other sites become rows with a button.
+- **`opening=split`** turns on the builder's own logo opening. A movement is always one we made, chosen by name.
 - The same link always gives the same design, so it can be recognised when it is opened again.
 
 ## Nothing in a link is trusted
