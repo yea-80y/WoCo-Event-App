@@ -131,23 +131,32 @@ test("from the press until Stripe opens, the order cannot be changed", () => {
   for (const part of ["<ReservationPill", "<OrderForm", "<StripePayPanel"]) assert.ok(locked.includes(part), part);
   // The page is told, and told again when the button goes, or its choice would stay locked for good.
   assert.match(claim, /\$effect\(\(\) => \{ onpaying\?\.\(stripeLoading\); \}\);/);
-  assert.match(between(claim, "onDestroy(() => {", "});"), /onpaying\?\.\(false\);/);
+  assert.match(between(claim, "onDestroy(() => {", "});"), /clearTimeout\(leaveTimer\);\s*onpaying\?\.\(false\);/);
+  assert.ok(claim.includes("const LEAVE_MS = 15_000;"));
   // Kept while the browser leaves for Stripe; given back when it comes Back, or never left.
   assert.match(fn, /leaving = true;\s*leaveTimer = setTimeout\(\(\) => \{ leaving = false; stripeLoading = false; \}, LEAVE_MS\);\s*window\.location\.replace\(url\);/);
   assert.match(fn, /finally \{\s*if \(!leaving\) stripeLoading = false;\s*\}\s*\}\s*$/);
   assert.match(claim, /if \(e\.persisted\) \{\s*clearTimeout\(leaveTimer\);\s*leaving = false;\s*stripeLoading = false;/);
 
   // Both pages lock every ticket choice, and hear it from every Pay button they carry.
-  for (const [file, lock, choice, end] of [
-    ["attendee/events/EventDetail.svelte", '<fieldset class="pay-lock" disabled={payingSeries !== null}>', "ticketQty = { ...ticketQty", "</fieldset>"],
-    ["components/site/EventPage.svelte", '<fieldset class="pay-lock" disabled={paying}>', "handleQtyChange(s, parseInt", "</fieldset>"],
+  const noBox = "\n  .pay-lock { display: contents; }\n";
+  assert.ok(claim.includes(noBox));
+  for (const [file, lock, choice, told] of [
+    ["attendee/events/EventDetail.svelte", '<fieldset class="pay-lock" disabled={payingSeries !== null}>', "ticketQty = { ...ticketQty", "onpaying={(p) => setPaying(s.seriesId, p)}"],
+    ["components/site/EventPage.svelte", '<fieldset class="pay-lock" disabled={paying}>', "handleQtyChange(s, parseInt", "onpaying={(p) => { paying = p; }}"],
   ] as const) {
     const page = read(file);
-    assert.ok(between(page, lock, end).includes(choice), `${file}: the count is inside the lock`);
+    assert.ok(between(page, lock, "</fieldset>").includes(choice), `${file}: the count is inside the lock`);
+    assert.ok(page.includes(noBox), file);
     const buttons = page.split("<ClaimButton").slice(1).map((b) => b.slice(0, b.indexOf("/>")));
     assert.equal(buttons.length, 2, file);
-    for (const b of buttons) assert.match(b, /onpaying=\{/, file);
+    for (const b of buttons) assert.ok(b.includes(told), file);
   }
+  // The app page carries a Pay button per ticket type: only the one that was pressed gives the lock back.
+  assert.match(
+    read("attendee/events/EventDetail.svelte"),
+    /function setPaying\(seriesId: string, paying: boolean\) \{\s*if \(paying\) payingSeries = seriesId;\s*else if \(payingSeries === seriesId\) payingSeries = null;\s*\}/,
+  );
 });
 
 test("the return screen promises the passport only when the checkout it came from was linked", () => {

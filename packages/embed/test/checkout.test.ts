@@ -324,27 +324,40 @@ test("#982: leaving the widget's confirm box shows any mismatch from then on", (
   assert.equal(widget.match(/buyerEmailMismatch\(this\.typedEmail\(st\), st\.emailConfirm, st\.emailConfirmSettled\)/g)?.length, 2, "render and refresh");
 });
 
-test("from the press until Stripe opens, the panel is locked: the order is what was on screen", () => {
+test("from the press until Stripe opens, every ticket type is locked: the order is what was on screen", () => {
   const between = (a: string, b: string) => {
     const i = widget.indexOf(a);
     const j = widget.indexOf(b, i);
     assert.ok(i >= 0 && j > i, `missing: ${a} ... ${b}`);
     return widget.slice(i, j);
   };
-  // Everything a buyer can touch is inside the one fieldset, Cancel included.
-  const panel = between('<fieldset class="order-form"', "</fieldset>");
-  assert.match(panel, /^<fieldset class="order-form" [^>]*\$\{st\.busy \? " disabled" : ""\}>/);
-  for (const part of ["renderHold(", "renderOrderFields(", "data-email-input=", "data-qty-select=", "renderConsent(", "data-cancel-order="]) {
-    assert.ok(panel.includes(part), part);
-  }
-  // Locked before the first wait of the order itself.
+  // One fieldset round every ticket type, open or not, in the state the last press left it.
+  assert.ok(widget.includes('<fieldset class="pay-lock"${this.paying() ? " disabled" : ""}>${seriesHtml}</fieldset>'));
+  assert.ok(between("private paying(): boolean {", "\n  }\n").includes("return [...this.seriesStates.values()].some((st) => st.busy);"));
+  // First thing in every update: a ticket type that is gone from the event returns early below it.
+  assert.match(
+    between("private updateSeries(", "\n  }\n"),
+    /^[^\n]*\n\s*const lock = this\.shadow\.querySelector<HTMLFieldSetElement>\("\.pay-lock"\);\n\s*if \(lock\) lock\.disabled = this\.paying\(\);/,
+  );
+  // The background refresh writes into the state a Pay on its way holds: a copy would never be unlocked.
+  assert.match(between("private async loadEvent()", "\n  }\n"), /if \(existing\) existing\.status = statuses\[i\];/);
+  assert.doesNotMatch(widget, /\.\.\.\(?existing/);
+  // No box of its own, and a ticket type it stops only dims: it must not read as sold out.
+  const css = readFileSync(new URL("../src/components/styles.ts", import.meta.url), "utf8");
+  assert.ok(css.includes("\n.pay-lock { display: contents; }\n"));
+  assert.ok(css.includes("\n.series-card > .claim-btn[disabled] {"));
+  // Locked before the first wait of the order itself, and one Pay at a time.
   const pay = between("private async handleCheckout(", "\n  }\n");
+  inOrder(pay, "if (!st || this.paying() || !this.api) return;", "await ");
+  assert.match(pay, /if \(await this\.ensureOrderKey\(\)\) \{\s*(?:\/\/[^\n]*\n\s*)*st\.busy = false;\s*await this\.handleCheckout\(seriesId, true\);/, "the retry gives the lock up only to take it again");
   inOrder(pay, "st.busy = true;", "await this.encryptOrderData(");
   inOrder(pay, "this.updateSeries(seriesId);\n\n    try {", "await this.encryptOrderData(");
   // Given back when the buyer comes Back from Stripe, or the browser never left.
   assert.match(widget, /if \(e\.persisted\) this\.unlockPanels\(\);/);
+  assert.ok(between("connectedCallback()", "\n  }\n").includes('window.addEventListener("pageshow", this.onPageShow);'));
+  assert.ok(widget.includes("private static readonly LEAVE_MS = 15_000;"));
   assert.match(pay, /this\.leaveTimer = setTimeout\(\(\) => this\.unlockPanels\(\), WocoTickets\.LEAVE_MS\);/);
-  assert.match(between("private unlockPanels()", "\n  }\n"), /st\.busy = false;\s*this\.updateSeries\(sid\);/);
+  assert.match(between("private unlockPanels()", "\n  }\n"), /if \(!st\.busy\) continue;\s*st\.busy = false;\s*this\.updateSeries\(sid\);/);
   assert.match(between("disconnectedCallback()", "\n  }\n"), /removeEventListener\("pageshow", this\.onPageShow\);\s*clearTimeout\(this\.leaveTimer\);/);
 });
 

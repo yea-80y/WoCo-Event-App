@@ -370,14 +370,13 @@ export class WocoTickets extends HTMLElement {
         }),
       );
 
-      // Merge fresh statuses — preserve any in-progress buyer state
+      // Fresh statuses go INTO the buyer's state, never a copy of it: a Pay on its way
+      // holds the same object, and would unlock and report to the one it was given.
       for (let i = 0; i < freshEvent.series.length; i++) {
         const sid = freshEvent.series[i].seriesId;
         const existing = this.seriesStates.get(sid);
-        this.seriesStates.set(sid, {
-          ...(existing ?? this.freshSeriesState()),
-          status: statuses[i],
-        });
+        if (existing) existing.status = statuses[i];
+        else this.seriesStates.set(sid, this.freshSeriesState(statuses[i]));
       }
 
       // Re-render silently — only if not mid-interaction
@@ -468,7 +467,7 @@ export class WocoTickets extends HTMLElement {
         ${descHtml}
         ${endedHtml}
         <div data-return-slot>${this.renderReturn()}</div>
-        ${seriesHtml}
+        <fieldset class="pay-lock"${this.paying() ? " disabled" : ""}>${seriesHtml}</fieldset>
         <div class="powered-by">Powered by WoCo</div>
       </div>
     `;
@@ -476,6 +475,8 @@ export class WocoTickets extends HTMLElement {
 
   /** Replace only the series card for the given seriesId — no full shadow DOM rebuild. */
   private updateSeries(seriesId: string) {
+    const lock = this.shadow.querySelector<HTMLFieldSetElement>(".pay-lock");
+    if (lock) lock.disabled = this.paying();
     const s = this.event?.series.find((s) => s.seriesId === seriesId);
     if (!s) return;
     const st = this.seriesStates.get(seriesId);
@@ -488,6 +489,11 @@ export class WocoTickets extends HTMLElement {
     tmp.innerHTML = this.renderSeries(s, st);
     const newEl = tmp.firstElementChild;
     if (newEl) existing.replaceWith(newEl);
+  }
+
+  /** Pay was pressed on some ticket type: until Stripe opens or the press comes to nothing, every ticket type is locked. */
+  private paying(): boolean {
+    return [...this.seriesStates.values()].some((st) => st.busy);
   }
 
   /** Attach delegated event listeners once on the shadow root — survive innerHTML resets. */
@@ -861,7 +867,7 @@ export class WocoTickets extends HTMLElement {
       : "";
 
     return `
-      <fieldset class="order-form" data-order-form="${this.esc(s.seriesId)}"${st.busy ? " disabled" : ""}>
+      <div class="order-form" data-order-form="${this.esc(s.seriesId)}">
         <div class="hold-slot" data-hold-slot="${this.esc(s.seriesId)}">${this.renderHold(s.seriesId, st)}</div>
         ${this.hasOrderForm ? this.renderOrderFields(s.seriesId, st) : ""}
         ${orderFormCollectsEmail(this.event?.orderFields, this.orderKey ?? undefined)
@@ -889,7 +895,7 @@ export class WocoTickets extends HTMLElement {
           ${this.hasOrderForm ? `<p class="encrypt-note">Your info is encrypted - only the organizer can read it.</p>` : "<span></span>"}
           <button class="cancel-btn" data-cancel-order="${this.esc(s.seriesId)}">Cancel</button>
         </div>
-      </fieldset>
+      </div>
     `;
   }
 
@@ -1249,7 +1255,7 @@ export class WocoTickets extends HTMLElement {
    */
   private async handleCheckout(seriesId: string, staleRetry = false) {
     const st = this.seriesStates.get(seriesId);
-    if (!st || st.busy || !this.api) return;
+    if (!st || this.paying() || !this.api) return;
 
     // An order form the organiser asked for, whose key is not verified yet: no
     // form is on screen and nothing could be sealed. Try once more; if the key
@@ -1283,7 +1289,7 @@ export class WocoTickets extends HTMLElement {
     }
     const email = verdict.email;
 
-    // From here the panel is locked (renderBuyPanel): the order is what was on screen at the press.
+    // From here every ticket type is locked (`paying`): the order is what was on screen at the press.
     st.busy = true;
     st.error = null;
     this.updateSeries(seriesId);
@@ -1346,8 +1352,9 @@ export class WocoTickets extends HTMLElement {
       const fresh = !resp.ok && !staleRetry && this.event ? staleOrderKeyRef(resp as Record<string, unknown>, sealedTo) : null;
       if (fresh && this.event) {
         this.event.encryptionKeyRef = fresh;
-        st.busy = false;
         if (await this.ensureOrderKey()) {
+          // Only now, with no wait before the retry locks again: another ticket type cannot be paid in between.
+          st.busy = false;
           await this.handleCheckout(seriesId, true);
           return;
         }

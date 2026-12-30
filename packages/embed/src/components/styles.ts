@@ -9,9 +9,9 @@ const MONO = `ui-monospace, "SF Mono", Menlo, Consolas, monospace`;
 // One rule per line where it fits: this string ships in the bundle as written,
 // so CSS comments and indentation are bytes every buyer downloads. Notes on
 // rules live here instead:
-// - `.series-card > .claim-btn:disabled` is a card's status (sold out, ended,
-//   cancelled), read as a label as on the event page; inside the buy panel a
-//   disabled button is a paused action and only dims.
+// - `.series-card > .claim-btn[disabled]` is a card's status (sold out, ended,
+//   cancelled), read as a label as on the event page. A button inside the buy panel,
+//   or one `.pay-lock` stops while a Pay is on its way, is a paused action and only dims.
 // - `.consent-block` is the buyer's ONLY disclosure on the organiser's site.
 // - `.powered-by` is the app's mono kicker: tracked caps behind an accent square.
 export function getStyles(theme: "dark" | "light"): string {
@@ -34,7 +34,7 @@ export function getStyles(theme: "dark" | "light"): string {
 .claim-btn { padding: 0.5rem 1.125rem; font: 600 0.8125rem ${SANS}; border: 1px solid ${v.accentLine}; border-radius: 2px; background: ${v.accent}; color: ${v.accentInk}; cursor: pointer; white-space: nowrap; transition: background 0.12s; }
 .claim-btn:hover:not(:disabled) { background: ${v.accentHover}; }
 .claim-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.series-card > .claim-btn:disabled { opacity: 1; cursor: default; background: ${v.bgElevated}; color: ${v.textMuted}; border: 1px dashed ${v.border}; }
+.series-card > .claim-btn[disabled] { opacity: 1; cursor: default; background: ${v.bgElevated}; color: ${v.textMuted}; border: 1px dashed ${v.border}; }
 .error-msg { color: ${v.error}; font-size: 0.75rem; margin: 0.375rem 0 0; }
 .consent-block { margin-top: 0.625rem; padding: 0.625rem 0.75rem; border: 1px solid ${v.border}; border-radius: 2px; background: ${v.bg}; }
 .consent-block .transactional-note { font-size: 0.6875rem; color: ${v.textSecondary}; margin-bottom: 0.375rem; }
@@ -44,9 +44,9 @@ export function getStyles(theme: "dark" | "light"): string {
 .consent-block .privacy-note { margin-top: 0.4375rem; padding-top: 0.375rem; border-top: 1px solid ${v.border}; font-size: 0.6875rem; color: ${v.textSecondary}; }
 .consent-block .privacy-note a { color: ${v.accentText}; }
 .series-card.series-card--expanded { flex-direction: column; align-items: stretch; gap: 0; border-color: ${v.borderHover}; }
-.order-form { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; margin: 0.75rem 0 0; padding: 0.75rem 0 0; border: 0; border-top: 1px solid ${v.border}; }
-.order-form:disabled { cursor: progress; }
-.order-form:disabled input, .order-form:disabled textarea, .order-form:disabled select, .order-form:disabled .cancel-btn { opacity: 0.5; cursor: not-allowed; }
+.order-form { display: flex; flex-direction: column; gap: 0.625rem; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid ${v.border}; }
+.pay-lock { display: contents; }
+.pay-lock:disabled input, .pay-lock:disabled textarea, .pay-lock:disabled select, .pay-lock:disabled .cancel-btn { opacity: 0.5; cursor: not-allowed; }
 .form-field { display: flex; flex-direction: column; gap: 0.25rem; }
 .form-label { font-size: 0.75rem; color: ${v.textSecondary}; font-weight: 500; }
 .required, .field-error { color: ${v.error}; }

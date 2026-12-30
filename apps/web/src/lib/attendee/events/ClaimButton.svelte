@@ -555,7 +555,7 @@
         linkAccount,
       });
       // The hold keeps its unused payment page, as when a buyer comes Back from Stripe:
-      // the server closes that page when they press Pay again.
+      // the server closes that page when they pay for this ticket type again.
       if (gone) return;
       // Server has stamped reservationId into Stripe metadata; webhook
       // consumes it. Clear local state (incl. sessionStorage) so back-nav
@@ -726,6 +726,10 @@
   }
   /* Locks what is inside while Pay is on its way; no box of its own. */
   .pay-lock { display: contents; }
+  .pay-lock:disabled :global(:is(input, textarea, select)) {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
   /* Paying a seat hold, inside the seat map's order panel: that panel's full width. */
   .claim-area.held { align-items: stretch; }
   .claim-area.held :global(.pay-sheet) { max-width: none; }
