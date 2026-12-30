@@ -328,6 +328,14 @@ describe("taking it down", () => {
     assert.equal((await actions.previewTakedown("ref", PIC, deps))!.verdict, "removed");
   });
 
+  test("a page's earlier builds come down with it, and nobody else's takedown can name one", async () => {
+    const OLD = "0d".repeat(32);
+    const { deps } = world({ builds: () => [{ kind: "event", id: EVENT, owner: CREATOR, latestRef: PAGE, past: [OLD], manifest: FEED }] });
+    assert.equal((await press(deps, { kind: "ref", id: OLD })).ok, false);
+    assert.ok((await press(deps)).ok);
+    for (const ref of [OLD, PAGE, FEED]) assert.ok(store.isRefDenied(ref), ref);
+  });
+
   test("the app and somebody else's page cannot be named, by an event or by hand", async () => {
     const theirs = { kind: "site" as const, id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: SITE_FEED };
     const { deps } = world({ builds: () => [theirs] });

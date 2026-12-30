@@ -27,7 +27,7 @@ import {
 } from "@woco/shared";
 import { sealBoxJson, orderSealContext, type SealedBoxV2 } from "@woco/shared/crypto/sealed-box";
 import { cacheDel, cacheGet, cacheSet, TTL_7D, embedCacheKey } from "../cache.js";
-import { CONTENT_REMOVED, EVENT_REMOVED_TEXT } from "@woco/shared/takedown/verdict";
+import { EVENT_GONE, EVENT_REMOVED_TEXT } from "@woco/shared/takedown/verdict";
 import {
   MAX_QTY,
   seriesPayable,
@@ -316,7 +316,7 @@ export class WocoTickets extends HTMLElement {
     // ------------------------------------------------------------------
     try {
       const resp = await this.api.get<EventData>(`/api/events/${this.eventId}`);
-      if (resp.code === CONTENT_REMOVED) {
+      if (resp.code === EVENT_GONE) {
         cacheDel(evKey);
         this.renderError(EVENT_REMOVED_TEXT);
         return;

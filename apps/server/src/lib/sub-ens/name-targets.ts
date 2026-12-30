@@ -36,6 +36,8 @@ export interface NameTarget {
   owner: string;
   /** The immutable collection the server baked on its latest deploy, 64-hex. */
   latestRef: string;
+  /** Its earlier builds. Each stays readable at its own address, so a takedown names them all. */
+  past?: string[];
   at: string;
 }
 
@@ -54,7 +56,8 @@ function parseTarget(v: unknown): NameTarget | null {
   if (typeof t.owner !== "string" || !ADDRESS.test(t.owner)) return null;
   if (typeof t.latestRef !== "string" || !HEX64.test(t.latestRef)) return null;
   if (typeof t.at !== "string") return null;
-  return { kind: t.kind, id: t.id, owner: t.owner, latestRef: t.latestRef, at: t.at };
+  const past = Array.isArray(t.past) ? t.past.filter((r) => typeof r === "string" && HEX64.test(r)) : [];
+  return { kind: t.kind, id: t.id, owner: t.owner, latestRef: t.latestRef, ...(past.length > 0 ? { past } : {}), at: t.at };
 }
 
 function refuseFile(why: string): void {
@@ -116,7 +119,8 @@ export function recordNameTarget(
     return false;
   }
   const prev = targets.get(manifest);
-  const next: NameTarget = { kind: t.kind, id: t.id, owner, latestRef, at: new Date().toISOString() };
+  const past = [...new Set(prev ? [...(prev.past ?? []), prev.latestRef] : [])].filter((ref) => ref !== latestRef);
+  const next: NameTarget = { kind: t.kind, id: t.id, owner, latestRef, ...(past.length > 0 ? { past } : {}), at: new Date().toISOString() };
   targets.set(manifest, next);
   // A fresh deploy repairs an unreadable record for the same manifest; kept, it
   // would be written over the new one and the name could never be fixed.

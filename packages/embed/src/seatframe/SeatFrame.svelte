@@ -10,7 +10,7 @@
   import { loadSeatMap } from "@woco/seatmap/load";
   import type { EventFeed, SeriesSummary } from "@woco/shared/event/types";
   import { WOCO_GATEWAY_URL } from "@woco/shared/swarm/feed-routes";
-  import { CONTENT_REMOVED, EVENT_REMOVED_TEXT } from "@woco/shared/takedown/verdict";
+  import { EVENT_GONE, EVENT_REMOVED_TEXT } from "@woco/shared/takedown/verdict";
   import { seatFrameLedgerSource } from "./ledger-source.js";
   import { fromWidget, parseWidgetMessage, type FrameMessage } from "../seatmap-bridge.js";
 
@@ -63,7 +63,7 @@
       try {
         const resp = await fetch(`/api/events/${encodeURIComponent(eventId)}`);
         const body = (await resp.json()) as { ok?: boolean; data?: EventFeed; code?: string };
-        if (body.code === CONTENT_REMOVED) { failed = EVENT_REMOVED_TEXT; return; }
+        if (body.code === EVENT_GONE) { failed = EVENT_REMOVED_TEXT; return; }
         const ev = body.ok ? body.data ?? null : null;
         const s = ev?.series.find((x) => x.seriesId === seriesId) ?? null;
         if (!ev || !s || !s.seating) { failed = "These tickets don't have a seating plan."; return; }

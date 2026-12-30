@@ -82,7 +82,7 @@ beforeEach(() => {
 const letThrough = async (asked: Response | Promise<Response>, what: string): Promise<void> => {
   const body = await Promise.race([Promise.resolve(asked).then((r) => r.text()), new Promise<string>((r) => setTimeout(r, 400, "reading").unref())]);
   // By its code: a sale is refused here for want of Stripe too.
-  assert.doesNotMatch(body, /CONTENT_(REMOVED|UNCHECKED)/, what);
+  assert.doesNotMatch(body, /CONTENT_(REMOVED|UNCHECKED)|EVENT_GONE/, what);
 };
 
 /** Everywhere a stranger or a buyer can ask for one event. */
@@ -94,12 +94,15 @@ const DOORS: Array<[string, (id: string) => Response | Promise<Response>]> = [
   ["a page built for it", (id) => mine("GET", `/api/site/${id}/page-config`)],
 ];
 
+/** The event read says it in the one word every published page knows (shared `EVENT_GONE`). */
+const codeOf = (name: string) => (name === "the event" ? "EVENT_GONE" : "CONTENT_REMOVED");
+
 for (const [name, ask] of DOORS) {
   test(`${name}: 410 while it is down, before anything is read, and not for another event`, async () => {
     down("event", EV);
     const res = await ask(EV);
     assert.equal(res.status, 410);
-    assert.deepEqual(await res.json(), { ok: false, error: "This event has been removed.", code: "CONTENT_REMOVED" });
+    assert.deepEqual(await res.json(), { ok: false, error: "This event has been removed.", code: codeOf(name) });
     assert.deepEqual(outbound, []);
     await letThrough(ask(OPEN), name);
   });
@@ -109,7 +112,7 @@ for (const [name, ask] of DOORS) {
     const res = await ask(EV);
     // Building a page is signed in, and that is refused before the event is asked about.
     const building = name === "a page built for it";
-    assert.deepEqual([res.status, ((await res.json()) as { code?: string }).code], building ? [403, "ACCOUNT_BLOCKED"] : [410, "CONTENT_REMOVED"]);
+    assert.deepEqual([res.status, ((await res.json()) as { code?: string }).code], building ? [403, "ACCOUNT_BLOCKED"] : [410, codeOf(name)]);
     store.restoreTakedown("account", me, "op", "ok");
     await letThrough(ask(EV), name);
   });

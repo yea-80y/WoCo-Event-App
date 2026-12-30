@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { streamText } from "hono/streaming";
 import type { Hex0x, CreateEventV3Request, UpdateEventMetaRequest, EventDirectoryEntry } from "@woco/shared";
 import { isValidXWingPublicKey } from "@woco/shared/crypto/xwing";
-import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
+import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_GONE, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
@@ -166,7 +166,7 @@ events.get("/:id", async (c) => {
   if (!checkReadRate(clientIp(c))) return c.json({ ok: false, error: "Rate limit exceeded" }, 429);
   const eventId = c.req.param("id");
   const removed = eventRefusal(eventId);
-  if (removed) return c.json(removed.body, removed.status);
+  if (removed) return c.json(removed.status === 410 ? { ...removed.body, code: EVENT_GONE } : removed.body, removed.status);
   // Phase B carrier: the caller may pass the organiser's content-feed-signer
   // (?signer=) when it navigated from a directory/site entry that already has it —
   // resolves skipAutoList events that aren't in the global directory.

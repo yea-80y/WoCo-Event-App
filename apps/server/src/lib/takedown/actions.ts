@@ -42,7 +42,7 @@ export interface TakedownDeps {
   eventMoney(eventId: string): Money;
   accountMoney(address: string): Money;
   /** The last page this server published for each website and event page, and the feed it sits behind. */
-  builds(): Array<{ kind: "site" | "event"; id: string; owner: string; latestRef: string; manifest: string }>;
+  builds(): Array<{ kind: "site" | "event"; id: string; owner: string; latestRef: string; past?: string[]; manifest: string }>;
   /** What is stored there. `unreadable` = nobody could say just now. */
   pictureAt(ref: string): Promise<"picture" | "other" | "unreadable">;
   /** Public events showing this picture. Rejects when the list cannot be read. */
@@ -109,7 +109,7 @@ async function pictureWarning(ref: string, eventId: string, deps: TakedownDeps):
 /** The app, or a page of somebody other than `owner`: a takedown never names those. */
 function isOthers(ref: string, owner: string | null, deps: TakedownDeps): boolean {
   if (ref === deps.appRef()) return true;
-  return deps.builds().some((b) => (b.latestRef === ref || b.manifest === ref) && b.owner !== owner);
+  return deps.builds().some((b) => (b.latestRef === ref || b.manifest === ref || !!b.past?.includes(ref)) && b.owner !== owner);
 }
 
 export async function previewTakedown(kind: TakedownKind, rawId: string, deps: TakedownDeps): Promise<Preview | null> {
@@ -127,7 +127,7 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   if (kind === "ref") return done({ found: true, refs: [id] });
 
   const builds = deps.builds().filter((b) => (kind === "account" ? b.owner === id : b.kind === kind && b.id === id));
-  const pages = builds.flatMap((b) => [b.manifest, b.latestRef]);
+  const pages = builds.flatMap((b) => [b.manifest, b.latestRef, ...(b.past ?? [])]);
 
   if (kind === "site") {
     const owner = builds[0]?.owner;
