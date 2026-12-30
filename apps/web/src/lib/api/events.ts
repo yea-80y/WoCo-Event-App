@@ -425,9 +425,9 @@ export async function getEvent(eventId: string, apiUrl?: string, signer?: string
 }
 
 /** As `getEvent`, and `gone` when the server says for certain that the event was deleted. */
-export async function getEventOrGone(eventId: string, apiUrl?: string, signer?: string): Promise<{ event: EventFeed | null; gone: boolean }> {
+export async function getEventOrGone(eventId: string, apiUrl?: string, signer?: string, opts: { timeoutMs?: number } = {}): Promise<{ event: EventFeed | null; gone: boolean }> {
   const q = signer ? `?signer=${encodeURIComponent(signer)}` : "";
-  const resp = await get<EventFeed>(`/api/events/${eventId}${q}`, apiUrl);
+  const resp = await get<EventFeed>(`/api/events/${eventId}${q}`, apiUrl, opts);
   return { event: resp.data ?? null, gone: resp.code === "EVENT_GONE" };
 }
 

@@ -231,6 +231,7 @@
     next[s.seriesId] = qty;
     ticketQty = next;
     claimOpen = false;
+    stripeReturnSeriesId = null; // the buyer's own choice, made before the return could be shown
 
     if (qty > 0) {
       selectSeries(s);
@@ -260,9 +261,12 @@
   // resolve the carrier and 404s. Also skips the slow directory scan when listed.
   const eventSigner = (typeof window !== "undefined" && window.SITE_CONFIG?.eventSigner) || undefined;
 
+  /** On a page with its own copy, a read that hangs must end in "Try again", not in "Loading tickets" for good. A cold one takes 4 to 11 s. */
+  const LIVE_READ_MS = published ? 30_000 : undefined;
+
   function loadEvent() {
     unread = false;
-    getEventOrGone(eventId, apiUrl, eventSigner)
+    getEventOrGone(eventId, apiUrl, eventSigner, { timeoutMs: LIVE_READ_MS })
       .then(({ event: fresh, gone }) => {
         loading = false;
         if (gone) {
@@ -397,7 +401,7 @@
     loadEvent();
 
     if (published && !isPastEvent(published)) {
-      void leftOnChain(publishedLedgers(published)).then((left) => { onChain = left; });
+      void leftOnChain(publishedLedgers(published)).then((left) => { onChain = left; }).catch(() => {});
     }
     for (const s of _cached?.series ?? published?.series ?? []) fetchSeriesStatus(s);
   });
