@@ -77,8 +77,9 @@ export function useOrderPrefetch(opts: UseOrderPrefetchOpts) {
     const address = opts.getAddress();
     if (!email && !address) return;
 
-    // Fresh ref for this exact snapshot — skip redundant upload.
-    if (ref && refSnapshot === snapshot && !accelerated) return;
+    // Fresh ref for this exact snapshot — skip redundant upload, hovering or not: this effect reads
+    // the `ref` an upload sets, so letting a hover past here makes each upload start the next.
+    if (ref && refSnapshot === snapshot) return;
 
     // Snapshot diverged → existing ref is stale. Drop it so a Pay-click
     // mid-typing falls back to the inline upload (which uses live form data)
