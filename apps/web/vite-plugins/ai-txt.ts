@@ -5,20 +5,24 @@ import { AI_TXT } from "../../../packages/shared/src/ai/instructions.js";
 
 /**
  * Serves WoCo's instructions for AI assistants at `/ai.txt`, written from the code that reads
- * what an assistant makes. Not a file in `public/`: the website and event-page builds copy that
+ * what an assistant makes, and again at `/llms.txt`, where some look by themselves. Not a file in `public/`: the website and event-page builds copy that
  * folder too, so every organiser's own site would carry it.
  */
+const NAMES = ["ai.txt", "llms.txt"];
+
 export function aiTxt(): Plugin {
   return {
     name: "woco:ai-txt",
     configureServer(server) {
-      server.middlewares.use("/ai.txt", (_req, res) => {
-        res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        res.end(AI_TXT);
-      });
+      for (const name of NAMES) {
+        server.middlewares.use(`/${name}`, (_req, res) => {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end(AI_TXT);
+        });
+      }
     },
     generateBundle() {
-      this.emitFile({ type: "asset", fileName: "ai.txt", source: AI_TXT });
+      for (const fileName of NAMES) this.emitFile({ type: "asset", fileName, source: AI_TXT });
     },
   };
 }

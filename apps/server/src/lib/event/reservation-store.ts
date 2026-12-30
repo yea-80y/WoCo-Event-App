@@ -1376,6 +1376,49 @@ export async function trimHolds(eventId: string, seriesId: string, stock: () => 
   }
 }
 
+/** `paid`: what is left is paid for. `silent`: Stripe gave no answer. `unknown`: the stock cannot be read. */
+export type Freed = "fits" | "paid" | "silent" | "unknown";
+
+/**
+ * A seller is at the door with a ticket that resale holds need: end holds until the rest fit in `stock`, those
+ * nobody has paid on. First those with no payment page (or anybody could keep a seller out for nothing, ten
+ * minutes at a time), then pages past their ten minutes, then the others, the newest first in each. Where even
+ * all of them would not do, none is ended: somebody has paid.
+ */
+export async function freeForDoor(eventId: string, seriesId: string, stock: () => number | null, expireSession: (c: HoldCheckout) => Promise<SessionExpiry>): Promise<Freed> {
+  ensureLoaded();
+  const paid = new Set<string>();
+  const seats = (rs: Reservation[]): number => rs.reduce((n, r) => n + seatsOf(r), 0);
+  for (;;) {
+    const have = stock();
+    if (have === null) return "unknown";
+    const now = Date.now();
+    const held = [...reservations.values()].filter((r) => r.eventId === eventId && r.seriesId === seriesId && poolOf(r) === "resale" && isActive(r, now) && seatsOf(r) > 0);
+    let over = seats(held) - have;
+    if (over <= 0) return "fits";
+    const may = held.filter((r) => !r.checkout?.paid && !paid.has(r.id));
+    if (seats(may) < over) return "paid";
+    const rank = (r: Reservation): number => (!hasPage(r) ? 0 : firmUntil(r) <= now ? 1 : 2);
+    const close: Reservation[] = [];
+    for (const r of may.reverse().sort((a, b) => rank(a) - rank(b))) {
+      if (over <= 0) break;
+      over -= seatsOf(r);
+      if (hasPage(r)) close.push(r);
+      else {
+        endHold(r, "no-ticket");
+        persist(r);
+      }
+    }
+    const said = await Promise.all(close.map(async (r) => {
+      const as = await closeOnce(r, "no-ticket", expireSession);
+      if (as === "kept") paid.add(r.id);
+      return as;
+    }));
+    // Not on to the next page: that buyer would lose theirs only because Stripe did not answer for another's.
+    if (said.includes("error")) return "silent";
+  }
+}
+
 /**
  * Bind a new Stripe session to a hold, in one synchronous step: only while the
  * hold is live, unpaid, and still bound to `prevSessionId` (the session the caller closed

@@ -127,7 +127,7 @@ test("a form is kept once anything is put in it, and not before", () => {
     ["title", form({ title: "x" })], ["sub-heading", form({ tagline: "x" })], ["description", form({ description: "x" })],
     ["start", form({ startDate: "2027-01-01T10:00" })], ["end", form({ endDate: "2027-01-01T10:00" })],
     ["place", form({ geo: { lat: 1, lng: 2 } as never })], ["genre", form({ tags: ["music" as never] })],
-    ["photo", form({}), "key"], ["price", tier({ price: "5" })], ["ticket words", tier({ description: "x" })],
+    ["photo", form({}), "key"], ["price", tier({ waves: [newWave(10, "5")] })], ["ticket words", tier({ description: "x" })],
     ["a second ticket", form({ tiers: [newTier(), newTier()] })], ["no ticket", form({ tiers: [] })],
     ["a second wave", tier({ waves: [newWave(), newWave()] })],
     ["a seat plan", form({ seated: { ...blankEventForm().seated, layout: {} as never } })],
@@ -156,6 +156,16 @@ test("a photo goes when no event on the device names it, whoever's event that is
   assert.deepEqual([...photos.keys()], ["mine", "theirs"]);
   assert.equal(await readDraftPhoto("mine"), "data:mine");
   assert.equal(await readDraftPhoto("nobody"), null);
+});
+
+test("a draft kept while a ticket had one price for all its waves opens with that price on each", () => {
+  const { price: _, ...wave } = newWave(100);
+  const old = { ...draft("old", "Old", 1), form: { ...blankEventForm(), tiers: [{ ...newTier(), price: "12.50", waves: [wave, { ...wave, id: "b" }] }] } };
+  localStorage.setItem("woco:event-draft:device:old", JSON.stringify(old));
+  const [t] = readEventDraft("", "old")!.form.tiers;
+  assert.deepEqual([t!.waves.map((w) => w.price), "price" in t!], [["12.50", "12.50"], false]);
+  saveEventDraft("", draft("new", "New", 2, { form: { ...blankEventForm(), tiers: [{ ...newTier(), waves: [newWave(1, "5"), newWave(1)] }] } }));
+  assert.deepEqual(readEventDraft("", "new")!.form.tiers[0]!.waves.map((w) => w.price), ["5", ""], "a blank one stays blank");
 });
 
 test("a photo another tab adds while the tidy-up runs is kept", async () => {

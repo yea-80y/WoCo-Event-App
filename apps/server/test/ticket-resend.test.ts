@@ -230,6 +230,7 @@ test("refused: no row, a resolved row, another event's sale, an unknown sale", a
 test("refused: a void sale, a cancelled event, an unreadable cancellation record, an ended event", async () => {
   const cases: Array<[string, (w: World) => void, number, string]> = [
     ["void", (w) => (w.void = true), 409, "SALE_VOID"],
+    ["one ticket taken back", (w) => (w.sale!.takenBack = [0]), 409, "PART_REFUNDED"],
     ["cancelled", (w) => (w.cancellation = "cancelled"), 409, "EVENT_CANCELLED"],
     ["cancellations unreadable", (w) => (w.cancellation = "unknown"), 503, "CANCELLATIONS_UNREADABLE"],
     ["ended", (w) => (w.endMs = NOW - 1), 409, "EVENT_ENDED"],

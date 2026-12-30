@@ -130,7 +130,7 @@ function world(o: Opts = {}) {
     mayMove: rows.mayMove, isLetIn: () => false, moveMade: rows.moveMade, now: () => clock, sleep: async (ms) => { clock += ms; },
   };
   const workerDeps: WorkerDeps = {
-    isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), checkins: () => [], takeBack: () => true,
+    isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), movesOfSale: moves.movesOfSale, checkins: () => [], takeBack: () => true,
     soldOn: (r) => sales.getSale(r.seller.sessionId)?.released?.[String(r.slot)]?.toSession === r.buyer.sessionId,
     charge: async (pi) => ({ id: pi, amount: w.charges.get(pi)!.amount, disputed: false }), refunds: async (c) => w.charges.get(c)!.refunds, disputes: async () => [],
     refund: async (p) => refund(p.paymentIntentId, p.amount, { kind: p.kind, resaleId: p.resaleId, verified: true }), refunded: async () => {}, now: () => clock,
@@ -150,7 +150,7 @@ function world(o: Opts = {}) {
   };
   const matchDeps: MatchDeps = {
     on: () => true, isSaleOnDisk: sales.isSaleOnDisk, getSale: sales.getSale, cancellationGate: () => (w.cancelled ? "cancelled" : "open"),
-    openListings: () => listings.openListings().filter((l) => l.eventId === eventId), claimResale: rows.claimResale, matchListing: listings.matchListing, dropResale: rows.dropResale, resalesOfBuyer: rows.resalesOfBuyer,
+    openListings: () => listings.openListings().filter((l) => l.eventId === eventId), claimResale: rows.claimResale, matchListing: listings.matchListing, isLetIn: () => false, dropResale: rows.dropResale, resalesOfBuyer: rows.resalesOfBuyer,
     settleListings: () => void settleListings(),
     sellable: async (l) => {
       if (o.rules) return sellable(rules, l);
@@ -466,6 +466,27 @@ test("the server stops while a ticket is being checked: the order gives it up at
   const at = Date.now();
   assert.equal((await w.run()).resold, undefined);
   assert.ok(Date.now() - at < 5_000);
+});
+
+test("a ticket whose seller is inside is not given to an order; the next one is", async () => {
+  const w = world({ up: 2, over: { isLetIn: (l) => l.slot === 0 } });
+  await w.run();
+  await w.finish();
+  assert.deepEqual(w.moved, [1]);
+  const unread = world({ up: 1, over: { isLetIn: () => { throw new Error("unreadable"); } } });
+  await unread.run();
+  await unread.finish();
+  assert.deepEqual(unread.moved, [0], "not known is asked again before it moves, not a refund");
+});
+
+test("its seller got in as it was about to move: off sale for that, and the next one is found", async () => {
+  let first = true;
+  const w = world({ up: 2, over: {} });
+  const real = w.matchDeps.startMove;
+  w.matchDeps.startMove = async (r) => { if (first) { first = false; return { ok: false, reason: "checked-in" }; } return real(r); };
+  await w.run();
+  await w.finish();
+  assert.deepEqual([w.moved, listings.getListing(w.sellers[0]!.listing)!.closedFor], [[1], "CHECKED_IN"]);
 });
 
 test("both tickets of one seller's order, bought together", async () => {

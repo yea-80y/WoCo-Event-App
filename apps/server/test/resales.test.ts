@@ -41,7 +41,7 @@ interface Pay { amount: number; disputed?: boolean; refunds: ChargeRefund[]; dis
 function world() {
   let now = T0, made = 0;
   const w = {
-    busy: false, sold: true, move: null as null | Partial<TicketMove>, checkins: [] as Array<string | { at: string; owner: string }>,
+    busy: false, sold: true, move: null as null | Partial<TicketMove>, moves: [] as TicketMove[], checkins: [] as Array<string | { at: string; owner: string }>,
     pays: {} as Record<string, Pay>, asked: [] as Array<{ pi: string; kind: string; amount: number; key: string }>,
     createAs: "succeeded" as string, createError: null as null | string, lostReply: false, readError: false, takeBackOk: true, takenBack: [] as string[], told: [] as string[],
     tick: (ms: number) => { now += ms; },
@@ -50,6 +50,7 @@ function world() {
   const deps: WorkerDeps = {
     isBeingFulfilled: () => w.busy,
     moveOf: () => w.move as TicketMove | null,
+    movesOfSale: (id) => w.moves.filter((m) => m.toSession === id),
     soldOn: () => w.sold,
     takeBack: (r) => { if (w.takeBackOk) w.takenBack.push(`${r.buyer.sessionId}:${r.slot}:${w.asked.length}`); return w.takeBackOk; },
     checkins: () => w.checkins.map((c) => ({ seriesId: "s", edition: 1, ...(typeof c === "string" ? { at: c } : c), deviceId: "d", method: "scan" as const })),
@@ -176,6 +177,19 @@ test("whose code was let in decides, not the phone's clock", async () => {
     await stepResale(r.id, deps);
     assert.equal(got(r.id).state, state, name);
     assert.deepEqual(w.takenBack, state === "unwound" ? [`${r.buyer.sessionId}:${r.slot}:0`] : [], "a refunded buyer's ticket is dead before the money goes");
+  }
+});
+
+test("let in on a code the seller's order had before its last: that was the seller", async () => {
+  const [FIRST, SECOND, BUYER_CODE] = ["a0", "a1", "b2"].map((b) => "0x" + b.repeat(20)) as [string, string, string];
+  for (const [within, state] of [[true, "unwound"], [false, "paid"]] as const) {
+    const { w, deps } = world();
+    const r = claim();
+    w.move = { ...landed(), fromOwner: SECOND, toOwner: BUYER_CODE };
+    w.moves = [{ slot: r.slot, fromSession: within ? r.seller.sessionId : "cs_before", toSession: r.seller.sessionId, fromOwner: FIRST, state: "delivered" } as TicketMove];
+    w.checkins = [{ at: new Date(T0).toISOString(), owner: FIRST }];
+    await stepResale(r.id, deps);
+    assert.equal(got(r.id).state, state);
   }
 });
 
@@ -563,6 +577,18 @@ test("a listing closes for the reason one order found, whichever order its own f
   assert.deepEqual([listings.getListing(l.id)!.state, listings.getListing(l.id)!.closedFor], ["closed", "CHECKED_IN"]);
 });
 
+test("asked for many listings in one walk, the answer is the one for each", () => {
+  const paths: Array<Array<"moving" | "dropped" | "owed" | "paid" | "buyer-owed" | "unwound">> = [[], ["moving"], ["dropped"], ["moving", "owed"], ["moving", "owed", "paid"], ["buyer-owed"], ["buyer-owed", "unwound"]];
+  const rs = paths.map((p) => { const r = claim(); for (const state of p) if (state === "moving") store.moveMade(r.id, `m-${r.id}`); else store.updateResale(r.id, { state }); return got(r.id); });
+  const free = store.claimableNow(), seen = new Set<boolean>();
+  for (const r of rs) for (const listingId of [r.listingId, "another"]) for (const at of [r, { ...r, eventId: "ev2" }, { ...r, seriesId: "s2" }, { ...r, slot: 9_999 }]) {
+    const one = store.isClaimable(listingId, at);
+    seen.add(one);
+    assert.equal(free(listingId, at), one, `${r.state} ${listingId === "another" ? "another listing" : "its listing"} ${at.eventId} ${at.seriesId} ${at.slot}`);
+  }
+  assert.equal(seen.size, 2);
+});
+
 test("nothing is settled on a record that cannot be read", () => {
   const i = input();
   const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
@@ -581,6 +607,7 @@ test("nothing is settled on a record that cannot be read", () => {
   writeFileSync(badMove, "{");
   moves.__restartForTests();
   assert.deepEqual([settleListings(), store.fateOfListing(l.id), listings.getListing(l.id)!.state, store.mayMove(r.id)], [0, null, "matched", false]);
+  assert.deepEqual([l.id, "another"].map((id) => store.claimableNow()(id, { ...i, slot: 9_999 })), [false, true], "not known is not free, and holds back no other");
   rmSync(badMove);
   moves.__restartForTests();
   assert.equal(settleListings(), 1);

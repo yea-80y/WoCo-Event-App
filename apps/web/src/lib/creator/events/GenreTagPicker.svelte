@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { EventTag } from "@woco/shared";
-  import { GENRE_VOCAB } from "@woco/shared";
+  import { EVENT_GENRES_MAX, GENRE_VOCAB } from "@woco/shared";
 
   interface Props {
     tags: EventTag[];
@@ -8,10 +8,8 @@
 
   let { tags = $bindable([]) }: Props = $props();
 
-  const MAX_GENRES = 6;
-
   const selected = $derived(new Set(tags.filter((t) => t.type === "genre").map((t) => t.value)));
-  const atCap = $derived(selected.size >= MAX_GENRES);
+  const atCap = $derived(selected.size >= EVENT_GENRES_MAX);
 
   function toggle(value: string) {
     if (selected.has(value)) {
@@ -25,9 +23,9 @@
 <div class="genre-picker">
   <div class="genre-head">
     <span class="genre-label">Genre</span>
-    <span class="genre-count" class:genre-count--cap={atCap}>{selected.size}/{MAX_GENRES}</span>
+    <span class="genre-count" class:genre-count--cap={atCap}>{selected.size}/{EVENT_GENRES_MAX}</span>
   </div>
-  <p class="genre-hint">Pick up to {MAX_GENRES} that fit best — helps people find your event.</p>
+  <p class="genre-hint">Pick up to {EVENT_GENRES_MAX} that fit best — helps people find your event.</p>
 
   <div class="genre-pills" role="group" aria-label="Genre tags">
     {#each GENRE_VOCAB as genre (genre)}
