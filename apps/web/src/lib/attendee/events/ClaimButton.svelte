@@ -66,9 +66,11 @@
     hold?: SeatedHold;
     /** That hold can no longer be paid as it is (`isSeatHoldLost`): the seat map holds again. */
     onholdlost?: (message: string) => void;
+    /** Pay was pressed (true) or came to nothing (false): the page locks its ticket choice meanwhile. */
+    onpaying?: (paying: boolean) => void;
   }
 
-  let { eventId, seriesId, encryptionKeyRef, orderFields, apiUrl, payment, quantity = 1, eager = false, organiserName, oncancelled, hold, onholdlost }: Props = $props();
+  let { eventId, seriesId, encryptionKeyRef, orderFields, apiUrl, payment, quantity = 1, eager = false, organiserName, oncancelled, hold, onholdlost, onpaying }: Props = $props();
 
   /**
    * The organiser's order key, verified against `encryptionKeyRef`. The form only
@@ -263,6 +265,8 @@
   onMount(() => {
     const onPageShow = (e: PageTransitionEvent) => {
       if (e.persisted) {
+        clearTimeout(leaveTimer);
+        leaving = false;
         stripeLoading = false;
         error = null;
       }
@@ -376,15 +380,28 @@
 
   const QUANTITY_CHANGED = "You changed the number of tickets. Check the total, then try again.";
 
-  // The buyer has moved on: on a website page a new ticket count, another ticket type or
-  // the panel's X removes this button. A Pay still waiting would otherwise carry on, with
-  // its count frozen and the page's new ticket type, and take them to Stripe.
+  // The buyer has moved on: the panel's X, the one thing on a website page that is not
+  // locked, or another page removes this button. A Pay still waiting would otherwise
+  // carry on and take them to Stripe.
   let gone = false;
-  onDestroy(() => { gone = true; });
+  onDestroy(() => {
+    gone = true;
+    clearTimeout(leaveTimer);
+    onpaying?.(false);
+  });
+
+  // From the press until Stripe's page opens, nothing about the order can be changed:
+  // this component's own fields (the fieldset below) and the page's ticket choice.
+  $effect(() => { onpaying?.(stripeLoading); });
+  // On the way to Stripe the lock stays: the browser can take seconds to leave.
+  // A buyer who stopped it from leaving gets the page back after this long.
+  const LEAVE_MS = 15_000;
+  let leaving = false;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
 
   async function handleStripeCheckout() {
-    // The number on screen at this click. The page's ticket count stays editable while
-    // the hold and the sealing below are waited for, seconds on a slow connection.
+    // The number on screen at this click. The page locks its ticket count from here on
+    // (`onpaying`); it is checked below all the same, as this button cannot see that it did.
     const clickedQuantity = quantity;
     intentToCheckout = true;
     // An order form the organiser asked for, whose key we could not verify: no
@@ -537,6 +554,9 @@
         marketing: marketingChoice(marketingMode, marketingTicked, showOrderForm ? "order-form" : "pay-panel", marketingWording),
         linkAccount,
       });
+      // The hold keeps its unused payment page, as when a buyer comes Back from Stripe:
+      // the server closes that page when they press Pay again.
+      if (gone) return;
       // Server has stamped reservationId into Stripe metadata; webhook
       // consumes it. Clear local state (incl. sessionStorage) so back-nav
       // doesn't show a phantom countdown for a hold that's about to be
@@ -547,6 +567,8 @@
       // replace() so the dead Stripe checkout URL doesn't sit in the back-button
       // history. After Stripe's cancel redirect lands the buyer back on the
       // event page, Back goes to the events list, not into a stale Stripe session.
+      leaving = true;
+      leaveTimer = setTimeout(() => { leaving = false; stripeLoading = false; }, LEAVE_MS);
       window.location.replace(url);
     } catch (err) {
       // Sealed to a key the organiser has since replaced (#186): take the key the
@@ -589,12 +611,13 @@
       }
       error = err instanceof Error ? err.message : "Failed to start checkout";
     } finally {
-      stripeLoading = false;
+      if (!leaving) stripeLoading = false;
     }
   }
 </script>
 
 <div class="claim-area" class:held={!!hold}>
+  <fieldset class="pay-lock" disabled={stripeLoading}>
   <ReservationPill
     reservation={reservationHook.reservation}
     secsLeft={reservationHook.secsLeft}
@@ -675,6 +698,7 @@
          rail need a v2 mint path — see features.ts). -->
     <button class="claim-btn" disabled>Not currently available</button>
   {/if}
+  </fieldset>
 
   {#if error}
     <p class="error" role="alert">{error}</p>
@@ -700,6 +724,8 @@
     align-items: flex-end;
     gap: 0.375rem;
   }
+  /* Locks what is inside while Pay is on its way; no box of its own. */
+  .pay-lock { display: contents; }
   /* Paying a seat hold, inside the seat map's order panel: that panel's full width. */
   .claim-area.held { align-items: stretch; }
   .claim-area.held :global(.pay-sheet) { max-width: none; }

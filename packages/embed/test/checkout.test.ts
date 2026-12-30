@@ -324,6 +324,30 @@ test("#982: leaving the widget's confirm box shows any mismatch from then on", (
   assert.equal(widget.match(/buyerEmailMismatch\(this\.typedEmail\(st\), st\.emailConfirm, st\.emailConfirmSettled\)/g)?.length, 2, "render and refresh");
 });
 
+test("from the press until Stripe opens, the panel is locked: the order is what was on screen", () => {
+  const between = (a: string, b: string) => {
+    const i = widget.indexOf(a);
+    const j = widget.indexOf(b, i);
+    assert.ok(i >= 0 && j > i, `missing: ${a} ... ${b}`);
+    return widget.slice(i, j);
+  };
+  // Everything a buyer can touch is inside the one fieldset, Cancel included.
+  const panel = between('<fieldset class="order-form"', "</fieldset>");
+  assert.match(panel, /^<fieldset class="order-form" [^>]*\$\{st\.busy \? " disabled" : ""\}>/);
+  for (const part of ["renderHold(", "renderOrderFields(", "data-email-input=", "data-qty-select=", "renderConsent(", "data-cancel-order="]) {
+    assert.ok(panel.includes(part), part);
+  }
+  // Locked before the first wait of the order itself.
+  const pay = between("private async handleCheckout(", "\n  }\n");
+  inOrder(pay, "st.busy = true;", "await this.encryptOrderData(");
+  inOrder(pay, "this.updateSeries(seriesId);\n\n    try {", "await this.encryptOrderData(");
+  // Given back when the buyer comes Back from Stripe, or the browser never left.
+  assert.match(widget, /if \(e\.persisted\) this\.unlockPanels\(\);/);
+  assert.match(pay, /this\.leaveTimer = setTimeout\(\(\) => this\.unlockPanels\(\), WocoTickets\.LEAVE_MS\);/);
+  assert.match(between("private unlockPanels()", "\n  }\n"), /st\.busy = false;\s*this\.updateSeries\(sid\);/);
+  assert.match(between("disconnectedCallback()", "\n  }\n"), /removeEventListener\("pageshow", this\.onPageShow\);\s*clearTimeout\(this\.leaveTimer\);/);
+});
+
 test("salesEnded: endDate when set, else startDate, from the end instant on", () => {
   const now = Date.parse("2026-11-05T12:00:00.000Z");
   const at = (ms: number) => new Date(now + ms).toISOString();

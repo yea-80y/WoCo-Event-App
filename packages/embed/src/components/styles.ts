@@ -44,7 +44,9 @@ export function getStyles(theme: "dark" | "light"): string {
 .consent-block .privacy-note { margin-top: 0.4375rem; padding-top: 0.375rem; border-top: 1px solid ${v.border}; font-size: 0.6875rem; color: ${v.textSecondary}; }
 .consent-block .privacy-note a { color: ${v.accentText}; }
 .series-card.series-card--expanded { flex-direction: column; align-items: stretch; gap: 0; border-color: ${v.borderHover}; }
-.order-form { display: flex; flex-direction: column; gap: 0.625rem; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid ${v.border}; }
+.order-form { display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; margin: 0.75rem 0 0; padding: 0.75rem 0 0; border: 0; border-top: 1px solid ${v.border}; }
+.order-form:disabled { cursor: progress; }
+.order-form:disabled input, .order-form:disabled textarea, .order-form:disabled select, .order-form:disabled .cancel-btn { opacity: 0.5; cursor: not-allowed; }
 .form-field { display: flex; flex-direction: column; gap: 0.25rem; }
 .form-label { font-size: 0.75rem; color: ${v.textSecondary}; font-weight: 500; }
 .required, .field-error { color: ${v.error}; }

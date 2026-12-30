@@ -189,7 +189,29 @@ export class WocoTickets extends HTMLElement {
     this.shadow = this.attachShadow({ mode: "open" });
   }
 
+  /** Runs out when the browser never left for Stripe: the buyer stopped it, or the host page does not let its frames leave. */
+  private leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  private static readonly LEAVE_MS = 15_000;
+
+  /** Unlock every panel a finished checkout left busy. */
+  private unlockPanels() {
+    clearTimeout(this.leaveTimer);
+    for (const [sid, st] of this.seriesStates) {
+      if (!st.busy) continue;
+      st.busy = false;
+      this.updateSeries(sid);
+      // Its hold was let go for Stripe. Seats are held from the map only.
+      if (st.buyOpen && !st.seated) this.requestHold(sid);
+    }
+  }
+
+  /** Back from Stripe can bring this page back exactly as it was left: still busy. */
+  private readonly onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) this.unlockPanels();
+  };
+
   connectedCallback() {
+    window.addEventListener("pageshow", this.onPageShow);
     this.render();
     if (!this.delegationSetup) {
       this.setupDelegation();
@@ -203,6 +225,8 @@ export class WocoTickets extends HTMLElement {
   disconnectedCallback() {
     // Holds are not released here, as in the main app: the ten minutes belong
     // to the buyer, and the server drops an abandoned hold at its expiry.
+    window.removeEventListener("pageshow", this.onPageShow);
+    clearTimeout(this.leaveTimer);
     this.stopHoldTimer();
     this.closeSeatmap();
   }
@@ -831,7 +855,7 @@ export class WocoTickets extends HTMLElement {
       : "";
 
     return `
-      <div class="order-form" data-order-form="${this.esc(s.seriesId)}">
+      <fieldset class="order-form" data-order-form="${this.esc(s.seriesId)}"${st.busy ? " disabled" : ""}>
         <div class="hold-slot" data-hold-slot="${this.esc(s.seriesId)}">${this.renderHold(s.seriesId, st)}</div>
         ${this.hasOrderForm ? this.renderOrderFields(s.seriesId, st) : ""}
         ${orderFormCollectsEmail(this.event?.orderFields, this.orderKey ?? undefined)
@@ -859,7 +883,7 @@ export class WocoTickets extends HTMLElement {
           ${this.hasOrderForm ? `<p class="encrypt-note">Your info is encrypted - only the organizer can read it.</p>` : "<span></span>"}
           <button class="cancel-btn" data-cancel-order="${this.esc(s.seriesId)}">Cancel</button>
         </div>
-      </div>
+      </fieldset>
     `;
   }
 
@@ -1253,15 +1277,15 @@ export class WocoTickets extends HTMLElement {
     }
     const email = verdict.email;
 
-    // The ref of the key the box is sealed to - declared with it (#186).
-    const sealedTo = this.orderKey ? this.orderKeyFor : null;
-    const encryptedOrder = await this.encryptOrderData(seriesId, st, email);
-
+    // From here the panel is locked (renderBuyPanel): the order is what was on screen at the press.
     st.busy = true;
     st.error = null;
     this.updateSeries(seriesId);
 
     try {
+      // The ref of the key the box is sealed to - declared with it (#186).
+      const sealedTo = this.orderKey ? this.orderKeyFor : null;
+      const encryptedOrder = await this.encryptOrderData(seriesId, st, email);
       // The panel's hold carries into checkout while it still covers this
       // quantity. Otherwise hold at the click, as before — see reserveOutcome
       // for why every failure short of "Insufficient seats" proceeds without one.
@@ -1370,6 +1394,8 @@ export class WocoTickets extends HTMLElement {
         window.location.href = url;
       }
       // Deliberately leave st.busy = true — we are navigating away.
+      clearTimeout(this.leaveTimer);
+      this.leaveTimer = setTimeout(() => this.unlockPanels(), WocoTickets.LEAVE_MS);
     } catch {
       st.error = "Network error";
       st.busy = false;

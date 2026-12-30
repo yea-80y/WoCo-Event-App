@@ -105,6 +105,8 @@
   // ── Purchase panel state ──────────────────────────────────────────────────
   let ticketQty = $state<Record<string, number>>({});
   let claimOpen = $state(false);
+  /** Pay was pressed: the ticket choice stays as it is until Stripe opens or the press comes to nothing. */
+  let paying = $state(false);
   /** seriesId to auto-select after Stripe return — resolved once event loads */
   let stripeReturnSeriesId = $state<string | null>(null);
 
@@ -511,6 +513,7 @@
 
     <!-- ── Tickets card ──────────────────────────────────────────────────── -->
     <div class="tickets-card">
+      <fieldset class="pay-lock" disabled={paying}>
       <h2 class="tickets-heading">Tickets</h2>
 
       <div class="ticket-rows">
@@ -571,7 +574,7 @@
             <!-- Right: qty selector (a seated ticket type is chosen on its plan, below) -->
             {#if !(FEATURES.seatedEventsAllowed && s.seated)}
             <div class="ticket-row-right">
-              <div class="qty-box" class:qty-box--dim={isUnavailable}>
+              <div class="qty-box" class:qty-box--dim={isUnavailable || paying}>
                 <select
                   disabled={isUnavailable}
                   value={qty}
@@ -613,6 +616,7 @@
                     hold={h}
                     onholdlost={lost}
                     organiserName={siteName ?? undefined}
+                    onpaying={(p) => { paying = p; }}
                   />
                 {/snippet}
               </SeatedSeries>
@@ -625,7 +629,7 @@
       <div class="tickets-footer">
         <button
           class="get-tickets-btn"
-          class:get-tickets-btn--active={anySelected && !eventIsPast && !eventIsCancelled}
+          class:get-tickets-btn--active={anySelected && !eventIsPast && !eventIsCancelled && !paying}
           disabled={!anySelected || eventIsPast || eventIsCancelled}
           onclick={handleGetTickets}
         >
@@ -641,6 +645,7 @@
           <p class="nothing-selected">Nothing selected yet</p>
         {/if}
       </div>
+      </fieldset>
     </div>
 
     <!-- ── Claim / checkout panel ────────────────────────────────────────── -->
@@ -670,6 +675,7 @@
             payment={selectedSeries.payment}
             quantity={ticketQty[selectedSeries.seriesId] ?? 1}
             organiserName={siteName ?? undefined}
+            onpaying={(p) => { paying = p; }}
             eager
           />
 
@@ -1187,6 +1193,9 @@
     color: var(--text-muted);
     white-space: nowrap;
   }
+
+  /* Locks the ticket choice while Pay is on its way; no box of its own. */
+  .pay-lock { display: contents; }
 
   /* Qty selector */
   .ticket-row-right {
