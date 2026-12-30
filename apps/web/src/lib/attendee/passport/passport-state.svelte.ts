@@ -73,7 +73,8 @@ export function passportState(): {
     const ids: string[] = JSON.parse(idsKey);
     events = cachedEvents(ids);
     loading = ids.length > 0;
-    if (!loading) return;
+    // Not `if (!loading)`: an effect that reads what it sets runs again when the load ends, for ever.
+    if (ids.length === 0) return;
     let current = true;
     freshEvents(ids)
       .then((fresh) => { if (current) events = { ...events, ...fresh }; })
