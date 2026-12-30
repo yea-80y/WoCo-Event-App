@@ -457,11 +457,12 @@ describe("taking it down", () => {
     const [mine, others, event] = ["1b".repeat(32), "2b".repeat(32), "3b".repeat(32)];
     const { deps } = world({ stored: () => [
       { kind: "page", of: "site", id: "s2-site-one", ref: mine }, { kind: "page", of: "site", id: "s2-other-1", ref: others }, { kind: "page", of: "event", id: EVENT, ref: event },
+      { kind: "page", of: "event", id: "s2-site-one", ref: others }, { kind: "page", of: "site", id: EVENT, ref: others },
     ] });
     const refs = async (kind: "site" | "event" | "account", id: string) => (await actions.previewTakedown(kind, id, deps))!.refs.filter((h) => [mine, others, event].includes(h));
     assert.deepEqual(await refs("site", "s2-site-one"), [mine]);
     assert.deepEqual(await refs("event", EVENT), [event]);
-    assert.deepEqual(await refs("account", CREATOR), [mine, others, event]);
+    assert.deepEqual([...new Set(await refs("account", CREATOR))], [mine, others, event]);
   });
 
   test("a picture written another way still shows on the page, so it is found, and the operator is told to look", async () => {
@@ -487,6 +488,9 @@ describe("taking it down", () => {
     store.restoreTakedown("event", EVENT, "op", "next");
     down({ kind: "ref", id: PIC });
     assert.deepEqual(await left("leave"), [[], [PIC]], "another takedown refuses it now; this one did leave it");
+    const later = world({ event: async () => ({ title: "t", creator: CREATOR, imageHash: PIC2 }) }).deps;
+    const r = await press(later, { picture: "leave" });
+    assert.deepEqual([r.ok && r.picturesLeft, r.ok && r.row.about?.picturesLeft], [[PIC2], [PIC, PIC2]], "it shows another one now: the first is still named");
   });
 
   test("a store that does not answer holds nobody up: it goes on without, and says so", async () => {
