@@ -44,7 +44,7 @@ export const liveTakedownDeps: TakedownDeps = {
     const read = await resolveSiteConfig(siteId);
     if (read.status === "absent") return null;
     if (read.status === "unavailable") throw new Error(read.reason);
-    const pictures: string[] = [];
+    const pictures: unknown[] = [];
     eachSiteImage(read.site, (ref) => { pictures.push(ref); });
     return { owner: read.site.ownerAddress, name: read.site.theme?.brandName, ...(read.siteFeedSigner ? { feedSigner: read.siteFeedSigner } : {}), pictures };
   },
@@ -72,7 +72,7 @@ export const liveTakedownDeps: TakedownDeps = {
     const list = await getEventsSnapshot();
     // Not an empty list: that would say nobody else shows it.
     if (!list) throw new Error("the public events list cannot be read");
-    return list.cards.filter((e) => e.imageHash?.toLowerCase() === ref).map((e) => ({ eventId: e.eventId, title: e.title }));
+    return list.cards.filter((e) => typeof e.imageHash === "string" && e.imageHash.toLowerCase() === ref).map((e) => ({ eventId: e.eventId, title: e.title }));
   },
   appRef: getApexContenthash,
   stripeAccountOf: (address) => getStripeAccount(address)?.stripeAccountId,

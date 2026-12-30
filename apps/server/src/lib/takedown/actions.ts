@@ -34,14 +34,17 @@ export interface Money {
 }
 
 export interface TakedownDeps {
-  /** Null when it cannot be read: a takedown must not wait on the content. */
-  event(eventId: string): Promise<{ title?: string; creator?: string; imageHash?: string } | null>;
+  /**
+   * Null when it cannot be read: a takedown must not wait on the content. `unknown`, here and in `site`:
+   * its maker signed it and can put anything there, and nothing they put there may stop a takedown.
+   */
+  event(eventId: string): Promise<{ title?: unknown; creator?: unknown; imageHash?: unknown } | null>;
   /** From the server's own record, never the feed. */
   creatorOf(eventId: string): string | undefined;
   /** The key its feed is signed with, from the same record. */
   signerOf(eventId: string): string | undefined;
   /** The website as published now. Null when there is none; rejects when it cannot be read. */
-  site(siteId: string): Promise<{ owner: string; name?: string; feedSigner?: string; pictures: string[] } | null>;
+  site(siteId: string): Promise<{ owner: string; name?: unknown; feedSigner?: string; pictures: unknown[] } | null>;
   /** Rejects when it cannot be read: an empty list would say the account has no events. */
   creatorEvents(address: string): Promise<Array<{ eventId: string; title: string }>>;
   isListed(eventId: string): boolean;
@@ -73,8 +76,10 @@ export interface FileCheck {
   ref: string;
   /** What to know before it comes down. */
   warning?: string;
-  /** `picture: "down"` leaves it up. Named by hand it still comes down: something illegal need not be a picture. */
+  /** Named by hand it still comes down: something illegal need not be a picture. */
   notPicture?: true;
+  /** Nobody could say just now what it is. */
+  unread?: true;
   /** Other public events that show it. */
   alsoShownBy?: string[];
 }
@@ -98,7 +103,10 @@ export interface Preview {
   sites?: string[];
   /** What our gateway will refuse. */
   refs: string[];
-  /** What the event or website shows. The takedown must say whether they come down too. */
+  /**
+   * What the event or website shows. The takedown must say whether they come down too, and "down" takes
+   * only those seen to be pictures: its maker chose these addresses, and could name anybody's file.
+   */
   pictures: FileCheck[];
   /** The files named by hand: `refs`, or the one asked about. */
   files: FileCheck[];
@@ -109,7 +117,7 @@ export interface Preview {
 }
 
 const codeOf = (p: Omit<Preview, "confirm">): string => {
-  // Not `unsure`: a slow read would then refuse a takedown of exactly what was seen.
+  // Not `unread`: a slow read would then refuse a takedown of exactly what was seen.
   const looked = (files: FileCheck[]) => files.map((f) => [f.ref, !!f.notPicture, f.alsoShownBy ?? []]);
   return createHash("sha256")
     .update(JSON.stringify([p.kind, p.id, p.found, p.title ?? null, p.owner ?? null, (p.events ?? []).length, p.sites ?? [], [...p.refs].sort(), looked(p.pictures), looked(p.files)]))
@@ -152,6 +160,7 @@ async function checkFile(ref: string, own: string | null, deps: TakedownDeps, as
     ref,
     ...(says.length > 0 ? { warning: says.join(". ") } : {}),
     ...(what === "other" ? { notPicture: true as const } : {}),
+    ...(what === "unreadable" ? { unread: true as const } : {}),
     ...(others.length > 0 ? { alsoShownBy: others.map((e) => e.eventId).sort() } : {}),
   };
 }
@@ -161,6 +170,9 @@ function isOthers(ref: string, owner: string | null, deps: TakedownDeps): boolea
   if (ref === deps.appRef()) return true;
   return deps.builds().some((b) => (b.latestRef === ref || b.manifest === ref || !!b.past?.includes(ref)) && b.owner !== owner);
 }
+
+const text = (x: unknown): string | undefined => (typeof x === "string" ? x : undefined);
+const pictureRef = (ref: unknown): string | null => (typeof ref === "string" && !/^0+$/.test(ref) ? canonicalId("ref", ref) : null);
 
 /** Other files an operator names, in one spelling. Null when one is not an address. */
 export function cleanRefs(refs: string[]): string[] | null {
@@ -208,7 +220,7 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     if (site) notes.push("Only the pictures it shows now are listed. Name an earlier one in `refs`.");
     return done({
       found: builds.length > 0 || !!site,
-      ...(site?.name ? { title: site.name } : {}),
+      ...(text(site?.name) ? { title: text(site?.name) } : {}),
       ...(owner ? { owner } : {}),
       ...(site?.feedSigner ? { feedSigner: site.feedSigner.toLowerCase() } : {}),
       events: await eventsOf(owner),
@@ -223,13 +235,13 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     return done({ found: events.length > 0 || sites.length > 0, owner: id, events, sites, money: deps.accountMoney(id), refs: pages });
   }
   const event = await deps.event(id).catch(() => null);
-  const owner = deps.creatorOf(id) ?? event?.creator?.toLowerCase();
+  const owner = deps.creatorOf(id) ?? canonicalId("account", text(event?.creator) ?? "") ?? undefined;
   const signer = deps.signerOf(id);
   const picture = pictureRef(event?.imageHash);
   if (!event) notes.push("The event could not be read, so its picture is not listed here and stays up. Preview it again later.");
   return done({
     found: !!event || !!owner,
-    ...(event?.title ? { title: event.title } : {}),
+    ...(text(event?.title) ? { title: text(event?.title) } : {}),
     ...(owner ? { owner } : {}),
     ...(signer ? { feedSigner: signer } : {}),
     listed: deps.isListed(id),
@@ -241,8 +253,6 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     pictures: picture ? [picture] : [],
   });
 }
-
-const pictureRef = (ref: string | undefined): string | null => (ref && !/^0+$/.test(ref) ? canonicalId("ref", ref) : null);
 
 export interface TakedownRequest {
   kind: TakedownKind;
@@ -273,10 +283,7 @@ export async function takeDown(req: TakedownRequest, deps: TakedownDeps): Promis
   if (p.pictures.length > 0 && req.picture !== "down" && req.picture !== "leave") {
     return { ok: false, status: 400, error: 'Look at its pictures, then say `picture`: "down" or "leave"' };
   }
-  const pictures = req.picture === "down" ? p.pictures.filter((f) => !f.notPicture).map((f) => f.ref) : [];
-  if (req.picture === "down" && p.pictures.length > 0 && pictures.length === 0) {
-    return { ok: false, status: 400, error: 'What it shows as its picture is not one. Say `picture`: "leave"' };
-  }
+  const pictures = req.picture === "down" ? p.pictures.filter((f) => !f.notPicture && !f.unread).map((f) => f.ref) : [];
   const picturesLeft = p.pictures.map((f) => f.ref).filter((h) => !pictures.includes(h) && !extra.includes(h));
   if (p.files.map((f) => f.ref).some((h) => isOthers(h, req.kind === "ref" ? null : p.owner ?? null, deps))) {
     return { ok: false, status: 400, error: "One of those is the WoCo app or somebody else's page. Take a page down by its website or event id." };
@@ -341,7 +348,7 @@ async function expireFor(row: TakedownRow, deps: TakedownDeps): Promise<void> {
   expiring.add(row.id);
   const at = () => new Date().toISOString();
   try {
-    const creator = row.kind === "account" ? row.id : deps.creatorOf(row.id) ?? (await deps.event(row.id).catch(() => null))?.creator?.toLowerCase();
+    const creator = row.kind === "account" ? row.id : deps.creatorOf(row.id) ?? canonicalId("account", text((await deps.event(row.id).catch(() => null))?.creator) ?? "");
     const account = creator ? deps.stripeAccountOf(creator) : undefined;
     // Nobody to sell for: whoever pays anyway gets the ticket they paid for, as any late payment does.
     const n = account ? await deps.expireSessions(account, row.kind === "event" ? row.id : null) : 0;

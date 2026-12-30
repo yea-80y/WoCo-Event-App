@@ -365,9 +365,37 @@ describe("taking it down", () => {
     assert.ok(!store.isRefDenied(PIC));
     assert.ok((await press(deps, { picture: "down" })).ok);
     assert.ok(store.isRefDenied(PIC));
-    for (const over of [{ appRef: () => PIC }, { pictureAt: async () => "other" as const }]) {
-      const r = await press(world(over).deps, { picture: "down" });
-      assert.equal(!r.ok && r.status, 400, "whatever the event calls its picture");
+  });
+
+  test("\"down\" takes only what was seen to be a picture: its maker chose the address, and could name anybody's file", async () => {
+    for (const over of [
+      { appRef: () => PIC }, { pictureAt: async () => "other" as const }, { pictureAt: async () => "unreadable" as const },
+      { pictureAt: async () => { throw new Error("slow"); } },
+    ]) {
+      const r = await press(world(over).deps);
+      assert.deepEqual([r.ok, r.ok && r.picturesLeft], [true, [PIC]], "the event comes down all the same, and what did not is said");
+      assert.ok(!store.isRefDenied(PIC));
+      store.restoreTakedown("event", EVENT, "op", "next");
+    }
+    const { deps } = world({ pictureAt: async () => "unreadable" });
+    const named = await press(deps, { refs: [PIC] });
+    assert.deepEqual([named.ok && named.picturesLeft, store.isRefDenied(PIC)], [[], true], "named by hand it does");
+  });
+
+  test("whatever its maker wrote in it, it can be taken down", async () => {
+    for (const junk of [7, {}, [], true, null, { toLowerCase: 1 }]) {
+      const { deps } = world({
+        creatorOf: () => undefined,
+        event: async () => ({ title: junk, creator: junk, imageHash: junk }),
+        site: async () => ({ owner: CREATOR, name: junk, pictures: [junk, PIC] }),
+      });
+      const p = (await actions.previewTakedown("event", EVENT, deps))!;
+      assert.deepEqual([p.title, p.owner, p.pictures], [undefined, undefined, []], JSON.stringify(junk));
+      assert.ok((await press(deps)).ok);
+      assert.equal(store.getTakedown("event", EVENT)?.sessions?.done, true, "and its open payment pages are not asked about for ever");
+      assert.deepEqual((await actions.previewTakedown("site", "s2-site-one", deps))!.pictures.map((f) => f.ref), [PIC]);
+      assert.ok((await press(deps, { kind: "site", id: "s2-site-one" })).ok);
+      for (const [kind, id] of [["event", EVENT], ["site", "s2-site-one"]] as const) store.restoreTakedown(kind, id, "op", "next");
     }
   });
 
@@ -420,7 +448,8 @@ describe("taking it down", () => {
     const seen = (await actions.previewTakedown("event", EVENT, deps))!;
     slow = true;
     assert.match((await actions.previewTakedown("event", EVENT, deps))!.pictures[0].warning ?? "", /could not be checked/);
-    assert.ok((await press(deps, { confirm: seen.confirm })).ok);
+    const r = await press(deps, { confirm: seen.confirm });
+    assert.deepEqual([r.ok, r.ok && r.picturesLeft], [true, [PIC]]);
   });
 
   test("something illegal need not be a picture: named by hand it comes down, with the warning first", async () => {
