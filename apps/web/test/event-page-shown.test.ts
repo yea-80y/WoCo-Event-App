@@ -91,7 +91,7 @@ test("the one answer that takes an event off its page is EVENT_GONE, and it leav
   assert.ok(api.includes(`gone: resp.code === "${EVENT_GONE}"`), "the server's word, which published pages keep for good");
   const page = readFileSync(new URL("../src/lib/components/site/EventPage.svelte", import.meta.url), "utf8");
   const gone = /if \(gone\) \{([\s\S]*?)\n        \}/.exec(page)?.[1] ?? "";
-  for (const step of ["cacheDel(_KEY);", "event = null;", "error = EVENT_REMOVED_TEXT;", 'setJsonLd("event", null);', "setMetaDescription(null);", "return;"]) {
+  for (const step of ["cacheDel(_KEY);", "event = null;", "error = EVENT_REMOVED_TEXT;", 'setJsonLd("event", null);', "setMetaDescription(EVENT_REMOVED_TEXT);", "return;"]) {
     assert.ok(gone.includes(step), step);
   }
   assert.ok(page.indexOf("{:else if error}") > 0 && page.indexOf("{:else if error}") < page.indexOf("{:else if shown}"), "said before the page's own copy is drawn");

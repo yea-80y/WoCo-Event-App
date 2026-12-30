@@ -277,7 +277,8 @@
           error = EVENT_REMOVED_TEXT;
           setTitle("Event removed", siteName ?? undefined);
           setJsonLd("event", null);
-          setMetaDescription(null);
+          // Written over, not taken away: the one put in when the page was published would stay.
+          setMetaDescription(EVENT_REMOVED_TEXT);
           return;
         }
         if (!fresh) {

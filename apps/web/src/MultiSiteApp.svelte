@@ -274,7 +274,8 @@
   $effect(() => {
     if (removed) {
       setTitle(SITE_REMOVED_TEXT);
-      setMetaDescription(null);
+      // Written over, not taken away: the one put in when it was published would stay.
+      setMetaDescription(SITE_REMOVED_TEXT);
       return;
     }
     if (!site || route.type !== 'page') return;
