@@ -69,7 +69,7 @@
             <span class={{ missing: !t.quantity }}>{t.quantity ? `${t.quantity} for sale` : "No number of tickets yet"}</span>
             <span class={{ missing: !t.price }}>{t.price ? `${t.price} each` : "No price that can be charged yet"}</span>
             {#if t.buyerPays}<span class="aside">Buyers pay {t.buyerPays} with the booking fee</span>{/if}
-            {#if t.includes}<span class="aside">{t.includes}</span>{/if}
+            {#if t.includes}<span class="aside">Includes: {t.includes}</span>{/if}
             <span class={["aside", { missing: t.saleOver }]}>{t.sale}{#if t.saleOver}. That has passed, so nobody could buy it.{/if}</span>
           </li>
         {:else}
@@ -94,7 +94,7 @@
   {#if !complete}<p class="warn">Fill in what is marked above, then you can confirm it.</p>{/if}
   <label class="confirm">
     <input type="checkbox" checked={confirmed} disabled={!complete} onchange={(e) => onconfirm(e.currentTarget.checked)} />
-    <span>I have checked the date, time, venue, ticket numbers, prices, sale dates and refunds, and they are right.</span>
+    <span>I have checked the date, time, venue, ticket numbers, prices, sale dates, refunds{facts.questions.length > 0 ? " and what buyers are asked" : ""}, and they are right.</span>
   </label>
 </section>
 

@@ -210,15 +210,17 @@ function readTickets(params: URLSearchParams, unread: string[]): PreparedTicket[
   let count = 0;
   /** The ticket was left out, and so is what belongs to it: one note covers it all. */
   let leftOut = false;
+  /** The wave a sale time would belong to was left out: one over the limit is said once, an empty one is not a wave. */
+  let noWave: "over" | "empty" | null = null;
   const tooMany = `Only the first ${EVENT_LINK_LIMITS.ticketTypes} ticket types were read, counting each wave as one.`;
   const which = (): string => {
-    const name = [ticket!.name, selling!.name].filter(Boolean).join(" - ");
+    const name = [ticket!.name, selling?.name].filter(Boolean).join(" - ");
     return name ? named(name) : "a ticket type with no name";
   };
 
   for (const [field, value] of params) {
     if (field === "ticket") {
-      ticket = whole = selling = null;
+      ticket = whole = selling = noWave = null;
       leftOut = value.trim() !== "" && count >= EVENT_LINK_LIMITS.ticketTypes;
       if (leftOut) unread.push(tooMany);
       const read = leftOut ? null : readAmounts(value, unread);
@@ -232,9 +234,9 @@ function readTickets(params: URLSearchParams, unread: string[]): PreparedTicket[
       continue;
     }
     if (field !== "includes" && field !== "wave" && field !== "saleopens" && field !== "salecloses") continue;
-    if (!value.trim() || leftOut) continue;
-    if (!ticket || !whole || !selling) {
-      unread.push(orphan(field, "a ticket"));
+    if (leftOut || (!value.trim() && field !== "wave")) continue;
+    if (!ticket || !whole) {
+      if (value.trim()) unread.push(orphan(field, "a ticket"));
     } else if (field === "includes") {
       const { text, cut } = cleanText(value, EVENT_LINK_LIMITS.includes);
       if (ticket.includes) {
@@ -247,10 +249,13 @@ function readTickets(params: URLSearchParams, unread: string[]): PreparedTicket[
       // The first wave takes the place of the ticket already counted.
       if (inWaves && count >= EVENT_LINK_LIMITS.ticketTypes) {
         unread.push(tooMany);
-        leftOut = true;
+        selling = null;
+        noWave = "over";
         continue;
       }
       const read = readAmounts(value, unread);
+      selling = null;
+      noWave = read ? null : "empty";
       if (!read) continue;
       if (inWaves) {
         count++;
@@ -265,13 +270,16 @@ function readTickets(params: URLSearchParams, unread: string[]): PreparedTicket[
       selling = { ...read, saleStart: whole.saleStart, saleEnd: whole.saleEnd };
       ticket.waves.push(selling);
       said = new Set();
+    } else if (!selling) {
+      if (noWave === "empty") unread.push(orphan(field, "a ticket or a wave"));
     } else {
       const [key, does, blank] = field === "saleopens"
         ? (["saleStart", "opens", "it is on sale as soon as you publish"] as const)
         : (["saleEnd", "closes", "it is on sale until the event ends"] as const);
       const time = value.trim();
       if (said.has(field)) {
-        if (selling[key] !== time) unread.push(`The time the sale of ${which()} ${does} was given twice, so the first was used.`);
+        const used = selling[key] ? "the first was used" : "it stays blank";
+        if (selling[key] !== time) unread.push(`The time the sale of ${which()} ${does} was given twice, so ${used}.`);
         continue;
       }
       said.add(field);
@@ -331,7 +339,7 @@ function readQuestions(params: URLSearchParams, unread: string[]): PreparedQuest
       if (!last) unread.push(orphan(field, "a question"));
       else if (!YES.includes(must)) unread.push(`Whether ${named(last.label)} must be answered could not be read, so it is optional.`);
       // An answer about someone's health is theirs to give only while they may leave it out.
-      else if (orderFieldKind(last.label).health) unread.push(`${named(last.label)} asks about something private, so answering it stays optional.`);
+      else if (orderFieldKind(last.label, last.options).health) unread.push(`${named(last.label)} asks about something private, so answering it stays optional.`);
       else last.required = true;
     }
   }

@@ -38,11 +38,11 @@
     orderFields = orderFields.map((f, i) => (i === index ? { ...f, ...changes } : f));
   }
 
-  /** Pre-set the sensitive flag from what the label says it asks (owner 2026-10-13: defaults do the work). */
+  /** Pre-set the sensitive flag from what the label and its choices say it asks (owner 2026-10-13: defaults do the work). */
   function guessFlags(index: number) {
     const f = orderFields[index];
     if (!f || manual[f.id]) return;
-    const kind = orderFieldKind(f.label);
+    const kind = orderFieldKind(f.label, f.type === "select" ? f.options : []);
     update(index, { health: kind.health, ...(kind.health ? { required: false } : {}) });
   }
 
@@ -63,6 +63,7 @@
       options: text.split("\n").map((o) => o.trim()).filter(Boolean),
     };
     orderFields = updated;
+    guessFlags(index);
   }
 
   function getOptionsText(field: OrderField): string {

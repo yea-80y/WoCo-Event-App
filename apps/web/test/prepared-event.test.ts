@@ -101,6 +101,9 @@ test("what the link leaves out stays empty, and only a name, price and number ar
 
 test("the same event is the same draft however its link is written; another event is another", () => {
   const id = linkDraftId(read(MADRID));
+  const later = { ...read(MADRID), parking: "", extras: [], indoors: false, sponsor: null };
+  assert.equal(linkDraftId(later), id, "a field links gain later, and this one leaves out");
+  assert.notEqual(linkDraftId({ ...later, parking: "Street" } as typeof later), id);
   assert.match(id, /^link-[0-9a-f]{24}$/);
   assert.equal(linkDraftId(read(`utm_source=x&${MADRID.split("&").reverse().join("&").replace(/(ticket=Standard~18~)&(ticket=Early~12.50~100)/, "$2&$1")}`)), id);
   assert.equal(linkDraftId(read(`${MADRID}&payout=0xabc`)), id);
@@ -165,7 +168,11 @@ test("a link's questions become the form's own, and the list says what buyers ar
   assert.equal(orderFieldsRefusal(d.form.orderFields), null, "the server takes them as they are");
   const email = { id: ORDER_EMAIL_FIELD_ID, type: "email" as const, label: "Email", required: true };
   assert.deepEqual(facts({ orderFields: [email, ...d.form.orderFields] }).questions,
-    ["Your phone number - must be answered", "T-shirt (S / M)", "I am over 18 - must be answered", "Any allergies?"]);
+    ["Your phone number - must be answered", "T-shirt (S / M)", "I am over 18 - must be answered", "Any allergies? - sensitive, so optional"]);
+  const lunch = draftFromLink(read("title=Night&choose=Lunch%20option~Chicken~Halal&required=yes")).form.orderFields[0]!;
+  assert.deepEqual([lunch.required, lunch.health], [false, true], "known by its answers");
+  assert.deepEqual(facts({ orderFields: [{ ...lunch, required: true }] }).questions, ["Lunch option (Chicken / Halal) - sensitive, so optional"], "as checkout treats it");
+  assert.deepEqual(facts({ orderFields: [{ ...lunch, required: true, health: false }] }).questions, ["Lunch option (Chicken / Halal) - must be answered"], "the organiser said it is not");
 });
 
 test("the list says what a buyer pays when a booking fee goes on top", () => {

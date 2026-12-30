@@ -170,6 +170,25 @@ test("each wave of a ticket has its own price, number and dates", () => {
   ]);
 });
 
+test("a sale time after a wave that is not there belongs to no other wave", () => {
+  for (const empty of ["", "~~", " "]) {
+    const e = read(inOrder(["ticket", "S~~"], ["wave", "A~5~10"], ["wave", empty], ["salecloses", "2027-02-01T10:00"], ["includes", "A drink"], ["wave", "B~6~10"], ["saleopens", "2027-02-01T10:00"]));
+    assert.deepEqual(e.tickets[0]!.waves, [wave("A", "5", 10), wave("B", "6", 10, "2027-02-01T10:00")]);
+    assert.equal(e.tickets[0]!.includes, "A drink", "that is the ticket's");
+    assert.deepEqual(e.unread.filter((n) => /salecloses/.test(n)), ['"salecloses" belongs straight after a ticket or a wave, so one that did not follow one was left out.']);
+  }
+  assert.deepEqual(read(inOrder(["ticket", "S~5~5"], ["wave", ""])).unread.filter((n) => /wave|ticket/.test(n)), [], "an empty wave alone loses nothing");
+  const many = read(inOrder(["ticket", "S~~"], ...Array.from({ length: 21 }, (_, i): [string, string] => ["wave", `W${i}~5~5`]), ["salecloses", "2027-02-01T10:00"], ["includes", "A drink"]));
+  assert.deepEqual([many.tickets[0]!.waves.length, many.tickets[0]!.waves.at(-1)!.saleEnd, many.tickets[0]!.includes], [20, "", "A drink"]);
+  assert.equal(many.unread.filter((n) => /salecloses/.test(n)).length, 0, "the note about the limit covers it");
+});
+
+test("a private question is known by its answers too, and stays optional", () => {
+  const e = read(inOrder(["title", "T"], ["choose", "Lunch option~Chicken~Halal"], ["required", "yes"], ["choose", "T-shirt~S~M"], ["required", "yes"]));
+  assert.deepEqual(e.questions.map((x) => x.required), [false, true]);
+  assert.match(e.unread.join(), /"Lunch option" asks about something private, so answering it stays optional/);
+});
+
 test("a wave is never sold at the price or number of its ticket", () => {
   const [t] = read(inOrder(["ticket", "S~99~999"], ["wave", "A~5~10"], ["wave", "B~~"])).tickets;
   assert.deepEqual(t!.waves, [wave("A", "5", 10), wave("B", "", null)], "a price nobody gave stays blank");
@@ -193,6 +212,7 @@ test("what a ticket in waves says twice, or in the wrong place, is reported", ()
   assert.deepEqual(notes(["ticket", "S~5~5"], ["saleopens", "1 Feb"]), ['The time the sale of "S" opens could not be read. While it is blank, it is on sale as soon as you publish.']);
   assert.deepEqual(notes(["ticket", "S~~"], ["wave", "A~5~5"], ["salecloses", "soon"], ["wave", "B~5~5"]), ['The time the sale of "S - A" closes could not be read. While it is blank, it is on sale until the event ends.']);
   assert.deepEqual(notes(["ticket", "S~5~5"], ["saleopens", "2027-01-01T10:00"], ["saleopens", "2027-01-02T10:00"]), ['The time the sale of "S" opens was given twice, so the first was used.']);
+  assert.match(notes(["ticket", "S~5~5"], ["saleopens", "soon"], ["saleopens", "2027-01-02T10:00"]).join(), /was given twice, so it stays blank\./);
   assert.deepEqual(notes(["ticket", "S~5~5"], ["includes", "a"], ["includes", "b"]), ['What "S" includes was given twice, so the first was used.']);
   assert.deepEqual(notes(["ticket", "S~5~5"], ["saleopens", ""], ["includes", " "], ["wave", ""]), [], "an empty one says nothing");
 });

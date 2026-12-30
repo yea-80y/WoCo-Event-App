@@ -68,6 +68,13 @@ test("what is sent is what was there at the press", () => {
   const guard = at("if (asItStands() !== pressed || auth.parent !== account || !canPublish || disabled) {");
   const send = at("await createEventStreaming(");
   assert.ok(guard < send && !publish.slice(guard, send).includes("await"), "nothing waits between the check and the sending");
+  // Time passes without the form changing: a sale can end after the page last judged it.
+  assert.match(src, /const dateError = \$derived\(findDateError\(\)\);/);
+  assert.ok(at("const ended = findDateError();") < at("const pressed = asItStands();"), "asked again at the press");
+  assert.match(publish, /if \(ended\) \{ error = ended; return; \}/);
+  const again = at("const endedMeanwhile = findDateError();");
+  assert.ok(guard < again && again < send, "and once more before it is sent");
+  assert.match(publish.slice(again, send), /if \(endedMeanwhile\) \{\s*error = endedMeanwhile;\s*return;/);
   // Every prop that reaches the request is compared.
   const compared = /const asItStands = \(\) => JSON\.stringify\(\[([^\]]*)\]\);/.exec(src)![1]!.split(",").map((s) => s.trim()).filter(Boolean);
   const all = ["title", "tagline", "description", "startDate", "endDate", "location", "geo", "tags", "series", "orderFields", "claimMode", "imageDataUrl"];
@@ -75,6 +82,15 @@ test("what is sent is what was there at the press", () => {
   const props = /let \{([\s\S]*?)\}: Props = \$props\(\);/.exec(src)![1]!.split(",").map((s) => /\w+/.exec(s)?.[0] ?? "").filter(Boolean);
   const settings = ["disabled", "disabledReason", "apiUrl", "skipAutoList", "label", "gatewayUrl", "onpublished"];
   assert.deepEqual(props.filter((p) => !all.includes(p)).sort(), settings.sort(), "a new prop is either part of the event or a setting of the button");
+});
+
+test("the list says whose words are whose, and the tick covers the questions", () => {
+  const list = read("src/lib/creator/events/PreparedEventCheck.svelte");
+  assert.match(list, /\{#if t\.includes\}<span class="aside">Includes: \{t\.includes\}<\/span>\{\/if\}/);
+  assert.match(list, /refunds\{facts\.questions\.length > 0 \? " and what buyers are asked" : ""\}, and they are right\./);
+  const fields = code(read("src/lib/creator/events/OrderFieldsEditor.svelte"));
+  assert.match(fields, /orderFieldKind\(f\.label, f\.type === "select" \? f\.options : \[\]\)/);
+  assert.match(fields, /options: text\.split[\s\S]*?guessFlags\(index\);\s*\}\s*function getOptionsText/, "a choice added later is read as well");
 });
 
 test("the form says what was not kept, whose Stripe it asked about, and what another tab published", () => {

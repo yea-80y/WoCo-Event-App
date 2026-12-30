@@ -47,14 +47,14 @@ The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined wi
 Only if they asked for it, straight after the ticket it belongs to:
 - includes: one line on what the ticket gives
 - wave: name~price~quantity, one stage of that ticket's sale. Early bird then standard is one ticket with two waves, each with its own price and number; the ticket's own stay empty.
-- saleopens and salecloses: when that ticket or wave goes on and comes off sale, written like start. Without them it is on sale from publishing until the event ends.
+- saleopens and salecloses: when that ticket or wave goes on and comes off sale, written like start. Without them it is on sale from publishing until the event ends. After a wave they are for that wave alone: to set one for every wave, put it before the first wave.
 For example ${EVENT_WAVES_EXAMPLE}
 
 Only if they asked for it, what each buyer is asked (WoCo already asks for their email):
 - ask: a question they answer in words, for example ask=Name%20of%20your%20team
 - choose: question~answer~answer, for example choose=T-shirt~S~M~L
 - tick: a box to tick, for example tick=I%20am%20over%2018
-- required: required=yes, straight after a question that must be answered. One about health or anything else private always stays optional.
+- required: required=yes, straight after a question that must be answered. Leave it off anything about health, diet, access needs, religion or anything else private: those must stay optional.
 
 Example:
 ${EVENT_LINK_EXAMPLE}

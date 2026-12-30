@@ -5,7 +5,7 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { countryName, headlinePrice, orderFieldKind, CURRENCY_SYMBOLS, ORDER_EMAIL_FIELD_ID, type OrderField, type PaymentConfig } from "@woco/shared";
+import { countryName, headlinePrice, isHealthField, orderFieldKind, CURRENCY_SYMBOLS, ORDER_EMAIL_FIELD_ID, type OrderField, type PaymentConfig } from "@woco/shared";
 import { named } from "@woco/shared/ai/link-text";
 import { EVENT_LINK_DEFAULT_CURRENCY, type PreparedEvent, type PreparedQuestion } from "@woco/shared/event/event-link";
 import { instantAt, wallClockAt } from "@woco/shared/event/zoned-time";
@@ -27,12 +27,14 @@ export function blankEventForm(): EventFormState {
 /** The same link always means the same draft, however it was written out or decorated on the way. */
 export function linkDraftId(event: PreparedEvent): string {
   const { unread: _, ...said } = event;
-  return `link-${bytesToHex(sha256(utf8ToBytes(JSON.stringify(said)))).slice(0, 24)}`;
+  // Without what the link left out: a field added to links later must not make every earlier link a new event.
+  const given = JSON.stringify(said, (_key, v) => (!v || (Array.isArray(v) && v.length === 0) ? undefined : v));
+  return `link-${bytesToHex(sha256(utf8ToBytes(given))).slice(0, 24)}`;
 }
 
 /** As the form's own editor would make it: a private question marked as one, a phone number asked for as one. */
 function questionField(q: PreparedQuestion, i: number): OrderField {
-  const kind = orderFieldKind(q.label);
+  const kind = orderFieldKind(q.label, q.options);
   const typed = kind.slot === "phone" ? "tel" : "text";
   return {
     id: `link_${i + 1}`,
@@ -190,7 +192,8 @@ function prices(payment: PaymentConfig | undefined): Pick<TicketFact, "price" | 
 function questionFact(f: OrderField): string {
   const asked = f.label.trim() || "A question with no words yet";
   const choices = f.type === "select" && f.options?.length ? ` (${f.options.join(" / ")})` : "";
-  return `${asked}${choices}${f.required ? " - must be answered" : ""}`;
+  // A sensitive question is optional at checkout whatever its own box says.
+  return `${asked}${choices}${isHealthField(f) ? " - sensitive, so optional" : f.required ? " - must be answered" : ""}`;
 }
 
 export function eventFacts(e: {

@@ -27,8 +27,9 @@ https://woco.eth.limo/#/creator/events/new?title=...&start=2027-03-06T22:00&tz=E
 - **Waves**: one ticket sold in stages, early bird then standard. Each has its own price, number and dates, and is
   published as a ticket type of its own, so 20 is the limit on both together. Until a wave gives a date of its own it
   has its ticket's.
-- **Questions for buyers**: at most 10. The email WoCo always asks for is not repeated, and a question about something
-  private (`event/order-field-kinds.ts`) is never compulsory, whatever the link says.
+- **Questions for buyers**: at most 10. The email WoCo always asks for is not repeated, and a question that `event/order-field-kinds.ts`
+  recognises as private, by its words or its answers, stays optional whatever the link says. That list is in English
+  and cannot know every wording, so the organiser confirms each question and sees which must be answered.
 
 ## The website link
 

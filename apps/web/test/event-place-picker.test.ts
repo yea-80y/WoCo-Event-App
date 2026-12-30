@@ -49,6 +49,10 @@ test("what the map cannot name is called what the link calls it", () => {
   assert.deepEqual(named({ address: "Mill Lane" }), ["The Old Mill", "12 Mill Lane, LS1 4AB", "Leeds", 1], "a road: the link has the number");
   assert.deepEqual(named({}), ["The Old Mill", "12 Mill Lane, LS1 4AB", "Leeds", 1], "only the town");
   assert.deepEqual(named({ address: "7 High Street" }), ["The Old Mill", "7 High Street", "Leeds", 1], "another road: the one they picked");
+  assert.deepEqual(named({ address: "Mill Lane", city: "Maidstone" }), [undefined, "Mill Lane", "Maidstone", 1], "another town: nothing of the link's");
+  assert.deepEqual(named({ city: "Mill Hill" }), [undefined, undefined, "Mill Hill", 1]);
+  assert.deepEqual(named({ address: "Mill Lane", city: "London" }, { ...link, city: "Shoreditch, London" }).slice(0, 2), ["The Old Mill", "12 Mill Lane, LS1 4AB"], "the same town said more closely");
+  assert.deepEqual(named({ address: "2 Mill Lane" }), ["The Old Mill", "2 Mill Lane", "Leeds", 1], "12 is not 2");
   assert.deepEqual(named({ venue: "The Mill", address: "Mill Lane" }), ["The Mill", "Mill Lane", "Leeds", 1], "a place with a name keeps it");
   assert.deepEqual(named({ address: "Mill Lane" }, { place: "x", venue: "The Old Mill", address: "" }), ["The Old Mill", "Mill Lane", "Leeds", 1]);
   assert.deepEqual(named({}, { place: "x" }), [undefined, undefined, "Leeds", 1], "a draft kept before links had an address");
