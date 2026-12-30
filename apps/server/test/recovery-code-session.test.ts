@@ -47,7 +47,7 @@ const signer = await import("../src/lib/auth/safe-signer.js");
 const store = await import("../src/lib/auth/safe-accounts.js");
 const grants = await import("../src/lib/auth/device-grants.js");
 const { verifyDelegationOn } = await import("../src/lib/auth/verify-delegation.js");
-const { bindTicket } = await import("../src/lib/gate/store.js");
+const { bindTicket, releaseMovedTicket } = await import("../src/lib/gate/store.js");
 const { checkAttendeeGate } = await import("../src/lib/gate/check.js");
 const { gateUnlocks } = await import("../src/routes/safe-op.js");
 const { safeRefreshRoutes } = await import("../src/routes/safe-refresh.js");
@@ -160,7 +160,7 @@ async function recordBody(by: Wallet, grantee: Wallet, minBlock = 50) {
 
 /** The sponsor over the same account, unlocked by the real gate rule. */
 function sponsorFor(s: Session, owners = [LOST, CODE]) {
-  const h = harness({ isUnlocked: async (a) => gateUnlocks(await checkAttendeeGate(a)) });
+  const h = harness({ isUnlocked: async (a) => gateUnlocks(await checkAttendeeGate(a)), wasUnlocked: store.safeAccountUnlockedOnce });
   h.chain.state = deployedState({ owners: owners.map(lc) });
   return { h, caller: { parentAddress: s.parentAddress!, delegationSigner: s.delegationSigner, ip: "198.51.100.9" } };
 }
@@ -267,11 +267,30 @@ test("once the passkey is on, it signs in for itself and can have the lost one t
 
 // ── What it needs of the account ────────────────────────────────────────────
 
-test("a LOCKED account's code signs in, but neither the record nor the gas is given", async () => {
+test("an account NEVER unlocked: its code signs in, but neither the record nor the gas is given", async () => {
   const s = await admitted();
   const r = await appFor(s)("/grants", await recordBody(CODE, FRESH));
   assert.equal(r.status, 403);
   assert.equal(r.json.code, "ticket_required");
   const { h, caller } = sponsorFor(s);
   await notSponsored(h.policy.sponsor(sponsorBody(addFresh(), {}, PARENT), caller), "locked");
+});
+
+test("an account that has LOCKED AGAIN: the code gets the new passkey its record and gas, and the lost one can go", async () => {
+  // Unlocked when the code was made: that change wrote the code's record and was paid for.
+  unlock();
+  assert.equal((await grants.submitDeviceGrant(PARENT, await recordBody(LOST, CODE), (k, p) => signer.isSafeSigner(k, p))).ok, true);
+  signer.noteSafeAccountSponsored(PARENT, { unlocked: true });
+  // Its ticket is replaced or sold on.
+  assert.equal(releaseMovedTicket(`event-${PARENT}`, `series-${PARENT}`, 1, `0x${"99".repeat(20)}`), true);
+  assert.equal(gateUnlocks(await checkAttendeeGate(PARENT)), false);
+  const s = await signIn(CODE, Date.now() + 1_000);
+  assert.equal(s.valid, true, s.error);
+  const r = await appFor(s)("/grants", await recordBody(CODE, FRESH));
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const add = sponsorFor(s);
+  await add.h.policy.sponsor(sponsorBody(addFresh(), {}, PARENT), add.caller);
+  const three = [LOST, CODE, FRESH];
+  const off = sponsorFor(s, three);
+  await off.h.policy.sponsor(sponsorBody(planRemoveOwners(three.map(lc), [lc(LOST)]), {}, PARENT), off.caller);
 });
