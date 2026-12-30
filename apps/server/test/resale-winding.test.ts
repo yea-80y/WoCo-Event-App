@@ -970,6 +970,28 @@ test("the door: somebody buying the organiser's own ticket has nothing to do wit
   chain.sold = 40n;
   const id = liveEvent(), l = up(id), g = (await ownPage(id, await own(id)))!;
   assert.deepEqual([await scan(l), payable(g)], ["admitted", true]);
+  const m = up(id);
+  chain.sold = 50n;
+  const r = (await page(id, await hold(id)))!;
+  chain.sold = 40n;
+  const newest = (await ownPage(id, await own(id)))!;
+  assert.deepEqual([await scan(m), payable(r), payable(newest)], ["admitted", false, true], "only the resale buyer's page is closed");
+});
+
+test("the door: another ticket whose lost code was let in still covers the buyer", async (t) => {
+  await clock(t);
+  const id = liveEvent(), l = up(id), other = up(id), g = (await page(id, await hold(id)))!;
+  door.mergeCheckins(id, [{ seriesId: SERIES, edition: other.slot + 1, at: new Date().toISOString(), deviceId: "phonebbbbbbbbbbb", method: "scan", owner: "0x" + "99".repeat(20) }], new Map());
+  assert.deepEqual([await scan(l), payable(g)], ["admitted", true]);
+});
+
+test("the door: a listed ticket no order could be given keeps nobody's page from them", async (t) => {
+  await clock(t);
+  const id = liveEvent(), other = up(id), g = (await page(id, await hold(id)))!, l = up(id);
+  sales.getSale(other.sessionId)!.dispute = { state: "open" } as never;
+  listings.closeListing(l.id, "TEST");
+  const dear = listings.openListing({ eventId: id, seriesId: SERIES, slot: l.slot, owner: l.owner, sessionId: l.sessionId, unitPriceMinor: 900, currency: "gbp", by: { kind: "payer" } })!;
+  assert.deepEqual([await scan(dear), payable(g)], ["admitted", true]);
 });
 
 test("the door: a cover that could not be sold is none", async (t) => {
@@ -978,6 +1000,7 @@ test("the door: a cover that could not be sold is none", async (t) => {
     (o: Listed) => { sales.getSale(o.sessionId)!.dispute = { state: "open" } as never; },
     (o: Listed) => { sales.getSale(o.sessionId)!.takenBack = [o.slot]; },
     (o: Listed) => void aMove(o, o.sessionId),
+    (o: Listed) => { sales.getSale(o.sessionId)!.released = { [String(o.slot)]: "cs_later" } as never; },
     (o: Listed) => { sales.getSale(o.sessionId)!.reissued = { [String(o.slot)]: "0x" + "88".repeat(20) }; },
     (o: Listed) => { moves.updateMove(aMove(o, "cs_before").id, { state: "delivered", qr: undefined }); },
     (o: Listed) => { door.mergeCheckins(o.eventId, [{ seriesId: SERIES, edition: o.slot + 1, at: new Date().toISOString(), deviceId: "phonebbbbbbbbbbb", method: "scan", owner: o.owner }], new Map()); },
@@ -1032,6 +1055,11 @@ test("the door: known to be paid for, no other hold is ended in vain", async (t)
   markPaid(paid.id);
   shut = [];
   assert.deepEqual([await scan(l), shut], ["selling", []]);
+
+  const three = liveEvent(), m = up(three), gone = up(three), p = (await page(three, await hold(three)))!, q = (await page(three, await hold(three)))!;
+  charge(p), markPaid(p.id);
+  sales.getSale(gone.sessionId)!.dispute = { state: "open" } as never;
+  assert.deepEqual([await scan(m), payable(q)], ["selling", true], "closing the other page would not free it");
 });
 
 test("the door: a payment lands while its page is being closed", async (t) => {
