@@ -4,6 +4,8 @@
  * A route that stores arbitrary bytes and whitelists them on our gateway must refuse these:
  * the gateway serves `/bzz` for any whitelisted root and checks only the root, so a "picture"
  * shaped as a manifest becomes a page on the gateway's shared origin, beside other people's.
+ * One exception, in the signed-chunk relay: the root of a page this server built itself
+ * (`builtPageOf`, storage-ledger.ts), which its owner signs to finish publishing.
  *
  * Bee 2.8.3 (`pkg/manifest/mantaray/marshal.go`, UnmarshalBinary) loads a manifest node as a
  * whole file: at least 64 bytes; bytes 0-31 are a key; every later 32-byte block is XORed with

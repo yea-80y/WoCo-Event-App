@@ -718,6 +718,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     restart cannot be handed an older (genuinely signed) release to build browser-built sites on.
     Losing it only reopens that window. Unreadable = never overwritten, no release accepted (browser
     builds refused, the old build path unaffected), `/api/health` `siteRuntime` red)
+  storage-ledger.json (what each account stored, on which batch: the website quota, the list a batch move walks, and
+    which pages this server built for whom. Losing it resets quotas, loses that list, and no page's pointer can be signed
+    until the page is published again. Unreadable = read as empty, with no alarm, and overwritten by the next upload)
   name-targets.json (feed manifest -> the collection a deploy last baked there: the ONLY thing a site or
     event-page name, or a custom domain, may show - the CCIP gateway's WoCo-built rule never signs the holder's
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
