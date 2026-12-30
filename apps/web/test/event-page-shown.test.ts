@@ -34,8 +34,9 @@ test("the page reads the same from its own copy as from the live event", () => {
 });
 
 test("a page's copy is used only for the event it is a copy of", () => {
-  const g = globalThis as { window?: unknown };
-  const was = g.window;
+  const g = globalThis as { window?: unknown; document?: unknown };
+  const was = g.window, wasDoc = g.document;
+  g.document = { getElementById: () => null };
   try {
     g.window = { SITE_CONFIG: { eventId: "evt-1", eventPage: copy() } };
     assert.equal(publishedEvent("evt-1")?.title, "Friday Gig");
@@ -43,8 +44,13 @@ test("a page's copy is used only for the event it is a copy of", () => {
     g.window = { SITE_CONFIG: { eventId: "evt-1" } };
     assert.equal(publishedEvent("evt-1"), null, "a page from before");
     g.window = {};
-    assert.equal(publishedEvent("evt-1"), null, "the app, and a website");
-  } finally { g.window = was; }
+    assert.equal(publishedEvent("evt-1"), null, "the app, and a website's other pages");
+    const { title, imageHash, ...details } = copy();
+    const block = (eventId: string) => `<script type="application/json" id="woco-event-data">${JSON.stringify({ eventId, title, imageHash, ...details })}</script>`;
+    g.document = { getElementById: (id: string) => (id === "woco-event-data" ? { outerHTML: block("evt-1") } : null) };
+    assert.deepEqual(publishedEvent("evt-1"), copy(), "an event's own file on a website");
+    assert.equal(publishedEvent("evt-2"), null, "another event, opened from there");
+  } finally { g.window = was; g.document = wasDoc; }
 });
 
 test("tickets left are read from each chain at once, and what cannot be read is not guessed", async () => {
@@ -74,6 +80,10 @@ test("the smaller of the two counts is shown, and none until one has come", () =
   assert.equal(ticketsLeft(status(6), 4), 4);
   assert.equal(ticketsLeft(status(2), 4), 2);
   assert.equal(ticketsLeft(status(0), 4), 0);
+  const on = (onChainEventId: string) => ({ available: 6, onChainEventId }) as SeriesClaimStatus;
+  assert.equal(ticketsLeft(on("0xa"), 4, "0xa"), 4);
+  assert.equal(ticketsLeft(on("0xb"), 4, "0xa"), 6, "the page's copy names an event the tickets no longer sell on");
+  assert.equal(ticketsLeft(status(6), 4, "0xa"), 4, "a server that does not say");
 });
 
 test("the stylesheet comes after the place the page draws itself, so the words do not wait for it", () => {

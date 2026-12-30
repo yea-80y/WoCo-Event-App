@@ -64,8 +64,6 @@ test("the words that are on no page are shown: how search results describe the w
   const about = leftToDo(design("name=A&about=Best%20in%20town&heading=x"), []);
   assert.deepEqual(about, [{ text: "Check how search results and shared links describe your website:", quote: "Best in town", place: { tab: "brand" } }]);
   assert.deepEqual(leftToDo(design("name=A&heading=x"), []), []);
-  const [photo] = texts("name=A&photo=The%20bar");
-  assert.match(photo!, /shows no picture, but its words can still turn up in search results/, "true while an empty box's words are published");
 });
 
 test("filling it in takes it off, and Show me leads to the right section", () => {

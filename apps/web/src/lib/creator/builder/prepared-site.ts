@@ -95,7 +95,7 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] 
   const photos = parts.filter(({ item }) => item.kind === "image" && !item.ref);
   if (photos.length > 0) {
     todo.push({
-      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use: an empty box shows no picture, but its words can still turn up in search results.`,
+      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use.`,
       place: { section: photos[0]!.section },
     });
   }

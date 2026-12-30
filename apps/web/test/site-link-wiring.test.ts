@@ -90,8 +90,8 @@ test("what goes online is one copy, looked at again after every wait of the publ
   assert.match(checks, /if \(gone \|\| site\.siteId !== goingOut\) throw /);
   assert.match(checks, /if \(outsideToCheck\.length === 0\) return;[\s\S]*throw /);
   assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
-  assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
-  assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site,/);
+  assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const read = feedSigner \? await [^\n]*readSiteEvents\(sent\.site, sent\.events\) : null;\s*if \(read && !read\.ok\) throw [^\n]*\s*stillThatSite\(\);\s*if \(read\?\.data\) sent\.site\.eventNames = site\.eventNames = read\.data\.names;\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
+  assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site, events: read\?\.data\?\.copies,/);
   assert.equal(sequence.split("$state.snapshot(site)").length, 2, "one copy");
   const after = publish.slice(publish.indexOf("const { deployed, sent } = result;"));
   assert.match(after, /=== JSON\.stringify\(\[sent\.site, sent\.events\]\)\) \{\s*fromLink = null;\s*savedAs = draftText\(\);\s*dropDraft\(/, "changes made meanwhile stay a draft, with their list");

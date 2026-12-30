@@ -151,6 +151,7 @@ test("claim-status counts our own mints the moment they land", async () => {
   supply.noteMintedSlots(contract, onChainIdOf(eventId), [5, 6, 7, 8, 9]);
   const r = await claimStatus(eventId);
   assert.equal(r.json.data.claimed, 10);
+  assert.equal(r.json.data.onChainEventId, onChainIdOf(eventId), "the page can tell which event was counted");
   assert.equal(r.json.data.available, 990);
   assert.equal(reads, 1, "served from the shared read");
 });

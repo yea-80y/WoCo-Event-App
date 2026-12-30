@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EventFeed, SeriesSummary, SeriesClaimStatus } from "@woco/shared";
+  import type { EventFeed, EventPageShown, SeriesSummary, SeriesClaimStatus } from "@woco/shared";
   import { getEventOrGone, getClaimStatus } from "../../api/events.js";
   import { getCheckoutStatus } from "../../api/stripe.js";
   import { checkoutSessionIdIn, paidBanner } from "./stripe-return.js";
@@ -16,7 +16,7 @@
   import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
-  import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
+  import { publishedEvent, publishedEventFile, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
   import { leftOnChain, ticketsLeft } from "./tickets-left.js";
 
   interface Props {
@@ -53,10 +53,10 @@
   const _KEY = cacheKey.event(eventId);
   const _cached = cacheGet<EventFeed>(_KEY);
 
-  // What a single-event page was published with: drawn at once, until the live event is read.
+  // What the event's page was published with: drawn at once, until the live event is read.
   // Shown only - choosing a ticket waits for `event`, which alone decides what is sold.
   // svelte-ignore state_referenced_locally
-  const published = publishedEvent(eventId);
+  let published = $state.raw(publishedEvent(eventId));
 
   let event = $state<EventFeed | null>(_cached ?? null);
   const shown = $derived(event ? shownFromFeed(event) : published ? shownFromPage(published) : null);
@@ -81,7 +81,8 @@
 
   /** Tickets left as the page read them from the chain, by ticket type (tickets-left.ts). */
   let onChain = $state<Record<string, number>>({});
-  const leftOf = (s: { seriesId: string }) => ticketsLeft(getSeriesStatus(s), onChain[s.seriesId]);
+  const leftOf = (s: { seriesId: string }) =>
+    ticketsLeft(getSeriesStatus(s), onChain[s.seriesId], published?.series.find((p) => p.seriesId === s.seriesId)?.ledger?.onChainEventId);
 
   /** Ticket types already asked about: the page's own copy asks first, the live event only for the rest. */
   const asked = new Set<string>();
@@ -153,6 +154,7 @@
 
   function dismissPurchaseSuccess() {
     stripeBanner = null;
+    stripeReturnSeriesId = null; // an event that comes only now must not open the bought ticket again
     claimOpen = false;
     selectedSeries = null;
     ticketQty = {};
@@ -261,13 +263,26 @@
   // resolve the carrier and 404s. Also skips the slow directory scan when listed.
   const eventSigner = (typeof window !== "undefined" && window.SITE_CONFIG?.eventSigner) || undefined;
 
-  /** On a page with its own copy, a read that hangs must end in "Try again", not in "Loading tickets" for good. A cold one takes 4 to 11 s. */
-  const LIVE_READ_MS = published ? 30_000 : undefined;
+  let gone = false;
+
+  /** Come to from another page of the site: the copy is in the event's own file. */
+  // svelte-ignore state_referenced_locally
+  const fromFile = _cached || published ? null : publishedEventFile(eventId).then((copy) => {
+    if (!copy || event || gone) return;
+    published = copy;
+    loading = false;
+    askAboutTickets(copy);
+  });
+
+  /** With a copy on the page, a read that hangs must end in "Try again", not in "Loading tickets" for good. A cold one takes 4 to 11 s. */
+  const LIVE_READ_MS = 30_000;
 
   function loadEvent() {
     unread = false;
-    getEventOrGone(eventId, apiUrl, eventSigner, { timeoutMs: LIVE_READ_MS })
-      .then(({ event: fresh, gone }) => {
+    getEventOrGone(eventId, apiUrl, eventSigner, { timeoutMs: published || fromFile ? LIVE_READ_MS : undefined })
+      .then(async ({ event: fresh, gone: deleted }) => {
+        gone = deleted;
+        if (!fresh && !gone) await fromFile;
         loading = false;
         if (gone) {
           // Deleted, the server says for certain: no copy of it is shown any more, to anybody.
@@ -298,7 +313,8 @@
         }
         for (const s of fresh.series) fetchSeriesStatus(s);
       })
-      .catch((e) => {
+      .catch(async (e) => {
+        await fromFile;
         loading = false;
         unread = true;
         if (!shown) error = e instanceof Error ? e.message : "Failed to load event";
@@ -400,11 +416,15 @@
 
     loadEvent();
 
-    if (published && !isPastEvent(published)) {
-      void leftOnChain(publishedLedgers(published)).then((left) => { onChain = left; }).catch(() => {});
-    }
-    for (const s of _cached?.series ?? published?.series ?? []) fetchSeriesStatus(s);
+    if (published) askAboutTickets(published);
+    for (const s of _cached?.series ?? []) fetchSeriesStatus(s);
   });
+
+  /** The page's own copy knows where its tickets sell, so the chain is asked without waiting for the event. */
+  function askAboutTickets(copy: EventPageShown): void {
+    if (!isPastEvent(copy)) void leftOnChain(publishedLedgers(copy)).then((left) => { onChain = left; }).catch(() => {});
+    for (const s of copy.series) fetchSeriesStatus(s);
+  }
 </script>
 
 <div class="event-page">
