@@ -48,7 +48,6 @@ const OPEN: Record<string, string> = {
   "routes/event-cancel.ts GET /:id/cancellation": PAID,
   "routes/events.ts GET /mine": THEIRS,
   "routes/events.ts GET /:id/owned": THEIRS,
-  "routes/events.ts POST /:id/delete": STOPS,
   "routes/events.ts POST /:id/unlist": STOPS,
   "routes/holdings.ts POST /mine": THEIRS,
   "routes/keyring.ts POST /refresh": SAFETY,

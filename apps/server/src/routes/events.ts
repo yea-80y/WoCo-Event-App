@@ -681,7 +681,9 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
 // holds — server-verified, fail-closed). Tombstones the feed and removes both
 // directory entries. Phase B: the owner overwrites their SOC with the returned
 // tombstoned feed, exactly like update-meta.
-events.post("/:id/delete", requireAuthEvenIfBlocked, async (c) => {
+//
+// Closed to a blocked account: it would take the event off the list an operator judges the account by.
+events.post("/:id/delete", requireAuth, async (c) => {
   const eventId = c.req.param("id");
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = c.get("body") as { signer?: unknown };

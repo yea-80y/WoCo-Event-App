@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { eventRefusal } from "../lib/takedown/gate.js";
+import { eventRefusal, siteRefusal } from "../lib/takedown/gate.js";
 import type { AppEnv } from "../types.js";
 import type { Site } from "@woco/shared";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -83,6 +83,8 @@ privacyNotice.get("/site/:siteId", async (c) => {
   if (resolved.status === "unavailable") return c.json({ ok: false, error: "Site unavailable" }, 503);
   const { site } = resolved;
   const creator = site.ownerAddress.toLowerCase();
+  const removed = siteRefusal(siteId, creator);
+  if (removed) return c.json(removed.body, removed.status);
   const signer = resolved.siteFeedSigner;
   const read: NoticeRead = signer ? await organiserNoticeRead(creator, signer) : { status: "absent" };
 

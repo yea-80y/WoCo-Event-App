@@ -1524,12 +1524,14 @@ const TAKEDOWN_DECISION_DAYS = 14;
 /**
  * Held sales of a taken-down event or a blocked account that near the end of Stripe's hold. A
  * takedown never pays out by itself, and Stripe releases the money whatever we decided, so
- * somebody has to choose before then. A debt holds nothing.
+ * somebody has to choose before then. A debt holds nothing, and a cancelled event is decided: its
+ * refunds own the money, whatever is still written on its rows.
  */
 export function takedownMoneyDue(now: Date = new Date()): number {
   const soon = now.getTime() + TAKEDOWN_DECISION_DAYS * 86_400_000;
   return listHeld().filter((e) =>
     !(typeof e.netAmount === "number" && e.netAmount <= 0) &&
+    !(!!e.eventId && cancellationGate(e.eventId) === "cancelled") &&
     ((!!e.eventId && takedownHoldsPayout(e.eventId)) || accountVerdict(e.organiserAddress) !== "open") &&
     soon >= new Date(holdCeilingAt(e.recordedAt, countryCache.get(e.stripeAccountId))).getTime()).length;
 }

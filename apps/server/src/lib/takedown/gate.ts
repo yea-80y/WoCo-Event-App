@@ -10,21 +10,24 @@
 import { CONTENT_REMOVED, CONTENT_UNCHECKED, CONTENT_UNCHECKED_TEXT, EVENT_REMOVED_TEXT, SALES_UNCHECKED_TEXT, SITE_REMOVED_TEXT, type ContentVerdict } from "@woco/shared";
 import { cancellationGate } from "../event/cancellations.js";
 import { feedSignerRecordHealth, getRecordedFeedSigner } from "../event/feed-signer-record.js";
-import { anyAccountDown, takedownsUnreadable, verdictOf } from "./store.js";
+import { accountEventVerdict, anyAccountDown, takedownsUnreadable, verdictOf } from "./store.js";
 
 export function accountVerdict(address: string): ContentVerdict {
   return verdictOf("account", address);
 }
 
 /**
- * Down itself, or made by an account that is. Who made it comes from the server's own record
- * (feed-signer-record.ts), never from the feed: the organiser signs that and could name anyone.
+ * Down itself, or made by an account that is. Who made it comes from the server's own records, never
+ * from the feed: the organiser signs that and could name anyone. An event created without a key of its
+ * own has no feed-signer record, so the account's row lists its events too.
  */
 export function eventVerdict(eventId: string): ContentVerdict {
   const own = verdictOf("event", eventId);
   if (own !== "open" || !anyAccountDown()) return own;
   const recorded = getRecordedFeedSigner(eventId);
   if (recorded) return accountVerdict(recorded.creatorAddress);
+  const listed = accountEventVerdict(eventId);
+  if (listed !== "open") return listed;
   // An account is down and who made this event cannot be read.
   return feedSignerRecordHealth().unreadable ? "unknown" : "open";
 }

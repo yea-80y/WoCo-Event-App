@@ -378,6 +378,8 @@ broadcastJobs.post("/jobs/:id/chunk", requireAuth, async (c) => {
   const body = c.get("body") as Record<string, unknown>;
   const job = ownedJob(c.req.param("id"), org);
   if (!job) return c.json({ ok: false, error: "No such broadcast" }, 404);
+  const removed = job.eventId ? eventRefusal(job.eventId) : null;
+  if (removed) return c.json(removed.body, removed.status);
   // State BEFORE membership. A job killed by a restart would otherwise fall
   // through to the membership check — whose snapshot died with it — and be told
   // its recipients are strangers, which is both false and unactionable.
@@ -511,6 +513,8 @@ broadcastJobs.post("/jobs/:id/start", requireAuth, async (c) => {
   const body = c.get("body") as Record<string, unknown>;
   const job = ownedJob(c.req.param("id"), org);
   if (!job) return c.json({ ok: false, error: "No such broadcast" }, 404);
+  const removed = job.eventId ? eventRefusal(job.eventId) : null;
+  if (removed) return c.json(removed.body, removed.status);
 
   // The client states what it uploaded and we refuse on mismatch. Without this
   // a lost chunk POST — a flaky connection, a closed tab — produces a job that

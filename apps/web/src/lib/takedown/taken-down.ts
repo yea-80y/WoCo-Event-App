@@ -12,7 +12,7 @@ import { cacheDel, cacheKey } from "../cache/cache.js";
 
 const TIMEOUT_MS = 8_000;
 
-export async function takenDown(kind: "event" | "account", id: string, apiUrl?: string): Promise<boolean> {
+export async function takenDown(kind: "event" | "site" | "account", id: string, apiUrl?: string): Promise<boolean> {
   try {
     const r = await get<{ verdict: ContentVerdict }>(`/api/verdict?${kind}=${encodeURIComponent(id)}`, apiUrl, { timeoutMs: TIMEOUT_MS });
     return r.data?.verdict === "removed";

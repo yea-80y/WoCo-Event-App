@@ -10,9 +10,10 @@ import { Hono } from "hono";
 import type { ContentVerdict } from "@woco/shared";
 import { accountVerdict, eventVerdict, siteVerdict } from "../lib/takedown/gate.js";
 import { canonicalId } from "../lib/takedown/store.js";
+import { publisherOf } from "../lib/sub-ens/name-targets.js";
 import type { AppEnv } from "../types.js";
 
-const ASK = { event: eventVerdict, site: siteVerdict, account: accountVerdict } as const;
+const ASK = { event: eventVerdict, site: (id: string) => siteVerdict(id, publisherOf("site", id)), account: accountVerdict } as const;
 
 export const verdictRoute = new Hono<AppEnv>();
 

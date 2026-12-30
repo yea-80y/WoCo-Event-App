@@ -74,7 +74,7 @@ import { sendEmail } from "../lib/email/send.js";
 import { uploadToBytes } from "../lib/swarm/bytes.js";
 import { whitelistHashes, whitelistPages } from "../lib/swarm/whitelist.js";
 import { checkSiteSubEns, type SiteDeploySubEns } from "../lib/sub-ens/site-pointer.js";
-import { recordNameTarget } from "../lib/sub-ens/name-targets.js";
+import { publisherOf, recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { BEE_CALL_TIMEOUT_MS, withTimeout } from "../lib/swarm/upload-queue.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { companyFooterHtml } from "../lib/email/company-footer.js";
@@ -674,7 +674,7 @@ sitesRouter.get("/:id", async (c) => {
 sitesRouter.get("/:id/events", async (c) => {
   const siteId = c.req.param("id");
   if (!isSafeIdParam(siteId)) return malformedId(c, "siteId");
-  const unchecked = listRefusal() ?? siteRefusal(siteId);
+  const unchecked = listRefusal() ?? siteRefusal(siteId, publisherOf("site", siteId));
   if (unchecked) return c.json(unchecked.body, unchecked.status);
   try {
     const fresh = freshWrittenEventsIndex(siteId);
@@ -728,7 +728,7 @@ export function withoutHidden(data: { index: SiteEventsIndex; events: EventFeed[
 sitesRouter.get("/:id/events-full", async (c) => {
   const siteId = c.req.param("id");
   if (!isSafeIdParam(siteId)) return malformedId(c, "siteId");
-  const unchecked = listRefusal() ?? siteRefusal(siteId);
+  const unchecked = listRefusal() ?? siteRefusal(siteId, publisherOf("site", siteId));
   if (unchecked) return c.json(unchecked.body, unchecked.status);
   try {
     const list = await readSiteEventsList(siteId);

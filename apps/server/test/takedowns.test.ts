@@ -24,8 +24,10 @@ let cancellations: typeof import("../src/lib/event/cancellations.js");
 const originalCwd = process.cwd();
 const EVENT = "3f2b1c9e-1111-4222-8333-444455556666";
 const OTHER = "9a9a9a9a-1111-4222-8333-444455556666";
+const THIRD = "7c7c7c7c-1111-4222-8333-444455556666";
 const CREATOR = "0xabcdef0123456789abcdef0123456789abcdef01";
 const PIC = "ab".repeat(32);
+const PIC2 = "ba".repeat(32);
 const PAGE = "cd".repeat(32);
 const FEED = "c1".repeat(32);
 const SITE_PAGE = "ef".repeat(32);
@@ -133,8 +135,22 @@ describe("the list", () => {
     assert.equal(gate.eventVerdict(OTHER), "unknown");
     assert.equal(gate.eventRefusal(OTHER)?.status, 503);
     assert.equal(gate.listRefusal()?.status, 503);
-    assert.deepEqual(down({ id: OTHER }), { ok: false, why: "unreadable" });
+    assert.deepEqual(down({ id: OTHER }), { ok: false, why: "folder" });
+    assert.deepEqual(store.restoreTakedown("event", EVENT, "op", "why"), { ok: false, why: "folder" });
     assert.deepEqual(store.takedownsHealth(), { ok: false, down: 0, unfinished: 0, unreadable: "all" });
+  });
+
+  test("a folder this server may not open is not a missing one", { skip: process.getuid?.() === 0 }, () => {
+    down();
+    const data = join(process.cwd(), ".data");
+    chmodSync(data, 0o000);
+    try {
+      reload();
+      assert.equal(store.verdictOf("event", EVENT), "unknown");
+      assert.equal(store.takedownsHealth().unreadable, "all");
+    } finally {
+      chmodSync(data, 0o700);
+    }
   });
 
   test("a write that fails takes nothing down, and says so", { skip: process.getuid?.() === 0 }, () => {
@@ -194,6 +210,44 @@ describe("whose event", () => {
     assert.equal(gate.eventVerdict(EVENT), "open");
   });
 
+  test("an event with no record of who made it goes down with the account whose list has it, and comes back with it", () => {
+    down({ kind: "account", id: CREATOR, events: [OTHER, "../x"] });
+    assert.deepEqual(store.getTakedown("account", CREATOR)?.events, [OTHER], "only what is an event id");
+    assert.equal(gate.eventVerdict(OTHER), "removed");
+    assert.equal(gate.eventVerdict(THIRD), "open");
+    reload();
+    assert.equal(gate.eventVerdict(OTHER), "removed", "after a restart too");
+    const more = down({ kind: "account", id: CREATOR, events: [THIRD] });
+    assert.ok(more.ok && !more.created);
+    assert.deepEqual([gate.eventVerdict(OTHER), gate.eventVerdict(THIRD)], ["removed", "removed"], "pressed again, it adds and drops nothing");
+    writeFileSync(join(process.cwd(), ".data", "event-feed-signers.json"), "torn");
+    signers.__resetFeedSignerRecordForTest();
+    assert.equal(gate.eventVerdict(OTHER), "removed", "known, whatever else cannot be read");
+    store.restoreTakedown("account", CREATOR, "op", "ok");
+    assert.equal(gate.eventVerdict(OTHER), "open");
+  });
+
+  test("only an account's row takes events with it", () => {
+    down({ id: EVENT, events: [OTHER] });
+    down({ kind: "account", id: "0x" + "55".repeat(20) });
+    assert.equal(gate.eventVerdict(OTHER), "open");
+  });
+
+  test("a blocked account's file cannot be read: whether an unrecorded event is its own is not known", () => {
+    down({ kind: "account", id: CREATOR, events: [OTHER] });
+    writeFileSync(join(dir(), live()[0]), "{ torn");
+    reload();
+    assert.deepEqual([gate.eventVerdict(EVENT), gate.eventVerdict(OTHER)], ["removed", "unknown"]);
+  });
+
+  test("a row whose events are not event ids is not read", () => {
+    down({ kind: "account", id: CREATOR, events: [OTHER] });
+    const file = join(dir(), live()[0]);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), events: "all" }));
+    reload();
+    assert.deepEqual([store.takedownsHealth().unreadable, gate.accountVerdict(CREATOR)], [1, "removed"]);
+  });
+
   test("who made it cannot be read while an account is blocked: nobody can say", () => {
     writeFileSync(join(process.cwd(), ".data", "event-feed-signers.json"), "torn");
     signers.__resetFeedSignerRecordForTest();
@@ -221,6 +275,8 @@ function world(over: Partial<TakedownDeps> = {}) {
   const deps: TakedownDeps = {
     event: async (id) => (id === EVENT ? { title: w.title, creator: CREATOR, imageHash: PIC } : null),
     creatorOf: (id) => (id === EVENT ? CREATOR : undefined),
+    signerOf: (id) => (id === EVENT ? "0x" + "11".repeat(20) : undefined),
+    site: async (id) => (id === "s2-site-one" ? { owner: CREATOR, name: "Big Venue", feedSigner: "0x" + "22".repeat(20), pictures: [PIC, PIC2, PIC, "0".repeat(64), "blob:x"] } : null),
     creatorEvents: async () => [{ eventId: EVENT, title: w.title }],
     isListed: () => true,
     isCancelled: () => false,
@@ -231,6 +287,7 @@ function world(over: Partial<TakedownDeps> = {}) {
       { kind: "event", id: EVENT, owner: CREATOR, latestRef: PAGE, manifest: FEED },
       { kind: "site", id: "s2-site-one", owner: CREATOR, latestRef: SITE_PAGE, manifest: SITE_FEED },
     ],
+    pagesUnread: () => false,
     pictureAt: async () => "picture",
     eventsShowing: async () => [{ eventId: EVENT, title: w.title }],
     appRef: () => APP,
@@ -247,7 +304,7 @@ function world(over: Partial<TakedownDeps> = {}) {
 const press = async (deps: TakedownDeps, over: Partial<Parameters<typeof actions.takeDown>[0]> = {}) => {
   const kind = over.kind ?? "event";
   const id = over.id ?? EVENT;
-  const p = await actions.previewTakedown(kind, id, deps);
+  const p = await actions.previewTakedown(kind, id, deps, actions.cleanRefs(over.refs ?? []) ?? []);
   return actions.takeDown({ kind, id, by: "op", reason: "scam", picture: "down", confirm: p?.confirm ?? "", ...over }, deps);
 };
 
@@ -256,7 +313,7 @@ describe("taking it down", () => {
     const { w, deps } = world();
     const p = (await actions.previewTakedown("event", EVENT, deps))!;
     assert.deepEqual([p.title, p.owner, p.ticketsSold, p.money?.held.gbp, p.verdict, p.found], ["Big Night", CREATOR, 7, 9_000, "open", true]);
-    assert.deepEqual([p.refs.sort(), p.picture], [[PAGE, FEED].sort(), { ref: PIC }]);
+    assert.deepEqual([p.refs.sort(), p.pictures, p.files], [[PAGE, FEED].sort(), [{ ref: PIC }], []]);
     assert.equal(live().length, 0);
     assert.deepEqual([w.expired, w.ended, w.rebuilt, w.synced], [[], [], [], 0]);
     const account = (await actions.previewTakedown("account", CREATOR, deps))!;
@@ -292,10 +349,11 @@ describe("taking it down", () => {
     ];
     for (const [over, warning] of cases) {
       const p = (await actions.previewTakedown("event", EVENT, world(over).deps))!;
-      assert.equal(p.picture?.ref, PIC);
+      assert.equal(p.pictures[0]?.ref, PIC);
       assert.ok(!p.refs.includes(PIC));
-      if (warning) assert.match(p.picture!.warning ?? "", warning);
-      else assert.equal(p.picture!.warning, undefined);
+      if (warning) assert.match(p.pictures[0].warning ?? "", warning);
+      else assert.equal(p.pictures[0].warning, undefined);
+      assert.ok(p.notes.some((n) => /public events only/.test(n)), "and what the check cannot see");
     }
     const { deps } = world();
     for (const picture of [undefined, "", "yes"]) {
@@ -307,8 +365,115 @@ describe("taking it down", () => {
     assert.ok(!store.isRefDenied(PIC));
     assert.ok((await press(deps, { picture: "down" })).ok);
     assert.ok(store.isRefDenied(PIC));
-    const app = await press(world({ appRef: () => PIC }).deps, { picture: "down" });
-    assert.equal(!app.ok && app.status, 400, "whatever the event calls its picture");
+    for (const over of [{ appRef: () => PIC }, { pictureAt: async () => "other" as const }]) {
+      const r = await press(world(over).deps, { picture: "down" });
+      assert.equal(!r.ok && r.status, 400, "whatever the event calls its picture");
+    }
+  });
+
+  test("a website's pictures: listed, asked about, and each looked at - one that is not a picture stays up", async () => {
+    const site = { kind: "site" as const, id: "s2-site-one" };
+    const { deps } = world({ pictureAt: async (ref) => (ref === PIC2 ? "other" : "picture") });
+    const p = (await actions.previewTakedown("site", site.id, deps))!;
+    assert.deepEqual([p.title, p.owner, p.pictures.map((f) => [f.ref, !!f.notPicture])], ["Big Venue", CREATOR, [[PIC, false], [PIC2, true]]]);
+    assert.match(p.pictures[0].warning ?? "", /Big Night/, "an event of theirs shows it too");
+    const unsaid = await press(deps, { ...site, picture: undefined });
+    assert.equal(!unsaid.ok && unsaid.status, 400);
+    const r = await press(deps, site);
+    assert.ok(r.ok);
+    assert.deepEqual(store.deniedRefs().sort(), [SITE_PAGE, SITE_FEED, PIC].sort());
+    assert.deepEqual([r.ok && r.picturesLeft, r.ok && r.row.about], [[PIC2], { owner: CREATOR, feedSigner: "0x" + "22".repeat(20), picturesLeft: [PIC2] }]);
+  });
+
+  test("a website that cannot be read still comes down, and the preview says its pictures do not", async () => {
+    const { deps } = world({ site: async () => { throw new Error("swarm is down"); } });
+    const p = (await actions.previewTakedown("site", "s2-site-one", deps))!;
+    assert.deepEqual([p.found, p.pictures], [true, []]);
+    assert.ok(p.notes.some((n) => /pictures are not listed here and stay up/.test(n)));
+    const r = await press(deps, { kind: "site", id: "s2-site-one" });
+    assert.ok(r.ok && r.notes.length > 0);
+    assert.equal(gate.siteVerdict("s2-site-one"), "removed");
+  });
+
+  test("a file named by hand is looked at too: the preview says what shows it, and the code covers what was said", async () => {
+    let shows: Array<{ eventId: string; title: string }> = [];
+    const { deps } = world({ eventsShowing: async (ref) => (ref === PIC2 ? shows : []) });
+    for (const [kind, id, refs] of [["ref", PIC2, []], ["account", CREATOR, [PIC2]], ["event", EVENT, [PIC2]]] as const) {
+      shows = [];
+      const seen = (await actions.previewTakedown(kind, id, deps, [...refs]))!;
+      assert.deepEqual(seen.files, [{ ref: PIC2 }], kind);
+      shows = [{ eventId: OTHER, title: "The Real One" }];
+      assert.match((await actions.previewTakedown(kind, id, deps, [...refs]))!.files[0].warning ?? "", /The Real One/);
+      const r = await press(deps, { kind, id, refs: [...refs], confirm: seen.confirm });
+      assert.equal(!r.ok && r.status, 409, `${kind}: somebody else started showing it since`);
+    }
+    const plain = (await actions.previewTakedown("account", CREATOR, deps))!;
+    assert.equal((await press(deps, { kind: "account", id: CREATOR, refs: [PIC2], confirm: plain.confirm })).ok, false, "a file the preview never looked at");
+    assert.equal(live().length, 0);
+    assert.ok((await press(deps, { kind: "account", id: CREATOR, refs: [PIC2] })).ok);
+    assert.ok(store.isRefDenied(PIC2));
+  });
+
+  test("a check that could not finish refuses nothing: the same code before and after", async () => {
+    let slow = false;
+    const { deps } = world({ pictureAt: async () => (slow ? "unreadable" : "picture") });
+    const seen = (await actions.previewTakedown("event", EVENT, deps))!;
+    slow = true;
+    assert.match((await actions.previewTakedown("event", EVENT, deps))!.pictures[0].warning ?? "", /could not be checked/);
+    assert.ok((await press(deps, { confirm: seen.confirm })).ok);
+  });
+
+  test("something illegal need not be a picture: named by hand it comes down, with the warning first", async () => {
+    const { deps } = world({ pictureAt: async () => "other" });
+    assert.match((await actions.previewTakedown("ref", PIC2, deps))!.files[0].warning ?? "", /not a picture/);
+    assert.ok((await press(deps, { kind: "ref", id: PIC2 })).ok);
+    assert.ok(store.isRefDenied(PIC2));
+  });
+
+  test("a blocked account's events go on its row; when the list cannot be read the operator is told", async () => {
+    const { deps } = world({ creatorEvents: async () => [{ eventId: EVENT, title: "a" }, { eventId: OTHER, title: "b" }] });
+    assert.ok((await press(deps, { kind: "account", id: CREATOR })).ok);
+    assert.equal(gate.eventVerdict(OTHER), "removed", "no feed-signer record names who made this one");
+    const blind = (await actions.previewTakedown("account", CREATOR, world({ creatorEvents: async () => { throw new Error("swarm"); } }).deps))!;
+    assert.ok(blind.notes.some((n) => /may stay up/.test(n)));
+  });
+
+  test("the preview says when nothing knows the id, and when the record of pages cannot be read", async () => {
+    const { deps } = world();
+    assert.ok((await actions.previewTakedown("site", "s2-nobody-x", deps))!.notes.some((n) => /Nothing here knows/.test(n)));
+    assert.ok(!(await actions.previewTakedown("event", EVENT, deps))!.notes.some((n) => /Nothing here knows|published pages/.test(n)));
+    const torn = world({ builds: () => [], pagesUnread: () => true });
+    assert.ok((await actions.previewTakedown("site", "s2-site-one", torn.deps))!.notes.some((n) => /published pages cannot be read/.test(n)));
+  });
+
+  test("the row says where to find what was judged, also when the picture was left up", async () => {
+    const { deps } = world();
+    assert.ok((await press(deps, { picture: "leave" })).ok);
+    assert.deepEqual(store.getTakedown("event", EVENT)?.about, { owner: CREATOR, feedSigner: "0x" + "11".repeat(20), picturesLeft: [PIC] });
+  });
+
+  test("the folder cannot be read: told plainly that nothing came down and what is still up", async () => {
+    const { w, deps } = world();
+    mkdirSync(join(process.cwd(), ".data"), { recursive: true });
+    writeFileSync(dir(), "not a folder");
+    reload();
+    for (const [kind, id] of [["site", "s2-site-one"], ["account", CREATOR], ["ref", PIC], ["event", EVENT]] as const) {
+      const r = await press(deps, { kind, id });
+      assert.equal(!r.ok && r.status, 503);
+      assert.match(!r.ok ? r.error : "", /nothing can be taken down.*STILL UP/s, kind);
+    }
+    const back = await actions.putBack("site", "s2-site-one", "op", "why", deps, () => false);
+    assert.match(!back.ok ? back.error : "", /nothing was changed/);
+    assert.deepEqual([w.synced, w.ended, w.rebuilt], [0, [], []]);
+  });
+
+  test("its own record cannot be read: that one is down, and it says so", async () => {
+    const { deps } = world();
+    down();
+    writeFileSync(join(dir(), live()[0]), "{ torn");
+    reload();
+    const r = await press(deps);
+    assert.match(!r.ok ? r.error : "", /already down/);
   });
 
   test("republished between the look and the press: look again, or the new page would stay up unseen", async () => {
@@ -425,9 +590,9 @@ describe("taking it down", () => {
 
 describe("the gateway's never-show list", () => {
   const gateway = (theirs: string[] = []) => {
-    const g = { set: new Set(theirs), added: [] as string[][], broken: false };
+    const g = { set: new Set(theirs), added: [] as string[][], broken: false, setAside: null as string | null };
     const io: DenyGateway = {
-      list: async () => { if (g.broken) throw new Error("no gateway"); return new Set(g.set); },
+      list: async () => { if (g.broken) throw new Error("no gateway"); return { refs: new Set(g.set), setAside: g.setAside }; },
       add: async (refs) => { g.added.push(refs); refs.forEach((r) => g.set.add(r)); },
       remove: async (r) => { if (g.broken) throw new Error("no gateway"); g.set.delete(r); },
     };
@@ -467,6 +632,22 @@ describe("the gateway's never-show list", () => {
     const { g, io } = gateway([PIC]);
     assert.deepEqual(await deny.releaseDenied([PIC], io), []);
     assert.ok(g.set.has(PIC));
+  });
+
+  test("a gateway that could not read its own copy: the whole list goes again, and it is red for a day", async () => {
+    down({ refs: [PIC] });
+    const { g, io } = gateway();
+    g.setAside = "/data/never-show.json.unreadable-1";
+    assert.ok(await deny.syncDenied(io, 0));
+    assert.deepEqual(g.added, [[PIC]]);
+    assert.deepEqual([deny.gatewayDenyHealth(MIN).ok, deny.gatewayDenyHealth(MIN).lostItsList], [false, true]);
+    await deny.syncDenied(io, 23 * 60 * MIN);
+    assert.equal(deny.gatewayDenyHealth(23 * 60 * MIN).ok, false, "the same one is not a new alarm, nor a cleared one");
+    await deny.syncDenied(io, 25 * 60 * MIN);
+    assert.ok(deny.gatewayDenyHealth(25 * 60 * MIN).ok);
+    g.setAside = "/data/never-show.json.unreadable-2";
+    await deny.syncDenied(io, 26 * 60 * MIN);
+    assert.equal(deny.gatewayDenyHealth(26 * 60 * MIN).ok, false, "another one is");
   });
 
   test("a gateway that does not answer: red after ten minutes, and tried again until it does", async () => {

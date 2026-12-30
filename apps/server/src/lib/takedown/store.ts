@@ -6,7 +6,8 @@
  *
  * A takedown stops WoCo showing, selling and serving something. It deletes nothing: Swarm is not
  * ours, and some removed content has to be kept for a year. So a row holds pointers and who
- * decided what, never a copy of the content.
+ * decided what, never a copy of the content - enough of them (`about`) to find again what was judged,
+ * because its maker can still edit it.
  *
  * MUST SURVIVE RESTARTS: a lost row puts something illegal back up with nobody knowing. The file
  * name alone says what is down, so a file that will not parse still counts as down and is never
@@ -18,7 +19,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ContentVerdict } from "@woco/shared";
 import { makeStoreDir, writeJsonAtomic } from "../marketing/persist.js";
@@ -55,8 +56,20 @@ export interface TakedownRow {
   at: string;
   /** Swarm addresses our gateway must not serve while this row stands. */
   refs: string[];
+  /** An account's events, from the index this server keeps: some have no other record here of who made them. */
+  events?: string[];
+  about?: TakedownAbout;
   /** Expiring the payment pages already open. Only an event or an account sells. */
   sessions?: TakedownStep;
+}
+
+/** For whoever has to find it later. Nothing is decided from it. */
+export interface TakedownAbout {
+  owner?: string;
+  /** The key its feed is signed with: every version of an event stays readable under it. */
+  feedSigner?: string;
+  /** Its pictures that were left up. */
+  picturesLeft?: string[];
 }
 
 export interface RestoredRow extends TakedownRow {
@@ -69,6 +82,8 @@ const rows = new Map<string, TakedownRow>();
 /** Names of files that did not parse. Down, by their name alone. */
 const unreadable = new Set<string>();
 const denied = new Set<string>();
+/** Events of the accounts that are down. */
+const accountEvents = new Set<string>();
 let dirUnreadable = false;
 let loaded = false;
 
@@ -98,23 +113,28 @@ function isRow(x: unknown, name: string): x is TakedownRow {
     !!r && r.v === 1 && TAKEDOWN_KINDS.includes(r.kind as TakedownKind) && typeof r.id === "string" &&
     nameOf(r.kind as TakedownKind, r.id) === name && typeof r.reason === "string" && typeof r.by === "string" && isDate(r.at) &&
     Array.isArray(r.refs) && r.refs.every((h) => typeof h === "string" && REF_RE.test(h)) &&
+    (r.events === undefined || (Array.isArray(r.events) && r.events.every((e) => typeof e === "string" && ID_RE.test(e)))) &&
     (r.sessions === undefined || (typeof r.sessions?.done === "boolean" && isDate(r.sessions.at)))
   );
 }
 
-function rebuildDenied(): void {
+function rebuildIndexes(): void {
   denied.clear();
-  for (const r of rows.values()) for (const h of r.refs) denied.add(h);
+  accountEvents.clear();
+  for (const r of rows.values()) {
+    for (const h of r.refs) denied.add(h);
+    for (const e of r.events ?? []) accountEvents.add(e);
+  }
 }
 
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
-  if (!existsSync(DIR)) return;
   let names: string[];
   try {
     names = readdirSync(DIR).filter((n) => FILE_RE.test(n));
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     dirUnreadable = true;
     console.error(`[takedowns] ${DIR} cannot be listed - events are neither shown nor sold until it is repaired:`, err);
     return;
@@ -130,14 +150,14 @@ function ensureLoaded(): void {
       console.error(`[takedowns] ${file} is unreadable: what it names stays down, and the file is left untouched:`, err instanceof Error ? err.message : err);
     }
   }
-  rebuildDenied();
+  rebuildIndexes();
 }
 
 /** On disk, folder entry included, before memory changes and before anyone is told it is down. */
 function save(name: string, r: TakedownRow): boolean {
   if (!makeStoreDir(DIR, TAG) || !writeJsonAtomic(join(DIR, `${name}.json`), r, TAG, { strictDir: true })) return false;
   rows.set(name, r);
-  rebuildDenied();
+  rebuildIndexes();
   return true;
 }
 
@@ -162,6 +182,17 @@ export function anyAccountDown(): boolean {
   ensureLoaded();
   for (const name of [...rows.keys(), ...unreadable]) if (name.startsWith("account-")) return true;
   return false;
+}
+
+/**
+ * Whether an account that is down made this event, for one with no record of its own of who made it.
+ * `unknown`: an account's file cannot be read, so which events are its own is not known.
+ */
+export function accountEventVerdict(eventId: string): ContentVerdict {
+  ensureLoaded();
+  if (dirUnreadable) return "unknown";
+  if (accountEvents.has(eventId)) return "removed";
+  return [...unreadable].some((name) => name.startsWith("account-")) ? "unknown" : "open";
 }
 
 /** Every Swarm address a live row denies. */
@@ -196,28 +227,36 @@ export interface TakedownInput {
   note?: string;
   report?: string;
   refs?: string[];
+  events?: string[];
+  about?: TakedownAbout;
 }
 
+/** `unreadable`: this one's own file, so it is down already. `folder`: nothing can be said or taken down. */
 export type RecordResult =
   | { ok: true; created: boolean; row: TakedownRow }
-  | { ok: false; why: "bad-id" | "unreadable" | "not-saved" };
+  | { ok: false; why: "bad-id" | "unreadable" | "folder" | "not-saved" };
 
 /**
- * Take something down. A second call keeps who decided it and why, and only adds addresses the
- * first did not know: a repeat repairs, it never rewrites the decision.
+ * Take something down. A second call keeps who decided it and why, and only adds the addresses and
+ * events the first did not know: a repeat repairs, it never rewrites the decision.
  */
 export function recordTakedown(input: TakedownInput, now = Date.now()): RecordResult {
   ensureLoaded();
   const id = canonicalId(input.kind, input.id);
   if (id === null) return { ok: false, why: "bad-id" };
   const name = nameOf(input.kind, id);
-  if (dirUnreadable || unreadable.has(name)) return { ok: false, why: "unreadable" };
+  if (dirUnreadable) return { ok: false, why: "folder" };
+  if (unreadable.has(name)) return { ok: false, why: "unreadable" };
   const wanted = [...(input.kind === "ref" ? [id] : []), ...(input.refs ?? []).map((h) => canonicalId("ref", h)).filter((h): h is string => h !== null)];
   const existing = rows.get(name);
   const refs = [...new Set([...(existing?.refs ?? []), ...wanted])].sort();
+  const mine = input.kind === "account" ? (input.events ?? []).filter((e) => canonicalId("event", e) === e) : [];
+  const events = [...new Set([...(existing?.events ?? []), ...mine])].sort();
   if (existing) {
-    if (refs.length === existing.refs.length) return { ok: true, created: false, row: structuredClone(existing) };
-    const grown = { ...existing, refs };
+    if (refs.length === existing.refs.length && events.length === (existing.events ?? []).length) {
+      return { ok: true, created: false, row: structuredClone(existing) };
+    }
+    const grown = { ...existing, refs, ...(events.length > 0 ? { events } : {}) };
     return save(name, grown) ? { ok: true, created: false, row: structuredClone(grown) } : { ok: false, why: "not-saved" };
   }
   const at = new Date(now).toISOString();
@@ -231,6 +270,8 @@ export function recordTakedown(input: TakedownInput, now = Date.now()): RecordRe
     by: input.by,
     at,
     refs,
+    ...(events.length > 0 ? { events } : {}),
+    ...(input.about && Object.keys(input.about).length > 0 ? { about: input.about } : {}),
     ...(input.kind === "event" || input.kind === "account" ? { sessions: { done: false, at } } : {}),
   };
   return save(name, row) ? { ok: true, created: true, row: structuredClone(row) } : { ok: false, why: "not-saved" };
@@ -248,7 +289,7 @@ export function recordSessionsStep(kind: TakedownKind, id: string, step: Takedow
 
 export type RestoreResult =
   | { ok: true; row: RestoredRow; freedRefs: string[]; refsUncertain: boolean }
-  | { ok: false; why: "not-down" | "unreadable" | "not-saved" };
+  | { ok: false; why: "not-down" | "unreadable" | "folder" | "not-saved" };
 
 /**
  * Put it back. The record is written under `restored/` first and the live file removed after: a
@@ -261,7 +302,8 @@ export function restoreTakedown(kind: TakedownKind, id: string, by: string, note
   ensureLoaded();
   const canonical = canonicalId(kind, id);
   const name = canonical === null ? "" : nameOf(kind, canonical);
-  if (dirUnreadable || unreadable.has(name)) return { ok: false, why: "unreadable" };
+  if (dirUnreadable) return { ok: false, why: "folder" };
+  if (unreadable.has(name)) return { ok: false, why: "unreadable" };
   const live = rows.get(name);
   if (!live) return { ok: false, why: "not-down" };
   const restored: RestoredRow = { ...live, restoredAt: new Date(now).toISOString(), restoredBy: by, restoreNote: note };
@@ -277,7 +319,7 @@ export function restoreTakedown(kind: TakedownKind, id: string, by: string, note
   // Best effort: lost in a power cut, the old file comes back and the thing is down again, never the reverse.
   makeStoreDir(DIR, TAG);
   rows.delete(name);
-  rebuildDenied();
+  rebuildIndexes();
   const refsUncertain = unreadable.size > 0;
   return { ok: true, row: restored, freedRefs: refsUncertain ? [] : live.refs.filter((h) => !denied.has(h)), refsUncertain };
 }
@@ -303,7 +345,7 @@ export function takedownsHealth(now = Date.now()) {
 export function _reloadForTest(): void {
   rows.clear();
   unreadable.clear();
-  denied.clear();
+  rebuildIndexes();
   dirUnreadable = false;
   loaded = false;
 }

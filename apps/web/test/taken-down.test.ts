@@ -34,6 +34,9 @@ test("only a plain yes hides a page", async () => {
   assert.equal(await takenDown("account", "0xab&event=x", "https://api.example"), true);
   assert.equal(asked.at(-1), "https://api.example/api/verdict?account=0xab%26event%3Dx");
 
+  assert.equal(await takenDown("site", "s2-one", "https://api.example"), true);
+  assert.equal(asked.at(-1), "https://api.example/api/verdict?site=s2-one");
+
   for (const [body, status] of [
     [verdict("open"), 200], [verdict("unknown"), 200], ["404 Not Found", 404], ["<html>", 502], ["", 200],
     [JSON.stringify({ ok: false, error: "removed" }), 410], [JSON.stringify({ ok: true, data: null }), 200],

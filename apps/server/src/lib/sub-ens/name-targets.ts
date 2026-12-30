@@ -151,6 +151,13 @@ export function lookupNameTarget(feedManifestHash: string): string | null {
   return t && buildVerdict(t) !== "removed" ? t.latestRef : null;
 }
 
+/** Whose page this is, by whoever last published it. Zero I/O after load. */
+export function publisherOf(kind: NameTarget["kind"], id: string): string | undefined {
+  ensureLoaded();
+  for (const t of targets.values()) if (t.kind === kind && t.id === id) return t.owner;
+  return undefined;
+}
+
 /** Every page this server last published. Empty while the store is unreadable. */
 export function allNameTargets(): Array<NameTarget & { manifest: string }> {
   ensureLoaded();

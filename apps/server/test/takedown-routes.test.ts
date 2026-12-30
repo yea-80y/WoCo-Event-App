@@ -135,6 +135,35 @@ test("the organiser cannot list it again, name it or email its guests, but still
   await letThrough(mine("GET", `/api/events/${EV}/owned`), "their own copy");
 });
 
+test("an email written before the takedown is not sent after it", async () => {
+  const jobs = await import("../src/lib/email/broadcast-jobs.js");
+  const { endJobsOf } = await import("../src/lib/email/drain-worker.js");
+  const { hashEmail } = await import("../src/lib/event/claim-service.js");
+  const buyer = "buyer@example.com";
+  const draft = (over: { eventId?: string; org?: string } = {}) => jobs.createJob({
+    org: me, kind: "event", eventId: EV, subject: "s", html: "<p>x</p>", fromDisplayName: "n", fromAddress: "from@example.com",
+    attendees: { hashes: new Set([hashEmail(buyer)]), hasUnverifiableSeries: false }, ...over,
+  });
+  const job = draft();
+  const send = async (step: string, body: unknown) => {
+    const res = await mine("POST", `/api/broadcasts/jobs/${job.id}/${step}`, body);
+    return [res.status, ((await res.json()) as { code?: string }).code];
+  };
+  down("event", EV);
+  assert.deepEqual(await send("chunk", { recipients: [{ email: buyer }] }), [410, "CONTENT_REMOVED"]);
+  assert.deepEqual(await send("start", { chunkCount: 0, totalRecipients: 0 }), [410, "CONTENT_REMOVED"]);
+  assert.equal(jobs.getJob(job.id)?.accepted, 0);
+
+  const [other, theirs] = [draft({ eventId: OPEN }), draft({ org: "0x" + "77".repeat(20) })];
+  assert.equal(endJobsOf(me, EV, "Stopped by WoCo"), 1);
+  const states = () => [job, other, theirs].map((j) => jobs.getJob(j.id)?.state);
+  assert.deepEqual(states(), ["stopped", "draft", "draft"], "written, not sent, and only this event's");
+  store.restoreTakedown("event", EV, "op", "ok");
+  assert.deepEqual(await send("chunk", { recipients: [{ email: buyer }] }), [409, "NOT_DRAFT"]);
+  assert.equal(endJobsOf(me, null, "Stopped by WoCo"), 1, "a blocked account: whatever is left");
+  assert.deepEqual(states(), ["stopped", "stopped", "draft"]);
+});
+
 test("the question the app asks: one thing at a time, never kept, and it reads nothing", async () => {
   down("event", EV);
   down("site", SITE);
@@ -146,8 +175,13 @@ test("the question the app asks: one thing at a time, never kept, and it reads n
   assert.deepEqual(await ask(`event=${OPEN}`), [200, "open", "no-store"]);
   assert.deepEqual(await ask(`site=${SITE}`), [200, "removed", "no-store"]);
   assert.deepEqual(await ask(`account=${ORG.address}`), [200, "open", "no-store"]);
+  store.restoreTakedown("site", SITE, "op", "ok");
+  assert.ok(targets.recordNameTarget("dc".repeat(32), { kind: "site", id: SITE, owner: me, latestRef: "fe".repeat(32) }));
+  assert.deepEqual(await ask(`site=${SITE}`), [200, "open", "no-store"]);
   down("account", me);
   assert.deepEqual(await ask(`account=${ORG.address}`), [200, "removed", "no-store"]);
+  assert.deepEqual(await ask(`site=${SITE}`), [200, "removed", "no-store"], "a website goes with the account that published it");
+  for (const path of [`/api/sites/${SITE}/events`, `/api/sites/${SITE}/events-full`]) assert.equal((await get(path)).status, 410, path);
   for (const q of ["", "event=../x", `event=${EV}&account=${me}`, "account=0x12"]) assert.equal((await ask(q))[0], 400, q);
   assert.deepEqual(outbound, []);
 });
@@ -183,7 +217,7 @@ test("the ops routes: look, take down, put back - and nothing without the token,
   const auth = { authorization: `Bearer ${process.env.OPS_TOKEN}`, ...ip };
   const asked: string[] = [];
   ops._setTakedownDepsForTest({
-    event: async () => ({ title: "Big Night", creator: me, imageHash: PIC }), creatorOf: () => me, creatorEvents: async () => [],
+    event: async () => ({ title: "Big Night", creator: me, imageHash: PIC }), creatorOf: () => me, signerOf: () => undefined, site: async () => null, pagesUnread: () => false, creatorEvents: async () => [],
     isListed: () => true, isCancelled: () => false, ticketsSold: () => 3,
     eventMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }), accountMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }),
     builds: () => [], pictureAt: async () => "picture", eventsShowing: async () => [], appRef: () => null, stripeAccountOf: () => undefined, expireSessions: async () => 0, endSends: () => 0,
@@ -193,8 +227,13 @@ test("the ops routes: look, take down, put back - and nothing without the token,
     assert.equal((await post("/api/ops/takedowns/preview", { kind: "event", id: EV })).status, 404, "no token");
     const looked = await post("/api/ops/takedowns/preview", { kind: "event", id: EV }, auth);
     assert.equal(looked.status, 200);
-    const { data } = (await looked.json()) as { data: { confirm: string; title: string; picture: { ref: string } } };
-    assert.deepEqual([data.title, data.picture.ref], ["Big Night", PIC]);
+    const { data } = (await looked.json()) as { data: { confirm: string; title: string; pictures: Array<{ ref: string }> } };
+    assert.deepEqual([data.title, data.pictures[0].ref], ["Big Night", PIC]);
+    const withFile = await post("/api/ops/takedowns/preview", { kind: "event", id: EV, refs: ["0x" + "BA".repeat(32)] }, auth);
+    assert.deepEqual(((await withFile.json()) as { data: { files: unknown } }).data.files, [{ ref: "ba".repeat(32) }]);
+    for (const refs of ["x", ["x"], [1], Array.from({ length: 51 }, () => PIC)]) {
+      assert.equal((await post("/api/ops/takedowns/preview", { kind: "event", id: EV, refs }, auth)).status, 400, JSON.stringify(refs).slice(0, 40));
+    }
     const good = { kind: "event", id: EV, by: "op", reason: "scam", picture: "down", confirm: data.confirm };
     for (const [bad, status] of [[{ ...good, by: "" }, 400], [{ ...good, confirm: "00000000" }, 409], [{ ...good, kind: "thing" }, 400], [{ ...good, report: "ABCDEFGH23" }, 404], [{ ...good, refs: "x" }, 400], [{ ...good, picture: undefined }, 400]] as const) {
       assert.equal((await post("/api/ops/takedowns", bad, auth)).status, status, JSON.stringify(bad));

@@ -4,7 +4,7 @@
   import EventAtAddress from './lib/components/site/EventAtAddress.svelte';
   import { onMount } from 'svelte';
   import type { Site, SiteRuntimeConfig, NavStyleId } from '@woco/shared';
-  import { FEATURES, pageExcerpt } from '@woco/shared';
+  import { FEATURES, pageExcerpt, SITE_REMOVED_TEXT } from '@woco/shared';
   import SectionRenderer from './lib/components/site/sections/SectionRenderer.svelte';
   import EventPage from './lib/components/site/EventPage.svelte';
   import ShopOrderScreen from './lib/attendee/shop/ShopOrderScreen.svelte';
@@ -14,6 +14,7 @@
   import type { SiteEdit } from './lib/components/site/layout/site-edit.js';
   import { accentInk } from './lib/utils/accent-ink.js';
   import { setTitle } from './lib/seo/head.js';
+  import { takenDown } from './lib/takedown/taken-down.js';
   import { siteImageUrl, takePreviewPhotos } from './lib/components/site/site-image-url.svelte.js';
   // True when config arrives from the builder by postMessage rather than the
   // baked-at-deploy SITE_CONFIG. Only preview contexts keep listening for config
@@ -73,6 +74,8 @@
   let logoFailed = $state(false);
   let showIntro  = $state(false);
   let configReady = $state(false);
+  /** WoCo has taken this website down. Every address it was published at keeps its own copy, so it asks. */
+  let removed = $state(false);
 
   function show(next: Route | null): void {
     if (!next) return;
@@ -182,6 +185,7 @@
   onMount(() => {
     if (site && !previewMode) {
       activateSite();
+      void takenDown('site', site.siteId, apiUrl).then((gone) => { removed = gone; });
       return;
     }
     // Preview context: listen for config for the whole session — the builder
@@ -268,6 +272,7 @@
   });
 
   $effect(() => {
+    if (removed) return setTitle(SITE_REMOVED_TEXT);
     if (!site || route.type !== 'page') return;
     const page = currentPage(route.slug);
     if (page) {
@@ -287,7 +292,11 @@
   });
 </script>
 
-{#if site}
+{#if removed}
+  <main class="preview-waiting">
+    <p>{SITE_REMOVED_TEXT}</p>
+  </main>
+{:else if site}
 
 <!-- ── Logo-split intro curtain (center-logo nav only) ──────────────── -->
 {#if showIntro}

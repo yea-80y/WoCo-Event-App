@@ -2369,4 +2369,14 @@ test("money held by a takedown warns two weeks before Stripe would let it go", a
   assert.equal(release.takedownMoneyDue(new Date(ceiling - 13 * day)), 1);
   ledger.setNetAmount("cs_due", -200);
   assert.equal(release.takedownMoneyDue(new Date(ceiling - 13 * day)), 0, "a debt holds nothing");
+
+  const cancellations = await import("../src/lib/event/cancellations.js");
+  held("cs_due_account", { eventId: "ev_account_due", recordedAt: "2026-01-01T00:00:00.000Z" });
+  takedowns.recordTakedown({ kind: "account", id: ORG, reason: "scam", by: "op" });
+  const near = new Date(ceiling - 13 * day);
+  const before = release.takedownMoneyDue(near);
+  assert.ok(before >= 1, "a blocked account's sale is waiting for a decision");
+  cancellations.recordCancellation({ eventId: "ev_account_due", by: "op", feeReturned: true });
+  assert.equal(release.takedownMoneyDue(near), before - 1, "cancelled is the decision: its refunds own the money");
+  takedowns.restoreTakedown("account", ORG, "op", "test over");
 });

@@ -1,5 +1,6 @@
 /** Production wiring for `actions.ts`. */
 
+import { eachSiteImage } from "@woco/shared";
 import { eventVerdict } from "./gate.js";
 import { finishTakedowns, type Money, type TakedownDeps } from "./actions.js";
 import { denySyncDue, releaseDenied, syncDenied } from "./gateway-deny.js";
@@ -7,9 +8,10 @@ import { cancellationGate } from "../event/cancellations.js";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
 import { isListedForSnapshot } from "../event/listing-state.js";
 import { getEventsSnapshot, scheduleSnapshotRebuild } from "../event/directory-snapshot.js";
-import { getCreatorEvents, getEvent } from "../event/service.js";
+import { getEvent, readCreatorEvents } from "../event/service.js";
 import { getApexContenthash } from "../chain/sub-ens-apex.js";
 import { isAvatarPicture } from "../profile/avatar-picture.js";
+import { resolveSiteConfig } from "../site/service.js";
 import { sniffPhoto } from "../ticket/event-photo.js";
 import { BEE_URL } from "../../config/swarm.js";
 import { endJobsOf } from "../email/drain-worker.js";
@@ -18,7 +20,7 @@ import { expireCheckoutSession } from "../stripe/checkout-session-expire.js";
 import { getStripe } from "../stripe/client.js";
 import { listByOrganiser, listEntriesForEvent, type PayoutLedgerEntry } from "../stripe/payout-ledger.js";
 import { isSaleVoid, listSalesForEvent, liveSlots } from "../stripe/ticket-sales.js";
-import { allNameTargets } from "../sub-ens/name-targets.js";
+import { allNameTargets, nameTargetsHealth } from "../sub-ens/name-targets.js";
 
 function moneyOf(entries: PayoutLedgerEntry[]): Money {
   const held = entries.filter((e) => e.status === "held");
@@ -37,13 +39,27 @@ export const liveTakedownDeps: TakedownDeps = {
     return e ? { title: e.title, creator: e.creatorAddress, imageHash: e.imageHash } : null;
   },
   creatorOf: (eventId) => getRecordedFeedSigner(eventId)?.creatorAddress,
-  creatorEvents: async (address) => (await getCreatorEvents(address)).map((e) => ({ eventId: e.eventId, title: e.title })),
+  signerOf: (eventId) => getRecordedFeedSigner(eventId)?.signer,
+  async site(siteId) {
+    const read = await resolveSiteConfig(siteId);
+    if (read.status === "absent") return null;
+    if (read.status === "unavailable") throw new Error(read.reason);
+    const pictures: string[] = [];
+    eachSiteImage(read.site, (ref) => { pictures.push(ref); });
+    return { owner: read.site.ownerAddress, name: read.site.theme?.brandName, ...(read.siteFeedSigner ? { feedSigner: read.siteFeedSigner } : {}), pictures };
+  },
+  async creatorEvents(address) {
+    const list = await readCreatorEvents(address);
+    if (!list) throw new Error("the account's list of events cannot be read");
+    return list.map((e) => ({ eventId: e.eventId, title: e.title }));
+  },
   isListed: isListedForSnapshot,
   isCancelled: (eventId) => cancellationGate(eventId) === "cancelled",
   ticketsSold: (eventId) => listSalesForEvent(eventId).filter((s) => !isSaleVoid(s)).reduce((n, s) => n + liveSlots(s).length, 0),
   eventMoney: (eventId) => moneyOf(listEntriesForEvent(eventId)),
   accountMoney: (address) => moneyOf(listByOrganiser(address)),
   builds: allNameTargets,
+  pagesUnread: () => nameTargetsHealth().unreadable,
   async pictureAt(ref) {
     const resp = await fetch(`${BEE_URL}/bytes/${ref}`, { signal: AbortSignal.timeout(8_000) });
     const reader = resp.body?.getReader();

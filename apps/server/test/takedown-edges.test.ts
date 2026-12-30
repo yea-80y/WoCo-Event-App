@@ -1,5 +1,5 @@
 /**
- * Every route that reads an event either asks whether WoCo has taken it down, or is listed here as
+ * Every route that reads an event or a website either asks whether WoCo has taken it down, or is listed here as
  * one that must not: someone who paid still gets in, still sees their ticket and is still refunded.
  *
  * It reads the source, so a new route fails until somebody has chosen.
@@ -12,7 +12,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
-const READS = /\b(getEvent|getEventOnce|getEventForDisplayMemo|readEventDetails|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSeriesPayment)\(/;
+const READS = /\b(getEvent|getEventOnce|getEventForDisplayMemo|readEventDetails|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSiteConfig|resolveSeriesPayment)\(/;
 const ASKS = /\b(eventRefusal|eventVerdict|siteVerdict|siteRefusal|listRefusal|accountVerdict|withoutHidden|pageGate)\(|filter\(showable\)/;
 
 const HOLDER = "somebody who paid: their ticket, their entry, their refund";
@@ -56,6 +56,7 @@ const ROUTES: Record<string, "asks" | string> = {
   "routes/orders.ts GET /:id/attendee-keys": HOLDER,
   "routes/orders.ts POST /:id/webhook-relay": HOLDER,
   "routes/privacy-notice.ts GET /event/:eventId": "asks",
+  "routes/privacy-notice.ts GET /site/:siteId": "asks",
   "routes/reservations.ts POST /:eventId/series/:seriesId/reserve": "asks",
   "routes/seat-moved.ts (top)": HOLDER,
   "routes/site.ts GET /:eventId/page-config": "asks",
@@ -63,6 +64,8 @@ const ROUTES: Record<string, "asks" | string> = {
   "routes/sites.ts GET /:id": "asks",
   "routes/sites.ts GET /:id/events": "asks",
   "routes/sites.ts GET /:id/events-full": "asks",
+  "routes/sites.ts POST /": "asks",
+  "routes/sites.ts POST /:id/deploy": "asks",
   "routes/sites.ts POST /:id/events": "asks",
   "routes/sites.ts POST /:id/contact": "asks",
   "routes/stripe.ts POST /prepare-order": "asks",
@@ -72,6 +75,7 @@ const ROUTES: Record<string, "asks" | string> = {
 
 /** What reads an event outside a route. The same choice, by file. */
 const LIBS: Record<string, "asks" | string> = {
+  "lib/domains/site-ownership.ts": "whose website it is, to connect a domain; what the domain shows is asked on every visit",
   "lib/event/cancellations.ts": "the cancellation record itself",
   "lib/event/directory-snapshot.ts": "asks",
   "lib/event/event-details.ts": "a kept copy: the route asks before it reads one",
@@ -85,6 +89,7 @@ const LIBS: Record<string, "asks" | string> = {
   "lib/resale/match.ts": "a paid order finishes; nothing new can be held (reserve asks)",
   "lib/resale/trim.ts": "only lowers what is up for resale",
   "lib/seating/seat-state-gate.ts": "which seats are free; the hold itself asks",
+  "lib/site/service.ts": "the read itself",
   "lib/site/site-events-list.ts": "a kept list, filtered per answer (withoutHidden)",
   "lib/stripe/fulfilment.ts": "a payment that got through is fulfilled, whatever has happened since",
   "lib/stripe/payout-release.ts": "asks",

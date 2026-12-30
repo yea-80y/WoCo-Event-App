@@ -45,7 +45,7 @@ import {
   type EmailFailure,
 } from "../lib/email/failure-ledger.js";
 import { forgetRetries } from "../lib/email/retry-queue.js";
-import { previewTakedown, putBack, takeDown, type TakedownDeps } from "../lib/takedown/actions.js";
+import { cleanRefs, previewTakedown, putBack, takeDown, type TakedownDeps } from "../lib/takedown/actions.js";
 import { liveTakedownDeps, stillHidden } from "../lib/takedown/actions-live.js";
 import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.js";
 import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
@@ -844,6 +844,13 @@ export function _setTakedownDepsForTest(fake: TakedownDeps | null): void {
 }
 
 const takedownKind = (x: unknown): TakedownKind | undefined => TAKEDOWN_KINDS.find((k) => k === x);
+/** Each is looked at while the operator waits. */
+const MAX_NAMED_REFS = 50;
+const REFS_TEXT = `\`refs\` is a list of at most ${MAX_NAMED_REFS} Swarm addresses`;
+function namedRefs(body: Record<string, unknown> | null): string[] | null {
+  const refs = body?.refs ?? [];
+  return Array.isArray(refs) && refs.length <= MAX_NAMED_REFS && refs.every((h) => typeof h === "string") ? cleanRefs(refs as string[]) : null;
+}
 const KINDS_TEXT = `\`kind\` is one of ${TAKEDOWN_KINDS.join(", ")}`;
 
 /** GET /api/ops/takedowns - what is down now, and any file the gateway refuses that nothing here denies. */
@@ -851,16 +858,19 @@ ops.get("/takedowns", (c) =>
   c.json({ ok: true, data: { health: { ...takedownsHealth(), gateway: gatewayDenyHealth() }, takedowns: listTakedowns(), gatewayExtras: gatewayExtras() } }));
 
 /**
- * POST /api/ops/takedowns/preview   { kind: event|site|account|ref, id }
+ * POST /api/ops/takedowns/preview   { kind: event|site|account|ref, id, refs? }
  *
- * What it is, whose, what it has sold and what money is still held. Changes nothing. Its `confirm`
- * goes into the takedown: a takedown is always of something somebody has just looked at.
+ * What it is, whose, what it has sold and what money is still held; its pictures, and any other files
+ * named in `refs`, each with what to know about it first. Changes nothing. Its `confirm` goes into the
+ * takedown: a takedown is always of something somebody has just looked at.
  */
 ops.post("/takedowns/preview", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   const kind = takedownKind(body?.kind);
   if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
-  const p = await previewTakedown(kind, typeof body?.id === "string" ? body.id : "", takedownDeps);
+  const refs = namedRefs(body);
+  if (!refs) return c.json({ ok: false, error: REFS_TEXT }, 400);
+  const p = await previewTakedown(kind, typeof body?.id === "string" ? body.id : "", takedownDeps, refs);
   return p ? c.json({ ok: true, data: p }) : c.json({ ok: false, error: `Not a valid ${kind} id` }, 400);
 });
 
@@ -868,8 +878,8 @@ ops.post("/takedowns/preview", async (c) => {
  * POST /api/ops/takedowns   { kind, id, by, reason, confirm, picture: "down"|"leave", report?, note?, refs? }
  *
  * Down at once and until put back. It cancels and refunds nothing: for a scam, cancel the event in
- * the same sitting (`/events/:id/cancel`). `picture` is asked for when the event has one; `refs` adds
- * other files to refuse on our gateway.
+ * the same sitting (`/events/:id/cancel`). `picture` is asked for when the preview lists any; `refs` adds
+ * other files to refuse on our gateway, the same ones as in the preview.
  */
 ops.post("/takedowns", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -878,13 +888,11 @@ ops.post("/takedowns", async (c) => {
   if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
   if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
   if (report && !getReport(report)) return c.json({ ok: false, error: "No report with that reference" }, 404);
-  const refs = body?.refs ?? [];
-  if (!Array.isArray(refs) || refs.length > 200 || !refs.every((h) => typeof h === "string")) {
-    return c.json({ ok: false, error: "`refs` is a list of at most 200 Swarm addresses" }, 400);
-  }
-  const done = await takeDown({ kind, id, by, reason, confirm, note: field(body, "note", 2_000), picture: field(body, "picture", 10), refs: refs as string[], ...(report ? { report } : {}) }, takedownDeps);
+  const refs = namedRefs(body);
+  if (!refs) return c.json({ ok: false, error: REFS_TEXT }, 400);
+  const done = await takeDown({ kind, id, by, reason, confirm, note: field(body, "note", 2_000), picture: field(body, "picture", 10), refs, ...(report ? { report } : {}) }, takedownDeps);
   if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
-  return c.json({ ok: true, data: { created: done.created, takedown: done.row, gatewayTold: done.gatewayTold } });
+  return c.json({ ok: true, data: { created: done.created, takedown: done.row, gatewayTold: done.gatewayTold, picturesLeft: done.picturesLeft, notes: done.notes } });
 });
 
 /** POST /api/ops/takedowns/restore   { kind, id, by, note } - put it back, and say why. */

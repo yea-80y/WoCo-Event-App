@@ -15,12 +15,15 @@ import { readCappedJson } from "../http/read-capped.js";
 import { deniedRefs } from "./store.js";
 
 const ALARM_MS = 10 * 60_000;
+/** Long enough for somebody to see it, and it clears by itself: the list is whole again within minutes. */
+const SET_ASIDE_ALARM_MS = 24 * 60 * 60_000;
 const LIST_MAX_BYTES = 8 * 1024 * 1024;
 /** 67 bytes each, and the gateway takes a body of 100 KB. */
 const PER_CALL = 1_000;
 
 export interface DenyGateway {
-  list(): Promise<Set<string>>;
+  /** `setAside`: the gateway could not read its copy when it started, and this is what it renamed it to. */
+  list(): Promise<{ refs: Set<string>; setAside: string | null }>;
   add(refs: string[]): Promise<void>;
   remove(ref: string): Promise<void>;
 }
@@ -39,9 +42,12 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
 /** null = no gateway configured (local dev). */
 const live: DenyGateway | null = !PROXY_URL ? null : {
   async list() {
-    const { hashes } = await readCappedJson<{ hashes?: unknown }>(await call("/admin/never-show"), LIST_MAX_BYTES, "gateway deny list");
+    const { hashes, setAside } = await readCappedJson<{ hashes?: unknown; setAside?: unknown }>(await call("/admin/never-show"), LIST_MAX_BYTES, "gateway deny list");
     if (!Array.isArray(hashes)) throw new Error("gateway deny list: no hashes array");
-    return new Set(hashes.filter((h): h is string => typeof h === "string").map((h) => h.toLowerCase()));
+    return {
+      refs: new Set(hashes.filter((h): h is string => typeof h === "string").map((h) => h.toLowerCase())),
+      setAside: typeof setAside === "string" ? setAside : null,
+    };
   },
   async add(refs) {
     await call("/admin/never-show", { method: "POST", body: JSON.stringify({ hashes: refs }) });
@@ -56,15 +62,21 @@ let lastError: string | null = null;
 let lastOkAt: number | null = null;
 /** Refused by the gateway, denied by nothing here. */
 let extra: string[] = [];
+/** When the gateway found its own copy unreadable, and which copy that was. */
+let setAsideSeen: { name: string; at: number } | null = null;
 
 /** Send what the gateway lacks. Never throws: the outcome is on `/api/health`. */
 export async function syncDenied(gateway: DenyGateway | null = live, now = Date.now()): Promise<boolean> {
   if (!gateway) return true;
   try {
-    const theirs = await gateway.list();
+    const { refs: theirs, setAside } = await gateway.list();
     const ours = deniedRefs();
     const missing = ours.filter((h) => !theirs.has(h));
     for (let i = 0; i < missing.length; i += PER_CALL) await gateway.add(missing.slice(i, i + PER_CALL));
+    if (setAside && setAsideSeen?.name !== setAside) {
+      setAsideSeen = { name: setAside, at: now };
+      console.error(`[takedowns] ALARM: the gateway could not read its never-show list and served everything on it until now. ${missing.length} address(es) sent again; its old copy is ${setAside}`);
+    }
     const known = new Set(ours);
     extra = [...theirs].filter((h) => !known.has(h));
     failingSince = null;
@@ -104,11 +116,13 @@ export function gatewayExtras(): string[] {
 /** Counts only: the endpoint is public. */
 export function gatewayDenyHealth(now = Date.now()) {
   const failing = failingSince !== null && now - failingSince >= ALARM_MS;
+  const lostItsList = setAsideSeen !== null && now - setAsideSeen.at < SET_ASIDE_ALARM_MS;
   return {
-    ok: !failing && extra.length === 0,
+    ok: !failing && extra.length === 0 && !lostItsList,
     lastOkAt: lastOkAt === null ? null : new Date(lastOkAt).toISOString(),
     failing,
     extra: extra.length,
+    lostItsList,
   };
 }
 
@@ -122,4 +136,5 @@ export function _resetGatewayDenyForTest(): void {
   lastError = null;
   lastOkAt = null;
   extra = [];
+  setAsideSeen = null;
 }
