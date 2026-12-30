@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 
 const NODE = "http://localhost:1633", GW = "https://gw", REF = "ab".repeat(32);
 (globalThis as { location?: unknown }).location = { origin: NODE, pathname: `/bzz/${"cd".repeat(32)}/` };
+(globalThis as { $state?: unknown }).$state = <T>(v: T): T => v;
 const { siteImageUrl, watchOwnNodePictures } = await import("../src/lib/components/site/site-image-url.svelte.js");
 
 test("photos come from the own node until it cannot give one", () => {
