@@ -91,6 +91,8 @@ test("an event with a page of its own opens at once, and its old link gets the a
     assert.deepEqual(named(`${root}#/events/${A}`), { type: "event", eventId: A });
     assert.equal(here().href, root + ADDRESS);
     assert.equal(entries.length, 1, "no extra step for Back");
+    named(`${root}?ref=flyer#/events/${A}`);
+    assert.equal(here().href, `${root + ADDRESS}?ref=flyer`, "with its search");
     for (const more of [`#/events/${A}?stripe=success&session_id=cs_1`, `#/events/${A}?stripe=cancelled`, `#/events/${A}/seats/s1`]) {
       named(root + ADDRESS + more);
       assert.equal(here().href, root + ADDRESS + more, "left for the event page to read");

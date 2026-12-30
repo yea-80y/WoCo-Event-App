@@ -98,6 +98,8 @@ test("an event come to from another page is read from its own file, and only as 
   assert.equal(asked.length, 1);
   await site({ api: { fails: true }, file: { text: block(B) } });
   assert.equal(await publishedEventFile(A), null, "another event's file");
+  await site({ api: { fails: true }, file: { text: block(A).replace('"series":[]', '"series":"none"') } });
+  assert.equal(await publishedEventFile(A), null, "not an event as a publish writes one");
   await site({ api: { fails: true }, file: { fails: true } });
   assert.equal(await publishedEventFile(A), null);
 });

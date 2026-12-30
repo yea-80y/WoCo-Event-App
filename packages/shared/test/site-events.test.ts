@@ -96,6 +96,9 @@ test("only events a page of the site shows get an address, from the title they h
   const { names, copies: c } = planSiteEvents({ site: GRID, events: entries(LATER, SOON, OVER), answers, at: NOW });
   assert.deepEqual(names, { [LATER]: "later-night", [SOON]: "summer-party" });
   assert.deepEqual(c.events.map((e) => e.eventId), [LATER, SOON], "in the organiser's order");
+  const featured = { pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "featured" }] }] } as unknown as Pick<Site, "pages">;
+  const [first, second] = entries(LATER, SOON);
+  assert.deepEqual(planSiteEvents({ site: featured, events: [first!, { ...second!, featured: true }], answers, at: NOW }).copies.events.map((e) => [e.eventId, e.featured]), [[SOON, true]], "a list of featured events shows those alone");
   assert.deepEqual(planSiteEvents({ site: { pages: [] }, events: entries(SOON), answers, at: NOW }), { names: {}, copies: { at: NOW, events: [] } });
 });
 
