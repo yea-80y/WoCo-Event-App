@@ -71,7 +71,7 @@ function world() {
     getEvent: async () => w.event,
     contractFor: () => ({ chainId: 1, address: "0x1", version: "ledger2" }) as never,
     eventEndMs: async () => Date.parse("2027-01-21T02:00:00Z"),
-    checkedIn: () => new Set(),
+    isLetIn: () => false,
     bindingOf: () => (w.account ? ({ parentAddress: w.account }) as never : undefined),
     ticketMoving: () => false,
     fateOfListing: () => ({ kind: "free" }),
@@ -173,6 +173,7 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
     ["RESALE_CLOSED", 409, (w) => { w.event.startDate = "soon"; }],
     ["NO_TICKET", 404, (_w, d) => { d.saleHolding = () => undefined; }],
     ["SALE_VOID", 409, (w) => { w.sale.voided = true; }],
+    ["SALE_VOID", 409, (w) => { (w.sale as { takenBack?: number[] }).takenBack = [SLOT]; }],
     ["DISPUTED", 409, (w) => { w.sale.dispute = { state: "open" }; }],
     ["PART_REFUNDED", 409, (w) => { w.sale.partialRefund = { amount: 1, seenAt: "t" }; }],
     ["ORDER_ERASED", 409, (_w, d) => { d.isOrderErased = () => true; }],
@@ -182,8 +183,8 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
     ["PRICE_CHANGED", 409, (w) => { w.event.series[0].payment!.currency = "EUR" as never; }],
     ["TOO_NEW", 503, (_w, d) => { d.ticketMoving = () => true; }],
     ["TOO_NEW", 503, (w) => { w.sale.recordedAt = new Date(NOW - 60_000).toISOString(); }],
-    ["UNREADABLE", 503, (_w, d) => { d.checkedIn = () => { throw new Error("x"); }; }],
-    ["CHECKED_IN", 409, (_w, d) => { d.checkedIn = () => new Set([5]); }],
+    ["UNREADABLE", 503, (_w, d) => { d.isLetIn = () => { throw new Error("x"); }; }],
+    ["CHECKED_IN", 409, (_w, d) => { d.isLetIn = (_e, _s, n) => [5].includes(n); }],
   ];
   for (const [want, status, change] of cases) {
     const { w, deps } = world();
@@ -193,7 +194,7 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
   }
   const { w, deps } = world();
   w.sale.dispute = { state: "closed" };
-  deps.checkedIn = () => new Set([4, 6]);
+  deps.isLetIn = (_e, _s, n) => [4, 6].includes(n);
   w.now = Date.parse("2027-01-20T18:59:59Z");
   assert.ok((await E.resellable(deps, "e1", "s1", SLOT)).ok, "a settled dispute, someone else at the door, one second to go");
 });
@@ -248,7 +249,7 @@ test("a listing comes down when it may no longer sell, and stays when that could
   assert.equal(await L.closeStaleListings(deps), 0);
   assert.equal(await L.closeStaleListings({ ...deps, getEvent: async () => null }), 0);
   assert.ok(open());
-  assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]) }), 1);
+  assert.equal(await L.closeStaleListings({ ...deps, isLetIn: (_e, _s, n) => [5].includes(n) }), 1);
   assert.equal(store.getListing(id)!.closedFor, "CHECKED_IN");
   id = await put();
   w.account = BOB;
@@ -272,7 +273,7 @@ test("an order has the ticket, and the listing does not say so yet: it is neithe
     const d = { ...deps, fateOfListing: () => fate };
     assert.equal(code(await L.withdrawFromAccount(d, ALICE, at)), answer);
     assert.equal(code(await L.listFromAccount(d, ALICE, at)), answer);
-    assert.equal(await L.closeStaleListings({ ...d, checkedIn: () => new Set([SLOT + 1]) }), 0);
+    assert.equal(await L.closeStaleListings({ ...d, isLetIn: (_e, _s, n) => [SLOT + 1].includes(n) }), 0);
     assert.equal(store.getListing(id)!.state, "open");
   }
   assert.equal((await L.withdrawFromAccount(deps, ALICE, at)).ok, true);
@@ -413,7 +414,7 @@ test("a corrected address that is missing is an inbox we cannot reach, not a bli
 test("a stranger learns nothing; whoever holds the code learns nothing of the payer's money", async () => {
   const { w, deps } = world();
   w.account = ALICE;
-  deps.checkedIn = () => new Set([5]);
+  deps.isLetIn = (_e, _s, n) => [5].includes(n);
   assert.equal(code(await L.listFromAccount(deps, BOB, AT)), "NOT_YOURS");
   assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "CHECKED_IN");
   assert.equal(code(await L.listFromAccount({ ...deps, salesReadable: () => false }, BOB, AT)), "UNREADABLE");
@@ -468,7 +469,7 @@ test("a ticket being bought: not taken down, not listed again, not swept, and re
   assert.equal(code(await L.withdrawFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
   assert.equal(code(await L.followLink(deps, T.mintResaleToken({ act: "withdraw", listingId: l.id }))), "BEING_BOUGHT");
   assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), "BEING_BOUGHT");
-  assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]) }), 0);
+  assert.equal(await L.closeStaleListings({ ...deps, isLetIn: (_e, _s, n) => [5].includes(n) }), 0);
   writeFileSync(file, JSON.stringify({ ...l, state: "matched" }));
   store.__restartForTests();
   await quiet(() => assert.equal(store.listingsReadable(), false, "matched by nobody is not a listing"));
@@ -484,7 +485,7 @@ test("taken by an order while the sweep was looking: left to that order", async 
   w.account = ALICE;
   await L.listFromAccount(deps, ALICE, AT);
   const l = open()!;
-  assert.equal(await L.closeStaleListings({ ...deps, checkedIn: () => new Set([5]), getListing: () => ({ ...l, state: "matched" }) }), 0);
+  assert.equal(await L.closeStaleListings({ ...deps, isLetIn: (_e, _s, n) => [5].includes(n), getListing: () => ({ ...l, state: "matched" }) }), 0);
   assert.ok(open());
 });
 

@@ -8,7 +8,7 @@ import { multicall, staticCall, blockNumberCall, uintAt } from "@woco/shared/cha
 import { getChainRpcUrl, getSlotDataAt } from "../chain/event-contract.js";
 import { reissueNeverLanded, reissueSlotLedger2, sponsorTxFate } from "../chain/event-contract-ledger.js";
 import { generateBurner, getSponsorAddress } from "../chain/sponsor-wallet.js";
-import { readCheckins } from "../checkin/store.js";
+import { isLetIn } from "../checkin/store.js";
 import { replaceDoorEntries } from "../checkin/door-entries.js";
 import { forgetMovedSlot } from "../checkin/slot-owners.js";
 import { recordFailure, resolveTicketFailure, unresolvedTicketFailures } from "../email/failure-ledger.js";
@@ -138,6 +138,7 @@ export const liveMoveDeps: MoveDeps = {
   settle: (m) => settleMove(m, settleDeps),
   deliver: (m) => deliverMove(m, deliverDeps),
   mayMove,
+  isLetIn: (t) => isLetIn(t.eventId, t.seriesId, t.edition, t.owner),
   moveMade,
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -158,7 +159,7 @@ export const liveReplaceDeps: ReplaceDeps = {
   cancellationGate,
   contractFor: registrationContractFor,
   eventEndMs: chainEventEndMsAt,
-  checkedIn: (eventId, seriesId) => new Set(readCheckins(eventId).filter((r) => r.seriesId === seriesId).map((r) => r.edition)),
+  isLetIn,
   hashEmail,
   suppressionUnreadable: () => suppressionStoreHealth().unreadable,
   isGloballySuppressed,
