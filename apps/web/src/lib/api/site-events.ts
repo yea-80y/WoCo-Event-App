@@ -9,15 +9,20 @@ import type { ContentFeedResult } from "../swarm/content-feed.js";
 type Answers = ApiResponse<{ at: number; answers: SiteEventAnswer[] }>;
 const askServer = async (eventIds: string[]): Promise<Answers> => (await import("./client.js")).authPost("/api/sites/event-copies", { eventIds });
 const TRY_AGAIN = "Could not read this website's events - try again in a minute.";
+const ADDRESSES_UNREAD = "Could not check the addresses of this website's events just now, so nothing was published - try again in a minute.";
 
 /**
  * The site with the addresses its events were last published with. A page published again by itself
  * (creator/pages), here or on another device, may have given one that this copy does not know: left
- * out, that event's address would change words or its page go.
+ * out, that event's address would change words or its page go. So it throws, in words for the
+ * organiser, when they cannot be told for certain.
  */
 export async function withPublishedNames(site: Site, feedSigner: string, readPublished = readSettings): Promise<Site> {
   const read = await readPublished(feedSigner, siteConfigTopic(site.siteId));
-  return read.status === "found" ? { ...site, eventNames: { ...site.eventNames, ...read.value.eventNames } } : site;
+  // Nothing under this key: a website from before its settings were its owner's own.
+  if (read.status === "absent") return site;
+  if (read.status !== "found" || !read.scanClean) throw new Error(ADDRESSES_UNREAD);
+  return { ...site, eventNames: { ...site.eventNames, ...read.value.eventNames } };
 }
 const readSettings = async (owner: string, topic: string): Promise<ContentFeedResult<Site>> => {
   const [{ readContentFeedResult }, { FEED_ROUTES }] = await Promise.all([import("../swarm/content-feed.js"), import("../swarm/gateways.js")]);

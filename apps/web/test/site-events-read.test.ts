@@ -34,7 +34,14 @@ test("an address given by a publish this copy never saw is kept, words and all",
   const merged = await withPublishedNames({ ...site, eventNames: { [A]: "old-words", x: "mine" } }, "0x1", published({ [A]: "summer-party", [B]: "quiz" }));
   assert.deepEqual(merged, { ...site, eventNames: { [A]: "summer-party", [B]: "quiz", x: "mine" } }, "the published words win, and nothing else of that publish is taken");
   assert.deepEqual((await withPublishedNames(site, "0x1", published(undefined))).eventNames, site.eventNames);
-  assert.equal(await withPublishedNames(site, "0x1", async () => ({ status: "unavailable" })), site, "a read that fails stops no publish");
+  assert.equal(await withPublishedNames(site, "0x1", async () => ({ status: "absent" }) as never), site, "nothing published under this key: nothing to keep");
+});
+
+test("addresses that could not be read for certain stop the publish: an event would change its address in silence", async () => {
+  const found = { status: "found", version: 3, value: { ...site, eventNames: { [B]: "quiz" } } };
+  for (const read of [{ status: "unavailable", reason: "timeout" }, { ...found, scanClean: false }]) {
+    await assert.rejects(withPublishedNames(site, "0x1", async () => read as never), /Could not check the addresses.*nothing was published - try again/);
+  }
 });
 
 test("a refusal is passed on as it is; a gateway's error page is not", async () => {
