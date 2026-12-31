@@ -20,6 +20,7 @@
   import PayoutsScreen from "./lib/creator/payouts/PayoutsScreen.svelte";
   import type { StripeAccountStatus } from "./lib/api/stripe.js";
   import { syncAudience } from "./lib/creator/audience/audience-sync.svelte.js";
+  import { pageRefresh } from "./lib/creator/pages/page-refresh.svelte.js";
   import { untrack } from "svelte";
   import {
     STRIPE_REFRESH_GUARD_KEY,
@@ -53,6 +54,19 @@
     if (!auth.ready || !auth.isConnected || !auth.parent || !canOrganise(auth.doors)) return;
     if (!auth.hasSession || !auth.hasIdentitySeed) return;
     untrack(() => void syncAudience());
+  });
+
+  // Published pages that no longer say what their events say are published again (creator/pages). A change made here is
+  // heard as it happens; this look, once for each account, finds one made on another device or cut off by a closed tab.
+  let lookedFor: string | null = null;
+  $effect(() => {
+    const parent = auth.isConnected ? auth.parent : null;
+    if (parent === lookedFor) return;
+    lookedFor = null;
+    untrack(() => { pageRefresh.status = null; });
+    if (!parent || !auth.ready || !auth.hasSession || !canOrganise(auth.doors)) return;
+    lookedFor = parent;
+    untrack(pageRefresh.soon);
   });
 
   let stripeStatus = $state<StripeAccountStatus | null>(null);

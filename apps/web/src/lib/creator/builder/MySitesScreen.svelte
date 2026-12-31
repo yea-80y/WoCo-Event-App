@@ -6,6 +6,7 @@
   import { onMount } from 'svelte';
   import { getSiteRuntimeVersion } from '../../api/sites.js';
   import { runtimeUpdateAvailable } from './runtime-update.js';
+  import { pageRefresh } from '../pages/page-refresh.svelte.js';
 
   interface Props {
     sites: MySiteRecord[];
@@ -159,6 +160,10 @@
                 <p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>
               {:else}
                 <p class="card-meta">Not yet published - saved on this device only</p>
+              {/if}
+
+              {#if pageRefresh.status?.kind === 'behind' && pageRefresh.status.pages.some((p) => p.id === rec.siteId)}
+                <p class="card-update">Out of date in search results and shared links.</p>
               {/if}
 
               {#if runtimeUpdateAvailable(rec, latestRuntime)}

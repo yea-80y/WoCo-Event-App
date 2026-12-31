@@ -3,6 +3,7 @@
   import { FEATURES } from "@woco/shared";
   import { auth } from "../auth/auth-store.svelte.js";
   import { loginRequest } from "../auth/login-request.svelte.js";
+  import { pageRefresh } from "../creator/pages/page-refresh.svelte.js";
   import { router, navigate } from "../router/router.svelte.js";
   import SessionStatus from "../components/auth/SessionStatus.svelte";
   import WocoWordmark from "../components/brand/WocoWordmark.svelte";
@@ -101,6 +102,11 @@
   <section class="content">
     <!-- The install offer on the dashboard too (lazy, see InstallSlot). -->
     <InstallSlot />
+    {#if pageRefresh.status}
+      {#await import("../creator/pages/PagesStatus.svelte") then { default: PagesStatus }}
+        <PagesStatus />
+      {/await}
+    {/if}
     {#if auth.ready}
       {@render children()}
     {/if}

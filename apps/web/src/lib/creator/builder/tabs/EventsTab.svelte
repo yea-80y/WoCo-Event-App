@@ -193,7 +193,7 @@
       <p class="tab-desc">
         Choose which of your events appear on this site. Toggle <span class="star-inline">★</span> to feature an event
         in <code>featuredEvent</code> sections and <code>eventsGrid mode: featured</code>.
-        {#if published}Changes go live on your site within a minute — no need to republish.{/if}
+        {#if published}Changes go live on your site within a minute - no need to publish again.{/if}
       </p>
     </div>
     <div class="count-pill">

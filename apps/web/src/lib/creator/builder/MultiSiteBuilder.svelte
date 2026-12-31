@@ -7,6 +7,7 @@
   import { logFeedToManifest } from "../../manifest/feed-log.js";
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { publishSite, deploySite, loadSite, getSiteEvents, uploadSiteImage, type DeploySiteResult } from "../../api/sites.js";
+  import { withPublishLock } from "../pages/publish-lock.js";
   import { getMySitesSWR } from "../../api/creator-cache.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
   import { auth } from "../../auth/auth-store.svelte.js";
@@ -839,11 +840,18 @@
       // Phase B: with a content-feed signer the site config becomes a
       // CLIENT-OWNED SOC (null → legacy platform-written path).
       const feedSigner = await auth.getContentFeedSigner();
+      // A page may be on its way out again by itself (creator/pages): this one waits for it.
+      return withPublishLock(() => putOnline(feedSigner));
+    };
+
+    const putOnline = async (feedSigner: Awaited<ReturnType<typeof auth.getContentFeedSigner>>) => {
       stillThatSite();
       // One copy for every step below: a change made from here on belongs to the next publish.
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
+      const { readSiteEvents, withPublishedNames } = await import('../../api/site-events.js');
+      if (feedSigner && feedHash) sent.site = await withPublishedNames(sent.site, feedSigner.address);
       // Without a feed signer the settings have no room for the addresses its events keep.
-      const read = feedSigner ? await (await import('../../api/site-events.js')).readSiteEvents(sent.site, sent.events) : null;
+      const read = feedSigner ? await readSiteEvents(sent.site, sent.events) : null;
       if (read && !read.ok) throw read.code === 'STRIPE_VERIFICATION_REQUIRED' ? new StripeVerificationNeeded(read.error) : new Error(read.error);
       stillThatSite();
       if (read?.data) sent.site.eventNames = site.eventNames = read.data.names;

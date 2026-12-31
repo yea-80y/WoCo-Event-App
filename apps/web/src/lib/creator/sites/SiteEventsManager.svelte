@@ -102,8 +102,8 @@
       <h2>Site events</h2>
     </div>
     <p class="sem-sub">
-      Add or remove events without redeploying. Changes to the events feed go live
-      within 5 minutes on deployed sites.
+      Choose which events this website shows. Visitors see a change within a minute, and the website
+      is published again by itself for search results and shared links.
     </p>
     <p class="sem-site-id mono">{siteId}</p>
   </div>

@@ -51,6 +51,13 @@ test("busy twice: the second answer is returned for the caller to show - one ret
   assert.equal(res.code, "STORAGE_BUSY");
 });
 
+test("the page went out moments ago: sent once more after the server has let go of it", async () => {
+  const r = replies({ ok: false, code: "DEPLOY_IN_PROGRESS", error: "wait for it", status: 409 }, { ok: true });
+  assert.deepEqual(await retryOnceIfStorageBusy(r.send), { ok: true });
+  const held = Number(/CLIENT_POINTER_HOLD_MS = ([\d_]+)/.exec(readFileSync(new URL("../../server/src/lib/site/deploy-guard.ts", import.meta.url), "utf-8"))![1]!.replaceAll("_", ""));
+  assert.ok(waits.length === 1 && waits[0]! > held && waits[0]! < held + 5_000, `${waits} against ${held}`);
+});
+
 test("success and every other refusal are returned as they are, with no wait", async () => {
   for (const answer of [
     { ok: true },
