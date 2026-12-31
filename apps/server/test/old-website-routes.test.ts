@@ -1,8 +1,8 @@
 /**
  * `/api/old-website/{page,picture}`, the real routes: a page or a picture of somebody's old website,
  * for a signed-in browser, and never anything on our own network.
- * MUTATION: drop `requireAuth`, `fetchPublicPage`'s own check, a limiter, the busy count's way back
- * down or the look at a picture's first bytes - each fails here.
+ * MUTATION: drop `requireAuth`, `fetchPublicPage`'s own check, a limiter, an account's own share, the
+ * look at a picture's first bytes, or give a place back before its answer is taken - each fails here.
  */
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,6 +11,7 @@ import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { Wallet } from "ethers";
 import type { PageFetchDeps } from "../src/lib/url/public-page-fetch.js";
@@ -21,7 +22,7 @@ enableFeature("walletLoginAllowed");
 const HOST = "test.woco.local";
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 let site: Server, port = 0, answer: RequestListener = (_, res) => { res.end(); };
-let live: Hono, fake: Hono;
+let live: Hono, fake: Hono, hasty: Hono;
 let signedRequest: typeof import("./helpers/signed-request.js").signedRequest;
 let decodePage: typeof import("../src/routes/old-website.js").decodePage;
 
@@ -46,6 +47,7 @@ before(async () => {
   decodePage = routes.decodePage;
   live = new Hono().route("/api/old-website", routes.oldWebsiteRoutes());
   fake = new Hono().route("/api/old-website", routes.oldWebsiteRoutes(deps));
+  hasty = new Hono().route("/api/old-website", routes.oldWebsiteRoutes(deps, 60));
   site = createServer((req, res) => answer(req, res));
   await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
   port = (site.address() as AddressInfo).port;
@@ -53,8 +55,10 @@ before(async () => {
 after(() => { site.closeAllConnections(); site.close(); });
 
 interface Answer { ok: boolean; error?: string; data?: { url?: string; html?: string; type?: string; base64?: string } }
-async function ask(what: "page" | "picture", url: unknown, o: { app?: Hono; parent?: Wallet } = {}): Promise<Answer & { status: number }> {
-  const res = await signedRequest(o.app ?? fake, HOST, (o.parent ?? Wallet.createRandom()) as Wallet, "POST", `/api/old-website/${what}`, { url });
+const request = (what: "page" | "picture", url: unknown, o: { app?: Hono; parent?: Wallet } = {}): Promise<Response> =>
+  signedRequest(o.app ?? fake, HOST, (o.parent ?? Wallet.createRandom()) as Wallet, "POST", `/api/old-website/${what}`, { url });
+async function ask(...asked: Parameters<typeof request>): Promise<Answer & { status: number }> {
+  const res = await request(...asked);
   return { status: res.status, ...((await res.json()) as Answer) };
 }
 const old = (path: string) => `http://old.example:${port}${path}`;
@@ -87,6 +91,13 @@ test("its letters are read the way it says they are written", () => {
   for (const type of ["text/html", "text/html; charset=no-such-thing"]) assert.equal(decodePage(Buffer.from("<p>Café</p>"), type), "<p>Café</p>", type);
 });
 
+test("a long page and a long picture come back whole, whatever their letters", async () => {
+  const text = "<p>\"Zażółć\" \\ 🎸\n\u2028</p>".repeat(20_000), photo = Buffer.concat([PNG, Buffer.from(Array.from({ length: 200_001 }, (_, i) => (i * 7) % 256))]);
+  answer = (req, res) => (req.url === "/p" ? send("text/html; charset=utf-8", text) : send("image/png", photo))(req, res);
+  assert.ok((await ask("page", old("/p"))).data!.html === text);
+  assert.ok(Buffer.from((await ask("picture", old("/i"))).data!.base64!, "base64").equals(photo));
+});
+
 test("what is not a page is not sent back as one", async () => {
   answer = send("application/json", '{"secret":1}');
   assert.deepEqual([(await ask("page", old("/"))).status, (await ask("page", old("/"))).data], [422, undefined]);
@@ -110,21 +121,72 @@ test("a picture is one by its first bytes, whatever it is called", async () => {
 test("each account is limited, and another is not held up by it", async () => {
   answer = send("text/html", "<p>x</p>");
   const parent = Wallet.createRandom() as unknown as Wallet;
-  const all = await Promise.all(Array.from({ length: 4 }, async () => { const out = []; for (let i = 0; i < 6; i++) out.push((await ask("page", old("/"), { parent })).status); return out; }));
+  const all = await Promise.all(Array.from({ length: 3 }, async () => { const out = []; for (let i = 0; i < 8; i++) out.push((await ask("page", old("/"), { parent })).status); return out; }));
   assert.deepEqual([all.flat().filter((s) => s === 200).length, all.flat().filter((s) => s === 429).length], [20, 4]);
   assert.equal((await ask("page", old("/"))).status, 200);
   assert.notEqual((await ask("picture", old("/"), { parent })).status, 429, "pictures are counted apart");
 });
 
-test("six at once for everybody, and the count comes back down", async () => {
+const until = async (true_: () => boolean) => { while (!true_()) await new Promise((r) => setTimeout(r, 5)); };
+
+test("nine at once for everybody and three for one account, and a place that fails is given back", async () => {
   const held: (() => void)[] = [];
   answer = (req, res) => { held.push(() => send("text/html", "<p>x</p>")(req, res)); };
-  const first = Array.from({ length: 6 }, () => ask("page", old("/")));
-  while (held.length < 6) await new Promise((r) => setTimeout(r, 5));
+  const [one, ...others] = Array.from({ length: 3 }, () => Wallet.createRandom() as unknown as Wallet) as [Wallet, ...Wallet[]];
+  const first = Array.from({ length: 3 }, () => ask("page", old("/"), { parent: one }));
+  await until(() => held.length === 3);
+  assert.equal((await ask("picture", old("/"), { parent: one })).status, 429, "its own share");
+  first.push(...others.flatMap((parent) => Array.from({ length: 3 }, () => ask("page", old("/"), { parent }))));
+  await until(() => held.length === 9);
   const busy = await ask("page", old("/"));
   assert.deepEqual([busy.status, busy.error], [503, "Busy - try again in a moment"]);
   held.forEach((go) => go());
   assert.ok((await Promise.all(first)).every((r) => r.status === 200));
   answer = (_, res) => { res.destroy(); };
-  for (let i = 0; i < 7; i++) assert.equal((await ask("page", old("/"))).status, 422, "one that fails gives its place back too");
+  for (let i = 0; i < 4; i++) assert.equal((await ask("page", old("/"), { parent: one })).status, 422);
+  answer = send("image/png", "not one");
+  for (let i = 0; i < 4; i++) assert.equal((await ask("picture", old("/"), { parent: one })).error, "That is not a picture we can use");
+});
+
+test("a place is held until the answer is taken, given up, or left too long", async () => {
+  answer = send("image/png", Buffer.concat([PNG, Buffer.alloc(300_000)]));
+  const parent = Wallet.createRandom() as unknown as Wallet;
+  const taken = [await request("picture", old("/"), { parent }), await request("picture", old("/"), { parent }), await request("picture", old("/"), { parent })];
+  assert.deepEqual(taken.map((r) => r.status), [200, 200, 200]);
+  assert.equal((await ask("picture", old("/"), { parent })).status, 429, "nobody has read them yet");
+  await taken[0]!.arrayBuffer();
+  assert.equal((await ask("picture", old("/"), { parent })).status, 200, "one was read");
+  await taken[1]!.body!.cancel();
+  await taken[2]!.body!.cancel();
+  for (let i = 0; i < 3; i++) taken[i] = await request("picture", old("/"), { parent });
+  assert.deepEqual(taken.map((r) => r.status), [200, 200, 200], "two were given up");
+  const slow = [0, 1, 2].map(() => request("picture", old("/"), { app: hasty, parent }));
+  for (const r of await Promise.all(slow)) assert.equal(r.status, 200);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal((await ask("picture", old("/"), { app: hasty, parent })).status, 200);
+  await assert.rejects((await slow[0]!).arrayBuffer(), /not taken in time/);
+});
+
+test("over a real connection: whole to who waits, and a place back from who hangs up", async () => {
+  const photo = Buffer.concat([PNG, Buffer.alloc(6 * 1024 * 1024, 7)]);
+  answer = send("image/png", photo);
+  const listening = serve({ fetch: fake.fetch, port: 0, hostname: "127.0.0.1" });
+  await new Promise<void>((r) => { if ((listening as Server).listening) r(); else listening.once("listening", () => r()); });
+  const origin = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`;
+  const parent = Wallet.createRandom() as unknown as Wallet;
+  const far = { request: (path: string, init: RequestInit) => fetch(`${origin}${path}`, init) } as unknown as Hono;
+  try {
+    const whole = await ask("picture", old("/"), { app: far, parent });
+    assert.ok(Buffer.from(whole.data!.base64!, "base64").equals(photo));
+    const left = await Promise.all([0, 1, 2].map(() => request("picture", old("/"), { app: far, parent })));
+    assert.deepEqual(left.map((r) => r.status), [200, 200, 200]);
+    assert.equal((await ask("picture", old("/"), { app: far, parent })).status, 429, "six megabytes do not fit in the wire");
+    await Promise.all(left.map((r) => r.body!.cancel()));
+    let again = 429;
+    for (let i = 0; i < 200 && again === 429; i++) { await new Promise((r) => setTimeout(r, 10)); again = (await request("page", old("/"), { app: far, parent })).status; }
+    assert.equal(again, 422, "a picture is no page, but it was fetched");
+  } finally {
+    (listening as Server).closeAllConnections();
+    listening.close();
+  }
 });
