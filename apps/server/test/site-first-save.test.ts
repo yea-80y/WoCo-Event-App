@@ -123,12 +123,15 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 }
 
+/** SOC addresses that are accepted and then not there (a batch that ran out, a chunk that never spread). */
+const losing = new Set<string>();
+
 async function socPost(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "", "http://x");
   const [, , owner, id] = url.pathname.split("/");
   const body = await readBody(req);
   const addr = hex(calculateSocAddress(unhex(id!), unhex(owner!)));
-  if (!chunks.has(addr)) chunks.set(addr, Binary.concatBytes(unhex(id!), unhex(url.searchParams.get("sig")!), body));
+  if (!chunks.has(addr) && !losing.has(addr)) chunks.set(addr, Binary.concatBytes(unhex(id!), unhex(url.searchParams.get("sig")!), body));
   json(res, 201, { reference: addr });
 }
 
@@ -153,7 +156,7 @@ const bee: Server = createServer(async (req, res) => {
   if (req.method === "POST" && path === "/admin/whitelist") return json(res, 200, { ok: true }); // our gateway's list: a signed chunk is refused without it
   if (req.method === "GET" && path.startsWith("/chunks/")) {
     const addr = path.split("/")[2]!.toLowerCase();
-    const stored = chunks.get(addr) ?? contents.get(addr);
+    const stored = losing.has(addr) ? undefined : (chunks.get(addr) ?? contents.get(addr));
     if (stored) return void res.writeHead(200, { "Content-Type": "application/octet-stream" }).end(Buffer.from(stored));
     if (skipped(addr)) return json(res, 500, { code: 500, message: "read chunk failed" });
     noteMiss(addr);
@@ -653,10 +656,12 @@ function eventOf(who: Wallet): string {
 }
 
 /** What the builder does: read the page config, build on the event-page kit, send. */
-async function pageDeployBody(who: Wallet, eventId: string, head?: import("@woco/shared").EventPageHead, name?: string) {
-  const cfg = await call(who, `/api/site/${eventId}/page-config`, null, "GET");
-  assert.equal(cfg.status, 200, JSON.stringify(cfg.json));
-  const { config, head: suggested } = cfg.json.data as { config: Record<string, string>; head: { title: string; imageHash?: string } };
+type PageConfig = { config: Record<string, string>; head: { title: string; imageHash?: string } };
+/** `known`: what the server said before. Asked again, it looks for an event nobody made, for seconds. */
+async function pageDeployBody(who: Wallet, eventId: string, head?: import("@woco/shared").EventPageHead, name?: string, known?: PageConfig) {
+  const cfg = known ? null : await call(who, `/api/site/${eventId}/page-config`, null, "GET");
+  if (cfg) assert.equal(cfg.status, 200, JSON.stringify(cfg.json));
+  const { config, head: suggested } = known ?? (cfg!.json.data as PageConfig);
   const { buildEventPageCollection } = await import("@woco/shared/site/collection");
   const usedHead = head ?? suggested;
   const built = buildEventPageCollection({
@@ -695,17 +700,20 @@ test("event page: page-config names the server's own carrier; the browser's buil
 });
 
 /** The browser's own signing and what it sends the relay (`signAndUploadSoc`). */
-async function signAndSend(who: Wallet, signer: Wallet, identifier: Uint8Array, payload: Uint8Array): Promise<Reply> {
+async function signAndSend(who: Wallet, signer: Wallet, identifier: Uint8Array, payload: Uint8Array, gatewayUrl = ETHERNA_URL): Promise<Reply> {
   const { signSoc } = await import("../../web/src/lib/swarm/soc-sign.js");
-  return call(who, "/api/swarm/soc", { ...signSoc({ signerPrivKey: signer.privateKey, identifier, payload }), gatewayUrl: ETHERNA_URL });
+  return call(who, "/api/swarm/soc", { ...signSoc({ signerPrivKey: signer.privateKey, identifier, payload }), gatewayUrl });
 }
 /** Publishing's last step: the page's root node, signed into the page's feed. */
-const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, payload: Uint8Array) =>
-  signAndSend(who, signer, shared.beeFeedUpdateIdentifier(topic, index), payload);
+const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, payload: Uint8Array, gatewayUrl?: string) =>
+  signAndSend(who, signer, shared.beeFeedUpdateIdentifier(topic, index), payload, gatewayUrl);
 
-/** The mark this server keeps of what a published page says of its events. */
-const wordsOf = async (deployed: Reply) =>
-  (await import("../src/lib/sub-ens/name-targets.js")).nameTargetFor(deployed.json.data!.feedManifestHash as string)?.words;
+/** The mark this server keeps of what a published page says of its events, once it has read back what was signed. */
+async function wordsOf(deployed: Reply): Promise<string | undefined> {
+  const manifest = deployed.json.data!.feedManifestHash as string;
+  await (await import("../src/lib/site/page-signed.js")).whenRead(manifest);
+  return (await import("../src/lib/sub-ens/name-targets.js")).nameTargetFor(manifest)?.words;
+}
 
 /** The next publish waits for the signature of the last one and no longer, and takes the update after it. */
 async function onlyOnceSigned(publish: () => Promise<Reply>, feed: "pageFeed" | "multisiteFeed", index: number, sign: () => Promise<Reply>): Promise<number> {
@@ -766,8 +774,127 @@ test("publishing to the end: the relay takes the pointer a website's deploy asks
   const next = await onlyOnceSigned(again, "multisiteFeed", feed.nextIndex, () => signPointer(who, signer, topic, feed.nextIndex, payload));
   assert.equal(await wordsOf(ok), "", "the second publish is not signed for either");
   assert.equal((await signPointer(who, signer, topic, next, payload)).status, 200);
-  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).siteWords(siteEvents));
+  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).siteWords(body.site, siteEvents));
   assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(payload), hex(payload)]);
+  await settle();
+});
+
+test("a page is out only once its signed update is read back: not where storage lost it, nor where its number held another", async (t) => {
+  const { __pageSignedTestHooks: signedHooks } = await import("../src/lib/site/page-signed.js");
+  const { eventPageWords } = await import("../src/lib/site/page-words.js");
+  const { nameTargetFor } = await import("../src/lib/sub-ens/name-targets.js");
+  signedHooks.setWaits([]);
+  t.after(() => signedHooks.setWaits());
+  const [who, signer] = [await organiser(), Wallet.createRandom()];
+  const eventId = eventOf(who);
+  PAGE_SIGNERS.set(eventId, signer.address);
+  const topic = shared.eventPageFeedTopic(eventId);
+  const ownerHex = signer.address.slice(2).toLowerCase();
+  const { config, suggested: head } = await pageDeployBody(who, eventId);
+  const publishPage = async (title: string) => {
+    const d = await pageDeployBody(who, eventId, { title }, undefined, { config, head });
+    const r = await call(who, "/api/site/deploy", d.body);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const index = (r.json.data!.pageFeed as { nextIndex: number }).nextIndex;
+    return { r, index, rootNode: d.rootNode, sign: () => signPointer(who, signer, topic, index, d.rootNode) };
+  };
+
+  const lost = await publishPage("Friday Gig");
+  losing.add(updateAddress(ownerHex, topicHexOf(topic), 0n));
+  assert.equal((await lost.sign()).status, 200, "storage said yes");
+  assert.equal(await wordsOf(lost.r), "", "and has nothing there: the page is still behind");
+  losing.clear();
+  clock += SKIP_MS; // it was looked for and missed: bee answers for that number again in a minute
+  const again = await publishPage("Friday Gig");
+  assert.equal(again.index, lost.index, "the number is still free, and readers would not get past a gap");
+  await again.sign();
+  assert.equal(await wordsOf(again.r), eventPageWords({ title: "Friday Gig" }));
+
+  // Another device's publish took the number this one was given.
+  const beaten = await publishPage("Friday Gig (late)");
+  assert.equal(beaten.index, 1);
+  const first = chunks.get(updateAddress(ownerHex, topicHexOf(topic), 0n))!;
+  const { signSoc } = await import("../../web/src/lib/swarm/soc-sign.js");
+  const other = signSoc({ signerPrivKey: signer.privateKey, identifier: shared.beeFeedUpdateIdentifier(topic, 1), payload: first.subarray(32 + 65 + 8) });
+  chunks.set(updateAddress(ownerHex, topicHexOf(topic), 1n), Binary.concatBytes(...[other.identifier, other.signature, other.span, other.payload].map((h) => unhex(h.replace(/^0x/, "")))));
+  assert.equal((await beaten.sign()).status, 200);
+  assert.equal(await wordsOf(beaten.r), "");
+  const last = await publishPage("Friday Gig (late)");
+  assert.equal(last.index, 2);
+
+  // Read back late: it was there all along, and nobody could say so at first.
+  signedHooks.setWaits([20]);
+  losing.add(updateAddress(ownerHex, topicHexOf(topic), 2n));
+  await last.sign();
+  assert.equal(await wordsOf(last.r), "");
+  losing.clear();
+  await last.sign();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(nameTargetFor(last.r.json.data!.feedManifestHash as string)?.words, eventPageWords({ title: "Friday Gig (late)" }));
+  assert.deepEqual(feedHistory(topic, ownerHex).at(-1), hex(last.rootNode));
+  await settle();
+});
+
+test("publishing to our own node: with nothing given to sign the page has not moved; signed, it is read back from there", async () => {
+  const WOCO = "https://gateway.woco-net.com";
+  const [who, signer] = [await organiser(), Wallet.createRandom()];
+  const siteId = newSiteId(who);
+  const settings = { ...siteFor(siteId), ownerAddress: who.address.toLowerCase(), pages: [] };
+  const signed = await signAndSend(who, signer, shared.contentFeedSocIdentifier(shared.siteConfigTopic(siteId)), new TextEncoder().encode(JSON.stringify(settings)));
+  assert.equal(signed.status, 200, JSON.stringify(signed.json));
+  const saved = await call(who, "/api/sites", { site: siteFor(siteId), events: [], siteFeedSigner: signer.address, gatewayUrl: WOCO });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  const { body, root } = deployBody(who, siteId, WOCO);
+  const siteEvents = { at: 1_790_000_000_000, events: [] };
+  const publishNow = async () => {
+    clock += SKIP_MS;
+    const r = await call(who, `/api/sites/${siteId}/deploy`, { ...body, clientFeed: true, siteEvents });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    return r;
+  };
+  losing.add(root); // the node cannot give the page's first chunk back just now
+  const unsigned = await publishNow();
+  assert.deepEqual([unsigned.json.data!.multisiteFeed, await wordsOf(unsigned)], [undefined, ""]);
+  losing.clear();
+  const ok = await publishNow();
+  const feed = ok.json.data!.multisiteFeed as { nextIndex: number; rootChunkPayloadB64: string };
+  assert.equal(await wordsOf(ok), "");
+  assert.equal((await signPointer(who, signer, shared.multisiteFeedTopic(siteId), feed.nextIndex, Uint8Array.from(Buffer.from(feed.rootChunkPayloadB64, "base64")), WOCO)).status, 200);
+  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).siteWords(body.site, siteEvents));
+  await settle();
+});
+
+test("a website built from settings that were replaced since is refused, and an app that does not say is not", async () => {
+  const [who, signer] = [await organiser(), Wallet.createRandom()];
+  const siteId = newSiteId(who);
+  const topic = shared.siteConfigTopic(siteId);
+  const settings = { ...siteFor(siteId), ownerAddress: who.address.toLowerCase(), pages: [] };
+  const saveSettings = async (version: number) => {
+    const r = await signAndSend(who, signer, shared.versionedSocIdentifier(shared.contentFeedSocIdentifier(topic), version), new TextEncoder().encode(JSON.stringify({ ...settings, updatedAt: version })));
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+  };
+  for (const v of [0, 1]) await saveSettings(v);
+  const saved = await call(who, "/api/sites", { site: siteFor(siteId), events: [], siteFeedSigner: signer.address, gatewayUrl: ETHERNA_URL });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  const { body } = deployBody(who, siteId, ETHERNA_URL);
+  let index = 0;
+  const publishFrom = async (settingsVersion?: number) => {
+    const before = contents.size;
+    const r = await call(who, `/api/sites/${siteId}/deploy`, { ...body, clientFeed: true, settingsVersion });
+    if (r.status !== 200) return assert.equal(contents.size, before, "nothing stored"), [r.status, r.json.code];
+    const feed = r.json.data!.multisiteFeed as { nextIndex: number; rootChunkPayloadB64: string };
+    assert.equal(feed.nextIndex, index++);
+    assert.equal((await signPointer(who, signer, shared.multisiteFeedTopic(siteId), feed.nextIndex, Uint8Array.from(Buffer.from(feed.rootChunkPayloadB64, "base64")))).status, 200);
+    return [r.status, undefined];
+  };
+  const [OK, REPLACED] = [[200, undefined], [409, "SITE_SETTINGS_CHANGED"]];
+  assert.deepEqual(await publishFrom(1), OK);
+  assert.deepEqual(await publishFrom(0), REPLACED);
+  await saveSettings(2); // on another device, and published there. This server still remembers 1 as the last.
+  assert.deepEqual(await publishFrom(2), OK);
+  assert.deepEqual(await publishFrom(1), REPLACED);
+  assert.deepEqual(await publishFrom(), OK, "an app from before");
+  assert.deepEqual(await publishFrom(2), OK, "the same settings again: only the events changed");
   await settle();
 });
 
@@ -1026,7 +1153,7 @@ test("website: a page is stored only for an event on the site's own list, or a c
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.data!.contentHash, built.root);
   const { siteWords } = await import("../src/lib/site/page-words.js");
-  assert.equal(await wordsOf(r), siteWords({ events: [copy, copyOf(cancelled)] as never }),"a feed this server signs is out at once");
+  assert.equal(await wordsOf(r), siteWords(siteFor(siteId), { at: 1_790_000_000_000, events: [copy, copyOf(cancelled)] as never }), "a feed this server signs is out at once");
   const { resolveMantarayPath } = await import("@woco/shared/swarm/mantaray");
   for (const id of [listed, cancelled]) {
     const data = await resolveMantarayPath(built.rootNode, `events/friday-gig-${id.slice(0, 8)}`, async (a) => contents.get(a)!.subarray(8));

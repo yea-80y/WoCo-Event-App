@@ -76,12 +76,22 @@ export type SiteEventAnswer =
   | { eventId: string; gone: true }
   | { eventId: string; unread: true };
 
-/** An organiser's published pages whose files no longer say what their events say (`GET /api/sites/mine/behind`). */
+/** One published page, a website or a single event's, whose files no longer say what its events say. */
+export interface PageBehind {
+  kind: "site" | "event";
+  /** Its site id or event id. */
+  id: string;
+  /** What its organiser calls it. */
+  name?: string;
+  /** The WoCo name the organiser put on the event, which its page is published with. */
+  label?: string;
+  /** A mark of what a publish now would store: one that asks for the same again was published for nothing. */
+  wants: string;
+}
+
+/** An organiser's (`GET /api/sites/mine/behind`). */
 export interface PagesBehind {
-  /** Site ids. */
-  sites: string[];
-  /** `label`: the WoCo name the organiser put on the event, which its page is published with. */
-  events: { eventId: string; label?: string }[];
+  pages: PageBehind[];
   /** Something could not be read just now, so a page may be behind that is not named. */
   unsure: boolean;
 }

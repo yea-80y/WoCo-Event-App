@@ -4,41 +4,49 @@
  * (pages-behind.ts).
  */
 import { createHash } from "node:crypto";
-import { parseEventPageHead, type EventPageHead, type SiteEventCopies } from "@woco/shared";
-import { nameTargetFor, recordNameTarget } from "../sub-ens/name-targets.js";
-import { updateAddress, updateSigned, type FeedUpdate } from "./deploy-guard.js";
+import {
+  cardsOf, eventsShown, listCards, outsideCards, parseEventPageHead,
+  type EventPageHead, type Site, type SiteEventCopies,
+} from "@woco/shared";
 
-const markOf = (said: unknown): string => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 32);
-/** One order of its fields, whoever built it: what a browser sent, or what this server would suggest. */
-const inOrder = (head: EventPageHead) => parseEventPageHead(JSON.parse(JSON.stringify(head)));
+/**
+ * How marks are made. A change of anything below makes another mark of the same words, and every page
+ * of every organiser would go out again at once: give it the next number instead, and pages keep the
+ * mark they have, which then says nothing, until they are next published.
+ */
+const MADE_AS = "w1:";
+const markOf = (said: unknown): string => MADE_AS + createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 32);
 
-export const siteWords = ({ events }: Pick<SiteEventCopies, "events">): string =>
-  markOf(events.map((e) => [e.eventId, e.featured === true, inOrder(e.head)]));
+/** Published, and as far as this server knows its page has not moved to it yet. */
+export const NOT_YET = "";
+/** Whether a mark can be held against one made now. */
+export const saysWhat = (mark: string | undefined): mark is string => mark === NOT_YET || (mark?.startsWith(MADE_AS) ?? false);
+
+/**
+ * One event's words, its fields in one order whoever built them: what a browser sent, or what this
+ * server would suggest. Its day in words is left out: that is its dates, which are in, put into
+ * English by whichever Node.js runs this server.
+ */
+function inOrder(head: EventPageHead): unknown {
+  const said = parseEventPageHead(JSON.parse(JSON.stringify(head)));
+  return said?.event ? { ...said, event: { ...said.event, when: undefined } } : said;
+}
 
 export const eventPageWords = (head: EventPageHead): string => markOf(inOrder(head));
 
-/** The words of builds whose organiser has still to sign for, by the address of the update that does. */
-const unsigned = new Map<string, { manifest: string; latestRef: string; words: string }>();
-/** Far more than are published at once. One dropped is published once more than it had to be. */
-const UNSIGNED_MAX = 1_000;
-
 /**
- * The words to record for a build whose page moves to it only once its organiser's browser has
- * signed `update`: none yet, so a publish cut off in between leaves the page behind, not up to date.
+ * A website's: its events, and which of them each list shows and in what order. That moves with the
+ * time alone: an event that has started leaves a list of what is on next.
  */
-export function onceSigned(words: string, update: FeedUpdate, build: { manifest: string; latestRef: string }): string {
-  unsigned.set(updateAddress(update), { ...build, words });
-  if (unsigned.size > UNSIGNED_MAX) unsigned.delete(unsigned.keys().next().value!);
-  return "";
-}
-
-/** An update signed in a browser is stored (routes/swarm.ts). */
-export function updateStored(address: string): void {
-  updateSigned(address);
-  const waited = unsigned.get(address);
-  if (!waited) return;
-  unsigned.delete(address);
-  const target = nameTargetFor(waited.manifest);
-  // Another publish has been stored since: this update is not its.
-  if (target?.latestRef === waited.latestRef) recordNameTarget(waited.manifest, { ...target, words: waited.words });
+export function siteWords(site: Pick<Site, "pages" | "outsideEvents">, copies: SiteEventCopies): string {
+  const [own, outside] = [cardsOf(copies), outsideCards(site)];
+  const sections = (site.pages ?? []).flatMap((p) => p?.sections ?? []);
+  const lists = sections.flatMap((s) => (s?.type === "eventsGrid" ? [listCards(s, own, outside, copies.at)] : []));
+  const shown = eventsShown(site, own, copies.at);
+  return markOf([
+    copies.events.map((e) => [e.eventId, e.featured === true, inOrder(e.head)]),
+    // One sold elsewhere is the site's own settings: only its place.
+    lists.map((list) => list.map((c) => ("outside" in c ? c.outside : c.eventId))),
+    own.map((c) => c.eventId).filter((id) => shown.has(id)),
+  ]);
 }

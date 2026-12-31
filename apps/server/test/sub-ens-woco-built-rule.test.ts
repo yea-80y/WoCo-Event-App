@@ -342,11 +342,11 @@ test("both deploy routes record what they baked, and only when there is a feed m
   const sites = source("../src/routes/sites.ts");
   assert.match(
     sites,
-    /if \(feedManifestHash\) \{\s*const said = [^{}]*onceSigned\(said, toSign, \{ manifest: feedManifestHash, latestRef: contentHash \}\) : said;\s*nameRecorded = recordNameTarget\(feedManifestHash, \{ kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words \}\);/,
+    /if \(feedManifestHash\) \{\s*const said = events && siteWords\(site, events\);[^{}]*toSign\.build = \{ manifest: feedManifestHash, latestRef: contentHash, [^{}]*\};\s*nameRecorded = recordNameTarget\(feedManifestHash, \{ kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words \}\);/,
   );
   const page = source("../src/routes/site.ts");
   const clientFeed = page.indexOf("if (body.clientFeed === true && pageIndex !== null) {");
-  const rec = page.indexOf('nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words });');
+  const rec = page.indexOf('nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words: NOT_YET });');
   const assigned = page.indexOf("feedManifestHash = await storeFeedManifest(store, pageOwnerHex, pageTopic.toHex());");
   assert.ok(clientFeed > 0 && assigned > clientFeed && rec > assigned, "inside the feed branch, after the manifest is known");
   assert.ok(page.indexOf("}", rec) < page.indexOf("let subEns", clientFeed), "and only there");

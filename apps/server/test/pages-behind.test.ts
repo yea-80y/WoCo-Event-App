@@ -6,7 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import type { Site, SiteEventAnswer, SiteEventEntry } from "@woco/shared";
+import type { PageBehind, PagesBehind, Site, SiteEventAnswer, SiteEventCopies, SiteEventEntry } from "@woco/shared";
+import { mantarayNodeAddress } from "@woco/shared/swarm/mantaray";
 import { app, chunks, event, faulty, feeds, indexOf, indexTopic, list, organiser, publishedPages, save, saved, send, shared, signed, topicHex, type Organiser } from "./helpers/kept-pages.js";
 
 const GIG = { title: "Friday Gig", description: "Long text", startDate: "2030-08-01T19:00:00.000Z", endDate: "2030-08-01T23:00:00.000Z", location: "The Lock Tavern" };
@@ -15,10 +16,16 @@ const PUBLISHED_AT = Date.parse("2027-01-01T00:00:00.000Z");
 type Behind = { sites: string[]; events: { eventId: string; label?: string }[]; unsure: boolean };
 type Page = Parameters<typeof publishedPages>[0][number];
 
-async function behind(o: Organiser): Promise<Behind> {
+async function ask(o: Organiser): Promise<PagesBehind> {
   const { status, json } = await send(o, "/api/sites/mine/behind", null, "GET");
   assert.equal(status, 200, JSON.stringify(json));
-  return (json as { data: Behind }).data;
+  return (json as { data: PagesBehind }).data;
+}
+/** Which pages, without what each wants and is called. */
+async function behind(o: Organiser): Promise<Behind> {
+  const { pages, unsure } = await ask(o);
+  const ofKind = (kind: PageBehind["kind"]) => pages.filter((p) => p.kind === kind);
+  return { sites: ofKind("site").map((p) => p.id), events: ofKind("event").map((p) => ({ eventId: p.id, ...(p.label ? { label: p.label } : {}) })), unsure };
 }
 const NONE: Behind = { sites: [], events: [], unsure: false };
 
@@ -43,7 +50,7 @@ async function publishAgain(o: Organiser, siteId: string, at = PUBLISHED_AT): Pr
   feeds.set(topicHex(shared.siteConfigTopic(siteId)), { ...settings, eventNames: plan.names });
   const sent = shared.parseSiteEventCopies(JSON.parse(JSON.stringify(plan.copies)))!;
   assert.ok(sent, "what a browser sends");
-  return { kind: "site", id: siteId, o, at: "2027-01-01T00:00:00.000Z", words: siteWords(sent) };
+  return { kind: "site", id: siteId, o, at: "2027-01-01T00:00:00.000Z", words: siteWords(settings, sent) };
 }
 async function publish(o: Organiser, eventIds: string[], { pages = LISTS_ALL as unknown[], at = PUBLISHED_AT } = {}): Promise<Page> {
   const siteId = shared.newOwnedSiteId(o.account.address);
@@ -117,18 +124,83 @@ test("putting an event on a website, taking one off or giving it the front place
   assert.deepEqual((await behind(o)).sites, [site.id]);
 });
 
-test("an event that has finished since the publish puts a website behind only when its lists show another one for it", async () => {
+test("an event that has started since the publish puts a website behind when one of its lists shows other events for it, or in another order", async () => {
   const o = organiser();
-  const over = await gig(o, { startDate: "2026-02-01T19:00:00.000Z", endDate: "2026-02-01T23:00:00.000Z" });
+  const START = { startDate: "2026-02-01T19:00:00.000Z", endDate: "2026-02-01T23:00:00.000Z" };
+  const [over, later] = [await gig(o, START), await gig(o)];
   const before = { at: Date.parse("2026-01-01T00:00:00.000Z") };
-  const site = await publish(o, [over], before);
-  const nextOne = await publish(o, [over, await gig(o)], { ...before, pages: [{ sections: [{ id: "g", type: "eventsGrid", mode: "upcoming", max: 1 }] }] });
-  await publishedPages([site, nextOne]);
-  assert.deepEqual(await behind(o), { ...NONE, sites: [nextOne.id] }, "the next one is on it now, with no page of its own");
-  await publishedPages([site, await publishAgain(o, nextOne.id, Date.now())]);
+  const listing = (grid: object) => ({ ...before, pages: [{ sections: [{ id: "g", type: "eventsGrid", ...grid }] }] });
+  const upcoming = await publish(o, [over], before);
+  const nextOne = await publish(o, [over, later], listing({ mode: "upcoming", max: 1 }));
+  const byDate = await publish(o, [over, later], listing({ mode: "all" }));
+  const chosen = await publish(o, [over, later], listing({ mode: "all", sortMode: "manual" }));
+  const oneOnly = await publish(o, [over], { ...before, pages: [{ sections: [{ id: "f", type: "featuredEvent", eventId: over }] }] });
+  await publishedPages([upcoming, nextOne, byDate, chosen, oneOnly]);
+  assert.deepEqual((await behind(o)).sites.sort(), [upcoming.id, nextOne.id, byDate.id].sort(), "off the list of what is on, the next one in its place, and no longer first");
+
+  const again = await Promise.all([upcoming, nextOne, byDate].map((p) => publishAgain(o, p.id, Date.now())));
+  await publishedPages([...again, chosen, oneOnly]);
   assert.deepEqual(await behind(o), NONE);
-  await change(o, over, { startDate: "2026-02-01T19:00:00.000Z", endDate: "2026-02-01T23:00:00.000Z", title: "Renamed" });
-  assert.deepEqual((await behind(o)).sites.sort(), [site.id, nextOne.id].sort(), "it has a page on both, so its words count");
+  await change(o, over, { ...START, title: "Renamed" });
+  assert.equal((await behind(o)).sites.length, 5, "it still has a page on each, so its words count");
+});
+
+test("events sold elsewhere count by their place: one that is over leaves the list too", async () => {
+  const o = organiser();
+  const eventId = await gig(o);
+  const siteId = shared.newOwnedSiteId(o.account.address);
+  feeds.set(indexTopic(siteId), indexOf(siteId, o, [eventId]));
+  const outsideEvents = [{ title: "Elsewhere", href: "https://example.com/e", starts: "2026-02-01T19:00", place: "Hall" }];
+  feeds.set(topicHex(shared.siteConfigTopic(siteId)), { siteId, ownerAddress: o.account.address.toLowerCase(), pages: LISTS_ALL, outsideEvents });
+  assert.equal(shared.outsideCards({ outsideEvents } as never).length, 1, "one that can be shown");
+  await publishedPages([await publishAgain(o, siteId, Date.parse("2026-01-01T00:00:00.000Z"))]);
+  assert.deepEqual((await behind(o)).sites, [siteId]);
+  await publishedPages([await publishAgain(o, siteId, Date.now())]);
+  assert.deepEqual(await behind(o), NONE);
+});
+
+test("the marks themselves are fixed: another way to make them is another number", async () => {
+  const { siteWords, eventPageWords, saysWhat } = await import("../src/lib/site/page-words.js");
+  const [A, B] = ["aaaaaaaa-2222-4333-8444-555555555555", "bbbbbbbb-2222-4333-8444-555555555555"];
+  const head = (title: string, startDate: string, when = "In words") => ({
+    title, imageHash: "ab".repeat(32), description: "About it",
+    event: { startDate, when, location: "Hall", price: "£5.50", series: [{ seriesId: "s1", name: "Entry", price: "£5.50", fee: "£0.50", supply: 50 }] },
+  });
+  const site = { pages: [{ sections: [{ id: "g", type: "eventsGrid", mode: "upcoming" }] }] } as never;
+  const copies = (when?: string) => ({ at: PUBLISHED_AT, events: [
+    { eventId: A, featured: true, head: head("Friday Gig", "2027-02-01T19:00:00.000Z", when) }, { eventId: B, head: head("Last year's", "2026-02-01T19:00:00.000Z") },
+  ] }) as SiteEventCopies;
+  // Every page of every organiser goes out again at once if these change and `MADE_AS` does not.
+  assert.equal(siteWords(site, copies()), "w1:f9f8129bba0885921f4181b56c594ee7");
+  assert.equal(eventPageWords(head("Friday Gig", "2027-02-01T19:00:00.000Z")), "w1:33db3a00783a70157d625c7f3e5020bc");
+  assert.equal(siteWords(site, copies("In other words, from another Node.js")), siteWords(site, copies()), "the same day");
+  assert.deepEqual(["", "w1:00", "w2:00", "00", undefined].map(saysWhat), [true, true, false, false, false]);
+
+  const o = organiser();
+  const page = await publish(o, [await gig(o)]);
+  for (const [words, sites] of [["w1:00", [page.id]], ["", [page.id]], ["w0:00", []], [undefined, []]] as const) {
+    await publishedPages([{ ...page, words }]);
+    assert.deepEqual(await behind(o), { ...NONE, sites }, `${words}: one made another way says nothing`);
+  }
+});
+
+test("each page is named, with what it wants: the same until something else changes", async () => {
+  const o = organiser();
+  const eventId = await gig(o, { subEnsLabel: "gig" });
+  const site = await publish(o, [eventId]);
+  const settings = topicHex(shared.siteConfigTopic(site.id));
+  feeds.set(settings, { ...(feeds.get(settings) as object), theme: { brandName: "The Lock Tavern" } });
+  await publishedPages([site, await publishPage(o, eventId)]);
+  await change(o, eventId, { subEnsLabel: "gig", title: "Friday Gig (late)" });
+  const first = (await ask(o)).pages.sort((a, b) => b.kind.localeCompare(a.kind));
+  assert.deepEqual(first.map(({ wants: _, ...p }) => p), [
+    { kind: "site", id: site.id, name: "The Lock Tavern" }, { kind: "event", id: eventId, name: "Friday Gig (late)", label: "gig" },
+  ]);
+  assert.deepEqual((await ask(o)).pages.sort((a, b) => b.kind.localeCompare(a.kind)), first);
+  await change(o, eventId, { subEnsLabel: "gig", title: "Friday Gig (later)" });
+  const wants = new Map((await ask(o)).pages.map((p) => [p.id, p.wants]));
+  for (const p of first) assert.notEqual(wants.get(p.id), p.wants);
+  assert.equal(wants.get(site.id), (await publishAgain(o, site.id, Date.now())).words, "the mark its next publish leaves");
 });
 
 test("what cannot be read just now is never taken for a change", async () => {
@@ -182,6 +254,10 @@ test("settings that name no end of events are read no further than a publish ask
   feeds.set(topic, settings);
   assert.deepEqual(await Promise.all([behind(o), behind(o)]), [NONE, NONE]);
   const src = readFileSync(new URL("../src/lib/site/pages-behind.ts", import.meta.url), "utf8");
+  const lists = [{ sections: Array.from({ length: shared.SITE_EVENT_LISTS_MAX + 1 }, (_, i) => ({ id: `g${i}`, type: "eventsGrid", mode: "all" })) }];
+  feeds.set(topic, { ...settings, pages: lists });
+  assert.deepEqual(await behind(o), { ...NONE, unsure: true }, "more lists than a publish takes");
+  feeds.set(topic, settings);
   assert.match(src, /siteEventAnswers\(ids, owner\)/);
   assert.match(src, /const ids = siteEventIds\(/, "the ceiling is the publish's own");
   assert.match(src, /pagesBehind = \(owner: string\).*=> oneAtATime\(owner\.toLowerCase\(\)/);
@@ -210,7 +286,7 @@ test("an event page is behind once its event says something else, and is named w
 test("an event's page read only in part is not taken for a changed one; one account can ask so often and no more", async () => {
   const o = organiser();
   const eventId = await gig(o);
-  await publishedPages([{ ...(await publishPage(o, eventId)), words: "00" }]);
+  await publishedPages([{ ...(await publishPage(o, eventId)), words: "w1:00" }]);
   assert.deepEqual(await behind(o), { ...NONE, events: [{ eventId }] });
   const soc = await signed(o, eventId, { ...GIG, title: "Renamed" });
   chunks.set(soc.address, soc.raw);
@@ -233,7 +309,7 @@ test("only the asker's own pages, by their last publish, and never one WoCo took
   const mine = await gig(o);
   const theirs = await gig(other);
   const [site, down, old] = [await publish(o, [mine]), await publish(o, [mine]), await publish(o, [mine])];
-  const stale = "00";
+  const stale = "w1:00";
   const store = await import("../src/lib/takedown/store.js");
   assert.ok(store.recordTakedown({ kind: "site", id: down.id, reason: "scam", by: "op" }).ok);
   await publishedPages([
@@ -262,28 +338,35 @@ test("the words a page was published with outlive a restart, and are the last pu
 });
 
 test("a publish its organiser has not signed for is behind; only its own signature ends that, and only for the last build", async () => {
-  const { onceSigned, updateStored } = await import("../src/lib/site/page-words.js");
-  const { calculateSocAddress, beeFeedUpdateIdentifier } = shared;
+  const { updateStored } = await import("../src/lib/site/page-signed.js");
+  const { beginDeploy, updateAddress } = await import("../src/lib/site/deploy-guard.js");
+  const { signSoc } = await import("../../web/src/lib/swarm/soc-sign.js");
   const o = organiser();
   const [eventId, names] = [await gig(o), await publishedPages([])];
-  const page = await publishPage(o, eventId);
+  const { words } = await publishPage(o, eventId);
   const manifest = "ef".repeat(32);
-  const owner = `0x${"5e".repeat(20)}`;
-  const addressOf = (index: number) =>
-    Buffer.from(calculateSocAddress(beeFeedUpdateIdentifier("a-page", index), new Uint8Array(20).fill(0x5e))).toString("hex");
-  const deploy = (index: number, latestRef: string) => {
-    const words = onceSigned(page.words!, { owner, topic: "a-page", index }, { manifest, latestRef });
-    assert.ok(names.recordNameTarget(manifest, { kind: "event", id: eventId, owner: o.account.address, latestRef, words }));
+  const updateOf = (index: number) => ({ owner: o.signer.address, topic: "a-page", index });
+  /** A build whose root node is one byte over and over, handed to the browser to sign. */
+  const deploy = (index: number) => {
+    const latestRef = mantarayNodeAddress(new Uint8Array(64).fill(index + 1));
+    assert.ok(names.recordNameTarget(manifest, { kind: "event", id: eventId, owner: o.account.address, latestRef, words: "" }));
+    beginDeploy(`page:${index}`)!({ ...updateOf(index), build: { manifest, latestRef, words: words!, dest: "etherna" } });
+  };
+  const store = (index: number, build = index) => {
+    const soc = signSoc({ signerPrivKey: o.signer.privateKey, identifier: shared.beeFeedUpdateIdentifier("a-page", index), payload: new Uint8Array(64).fill(build + 1) });
+    const address = updateAddress(updateOf(index));
+    chunks.set(address, Buffer.from([soc.identifier, soc.signature, soc.span, soc.payload].map((h) => h.replace(/^0x/, "")).join(""), "hex"));
+    updateStored(address);
   };
   const BEHIND = { ...NONE, events: [{ eventId }] };
-  deploy(0, "01".repeat(32));
+  deploy(0);
   assert.deepEqual(await behind(o), BEHIND);
-  deploy(1, "02".repeat(32));
-  updateStored(addressOf(0));
-  updateStored(addressOf(7));
+  deploy(1);
+  store(0);
+  store(7);
   assert.deepEqual(await behind(o), BEHIND, "the first build's signature says nothing of the second");
-  updateStored(addressOf(1));
-  assert.deepEqual(await behind(o), NONE);
+  store(1);
+  assert.deepEqual(await behind(o), NONE, "asked while it is still being read back, the answer waits for it");
 });
 
 test("a page published again by itself is never built on a read that is not certain", async () => {

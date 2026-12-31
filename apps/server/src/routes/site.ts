@@ -43,7 +43,7 @@ import {
 import { siteRuntimeReleases } from "../lib/site/runtime-release.js";
 import { isSafeIdParam, resolveDeployApiUrl } from "../lib/site/deploy-config.js";
 import { ledgersAreOurs, suggestedHead } from "../lib/site/event-head.js";
-import { eventPageWords, onceSigned } from "../lib/site/page-words.js";
+import { eventPageWords, NOT_YET } from "../lib/site/page-words.js";
 
 /**
  * Single-event pages (#614, #617; built in the browser since #1032 slice 5).
@@ -297,8 +297,8 @@ site.post("/deploy", requireAuth, async (c) => {
         console.warn("[site/deploy] etherna feed-manifest offer failed (non-fatal):", e));
       // The page's name shows THIS build, whatever the feed later says (name-targets.ts).
       // Not recorded = the name still shows the previous build, so the response says so.
-      const words = onceSigned(eventPageWords(head), toSign, { manifest: feedManifestHash, latestRef: contentHash });
-      nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words });
+      toSign.build = { manifest: feedManifestHash, latestRef: contentHash, words: eventPageWords(head), dest: "etherna" };
+      nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words: NOT_YET });
       // The page's custom domains follow its feed manifest, which a passkey removal changes
       // (fire-and-forget; only once recorded - a domain shows the record, deploy-record.ts).
       if (nameRecorded) {

@@ -84,7 +84,7 @@ import { companyFooterHtml } from "../lib/email/company-footer.js";
 import { readSiteEventsList, siteEventsChanged, withoutHidden } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
 import { siteEventAnswers, siteEventsRefusal } from "../lib/site/site-event-copies.js";
-import { onceSigned, siteWords } from "../lib/site/page-words.js";
+import { NOT_YET, siteWords } from "../lib/site/page-words.js";
 import { pagesBehind } from "../lib/site/pages-behind.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
@@ -1292,8 +1292,10 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Not recorded = the name still shows the previous build, so the response says so.
     let nameRecorded = true;
     if (feedManifestHash) {
-      const said = events ? siteWords(events) : undefined;
-      const words = said !== undefined && toSign ? onceSigned(said, toSign, { manifest: feedManifestHash, latestRef: contentHash }) : said;
+      const said = events && siteWords(site, events);
+      // A page its owner's signature moves is not there yet, also when there was nothing to give them to sign.
+      const words = said && feedOwnerSigner ? NOT_YET : said;
+      if (said && toSign) toSign.build = { manifest: feedManifestHash, latestRef: contentHash, words: said, dest: pointer.rail };
       nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words });
     }
 
