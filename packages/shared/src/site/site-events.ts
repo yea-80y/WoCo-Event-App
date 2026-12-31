@@ -63,8 +63,8 @@ export const cardsOf = (copies: SiteEventCopies): EventCard[] =>
   }));
 
 /**
- * What the server says of one event: its display values, that it was deleted, or that it could not
- * be read just now. Absent: it can have no page. `keep`: it is cancelled and the asker's own, so
+ * What the server says of one event: its display values, that it was deleted or taken down, or that
+ * it could not be read just now. Absent: it can have no page. `keep`: it is cancelled and the asker's own, so
  * its page may stay once it has left the site's list; the server takes no other event from off it.
  */
 export type SiteEventAnswer =
