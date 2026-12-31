@@ -143,6 +143,7 @@
     gap: 0.4rem;
     font-size: 0.875rem;
     color: var(--text-secondary);
+    --pages-line: var(--text);
   }
   .cancelled p {
     margin: 0;

@@ -87,16 +87,19 @@ test("a design saved on another device meanwhile is the one that goes out, and n
   assert.deepEqual(seen, [4, 5]);
 });
 
-test("a publish the server refuses is not taken for one that went out", async () => {
-  assert.deepEqual(await site({ deploy: async () => ({ ok: false, status: 403, error: "Verify first", code: "STRIPE_VERIFICATION_REQUIRED" }) }).again(), { error: "Verify first", code: "STRIPE_VERIFICATION_REQUIRED" });
+test("a publish the server refuses is not taken for one that went out", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  assert.deepEqual(await site({ deploy: async () => ({ ok: false, status: 403, error: "Verify first", code: "STRIPE_VERIFICATION_REQUIRED" }) }).again(), { code: "STRIPE_VERIFICATION_REQUIRED" });
   assert.equal(await site({ deploy: async () => ({ ok: false, status: 409, code: "DEPLOY_IN_PROGRESS" }) }).again(), "busy");
 });
 
-test("the server's own words are passed on, its faults are not", () => {
+test("a refusal is passed on by its code; the server's own words go to the log", (t) => {
+  const warned = t.mock.method(console, "warn", () => {});
   for (const code of ["DEPLOY_IN_PROGRESS", "STORAGE_BUSY", "SITE_SETTINGS_CHANGED"]) assert.equal(refusal({ ok: false, status: 409, code, error: "wait" }), "busy", code);
-  assert.deepEqual(refusal({ ok: false, status: 403, error: "Verify first" }), { error: "Verify first" });
+  assert.equal(warned.mock.callCount(), 0);
+  assert.deepEqual(refusal({ ok: false, status: 409, error: "Malformed site collection", code: "COLLECTION_MISMATCH" }), { code: "COLLECTION_MISMATCH" });
+  assert.ok(warned.mock.calls[0]!.arguments.includes("Malformed site collection"));
   assert.deepEqual(refusal({ ok: false, status: 502, error: "HTTP 502: <html>" }), {});
-  assert.deepEqual(refusal({ ok: false, error: "no status" }), {});
 });
 
 // ── One publish at a time ───────────────────────────────────────────────────

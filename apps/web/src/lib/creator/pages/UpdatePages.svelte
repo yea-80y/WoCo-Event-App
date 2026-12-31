@@ -4,23 +4,23 @@
   import { navigate } from "../../router/router.svelte.js";
   import { shownMessage } from "../../shown-error.js";
   import { pageRefresh } from "./page-refresh.svelte.js";
-  import { reasons, screenFor } from "./pages-words.js";
-  import type { RefreshStatus, StuckPage } from "./refresh-run.js";
+  import { pressFor, reasons, SLOW } from "./pages-words.js";
+  import type { StuckPage } from "./refresh-run.js";
 
   interface Props {
     pages: StuckPage[];
-    /** Off on a page's own card. */
-    named?: boolean;
-    onended?: (outcome: RefreshStatus | null) => void;
+    /** In a line of text: a button that reads as a link, beside the screen's own. */
+    inline?: boolean;
   }
-  let { pages, named = true, onended }: Props = $props();
+  let { pages, inline = false }: Props = $props();
 
   let working = $state(false);
   let refused = $state("");
-  const screen = $derived(screenFor(pages));
+  const press = $derived(pressFor(pages));
+  const slow = $derived(pageRefresh.slow && !working);
+  const why = $derived(working ? [] : slow ? [SLOW] : refused ? [refused] : reasons(pages));
 
   async function update(): Promise<void> {
-    const tell = onended; // this goes from the screen once there is nothing left to update
     working = true;
     refused = "";
     try {
@@ -28,8 +28,7 @@
       if (!(await auth.ensureSession())) return;
       // Opens the key this device signs pages with, for a sign-in that has not needed it yet.
       if (!(await auth.getContentFeedSigner())) return;
-      const outcome = await pageRefresh.again();
-      tell?.(outcome);
+      await pageRefresh.again();
     } catch (e) {
       refused = shownMessage(e, "Nothing was updated. Try again in a moment.");
     } finally {
@@ -38,17 +37,20 @@
   }
 </script>
 
-{#if !working}
-  {#each refused ? [refused] : reasons(pages, named) as why, i (i)}
-    <p class="why">{why}</p>
-  {/each}
-{/if}
-{#if screen}
-  <button class="btn btn--ghost" onclick={() => navigate(screen.path)}>{screen.label}</button>
-{:else}
-  <button class="btn btn--ghost" onclick={update} disabled={working}>{working ? "Updating…" : "Update now"}</button>
+{#each why as text (text)}
+  <p class="why">{text}</p>
+{/each}
+{#if !slow}
+  {@const look = inline ? "btn btn--text" : "btn btn--ghost"}
+  {#if press === "stripe"}
+    <button class={look} onclick={() => navigate("/creator")}>Set up Stripe</button>
+  {:else if press === "reload"}
+    <button class={look} onclick={() => window.location.reload()}>Reload the page</button>
+  {:else}
+    <button class={look} onclick={update} disabled={working}>{working ? "Updating…" : "Update now"}</button>
+  {/if}
 {/if}
 
 <style>
-  .why { flex-basis: 100%; margin: 0 0 0.25rem;color: var(--text); overflow-wrap: anywhere; }
+  .why { flex-basis: 100%; margin: 0; color: var(--text); overflow-wrap: anywhere; }
 </style>

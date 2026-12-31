@@ -180,13 +180,16 @@ say what their events say.
   by hand first. Changing what goes into a mark without a new number publishes every page of everybody at once.
 - A deploy whose pointer the organiser's browser signs counts only once the update is read back and names that build
   (`lib/site/page-signed.ts`): storage can lose an update it accepted, and keeps the first one given at a number. A lost
-  one frees its number, so the next publish leaves no gap in the feed.
+  one frees its number, so the next publish leaves no gap in the feed. A number taken again by a newer publish is that
+  one's alone: the relay refuses the older build's late signature (`PUBLISHED_SINCE`), or the page would go back to it.
 - The app looks at once after Save, Cancel and Delete, a few seconds after any other change, when an account opens the
   organiser app and when a tab is come back to (`creator/pages/refresh-when.ts`); it publishes, then asks again
   (`refresh-run.ts`). It uses only a session and a feed key already open on the device and never opens a sign-in or a
-  passkey sheet. A page that is refused twice is left alone until its own events change.
+  passkey sheet. A page that is refused twice is left alone until its own events change, and none goes out more than six
+  times in a row without a change by its organiser.
 - The screen where the change was made says how it went (`PagesLine.svelte`). Any other failure is a notice at the top of
-  the organiser pages and on the website's card, with the reason and one button. Success elsewhere says nothing.
+  the organiser pages and on the website's card, with one button. Success elsewhere says nothing. What the organiser can
+  do about a refusal is said in the app's own words by the server's code (`pages-words.ts`): a new code needs its words.
 - A website goes out exactly as last published, from the organiser's own signed settings, never from a draft. Nothing
   is published on a read that is not certain, and the server refuses a build from settings that were replaced since
   (`SITE_SETTINGS_CHANGED`), the builder's too. It is a full publish, so it also moves the site to the latest runtime.

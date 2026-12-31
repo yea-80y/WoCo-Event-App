@@ -22,11 +22,12 @@ export interface SiteIO {
 
 const SETTINGS_CHANGED_CODE = "SITE_SETTINGS_CHANGED";
 
-/** A refusal in the server's own words is worth showing; a fault is not. */
-export const refusal = (res: ApiResponse<unknown>): Published =>
-  isStorageBusy(res) || res.code === SETTINGS_CHANGED_CODE
-    ? "busy"
-    : (res.status ?? 500) < 500 && res.error ? { error: res.error, ...(res.code ? { code: res.code } : {}) } : {};
+export function refusal(res: ApiResponse<unknown>): Published {
+  if (isStorageBusy(res) || res.code === SETTINGS_CHANGED_CODE) return "busy";
+  // The server's words are for whoever looks into it: the organiser is told what to do (pages-words.ts).
+  console.warn("[pages] refused:", res.status, res.code, res.error);
+  return res.code ? { code: res.code } : {};
+}
 
 const sameNames = (a: Record<string, string> = {}, b: Record<string, string>) =>
   Object.keys(a).length === Object.keys(b).length && Object.entries(b).every(([id, name]) => a[id] === name);

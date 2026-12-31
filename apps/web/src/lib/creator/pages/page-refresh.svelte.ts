@@ -13,6 +13,9 @@ class PageRefresh {
   status = $state.raw<RefreshStatus | null>(null);
   /** The pages that need their organiser, until the next look has ended. */
   stuck = $state.raw<StuckPage[]>([]);
+  /** Its organiser pressed the button, and it is not done yet. */
+  slow = $state(false);
+  #pressed = false;
 
   /** Screens that say themselves how it goes: the notice leaves it to them. */
   #lines = $state(0);
@@ -27,8 +30,11 @@ class PageRefresh {
     show: (status) => {
       // A look nobody asked for with a change of theirs is no news until it has ended.
       if (status?.kind === "looking") return;
-      if (status?.kind === "behind") this.stuck = status.pages;
-      else if (status?.kind !== "updating") this.stuck = [];
+      if (status?.kind === "later") this.slow = this.#pressed;
+      else if (status?.kind !== "updating") {
+        this.stuck = status?.kind === "behind" ? status.pages : [];
+        this.slow = this.#pressed = false;
+      }
       // "Updated" stands until the next change: a later look with nothing to do does not take it back.
       const news = status?.kind === "behind" || status?.kind === "updating" || status?.kind === "updated";
       if (news || this.status?.kind !== "updated") this.status = status;
@@ -49,7 +55,10 @@ class PageRefresh {
     this.status = { kind: "looking" };
     return this.#when.now();
   };
-  again = this.#when.again;
+  again = (): Promise<RefreshStatus | null> => {
+    this.#pressed = true;
+    return this.#when.again();
+  };
   cameBack = this.#when.cameBack;
 
   /** For as long as a screen says it. */
@@ -62,6 +71,7 @@ class PageRefresh {
   forget = (): void => {
     this.status = null;
     this.stuck = [];
+    this.slow = this.#pressed = false;
     this.#closed = "";
   };
 }

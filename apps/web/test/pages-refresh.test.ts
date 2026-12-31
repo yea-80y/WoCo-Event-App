@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { PageBehind, PagesBehind } from "@woco/shared";
 import { onPagesChanged, pagesChanged } from "../src/lib/api/pages-changed.ts";
-import { lineWords, pagesWords, reasons, screenFor, STILL_OLD } from "../src/lib/creator/pages/pages-words.ts";
+import { lineWords, pagesWords, pressFor, reasons, STILL_OLD } from "../src/lib/creator/pages/pages-words.ts";
 import { REFRESH_WAITS_MS, refreshPages, type Published, type RefreshStatus, type Tries } from "../src/lib/creator/pages/refresh-run.ts";
 
 const site = (id = "s2-a", wants = "w1:a"): PageBehind => ({ kind: "site", id, wants });
@@ -70,11 +70,24 @@ test("a page that went out twice and still does not show is no business of its o
   assert.match(String(warned.mock.calls[0]?.arguments[0]), /s2-a went out and does not show/);
 });
 
+test("a page whose events are said to say something else at every ask does not go out for ever", async (t) => {
+  const warned = t.mock.method(console, "warn", () => {});
+  const answers = Array.from({ length: 49 }, (_, n) => behind(site("s2-a", `w1:${n}`)));
+  const r = await run(answers);
+  assert.deepEqual([r.published.length, r.asks, r.waits, r.last.kind], [6, 7, [], "later"]);
+  assert.equal(warned.mock.callCount(), 1, "and it leaves a line for whoever looks into it");
+  const other = await run([...answers.slice(0, 6), behind(site("s2-a", "w1:x"), event()), behind(site("s2-a", "w1:y"))]);
+  assert.deepEqual(other.published.slice(5), ["s2-a", "e-1"], "another page is not held up by it");
+  // Six changes by its organiser are six publishes, and the seventh is one more.
+  const edited = await run([...answers.slice(0, 6), unsure(), ...answers.slice(6, 8), NONE], [null], { woken: [1] });
+  assert.equal(edited.published.length, 8);
+});
+
 test("a refused page says so, is tried once more after a wait, and is then left to the button", async () => {
-  const r = await run([behind(site())], [{ error: "Not today", code: "X" }]);
+  const r = await run([behind(site())], [{ code: "X" }]);
   assert.deepEqual([r.published.length, r.waits], [2, REFRESH_WAITS_MS.slice(0, 1)]);
   assert.deepEqual(r.told, ["updating", "behind", "updating", "behind"]);
-  assert.deepEqual(r.last, { kind: "behind", pages: [{ ...site(), why: { error: "Not today", code: "X" } }] });
+  assert.deepEqual(r.last, { kind: "behind", pages: [{ ...site(), why: { code: "X" } }] });
   const second = await run([behind(site()), behind(site()), behind(site()), NONE], [{}, null]);
   assert.deepEqual(second.told, ["updating", "behind", "updating", "updated"], "and it ends well when the second one works");
 });
@@ -86,9 +99,9 @@ test("each page carries its own reason, and one that went out carries none", asy
     if (p.id === "s2-b") return "busy";
     if (!first) return null;
     first = false;
-    return { error: "Verify first" };
+    return { code: "VERIFY" };
   });
-  assert.deepEqual(r.said.find((s) => s.kind === "behind"), { kind: "behind", pages: [{ ...a, why: { error: "Verify first" } }] }, "one still busy is not yet called stuck");
+  assert.deepEqual(r.said.find((s) => s.kind === "behind"), { kind: "behind", pages: [{ ...a, why: { code: "VERIFY" } }] }, "one still busy is not yet called stuck");
   assert.deepEqual(r.last, { kind: "behind", pages: [b] }, "and the other's reason went with it");
 });
 
@@ -116,11 +129,11 @@ test("with no key open here to sign with, it is said at once and not tried again
 });
 
 test("a page that was refused is not tried at the next change of another, but at the next change of its own events", async () => {
-  const first = await run([behind(site())], [{ error: "no" }]);
+  const first = await run([behind(site())], [{ code: "NO" }]);
   assert.equal(first.published.length, 2);
   const other = await run([behind(site(), event()), behind(site())], [null], { tried: first.tried });
   assert.deepEqual(other.published, ["e-1"], "only the other page goes out");
-  assert.deepEqual(other.last, { kind: "behind", pages: [{ ...site(), why: { error: "no" } }] }, "and it is still said to be stuck");
+  assert.deepEqual(other.last, { kind: "behind", pages: [{ ...site(), why: { code: "NO" } }] }, "and it is still said to be stuck");
   const own = await run([behind(site("s2-a", "w1:b")), NONE], [null], { tried: first.tried });
   assert.deepEqual([own.published, own.last.kind], [["s2-a"], "updated"]);
 });
@@ -177,19 +190,36 @@ test("the line under a saved change", () => {
   assert.equal(lineWords(null), "");
 });
 
-test("a reason names its page, and one that only the page's own screen can end leads there", () => {
-  const why = { error: "Verify first", code: "STRIPE_VERIFICATION_REQUIRED" };
-  assert.deepEqual(
-    reasons([{ ...site(), name: "The Fox", why }, { ...event(), why: { error: "No" } }, { ...site("s2-b"), why: {} }, site("s2-c")]),
-    ["The Fox: Verify first", "No"],
-  );
-  assert.deepEqual(reasons([{ ...site(), name: "The Fox", why }], false), ["Verify first"], "on its own card");
-  assert.equal(screenFor([]), null);
-  assert.equal(screenFor([{ ...site(), why: { error: "x" } }]), null);
-  assert.equal(screenFor([{ ...site(), why }, site("s2-b")]), null, "the button still helps the other one");
-  assert.equal(screenFor([{ ...site(), why }])?.path, "/creator/sites");
-  assert.equal(screenFor([{ ...event(), why }])?.path, "/creator/events/e-1");
-  assert.equal(screenFor([{ ...event(), why }, { ...site(), why }])?.path, "/creator/sites");
+test("a reason says what to do, once, and the button does what helps", () => {
+  const page = (code?: string, id = "s2-a") => ({ ...site(id), why: code ? { code } : {} });
+  const stripe = "STRIPE_VERIFICATION_REQUIRED";
+  assert.match(reasons([page(stripe)])[0]!, /verified Stripe account/);
+  assert.match(reasons([page("FREE_HOSTING_QUOTA_EXCEEDED")])[0]!, /storage is full\. Write to support@/);
+  for (const code of ["CLIENT_BUILD_REQUIRED", "COLLECTION_MISMATCH"]) assert.match(reasons([page(code)])[0]!, /Reload the page/, code);
+  const tried = reasons([page()]);
+  assert.match(tried[0]!, /did not go through\. Try again/, "a fault, or a refusal nobody has words for");
+  assert.deepEqual(reasons([page("SITE_ID_RETIRED")]), tried);
+  assert.deepEqual(reasons([page(), page(undefined, "s2-b"), page(stripe, "s2-c")]).length, 2, "each reason once");
+  assert.deepEqual(reasons([site()]), [], "it only waits for the button");
+
+  assert.equal(pressFor([]), "update");
+  assert.equal(pressFor([site()]), "update");
+  assert.equal(pressFor([page()]), "update");
+  assert.equal(pressFor([page("FREE_HOSTING_QUOTA_EXCEEDED")]), "update", "once there is room again");
+  assert.equal(pressFor([page(stripe), page(stripe, "s2-b")]), "stripe");
+  assert.equal(pressFor([page("COLLECTION_MISMATCH")]), "reload");
+  for (const other of [site("s2-b"), page(undefined, "s2-b")]) {
+    assert.equal(pressFor([page(stripe), other]), "update", "it still helps the other one");
+    assert.equal(pressFor([other, page(stripe)]), "update");
+  }
+});
+
+test("the server's refusals have words here under the codes it sends", () => {
+  const routes = ["sites.ts", "site.ts"].map((f) => readFileSync(new URL(`../../server/src/routes/${f}`, import.meta.url), "utf-8")).join();
+  for (const code of ["STRIPE_VERIFICATION_REQUIRED", "FREE_HOSTING_QUOTA_EXCEEDED", "CLIENT_BUILD_REQUIRED", "COLLECTION_MISMATCH"]) {
+    assert.ok(routes.includes(`code: "${code}"`), code);
+    assert.notDeepEqual(reasons([{ ...site(), why: { code } }]), reasons([{ ...site(), why: {} }]), code);
+  }
 });
 
 // ── What Node cannot load ───────────────────────────────────────────────────
@@ -219,9 +249,9 @@ test("every way an event or a website's list changes is told", () => {
 test("save, cancel and delete look at once, and say it where they were pressed", () => {
   const panel = src("lib/creator/events/EditEventPanel.svelte"), dashboard = src("lib/creator/dashboard/Dashboard.svelte");
   assert.match(panel, /saved = true;\s*void pageRefresh\.now\(\);/);
-  assert.match(panel, /<PagesLine said="Changes saved\."/);
-  assert.match(panel, /await deleteEvent\([^\n]*\n\s*deleted = true;\s*ondeleted\(\);\s*const pages = \(await pageRefresh\.now\(\)\)\?\.kind;/);
-  assert.match(panel, /<PagesLine said="Event deleted\." \/>/);
+  assert.match(panel, /onclick=\{save\}[\s\S]*?<\/button>\s*<!--[^\n]*-->\s*\{#if saved && !error\}\s*<PagesLine said="Changes saved\."/, "below the button, which does not move");
+  assert.match(panel, /await deleteEvent\([^\n]*\n\s*deleted = true;\s*ondeleted\(\);\s*const pages = \(await pageRefresh\.now\(\)\)\?\.kind \?\? "nothing";\s*\/\/[^\n]*\s*if \(pages === "nothing" && !left\) onleave\(\);/);
+  assert.match(panel, /<PagesLine said="Event deleted\." otherwise="[^"]*You can leave this page\." \/>/);
   assert.match(dashboard, /oncancelled=\{[\s\S]{0,120}cancelledJustNow = true;\s*void pageRefresh\.now\(\);/);
   assert.match(src("lib/creator/dashboard/CancellationStatus.svelte"), /\{#if justNow\}<PagesLine /);
 });
@@ -250,7 +280,7 @@ test("the live wiring: this account's session, and a save that never lands on an
 });
 
 test("the button, and only the button, unlocks first", () => {
-  assert.match(src("lib/creator/pages/UpdatePages.svelte"), /await auth\.ensureOrganiserUnlock\(\);\s*if \(!\(await auth\.ensureSession\(\)\)\) return;[\s\S]*?if \(!\(await auth\.getContentFeedSigner\(\)\)\) return;\s*const outcome = await pageRefresh\.again\(\);/);
+  assert.match(src("lib/creator/pages/UpdatePages.svelte"), /await auth\.ensureOrganiserUnlock\(\);\s*if \(!\(await auth\.ensureSession\(\)\)\) return;[\s\S]*?if \(!\(await auth\.getContentFeedSigner\(\)\)\) return;\s*await pageRefresh\.again\(\);/);
 });
 
 test("a publish says which settings it was built from", () => {

@@ -7,7 +7,7 @@
   import { untrack } from "svelte";
   import { router } from "../../router/router.svelte.js";
   import { pageRefresh } from "./page-refresh.svelte.js";
-  import { pagesWords, STILL_OLD } from "./pages-words.js";
+  import { lineWords, pagesWords, STILL_OLD } from "./pages-words.js";
   import UpdatePages from "./UpdatePages.svelte";
   import type { StuckPage } from "./refresh-run.js";
 
@@ -20,6 +20,8 @@
     onPage = router.params;
     if (another) done = "";
     if (pageRefresh.notice.length === 0) {
+      // By the button or by themselves: what was here to read says how it ended.
+      untrack(() => { if (shown && pageRefresh.status?.kind === "updated") done = lineWords(pageRefresh.status); });
       shown = false;
       return;
     }
@@ -41,12 +43,12 @@
     <h2 id="pages-notice">{STILL_OLD}</h2>
     <p>People who open {people} see the latest. Update {it} so Google and shared links do too.</p>
     <div class="actions">
-      <UpdatePages {pages} onended={(how) => { if (how?.kind === "updated") done = `Your ${pagesWords(how.pages).what} ${pagesWords(how.pages).are} updated.`; }} />
-      <button class="btn btn--text" onclick={pageRefresh.putOff}>Later</button>
+      <UpdatePages {pages} />
+      <button class="btn btn--text" onclick={pageRefresh.putOff}>{pageRefresh.slow ? "Close" : "Later"}</button>
     </div>
   </section>
 {:else if done}
-  <p class="done" aria-hidden="true">{done}</p>
+  <p class="notice done" aria-hidden="true">{done}</p>
 {/if}
 
 <style>
@@ -63,5 +65,5 @@
   h2 { margin: 0; color: var(--text); font-size: 0.9375rem; font-weight: 600; line-height: 1.4; }
   p { margin: 0.25rem 0 0; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin-top: 0.75rem; }
-  .done { margin: 0 0 1.5rem; color: var(--accent-text); font-size: 0.875rem; }
+  .done { margin-top: 0; color: var(--accent-text); }
 </style>

@@ -239,9 +239,9 @@
       await deleteEvent(event.eventId, { feedSigner });
       deleted = true;
       ondeleted();
-      const pages = (await pageRefresh.now())?.kind;
+      const pages = (await pageRefresh.now())?.kind ?? "nothing";
       // No published page showed it: nothing here is worth staying for.
-      if (pages !== "updated" && pages !== "behind" && !left) onleave();
+      if (pages === "nothing" && !left) onleave();
     } catch (e) {
       deleteError = e instanceof Error ? e.message : "Failed to delete event";
     } finally {
@@ -252,7 +252,7 @@
 
 {#if deleted}
 <div class="edit-panel">
-  <PagesLine said="Event deleted." />
+  <PagesLine said="Event deleted." otherwise="Any page that showed it is being updated. You can leave this page." />
   <button class="btn btn--ghost save-btn" onclick={onleave}>Back to your events</button>
 </div>
 {:else}
@@ -327,9 +327,6 @@
   {#if error}
     <p class="field-error">{error}</p>
   {/if}
-  {#if saved && !error}
-    <PagesLine said="Changes saved." otherwise="Attendee pages update within a minute or two." />
-  {/if}
   {#if endPhase && endPhase.phase !== "saved"}
     <ChangeSavingStatus phase={endPhase} oncancel={() => void endChange?.cancel()} what="new end date" />
   {/if}
@@ -337,6 +334,10 @@
   <button class="btn btn--primary save-btn" onclick={save} disabled={!canSave}>
     {saving ? "Saving…" : "Save changes"}
   </button>
+  <!-- Below it: the button stays under the finger that pressed it. -->
+  {#if saved && !error}
+    <PagesLine said="Changes saved." otherwise="Attendee pages update within a minute or two." />
+  {/if}
 
   {#if ledger2 && !event.cancelledAt && ledger2.series.some((s) => !s.seated)}
     <TicketNumbersPanel {event} view={ledger2} onchanged={(v) => (ledger2 = v)} />

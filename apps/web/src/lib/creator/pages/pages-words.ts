@@ -1,4 +1,4 @@
-import type { PageBehind } from "@woco/shared";
+import { SUPPORT_EMAIL, type PageBehind } from "@woco/shared";
 import type { RefreshStatus, StuckPage } from "./refresh-run.js";
 
 /** What to call these pages after "your". */
@@ -21,16 +21,27 @@ export function lineWords(status: RefreshStatus | null, otherwise = ""): string 
   return status.kind === "updating" ? `Updating your ${what}…` : `Your ${what} ${are} updated.`;
 }
 
-/** Why, in the server's own words, and of which page (`named: false` on that page's own card, which says it already). */
-export const reasons = (pages: readonly StuckPage[], named = true): string[] =>
-  pages.flatMap(({ name, why }) => (why?.error ? [named && name ? `${name}: ${why.error}` : why.error] : []));
+/** Pressed for, and still not done. */
+export const SLOW = "This is taking longer than usual. You can leave this page - it is tried again by itself.";
 
-/** Refusals that pressing again does not end: something has to be done on the page's own screen first. */
-const NEEDS_ITS_SCREEN = new Set(["STRIPE_VERIFICATION_REQUIRED", "BATCH_PURCHASE_REQUIRED", "FREE_HOSTING_QUOTA_EXCEEDED"]);
+/** What stands in the way when it is something to act on, and what to press for it (`update`: nothing but trying again). */
+type Press = "update" | "stripe" | "reload";
+const OLD_APP = { why: "This tab may have an older version of WoCo open. Reload the page and it is tried again.", press: "reload" } as const;
+const WAYS: Record<string, { why: string; press?: Press }> = {
+  STRIPE_VERIFICATION_REQUIRED: { why: "Websites need a verified Stripe account, and yours is not verified at the moment.", press: "stripe" },
+  FREE_HOSTING_QUOTA_EXCEEDED: { why: `Your free website storage is full. Write to ${SUPPORT_EMAIL} and we will help.` },
+  CLIENT_BUILD_REQUIRED: OLD_APP,
+  COLLECTION_MISMATCH: OLD_APP,
+};
+const ANYTHING_ELSE = { why: "We tried, and it did not go through. Try again in a few minutes.", press: undefined };
 
-/** Where the organiser has to go for these pages, when that is the only thing that helps. */
-export function screenFor(pages: readonly StuckPage[]): { path: string; label: string } | null {
-  if (pages.length === 0 || !pages.every(({ why }) => why?.code && NEEDS_ITS_SCREEN.has(why.code))) return null;
-  const event = pages.every((p) => p.kind === "event") ? pages[0] : null;
-  return event ? { path: `/creator/events/${event.id}`, label: "Open the event" } : { path: "/creator/sites", label: "Open your websites" };
+const wayOf = ({ why }: StuckPage) => why && (WAYS[why.code ?? ""] ?? ANYTHING_ELSE);
+
+/** Each reason once. None for a page that only waits for the button: no key open here, or being published elsewhere. */
+export const reasons = (pages: readonly StuckPage[]): string[] => [...new Set(pages.flatMap((p) => wayOf(p)?.why ?? []))];
+
+/** What helps every one of them, or `update` while that still helps one. */
+export function pressFor(pages: readonly StuckPage[]): Press {
+  const [first = "update", ...others] = new Set(pages.map((p) => wayOf(p)?.press ?? "update"));
+  return others.length === 0 ? first : "update";
 }

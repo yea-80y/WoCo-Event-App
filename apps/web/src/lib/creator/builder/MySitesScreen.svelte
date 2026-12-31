@@ -165,7 +165,7 @@
               {#if rec.removed}
                 <p class="card-meta">WoCo took this website down. Think that's wrong? <a href={routeHref(reportPath("site", rec.siteId))}>Tell us</a>.</p>
               {:else if rec.publishedAt}
-                <p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>
+                {#if !old}<p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>{/if}
               {:else}
                 <p class="card-meta">Not yet published - saved on this device only</p>
               {/if}
@@ -173,7 +173,7 @@
               {#if old}
                 <div class="card-stuck">
                   <p>{STILL_OLD}.</p>
-                  <UpdatePages pages={[old]} named={false} />
+                  <UpdatePages pages={[old]} />
                 </div>
               {/if}
 

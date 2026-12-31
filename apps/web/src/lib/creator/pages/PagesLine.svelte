@@ -5,7 +5,7 @@
    */
   import { onMount } from "svelte";
   import { pageRefresh } from "./page-refresh.svelte.js";
-  import { lineWords } from "./pages-words.js";
+  import { lineWords, SLOW } from "./pages-words.js";
   import UpdatePages from "./UpdatePages.svelte";
 
   interface Props {
@@ -20,9 +20,9 @@
 </script>
 
 <div class="line" class:behind={status?.kind === "behind"}>
-  <p role="status">{said} {lineWords(status, otherwise)}</p>
+  <p role="status">{said} {lineWords(status, pageRefresh.slow ? SLOW : otherwise)}</p>
   {#if status?.kind === "behind"}
-    <UpdatePages pages={status.pages} />
+    <UpdatePages pages={status.pages} inline />
   {/if}
 </div>
 
@@ -32,7 +32,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.5rem 0.75rem;
-    color: var(--accent-text);
+    color: var(--pages-line, var(--accent-text));
     font-size: 0.8125rem;
     line-height: 1.5;
   }
