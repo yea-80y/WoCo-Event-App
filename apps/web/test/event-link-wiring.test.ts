@@ -42,6 +42,10 @@ test("an event handed over by the website builder shows before sign-in, like one
   assert.match(src, /applyImport\(JSON\.parse\(raw\) as ImportPreview\);\s*hasEvent = true;/);
 });
 
+test("the bare address becomes the form in its own place in the history, so Back leaves it", () => {
+  assert.match(code(read("src/CreatorApp.svelte")), /router\.route === "create" && !IN_APP_CREATOR\) replaceRoute\("\/site-builder"\);/);
+});
+
 test("a started event is opened by its id, and only by that field", () => {
   assert.deepEqual(at("#/site-builder?draft=abc-1").params, { draft: "abc-1" });
   assert.deepEqual(at("#/site-builder?advanced=1&draft=abc-1").params, { advanced: "1", draft: "abc-1" });
