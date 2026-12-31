@@ -4,9 +4,9 @@
  * (pages-behind.ts).
  */
 import { createHash } from "node:crypto";
-import { hexToBytes } from "@noble/hashes/utils.js";
-import { beeFeedUpdateIdentifier, calculateSocAddress, parseEventPageHead, type EventPageHead, type SiteEventCopies } from "@woco/shared";
+import { parseEventPageHead, type EventPageHead, type SiteEventCopies } from "@woco/shared";
 import { nameTargetFor, recordNameTarget } from "../sub-ens/name-targets.js";
+import { updateAddress, updateSigned, type FeedUpdate } from "./deploy-guard.js";
 
 const markOf = (said: unknown): string => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 32);
 /** One order of its fields, whoever built it: what a browser sent, or what this server would suggest. */
@@ -26,19 +26,15 @@ const UNSIGNED_MAX = 1_000;
  * The words to record for a build whose page moves to it only once its organiser's browser has
  * signed `update`: none yet, so a publish cut off in between leaves the page behind, not up to date.
  */
-export function onceSigned(
-  words: string,
-  update: { owner: string; topic: string; index: number },
-  build: { manifest: string; latestRef: string },
-): string {
-  const owner = hexToBytes(update.owner.replace(/^0x/, "").toLowerCase());
-  unsigned.set(Buffer.from(calculateSocAddress(beeFeedUpdateIdentifier(update.topic, update.index), owner)).toString("hex"), { ...build, words });
+export function onceSigned(words: string, update: FeedUpdate, build: { manifest: string; latestRef: string }): string {
+  unsigned.set(updateAddress(update), { ...build, words });
   if (unsigned.size > UNSIGNED_MAX) unsigned.delete(unsigned.keys().next().value!);
   return "";
 }
 
 /** An update signed in a browser is stored (routes/swarm.ts). */
 export function updateStored(address: string): void {
+  updateSigned(address);
   const waited = unsigned.get(address);
   if (!waited) return;
   unsigned.delete(address);

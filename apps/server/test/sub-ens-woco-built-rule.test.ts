@@ -342,7 +342,7 @@ test("both deploy routes record what they baked, and only when there is a feed m
   const sites = source("../src/routes/sites.ts");
   assert.match(
     sites,
-    /if \(feedManifestHash\) \{\s*const said = [^{}]*onceSigned\(said, \{ owner: feedOwnerHex, topic: topicString, index: multisiteFeed\.nextIndex \}, \{ manifest: feedManifestHash, latestRef: contentHash \}\)\s*: said;\s*nameRecorded = recordNameTarget\(feedManifestHash, \{ kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words \}\);/,
+    /if \(feedManifestHash\) \{\s*const said = [^{}]*onceSigned\(said, toSign, \{ manifest: feedManifestHash, latestRef: contentHash \}\) : said;\s*nameRecorded = recordNameTarget\(feedManifestHash, \{ kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words \}\);/,
   );
   const page = source("../src/routes/site.ts");
   const clientFeed = page.indexOf("if (body.clientFeed === true && pageIndex !== null) {");

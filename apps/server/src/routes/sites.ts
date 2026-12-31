@@ -57,7 +57,7 @@ const FREE_HOSTING_QUOTA_BYTES = Number(process.env.FREE_HOSTING_QUOTA_BYTES) ||
 import { registerEthernaOffer } from "../lib/etherna/upload.js";
 import { writeEthernaFeedUpdate } from "../lib/etherna/soc-send.js";
 import { feedIndexUnavailableBody, isStorageBusy, storageBusyBody, STORAGE_BUSY_RETRY_AFTER_HEADER } from "../lib/swarm/storage-busy.js";
-import { beginDeploy, CLIENT_POINTER_HOLD_MS, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE } from "../lib/site/deploy-guard.js";
+import { beginDeploy, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE, nextIndexOf, type FeedUpdate } from "../lib/site/deploy-guard.js";
 import {
   eachSiteImage,
   safeSwarmRef,
@@ -977,8 +977,8 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
   const removed = siteRefusal(siteId, parentAddress);
   if (removed) return c.json(removed.body, removed.status);
 
-  let endDeploy: ((holdMs?: number) => void) | null = null;
-  let holdAfterMs = 0;
+  let endDeploy: ReturnType<typeof beginDeploy> = null;
+  let toSign: FeedUpdate | undefined;
 
   try {
     const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean; siteEvents?: unknown };
@@ -1126,7 +1126,8 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     const feedOwnerHex = (feedOwnerSigner ?? owner.toHex()).replace(/^0x/, "").toLowerCase();
     let pointer: PointerPlan;
     try {
-      pointer = { rail: target === "etherna" ? "etherna" : "woco", nextIndex: await resolveFeedNextIndex(topic, feedOwnerHex, target === "etherna" ? "etherna" : "woco") };
+      const rail = target === "etherna" ? "etherna" : "woco";
+      pointer = { rail, nextIndex: nextIndexOf({ owner: feedOwnerHex, topic: topicString }, await resolveFeedNextIndex(topic, feedOwnerHex, rail)) };
     } catch (err) {
       if (isStorageBusy(err)) throw err;
       console.warn(`[sites/deploy] ${siteId}: pointer index undecidable, refused: ${(err as Error)?.message ?? err}`);
@@ -1173,9 +1174,9 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
       // routes to the same Etherna user batch, and fails over like any relay).
       // The update carries the root node the server just admitted, never a read.
       feedManifestHash = ethernaManifest;
-      holdAfterMs = CLIENT_POINTER_HOLD_MS;
+      toSign = { owner: feedOwnerHex, topic: topicString, index: Number(pointer.nextIndex) };
       multisiteFeed = {
-        nextIndex: Number(pointer.nextIndex),
+        nextIndex: toSign.index,
         rootChunkPayloadB64: Buffer.from(collection.rootNode).toString("base64"),
       };
     } else if (feedOwnerSigner && pointer.rail === "woco") {
@@ -1200,9 +1201,9 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
       });
       if (chunkRes.ok) {
         const chunkBytes = await readCapped(chunkRes, SWARM_CHUNK_MAX_BYTES, "root chunk");
-        holdAfterMs = CLIENT_POINTER_HOLD_MS;
-      multisiteFeed = {
-          nextIndex: Number(pointer.nextIndex),
+        toSign = { owner: feedOwnerHex, topic: topicString, index: Number(pointer.nextIndex) };
+        multisiteFeed = {
+          nextIndex: toSign.index,
           rootChunkPayloadB64: Buffer.from(chunkBytes.subarray(8)).toString("base64"),
         };
       } else {
@@ -1279,9 +1280,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     let nameRecorded = true;
     if (feedManifestHash) {
       const said = events ? siteWords(events) : undefined;
-      const words = said !== undefined && multisiteFeed
-        ? onceSigned(said, { owner: feedOwnerHex, topic: topicString, index: multisiteFeed.nextIndex }, { manifest: feedManifestHash, latestRef: contentHash })
-        : said;
+      const words = said !== undefined && toSign ? onceSigned(said, toSign, { manifest: feedManifestHash, latestRef: contentHash }) : said;
       nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words });
     }
 
@@ -1383,7 +1382,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     console.error("[sites/deploy]", e);
     return c.json({ ok: false, error: e instanceof Error ? e.message : "Deploy failed" }, 500);
   } finally {
-    endDeploy?.(holdAfterMs);
+    endDeploy?.(toSign);
   }
 });
 

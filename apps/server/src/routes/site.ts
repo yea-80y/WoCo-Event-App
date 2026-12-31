@@ -26,7 +26,7 @@ import { registerEthernaOffer } from "../lib/etherna/upload.js";
 import { feedIndexUnavailableBody, isStorageBusy, storageBusyBody, STORAGE_BUSY_RETRY_AFTER_HEADER } from "../lib/swarm/storage-busy.js";
 import { routeSave } from "../lib/etherna/failover.js";
 import { resolveFeedNextIndex } from "../lib/swarm/feeds.js";
-import { beginDeploy, CLIENT_POINTER_HOLD_MS, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE } from "../lib/site/deploy-guard.js";
+import { beginDeploy, DEPLOY_IN_PROGRESS_CODE, DEPLOY_IN_PROGRESS_MESSAGE, nextIndexOf, type FeedUpdate } from "../lib/site/deploy-guard.js";
 import { checkSiteSubEns, type SiteDeploySubEns } from "../lib/sub-ens/site-pointer.js";
 import { recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { updateDomainsForEvent } from "../lib/domains/service.js";
@@ -125,8 +125,8 @@ site.get("/:eventId/page-config", requireAuth, async (c) => {
 
 // POST /api/site/deploy — store a browser-built event page.
 site.post("/deploy", requireAuth, async (c) => {
-  let endDeploy: ((holdMs?: number) => void) | null = null;
-  let holdAfterMs = 0;
+  let endDeploy: ReturnType<typeof beginDeploy> = null;
+  let toSign: FeedUpdate | undefined;
 
   try {
     const parentAddress = (c.get("parentAddress") as string).toLowerCase();
@@ -241,7 +241,7 @@ site.post("/deploy", requireAuth, async (c) => {
     let pageIndex: bigint | null = null;
     if (body.clientFeed === true) {
       try {
-        pageIndex = await resolveFeedNextIndex(pageTopic, pageOwnerHex, "etherna");
+        pageIndex = nextIndexOf({ owner: pageOwnerHex, topic: eventPageFeedTopic(eventId) }, await resolveFeedNextIndex(pageTopic, pageOwnerHex, "etherna"));
       } catch (err) {
         if (isStorageBusy(err)) throw err;
         console.warn(`[site/deploy] ${eventId}: page index undecidable, refused: ${(err as Error)?.message ?? err}`);
@@ -290,18 +290,14 @@ site.post("/deploy", requireAuth, async (c) => {
       feedManifestHash = await storeFeedManifest(store, pageOwnerHex, pageTopic.toHex());
       // The owner travels with the update so the browser refuses to sign a feed
       // it does not own.
-      holdAfterMs = CLIENT_POINTER_HOLD_MS;
+      toSign = { owner: pageOwnerHex, topic: eventPageFeedTopic(eventId), index: Number(pageIndex) };
       pageFeed = { owner: gate.signer, nextIndex: Number(pageIndex) };
       // Etherna answers 402 to an anonymous /bzz/{manifest}/ without an offer.
       void registerEthernaOffer(feedManifestHash).catch((e) =>
         console.warn("[site/deploy] etherna feed-manifest offer failed (non-fatal):", e));
       // The page's name shows THIS build, whatever the feed later says (name-targets.ts).
       // Not recorded = the name still shows the previous build, so the response says so.
-      const words = onceSigned(
-        eventPageWords(head),
-        { owner: pageOwnerHex, topic: eventPageFeedTopic(eventId), index: pageFeed.nextIndex },
-        { manifest: feedManifestHash, latestRef: contentHash },
-      );
+      const words = onceSigned(eventPageWords(head), toSign, { manifest: feedManifestHash, latestRef: contentHash });
       nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words });
       // The page's custom domains follow its feed manifest, which a passkey removal changes
       // (fire-and-forget; only once recorded - a domain shows the record, deploy-record.ts).
@@ -358,7 +354,7 @@ site.post("/deploy", requireAuth, async (c) => {
     }, 500);
 
   } finally {
-    endDeploy?.(holdAfterMs);
+    endDeploy?.(toSign);
   }
 });
 

@@ -707,6 +707,18 @@ const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, 
 const wordsOf = async (deployed: Reply) =>
   (await import("../src/lib/sub-ens/name-targets.js")).nameTargetFor(deployed.json.data!.feedManifestHash as string)?.words;
 
+/** The next publish waits for the signature of the last one and no longer, and takes the update after it. */
+async function onlyOnceSigned(publish: () => Promise<Reply>, feed: "pageFeed" | "multisiteFeed", index: number, sign: () => Promise<Reply>): Promise<number> {
+  const early = await publish();
+  assert.deepEqual([early.status, early.json.code], [409, "DEPLOY_IN_PROGRESS"], "its update number is not to be given out twice");
+  const signed = await sign();
+  assert.equal(signed.status, 200, JSON.stringify(signed.json));
+  const next = await publish();
+  assert.equal(next.status, 200, JSON.stringify(next.json));
+  assert.equal((next.json.data![feed] as { nextIndex: number }).nextIndex, index + 1);
+  return index + 1;
+}
+
 test("publishing to the end: the relay takes the pointer an event page's deploy asks for, and the feed shows that page", async () => {
   const [who, signer, stranger] = [await organiser(), Wallet.createRandom(), await organiser()];
   const eventId = eventOf(who);
@@ -725,10 +737,10 @@ test("publishing to the end: the relay takes the pointer an event page's deploy 
   assert.equal(ok.json.data!.feedManifestHash, feedManifestFor(signer.address, topic), "and the one the page's address names");
   refused(await signPointer(stranger, signer, topic, feed.nextIndex, d.rootNode), "nor for another account");
   assert.equal(await wordsOf(ok), "", "until the organiser has signed, the page is not out: it counts as behind");
-  const r = await signPointer(who, signer, topic, feed.nextIndex, d.rootNode);
-  assert.equal(r.status, 200, JSON.stringify(r.json));
+  await onlyOnceSigned(() => call(who, "/api/site/deploy", d.body), "pageFeed", feed.nextIndex, () => signPointer(who, signer, topic, feed.nextIndex, d.rootNode));
+  assert.equal((await signPointer(who, signer, topic, feed.nextIndex + 1, d.rootNode)).status, 200);
   assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).eventPageWords({ title: "Friday Gig" }));
-  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(d.rootNode)]);
+  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(d.rootNode), hex(d.rootNode)]);
   await settle();
 });
 
@@ -750,10 +762,12 @@ test("publishing to the end: the relay takes the pointer a website's deploy asks
   assert.ok(feed, "the owner is asked to sign the pointer");
   const payload = Uint8Array.from(Buffer.from(feed.rootChunkPayloadB64, "base64"));
   const topic = shared.multisiteFeedTopic(siteId);
-  const r = await signPointer(who, signer, topic, feed.nextIndex, payload);
-  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const again = () => call(who, `/api/sites/${siteId}/deploy`, { ...body, clientFeed: true, siteEvents });
+  const next = await onlyOnceSigned(again, "multisiteFeed", feed.nextIndex, () => signPointer(who, signer, topic, feed.nextIndex, payload));
+  assert.equal(await wordsOf(ok), "", "the second publish is not signed for either");
+  assert.equal((await signPointer(who, signer, topic, next, payload)).status, 200);
   assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).siteWords(siteEvents));
-  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(payload)]);
+  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(payload), hex(payload)]);
   await settle();
 });
 
