@@ -104,9 +104,9 @@ Design it for this person, not from a template: colours and fonts that fit them,
 
 If they already have a website, and it is theirs:
 - Open every page in its menu first. Keep pages, words and order.
-- Take colours and fonts from its code or a screenshot. If you can see neither, say you guessed and ask for one.
-- What stays elsewhere, such as a shop, is a button to its full https:// address.
-- Events sold on other sites, such as Skiddle: put events= where they go, do not copy them. WoCo reads them, pictures too, once they paste this website's address under Events. If it finds none: listing=name~YYYY-MM-DDTHH:MM~place~https:// address where it is sold, each to come, no time unless you see it there.
+- Take colours and fonts from its code or a screenshot. If you see neither, say so and ask for one.
+- What stays elsewhere, like a shop, is a button to its https:// address.
+- Events sold on other sites, such as Skiddle: put events= where they go, do not copy them. Tell them to paste their old address under Events with the link open: WoCo reads them, pictures too. If they find none: listing=name~YYYY-MM-DDTHH:MM~place~https:// address where it is sold, each to come, no time unless you see it there.
 
 If they only like the style of somebody else's website:
 - Take its layout and feel, never its words, name or pictures.
