@@ -33,13 +33,14 @@ export function putFoundPicture(events: readonly OutsideEvent[], found: Pick<Out
   return at < 0 ? null : changeOutside(events, at, { imageRef });
 }
 
-const letters = (s: string): string => s.normalize("NFKD").replace(/[^\p{L}\p{Nd}]/gu, "").toLowerCase();
+/** Its words, with a space either side of each: one name is then within another by whole words only. */
+const words = (s: string): string => ` ${s.normalize("NFKD").replace(/\p{M}|['’]/gu, "").toLowerCase().split(/[^\p{L}\p{Nd}]/u).filter(Boolean).join(" ")} `;
 /** It is on the website as a WoCo event too: the same day on this device, and one name within the other. */
 export function alsoOnWoco(e: Pick<OutsideEvent, "title" | "starts">, own: readonly { title: string; startDate: string }[]): boolean {
-  const name = letters(e.title);
-  return name.length > 0 && own.some((o) => {
-    const at = new Date(o.startDate), theirs = letters(o.title);
-    if (Number.isNaN(at.getTime()) || theirs.length === 0) return false;
+  const name = words(e.title);
+  return name.trim().length > 0 && own.some((o) => {
+    const at = new Date(o.startDate), theirs = words(o.title);
+    if (Number.isNaN(at.getTime()) || !theirs.trim()) return false;
     const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
     return day === e.starts.slice(0, 10) && (theirs.includes(name) || name.includes(theirs));
   });

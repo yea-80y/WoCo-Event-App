@@ -26,11 +26,12 @@
     onsell: (e: OutsideEvent) => void;
     /** Signed in: our server reads pages for organisers only. */
     canRead: boolean;
+    signIn: () => Promise<boolean>;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
     onchange: (events: OutsideEvent[], begunOn: number) => void;
   }
-  let { design, events, own, onsell, canRead, gateway, addPhoto, onchange }: Props = $props();
+  let { design, events, own, onsell, canRead, signIn, gateway, addPhoto, onchange }: Props = $props();
 
   let address = $state("");
   let reading = $state(false);
@@ -61,8 +62,11 @@
   const patch = (i: number, change: Partial<OutsideEvent> | null) => { if (change) set(changeOutside(events, i, change)); };
 
   async function add() {
-    const typed = address.trim(), begunOn = design;
+    const typed = address.trim();
     if (!typed || reading || full) return;
+    // Refused, it is typed in by hand, below.
+    if (!canRead) await signIn();
+    const begunOn = design;
     const to = outsideHref(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`);
     note = "";
     found = null;
@@ -101,7 +105,7 @@
     address = "";
     note = title ? `${off ? `Its page says this event is ${off}. ` : ""}Check the name, date and time against the event's own page.`
       : canRead ? `No event could be read from ${to.host}. If this is one event's page, type its name and date.`
-      : "Sign in and WoCo reads the page for you, or a whole list at once. For now, type the name and date.";
+      : "You are not signed in, so WoCo did not read that page. Type the event's name and date, or remove it, sign in and try again.";
     if (title && picture) void bringPictures([{ title, starts, href, picture }], begunOn);
   }
 
@@ -192,7 +196,7 @@
 <section class="outside" id="events-elsewhere" aria-labelledby="outside-heading">
   <h3 id="outside-heading">Events on other sites</h3>
   <p class="about">
-    Selling on Skiddle or somewhere else? Paste your current website's address and WoCo finds the events on it, or paste
+    Selling on Skiddle or somewhere else? {canRead ? "Paste" : "Sign in, then paste"} your current website's address and WoCo finds the events on it, or paste
     one event's page. They show beside your WoCo events, visitors go straight to the ticket seller, and each leaves your
     upcoming list once it has started.
   </p>
@@ -249,7 +253,7 @@
               {#if photoError?.at === i}<p class="said" role="alert">{photoError.text}</p>{/if}
               {#if twice}<p class="said">Your website lists this event from WoCo as well. If you sell it on WoCo now, remove this one.</p>
               {:else if !lacks && !over(e)}
-                <p class="said">On sale at {host}. <button type="button" class="text" onclick={() => onsell(e)}>Sell it on WoCo instead</button> opens the event form with these details. If some tickets are already sold there, offer only what is left.</p>
+                <p class="said">On sale at {host}. <button type="button" class="text" onclick={() => onsell(e)}>Sell it on WoCo instead</button> opens the event form with {e.starts.length > 10 ? "these details" : "its name and place"}. If some tickets are already sold there, offer only what is left.</p>
               {/if}
               <button type="button" class="text" onclick={() => removeWhere((_e, at) => at === i)}>Remove this event</button>
             </div>

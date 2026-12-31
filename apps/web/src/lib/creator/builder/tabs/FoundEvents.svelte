@@ -30,7 +30,8 @@
     days = found.unsure.map((e, i) => (e.order ? daysToCome(e, today).find((d) => d === e.days[way]) ?? "" : days[i]!));
   }
 
-  const chosen = $derived([...found.events.filter((_, i) => picked[i]), ...found.unsure.flatMap((e, i) => (days[i] ? [settled(e, days[i])] : []))]);
+  /** A day typed may have passed, and one chosen may be in the list already. */
+  const chosen = $derived([...found.events.filter((_, i) => picked[i]), ...found.unsure.flatMap((e, i) => { const day = days[i], one = day && day >= today ? settled(e, day) : null; return one && !has(one) ? [one] : []; })]);
   const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
   const untimed = $derived(chosen.filter((e) => e.starts.length === 10).length);
   const unplaced = $derived(chosen.filter((e) => !e.place).length);
@@ -66,9 +67,9 @@
   {/if}
   {#if found.unsure.length > 0}
     <div class="which" role="group" aria-label="Which day?">
-      <p><strong>Which day?</strong> The page's date for {found.unsure.length === 1 ? "this one" : `these ${found.unsure.length}`} could be read more than one way. Choose, or leave {found.unsure.length === 1 ? "it" : "any"} out.</p>
+      <p><strong>Which day?</strong> WoCo could not be sure of the day for {found.unsure.length === 1 ? "this one" : `these ${found.unsure.length}`}. Choose it, or leave {found.unsure.length === 1 ? "it" : "any"} out.</p>
       {#if written && found.unsure.length > 1}
-        <p class="all">"{written.order}" is
+        <p class="all">"{written.order}": read them all as
           {#each [0, 1] as const as way (way)}<button type="button" class="text" onclick={() => readAs(way)}>{outsideWhen(written.days[way]!)}</button>{#if way === 0}<span>or</span>{/if}{/each}</p>
       {/if}
       <ul>
@@ -90,7 +91,11 @@
                   <option value="">Leave it out</option>
                   {#each open as day (day)}<option value={day}>{outsideWhen(day)}</option>{/each}
                 </select>
-              {:else}<input class="box" type="date" min={today} bind:value={days[i]} />{/if}
+              {:else}
+                <span class="typed">No day WoCo could use. Type it, or leave it empty to leave this one out.
+                  <input class="box" type="date" min={today} bind:value={days[i]} />{#if days[i] && days[i]! < today}<strong>That day has passed</strong>{/if}
+                </span>
+              {/if}
             </label>
           </li>
         {/each}
@@ -128,6 +133,8 @@
   .which .all { flex-wrap: wrap; gap: 0 0.5rem; }
   .day { flex-wrap: wrap; justify-content: space-between; cursor: default; }
   .day .what { flex: 1 1 12rem; }
+  .typed { display: flex; flex-direction: column; gap: 0.375rem; flex: 0 1 13rem; font-size: 0.8125rem; color: var(--text-secondary); }
+  .typed .box { flex: none; }
   .day .box { flex: 0 1 13rem; width: auto; }
   .what { display: flex; flex-direction: column; gap: 0.125rem; min-width: 0; }
   .name { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
@@ -141,4 +148,5 @@
   .press { padding: 0.5rem 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); cursor: pointer; }
   .press:disabled { opacity: 0.5; cursor: default; }
   .text { padding: 0; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+  @media (pointer: coarse) { .text { min-height: 2.75rem; } }
 </style>

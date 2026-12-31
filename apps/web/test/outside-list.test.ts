@@ -54,6 +54,9 @@ test("one that is on the website from WoCo too is told by its day here and its n
   assert.equal(alsoOnWoco(listed, own("Another band")), false);
   assert.equal(alsoOnWoco(listed, own("The Long Set", new Date(2027, 0, 9, 20, 0))), false, "another night");
   assert.equal(alsoOnWoco({ ...listed, starts: "2027-01-08" }, own("The Long Set", new Date(2027, 0, 8, 0, 30))), true, "half past midnight here is still that day");
+  assert.equal(alsoOnWoco({ ...listed, title: "Jam" }, own("Pyjama Party")), false, "a name inside a word is no name");
+  assert.equal(alsoOnWoco({ ...listed, title: "Mum\u2019s Caf\u00e9" }, own("Mums Cafe live")), true);
+  assert.equal(alsoOnWoco({ ...listed, title: "No\u00ebl Night" }, own("Noel Night 2027")), true, "an accent inside a word does not part it");
   assert.equal(alsoOnWoco(listed, own("!!!")), false);
   assert.equal(alsoOnWoco({ ...listed, title: "???" }, own("The Long Set")), false, "a name with no letters is in every name");
   assert.equal(alsoOnWoco(listed, [{ title: "The Long Set", startDate: "soon" }]), false);
