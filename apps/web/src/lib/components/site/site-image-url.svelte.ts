@@ -24,4 +24,4 @@ export function siteImageUrl(gatewayUrl: string, ref: string): string {
 
 /** The same, safe inside a CSS url() too: only a Swarm reference or a picture the builder sent. */
 export const safeImageUrl = (gatewayUrl: string, ref: string | undefined): string =>
-  ref?.startsWith("held:") || safeSwarmRef(ref) ? siteImageUrl(gatewayUrl, ref!) : "";
+  typeof ref === "string" && (ref.startsWith("held:") || safeSwarmRef(ref)) ? siteImageUrl(gatewayUrl, ref) : "";

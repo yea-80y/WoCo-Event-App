@@ -1,11 +1,12 @@
 <script lang="ts">
-  import type { SiteEventEntry, EventDirectoryEntry } from "@woco/shared";
+  import type { SiteEventEntry, EventDirectoryEntry, OutsideEvent } from "@woco/shared";
   import { getMyEventsSWR } from "../../../api/creator-cache.js";
   import { addSiteEvent, removeSiteEvent } from "../../../api/sites.js";
   import { auth } from "../../../auth/auth-store.svelte.js";
   import { loginRequest } from "../../../auth/login-request.svelte.js";
   import { navigate } from "../../../router/router.svelte.js";
   import ImportUrlPanel, { type ImportPreview } from "../../events/ImportUrlPanel.svelte";
+  import OutsideEvents from "./OutsideEvents.svelte";
   import { onMount } from "svelte";
 
   interface Props {
@@ -16,9 +17,14 @@
      *  site keeps toggles local and persists them on the first publish. */
     published: boolean;
     onsiteeventschange: (events: SiteEventEntry[]) => void;
+    outsideEvents: OutsideEvent[];
+    design: number;
+    onoutsidechange: (events: OutsideEvent[], begunOn: number) => void;
+    gateway: string;
+    addPhoto: (file: File) => Promise<string>;
   }
 
-  let { siteId, siteEvents, published, onsiteeventschange }: Props = $props();
+  let { siteId, siteEvents, published, onsiteeventschange, outsideEvents, design, onoutsidechange, gateway, addPhoto }: Props = $props();
 
   type LoadState = "loading" | "ready" | "unauth" | "error";
 
@@ -307,6 +313,8 @@
       </div>
     </div>
   {/if}
+
+  <OutsideEvents {design} events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
 </div>
 
 <style>
