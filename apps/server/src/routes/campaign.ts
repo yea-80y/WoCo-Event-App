@@ -24,7 +24,7 @@
 import { Hono } from "hono";
 import { CAMPAIGN_ISSUER_ADDRESS } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { campaignIssuerConfigured } from "../config/swarm.js";
 import {
   campaignIssuerReady,
@@ -152,7 +152,7 @@ campaignRoutes.post("/referrals/arm", requireAuth, async (c) => {
  * could not tell": the banner must not invite a merchant to re-confirm off a
  * read that failed, and a null `confirmed` alone cannot carry that.
  */
-campaignRoutes.get("/referrals/status", requireAuth, async (c) => {
+campaignRoutes.get("/referrals/status", requireAuthEvenIfBlocked, async (c) => {
   const parent = c.get("parentAddress").toLowerCase();
   const read = await readConfirmation(parent);
   if (read.status === "found") void repairConfirmation(read.record);

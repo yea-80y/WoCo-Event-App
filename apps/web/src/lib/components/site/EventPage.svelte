@@ -13,7 +13,8 @@
   import { FEATURES } from "@woco/shared";
   import { apiBase } from "../../api/http.js";
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
-  import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
+  import { REPORT_LINK_LABEL, reportUrl } from "../../report/report-link.js";
+  import { EVENT_REMOVED_TEXT, WOCO_POLICY_LINK_LABEL } from "@woco/shared";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
   import { publishedEvent, publishedEventFile, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
@@ -106,6 +107,8 @@
   // ── Purchase panel state ──────────────────────────────────────────────────
   let ticketQty = $state<Record<string, number>>({});
   let claimOpen = $state(false);
+  /** Pay was pressed: the ticket choice stays as it is until Stripe opens or the press comes to nothing. */
+  let paying = $state(false);
   /** seriesId to auto-select after Stripe return — resolved once event loads */
   let stripeReturnSeriesId = $state<string | null>(null);
 
@@ -293,12 +296,15 @@
         if (left) return;
         loading = false;
         if (gone) {
-          // Deleted, the server says for certain: no copy of it is shown any more, to anybody.
+          // Deleted or taken down, the server says for certain: no copy of it is shown any more, to anybody.
           cacheDel(_KEY);
           event = null;
-          error = "Event not found";
+          error = EVENT_REMOVED_TEXT;
+          setTitle("Event removed", siteName ?? undefined);
           setJsonLd("event", null);
           setNoIndex(true);
+          // Written over, not taken away: the one put in when the page was published would stay.
+          setMetaDescription(EVENT_REMOVED_TEXT);
           return;
         }
         if (!fresh) {
@@ -540,6 +546,7 @@
 
     <!-- ── Tickets card ──────────────────────────────────────────────────── -->
     <div class="tickets-card">
+      <fieldset class="pay-lock" disabled={paying}>
       <h2 class="tickets-heading">Tickets</h2>
 
       <div class="ticket-rows">
@@ -600,7 +607,7 @@
             <!-- Right: qty selector (a seated ticket type is chosen on its plan, below) -->
             {#if !(FEATURES.seatedEventsAllowed && s.seated)}
             <div class="ticket-row-right">
-              <div class="qty-box" class:qty-box--dim={isUnavailable}>
+              <div class="qty-box" class:qty-box--dim={isUnavailable || paying}>
                 <select
                   disabled={isUnavailable}
                   value={qty}
@@ -642,6 +649,7 @@
                     hold={h}
                     onholdlost={lost}
                     organiserName={siteName ?? undefined}
+                    onpaying={(p) => { paying = p; }}
                   />
                 {/snippet}
               </SeatedSeries>
@@ -654,7 +662,7 @@
       <div class="tickets-footer">
         <button
           class="get-tickets-btn"
-          class:get-tickets-btn--active={anySelected && !eventIsPast && !eventIsCancelled}
+          class:get-tickets-btn--active={anySelected && !eventIsPast && !eventIsCancelled && !paying}
           disabled={!anySelected || eventIsPast || eventIsCancelled}
           onclick={handleGetTickets}
         >
@@ -670,6 +678,7 @@
           <p class="nothing-selected">Nothing selected yet</p>
         {/if}
       </div>
+      </fieldset>
     </div>
 
     <!-- ── Claim / checkout panel ────────────────────────────────────────── -->
@@ -699,6 +708,7 @@
             payment={selectedSeries.payment}
             quantity={ticketQty[selectedSeries.seriesId] ?? 1}
             organiserName={siteName ?? undefined}
+            onpaying={(p) => { paying = p; }}
             eager
           />
 
@@ -759,6 +769,8 @@
       </button>
       <span aria-hidden="true">·</span>
       <a class="legal-link" href={WOCO_POLICY_URL} target="_blank" rel="noopener noreferrer">{WOCO_POLICY_LINK_LABEL}</a>
+      <span aria-hidden="true">·</span>
+      <a class="legal-link" href={reportUrl("event", eventId)} target="_blank" rel="noopener noreferrer">{REPORT_LINK_LABEL}</a>
     </footer>
 
   {/if}
@@ -1216,6 +1228,9 @@
     color: var(--text-muted);
     white-space: nowrap;
   }
+
+  /* Locks the ticket choice while Pay is on its way; no box of its own. */
+  .pay-lock { display: contents; }
 
   /* Qty selector */
   .ticket-row-right {

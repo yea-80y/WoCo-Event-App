@@ -16,6 +16,7 @@
  */
 
 import { ETHERNA_URL, isEthernaGateway } from "../etherna/batch-router.js";
+import { showable } from "../takedown/gate.js";
 import type {
   EventFeed, EventsSnapshot, EventsSnapshotPointer, Hex64, SnapshotCard, SnapshotResolutionEntry,
 } from "@woco/shared";
@@ -468,6 +469,9 @@ async function doRebuild(opts: RebuildOpts): Promise<void> {
   // than the global blob — the profile history surface, not this list.
   const cards = [...existing.values()]
     .filter((c) => isListedForSnapshot(c.eventId))
+    // Asked here and never written to the listing row: the organiser can set that again, and a lost
+    // listing is rebuilt from the last snapshot. Putting an event back needs nothing remembered.
+    .filter(showable)
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
 
   // Skip the write when nothing changed. Every rebuild uploads a NEW immutable

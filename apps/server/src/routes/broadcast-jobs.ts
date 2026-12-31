@@ -35,9 +35,10 @@
  */
 
 import { Hono } from "hono";
+import { eventRefusal } from "../lib/takedown/gate.js";
 import { MAILABLE_EMAIL_RE } from "@woco/shared";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { hashEmail } from "../lib/event/claim-service.js";
 import { getEventForOwner } from "../lib/event/service.js";
 import { getAttendeeEmailHashes } from "../lib/event/attendee-emails.js";
@@ -303,6 +304,9 @@ broadcastJobs.post("/jobs", requireAuth, async (c) => {
   } else {
     const eventId = typeof body.eventId === "string" ? body.eventId : "";
     if (!eventId) return c.json({ ok: false, error: "eventId required" }, 400);
+    // What the organiser writes is what was stopped. WoCo's own notices (a cancellation, a refund) still go.
+    const removed = eventRefusal(eventId);
+    if (removed) return c.json(removed.body, removed.status);
 
     const event = await getEventForOwner(eventId, org);
     if (!event) return c.json({ ok: false, error: "Event not found" }, 404);
@@ -374,6 +378,8 @@ broadcastJobs.post("/jobs/:id/chunk", requireAuth, async (c) => {
   const body = c.get("body") as Record<string, unknown>;
   const job = ownedJob(c.req.param("id"), org);
   if (!job) return c.json({ ok: false, error: "No such broadcast" }, 404);
+  const removed = job.eventId ? eventRefusal(job.eventId) : null;
+  if (removed) return c.json(removed.body, removed.status);
   // State BEFORE membership. A job killed by a restart would otherwise fall
   // through to the membership check — whose snapshot died with it — and be told
   // its recipients are strangers, which is both false and unactionable.
@@ -507,6 +513,8 @@ broadcastJobs.post("/jobs/:id/start", requireAuth, async (c) => {
   const body = c.get("body") as Record<string, unknown>;
   const job = ownedJob(c.req.param("id"), org);
   if (!job) return c.json({ ok: false, error: "No such broadcast" }, 404);
+  const removed = job.eventId ? eventRefusal(job.eventId) : null;
+  if (removed) return c.json(removed.body, removed.status);
 
   // The client states what it uploaded and we refuse on mismatch. Without this
   // a lost chunk POST — a flaky connection, a closed tab — produces a job that
@@ -608,7 +616,7 @@ broadcastJobs.post("/jobs/:id/start", requireAuth, async (c) => {
  * ("your 1,000 new contacts go out over about 10 hours") and its notice when
  * sending is paused. Counts and times only.
  */
-broadcastJobs.get("/pacing", requireAuth, (c) => {
+broadcastJobs.get("/pacing", requireAuthEvenIfBlocked, (c) => {
   const org = c.get("parentAddress").toLowerCase();
   const now = Date.now();
   const state = pacingState(org, now);
@@ -629,18 +637,18 @@ broadcastJobs.get("/pacing", requireAuth, (c) => {
   });
 });
 
-broadcastJobs.get("/jobs", requireAuth, (c) => {
+broadcastJobs.get("/jobs", requireAuthEvenIfBlocked, (c) => {
   const org = c.get("parentAddress").toLowerCase();
   return c.json({ ok: true, data: { jobs: listJobsForOrg(org).map(jobView) } });
 });
 
-broadcastJobs.get("/jobs/:id", requireAuth, (c) => {
+broadcastJobs.get("/jobs/:id", requireAuthEvenIfBlocked, (c) => {
   const job = ownedJob(c.req.param("id"), c.get("parentAddress"));
   if (!job) return c.json({ ok: false, error: "No such broadcast" }, 404);
   return c.json({ ok: true, data: jobView(job) });
 });
 
-broadcastJobs.post("/jobs/:id/cancel", requireAuth, (c) => {
+broadcastJobs.post("/jobs/:id/cancel", requireAuthEvenIfBlocked, (c) => {
   const job = ownedJob(c.req.param("id"), c.get("parentAddress"));
   if (!job) return c.json({ ok: false, error: "No such broadcast" }, 404);
   if (isTerminal(job)) return c.json({ ok: true, data: jobView(job) });

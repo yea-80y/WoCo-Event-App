@@ -17,7 +17,8 @@
   import UnlockPanel from "../../components/auth/UnlockPanel.svelte";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { getSessionDelegation } from "../../auth/session-delegation.js";
-  import { navigate } from "../../router/router.svelte.js";
+  import { navigate, routeHref } from "../../router/router.svelte.js";
+  import { reportPath } from "../../report/report-link.js";
   import { onMount, untrack } from "svelte";
   import StripeConnect from "./StripeConnect.svelte";
   import CheckinPanel from "./CheckinPanel.svelte";
@@ -1155,6 +1156,13 @@
     <h1>Orders Dashboard</h1>
     <p class="subtitle">{event.title}</p>
 
+    {#if event.removed}
+      <p class="removed-note">
+        WoCo took this event down, so nobody can find it or buy a ticket. Tickets already sold still work at the
+        door, and the takings are held. Think that's wrong? <a href={routeHref(reportPath("event", eventId))}>Tell us</a>.
+      </p>
+    {/if}
+
     {#if event.cancelledAt}
       <CancellationStatus
         {eventId}
@@ -1830,6 +1838,15 @@
     color: var(--text-muted);
     font-size: 0.9375rem;
     margin: 0 0 1.5rem;
+  }
+
+  .removed-note {
+    margin: 0 0 1.5rem;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--error);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    line-height: 1.5;
   }
 
   /* Webhook config panel */

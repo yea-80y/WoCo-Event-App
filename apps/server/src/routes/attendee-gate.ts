@@ -23,7 +23,7 @@
 
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEvent } from "../lib/event/service.js";
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { verifyGateToken } from "../lib/gate/token.js";
@@ -49,7 +49,7 @@ async function seriesIsPaid(eventId: string, seriesId: string): Promise<boolean>
   return !!series && series.price > 0;
 }
 
-attendeeGate.get("/status", requireAuth, async (c) => {
+attendeeGate.get("/status", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const status = await checkAttendeeGate(parentAddress);
   const bindings = getBindingsForParent(parentAddress).map((b) => ({
@@ -70,7 +70,7 @@ const MAX_SEATED_BINDINGS = 50;
  * Where the caller's bound seated tickets sit now (S5): `seat` null when it has none
  * or it could not be read - the passport then shows no seat, never an error.
  */
-attendeeGate.get("/seats", requireAuth, async (c) => {
+attendeeGate.get("/seats", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const seated = getBindingsForParent(parentAddress)
     .filter((b) => registrationSeatingFor(b.eventId, b.seriesId))
@@ -166,7 +166,7 @@ function movedRefusal(p: { eventId: string; seriesId: string; edition: number; o
 /** Redeem the email-CTA token against the authed account. One-shot: the gate
  *  binding nullifier is the consumption record — first click wins (buyer
  *  forwarding the email is implicit consent, supports group buys). */
-attendeeGate.post("/redeem", requireAuth, async (c) => {
+attendeeGate.post("/redeem", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   const body = await c.req.json<{ token?: string }>().catch(() => null);
   if (!body?.token) return c.json({ ok: false, error: "token is required" }, 400);

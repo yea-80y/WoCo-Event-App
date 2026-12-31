@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { id } from "ethers";
-import { eventPageDetails, type EventFeed, type EventPageLedger, type SeriesClaimStatus } from "@woco/shared";
+import { EVENT_GONE, eventPageDetails, type EventFeed, type EventPageLedger, type SeriesClaimStatus } from "@woco/shared";
 import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage } from "../src/lib/components/site/event-shown.ts";
 import { leftOnChain, ticketsLeft } from "../src/lib/components/site/tickets-left.ts";
 import { wordsFirst } from "../vite-plugins/words-first.ts";
@@ -94,6 +94,17 @@ test("the stylesheet comes after the place the page draws itself, so the words d
   assert.throws(() => handler("<head></head><body><div id=\"app\"></div></body>"), /words-first/);
   assert.throws(() => handler(`<head>${link}</head><body></body>`), /words-first/);
   assert.equal(wordsFirst().apply, "build", "a dev server's page has no stylesheet link to move");
+});
+
+test("the one answer that takes an event off its page is EVENT_GONE, and it leaves nothing of it", () => {
+  const api = readFileSync(new URL("../src/lib/api/events.ts", import.meta.url), "utf8");
+  assert.ok(api.includes(`gone: resp.code === "${EVENT_GONE}"`), "the server's word, which published pages keep for good");
+  const page = readFileSync(new URL("../src/lib/components/site/EventPage.svelte", import.meta.url), "utf8");
+  const gone = /if \(gone\) \{([\s\S]*?)\n        \}/.exec(page)?.[1] ?? "";
+  for (const step of ["cacheDel(_KEY);", "event = null;", "error = EVENT_REMOVED_TEXT;", 'setJsonLd("event", null);', "setMetaDescription(EVENT_REMOVED_TEXT);", "return;"]) {
+    assert.ok(gone.includes(step), step);
+  }
+  assert.ok(page.indexOf("{:else if error}") > 0 && page.indexOf("{:else if error}") < page.indexOf("{:else if shown}"), "said before the page's own copy is drawn");
 });
 
 test("the page's copy is never what a purchase is made from", () => {

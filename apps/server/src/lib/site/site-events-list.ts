@@ -12,7 +12,7 @@
  * A dropped copy is read again a few seconds later, so the next visitor finds it ready.
  *
  * Display only. Never the base of a write (`events-index.ts`), and checkout never reads it.
- * Cancelled events are filtered on every answer (`routes/sites.ts` `withoutCancelled`).
+ * Cancelled events are filtered on every answer (`routes/sites.ts` `withoutHidden`).
  * Tickets left are not in it: the page asks for those live.
  */
 import { Topic } from "@ethersphere/bee-js";

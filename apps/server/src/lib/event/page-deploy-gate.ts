@@ -20,10 +20,11 @@ import {
   type FeedSignerRecord,
 } from "./feed-signer-record.js";
 import { eventKeys, type EventKeys } from "../keyring/event-keys.js";
+import { eventRefusal } from "../takedown/gate.js";
 
 export type PageDeployGate =
   | { ok: true; signer: Hex0x }
-  | { ok: false; status: 403 | 404 | 503; error: string };
+  | { ok: false; status: 403 | 404 | 410 | 503; error: string; code?: string };
 
 export interface PageDeployGateDeps {
   getRecord: (eventId: string) => FeedSignerRecord | null;
@@ -44,6 +45,8 @@ export async function eventPageDeployGate(
   parentAddress: string,
   deps: PageDeployGateDeps = defaultDeps,
 ): Promise<PageDeployGate> {
+  const removed = eventRefusal(eventId);
+  if (removed) return { ok: false, status: removed.status, error: removed.body.error, code: removed.body.code };
   const record = deps.getRecord(eventId);
   if (!record) {
     // A record we could not read is not "no such event": the organiser would be

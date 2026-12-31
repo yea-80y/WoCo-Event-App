@@ -148,7 +148,7 @@ before(async () => {
 test("as private as /orders: signed in, and the event's own organiser", async () => {
   const src = readFileSync(new URL("../src/routes/orders.ts", import.meta.url), "utf8");
   const route = src.slice(src.indexOf('orders.post("/:id/orders/status"'), src.indexOf('orders.get("/:id/orders",'));
-  assert.match(route, /orders\.post\("\/:id\/orders\/status", requireAuth,/);
+  assert.match(route, /orders\.post\("\/:id\/orders\/status", requireAuthEvenIfBlocked,/);
   assert.match(route, /const event = await getEventForOwner\(eventId, parentAddress\);/);
   assert.match(route, /if \(event\.creatorAddress\.toLowerCase\(\) !== parentAddress\.toLowerCase\(\)\) \{\s*return c\.json\(\{ ok: false, error: "Only the event organizer can view orders" \}, 403\);/);
   assert.match(route, /if \(!roots\) return c\.json\(\{ ok: false, error: `roots must be up to \$\{MAX_STATUS_ROOTS\} order references` \}, 400\);/);

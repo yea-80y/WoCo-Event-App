@@ -8,7 +8,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
 import { FEATURES } from "@woco/shared";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getRecordedFeedSigner } from "../lib/event/feed-signer-record.js";
 import { getEvent } from "../lib/event/service.js";
 import { listSalesForEvent, liveSlots } from "../lib/stripe/ticket-sales.js";
@@ -41,7 +41,7 @@ export const liveSeatMovedDeps: SeatMovedDeps = {
 
 export function seatMovedRoutes(deps: SeatMovedDeps = liveSeatMovedDeps, state = seatMovedState()): Hono<AppEnv> {
   const r = new Hono<AppEnv>();
-  r.post("/:id/seat-moved", requireAuth, async (c) => {
+  r.post("/:id/seat-moved", requireAuthEvenIfBlocked, async (c) => {
     const body = (c.get("body") as Record<string, unknown> | undefined) ?? (await c.req.json<Record<string, unknown>>().catch(() => null));
     if (!body || typeof body !== "object") return c.json({ ok: false, error: "Expected a JSON body", code: "BAD_BODY" }, 400);
     try {
