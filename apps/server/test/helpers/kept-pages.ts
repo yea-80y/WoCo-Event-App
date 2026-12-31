@@ -7,7 +7,7 @@ import { before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -162,11 +162,13 @@ export async function withoutSwarm<T>(ask: () => Promise<T>): Promise<T> {
 export const topicHex = (topic: string) => Topic.fromString(topic).toHex().replace(/^0x/, "").toLowerCase();
 export const indexTopic = (siteId: string) => topicHex(shared.siteEventsIndexTopic(siteId));
 
+/** Not `Wallet.createRandom()`: its recovery phrase takes 20 times as long as the key. */
+const newWallet = () => new Wallet(`0x${b2h(randomBytes(32))}`);
 export interface Organiser { account: Wallet; signer: Wallet; versions: Map<string, number> }
 export function organiser({ verified = true } = {}): Organiser {
-  const account = new Wallet(Wallet.createRandom().privateKey);
+  const account = newWallet();
   if (verified) setStripeAccount(account.address.toLowerCase(), `acct_${randomUUID().slice(0, 8)}`, true);
-  return { account, signer: new Wallet(Wallet.createRandom().privateKey), versions: new Map() };
+  return { account, signer: newWallet(), versions: new Map() };
 }
 
 /** The next version of an event's feed, signed as the app signs it. */
@@ -252,9 +254,8 @@ export async function until(done: () => boolean | Promise<boolean>, what: string
 }
 
 export const save = (o: Organiser, body: Record<string, string>) => send(o, "/api/swarm/soc", body);
-/** A signed-in request of the organiser's. */
-export async function send(o: Organiser, path: string, body: unknown, method: "POST" | "GET" = "POST") {
-  const session = Wallet.createRandom();
+async function newSession(o: Organiser) {
+  const session = newWallet();
   const nonce = randomUUID();
   const message = {
     host: HOST, parent: o.account.address, session: session.address, purpose: shared.SESSION_PURPOSE, nonce,
@@ -263,6 +264,15 @@ export async function send(o: Organiser, path: string, body: unknown, method: "P
     statement: `Authorize ${session.address} as session key for ${HOST}`,
   };
   const parentSig = await o.account.signTypedData(shared.SESSION_DOMAIN, shared.SESSION_TYPES as unknown as Parameters<typeof TypedDataEncoder.hash>[1], message);
+  return { session, delegation: Buffer.from(JSON.stringify({ message, parentSig })).toString("base64") };
+}
+/** One each, as a browser keeps it: making one takes longer than most requests. */
+const sessions = new WeakMap<Organiser, ReturnType<typeof newSession>>();
+
+/** A signed-in request of the organiser's. */
+export async function send(o: Organiser, path: string, body: unknown, method: "POST" | "GET" = "POST") {
+  if (!sessions.has(o)) sessions.set(o, newSession(o));
+  const { session, delegation } = await sessions.get(o)!;
   const text = method === "GET" ? "" : JSON.stringify(body);
   const ts = String(Date.now());
   const reqNonce = randomUUID();
@@ -271,7 +281,7 @@ export async function send(o: Organiser, path: string, body: unknown, method: "P
     headers: {
       "Content-Type": "application/json",
       "X-Session-Address": session.address,
-      "X-Session-Delegation": Buffer.from(JSON.stringify({ message, parentSig })).toString("base64"),
+      "X-Session-Delegation": delegation,
       "X-Session-Sig": await session.signMessage(["woco-session-v1", method, path, ts, reqNonce, createHash("sha256").update(text).digest("hex")].join("\n")),
       "X-Session-Nonce": reqNonce,
       "X-Session-Timestamp": ts,
