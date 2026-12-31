@@ -21,7 +21,7 @@ const NONE = behind();
 /** Plays `answers` to the asks and `results` to the publishes (the last of each repeats); `woken` names the waits cut short. */
 async function run(
   answers: (PagesBehind | null | "stop")[],
-  results: Published[] | ((page: PageBehind) => Published) = [null],
+  results: Published[] | ((page: PageBehind, waits: number) => Published) = [null],
   { woken = [], tried = new Map() }: { woken?: number[]; tried?: Tries } = {},
 ) {
   const said: RefreshStatus[] = [];
@@ -35,7 +35,7 @@ async function run(
     },
     publish: async (page) => {
       published.push(page.id);
-      return typeof results === "function" ? results(page) : results[Math.min(published.length - 1, results.length - 1)]!;
+      return typeof results === "function" ? results(page, waits.length) :results[Math.min(published.length - 1, results.length - 1)]!;
     },
     say: (s) => void said.push(s),
     wait: async (ms) => {
@@ -82,7 +82,7 @@ test("a refused page says so, is tried once more after a wait, and is then left 
 test("each page carries its own reason, and one that went out carries none", async () => {
   const [a, b] = [site("s2-a"), site("s2-b")];
   let first = true;
-  const r = await run([behind(a, b), behind(a, b), behind(a, b), behind(b)], (p) => {
+  const r = await run([behind(b, a), behind(b, a), behind(b, a), behind(b)], (p) => {
     if (p.id === "s2-b") return "busy";
     if (!first) return null;
     first = false;
@@ -149,8 +149,10 @@ test("signed out or refused: it stops there and says nothing more", async () => 
 test("a change during a wait asks at once, with the short waits first, and gives no page more tries", async () => {
   const offline = await run([null], [null], { woken: [2] });
   assert.deepEqual(offline.waits, [...REFRESH_WAITS_MS.slice(0, 2), ...REFRESH_WAITS_MS]);
-  const refused = await run([behind(site())], [{}], { woken: [1, 2] });
+  const waited: number[] = [];
+  const refused = await run([behind(site())], (_p, waits) => (waited.push(waits), {}), { woken: [1, 2] });
   assert.equal(refused.published.length, 2);
+  assert.deepEqual(waited, [0, 3], "its second try comes after a whole wait, however often something else changes");
 });
 
 // ── What it says ────────────────────────────────────────────────────────────

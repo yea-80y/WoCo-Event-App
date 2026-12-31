@@ -67,6 +67,11 @@ test("several changes in a row are one look, a moment after the last", async () 
   assert.deepEqual(w.runs, ["0x1"]);
   await w.pass(SETTLE_MS * 10);
   assert.equal(w.runs.length, 1, "and no more by itself");
+  await w.now();
+  await w.soon();
+  assert.equal(w.runs.length, 2, "also after a Save, which did not wait");
+  await w.pass(SETTLE_MS);
+  assert.equal(w.runs.length, 3);
 });
 
 test("Save looks at once, also when its own change has just begun the wait, and hears how it ended", async () => {

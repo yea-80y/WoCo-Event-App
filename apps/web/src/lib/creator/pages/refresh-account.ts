@@ -33,7 +33,6 @@ export async function refreshAccount(
     async ask() {
       if (!account.mayAsk()) return "stop";
       const res = await account.behind().catch((e: unknown) => (e instanceof NotAuthenticatedError ? ("stop" as const) : null));
-      if (!account.mayAsk()) return "stop";
       if (res === null || res === "stop") return res;
       if (res.ok) return res.data ?? null;
       const status = res.status ?? 500;
