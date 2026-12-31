@@ -99,6 +99,7 @@ function fakes(over: { io?: Partial<RotationIO>; host?: Partial<RotationHost>; g
     },
     bindWrites: () => () => {},
     siteEvents: async () => [],
+    readSiteEvents: async () => ({ ok: true, data: { copies: { at: 1, events: [] } } }),
     publishSitePointer: async (site, _events, signer) => {
       log.push(`publish:${site.siteId}:${signer.toLowerCase()}`);
       return { ok: true };
@@ -460,7 +461,10 @@ test("gap 1: under Safe the hold is carried per account (carried-hold.ts) and th
 test("a website: the pointer only (its settings were copied before the flip), a paced deploy, then its name at the new feed", async () => {
   const f = fakes({ io: { sites: async () => [{ siteId: "s2-a", siteFeedSigner: OLD0.address }] } });
   f.feeds.set(at(OLD0.address, siteConfigTopic("s2-a")), { value: { siteId: "s2-a", subEnsLabel: "club" } });
+  const copies = { at: 5, events: [] };
+  f.io.readSiteEvents = async () => ({ ok: true, data: { copies } });
   f.io.deploySite = async (siteId, opts) => {
+    assert.equal(opts.events, copies, "with its events' pages: without them the deploy would take those down");
     f.log.push(`deploy:${siteId}:paced=${opts.paced}`);
     return { ok: true, data: { contentHash: "c".repeat(64), feedManifestHash: "f".repeat(64), siteUrl: "", multisiteFeed: { nextIndex: 0, rootChunkPayloadB64: "" }, subEns: { status: "awaiting_signature", label: "club", target: "f".repeat(64) } as never } };
   };
@@ -473,6 +477,29 @@ test("a website: the pointer only (its settings were copied before the flip), a 
     "deploy:s2-a:paced=true",
     `point:club:${"f".repeat(64)}:${signer}:${multisiteFeedTopic("s2-a")}`,
   ], "no second read or write of the settings in the same run");
+});
+
+test("a website whose events cannot be read is not deployed without their pages", async () => {
+  const f = fakes({ io: { sites: async () => [{ siteId: "s2-a", siteFeedSigner: OLD0.address }] } });
+  f.feeds.set(at(OLD0.address, siteConfigTopic("s2-a")), { value: { siteId: "s2-a" } });
+  f.io.readSiteEvents = async () => ({ ok: false, error: "down" });
+  const { keys } = await copy(f, true);
+  f.log.length = 0;
+  await assert.rejects(f.steps.moveSite(keys, ctx(), "s2-a"), /down/);
+  assert.deepEqual(f.log.filter((l) => /^(publish|deploy):/.test(l)), [], "and nothing is written on the way to that");
+});
+
+test("one event that cannot be read does not keep a website on the removed passkey's feed", async () => {
+  const f = fakes({ io: { sites: async () => [{ siteId: "s2-a", siteFeedSigner: OLD0.address }] } });
+  f.feeds.set(at(OLD0.address, siteConfigTopic("s2-a")), { value: { siteId: "s2-a" } });
+  const copies = { at: 5, events: [] };
+  f.io.readSiteEvents = async () => ({ ok: false, error: "one unread", data: { copies } });
+  let sent: unknown;
+  const deploy = f.io.deploySite;
+  f.io.deploySite = async (...args) => { sent = args[1].events; return deploy(...args); };
+  const { keys } = await copy(f, true);
+  await f.steps.moveSite(keys, ctx(), "s2-a");
+  assert.equal(sent, copies);
 });
 
 test("a name is re-pointed only for the organiser's own label, a deploy this device signed, at that deploy's feed", async () => {
@@ -694,7 +721,7 @@ test("live I/O: every removal write is paced - feeds, events, websites' and page
   const sites = readFileSync(new URL("../src/lib/api/sites.ts", import.meta.url), "utf8");
   assert.equal((sites.match(/\.\.\.\(paced \? \{ paceWhenBusy: true \} : \{\}\)|\.\.\.\(opts\.paced \? \{ paceWhenBusy: true \} : \{\}\)/g) ?? []).length, 2, "deploySite and deployEventPage pace their feed update");
   // And the moves ask for it (behaviour above: paced=true).
-  assert.match(LIVE, /wocoAppUrl: io\.appUrl, site, parentAddress: parent, paced: true \}/);
+  assert.match(LIVE, /wocoAppUrl: io\.appUrl, site, events: read\.data\.copies, parentAddress: parent, paced: true \}/);
 });
 
 test("live I/O: settings write on Etherna as the builder's, reads ask each family's node; the hold names the owner", () => {

@@ -11,6 +11,7 @@ import test from "node:test";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { buildSiteCollection, SITE_HTML_MAX_BYTES } from "../src/site/collection.js";
 import { EVENT_PATHS_MARK, newPageSlug, pagePath, pagesWithPaths, PAGE_PATHS_MARK, SITE_PAGES_MAX } from "../src/site/page-paths.js";
+import { stripTrailingSlash } from "../src/site/event-page.js";
 import { pageExcerpt, pageWordsHtml } from "../src/site/page-words.js";
 import { bytesTreeRoot } from "../src/swarm/bytes-tree.js";
 import { encodeMantarayNode, layOutMantarayPaths, mantarayNodeAddress, parseMantarayNode, resolveMantarayPath } from "../src/swarm/mantaray.js";
@@ -173,6 +174,13 @@ test("no text an organiser can write makes a page slow to build", () => {
     const ms = workMs(() => { pageWordsHtml(site, p); pageExcerpt(site, p); });
     assert.ok(ms < TOO_MUCH_WORK, `${JSON.stringify(t.slice(0, 12))}: ${Math.round(ms)} ms`);
   }
+});
+
+test("an address loses the slashes at its end only, however many it is made of", () => {
+  assert.deepEqual([" https://a.uk// ", "https://a.uk/b/c", "///", ""].map(stripTrailingSlash), ["https://a.uk", "https://a.uk/b/c", "", ""]);
+  const slashes = "/".repeat(400_000);
+  const ms = workMs(() => { stripTrailingSlash(slashes); stripTrailingSlash(`${slashes}x`); });
+  assert.ok(ms < TOO_MUCH_WORK, `${Math.round(ms)} ms`);
 });
 
 test("a huge site is refused before its pages are rendered, and a huge menu before every page repeats it", () => {

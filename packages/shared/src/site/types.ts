@@ -300,6 +300,19 @@ export interface SiteSocials {
   youtube?: string;
 }
 
+/** An event the site lists that is sold somewhere else. Read only through `outside-events.ts`. */
+export interface OutsideEvent {
+  title: string;
+  /** The time at the venue: `YYYY-MM-DDTHH:MM`, or the day alone. */
+  starts: string;
+  /** That moment as an instant, from the organiser's device: it only puts the lists in order. */
+  at?: string;
+  place?: string;
+  /** Where a visitor goes for it, `https:` only. */
+  href: string;
+  imageRef?: string;
+}
+
 export interface Site {
   /** ULID. Permanent — used in feed topics. */
   siteId: string;
@@ -320,6 +333,8 @@ export interface Site {
    * doesn't need to know the derivation rule.
    */
   eventsIndexTopic: string;
+  /** Shown in the site's lists beside its WoCo events. */
+  outsideEvents?: OutsideEvent[];
   /** Unix ms. */
   createdAt: number;
   /** Unix ms. Bumped on every publish. */
@@ -330,6 +345,11 @@ export interface Site {
    * the on-chain contenthash after each Swarm upload.
    */
   subEnsLabel?: string;
+  /**
+   * The events with an address of their own on this site, and the words in each (`event-paths.ts`).
+   * Set when the site is published; an event keeps its words for good.
+   */
+  eventNames?: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -424,6 +444,8 @@ export interface SiteDirectoryEntry {
    * platform-written sites.
    */
   siteFeedSigner?: Hex0x;
+  /** Taken down by WoCo. Set on the answer to its owner, never stored. */
+  removed?: true;
   /**
    * The site runtime release the last deploy LINKED (#1032), set by a
    * browser-built deploy and cleared by a server build (a full copy). The

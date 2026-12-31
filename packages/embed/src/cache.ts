@@ -34,6 +34,12 @@ export function cacheSet<T>(key: string, data: T, ttlSeconds: number | null): vo
   } catch {}
 }
 
+export function cacheDel(key: string): void {
+  try {
+    localStorage.removeItem(PREFIX + key);
+  } catch {}
+}
+
 export const TTL_7D = 7 * 24 * 60 * 60;
 
 export const embedCacheKey = {

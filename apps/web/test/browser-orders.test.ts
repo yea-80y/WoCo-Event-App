@@ -264,7 +264,7 @@ test("orderRoot: 64 hex, lowercase, no 0x; an all-zero ref is no order", () => {
 const LIVE = readFileSync(new URL("../src/lib/creator/dashboard/browser-orders-live.ts", import.meta.url), "utf-8");
 
 test("the live gateway read is never stored by the browser, and goes to our gateway", () => {
-  assert.match(LIVE, /fetch\(`\$\{gateway\}\/bytes\/\$\{root\}`, \{ cache: "no-store",/);
+  assert.match(LIVE, /swarmFetch\(`\$\{gateway\}\/bytes\/\$\{root\}`, \{ cache: "no-store",[^;]*"after"\)/);
   assert.match(LIVE, /\|\| WOCO_GATEWAY_URL;/);
 });
 

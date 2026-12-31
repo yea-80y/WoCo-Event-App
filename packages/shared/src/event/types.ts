@@ -385,6 +385,8 @@ export interface EventFeed {
    * overlays onto every feed it returns.
    */
   cancelledAt?: string;
+  /** Taken down by WoCo. Set on the answer to its organiser, never stored in the feed. */
+  removed?: true;
   /** The organiser lets ticket holders resell. Absent = no resale. Read only through event/resale.ts. */
   resale?: { stopsMinutesAfterStart: number };
 }
@@ -545,6 +547,8 @@ export interface EventDirectoryEntry {
   creatorFeedSigner?: Hex0x;
   /** #644: the event was cancelled — overlaid by the server on the organiser's lists. */
   cancelledAt?: string;
+  /** Taken down by WoCo. Set on the answer to its organiser, never stored in the feed. */
+  removed?: true;
 }
 
 /** Body of POST /api/events/:id/update-meta — edits event-LEVEL metadata only.
@@ -669,6 +673,8 @@ export interface SeriesClaimStatus {
   available: number;
   /** Seats currently held by active reservations (informational). */
   held?: number;
+  /** The onchain event these were counted on. */
+  onChainEventId?: string;
   /** The event was cancelled (#644): `available` reads 0 and nothing is on sale. */
   cancelled?: boolean;
   /** Tickets people have put up for resale, sold apart: never in `available`. Absent when there are none. */

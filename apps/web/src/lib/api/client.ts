@@ -39,9 +39,7 @@ async function buildAuthHeaders(
 
   // btoa can't handle non-ASCII in the delegation JSON — use UTF-8 safe encoding
   const delegationJson = JSON.stringify(signed.delegation);
-  const delegationB64 = typeof btoa === "function"
-    ? btoa(unescape(encodeURIComponent(delegationJson)))
-    : Buffer.from(delegationJson, "utf-8").toString("base64");
+  const delegationB64 = btoa(unescape(encodeURIComponent(delegationJson)));
 
   return {
     "X-Session-Address": signed.sessionAddress,

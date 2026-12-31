@@ -125,6 +125,15 @@ test("the last slot (two doors PR 3): an ordinary add stops one short of ten, on
   await assert.rejects(add(at(10), true), SafeOpRefusedError);
 });
 
+test("getting back in with a code (two doors PR 4) may bring an account to twelve ways in, and no further", async () => {
+  const at = (n: number) => chainWith([S1.address, ...Array.from({ length: n - 1 }, (_, i) => `0x${(0x200 + i).toString(16).padStart(40, "0")}`)]);
+  const add = (c: FakeSafeChain) => prepareSafeOp(c.env(), c.account, signer(K1, c), { kind: "addOwner", key: S3.address, recovery: true });
+  for (const n of [1, 9, 10, 11]) assert.equal((await add(at(n))).kind, "op", `${n} ways in`);
+  const full = at(12);
+  await assert.rejects(add(full), SafeOpRefusedError);
+  assert.equal(full.log.length, 0, "refused before anything is signed or sponsored");
+});
+
 test("shape (rule 6): an extra module, handler or guard refuses an add and an upgrade; a removal proceeds and reports", async () => {
   for (const twist of [{ modules: ["0x" + "e".repeat(40)] }, { fallbackHandler: `0x${"0".repeat(63)}1` }, { guard: `0x${"0".repeat(63)}1` }]) {
     const c = chainWith([S1.address, S2.address]);

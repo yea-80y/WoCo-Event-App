@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import type { LayoutSection, Site } from "@woco/shared";
 import { SITE_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
 import { SITE_LINK_LIMITS, readSiteLink, type PreparedSite } from "@woco/shared/site/site-link";
-import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
+import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksByOwner, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
 import { cleanRows } from "../src/lib/components/site/layout/clean-rows.js";
 
 const read = (query: string): PreparedSite => {
@@ -49,6 +49,34 @@ test("editing on the page takes a link's rows as they are, so the first edit cha
   }
 });
 
+test("events sold on other sites are agreed to like buttons, and get the moment they begin on this device", () => {
+  const query = "name=A&page=Home&events=On&listing=Gig~2027-01-29T19:30~The%20Bar~https://www.skiddle.com/e/1&listing=Quiz~2027-02-02~~https://pub.example/";
+  const site = design(query);
+  assert.deepEqual(site.outsideEvents!.map((e) => e.at), [new Date(2027, 0, 29, 19, 30).toISOString(), new Date(2027, 1, 2, 23, 59).toISOString()]);
+  assert.deepEqual(outsideLinks(site), [{ label: "Gig", href: "https://www.skiddle.com/e/1" }, { label: "Quiz", href: "https://pub.example/" }]);
+  assert.equal(linksToAgree(site, linkOriginOf(read(query), site)).length, 2);
+  assert.deepEqual(texts(query), ["Check the date and address of the 2 events sold on other sites, and add their pictures."]);
+  assert.ok(!JSON.stringify(read(query)).includes("\"at\""), "the same link is the same design in every time zone");
+});
+
+test("agreeing covers what was shown: an address that was not there to see is still asked about", () => {
+  const query = "name=A&page=Home&events=On&button=Book~https://www.skiddle.com/x&listing=Gig~2027-01-29~~https://www.skiddle.com/e/1&listing=Quiz~2027-02-02~~https://other.example/";
+  const site = design(query), origin = linkOriginOf(read(query), site), quiz = site.outsideEvents![1]!;
+  site.outsideEvents![1] = { ...quiz, starts: "" };
+  origin.outside = afterAgreeing(origin, linksToAgree(site, origin));
+  assert.deepEqual(linksToAgree(site, origin), []);
+  site.outsideEvents![1] = quiz;
+  assert.deepEqual(linksToAgree(site, origin).map((l) => l.label), ["Quiz"]);
+  assert.deepEqual(afterAgreeing(origin, linksToAgree(site, origin)), []);
+});
+
+test("addresses to agree to are told by whose they are, and none is left out", () => {
+  const link = (label: string, href: string) => ({ label, href });
+  const all = [link("A", "https://www.skiddle.com/e/1"), link("skiddle.com", "https://skiddle.example/"), link("B", "https://www.skiddle.com/e/2"), link("Mail", "mailto:hi@pub.example"), link("Odd", "nonsense")];
+  assert.deepEqual(linksByOwner(all).map((g) => [g.owner, g.links.length]), [["www.skiddle.com", 2], ["skiddle.example", 1], ["hi@pub.example", 1], ["nonsense", 1]]);
+  assert.deepEqual(linksByOwner(all).flatMap((g) => g.links).sort((a, b) => all.indexOf(a) - all.indexOf(b)), all);
+});
+
 test("each thing only the person can do is listed until it is done", () => {
   assert.deepEqual(texts("name=A&page=Home&text=Hello"), []);
   assert.match(texts("page=Home&text=Hello")[0]!, /name/);
@@ -64,8 +92,6 @@ test("the words that are on no page are shown: how search results describe the w
   const about = leftToDo(design("name=A&about=Best%20in%20town&heading=x"), []);
   assert.deepEqual(about, [{ text: "Check how search results and shared links describe your website:", quote: "Best in town", place: { tab: "brand" } }]);
   assert.deepEqual(leftToDo(design("name=A&heading=x"), []), []);
-  const [photo] = texts("name=A&photo=The%20bar");
-  assert.match(photo!, /shows no picture, but its words can still turn up in search results/, "true while an empty box's words are published");
 });
 
 test("filling it in takes it off, and Show me leads to the right section", () => {

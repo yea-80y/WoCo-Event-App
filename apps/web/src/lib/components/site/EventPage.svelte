@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { EventFeed, SeriesSummary, SeriesClaimStatus } from "@woco/shared";
+  import type { EventFeed, EventPageShown, SeriesSummary, SeriesClaimStatus } from "@woco/shared";
   import { getEventOrGone, getClaimStatus } from "../../api/events.js";
   import { getCheckoutStatus } from "../../api/stripe.js";
   import { checkoutSessionIdIn, paidBanner } from "./stripe-return.js";
@@ -8,15 +8,16 @@
   import { isPastEvent } from "../../utils/events.js";
   import { onMount, onDestroy } from "svelte";
   import { buildEventJsonLd, eventMetaDescription, EVENT_DESCRIPTION_MAX } from "@woco/shared";
-  import { setJsonLd, setMetaDescription, setTitle } from "../../seo/head.js";
+  import { setJsonLd, setMetaDescription, setNoIndex, setTitle } from "../../seo/head.js";
   import ClaimButton from "../../attendee/events/ClaimButton.svelte";
   import { FEATURES } from "@woco/shared";
   import { apiBase } from "../../api/http.js";
   import { WOCO_POLICY_URL } from "../../legal/organiser-notice.js";
-  import { WOCO_POLICY_LINK_LABEL } from "@woco/shared";
+  import { REPORT_LINK_LABEL, reportUrl } from "../../report/report-link.js";
+  import { EVENT_REMOVED_TEXT, WOCO_POLICY_LINK_LABEL } from "@woco/shared";
   import { firstImageUrl, useNextImageUrl } from "./image-fallback.js";
   import { imageHeadStart } from "./image-head-start.js";
-  import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
+  import { publishedEvent, publishedEventFile, publishedLedgers, shownFromFeed, shownFromPage, type ShownSeries } from "./event-shown.js";
   import { leftOnChain, ticketsLeft } from "./tickets-left.js";
 
   interface Props {
@@ -53,10 +54,10 @@
   const _KEY = cacheKey.event(eventId);
   const _cached = cacheGet<EventFeed>(_KEY);
 
-  // What a single-event page was published with: drawn at once, until the live event is read.
+  // What the event's page was published with: drawn at once, until the live event is read.
   // Shown only - choosing a ticket waits for `event`, which alone decides what is sold.
   // svelte-ignore state_referenced_locally
-  const published = publishedEvent(eventId);
+  let published = $state.raw(publishedEvent(eventId));
 
   let event = $state<EventFeed | null>(_cached ?? null);
   const shown = $derived(event ? shownFromFeed(event) : published ? shownFromPage(published) : null);
@@ -81,7 +82,8 @@
 
   /** Tickets left as the page read them from the chain, by ticket type (tickets-left.ts). */
   let onChain = $state<Record<string, number>>({});
-  const leftOf = (s: { seriesId: string }) => ticketsLeft(getSeriesStatus(s), onChain[s.seriesId]);
+  const leftOf = (s: { seriesId: string }) =>
+    ticketsLeft(getSeriesStatus(s), onChain[s.seriesId], published?.series.find((p) => p.seriesId === s.seriesId)?.ledger?.onChainEventId);
 
   /** Ticket types already asked about: the page's own copy asks first, the live event only for the rest. */
   const asked = new Set<string>();
@@ -105,6 +107,8 @@
   // ── Purchase panel state ──────────────────────────────────────────────────
   let ticketQty = $state<Record<string, number>>({});
   let claimOpen = $state(false);
+  /** Pay was pressed: the ticket choice stays as it is until Stripe opens or the press comes to nothing. */
+  let paying = $state(false);
   /** seriesId to auto-select after Stripe return — resolved once event loads */
   let stripeReturnSeriesId = $state<string | null>(null);
 
@@ -130,11 +134,13 @@
   // single-event page also bakes its Event at publish (#55, site/event-page.ts):
   // this replaces that block with live values, from the same facts projection.
   $effect(() => {
+    if (!shown) return;
+    setTitle(shown.title, siteName ?? undefined);
+    setMetaDescription(eventMetaDescription(shown, EVENT_DESCRIPTION_MAX - 1));
+  });
+  $effect(() => {
     if (!event) return;
     const ev = event;
-
-    setTitle(ev.title, siteName ?? undefined);
-    setMetaDescription(eventMetaDescription(ev, EVENT_DESCRIPTION_MAX - 1));
     setJsonLd(
       "event",
       buildEventJsonLd(ev, {
@@ -146,13 +152,18 @@
     );
   });
 
+  /** The visitor has gone on to another page: an answer that comes now must not mark that one. */
+  let left = false;
   onDestroy(() => {
+    left = true;
     setJsonLd("event", null);
     setMetaDescription(null);
+    setNoIndex(false);
   });
 
   function dismissPurchaseSuccess() {
     stripeBanner = null;
+    stripeReturnSeriesId = null; // an event that comes only now must not open the bought ticket again
     claimOpen = false;
     selectedSeries = null;
     ticketQty = {};
@@ -219,9 +230,10 @@
   // True once the event itself has ended — locks down qty selection + Get Tickets.
   const eventIsPast = $derived(shown ? isPastEvent(shown) : false);
   // #644: cancelled, from the (re-signed) feed or from the server via
-  // claim-status. Display only: the server refuses the sale regardless.
+  // claim-status, or from the page's own copy, which can be newer than an event kept from an earlier
+  // visit: a cancellation is final. Display only: the server refuses the sale regardless.
   const eventIsCancelled = $derived(
-    !!shown?.cancelled || (shown?.series ?? []).some((s) => getSeriesStatus(s)?.cancelled === true),
+    !!shown?.cancelled || !!published?.cancelled || (shown?.series ?? []).some((s) => getSeriesStatus(s)?.cancelled === true),
   );
 
   // ── Ticket quantity + Get Tickets ─────────────────────────────────────────
@@ -261,20 +273,38 @@
   // resolve the carrier and 404s. Also skips the slow directory scan when listed.
   const eventSigner = (typeof window !== "undefined" && window.SITE_CONFIG?.eventSigner) || undefined;
 
-  /** On a page with its own copy, a read that hangs must end in "Try again", not in "Loading tickets" for good. A cold one takes 4 to 11 s. */
-  const LIVE_READ_MS = published ? 30_000 : undefined;
+  let gone = false;
+
+  /** Come to from another page of the site: the copy is in the event's own file. */
+  // svelte-ignore state_referenced_locally
+  const fromFile = _cached || published ? null : publishedEventFile(eventId).then((copy) => {
+    if (!copy || event || gone) return;
+    published = copy;
+    loading = false;
+    askAboutTickets(copy);
+  });
+
+  /** With a copy on the page, a read that hangs must end in "Try again", not in "Loading tickets" for good. A cold one takes 4 to 11 s. */
+  const LIVE_READ_MS = 30_000;
 
   function loadEvent() {
     unread = false;
-    getEventOrGone(eventId, apiUrl, eventSigner, { timeoutMs: LIVE_READ_MS })
-      .then(({ event: fresh, gone }) => {
+    getEventOrGone(eventId, apiUrl, eventSigner, { timeoutMs: published || fromFile ? LIVE_READ_MS : undefined })
+      .then(async ({ event: fresh, gone: deleted }) => {
+        gone = deleted;
+        if (!fresh && !gone) await fromFile;
+        if (left) return;
         loading = false;
         if (gone) {
-          // Deleted, the server says for certain: no copy of it is shown any more, to anybody.
+          // Deleted or taken down, the server says for certain: no copy of it is shown any more, to anybody.
           cacheDel(_KEY);
           event = null;
-          error = "Event not found";
+          error = EVENT_REMOVED_TEXT;
+          setTitle("Event removed", siteName ?? undefined);
           setJsonLd("event", null);
+          setNoIndex(true);
+          // Written over, not taken away: the one put in when the page was published would stay.
+          setMetaDescription(EVENT_REMOVED_TEXT);
           return;
         }
         if (!fresh) {
@@ -298,7 +328,8 @@
         }
         for (const s of fresh.series) fetchSeriesStatus(s);
       })
-      .catch((e) => {
+      .catch(async (e) => {
+        await fromFile;
         loading = false;
         unread = true;
         if (!shown) error = e instanceof Error ? e.message : "Failed to load event";
@@ -400,11 +431,15 @@
 
     loadEvent();
 
-    if (published && !isPastEvent(published)) {
-      void leftOnChain(publishedLedgers(published)).then((left) => { onChain = left; }).catch(() => {});
-    }
-    for (const s of _cached?.series ?? published?.series ?? []) fetchSeriesStatus(s);
+    if (published) askAboutTickets(published);
+    for (const s of _cached?.series ?? []) fetchSeriesStatus(s);
   });
+
+  /** The page's own copy knows where its tickets sell, so the chain is asked without waiting for the event. */
+  function askAboutTickets(copy: EventPageShown): void {
+    if (!isPastEvent(copy)) void leftOnChain(publishedLedgers(copy)).then((left) => { onChain = left; }).catch(() => {});
+    for (const s of copy.series) fetchSeriesStatus(s);
+  }
 </script>
 
 <div class="event-page">
@@ -511,6 +546,7 @@
 
     <!-- ── Tickets card ──────────────────────────────────────────────────── -->
     <div class="tickets-card">
+      <fieldset class="pay-lock" disabled={paying}>
       <h2 class="tickets-heading">Tickets</h2>
 
       <div class="ticket-rows">
@@ -571,7 +607,7 @@
             <!-- Right: qty selector (a seated ticket type is chosen on its plan, below) -->
             {#if !(FEATURES.seatedEventsAllowed && s.seated)}
             <div class="ticket-row-right">
-              <div class="qty-box" class:qty-box--dim={isUnavailable}>
+              <div class="qty-box" class:qty-box--dim={isUnavailable || paying}>
                 <select
                   disabled={isUnavailable}
                   value={qty}
@@ -613,6 +649,7 @@
                     hold={h}
                     onholdlost={lost}
                     organiserName={siteName ?? undefined}
+                    onpaying={(p) => { paying = p; }}
                   />
                 {/snippet}
               </SeatedSeries>
@@ -625,7 +662,7 @@
       <div class="tickets-footer">
         <button
           class="get-tickets-btn"
-          class:get-tickets-btn--active={anySelected && !eventIsPast && !eventIsCancelled}
+          class:get-tickets-btn--active={anySelected && !eventIsPast && !eventIsCancelled && !paying}
           disabled={!anySelected || eventIsPast || eventIsCancelled}
           onclick={handleGetTickets}
         >
@@ -641,6 +678,7 @@
           <p class="nothing-selected">Nothing selected yet</p>
         {/if}
       </div>
+      </fieldset>
     </div>
 
     <!-- ── Claim / checkout panel ────────────────────────────────────────── -->
@@ -670,6 +708,7 @@
             payment={selectedSeries.payment}
             quantity={ticketQty[selectedSeries.seriesId] ?? 1}
             organiserName={siteName ?? undefined}
+            onpaying={(p) => { paying = p; }}
             eager
           />
 
@@ -730,6 +769,8 @@
       </button>
       <span aria-hidden="true">·</span>
       <a class="legal-link" href={WOCO_POLICY_URL} target="_blank" rel="noopener noreferrer">{WOCO_POLICY_LINK_LABEL}</a>
+      <span aria-hidden="true">·</span>
+      <a class="legal-link" href={reportUrl("event", eventId)} target="_blank" rel="noopener noreferrer">{REPORT_LINK_LABEL}</a>
     </footer>
 
   {/if}
@@ -1187,6 +1228,9 @@
     color: var(--text-muted);
     white-space: nowrap;
   }
+
+  /* Locks the ticket choice while Pay is on its way; no box of its own. */
+  .pay-lock { display: contents; }
 
   /* Qty selector */
   .ticket-row-right {

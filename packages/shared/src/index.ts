@@ -64,4 +64,6 @@ export * from "./legal/contact.js";
 export * from "./legal/company.js";
 export * from "./legal/organiser-notice.js";
 export * from "./legal/order-retention.js";
+export * from "./report/content-report.js";
+export * from "./takedown/verdict.js";
 export * from "./payouts/types.js";

@@ -519,7 +519,9 @@ holder authority outside the registry's own rules (audit 950 design review).
 
 **Removed, and not to be reintroduced from older docs:** the Para embedded wallet and the local
 encrypted browser account were both deleted to cut eager bundle size (`e127c97`).
-`SiteLoginModal.svelte` carries a comment explaining why.
+
+**Websites and event pages carry no login code.** Nobody signs in there: their builds swap the login
+store for `apps/web/src/lib/auth/signed-out.ts` (`vite-plugins/signed-out.ts`).
 
 ---
 
@@ -787,7 +789,37 @@ account knows as a passkey (a device record, this sign-in, the key it was made f
 A key that only did not read as a code is not "known": it may be one by now. A kind that could not be read never blocks removing some
 other key: a stolen passkey must go even while Swarm is slow.
 
-Getting back in with a code is not built yet.
+**Getting back in** (`#/recovery-code`; `code-recover.ts` the rules, `code-recover-live.ts` the reads and writes,
+`code-recovery.ts` what the screen holds). Offered on the sign-in sheet, and pointed at after every refusal that says a
+passkey no longer opens the account (`code-offer.ts`).
+1. The code is entered in the sign-in window. Its envelope names the account; without one, the address saved beside the
+   code or on the kit does. Neither is believed: the chain must list the code's key, and the key ring it names must
+   open with the code and hold the seed the envelope gave. A code no longer listed opens nothing, and nothing is written.
+2. The person makes a new passkey on this device, on its own tap: a second window request would load over the first.
+3. The code's owner key signs a ten-minute session (`code-session.ts`), the passkey's device record, and one op that adds
+   the passkey and names the ring that carries it. The passkey's envelope is written last before the send. A try that
+   may have landed is read, not sent again, and no later failure makes the screen call that passkey unused
+   (`passkeyLeft`). The code's own door-kind record is written if it was missing.
+4. This device signs in with the passkey by a linked device's rule (`runSafeLinkSignIn`). A device signed in to another
+   account is refused before a passkey is made.
+
+The code's four keys stay in memory only and are zeroed when the recovery ends: signed in, left, or 15 minutes on. A
+change already under way is finished first. The code stays a way in afterwards. Taking the lost passkey off is a separate
+step, in Your passkeys.
+
+A recovery may fill the account to `MAX_RECOVERY_OWNERS` (12): two places nothing else can use, so a full account is never
+one its owner cannot get back into. WoCo pays for it even where the account has locked again, if it was unlocked before,
+within 10 additions and 10 removals an account in any 30 days (`apps/server/src/lib/safe-gas/monthly-changes.ts`). The
+device record and the ring's storage follow the same rule: neither a first passkey nor a code has a device record to pass on.
+
+**A passkey whose secret has changed** answers with another key, which would open another, empty account. At sign-in its
+own record refuses it; "no record" from the quick read is read again in full first, unless the chain already lists the
+key, and a full read that gets no answer asks to try again. Where it is already signed in, the pinned credential answering
+with another key is told apart from a wrong pick (`passkey-moved.ts`): the pin names the key it gave when it was pinned, so
+only a pin that gave THIS sign-in's key counts. The pin stays, and the person is told to stay signed in and use the code.
+
+**The alert on the other devices** says "a new way in was added since" the day that device last looked: the owner list
+carries no date, and nothing on the chain says a code was used. It asks for the recovery code to be replaced too.
 
 ---
 

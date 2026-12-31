@@ -1,5 +1,5 @@
 import { knownEvent } from "./event-at-address.js";
-import { eventCodeAtAddress, eventsPageSlug, hasPageAddresses, isSiteAddress, pageFile, pageUrl, siteLink, slugAtAddress } from "./site-links.js";
+import { eventCodeAtAddress, eventFile, eventsPageSlug, hasPageAddresses, isSiteAddress, pageFile, pageUrl, siteLink, slugAtAddress } from "./site-links.js";
 
 /** What a published site shows at an address, and where its links and Back lead. Apart from MultiSiteApp so that it is tested. */
 export type Route =
@@ -29,6 +29,10 @@ export function hashRoute(): Route {
   return { type: "page", slug: h || "/" };
 }
 
+function moveTo(url: string): void {
+  if (url !== window.location.href) history.replaceState(history.state, "", new URL(url, window.location.href).href);
+}
+
 /** The route the address names. A page reached by another address (`#/about`, `/about/`) gets its own. */
 export function readRoute(siteId: string): Route {
   if (!hasPageAddresses()) return hashRoute();
@@ -37,6 +41,11 @@ export function readRoute(siteId: string): Route {
   // What is after the # wins: old links, a seat map, the privacy notice and the way back from Stripe.
   if (anchor.startsWith("#/")) {
     const r = hashRoute();
+    // An event's old link gets its address; one that carries more (a seat map, the way back from Stripe) stays.
+    if (r.type === "event" && anchor === `#/events/${r.eventId}`) {
+      const file = eventFile(r.eventId);
+      if (file !== null) moveTo(pageUrl(file) + window.location.search);
+    }
     if (r.type !== "page") return r;
     slug = r.slug;
     anchor = "";
@@ -49,10 +58,7 @@ export function readRoute(siteId: string): Route {
     slug = slugAtAddress();
   }
   const file = slug === null ? null : pageFile(slug);
-  if (file !== null) {
-    const to = pageUrl(file) + window.location.search + anchor;
-    if (to !== window.location.href) history.replaceState(history.state, "", new URL(to, window.location.href).href);
-  }
+  if (file !== null) moveTo(pageUrl(file) + window.location.search + anchor);
   return { type: "page", slug: slug ?? "/" };
 }
 

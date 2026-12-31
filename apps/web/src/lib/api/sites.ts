@@ -1,4 +1,4 @@
-import type { Site, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, EventFeed, SiteDeploySubEns, ApiResponse, EventPageConfig, EventPageHead } from "@woco/shared";
+import type { Site, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, EventFeed, SiteDeploySubEns, SiteEventCopies, ApiResponse, EventPageConfig, EventPageHead } from "@woco/shared";
 import {
   siteConfigTopic,
   multisiteFeedTopic,
@@ -10,6 +10,7 @@ import { authPost, authDelete, authGet, get } from "./client.js";
 import { writeContentFeed, type ContentFeedSigner } from "../swarm/content-feed.js";
 import { feedRouteFor } from "../swarm/gateways.js";
 import { signAndUploadSoc } from "../swarm/client-soc.js";
+import type { ClientSiteCollection } from "./site-collection.js";
 import { retryOnceIfStorageBusy, type StorageBusyRetryOptions } from "./storage-busy.js";
 import { rebuildForNewRuntime, storedSomethingElse } from "./site-deploy-verdict.js";
 
@@ -114,21 +115,24 @@ export async function deploySite(
   siteId: string,
   /**
    * `site` and `parentAddress` are required: every website is built here (null = not signed in). `paced`: the feed
-   * update waits out the relay's write budget (a removal's finish, which moves several at once).
+   * update waits out the relay's write budget (a removal's finish, which moves several at once). `events`: what
+   * the site's events say (`readSiteEvents`), for their pages; without them the site is published with none.
    */
-  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; parentAddress: string | null; paced?: boolean },
+  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; events?: SiteEventCopies; parentAddress: string | null; paced?: boolean },
   feedSigner?: ContentFeedSigner | null,
   retry: StorageBusyRetryOptions = {},
 ): Promise<ApiResponse<DeploySiteResult>> {
-  const { parentAddress, site, paced, ...request } = opts;
+  const { parentAddress, site, events, paced, ...request } = opts;
   if (!parentAddress) return { ok: false, error: "Sign in to publish your website." };
   const clientFeed = feedSigner ? { clientFeed: true } : {};
-  const send = (body: Record<string, unknown>) =>
-    retryOnceIfStorageBusy(() => authPost<DeploySiteResult>(`/api/sites/${siteId}/deploy`, body), retry);
+  const send = (built: ClientSiteCollection) =>
+    retryOnceIfStorageBusy(() => authPost<DeploySiteResult>(`/api/sites/${siteId}/deploy`,
+      { ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, siteEvents: events, ...clientFeed }), retry);
   const build = () =>
     import("./site-collection.js").then((m) =>
       m.buildClientSiteCollection({
         site,
+        events,
         parentAddress,
         apiUrl: request.apiUrl,
         gatewayUrl: request.gatewayUrl,
@@ -139,13 +143,13 @@ export async function deploySite(
   let attempt = await build();
   if (!attempt.ok) return attempt;
   let built = attempt.built;
-  let res = await send({ ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, ...clientFeed });
+  let res = await send(built);
   if (rebuildForNewRuntime(res)) {
     // A new runtime release landed between the kit read and the deploy: build on it once.
     attempt = await build();
     if (!attempt.ok) return attempt;
     built = attempt.built;
-    res = await send({ ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, ...clientFeed });
+    res = await send(built);
   }
   if (storedSomethingElse(res, built.root)) {
     // The server admits only an identical rebuild, so this cannot happen short of

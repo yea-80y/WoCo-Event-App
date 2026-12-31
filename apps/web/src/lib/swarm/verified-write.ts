@@ -167,7 +167,7 @@ async function verifyLanded(
   // this read-back exists to catch - reads as a routine `unconfirmed` and the
   // caller never replays.
   const { probeSoc } = await import("./probe-soc.js");
-  const read: SocChunkProbe = (id) => probeSoc(args.ownerAddress, id, { thorough: true, gatewayUrl: args.route.gatewayUrl });
+  const read: SocChunkProbe = (id) => probeSoc(args.ownerAddress, id, { ...args.route, thorough: true });
 
   let lastReason = "read-back did not resolve";
 

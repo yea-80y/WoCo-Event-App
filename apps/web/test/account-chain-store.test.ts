@@ -137,8 +137,8 @@ test("an adopted ring is stored locked BEFORE it is used, and the box key is zer
 });
 
 test("sign-out and an account switch close the chain's window copy too", () => {
-  // Sign-out, an account switch, and a passkey leaving this device with its seed.
-  assert.equal((STORE.match(/clearChainWindow\(/g) ?? []).length, 3);
+  // Sign-out, an account switch, a passkey leaving this device with its seed, and one replaced here by a recovery's.
+  assert.equal((STORE.match(/clearChainWindow\(/g) ?? []).length, 4);
 });
 
 test("adding or linking: the ring includes this device, is built from the CONFIRMED generation, and never re-seals to a key off the list", () => {

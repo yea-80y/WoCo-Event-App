@@ -216,7 +216,8 @@ Login methods. AUTHORITATIVE LIST = `AuthKind` in `packages/shared/src/auth/type
 
 REMOVED — do not reintroduce from old docs: Para embedded wallet and the local browser
 account (secp256k1 in IndexedDB) were both deleted in `e127c97` to cut eager bundle size.
-`SiteLoginModal.svelte:3` and `backup-signer.ts:173` carry comments explaining why.
+`backup-signer.ts:173` carries a comment explaining why. Websites and event pages carry NO login code:
+their builds swap the store for `lib/auth/signed-out.ts` (`vite-plugins/signed-out.ts`).
 
 Deferred signing: login just connects; the signatures are asked for on the first action
 that needs them, through ONE entry point — `auth.ensureAccountSetup({ identity })`, which
@@ -611,6 +612,12 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     passkey a co-owner): losing it lets a REMOVED first passkey back in through its
     counterfactual during an RPC outage. A build older than #746 ignores the field
     and refuses co-owned accounts - fails closed on a rollback)
+  safe-accounts.json (Safe stack only: what `kernel-deployed.json` is for Kernels - each account's owner set as last
+    read, and the keys seen leaving it. Losing it lets a REMOVED first key back in while Base cannot be read, and an
+    account that has locked again loses WoCo's help to get back in until it unlocks. Unreadable = moved aside, red on health)
+  safe-gas-months.json (Safe stack only: the changes to each account's ways in WoCo paid for in the last 30 days, adds
+    and removals apart; the limits are `SAFE_SPONSOR_LIMITS`. Losing it only starts everybody's count again. Unreadable =
+    never overwritten, counted in memory, nobody locked out, `/api/health` `safeSponsor` alarm)
   stripe-accounts.json · stripe-payout-ledger.json · stripe-payout-intents.json
   stripe-payout-surplus.json (#781 part 2 — surplus clocks. Losing it only restarts the 7-day
     wait before money the ledger cannot explain is paid out; it never pays early)
@@ -652,6 +659,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   email-failures.json (the undelivered-ticket ledger — the /api/health alarm reads it)
   broadcast-jobs/*.json (hash-only send accounting — losing it loses the "resume the
     broadcast that died" path AND the /api/health alarm that says one did)
+  content-reports/ (one file per report of illegal content or complaint, fsynced before the reporter is thanked. Losing an open one =
+    something illegal nobody looks at, and for a private sexual image a missed 48-hour legal limit. Unreadable = never overwritten,
+    `/api/health` `contentReports` alarms; also red when one waits past its time (24 h, 7 days for the rest) or was not emailed to us.
+    Decide with `/api/ops/content-reports`. Closed ones are deleted after 12 months)
   event-listing-state.json (#37 global-directory overlay) — if lost or unreadable the listing is
   incomplete, and the builder restores a row for each event of the last snapshot that has none
   (directory-snapshot.ts) rather than publishing a directory without them; that only recovers
@@ -701,7 +712,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     Losing it fails CLOSED: unlisted events stop selling until re-created; listed ones fall back
     to the directory. The server cannot rebuild it (creators are not enumerable); an operator can
     restore one organiser's records, best effort, from their creator index
-    `woco/event/creator/{address}`. Unreadable = `/api/health` `eventFeedSigners` alarm)
+    `woco/event/creator/{address}`. A website's publish reads it too: with no record, a cancelled
+    event's page goes at the next publish. Unreadable = `/api/health` `eventFeedSigners` alarm)
   keyring-high-water.json (#186 — per account, the highest key-ring generation this server has seen.
     A chain read below it PAUSES that organiser's sales (never serves the remembered ring: rings are
     unsigned), so a lagging replica after a restart cannot hand back an older generation's keys.
@@ -712,6 +724,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     restart cannot be handed an older (genuinely signed) release to build browser-built sites on.
     Losing it only reopens that window. Unreadable = never overwritten, no release accepted (browser
     builds refused, the old build path unaffected), `/api/health` `siteRuntime` red)
+  storage-ledger.json (what each account stored, on which batch: the website quota, the list a batch move walks, and
+    which pages this server built for whom. Losing it resets quotas, loses that list, and no page's pointer can be signed
+    until the page is published again. Unreadable = read as empty, with no alarm, and overwritten by the next upload)
   name-targets.json (feed manifest -> the collection a deploy last baked there: the ONLY thing a site or
     event-page name, or a custom domain, may show - the CCIP gateway's WoCo-built rule never signs the holder's
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
@@ -803,6 +818,14 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
+  takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
+    Losing one puts it back up. A file unreadable = what it names stays down, and while it is an account's, every event with no
+    feed-signer record is neither shown nor sold; the folder unreadable = events are neither shown nor sold, websites and
+    names stay up. Never overwritten, `/api/health` `takedowns` alarms, also when open payment pages are not
+    expired after 10 min or the gateway's own list is behind. Restoring an old backup: compare `takedowns.down` first, a later
+    takedown would be undone. `/api/ops/takedowns`. ROLLBACK: an older build ignores it: everything is back up except at the gateway,
+    a blocked account works again, and held payouts go out at the next sweep. It also drops `past` from `name-targets.json` on its
+    next write, so a later takedown of those pages no longer names their earlier builds)
   attendee-gate-bindings.json (which account each ticket is saved to: the profile unlock, and who may resell it. Losing it
     lets a ticket unlock a second account. Unreadable = never overwritten, nothing can be saved, replaced or put up for
     resale, `/api/health` `gateBindings` alarms)
@@ -828,6 +851,10 @@ SVELTE 5 / BEE-JS:
 
 RUNTIME:
 - Local account sign-out clears session but keeps keypair for re-login
+- A blocked account: `requireAuth` refuses it by default. Only its own safety, its own things and people who already paid use
+  `requireAuthEvenIfBlocked`, each named in `test/takedown-account.test.ts`. A new route that shows or sells an event asks
+  `lib/takedown/gate.ts` (`test/takedown-edges.test.ts` fails until somebody has chosen). The app and the websites ask `GET /api/verdict`
+  beside their Swarm read (`lib/takedown/taken-down.ts`): only "removed" hides, no answer shows
 - The passport (Profile tab, `#/tickets`) never prompts on open: its tickets are the unlock
   status's linked tickets, read only when a session is already on the device
 - Embed widget is card-only (#141 decision): guest Stripe checkout, no wallet/passkey/account.

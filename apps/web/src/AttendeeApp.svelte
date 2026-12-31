@@ -41,6 +41,7 @@
   const loadRecoverySetup = () => import("./lib/components/recovery/AccountRecoverySetup.svelte");
   const loadAccountSecurity = () => import("./lib/components/account/AccountSecurity.svelte");
   const loadLinkThisDevice = () => import("./lib/components/passkeys/LinkThisDevice.svelte");
+  const loadRecoverWithCode = () => import("./lib/components/passkeys/RecoverWithCode.svelte");
   const loadRecoverPortal = () => import("./lib/components/recovery/AccountRecoverPortal.svelte");
   const loadSignupLanding = () => import("./lib/attendee/gate/SignupLanding.svelte");
   const loadCoasterPage = () => import("./lib/credits/CoasterPage.svelte");
@@ -136,6 +137,8 @@
     <LazyRoute loader={loadLinkThisDevice} />
   {:else if router.route === "recover"}
     <LazyRoute loader={loadRecoverPortal} />
+  {:else if router.route === "recovery-code"}
+    <LazyRoute loader={loadRecoverWithCode} />
   {/if}
   <InstallCardSlot />
 </AttendeeShell>

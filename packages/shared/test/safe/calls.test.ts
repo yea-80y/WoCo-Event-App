@@ -29,6 +29,7 @@ import {
   ENTRY_POINT_V07_ADDRESS,
   MAX_CO_OWNERS,
   MAX_ORDINARY_OWNERS,
+  MAX_RECOVERY_OWNERS,
   MULTI_SEND_CALL_ONLY_ADDRESS,
   SAFE_4337_MODULE_ADDRESS,
   SAFE_L2_SINGLETON_ADDRESS,
@@ -347,12 +348,13 @@ test("adds: not twice, not past the limit; swaps only the only owner", () => {
   assert.deepEqual(planAddOwner([K1], K2), [{ fn: "addOwner", owner: K2 }]);
   assert.deepEqual(planAddOwner([K1], K2, { prev: null, next: ref(1) }).map((c) => c.fn), ["addOwner", "setRing"]);
   assert.throws(() => planAddOwner([K1, K2], K2), SafeCallRefused);
-  assert.equal(MAX_CO_OWNERS, 10, "WoCo's limit; the ring format caps members at the same number");
-  const full = Array.from({ length: 10 }, (_, i) => a(0x100 + i));
+  assert.equal(MAX_CO_OWNERS, 10, "WoCo's limit for every add but a recovery's");
+  assert.equal(MAX_RECOVERY_OWNERS, 12, "two spare for getting back in (owner 12-30); the ring format caps members at the same number");
+  const full = Array.from({ length: 12 }, (_, i) => a(0x100 + i));
   assert.throws(() => planAddOwner(full, K1), { name: "SafeCallRefused", message: TOO_MANY_OWNERS_MESSAGE });
-  // The sponsor re-plans every add with this function: the last slot must pass here, for a recovery.
+  // The sponsor re-plans every add with this function: the last slots must pass here, for a recovery.
   assert.doesNotThrow(() => planAddOwner(full.slice(1), K1));
-  assert.equal(MAX_ORDINARY_OWNERS, MAX_CO_OWNERS - 1, "an ordinary add leaves the last slot to a recovery");
+  assert.equal(MAX_ORDINARY_OWNERS, MAX_CO_OWNERS - 1, "an ordinary add leaves room for a code to be replaced");
   for (const m of [TOO_MANY_OWNERS_MESSAGE, LAST_OWNER_MESSAGE]) assert.doesNotMatch(m, /only passkey|\d/, "an owner is a way in, not always a passkey");
   assert.deepEqual(planSwapOwner([K1], K1, K2), [swap]);
   assert.throws(() => planSwapOwner([K1, K3], K1, K2), SafeCallRefused, "a third owner");

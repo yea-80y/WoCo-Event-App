@@ -12,7 +12,8 @@ import { EVENT_LINK_CURRENCIES, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE } from "../e
 import { EVENT_GENRES_MAX, GENRE_VOCAB } from "../event/tags.js";
 import { MIN_TICKET_PRICE } from "../features.js";
 import {
-  SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_PHOTOS, SITE_LINK_ROUTE,
+  SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_OPENINGS, SITE_LINK_PHOTOS,
+  SITE_LINK_ROUTE,
 } from "../site/site-link.js";
 
 export const APP_URL = "https://woco.eth.limo";
@@ -33,7 +34,7 @@ export const EVENT_INSTRUCTIONS = `## Prepare an event
 
 You prepare the event. The person checks it, adds a photo and publishes it themselves. End your reply with one link they open.
 
-The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent):
+The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29):
 - title (required, up to ${EVENT_LINK_LIMITS.title} characters)
 - tagline (optional, one line, up to ${EVENT_LINK_LIMITS.tagline} characters)
 - description (optional, plain text, up to 1500 characters)
@@ -75,13 +76,14 @@ export const SITE_INSTRUCTIONS = `## Design a website
 
 You design the website. The person checks it, adds their photos and publishes it themselves. End your reply with one link they open.
 
-The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent). ~ separates the parts of a value, so never use it in the words themselves.
+The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29). ~ separates the parts of a value, so never use it in the words themselves.
 
 First, once each:
 - name, and about (one sentence for search results)
 - colours=${SITE_LINK_COLOURS.join("~")}, each a 6-digit hex without the #
 - fonts=headings~reading text, from: ${Object.keys(SITE_LINK_FONTS).join(", ")}
 - corners: ${listed(Object.keys(SITE_LINK_CORNERS))}
+- opening=${SITE_LINK_OPENINGS[0]}, only if they want it: their logo parts down the middle as the site opens
 
 Then each page in turn, the home page first:
 - page=/address~Title, for example page=/~Home and page=/about~About. The menu is made from these.
@@ -92,18 +94,30 @@ In a block or column:
 - heading=size~words. Size: ${listed(SITE_LINK_HEADINGS)}
 - text=words. **bold** and *italic* work, links do not.
 - photo=shape~what belongs there. Shape: ${listed(SITE_LINK_PHOTOS)}. The person adds the photo.
-- button=label~/address of a page, or a full https:// address the person gave you
+- button=label~/address of a page, or a full https:// address from the person or their website
 - ticker=words~words~words, big words moving past
 
 Across the page, each on its own:
-- events=title (their events on sale), contact=title (a contact form), hours=day~times (repeat for each line)
+- events=title (a list of their events), contact=title (a contact form), hours=day~times (repeat for each line)
 
 Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
+
+If they already have a website, and it is theirs:
+- Open every page in its menu first. Keep pages, words and order.
+- Take colours and fonts from its code or a screenshot. If you see neither, say so and ask for one.
+- What stays elsewhere, like a shop, is a button to its https:// address.
+- Events sold on other sites, such as Skiddle: put events= where they go, do not copy them. Tell them to paste their old address under Events with the link open: WoCo reads them, pictures too. If they find none: listing=name~YYYY-MM-DDTHH:MM~place~https:// address where it is sold, each to come, no time unless you see it there.
+
+If they only like the style of somebody else's website:
+- Take its layout and feel, never its words, name or pictures.
+- Before you make the link, ask in one message for what the pages need: what each should say, which photos and logo they have, and whether they want the logo opening.
+
+End with the photos to have ready, by page and place.
 
 Example:
 ${SITE_LINK_EXAMPLE}
 
-Never invent a fact: no made-up addresses, prices, dates, line-ups, quotes or opening hours. If the person did not say, leave it out and say in one line what is missing. Tell them to add their photos and check every page before they publish.
+Invent nothing: no made-up addresses, prices, dates, line-ups, quotes or opening hours. If the person did not say, leave it out and say in one line what is missing. Tell them to add their photos and check every page before they publish.
 `;
 
 /** The whole file. */

@@ -2,7 +2,8 @@
   import { isStandalone } from "../../pwa/install-capture.js";
   import NamePointerPrompt from "../sub-ens/NamePointerPrompt.svelte";
   import type { UserProfile, EventDirectoryEntry } from "@woco/shared";
-  import { socialProfileSubject, FEATURES } from "@woco/shared";
+  import { ACCOUNT_BLOCKED_TEXT, socialProfileSubject, FEATURES } from "@woco/shared";
+  import { takenDown } from "../../takedown/taken-down.js";
   import { getProfile, updateProfile, uploadAvatar, getProfileNameStatus } from "../../api/profiles.js";
   import { changedProfileFields, type ProfileFormFields } from "../../api/profile-save.js";
   import { LateRetryCancelled, type LateRetry } from "../../swarm/late-retry.js";
@@ -10,7 +11,8 @@
   import { isTicketRequired } from "../../api/attendee-gate.js";
   import { unlocksWhen } from "../../attendee/gate/unlock-copy.js";
   import { auth } from "../../auth/auth-store.svelte.js";
-  import { accountPath, navigate, replaceRoute, router } from "../../router/router.svelte.js";
+  import { accountPath, navigate, replaceRoute, routeHref, router } from "../../router/router.svelte.js";
+  import { REPORT_LINK_LABEL, reportPath } from "../../report/report-link.js";
   import { openEvent } from "../../attendee/events/open-event.js";
   import { loginRequest } from "../../auth/login-request.svelte.js";
   import { authGet } from "../../api/client.js";
@@ -65,6 +67,8 @@
 
   let profile = $state<UserProfile | null>(null);
   let loading = $state(true);
+  /** WoCo has blocked this account: a visitor sees no profile, its owner sees why. */
+  let blocked = $state(false);
   let saving = $state(false);
   /** A save is waiting out bee's one-minute skip list before its one retry (#943). */
   let saveWaiting = $state(false);
@@ -423,6 +427,11 @@
     finally { if (seq === _loadSeq) loading = false; }
   }
 
+  async function askBlocked(addr: string) {
+    const yes = await takenDown("account", addr);
+    if (addr === viewAddress) blocked = yes;
+  }
+
   async function loadEvents() {
     if (eventsLoaded || eventsLoading) return;
     eventsLoading = true;
@@ -482,7 +491,7 @@
     _prevView = key;
     _wasOwnView = isOwner;
     saveLifetime?.abort();
-    profile = null; events = []; eventsLoaded = false; eventsLoading = false; eventsFailed = false;
+    profile = null; blocked = false; events = []; eventsLoaded = false; eventsLoading = false; eventsFailed = false;
     eventsSubTab = "upcoming";
     avatarPreviewUrl = null; pendingAvatarDataUrl = null;
     // Writes only - reading the form here would make this effect track it. Text
@@ -506,6 +515,7 @@
     }
     loading = true;
     loadProfile();
+    void askBlocked(v);
   });
 
   // Our own profile reads again once this device knows the account's signer: a device just linked loads this
@@ -536,6 +546,12 @@
 </script>
 
 <div class="profile-page">
+{#if blocked && !isOwner}
+  <p class="blocked-note">This profile isn't shown on WoCo.</p>
+{:else}
+  {#if blocked}
+    <p class="blocked-note">{ACCOUNT_BLOCKED_TEXT} Think that's wrong? <a href={routeHref(reportPath("profile", viewAddress))}>Tell us</a>.</p>
+  {/if}
 
   <!-- ── Banner ─────────────────────────────────────────────── -->
   <div
@@ -1064,6 +1080,12 @@
     </div>
   {/if}
 
+  {#if !isOwner && viewAddress}
+    <footer class="profile-report">
+      <a href={routeHref(reportPath("profile", viewAddress))}>{REPORT_LINK_LABEL}</a>
+    </footer>
+  {/if}
+{/if}
 </div>
 
 {#if discardOpen && discardOffer}
@@ -1080,6 +1102,23 @@
     max-width: 640px;
     margin: -0.25rem auto 3rem;
   }
+
+  .blocked-note {
+    margin: 1.5rem 0;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    line-height: 1.5;
+  }
+
+  .profile-report {
+    margin-top: 2rem;
+    padding-top: 0.875rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.8125rem;
+  }
+  .profile-report a { color: var(--text-muted); }
+  .profile-report a:hover { color: var(--text); }
 
   /* ── Banner ──────────────────────────────────────────────── */
   .banner {

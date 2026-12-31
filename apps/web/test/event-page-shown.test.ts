@@ -7,7 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { id } from "ethers";
-import { eventPageDetails, type EventFeed, type EventPageLedger, type SeriesClaimStatus } from "@woco/shared";
+import { EVENT_GONE, eventPageDetails, type EventFeed, type EventPageLedger, type SeriesClaimStatus } from "@woco/shared";
 import { publishedEvent, publishedLedgers, shownFromFeed, shownFromPage } from "../src/lib/components/site/event-shown.ts";
 import { leftOnChain, ticketsLeft } from "../src/lib/components/site/tickets-left.ts";
 import { wordsFirst } from "../vite-plugins/words-first.ts";
@@ -34,8 +34,9 @@ test("the page reads the same from its own copy as from the live event", () => {
 });
 
 test("a page's copy is used only for the event it is a copy of", () => {
-  const g = globalThis as { window?: unknown };
-  const was = g.window;
+  const g = globalThis as { window?: unknown; document?: unknown };
+  const was = g.window, wasDoc = g.document;
+  g.document = { getElementById: () => null };
   try {
     g.window = { SITE_CONFIG: { eventId: "evt-1", eventPage: copy() } };
     assert.equal(publishedEvent("evt-1")?.title, "Friday Gig");
@@ -43,8 +44,13 @@ test("a page's copy is used only for the event it is a copy of", () => {
     g.window = { SITE_CONFIG: { eventId: "evt-1" } };
     assert.equal(publishedEvent("evt-1"), null, "a page from before");
     g.window = {};
-    assert.equal(publishedEvent("evt-1"), null, "the app, and a website");
-  } finally { g.window = was; }
+    assert.equal(publishedEvent("evt-1"), null, "the app, and a website's other pages");
+    const { title, imageHash, ...details } = copy();
+    const block = (eventId: string) => `<script type="application/json" id="woco-event-data">${JSON.stringify({ eventId, title, imageHash, ...details })}</script>`;
+    g.document = { getElementById: (id: string) => (id === "woco-event-data" ? { outerHTML: block("evt-1") } : null) };
+    assert.deepEqual(publishedEvent("evt-1"), copy(), "an event's own file on a website");
+    assert.equal(publishedEvent("evt-2"), null, "another event, opened from there");
+  } finally { g.window = was; g.document = wasDoc; }
 });
 
 test("tickets left are read from each chain at once, and what cannot be read is not guessed", async () => {
@@ -74,6 +80,10 @@ test("the smaller of the two counts is shown, and none until one has come", () =
   assert.equal(ticketsLeft(status(6), 4), 4);
   assert.equal(ticketsLeft(status(2), 4), 2);
   assert.equal(ticketsLeft(status(0), 4), 0);
+  const on = (onChainEventId: string) => ({ available: 6, onChainEventId }) as SeriesClaimStatus;
+  assert.equal(ticketsLeft(on("0xa"), 4, "0xa"), 4);
+  assert.equal(ticketsLeft(on("0xb"), 4, "0xa"), 6, "the page's copy names an event the tickets no longer sell on");
+  assert.equal(ticketsLeft(status(6), 4, "0xa"), 4, "a server that does not say");
 });
 
 test("the stylesheet comes after the place the page draws itself, so the words do not wait for it", () => {
@@ -84,6 +94,17 @@ test("the stylesheet comes after the place the page draws itself, so the words d
   assert.throws(() => handler("<head></head><body><div id=\"app\"></div></body>"), /words-first/);
   assert.throws(() => handler(`<head>${link}</head><body></body>`), /words-first/);
   assert.equal(wordsFirst().apply, "build", "a dev server's page has no stylesheet link to move");
+});
+
+test("the one answer that takes an event off its page is EVENT_GONE, and it leaves nothing of it", () => {
+  const api = readFileSync(new URL("../src/lib/api/events.ts", import.meta.url), "utf8");
+  assert.ok(api.includes(`gone: resp.code === "${EVENT_GONE}"`), "the server's word, which published pages keep for good");
+  const page = readFileSync(new URL("../src/lib/components/site/EventPage.svelte", import.meta.url), "utf8");
+  const gone = /if \(gone\) \{([\s\S]*?)\n        \}/.exec(page)?.[1] ?? "";
+  for (const step of ["cacheDel(_KEY);", "event = null;", "error = EVENT_REMOVED_TEXT;", 'setJsonLd("event", null);', "setMetaDescription(EVENT_REMOVED_TEXT);", "return;"]) {
+    assert.ok(gone.includes(step), step);
+  }
+  assert.ok(page.indexOf("{:else if error}") > 0 && page.indexOf("{:else if error}") < page.indexOf("{:else if shown}"), "said before the page's own copy is drawn");
 });
 
 test("the page's copy is never what a purchase is made from", () => {

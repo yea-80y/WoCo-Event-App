@@ -202,12 +202,15 @@ const LOOK =
   ".page-words .tagline{font-size:1.125rem;font-weight:500;margin-bottom:1.25rem}" +
   ".page-words .about{white-space:pre-wrap;line-height:1.75}";
 
-/** The event as plain HTML. Organiser text goes straight in, so every value passes the escape. */
-export function eventPageWordsHtml(d: EventPageShown, imageUrl: string | undefined): string {
+/**
+ * The event as plain HTML. Organiser text goes straight in, so every value passes the escape.
+ * `on`: the website it is a page of, its menu and look as HTML and CSS ready to use.
+ */
+export function eventPageWordsHtml(d: EventPageShown, imageUrl: string | undefined, on: { nav: string; look: string } = { nav: "", look: "" }): string {
   const p = (v: string | undefined, attr = ""): string => (v ? `<p${attr}>${esc(v)}</p>` : "");
   const tickets = d.series.map((s) =>
     `<li><strong>${esc(s.name)}</strong>${s.price ? ` ${esc(s.price)}${s.fee ? ` (incl. ${esc(s.fee)} booking fee)` : ""}` : ""}${s.description ? `<br>${esc(s.description)}` : ""}</li>`).join("");
-  return `<div class="page-words"><style>${LOOK}</style><main>` +
+  return `<div class="page-words"><style>${LOOK}${on.look}</style>${on.nav}<main>` +
     (imageUrl ? `<img src="${esc(imageUrl)}" alt="${esc(d.title)}">` : "") +
     `<h1>${esc(d.title)}</h1>` +
     p(d.tagline, ` class="tagline"`) +

@@ -16,7 +16,7 @@
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
   import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
-  import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
+  import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
   import LinkSiteNote from './LinkSiteNote.svelte';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
@@ -235,7 +235,10 @@
   });
 
   /** Put a site on screen as the one being worked on. */
+  /** Which design is on screen, for work that ends later. Not its id: the first Publish gives it another. */
+  let design = $state(0);
   function show(next: Site, events: SiteEventEntry[], origin: SiteLinkOrigin | null = null) {
+    design++;
     site = next;
     siteEvents = events;
     fromLink = origin;
@@ -541,10 +544,10 @@
     }
     if (edit.op === 'photo') {
       if (!(edit.file instanceof File)) return;
-      const forSite = site.siteId;
+      const begunOn = design;
       try {
         const ref = await addSitePhoto(edit.file, { canUpload: stripeVerified === true, gatewayUrl });
-        const part = site.siteId === forSite ? findPart(site, edit.item) : null;
+        const part = design === begunOn ? findPart(site, edit.item) : null;
         if (part?.kind !== 'image') return;
         part.ref = ref;
         part.alt ||= edit.file.name.replace(/\.[^.]+$/, '').slice(0, 160);
@@ -842,13 +845,18 @@
       stillThatSite();
       // One copy for every step below: a change made from here on belongs to the next publish.
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
+      // Without a feed signer the settings have no room for the addresses its events keep.
+      const read = feedSigner ? await (await import('../../api/site-events.js')).readSiteEvents(sent.site, sent.events) : null;
+      if (read && !read.ok) throw read.code === 'STRIPE_VERIFICATION_REQUIRED' ? new StripeVerificationNeeded(read.error) : new Error(read.error);
+      stillThatSite();
+      if (read?.data) sent.site.eventNames = site.eventNames = read.data.names;
       const feedRes = await publishSite(sent.site, sent.events, feedSigner, gatewayUrl, retry);
       publishWaitNote = '';
       if (feedRes.code === 'STRIPE_VERIFICATION_REQUIRED') throw new StripeVerificationNeeded(feedRes.error);
       if (!feedRes.ok) throw new Error(feedRes.error ?? 'Publish failed');
 
       // parentAddress: build the site here on the shared runtime (#1032); the server checks it.
-      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, parentAddress: auth.parent }, feedSigner, retry);
+      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, parentAddress: auth.parent }, feedSigner, retry);
       publishWaitNote = '';
       if (!deployRes.ok || !deployRes.data) {
         if (deployRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
@@ -1390,7 +1398,7 @@
         madeBefore={!!madeBefore}
         urge={addressesUrged}
         onshow={showPlace}
-        onagree={() => { if (fromLink) fromLink.outside = []; }}
+        onagree={() => { if (fromLink) fromLink.outside = afterAgreeing(fromLink, outsideToCheck); }}
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
         onhide={() => { if (fromLink) fromLink.hidden = true; }}
       />
@@ -1463,6 +1471,11 @@
           {siteEvents}
           published={!!feedHash || publishState === 'done'}
           onsiteeventschange={(ev) => siteEvents = ev}
+          outsideEvents={site.outsideEvents ?? []}
+          {design}
+          onoutsidechange={(ev, begunOn) => { if (design === begunOn) site.outsideEvents = ev.length > 0 ? ev : undefined; }}
+          gateway={gatewayUrl}
+          addPhoto={(file) => addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl })}
         />
       {:else if FEATURES.shopAllowed && tab === 'shop'}
         <ShopTab

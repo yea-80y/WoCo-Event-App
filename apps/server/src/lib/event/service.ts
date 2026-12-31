@@ -1570,9 +1570,14 @@ export function invalidateCreatorEventsCache(ethAddress: string): void {
  * Never the base of an index write: that is `readPagedDirectoryForWrite`.
  */
 export async function getCreatorEvents(ethAddress: string): Promise<EventDirectoryEntry[]> {
+  return (await readCreatorEvents(ethAddress)) ?? [];
+}
+
+/** The same list, null when it cannot be read: for a caller to whom "none" is not the safe answer. */
+export async function readCreatorEvents(ethAddress: string): Promise<EventDirectoryEntry[] | null> {
   const key = ethAddress.toLowerCase();
   const res = await creatorEventsMemo.read(key, () => loadCreatorEvents(key));
-  return res.status === "ok" ? res.data : [];
+  return res.status === "ok" ? res.data : null;
 }
 
 async function loadCreatorEvents(creator: string): Promise<DisplayRead<EventDirectoryEntry[]>> {

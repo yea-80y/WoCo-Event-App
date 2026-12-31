@@ -95,6 +95,16 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
     },
   },
   {
+    store: "takedown/store",
+    drive: async () => {
+      const m = await import("../src/lib/takedown/store.js");
+      m.recordTakedown({ kind: "event", id: "ev_modes_01", reason: "other", by: "test" });
+      m.restoreTakedown("event", "ev_modes_01", "test", "over");
+      m.recordTakedown({ kind: "event", id: "ev_modes_02", reason: "other", by: "test" });
+      assert.equal(readdirSync(join(dataDir, "takedowns")).length, 2, "one down, and the folder of what was put back");
+    },
+  },
+  {
     store: "auth/revocation",
     drive: async () => {
       const m = await import("../src/lib/auth/revocation.js");
@@ -122,6 +132,13 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
       );
       const r = await m.submitDeviceGrant(OWNER, { grant, grantSig }, async () => true);
       if (!r.ok) throw new Error(`device grant not written: ${r.refusal}`);
+    },
+  },
+  {
+    store: "safe-gas/monthly-changes",
+    drive: async () => {
+      const m = await import("../src/lib/safe-gas/monthly-changes.js");
+      new m.MonthlyChanges({ add: 1, removal: 1 }, 1_000).record(OWNER, "add", Date.now());
     },
   },
   {

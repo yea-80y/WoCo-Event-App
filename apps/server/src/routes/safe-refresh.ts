@@ -20,7 +20,7 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { SafeRefreshRefusal } from "@woco/shared/safe/op-codes";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
@@ -39,7 +39,7 @@ function refuse(c: Context<AppEnv>, status: 400 | 403 | 409 | 429 | 503, code: S
   return c.json({ ok: false, error, code }, status);
 }
 
-export function safeRefreshRoutes(auth: MiddlewareHandler<AppEnv> = requireAuth): Hono<AppEnv> {
+export function safeRefreshRoutes(auth: MiddlewareHandler<AppEnv> = requireAuthEvenIfBlocked): Hono<AppEnv> {
   const r = new Hono<AppEnv>();
 
   r.post("/", jsonBodyLimit(1024), auth, async (c) => {

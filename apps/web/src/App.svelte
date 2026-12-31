@@ -164,6 +164,12 @@
       : null
   );
 
+  const reportPagePromise = $derived(
+    router.route === "report"
+      ? import("./lib/report/ReportPage.svelte").then((m) => m.default)
+      : null
+  );
+
   const aboutPagePromise = $derived(
     router.route === "about"
       ? import("./lib/landing/AboutPage.svelte").then((m) => m.default)
@@ -197,6 +203,18 @@
     {/if}
   {:catch}
     <div class="surface-loading surface-error">Failed to load. Please refresh.</div>
+  {/await}
+{:else if router.route === "report"}
+  {#await reportPagePromise}
+    <div class="surface-loading">Loading…</div>
+  {:then Comp}
+    {#if Comp}
+      {#key `${router.params.kind}/${router.params.id}`}
+        <Comp kind={router.params.kind ?? "other"} id={router.params.id ?? ""} />
+      {/key}
+    {/if}
+  {:catch}
+    <div class="surface-loading surface-error">This page could not load. Email support@woco-net.com to report something.</div>
   {/await}
 {:else if router.route === "about"}
   {#await aboutPagePromise}
