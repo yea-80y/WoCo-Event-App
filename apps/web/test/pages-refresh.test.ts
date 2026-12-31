@@ -29,7 +29,10 @@ async function run(
   const waits: number[] = [];
   let asks = 0;
   await refreshPages({
-    ask: async () => answers[Math.min(asks++, answers.length - 1)]!,
+    ask: async () => {
+      assert.ok(asks < 50, "it asks for ever");
+      return answers[Math.min(asks++, answers.length - 1)]!;
+    },
     publish: async (page) => {
       published.push(page.id);
       return typeof results === "function" ? results(page) : results[Math.min(published.length - 1, results.length - 1)]!;

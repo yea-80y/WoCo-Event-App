@@ -162,6 +162,7 @@ function account(answers: (ApiResponse<PagesBehind> | Error)[], over: Partial<Ac
     mayAsk: () => h.signedIn && h.may,
     signer: async () => ({ address: OWNER, privKey: "k" }) as never,
     behind: async () => {
+      if (h.asks > 50) h.may = false; // for ever
       const res = answers[Math.min(h.asks++, answers.length - 1)]!;
       if (res instanceof Error) throw res;
       return res;
