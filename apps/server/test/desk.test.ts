@@ -260,8 +260,22 @@ test("each change is on the list of changes and in one email, with nothing anybo
   assert.doesNotMatch(JSON.stringify(mails), /typed|secret words|reporter@/);
 });
 
+test("no answer but the one that is counted holds the reporter's address or words", async () => {
+  const id = report("scam").id, all: unknown[] = [];
+  const press = async (path: string, body: unknown) => { const r = await call(path, body); assert.equal(r.status, 200, path); all.push(r.body); };
+  await press(`/api/content-reports/${id}/tick`, { step: "copies", done: true });
+  await press(`/api/content-reports/${id}/handle-as`, { kind: "violence" });
+  await press("/api/takedowns/preview", { kind: "event", id: EV });
+  all.push((await hide(id)).body, (await call("/api/takedowns")).body, (await call("/api/content-reports/queue")).body, (await call("/api/changes")).body);
+  await press("/api/takedowns/restore", { kind: "event", id: EV, note: "x" });
+  await press(`/api/content-reports/${id}/close`, { outcome: "answered" });
+  await press(`/api/content-reports/${id}/reopen`, { note: "x" });
+  assert.doesNotMatch(JSON.stringify(all), /reporter@|secret words/);
+});
+
 test("what changes nothing is not on the list", async () => {
   const r = report("scam");
+  await call(`/api/content-reports/${r.id}/tick`, { step: "copies", done: false });
   await preview();
   await call("/api/me", {});
   await call(`/api/content-reports/${r.id}`);

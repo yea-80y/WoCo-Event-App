@@ -5,9 +5,9 @@
 
 import type { MiddlewareHandler } from "hono";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
-import { siteIdOwnedBy } from "@woco/shared";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
 import { isAbout, takedownOf } from "../report/opened.js";
+import { siteOwnerRefusal } from "../site/site-owner-rule.js";
 import { contentReportsHealth, getReport, listReports, rankOf, worstRankOf, type StoredReport } from "../report/store.js";
 import { canonicalId, getTakedown, type TakedownKind } from "../takedown/store.js";
 import type { DeskEnv } from "./access.js";
@@ -31,7 +31,7 @@ const isWorst = (rank: number): boolean => rank < 2;
 function concerns(t: StoredReport["target"], kind: TakedownKind, id: string): boolean {
   if (isAbout(t, kind, id)) return true;
   const named = kind === "account" ? takedownOf(t) : null;
-  if (named?.kind === "site") return siteIdOwnedBy(named.id, id);
+  if (named?.kind === "site") return siteOwnerRefusal(named.id, id) === null;
   return named?.kind === "event" && (getRecordedFeedSigner(named.id)?.creatorAddress === id || !!getTakedown(kind, id)?.events?.includes(named.id));
 }
 

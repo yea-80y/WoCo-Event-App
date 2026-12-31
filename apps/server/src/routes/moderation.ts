@@ -58,6 +58,9 @@ function ncaAnswer(body: Body, now = Date.now()): NcaAnswer | null {
   return !none && day <= now ? { number, reportedOn } : null;
 }
 
+/** What a change answers with: reading a whole report is a request of its own, which the desk counts. */
+const brief = (r: { id: string; state: string }) => ({ id: r.id, state: r.state });
+
 type Who<E extends Env> = (c: Context<E>, body: Body) => string;
 
 /** Only for a command. The desk has no use for them, and one stolen look there must not show every reporter's address. */
@@ -112,10 +115,11 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
     const step = FOLLOW_UPS.find((s) => s === body?.step);
     if (!by) return c.json({ ok: false, error: "`by` is required — who did this?" }, 400);
     if (!step || typeof body?.done !== "boolean") return c.json({ ok: false, error: `\`step\` is one of ${FOLLOW_UPS.join(", ")}, and \`done\` is true or false` }, 400);
+    const already = !!getReport(c.req.param("id"))?.ticks?.[step] === body.done;
     const ticked = tickReport(c.req.param("id"), step, body.done, by);
     if (!ticked.ok) return c.json({ ok: false, error: NOT_CHANGED[ticked.why] }, ticked.why === "missing" ? 404 : 503);
-    did(by, `report ${ticked.report.id}: "${step}" ${body.done ? "ticked" : "unticked"}`);
-    return c.json({ ok: true, data: { report: ticked.report } });
+    if (!already) did(by, `report ${ticked.report.id}: "${step}" ${body.done ? "ticked" : "unticked"}`);
+    return c.json({ ok: true, data: { report: brief(ticked.report) } });
   });
 
   /**
@@ -133,7 +137,7 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
     if (!done.ok) return c.json({ ok: false, error: NOT_CHANGED[done.why] }, done.why === "missing" ? 404 : done.why === "not-saved" ? 503 : 409);
     console.log(`[moderation] content report ${done.report.id} handled as ${kind} by ${by}`);
     did(by, `report ${done.report.id} is now handled as ${kind}`);
-    return c.json({ ok: true, data: { report: done.report, health: contentReportsHealth() } });
+    return c.json({ ok: true, data: { report: brief(done.report), health: contentReportsHealth() } });
   });
 
   /** POST /content-reports/:id/reopen   { by, note } - the decision was wrong, or has to be looked at again. */
@@ -145,7 +149,7 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
     if (!done.ok) return c.json({ ok: false, error: NOT_CHANGED[done.why] }, done.why === "missing" ? 404 : done.why === "not-saved" ? 503 : 409);
     console.log(`[moderation] content report ${done.report.id} opened again by ${by}`);
     did(by, `report ${done.report.id} opened again`);
-    return c.json({ ok: true, data: { report: done.report, health: contentReportsHealth() } });
+    return c.json({ ok: true, data: { report: brief(done.report), health: contentReportsHealth() } });
   });
 
   /**
@@ -177,7 +181,7 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
     }
     console.log(`[moderation] content report ${closed.report.id} closed by ${by}: ${outcome}`);
     did(by, `report ${closed.report.id} closed: ${outcome}`);
-    return c.json({ ok: true, data: { report: closed.report, health: contentReportsHealth() } });
+    return c.json({ ok: true, data: { report: brief(closed.report), health: contentReportsHealth() } });
   });
 
   /** GET /takedowns - what is down now, and any file the gateway refuses that nothing here denies. */
