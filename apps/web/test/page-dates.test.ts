@@ -1,23 +1,36 @@
 /**
  * Dates and times as venues write them. A wrong one sends people on the wrong day, so what could
  * be two things is left out rather than guessed.
- * MUTATION: read "Sep" only as the browser shortens it, count a one-day run from the month before,
+ * MUTATION: take the page's word for it that it is American, a number that ends a name for a day, a
+ * number that begins one for a year, read "Sep" only as the browser shortens it, count a one-day run from the month before,
  * take a price for a time, keep the wrong half of the day in "8.30 - 3am" - each fails here.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { datesIn, timesIn } from "../src/lib/creator/reader/page-dates.js";
+import { datesIn, EDGE, timesIn } from "../src/lib/creator/reader/page-dates.js";
 
 const DAY = "2026-12-31";
-const days = (text: string, lang?: string): string => datesIn(text, { day: DAY, lang }).map((d) => d.day + (d.runs ? " on" : "")).join(", ");
+const days = (text: string, lang?: string): string => datesIn(text, { day: DAY, lang }).map((d) => (d.unsure ? "?" : d.day) + (d.runs ? " on" : "")).join(", ");
 const times = (text: string): string => timesIn(text).map((t) => t.time).join(", ");
 
 test("a date reads the same however it is written, and whatever the page's own English is", () => {
-  const same = ["Sat 11 Sep 27", "Saturday 11th September 2027", "September 11, 2027 | 19:00", "Sept 11th", "11/09/2027", "11.09.27", "2027-09-11", "Sat, 11 Sep"];
+  const same = ["Sat 11 Sep 27", "Saturday 11th September 2027", "September 11, 2027 | 19:00", "Sept 11th", "Sat 11/09/2027", "Sat 11.09.27", "2027-09-11", "Sat, 11 Sep"];
   for (const lang of [undefined, "en", "en-GB"]) for (const text of same) assert.equal(days(text, lang), "2027-09-11", `${text} (${lang})`);
-  assert.equal(days("09/11/2027", "en-US"), "2027-09-11");
   assert.equal(days("29/01/2027", "en-US"), "2027-01-29", "no month 29");
   assert.equal(days("01/29/2027"), "2027-01-29", "nor here");
+});
+
+test("which number is the month, the page's own dates say, not what it calls its English", () => {
+  for (const lang of [undefined, "en", "en-US"]) {
+    assert.equal(days("05/02/2027, 26/02/2027", lang), "2027-02-05, 2027-02-26", lang);
+    assert.equal(days("05/02/2027, 05/28/2027", lang), "2027-05-02, 2027-05-28", lang);
+    assert.equal(days("05/02/2027", lang), "?", "nothing to go by");
+    assert.equal(days("05/05/2027", lang), "2027-05-05", "the same either way");
+    assert.equal(days("Fri 05/02/2027", lang), "2027-02-05", "the second of May is a Sunday");
+  }
+  assert.equal(days("05/02/2027", "en-GB"), "2027-02-05");
+  assert.equal(days("05.02.2027", "de"), "2027-02-05");
+  assert.equal(days("05/02/2027, 26/02/2027, 05/28/2027"), "?, 2027-02-26, 2027-05-28", "it writes both ways");
 });
 
 test("other languages, by the page's own", () => {
@@ -25,13 +38,51 @@ test("other languages, by the page's own", () => {
   assert.equal(days("Sa., 30. Januar 2027", "de"), "2027-01-30");
   assert.equal(days("30 de enero de 2027", "es"), "2027-01-30");
   assert.equal(days("30 janvier 2027", "not a language"), "", "and what no language says is not a date");
+  for (const [text, lang] of [["mar. 12 janv. 2027", "fr"], ["mar, 12 ene 2027", "es"], ["mar 12 gen 2027", "it"]]) assert.equal(days(text!, lang), "2027-01-12", `a Tuesday, not March (${lang})`);
 });
 
 test("a year left out is the one its weekday falls in, else the next there is", () => {
   assert.equal(days("Fri 1 Jan"), "2027-01-01");
   assert.equal(days("20 Dec"), "2026-12-20", "just gone, not a year away");
   assert.equal(days("4 June"), "2027-06-04");
-  assert.equal(days("Sat 4 Mar"), "2028-03-04");
+  assert.equal(days("Fri 5 Nov"), "2027-11-05", "eight weeks ago it was a Thursday");
+  assert.equal(days("Sat 4 Mar"), "2023-03-04", "an old list, not two years from now");
+  assert.deepEqual(["9 Jan", "9 Jan 2027"].map((t) => datesIn(t, { day: DAY })[0]!.yearless), [true, undefined], "and it is said which were worked out");
+});
+
+test("two digits after a date are its year only where they can be nothing else", () => {
+  for (const text of ["10 Jan - 28 Jan", "10 Jan & 28 Jan", "10 Jan, 28 Jan", "10 Jan / 28 Jan"]) assert.equal(days(text), "2027-01-10, 2027-01-28", text);
+  for (const text of ["Jan 22 - 28", "January 22-28, 2027"]) assert.equal(days(text), "2027-01-22", text);
+  assert.equal(days("Jan 22 - 28, 2028"), "2028-01-22");
+  assert.equal(days("Sat 9 Jan\n28 Years Later"), "2027-01-09");
+  assert.equal(days(`Sat 9 Jan${EDGE} ${EDGE}28 Years Later`), "2027-01-09");
+  assert.equal(days("9 Jan 28 Years Later"), "?", "or the 9th of January 2028, at Years Later");
+  assert.deepEqual(["30 Jan 27", "30 Jan 27 The Barn", "Fri 5th Mar 27 at 7pm", "30 Jan '28", "30 Jan 28"].map((t) => days(t)), ["2027-01-30", "2027-01-30", "2027-03-05", "2028-01-30", "2028-01-30"]);
+  assert.equal(days("Thursdays, 7 Jan - 25 Mar 2027"), "2027-01-07, 2027-03-25");
+  assert.equal(days("5 Mar - 7 Mar 2028"), "2028-03-05, 2028-03-07", "the year is said once");
+  assert.equal(days("30 Dec - 2 Jan 2028"), "2027-12-30, 2028-01-02");
+});
+
+test("a number that ends a name is not a day", () => {
+  assert.equal(days("Maroon 5\nJanuary 9"), "2027-01-09");
+  assert.equal(days("S Club 7\nMarch 5, 2027"), "2027-03-05");
+  assert.equal(days("S Club 7 March 5, 2027"), "2027-03-05");
+  assert.equal(days(`S Club 7${EDGE} - 9 Jan 2027`), "2027-01-09", "the name is an element of its own");
+  assert.equal(days("S Club 7, 9 Jan 2027"), "2027-01-09");
+  assert.equal(days("From £8 - 20 Jan 2027"), "2027-01-20");
+  for (const text of ["S Club 7 - 9 Jan 2027", "Night 2 - 12 Feb 2027", "U-18 - 20 Jan 2027", "Maroon 5 January 9", "Jan 5 Feb 6"]) assert.equal(days(text), "?", text);
+  assert.equal(days("Quiz Night 5 January 2027"), "2027-01-05", "with nothing else to be the day");
+});
+
+test("a name's last word is not the date's first", () => {
+  assert.equal(days("Imelda May\n12 June 2027"), "2027-06-12");
+  assert.equal(days("Imelda May 12 June 2027"), "2027-06-12");
+  assert.equal(days("Ant & Dec\n20 February 2027"), "2027-02-20");
+  assert.equal(days("Imelda May\n9 - 12 June 2027"), "2027-06-09 on, 2027-06-12");
+  assert.equal(days("Imelda May\n12/06/2027", "en-GB"), "2027-06-12");
+  const text = "Empire of the Sun\n9 Jan";
+  assert.deepEqual(datesIn(text, { day: DAY }).map((d) => [d.day, text.slice(d.from, d.to)]), [["2027-01-09", "9 Jan"]]);
+  for (const tile of ["Sat\n9\nJan", "Jan\n9", `Sat${EDGE}9${EDGE}Jan`]) assert.equal(days(tile), "2027-01-09", "each in its own element");
 });
 
 test("a run begins on its first day", () => {
@@ -41,6 +92,9 @@ test("a run begins on its first day", () => {
   assert.equal(days("30 - 2 Jan 2027"), "2026-12-30 on, 2027-01-02");
   assert.equal(days("31 - 2 Mar 2027"), "2027-03-02", "February has none");
   assert.equal(days("Tue 28 Sep 27 - Sat 02 Oct 27"), "2027-09-28, 2027-10-02");
+  assert.equal(days("4 & 5 Feb 2027"), "2027-02-04 on, 2027-02-05");
+  assert.equal(days("Thu 4, Fri 5 and Sat 6 Feb"), "2027-02-04 on, 2027-02-06");
+  assert.equal(days("The Nutcracker, 4 to 13 Feb 2027"), "2027-02-04 on, 2027-02-13");
 });
 
 test("what is not a date is not read as one", () => {
@@ -57,6 +111,10 @@ test("times, and a price that is none", () => {
   assert.equal(times("8.30–3am"), "20:30, 03:00");
   assert.equal(times("7-11pm, 10 - 2pm, 12-3pm"), "19:00, 23:00, 10:00, 14:00, 12:00, 15:00");
   for (const text of ["£19.50", "19.50", "25:00", "1,230 am", "£5"]) assert.equal(times(text), "", text);
+  for (const text of ["Doors 7:30", "7:30 / 8:30", "10:30"]) assert.equal(times(text), "", `${text}, morning or evening`);
+  assert.equal(times("07:30, 12:30"), "07:30, 12:30");
+  assert.equal(times("10:30, 19:00"), "10:30, 19:00", "a page that counts to 24");
+  assert.equal(times("7:30 - 11pm"), "19:30, 23:00");
 });
 
 test("the work grows with the page and no faster", () => {

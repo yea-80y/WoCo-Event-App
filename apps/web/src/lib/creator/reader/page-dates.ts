@@ -1,7 +1,8 @@
 /**
  * Dates and times as people write them on a page: "Sat 30 Jan 27", "January 6, 2027 | 19:00",
  * "Thu 4 - Sat 13 Feb". Read word by word, never by one long pattern: the page is a stranger's,
- * and the work must grow with its length and no faster.
+ * and the work must grow with its length and no faster. A wrong day sends people to a closed door,
+ * so what could be two days is given back as `unsure`, never as either.
  */
 
 export interface Today {
@@ -12,21 +13,38 @@ export interface Today {
 }
 
 export interface WrittenDate {
-  /** `YYYY-MM-DD`. */
+  /** `YYYY-MM-DD`; empty when it is `unsure`. */
   day: string;
   from: number;
   to: number;
   /** The first of a run of days: "4 - 13 Feb". */
   runs?: true;
+  /** No year was written: this one was worked out. */
+  yearless?: true;
+  /** A date, but of which day the page does not say: "05/02/2027", "Night 2 - 12 Feb". */
+  unsure?: true;
 }
 export interface WrittenTime { time: string; from: number; to: number }
 
-interface Word { text: string; from: number; to: number; number: number | null }
-interface Names { months: Map<string, number>; weekdays: Map<string, number>; monthFirst: boolean }
+/** Put into the text where one element meets the next on a line, so that a number ending a name is not taken for the day beside it. A blank to every pattern. */
+export const EDGE = "\u2009";
+
+interface Word {
+  text: string;
+  from: number;
+  to: number;
+  number: number | null;
+  /** What stands between the word before and this one, edges left out. */
+  gap: string;
+  line: boolean;
+  /** In another element than the word before, or on another line. */
+  edge: boolean;
+}
+interface Names { months: Map<string, number>; weekdays: Map<string, number> }
 
 const DAY = 86_400_000;
 const utc = (y: number, m: number, d: number): number => Date.UTC(y, m - 1, d);
-const iso = (t: number): string => new Date(t).toISOString().slice(0, 10);
+const iso = (y: number, m: number, d: number): string => new Date(utc(y, m, d)).toISOString().slice(0, 10);
 const plain = (s: string): string => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -38,7 +56,7 @@ function namesIn(lang: string | undefined): Names {
   const key = lang ?? "";
   const known = namesFor.get(key);
   if (known) return known;
-  const names: Names = { months: new Map(), weekdays: new Map(), monthFirst: /^en-us\b/i.test(key) };
+  const names: Names = { months: new Map(), weekdays: new Map() };
   /** A name whole, or cut short anywhere it still means one thing. Two letters are a word of their own somewhere: "do", "ma". */
   const learn = (into: Map<string, number>, all: string[]) => all.forEach((name, n) => {
     for (let end = name.length; end >= 3; end--) {
@@ -65,69 +83,128 @@ function namesIn(lang: string | undefined): Names {
   return names;
 }
 
-/** Runs of letters and runs of digits, each with where it stands. */
+/** Runs of letters and runs of digits, each with what stands before it. */
 function wordsOf(text: string): Word[] {
   const out: Word[] = [];
+  let last = 0;
   for (const m of text.matchAll(/\p{Nd}+|[\p{L}\p{M}]+/gu)) {
-    const digits = /^\d{1,4}$/.test(m[0]);
-    out.push({ text: digits ? m[0] : plain(m[0]), from: m.index, to: m.index + m[0].length, number: digits ? Number(m[0]) : null });
+    const digits = /^\d{1,4}$/.test(m[0]), between = text.slice(last, m.index);
+    last = m.index + m[0].length;
+    out.push({
+      text: digits ? m[0] : plain(m[0]), from: m.index, to: last, number: digits ? Number(m[0]) : null,
+      gap: between.replaceAll(EDGE, "").slice(0, 12), line: between.includes("\n"), edge: out.length === 0 || between.includes(EDGE) || between.includes("\n"),
+    });
   }
   return out;
 }
 
 const ORDINALS = new Set(["st", "nd", "rd", "th"]);
-const realDay = (y: number, m: number, d: number): boolean => m >= 1 && m <= 12 && d >= 1 && new Date(utc(y, m, d)).getUTCDate() === d;
+const HOURS = new Set(["am", "pm", "uhr", "h", "hrs"]);
+/** What joins the days of a run. */
+export const JOINS = /^\s*(?:[-–—&+,/]|to|and|until|till|bis|und|au|et|al|y|e)\s*$/i;
+/** Between a name and the day: punctuation, but not the hyphen inside "U-18". */
+const PARTS = /[,:;|()[\]•·–—@!?&+]|\s[-/]|[-/]\s/;
+const LEADS = new Set(["from", "on", "the", "runs", "vom", "du", "del", "dal"]);
 
-/** Without a year it is the one its weekday falls in, else the next there is; one just gone is over, not next year's. */
+const realDay = (y: number, m: number, d: number): boolean => m >= 1 && m <= 12 && d >= 1 && new Date(utc(y, m, d)).getUTCDate() === d;
+const fallsOn = (y: number, m: number, d: number): number => new Date(utc(y, m, d)).getUTCDay();
+
+/**
+ * Without a year it is the next there is, and one just gone is over, not next year's. A weekday
+ * chooses within the year to come; one that fits no day of it is an old list's.
+ */
 function yearFor(m: number, d: number, weekday: number | undefined, today: number): number | null {
   const now = new Date(today).getUTCFullYear();
-  const years = [now, now + 1, now - 1, now + 2].filter((y) => realDay(y, m, d) && (weekday === undefined || new Date(utc(y, m, d)).getUTCDay() === weekday));
-  return years.find((y) => utc(y, m, d) >= today && utc(y, m, d) < today + 300 * DAY) ?? years.find((y) => utc(y, m, d) < today && utc(y, m, d) > today - 65 * DAY) ?? years[0] ?? null;
+  const fits = (y: number): boolean => realDay(y, m, d) && (weekday === undefined || fallsOn(y, m, d) === weekday);
+  const ahead = (weekday === undefined ? 300 : 365) * DAY, back = weekday === undefined ? 65 * DAY : Infinity;
+  for (const y of [now, now + 1]) if (fits(y) && utc(y, m, d) >= today && utc(y, m, d) < today + ahead) return y;
+  for (let y = now; y > now - 7; y--) if (fits(y) && utc(y, m, d) < today && utc(y, m, d) > today - back) return y;
+  return null;
 }
 
 export function datesIn(text: string, today: Today): WrittenDate[] {
-  const { months, weekdays, monthFirst } = namesIn(today.lang);
+  const { months, weekdays } = namesIn(today.lang);
   const now = Date.parse(`${today.day}T00:00:00Z`), thisYear = Number(today.day.slice(0, 4));
   const words = wordsOf(text);
   const out: WrittenDate[] = [];
-  const gap = (a: number, b: number): string => (words[a] && words[b] ? text.slice(words[a]!.to, words[b]!.from) : "\0");
-  const near = (a: number, b: number): boolean => gap(a, b).length <= 3;
-  const isDay = (w: Word | undefined): w is Word & { number: number } => w !== undefined && w.number !== null && w.text.length <= 2 && w.number >= 1 && w.number <= 31;
-  /** "19" of "19:00" and "7" of "7pm" are hours. */
-  const isHour = (i: number): boolean => (/^[:.]$/.test(gap(i, i + 1)) && words[i + 1]?.text.length === 2 && words[i + 1]!.number !== null) || ["am", "pm"].includes(words[i + 1]?.text ?? "");
-  const afterOrdinal = (i: number): number => (ORDINALS.has(words[i + 1]?.text ?? "") && gap(i, i + 1) === "" ? i + 2 : i + 1);
-  const year = (i: number): number | null => {
+  const said = (i: number): string => words[i]?.text ?? "";
+  const near = (i: number): boolean => (words[i]?.gap.length ?? 9) <= 3;
+  const blank = (i: number): boolean => /^\s*$/.test(words[i]?.gap ?? "-");
+  const isDay = (i: number): boolean => {
     const w = words[i];
-    if (!w || w.number === null || !near(i - 1, i)) return null;
-    if (w.text.length === 4) return w.number >= 1990 && w.number <= 2100 ? w.number : null;
-    return w.text.length === 2 && 2000 + w.number >= thisYear - 1 && 2000 + w.number <= thisYear + 3 && !isHour(i) ? 2000 + w.number : null;
+    return w !== undefined && w.number !== null && w.text.length <= 2 && w.number >= 1 && w.number <= 31 && !/[£$€¥]/.test(w.gap)
+      && !(/^[:.]$/.test(w.gap) && words[i - 1]?.number != null);
   };
+  /** "19" of "19:00", "7" of "7pm", "8" of "8 - 11pm". */
+  const isHour = (i: number): boolean => (words[i + 1]?.number != null && ((/^[:.]$/.test(words[i + 1]!.gap) && said(i + 1).length === 2) || (/^\s?[-–—]\s?$/.test(words[i + 1]!.gap) && HOURS.has(said(i + 2)))))
+    || HOURS.has(said(i + 1)) || (/^[ap]$/.test(said(i + 1)) && said(i + 2) === "m");
+  const ordinal = (i: number): boolean => ORDINALS.has(said(i + 1)) && words[i + 1]!.gap === "";
+  const after = (i: number): number => (ordinal(i) ? i + 2 : i + 1);
+  /** Not the last of the words before it: "Maroon 5", "The Summer of 69". */
+  const apart = (i: number): boolean => words[i]!.edge || PARTS.test(words[i]!.gap) || weekdays.has(said(i - 1)) || LEADS.has(said(i - 1)) || ordinal(i);
+  /** The weekday written before `i`: in the same element, or alone in one of its own. "Empire of the Sun" beside a date is no Sunday. */
   const weekdayBefore = (i: number): number | undefined => {
-    const near1 = weekdays.get(words[i - 1]?.text ?? "");
-    return near1 !== undefined && near(i - 1, i) ? near1 : undefined;
+    const day = weekdays.get(said(i - 1));
+    return day !== undefined && near(i) && (!words[i]!.edge || words[i - 1]!.edge || PARTS.test(words[i - 1]!.gap)) ? day : undefined;
   };
-  const add = (m: number, d: number, y: number | null, first: number, last: number): boolean => {
-    const weekday = weekdayBefore(first);
+
+  /** The year at `i`, of the day before it. Two digits are as often how many, or how a name begins: "9 Jan 28 Years Later". */
+  const yearAt = (i: number, m: number, d: number, weekday: number | undefined): number | null | "unsure" => {
+    const w = words[i];
+    if (!w || w.number === null || !near(i)) return null;
+    if (w.text.length === 4) return w.number >= 1990 && w.number <= 2100 ? w.number : null;
+    const y = 2000 + w.number, next = words[i + 1];
+    if (w.text.length !== 2 || y < thisYear - 1 || y > thisYear + 3 || !realDay(y, m, d) || isHour(i) || w.line || !/^\s*['’]?$/.test(w.gap)) return null;
+    if (next && months.has(next.text) && !next.edge) return null;
+    if (/['’]/.test(w.gap)) return y;
+    if (weekday !== undefined) return fallsOn(y, m, d) === weekday ? y : null;
+    return !next || next.edge || /\S/.test(next.gap) || y === yearFor(m, d, undefined, now) ? y : "unsure";
+  };
+  const add = (m: number, d: number, y: number | null, first: number, last: number, weekday = weekdayBefore(first)): boolean => {
     const real = y ?? yearFor(m, d, weekday, now);
     if (real === null || !realDay(real, m, d)) return false;
-    out.push({ day: iso(utc(real, m, d)), from: words[weekday === undefined ? first : first - 1]!.from, to: words[last]!.to });
+    out.push({ day: iso(real, m, d), from: words[weekday === undefined ? first : first - 1]!.from, to: words[last]!.to, ...(y === null ? { yearless: true } : {}) });
     return true;
   };
+  const doubt = (first: number, last: number): void => { out.push({ day: "", from: words[first]!.from, to: words[last]!.to, unsure: true }); };
+
+  /** 30/01/2027, 30.01.27, with nothing yet of which is the month. */
+  const numeric = (i: number): { a: number; b: number; y: number } | null => {
+    const [a, b, c] = [words[i], words[i + 1], words[i + 2]];
+    if (a?.number == null || b?.number == null || c?.number == null || !/^[-/.]$/.test(b.gap) || c.gap !== b.gap || a.text.length > 2 || b.text.length > 2) return null;
+    if (c.text.length !== 4 && !(c.text.length === 2 && b.gap !== "-")) return null;
+    const y = c.text.length === 4 ? c.number : 2000 + c.number;
+    return y >= thisYear - 1 && y <= thisYear + 3 ? { a: a.number, b: b.number, y } : null;
+  };
+  // Which comes first the page shows by its own dates: no month is a 13th. Half the web says it is American and is not.
+  const orders = new Set<"day" | "month">(today.lang && !/^en(?:-(?:us|ca|ph))?$/i.test(today.lang) ? ["day"] : []);
+  for (let i = 0; i < words.length; i++) {
+    const n = numeric(i);
+    if (!n) continue;
+    if (n.a > 12 && n.a <= 31 && n.b <= 12) orders.add("day");
+    if (n.b > 12 && n.b <= 31 && n.a <= 12) orders.add("month");
+    i += 2;
+  }
+  const order = orders.size === 1 ? [...orders][0]! : null;
 
   for (let i = 0; i < words.length; i++) {
     const w = words[i]!;
     if (w.number !== null) {
-      // 2027-01-30, 30/01/2027, 30.01.27
       const [b, c] = [words[i + 1], words[i + 2]];
-      const sep = gap(i, i + 1);
-      if (b?.number == null || c?.number == null || !/^[-/.]$/.test(sep) || gap(i + 1, i + 2) !== sep) continue;
-      if (w.text.length === 4 && b.text.length === 2 && c.text.length === 2) {
+      if (w.text.length === 4 && b?.number != null && c?.number != null && b.text.length === 2 && c.text.length === 2 && /^[-/.]$/.test(b.gap) && c.gap === b.gap) {
         if (add(b.number, c.number, w.number, i, i + 2)) i += 2;
-      } else if (w.text.length <= 2 && b.text.length <= 2 && (c.text.length === 4 || (c.text.length === 2 && sep !== "-"))) {
-        const y = c.text.length === 4 ? c.number : 2000 + c.number;
-        const swap = b.number > 12 || (monthFirst && w.number <= 12);
-        if (y >= thisYear - 1 && y <= thisYear + 3 && add(swap ? w.number : b.number, swap ? b.number : w.number, y, i, i + 2)) i += 2;
+        continue;
       }
+      const n = numeric(i);
+      if (!n) continue;
+      const weekday = weekdayBefore(i);
+      const ways = [{ m: n.b, d: n.a, way: "day" }, { m: n.a, d: n.b, way: "month" }].filter((x) => realDay(n.y, x.m, x.d));
+      const one = ways.length < 2 || n.a === n.b ? ways[0]
+        : ways.find((x) => fallsOn(n.y, x.m, x.d) === weekday) ?? ways.find((x) => x.way === order);
+      if (one) add(one.m, one.d, n.y, i, i + 2, weekday);
+      else if (ways.length > 0) doubt(i, i + 2);
+      else continue;
+      i += 2;
       continue;
     }
     const named = months.get(w.text);
@@ -136,49 +213,103 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
 
     // "30th January 2027", "30 de enero de 2027"
     let before = i - 1;
-    while (before > 0 && words[before]!.number === null && i - before <= 2 && (ORDINALS.has(words[before]!.text) || words[before]!.text.length === 2)) before--;
-    const taken = out.at(-1)?.to ?? -1;
-    if (isDay(words[before]) && words[before]!.from >= taken && gap(before, before + 1).length <= 3 && near(i - 1, i)) {
-      const y0 = i + 1, y = year(y0) ?? (words[y0]?.text.length === 2 && words[y0]!.number === null ? year(y0 + 1) : null);
-      const last = y === null ? i : year(y0) === null ? y0 + 1 : y0;
-      if (add(m, words[before]!.number!, y, before, last)) {
-        startOfRun(before, m, words[before]!.number!);
+    while (before > 0 && words[before]!.number === null && i - before <= 2 && (ORDINALS.has(said(before)) || said(before).length === 2)) before--;
+    let across = false;
+    for (let k = before + 1; k <= i; k++) across ||= words[k]!.edge;
+    // "Maroon 5" and, in the next element, "January 9": that five is the band's.
+    const dayMonth = isDay(before) && words[before]!.from >= (out.at(-1)?.to ?? -1) && near(before + 1) && near(i) && (!across || apart(before));
+
+    // "January 30th, 2027", "Jan 30"
+    const on = i + 1;
+    const monthDay = isDay(on) && near(on) && !isHour(on) && !numeric(on) && (!words[on]!.edge || apart(i)) && !ofTheNextMonth(on);
+
+    if (dayMonth) {
+      const d = words[before]!.number!, weekday = weekdayBefore(before), y0 = i + 1;
+      let y = yearAt(y0, m, d, weekday), last = y === null ? i : y0;
+      if (y === null && said(y0).length === 2 && words[y0]!.number === null && said(y0 + 1).length === 4) { y = yearAt(y0 + 1, m, d, weekday); if (y !== null) last = y0 + 1; }
+      // "S Club 7 March 5, 2027": the year says which of the two numbers is the day.
+      const full = monthDay && y === null && said(after(on)).length === 4 && yearAt(after(on), m, words[on]!.number!, undefined) !== null;
+      const other = monthDay && y === null && (full || (across && !words[on]!.edge) || (!apart(before) && across === words[on]!.edge));
+      if (y === "unsure" || (other && !full && !across)) { doubt(before, last); i = last; continue; }
+      if (!other && add(m, d, y, before, last, weekday)) {
+        startOfRun(before, m, d);
         i = last;
         continue;
       }
     }
-    // "January 30th, 2027", "Jan 30"
-    if (isDay(words[i + 1]) && near(i, i + 1) && !isHour(i + 1)) {
-      const next = afterOrdinal(i + 1), y = year(next);
-      const last = y === null ? next - 1 : next;
-      const first = i;
-      if (add(m, words[i + 1]!.number!, y, first, last)) i = last;
+    if (monthDay) {
+      const d = words[on]!.number!, weekday = weekdayBefore(i);
+      let last = after(on) - 1, tail = last;
+      while (isDay(tail + 1) && /^\s?[-–—&+,/]\s?$/.test(words[tail + 1]!.gap) && !isHour(tail + 1) && !months.has(said(after(tail + 1)))) tail = after(tail + 1) - 1;
+      // "January 22 - 28, 2027"
+      let y = tail > last && said(tail + 1).length === 4 ? yearAt(tail + 1, m, d, weekday) : null;
+      if (y !== null) last = tail + 1;
+      else { y = yearAt(last + 1, m, d, weekday); if (y !== null) last++; else if (tail > last && (tail + 1 >= words.length || words[tail + 1]!.edge || !blank(tail + 1))) last = tail; }
+      if (y === "unsure") doubt(i, last);
+      else if (!add(m, d, y, i, last, weekday)) continue;
+      i = last;
     }
   }
+  yearsOfRuns();
   return out;
 
-  /** "Thu 4 - Sat 13 Feb": the run begins on the 4th, and its month is said only once. */
+  /** "Imelda May" before "12 June", "mar. 12 janv.": the day is said with the month after it. */
+  function ofTheNextMonth(day: number): boolean {
+    let next = after(day);
+    if (!months.has(said(next)) && isDay(next) && /^\s?[-–—]\s?$/.test(words[next]!.gap)) next = after(next);
+    if (!months.has(said(next)) || !blank(next)) return false;
+    return !(words[next]!.edge && !words[day]!.edge);
+  }
+
+  /** "Thu 4 - Sat 13 Feb", "4, 5 & 6 Feb": it begins on the first, and the month is said only once. */
   function startOfRun(dayAt: number, m: number, d: number): void {
     const end = out.at(-1)!;
-    let i = dayAt - 1;
-    if (weekdays.has(words[i]?.text ?? "")) i--;
-    if (ORDINALS.has(words[i]?.text ?? "")) i--;
-    const between = text.slice(words[i]?.to ?? 0, end.from);
-    const start = words[i];
-    if (!isDay(start) || (out.at(-2)?.to ?? -1) > start.from || between.length > 6 || !/^(?:st|nd|rd|th)?\s*[-–—]\s*$/.test(between)) return;
-    const [y, sm] = start.number <= d ? [Number(end.day.slice(0, 4)), m] : m === 1 ? [Number(end.day.slice(0, 4)) - 1, 12] : [Number(end.day.slice(0, 4)), m - 1];
-    if (!realDay(y, sm, start.number)) return;
-    out.splice(-1, 0, { day: iso(utc(y, sm, start.number)), from: start.from, to: start.to, runs: true });
+    let first = dayAt;
+    for (;;) {
+      let k = first - 1;
+      if (weekdays.has(said(k))) k--;
+      const next = k + 1;
+      if (JOINS.test(` ${said(k)} `) && words[k]!.number === null) k--;
+      if (ORDINALS.has(said(k)) && words[k]!.gap === "") k--;
+      if (!isDay(k) || (out.at(-2)?.to ?? -1) > words[k]!.from) break;
+      const between = text.slice(words[ordinal(k) ? k + 1 : k]!.to, words[next]!.from);
+      if (between.length > 12 || !JOINS.test(between)) break;
+      if (!apart(k)) {
+        // "S Club 7, 9 Jan" is a name and a day. "S Club 7 - 9 Jan" may be that or three days of S Club.
+        if (between.includes(",") || words[k + 1]!.edge) break;
+        out.splice(-1, 1, { day: "", from: words[k]!.from, to: end.to, unsure: true });
+        return;
+      }
+      first = k;
+    }
+    if (first === dayAt) return;
+    const n = words[first]!.number!, y = Number(end.day.slice(0, 4));
+    const [sy, sm] = n <= d ? [y, m] : m === 1 ? [y - 1, 12] : [y, m - 1];
+    if (!realDay(sy, sm, n)) return;
+    out.splice(-1, 0, { day: iso(sy, sm, n), from: words[first]!.from, to: words[first]!.to, runs: true, ...(end.yearless ? { yearless: true } : {}) });
+  }
+
+  /** "5 Mar - 7 Mar 2028": the year is said only once as well. */
+  function yearsOfRuns(): void {
+    for (let i = out.length - 2; i >= 0; i--) {
+      const [a, b] = [out[i]!, out[i + 1]!];
+      if (!a.yearless || b.yearless || b.unsure || b.from - a.to > 12 || !JOINS.test(text.slice(a.to, b.from))) continue;
+      const [m, d] = [Number(a.day.slice(5, 7)), Number(a.day.slice(8))];
+      const y = Number(b.day.slice(0, 4)) - (a.day.slice(5) > b.day.slice(5) ? 1 : 0);
+      if (realDay(y, m, d)) out[i] = { day: iso(y, m, d), from: a.from, to: a.to, ...(a.runs ? { runs: true } : {}) };
+    }
   }
 }
 
-/** "19:30", "7.30pm", "7pm", "20h30", "20 Uhr". A bare "19.50" is as likely a price, so it is not a time. */
+/** "19:30", "7.30pm", "7pm", "20h30", "20 Uhr". A bare "19.50" is as likely a price, and a bare "7:30" as likely the morning, so neither is a time. */
 export function timesIn(text: string): WrittenTime[] {
   const out: WrittenTime[] = [];
+  const by24 = /(?<![\d.:,£$€])(?:1[3-9]|2[0-3]):[0-5]\d(?![\d:])/.test(text);
   for (const m of text.matchAll(/(?<![\d.:,£$€])(\d{1,2})(?:([:.h])(\d{2})|(h)\b)?(?![\d:])(?:(\s?[ap]\.?m\b)|(\s?uhr\b))?/gi)) {
     const [whole, h, sep, min, bare, half, uhr] = m;
     // "2h" is how long it lasts, "20h" when it starts.
     if (!half && !uhr && sep !== ":" && !(h!.length === 2 && (bare || /h/i.test(sep ?? "")))) continue;
+    if (!half && !uhr && sep === ":" && (h!.length === 1 || ((h === "10" || h === "11") && !by24))) continue;
     let hour = Number(h);
     if (half) {
       if (hour < 1 || hour > 12) continue;
