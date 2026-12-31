@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { OutsideEvent } from "@woco/shared";
-import { addressTyped, anotherDate, changeOutside, dayTyped, putPicture, timeTyped } from "../src/lib/creator/builder/outside-list.js";
+import { addressTyped, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../src/lib/creator/builder/outside-list.js";
 
 const HREF = "https://pub.example/quiz";
 const week = (n: number, starts: string): OutsideEvent => ({ title: `Quiz week ${n}`, starts, at: "2027-01-05T20:00:00.000Z", place: "The Bar", href: HREF, imageRef: "ab" });
@@ -36,6 +36,15 @@ test("a picture goes to the event it was picked for, though another has the same
   const other = { ...week(9, "2027-01-01"), href: "https://other.example/" };
   assert.deepEqual(refs(putPicture([other, TWO[0]!], 0, HREF, "new")), ["ab", "new"], "it moved while the picture was made ready");
   assert.deepEqual(refs(putPicture([other], 0, HREF, "new")), ["ab"], "it was removed meanwhile");
+});
+
+test("of many brought over together, a picture goes to its own night, and only where there is none yet", () => {
+  const bare = (e: OutsideEvent): OutsideEvent => ({ ...e, imageRef: undefined });
+  const refs = (list: OutsideEvent[]) => list.map((e) => e.imageRef);
+  const list = [bare(TWO[0]!), bare(TWO[1]!)];
+  assert.deepEqual(refs(putFoundPicture(list, TWO[1]!, "new")), [undefined, "new"], "the two share an address");
+  assert.deepEqual(refs(putFoundPicture(TWO, TWO[1]!, "new")), ["ab", "ab"], "one was added by hand meanwhile");
+  assert.deepEqual(putFoundPicture([list[0]!], TWO[1]!, "new"), [list[0]], "it was removed, or renamed, meanwhile");
 });
 
 test("an address given twice is a second date for the same event, with its date to choose", () => {

@@ -1,16 +1,19 @@
 <script lang="ts">
   /**
    * Events sold on other sites, listed on this one: a venue can move its website here first and its
-   * ticket sales later. The page's address is pasted; what our server can read from it fills the
-   * boxes, and what it cannot (some sites turn it away) is typed. Kept in the site's settings, so
-   * changes go online with Publish.
+   * ticket sales later. An address is pasted: of one event, or of the website that lists them all.
+   * Our server fetches the page, this browser reads it, and what cannot be read is typed. Kept in the
+   * site's settings, so changes go online with Publish.
    */
   import { cleanText } from "@woco/shared/ai/link-text";
   import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref, outsideStartsAt, type OutsideEvent } from "@woco/shared";
   import { authPost } from "../../../api/client.js";
   import { retrySameImageUrl } from "../../../components/site/image-fallback.js";
   import { builderImageUrl } from "../held-photos.svelte.js";
-  import { addressTyped, anotherDate, changeOutside, dayTyped, putPicture, timeTyped } from "../outside-list.js";
+  import { findEvents, type PageEvent, type PageEvents } from "../../reader/events-on-page.js";
+  import { fetchOldPage, fetchOldPicture, OldWebsiteError } from "../../reader/fetch-old.js";
+  import { addressTyped, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../outside-list.js";
+  import FoundEvents from "./FoundEvents.svelte";
 
   interface Props {
     /** Which design is on screen: another may be open by the time a page is read. */
@@ -28,6 +31,9 @@
   let reading = $state(false);
   let note = $state("");
   let open = $state<number | null>(null);
+  /** Read from a website and not added yet; the pictures still on their way for those that were. */
+  let found = $state.raw<(PageEvents & { from: string; design: number }) | null>(null);
+  let pictures = $state.raw<{ done: number; of: number; missing: number; design: number } | null>(null);
   let photoError = $state<{ at: number; text: string } | null>(null);
   /**
    * The list before the last removal, while what is on screen is still what that left: another tab
@@ -54,7 +60,9 @@
     if (!typed || reading || full) return;
     const to = outsideHref(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`);
     note = "";
-    if (!to) { note = "Paste the full address of the event's page, starting with https://"; return; }
+    found = null;
+    pictures = null;
+    if (!to) { note = "Paste the full address, starting with https://"; return; }
     const again = anotherDate(events, to.href);
     if (again) {
       open = events.length;
@@ -63,26 +71,83 @@
       note = "That address is already in the list, so this is another date for it. Choose the date.";
       return;
     }
-    let read: { name?: unknown; startDate?: unknown; location?: unknown } = {};
+    let read: Partial<PageEvent> = {};
     if (canRead) {
       reading = true;
       try {
-        const res = await authPost<typeof read>("/api/events/import-url", { url: to.href });
-        if (res.ok && res.data) read = res.data;
+        const got = await findEvents(to.href, fetchOldPage, today(), Date.now());
+        if (design !== begunOn) return;
+        if (!got.single && got.events.length > 1) { found = { ...got, design }; return; }
+        read = got.events[0] ?? {};
+      } catch (err) {
         // Our own limit, not the page's answer: the address stays in the box to try again.
-        else if (res.status === 429) { note = res.error ?? "Too many at once. Try again in a minute."; return; }
-      } catch { /* typed by hand instead */ } finally { reading = false; }
+        if (err instanceof OldWebsiteError && err.busy) { note = err.message; return; }
+        read = await readOne(to.href);
+      } finally { reading = false; }
     }
-    const words = (v: unknown, max: number) => (typeof v === "string" ? cleanText(v, max).text : "");
-    const starts = isOutsideStart(read.startDate) ? read.startDate : "";
-    // A page with no event on it still has a title, and it is not the event's.
-    const title = starts ? words(read.name, OUTSIDE_EVENT_LIMITS.title) : "";
-    const place = starts ? words(read.location, OUTSIDE_EVENT_LIMITS.place) : "";
+    const { title = "", starts = "", place = "", picture } = read;
+    // The page pasted, unless it is only where the seller's is named.
+    const href = read.host && read.host !== to.host ? read.href! : to.href;
     // Read again: the list may have changed while the page was being fetched.
     open = events.length;
-    set([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href: to.href }], begunOn);
+    set([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href }], begunOn);
     address = "";
-    note = title ? "Check the name, date and time against the event's own page." : `Nothing could be read from ${to.host}, so type the name and date.`;
+    note = title ? "Check the name, date and time against the event's own page."
+      : canRead ? `No event could be read from ${to.host}. If this is one event's page, type its name and date.`
+      : "Sign in and WoCo reads the page for you, or a whole list at once. For now, type the name and date.";
+    if (title && picture) void bringPictures([{ title, starts, href, picture }], begunOn);
+  }
+
+  /** This device's day: the same clock that takes an event off the list. */
+  function today(): string {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  /** A page that turns our reader away may still be read the server's own way (ra.co). */
+  async function readOne(url: string): Promise<Partial<PageEvent>> {
+    const res = await authPost<{ name?: unknown; startDate?: unknown; location?: unknown }>("/api/events/import-url", { url });
+    const starts = res.data?.startDate;
+    // A page with no event on it still has a title, and it is not the event's.
+    if (!res.ok || !res.data || !isOutsideStart(starts)) return {};
+    const words = (v: unknown, max: number) => (typeof v === "string" ? cleanText(v, max).text : "");
+    return { title: words(res.data.name, OUTSIDE_EVENT_LIMITS.title), starts, place: words(res.data.location, OUTSIDE_EVENT_LIMITS.place) };
+  }
+
+  const inList = (e: PageEvent): boolean => events.some((x) => x.starts.slice(0, 10) === e.starts.slice(0, 10) && (x.title === e.title || (e.href !== "" && x.href === e.href)));
+
+  function addFound(chosen: PageEvent[]) {
+    const begunOn = design;
+    found = null;
+    address = "";
+    open = null;
+    set([...events, ...chosen.map(({ title, starts, place, href }) => ({ title, starts, at: outsideStartsAt(starts) ?? undefined, ...(place ? { place } : {}), href }))]);
+    note = `Added ${chosen.length === 1 ? "one event" : `${chosen.length} events`}. Press Publish to put them online.`;
+    void bringPictures(chosen, begunOn);
+  }
+
+  /** Copied, not linked to: a picture left on the old website goes when it does. */
+  async function bringPictures(from: Pick<PageEvent, "title" | "starts" | "href" | "picture">[], begunOn: number) {
+    const left = from.filter((e) => e.picture);
+    if (left.length === 0) return;
+    const job = { done: 0, of: left.length, missing: 0, design: begunOn };
+    pictures = job;
+    const show = () => { if (pictures?.design === begunOn && pictures.of === job.of) pictures = { ...job }; };
+    // A weekly night has one picture and many dates.
+    const got = new Map<string, Promise<string>>();
+    const next = async (): Promise<void> => {
+      for (let e = left.shift(); e && design === begunOn; e = left.shift()) {
+        try {
+          if (!got.has(e.picture!)) got.set(e.picture!, fetchOldPicture(e.picture!).then(addPhoto));
+          const imageRef = await got.get(e.picture!)!;
+          // The list as it is now: others have landed in it while this one was on its way.
+          onchange(putFoundPicture(events, e, imageRef), begunOn);
+        } catch { job.missing++; }
+        job.done++;
+        show();
+      }
+    };
+    await Promise.all([next(), next(), next()]);
   }
 
   function removeWhere(gone: (e: OutsideEvent, i: number) => boolean) {
@@ -112,17 +177,28 @@
 <section class="outside" aria-labelledby="outside-heading">
   <h3 id="outside-heading">Events on other sites</h3>
   <p class="about">
-    Selling on Skiddle or somewhere else? Paste each event's address. It shows beside your WoCo events, visitors go
-    straight to that page, and it leaves your upcoming list once it has started. Press Publish to put changes online.
+    Selling on Skiddle or somewhere else? Paste your current website's address and WoCo finds the events on it, or paste
+    one event's page. They show beside your WoCo events, visitors go straight to the ticket seller, and each leaves your
+    upcoming list once it has started.
   </p>
 
   <form class="add" onsubmit={(e) => { e.preventDefault(); void add(); }}>
-    <input class="box" type="text" inputmode="url" autocomplete="off" placeholder="https://www.skiddle.com/e/..." aria-label="Address of an event on another site"
+    <input class="box" type="text" inputmode="url" autocomplete="off" placeholder="https://yourvenue.com/whats-on" aria-label="Address of your website, or of an event on another site"
       bind:value={address} disabled={reading || full} />
-    <button class="press" type="submit" disabled={reading || full || !address.trim()}>{reading ? "Reading…" : "Add"}</button>
+    <button class="press" type="submit" disabled={reading || full || !address.trim()}>{reading ? "Reading…" : "Find events"}</button>
   </form>
+  {#if found?.design === design}
+    <FoundEvents {found} has={inList} room={OUTSIDE_EVENTS_MAX - events.length} onadd={addFound} oncancel={() => { found = null; }} />
+  {/if}
   {#if full}<p class="said">A website can list {OUTSIDE_EVENTS_MAX} events from other sites. Remove one to add another.</p>
   {:else if note}<p class="said" role="status">{note}</p>{/if}
+  {#if pictures?.design === design}
+    <p class="said" role="status">
+      {#if pictures.done < pictures.of}Bringing the pictures: {pictures.done} of {pictures.of}. Keep this page open.
+      {:else if pictures.missing > 0}{pictures.missing === 1 ? "One picture" : `${pictures.missing} pictures`} could not be copied. Add {pictures.missing === 1 ? "it" : "them"} by hand.
+      {:else}{pictures.of === 1 ? "The picture is" : "The pictures are"} in.{/if}
+    </p>
+  {/if}
   {#if canPutBack}
     <p class="said" role="status">Removed. <button type="button" class="text" onclick={() => set(before!.events)}>Put back</button></p>
   {/if}
