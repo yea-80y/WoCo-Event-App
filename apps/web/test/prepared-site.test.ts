@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import type { LayoutSection, Site } from "@woco/shared";
 import { SITE_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
 import { SITE_LINK_LIMITS, readSiteLink, type PreparedSite } from "@woco/shared/site/site-link";
-import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksByOwner, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
+import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksByOwner, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
 import { cleanRows } from "../src/lib/components/site/layout/clean-rows.js";
 
 const read = (query: string): PreparedSite => {
@@ -57,6 +57,17 @@ test("events sold on other sites are agreed to like buttons, and get the moment 
   assert.equal(linksToAgree(site, linkOriginOf(read(query), site)).length, 2);
   assert.deepEqual(texts(query), ["Check the date and address of the 2 events sold on other sites, and add their pictures."]);
   assert.ok(!JSON.stringify(read(query)).includes("\"at\""), "the same link is the same design in every time zone");
+});
+
+test("agreeing covers what was shown: an address that was not there to see is still asked about", () => {
+  const query = "name=A&page=Home&events=On&button=Book~https://www.skiddle.com/x&listing=Gig~2027-01-29~~https://www.skiddle.com/e/1&listing=Quiz~2027-02-02~~https://other.example/";
+  const site = design(query), origin = linkOriginOf(read(query), site), quiz = site.outsideEvents![1]!;
+  site.outsideEvents![1] = { ...quiz, starts: "" };
+  origin.outside = afterAgreeing(origin, linksToAgree(site, origin));
+  assert.deepEqual(linksToAgree(site, origin), []);
+  site.outsideEvents![1] = quiz;
+  assert.deepEqual(linksToAgree(site, origin).map((l) => l.label), ["Quiz"]);
+  assert.deepEqual(afterAgreeing(origin, linksToAgree(site, origin)), []);
 });
 
 test("addresses to agree to are told by whose they are, and none is left out", () => {

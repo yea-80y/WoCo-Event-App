@@ -16,7 +16,7 @@
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
   import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
-  import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
+  import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
   import LinkSiteNote from './LinkSiteNote.svelte';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
@@ -1395,7 +1395,7 @@
         madeBefore={!!madeBefore}
         urge={addressesUrged}
         onshow={showPlace}
-        onagree={() => { if (fromLink) fromLink.outside = []; }}
+        onagree={() => { if (fromLink) fromLink.outside = afterAgreeing(fromLink, outsideToCheck); }}
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
         onhide={() => { if (fromLink) fromLink.hidden = true; }}
       />
@@ -1469,7 +1469,7 @@
           published={!!feedHash || publishState === 'done'}
           onsiteeventschange={(ev) => siteEvents = ev}
           outsideEvents={site.outsideEvents ?? []}
-          onoutsidechange={(ev) => { site.outsideEvents = ev.length > 0 ? ev : undefined; }}
+          onoutsidechange={(ev, forSite) => { if (site.siteId === forSite) site.outsideEvents = ev.length > 0 ? ev : undefined; }}
           gateway={gatewayUrl}
           addPhoto={(file) => addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl })}
         />

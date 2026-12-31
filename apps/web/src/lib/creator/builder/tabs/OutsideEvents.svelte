@@ -10,22 +10,28 @@
   import { authPost } from "../../../api/client.js";
   import { retrySameImageUrl } from "../../../components/site/image-fallback.js";
   import { builderImageUrl } from "../held-photos.svelte.js";
+  import { addressTyped, anotherDate, changeOutside, dayTyped, putPicture, timeTyped } from "../outside-list.js";
 
   interface Props {
+    siteId: string;
     events: OutsideEvent[];
     /** Signed in: our server reads pages for organisers only. */
     canRead: boolean;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
-    onchange: (events: OutsideEvent[]) => void;
+    /** `forSite`: the one it was begun on; another may be open by the time a page is read. */
+    onchange: (events: OutsideEvent[], forSite: string) => void;
   }
-  let { events, canRead, gateway, addPhoto, onchange }: Props = $props();
+  let { siteId, events, canRead, gateway, addPhoto, onchange }: Props = $props();
 
   let address = $state("");
   let reading = $state(false);
   let note = $state("");
   let open = $state<number | null>(null);
   let photoError = $state<{ at: number; text: string } | null>(null);
+  /** The list before the last removal. The builder's own undo is for the pages. */
+  let before = $state.raw<{ siteId: string; events: OutsideEvent[] } | null>(null);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const full = $derived(events.length >= OUTSIDE_EVENTS_MAX);
   const over = (e: OutsideEvent): boolean => Date.parse(outsideStartsAt(e.starts) ?? "") < Date.now();
@@ -33,29 +39,34 @@
   const missing = (e: OutsideEvent): string =>
     [!e.title.trim() && "a name", !isOutsideStart(e.starts) && "a date", !outsideHref(e.href) && "an https:// address"].filter(Boolean).join(", ");
 
-  function patch(i: number, change: Partial<OutsideEvent>) {
-    onchange(events.map((e, at) => {
-      if (at !== i) return e;
-      const next = { ...e, ...change };
-      return "starts" in change ? { ...next, at: outsideStartsAt(next.starts) ?? undefined } : next;
-    }));
+  function set(next: OutsideEvent[], forSite = siteId) {
+    before = null;
+    onchange(next, forSite);
   }
-  const setStart = (i: number, day: string, time: string) => patch(i, { starts: day && time ? `${day}T${time}` : day });
+  const patch = (i: number, change: Partial<OutsideEvent> | null) => { if (change) set(changeOutside(events, i, change)); };
 
   async function add() {
-    const typed = address.trim();
+    const typed = address.trim(), forSite = siteId;
     if (!typed || reading || full) return;
     const to = outsideHref(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`);
     note = "";
     if (!to) { note = "Paste the full address of the event's page, starting with https://"; return; }
-    const at = events.findIndex((e) => outsideHref(e.href)?.href === to.href);
-    if (at >= 0) { note = "That event is already in the list."; open = at; return; }
+    const again = anotherDate(events, to.href);
+    if (again) {
+      open = events.length;
+      set([...events, again]);
+      address = "";
+      note = "That address is already in the list, so this is another date for it. Choose the date.";
+      return;
+    }
     let read: { name?: unknown; startDate?: unknown; location?: unknown } = {};
     if (canRead) {
       reading = true;
       try {
         const res = await authPost<typeof read>("/api/events/import-url", { url: to.href });
         if (res.ok && res.data) read = res.data;
+        // Our own limit, not the page's answer: the address stays in the box to try again.
+        else if (res.status === 429) { note = res.error ?? "Too many at once. Try again in a minute."; return; }
       } catch { /* typed by hand instead */ } finally { reading = false; }
     }
     const words = (v: unknown, max: number) => (typeof v === "string" ? cleanText(v, max).text : "");
@@ -65,14 +76,17 @@
     const place = starts ? words(read.location, OUTSIDE_EVENT_LIMITS.place) : "";
     // Read again: the list may have changed while the page was being fetched.
     open = events.length;
-    onchange([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href: to.href }]);
+    set([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href: to.href }], forSite);
     address = "";
     note = title ? "Check the name, date and time against the event's own page." : `Nothing could be read from ${to.host}, so type the name and date.`;
   }
 
-  function remove(i: number) {
+  function removeWhere(gone: (e: OutsideEvent, i: number) => boolean) {
+    const was = { siteId, events };
     open = null;
-    onchange(events.filter((_, at) => at !== i));
+    note = "";
+    set(events.filter((e, i) => !gone(e, i)));
+    before = was;
   }
 
   async function pick(i: number, e: Event) {
@@ -81,11 +95,10 @@
     input.value = "";
     if (!file) return;
     photoError = null;
-    const { href } = events[i]!;
+    const { href } = events[i]!, forSite = siteId;
     try {
       const imageRef = await addPhoto(file);
-      const now = events.findIndex((x) => x.href === href);
-      if (now >= 0) patch(now, { imageRef });
+      set(putPicture(events, i, href, imageRef), forSite);
     } catch (err) {
       photoError = { at: i, text: err instanceof Error && err.message ? err.message : "That picture could not be added." };
     }
@@ -106,6 +119,9 @@
   </form>
   {#if full}<p class="said">A website can list {OUTSIDE_EVENTS_MAX} events from other sites. Remove one to add another.</p>
   {:else if note}<p class="said" role="status">{note}</p>{/if}
+  {#if before?.siteId === siteId}
+    <p class="said" role="status">Removed. <button type="button" class="text" onclick={() => set(before!.events)}>Put back</button></p>
+  {/if}
 
   {#if events.length > 0}
     <ul>
@@ -123,24 +139,25 @@
             <div class="edit">
               <label>Name<input class="box" type="text" maxlength={OUTSIDE_EVENT_LIMITS.title} value={e.title} oninput={(ev) => patch(i, { title: ev.currentTarget.value })} /></label>
               <div class="two">
-                <label>Date<input class="box" type="date" value={e.starts.slice(0, 10)} onchange={(ev) => setStart(i, ev.currentTarget.value, e.starts.slice(11))} /></label>
-                <label>Time at the venue<input class="box" type="time" value={e.starts.slice(11)} disabled={!e.starts} onchange={(ev) => setStart(i, e.starts.slice(0, 10), ev.currentTarget.value)} /></label>
+                <label>Date<input class="box" type="date" value={e.starts.slice(0, 10)} onchange={(ev) => patch(i, dayTyped(e, ev.currentTarget.value))} onblur={(ev) => { ev.currentTarget.value = e.starts.slice(0, 10); }} /></label>
+                <label>Time at the venue<input class="box" type="time" value={e.starts.slice(11)} disabled={!e.starts} onchange={(ev) => patch(i, timeTyped(e, ev.currentTarget.value))} /></label>
               </div>
               <label>Place<input class="box" type="text" maxlength={OUTSIDE_EVENT_LIMITS.place} value={e.place ?? ""} oninput={(ev) => patch(i, { place: ev.currentTarget.value || undefined })} /></label>
-              <label>Address of its page<input class="box" type="text" inputmode="url" maxlength={OUTSIDE_EVENT_LIMITS.href} value={e.href} onchange={(ev) => patch(i, { href: ev.currentTarget.value.trim() })} /></label>
+              <label>Address of its page<input class="box" type="text" inputmode="url" maxlength={OUTSIDE_EVENT_LIMITS.href} value={e.href} onchange={(ev) => patch(i, addressTyped(ev.currentTarget.value))} /></label>
               <div class="picture">
                 {#if e.imageRef}<img src={builderImageUrl(gateway, e.imageRef)} alt="" onerror={retrySameImageUrl} />{/if}
                 <label class="press">{e.imageRef ? "Change picture" : "Add a picture"}<input class="visually-hidden" type="file" accept="image/*" onchange={(ev) => pick(i, ev)} /></label>
                 {#if e.imageRef}<button type="button" class="text" onclick={() => patch(i, { imageRef: undefined })}>Remove picture</button>{/if}
               </div>
               {#if photoError?.at === i}<p class="said" role="alert">{photoError.text}</p>{/if}
-              <button type="button" class="text" onclick={() => remove(i)}>Remove this event</button>
+              <button type="button" class="text" onclick={() => removeWhere((_e, at) => at === i)}>Remove this event</button>
             </div>
           {/if}
         </li>
       {/each}
     </ul>
-    {#if past > 0}<button type="button" class="text" onclick={() => { open = null; onchange(events.filter((e) => !over(e))); }}>Remove the {past === 1 ? "one that is" : `${past} that are`} over</button>{/if}
+    {#if past > 0}<button type="button" class="text" onclick={() => removeWhere(over)}>Remove the {past === 1 ? "one that is" : `${past} that are`} over</button>{/if}
+    <p class="said">When an event leaves the list is worked out in this device's time zone, {zone}.</p>
   {/if}
 </section>
 

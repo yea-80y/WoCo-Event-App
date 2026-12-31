@@ -1,7 +1,7 @@
 /** Which events a website's lists show, and in what order: at publish and when a visitor opens it. */
 import { headlinePriceLine } from "../event/fees.js";
 import type { EventFeed } from "../event/types.js";
-import { outsideCards, type OutsideCard } from "./outside-events.js";
+import type { OutsideCard } from "./outside-events.js";
 import type { EventsGridSection, Section, Site } from "./types.js";
 
 /** The published lists' events, for a page to draw them from, wherever the site was opened. */
@@ -82,14 +82,13 @@ export const listCards = <T extends EventCard>(
 
 /**
  * The events some page of the site shows at `now`: the only ones a publish may give a page. In
- * `featured` too, those shown one by one.
+ * `featured` too, those shown one by one. Events sold elsewhere are not counted against a list's
+ * limit here: one of ours they push off it today is back once they are over, and must have its page.
  */
-export function eventsShown(site: Pick<Site, "pages" | "outsideEvents">, cards: readonly EventCard[], now: number, featured = new Set<string>()): Set<string> {
+export function eventsShown(site: Pick<Site, "pages">, cards: readonly EventCard[], now: number, featured = new Set<string>()): Set<string> {
   const shown = new Set<string>();
-  // They take places in a list that holds only so many.
-  const outside = outsideCards(site);
   for (const s of (site.pages ?? []).flatMap((p) => p?.sections ?? [])) {
-    if (s?.type === "eventsGrid") for (const e of listCards(s, cards, outside, now)) if (!("outside" in e)) shown.add(e.eventId);
+    if (s?.type === "eventsGrid") for (const e of eventsOnGrid(s, cards, now)) shown.add(e.eventId);
     if (s?.type === "featuredEvent" && cards.some((e) => e.eventId === s.eventId)) shown.add(s.eventId), featured.add(s.eventId);
   }
   return shown;

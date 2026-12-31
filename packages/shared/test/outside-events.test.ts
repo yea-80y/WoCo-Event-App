@@ -2,8 +2,8 @@
  * Events a website lists that are sold on other sites. The settings they come from are written by
  * a browser, and the page is built twice, by that browser and by the server that checks it.
  * MUTATION: allow http, keep a name or password in an address, use the device's clock or zone for
- * the words, let one bad entry through, drop an escape, forget them in a list with a limit, or let
- * one into the site's own events file - each fails here.
+ * the words, let one bad entry through, drop an escape, count them when choosing which events get a
+ * page, or let one into the site's own events file - each fails here.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -37,7 +37,8 @@ test("the words and the order never depend on where the page is built", () => {
   try {
     for (const zone of ["UTC", "America/Los_Angeles", "Pacific/Kiritimati", "Europe/London"]) {
       process.env.TZ = zone;
-      seen.add(JSON.stringify(cards(GIG, { ...GIG, at: undefined }, { ...GIG, starts: "2027-07-01", at: undefined })));
+      const at = ["2027-01-29T19:30", "Jan 29 2027 19:30:00.000", "2027-01-29T19:30:00.0000", undefined];
+      seen.add(JSON.stringify(cards(GIG, ...at.map((a) => ({ ...GIG, at: a })), { ...GIG, starts: "2027-07-01", at: undefined })));
     }
   } finally {
     if (was === undefined) delete process.env.TZ; else process.env.TZ = was;
@@ -60,9 +61,9 @@ test("a day that does not exist, or an address that is not a plain https one, is
 
 test("settings of any shape are read, and one bad entry takes nothing else with it", () => {
   for (const all of [undefined, null, "x", 5, {}, { length: 9 }]) assert.deepEqual(outsideCards({ outsideEvents: all as never }), []);
-  const some = cards(null, 5, "x", [], {}, { ...GIG, title: 5 }, { ...GIG, title: "\u200b " }, { ...GIG, place: {}, at: {}, imageRef: "../x", featured: "yes" }, GIG, GIG);
+  const some = cards(null, 5, "x", [], {}, { ...GIG, title: 5 }, { ...GIG, title: "\u200b " }, { ...GIG, place: {}, at: {}, imageRef: 5 }, GIG, GIG);
   assert.deepEqual(some.map((c) => c.outside), [7, 8, 9], "each its own place, though two are the same");
-  assert.deepEqual([some[0]!.location, some[0]!.featured, some[0]!.startDate], [undefined, undefined, "2027-01-29T23:59:59.000Z"]);
+  assert.deepEqual([some[0]!.location, some[0]!.startDate], [undefined, "2027-01-29T23:59:59.000Z"]);
   assert.equal(cards(...Array(OUTSIDE_EVENTS_MAX + 20).fill(GIG)).length, OUTSIDE_EVENTS_MAX);
   assert.equal(cards({ ...GIG, title: "T".repeat(999), place: "P".repeat(999) })[0]!.title.length, OUTSIDE_EVENT_LIMITS.title);
   assert.equal(cards({ ...GIG, title: `${"\u200b".repeat(OUTSIDE_EVENT_LIMITS.title * 4)}late` }).length, 0, "nothing past the limit is even read");
@@ -74,7 +75,7 @@ test("settings of any shape are read, and one bad entry takes nothing else with 
 test("the moment it begins orders it, and cannot move it off its own day", () => {
   const start = (at: unknown) => cards({ ...GIG, at })[0]!.startDate;
   assert.equal(start("2027-01-29T17:30:00.000Z"), "2027-01-29T17:30:00.000Z");
-  for (const at of ["2099-01-01T00:00:00.000Z", "1999-01-01T00:00:00.000Z", "soon", undefined, 5]) assert.equal(start(at), "2027-01-29T23:59:59.000Z", String(at));
+  for (const at of ["2099-01-01T00:00:00.000Z", "1999-01-01T00:00:00.000Z", "soon", "2027-01-29T17:30:00Z", "2027-01-29t17:30:00.000z", "2027-01-32T17:30:00.000Z", undefined, 5]) assert.equal(start(at), "2027-01-29T23:59:59.000Z", String(at));
   assert.equal(outsideStartsAt("2027-01-29T19:30"), new Date(2027, 0, 29, 19, 30).toISOString());
   assert.equal(outsideStartsAt("2027-01-29"), new Date(2027, 0, 29, 23, 59).toISOString(), "a day alone is on until it is over");
   assert.equal(outsideStartsAt("2027-02-30"), null);
@@ -83,15 +84,14 @@ test("the moment it begins orders it, and cannot move it off its own day", () =>
 const own = (n: number, day: string): EventCard => ({ eventId: `e${n}`, title: `Own ${n}`, startDate: `${day}T20:00:00.000Z` });
 
 test("a list holds both kinds by its one rule: soonest first, begun ones gone, no more than its limit", () => {
-  const outside = cards(GIG, { ...GIG, title: "Over", starts: "2027-01-02", at: undefined }, { ...GIG, title: "Star", starts: "2027-03-01", at: undefined, featured: true });
+  const outside = cards(GIG, { ...GIG, title: "Over", starts: "2027-01-02", at: undefined }, { ...GIG, title: "Star", starts: "2027-03-01", at: undefined });
   const mine = [own(1, "2027-02-10"), own(2, "2027-01-20")];
   const on = (grid: Parameters<typeof listCards>[0]) => listCards(grid, mine, outside, NOW).map((c) => c.title);
   assert.deepEqual(on({ mode: "upcoming" }), ["Own 2", "Courtney Hadwin", "Own 1", "Star"]);
   assert.deepEqual(on({ mode: "upcoming", max: 2 }), ["Own 2", "Courtney Hadwin"]);
-  assert.deepEqual(on({ mode: "featured" }), ["Star"]);
   assert.equal(on({ mode: "all" }).at(-1), "Over");
-  const site = { pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "upcoming", max: 2 }] }], outsideEvents: [GIG] } as unknown as Site;
-  assert.deepEqual([...eventsShown(site, mine, NOW)], ["e2"], "an own event they push off the list is one no page shows");
+  const site = { pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "upcoming", max: 2 }] }], outsideEvents: [GIG, GIG, GIG] } as unknown as Site;
+  assert.deepEqual([...eventsShown(site, mine, NOW)].sort(), ["e1", "e2"], "one of ours they push off the list keeps its page: it is back once they are over");
 });
 
 test("their pictures are uploaded and served like every other on the site", () => {

@@ -311,7 +311,6 @@ export interface OutsideEvent {
   /** Where a visitor goes for it, `https:` only. */
   href: string;
   imageRef?: string;
-  featured?: boolean;
 }
 
 export interface Site {

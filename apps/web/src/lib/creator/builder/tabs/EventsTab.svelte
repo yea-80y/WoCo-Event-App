@@ -18,7 +18,7 @@
     published: boolean;
     onsiteeventschange: (events: SiteEventEntry[]) => void;
     outsideEvents: OutsideEvent[];
-    onoutsidechange: (events: OutsideEvent[]) => void;
+    onoutsidechange: (events: OutsideEvent[], forSite: string) => void;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
   }
@@ -313,7 +313,7 @@
     </div>
   {/if}
 
-  <OutsideEvents events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
+  <OutsideEvents {siteId} events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
 </div>
 
 <style>

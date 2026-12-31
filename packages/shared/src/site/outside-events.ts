@@ -24,7 +24,6 @@ export interface OutsideCard {
   href: string;
   /** Whose address it is, from the address itself: "skiddle.com". */
   host: string;
-  featured?: true;
 }
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -73,12 +72,18 @@ export function outsideHref(raw: unknown): { href: string; host: string } | null
 /** Cut before it is cleaned, so a text of any size costs the same. */
 const words = (raw: unknown, max: number): string => (typeof raw === "string" ? cleanText(raw.slice(0, max * 4), max).text : "");
 
+/** Only as `toISOString` writes it: browsers read other forms in their own zone, or not at all. */
+function instant(raw: unknown): number {
+  const at = typeof raw === "string" && raw.length === 24 ? Date.parse(raw) : Number.NaN;
+  return !Number.isNaN(at) && new Date(at).toISOString() === raw ? at : Number.NaN;
+}
+
 function outsideCard(e: OutsideEvent | null | undefined, outside: number): OutsideCard | null {
   const to = outsideHref(e?.href);
   const starts = readStarts(e?.starts);
   const title = words(e?.title, OUTSIDE_EVENT_LIMITS.title);
   if (!to || !starts || !title) return null;
-  const at = typeof e!.at === "string" && e!.at.length <= 24 ? Date.parse(e!.at) : Number.NaN;
+  const at = instant(e!.at);
   const location = words(e!.place, OUTSIDE_EVENT_LIMITS.place);
   return {
     outside,
@@ -88,7 +93,6 @@ function outsideCard(e: OutsideEvent | null | undefined, outside: number): Outsi
     when: whenWords(starts),
     ...(location ? { location } : {}),
     ...to,
-    ...(e!.featured === true ? { featured: true as const } : {}),
   };
 }
 

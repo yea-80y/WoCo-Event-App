@@ -284,6 +284,9 @@ test("events sold on other sites belong to the whole site, wherever in the link 
   ]);
   assert.deepEqual(s.unread, []);
   for (const place of ["", "~", "The Bar~"]) assert.equal(read(q(list, ["listing", `Gig~2027-01-29~${place}https://a.example/~sam/gig~2`])).outsideEvents![0]!.href, "https://a.example/~sam/gig~2", "an address is never cut short");
+  const one = (listing: string) => read(q(list, ["listing", listing])).outsideEvents?.[0];
+  assert.equal(one("Gig~2027-01-29T19:30:00~~https://a.example/")!.starts, "2027-01-29T19:30", "seconds are dropped, not the event");
+  for (const strayed of ["https://www.skiddle.com/e/1~The Bar", "The Bar~https://a.example/a b", "https://venue.example~https://www.skiddle.com/e/1"]) assert.equal(one(`Gig~2027-01-29~${strayed}`), undefined, strayed);
   const twice: [string, string][] = [list, ["listing", "Gig~2027-01-29~~https://a.example/"], ["listing", "Gig~2027-01-30~~https://a.example/"], ["listing", "Quiz~2027-01-29~~https://a.example/"]];
   const both = read(q(["page", "/~Home"], ...twice, ["page", "/on~On"], ...twice));
   assert.equal(both.outsideEvents!.length, 3, "written again under a second page, each is still one event");

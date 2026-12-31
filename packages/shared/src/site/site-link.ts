@@ -337,12 +337,14 @@ export function readSiteLink(query: string): SiteLinkReading {
       // Of the whole site, not of the place it stands: every events list shows them.
       case "listing": {
         const [first, when, ...rest] = raw.split("~") as [string, ...string[]];
-        const starts = when?.trim();
+        const starts = when?.trim().replace(/^(.{16}):\d\d$/, "$1");
         // The place may be left out. The address runs to the end: a `~` can be part of one.
         const from = rest.slice(0, 2).findIndex((w) => /^\s*https?:/i.test(w));
         const place = from === 1 ? rest[0] : "";
         const title = words(first, OUTSIDE_EVENT_LIMITS.title);
-        const href = from < 0 ? undefined : outsideHref(rest.slice(from).join("~"))?.href;
+        const to = from < 0 ? "" : rest.slice(from).join("~").trim();
+        // With a blank or a second address in it, something else of the event was written into it.
+        const href = /\s|~https?:/i.test(to) ? undefined : outsideHref(to)?.href;
         if (!title || !starts || !isOutsideStart(starts) || !href) {
           say(`The event ${named(cleanText(first, 30).text)} sold on another site had no name, date or https address WoCo could use, so it was left out.`, 1);
         } else if (listings.some((e) => e.title === title && e.starts === starts && e.href === href)) {

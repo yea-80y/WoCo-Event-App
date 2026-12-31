@@ -61,7 +61,7 @@ test("addresses that came with a link stop Publish until they are agreed to", ()
   const begins = publish.indexOf("publishState = 'publishing';");
   assert.ok(again > publish.lastIndexOf("await ", begins) && again < begins, "and once more when nothing is left to wait for");
   assert.match(builder, /\{#if fromLink && \(!fromLink\.hidden \|\| outsideToCheck\.length > 0\)\}/);
-  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = \[\]; \}\}/);
+  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = afterAgreeing\(fromLink, outsideToCheck\); \}\}/, "agreed to is what was shown, no more");
   assert.match(code("src/lib/creator/builder/LinkSiteNote.svelte"), /\{#if outside\.length === 0\}<button type="button" class="hide"/, "the list cannot be put away with them open");
 });
 

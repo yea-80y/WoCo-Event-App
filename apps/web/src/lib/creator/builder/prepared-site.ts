@@ -92,6 +92,12 @@ export function linksToAgree(site: Site, origin: SiteLinkOrigin | null): Outside
   return outsideLinks(site).filter((l) => asked.has(addressOwner(l.href)));
 }
 
+/** What is still asked about once `shown` is agreed to: an address that was not in front of the person is one they have not seen. */
+export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLink[]): string[] {
+  const agreed = new Set(shown.map((l) => addressOwner(l.href)));
+  return origin.outside.filter((href) => !agreed.has(addressOwner(href)));
+}
+
 /** Where in the builder something is seen to: a tab, or one section's settings. */
 export type Place = { tab: "brand" | "events" } | { section: string };
 /** `quote`: words of the design's own, shown apart from ours. */

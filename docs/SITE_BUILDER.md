@@ -70,6 +70,8 @@ of their own, no ticket, not in `site-events.json`, not in the directory. The en
 checks them at save, so `outsideCards()` rebuilds every one each time it is shown. Their words are built without a clock,
 a time zone or `Intl`: the browser and the server each build the page and must agree to the byte. `starts` is the time at
 the venue as given; `at` is the moment it begins, worked out on the organiser's device, and only orders and hides it.
+They are not counted when a publish chooses which WoCo events get a page: a list with a limit may show only events sold
+elsewhere today, and the WoCo ones behind them are back when those are over.
 A server without this refuses to publish a website that uses it, so it goes: server, runtime release, app.
 
 `siteDescription` and the logo (`logoSwarmRef`, also the `og:image`) live on `theme`.

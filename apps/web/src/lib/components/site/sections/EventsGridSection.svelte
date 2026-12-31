@@ -124,7 +124,7 @@
             </div>
             <div class="card-footer">
               {#if 'outside' in ev}
-                <a class="card-cta" href={ev.href} target="_blank" rel="noopener noreferrer" aria-label="{ev.title} on {ev.host}">{ev.host} ↗</a>
+                <a class="card-cta outside" href={ev.href} target="_blank" rel="noopener noreferrer" aria-label="{ev.title} on {ev.host}">{ev.host} ↗</a>
               {:else}
                 <span class="card-price">{cardPrice(ev.price, 'Free')}</span>
                 <a
@@ -268,6 +268,9 @@
     text-decoration: none;
     white-space: nowrap;
   }
+
+  /* Whose address it is shows at its end, so it is never cut. */
+  .card-cta.outside { white-space: normal; overflow-wrap: anywhere; }
 
   .card-cta:hover {
     background: var(--accent-hover);
