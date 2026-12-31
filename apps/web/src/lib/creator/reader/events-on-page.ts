@@ -5,7 +5,7 @@
  */
 import { isOutsideStart, OUTSIDE_EVENT_LIMITS, outsideHref } from "@woco/shared";
 import { cleanText } from "@woco/shared/ai/link-text";
-import { eventsInCards, readPage, type FoundEvent, type Off, type PageElement } from "./page-cards.js";
+import { eventsInCards, readPage, type FoundEvent, type Off, type PageElement, type UnsureEvent } from "./page-cards.js";
 import { eventsInData } from "./page-data.js";
 import type { Today } from "./page-dates.js";
 
@@ -23,12 +23,14 @@ export interface PageEvent {
   yearless?: true;
 }
 
+/** Listed with a day that could be another: which it is, the organiser says. */
+export interface UnsettledEvent extends Omit<PageEvent, "starts" | "yearless">, Pick<UnsureEvent, "days" | "time" | "order"> {}
+
 export interface PageEvents {
   events: PageEvent[];
   /** Listed there, and already begun. */
   over: number;
-  /** Listed there with a day that could be two, by name. */
-  unsure: string[];
+  unsure: UnsettledEvent[];
   /** The page is one event's own. */
   single: boolean;
 }
@@ -84,7 +86,7 @@ function isPage(named: URL, fetched: URL): boolean {
   return [...named.searchParams].every(([k, v]) => SENT_BY.test(k) || fetched.searchParams.getAll(k).includes(v));
 }
 
-function tidy(e: FoundEvent, page: FetchedPage, usual: ReadonlySet<string>): PageEvent | null {
+function tidy(e: Omit<FoundEvent, "starts">, page: FetchedPage, usual: ReadonlySet<string>): Omit<PageEvent, "starts"> | null {
   const here = new URL(page.url), base = page.base ?? page.url;
   const urls = (all: readonly string[]): URL[] => all.map((l) => resolve(l, base)).filter((u): u is URL => u !== null);
   const home = (u: URL): boolean => sameSite(u.hostname, here.hostname), away = (u: URL): boolean => !home(u) && isSeller(u);
@@ -93,10 +95,10 @@ function tidy(e: FoundEvent, page: FetchedPage, usual: ReadonlySet<string>): Pag
   const to = outsideHref((sellers.find(away) ?? all.find((u) => away(u) && usual.has(u.hostname)) ?? own.find((u) => away(u) || (home(u) && !isPage(u, here)))
     ?? [...all, ...sellers].find((u) => home(u) && !isPage(u, here)) ?? all.find(away) ?? [...all, ...sellers].find(home))?.href);
   const title = cleanText(e.title, OUTSIDE_EVENT_LIMITS.title).text;
-  if (!title || !isOutsideStart(e.starts)) return null;
+  if (!title) return null;
   const picture = e.picture ? resolve(e.picture, base) : null;
   return {
-    title, starts: e.starts, place: cleanText(e.place ?? "", OUTSIDE_EVENT_LIMITS.place).text, href: to?.href ?? "", host: to?.host ?? "",
+    title, place: cleanText(e.place ?? "", OUTSIDE_EVENT_LIMITS.place).text, href: to?.href ?? "", host: to?.host ?? "",
     ...(picture ? { picture: picture.href } : {}), ...(e.off ? { off: e.off } : {}), ...(e.yearless ? { yearless: true } : {}),
   };
 }
@@ -142,8 +144,9 @@ export function eventsOnPage(page: FetchedPage, today: Today, now: number): Page
   let over = self ? 0 : shown.over;
   for (const found of all) {
     if (day(found) < today.day) { over++; continue; }
-    const e = tidy(found, page, usual);
-    if (!e) continue;
+    const read = isOutsideStart(found.starts) ? tidy(found, page, usual) : null;
+    if (!read) continue;
+    const e: PageEvent = { ...read, starts: found.starts };
     // Shown twice, in a banner and in the list, or carried twice. An afternoon and an evening show are two, and so are two names at one box office.
     const twin = out.find((o) => day(o) === day(e) && !(o.starts.length > 10 && e.starts.length > 10 && o.starts !== e.starts)
       && sameName(o.title, e.title) && (o.href === e.href || !(away(o) && away(e))));
@@ -155,7 +158,13 @@ export function eventsOnPage(page: FetchedPage, today: Today, now: number): Page
     if (!e.yearless) delete twin.yearless;
     if (!twin.href || (away(e) && !away(twin))) [twin.href, twin.host] = [e.href, e.host];
   }
-  const unsure = self ? [] : [...new Set(shown.unsure)].filter((name) => !out.some((o) => letters(o.title) === letters(name)));
+  const unsure: UnsettledEvent[] = [];
+  for (const { days, time, order, ...found } of self ? [] : shown.unsure) {
+    const e = tidy(found, page, usual), named = (o: { title: string }): boolean => letters(o.title) === letters(e?.title ?? "");
+    // Its day is told elsewhere on the page, or in its data; or it is told twice.
+    if (!e || out.some((o) => named(o) && (days.length === 0 || days.includes(day(o)))) || unsure.some((o) => named(o) && o.href === e.href && o.days.join() === days.join())) continue;
+    unsure.push({ ...e, days, ...(time ? { time } : {}), ...(order ? { order } : {}) });
+  }
   return { events: out.sort((a, b) => (a.starts < b.starts ? -1 : a.starts > b.starts ? 1 : 0)), over, unsure, single: self !== undefined };
 
   /** The one event this page is about, whatever it suggests underneath; none where it is a list. */
@@ -208,17 +217,17 @@ export async function findEvents(url: string, open: (url: string) => Promise<Fet
   const first = await open(url);
   let best = read(first);
   if (best.single) return best;
-  const front = new URL(first.url).pathname === "/";
+  const front = new URL(first.url).pathname === "/", size = (r: PageEvents): number => r.events.length + r.unsure.length;
   // A front page shows a few of them; the list is a page of its own.
-  if (!front && best.events.length > 1) return best;
+  if (!front && size(best) > 1) return best;
   const seen = new Set([first.url]);
   const next = [eventsPageOf(first), front ? null : new URL("/", first.url).href];
   for (const to of next) {
-    if (!to || seen.has(to) || (best.events.length > 1 && to !== next[0])) continue;
+    if (!to || seen.has(to) || (size(best) > 1 && to !== next[0])) continue;
     seen.add(to);
     const page = await open(to).catch(() => null);
     const more = page && read(page);
-    if (more && more.events.length > best.events.length) best = { ...more, single: false };
+    if (more && size(more) > size(best)) best = { ...more, single: false };
   }
   return best;
 }

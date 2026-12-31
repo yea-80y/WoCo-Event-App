@@ -79,11 +79,7 @@
         const got = await findEvents(to.href, fetchOldPage, today(), Date.now());
         if (design !== begunOn) return;
         // Even one: it may be another event than the page pasted, which only its own page can say.
-        if (!got.single && got.events.length > 0) { found = { ...got, design }; return; }
-        if (got.events.length === 0 && got.unsure.length > 1) {
-          note = `${got.unsure.length} events on ${new URL(got.from).host.replace(/^www\./, "")} have dates that could each mean two days, as 05/02 does, so none was read. Paste each event's own page instead.`;
-          return;
-        }
+        if (!got.single && got.events.length + got.unsure.length > 0) { found = { ...got, design }; return; }
         off = got.events[0]?.off;
         read = got.events[0] ?? {};
       } catch (err) {
@@ -203,7 +199,7 @@
     <button class="press" type="submit" disabled={reading || full || !address.trim()}>{reading ? "Reading…" : "Find events"}</button>
   </form>
   {#if found?.design === design}
-    <FoundEvents {found} has={inList} room={OUTSIDE_EVENTS_MAX - events.length} onadd={addFound} oncancel={() => { found = null; }} />
+    <FoundEvents {found} today={today()} has={inList} room={OUTSIDE_EVENTS_MAX - events.length} onadd={addFound} oncancel={() => { found = null; }} />
   {/if}
   {#if full}<p class="said">A website can list {OUTSIDE_EVENTS_MAX} events from other sites. Remove one to add another.</p>
   {:else if note}<p class="said" role="status">{note}</p>{/if}
