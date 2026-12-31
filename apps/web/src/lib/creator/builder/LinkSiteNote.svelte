@@ -4,10 +4,11 @@
    * WoCo does not know who wrote the link, so an address it leads to is agreed to here
    * before the first Publish; the rest is a list of what only the person can fill in.
    */
-  import { linksByOwner, type OutsideLink, type Place, type ToDo } from "./prepared-site.js";
+  import { linksByOwner, type OutsideLink, type PhotoBox, type Place, type ToDo } from "./prepared-site.js";
 
   interface Props {
     todo: ToDo[];
+    pictures: { logo: boolean; boxes: PhotoBox[] };
     /** Addresses from the link that nobody has agreed to yet. */
     outside: OutsideLink[];
     unread: string[];
@@ -16,11 +17,30 @@
     /** How often Publish was pressed with addresses still to agree to. */
     urge: number;
     onshow: (place: Place) => void;
+    /** Puts a picture in its box, or as the logo; throws words to show. */
+    onpicture: (box: string | "logo", file: File) => Promise<void>;
     onagree: () => void;
     onopenmade: () => void;
     onhide: () => void;
   }
-  let { todo, outside, unread, madeBefore, urge, onshow, onagree, onopenmade, onhide }: Props = $props();
+  let { todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onagree, onopenmade, onhide }: Props = $props();
+
+  const wanted = $derived([
+    ...(pictures.logo ? [{ id: "logo", words: "Your logo", page: "", section: "" }] : []),
+    ...pictures.boxes.map((b) => ({ id: b.item, words: b.words || "A photo", page: b.page, section: b.section })),
+  ]);
+  let adding = $state<Record<string, true>>({});
+  let refused = $state<Record<string, string>>({});
+  async function picked(id: string, e: Event) {
+    const input = e.currentTarget as HTMLInputElement, file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    adding[id] = true;
+    delete refused[id];
+    try { await onpicture(id, file); }
+    catch (err) { refused[id] = err instanceof Error && err.message ? err.message : "That picture could not be added."; }
+    finally { delete adding[id]; }
+  }
 
   let addresses = $state<HTMLElement | undefined>();
   $effect(() => { if (urge > 0) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
@@ -35,6 +55,24 @@
       You already made a website from this link. Publishing this one makes a second.
       <button type="button" class="show" onclick={onopenmade}>Open the first</button>
     </p>
+  {/if}
+
+  {#if wanted.length > 0}
+    <div class="pictures">
+      <h3>Pictures to add</h3>
+      <p>Use the original files if you have them. Pictures saved from a website are often small and look soft.</p>
+      <ul>
+        {#each wanted as box (box.id)}
+          <li class="picture">
+            <span class="box">{box.words}{#if box.page}<span class="count">{box.page}</span>{/if}</span>
+            {#if box.section}<button type="button" class="show" onclick={() => onshow({ section: box.section })}>Show me</button>{/if}
+            <label class="add" class:busy={adding[box.id]}>{adding[box.id] ? "Adding…" : "Add"}<input class="visually-hidden" type="file" accept="image/*" aria-label="Add {box.words}" disabled={adding[box.id]} onchange={(e) => picked(box.id, e)} /></label>
+            {#if refused[box.id]}<p class="warn" role="alert">{refused[box.id]}</p>{/if}
+          </li>
+        {/each}
+      </ul>
+      {#if pictures.boxes.length > 0}<p>Take out any box you don't use.</p>{/if}
+    </div>
   {/if}
 
   {#if todo.length > 0}
@@ -95,6 +133,15 @@
   dt { color: var(--text-muted); }
   dd { margin: 0; }
   .show, .hide { padding: 0; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+  .pictures { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; }
+  .picture { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.875rem; }
+  .picture .warn { flex-basis: 100%; }
+  .box { flex: 1; min-width: 0; color: var(--text); }
+  .box .count { margin-left: 0.5rem; font-size: 0.8125rem; }
+  .add { position: relative; flex: none; padding: 0.375rem 0.75rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); cursor: pointer; }
+  .add:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .busy { opacity: 0.6; cursor: default; }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .addresses { display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; width: 100%; padding: 0.75rem; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .urge { border-color: var(--warning); }
   .addresses strong { color: var(--text); }

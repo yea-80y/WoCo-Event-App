@@ -7,8 +7,9 @@ import assert from "node:assert/strict";
 import type { LayoutSection, Site } from "@woco/shared";
 import { SITE_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
 import { SITE_LINK_LIMITS, readSiteLink, type PreparedSite } from "@woco/shared/site/site-link";
-import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksByOwner, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
+import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksByOwner, linksToAgree, outsideLinks, picturesLeft, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
 import { cleanRows } from "../src/lib/components/site/layout/clean-rows.js";
+import { findPart } from "../src/lib/components/site/layout/site-edit.js";
 
 const read = (query: string): PreparedSite => {
   const r = readSiteLink(query);
@@ -55,7 +56,7 @@ test("events sold on other sites are agreed to like buttons, and get the moment 
   assert.deepEqual(site.outsideEvents!.map((e) => e.at), [new Date(2027, 0, 29, 19, 30).toISOString(), new Date(2027, 1, 2, 23, 59).toISOString()]);
   assert.deepEqual(outsideLinks(site), [{ label: "Gig", href: "https://www.skiddle.com/e/1" }, { label: "Quiz", href: "https://pub.example/" }]);
   assert.equal(linksToAgree(site, linkOriginOf(read(query), site)).length, 2);
-  assert.deepEqual(texts(query), ["Check the date and address of the 2 events sold on other sites, and add their pictures."]);
+  assert.deepEqual(texts(query), ["Check the date and address of the 2 events sold on other sites, and add their pictures. They can stay on sale there, or be sold on WoCo instead."]);
   assert.ok(!JSON.stringify(read(query)).includes("\"at\""), "the same link is the same design in every time zone");
 });
 
@@ -80,11 +81,10 @@ test("addresses to agree to are told by whose they are, and none is left out", (
 test("each thing only the person can do is listed until it is done", () => {
   assert.deepEqual(texts("name=A&page=Home&text=Hello"), []);
   assert.match(texts("page=Home&text=Hello")[0]!, /name/);
-  assert.match(texts("name=A&page=Home&photo=The%20bar")[0]!, /^Add your photo\./);
-  assert.match(texts("name=A&page=Home&photo=The%20bar&photo=The%20stage")[0]!, /^Add your 2 photos\./);
+  assert.deepEqual(texts("name=A&page=Home&gallery=Inside%20the%20mill&gallery="), ["Add the photos for “Inside the mill”.", "Add the photos for your gallery."]);
   assert.match(texts("name=A&page=Home&button=Book%20now")[0]!, /“Book now”/);
   assert.match(texts("name=A&page=Home&contact=Say%20hello")[0]!, /email address/);
-  assert.match(texts("name=A&page=Home&events=What%27s%20on")[0]!, /events/);
+  assert.match(texts("name=A&page=Home&events=What%27s%20on")[0]!, /^Pick the events to show\. .*on sale somewhere else.*WoCo instead\.$/);
   assert.match(texts("name=A&page=Home&hours=Mon~9-5")[0]!, /opening hours/);
 });
 
@@ -99,12 +99,25 @@ test("filling it in takes it off, and Show me leads to the right section", () =>
   const visit = site.pages[1]!;
   const before = leftToDo(site, []);
   const sectionOf = (type: string) => visit.sections.find((s) => s.type === type)!.id;
-  assert.deepEqual(before.map((t) => t.place), [{ section: sectionOf("layout") }, { section: sectionOf("contactForm") }, { tab: "events" }]);
+  assert.deepEqual(before.map((t) => t.place), [{ section: sectionOf("contactForm") }, { tab: "events" }]);
   for (const s of visit.sections) {
     if (s.type === "contactForm") s.emailTo = "hello@example.com";
     if (s.type === "layout") for (const r of s.rows) for (const c of r.columns) for (const i of c.items) if (i.kind === "image") i.ref = "a".repeat(64);
   }
   assert.deepEqual(leftToDo(site, [{} as never]), []);
+});
+
+test("each picture still to come is asked for by its own words and page, and goes from the list once it is there", () => {
+  const site = design("name=A&page=/~Home&photo=wide~The%20bar&page=/visit~Visit&row=6~6&photo=tall~The%20door&col=1&photo=square");
+  const { logo, boxes } = picturesLeft(site);
+  assert.equal(logo, true);
+  assert.deepEqual(boxes.map((b) => [b.words, b.page]), [["The bar", "Home"], ["The door", "Visit"], ["", "Visit"]]);
+  assert.deepEqual(boxes.map((b) => b.section), [site.pages[0]!.sections[0]!.id, site.pages[1]!.sections[0]!.id, site.pages[1]!.sections[0]!.id]);
+  const door = findPart(site, boxes[1]!.item);
+  assert.ok(door?.kind === "image");
+  door.ref = "held:1";
+  site.theme.logoSwarmRef = "held:2";
+  assert.deepEqual([picturesLeft(site).logo, picturesLeft(site).boxes.map((b) => b.words)], [false, ["The bar", ""]]);
 });
 
 test("every button that leaves the site is named once, and pages of the site are not", () => {

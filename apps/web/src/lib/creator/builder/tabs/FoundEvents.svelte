@@ -107,6 +107,7 @@
   {#if found.over > 0}<p>{count(found.over, "more has", "more have")} a day that has passed and {found.over === 1 ? "is" : "are"} left out. If one is still running, add it by its own address.</p>{/if}
   {#if old > 0}<p>{old === chosen.length ? "These lead" : count(old, "of them leads", "of them lead")} to pages on {host}. If that address is moving to WoCo, give {old === 1 ? "it" : "them"} the ticket seller's address before you move it.</p>{/if}
   {#if chosen.length > room}<p role="alert">Your list has room for {room} more. Untick {chosen.length - room}.</p>{/if}
+  {#if chosen.length > 0}<p>Tickets stay where they are on sale now. To sell one of these on WoCo instead, open it in your list once it is added.</p>{/if}
   <div class="act">
     <button type="button" class="press" disabled={chosen.length === 0 || chosen.length > room}
       onclick={() => onadd(chosen.map((e) => (e.place || !place.trim() ? e : { ...e, place: place.trim() })))}>Add {count(chosen.length, "event", "events")}</button>

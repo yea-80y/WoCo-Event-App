@@ -314,7 +314,8 @@
     </div>
   {/if}
 
-  <OutsideEvents {design} events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
+  <OutsideEvents {design} events={outsideEvents} own={myEvents.filter((e) => inSite.has(e.eventId))}
+    onsell={(e) => createFromImport({ name: e.title, description: "", startDate: e.starts, location: e.place ?? "", imageUrl: "" })} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
 </div>
 
 <style>

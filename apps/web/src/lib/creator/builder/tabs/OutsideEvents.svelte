@@ -13,20 +13,24 @@
   import { findEvents, type PageEvent, type PageEvents } from "../../reader/events-on-page.js";
   import { fetchOldPage, fetchOldPicture } from "../../reader/fetch-old.js";
   import { OldWebsiteError } from "../../reader/patient.js";
-  import { addressTyped, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../outside-list.js";
+  import { addressTyped, alsoOnWoco, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../outside-list.js";
   import FoundEvents from "./FoundEvents.svelte";
 
   interface Props {
     /** Which design is on screen: another may be open by the time a page is read. */
     design: number;
     events: OutsideEvent[];
+    /** The WoCo events on this website. */
+    own: readonly { title: string; startDate: string }[];
+    /** Opens WoCo's event form with what is known of this one. */
+    onsell: (e: OutsideEvent) => void;
     /** Signed in: our server reads pages for organisers only. */
     canRead: boolean;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
     onchange: (events: OutsideEvent[], begunOn: number) => void;
   }
-  let { design, events, canRead, gateway, addPhoto, onchange }: Props = $props();
+  let { design, events, own, onsell, canRead, gateway, addPhoto, onchange }: Props = $props();
 
   let address = $state("");
   let reading = $state(false);
@@ -218,12 +222,14 @@
     <ul>
       {#each events as e, i (i)}
         {@const lacks = missing(e)}
+        {@const host = outsideHref(e.href)?.host}
+        {@const twice = !lacks && alsoOnWoco(e, own)}
         <li class:past={!lacks && over(e)}>
           <button type="button" class="head" aria-expanded={open === i} onclick={() => { open = open === i ? null : i; }}>
             <span class="name">{e.title.trim() || "New event"}</span>
             <span class="meta">
-              {e.starts.replace("T", " ") || "No date yet"} · {outsideHref(e.href)?.host ?? "no address"}
-              {#if lacks}<strong>Not shown: needs {lacks}</strong>{:else if over(e)}<strong>Over</strong>{:else if !e.imageRef}<span>No picture</span>{/if}
+              {e.starts.replace("T", " ") || "No date yet"} · {host ?? "no address"}
+              {#if lacks}<strong>Not shown: needs {lacks}</strong>{:else if over(e)}<strong>Over</strong>{:else if twice}<strong>On WoCo too, so your website shows it twice</strong>{:else if !e.imageRef}<span>No picture</span>{/if}
             </span>
           </button>
           {#if open === i}
@@ -241,6 +247,10 @@
                 {#if e.imageRef}<button type="button" class="text" onclick={() => patch(i, { imageRef: undefined })}>Remove picture</button>{/if}
               </div>
               {#if photoError?.at === i}<p class="said" role="alert">{photoError.text}</p>{/if}
+              {#if twice}<p class="said">Your website lists this event from WoCo as well. If you sell it on WoCo now, remove this one.</p>
+              {:else if !lacks && !over(e)}
+                <p class="said">On sale at {host}. <button type="button" class="text" onclick={() => onsell(e)}>Sell it on WoCo instead</button> opens the event form with these details. If some tickets are already sold there, offer only what is left.</p>
+              {/if}
               <button type="button" class="text" onclick={() => removeWhere((_e, at) => at === i)}>Remove this event</button>
             </div>
           {/if}

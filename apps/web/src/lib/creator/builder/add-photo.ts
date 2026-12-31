@@ -2,6 +2,12 @@ import { uploadSiteImage } from "../../api/sites.js";
 import { compressImage, imgPreset } from "../../utils.js";
 import { holdPhoto } from "./held-photos.svelte.js";
 
+/** The same for the logo, which waits on this device until Publish. */
+export async function addSiteLogo(file: File): Promise<string> {
+  if (!file.type.startsWith("image/")) throw new Error("Please choose an image file");
+  return holdPhoto(await compressImage(file, imgPreset.logo));
+}
+
 /** The reference to put in the site for a photo just added; throws words to show. */
 export async function addSitePhoto(file: File, o: { canUpload: boolean; gatewayUrl?: string }): Promise<string> {
   if (!file.type.startsWith("image/")) throw new Error("Please choose an image file");

@@ -29,12 +29,14 @@
   interface Props {
     section: Section;
     onpatch: (patch: Record<string, unknown>) => void;
+    /** What puts a photo in this gallery, even once another section or design is on screen. */
+    galleryAdder: () => (ref: string) => void;
     gatewayUrl?: string;
     /** Upload a photo as it is added; otherwise it waits on this device for Publish. */
     canUpload?: boolean;
   }
 
-  let { section, onpatch, gatewayUrl, canUpload = false }: Props = $props();
+  let { section, onpatch, galleryAdder, gatewayUrl, canUpload = false }: Props = $props();
 
   const WOCO_GATEWAY = import.meta.env.VITE_GATEWAY_URL ?? 'https://gateway.woco-net.com';
   // Use selected deploy gateway so images uploaded to Etherna preview correctly.
@@ -75,26 +77,23 @@
   let galleryUploadState = $state<'idle' | 'uploading' | 'error'>('idle');
   let galleryUploadError = $state('');
 
-  async function handleGalleryFile(e: Event) {
-    const file = (e.currentTarget as HTMLInputElement).files?.[0];
-    if (!file) return;
-    (e.currentTarget as HTMLInputElement).value = '';
-    if (!file.type.startsWith('image/')) {
-      galleryUploadError = 'Please select an image file';
-      galleryUploadState = 'error';
-      return;
-    }
+  let galleryLeft = $state(0);
+
+  /** One after another, in the order they were picked; one that fails does not stop the rest. */
+  async function handleGalleryFiles(e: Event) {
+    const input = e.currentTarget as HTMLInputElement, files = [...(input.files ?? [])];
+    input.value = '';
+    if (files.length === 0) return;
+    const put = galleryAdder(), failed: string[] = [];
     galleryUploadState = 'uploading';
     galleryUploadError = '';
-    try {
-      const ref = await addPhoto(file);
-      const s = section as GallerySection;
-      onpatch({ images: [...s.images, { ref, alt: '' }] });
-      galleryUploadState = 'idle';
-    } catch (err) {
-      galleryUploadError = err instanceof Error && err.message ? err.message : 'Upload failed — check connection';
-      galleryUploadState = 'error';
+    for (const [i, file] of files.entries()) {
+      galleryLeft = files.length - i;
+      try { put(await addPhoto(file)); }
+      catch (err) { failed.push(`${file.name}: ${err instanceof Error && err.message ? err.message : 'could not be added'}`); }
     }
+    galleryUploadError = failed.join('. ');
+    galleryUploadState = failed.length > 0 ? 'error' : 'idle';
   }
 
   function removeGalleryImage(i: number) {
@@ -241,9 +240,9 @@
       <div class="gallery-upload-row">
         <label class="btn-ghost gallery-upload-label" for="gallery-file-input">
           {#if galleryUploadState === 'uploading'}
-            <span class="gallery-spinner" aria-hidden="true"></span>Uploading…
+            <span class="gallery-spinner" aria-hidden="true"></span>Adding, {galleryLeft} to go…
           {:else}
-            + Add image
+            + Add photos
           {/if}
         </label>
         <input
@@ -251,8 +250,9 @@
           type="file"
           accept="image/*"
           class="visually-hidden"
+          multiple
           disabled={galleryUploadState === 'uploading'}
-          onchange={handleGalleryFile}
+          onchange={handleGalleryFiles}
         />
       </div>
       {#if galleryUploadState === 'error'}

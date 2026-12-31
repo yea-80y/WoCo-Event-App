@@ -16,12 +16,12 @@
   import BuilderStripeGate from './BuilderStripeGate.svelte';
   import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom, type SiteLinkOrigin } from './site-drafts.js';
   import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
-  import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, siteFromLink, type Place } from './prepared-site.js';
+  import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, picturesLeft, siteFromLink, type Place } from './prepared-site.js';
   import LinkSiteNote from './LinkSiteNote.svelte';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
   import { applySiteEdit, findPart, type SiteEdit } from '../../components/site/layout/site-edit.js';
-  import { addSitePhoto } from './add-photo.js';
+  import { addSiteLogo, addSitePhoto } from './add-photo.js';
   import { History } from './history.js';
   import { isOwnPreview, openPreviewTab, previewOrigin } from './preview-windows.js';
   import { forgetUnusedPhotos, isHeld, loadHeldPhotos, previewPhotos, uploadHeldPhotos } from './held-photos.svelte.js';
@@ -533,6 +533,20 @@
 
   let openPage = $state<string | undefined>();
   let openSection = $state<{ id: string } | null>(null);
+  /** Into a photo box of the design on screen, or as its logo. */
+  async function putPicture(box: string, file: File): Promise<void> {
+    const begunOn = design;
+    const ref = box === 'logo' ? await addSiteLogo(file) : await addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl });
+    if (design !== begunOn) return;
+    if (box === 'logo') site.theme.logoSwarmRef = ref;
+    else {
+      const part = findPart(site, box);
+      if (part?.kind !== 'image') return;
+      part.ref = ref;
+      part.alt ||= file.name.replace(/\.[^.]+$/, '').slice(0, 160);
+    }
+    showNow();
+  }
   async function onSiteEdit(edit: SiteEdit, say: (text: string) => void): Promise<void> {
     if (edit.op === 'undo' || edit.op === 'redo') return stepBack(edit.op === 'redo');
     if (edit.op === 'open') {
@@ -544,14 +558,8 @@
     }
     if (edit.op === 'photo') {
       if (!(edit.file instanceof File)) return;
-      const begunOn = design;
       try {
-        const ref = await addSitePhoto(edit.file, { canUpload: stripeVerified === true, gatewayUrl });
-        const part = design === begunOn ? findPart(site, edit.item) : null;
-        if (part?.kind !== 'image') return;
-        part.ref = ref;
-        part.alt ||= edit.file.name.replace(/\.[^.]+$/, '').slice(0, 160);
-        showNow();
+        await putPicture(edit.item, edit.file);
       } catch (err) {
         say(err instanceof Error && err.message ? err.message : 'Could not add that photo');
       }
@@ -1393,11 +1401,13 @@
     {#if fromLink && (!fromLink.hidden || outsideToCheck.length > 0)}
       <LinkSiteNote
         todo={linkToDo}
+        pictures={picturesLeft(site)}
         outside={outsideToCheck}
         unread={fromLink.unread}
         madeBefore={!!madeBefore}
         urge={addressesUrged}
         onshow={showPlace}
+        onpicture={putPicture}
         onagree={() => { if (fromLink) fromLink.outside = afterAgreeing(fromLink, outsideToCheck); }}
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
         onhide={() => { if (fromLink) fromLink.hidden = true; }}

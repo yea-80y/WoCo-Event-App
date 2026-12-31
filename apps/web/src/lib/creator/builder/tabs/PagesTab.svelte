@@ -129,6 +129,11 @@
   function patchSection(i: number, patch: Record<string, unknown>) {
     Object.assign(site.pages[pi].sections[i], patch);
   }
+  /** A photo takes a while to be made ready: it goes to the gallery it was picked for, wherever that is by then. */
+  function addToGallery(on: Site, id: string, ref: string) {
+    const s = on.pages.flatMap((p) => p.sections).find((x) => x.id === id);
+    if (s?.type === "gallery") s.images = [...s.images, { ref, alt: "" }];
+  }
 
   function toggleExpand(id: string) {
     expandedSectionId = expandedSectionId === id ? null : id;
@@ -345,6 +350,7 @@
                 <SectionEditor
                   section={sec}
                   onpatch={(patch) => patchSection(i, patch)}
+                  galleryAdder={() => { const on = site, id = sec.id; return (ref) => addToGallery(on, id, ref); }}
                   {gatewayUrl}
                   {canUpload}
                 />

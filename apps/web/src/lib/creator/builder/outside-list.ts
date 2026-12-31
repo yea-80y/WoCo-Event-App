@@ -33,6 +33,18 @@ export function putFoundPicture(events: readonly OutsideEvent[], found: Pick<Out
   return at < 0 ? null : changeOutside(events, at, { imageRef });
 }
 
+const letters = (s: string): string => s.normalize("NFKD").replace(/[^\p{L}\p{Nd}]/gu, "").toLowerCase();
+/** It is on the website as a WoCo event too: the same day on this device, and one name within the other. */
+export function alsoOnWoco(e: Pick<OutsideEvent, "title" | "starts">, own: readonly { title: string; startDate: string }[]): boolean {
+  const name = letters(e.title);
+  return name.length > 0 && own.some((o) => {
+    const at = new Date(o.startDate), theirs = letters(o.title);
+    if (Number.isNaN(at.getTime()) || theirs.length === 0) return false;
+    const day = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`;
+    return day === e.starts.slice(0, 10) && (theirs.includes(name) || name.includes(theirs));
+  });
+}
+
 /** A weekly night has one page and many dates: the same event again, with its date to choose. Null when the address is new. */
 export function anotherDate(events: readonly OutsideEvent[], href: string): OutsideEvent | null {
   const first = events.find((e) => outsideHref(e.href)?.href === href);
