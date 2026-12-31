@@ -72,13 +72,19 @@
       note = "That address is already in the list, so this is another date for it. Choose the date.";
       return;
     }
-    let read: Partial<PageEvent> = {};
+    let read: Partial<PageEvent> = {}, off: PageEvent["off"];
     if (canRead) {
       reading = true;
       try {
         const got = await findEvents(to.href, fetchOldPage, today(), Date.now());
         if (design !== begunOn) return;
-        if (!got.single && got.events.length > 1) { found = { ...got, design }; return; }
+        // Even one: it may be another event than the page pasted, which only its own page can say.
+        if (!got.single && got.events.length > 0) { found = { ...got, design }; return; }
+        if (got.events.length === 0 && got.unsure.length > 1) {
+          note = `${got.unsure.length} events on ${new URL(got.from).host.replace(/^www\./, "")} have dates that could each mean two days, as 05/02 does, so none was read. Paste each event's own page instead.`;
+          return;
+        }
+        off = got.events[0]?.off;
         read = got.events[0] ?? {};
       } catch (err) {
         // Our own limit, not the page's answer: the address stays in the box to try again.
@@ -93,7 +99,7 @@
     open = events.length;
     set([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href }], begunOn);
     address = "";
-    note = title ? "Check the name, date and time against the event's own page."
+    note = title ? `${off ? `Its page says this event is ${off}. ` : ""}Check the name, date and time against the event's own page.`
       : canRead ? `No event could be read from ${to.host}. If this is one event's page, type its name and date.`
       : "Sign in and WoCo reads the page for you, or a whole list at once. For now, type the name and date.";
     if (title && picture) void bringPictures([{ title, starts, href, picture }], begunOn);
@@ -123,17 +129,22 @@
     address = "";
     open = null;
     set([...events, ...chosen.map(({ title, starts, place, href }) => ({ title, starts, at: outsideStartsAt(starts) ?? undefined, ...(place ? { place } : {}), href }))]);
-    note = `Added ${chosen.length === 1 ? "one event" : `${chosen.length} events`}. Press Publish to put them online.`;
+    const coming = chosen.filter((e) => e.picture).length;
+    note = `Added ${chosen.length === 1 ? "one event" : `${chosen.length} events`}. Press Publish to put ${chosen.length === 1 ? "it" : "them"} online${coming === 0 ? "" : `, once the ${coming === 1 ? "picture is" : "pictures are"} in`}.`;
     void bringPictures(chosen, begunOn);
   }
 
+  /** One count for all that are on their way: a second list may be added while the first one's still come. */
+  let job = { done: 0, of: 0, missing: 0, design: -1 };
   /** Copied, not linked to: a picture left on the old website goes when it does. */
   async function bringPictures(from: Pick<PageEvent, "title" | "starts" | "href" | "picture">[], begunOn: number) {
     const left = from.filter((e) => e.picture);
     if (left.length === 0) return;
-    const job = { done: 0, of: left.length, missing: 0, design: begunOn };
-    pictures = job;
-    const show = () => { if (pictures?.design === begunOn && pictures.of === job.of) pictures = { ...job }; };
+    if (job.design !== begunOn || job.done >= job.of) job = { done: 0, of: 0, missing: 0, design: begunOn };
+    const mine = job;
+    mine.of += left.length;
+    const show = () => { if (job === mine) pictures = { ...mine }; };
+    show();
     // A weekly night has one picture and many dates.
     const got = new Map<string, Promise<string>>();
     const next = async (): Promise<void> => {
@@ -142,9 +153,12 @@
           if (!got.has(e.picture!)) got.set(e.picture!, fetchOldPicture(e.picture!, () => design === begunOn).then(addPhoto));
           const imageRef = await got.get(e.picture!)!;
           // The list as it is now: others have landed in it while this one was on its way.
-          onchange(putFoundPicture(events, e, imageRef), begunOn);
-        } catch { job.missing++; }
-        job.done++;
+          const next = putFoundPicture(events, e, imageRef);
+          if (next) onchange(next, begunOn);
+          // Renamed or moved to another day meanwhile. One removed, or given a picture by hand, wants none.
+          else if (events.some((x) => x.href === e.href && !x.imageRef)) mine.missing++;
+        } catch { mine.missing++; }
+        mine.done++;
         show();
       }
     };

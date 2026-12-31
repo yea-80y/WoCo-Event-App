@@ -15,8 +15,8 @@
   let { found, has, room, onadd, oncancel }: Props = $props();
 
   const host = $derived(new URL(found.from).host.replace(/^www\./, ""));
-  /** The soonest first, as many as fit. */
-  const start = (): boolean[] => { let left = room; return found.events.map((e) => !has(e) && left-- > 0); };
+  /** The soonest first, as many as fit; not one that is off. */
+  const start = (): boolean[] => { let left = room; return found.events.map((e) => !has(e) && !e.off && left-- > 0); };
   let picked = $state(start());
   let place = $state("");
 
@@ -25,6 +25,8 @@
   const untimed = $derived(chosen.filter((e) => e.starts.length === 10).length);
   const unplaced = $derived(chosen.filter((e) => !e.place).length);
   const old = $derived(chosen.filter((e) => e.host === host).length);
+  const yearless = $derived(chosen.filter((e) => e.yearless).length);
+  const unsure = $derived(`${found.unsure.slice(0, 5).join(", ")}${found.unsure.length > 5 ? ` and ${found.unsure.length - 5} more` : ""}`);
 </script>
 
 <div class="found" role="group" aria-label="Events found">
@@ -43,6 +45,7 @@
             <span class="meta">
               {outsideWhen(e.starts)}{#if e.place}<span>{e.place}</span>{/if}
               {#if e.host}<span>{e.host}</span>{:else}<strong>needs an address</strong>{/if}
+              {#if e.off}<strong>{e.off}, the page says</strong>{/if}
               {#if has(e)}<strong>already in your list</strong>{/if}
             </span>
           </span>
@@ -56,6 +59,9 @@
     </label>
   {/if}
   {#if untimed > 0}<p>The page gives no start time for {untimed === chosen.length ? "these" : count(untimed, "of them", "of them")}. They show with the date alone until you add one.</p>{/if}
+  {#if yearless > 0}<p>The page gives no year for {yearless === chosen.length ? "these" : count(yearless, "of them", "of them")}, so the next such day was taken. Untick any that are old.</p>{/if}
+  {#if found.unsure.length > 0}<p>Left out, because the page's date for {found.unsure.length === 1 ? "it" : "them"} could mean two days: {unsure}. Add {found.unsure.length === 1 ? "it by its" : "each by its"} own address.</p>{/if}
+  {#if found.over > 0}<p>{count(found.over, "more has", "more have")} a day that has passed and {found.over === 1 ? "is" : "are"} left out. If one is still running, add it by its own address.</p>{/if}
   {#if old > 0}<p>{old === chosen.length ? "These lead" : count(old, "of them leads", "of them lead")} to pages on {host}. If that address is moving to WoCo, give {old === 1 ? "it" : "them"} the ticket seller's address before you move it.</p>{/if}
   {#if chosen.length > room}<p role="alert">Your list has room for {room} more. Untick {chosen.length - room}.</p>{/if}
   <div class="act">

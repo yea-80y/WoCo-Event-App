@@ -27,10 +27,10 @@ export function putPicture(events: readonly OutsideEvent[], i: number, href: str
   return at < 0 ? [...events] : changeOutside(events, at, { imageRef });
 }
 
-/** The same for one of many brought over together, told by all it is: a weekly night's dates share an address. */
-export function putFoundPicture(events: readonly OutsideEvent[], found: Pick<OutsideEvent, "title" | "starts" | "href">, imageRef: string): OutsideEvent[] {
+/** The same for one of many brought over together, told by all it is: a weekly night's dates share an address. Null when it is no longer there to put it on. */
+export function putFoundPicture(events: readonly OutsideEvent[], found: Pick<OutsideEvent, "title" | "starts" | "href">, imageRef: string): OutsideEvent[] | null {
   const at = events.findIndex((e) => !e.imageRef && e.title === found.title && e.starts === found.starts && e.href === found.href);
-  return at < 0 ? [...events] : changeOutside(events, at, { imageRef });
+  return at < 0 ? null : changeOutside(events, at, { imageRef });
 }
 
 /** A weekly night has one page and many dates: the same event again, with its date to choose. Null when the address is new. */

@@ -42,9 +42,9 @@ test("of many brought over together, a picture goes to its own night, and only w
   const bare = (e: OutsideEvent): OutsideEvent => ({ ...e, imageRef: undefined });
   const refs = (list: OutsideEvent[]) => list.map((e) => e.imageRef);
   const list = [bare(TWO[0]!), bare(TWO[1]!)], quiz = list.map((e) => ({ ...e, title: "Quiz" }));
-  assert.deepEqual(refs(putFoundPicture(quiz, quiz[1]!, "new")), [undefined, "new"], "the two share a name and an address");
-  assert.deepEqual(refs(putFoundPicture(TWO, TWO[1]!, "new")), ["ab", "ab"], "one was added by hand meanwhile");
-  assert.deepEqual(putFoundPicture([list[0]!], TWO[1]!, "new"), [list[0]], "it was removed, or renamed, meanwhile");
+  assert.deepEqual(refs(putFoundPicture(quiz, quiz[1]!, "new")!), [undefined, "new"], "the two share a name and an address");
+  assert.equal(putFoundPicture(TWO, TWO[1]!, "new"), null, "one was added by hand meanwhile");
+  assert.equal(putFoundPicture([list[0]!], TWO[1]!, "new"), null, "it was removed, or renamed, meanwhile");
 });
 
 test("an address given twice is a second date for the same event, with its date to choose", () => {
