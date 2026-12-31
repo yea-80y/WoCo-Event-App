@@ -336,13 +336,17 @@ export function readSiteLink(query: string): SiteLinkReading {
       }
       // Of the whole site, not of the place it stands: every events list shows them.
       case "listing": {
-        const [first, starts, third, ...more] = raw.split("~", 6).map((w) => w.trim()) as [string, ...string[]];
-        // The place may be left out altogether.
-        const [place, to] = more.length > 0 ? [third, more[0]] : ["", third];
+        const [first, when, ...rest] = raw.split("~") as [string, ...string[]];
+        const starts = when?.trim();
+        // The place may be left out. The address runs to the end: a `~` can be part of one.
+        const from = rest.slice(0, 2).findIndex((w) => /^\s*https?:/i.test(w));
+        const place = from === 1 ? rest[0] : "";
         const title = words(first, OUTSIDE_EVENT_LIMITS.title);
-        const href = outsideHref(to)?.href;
+        const href = from < 0 ? undefined : outsideHref(rest.slice(from).join("~"))?.href;
         if (!title || !starts || !isOutsideStart(starts) || !href) {
           say(`The event ${named(cleanText(first, 30).text)} sold on another site had no name, date or https address WoCo could use, so it was left out.`, 1);
+        } else if (listings.some((e) => e.title === title && e.starts === starts && e.href === href)) {
+          // Assistants write the whole list again under each page that shows it.
         } else if (listings.length >= OUTSIDE_EVENTS_MAX) {
           say(`Only the first ${OUTSIDE_EVENTS_MAX} events sold on other sites were read.`, 1);
         } else {

@@ -283,9 +283,14 @@ test("events sold on other sites belong to the whole site, wherever in the link 
     { title: "Gig", starts: "2027-01-29", href: "https://www.skiddle.com/e/1" },
   ]);
   assert.deepEqual(s.unread, []);
+  for (const place of ["", "~", "The Bar~"]) assert.equal(read(q(list, ["listing", `Gig~2027-01-29~${place}https://a.example/~sam/gig~2`])).outsideEvents![0]!.href, "https://a.example/~sam/gig~2", "an address is never cut short");
+  const twice: [string, string][] = [list, ["listing", "Gig~2027-01-29~~https://a.example/"], ["listing", "Gig~2027-01-30~~https://a.example/"], ["listing", "Quiz~2027-01-29~~https://a.example/"]];
+  const both = read(q(["page", "/~Home"], ...twice, ["page", "/on~On"], ...twice));
+  assert.equal(both.outsideEvents!.length, 3, "written again under a second page, each is still one event");
+  assert.deepEqual(both.unread, []);
   assert.equal(s.pages.length, 1, "it starts no page and no block of its own");
   assert.ok(!("outsideEvents" in read(q(["text", "x"]))));
-  for (const bad of ["Gig~soon~~https://a.example/", "Gig~2027-02-30~~https://a.example/", "Gig~2027-01-29~~http://a.example/", "Gig~2027-01-29~~javascript:alert(1)", "Gig~2027-01-29", "~2027-01-29~~https://a.example/", "Gig", ""]) {
+  for (const bad of ["Gig~soon~~https://a.example/", "Gig~2027-02-30~~https://a.example/", "Gig~2027-01-29~~http://a.example/", "Gig~2027-01-29~~javascript:alert(1)", "Gig~2027-01-29", "Gig~2027-01-29~2027-01-30~The Bar~https://a.example/", "~2027-01-29~~https://a.example/", "Gig", ""]) {
     const r = read(q(list, ["text", "x"], ["listing", bad]));
     assert.ok(!("outsideEvents" in r), bad);
     assert.match(r.unread.join(), /sold on another site had no name, date or https address/, bad);
