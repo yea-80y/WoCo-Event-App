@@ -26,6 +26,7 @@ test("a release that handed the pointer to the client keeps the key until that u
   updateSigned(updateAddress(update("other", 3)));
   updateSigned(updateAddress({ ...update("b", 3), owner: "cd".repeat(20) }));
   assert.ok(!free("site:b"), "still held: none of those is the update it waits for");
+  t.mock.timers.tick(4_000);
   updateSigned(updateAddress({ ...update("b", 3), owner: `0x${OWNER.toUpperCase()}` }));
   assert.ok(free("site:b"));
 
