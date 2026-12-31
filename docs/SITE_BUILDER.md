@@ -74,6 +74,20 @@ They are not counted when a publish chooses which WoCo events get a page: a list
 elsewhere today, and the WoCo ones behind them are back when those are over.
 A server without this refuses to publish a website that uses it, so it goes: server, runtime release, app.
 
+**Finding them on a website somebody already has** (`apps/web/src/lib/creator/reader/`): an address is pasted in the Events tab,
+any page of the site will do, and the organiser ticks what to add. Nothing knows who made the website. `page-cards.ts` looks
+for the same block again and again with a date, a name and a link; `page-data.ts` reads what the page carries as data
+(schema.org or its own code's) by what it holds; `events-on-page.ts` joins the two, the page's visible words winning on the
+time, and prefers the ticket seller's address to the venue's own page. What could be two things is left out: a time counts only
+beside the date or where it is called the start, else the event shows with its date alone. A list the page loads by script
+is not in the page, and is not found; nor is the second page of a long one.
+- A browser may not read another site, so `POST /api/old-website/{page,picture}` fetches one page or picture for a signed-in
+  account (`routes/old-website.ts`): public addresses only (`fetchPublicPage`), limited per account and at once, nothing read,
+  kept or logged. It never tries to get round a site that turns it away.
+- The page is a stranger's: opened with `DOMParser`, which runs and loads nothing, and read in time that grows with its length.
+- Pictures are copied over after the events are added, like photos added by hand. The addresses of a venue's own old pages stop
+  working if its domain moves to the new website, so the organiser is told which events use them.
+
 `siteDescription` and the logo (`logoSwarmRef`, also the `og:image`) live on `theme`.
 `SITE_SCHEMA_VERSION = 1`.
 Templates are `pub-venue-v1`, `nightlife-v1`, `clean-modern-v1`
