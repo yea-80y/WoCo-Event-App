@@ -187,8 +187,11 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
   });
 
   /** GET /takedowns - what is down now, and any file the gateway refuses that nothing here denies. */
-  routes.get("/takedowns", (c) =>
-    c.json({ ok: true, data: { health: { ...takedownsHealth(), gateway: gatewayDenyHealth() }, takedowns: listTakedowns().map((t) => ({ ...t, onlyByCommand: onlyByCommand(t) })), gatewayExtras: gatewayExtras() } }));
+  routes.get("/takedowns", (c) => {
+    const asks = onlyByCommand();
+    const takedowns = listTakedowns().map((t) => ({ ...t, onlyByCommand: asks(t) }));
+    return c.json({ ok: true, data: { health: { ...takedownsHealth(), gateway: gatewayDenyHealth() }, takedowns, gatewayExtras: gatewayExtras() } });
+  });
 
   /**
    * POST /takedowns/preview   { kind: event|site|account|ref, id, refs? }

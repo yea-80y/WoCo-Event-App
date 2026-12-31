@@ -28,7 +28,7 @@ function read(id: string): NcaRecord | null | "unreadable" {
   if (!existsSync(fileOf(id))) return null;
   try {
     const r = JSON.parse(readFileSync(fileOf(id), "utf-8")) as NcaRecord;
-    return r.v === 1 && r.reportId === id && Array.isArray(r.entries) && r.entries.every((e) => !Number.isNaN(Date.parse(e.at))) ? r : "unreadable";
+    return r.v === 1 && r.reportId === id && typeof r.target?.kind === "string" && Array.isArray(r.entries) && r.entries.every((e) => !Number.isNaN(Date.parse(e.at))) ? r : "unreadable";
   } catch {
     return "unreadable";
   }

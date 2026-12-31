@@ -260,7 +260,8 @@ async function pageView(line) {
   const first = await api(`content-reports/${line.reports[0]}`);
   const { report: r, takedown: t, down } = first;
   const child = first.pageRank === 0;
-  const hide = t && !down && el("button", { type: "button", class: "hide", click: () => go(() => hideView({ kind: t.kind, id: t.id, report: r.id, reason: first.kind, pictures: first.pageRank < 2 && "down" })) }, `Hide ${THE[t.kind]}`);
+  // Also when it is hidden with its account: that leaves its pictures up, and the account may be put back.
+  const hide = t && !down?.own && el("button", { type: "button", class: "hide", click: () => go(() => hideView({ kind: t.kind, id: t.id, report: r.id, reason: first.kind, pictures: (down || first.pageRank < 2) && "down" })) }, down ? `Hide ${THE[t.kind]} itself, and its pictures` : `Hide ${THE[t.kind]}`);
   const others = [...first.samePage].sort((a, b) => (a.state === "open" ? 0 : 1) - (b.state === "open" ? 0 : 1));
   const closed = r.state !== "open" ? el("p", { class: "quiet" }, "This report is closed.") : null;
   return [
@@ -354,7 +355,9 @@ function followUps(first) {
       });
       return el("label", { class: "pick" }, box, el("span", {}, STEPS[step]));
     }),
-    down.kind === "account" && el("p", { class: "quiet" }, "Blocking an account leaves its pictures up. To take one down, ask for a command and give this report's reference."),
+    down.kind === "account" && el("p", { class: "quiet" }, down.own
+      ? "Blocking an account leaves its pictures up. To take one down, hide the event or website that shows it, from a report about that, or ask for a command."
+      : `Its pictures are still up. To take them down too, press "Hide ${THE[first.takedown.kind]} itself, and its pictures".`),
     down.kind === "event" && el("p", { class: "quiet" }, "A website that lists this event keeps its name and words until that website is published again."),
     down.own && down.picturesLeft > 0 && [
       el("p", { class: "soon" }, `${down.picturesLeft} of its pictures ${down.picturesLeft === 1 ? "is" : "are"} still up.`),

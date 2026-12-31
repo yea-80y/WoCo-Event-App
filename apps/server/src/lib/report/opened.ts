@@ -47,14 +47,18 @@ const isWorst = (rank: number): boolean => rank < 2;
 
 /**
  * Not to be put back from the desk: taken down as one of the two worst, or ever reported as one. Also when a
- * report that could say so is gone or cannot be read.
+ * report that could say so is gone or cannot be read. Everything is read once, for as many rows as are asked about.
  */
-export function onlyByCommand(row: TakedownRow): boolean {
-  const said = [{ reason: row.reason, report: row.report }, ...(row.also ?? [])];
+export function onlyByCommand(): (row: TakedownRow) => boolean {
   const agency = allNcaRecords();
-  if (said.some((s) => isWorst(rankOf(s.reason))) || !agency || contentReportsHealth().unreadable !== 0) return true;
-  const answers = said.flatMap((s) => (s.report ? [getReport(s.report)] : []));
-  return answers.some((r) => !r || isWorst(worstRankOf(r))) || [...listReports().filter((r) => isWorst(worstRankOf(r))), ...agency].some((r) => concerns(r.target, row.kind, row.id));
+  const cannotTell = !agency || contentReportsHealth().unreadable !== 0;
+  const worst = [...listReports().filter((r) => isWorst(worstRankOf(r))), ...(agency ?? [])];
+  return (row) => {
+    const said = [{ reason: row.reason, report: row.report }, ...(row.also ?? [])];
+    if (cannotTell || said.some((s) => isWorst(rankOf(s.reason)))) return true;
+    const answers = said.flatMap((s) => (s.report ? [getReport(s.report)] : []));
+    return answers.some((r) => !r || isWorst(worstRankOf(r))) || worst.some((r) => concerns(r.target, row.kind, row.id));
+  };
 }
 
 export interface OpenedReport {
@@ -67,7 +71,7 @@ export interface OpenedReport {
   pageRank: number;
   dueAt: string;
   legalDueAt?: string;
-  /** Built from ids we checked, never from what the reporter typed. */
+  /** Built from ids we checked, never from what the reporter typed. Once hidden, none that names a file. */
   links: string[];
   takedown: { kind: TakedownKind; id: string } | null;
   /** `own` false: its maker's account is hidden, and it with it. No Swarm address: what was hidden can still be fetched by one elsewhere. */
@@ -83,7 +87,7 @@ export function openedReport(id: string): OpenedReport | null {
   const link = targetLink(r.target);
   const row = hiddenBy()(r.target);
   const same = named ? listReports().filter((o) => o.id !== r.id && isAbout(o.target, named.kind, named.id)) : [];
-  const pages = named?.kind === "site" ? allNameTargets().filter((b) => b.kind === "site" && b.id === named.id) : [];
+  const pages = named?.kind === "site" && !row ? allNameTargets().filter((b) => b.kind === "site" && b.id === named.id) : [];
   return {
     report: r,
     kind: kindOf(r),
@@ -95,7 +99,7 @@ export function openedReport(id: string): OpenedReport | null {
     takedown: named,
     down: row && {
       kind: row.kind, id: row.id, reason: row.reason, at: row.at, ...(row.note ? { note: row.note } : {}),
-      own: row.kind === named?.kind, picturesLeft: row.about?.picturesLeft?.length ?? 0, onlyByCommand: onlyByCommand(row),
+      own: row.kind === named?.kind, picturesLeft: row.about?.picturesLeft?.length ?? 0, onlyByCommand: onlyByCommand()(row),
     },
     nca: ncaRecord(r.id),
     samePage: same.map((o) => ({ id: o.id, kind: kindOf(o), state: o.state })),

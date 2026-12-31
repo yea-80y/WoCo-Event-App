@@ -159,6 +159,10 @@ test("hiding starts from a report, and only whole things: never a file, never fi
   assert.equal(await look({ kind: "event", id: EV2, report: r.id }), 400);
   assert.equal(await look({ kind: "account", id: ORG, report: r.id }), 200);
   assert.equal(takedowns.listTakedowns().length, 0);
+  const file = "ab".repeat(32);
+  takedowns.recordTakedown({ kind: "ref", id: file, reason: "scam", by: "a command" });
+  assert.equal(await putBack(file, "ref"), 400, "nor is one put back");
+  assert.ok(takedowns.getTakedown("ref", file));
 });
 
 test("about a child or a private image: never put back from the desk, however it was filed", async () => {
@@ -262,7 +266,7 @@ test("hidden with its account: its report says so, and what is left to do", asyn
   assert.deepEqual([down?.own, down?.kind, down?.id, down?.onlyByCommand], [false, "account", ORG, false]);
   assert.equal(((await call("/api/content-reports/queue")).body.data as unknown as { lines: { hidden: boolean }[] }).lines[0]!.hidden, true);
   assert.equal((await opened(report("scam", target("event", EV2)).id)).down, null, "somebody else's is not");
-  await hide(r.id);
+  assert.equal((await hide(r.id)).status, 200, "it can still be hidden itself");
   assert.equal((await opened(r.id)).down?.own, true, "its own takedown comes first");
 });
 
@@ -283,6 +287,8 @@ test("the agency's record outlives the report, and still keeps it down", async (
   assert.equal(nca.recordNca("ABCDEFGH23", { kind: "event", id: EV }, "me", { number: "1", reportedOn: "2026-12-30" }), true);
   writeFileSync(join(DATA, "nca-reports", "ABCDEFGH23.json"), "{broken");
   assert.equal(await putBack(), 403, "nor when it cannot be read");
+  writeFileSync(join(DATA, "nca-reports", "ABCDEFGH23.json"), JSON.stringify({ v: 1, reportId: "ABCDEFGH23", entries: [] }));
+  assert.equal(await putBack(), 403, "nor when it does not say what it was about");
   startAgain();
   await hide(report("scam").id);
   nca.recordNca("ABCDEFGH23", { kind: "event", id: EV2 }, "me", { none: "a drawing" });
@@ -311,6 +317,13 @@ test("a website opens by what was last published, not by its feed", async () => 
   names.recordNameTarget(feed, { kind: "site", id: SITE, owner: ORG, latestRef: latest });
   const { data } = (await call(`/api/content-reports/${report("scam", target("site", SITE)).id}`)).body as unknown as { data: { links: string[] } };
   assert.deepEqual(data.links, [`https://gateway.woco-net.com/bzz/${latest}/`]);
+  // Hidden, itself or with its account: the files are still out there, so nothing here says where.
+  for (const [id, kind] of [[SITE, "site"], [ORG, "account"]] as const) {
+    startAgain();
+    const r = report("scam", target("site", SITE));
+    assert.equal((await hide(r.id, "scam", id, kind)).status, 200, kind);
+    assert.doesNotMatch(JSON.stringify((await call(`/api/content-reports/${r.id}`)).body), /[0-9a-f]{64}/, kind);
+  }
 });
 
 test("each change is on the list of changes and in one email, with nothing anybody typed", async () => {
@@ -402,7 +415,7 @@ test("a tick is kept with who and when, comes off again, and goes on a closed re
   reports._reloadForTest();
   const first = reports.getReport(r.id)!.ticks!.copies!;
   assert.equal(first.by, `desk:${ME}`);
-  await tick({ step: "copies", done: true });
+  reports.tickReport(r.id, "copies", true, "somebody else", Date.now() + 60_000);
   assert.deepEqual(reports.getReport(r.id)!.ticks!.copies, first, "the first press stands");
   reports.closeReport(r.id, "me", "removed");
   assert.equal((await tick({ step: "reporter-told", done: true })).status, 200);

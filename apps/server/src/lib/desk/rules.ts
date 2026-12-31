@@ -59,7 +59,7 @@ export const putBackAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => {
   const n = await named(c);
   if (typeof n === "string") return c.json({ ok: false, error: n }, 400);
   const row = getTakedown(n.kind, n.id);
-  if (row && onlyByCommand(row)) {
+  if (row && onlyByCommand()(row)) {
     return c.json({ ok: false, error: "This was about a child or a private image, or what would say so cannot be read, so it cannot be put back from here. It needs a command." }, 403);
   }
   return tooMany(c, "putBacks") ?? next();
