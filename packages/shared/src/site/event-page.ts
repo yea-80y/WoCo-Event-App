@@ -96,8 +96,13 @@ export function parseEventPageHead(v: unknown): EventPageHead & { title: string 
   return head;
 }
 
-function stripTrailingSlash(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+/** A loop, not `/\/+$/`: some of these come from a request body, and on a long run of slashes with
+ *  anything after it that pattern's time grows with the square of the run. */
+export function stripTrailingSlash(raw: string): string {
+  const s = raw.trim();
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "/") end--;
+  return s.slice(0, end);
 }
 
 /** The event's own picture, or undefined when it has none. */
