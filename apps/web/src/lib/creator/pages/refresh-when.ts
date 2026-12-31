@@ -80,7 +80,9 @@ export function refreshWhen(io: WhenIO) {
       const account = io.account();
       if (account) {
         if (tried?.account !== account) tried = { account, pages: new Map() };
-        await io.run(account, { say, wait }, tried.pages).catch((e: unknown) => console.warn("[pages] not looked at:", e));
+        // Asked again while it was busy: that is looked at now, not after the wait.
+        const rest = (ms: number) => (asked ? Promise.resolve(true) : wait(ms));
+        await io.run(account, { say, wait: rest }, tried.pages).catch((e: unknown) => console.warn("[pages] not looked at:", e));
       }
       // Stopped half way.
       if (open) io.show(null);

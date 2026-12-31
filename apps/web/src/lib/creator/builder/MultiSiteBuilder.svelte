@@ -863,7 +863,9 @@
       // One copy for every step below: a change made from here on belongs to the next publish.
       const sent = { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents) as SiteEventEntry[] };
       const { readSiteEvents, withPublishedNames } = await import('../../api/site-events.js');
-      if (feedSigner && feedHash) sent.site = await withPublishedNames(sent.site, feedSigner.address);
+      // One WoCo holds, opened by its id too: this copy may have no feed noted for it. A draft is not in the list.
+      const held = !!feedHash || mySites.some((r) => r.siteId === sent.site.siteId);
+      if (feedSigner && held) sent.site = await withPublishedNames(sent.site, feedSigner.address);
       // Without a feed signer the settings have no room for the addresses its events keep.
       const read = feedSigner ? await readSiteEvents(sent.site, sent.events) : null;
       if (read && !read.ok) throw read.code === 'STRIPE_VERIFICATION_REQUIRED' ? new StripeVerificationNeeded(read.error) : new Error(read.error);

@@ -8,9 +8,8 @@
  */
 import type { PageBehind, PagesBehind } from "@woco/shared";
 
-/** Why a page did not go out: the server's own words when it refused, nothing for a fault. */
+/** A page did not go out: the server's code when it refused, nothing for a fault. */
 export interface Refusal {
-  error?: string;
   code?: string;
 }
 /** Null: stored. "busy": being published elsewhere. "locked": no key open on this device to sign it with. */
@@ -48,6 +47,8 @@ export interface RefreshIO {
 
 /** After this many a page is left as it is until its events change, or its organiser presses the button. */
 const TRIES = 2;
+/** And after this many in a row whatever its events are said to say: an answer that differs at every ask must not publish for ever. */
+const MOST = 6;
 /** Between rounds that left something for later. */
 export const REFRESH_WAITS_MS = [15_000, 60_000, 300_000];
 
@@ -59,7 +60,12 @@ export async function refreshPages(io: RefreshIO, tried: Tries): Promise<void> {
   };
   /** A key may have been opened since, by whatever the organiser did meanwhile. */
   const lookAtLockedAgain = () => { for (const t of tried.values()) if (t.last === "locked") delete t.last; };
-  const mayTry = (t: Tried) => t.tries < TRIES && t.last !== "locked";
+  /** How often each page was sent, since the last change that somebody made. */
+  const sent = new Map<string, number>();
+  const mayTry = (page: PageBehind) => {
+    const t = of(page);
+    return t.tries < TRIES && t.last !== "locked" && (sent.get(page.id) ?? 0) < MOST;
+  };
 
   for (const t of tried.values()) delete t.resting;
   lookAtLockedAgain();
@@ -73,8 +79,8 @@ export async function refreshPages(io: RefreshIO, tried: Tries): Promise<void> {
       const { last: res } = of(page);
       if (res === "locked" || (res === "busy" && last)) stuck.push(page);
       else if (res && res !== "busy") stuck.push({ ...page, why: res });
-      // Stored twice and still not seen there: storage's doing, and nothing its organiser could press would help.
-      else if (res === null && last) console.warn(`[pages] ${page.kind} ${page.id} went out and does not show`);
+      // Stored and still not seen there: storage's doing, and nothing its organiser could press would help.
+      else if (last && out.has(page.id)) console.warn(`[pages] ${page.kind} ${page.id} went out and does not show`);
     }
     if (stuck.length > 0) return { kind: "behind", pages: stuck };
     const updated = [...out.values()].filter((p) => !behind.some((b) => b.id === p.id));
@@ -89,7 +95,7 @@ export async function refreshPages(io: RefreshIO, tried: Tries): Promise<void> {
     if (now === "stop") return;
     if (now) behind = now.pages;
 
-    const due = now ? behind.filter((p) => mayTry(of(p)) && !of(p).resting) : [];
+    const due = now ? behind.filter((p) => mayTry(p) && !of(p).resting) : [];
     for (const page of due) {
       io.say({ kind: "updating", pages: due });
       const res = await io.publish(page);
@@ -99,18 +105,21 @@ export async function refreshPages(io: RefreshIO, tried: Tries): Promise<void> {
       t.resting = true;
       if (res === "busy") continue;
       t.tries++;
+      sent.set(page.id, (sent.get(page.id) ?? 0) + 1);
       if (res === null) out.set(page.id, page);
     }
     if (due.length > 0) continue;
 
     const known = now !== null && !now.unsure;
-    const later = !known || behind.some((p) => mayTry(of(p)));
+    const later = !known || behind.some(mayTry);
     const last = !later || waits === REFRESH_WAITS_MS.length;
     io.say(roundEnd(known, last));
     if (last) return;
     const woken = await io.wait(REFRESH_WAITS_MS[waits]!);
     waits = woken ? 0 : waits + 1;
-    if (woken) lookAtLockedAgain();
-    else for (const t of tried.values()) delete t.resting;
+    if (woken) {
+      sent.clear();
+      lookAtLockedAgain();
+    } else for (const t of tried.values()) delete t.resting;
   }
 }

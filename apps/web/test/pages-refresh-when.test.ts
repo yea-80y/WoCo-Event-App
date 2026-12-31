@@ -110,6 +110,28 @@ test("a save while a run rests is looked at in it, once", async () => {
   assert.equal(w.runs.length, 1);
 });
 
+test("a save that lands while the server is being asked is looked at next, not after the wait", async () => {
+  let answered!: () => void;
+  const w = when(async (io, n) => {
+    for (let woken = true; woken; woken = await io.wait(60_000)) {
+      io.say({ kind: "looking" });
+      await new Promise<void>((r) => { answered = r; });
+      io.say({ kind: "later" });
+    }
+    assert.equal(n, 1);
+  });
+  void w.now();
+  await tick();
+  let told: RefreshStatus | null | undefined;
+  void w.now().then((s) => { told = s; });
+  answered();
+  await tick();
+  assert.deepEqual([w.shown, told, w.timers()], [["looking", "later", "looking"], undefined, 0]);
+  answered();
+  await tick();
+  assert.deepEqual([told, w.timers()], [{ kind: "later" }, 1], "and then it rests: nobody has asked since");
+});
+
 test("stopped half way: whoever waits is told so, and nothing stays said to be under way", async (t) => {
   const signedOut = when(async (io) => { io.say({ kind: "looking" }); });
   assert.equal(await signedOut.now(), null);
