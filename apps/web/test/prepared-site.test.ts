@@ -117,6 +117,8 @@ test("each picture still to come is asked for by its own words and page, and goe
   assert.ok(door?.kind === "image");
   door.ref = "held:1";
   site.theme.logoSwarmRef = "held:2";
+  site.pages[0]!.sections.push({ id: "g", type: "gallery", images: [{ ref: "held:3", alt: "" }] });
+  assert.ok(!leftToDo(site, []).some((t) => /gallery/.test(t.text)), "nor is a gallery with a photo in it asked about");
   assert.deepEqual([picturesLeft(site).logo, picturesLeft(site).boxes.map((b) => b.words)], [false, ["The bar", ""]]);
 });
 

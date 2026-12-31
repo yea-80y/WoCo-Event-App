@@ -201,6 +201,7 @@ test("one whose day the page leaves open comes with all else it says, and the da
 test("the day chosen for one makes it an event like the rest", () => {
   const [e] = read(`<ul><li><a href="/a">Night A</a> 05/02/2027 7pm</li><li><a href="/b">Night B</a> 9 Jan 2027</li></ul>`).unsure;
   assert.deepEqual(daysToCome(e!, "2027-03-01"), ["2027-05-02"]);
+  assert.deepEqual(daysToCome(e!, "2027-05-02"), ["2027-05-02"], "tonight's is still to come");
   assert.deepEqual(settled(e!, "2027-05-02"), { title: "Night A", starts: "2027-05-02T19:00", place: "", href: "https://mill.example/a", host: "mill.example" });
   assert.equal(settled({ ...e!, time: undefined }, "2027-05-02").starts, "2027-05-02");
 });
