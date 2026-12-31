@@ -159,12 +159,12 @@ test("what a save's own read could not tell for certain is read again until it c
   faulty.add(next);
   rereads.setWaits(5, [400]);
   /** Until nobody has read it for a while: how often it was asked for by then. */
-  const quiet = async () => {
+  const quiet = async (ms = 150) => {
     for (let last = -1; ; ) {
       const now = eventReads(o, eventId);
       if (now === last) return now;
       last = now;
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, ms));
     }
   };
   const before = eventReads(o, eventId);
@@ -173,7 +173,7 @@ test("what a save's own read could not tell for certain is read again until it c
   const own = await quiet();
   faulty.clear();
   await until(() => eventReads(o, eventId) > own, "read again although nobody asked");
-  await quiet();
+  await quiet(1_000); // longer than between two rereads: the one just seen may have begun before the fault went
   assert.equal((await withoutSwarm(() => openEvent(eventId))).title, "First title", "ready, with Swarm silent");
 });
 
