@@ -34,7 +34,7 @@ export const EVENT_INSTRUCTIONS = `## Prepare an event
 
 You prepare the event. The person checks it, adds a photo and publishes it themselves. End your reply with one link they open.
 
-The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent):
+The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29):
 - title (required, up to ${EVENT_LINK_LIMITS.title} characters)
 - tagline (optional, one line, up to ${EVENT_LINK_LIMITS.tagline} characters)
 - description (optional, plain text, up to 1500 characters)
@@ -76,7 +76,7 @@ export const SITE_INSTRUCTIONS = `## Design a website
 
 You design the website. The person checks it, adds their photos and publishes it themselves. End your reply with one link they open.
 
-The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent). ~ separates the parts of a value, so never use it in the words themselves.
+The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29). ~ separates the parts of a value, so never use it in the words themselves.
 
 First, once each:
 - name, and about (one sentence for search results)
@@ -98,7 +98,7 @@ In a block or column:
 - ticker=words~words~words, big words moving past
 
 Across the page, each on its own:
-- events=title (their events on sale), contact=title (a contact form), hours=day~times (repeat for each line)
+- events=title (a list of their events), contact=title (a contact form), hours=day~times (repeat for each line)
 
 Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
 
@@ -106,7 +106,13 @@ If they already have a website, and it is theirs:
 - Open every page in its menu first. Keep its pages, words and order.
 - Take its colours and fonts from its code or a screenshot. If you can see neither, say you guessed them and ask for a screenshot.
 - What stays on another site, such as a shop, is a button to its full https:// address.
-- Events sold on other sites: a row for each, with its name, its date and a button to its own page there. events= shows only events on WoCo.
+- Events sold on other sites, such as Skiddle: listing=name~YYYY-MM-DDTHH:MM~place~https:// address of its page on the site that sells it, once for each still to come. Give the local time only if you can see it there, else the date alone. They show where events= stands.
+
+If they only like the style of somebody else's website:
+- Take its layout and feel, never its words, name or pictures.
+- Before you make the link, ask in one message for what the pages need: what each should say, which photos and logo they have, and whether they want the logo opening.
+
+Either way, end with the photos to have ready, by page and place.
 
 Example:
 ${SITE_LINK_EXAMPLE}

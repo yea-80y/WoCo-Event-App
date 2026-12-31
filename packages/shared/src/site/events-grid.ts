@@ -1,6 +1,7 @@
 /** Which events a website's lists show, and in what order: at publish and when a visitor opens it. */
 import { headlinePriceLine } from "../event/fees.js";
 import type { EventFeed } from "../event/types.js";
+import type { OutsideCard } from "./outside-events.js";
 import type { EventsGridSection, Section, Site } from "./types.js";
 
 /** The published lists' events, for a page to draw them from, wherever the site was opened. */
@@ -71,9 +72,18 @@ export function eventsOnGrid<T extends { startDate: string; featured?: boolean }
   return grid.max && grid.max > 0 ? out.slice(0, grid.max) : out;
 }
 
+/** What one list shows: the site's own events and those sold elsewhere, together, by the list's one rule. */
+export const listCards = <T extends EventCard>(
+  grid: Pick<EventsGridSection, "mode" | "sortMode" | "max">,
+  own: readonly T[],
+  outside: readonly OutsideCard[],
+  now: number,
+): (T | OutsideCard)[] => eventsOnGrid<T | OutsideCard>(grid, [...own, ...outside], now);
+
 /**
  * The events some page of the site shows at `now`: the only ones a publish may give a page. In
- * `featured` too, those shown one by one.
+ * `featured` too, those shown one by one. Events sold elsewhere are not counted against a list's
+ * limit here: one of ours they push off it today is back once they are over, and must have its page.
  */
 export function eventsShown(site: Pick<Site, "pages">, cards: readonly EventCard[], now: number, featured = new Set<string>()): Set<string> {
   const shown = new Set<string>();
