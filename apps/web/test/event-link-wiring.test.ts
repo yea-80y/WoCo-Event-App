@@ -37,6 +37,11 @@ test("the bare address is still the plain new-event page", () => {
   assert.equal(at(`#${EVENT_LINK_ROUTE}?`).route, "create");
 });
 
+test("an event handed over by the website builder shows before sign-in, like one from a link", () => {
+  const src = code(read("src/lib/creator/SiteBuilder.svelte"));
+  assert.match(src, /applyImport\(JSON\.parse\(raw\) as ImportPreview\);\s*hasEvent = true;/);
+});
+
 test("a started event is opened by its id, and only by that field", () => {
   assert.deepEqual(at("#/site-builder?draft=abc-1").params, { draft: "abc-1" });
   assert.deepEqual(at("#/site-builder?advanced=1&draft=abc-1").params, { advanced: "1", draft: "abc-1" });
