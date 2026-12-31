@@ -152,6 +152,18 @@ test("an event's first address is saved before the files that use it", async () 
   assert.deepEqual(s.log, ["save 5 summer-party", "deploy design 4"]);
 });
 
+test("everything else in the settings goes out as it was published, events sold on other sites too", async () => {
+  const kept = { pages: [{ id: "home" }], outsideEvents: [{ url: "https://tickets.example/1", title: "Elsewhere" }] } as unknown as Partial<Site>;
+  const out: Site[] = [];
+  const s = site({
+    save: async (x) => (out.push(x), 5),
+    deploy: async (x) => (out.push(x), { ok: true }),
+  }, [settings(4, { ...kept, eventNames: undefined }), settings(5)]);
+  assert.equal(await s.again(), null);
+  const published = { siteId: SITE, theme: { brandName: "design 4" }, ...kept, eventNames: NAMES };
+  assert.deepEqual(out.map(({ updatedAt: _, ...rest }) => rest), [published, published]);
+});
+
 test("nothing goes out on settings, a list or events that could not be read for certain", async () => {
   const unread: [string, ReturnType<typeof site>][] = [
     ["no answer", site({}, [{ read: { status: "unavailable", reason: "x" }, nextVersion: null }])],
