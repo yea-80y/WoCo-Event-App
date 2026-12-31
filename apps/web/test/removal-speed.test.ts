@@ -237,5 +237,5 @@ test("a website is moved by its pointer alone: publishSitePointer never writes t
   assert.doesNotMatch(fn, /writeContentFeed/);
   assert.match(fn, /authPost<\{ siteId: string \}>\("\/api\/sites", \{ site, events, siteFeedSigner: feedSigner, gatewayUrl \}\)/);
   // publishSite itself: the settings, then the same pointer.
-  assert.match(sites, /route: feedRouteFor\(gatewayUrl\),\n\s+\}\);\n\s+return publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\);/);
+  assert.match(sites, /route: feedRouteFor\(gatewayUrl\),\n\s+\}\);\n\s+return \{ \.\.\.\(await publishSitePointer\(site, events, feedSigner\.address, gatewayUrl, retry\)\), settingsVersion \};/);
 });

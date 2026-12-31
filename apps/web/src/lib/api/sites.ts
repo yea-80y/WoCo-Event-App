@@ -30,6 +30,8 @@ export interface SiteEventsFull {
  * A new site's first save can be refused for about a minute (`storage-busy.ts`,
  * #943): the server request alone is sent once more after the wait - the config
  * SOC above it is already up and is not signed again.
+ *
+ * `settingsVersion`: the one these settings took in the owner's feed, for the deploy that follows.
  */
 export async function publishSite(
   site: Site,
@@ -41,15 +43,15 @@ export async function publishSite(
    *  deploy went to Etherna. */
   gatewayUrl: string,
   retry: StorageBusyRetryOptions = {},
-) {
+): Promise<ApiResponse<{ siteId: string }> & { settingsVersion?: number }> {
   if (feedSigner) {
-    await writeContentFeed({
+    const settingsVersion = await writeContentFeed({
       signerPrivKey: feedSigner.privKey,
       topic: siteConfigTopic(site.siteId),
       data: { ...site, updatedAt: Date.now() },
       route: feedRouteFor(gatewayUrl),
     });
-    return publishSitePointer(site, events, feedSigner.address, gatewayUrl, retry);
+    return { ...(await publishSitePointer(site, events, feedSigner.address, gatewayUrl, retry)), settingsVersion };
   }
   return retryOnceIfStorageBusy(() => authPost<{ siteId: string }>("/api/sites", { site, events, gatewayUrl }), retry);
 }
@@ -118,19 +120,22 @@ export async function deploySite(
    * `site` and `parentAddress` are required: every website is built here (null = not signed in). `paced`: the feed
    * update waits out the relay's write budget (a removal's finish, which moves several at once). `events`: what
    * the site's events say (`readSiteEvents`), for their pages; without them the site is published with none.
-   * `background`: nobody pressed a button, so it is paced and never asks anybody to sign in.
+   * `background`: nobody pressed a button, so it is paced, never asks anybody to sign in, and leaves it to its caller
+   * to come back when it is refused as busy. `settingsVersion`: which of the owner's settings `site` is; the server
+   * refuses it once they saved others (`SITE_SETTINGS_CHANGED`), on another device or in another tab.
    */
-  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; events?: SiteEventCopies; parentAddress: string | null; paced?: boolean; background?: boolean },
+  opts: { apiUrl: string; gatewayUrl: string; wocoAppUrl?: string; site: Site; events?: SiteEventCopies; settingsVersion?: number; parentAddress: string | null; paced?: boolean; background?: boolean },
   feedSigner?: ContentFeedSigner | null,
   retry: StorageBusyRetryOptions = {},
 ): Promise<ApiResponse<DeploySiteResult>> {
   const { parentAddress, site, events, paced, background, ...request } = opts;
   if (!parentAddress) return { ok: false, error: "Sign in to publish your website." };
   const clientFeed = feedSigner ? { clientFeed: true } : {};
-  const send = (built: ClientSiteCollection) =>
-    retryOnceIfStorageBusy(() => authPost<DeploySiteResult>(`/api/sites/${siteId}/deploy`,
+  const once = (built: ClientSiteCollection) =>
+    authPost<DeploySiteResult>(`/api/sites/${siteId}/deploy`,
       { ...request, site: built.site, collection: built.body, pagePaths: true, eventPaths: true, siteEvents: events, ...clientFeed },
-      undefined, { establish: !background }), retry);
+      undefined, { establish: !background });
+  const send = (built: ClientSiteCollection) => (background ? once(built) : retryOnceIfStorageBusy(() => once(built), retry));
   const build = () =>
     import("./site-collection.js").then((m) =>
       m.buildClientSiteCollection({
@@ -233,20 +238,18 @@ export async function deployEventPage(
   const name = opts.subEnsLabel || undefined;
   const build = () =>
     import("./site-collection.js").then((m) => m.buildClientEventPageCollection({ apiUrl: opts.apiUrl, config, head, name }));
+  const once = (body: { runtimeVersion: number; objects: string[] }) =>
+    authPost<DeployEventPageResult>("/api/site/deploy", {
+      eventId,
+      apiUrl: opts.apiUrl,
+      gatewayUrl: opts.gatewayUrl,
+      ...(name ? { subEnsLabel: name } : {}),
+      ...(feedSigner ? { clientFeed: true } : {}),
+      head,
+      collection: body,
+    }, undefined, session);
   const send = (body: { runtimeVersion: number; objects: string[] }) =>
-    retryOnceIfStorageBusy(
-      () =>
-        authPost<DeployEventPageResult>("/api/site/deploy", {
-          eventId,
-          apiUrl: opts.apiUrl,
-          gatewayUrl: opts.gatewayUrl,
-          ...(name ? { subEnsLabel: name } : {}),
-          ...(feedSigner ? { clientFeed: true } : {}),
-          head,
-          collection: body,
-        }, undefined, session),
-      retry,
-    );
+    opts.background ? once(body) : retryOnceIfStorageBusy(() => once(body), retry);
 
   let attempt = await build();
   if (!attempt.ok) return { ...attempt, feedSigned: false };
