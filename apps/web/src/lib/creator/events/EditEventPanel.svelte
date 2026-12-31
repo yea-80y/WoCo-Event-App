@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import type { EventFeed, EventGeo, EventTag } from "@woco/shared";
   import { eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
   import type { ContentFeedSigner } from "../../swarm/content-feed.js";
@@ -10,6 +11,8 @@
   import CancelEventPanel from "./CancelEventPanel.svelte";
   import TicketNumbersPanel from "./TicketNumbersPanel.svelte";
   import ChangeSavingStatus from "./ChangeSavingStatus.svelte";
+  import PagesLine from "../pages/PagesLine.svelte";
+  import { pageRefresh } from "../pages/page-refresh.svelte.js";
   import { toLocalInput } from "./date.js";
   import type { ChangePhase, Ledger2Change, Ledger2EventView } from "../../ledger2/organiser-changes.js";
 
@@ -20,12 +23,14 @@
     ordersCount: number;
     /** Approval requests still pending — also blocks delete. */
     onsaved: (feed: EventFeed) => void;
+    /** Deleted; the panel stays to say how its published pages get on. */
     ondeleted: () => void;
+    onleave: () => void;
     /** #644: the event was cancelled; the feed carries `cancelledAt`. */
     oncancelled: (feed: EventFeed, feedUpdated: boolean) => void;
   }
 
-  let { event, ordersCount, onsaved, ondeleted, oncancelled }: Props = $props();
+  let { event, ordersCount, onsaved, ondeleted, onleave, oncancelled }: Props = $props();
 
   const BEE_GATEWAY = import.meta.env.VITE_GATEWAY_URL || "https://gateway.woco-net.com";
 
@@ -107,6 +112,9 @@
     ledger2 = await lib.readLedger2Event(event, parent, io).catch(() => ledger2);
   }
   let deleting = $state(false);
+  let deleted = $state(false);
+  let left = false;
+  onDestroy(() => { left = true; });
   let deleteError = $state<string | null>(null);
 
   const deleteBlockedReason = $derived.by(() => {
@@ -201,6 +209,7 @@
         feedSigner,
       });
       saved = true;
+      void pageRefresh.now();
       if (updated) onsaved(updated);
     } catch (e) {
       error = e instanceof Error ? e.message : "Failed to save changes";
@@ -228,7 +237,11 @@
         }
       }
       await deleteEvent(event.eventId, { feedSigner });
+      deleted = true;
       ondeleted();
+      const pages = (await pageRefresh.now())?.kind;
+      // No published page showed it: nothing here is worth staying for.
+      if (pages !== "updated" && pages !== "behind" && !left) onleave();
     } catch (e) {
       deleteError = e instanceof Error ? e.message : "Failed to delete event";
     } finally {
@@ -237,6 +250,12 @@
   }
 </script>
 
+{#if deleted}
+<div class="edit-panel">
+  <PagesLine said="Event deleted." />
+  <button class="btn btn--ghost save-btn" onclick={onleave}>Back to your events</button>
+</div>
+{:else}
 <div class="edit-panel">
   <p class="edit-note">
     {#if ledger2}
@@ -309,7 +328,7 @@
     <p class="field-error">{error}</p>
   {/if}
   {#if saved && !error}
-    <p class="save-ok">Changes saved. Attendee pages update within a minute or two.</p>
+    <PagesLine said="Changes saved." otherwise="Attendee pages update within a minute or two." />
   {/if}
   {#if endPhase && endPhase.phase !== "saved"}
     <ChangeSavingStatus phase={endPhase} oncancel={() => void endChange?.cancel()} what="new end date" />
@@ -350,6 +369,7 @@
     </button>
   </div>
 </div>
+{/if}
 
 <style>
   .edit-panel {
@@ -415,12 +435,6 @@
 
   .field-error {
     color: var(--error);
-    font-size: 0.8125rem;
-    margin: 0;
-  }
-
-  .save-ok {
-    color: var(--accent-text);
     font-size: 0.8125rem;
     margin: 0;
   }

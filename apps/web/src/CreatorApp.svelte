@@ -63,7 +63,7 @@
     const parent = auth.isConnected ? auth.parent : null;
     if (parent === lookedFor) return;
     lookedFor = null;
-    untrack(() => { pageRefresh.status = null; });
+    untrack(pageRefresh.forget);
     if (!parent || !auth.ready || !auth.hasSession || !canOrganise(auth.doors)) return;
     lookedFor = parent;
     untrack(pageRefresh.soon);
@@ -175,6 +175,9 @@
     }
   }
 </script>
+
+<!-- A tab left open for days: its pages are looked at again when it is come back to. -->
+<svelte:document onvisibilitychange={() => { if (!document.hidden && lookedFor) pageRefresh.cameBack(); }} />
 
 <CreatorShell>
   <!-- Organising needs every way into the account to be a passkey holding its keys (#746 step 5, 5b4b-3); deep links land here too. -->

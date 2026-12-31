@@ -7,6 +7,7 @@
    */
   import { onDestroy } from "svelte";
   import { getCancellation, type CancellationProgress } from "../../api/events.js";
+  import PagesLine from "../pages/PagesLine.svelte";
 
   interface Props {
     eventId: string;
@@ -16,9 +17,11 @@
     /** Try re-signing the page feed; rejects with the reason. */
     onupdatepage?: () => Promise<void>;
     onnotify: () => void;
+    /** Cancelled a moment ago, on this screen: say how the published pages get on. */
+    justNow?: boolean;
   }
 
-  let { eventId, cancelledAt, pageNotUpdated = false, onupdatepage, onnotify }: Props = $props();
+  let { eventId, cancelledAt, pageNotUpdated = false, onupdatepage, onnotify, justNow = false }: Props = $props();
 
   let updatingPage = $state(false);
   let updatePageError = $state<string | null>(null);
@@ -67,6 +70,8 @@
     <strong>Event cancelled</strong>
     <span class="when">{new Date(cancelledAt).toLocaleString()}</span>
   </div>
+
+  {#if justNow}<PagesLine said="Sales have stopped." />{/if}
 
   {#if pageNotUpdated}
     <p class="alert">

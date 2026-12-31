@@ -32,6 +32,10 @@
   const isAudience = $derived(router.route === "audience");
   const isProfile = $derived(router.route === "profile");
 
+  // Loaded the first time there is something to say, and then it stays: it says how it ended too.
+  let pagesNoticed = $state(false);
+  $effect(() => { if (pageRefresh.notice.length > 0) pagesNoticed = true; });
+
   let createOpen = $state(false);
   function create(path: string) {
     createOpen = false;
@@ -102,9 +106,9 @@
   <section class="content">
     <!-- The install offer on the dashboard too (lazy, see InstallSlot). -->
     <InstallSlot />
-    {#if pageRefresh.status}
-      {#await import("../creator/pages/PagesStatus.svelte") then { default: PagesStatus }}
-        <PagesStatus />
+    {#if pagesNoticed}
+      {#await import("../creator/pages/PagesNotice.svelte") then { default: PagesNotice }}
+        <PagesNotice />
       {/await}
     {/if}
     {#if auth.ready}

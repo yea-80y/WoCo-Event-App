@@ -7,6 +7,7 @@
   import { logFeedToManifest } from "../../manifest/feed-log.js";
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { publishSite, deploySite, loadSite, getSiteEvents, uploadSiteImage, type DeploySiteResult } from "../../api/sites.js";
+  import { pageRefresh } from "../pages/page-refresh.svelte.js";
   import { withPublishLock } from "../pages/publish-lock.js";
   import { getMySitesSWR } from "../../api/creator-cache.js";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
@@ -464,6 +465,17 @@
     saveMySites(addr, mySites);
   }
 
+  // A website published again by itself has a new date, and perhaps a new runtime.
+  $effect(() => {
+    const now = pageRefresh.status;
+    if (now?.kind !== 'updated' || !now.pages.some((p) => p.kind === 'site')) return;
+    untrack(() => {
+      if (!_prevAddr || listFor !== _prevAddr) return;
+      listFor = '';
+      void loadMySites(_prevAddr);
+    });
+  });
+
   // ── Actions ───────────────────────────────────────────────────────────────────
   // Latest snapshot served to the preview tab on demand. The preview tab pulls
   // via a `woco-preview-request` handshake (see onMount below) — this removes
@@ -864,7 +876,7 @@
       if (!feedRes.ok) throw new Error(feedRes.error ?? 'Publish failed');
 
       // parentAddress: build the site here on the shared runtime (#1032); the server checks it.
-      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, parentAddress: auth.parent }, feedSigner, retry);
+      const deployRes = await deploySite(sent.site.siteId, { apiUrl: API_URL, gatewayUrl, wocoAppUrl: WOCO_APP_URL, site: sent.site, events: read?.data?.copies, settingsVersion: feedRes.settingsVersion, parentAddress: auth.parent }, feedSigner, retry);
       publishWaitNote = '';
       if (!deployRes.ok || !deployRes.data) {
         if (deployRes.code === 'BATCH_PURCHASE_REQUIRED') throw new BatchPurchaseNeeded();
@@ -900,6 +912,8 @@
       }
 
       const { deployed, sent } = result;
+      // Said to be out of date until it is asked again.
+      if (pageRefresh.stuck.length > 0) pageRefresh.soon();
       localStorage.setItem(`woco:site-content-hash:${sent.site.siteId}`, deployed.contentHash);
       // Online, but the account on screen is no longer the one it belongs to: its list is not touched.
       if (draftOwner !== publisher) {

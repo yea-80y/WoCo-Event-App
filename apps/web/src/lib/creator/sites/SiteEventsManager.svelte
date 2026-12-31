@@ -4,6 +4,7 @@
   import { getMyEventsSWR } from "../../api/creator-cache.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import { navigate } from "../../router/router.svelte.js";
+  import PagesLine from "../pages/PagesLine.svelte";
   import { onMount } from "svelte";
 
   interface Props { siteId: string; }
@@ -16,6 +17,8 @@
   let siteEvents = $state<SiteEventEntry[]>([]);
   let pendingIds = $state(new Set<string>());
   let errors = $state<Record<string, string>>({});
+  /** The event changed last: its row says how the website gets on. */
+  let lastSaved = $state("");
 
   const inSite = $derived(new Set(siteEvents.map(e => e.eventId)));
 
@@ -73,6 +76,7 @@
     pendingIds = new Set([...pendingIds, eventId]);
     errors = { ...errors };
     delete errors[eventId];
+    lastSaved = "";
 
     try {
       await auth.ensureOrganiserUnlock();
@@ -85,6 +89,7 @@
         if (r.ok && r.data) siteEvents = r.data.events;
         else throw new Error((r as { error?: string }).error || "Add failed");
       }
+      lastSaved = eventId;
     } catch (e) {
       errors = { ...errors, [eventId]: e instanceof Error ? e.message : "Failed" };
     } finally {
@@ -102,8 +107,8 @@
       <h2>Site events</h2>
     </div>
     <p class="sem-sub">
-      Choose which events this website shows. Visitors see a change within a minute, and the website
-      is published again by itself for search results and shared links.
+      Choose which events this website shows. Visitors see a change within a minute, and search
+      results and shared links follow by themselves.
     </p>
     <p class="sem-site-id mono">{siteId}</p>
   </div>
@@ -154,6 +159,7 @@
               {#if isPast(ev.startDate)}<span class="sem-past">Past</span>{/if}
             </span>
             {#if err}<span class="sem-err">{err}</span>{/if}
+            {#if lastSaved === ev.eventId}<PagesLine said={active ? "Added." : "Taken off."} />{/if}
           </div>
         </li>
       {/each}
