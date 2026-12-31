@@ -8,6 +8,7 @@ import type { SiteEventAnswer, SiteEventCopies } from "@woco/shared";
 import { cancellationGate, withCancellation } from "../event/cancellations.js";
 import { readEventDetails } from "../event/event-details.js";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
+import { eventVerdict } from "../takedown/gate.js";
 import { mapWithConcurrency } from "../util/concurrency.js";
 import { ledgersAreOurs, suggestedHead } from "./event-head.js";
 import { readEventsIndexForWrite } from "./events-index.js";
@@ -22,6 +23,9 @@ const keepsPage = (eventId: string, owner: string): boolean =>
 /** What each event says now, to `owner`. One left out has no page form (details too long for one, or an unknown id). */
 export async function siteEventAnswers(eventIds: string[], owner: string): Promise<SiteEventAnswer[]> {
   const answers = await mapWithConcurrency(eventIds, READS_AT_ONCE, async (eventId): Promise<SiteEventAnswer | null> => {
+    // One WoCo has taken down goes as a deleted one does, address and all: its words would be in the site's files.
+    const verdict = eventVerdict(eventId);
+    if (verdict !== "open") return verdict === "removed" ? { eventId, gone: true } : { eventId, unread: true };
     const read = await readEventDetails(eventId).catch(() => null);
     // Not read for certain is not good enough either: it can be the version before the organiser's last change, and
     // what is published stays until the next publish.
@@ -41,10 +45,14 @@ export async function siteEventAnswers(eventIds: string[], owner: string): Promi
 export async function siteEventsRefusal(siteId: string, owner: string, { events }: SiteEventCopies): Promise<{ status: 409 | 503; error: string } | null> {
   if (events.length === 0) return null;
   const read = await readEventsIndexForWrite(siteId);
-  if (read.status === "unavailable") return { status: 503, error: "This website's events could not be read right now - please try again" };
+  const verdicts = new Map(events.map(({ eventId }) => [eventId, eventVerdict(eventId)]));
+  if (read.status === "unavailable" || [...verdicts.values()].includes("unknown")) {
+    return { status: 503, error: "This website's events could not be read right now - please try again" };
+  }
   const listed = new Set(read.index.events.map((e) => e.eventId));
   for (const { eventId, head } of events) {
-    if (!listed.has(eventId) && !keepsPage(eventId, owner)) {
+    // Taken down since the browser asked: the site's own list still names it.
+    if (verdicts.get(eventId) !== "open" || (!listed.has(eventId) && !keepsPage(eventId, owner))) {
       return { status: 409, error: "The events on this website have changed - reload the page, then publish again." };
     }
     if (!ledgersAreOurs(eventId, head)) return { status: 409, error: "An event on this website has changed - reload the page, then publish again." };

@@ -6,6 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SiteEventAnswer } from "@woco/shared";
 import { app, chunks, event, faulty, organiser, save, saved, send, shared, signed, type Organiser } from "./helpers/kept-pages.js";
 
@@ -64,6 +66,55 @@ test("a cancelled event's page may stay on its own organiser's website, and the 
     const refusal = await siteEventsRefusal(siteId, asker.account.address, { at: 1, events: [{ eventId: cancelled, head: answers[1]!.head }] });
     assert.equal(refusal?.status, keeps ? undefined : 409);
   }
+});
+
+test("an event WoCo has taken down gets no page: not when asked, not when it came down since, and back once it is put back", async () => {
+  const o = organiser();
+  const [on, down, cancelled] = [await fullEvent(o), await fullEvent(o), await fullEvent(o)];
+  const { recordCancellation } = await import("../src/lib/event/cancellations.js");
+  assert.ok(recordCancellation({ eventId: cancelled, by: o.account.address, feeReturned: false }));
+  const store = await import("../src/lib/takedown/store.js");
+  const { siteEventsRefusal } = await import("../src/lib/site/site-event-copies.js");
+  const siteId = shared.newOwnedSiteId(o.account.address);
+  const before = (await ask(o, [on, down, cancelled])).answers! as { eventId: string; head: never }[];
+  // The cancelled one is let through by who made it, listed or not: only the takedown can refuse it.
+  const publish = () => siteEventsRefusal(siteId, o.account.address, { at: 1, events: [{ eventId: cancelled, head: before[2]!.head }] });
+  assert.equal(await publish(), null);
+
+  for (const id of [down, cancelled]) assert.ok(store.recordTakedown({ kind: "event", id, reason: "scam", by: "op" }).ok);
+  const { answers } = await ask(o, [on, down, cancelled]);
+  assert.ok("head" in answers![0]!, "another event of theirs is not touched");
+  assert.deepEqual(answers!.slice(1), [down, cancelled].map((eventId) => ({ eventId, gone: true })));
+  assert.equal((await publish())?.status, 409);
+
+  for (const id of [down, cancelled]) assert.ok(store.restoreTakedown("event", id, "op", "a mistake").ok);
+  assert.deepEqual((await ask(o, [on, down, cancelled])).answers, before);
+  assert.equal(await publish(), null);
+});
+
+test("while nobody can say what is taken down, no website is published with events", async () => {
+  const o = organiser();
+  const cancelled = await fullEvent(o);
+  const { recordCancellation } = await import("../src/lib/event/cancellations.js");
+  assert.ok(recordCancellation({ eventId: cancelled, by: o.account.address, feeReturned: false }));
+  const [{ head }] = (await ask(o, [cancelled])).answers! as [{ head: never }];
+  const store = await import("../src/lib/takedown/store.js");
+  const { siteEventsRefusal } = await import("../src/lib/site/site-event-copies.js");
+  const folder = join(process.cwd(), ".data", "takedowns");
+  const aside = `${folder}-aside`;
+  if (existsSync(folder)) renameSync(folder, aside);
+  writeFileSync(folder, "not a folder");
+  store._reloadForTest();
+  try {
+    assert.equal(store.takedownsUnreadable(), true);
+    assert.deepEqual((await ask(o, [cancelled])).answers, [{ eventId: cancelled, unread: true }]);
+    assert.equal((await siteEventsRefusal(shared.newOwnedSiteId(o.account.address), o.account.address, { at: 1, events: [{ eventId: cancelled, head }] }))?.status, 503);
+  } finally {
+    renameSync(folder, `${folder}-broken`);
+    if (existsSync(aside)) renameSync(aside, folder);
+    store._reloadForTest();
+  }
+  assert.equal(store.takedownsUnreadable(), false);
 });
 
 test("only an organiser who may publish a website asks, and not without end", async () => {

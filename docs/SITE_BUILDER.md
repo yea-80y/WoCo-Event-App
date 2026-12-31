@@ -132,8 +132,9 @@ their own Bee node read them with no script and no server of ours.
   list, or a cancelled one of the owner's: its answer says `keep`) and where their tickets are said to sell, then rebuilds as for the rest.
 - An event gets a page only when a page of the site shows it. Its words are kept in `Site.eventNames` from the first
   publish, so a new title moves nothing. Cancelled and past events keep their page and say so; one taken off the site or
-  deleted loses it. One the server could not read for certain (`unread`) stops the publish: going on would take its page
-  down, or store the version before the organiser's last change.
+  deleted loses it, and so does one WoCo has taken down (answered as `gone`); until that next publish its words stay in the
+  site's files, and the takedown preview says so. One the server could not read for certain (`unread`) stops the publish:
+  going on would take its page down, or store the version before the organiser's last change.
 - The code in an address is for good, the words usually: they come from the builder's copy of the site, so a draft older
   than the last publish, or an event taken off and put back, can get words from its present title. The old address still
   opens the event by its code. Two events that share a code (1 in 4 billion) have no address while both are listed.

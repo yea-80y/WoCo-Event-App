@@ -114,13 +114,17 @@ export function pageWordsHtml(site: Site, page: Page, eventPaths?: boolean, even
   return `${navWords(site, a)}<main>${h1}${body}</main>`;
 }
 
+/** Headings and buttons. Each match ends at the next "<", which is always a tag of ours: the organiser's own are escaped. */
+const NOT_PROSE = /<h[12]>[^<\n\r\u2028\u2029]*<\/h[12]>|<p><a [^<\n\r\u2028\u2029]*<\/a><\/p>/g;
+const withoutTags = (html: string): string => html.split("<").map((part, i) => (i ? part.slice(part.indexOf(">") + 1) : part)).join("");
+
 /** The start of what a page says, for a description its organiser did not write. */
 export function pageExcerpt(site: Site, page: Page, max = 155, events?: ListedEvents): string {
   const a = around(site, true, events);
   let words = "";
   for (const s of page.sections ?? []) {
     if (words.length > max) break;
-    words = `${words} ${sectionWords(a, s).replace(/<h[12]>.*?<\/h[12]>|<p><a .*?<\/p>/g, "").replace(/<\/h3>/g, ": ").replace(/<\/p>/g, " ").replace(/<[^>]*>/g, "")
+    words = `${words} ${withoutTags(sectionWords(a, s).replace(NOT_PROSE, "").replace(/<\/h3>/g, ": ").replace(/<\/p>/g, " "))
       .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&")}`.replace(/\s+/g, " ").trim();
   }
   if (words.length <= max) return words;

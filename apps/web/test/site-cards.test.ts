@@ -12,6 +12,7 @@ import { publishedEventFile } from "../src/lib/components/site/event-shown.js";
 const A = "1a2b3c4d-0000-4000-8000-000000000001";
 const B = "9f8e7d6c-0000-4000-8000-000000000002";
 const API = "https://api.test";
+const toApi = (url: string) => new URL(url).origin === API;
 const ROOT = `https://gateway.woco-net.com/bzz/${"ab".repeat(32)}/`;
 const live = (eventId: string, title: string) => ({ eventId, title, startDate: "2027-01-01T19:00:00.000Z", series: [], description: "x" });
 const full = (...events: ReturnType<typeof live>[]) => ({ index: { events: events.map(({ eventId }) => ({ eventId })) }, events });
@@ -30,7 +31,7 @@ async function site({ file, api, eventNames = { [A]: "gig" } }: { file?: Reply; 
     document: { querySelector: () => ({ content: "/" }) },
     fetch: async (url: string) => {
       asked.push(url);
-      const r = url.startsWith(API) ? api : file ?? { fails: true };
+      const r = toApi(url) ? api : file ?? { fails: true };
       await new Promise((done) => setTimeout(done, r.after ?? 0));
       if (r.fails) throw new TypeError("no answer");
       return { ok: true, json: async () => r.body, text: async () => r.text ?? "" };
@@ -66,7 +67,7 @@ test("without our server the published list stays; with neither, the page says s
     assert.equal(await none.draw(), false);
     const older = await site({ api, file: { body: [{ eventId: A, title: "Then" }] }, eventNames: null });
     assert.equal(await older.draw(), false, "a site from before has no such file to ask for");
-    assert.ok(asked.every((u) => u.startsWith(API)));
+    assert.ok(asked.every(toApi));
   }
   const empty = await site({ api: { body: { ok: true, data: full() } } });
   assert.equal(await empty.draw(), true, "a site with no events is not an error");
@@ -84,9 +85,9 @@ test("a list kept from the last visit is drawn before anything is asked, and the
 test("two lists on a page ask the server once, and a later visit asks again", async () => {
   const { draw } = await site({ file: { body: [] }, api: { after: 10, body: { ok: true, data: full(live(A, "Now")) } } });
   await Promise.all([draw(), draw()]);
-  assert.equal(asked.filter((u) => u.startsWith(API)).length, 1);
+  assert.equal(asked.filter(toApi).length, 1);
   await draw();
-  assert.equal(asked.filter((u) => u.startsWith(API)).length, 2);
+  assert.equal(asked.filter(toApi).length, 2);
 });
 
 test("an event come to from another page is read from its own file, and only as itself", async () => {
