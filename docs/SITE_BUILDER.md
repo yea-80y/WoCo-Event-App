@@ -126,9 +126,10 @@ their own Bee node read them with no script and no server of ours.
   deleted loses it, and so does one WoCo has taken down (answered as `gone`); until that next publish its words stay in the
   site's files, and the takedown preview says so. One the server could not read for certain (`unread`) stops the publish:
   going on would take its page down, or store the version before the organiser's last change.
-- The code in an address is for good, the words usually: they come from the builder's copy of the site, so a draft older
-  than the last publish, or an event taken off and put back, can get words from its present title. The old address still
-  opens the event by its code. Two events that share a code (1 in 4 billion) have no address while both are listed.
+- The code in an address is for good, the words usually: a publish takes them from the last published settings, over the
+  builder's own copy, so an old draft moves nothing. An event taken off and put back gets words from its present title.
+  The old address still opens the event by its code. Two events that share a code (1 in 4 billion) have no address while
+  both are listed.
 - `events/<words>-<code>` holds the event as words, as schema.org facts and as data (`event-file.ts`);
   `site-events.json` holds the lists' cards. All of it is what was true at publish: the site draws from it at once and
   puts the live event in its place. A ticket is only ever chosen, held and paid for on the live event.
@@ -136,6 +137,26 @@ their own Bee node read them with no script and no server of ours.
   file, and its address still opens it by script.
 - An older app or runtime release gets exactly the site it always did. The other way round does not work: this app, or
   this runtime release with it, needs a server that knows `event-copies`. Server first, then the release, then the app.
+
+**Published again by themselves.** Visitors always see the live event; the copy in a page's files is what a search
+engine or a link preview reads, and only a publish changes it. So after an event is edited, cancelled or deleted, or a
+website's list changes, the organiser app publishes again whichever of the account's websites and event pages no longer
+say what their events say.
+
+- The server says which those are (`GET /api/sites/mine/behind`, `lib/site/pages-behind.ts`). Each deploy records a mark
+  of the words it stored (`name-targets.json`, `words`; `lib/site/page-words.ts`), and a page is behind when a publish now
+  would store another. A deploy whose pointer the organiser's browser signs counts only once that signature is stored.
+  A page published before the marks existed is never named: it needs one publish by hand first.
+- The app asks once per account when it opens and a few seconds after each change (`creator/pages/`), publishes, then
+  asks again. It uses only a session and a feed key already open on the device and never opens a sign-in or a passkey
+  sheet; when that is not enough, or a publish fails twice, a line says the page is out of date and has one button.
+- A website goes out exactly as last published, from the organiser's own signed settings, never from a draft. Nothing
+  is published on a read that is not certain. It is a full publish, so it also moves the site to the latest runtime.
+- One publish at a time in a browser (`publish-lock.ts`, with the builder's Publish); between devices, the server's
+  deploy guard. Parts of a site the server stored at its last publish are not sent again (in memory, `collection-publish.ts`):
+  with 124 events, one changed title sends 11 of 272.
+- Nothing runs while the organiser is away: a change made by WoCo (a takedown) or a page an organiser never comes back
+  to waits for their next visit.
 
 They are separate because they fail differently. Publishing is a data write and is cheap to
 retry; deploying uploads megabytes and touches the gateway. Splitting them means a failed deploy

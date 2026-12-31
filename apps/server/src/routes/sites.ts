@@ -1278,11 +1278,11 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Not recorded = the name still shows the previous build, so the response says so.
     let nameRecorded = true;
     if (feedManifestHash) {
-      const said = events && siteWords(events);
-      const words = said && multisiteFeed
+      const said = events ? siteWords(events) : undefined;
+      const words = said !== undefined && multisiteFeed
         ? onceSigned(said, { owner: feedOwnerHex, topic: topicString, index: multisiteFeed.nextIndex }, { manifest: feedManifestHash, latestRef: contentHash })
         : said;
-      nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, ...(words ? { words } : {}) });
+      nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, words });
     }
 
     // Etherna gates anonymous reads behind an OFFER. The content chunk is offered at

@@ -109,6 +109,8 @@ test("signed out or refused: it stops there and says nothing more", async () => 
 test("a change or the button during a wait starts again with fresh tries", async () => {
   const r = await run([behind([SITE])], [{}], [1, 2]);
   assert.equal(r.published.length, 4, "two woken waits, then its own second try");
+  const offline = await run([null], [], [2]);
+  assert.deepEqual(offline.waits, [...REFRESH_WAITS_MS.slice(0, 2), ...REFRESH_WAITS_MS], "and with the short waits first");
 });
 
 // ── A website goes out again as it was last published ───────────────────────
@@ -174,6 +176,11 @@ test("a design published from another device meanwhile goes out over this one", 
   const racing = site({}, [4, 5, 6, 7, 8].map((v) => settings(v)));
   assert.equal(await racing.again(), "busy");
   assert.equal(racing.log.length, 3, "not for ever");
+});
+
+test("a publish the server refuses is not taken for one that went out", async () => {
+  assert.deepEqual(await site({ deploy: async () => ({ ok: false, status: 403, error: "Verify first" }) }).again(), { error: "Verify first" });
+  assert.equal(await site({ deploy: async () => ({ ok: false, status: 409, code: "DEPLOY_IN_PROGRESS" }) }).again(), "busy");
 });
 
 test("its own save is not taken for somebody else's", async () => {

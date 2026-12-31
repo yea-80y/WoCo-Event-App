@@ -38,19 +38,10 @@ export interface NameTarget {
   latestRef: string;
   /** Its earlier builds. Each stays readable at its own address, so a takedown names them all. */
   past?: string[];
-  /** What its files say of its events (lib/site/page-words.ts). Absent: nobody can say whether they still do. */
-  words?: PageWords;
+  /** A mark of what its files say of its events (lib/site/page-words.ts). Absent: nobody can say whether they still do. */
+  words?: string;
   at: string;
 }
-
-/** `mark` of the events' words in a page's files, as they were at `at` (Unix ms). */
-export interface PageWords {
-  at: number;
-  mark: string;
-}
-
-const isWords = (v: unknown): v is PageWords =>
-  !!v && typeof v === "object" && Number.isSafeInteger((v as PageWords).at) && typeof (v as PageWords).mark === "string";
 
 let targets = new Map<string, NameTarget>();
 /** Entries that did not parse: kept on disk untouched, never served. */
@@ -68,8 +59,10 @@ function parseTarget(v: unknown): NameTarget | null {
   if (typeof t.latestRef !== "string" || !HEX64.test(t.latestRef)) return null;
   if (typeof t.at !== "string") return null;
   const past = Array.isArray(t.past) ? t.past.filter((r) => typeof r === "string" && HEX64.test(r)) : [];
-  const words = isWords(t.words) ? { words: { at: t.words.at, mark: t.words.mark } } : {};
-  return { kind: t.kind, id: t.id, owner: t.owner, latestRef: t.latestRef, ...(past.length > 0 ? { past } : {}), ...words, at: t.at };
+  return {
+    kind: t.kind, id: t.id, owner: t.owner, latestRef: t.latestRef, ...(past.length > 0 ? { past } : {}),
+    ...(typeof t.words === "string" ? { words: t.words } : {}), at: t.at,
+  };
 }
 
 function refuseFile(why: string): void {
@@ -119,7 +112,7 @@ function ensureLoaded(): void {
  */
 export function recordNameTarget(
   feedManifestHash: string,
-  t: { kind: "site" | "event"; id: string; owner: string; latestRef: string; words?: PageWords },
+  t: { kind: "site" | "event"; id: string; owner: string; latestRef: string; words?: string },
 ): boolean {
   ensureLoaded();
   if (fileUnreadable) return false;
@@ -132,7 +125,10 @@ export function recordNameTarget(
   }
   const prev = targets.get(manifest);
   const past = [...new Set(prev ? [...(prev.past ?? []), prev.latestRef] : [])].filter((ref) => ref !== latestRef);
-  const next: NameTarget = { kind: t.kind, id: t.id, owner, latestRef, ...(past.length > 0 ? { past } : {}), ...(t.words ? { words: t.words } : {}), at: new Date().toISOString() };
+  const next: NameTarget = {
+    kind: t.kind, id: t.id, owner, latestRef, ...(past.length > 0 ? { past } : {}),
+    ...(t.words !== undefined ? { words: t.words } : {}), at: new Date().toISOString(),
+  };
   targets.set(manifest, next);
   // A fresh deploy repairs an unreadable record for the same manifest; kept, it
   // would be written over the new one and the name could never be fixed.

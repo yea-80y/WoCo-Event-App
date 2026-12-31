@@ -117,14 +117,18 @@ test("putting an event on a website, taking one off or giving it the front place
   assert.deepEqual((await behind(o)).sites, [site.id]);
 });
 
-test("an event that has finished since the publish does not put a website behind", async () => {
+test("an event that has finished since the publish puts a website behind only when its lists show another one for it", async () => {
   const o = organiser();
   const over = await gig(o, { startDate: "2026-02-01T19:00:00.000Z", endDate: "2026-02-01T23:00:00.000Z" });
-  const site = await publish(o, [over], { at: Date.parse("2026-01-01T00:00:00.000Z") });
-  await publishedPages([site]);
+  const before = { at: Date.parse("2026-01-01T00:00:00.000Z") };
+  const site = await publish(o, [over], before);
+  const nextOne = await publish(o, [over, await gig(o)], { ...before, pages: [{ sections: [{ id: "g", type: "eventsGrid", mode: "upcoming", max: 1 }] }] });
+  await publishedPages([site, nextOne]);
+  assert.deepEqual(await behind(o), { ...NONE, sites: [nextOne.id] }, "the next one is on it now, with no page of its own");
+  await publishedPages([site, await publishAgain(o, nextOne.id, Date.now())]);
   assert.deepEqual(await behind(o), NONE);
   await change(o, over, { startDate: "2026-02-01T19:00:00.000Z", endDate: "2026-02-01T23:00:00.000Z", title: "Renamed" });
-  assert.deepEqual((await behind(o)).sites, [site.id], "it was on it, so its words count");
+  assert.deepEqual((await behind(o)).sites.sort(), [site.id, nextOne.id].sort(), "it has a page on both, so its words count");
 });
 
 test("what cannot be read just now is never taken for a change", async () => {
@@ -193,6 +197,35 @@ test("an event page is behind once its event says something else, and is named w
   const { events, ...rest } = await behind(o);
   assert.deepEqual(rest, { sites: [], unsure: false });
   assert.deepEqual(events.sort((a, b) => (a.label ? -1 : 1)), [{ eventId: changed, label: "gig" }, { eventId: deleted }]);
+
+  // Cancelled where its organiser's own signature of it never arrived: the page still has to say so.
+  const { recordCancellation } = await import("../src/lib/event/cancellations.js");
+  await publishedPages([await publishPage(o, same)]);
+  assert.ok(recordCancellation({ eventId: same, by: o.account.address, feeReturned: false }));
+  assert.deepEqual(await behind(o), { ...NONE, events: [{ eventId: same }] });
+  await publishedPages([await publishPage(o, same)]);
+  assert.deepEqual(await behind(o), NONE);
+});
+
+test("an event's page read only in part is not taken for a changed one; one account can ask so often and no more", async () => {
+  const o = organiser();
+  const eventId = await gig(o);
+  await publishedPages([{ ...(await publishPage(o, eventId)), words: "00" }]);
+  assert.deepEqual(await behind(o), { ...NONE, events: [{ eventId }] });
+  const soc = await signed(o, eventId, { ...GIG, title: "Renamed" });
+  chunks.set(soc.address, soc.raw);
+  faulty.add(soc.address);
+  saved.organiserSaved(o.account.address.toLowerCase());
+  assert.deepEqual(await behind(o), { ...NONE, unsure: true });
+  faulty.clear();
+  saved.organiserSaved(o.account.address.toLowerCase());
+
+  const other = organiser();
+  await publishedPages([]);
+  const answers: number[] = [];
+  for (let i = 0; i < 21; i++) answers.push((await send(other, "/api/sites/mine/behind", null, "GET")).status);
+  assert.deepEqual(answers, [...Array(20).fill(200), 429]);
+  assert.deepEqual(await behind(o), NONE, "each account has its own count");
 });
 
 test("only the asker's own pages, by their last publish, and never one WoCo took down", async () => {
@@ -200,7 +233,7 @@ test("only the asker's own pages, by their last publish, and never one WoCo took
   const mine = await gig(o);
   const theirs = await gig(other);
   const [site, down, old] = [await publish(o, [mine]), await publish(o, [mine]), await publish(o, [mine])];
-  const stale = { at: PUBLISHED_AT, mark: "00" };
+  const stale = "00";
   const store = await import("../src/lib/takedown/store.js");
   assert.ok(store.recordTakedown({ kind: "site", id: down.id, reason: "scam", by: "op" }).ok);
   await publishedPages([
@@ -217,14 +250,14 @@ test("only the asker's own pages, by their last publish, and never one WoCo took
 test("the words a page was published with outlive a restart, and are the last publish's", async () => {
   const names = await publishedPages([]);
   const owner = `0x${"ab".repeat(20)}`;
-  const record = (latestRef: string, words?: { at: number; mark: string }) =>
-    assert.ok(names.recordNameTarget("ee".repeat(32), { kind: "site", id: "s", owner, latestRef: latestRef.repeat(32), ...(words ? { words } : {}) }));
+  const record = (latestRef: string, words?: string) =>
+    assert.ok(names.recordNameTarget("ee".repeat(32), { kind: "site", id: "s", owner, latestRef: latestRef.repeat(32), words }));
   const kept = () => (names.__resetNameTargetsForTest(), names.nameTargetFor("ee".repeat(32))?.words);
-  record("01", { at: 1, mark: "a" });
-  assert.deepEqual(kept(), { at: 1, mark: "a" });
-  record("02", { at: 2, mark: "b" });
-  assert.deepEqual(kept(), { at: 2, mark: "b" });
-  record("03");
+  for (const [ref, words] of [["01", "a"], ["02", "b"], ["03", ""]] as const) {
+    record(ref, words);
+    assert.equal(kept(), words, "not signed for yet (none) is not the same as nobody can say");
+  }
+  record("04");
   assert.equal(kept(), undefined, "a publish that did not say has none, never the one before's");
 });
 

@@ -6,19 +6,19 @@
 import { createHash } from "node:crypto";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { beeFeedUpdateIdentifier, calculateSocAddress, parseEventPageHead, type EventPageHead, type SiteEventCopies } from "@woco/shared";
-import { nameTargetFor, recordNameTarget, type PageWords } from "../sub-ens/name-targets.js";
+import { nameTargetFor, recordNameTarget } from "../sub-ens/name-targets.js";
 
 const markOf = (said: unknown): string => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 32);
 /** One order of its fields, whoever built it: what a browser sent, or what this server would suggest. */
 const inOrder = (head: EventPageHead) => parseEventPageHead(JSON.parse(JSON.stringify(head)));
 
-export const siteWords = ({ at, events }: SiteEventCopies): PageWords =>
-  ({ at, mark: markOf(events.map((e) => [e.eventId, e.featured === true, inOrder(e.head)])) });
+export const siteWords = ({ events }: Pick<SiteEventCopies, "events">): string =>
+  markOf(events.map((e) => [e.eventId, e.featured === true, inOrder(e.head)]));
 
-export const eventPageWords = (head: EventPageHead): PageWords => ({ at: Date.now(), mark: markOf(inOrder(head)) });
+export const eventPageWords = (head: EventPageHead): string => markOf(inOrder(head));
 
 /** The words of builds whose organiser has still to sign for, by the address of the update that does. */
-const unsigned = new Map<string, { manifest: string; latestRef: string; words: PageWords }>();
+const unsigned = new Map<string, { manifest: string; latestRef: string; words: string }>();
 /** Far more than are published at once. One dropped is published once more than it had to be. */
 const UNSIGNED_MAX = 1_000;
 
@@ -27,14 +27,14 @@ const UNSIGNED_MAX = 1_000;
  * signed `update`: none yet, so a publish cut off in between leaves the page behind, not up to date.
  */
 export function onceSigned(
-  words: PageWords,
+  words: string,
   update: { owner: string; topic: string; index: number },
   build: { manifest: string; latestRef: string },
-): PageWords {
+): string {
   const owner = hexToBytes(update.owner.replace(/^0x/, "").toLowerCase());
   unsigned.set(Buffer.from(calculateSocAddress(beeFeedUpdateIdentifier(update.topic, update.index), owner)).toString("hex"), { ...build, words });
   if (unsigned.size > UNSIGNED_MAX) unsigned.delete(unsigned.keys().next().value!);
-  return { ...words, mark: "" };
+  return "";
 }
 
 /** An update signed in a browser is stored (routes/swarm.ts). */

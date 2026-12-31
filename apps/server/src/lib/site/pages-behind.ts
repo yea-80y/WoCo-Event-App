@@ -11,7 +11,7 @@
 import { planSiteEvents, siteEventIds, type PagesBehind } from "@woco/shared";
 import { withCancellation } from "../event/cancellations.js";
 import { readEventDetails } from "../event/event-details.js";
-import { allNameTargets, type NameTarget, type PageWords } from "../sub-ens/name-targets.js";
+import { allNameTargets, type NameTarget } from "../sub-ens/name-targets.js";
 import { buildVerdict } from "../takedown/gate.js";
 import { createKeyedQueue, mapWithConcurrency } from "../util/concurrency.js";
 import { isSafeIdParam } from "./deploy-config.js";
@@ -21,10 +21,8 @@ import { resolveSiteConfig } from "./service.js";
 import { siteEventAnswers } from "./site-event-copies.js";
 import { readSiteEventsList, withoutHidden } from "./site-events-list.js";
 
-type Page = NameTarget & { words: PageWords };
-
 /** The words a publish of this website would store now, or null: not to be told just now. */
-async function siteWordsNow({ id, owner, words }: Page): Promise<PageWords | null> {
+async function siteWordsNow({ id, owner }: NameTarget): Promise<string | null> {
   const [list, config] = await Promise.all([readSiteEventsList(id), resolveSiteConfig(id)]);
   // Publishing writes a list, also an empty one: none found (`updatedAt` 0) is a read that missed it.
   if (list.status !== "ok" || !list.data.index.updatedAt || config.status !== "found") return null;
@@ -35,8 +33,8 @@ async function siteWordsNow({ id, owner, words }: Page): Promise<PageWords | nul
   if (answers.some((a) => "unread" in a)) return null;
   // The list as the browser that publishes is given it (GET /:id/events).
   const { events } = withoutHidden(list.data).index;
-  // As of the publish: a page is not behind for an event having finished since, its lists see to that.
-  return siteWords(planSiteEvents({ site: config.site, events, answers, at: words.at }).copies);
+  // As of now: a list of the next three has a new third one, with no page yet, once the first is over.
+  return siteWords(planSiteEvents({ site: config.site, events, answers, at: Date.now() }).copies);
 }
 
 /** One account's questions wait for each other: a second tab, or a script, never adds to the reads at once. */
@@ -45,11 +43,11 @@ export const pagesBehind = (owner: string): Promise<PagesBehind> => oneAtATime(o
 
 async function pagesBehindNow(account: string): Promise<PagesBehind> {
   const behind: PagesBehind = { sites: [], events: [], unsure: false };
-  const latest = new Map<string, Page>();
+  const latest = new Map<string, NameTarget>();
   // A page published again under new keys has a second record: only the last one is what people see.
   for (const t of allNameTargets().sort((a, b) => a.at.localeCompare(b.at))) {
     if (t.owner !== account) continue;
-    if (t.words) latest.set(`${t.kind}:${t.id}`, { ...t, words: t.words });
+    if (t.words !== undefined) latest.set(`${t.kind}:${t.id}`, t);
     else latest.delete(`${t.kind}:${t.id}`);
   }
   await mapWithConcurrency([...latest.values()], 4, async (page) => {
@@ -58,14 +56,14 @@ async function pagesBehindNow(account: string): Promise<PagesBehind> {
     if (verdict !== "open") return void (behind.unsure = true);
     if (page.kind === "site") {
       const now = await siteWordsNow(page).catch(() => null);
-      if (!now) behind.unsure = true;
-      else if (now.mark !== page.words.mark) behind.sites.push(page.id);
+      if (now === null) behind.unsure = true;
+      else if (now !== page.words) behind.sites.push(page.id);
       return;
     }
     const read = await readEventDetails(page.id).catch(() => null);
     if (read?.status !== "ok" || read.keep === false) return void (behind.unsure = true);
     const event = read.data && withCancellation(read.data);
-    if (eventPageWords(suggestedHead(event, true, true)).mark === page.words.mark) return;
+    if (eventPageWords(suggestedHead(event, true, true)) === page.words) return;
     behind.events.push({ eventId: page.id, ...(event?.subEnsLabel ? { label: event.subEnsLabel } : {}) });
   });
   return behind;

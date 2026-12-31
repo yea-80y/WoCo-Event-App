@@ -705,7 +705,7 @@ const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, 
 
 /** The mark this server keeps of what a published page says of its events. */
 const wordsOf = async (deployed: Reply) =>
-  (await import("../src/lib/sub-ens/name-targets.js")).nameTargetFor(deployed.json.data!.feedManifestHash as string)?.words?.mark;
+  (await import("../src/lib/sub-ens/name-targets.js")).nameTargetFor(deployed.json.data!.feedManifestHash as string)?.words;
 
 test("publishing to the end: the relay takes the pointer an event page's deploy asks for, and the feed shows that page", async () => {
   const [who, signer, stranger] = [await organiser(), Wallet.createRandom(), await organiser()];
@@ -727,7 +727,7 @@ test("publishing to the end: the relay takes the pointer an event page's deploy 
   assert.equal(await wordsOf(ok), "", "until the organiser has signed, the page is not out: it counts as behind");
   const r = await signPointer(who, signer, topic, feed.nextIndex, d.rootNode);
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).eventPageWords({ title: "Friday Gig" }).mark);
+  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).eventPageWords({ title: "Friday Gig" }));
   assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(d.rootNode)]);
   await settle();
 });
@@ -752,7 +752,7 @@ test("publishing to the end: the relay takes the pointer a website's deploy asks
   const topic = shared.multisiteFeedTopic(siteId);
   const r = await signPointer(who, signer, topic, feed.nextIndex, payload);
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).siteWords(siteEvents).mark);
+  assert.equal(await wordsOf(ok), (await import("../src/lib/site/page-words.js")).siteWords(siteEvents));
   assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(payload)]);
   await settle();
 });
@@ -1012,7 +1012,7 @@ test("website: a page is stored only for an event on the site's own list, or a c
   assert.equal(r.status, 200, JSON.stringify(r.json));
   assert.equal(r.json.data!.contentHash, built.root);
   const { siteWords } = await import("../src/lib/site/page-words.js");
-  assert.equal(await wordsOf(r), siteWords({ at: 1, events: [copy, copyOf(cancelled)] as never }).mark, "a feed this server signs is out at once");
+  assert.equal(await wordsOf(r), siteWords({ events: [copy, copyOf(cancelled)] as never }),"a feed this server signs is out at once");
   const { resolveMantarayPath } = await import("@woco/shared/swarm/mantaray");
   for (const id of [listed, cancelled]) {
     const data = await resolveMantarayPath(built.rootNode, `events/friday-gig-${id.slice(0, 8)}`, async (a) => contents.get(a)!.subarray(8));
