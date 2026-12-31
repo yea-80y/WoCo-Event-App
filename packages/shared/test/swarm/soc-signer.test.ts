@@ -73,6 +73,18 @@ test("bytes that are no signature name nobody, and never throw", () => {
     assert.equal(socSigner(s.identifier, s.cac, bad), null, bytesToHex(bad));
   }
   for (const last of [0, 1, 2, 26, 29, 30, 31, 255]) assert.equal(socSigner(s.identifier, s.cac, withV(s.signature, last)), null, `last byte ${last}`);
+
+  // 29 and 30 are for a point past the curve's order: such a signature does recover to somebody, and is not one of Ethereum's two forms.
+  const past = Array.from({ length: 40 }, (_, k) => BigInt(k + 1)).find((k) => {
+    try {
+      return secp256k1.Point.fromBytes(concatBytes(Uint8Array.of(2), be32(N + k)));
+    } catch {
+      return false;
+    }
+  })!;
+  const odd = concatBytes(be32(past), sPart);
+  assert.ok(secp256k1.Signature.fromBytes(concatBytes(Uint8Array.of(2), odd), "recovered").recoverPublicKey(bytes("any")));
+  for (const last of [29, 30]) assert.equal(socSigner(s.identifier, s.cac, concatBytes(odd, Uint8Array.of(last))), null, `past the order, ${last}`);
 });
 
 test("every read of a signed chunk asks here, not bee-js", () => {
