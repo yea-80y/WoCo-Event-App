@@ -19,6 +19,9 @@ const inFlight = new Set<string>();
 export const DEPLOY_IN_PROGRESS_CODE = "DEPLOY_IN_PROGRESS";
 export const DEPLOY_IN_PROGRESS_MESSAGE = "This is already being published - wait for it to finish, then try again.";
 
+export const PUBLISHED_SINCE_CODE = "PUBLISHED_SINCE";
+export const PUBLISHED_SINCE_MESSAGE = "This page was published again meanwhile, in another tab or on another device, so this version did not go out. Publish again to put it online.";
+
 /** One update of a page's own feed, which its organiser's browser signs. */
 export interface FeedUpdate {
   owner: string;
@@ -41,10 +44,10 @@ export const updateAddress = ({ owner, topic, index }: FeedUpdate): string =>
  */
 export const CLIENT_POINTER_HOLD_MS = 10_000;
 
-/** By address: the updates handed to a browser and not stored yet, whether or not their hold is over. */
-const awaited = new Map<string, { update: FeedUpdate; free: () => void }>();
+/** By address: the last update handed to a browser to sign there, stored since or not, whether or not its hold is over. */
+const handedOut = new Map<string, { update: FeedUpdate; free: () => void; stored?: boolean }>();
 /** Far more than are published at once. The page of one dropped is published once more than it had to be. */
-const AWAITED_MAX = 1_000;
+const HANDED_OUT_MAX = 1_000;
 
 /**
  * How long the index after a stored update is the least a deploy is given, whatever its lookup says.
@@ -75,16 +78,23 @@ export function beginDeploy(key: string): ((update?: FeedUpdate) => void) | null
     if (!update) return free();
     const timer = setTimeout(free, CLIENT_POINTER_HOLD_MS);
     timer.unref();
-    awaited.set(updateAddress(update), { update, free: () => (clearTimeout(timer), free()) });
-    if (awaited.size > AWAITED_MAX) awaited.delete(awaited.keys().next().value!);
+    handedOut.set(updateAddress(update), { update, free: () => (clearTimeout(timer), free()) });
+    if (handedOut.size > HANDED_OUT_MAX) handedOut.delete(handedOut.keys().next().value!);
   };
 }
 
+/**
+ * The one build an update at `address` may move its page to, if this server handed that update out.
+ * A signature slower than the hold finds its number given to a later publish, and storage may keep
+ * whichever comes last: the page would go back to the older build, with nobody told.
+ */
+export const buildExpectedAt = (address: string): string | undefined => handedOut.get(address)?.update.build?.latestRef;
+
 /** The browser's update at `address` was stored: the next deploy of its page may go. Which update, if one was waited for. */
 export function updateTaken(address: string): FeedUpdate | undefined {
-  const waited = awaited.get(address);
-  if (!waited) return undefined;
-  awaited.delete(address);
+  const waited = handedOut.get(address);
+  if (!waited || waited.stored) return undefined;
+  waited.stored = true;
   takenByFeed.set(feedOf(waited.update), { next: BigInt(waited.update.index) + 1n, at: Date.now() });
   waited.free();
   return waited.update;

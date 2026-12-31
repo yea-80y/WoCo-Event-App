@@ -7,7 +7,7 @@ import {
   type SignedSocInput,
 } from "../lib/swarm/soc-upload.js";
 import { routeSave } from "../lib/etherna/failover.js";
-import { FEATURES, organiserNoticeContentTopic } from "@woco/shared";
+import { calculateSocAddress, FEATURES, organiserNoticeContentTopic } from "@woco/shared";
 import { noticeWritten } from "../lib/legal/notice-gate.js";
 import { readVerifiedSoc } from "../lib/swarm/soc-read.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
@@ -29,11 +29,12 @@ import {
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
 import { organiserSaved } from "../lib/event/organiser-saved.js";
+import { buildExpectedAt, PUBLISHED_SINCE_CODE, PUBLISHED_SINCE_MESSAGE } from "../lib/site/deploy-guard.js";
 import { updateStored } from "../lib/site/page-signed.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
 import { builtPageOf } from "../lib/swarm/storage-ledger.js";
 import { mantarayNodeAddress } from "@woco/shared/swarm/mantaray";
-import { hexToBytes } from "@noble/hashes/utils.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 
 /**
  * Generic client-signed Single-Owner-Chunk write rail (Phase A of
@@ -90,10 +91,15 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
   const asSoc = payload && identifier && signature && span
     ? Uint8Array.from([...identifier.subarray(8), ...signature, ...span, ...payload])
     : null;
-  const foreignPage = payload && servesAsPage(payload)
-    && !builtPageOf(c.get("parentAddress") as string, mantarayNodeAddress(payload));
+  const page = payload && servesAsPage(payload) ? mantarayNodeAddress(payload) : null;
+  const foreignPage = page && !builtPageOf(c.get("parentAddress") as string, page);
   if (foreignPage || (asSoc && servesAsPage(asSoc))) {
     return c.json({ ok: false, error: "This payload would be served as a website; this route stores data only" }, 400);
+  }
+  const owner = hex(b.owner, 20);
+  const expected = page && identifier && owner && buildExpectedAt(bytesToHex(calculateSocAddress(identifier, owner)));
+  if (expected && expected !== page) {
+    return c.json({ ok: false, error: PUBLISHED_SINCE_MESSAGE, code: PUBLISHED_SINCE_CODE }, 409);
   }
 
   // After the shape check (so a malformed flood is a 400, not a charge) and

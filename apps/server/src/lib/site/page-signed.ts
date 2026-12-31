@@ -2,8 +2,9 @@
  * When a published page has moved to its latest build. Its organiser's browser signs the update that
  * moves it, and this server stores it - but storage keeps the first update it was given at a number
  * and answers a second one the same way, and it can lose one it accepted. So the update is read
- * back, and only when it names this build is the record given the words of it. Until then the
- * page is behind, and is published again.
+ * back from where it was put, and only when it names this build is the record given the words of it.
+ * Until then the page is behind, and is published again. (That the rest of the network has it by then
+ * is not known.)
  */
 import { Topic } from "@ethersphere/bee-js";
 import { mantarayNodeAddress } from "@woco/shared/swarm/mantaray";
