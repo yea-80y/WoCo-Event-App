@@ -1,7 +1,7 @@
 /**
  * `/api/old-website/{page,picture}`, the real routes: a page or a picture of somebody's old website,
  * for a signed-in browser, and never anything on our own network.
- * MUTATION: drop `requireAuth`, `fetchPublicPage`'s own check, a limiter, an account's own share, the
+ * MUTATION: drop `requireAuth`, `fetchPublicPage`'s own check, a limiter, an account's or an internet address's own share, the
  * look at a picture's first bytes, or give a place back before its answer is taken - each fails here.
  */
 import { after, before, test } from "node:test";
@@ -25,6 +25,7 @@ let site: Server, port = 0, answer: RequestListener = (_, res) => { res.end(); }
 let live: Hono, fake: Hono, hasty: Hono;
 let signedRequest: typeof import("./helpers/signed-request.js").signedRequest;
 let decodePage: typeof import("../src/routes/old-website.js").decodePage;
+let health: typeof import("../src/routes/old-website.js").oldWebsitesHealth;
 
 /** `old.example` stands for a public website; everything else is judged by the live rules. */
 const deps: PageFetchDeps = {
@@ -45,6 +46,7 @@ before(async () => {
   ({ signedRequest } = await import("./helpers/signed-request.js"));
   const routes = await import("../src/routes/old-website.js");
   decodePage = routes.decodePage;
+  health = routes.oldWebsitesHealth;
   live = new Hono().route("/api/old-website", routes.oldWebsiteRoutes());
   fake = new Hono().route("/api/old-website", routes.oldWebsiteRoutes(deps));
   hasty = new Hono().route("/api/old-website", routes.oldWebsiteRoutes(deps, 60));
@@ -55,8 +57,8 @@ before(async () => {
 after(() => { site.closeAllConnections(); site.close(); });
 
 interface Answer { ok: boolean; error?: string; data?: { url?: string; html?: string; type?: string; base64?: string } }
-const request = (what: "page" | "picture", url: unknown, o: { app?: Hono; parent?: Wallet } = {}): Promise<Response> =>
-  signedRequest(o.app ?? fake, HOST, (o.parent ?? Wallet.createRandom()) as Wallet, "POST", `/api/old-website/${what}`, { url });
+const request = (what: "page" | "picture", url: unknown, o: { app?: Hono; parent?: Wallet; from?: string } = {}): Promise<Response> =>
+  signedRequest(o.app ?? fake, HOST, (o.parent ?? Wallet.createRandom()) as Wallet, "POST", `/api/old-website/${what}`, { url }, o.from);
 async function ask(...asked: Parameters<typeof request>): Promise<Answer & { status: number }> {
   const res = await request(...asked);
   return { status: res.status, ...((await res.json()) as Answer) };
@@ -129,17 +131,20 @@ test("each account is limited, and another is not held up by it", async () => {
 
 const until = async (true_: () => boolean) => { while (!true_()) await new Promise((r) => setTimeout(r, 5)); };
 
-test("nine at once for everybody and three for one account, and a place that fails is given back", async () => {
+test("nine at once for everybody, three for one account and from one address, and a place that fails is given back", async () => {
   const held: (() => void)[] = [];
   answer = (req, res) => { held.push(() => send("text/html", "<p>x</p>")(req, res)); };
   const [one, ...others] = Array.from({ length: 3 }, () => Wallet.createRandom() as unknown as Wallet) as [Wallet, ...Wallet[]];
   const first = Array.from({ length: 3 }, () => ask("page", old("/"), { parent: one }));
   await until(() => held.length === 3);
-  assert.equal((await ask("picture", old("/"), { parent: one })).status, 429, "its own share");
-  first.push(...others.flatMap((parent) => Array.from({ length: 3 }, () => ask("page", old("/"), { parent }))));
+  assert.equal((await ask("picture", old("/"), { parent: one, from: "203.0.113.9" })).status, 429, "its own share, wherever it asks from");
+  assert.equal((await ask("page", old("/"))).status, 429, "another account at the same address: accounts cost nothing");
+  first.push(...others.flatMap((parent, i) => Array.from({ length: 3 }, () => ask("page", old("/"), { parent, from: `203.0.113.${i + 1}` }))));
   await until(() => held.length === 9);
-  const busy = await ask("page", old("/"));
+  const was = health();
+  const busy = await ask("page", old("/"), { from: "203.0.113.8" });
   assert.deepEqual([busy.status, busy.error], [503, "Busy - try again in a moment"]);
+  assert.deepEqual([was.open, health().turnedAway - was.turnedAway], [9, 1]);
   held.forEach((go) => go());
   assert.ok((await Promise.all(first)).every((r) => r.status === 200));
   answer = (_, res) => { res.destroy(); };
@@ -173,17 +178,17 @@ test("over a real connection: whole to who waits, and a place back from who hang
   const listening = serve({ fetch: fake.fetch, port: 0, hostname: "127.0.0.1" });
   await new Promise<void>((r) => { if ((listening as Server).listening) r(); else listening.once("listening", () => r()); });
   const origin = `http://127.0.0.1:${(listening.address() as AddressInfo).port}`;
-  const parent = Wallet.createRandom() as unknown as Wallet;
+  const parent = Wallet.createRandom() as unknown as Wallet, from = "203.0.113.70";
   const far = { request: (path: string, init: RequestInit) => fetch(`${origin}${path}`, init) } as unknown as Hono;
   try {
-    const whole = await ask("picture", old("/"), { app: far, parent });
+    const whole = await ask("picture", old("/"), { app: far, parent, from });
     assert.ok(Buffer.from(whole.data!.base64!, "base64").equals(photo));
-    const left = await Promise.all([0, 1, 2].map(() => request("picture", old("/"), { app: far, parent })));
+    const left = await Promise.all([0, 1, 2].map(() => request("picture", old("/"), { app: far, parent, from })));
     assert.deepEqual(left.map((r) => r.status), [200, 200, 200]);
-    assert.equal((await ask("picture", old("/"), { app: far, parent })).status, 429, "six megabytes do not fit in the wire");
+    assert.equal((await ask("picture", old("/"), { app: far, parent, from })).status, 429, "six megabytes do not fit in the wire");
     await Promise.all(left.map((r) => r.body!.cancel()));
     let again = 429;
-    for (let i = 0; i < 200 && again === 429; i++) { await new Promise((r) => setTimeout(r, 10)); again = (await request("page", old("/"), { app: far, parent })).status; }
+    for (let i = 0; i < 200 && again === 429; i++) { await new Promise((r) => setTimeout(r, 10)); again = (await request("page", old("/"), { app: far, parent, from })).status; }
     assert.equal(again, 422, "a picture is no page, but it was fetched");
   } finally {
     (listening as Server).closeAllConnections();

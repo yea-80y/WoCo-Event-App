@@ -65,7 +65,7 @@ import { broadcastJobs } from "./routes/broadcast-jobs.js";
 import { domains } from "./routes/domains.js";
 import { stripeRoutes } from "./routes/stripe.js";
 import { sitesRouter } from "./routes/sites.js";
-import { oldWebsiteRoutes } from "./routes/old-website.js";
+import { oldWebsiteRoutes, oldWebsitesHealth } from "./routes/old-website.js";
 import { shopsRouter } from "./routes/shops.js";
 import { objectsRouter } from "./routes/objects.js";
 import { issuerRouter } from "./routes/issuer.js";
@@ -457,6 +457,8 @@ function healthReport() {
     buyerContacts: buyerContactsHealth(),
     // Which account each ticket is saved to. Alarm: the file is present but unreadable (nothing can be saved).
     gateBindings: gateBindingsHealth(),
+    // Reading organisers' old websites. No alarm: `turnedAway` climbing means every place is being held.
+    oldWebsites: oldWebsitesHealth(),
     // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed),
     // or one marked as being bought whose resale record is lost.
     resaleListings: listingsHealth(),
