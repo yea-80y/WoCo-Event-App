@@ -83,7 +83,8 @@ import { companyFooterHtml } from "../lib/email/company-footer.js";
 import { readSiteEventsList, siteEventsChanged, withoutHidden } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
 import { siteEventAnswers, siteEventsRefusal } from "../lib/site/site-event-copies.js";
-import { pagesBehind, siteWords } from "../lib/site/pages-behind.js";
+import { onceSigned, siteWords } from "../lib/site/page-words.js";
+import { pagesBehind } from "../lib/site/pages-behind.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
 
@@ -1277,9 +1278,11 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Not recorded = the name still shows the previous build, so the response says so.
     let nameRecorded = true;
     if (feedManifestHash) {
-      nameRecorded = recordNameTarget(feedManifestHash, {
-        kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, ...(events ? { words: siteWords(events) } : {}),
-      });
+      const said = events && siteWords(events);
+      const words = said && multisiteFeed
+        ? onceSigned(said, { owner: feedOwnerHex, topic: topicString, index: multisiteFeed.nextIndex }, { manifest: feedManifestHash, latestRef: contentHash })
+        : said;
+      nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, ...(words ? { words } : {}) });
     }
 
     // Etherna gates anonymous reads behind an OFFER. The content chunk is offered at

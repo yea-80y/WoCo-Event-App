@@ -76,6 +76,16 @@ export type SiteEventAnswer =
   | { eventId: string; gone: true }
   | { eventId: string; unread: true };
 
+/** An organiser's published pages whose files no longer say what their events say (`GET /api/sites/mine/behind`). */
+export interface PagesBehind {
+  /** Site ids. */
+  sites: string[];
+  /** `label`: the WoCo name the organiser put on the event, which its page is published with. */
+  events: { eventId: string; label?: string }[];
+  /** Something could not be read just now, so a page may be behind that is not named. */
+  unsure: boolean;
+}
+
 /**
  * What a publish of `site` stores of its events: those a page shows, and those with an address from
  * an earlier publish. A cancelled event leaves the site's list, and its page stays to say so. One

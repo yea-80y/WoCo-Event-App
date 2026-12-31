@@ -34,7 +34,7 @@ async function gig(o: Organiser, to: Record<string, unknown> = {}): Promise<stri
 const LISTS_ALL = [{ sections: [{ id: "g", type: "eventsGrid", mode: "upcoming" }] }];
 /** As its organiser's browser publishes a website: from its settings and the list the server gives, and what the events on it say. */
 async function publishAgain(o: Organiser, siteId: string, at = PUBLISHED_AT): Promise<Page> {
-  const { siteWords } = await import("../src/lib/site/pages-behind.js");
+  const { siteWords } = await import("../src/lib/site/page-words.js");
   const settings = feeds.get(topicHex(shared.siteConfigTopic(siteId))) as unknown as Site;
   const listed = ((await (await app.request(`/api/sites/${siteId}/events`)).json()) as { data: { events: SiteEventEntry[] } }).data.events;
   const eventIds = [...new Set([...listed.map((e) => e.eventId), ...Object.keys(settings.eventNames ?? {})])];
@@ -52,7 +52,7 @@ async function publish(o: Organiser, eventIds: string[], { pages = LISTS_ALL as 
   return publishAgain(o, siteId, at);
 }
 async function publishPage(o: Organiser, eventId: string): Promise<Page> {
-  const { eventPageWords } = await import("../src/lib/site/pages-behind.js");
+  const { eventPageWords } = await import("../src/lib/site/page-words.js");
   const { json } = await send(o, `/api/site/${eventId}/page-config?apiUrl=x&head=2&details=1`, null, "GET");
   return { kind: "event", id: eventId, o, at: "2027-01-01T00:00:00.000Z", words: eventPageWords((json as { data: { head: never } }).data.head) };
 }
@@ -226,6 +226,31 @@ test("the words a page was published with outlive a restart, and are the last pu
   assert.deepEqual(kept(), { at: 2, mark: "b" });
   record("03");
   assert.equal(kept(), undefined, "a publish that did not say has none, never the one before's");
+});
+
+test("a publish its organiser has not signed for is behind; only its own signature ends that, and only for the last build", async () => {
+  const { onceSigned, updateStored } = await import("../src/lib/site/page-words.js");
+  const { calculateSocAddress, beeFeedUpdateIdentifier } = shared;
+  const o = organiser();
+  const [eventId, names] = [await gig(o), await publishedPages([])];
+  const page = await publishPage(o, eventId);
+  const manifest = "ef".repeat(32);
+  const owner = `0x${"5e".repeat(20)}`;
+  const addressOf = (index: number) =>
+    Buffer.from(calculateSocAddress(beeFeedUpdateIdentifier("a-page", index), new Uint8Array(20).fill(0x5e))).toString("hex");
+  const deploy = (index: number, latestRef: string) => {
+    const words = onceSigned(page.words!, { owner, topic: "a-page", index }, { manifest, latestRef });
+    assert.ok(names.recordNameTarget(manifest, { kind: "event", id: eventId, owner: o.account.address, latestRef, words }));
+  };
+  const BEHIND = { ...NONE, events: [{ eventId }] };
+  deploy(0, "01".repeat(32));
+  assert.deepEqual(await behind(o), BEHIND);
+  deploy(1, "02".repeat(32));
+  updateStored(addressOf(0));
+  updateStored(addressOf(7));
+  assert.deepEqual(await behind(o), BEHIND, "the first build's signature says nothing of the second");
+  updateStored(addressOf(1));
+  assert.deepEqual(await behind(o), NONE);
 });
 
 test("a page published again by itself is never built on a read that is not certain", async () => {

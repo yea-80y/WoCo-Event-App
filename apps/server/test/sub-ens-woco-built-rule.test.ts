@@ -342,11 +342,11 @@ test("both deploy routes record what they baked, and only when there is a feed m
   const sites = source("../src/routes/sites.ts");
   assert.match(
     sites,
-    /if \(feedManifestHash\) \{\s*nameRecorded = recordNameTarget\(feedManifestHash, \{\s*kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, \.\.\.\(events \? \{ words: siteWords\(events\) \} : \{\}\),\s*\}\);/,
+    /if \(feedManifestHash\) \{\s*const said = [^{}]*onceSigned\(said, \{ owner: feedOwnerHex, topic: topicString, index: multisiteFeed\.nextIndex \}, \{ manifest: feedManifestHash, latestRef: contentHash \}\)\s*: said;\s*nameRecorded = recordNameTarget\(feedManifestHash, \{ kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, \.\.\.\(words \? \{ words \} : \{\}\) \}\);/,
   );
   const page = source("../src/routes/site.ts");
   const clientFeed = page.indexOf("if (body.clientFeed === true && pageIndex !== null) {");
-  const rec = page.indexOf('nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words: eventPageWords(head) });');
+  const rec = page.indexOf('nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words });');
   const assigned = page.indexOf("feedManifestHash = await storeFeedManifest(store, pageOwnerHex, pageTopic.toHex());");
   assert.ok(clientFeed > 0 && assigned > clientFeed && rec > assigned, "inside the feed branch, after the manifest is known");
   assert.ok(page.indexOf("}", rec) < page.indexOf("let subEns", clientFeed), "and only there");

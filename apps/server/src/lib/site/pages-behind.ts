@@ -1,15 +1,14 @@
 /**
  * Which of an organiser's published pages no longer say what their events say. The words of an event
  * are in the page's own files, for search engines and link previews that run no script, and only a
- * publish changes them. So each deploy records a mark of the words it stored (`PageWords`,
- * name-targets.ts), and this works out what a publish now would store: another mark = behind.
+ * publish changes them. So each deploy records a mark of the words it stored (page-words.ts),
+ * and this works out what a publish now would store: another mark = behind.
  *
  * Whatever changed it counts - an edit, a cancellation, a deletion, a takedown, an event put on or
  * taken off, on any device - and an edit no page shows does not. Reads only what is kept ready, but
  * for a website's settings.
  */
-import { createHash } from "node:crypto";
-import { parseEventPageHead, planSiteEvents, siteEventIds, type EventPageHead, type SiteEventCopies } from "@woco/shared";
+import { planSiteEvents, siteEventIds, type PagesBehind } from "@woco/shared";
 import { withCancellation } from "../event/cancellations.js";
 import { readEventDetails } from "../event/event-details.js";
 import { allNameTargets, type NameTarget, type PageWords } from "../sub-ens/name-targets.js";
@@ -17,27 +16,10 @@ import { buildVerdict } from "../takedown/gate.js";
 import { createKeyedQueue, mapWithConcurrency } from "../util/concurrency.js";
 import { isSafeIdParam } from "./deploy-config.js";
 import { suggestedHead } from "./event-head.js";
+import { eventPageWords, siteWords } from "./page-words.js";
 import { resolveSiteConfig } from "./service.js";
 import { siteEventAnswers } from "./site-event-copies.js";
 import { readSiteEventsList, withoutHidden } from "./site-events-list.js";
-
-const markOf = (said: unknown): string => createHash("sha256").update(JSON.stringify(said)).digest("hex").slice(0, 32);
-/** One order of its fields, whoever built it: what a browser sent, or what this server would suggest. */
-const inOrder = (head: EventPageHead) => parseEventPageHead(JSON.parse(JSON.stringify(head)));
-
-export const siteWords = ({ at, events }: SiteEventCopies): PageWords =>
-  ({ at, mark: markOf(events.map((e) => [e.eventId, e.featured === true, inOrder(e.head)])) });
-
-export const eventPageWords = (head: EventPageHead): PageWords => ({ at: Date.now(), mark: markOf(inOrder(head)) });
-
-export interface PagesBehind {
-  /** Site ids. */
-  sites: string[];
-  /** `label`: the WoCo name the organiser put on the event, which its page is published with. */
-  events: { eventId: string; label?: string }[];
-  /** Something could not be read just now, so a page may be behind that is not named. */
-  unsure: boolean;
-}
 
 type Page = NameTarget & { words: PageWords };
 

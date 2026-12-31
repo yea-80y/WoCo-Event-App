@@ -29,6 +29,7 @@ import {
 import { checkAttendeeGate } from "../lib/gate/check.js";
 import { seatStateRelayed } from "../lib/seating/seat-state-gate.js";
 import { organiserSaved } from "../lib/event/organiser-saved.js";
+import { updateStored } from "../lib/site/page-words.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
 import { builtPageOf } from "../lib/swarm/storage-ledger.js";
 import { mantarayNodeAddress } from "@woco/shared/swarm/mantaray";
@@ -153,6 +154,8 @@ swarmRoutes.post("/soc", jsonBodyLimit(SOC_RELAY_MAX_BODY_BYTES), requireAuth, a
     if (seatSignal) await seatStateRelayed(seatSignal, parentAddress, b.owner);
     // An edited event is signed in the organiser's browser and arrives only here.
     if (kind === "other") organiserSaved(parentAddress);
+    // So does the last step of a publish: where the page's own feed points.
+    updateStored(ref.address);
     return c.json({ ok: true, data: ref });
   } catch (err) {
     if (err instanceof PlatformBatchUnavailable) return c.json({ ok: false, error: err.message, code: err.code }, 503);
