@@ -43,7 +43,8 @@
 {#if !slow}
   {@const look = inline ? "btn btn--text" : "btn btn--ghost"}
   {#if press === "stripe"}
-    <button class={look} onclick={() => navigate("/creator")}>Set up Stripe</button>
+    <!-- The dashboard opens with how Stripe stands. From the top: a line may have been far down its own page. -->
+    <button class={look} onclick={() => { navigate("/creator"); window.scrollTo(0, 0); }}>Set up Stripe</button>
   {:else if press === "reload"}
     <button class={look} onclick={() => window.location.reload()}>Reload the page</button>
   {:else}
