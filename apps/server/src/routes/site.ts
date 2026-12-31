@@ -5,11 +5,13 @@ import {
   eventPageFeedTopic,
   parseEventPageHead,
   validateLabel,
+  type EventFeed,
   type EventPageConfig,
 } from "@woco/shared";
 import { requireAuth } from "../middleware/auth.js";
 import { eventPageDeployGate, type PageDeployGate } from "../lib/event/page-deploy-gate.js";
 import { withCancellation } from "../lib/event/cancellations.js";
+import { readEventDetails } from "../lib/event/event-details.js";
 import { getEvent } from "../lib/event/service.js";
 import {
   batchForDeploy,
@@ -41,6 +43,7 @@ import {
 import { siteRuntimeReleases } from "../lib/site/runtime-release.js";
 import { isSafeIdParam, resolveDeployApiUrl } from "../lib/site/deploy-config.js";
 import { ledgersAreOurs, suggestedHead } from "../lib/site/event-head.js";
+import { eventPageWords } from "../lib/site/pages-behind.js";
 
 /**
  * Single-event pages (#614, #617; built in the browser since #1032 slice 5).
@@ -106,8 +109,16 @@ site.get("/:eventId/page-config", requireAuth, async (c) => {
   if (!apiUrl) return c.json({ ok: false, error: "PUBLIC_API_BASE is not configured on the server" }, 400);
   const gate = await pageGate(eventId, parentAddress);
   if (!gate.ok) return c.json({ ok: false, error: gate.error, ...(gate.code ? { code: gate.code } : {}) }, gate.status);
-  // The event's title and image, best effort: a failed read suggests WoCo's logo.
-  const event = await getEvent(eventId, gate.signer).catch(() => null);
+  // The event's title and image, best effort: a failed read suggests WoCo's logo. With `sure=1` (a page
+  // that is online, published again by itself) only what was read for certain: its words would be lost.
+  let event: EventFeed | null;
+  if (c.req.query("sure") === "1") {
+    const read = await readEventDetails(eventId).catch(() => null);
+    if (read?.status !== "ok" || read.keep === false) return c.json({ ok: false, error: "This event could not be read right now - please try again" }, 503);
+    event = read.data;
+  } else {
+    event = await getEvent(eventId, gate.signer).catch(() => null);
+  }
   const head = suggestedHead(event && withCancellation(event), c.req.query("head") === "2", c.req.query("details") === "1");
   return c.json({ ok: true, data: { config: pageConfig(apiUrl, eventId, gate.signer), head } });
 });
@@ -243,7 +254,7 @@ site.post("/deploy", requireAuth, async (c) => {
     // Through the one save layer: with the failover on, what Etherna cannot take is
     // stamped on WoCo and moved back to this organiser's batch.
     const store = deployStore(selection, { parent: parentAddress });
-    const { rootLanded } = await uploadSiteObjects(store, collection);
+    const { rootLanded } = await uploadSiteObjects(store, collection, { page: `event:${eventId}`, batchId, target });
     const contentHash = collection.root;
     // Bounded and non-fatal; a root on WoCo is offered when it moves back.
     if (rootLanded === "etherna") {
@@ -286,7 +297,7 @@ site.post("/deploy", requireAuth, async (c) => {
         console.warn("[site/deploy] etherna feed-manifest offer failed (non-fatal):", e));
       // The page's name shows THIS build, whatever the feed later says (name-targets.ts).
       // Not recorded = the name still shows the previous build, so the response says so.
-      nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash });
+      nameRecorded = recordNameTarget(feedManifestHash, { kind: "event", id: eventId, owner: parentAddress, latestRef: contentHash, words: eventPageWords(head) });
       // The page's custom domains follow its feed manifest, which a passkey removal changes
       // (fire-and-forget; only once recorded - a domain shows the record, deploy-record.ts).
       if (nameRecorded) {

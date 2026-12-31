@@ -1,5 +1,5 @@
 import { AccountKeysChangedError, AccountKeysUnavailableError, assertCurrentKeys } from "../lib/keyring/event-keys.js";
-import { eventRefusal, eventVerdict, listRefusal, siteRefusal, siteVerdict } from "../lib/takedown/gate.js";
+import { eventRefusal, listRefusal, siteRefusal, siteVerdict } from "../lib/takedown/gate.js";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { FeedIndex, Topic, Reference } from "@ethersphere/bee-js";
@@ -70,7 +70,7 @@ import {
   parseSiteEventCopies,
   validateLabel,
 } from "@woco/shared";
-import type { Site, SitePointer, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, ContactFormSection, EventFeed, EventDirectoryEntry, Hex0x } from "@woco/shared";
+import type { Site, SitePointer, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, ContactFormSection, EventDirectoryEntry, Hex0x } from "@woco/shared";
 import { getFromAddress } from "../lib/email/client.js";
 import { sendEmail } from "../lib/email/send.js";
 import { uploadToBytes } from "../lib/swarm/bytes.js";
@@ -80,9 +80,10 @@ import { publisherOf, recordNameTarget } from "../lib/sub-ens/name-targets.js";
 import { BEE_CALL_TIMEOUT_MS, withTimeout } from "../lib/swarm/upload-queue.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { companyFooterHtml } from "../lib/email/company-footer.js";
-import { readSiteEventsList, siteEventsChanged } from "../lib/site/site-events-list.js";
+import { readSiteEventsList, siteEventsChanged, withoutHidden } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
 import { siteEventAnswers, siteEventsRefusal } from "../lib/site/site-event-copies.js";
+import { pagesBehind, siteWords } from "../lib/site/pages-behind.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
 
@@ -617,6 +618,20 @@ sitesRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// GET /api/sites/mine/behind — the caller's published pages, websites and single
+// events, whose files no longer say what their events say (auth). The app asks
+// after every change, and publishes those again.
+// ---------------------------------------------------------------------------
+const behindLimiter = new SlidingWindowLimiter([{ limit: 30, windowMs: 60_000 }, { limit: 600, windowMs: 3_600_000 }]);
+
+sitesRouter.get("/mine/behind", requireAuth, async (c) => {
+  const parentAddress = (c.get("parentAddress") as string).toLowerCase();
+  if (!behindLimiter.allow(parentAddress)) return c.json({ ok: false, error: "Too many tries - wait a minute, then try again" }, 429);
+  c.header("Cache-Control", "private, no-store");
+  return c.json({ ok: true, data: await pagesBehind(parentAddress) });
+});
+
+// ---------------------------------------------------------------------------
 // GET /api/sites/:id — read site config (public)
 // ---------------------------------------------------------------------------
 
@@ -733,21 +748,6 @@ sitesRouter.get("/:id/events", async (c) => {
 /** Visitors' browsers. Short, so an organiser's add shows on a reload within a
  *  minute as the builder promises; the kept list (site-events-list.ts) still shields Swarm. */
 const SITE_EVENTS_FULL_CACHE_CONTROL = "public, max-age=30, stale-while-revalidate=60";
-
-/**
- * A cancelled event leaves every site's listing (#644). Applied on each
- * response, cached or fresh, so a cancellation needs no cache bust here; the
- * Cloudflare edge copy can still be up to its stale-while-revalidate window
- * old, and the buy button behind it refuses regardless (claim-status).
- */
-export function withoutHidden(data: { index: SiteEventsIndex; events: EventFeed[] }) {
-  // One removed by WoCo leaves the same way, and one nobody can vouch for just now is not shown.
-  const open = (eventId: string) => cancellationGate(eventId) !== "cancelled" && eventVerdict(eventId) === "open";
-  return {
-    index: { ...data.index, events: data.index.events.filter((e) => open(e.eventId)) },
-    events: data.events.filter((e) => open(e.eventId)),
-  };
-}
 
 // GET /api/sites/:id/events-full — events index + full event details in one call (public)
 // Reduces N+1 client round trips to a single request. Server fans out to Swarm in parallel.
@@ -1137,7 +1137,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Etherna each goes through the one save layer: with the failover on, what
     // Etherna cannot take is stamped on WoCo and moved back to this owner's batch.
     const store = deployStore(selection, { parent: parentAddress });
-    const { rootLanded } = await uploadSiteObjects(store, collection);
+    const { rootLanded } = await uploadSiteObjects(store, collection, { page: `site:${siteId}`, batchId, target });
     const contentHash = collection.root;
     // Bounded and non-fatal: the site is stored; a missing offer only delays
     // anonymous Etherna reads. A root on WoCo is offered when it moves back.
@@ -1277,7 +1277,9 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // Not recorded = the name still shows the previous build, so the response says so.
     let nameRecorded = true;
     if (feedManifestHash) {
-      nameRecorded = recordNameTarget(feedManifestHash, { kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash });
+      nameRecorded = recordNameTarget(feedManifestHash, {
+        kind: "site", id: siteId, owner: parentAddress, latestRef: contentHash, ...(events ? { words: siteWords(events) } : {}),
+      });
     }
 
     // Etherna gates anonymous reads behind an OFFER. The content chunk is offered at

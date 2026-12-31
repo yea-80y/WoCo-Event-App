@@ -99,6 +99,7 @@ before(async () => {
     BEE_URL: base, PROXY_URL: base, UPLOAD_SECRET: "s", ETHERNA_GATEWAY_URL: base, ETHERNA_TOKEN_ENDPOINT: `${base}/token`,
     ETHERNA_ENABLED: "true", ETHERNA_API_KEY: "id.secret", FEED_PRIVATE_KEY: Wallet.createRandom().privateKey,
     POSTAGE_BATCH_ID: "aa".repeat(32), ETHERNA_PLATFORM_BATCH: "bb".repeat(32), ALLOWED_HOSTS: HOST, EMAIL_HASH_SECRET: "test-secret-site-events-list",
+    PUBLIC_API_BASE: "https://events-api.woco-net.com",
   });
   delete process.env.STRIPE_SECRET_KEY;
   dir = mkdtempSync(join(tmpdir(), "woco-site-list-"));
@@ -125,6 +126,7 @@ before(async () => {
   ({ rememberWrittenEventsIndex } = await import("../../src/lib/site/events-index.js"));
   app = new Hono();
   app.route("/api/sites", (await import("../../src/routes/sites.js")).sitesRouter);
+  app.route("/api/site", (await import("../../src/routes/site.js")).siteRoute);
   app.route("/api/events", (await import("../../src/routes/events.js")).events);
   app.route("/api/swarm", (await import("../../src/routes/swarm.js")).swarmRoutes);
 });
@@ -215,9 +217,9 @@ export async function passkeyRemoved(o: Organiser): Promise<void> {
 }
 
 /** What this server published last, as its record on disk says. Read again at the next question. */
-export async function publishedPages(pages: { kind: "site" | "event"; id: string; o: Organiser; at: string }[]) {
+export async function publishedPages(pages: { kind: "site" | "event"; id: string; o: Organiser; at: string; words?: { at: number; mark: string } }[]) {
   writeFileSync(join(dir, ".data", "name-targets.json"), JSON.stringify(Object.fromEntries(pages.map((p, i) =>
-    [String(i + 1).padStart(2, "0").repeat(32), { kind: p.kind, id: p.id, owner: p.o.account.address.toLowerCase(), latestRef: "cd".repeat(32), at: p.at }]))));
+    [String(i + 1).padStart(2, "0").repeat(32), { kind: p.kind, id: p.id, owner: p.o.account.address.toLowerCase(), latestRef: "cd".repeat(32), at: p.at, words: p.words }]))));
   const names = await import("../../src/lib/sub-ens/name-targets.js");
   names.__resetNameTargetsForTest();
   return names;
@@ -251,7 +253,7 @@ export async function until(done: () => boolean | Promise<boolean>, what: string
 
 export const save = (o: Organiser, body: Record<string, string>) => send(o, "/api/swarm/soc", body);
 /** A signed-in request of the organiser's. */
-export async function send(o: Organiser, path: string, body: unknown) {
+export async function send(o: Organiser, path: string, body: unknown, method: "POST" | "GET" = "POST") {
   const session = Wallet.createRandom();
   const nonce = randomUUID();
   const message = {
@@ -261,20 +263,20 @@ export async function send(o: Organiser, path: string, body: unknown) {
     statement: `Authorize ${session.address} as session key for ${HOST}`,
   };
   const parentSig = await o.account.signTypedData(shared.SESSION_DOMAIN, shared.SESSION_TYPES as unknown as Parameters<typeof TypedDataEncoder.hash>[1], message);
-  const text = JSON.stringify(body);
+  const text = method === "GET" ? "" : JSON.stringify(body);
   const ts = String(Date.now());
   const reqNonce = randomUUID();
   const resp = await app.request(path, {
-    method: "POST",
+    method,
     headers: {
       "Content-Type": "application/json",
       "X-Session-Address": session.address,
       "X-Session-Delegation": Buffer.from(JSON.stringify({ message, parentSig })).toString("base64"),
-      "X-Session-Sig": await session.signMessage(["woco-session-v1", "POST", path, ts, reqNonce, createHash("sha256").update(text).digest("hex")].join("\n")),
+      "X-Session-Sig": await session.signMessage(["woco-session-v1", method, path, ts, reqNonce, createHash("sha256").update(text).digest("hex")].join("\n")),
       "X-Session-Nonce": reqNonce,
       "X-Session-Timestamp": ts,
     },
-    body: text,
+    ...(method === "GET" ? {} : { body: text }),
   });
   return { status: resp.status, json: await resp.json() };
 }

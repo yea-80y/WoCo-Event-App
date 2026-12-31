@@ -13,11 +13,12 @@
  * whole (`swarm/rereads.ts`), so the next visitor finds it ready.
  *
  * Display only. Never the base of a write (`events-index.ts`), and checkout never reads it.
- * Cancelled events are filtered on every answer (`routes/sites.ts` `withoutHidden`).
+ * Cancelled events are filtered on every answer (`withoutHidden`).
  * Tickets left are not in it: the page asks for those live.
  */
 import { Topic } from "@ethersphere/bee-js";
 import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, siteIdOwnedBy, type EventFeed, type SiteEventsIndex } from "@woco/shared";
+import { cancellationGate } from "../event/cancellations.js";
 import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
 import { onOrganiserSaved, savedRecently } from "../event/organiser-saved.js";
 import { getEventOnce, onEventChanged } from "../event/service.js";
@@ -26,6 +27,7 @@ import { publishedIds, publisherOf } from "../sub-ens/name-targets.js";
 import { createDisplayReadMemo, type DisplayRead } from "../swarm/display-read-memo.js";
 import { decodeJsonFeed, readFeedPageStrict } from "../swarm/feeds.js";
 import { createRereads } from "../swarm/rereads.js";
+import { eventVerdict } from "../takedown/gate.js";
 import { freshWrittenEventsIndex } from "./events-index.js";
 import { EARLIER_SITE_OWNERS } from "./site-owner-rule.js";
 
@@ -86,6 +88,21 @@ async function readList(siteId: string): Promise<DisplayRead<SiteEventsList>> {
   const got = reads.map((r) => (r.status === "fulfilled" ? r.value : { feed: null, whole: false }));
   const events = got.flatMap((r) => (r.feed ? [r.feed] : []));
   return { status: "ok", data: { index, events }, ...(got.every((r) => r.whole) ? {} : { keep: "briefly" as const }) };
+}
+
+/**
+ * A cancelled event leaves every site's listing (#644). Applied on each
+ * response, cached or fresh, so a cancellation needs no cache bust here; the
+ * Cloudflare edge copy can still be up to its stale-while-revalidate window
+ * old, and the buy button behind it refuses regardless (claim-status).
+ */
+export function withoutHidden(data: SiteEventsList): SiteEventsList {
+  // One removed by WoCo leaves the same way, and one nobody can vouch for just now is not shown.
+  const open = (eventId: string) => cancellationGate(eventId) !== "cancelled" && eventVerdict(eventId) === "open";
+  return {
+    index: { ...data.index, events: data.index.events.filter((e) => open(e.eventId)) },
+    events: data.events.filter((e) => open(e.eventId)),
+  };
 }
 
 /** The site's index was just written. */
