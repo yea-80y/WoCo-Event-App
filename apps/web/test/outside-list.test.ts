@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { OutsideEvent } from "@woco/shared";
-import { addressTyped, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../src/lib/creator/builder/outside-list.js";
+import { addressTyped, alsoOnWoco, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../src/lib/creator/builder/outside-list.js";
 
 const HREF = "https://pub.example/quiz";
 const week = (n: number, starts: string): OutsideEvent => ({ title: `Quiz week ${n}`, starts, at: "2027-01-05T20:00:00.000Z", place: "The Bar", href: HREF, imageRef: "ab" });
@@ -45,6 +45,21 @@ test("of many brought over together, a picture goes to its own night, and only w
   assert.deepEqual(refs(putFoundPicture(quiz, quiz[1]!, "new")!), [undefined, "new"], "the two share a name and an address");
   assert.equal(putFoundPicture(TWO, TWO[1]!, "new"), null, "one was added by hand meanwhile");
   assert.equal(putFoundPicture([list[0]!], TWO[1]!, "new"), null, "it was removed, or renamed, meanwhile");
+});
+
+test("one that is on the website from WoCo too is told by its day here and its name", () => {
+  const listed = { title: "The Long Set", starts: "2027-01-08T19:30" };
+  const own = (title: string, at = new Date(2027, 0, 8, 20, 0)) => [{ title: "Quiz", startDate: new Date(2027, 0, 8, 12, 0).toISOString() }, { title, startDate: at.toISOString() }];
+  for (const title of ["The Long Set", "THE LONG SET!", "The Long Set + support", "Long Set"]) assert.equal(alsoOnWoco(listed, own(title)), true, title);
+  assert.equal(alsoOnWoco(listed, own("Another band")), false);
+  assert.equal(alsoOnWoco(listed, own("The Long Set", new Date(2027, 0, 9, 20, 0))), false, "another night");
+  assert.equal(alsoOnWoco({ ...listed, starts: "2027-01-08" }, own("The Long Set", new Date(2027, 0, 8, 0, 30))), true, "half past midnight here is still that day");
+  assert.equal(alsoOnWoco({ ...listed, title: "Jam" }, own("Pyjama Party")), false, "a name inside a word is no name");
+  assert.equal(alsoOnWoco({ ...listed, title: "Mum\u2019s Caf\u00e9" }, own("Mums Cafe live")), true);
+  assert.equal(alsoOnWoco({ ...listed, title: "No\u00ebl Night" }, own("Noel Night 2027")), true, "an accent inside a word does not part it");
+  assert.equal(alsoOnWoco(listed, own("!!!")), false);
+  assert.equal(alsoOnWoco({ ...listed, title: "???" }, own("The Long Set")), false, "a name with no letters is in every name");
+  assert.equal(alsoOnWoco(listed, [{ title: "The Long Set", startDate: "soon" }]), false);
 });
 
 test("an address given twice is a second date for the same event, with its date to choose", () => {

@@ -89,6 +89,10 @@ test("a name's last word is not the date's first", () => {
   for (const tile of ["Sat\n9\nJan", "Jan\n9", `Sat${EDGE}9${EDGE}Jan`]) assert.equal(days(tile), "2027-01-09", "each in its own element");
 });
 
+test("a day whose ending is an element of its own is still the day of the month beside it", () => {
+  for (const words of [`15${EDGE}th${EDGE} May Doors 7pm`, `Sat 15${EDGE}th${EDGE} May Doors 7pm`]) assert.equal(days(words), "2027-05-15", words);
+});
+
 test("a number in an element of its own is no day of a name that begins as a month does", () => {
   for (const name of ["Jan Akkerman", "Marc Almond", "May Day Special", "June’s Night", "Jan-Erik Olsson", "April Wine"]) for (const number of ["18+\n", `18+${EDGE} \n`, "6\n", "6th\n", "Sat 6\n", `6${EDGE}`]) {
     assert.equal(days(`${number}${name}`), "?", number + name);

@@ -81,9 +81,9 @@ for the same block again and again with a date, a name and a link; `page-data.ts
 the time, and prefers the address the page says sells it to the venue's own page. A list the page loads by script is not in the
 page, and is not found; nor is the second page of a long one.
 - What could be two things is never guessed. A date that may be two days ("05/02/2027" with nothing on the page to say which
-  way round, "Night 2 - 12 Feb") is left out and the event named; `lang="en-US"` decides nothing, since half the web says it.
+  way round, "Night 2 - 12 Feb") is asked about: the event is shown with the days it could be, and stays out until one is chosen (`which-day.ts`); `lang="en-US"` decides nothing, since half the web says it.
   A day the page has crossed out, and a number beside a name that begins as a month does ("18+", "Jan Akkerman"), count for
-  less than any other date in the block, and alone leave the event out by name. A time counts only beside the date or where it is called the start, else the event shows with its date alone.
+  less than any other date in the block, and alone are asked about too. A time counts only beside the date or where it is called the start, else the event shows with its date alone.
 - One event is added straight away only from a page that is that event's own; anything else, even a single find, is shown to be
   ticked, so another page's event never gets the address that was pasted. One the page calls cancelled or postponed is not ticked.
 - A browser may not read another site, so `POST /api/old-website/{page,picture}` fetches one page or picture for a signed-in
