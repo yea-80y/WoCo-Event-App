@@ -98,6 +98,7 @@ test("the last byte is Bee's: 27 to 34, of which the upper four are the lower fo
   const by = (last: number) => socSigner(s.identifier, s.cac, concatBytes(be32(past), s.signature.subarray(32, 64), Uint8Array.of(last)));
   assert.equal(new Set([27, 28, 29, 30].map(by)).size, 4, "four points, four signers");
   for (const last of [27, 28, 29, 30]) assert.equal(by(last + 4), by(last));
+  assert.deepEqual([by(26), by(35)], [null, null]);
 });
 
 test("every read of a signed chunk asks here, not bee-js", () => {
