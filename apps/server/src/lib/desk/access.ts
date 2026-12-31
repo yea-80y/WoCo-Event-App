@@ -21,8 +21,8 @@ export interface DeskConfig {
   people: ReadonlySet<string>;
 }
 
-/** A session lasts half an hour at Cloudflare. Refused here past that, or a longer one set there by mistake would hold. */
-const MAX_TOKEN_AGE_S = 35 * 60;
+/** A session lasts a quarter of an hour at Cloudflare. Refused here past that, or a longer one set there by mistake would hold. */
+const MAX_TOKEN_AGE_S = 20 * 60;
 /** Two clocks are never quite the same, and a token a moment "in the future" would shut the person out. */
 const CLOCK_SLACK_S = 30;
 
@@ -96,7 +96,7 @@ export async function personOf(token: string, config: DeskConfig, keys: JWTVerif
 
 const REFUSED = {
   "sign-in": [401, "Sign in again: reload this page."],
-  "too-long": [401, "Your sign-in is set to last longer than the desk allows, and reloading will not change that. The session length in Cloudflare Access must be 30 minutes."],
+  "too-long": [401, "Your sign-in is set to last longer than the desk allows, and reloading will not change that. The session length in Cloudflare Access must be 15 minutes."],
   "cannot-check": [503, "Sign-ins cannot be checked just now. Try again in a minute."],
 } as const;
 

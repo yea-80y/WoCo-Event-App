@@ -12,7 +12,7 @@ import { moderationRoutes } from "../../routes/moderation.js";
 import { HANDLED_KINDS, REPORT_OUTCOMES } from "../report/store.js";
 import { TAKEDOWN_REASONS } from "../takedown/actions.js";
 import { deskGuard, type DeskConfig, type DeskEnv } from "./access.js";
-import { hideAtDesk, lookAtDesk, putBackAtDesk, readAtDesk } from "./rules.js";
+import { changeAtDesk, hideAtDesk, lookAtDesk, putBackAtDesk, readAtDesk, withoutFiles } from "./rules.js";
 import { lastChanges, noteChange } from "./trail.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -50,7 +50,9 @@ export function deskApp(config: DeskConfig, keys: JWTVerifyGetKey): Hono<DeskEnv
   desk.get("/api/words", (c) => c.json({ ok: true, data: { kinds: HANDLED_KINDS, outcomes: REPORT_OUTCOMES, reasons: TAKEDOWN_REASONS } }));
   desk.get("/api/changes", (c) => c.json({ ok: true, data: { changes: lastChanges() } }));
 
-  // Each of these comes first and only refuses; what it lets on is the same as for a command.
+  // These come first: they refuse, or leave something out. What happens in between is the same as for a command.
+  desk.use("/api/takedowns/*", withoutFiles);
+  desk.post("/api/content-reports/:id/*", changeAtDesk);
   desk.get("/api/content-reports/:id", readAtDesk);
   desk.post("/api/takedowns/preview", lookAtDesk);
   desk.post("/api/takedowns", hideAtDesk);

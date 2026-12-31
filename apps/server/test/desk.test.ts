@@ -30,6 +30,8 @@ const rules = await import("../src/lib/desk/rules.js");
 const reports = await import("../src/lib/report/store.js");
 const takedowns = await import("../src/lib/takedown/store.js");
 const moderation = await import("../src/routes/moderation.js");
+const nca = await import("../src/lib/report/nca-record.js");
+const names = await import("../src/lib/sub-ens/name-targets.js");
 const signers = await import("../src/lib/event/feed-signer-record.js");
 
 const AUD = "a".repeat(64), ME = "me@example.com", HOST = "desk.example.com";
@@ -61,9 +63,9 @@ const fake = {
 const report = (reason: string, more: Partial<ContentReportInput> = {}) =>
   reports.addReport({ target: { kind: "event", id: EV }, reason, details: "secret words", email: "reporter@example.org", ...more } as ContentReportInput)!;
 const target = (kind: "event" | "site" | "profile", id: string) => ({ target: { kind, id } }) as Partial<ContentReportInput>;
-const preview = async (id = EV, kind = "event") => (await call("/api/takedowns/preview", { kind, id })).body.data as unknown as { confirm: string };
+const preview = async (reportId: string, id = EV, kind = "event") => (await call("/api/takedowns/preview", { kind, id, report: reportId })).body.data as unknown as { confirm: string };
 const hide = async (reportId: string, reason = "scam", id = EV, kind = "event") =>
-  call("/api/takedowns", { kind, id, report: reportId, reason, confirm: (await preview(id, kind)).confirm });
+  call("/api/takedowns", { kind, id, report: reportId, reason, confirm: (await preview(reportId, id, kind))?.confirm ?? "none" });
 const putBack = async (id = EV, kind = "event") => (await call("/api/takedowns/restore", { kind, id, note: "x" })).status;
 
 /** `clean` false: only what a restart forgets. */
@@ -88,7 +90,7 @@ test("what the desk answers is a list somebody chose", () => {
   const has = [...new Set(app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`))].sort();
   assert.deepEqual(has, [
     "GET /", "GET /api/changes", "GET /api/content-reports/:id", "GET /api/content-reports/queue", "GET /api/me", "GET /api/takedowns", "GET /api/words",
-    "GET /desk.css", "GET /desk.js",
+    "GET /desk.css", "GET /desk.js", "POST /api/content-reports/:id/*",
     "POST /api/content-reports/:id/close", "POST /api/content-reports/:id/handle-as", "POST /api/content-reports/:id/reopen", "POST /api/content-reports/:id/tick",
     "POST /api/me", "POST /api/takedowns", "POST /api/takedowns/preview", "POST /api/takedowns/restore",
   ]);
@@ -132,7 +134,7 @@ test("a private image shows the law's 48 hours beside our own time, also when on
 
 test("hide, and put back: by the person signed in, whatever the request says", async () => {
   const r = report("scam");
-  const done = await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", by: "somebody else", confirm: (await preview()).confirm });
+  const done = await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", by: "somebody else", confirm: (await preview(r.id)).confirm });
   assert.equal(done.status, 200, done.body.error);
   assert.equal(takedowns.getTakedown("event", EV)?.by, `desk:${ME}`);
   const q = (await call("/api/content-reports/queue")).body.data as unknown as { lines: { hidden: boolean; reports: string[] }[]; open: number };
@@ -142,7 +144,7 @@ test("hide, and put back: by the person signed in, whatever the request says", a
 });
 
 test("hiding starts from a report, and only whole things: never a file, never files beside it", async () => {
-  const r = report("scam"), { confirm } = await preview();
+  const r = report("scam"), { confirm } = await preview(r.id);
   const ask = { kind: "event", id: EV, report: r.id, reason: "scam", confirm };
   assert.equal((await call("/api/takedowns", { ...ask, report: undefined })).status, 400);
   assert.equal((await call("/api/takedowns", { ...ask, report: "NOSUCHREF2" })).status, 400);
@@ -151,7 +153,11 @@ test("hiding starts from a report, and only whole things: never a file, never fi
   assert.equal((await call("/api/takedowns", { ...ask, refs: ["ab".repeat(32)] })).status, 400);
   assert.equal((await call("/api/takedowns", { ...ask, kind: "ref", id: "ab".repeat(32) })).status, 400);
   assert.equal((await call("/api/takedowns/preview", { kind: "ref", id: "ab".repeat(32) })).status, 400);
-  assert.equal((await call("/api/takedowns/preview", { kind: "event", id: EV, refs: [] })).status, 400);
+  const look = (body: object) => call("/api/takedowns/preview", body).then((x) => x.status);
+  assert.equal(await look({ kind: "event", id: EV, report: r.id, refs: [] }), 400);
+  assert.equal(await look({ kind: "event", id: EV }), 400, "nor is anything looked up without one");
+  assert.equal(await look({ kind: "event", id: EV2, report: r.id }), 400);
+  assert.equal(await look({ kind: "account", id: ORG, report: r.id }), 200);
   assert.equal(takedowns.listTakedowns().length, 0);
 });
 
@@ -223,20 +229,88 @@ test("the report behind it is gone, or one cannot be read: a command", async () 
 
 test("reports opened are counted, the list is not, and running into the limit is emailed once", async () => {
   const r = report("scam");
-  for (let i = 0; i < rules.READS_AN_HOUR; i++) assert.equal((await call(`/api/content-reports/${r.id}`)).status, 200);
+  for (let i = 0; i < rules.AN_HOUR.reads; i++) assert.equal((await call(`/api/content-reports/${r.id}`)).status, 200);
   for (let i = 0; i < 3; i++) assert.equal((await call(`/api/content-reports/${r.id}`)).status, 429);
   assert.equal((await call("/api/content-reports/queue")).status, 200);
   assert.deepEqual(trail.lastChanges().map((l) => l.by), [`desk:${ME}`]);
-  assert.match(trail.lastChanges()[0]!.what, /reports were opened within an hour/);
+  assert.match(trail.lastChanges()[0]!.what, /the limit was reached: 100 reports opened/);
 });
 
-test("so many in an hour, refused ones counted: a stolen sign-in cannot empty the place", async () => {
-  const r = report("scam");
-  for (let i = 0; i < rules.HIDES_AN_HOUR; i++) assert.notEqual((await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", confirm: "no" })).status, 429);
-  assert.equal((await hide(r.id)).status, 429);
+test("so many of each in an hour, tries included, and the first time is emailed", async () => {
+  const r = report("scam"), n = rules.AN_HOUR;
+  const hides = () => call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", confirm: "no" }).then((x) => x.status);
+  const looks = () => call("/api/takedowns/preview", { kind: "event", id: EV, report: r.id }).then((x) => x.status);
+  const ticks = () => call(`/api/content-reports/${r.id}/tick`, { step: "copies", done: false }).then((x) => x.status);
+  const closes = () => call(`/api/content-reports/${r.id}/close`, { outcome: "nonsense" }).then((x) => x.status);
+  const said: string[] = [];
+  for (const [press, limit, last] of [[hides, n.hides, "20 things hidden"], [putBack, n.putBacks, "5 things put back"], [looks, n.looks, "60 pages looked up"], [ticks, n.changes, "200 changes to reports"]] as const) {
+    for (let i = 0; i < limit; i++) assert.notEqual(await press(), 429, last);
+    assert.equal(await press(), 429, last);
+    assert.equal(await press(), 429, last);
+    said.unshift(last);
+  }
+  assert.equal(await closes(), 429, "one count for all that changes a report");
+  assert.deepEqual(trail.lastChanges().map((l) => /: (.*), or tried/.exec(l.what)?.[1]), said);
   assert.equal(takedowns.listTakedowns().length, 0);
-  for (let i = 0; i < rules.PUT_BACKS_AN_HOUR; i++) assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).status, 404);
-  assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).status, 429);
+});
+
+test("hidden with its account: its report says so, and what is left to do", async () => {
+  const r = report("scam");
+  await hide(r.id, "scam", ORG, "account");
+  const opened = async (id: string) => (await call(`/api/content-reports/${id}`)).body.data as unknown as { down: { own: boolean; kind: string; id: string; onlyByCommand: boolean } | null };
+  const { down } = await opened(r.id);
+  assert.deepEqual([down?.own, down?.kind, down?.id, down?.onlyByCommand], [false, "account", ORG, false]);
+  assert.equal(((await call("/api/content-reports/queue")).body.data as unknown as { lines: { hidden: boolean }[] }).lines[0]!.hidden, true);
+  assert.equal((await opened(report("scam", target("event", EV2)).id)).down, null, "somebody else's is not");
+  await hide(r.id);
+  assert.equal((await opened(r.id)).down?.own, true, "its own takedown comes first");
+});
+
+test("a page is treated as the worst any report about it says", async () => {
+  const scam = report("scam"), child = report("child-abuse");
+  reports.closeReport(child.id, "me", "nothing-found");
+  await hide(scam.id);
+  const { data } = (await call(`/api/content-reports/${scam.id}`)).body as unknown as { data: { worstRank: number; pageRank: number; down: { onlyByCommand: boolean } } };
+  assert.deepEqual([data.worstRank, data.pageRank, data.down.onlyByCommand], [2, 0, true]);
+  const { takedowns: rows } = (await call("/api/takedowns")).body.data as unknown as { takedowns: { onlyByCommand: boolean }[] };
+  assert.deepEqual(rows.map((t) => t.onlyByCommand), [true]);
+});
+
+test("the agency's record outlives the report, and still keeps it down", async () => {
+  await hide(report("scam").id);
+  assert.equal(nca.recordNca("ABCDEFGH23", { kind: "event", id: EV }, "me", { none: "a drawing" }), true);
+  assert.equal(await putBack(), 403);
+  assert.equal(nca.recordNca("ABCDEFGH23", { kind: "event", id: EV }, "me", { number: "1", reportedOn: "2026-12-30" }), true);
+  writeFileSync(join(DATA, "nca-reports", "ABCDEFGH23.json"), "{broken");
+  assert.equal(await putBack(), 403, "nor when it cannot be read");
+  startAgain();
+  await hide(report("scam").id);
+  nca.recordNca("ABCDEFGH23", { kind: "event", id: EV2 }, "me", { none: "a drawing" });
+  assert.equal(await putBack(), 200, "one about something else does not");
+});
+
+test("no Swarm address leaves the desk: what was hidden can still be fetched by one elsewhere", async () => {
+  const file = "ab12".repeat(16), r = report("scam");
+  moderation._setTakedownDepsForTest({ ...fake, event: async () => ({ title: "A night out", creator: ORG, imageHash: file }), signerOf: () => "0x" + "cd".repeat(20), eventsShowing: async () => [{ eventId: EV2, title: "Theirs" }] });
+  const seen: unknown[] = [];
+  const { body } = await call("/api/takedowns/preview", { kind: "event", id: EV, report: r.id });
+  const p = body.data as unknown as { confirm: string; pictures: { warning: string }[] };
+  assert.match(p.pictures[0]!.warning, /"Theirs" \(3f2b/);
+  const done = await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", picture: "leave", confirm: p.confirm });
+  assert.equal(done.status, 200, done.body.error);
+  assert.equal((done.body.data as unknown as { picturesLeft: string[] }).picturesLeft.length, 1);
+  assert.ok(takedowns.getTakedown("event", EV)!.about?.picturesLeft?.includes(file));
+  const opened = await call(`/api/content-reports/${r.id}`);
+  assert.equal((opened.body.data as unknown as { down: { picturesLeft: number } }).down.picturesLeft, 1);
+  seen.push(body, done.body, opened.body, (await call("/api/takedowns")).body, (await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).body);
+  assert.doesNotMatch(JSON.stringify(seen), /[0-9a-f]{64}|feedSigner|cdcdcd/i);
+});
+
+test("a website opens by what was last published, not by its feed", async () => {
+  const [feed, latest] = ["cd".repeat(32), "ef".repeat(32)];
+  names.recordNameTarget(feed, { kind: "site", id: SITE, owner: ORG, latestRef: latest });
+  const { data } = (await call(`/api/content-reports/${report("scam", target("site", SITE)).id}`)).body as unknown as { data: { links: string[] } };
+  assert.deepEqual(data.links, [`https://gateway.woco-net.com/bzz/${latest}/`]);
 });
 
 test("each change is on the list of changes and in one email, with nothing anybody typed", async () => {
@@ -265,7 +339,7 @@ test("no answer but the one that is counted holds the reporter's address or word
   const press = async (path: string, body: unknown) => { const r = await call(path, body); assert.equal(r.status, 200, path); all.push(r.body); };
   await press(`/api/content-reports/${id}/tick`, { step: "copies", done: true });
   await press(`/api/content-reports/${id}/handle-as`, { kind: "violence" });
-  await press("/api/takedowns/preview", { kind: "event", id: EV });
+  await press("/api/takedowns/preview", { kind: "event", id: EV, report: id });
   all.push((await hide(id)).body, (await call("/api/takedowns")).body, (await call("/api/content-reports/queue")).body, (await call("/api/changes")).body);
   await press("/api/takedowns/restore", { kind: "event", id: EV, note: "x" });
   await press(`/api/content-reports/${id}/close`, { outcome: "answered" });
@@ -276,7 +350,8 @@ test("no answer but the one that is counted holds the reporter's address or word
 test("what changes nothing is not on the list", async () => {
   const r = report("scam");
   await call(`/api/content-reports/${r.id}/tick`, { step: "copies", done: false });
-  await preview();
+  await call(`/api/content-reports/${r.id}/handle-as`, { kind: "scam" });
+  await preview(r.id);
   await call("/api/me", {});
   await call(`/api/content-reports/${r.id}`);
   await call(`/api/content-reports/${r.id}/close`, { outcome: "nonsense" });

@@ -371,6 +371,16 @@ describe("the operator's side", () => {
       assert.equal(await close(r.id, bad), 400, JSON.stringify(bad));
     }
     assert.deepEqual([store.getReport(r.id)!.state, nca.ncaRecord(r.id)], ["open", null]);
+    const real = Date.now;
+    try {
+      // Half past midnight on 2 July here is still 1 July in UTC.
+      Date.now = () => Date.parse("2026-07-01T23:30:00Z");
+      assert.equal(await close(r.id, { ncaNumber: "N-1", ncaDate: "2026-07-03" }), 400);
+      const late = store.addReport({ ...good, reason: "child-abuse" } as never)!;
+      assert.equal(await close(late.id, { ncaNumber: "N-1", ncaDate: "2026-07-02" }), 200);
+    } finally {
+      Date.now = real;
+    }
     assert.equal(await close(r.id, { ncaNumber: "N-1", ncaDate: "2026-12-01" }), 200);
     const kept = nca.ncaRecord(r.id)!;
     assert.deepEqual(kept.entries.map((e) => [(e as { number: string }).number, e.by]), [["N-1", "me"]]);

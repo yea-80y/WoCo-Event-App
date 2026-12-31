@@ -63,8 +63,8 @@ test("every path is behind the lock, one that does not exist too", async () => {
 });
 
 test("a session longer than ours is refused, and told why: reloading would not help", async () => {
-  assert.equal((await ask("/api/me", await token({ iat: -34 * 60 }))).status, 200);
-  const r = await ask("/api/me", await token({ iat: -40 * 60, exp: 29 * 24 * 3600 }));
+  assert.equal((await ask("/api/me", await token({ iat: -19 * 60 }))).status, 200);
+  const r = await ask("/api/me", await token({ iat: -22 * 60, exp: 29 * 24 * 3600 }));
   assert.equal(r.status, 401);
   assert.match(((await r.json()) as { error: string }).error, /longer than the desk allows/);
   assert.match(((await (await ask("/api/me", null)).json()) as { error: string }).error, /reload/);

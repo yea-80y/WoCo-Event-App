@@ -32,6 +32,8 @@ function say(text, how = "") {
 // ---- asking the server
 
 class Failed extends Error {}
+/** Said, and not "it failed": the server may have acted, and only its answer got lost. */
+const UNKNOWN = "No answer, so this page cannot tell whether it was done. Go back and open it again to see.";
 
 /** Throws with words for the person. What they typed stays where it is. */
 async function api(path, body) {
@@ -41,16 +43,17 @@ async function api(path, body) {
       method: body ? "POST" : "GET",
       headers: { "X-Requested-With": "XMLHttpRequest", ...(body ? { "Content-Type": "application/json" } : {}) },
       redirect: "manual",
+      signal: AbortSignal.timeout(45_000),
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
-    throw new Failed(body ? "No answer. It may still have been done: look before you press again." : "No answer. Check your signal and try again.");
+    throw new Failed(body ? UNKNOWN : "No answer. Check your signal and try again.");
   }
   const answer = await res.json().catch(() => null);
   // Cloudflare refuses by a redirect, or by a 401 with none of our words in it.
   if (res.type === "opaqueredirect" || (res.status === 401 && answer?.code !== "too-long")) throw signInAgain();
   if (!answer?.ok) {
-    const f = new Failed(answer?.error ?? `The server answered ${res.status}, and nothing here says whether it was done. Look before you press again.`);
+    const f = new Failed(answer?.error ?? (body ? UNKNOWN : `The server answered ${res.status}, and no more. Try again.`));
     f.status = res.status;
     throw f;
   }
@@ -92,15 +95,17 @@ function button(label, cls, work, busy = "Working") {
 
 let stack = [];
 /** Said once the page behind is on the screen: stepping back clears what was said before. */
-let carried = "";
+let carried = null;
+let moving = false;
 
 /** Kept by hand: the browser moves before the page behind has been drawn. */
 history.scrollRestoration = "manual";
 
-function backSaying(text) {
-  carried = text;
+/** Resolves when the page behind has been drawn, so the button pressed stays off until it is gone. */
+const backSaying = (text) => new Promise((drawn) => {
+  carried = { text, drawn };
   history.back();
-}
+});
 
 async function draw() {
   const at = stack.at(-1);
@@ -117,20 +122,37 @@ async function draw() {
 }
 
 async function go(make) {
-  stack.at(-1).y = scrollY;
-  stack.push({ make });
-  history.pushState({ depth: stack.length }, "");
+  if (moving) return;
+  moving = true;
+  try {
+    stack.at(-1).y = scrollY;
+    stack.push({ make });
+    history.pushState({ depth: stack.length }, "");
+    scrollTo(0, 0);
+    await draw();
+  } finally {
+    moving = false;
+  }
+}
+
+/** In place of this one, so that Back leads to where the person came from. */
+async function swap(make) {
+  stack[stack.length - 1] = { make };
   scrollTo(0, 0);
   await draw();
 }
 
-addEventListener("popstate", (e) => {
-  const depth = Math.min(e.state?.depth ?? 1, stack.length);
+addEventListener("popstate", async (e) => {
+  const depth = e.state?.depth ?? 1;
+  // Forward, to a page that is not kept: straight back.
+  if (depth > stack.length) return history.go(stack.length - depth);
   stack = stack.slice(0, Math.max(1, depth));
-  if (carried) stack.at(-1).y = 0;
-  say(carried, carried ? "done" : "");
-  carried = "";
-  void draw();
+  const c = carried;
+  carried = null;
+  if (c) stack.at(-1).y = 0;
+  say(c?.text ?? "", c ? "done" : "");
+  await draw();
+  c?.drawn();
 });
 
 const back = () => stack.length > 1 && el("button", { type: "button", class: "plain", click: () => history.back() }, "Back");
@@ -151,12 +173,14 @@ const sent = (...keys) => keys.forEach((k) => drafts.delete(k));
 const labelled = (text, box) => [el("label", { for: box.id }, text), box];
 
 function choice(name, options, chosen) {
-  const boxes = options.map(([value, text]) => el("label", { class: "pick" }, el("input", { type: "radio", name, value, checked: value === chosen }), el("span", {}, text)));
+  const was = drafts.get(name) ?? chosen;
+  const boxes = options.map(([value, text]) => el("label", { class: "pick" }, el("input", { type: "radio", name, value, checked: value === was, change: () => drafts.set(name, value) }), el("span", {}, text)));
   return { node: el("div", {}, boxes), get value() { return boxes.map((b) => b.firstChild).find((i) => i.checked)?.value ?? ""; } };
 }
 
 function select(id, options, chosen) {
-  return el("select", { id }, el("option", { value: "" }, "Choose"), options.map(([value, text]) => el("option", { value, selected: value === chosen }, text)));
+  const was = drafts.get(id) ?? chosen;
+  return el("select", { id, change: (e) => drafts.set(id, e.target.value) }, el("option", { value: "" }, "Choose"), options.map(([value, text]) => el("option", { value, selected: value === was }, text)));
 }
 
 // ---- words
@@ -222,8 +246,6 @@ async function listView() {
     button("Find it", "", async () => {
       const id = find.value.trim().toUpperCase();
       if (!/^[0-9A-Z]{10}$/.test(id)) throw new Failed("A reference is 10 letters and numbers.");
-      await api(`content-reports/${id}`);
-      sent("find");
       await go(() => pageView({ reports: [id] }));
     }),
     el("h2", {}, "Also"),
@@ -237,8 +259,8 @@ async function listView() {
 async function pageView(line) {
   const first = await api(`content-reports/${line.reports[0]}`);
   const { report: r, takedown: t, down } = first;
-  const child = first.worstRank === 0;
-  const hide = t && !down && el("button", { type: "button", class: "hide", click: () => go(() => hideView(t.kind, t.id, r.id, first.kind)) }, `Hide ${THE[t.kind]}`);
+  const child = first.pageRank === 0;
+  const hide = t && !down && el("button", { type: "button", class: "hide", click: () => go(() => hideView({ kind: t.kind, id: t.id, report: r.id, reason: first.kind, pictures: first.pageRank < 2 && "down" })) }, `Hide ${THE[t.kind]}`);
   const others = [...first.samePage].sort((a, b) => (a.state === "open" ? 0 : 1) - (b.state === "open" ? 0 : 1));
   const closed = r.state !== "open" ? el("p", { class: "quiet" }, "This report is closed.") : null;
   return [
@@ -248,6 +270,7 @@ async function pageView(line) {
     closed,
     t && el("p", { class: "id" }, t.id),
     r.state === "open" && first.legalDueAt && el("p", { class: "soon" }, `By law it must be down by ${clock(first.legalDueAt)}, 48 hours after the report. We aim for half of that.`),
+    child && first.worstRank !== 0 && el("p", { class: "late" }, "Another report about this page says it involves a child."),
     child && childRules(),
     child && hide,
     ...(child ? [] : pageLinks(first.links)),
@@ -255,7 +278,7 @@ async function pageView(line) {
     child && !down && first.links.length > 0 && el("details", {}, el("summary", {}, "I have to look at the page first"),
       el("p", {}, "Look once, and only if you cannot decide without it. You may hide it without looking."), ...pageLinks(first.links)),
     !t && el("p", {}, "The report names no page, so nothing can be hidden from here. If you work out which page it is, ask for a command and give the reference."),
-    down && downNow(down, first),
+    down && downNow(down, t),
     down && followUps(first),
     reportPart(first),
     ...others.slice(0, 100).map(lazyReport),
@@ -274,21 +297,22 @@ const childRules = () => el("section", { class: "rules" },
     el("li", {}, "Do not contact the account holder about it."),
     el("li", {}, "Close our report only after theirs is sent. Answer their questions within 7 days.")));
 
-function downNow(down, first) {
-  const put = first.worstRank < 2 || ["child-abuse", "intimate"].includes(down.reason);
+function downNow(down, t) {
   return el("section", {},
-    el("h2", {}, "Hidden"),
+    el("h2", {}, down.own ? "Hidden" : "Hidden with its account"),
+    !down.own && t && el("p", {}, `The account that made ${THE[t.kind]} is blocked, and everything it made is hidden with it.`),
     el("p", {}, `Since ${clock(down.at)}, as: ${label(down.reason).toLowerCase()}.${down.note ? ` ${seen(down.note)}` : ""}`),
-    put
-      ? el("p", { class: "quiet" }, "It was about a child or a private image, so it cannot be put back from here. That needs a command.")
-      : putBackForm(down));
+    down.onlyByCommand ? el("p", { class: "quiet" }, NOT_FROM_HERE) : putBackForm(down));
 }
+
+const NOT_FROM_HERE = "It was about a child or a private image, or what would say so cannot be read. It cannot be put back from here: that needs a command.";
 
 function putBackForm(row) {
   const why = typed(`back-${row.kind}-${row.id}`, { rows: 3 });
-  return el("details", {}, el("summary", {}, "Put it back"),
+  const words = row.own === false ? "Put the whole account back" : "Put it back";
+  return el("details", {}, el("summary", {}, words),
     ...labelled("Why, in a sentence somebody else could follow", why),
-    button("Put it back", "", async () => {
+    button(words, "", async () => {
       if (!why.value.trim()) throw new Failed("Say why first.");
       const done = await api("takedowns/restore", { kind: row.kind, id: row.id, note: why.value });
       sent(why.id);
@@ -307,12 +331,12 @@ const STEPS = {
 
 /** Hiding is not the end of it. What is left is said, or "hidden" would be taken for "done". */
 function followUps(first) {
-  const { report: r, worstRank } = first;
+  const { report: r, pageRank, down } = first;
   // Never for a child: nobody searches for more of it, and the account holder is not told.
-  const steps = ["cloudflare", ...(worstRank === 0 ? [] : ["copies"]), ...(r.email ? ["reporter-told"] : []), ...(worstRank === 0 ? [] : ["holder-told"])];
+  const steps = ["cloudflare", ...(pageRank === 0 ? [] : ["copies"]), ...(r.email ? ["reporter-told"] : []), ...(pageRank === 0 ? [] : ["holder-told"])];
   return el("section", {},
     el("h2", {}, "Still to do by hand"),
-    worstRank === 1 && el("p", {}, "The law asks you to look for copies of a private image."),
+    pageRank === 1 && el("p", {}, "The law asks you to look for copies of a private image."),
     steps.map((step) => {
       const box = el("input", { type: "checkbox", checked: !!r.ticks?.[step] });
       box.addEventListener("change", async () => {
@@ -330,8 +354,12 @@ function followUps(first) {
       });
       return el("label", { class: "pick" }, box, el("span", {}, STEPS[step]));
     }),
-    first.down.kind === "account" && el("p", { class: "quiet" }, "Blocking an account leaves its pictures up. Hide the event or website that shows one."),
-    first.down.about?.picturesLeft?.length > 0 && el("p", { class: "soon" }, `${first.down.about.picturesLeft.length} of its pictures are still up. To take one down, ask for a command and give the reference.`));
+    down.kind === "account" && el("p", { class: "quiet" }, "Blocking an account leaves its pictures up. To take one down, ask for a command and give this report's reference."),
+    down.kind === "event" && el("p", { class: "quiet" }, "A website that lists this event keeps its name and words until that website is published again."),
+    down.own && down.picturesLeft > 0 && [
+      el("p", { class: "soon" }, `${down.picturesLeft} of its pictures ${down.picturesLeft === 1 ? "is" : "are"} still up.`),
+      el("button", { type: "button", click: () => go(() => hideView({ kind: down.kind, id: down.id, report: r.id, reason: down.reason, pictures: "down" })) }, "Hide its pictures too"),
+    ]);
 }
 
 // ---- one report
@@ -379,7 +407,7 @@ function regradeForm(o) {
       if (!kind.value) throw new Failed("Choose what it is.");
       if (o.worstRank < 2 && !why.value.trim()) throw new Failed("Say why it is not what it was said to be.");
       await api(`content-reports/${id}/handle-as`, { kind: kind.value, note: why.value });
-      sent(why.id);
+      sent(kind.id, why.id);
       await draw();
       return "Saved. What they chose is kept beside it.";
     }));
@@ -389,8 +417,10 @@ function closeForm(o) {
   const id = o.report.id;
   const outcome = select(`outcome-${id}`, words.outcomes.map((x) => [x, OUTCOMES[x] ?? x]));
   const note = typed(`note-${id}`, { rows: 3 });
-  const stillUp = el("p", { class: "late", hidden: true }, "Its page is still up. Hide it first if that is what you decided.");
-  outcome.addEventListener("change", () => { stillUp.hidden = !(outcome.value === "removed" && o.takedown && !o.down); });
+  const stillUp = el("p", { class: "late" }, "Its page is still up. Hide it first if that is what you decided.");
+  const look = () => { stillUp.hidden = !(outcome.value === "removed" && o.takedown && !o.down); };
+  outcome.addEventListener("change", look);
+  look();
   const child = o.worstRank === 0;
   const number = typed(`nca-${id}`, { type: "text", maxlength: 100 }, "input");
   const day = typed(`ncaday-${id}`, { type: "date" }, "input");
@@ -410,7 +440,7 @@ function closeForm(o) {
         throw new Failed("Give the National Crime Agency's number and the day, or say why nothing was sent. One or the other.");
       }
       await api(`content-reports/${id}/close`, { outcome: outcome.value, note: note.value, ...(child ? { ncaNumber: number.value, ncaDate: day.value, ncaNone: none.value } : {}) });
-      sent(note.id, number.id, day.id, none.id);
+      sent(outcome.id, note.id, number.id, day.id, none.id);
       await draw();
       return `Report ${id} is closed.`;
     }));
@@ -433,7 +463,7 @@ function closedPart(r) {
 }
 
 function closeTogether(line) {
-  const outcome = select("outcome-all", words.outcomes.map((x) => [x, OUTCOMES[x] ?? x]));
+  const outcome = select(`outcome-all-${line.reports[0]}`, words.outcomes.map((x) => [x, OUTCOMES[x] ?? x]));
   const note = typed(`note-all-${line.reports[0]}`, { rows: 3 });
   return el("details", {}, el("summary", {}, `Close all ${line.reports.length} the same way`),
     el("p", {}, "They are all about this page and all of one kind."),
@@ -450,8 +480,8 @@ function closeTogether(line) {
           if (err.status !== 409) throw new Failed(`${closed} of ${line.reports.length} closed, then: ${err.message}`);
         }
       }
-      sent(note.id);
-      backSaying(`${closed} closed.`);
+      sent(outcome.id, note.id);
+      await backSaying(`${closed} closed.`);
     }));
 }
 
@@ -463,12 +493,14 @@ const EFFECT = {
   account: "Everything it made is hidden: its events, websites and pages. It cannot sell or publish, and money we hold for it stays held. Nobody is refunded.",
 };
 
-async function hideView(kind, id, reportId, reportKind) {
-  const p = await api("takedowns/preview", { kind, id });
+async function hideView(ask) {
+  const { kind, id, report } = ask;
+  const p = await api("takedowns/preview", { kind, id, report });
+  const already = p.verdict === "removed";
   const shown = p.pictures.filter((f) => !f.notInDesign);
   const warned = shown.filter((f) => f.warning);
-  const pictures = choice("pictures", [["down", "Hide its pictures too"], ["leave", "Leave its pictures up"]]);
-  const reason = select("reason", words.reasons.map((x) => [x, label(x)]), reportKind);
+  const pictures = choice(`pictures-${kind}-${id}`, [["down", "Hide its pictures too"], ["leave", "Leave its pictures up"]], ask.pictures);
+  const reason = select(`reason-${kind}-${id}`, words.reasons.map((x) => [x, label(x)]), ask.reason);
   const note = typed(`hide-${kind}-${id}`, { rows: 3 });
   const paid = p.money?.paidOutSales ?? 0;
   const facts = [
@@ -484,7 +516,7 @@ async function hideView(kind, id, reportId, reportKind) {
   ].filter(Boolean);
   return [
     back(),
-    el("h1", {}, p.verdict === "removed" ? `Hidden already: ${THE[kind]}` : `Hide ${THE[kind]}?`),
+    el("h1", {}, already ? `Hidden already: ${THE[kind]}` : `Hide ${THE[kind]}?`),
     !p.found && el("p", { class: "late" }, "Nothing here knows this page. Check it before you go on."),
     el("dl", {}, facts.map(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])),
     el("p", {}, EFFECT[kind]),
@@ -496,24 +528,30 @@ async function hideView(kind, id, reportId, reportKind) {
       pictures.node),
     ...labelled("Hide it as", reason),
     ...labelled("Why, in a sentence somebody else could follow", note),
-    button(`Hide ${THE[kind]} now`, "hide", async () => {
+    button(already ? "Hide what is left of it" : `Hide ${THE[kind]} now`, "hide", async () => {
       if (shown.length > 0 && !pictures.value) throw new Failed("Say what happens to its pictures.");
       if (!reason.value) throw new Failed("Choose what it is hidden as.");
       let done;
       try {
-        done = await api("takedowns", { kind, id, report: reportId, reason: reason.value, note: note.value, confirm: p.confirm, ...(shown.length > 0 ? { picture: pictures.value } : {}) });
+        done = await api("takedowns", { kind, id, report, reason: reason.value, note: note.value, confirm: p.confirm, ...(shown.length > 0 ? { picture: pictures.value } : {}) });
       } catch (err) {
         if (err.status !== 409) throw err;
+        const now = await api("takedowns/preview", { kind, id, report });
+        // An earlier press whose answer never came: it is done, and a second one is a surprise to the server.
+        if (!already && now.verdict === "removed") {
+          sent(note.id, reason.id, `pictures-${kind}-${id}`);
+          return backSaying("It is hidden: an earlier press went through. See what is left to do by hand.");
+        }
         await draw();
-        throw new Failed("It changed while you were looking, so nothing was hidden. This is how it is now: look again.");
+        throw new Failed("It changed while you were looking, so nothing was hidden just now. This is how it is now: look again.");
       }
-      sent(note.id);
+      sent(note.id, reason.id, `pictures-${kind}-${id}`);
       const said = ["Hidden.", ...(done.gatewayTold ? [] : ["Our gateway has not confirmed yet. It is told again every few minutes."]),
         ...(done.picturesLeft.length ? [`${done.picturesLeft.length} of its pictures are still up.`] : []), "See what is left to do by hand."];
-      backSaying(said.join(" "));
+      return backSaying(said.join(" "));
     }, "Hiding"),
-    kind !== "account" && p.owner && el("button", { type: "button", click: () => go(() => hideView("account", p.owner, reportId, reportKind)) }, "Look at hiding the whole account instead"),
-    p.notes.length > 0 && el("details", { open: true }, el("summary", {}, "What this could not see, or leaves up"), p.notes.map((n) => el("p", {}, seen(n)))),
+    kind !== "account" && p.owner && el("button", { type: "button", click: () => swap(() => hideView({ kind: "account", id: p.owner, report, reason: ask.reason })) }, "Look at hiding the whole account instead"),
+    p.notes.length > 0 && el("details", { open: true }, el("summary", {}, "What this could not see, or leaves up"), p.notes.map((n) => el("p", {}, cut(seen(n), 600)))),
   ].filter(Boolean);
 }
 
@@ -529,7 +567,7 @@ async function downView() {
       el("p", {}, el("strong", {}, `${PAGES[t.kind]}, as: ${label(t.reason).toLowerCase()}`), `Since ${clock(t.at)}${t.report ? `, for report ${t.report}` : ""}.`),
       el("p", { class: "id" }, t.id),
       t.note && el("p", { class: "quiet" }, seen(t.note)),
-      t.kind !== "ref" && !["child-abuse", "intimate"].includes(t.reason) && putBackForm(t)))),
+      t.kind !== "ref" && !t.onlyByCommand && putBackForm(t)))),
   ];
 }
 
@@ -538,7 +576,7 @@ async function changesView() {
   return [
     back(),
     el("h1", {}, "What was done here"),
-    el("p", {}, "Each is also emailed to support@woco-net.com. If one was not you, somebody else is signed in: sign out, and ask for help at once."),
+    el("p", {}, "Each is also emailed to support@woco-net.com. If one was not you, somebody else is signed in. In Cloudflare: Zero Trust, Access controls, Applications, the desk, Edit. Take away its policy, then press Revoke existing tokens."),
     el("ul", { class: "rows" }, changes.map((l) => el("li", {}, el("p", {}, el("strong", {}, seen(l.what)), clock(l.at))))),
     changes.length === 0 && el("p", { class: "quiet" }, "Nothing yet."),
   ].filter(Boolean);

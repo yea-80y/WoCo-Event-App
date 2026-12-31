@@ -48,6 +48,16 @@ export function ncaRecord(reportId: string): NcaRecord | null {
   return r === "unreadable" ? null : r;
 }
 
+/** Every one kept, for a question about a page whose reports are long gone. Null: they cannot all be read. */
+export function allNcaRecords(): NcaRecord[] | null {
+  try {
+    const all = names().map((n) => read(n.slice(0, -5)));
+    return all.includes("unreadable") ? null : all.filter((r): r is NcaRecord => r !== null && r !== "unreadable");
+  } catch {
+    return null;
+  }
+}
+
 const names = (): string[] => (existsSync(DIR) ? readdirSync(DIR).filter((n) => FILE_RE.test(n)) : []);
 
 export function sweepNcaRecords(now = Date.now()): number {

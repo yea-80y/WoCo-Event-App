@@ -3,93 +3,80 @@
  * be stolen, so it holds nothing that cannot be undone, and only so much of the rest in an hour.
  */
 
-import type { MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
-import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
-import { isAbout, takedownOf } from "../report/opened.js";
-import { siteOwnerRefusal } from "../site/site-owner-rule.js";
-import { contentReportsHealth, getReport, listReports, rankOf, worstRankOf, type StoredReport } from "../report/store.js";
+import { concerns, onlyByCommand } from "../report/opened.js";
+import { getReport } from "../report/store.js";
 import { canonicalId, getTakedown, type TakedownKind } from "../takedown/store.js";
 import type { DeskEnv } from "./access.js";
 import { noteChange } from "./trail.js";
 
+/** An hour's worth for one person, tries included. Each report can hold somebody's address, and each page looked up an organiser's sales. */
+export const AN_HOUR = { reads: 100, looks: 60, hides: 20, putBacks: 5, changes: 200 } as const;
+const WHAT = { reads: "reports opened", looks: "pages looked up", hides: "things hidden", putBacks: "things put back", changes: "changes to reports" } as const;
+
+type Counted = keyof typeof AN_HOUR;
 const HOUR = 60 * 60_000;
-export const HIDES_AN_HOUR = 20;
-export const PUT_BACKS_AN_HOUR = 5;
-/** Far more than one person reads. Each report can hold somebody's address. */
-export const READS_AN_HOUR = 200;
 const hourly = (limit: number) => new SlidingWindowLimiter([{ limit, windowMs: HOUR }], 1);
-let [hides, putBacks, reads, readAlarms] = [hourly(HIDES_AN_HOUR), hourly(PUT_BACKS_AN_HOUR), hourly(READS_AN_HOUR), hourly(1)];
+const fresh = () => Object.fromEntries(Object.entries(AN_HOUR).map(([k, n]) => [k, { count: hourly(n), said: hourly(1) }])) as Record<Counted, { count: SlidingWindowLimiter; said: SlidingWindowLimiter }>;
+let limits = fresh();
+
+/** A refusal when the hour is used up. The first one is also emailed: it may not be the owner who used it up. */
+function tooMany(c: Context<DeskEnv>, what: Counted): Response | null {
+  if (limits[what].count.allow("all")) return null;
+  const text = `${AN_HOUR[what]} ${WHAT[what]}`;
+  if (limits[what].said.allow("all")) noteChange(`desk:${c.get("deskPerson")}`, `the limit was reached: ${text}, or tried, within an hour`);
+  return c.json({ ok: false, error: `The desk stops at ${text} an hour, tries included. Wait a little, or ask for a command.` }, 429);
+}
 
 /** Whole things only. A single file is told apart by looking at it, which the desk never does. */
 const DESK_KINDS: readonly string[] = ["event", "site", "account"] satisfies TakedownKind[];
 
-/** A child or a private image: rank 0 and 1. */
-const isWorst = (rank: number): boolean => rank < 2;
+type Named = { kind: TakedownKind; id: string; body: Record<string, unknown> };
 
-/** The report is about this, or about something this account made. By our own records, never by what its page says. */
-function concerns(t: StoredReport["target"], kind: TakedownKind, id: string): boolean {
-  if (isAbout(t, kind, id)) return true;
-  const named = kind === "account" ? takedownOf(t) : null;
-  if (named?.kind === "site") return siteOwnerRefusal(named.id, id) === null;
-  return named?.kind === "event" && (getRecordedFeedSigner(named.id)?.creatorAddress === id || !!getTakedown(kind, id)?.events?.includes(named.id));
-}
-
-/** Taken down as one of the two worst, or ever reported as one. Also when a report that could say so is gone. */
-export function onlyByCommand(kind: TakedownKind, id: string): boolean {
-  const row = getTakedown(kind, id);
-  if (!row) return false;
-  const said = [{ reason: row.reason, report: row.report }, ...(row.also ?? [])];
-  if (said.some((s) => isWorst(rankOf(s.reason))) || contentReportsHealth().unreadable !== 0) return true;
-  const answers = said.flatMap((s) => (s.report ? [getReport(s.report)] : []));
-  return answers.some((r) => !r || isWorst(worstRankOf(r))) || listReports().some((r) => isWorst(worstRankOf(r)) && concerns(r.target, kind, id));
-}
-
-const body = async (c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> => {
-  const b = await c.req.json().catch(() => null);
-  return b && typeof b === "object" ? (b as Record<string, unknown>) : {};
-};
-const kindIn = (b: Record<string, unknown>): TakedownKind | null => (typeof b.kind === "string" && DESK_KINDS.includes(b.kind) ? (b.kind as TakedownKind) : null);
-const NOT_HERE = "Only an event, a website or an account can be hidden here. A single file needs a command.";
-
-export const lookAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => {
-  const b = await body(c);
-  if (!kindIn(b) || b.refs !== undefined) return c.json({ ok: false, error: NOT_HERE }, 400);
-  return next();
-};
-
-export const hideAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => {
-  const b = await body(c);
-  if (!kindIn(b) || b.refs !== undefined) return c.json({ ok: false, error: NOT_HERE }, 400);
-  const [kind, report] = [kindIn(b)!, typeof b.report === "string" ? getReport(b.report) : null];
+async function named(c: Context<DeskEnv>): Promise<Named | string> {
+  const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (typeof b?.kind !== "string" || !DESK_KINDS.includes(b.kind) || b.refs !== undefined) return "Only an event, a website or an account can be hidden or put back here. A single file needs a command.";
+  const kind = b.kind as TakedownKind;
   const id = typeof b.id === "string" ? canonicalId(kind, b.id) : null;
-  if (!id || !report || !concerns(report.target, kind, id)) {
-    return c.json({ ok: false, error: "Hiding something here starts from a report about it, or about something the account made. For anything else, ask for a command." }, 400);
+  return id ? { kind, id, body: b } : `Not a valid ${kind} id`;
+}
+
+/** Looking at a page or hiding it starts from a report about it: nobody goes through the organisers one by one from here. */
+const fromReport = (what: "looks" | "hides"): MiddlewareHandler<DeskEnv> => async (c, next) => {
+  const n = await named(c);
+  if (typeof n === "string") return c.json({ ok: false, error: n }, 400);
+  const report = typeof n.body.report === "string" ? getReport(n.body.report) : null;
+  if (!report || !concerns(report.target, n.kind, n.id)) {
+    return c.json({ ok: false, error: "This starts from a report about it, or about something the account made. For anything else, ask for a command." }, 400);
   }
-  if (!hides.allow("all")) return c.json({ ok: false, error: `The desk hides at most ${HIDES_AN_HOUR} things an hour. For more now, ask for a command.` }, 429);
-  return next();
+  return tooMany(c, what) ?? next();
 };
+export const lookAtDesk = fromReport("looks");
+export const hideAtDesk = fromReport("hides");
 
 export const putBackAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => {
-  const b = await body(c);
-  const kind = kindIn(b);
-  if (!kind) return c.json({ ok: false, error: "Only an event, a website or an account can be put back here." }, 400);
-  const id = typeof b.id === "string" ? canonicalId(kind, b.id) : null;
-  if (!id) return c.json({ ok: false, error: `Not a valid ${kind} id` }, 400);
-  if (onlyByCommand(kind, id)) {
-    return c.json({ ok: false, error: "This was about a child or a private image, or the report that would say so cannot be read, so it cannot be put back from here. It needs a command." }, 403);
+  const n = await named(c);
+  if (typeof n === "string") return c.json({ ok: false, error: n }, 400);
+  const row = getTakedown(n.kind, n.id);
+  if (row && onlyByCommand(row)) {
+    return c.json({ ok: false, error: "This was about a child or a private image, or what would say so cannot be read, so it cannot be put back from here. It needs a command." }, 403);
   }
-  if (!putBacks.allow("all")) return c.json({ ok: false, error: `The desk puts back at most ${PUT_BACKS_AN_HOUR} things an hour. For more now, ask for a command.` }, 429);
-  return next();
+  return tooMany(c, "putBacks") ?? next();
 };
 
 /** One report opened. The list itself holds no address and no words, so it is not counted. */
-export const readAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => {
-  if (c.req.param("id") === "queue" || reads.allow("all")) return next();
-  if (readAlarms.allow("all")) noteChange(`desk:${c.get("deskPerson")}`, `${READS_AN_HOUR} reports were opened within an hour, so no more open for now`);
-  return c.json({ ok: false, error: `The desk opens at most ${READS_AN_HOUR} reports an hour. Wait a little, or ask for a command.` }, 429);
+export const readAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => (c.req.param("id") === "queue" ? null : tooMany(c, "reads")) ?? next();
+
+export const changeAtDesk: MiddlewareHandler<DeskEnv> = async (c, next) => tooMany(c, "changes") ?? next();
+
+/** What was hidden can still be fetched elsewhere by its Swarm address, and nobody at the desk has a use for one. */
+export const withoutFiles: MiddlewareHandler<DeskEnv> = async (c, next) => {
+  await next();
+  const kept = JSON.stringify(await c.res.json(), (k, v: unknown) => (k === "refs" || k === "feedSigner" ? undefined : typeof v === "string" ? v.replace(/[0-9a-f]{64}/gi, "(a file)") : v));
+  c.res = new Response(kept, { status: c.res.status, headers: c.res.headers });
 };
 
 export function _resetDeskLimitsForTest(): void {
-  [hides, putBacks, reads, readAlarms] = [hourly(HIDES_AN_HOUR), hourly(PUT_BACKS_AN_HOUR), hourly(READS_AN_HOUR), hourly(1)];
+  limits = fresh();
 }

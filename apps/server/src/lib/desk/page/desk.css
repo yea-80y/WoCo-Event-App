@@ -18,7 +18,7 @@ a { color: var(--go); }
 .soon { color: var(--soon); }
 .id { font: .8125rem/1.4 ui-monospace, Menlo, monospace; color: var(--soft); overflow-wrap: anywhere; user-select: all; }
 /* What a stranger wrote always stands apart from what we say. */
-.theirs { margin: .5rem 0; padding: .5rem 0 .5rem .875rem; border-left: 3px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.theirs { max-height: 24rem; overflow: auto; margin: .5rem 0; padding: .5rem 0 .5rem .875rem; border-left: 3px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 button, .button { display: block; width: 100%; min-height: 3rem; padding: .75rem 1rem; margin: .625rem 0; font: inherit; font-weight: 600; text-align: center; text-decoration: none; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
 button.go { background: var(--go); border-color: var(--go); color: var(--go-ink); }

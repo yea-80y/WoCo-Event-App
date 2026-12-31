@@ -10,10 +10,10 @@ import { liveTakedownDeps, stillHidden } from "../lib/takedown/actions-live.js";
 import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.js";
 import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
 import { recordNca, type NcaAnswer } from "../lib/report/nca-record.js";
-import { isHidden, openedReport } from "../lib/report/opened.js";
+import { hiddenBy, onlyByCommand, openedReport } from "../lib/report/opened.js";
 import { reportQueue } from "../lib/report/queue.js";
 import {
-  closeReport, contentReportsHealth, FOLLOW_UPS, getReport, HANDLED_KINDS, handleReportAs, listReports, reopenReport, REPORT_OUTCOMES, tickReport, worstRankOf,
+  closeReport, contentReportsHealth, FOLLOW_UPS, getReport, HANDLED_KINDS, handleReportAs, kindOf, listReports, reopenReport, REPORT_OUTCOMES, tickReport, worstRankOf,
   type ReportOutcome,
 } from "../lib/report/store.js";
 
@@ -55,7 +55,8 @@ function ncaAnswer(body: Body, now = Date.now()): NcaAnswer | null {
   const [number, reportedOn, none] = [field(body, "ncaNumber", 100), field(body, "ncaDate", 10), field(body, "ncaNone", 1_000)];
   if (!number) return none ? { none } : null;
   const day = /^\d{4}-\d{2}-\d{2}$/.test(reportedOn) ? Date.parse(reportedOn) : NaN;
-  return !none && day <= now ? { number, reportedOn } : null;
+  // An hour ahead: past midnight here in summer, the day has not begun yet in UTC.
+  return !none && day <= now + 60 * 60_000 ? { number, reportedOn } : null;
 }
 
 /** What a change answers with: reading a whole report is a request of its own, which the desk counts. */
@@ -98,7 +99,7 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
   const routes = new Hono<E>();
 
   /** GET /content-reports/queue - the open ones, a line for each page, most serious first. No addresses, nothing anybody typed. */
-  routes.get("/content-reports/queue", (c) => c.json({ ok: true, data: { ...reportQueue(listReports("open"), isHidden), health: contentReportsHealth() } }));
+  routes.get("/content-reports/queue", (c) => c.json({ ok: true, data: { ...reportQueue(listReports("open"), hiddenBy()), health: contentReportsHealth() } }));
 
   /** GET /content-reports/:id - one report whole, with what is known about the page it names. Logged by its reference. */
   routes.get("/content-reports/:id", (c) => {
@@ -132,11 +133,12 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
     if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
     const kind = HANDLED_KINDS.find((k) => k.id === body?.kind)?.id;
     if (!kind) return c.json({ ok: false, error: `\`kind\` is one of ${HANDLED_KINDS.map((k) => k.id).join(", ")}` }, 400);
+    const was = getReport(c.req.param("id"));
     const done = handleReportAs(c.req.param("id"), by, kind, field(body, "note", 2_000));
     if (!done.ok && done.why === "no-reason") return c.json({ ok: false, error: NOT_CHANGED[done.why] }, 400);
     if (!done.ok) return c.json({ ok: false, error: NOT_CHANGED[done.why] }, done.why === "missing" ? 404 : done.why === "not-saved" ? 503 : 409);
     console.log(`[moderation] content report ${done.report.id} handled as ${kind} by ${by}`);
-    did(by, `report ${done.report.id} is now handled as ${kind}`);
+    if (was && kindOf(was) !== kind) did(by, `report ${done.report.id} is now handled as ${kind}`);
     return c.json({ ok: true, data: { report: brief(done.report), health: contentReportsHealth() } });
   });
 
@@ -186,7 +188,7 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
 
   /** GET /takedowns - what is down now, and any file the gateway refuses that nothing here denies. */
   routes.get("/takedowns", (c) =>
-    c.json({ ok: true, data: { health: { ...takedownsHealth(), gateway: gatewayDenyHealth() }, takedowns: listTakedowns(), gatewayExtras: gatewayExtras() } }));
+    c.json({ ok: true, data: { health: { ...takedownsHealth(), gateway: gatewayDenyHealth() }, takedowns: listTakedowns().map((t) => ({ ...t, onlyByCommand: onlyByCommand(t) })), gatewayExtras: gatewayExtras() } }));
 
   /**
    * POST /takedowns/preview   { kind: event|site|account|ref, id, refs? }

@@ -79,7 +79,7 @@ export function buildDeskEmail(lines: DeskChange[], more: number): OutboundEmail
     `${lines.length + more} change${lines.length + more === 1 ? " was" : "s were"} made at the safety desk:`, "",
     ...lines.map((l) => `${l.at.slice(0, 16).replace("T", " ")} UTC  ${l.what}  (${l.by})`),
     ...(more > 0 ? [`... and ${more} more, in the next email.`] : []),
-    "", "If you did not do this, somebody else is signed in. In Cloudflare: Zero Trust, Access controls, Applications, and delete the desk's policy.",
+    "", "If this was not you, somebody else is signed in. In Cloudflare: Zero Trust, Access controls, Applications, the desk, Edit. Take away its policy, so nobody new gets in, then press Revoke existing tokens, which ends the sign-ins there are.",
   ].join("\n");
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return {

@@ -176,7 +176,7 @@ async function checkFile(ref: string, own: string | null, deps: TakedownDeps, as
   const unsure = what === "unreadable" || shown === null;
   const says = [
     ...(what === "other" ? ["It is not a picture: it could be part of the app, or of every website"] : []),
-    ...(others.length > 0 ? [`Another event shows it too: ${others.slice(0, 5).map((e) => `${e.title} (${e.eventId})`).join(", ")}`] : []),
+    ...(others.length > 0 ? [`Another event shows it too: ${others.slice(0, 5).map((e) => `${JSON.stringify(String(e.title).slice(0, 80))} (${e.eventId})`).join(", ")}`] : []),
     ...(unsure ? ["It could not be checked fully just now"] : []),
   ];
   return {
@@ -210,7 +210,7 @@ function pictureRefs(signed: unknown[], notes: string[]): string[] {
     if (!plain) odd.push(String(typeof x === "string" ? x : JSON.stringify(x)).slice(0, 100));
   }
   if (odd.length > 0) {
-    notes.push(`${odd.length} of its pictures ${odd.length === 1 ? "is" : "are"} not written as a plain address, so what the page shows may not be listed here: look at the page, and take any other file down by itself. ${odd.slice(0, 3).map((x) => JSON.stringify(x)).join(", ")}`);
+    notes.push(`${odd.length} of its pictures ${odd.length === 1 ? "is" : "are"} not written as a plain address, so what the page shows may not be listed here: look at the page, and take any other file down by itself.`);
   }
   return refs;
 }
