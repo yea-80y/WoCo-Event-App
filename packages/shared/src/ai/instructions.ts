@@ -98,7 +98,7 @@ In a block or column:
 - ticker=words~words~words, big words moving past
 
 Across the page, each on its own:
-- events=title (their events on sale), contact=title (a contact form), hours=day~times (repeat for each line)
+- events=title (a list of their events), contact=title (a contact form), hours=day~times (repeat for each line)
 
 Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
 
@@ -106,7 +106,13 @@ If they already have a website, and it is theirs:
 - Open every page in its menu first. Keep its pages, words and order.
 - Take its colours and fonts from its code or a screenshot. If you can see neither, say you guessed them and ask for a screenshot.
 - What stays on another site, such as a shop, is a button to its full https:// address.
-- Events sold on other sites: a row for each, with its name, its date and a button to its own page there. events= shows only events on WoCo.
+- Events sold on other sites, such as Skiddle: listing=name~YYYY-MM-DDTHH:MM~place~https:// address of that event's own page, once for each. They show wherever events= stands, beside their events on WoCo.
+
+If they only like the style of somebody else's website:
+- Take its layout and feel, never its words, name or pictures.
+- Before you make the link, ask in one message for what the pages need: what each should say, which photos and logo they have, and whether they want the logo opening.
+
+Either way, end with the photos to have ready, by page and place.
 
 Example:
 ${SITE_LINK_EXAMPLE}

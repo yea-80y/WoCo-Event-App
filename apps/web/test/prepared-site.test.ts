@@ -49,6 +49,16 @@ test("editing on the page takes a link's rows as they are, so the first edit cha
   }
 });
 
+test("events sold on other sites are agreed to like buttons, and get the moment they begin on this device", () => {
+  const query = "name=A&page=Home&events=On&listing=Gig~2027-01-29T19:30~The%20Bar~https://www.skiddle.com/e/1&listing=Quiz~2027-02-02~~https://pub.example/";
+  const site = design(query);
+  assert.deepEqual(site.outsideEvents!.map((e) => e.at), [new Date(2027, 0, 29, 19, 30).toISOString(), new Date(2027, 1, 2, 23, 59).toISOString()]);
+  assert.deepEqual(outsideLinks(site), [{ label: "Gig", href: "https://www.skiddle.com/e/1" }, { label: "Quiz", href: "https://pub.example/" }]);
+  assert.equal(linksToAgree(site, linkOriginOf(read(query), site)).length, 2);
+  assert.deepEqual(texts(query), ["Check the date and address of the 2 events sold on other sites, and add their pictures."]);
+  assert.ok(!JSON.stringify(read(query)).includes("\"at\""), "the same link is the same design in every time zone");
+});
+
 test("each thing only the person can do is listed until it is done", () => {
   assert.deepEqual(texts("name=A&page=Home&text=Hello"), []);
   assert.match(texts("page=Home&text=Hello")[0]!, /name/);

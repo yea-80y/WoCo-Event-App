@@ -80,7 +80,7 @@ export type SiteEventAnswer =
  * list that a second try may bring.
  */
 export function planSiteEvents(input: {
-  site: Pick<Site, "pages" | "eventNames">;
+  site: Pick<Site, "pages" | "eventNames" | "outsideEvents">;
   events: readonly SiteEventEntry[];
   answers: readonly SiteEventAnswer[];
   at: number;

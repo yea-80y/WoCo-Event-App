@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { cardPrice, eventCard, eventsOnGrid, type EventCard, type EventFeed, type EventsGridSection, type Site } from '@woco/shared';
+  import { cardPrice, eventCard, listCards, outsideCards, type EventCard, type EventFeed, type EventsGridSection, type Site } from '@woco/shared';
   import { onMount } from 'svelte';
   import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
@@ -14,12 +14,14 @@
 
   let { section, site, apiUrl }: Props = $props();
 
-  let events = $state.raw<EventCard[]>([]);
-  let loadState = $state<'loading' | 'ready' | 'empty' | 'error'>('loading');
+  let own = $state.raw<EventCard[] | null>(null);
+  let failed = $state(false);
+  // Drawn from the site's own settings, so they are there even when ours cannot be read.
+  const events = $derived(own || failed ? listCards(section, own ?? [], outsideCards(site), Date.now()) : []);
+  const loadState = $derived(!own && !failed ? 'loading' : events.length > 0 ? 'ready' : failed ? 'error' : 'empty');
 
   function draw(cards: EventCard[]): void {
-    events = eventsOnGrid(section, cards, Date.now());
-    loadState = events.length === 0 ? 'empty' : 'ready';
+    own = cards;
   }
 
   /** The builder's preview: its events are not on the site yet, so each is read by itself, never from a kept list. */
@@ -38,7 +40,7 @@
   onMount(async () => {
     const preview = window.SITE_CONFIG?.previewEvents;
     if (preview) return void drawPreview(preview);
-    if (!(await drawCards(site.siteId, apiUrl, draw))) loadState = 'error';
+    if (!(await drawCards(site.siteId, apiUrl, draw))) failed = true;
   });
 
   function formatDate(iso: string): string {
@@ -89,8 +91,9 @@
 
     {:else}
       <div class="events-grid">
-        {#each events as ev (ev.eventId)}
-          {@const imgUrl = firstImageUrl(ev.imageHash, undefined, ev.storedOn)}
+        {#each events as ev ('outside' in ev ? ev.outside : ev.eventId)}
+          {@const storedOn = 'outside' in ev ? undefined : ev.storedOn}
+          {@const imgUrl = firstImageUrl(ev.imageHash, undefined, storedOn)}
           <article class="event-card">
             <div class="card-image" class:has-img={!!imgUrl}>
               {#if imgUrl}
@@ -99,15 +102,15 @@
                   alt={ev.title}
                   loading="lazy"
                   data-image-gateway-index="0"
-                  use:imageHeadStart={{ imageHash: ev.imageHash, storedOn: ev.storedOn }}
-                  onerror={(e) => useNextImageUrl(e, ev.imageHash, undefined, ev.storedOn)}
+                  use:imageHeadStart={{ imageHash: ev.imageHash, storedOn }}
+                  onerror={(e) => useNextImageUrl(e, ev.imageHash, undefined, storedOn)}
                 />
               {:else}
                 <div class="card-image-fallback" aria-hidden="true"></div>
               {/if}
             </div>
             <div class="card-body">
-              <p class="card-date">{formatDate(ev.startDate)} · {formatTime(ev.startDate)}</p>
+              <p class="card-date">{'outside' in ev ? ev.when : `${formatDate(ev.startDate)} · ${formatTime(ev.startDate)}`}</p>
               <h3 class="card-title">{ev.title}</h3>
               {#if ev.location}
                 <p class="card-location">
@@ -116,16 +119,21 @@
               {/if}
             </div>
             <div class="card-footer">
-              <span class="card-price">{cardPrice(ev.price, 'Free')}</span>
-              <a
-                class="card-cta"
-                href={siteLink('#/events/' + ev.eventId)}
-                aria-label="Get tickets for {ev.title}"
-              >Tickets →</a>
+              {#if 'outside' in ev}
+                <a class="card-cta" href={ev.href} target="_blank" rel="noopener noreferrer" aria-label="{ev.title} on {ev.host}">{ev.host} ↗</a>
+              {:else}
+                <span class="card-price">{cardPrice(ev.price, 'Free')}</span>
+                <a
+                  class="card-cta"
+                  href={siteLink('#/events/' + ev.eventId)}
+                  aria-label="Get tickets for {ev.title}"
+                >Tickets →</a>
+              {/if}
             </div>
           </article>
         {/each}
       </div>
+      {#if failed}<p class="notice">Some events could not be loaded. Please try again.</p>{/if}
     {/if}
   </div>
 </section>

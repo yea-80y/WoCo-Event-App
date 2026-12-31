@@ -7,7 +7,8 @@
  */
 import { escapeHtmlAttribute as esc } from "./render.js";
 import { eventAddresses } from "./event-paths.js";
-import { eventsOnGrid, type EventCard } from "./events-grid.js";
+import { listCards, type EventCard } from "./events-grid.js";
+import { outsideCards, type OutsideCard } from "./outside-events.js";
 import { pagePath, pagesWithPaths, SITE_HTML_MAX_BYTES } from "./page-paths.js";
 import { safeHref } from "./safe-href.js";
 import type { Page, Section, Site } from "./types.js";
@@ -19,9 +20,9 @@ const tag = (name: string, v: unknown): string => (text(v) ? `<${name}>${esc(tex
 export interface ListedEvents { at: number; cards: readonly (EventCard & { when: string })[] }
 
 /** What the words of a page are made with: the addresses the site has, found once, and its events. */
-interface Around { paths: ReadonlySet<string>; eventAt: ReadonlyMap<string, string>; events?: ListedEvents }
+interface Around { paths: ReadonlySet<string>; eventAt: ReadonlyMap<string, string>; events?: ListedEvents; outside: readonly OutsideCard[] }
 const around = (site: Site, eventPaths?: boolean, events?: ListedEvents): Around =>
-  ({ paths: new Set(["", ...pagesWithPaths(site, eventPaths).map((p) => p.path)]), eventAt: eventAddresses(site.eventNames), events });
+  ({ paths: new Set(["", ...pagesWithPaths(site, eventPaths).map((p) => p.path)]), eventAt: eventAddresses(site.eventNames), events, outside: events ? outsideCards(site) : [] });
 
 /**
  * Markdown marks removed; the words of a link are kept. The server runs this on organisers' text,
@@ -58,8 +59,9 @@ function link({ paths }: Around, label: unknown, href: unknown): string {
   return to ? `<p><a href="${esc(to)}">${esc(text(label))}</a></p>` : tag("p", label);
 }
 
-/** An event in a list: its name, leading to its own page, and what the list's card says of it. */
-function listed({ eventAt }: Around, e: ListedEvents["cards"][number]): string {
+/** An event in a list: its name, leading to its own page or to where it is sold, and what the list's card says of it. */
+function listed({ eventAt }: Around, e: ListedEvents["cards"][number] | OutsideCard): string {
+  if ("outside" in e) return `<h3><a href="${esc(e.href)}">${esc(e.title)}</a></h3>${tag("p", [e.when, e.location].filter(Boolean).join(" - "))}`;
   const path = eventAt.get(e.eventId);
   const title = path ? `<a href="./${esc(path)}">${esc(e.title)}</a>` : esc(e.title);
   return `<h3>${title}</h3>${tag("p", [e.when, e.location, e.price].filter(Boolean).join(" - "))}`;
@@ -86,7 +88,7 @@ function sectionWords(a: Around, s: Section): string {
           default: return "";
         }
       }).join("");
-    case "eventsGrid": return tag("h2", s.title) + (a.events ? eventsOnGrid(s, a.events.cards, a.events.at) : []).map((e) => listed(a, e)).join("");
+    case "eventsGrid": return tag("h2", s.title) + (a.events ? listCards(s, a.events.cards, a.outside, a.events.at) : []).map((e) => listed(a, e)).join("");
     case "featuredEvent": return tag("h2", s.title) + (a.events?.cards ?? []).filter((e) => e.eventId === s.eventId).map((e) => listed(a, e)).join("");
     // A shop and a form have no words of their own until they load.
     default: return "title" in s ? tag("h2", s.title) : "";

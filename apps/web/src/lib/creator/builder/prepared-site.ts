@@ -5,7 +5,7 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, type LayoutItem, type Site, type SiteEventEntry } from "@woco/shared";
+import { outsideCards, outsideStartsAt, SITE_SCHEMA_VERSION, siteEventsIndexTopic, type LayoutItem, type Site, type SiteEventEntry } from "@woco/shared";
 import type { PreparedSite } from "@woco/shared/site/site-link";
 import type { SiteLinkOrigin } from "./site-drafts.js";
 
@@ -28,6 +28,7 @@ export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.
     theme: prepared.theme,
     nav: prepared.nav,
     pages: prepared.pages,
+    ...(prepared.outsideEvents ? { outsideEvents: prepared.outsideEvents.map((e) => ({ ...e, at: outsideStartsAt(e.starts) ?? undefined })) } : {}),
     contact: {},
     socials: {},
     eventsIndexTopic: siteEventsIndexTopic(siteId),
@@ -50,13 +51,14 @@ function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string }> 
 
 export interface OutsideLink { label: string; href: string }
 
-/** The buttons that leave the site, each once: a "Follow us" on every page is one thing to check. */
+/** The buttons and events that leave the site, each once: a "Follow us" on every page is one thing to check. */
 export function outsideLinks(site: Site): OutsideLink[] {
   const out: OutsideLink[] = [];
   for (const { item } of partsOf(site)) if (item.kind === "button" && item.href && !item.href.startsWith("#")) out.push({ label: item.label, href: item.href });
   for (const page of site.pages) for (const s of page.sections) {
     if (s.type === "hero" && s.ctaHref && !s.ctaHref.startsWith("#")) out.push({ label: s.ctaLabel ?? "", href: s.ctaHref });
   }
+  for (const e of outsideCards(site)) out.push({ label: e.title, href: e.href });
   return out.filter((l, i) => out.findIndex((o) => o.href === l.href && o.label === l.label) === i);
 }
 
@@ -106,7 +108,9 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] 
   const contact = sections.find((s) => s.type === "contactForm");
   // Only the first form's address is used (server, contactFormAddress).
   if (contact?.type === "contactForm" && !contact.emailTo.trim()) todo.push({ text: "Say which email address your contact form sends to.", place: { section: contact.id } });
-  if (events.length === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show.", place: { tab: "events" } });
+  const elsewhere = outsideCards(site).length;
+  if (elsewhere > 0) todo.push({ text: `Check the date and address of ${elsewhere === 1 ? "the event" : `the ${elsewhere} events`} sold on other sites, and add ${elsewhere === 1 ? "its picture" : "their pictures"}.`, place: { tab: "events" } });
+  if (events.length === 0 && elsewhere === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show.", place: { tab: "events" } });
   const hours = sections.find((s) => s.type === "openingHours");
   if (hours) todo.push({ text: "Check your opening hours.", place: { section: hours.id } });
   return todo;

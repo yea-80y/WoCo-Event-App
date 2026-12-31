@@ -1468,6 +1468,10 @@
           {siteEvents}
           published={!!feedHash || publishState === 'done'}
           onsiteeventschange={(ev) => siteEvents = ev}
+          outsideEvents={site.outsideEvents ?? []}
+          onoutsidechange={(ev) => { site.outsideEvents = ev.length > 0 ? ev : undefined; }}
+          gateway={gatewayUrl}
+          addPhoto={(file) => addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl })}
         />
       {:else if FEATURES.shopAllowed && tab === 'shop'}
         <ShopTab
