@@ -44,7 +44,7 @@
   }
 
   let addresses = $state<HTMLElement | undefined>();
-  $effect(() => { if (urge > 0) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
+  $effect(() => { if (urge > 0) addresses?.scrollIntoView({ block: "start", behavior: "smooth" }); });
 </script>
 
 <section class="note" id="link-note" aria-labelledby="link-note-heading">
@@ -93,6 +93,7 @@
   {#if outside.length > 0}
     <div class="addresses" class:urge={urge > 0} bind:this={addresses}>
       <h3>These links leave your website</h3>
+      {#if urge > 0}<p class="warn" role="alert">Check these addresses before you publish, then press “These are right”.</p>{/if}
       <ul>
         {#each linksByOwner(outside) as { owner, links } (owner)}
           <li>
@@ -109,7 +110,6 @@
           </li>
         {/each}
       </ul>
-      {#if urge > 0}<p class="warn" role="alert">Check these addresses before you publish.</p>{/if}
       <button type="button" class="agree" onclick={onagree}>These are right</button>
     </div>
   {/if}
@@ -150,7 +150,7 @@
   .add:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
   .busy { opacity: 0.6; cursor: default; }
   .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .addresses { display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; width: 100%; padding: 0.75rem; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  .addresses { scroll-margin-top: calc(var(--tab-bar, 0px) + 0.5rem); display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; width: 100%; padding: 0.75rem; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .urge { border-color: var(--warning); }
   .addresses strong { color: var(--text); }
   .full { font-size: 0.8125rem; }
