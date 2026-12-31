@@ -1,73 +1,69 @@
 /**
- * When the organiser's pages are looked at for having to be published again (refresh-run.ts): once
- * for each account that opens the organiser app, and a moment after every change of an event. One run
- * at a time; a change during one is looked at after it. Small, and loaded with the organiser app;
+ * What the organiser app knows of its published pages being behind their events (refresh-when.ts,
+ * refresh-run.ts), for the screens that say so. Small, and loaded with the organiser app;
  * everything that publishes is loaded when it is needed.
  */
 import { onPagesChanged } from "../../api/pages-changed.js";
 import { auth } from "../../auth/auth-store.svelte.js";
-import type { RefreshStatus } from "./refresh-run.js";
-
-/** Several changes in a row are one publish. */
-const SETTLE_MS = 3_000;
-/** "Up to date" says so, then goes. */
-const DONE_MS = 6_000;
+import type { RefreshStatus, StuckPage } from "./refresh-run.js";
+import { refreshWhen } from "./refresh-when.js";
 
 class PageRefresh {
-  /** For the status line. Null: nothing to say. */
+  /** The latest, for a line under what was just saved (PagesLine). */
   status = $state.raw<RefreshStatus | null>(null);
+  /** The pages that need their organiser, until the next look has ended. */
+  stuck = $state.raw<StuckPage[]>([]);
 
-  #asked = false;
-  #running = false;
-  #wake = () => {};
+  /** Screens that say themselves how it goes: the notice leaves it to them. */
+  #lines = $state(0);
+  #closed = $state("");
+  readonly #said = $derived(this.stuck.map((p) => `${p.id} ${p.wants}`).join());
+  /** What the notice is about: none while a screen says it, nor once it was put off. */
+  readonly notice = $derived(this.#lines === 0 && this.#said !== this.#closed ? this.stuck : []);
 
+  readonly #when = refreshWhen({
+    account: () => auth.parent?.toLowerCase() ?? null,
+    run: async (account, io, tried) => (await import("./refresh-live.js")).refreshPagesOf(account, io, tried),
+    show: (status) => {
+      // A look nobody asked for with a change of theirs is no news until it has ended.
+      if (status?.kind === "looking") return;
+      if (status?.kind === "behind") this.stuck = status.pages;
+      else if (status?.kind !== "updating") this.stuck = [];
+      // "Updated" stands until the next change: a later look with nothing to do does not take it back.
+      const news = status?.kind === "behind" || status?.kind === "updating" || status?.kind === "updated";
+      if (news || this.status?.kind !== "updated") this.status = status;
+    },
+    timer: (ms, then) => {
+      const id = setTimeout(then, ms);
+      return () => clearTimeout(id);
+    },
+    clock: Date.now,
+  });
+
+  /** After a change. */
   soon = (): void => {
-    this.#asked = true;
-    this.#wake();
-    if (this.#running) return;
-    this.#running = true;
-    void this.#run().finally(() => { this.#running = false; });
+    this.status = { kind: "looking" };
+    this.#when.soon();
   };
-
-  /** The organiser's button, once what it needs is open. */
-  retry = (): void => {
-    if (this.status) this.status = { kind: "updating", pages: this.status.pages };
-    this.soon();
+  now = (): Promise<RefreshStatus | null> => {
+    this.status = { kind: "looking" };
+    return this.#when.now();
   };
+  again = this.#when.again;
+  cameBack = this.#when.cameBack;
 
-  /** Until the time is up, or something changes (true). */
-  #wait = (ms: number): Promise<boolean> =>
-    new Promise((resolve) => {
-      const over = (woken: boolean) => {
-        clearTimeout(timer);
-        this.#wake = () => {};
-        resolve(woken);
-      };
-      const timer = setTimeout(over, ms, false);
-      this.#wake = () => over(true);
-    });
-
-  #say = (status: RefreshStatus): void => {
-    this.status = status;
-    if (status.kind === "done") setTimeout(() => { if (this.status === status) this.status = null; }, DONE_MS);
+  /** For as long as a screen says it. */
+  line = (): (() => void) => {
+    this.#lines++;
+    return () => { this.#lines--; };
   };
-
-  async #run(): Promise<void> {
-    while (this.#asked) {
-      while (this.#asked) {
-        this.#asked = false;
-        await this.#wait(SETTLE_MS);
-      }
-      const parent = auth.parent?.toLowerCase();
-      if (parent) {
-        await import("./refresh-live.js")
-          .then((m) => m.refreshPagesOf(parent, { say: this.#say, wait: this.#wait }))
-          .catch((e: unknown) => console.warn("[pages] not looked at:", e));
-      }
-      // Stopped half way: there is nothing true left to say.
-      if (this.status?.kind === "updating") this.status = null;
-    }
-  }
+  putOff = (): void => { this.#closed = this.#said; };
+  /** Another account. */
+  forget = (): void => {
+    this.status = null;
+    this.stuck = [];
+    this.#closed = "";
+  };
 }
 
 export const pageRefresh = new PageRefresh();
