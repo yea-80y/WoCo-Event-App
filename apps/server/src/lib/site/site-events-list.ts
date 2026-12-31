@@ -9,7 +9,8 @@
  *  - an event this server creates, edits, deletes or confirms on chain (`onEventChanged`);
  *  - an event its organiser signs in the browser (`onOrganiserSaved`);
  *  - the organiser's keys (#186: a passkey removed).
- * A dropped copy is read again a few seconds later, so the next visitor finds it ready.
+ * A dropped copy is read again a few seconds later, and one with something missing until it is
+ * whole (`swarm/rereads.ts`), so the next visitor finds it ready.
  *
  * Display only. Never the base of a write (`events-index.ts`), and checkout never reads it.
  * Cancelled events are filtered on every answer (`routes/sites.ts` `withoutHidden`).
@@ -21,9 +22,10 @@ import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
 import { onOrganiserSaved, savedRecently } from "../event/organiser-saved.js";
 import { getEventOnce, onEventChanged } from "../event/service.js";
 import { onKeyRingGeneration } from "../keyring/current-ring.js";
-import { publishedIds } from "../sub-ens/name-targets.js";
+import { publishedIds, publisherOf } from "../sub-ens/name-targets.js";
 import { createDisplayReadMemo, type DisplayRead } from "../swarm/display-read-memo.js";
 import { decodeJsonFeed, readFeedPageStrict } from "../swarm/feeds.js";
+import { createRereads } from "../swarm/rereads.js";
 import { freshWrittenEventsIndex } from "./events-index.js";
 import { EARLIER_SITE_OWNERS } from "./site-owner-rule.js";
 
@@ -33,8 +35,6 @@ export interface SiteEventsList {
 }
 
 const MIN = 60_000;
-/** After the last change: an edit is several saves, and the last one is the one to read. */
-let rereadAfterMs = 4_000;
 /** Websites read after a restart, the latest published first. */
 const WARM_MAX = 200;
 
@@ -46,7 +46,7 @@ const lists = createDisplayReadMemo<SiteEventsList>({
   isEmpty: () => false,
 });
 
-const rereads = new Map<string, NodeJS.Timeout>();
+const rereads = createRereads((siteId) => lists.refresh(siteId, () => load(siteId)));
 
 const ownedBy = (siteId: string, account: string) =>
   siteIdOwnedBy(siteId, account) || EARLIER_SITE_OWNERS.get(siteId) === account;
@@ -57,14 +57,23 @@ export function readSiteEventsList(siteId: string): Promise<DisplayRead<SiteEven
 }
 
 async function load(siteId: string): Promise<DisplayRead<SiteEventsList>> {
+  const read = await readList(siteId).catch((): DisplayRead<SiteEventsList> => ({ status: "error" }));
+  // One that could not be read at all only if it is there: in an outage every made-up id reads that way.
+  rereads.ended(siteId, read.status === "error" ? publisherOf("site", siteId) !== undefined : read.keep === "briefly");
+  return read;
+}
+
+async function readList(siteId: string): Promise<DisplayRead<SiteEventsList>> {
   let index = freshWrittenEventsIndex(siteId);
   if (!index) {
     const page = await readFeedPageStrict(Topic.fromString(siteEventsIndexTopic(siteId)), { forWrite: false });
     if (page.status === "error") return { status: "error" };
     // Publishing writes an index, also an empty one. Without one there is no such website (yet), and
-    // keeping that would let made-up ids push out the lists of real ones.
+    // keeping that would let made-up ids push out the lists of real ones. A published one has an index
+    // that was not found: briefly, so it never replaces a whole list still held.
     if (page.status === "absent") {
-      return { status: "ok", data: { index: { siteId, events: [], updatedAt: 0, schemaVersion: SITE_SCHEMA_VERSION }, events: [] }, keep: false };
+      const data = { index: { siteId, events: [], updatedAt: 0, schemaVersion: SITE_SCHEMA_VERSION }, events: [] };
+      return { status: "ok", data, keep: publisherOf("site", siteId) !== undefined ? "briefly" : false };
     }
     index = decodeJsonFeed<SiteEventsIndex>(page.data);
     if (!index || !Array.isArray(index.events)) return { status: "error" };
@@ -79,20 +88,10 @@ async function load(siteId: string): Promise<DisplayRead<SiteEventsList>> {
   return { status: "ok", data: { index, events }, ...(got.every((r) => r.whole) ? {} : { keep: "briefly" as const }) };
 }
 
-function rereadSoon(siteIds: string[]): void {
-  for (const siteId of siteIds) {
-    clearTimeout(rereads.get(siteId));
-    rereads.set(siteId, setTimeout(() => {
-      rereads.delete(siteId);
-      void readSiteEventsList(siteId);
-    }, rereadAfterMs).unref());
-  }
-}
-
 /** The site's index was just written. */
 export function siteEventsChanged(siteId: string): void {
   lists.invalidate(siteId);
-  rereadSoon([siteId]);
+  rereads.soon(siteId);
 }
 
 /** A feed is whatever its organiser signed: the field may be missing or not text. */
@@ -102,18 +101,18 @@ function madeBy(event: EventFeed, account: string): boolean {
 }
 
 function dropSitesOf(account: string): void {
-  rereadSoon(lists.invalidateWhere(
+  lists.invalidateWhere(
     (list) => list.events.some((e) => madeBy(e, account)),
     (siteId) => ownedBy(siteId, account),
-  ));
+  ).forEach(rereads.soon);
 }
 
 onEventChanged((eventId) => {
   const creator = getRecordedFeedSigner(eventId)?.creatorAddress.toLowerCase();
-  rereadSoon(lists.invalidateWhere(
+  lists.invalidateWhere(
     (list) => list.index.events.some((e) => e.eventId === eventId),
     (siteId) => !creator || ownedBy(siteId, creator),
-  ));
+  ).forEach(rereads.soon);
 });
 onOrganiserSaved(dropSitesOf);
 onKeyRingGeneration(dropSitesOf);
@@ -124,10 +123,3 @@ export async function refreshSiteEventsLists(): Promise<number> {
   for (const siteId of siteIds) await lists.refresh(siteId, () => load(siteId));
   return siteIds.length;
 }
-
-/** Tests only: the wait before a dropped list is read again. */
-export const __siteEventsListTestHooks = {
-  setRereadAfterMs(ms: number): void {
-    rereadAfterMs = ms;
-  },
-};

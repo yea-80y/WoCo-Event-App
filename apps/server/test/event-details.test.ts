@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
-  HOUR, MIN, app, chunks, details, event, eventReads, faulty, openEvent, organiser, passkeyRemoved, publishedPages, save, saved, service, shared, signed, until, withoutSwarm, world,
+  HOUR, MIN, app, chunks, details, event, eventReads, faulty, openEvent, organiser, passkeyRemoved, publishedPages, rereads, save, saved, service, shared, signed, until, withoutSwarm, world,
 } from "./helpers/kept-pages.js";
 
 /** The answer for an event that is not there: its status, and whether it says the event was deleted. */
@@ -104,7 +104,7 @@ test("changed details are read again by themselves, so the next visitor finds th
   const o = organiser();
   const [a, b] = [await event(o), await event(o)];
   await Promise.all([openEvent(a), openEvent(b)]);
-  details.__eventDetailsTestHooks.setRereadAfterMs(20);
+  rereads.setWaits(20);
   const before = [eventReads(o, a), eventReads(o, b)];
   saved.organiserSaved(o.account.address.toLowerCase());
   await until(() => eventReads(o, a) > before[0]! && eventReads(o, b) > before[1]!, "both read again");
@@ -148,6 +148,33 @@ test("an event that cannot be read for certain is not kept, and never replaces a
   await openEvent(eventId);
   await until(() => eventReads(o, eventId) > held, "read again behind");
   await withoutSwarm(async () => assert.equal((await openEvent(eventId)).title, "First title"));
+});
+
+test("what a save's own read could not tell for certain is read again until it can: the next visitor finds it ready", async () => {
+  const o = organiser();
+  const eventId = await event(o);
+  await openEvent(eventId);
+  const second = shared.versionedSocIdentifier(shared.contentFeedSocIdentifier(shared.eventContentTopic(eventId)), 1);
+  const next = Buffer.from(shared.calculateSocAddress(second, Buffer.from(o.signer.address.slice(2), "hex"))).toString("hex");
+  faulty.add(next);
+  rereads.setWaits(5, [400]);
+  /** Until nobody has read it for a while: how often it was asked for by then. */
+  const quiet = async () => {
+    for (let last = -1; ; ) {
+      const now = eventReads(o, eventId);
+      if (now === last) return now;
+      last = now;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  };
+  const before = eventReads(o, eventId);
+  saved.organiserSaved(o.account.address.toLowerCase());
+  await until(() => eventReads(o, eventId) > before, "the save's own read");
+  const own = await quiet();
+  faulty.clear();
+  await until(() => eventReads(o, eventId) > own, "read again although nobody asked");
+  await quiet();
+  assert.equal((await withoutSwarm(() => openEvent(eventId))).title, "First title", "ready, with Swarm silent");
 });
 
 test("the signer a caller names is not used for a recorded event, and shares nothing for another", async () => {
