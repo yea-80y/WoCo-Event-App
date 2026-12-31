@@ -2,7 +2,7 @@
  * What a website's events say now and the address of each, for a publish of the site
  * (`@woco/shared/site/site-events`). Loaded only when an organiser publishes.
  */
-import { planSiteEvents, SITE_EVENTS_MAX } from "@woco/shared";
+import { planSiteEvents, siteEventIds } from "@woco/shared";
 import type { ApiResponse, Site, SiteEventAnswer, SiteEventEntry } from "@woco/shared";
 
 type Answers = ApiResponse<{ at: number; answers: SiteEventAnswer[] }>;
@@ -14,7 +14,7 @@ const TRY_AGAIN = "Could not read this website's events - try again in a minute.
  * event could not be read, and `data` is the publish without its page.
  */
 export async function readSiteEvents(site: Site, events: SiteEventEntry[], ask = askServer): Promise<ApiResponse<ReturnType<typeof planSiteEvents>>> {
-  const eventIds = [...new Set([...events.map((e) => e.eventId), ...Object.keys(site.eventNames ?? {})])].slice(0, SITE_EVENTS_MAX);
+  const eventIds = siteEventIds(site, events);
   if (eventIds.length === 0) return { ok: true, data: planSiteEvents({ site, events, answers: [], at: Date.now() }) };
   const res = await ask(eventIds);
   // A gateway's own error page is not something to show: it says nothing an organiser can use.

@@ -5,6 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import type { Site, SiteEventAnswer, SiteEventEntry } from "@woco/shared";
 import { app, chunks, event, faulty, feeds, indexOf, indexTopic, list, organiser, publishedPages, save, saved, send, shared, signed, topicHex, type Organiser } from "./helpers/kept-pages.js";
 
@@ -161,6 +162,25 @@ test("what cannot be read just now is never taken for a change", async () => {
   assert.deepEqual(await behind(o), UNSURE, "its settings");
   feeds.set(settings, kept);
   assert.deepEqual(await behind(o), NONE);
+});
+
+test("settings that name no end of events are read no further than a publish asks, and one account's questions wait for each other", async () => {
+  const o = organiser();
+  const site = await publish(o, [await gig(o)]);
+  await publishedPages([site]);
+  const topic = topicHex(shared.siteConfigTopic(site.id));
+  const settings = feeds.get(topic) as Record<string, unknown>;
+  const { siteEventIds, SITE_EVENTS_MAX } = shared;
+  const many = Object.fromEntries(Array.from({ length: 5_000 }, (_, i) => [`${i.toString(16).padStart(8, "0")}-0000-4000-8000-000000000000`, ""]));
+  assert.equal(siteEventIds({ eventNames: many }, []).length, SITE_EVENTS_MAX);
+  feeds.set(topic, { ...settings, eventNames: { "../../etc": "x" } });
+  assert.deepEqual(await behind(o), { ...NONE, unsure: true });
+  feeds.set(topic, settings);
+  assert.deepEqual(await Promise.all([behind(o), behind(o)]), [NONE, NONE]);
+  const src = readFileSync(new URL("../src/lib/site/pages-behind.ts", import.meta.url), "utf8");
+  assert.match(src, /siteEventAnswers\(ids, owner\)/);
+  assert.match(src, /const ids = siteEventIds\(/, "the ceiling is the publish's own");
+  assert.match(src, /pagesBehind = \(owner: string\).*=> oneAtATime\(owner\.toLowerCase\(\)/);
 });
 
 test("an event page is behind once its event says something else, and is named with its WoCo name", async () => {

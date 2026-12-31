@@ -16,6 +16,10 @@ import type { Site, SiteEventEntry } from "./types.js";
 /** Most events one publish can give a page. A site's list holds about 124 (one 4 KB page). */
 export const SITE_EVENTS_MAX = 200;
 
+/** The events a publish asks about: those on the site's list, then those with an address from an earlier publish. */
+export const siteEventIds = (site: Pick<Site, "eventNames">, events: readonly Pick<SiteEventEntry, "eventId">[]): string[] =>
+  [...new Set([...events.map((e) => e.eventId), ...Object.keys(site.eventNames ?? {})])].slice(0, SITE_EVENTS_MAX);
+
 export interface SiteEventCopy {
   eventId: string;
   featured?: true;

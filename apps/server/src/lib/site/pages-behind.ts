@@ -9,12 +9,13 @@
  * for a website's settings.
  */
 import { createHash } from "node:crypto";
-import { parseEventPageHead, planSiteEvents, type EventPageHead, type SiteEventCopies } from "@woco/shared";
+import { parseEventPageHead, planSiteEvents, siteEventIds, type EventPageHead, type SiteEventCopies } from "@woco/shared";
 import { withCancellation } from "../event/cancellations.js";
 import { readEventDetails } from "../event/event-details.js";
 import { allNameTargets, type NameTarget, type PageWords } from "../sub-ens/name-targets.js";
 import { buildVerdict } from "../takedown/gate.js";
-import { mapWithConcurrency } from "../util/concurrency.js";
+import { createKeyedQueue, mapWithConcurrency } from "../util/concurrency.js";
+import { isSafeIdParam } from "./deploy-config.js";
 import { suggestedHead } from "./event-head.js";
 import { resolveSiteConfig } from "./service.js";
 import { siteEventAnswers } from "./site-event-copies.js";
@@ -45,8 +46,10 @@ async function siteWordsNow({ id, owner, words }: Page): Promise<PageWords | nul
   const [list, config] = await Promise.all([readSiteEventsList(id), resolveSiteConfig(id)]);
   // Publishing writes a list, also an empty one: none found (`updatedAt` 0) is a read that missed it.
   if (list.status !== "ok" || !list.data.index.updatedAt || config.status !== "found") return null;
-  const ids = new Set([...list.data.index.events.map((e) => e.eventId), ...Object.keys(config.site.eventNames ?? {})]);
-  const answers = await siteEventAnswers([...ids], owner);
+  // The settings are the organiser's own signed words: held to what a publish may ask about.
+  const ids = siteEventIds(config.site, list.data.index.events);
+  if (!ids.every(isSafeIdParam)) return null;
+  const answers = await siteEventAnswers(ids, owner);
   if (answers.some((a) => "unread" in a)) return null;
   // The list as the browser that publishes is given it (GET /:id/events).
   const { events } = withoutHidden(list.data).index;
@@ -54,9 +57,12 @@ async function siteWordsNow({ id, owner, words }: Page): Promise<PageWords | nul
   return siteWords(planSiteEvents({ site: config.site, events, answers, at: words.at }).copies);
 }
 
-export async function pagesBehind(owner: string): Promise<PagesBehind> {
+/** One account's questions wait for each other: a second tab, or a script, never adds to the reads at once. */
+const oneAtATime = createKeyedQueue();
+export const pagesBehind = (owner: string): Promise<PagesBehind> => oneAtATime(owner.toLowerCase(), () => pagesBehindNow(owner.toLowerCase()));
+
+async function pagesBehindNow(account: string): Promise<PagesBehind> {
   const behind: PagesBehind = { sites: [], events: [], unsure: false };
-  const account = owner.toLowerCase();
   const latest = new Map<string, Page>();
   // A page published again under new keys has a second record: only the last one is what people see.
   for (const t of allNameTargets().sort((a, b) => a.at.localeCompare(b.at))) {

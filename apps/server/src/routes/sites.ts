@@ -622,7 +622,7 @@ sitesRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
 // events, whose files no longer say what their events say (auth). The app asks
 // after every change, and publishes those again.
 // ---------------------------------------------------------------------------
-const behindLimiter = new SlidingWindowLimiter([{ limit: 30, windowMs: 60_000 }, { limit: 600, windowMs: 3_600_000 }]);
+const behindLimiter = new SlidingWindowLimiter([{ limit: 20, windowMs: 60_000 }, { limit: 200, windowMs: 3_600_000 }]);
 
 sitesRouter.get("/mine/behind", requireAuth, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
