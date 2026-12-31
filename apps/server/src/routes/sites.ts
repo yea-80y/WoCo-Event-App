@@ -36,6 +36,7 @@ import {
   decodeJsonFeed,
   resolveFeedNextIndex,
 } from "../lib/swarm/feeds.js";
+import { invalidateContentFeedVersion } from "../lib/swarm/soc-upload.js";
 import {
   getBee,
   getPlatformSigner,
@@ -92,6 +93,10 @@ const sitesRouter = new Hono();
 
 /** What an app from before browser-built sites sees (#1032 slice 4). */
 const CLIENT_BUILD_REQUIRED_MESSAGE = "This version of the app can no longer publish websites - reload the page to update it, then publish again.";
+
+const SETTINGS_CHANGED_CODE = "SITE_SETTINGS_CHANGED";
+const SETTINGS_CHANGED_MESSAGE =
+  "Another version of this website was saved while this one was being published, in another tab or on another device. Publish again to use this one, or reload to see the other.";
 
 /** The kit a deploy builds against: the held release's, for the deploy's store. */
 async function liveRuntimeKit(store: SiteRuntimeStore): Promise<SiteRuntimeKit | null> {
@@ -981,7 +986,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
   let toSign: FeedUpdate | undefined;
 
   try {
-    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean; siteEvents?: unknown };
+    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean; siteEvents?: unknown; settingsVersion?: unknown };
     if (!body.apiUrl) return c.json({ ok: false, error: "apiUrl required" }, 400);
 
     // All three are free-form in the request body and all three are load-bearing
@@ -1021,6 +1026,14 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // ownership is settled, so a caller who isn't the owner can never hold it.
     endDeploy = beginDeploy(`site:${siteId}`);
     if (!endDeploy) return c.json({ ok: false, error: DEPLOY_IN_PROGRESS_MESSAGE, code: DEPLOY_IN_PROGRESS_CODE }, 409);
+
+    // Built from settings older than those there now: storing it would put back a design that was
+    // replaced since, in another tab or on another device. Newer than this server knew of: it looks
+    // again for the next one to ask, or that one could still be the older. An app from before says nothing.
+    if (published.status === "found" && published.siteFeedSigner && published.version !== undefined && typeof body.settingsVersion === "number") {
+      if (body.settingsVersion < published.version) return c.json({ ok: false, error: SETTINGS_CHANGED_MESSAGE, code: SETTINGS_CHANGED_CODE }, 409);
+      if (body.settingsVersion > published.version) invalidateContentFeedVersion(published.siteFeedSigner, siteConfigTopic(siteId));
+    }
 
     // Every site is built in the browser on the shared runtime release (#1032);
     // this server only checks that build. An app from before that sends none.
