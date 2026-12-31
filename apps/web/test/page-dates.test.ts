@@ -72,7 +72,7 @@ test("a number that ends a name is not a day", () => {
   assert.equal(days("From £8 - 20 Jan 2027"), "2027-01-20");
   assert.equal(days("18+ March 5, 2027"), "2027-03-05");
   for (const text of ["S Club 7\nMarch 2027", "Doors 19:30 January Blues Club"]) assert.equal(days(text), "", text);
-  for (const text of ["S Club 7 - 9 Jan 2027", "Night 2 - 12 Feb 2027", "U-18 - 20 Jan 2027", "Maroon 5 January 9", "Jan 5 Feb 6"]) assert.equal(days(text), "?", text);
+  for (const text of ["S Club 7 - 9 Jan 2027", "Night 2 - 12 Feb 2027", "U-18 - 20 Jan 2027", "Maroon 5 January 9"]) assert.equal(days(text), "?", text);
   assert.equal(days("Quiz Night 5 January 2027"), "2027-01-05", "with nothing else to be the day");
 });
 
@@ -87,6 +87,34 @@ test("a name's last word is not the date's first", () => {
   const text = "Empire of the Sun\n9 Jan";
   assert.deepEqual(datesIn(text, { day: DAY }).map((d) => [d.day, text.slice(d.from, d.to)]), [["2027-01-09", "9 Jan"]]);
   for (const tile of ["Sat\n9\nJan", "Jan\n9", `Sat${EDGE}9${EDGE}Jan`]) assert.equal(days(tile), "2027-01-09", "each in its own element");
+});
+
+test("a number in an element of its own is no day of a name that begins as a month does", () => {
+  for (const name of ["Jan Akkerman", "Marc Almond", "May Day Special", "June’s Night", "Jan-Erik Olsson", "April Wine"]) for (const number of ["18+\n", `18+${EDGE} \n`, "6\n", "6th\n", "Sat 6\n", `6${EDGE}`]) {
+    assert.equal(days(`${number}${name}`), "?", number + name);
+    assert.equal(days(`${number}${name}\nSat 6 Feb 2027`), "?, 2027-02-06", number + name);
+  }
+  assert.deepEqual(datesIn("6\nMarc Almond", { day: DAY }).map((d) => [d.unsure, d.weak]), [[true, true]], "any other date is believed before it");
+  for (const month of ["Feb", "Feb 2027", "February, The Barn", "Feb Sat", "Feb at 7pm", "Feb 7pm"]) for (const between of ["\n", EDGE]) assert.equal(days(`6${between}${month}`), "2027-02-06", month);
+  assert.equal(days("6\nenero de 2027", "es"), "2027-01-06");
+  assert.equal(days("15\nJan\nMarc Almond"), "2027-01-15", "a tile that holds its own month");
+  assert.equal(days("6 February The Barn"), "2027-02-06", "all one element");
+});
+
+test("a day between two months is the one's that nothing else can claim", () => {
+  for (const text of ["Jan 9 Marc Almond", "May 12 June Tabor", "Live Jan 9 Marc Almond", "Imelda May 12 June The Barn", `Jan${EDGE}9 Marc Almond`, `Imelda May${EDGE}12${EDGE}June Social`]) assert.equal(days(text), "?", text);
+  for (const text of ["Jan 5 Feb 6", "Jan 9 - 11 Marc Almond", "Jan 9 Feb 13 Mar 6", "S Club 7 March 5 June Tabor"]) assert.ok(days(text).startsWith("?"), text);
+  for (const text of ["Sat Jan 16 May Day Special", "Sat, Jan 16 Marc Almond"]) assert.equal(days(text), "2027-01-16", "nobody writes a weekday, a month and then another day and month");
+  assert.equal(days("Jan 9 2027 Marc Almond"), "2027-01-09");
+  for (const text of ["May 12 June 2027", "Imelda May 12 June", `April${EDGE}12 June`, "April\n12\nJune"]) assert.equal(days(text), "2027-06-12", text);
+  assert.equal(days("Jan 9 to Mar 6"), "2027-01-09, 2027-03-06");
+  for (const text of ["Jan 9\nMarc Almond", "Jan\n9\nMarc Almond", "Jan 9, Marc Almond", `Jan 9${EDGE}Marc Almond`]) assert.equal(days(text), "2027-01-09", text);
+  for (const text of ["January\n9 January The Barn", "January\n9\nJan", "Jan 9 Jan Akkerman"]) assert.equal(days(text), "2027-01-09", text);
+  assert.equal(datesIn("January\n9 January", { day: DAY })[0]!.from, 8, "a heading over the list is no part of its first date");
+  assert.equal(days("January 9 January 16 January 23"), "2027-01-09, 2027-01-16, 2027-01-23");
+  assert.equal(days("December\n9 January The Barn"), "2027-01-09", "a month to turn to, and the first of the list");
+  for (const [text, lang] of [["mar, 12 de enero de 2027", "es"], ["mar. 12 de enero", "es"], ["mar., 12 de xan. 2027", "gl"]]) assert.equal(days(text!, lang), "2027-01-12", `a Tuesday, not March (${lang})`);
+  assert.equal(days("mar 2 mar 2027", "es"), "2027-03-02");
 });
 
 test("a run begins on its first day", () => {

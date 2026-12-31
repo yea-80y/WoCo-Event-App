@@ -23,6 +23,8 @@ export interface WrittenDate {
   yearless?: true;
   /** A date, but of which day the page does not say: "05/02/2027", "Night 2 - 12 Feb". */
   unsure?: true;
+  /** Perhaps no date, or no longer the day: whatever else is written near it is believed first. */
+  weak?: true;
 }
 export interface WrittenTime { time: string; from: number; to: number }
 
@@ -105,6 +107,8 @@ export const JOINS = /^\s*(?:[-–—&+,/]|to|and|until|till|bis|und|au|et|al|y|
 /** Between a name and the day: punctuation, but not the hyphen inside "U-18". */
 const PARTS = /[,:;|()[\]•·–—@!?&+]|\s[-/]|[-/]\s/;
 const LEADS = new Set(["from", "on", "the", "runs", "vom", "du", "del", "dal"]);
+/** What a month goes on with in "6 February at 7pm", in a few languages. No name goes on so. */
+const AT = new Set(["at", "from", "um", "om", "kl", "a"]);
 
 const realDay = (y: number, m: number, d: number): boolean => m >= 1 && m <= 12 && d >= 1 && new Date(utc(y, m, d)).getUTCDate() === d;
 const fallsOn = (y: number, m: number, d: number): number => new Date(utc(y, m, d)).getUTCDay();
@@ -166,7 +170,12 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
     out.push({ day: iso(real, m, d), from: words[weekday === undefined ? first : first - 1]!.from, to: words[last]!.to, ...(y === null ? { yearless: true } : {}) });
     return true;
   };
-  const doubt = (first: number, last: number): void => { out.push({ day: "", from: words[first]!.from, to: words[last]!.to, unsure: true }); };
+  const doubt = (first: number, last: number, weak = false): void => { out.push({ day: "", from: words[first]!.from, to: words[last]!.to, unsure: true, ...(weak ? { weak: true } : {}) }); };
+  /** The month at `i` begins a name: "Marc Almond", "May Day Special", "June's Night". */
+  const runsOn = (i: number): boolean => {
+    const next = words[i + 1];
+    return next !== undefined && !next.edge && next.number === null && /^(?:\s*|['’-])$/.test(next.gap) && !weekdays.has(next.text) && !AT.has(next.text);
+  };
 
   /** 30/01/2027, 30.01.27, with nothing yet of which is the month. */
   const numeric = (i: number): { a: number; b: number; y: number } | null => {
@@ -221,12 +230,15 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
 
     // "January 30th, 2027", "Jan 30"
     const on = i + 1;
-    const monthDay = isDay(on) && near(on) && !isHour(on) && !numeric(on) && (!words[on]!.edge || apart(i)) && !ofTheNextMonth(on);
+    const its = isDay(on) && near(on) && !isHour(on) && !numeric(on) && (!words[on]!.edge || apart(i)) ? whoseDay(i, on) : "next";
+    const monthDay = its !== "next";
 
     if (dayMonth) {
       const d = words[before]!.number!, weekday = weekdayBefore(before), y0 = i + 1;
       let y = yearAt(y0, m, d, weekday), last = y === null ? i : y0;
       if (y === null && said(y0).length === 2 && words[y0]!.number === null && said(y0 + 1).length === 4) { y = yearAt(y0 + 1, m, d, weekday); if (y !== null) last = y0 + 1; }
+      // A badge or a tile beside a name, "18+" and "Jan Akkerman": the block may say its day in full further on.
+      if (across && y === null && runsOn(i)) { doubt(before, i, true); continue; }
       // "S Club 7 March 5, 2027": the year says which of the two numbers is the day.
       const full = monthDay && y === null && said(after(on)).length === 4 && yearAt(after(on), m, words[on]!.number!, undefined) !== null;
       const other = monthDay && y === null && (full || (across && !words[on]!.edge) || (!apart(before) && across === words[on]!.edge));
@@ -237,7 +249,10 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
         continue;
       }
     }
-    if (monthDay) {
+    if (its === "unsure") {
+      doubt(i, after(on) - 1);
+      i = after(on) - 1;
+    } else if (monthDay) {
       const d = words[on]!.number!, weekday = weekdayBefore(i);
       let last = after(on) - 1, tail = last;
       while (isDay(tail + 1) && /^\s?[-–—&+,/]\s?$/.test(words[tail + 1]!.gap) && !isHour(tail + 1)) tail = after(tail + 1) - 1;
@@ -253,12 +268,21 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
   yearsOfRuns();
   return out;
 
-  /** "Imelda May" before "12 June", "mar. 12 janv.": the day is said with the month after it. */
-  function ofTheNextMonth(day: number): boolean {
+  /** Whose is the day after the month at `i`, where another month follows it? "Imelda May 12 June" is the next one's, "Jan 9 Marc Almond" may be either's. */
+  function whoseDay(i: number, day: number): "this" | "next" | "unsure" {
+    // "mar. 12 janv.", "mar, 12 de enero": a Tuesday, and not March.
+    const tuesday = weekdays.has(said(i));
     let next = after(day);
     if (!months.has(said(next)) && isDay(next) && /^\s?[-–—]\s?$/.test(words[next]!.gap)) next = after(next);
-    if (!months.has(said(next)) || !blank(next)) return false;
-    return !(words[next]!.edge && !words[day]!.edge);
+    if (tuesday && words[next]?.number === null && said(next).length === 2) next++;
+    if (!months.has(said(next)) || !blank(next)) return "this";
+    const [d, then] = [words[day]!, words[next]!];
+    if (tuesday || (words[next + 1]?.number != null && said(next + 1).length === 4)) return "next";
+    if (months.get(said(next)) === months.get(said(i))) return d.edge ? "next" : "this";
+    if (then.edge && (!d.edge || runsOn(next))) return "this";
+    if (d.line && !then.edge) return "next";
+    if (weekdayBefore(i) !== undefined) return "this";
+    return runsOn(next) || (apart(i) && !d.edge) ? "unsure" : "next";
   }
 
   /** "Thu 4 - Sat 13 Feb", "4, 5 & 6 Feb": it begins on the first, and the month is said only once. */
