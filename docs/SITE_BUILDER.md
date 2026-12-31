@@ -174,14 +174,24 @@ website's list changes, the organiser app publishes again whichever of the accou
 say what their events say.
 
 - The server says which those are (`GET /api/sites/mine/behind`, `lib/site/pages-behind.ts`). Each deploy records a mark
-  of the words it stored (`name-targets.json`, `words`; `lib/site/page-words.ts`), and a page is behind when a publish now
-  would store another. A deploy whose pointer the organiser's browser signs counts only once that signature is stored.
-  A page published before the marks existed is never named: it needs one publish by hand first.
-- The app asks once per account when it opens and a few seconds after each change (`creator/pages/`), publishes, then
-  asks again. It uses only a session and a feed key already open on the device and never opens a sign-in or a passkey
-  sheet; when that is not enough, or a publish fails twice, a line says the page is out of date and has one button.
+  of the words it stored, and of which events each list shows (`name-targets.json`, `words`; `lib/site/page-words.ts`),
+  and a page is behind when a publish now would store another: also when an event has started and a list moves on. A page
+  published before the marks existed, or with a mark made another way (its `w1:`), is never named: it needs one publish
+  by hand first. Changing what goes into a mark without a new number publishes every page of everybody at once.
+- A deploy whose pointer the organiser's browser signs counts only once the update is read back and names that build
+  (`lib/site/page-signed.ts`): storage can lose an update it accepted, and keeps the first one given at a number. A lost
+  one frees its number, so the next publish leaves no gap in the feed.
+- The app looks at once after Save, Cancel and Delete, a few seconds after any other change, when an account opens the
+  organiser app and when a tab is come back to (`creator/pages/refresh-when.ts`); it publishes, then asks again
+  (`refresh-run.ts`). It uses only a session and a feed key already open on the device and never opens a sign-in or a
+  passkey sheet. A page that is refused twice is left alone until its own events change.
+- The screen where the change was made says how it went (`PagesLine.svelte`). Any other failure is a notice at the top of
+  the organiser pages and on the website's card, with the reason and one button. Success elsewhere says nothing.
 - A website goes out exactly as last published, from the organiser's own signed settings, never from a draft. Nothing
-  is published on a read that is not certain. It is a full publish, so it also moves the site to the latest runtime.
+  is published on a read that is not certain, and the server refuses a build from settings that were replaced since
+  (`SITE_SETTINGS_CHANGED`), the builder's too. It is a full publish, so it also moves the site to the latest runtime.
+- The builder's Publish stops when it cannot read the last published settings: they hold the words of each event's
+  address, and without them an event would change its address.
 - One publish at a time in a browser (`publish-lock.ts`, with the builder's Publish); between devices, the server's
   deploy guard. Parts of a site the server stored at its last publish are not sent again (in memory, `collection-publish.ts`):
   with 124 events, one changed title sends 11 of 272.
