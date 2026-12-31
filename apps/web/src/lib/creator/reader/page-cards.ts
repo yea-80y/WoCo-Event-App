@@ -46,7 +46,11 @@ export const EVENTS_READ_MAX = 400;
 const CARD_TEXT_MAX = 12_000;
 const CARD_PARTS_MAX = 1_500;
 const SKIP = new Set(["script", "style", "noscript", "template", "svg", "iframe", "nav", "footer", "select", "option"]);
-const INLINE = new Set(["a", "span", "b", "strong", "i", "em", "small", "abbr", "time", "sup", "sub", "mark", "u", "label"]);
+/** What the page has crossed out: the day before it moved, the price before the sale. */
+const STRUCK = new Set(["s", "del", "strike"]);
+/** By its class, and always: "hover:line-through" is only while the mouse is on it. */
+const STRUCK_LOOK = /(?:^|\s)(?:text-)?(?:decoration-)?(?:line-through|strikethrough)/;
+const INLINE = new Set(["s", "del", "strike", "ins", "a", "span", "b", "strong", "i", "em", "small", "abbr", "time", "sup", "sub", "mark", "u", "label"]);
 
 /** One element with where its words stand in the page's, so that asking about any part costs a look-up. */
 interface Part { el: PageElement; tag: string; hint: string; from: number; to: number; at: number; end: number; kids: Part[]; parent: Part | null }
@@ -100,16 +104,19 @@ const WRITTEN = /publish|updated|modified|entry-date|post-?date|posted/;
 export function readPage(body: PageElement, today: Today): Page {
   let text = "", nodes = 0, last = "\n";
   const say = (s: string): void => { if (s) { text += s; last = s.at(-1)!; } };
-  const exact: Page["exact"] = [], parts: Part[] = [], written: Part[] = [];
+  const exact: Page["exact"] = [], parts: Part[] = [], written: Part[] = [], struck: Part[] = [];
+  let crossed = false;
   const walk = (el: PageElement, tag: string, parent: Part | null): Part => {
     if (!INLINE.has(tag)) say("\n");
     else if (last === " ") say(EDGE);
     const part: Part = { el, tag, hint: `${attr(el, "class").slice(0, 300)} ${attr(el, "itemprop")}`.toLowerCase(), from: text.length, to: 0, at: parts.length, end: 0, kids: [], parent };
     parts.push(part);
+    const crosses = !crossed && (STRUCK.has(tag) || STRUCK_LOOK.test(part.hint) || attr(el, "style").includes("line-through"));
+    if (crosses) { struck.push(part); crossed = true; }
     const machine = attr(el, "datetime") || (tag === "abbr" ? attr(el, "title") : "") || (/^(?:start|end)date$/.test(attr(el, "itemprop").toLowerCase()) ? attr(el, "content") : "");
     const said = machine ? machineDate(machine) : null;
     if (tag === "time" && WRITTEN.test(part.hint) && !(said && said.day > today.day)) written.push(part);
-    else if (said && !/enddate/i.test(attr(el, "itemprop")) && !/\bdtend\b/.test(part.hint)) exact.push({ at: text.length, ...said });
+    else if (said && !crossed && !/enddate/i.test(attr(el, "itemprop")) && !/\bdtend\b/.test(part.hint)) exact.push({ at: text.length, ...said });
     for (let i = 0; i < el.childNodes.length && nodes < NODES_MAX && text.length < TEXT_MAX; i++) {
       const n = el.childNodes[i]!;
       nodes++;
@@ -121,14 +128,23 @@ export function readPage(body: PageElement, today: Today): Page {
     }
     part.to = text.length;
     part.end = parts.length;
+    if (crosses) crossed = false;
     // Words of two elements side by side are two words: "<b>Jan</b><b>6</b>".
     say(INLINE.has(tag) ? EDGE : "\n");
     return part;
   };
   const root = walk(body, "body", null);
-  let w = 0;
-  const dates = datesIn(text, today).filter((d) => { while (written[w] && written[w]!.to <= d.from) w++; return !(written[w] && written[w]!.from <= d.from); });
-  return { text, root, parts, dates, times: timesIn(text), exact, pictures: new Map() };
+  const posted = inAny(written), old = inAny(struck), gone = inAny(struck);
+  const dates = datesIn(text, today).filter((d) => !posted(d.from)).map((d): WrittenDate => (old(d.from) ? { ...d, weak: true } : d));
+  return { text, root, parts, dates, times: timesIn(text).filter((t) => !gone(t.from)), exact, pictures: new Map() };
+}
+/** Whether a place is in one of `parts`, none of which holds another, asked in the order of the page. */
+function inAny(parts: readonly Part[]): (at: number) => boolean {
+  let n = 0;
+  return (at) => {
+    while (parts[n] && parts[n]!.to <= at) n++;
+    return parts[n] !== undefined && parts[n]!.from <= at;
+  };
 }
 
 /** Those standing in [from, to), of a list in the order of the page. */
@@ -170,6 +186,8 @@ const ANOTHER_DAY = new Set("sale sales booking bookings until till til posted p
 /** And these within one line only, for they are badges and names too: "Just added", "The End". */
 const ANOTHER_DAY_HERE = new Set("available to through thru end ends close closes announced added was originally previously".split(" "));
 const MOVED_WORDS = new Set("moved rescheduled postponed changed".split(" "));
+/** "Extra date added", "Just announced": a badge on the event's own day, not the day it was announced. */
+const NEWS = /^(?:(?:just|newly) (?:announced|added)|(?:date|show|night)s? added)$/;
 const MOVED = /\b(?:re-?scheduled|postponed|moved|new date)\b/i;
 /** "Tickets on sale 10am Friday" before a date, "now booking to", "moved from": looked at word by word, back from it. */
 function anotherDay(before: string): boolean {
@@ -183,7 +201,7 @@ function anotherDay(before: string): boolean {
   }
   const word = all[k] ?? "";
   if (ANOTHER_DAY.has(word)) return true;
-  if (!here || (word === "to" && MOVED.test(before))) return false;
+  if (!here || (word === "to" && MOVED.test(before)) || NEWS.test(`${all[k - 1]} ${word}`)) return false;
   return ANOTHER_DAY_HERE.has(word) || (from && MOVED_WORDS.has(word));
 }
 function timeOf(page: Page, card: Part, day: string): string | undefined {
@@ -325,7 +343,8 @@ function readCard(page: Page, card: Part, today: string): FoundEvent | Unread | 
   if (links.length === 0) return null;
   const exact = within(page.exact, (x) => x.at, card.from, card.to + 1), written = within(page.dates, (x) => x.from, card.from, card.to);
   const before = (d: WrittenDate, back: number): string => page.text.slice(Math.max(card.from, d.from - back), d.from);
-  const its = written.filter((d) => !anotherDay(before(d, 60)));
+  const all = written.filter((d) => !anotherDay(before(d, 60))), firm = all.filter((d) => !d.weak);
+  const its = firm.length > 0 || exact.length > 0 ? firm : all;
   const first = exact[0] ?? its[0];
   // A "Nov 16" in the corner, and "November 16, 2027" beside the name.
   const said = first && "yearless" in first ? its.find((d) => !d.yearless && d.day.slice(5) === first.day.slice(5)) ?? first : first;
@@ -334,7 +353,7 @@ function readCard(page: Page, card: Part, today: string): FoundEvent | Unread | 
   if (!title) return null;
   // Moved, and it does not say which of the days is the old one.
   const moved = new Set([...exact, ...its].map((d) => d.day)).size > 1 && its.some((d) => MOVED.test(before(d, 40)));
-  if (moved || ("unsure" in said && said.unsure)) return { unsure: title };
+  if (moved || ("from" in said && (said.unsure || said.weak))) return { unsure: title };
   // On now, or gone. The end of a run is not a day it starts.
   if (said.day < today) return { over: true };
   const time = ("time" in said ? said.time : undefined) ?? timeOf(page, card, said.day);

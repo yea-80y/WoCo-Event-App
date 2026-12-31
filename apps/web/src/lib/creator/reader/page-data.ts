@@ -13,7 +13,7 @@ const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null &&
 const text = (v: unknown, max: number): string => (typeof v === "string" ? decodeHtmlEntities(v.slice(0, max * 4)).replace(/<[^<>]{0,300}>/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 
 const STARTS = /start|begin|date|when/i;
-const NOT_STARTS = /end|finish|publi|creat|modif|updat|added|sale|expir|formatted|until|deadline|valid|birth|upload|door|announc|booking|availab|releas|post/i;
+const NOT_STARTS = /end|finish|publi|creat|modif|updat|added|sale|expir|formatted|until|deadline|valid|birth|upload|door|announc|booking|availab|releas|post|previous|original/i;
 const PICTURE = /image|picture|photo|poster|thumbnail|artwork|banner/i;
 const LINK = /url|link|href|website|external|ticket|registration|offer|booking/i;
 /** An address under one of these is where it is sold. Under any other name it may be a sound clip, an artist's page, a promoter's. */

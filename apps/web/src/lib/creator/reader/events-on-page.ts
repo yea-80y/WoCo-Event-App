@@ -155,7 +155,7 @@ export function eventsOnPage(page: FetchedPage, today: Today, now: number): Page
     if (!e.yearless) delete twin.yearless;
     if (!twin.href || (away(e) && !away(twin))) [twin.href, twin.host] = [e.href, e.host];
   }
-  const unsure = self ? [] : [...new Set(shown.unsure)].filter((name) => !out.some((o) => sameName(o.title, name)));
+  const unsure = self ? [] : [...new Set(shown.unsure)].filter((name) => !out.some((o) => letters(o.title) === letters(name)));
   return { events: out.sort((a, b) => (a.starts < b.starts ? -1 : a.starts > b.starts ? 1 : 0)), over, unsure, single: self !== undefined };
 
   /** The one event this page is about, whatever it suggests underneath; none where it is a list. */
