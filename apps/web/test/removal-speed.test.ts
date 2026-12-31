@@ -74,7 +74,7 @@ test("write hold: checked where every client-signed chunk leaves, and up front a
   const soc = read("../src/lib/swarm/client-soc.ts");
   assert.match(soc, /\): Promise<SocWriteResult> \{\n  assertWritable\(body\.owner\);\n  const res = await authPost/);
   // Paced sends go through the same door.
-  assert.match(soc, /return pacedSend\(\(\) => postSignedSoc\(body\), /);
+  assert.match(soc, /return pacedSend\(\(\) => postSignedSoc\(body, \{ establish \}\), /);
   const store = read("../src/lib/auth/auth-store.svelte.ts");
   for (const gate of ["async function ensureContentSigner(): Promise<boolean> {", "async function ensureOrganiserUnlock(opts: { holderKey?: boolean } = {}): Promise<void> {"]) {
     const i = store.indexOf(gate);

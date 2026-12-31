@@ -58,6 +58,7 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:recovery:landing-block:": ["kernel-only", "the Kernel recovery's floor; Safe has its own marks"],
   "woco:backup:snoozed-until": ["kernel-only", "the backup nudge; recovery is dark under Safe"],
   // neutral
+  "woco:publish": ["neutral", "a web lock name: one publish at a time in this browser, whoever is signed in"],
   "woco:w3aid:": ["neutral", "ON PURPOSE (Fable C8): the #1051 reference, keyed by the person, compared by key only"],
   "woco:web3auth-session-established": ["neutral", "ON PURPOSE: sign-out correctness (#182)"],
   "woco:w3a-redirect": ["neutral", "the Web3Auth redirect in flight"],
