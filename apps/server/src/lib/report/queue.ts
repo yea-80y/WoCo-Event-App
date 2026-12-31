@@ -5,7 +5,7 @@
  */
 
 import type { ReportTarget } from "@woco/shared";
-import { byUrgency, dueAt, kindOf, rankOf, type StoredReport } from "./store.js";
+import { byUrgency, dueAt, kindOf, worstRankOf, type StoredReport } from "./store.js";
 
 export interface QueueLine {
   target: ReportTarget;
@@ -21,6 +21,8 @@ export interface QueueLine {
   lastAt: string;
   /** One decision may close them all: they are the same complaint, and not of a kind each looked at alone. */
   closeTogether: boolean;
+  /** Already taken down. What was reported still has to be answered in time. */
+  hidden: boolean;
 }
 
 export interface Queue {
@@ -42,7 +44,7 @@ function countKinds(sorted: StoredReport[]): { kind: string; count: number }[] {
   return [...n].map(([kind, count]) => ({ kind, count }));
 }
 
-export function reportQueue(reports: StoredReport[], now = Date.now()): Queue {
+export function reportQueue(reports: StoredReport[], isHidden: (t: ReportTarget) => boolean, now = Date.now()): Queue {
   const open = reports.filter((r) => r.state === "open").sort(byUrgency);
   const pages = new Map<string, StoredReport[]>();
   for (const r of open) pages.set(pageOf(r), [...(pages.get(pageOf(r)) ?? []), r]);
@@ -52,7 +54,8 @@ export function reportQueue(reports: StoredReport[], now = Date.now()): Queue {
     return {
       target: worst.target, kind: kindOf(worst), dueAt: new Date(dueAt(worst)).toISOString(), overdue: rs.some((r) => now >= dueAt(r)),
       kinds, reports: rs.map((r) => r.id), firstAt: at[0]!, lastAt: at.at(-1)!,
-      closeTogether: rs.length > 1 && kinds.length === 1 && rankOf(kinds[0]!.kind) >= 2,
+      closeTogether: rs.length > 1 && kinds.length === 1 && rs.every((r) => worstRankOf(r) >= 2),
+      hidden: isHidden(worst.target),
     };
   });
   return {

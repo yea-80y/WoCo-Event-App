@@ -4,10 +4,16 @@
  * person. Its first step is the lock, so there is no path beside it.
  */
 
-import { Hono } from "hono";
+import { readFileSync } from "node:fs";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { JWTVerifyGetKey } from "jose";
+import { moderationRoutes } from "../../routes/moderation.js";
+import { HANDLED_KINDS, REPORT_OUTCOMES } from "../report/store.js";
+import { TAKEDOWN_REASONS } from "../takedown/actions.js";
 import { deskGuard, type DeskConfig, type DeskEnv } from "./access.js";
+import { hideAtDesk, lookAtDesk, putBackAtDesk } from "./rules.js";
+import { lastChanges, noteChange } from "./trail.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -23,6 +29,10 @@ const HEADERS = {
   "X-Robots-Tag": "noindex",
 };
 
+const page = (name: string): string => readFileSync(new URL(`./page/${name}`, import.meta.url), "utf-8");
+
+const by = (c: Context<DeskEnv>): string => `desk:${c.get("deskPerson")}`;
+
 export function deskApp(config: DeskConfig, keys: JWTVerifyGetKey): Hono<DeskEnv> {
   const desk = new Hono<DeskEnv>();
   desk.use("*", async (c, next) => {
@@ -35,6 +45,21 @@ export function deskApp(config: DeskConfig, keys: JWTVerifyGetKey): Hono<DeskEnv
   /** Who is signed in. The page asks this first, and sends one harmless change to learn whether this browser will do. */
   desk.get("/api/me", (c) => c.json({ ok: true, data: { person: c.get("deskPerson") } }));
   desk.post("/api/me", (c) => c.json({ ok: true, data: { person: c.get("deskPerson") } }));
+
+  /** The words the page offers, so it never holds a list of its own that could fall behind. */
+  desk.get("/api/words", (c) => c.json({ ok: true, data: { kinds: HANDLED_KINDS, outcomes: REPORT_OUTCOMES, reasons: TAKEDOWN_REASONS } }));
+  desk.get("/api/changes", (c) => c.json({ ok: true, data: { changes: lastChanges() } }));
+
+  // Each of these comes first and only refuses; what it lets on is the same as for a command.
+  desk.post("/api/takedowns/preview", lookAtDesk);
+  desk.post("/api/takedowns", hideAtDesk);
+  desk.post("/api/takedowns/restore", putBackAtDesk);
+  desk.route("/api", moderationRoutes<DeskEnv>(by, noteChange));
+
+  const [html, script, style] = [page("index.html"), page("desk.js"), page("desk.css")];
+  desk.get("/", (c) => c.html(html));
+  desk.get("/desk.js", (c) => c.body(script, 200, { "Content-Type": "text/javascript; charset=utf-8" }));
+  desk.get("/desk.css", (c) => c.body(style, 200, { "Content-Type": "text/css; charset=utf-8" }));
 
   desk.notFound((c) => c.json({ ok: false, error: "Not found" }, 404));
   desk.onError((err, c) => {

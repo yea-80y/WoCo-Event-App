@@ -44,6 +44,10 @@ export const HANDLED_KINDS = [
 ] as const;
 export type HandledKind = (typeof HANDLED_KINDS)[number]["id"];
 
+/** What hiding a page does not do. Each is done by hand, and ticked on the report it answers. */
+export const FOLLOW_UPS = ["cloudflare", "copies", "reporter-told", "holder-told"] as const;
+export type FollowUp = (typeof FOLLOW_UPS)[number];
+
 /** A decision that was taken back, kept for the next person who asks why. */
 export interface PastDecision {
   outcome: ReportOutcome;
@@ -73,6 +77,8 @@ export interface StoredReport extends ContentReportInput {
   regraded?: { from: string; to: HandledKind; by: string; at: string; why?: string }[];
   /** Oldest first. */
   past?: PastDecision[];
+  /** Done by hand, and when. */
+  ticks?: Partial<Record<FollowUp, { by: string; at: string }>>;
 }
 
 const rows = new Map<string, StoredReport>();
@@ -220,6 +226,17 @@ export function handleReportAs(id: string, by: string, kind: HandledKind, why = 
   if (!why && rankOf(from) < 2 && rankOf(kind) > rankOf(from)) return { ok: false, why: "no-reason" };
   const step = { from, to: kind, by, at: new Date(now).toISOString(), ...(why ? { why } : {}) };
   const next: StoredReport = { ...r, handledAs: kind, regraded: [...(r.regraded ?? []), step] };
+  return save(next) ? { ok: true, report: { ...next } } : { ok: false, why: "not-saved" };
+}
+
+/** Also on a closed report: telling people often comes after the decision. The first tick of a step stands. */
+export function tickReport(id: string, step: FollowUp, done: boolean, by: string, now = Date.now()): ChangeResult {
+  ensureLoaded();
+  const r = rows.get(id);
+  if (!r) return { ok: false, why: "missing" };
+  if (!!r.ticks?.[step] === done) return { ok: true, report: { ...r } };
+  const { [step]: _was, ...others } = r.ticks ?? {};
+  const next: StoredReport = { ...r, ticks: { ...others, ...(done ? { [step]: { by, at: new Date(now).toISOString() } } : {}) } };
   return save(next) ? { ok: true, report: { ...next } } : { ok: false, why: "not-saved" };
 }
 

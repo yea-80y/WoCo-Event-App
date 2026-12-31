@@ -10,8 +10,12 @@ import { liveTakedownDeps, stillHidden } from "../lib/takedown/actions-live.js";
 import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.js";
 import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
 import { recordNca, type NcaAnswer } from "../lib/report/nca-record.js";
+import { isHidden, openedReport } from "../lib/report/opened.js";
 import { reportQueue } from "../lib/report/queue.js";
-import { closeReport, contentReportsHealth, getReport, HANDLED_KINDS, handleReportAs, listReports, reopenReport, REPORT_OUTCOMES, worstRankOf, type ReportOutcome } from "../lib/report/store.js";
+import {
+  closeReport, contentReportsHealth, FOLLOW_UPS, getReport, HANDLED_KINDS, handleReportAs, listReports, reopenReport, REPORT_OUTCOMES, tickReport, worstRankOf,
+  type ReportOutcome,
+} from "../lib/report/store.js";
 
 type Body = Record<string, unknown> | null;
 
@@ -51,8 +55,10 @@ function ncaAnswer(body: Body, now = Date.now()): NcaAnswer | null {
   return !none && day <= now ? { number, reportedOn } : null;
 }
 
-/** `who`: the person deciding, or "" when nobody is named. The caller has already let them in. */
-export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body) => string): Hono<E> {
+type Who<E extends Env> = (c: Context<E>, body: Body) => string;
+
+/** Only for a command. The desk has no use for them, and one stolen look there must not show every reporter's address. */
+export function commandOnlyRoutes<E extends Env>(who: Who<E>): Hono<E> {
   const routes = new Hono<E>();
 
   /** GET /content-reports[?state=open|closed] - reports and complaints, newest first. Holds reporters' addresses. */
@@ -62,8 +68,52 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
     return c.json({ ok: true, data: { health: contentReportsHealth(), reports: listReports(state) } });
   });
 
+  /** POST /takedowns/gateway-release   { by, ref } - let the gateway serve a file nothing here denies. */
+  routes.post("/takedowns/gateway-release", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Body;
+    const by = who(c, body);
+    const ref = canonicalId("ref", field(body, "ref", 80));
+    if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+    if (!ref) return c.json({ ok: false, error: "`ref` is a 64-character Swarm address" }, 400);
+    const released = await takedownDeps.releaseFromGateway([ref]);
+    if (released.length === 0) return c.json({ ok: false, error: "Not released: a takedown still needs it, or the gateway did not answer" }, 409);
+    console.warn(`[moderation] gateway serves ${ref} again, by ${by}`);
+    return c.json({ ok: true, data: { ref } });
+  });
+
+  return routes;
+}
+
+/**
+ * `who`: the person deciding, or "" when nobody is named. The caller has already let them in.
+ * `did`: told of every change once it is made, in ids and our own words: nothing a stranger or the person typed.
+ */
+export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, what: string) => void = () => {}): Hono<E> {
+  const routes = new Hono<E>();
+
   /** GET /content-reports/queue - the open ones, a line for each page, most serious first. No addresses, nothing anybody typed. */
-  routes.get("/content-reports/queue", (c) => c.json({ ok: true, data: { ...reportQueue(listReports("open")), health: contentReportsHealth() } }));
+  routes.get("/content-reports/queue", (c) => c.json({ ok: true, data: { ...reportQueue(listReports("open"), isHidden), health: contentReportsHealth() } }));
+
+  /** GET /content-reports/:id - one report whole, with what is known about the page it names. Logged by its reference. */
+  routes.get("/content-reports/:id", (c) => {
+    const opened = openedReport(c.req.param("id"));
+    if (!opened) return c.json({ ok: false, error: NOT_CHANGED.missing }, 404);
+    console.log(`[moderation] content report ${opened.report.id} read by ${who(c, null) || "a command"}`);
+    return c.json({ ok: true, data: opened });
+  });
+
+  /** POST /content-reports/:id/tick   { by, step, done } - something done by hand after hiding, or not done after all. */
+  routes.post("/content-reports/:id/tick", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Body;
+    const by = who(c, body);
+    const step = FOLLOW_UPS.find((s) => s === body?.step);
+    if (!by) return c.json({ ok: false, error: "`by` is required — who did this?" }, 400);
+    if (!step || typeof body?.done !== "boolean") return c.json({ ok: false, error: `\`step\` is one of ${FOLLOW_UPS.join(", ")}, and \`done\` is true or false` }, 400);
+    const ticked = tickReport(c.req.param("id"), step, body.done, by);
+    if (!ticked.ok) return c.json({ ok: false, error: NOT_CHANGED[ticked.why] }, ticked.why === "missing" ? 404 : 503);
+    did(by, `report ${ticked.report.id}: "${step}" ${body.done ? "ticked" : "unticked"}`);
+    return c.json({ ok: true, data: { report: ticked.report } });
+  });
 
   /**
    * POST /content-reports/:id/handle-as   { by, kind, note? } - our own reading of what it is. The reporter's choice
@@ -79,6 +129,7 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
     if (!done.ok && done.why === "no-reason") return c.json({ ok: false, error: NOT_CHANGED[done.why] }, 400);
     if (!done.ok) return c.json({ ok: false, error: NOT_CHANGED[done.why] }, done.why === "missing" ? 404 : done.why === "not-saved" ? 503 : 409);
     console.log(`[moderation] content report ${done.report.id} handled as ${kind} by ${by}`);
+    did(by, `report ${done.report.id} is now handled as ${kind}`);
     return c.json({ ok: true, data: { report: done.report, health: contentReportsHealth() } });
   });
 
@@ -90,6 +141,7 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
     const done = reopenReport(c.req.param("id"), by, note);
     if (!done.ok) return c.json({ ok: false, error: NOT_CHANGED[done.why] }, done.why === "missing" ? 404 : done.why === "not-saved" ? 503 : 409);
     console.log(`[moderation] content report ${done.report.id} opened again by ${by}`);
+    did(by, `report ${done.report.id} opened again`);
     return c.json({ ok: true, data: { report: done.report, health: contentReportsHealth() } });
   });
 
@@ -121,6 +173,7 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
       return c.json({ ok: false, error: closed.why === "missing" ? "No report with that reference" : "Already closed" }, closed.why === "missing" ? 404 : 409);
     }
     console.log(`[moderation] content report ${closed.report.id} closed by ${by}: ${outcome}`);
+    did(by, `report ${closed.report.id} closed: ${outcome}`);
     return c.json({ ok: true, data: { report: closed.report, health: contentReportsHealth() } });
   });
 
@@ -164,6 +217,7 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
     if (!refs) return c.json({ ok: false, error: REFS_TEXT }, 400);
     const done = await takeDown({ kind, id, by, reason, confirm, note: field(body, "note", 2_000), picture: field(body, "picture", 10), refs, ...(report ? { report } : {}) }, takedownDeps);
     if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
+    did(by, `${kind} ${done.row.id} hidden: ${reason}${report ? `, report ${report}` : ""}`);
     return c.json({ ok: true, data: { created: done.created, takedown: done.row, gatewayTold: done.gatewayTold, picturesLeft: done.picturesLeft, notes: done.notes } });
   });
 
@@ -176,20 +230,8 @@ export function moderationRoutes<E extends Env>(who: (c: Context<E>, body: Body)
     if (!by || !note) return c.json({ ok: false, error: "`by` and `note` are required — who decided this, and why?" }, 400);
     const done = await putBack(kind, field(body, "id", 100), by, note, takedownDeps, stillHidden);
     if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
+    did(by, `${kind} ${canonicalId(kind, field(body, "id", 100))} put back`);
     return c.json({ ok: true, data: { stillRefused: done.stillRefused, stillHidden: done.stillHidden } });
-  });
-
-  /** POST /takedowns/gateway-release   { by, ref } - let the gateway serve a file nothing here denies. */
-  routes.post("/takedowns/gateway-release", async (c) => {
-    const body = (await c.req.json().catch(() => null)) as Body;
-    const by = who(c, body);
-    const ref = canonicalId("ref", field(body, "ref", 80));
-    if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
-    if (!ref) return c.json({ ok: false, error: "`ref` is a 64-character Swarm address" }, 400);
-    const released = await takedownDeps.releaseFromGateway([ref]);
-    if (released.length === 0) return c.json({ ok: false, error: "Not released: a takedown still needs it, or the gateway did not answer" }, 409);
-    console.warn(`[moderation] gateway serves ${ref} again, by ${by}`);
-    return c.json({ ok: true, data: { ref } });
   });
 
   return routes;

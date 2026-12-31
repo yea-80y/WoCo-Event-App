@@ -448,7 +448,7 @@ describe("the order they are met in", () => {
     createdAt: new Date(NOW - hoursAgo * HOUR).toISOString(), ...over,
   }) as never as Parameters<typeof queue.reportQueue>[0][number];
   const same = { target: { kind: "event", id: EVENT } };
-  const order = (rs: ReturnType<typeof report>[]) => queue.reportQueue(rs, NOW).lines.map((l) => l.kind);
+  const order = (rs: ReturnType<typeof report>[]) => queue.reportQueue(rs, () => false, NOW).lines.map((l) => l.kind);
 
   test("by what it is, then by time: one about a child never waits behind scams that came first", () => {
     assert.deepEqual(order([report("copyright", 160), report("scam", 30), report("scam", 50), report("intimate", 1), report("child-abuse", 0)]), ["child-abuse", "intimate", "scam", "scam", "copyright"]);
@@ -459,7 +459,7 @@ describe("the order they are met in", () => {
   });
 
   test("one line for a page, standing where its worst report does and naming every kind", () => {
-    const { lines } = queue.reportQueue([...Array.from({ length: 14 }, () => report("scam", 3, same)), report("violence", 20), report("child-abuse", 1, same)], NOW);
+    const { lines } = queue.reportQueue([...Array.from({ length: 14 }, () => report("scam", 3, same)), report("violence", 20), report("child-abuse", 1, same)], () => false, NOW);
     assert.deepEqual(lines.map((l) => [l.kind, l.reports.length]), [["child-abuse", 15], ["violence", 1]]);
     assert.deepEqual(lines[0].kinds, [{ kind: "child-abuse", count: 1 }, { kind: "scam", count: 14 }]);
     assert.equal(lines[0].dueAt, new Date(NOW + 23 * HOUR).toISOString());
@@ -467,12 +467,12 @@ describe("the order they are met in", () => {
   });
 
   test("a late one is seen, whichever report on the line it is", () => {
-    const { lines, overdue } = queue.reportQueue([report("child-abuse", 1, same), report("scam", 25, same), report("scam", 1)], NOW);
+    const { lines, overdue } = queue.reportQueue([report("child-abuse", 1, same), report("scam", 25, same), report("scam", 1)], () => false, NOW);
     assert.deepEqual([lines.map((l) => l.overdue), overdue], [[true, false], 1]);
   });
 
   test("closed together only when they are one complaint, and never the two kinds looked at one by one", () => {
-    const together = (...rs: ReturnType<typeof report>[]) => queue.reportQueue(rs, NOW).lines[0].closeTogether;
+    const together = (...rs: ReturnType<typeof report>[]) => queue.reportQueue(rs, () => false, NOW).lines[0].closeTogether;
     assert.equal(together(report("scam", 1, same), report("scam", 2, same)), true);
     assert.equal(together(report("scam", 1, same), report("violence", 2, same)), false);
     assert.equal(together(report("child-abuse", 1, same), report("child-abuse", 2, same)), false);
@@ -482,11 +482,11 @@ describe("the order they are met in", () => {
 
   test("reports that name no page are never taken for one another", () => {
     const other = { target: { kind: "other" } };
-    assert.equal(queue.reportQueue([report("scam", 1, other), report("scam", 1, other)], NOW).lines.length, 2);
+    assert.equal(queue.reportQueue([report("scam", 1, other), report("scam", 1, other)], () => false, NOW).lines.length, 2);
   });
 
   test("the counts at the top: every kind, the late ones, and those nobody was emailed about", () => {
-    const q = queue.reportQueue([report("scam", 25), report("scam", 1, { sentAt: "2026-12-30T11:00:00Z" }), report("intimate", 1), report("scam", 99, { state: "closed" })], NOW);
+    const q = queue.reportQueue([report("scam", 25), report("scam", 1, { sentAt: "2026-12-30T11:00:00Z" }), report("intimate", 1), report("scam", 99, { state: "closed" })], () => false, NOW);
     assert.deepEqual([q.open, q.overdue, q.unsent, q.kinds], [3, 1, 2, [{ kind: "intimate", count: 1 }, { kind: "scam", count: 2 }]]);
   });
 

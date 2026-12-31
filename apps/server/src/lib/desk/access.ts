@@ -131,7 +131,7 @@ export function deskGuard(config: DeskConfig, keys: JWTVerifyGetKey): Middleware
     if ("refused" in who) {
       noteRefusal(who.refused);
       const [status, error] = REFUSED[who.refused];
-      return c.json({ ok: false, error }, status);
+      return c.json({ ok: false, error, code: who.refused }, status);
     }
     const wrong = fromElsewhere(c, config);
     if (wrong) {

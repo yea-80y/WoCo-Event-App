@@ -45,7 +45,7 @@ import {
   type EmailFailure,
 } from "../lib/email/failure-ledger.js";
 import { forgetRetries } from "../lib/email/retry-queue.js";
-import { moderationRoutes, namedInBody } from "./moderation.js";
+import { commandOnlyRoutes, moderationRoutes, namedInBody } from "./moderation.js";
 import {
   listPendingRefunds,
   resolvePendingRefund,
@@ -806,6 +806,7 @@ ops.post("/events/:id/unlist", async (c) => {
 });
 
 /** Reports and takedowns (`moderation.ts`): `/content-reports…` and `/takedowns…`. Each decision names its `by`. */
+ops.route("/", commandOnlyRoutes<AppEnv>(namedInBody));
 ops.route("/", moderationRoutes<AppEnv>(namedInBody));
 
 /** POST /api/ops/directory/rebuild   { by } — a full reconcile now, instead of waiting for the 30-minute timer. */

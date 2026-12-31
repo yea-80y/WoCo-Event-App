@@ -48,6 +48,7 @@ import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js"
 import { ncaRecordsHealth, sweepNcaRecords } from "./lib/report/nca-record.js";
 import { deskConfig, deskHealth, deskKeys } from "./lib/desk/access.js";
 import { deskApp } from "./lib/desk/app.js";
+import { deskTrailHealth, tellOfChanges } from "./lib/desk/trail.js";
 import { eventRefusal } from "./lib/takedown/gate.js";
 import { takedownsHealth } from "./lib/takedown/store.js";
 import { gatewayDenyHealth } from "./lib/takedown/gateway-deny.js";
@@ -500,7 +501,7 @@ function healthReport() {
     // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
     contentReports: contentReportsHealth(),
     ncaReports: ncaRecordsHealth(),
-    desk: deskHealth(),
+    desk: ((h, trail) => ({ ...h, ok: h.ok && trail.ok, trail }))(deskHealth(), deskTrailHealth()),
     // What WoCo has taken down. Red = a record cannot be read (what it names stays down; the whole
     // folder unreadable = events are neither shown nor sold), or a follow-up step keeps failing.
     // `down` is how many, never what: after restoring `.data` from a backup, compare it.
@@ -1203,6 +1204,7 @@ const server = serve({ fetch: app.fetch, port });
     const deskPort = Number(process.env.DESK_PORT) || 3002;
     serve({ fetch: deskApp(config, deskKeys(config)).fetch, port: deskPort });
     console.log(`[desk] listening on :${deskPort}`);
+    setInterval(() => void tellOfChanges(), 60_000).unref();
   }
 }
 

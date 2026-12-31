@@ -1,0 +1,285 @@
+/**
+ * The safety desk behind its lock: what it can do, what only a command can, and that every change is
+ * written down and emailed. The lock itself is in `desk-access.test.ts`.
+ */
+
+import test, { beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import type { ContentReportInput } from "@woco/shared";
+import type { OutboundEmail } from "../src/lib/email/types.js";
+import type { TakedownDeps } from "../src/lib/takedown/actions.js";
+
+// The stores keep to the folder they were loaded in.
+const DATA = join(mkdtempSync(join(tmpdir(), "woco-desk-")), ".data");
+mkdirSync(DATA);
+process.chdir(join(DATA, ".."));
+const TRAIL = join(DATA, "desk-trail.json");
+process.env.EMAIL_HASH_SECRET ??= "0".repeat(64);
+process.env.FEED_PRIVATE_KEY ??= "11".repeat(32);
+process.env.BEE_URL = "http://127.0.0.1:1";
+globalThis.fetch = (() => { throw new Error("no network in this suite"); }) as unknown as typeof fetch;
+
+const { deskConfig, watched } = await import("../src/lib/desk/access.js");
+const { deskApp } = await import("../src/lib/desk/app.js");
+const trail = await import("../src/lib/desk/trail.js");
+const rules = await import("../src/lib/desk/rules.js");
+const reports = await import("../src/lib/report/store.js");
+const takedowns = await import("../src/lib/takedown/store.js");
+const moderation = await import("../src/routes/moderation.js");
+
+const AUD = "a".repeat(64), ME = "me@example.com", HOST = "desk.example.com";
+const config = deskConfig({ DESK_HOST: HOST, DESK_ACCESS_TEAM: "team", DESK_ACCESS_AUD: AUD, DESK_PEOPLE: ME }).config!;
+const pair = await generateKeyPair("RS256");
+const keys = watched(createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256" }] }));
+const jwt = await new SignJWT({ email: ME }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setAudience(AUD).setIssuer("https://team.cloudflareaccess.com").setIssuedAt().setExpirationTime("10m").sign(pair.privateKey);
+const app = deskApp(config, keys);
+
+const headers = { host: HOST, "cf-access-jwt-assertion": jwt, "sec-fetch-site": "same-origin", origin: `https://${HOST}`, "content-type": "application/json" };
+type Answer = { ok: boolean; error?: string; data: Record<string, never> & { [k: string]: unknown } };
+async function call(path: string, body?: unknown): Promise<{ status: number; body: Answer }> {
+  const r = await app.request(path, { method: body ? "POST" : "GET", headers, ...(body ? { body: JSON.stringify(body) } : {}) });
+  return { status: r.status, body: (await r.json()) as Answer };
+}
+
+const ORG = "0x" + "ab".repeat(20);
+const EV = "3f2b1c9e-1111-4222-8333-444455556666";
+const fake = {
+  event: async () => ({ title: "A night out", creator: ORG }), creatorOf: () => ORG, signerOf: () => undefined, site: async () => null, stored: () => [],
+  creatorEvents: async () => [{ eventId: EV, title: "A night out" }], isListed: () => true, isCancelled: () => false, ticketsSold: () => 2,
+  eventMoney: () => ({ heldSales: 2, held: { gbp: 4000 }, paidOutSales: 0 }), accountMoney: () => ({ heldSales: 0, held: {}, paidOutSales: 0 }),
+  builds: () => [], pagesUnread: () => false, pictureAt: async () => "picture", eventsShowing: async () => [], appRef: () => null, stripeAccountOf: () => undefined,
+  expireSessions: async () => 0, endSends: () => 0, rebuildList: () => {}, syncGateway: async () => true, releaseFromGateway: async (refs: string[]) => refs,
+} satisfies TakedownDeps;
+
+const report = (reason: string, more: Partial<ContentReportInput> = {}) =>
+  reports.addReport({ target: { kind: "event", id: EV }, reason, details: "secret words", email: "reporter@example.org", ...more } as ContentReportInput)!;
+const preview = async (id = EV, kind = "event") => (await call("/api/takedowns/preview", { kind, id })).body.data as unknown as { confirm: string };
+const hide = async (reportId: string, reason = "scam", id = EV) =>
+  call("/api/takedowns", { kind: "event", id, report: reportId, reason, confirm: (await preview(id)).confirm });
+
+function startAgain(): void {
+  for (const f of ["takedowns", "content-reports", "nca-reports", "desk-trail.json"]) rmSync(join(DATA, f), { recursive: true, force: true });
+  takedowns._reloadForTest();
+  reports._reloadForTest();
+}
+
+let mails: OutboundEmail[] = [];
+beforeEach(() => {
+  startAgain();
+  trail._reloadTrailForTest();
+  rules._resetDeskLimitsForTest();
+  mails = [];
+  trail._setDeskSenderForTest(async (m) => { mails.push(m); });
+  moderation._setTakedownDepsForTest(fake);
+});
+
+test("what the desk answers is a list somebody chose", () => {
+  // A route added to the shared handlers reaches the desk too. Decide, then add it here.
+  const has = [...new Set(app.routes.filter((r) => r.method !== "ALL").map((r) => `${r.method} ${r.path}`))].sort();
+  assert.deepEqual(has, [
+    "GET /", "GET /api/changes", "GET /api/content-reports/:id", "GET /api/content-reports/queue", "GET /api/me", "GET /api/takedowns", "GET /api/words",
+    "GET /desk.css", "GET /desk.js",
+    "POST /api/content-reports/:id/close", "POST /api/content-reports/:id/handle-as", "POST /api/content-reports/:id/reopen", "POST /api/content-reports/:id/tick",
+    "POST /api/me", "POST /api/takedowns", "POST /api/takedowns/preview", "POST /api/takedowns/restore",
+  ]);
+});
+
+test("every reporter's address at once, and a single file at the gateway, need a command", async () => {
+  assert.equal((await call("/api/content-reports")).status, 404);
+  assert.equal((await call("/api/takedowns/gateway-release", { ref: "ab".repeat(32) })).status, 404);
+});
+
+test("the list gives away no address and no words; one report opened gives both, and the page it names", async () => {
+  const r = report("scam");
+  const list = JSON.stringify((await call("/api/content-reports/queue")).body);
+  assert.ok(list.includes(r.id));
+  assert.doesNotMatch(list, /secret words|reporter@/);
+  const { data } = (await call(`/api/content-reports/${r.id}`)).body as unknown as { data: { report: { details: string; email: string }; links: string[]; takedown: unknown; down: unknown } };
+  assert.equal(data.report.details, "secret words");
+  assert.equal(data.report.email, "reporter@example.org");
+  assert.deepEqual(data.links, [`https://woco.eth.limo/#/event/${EV}`]);
+  assert.deepEqual(data.takedown, { kind: "event", id: EV });
+  assert.equal(data.down, null);
+  assert.equal((await call("/api/content-reports/NOSUCHREF2")).status, 404);
+});
+
+test("a link a stranger typed is never one of ours", async () => {
+  const r = report("scam", { target: { kind: "other" }, link: "https://evil.example/x" });
+  const { data } = (await call(`/api/content-reports/${r.id}`)).body as unknown as { data: { links: string[]; takedown: unknown } };
+  assert.deepEqual(data.links, []);
+  assert.equal(data.takedown, null);
+});
+
+test("a private image shows the law's 48 hours beside our own time, also when only we call it one", async () => {
+  const r = report("intimate", { reporter: "subject" }), s = report("scam");
+  reports.handleReportAs(s.id, "me", "intimate");
+  for (const id of [r.id, s.id]) {
+    const { data } = (await call(`/api/content-reports/${id}`)).body as unknown as { data: { legalDueAt: string; report: { createdAt: string } } };
+    assert.equal(Date.parse(data.legalDueAt) - Date.parse(data.report.createdAt), 48 * 3600e3);
+  }
+  assert.equal(((await call(`/api/content-reports/${report("violence").id}`)).body.data as { legalDueAt?: string }).legalDueAt, undefined);
+});
+
+test("hide, and put back: by the person signed in, whatever the request says", async () => {
+  const r = report("scam");
+  const done = await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", by: "somebody else", confirm: (await preview()).confirm });
+  assert.equal(done.status, 200, done.body.error);
+  assert.equal(takedowns.getTakedown("event", EV)?.by, `desk:${ME}`);
+  const q = (await call("/api/content-reports/queue")).body.data as unknown as { lines: { hidden: boolean; reports: string[] }[]; open: number };
+  assert.deepEqual([q.open, q.lines[0]!.hidden, q.lines[0]!.reports], [1, true, [r.id]], "hiding does not close it");
+  assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "wrong one" })).status, 200);
+  assert.equal(takedowns.getTakedown("event", EV), null);
+});
+
+test("hiding starts from a report, and only whole things: never a file, never files beside it", async () => {
+  const r = report("scam"), { confirm } = await preview();
+  const ask = { kind: "event", id: EV, report: r.id, reason: "scam", confirm };
+  assert.equal((await call("/api/takedowns", { ...ask, report: undefined })).status, 400);
+  assert.equal((await call("/api/takedowns", { ...ask, report: "NOSUCHREF2" })).status, 404);
+  assert.equal((await call("/api/takedowns", { ...ask, refs: ["ab".repeat(32)] })).status, 400);
+  assert.equal((await call("/api/takedowns", { ...ask, kind: "ref", id: "ab".repeat(32) })).status, 400);
+  assert.equal((await call("/api/takedowns/preview", { kind: "ref", id: "ab".repeat(32) })).status, 400);
+  assert.equal((await call("/api/takedowns/preview", { kind: "event", id: EV, refs: [] })).status, 400);
+  assert.equal(takedowns.listTakedowns().length, 0);
+});
+
+test("about a child or a private image: never put back from the desk, however it was filed", async () => {
+  const cases: Array<[string, () => Promise<unknown>]> = [
+    ["hidden as one", async () => hide(report("scam").id, "child-abuse")],
+    ["the report it answers was one", async () => hide(report("intimate", { reporter: "other" }).id)],
+    ["another report about it was one, and is closed", async () => {
+      const other = report("child-abuse");
+      reports.closeReport(other.id, "me", "nothing-found");
+      await hide(report("scam").id);
+    }],
+    ["we called it one, then thought better of it", async () => {
+      const r = report("scam");
+      reports.handleReportAs(r.id, "me", "intimate");
+      reports.handleReportAs(r.id, "me", "scam", "it was a poster");
+      await hide(r.id);
+    }],
+  ];
+  for (const [what, make] of cases) {
+    await make();
+    assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).status, 403, what);
+    // An address is one account in any case, and so is an id with space around it.
+    assert.equal((await call("/api/takedowns/restore", { kind: "event", id: ` ${EV} `, note: "x" })).status, 403, `${what}, spelled otherwise`);
+    assert.ok(takedowns.getTakedown("event", EV), what);
+    startAgain();
+  }
+});
+
+test("so many in an hour, refused ones counted: a stolen sign-in cannot empty the place", async () => {
+  const r = report("scam");
+  for (let i = 0; i < rules.HIDES_AN_HOUR; i++) assert.notEqual((await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", confirm: "no" })).status, 429);
+  assert.equal((await hide(r.id)).status, 429);
+  assert.equal(takedowns.listTakedowns().length, 0);
+  for (let i = 0; i < rules.PUT_BACKS_AN_HOUR; i++) assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).status, 404);
+  assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).status, 429);
+});
+
+test("each change is on the list of changes and in one email, with nothing anybody typed", async () => {
+  const r = report("scam"), id = r.id;
+  await hide(id);
+  await call(`/api/content-reports/${id}/tick`, { step: "copies", done: true });
+  await call(`/api/content-reports/${id}/handle-as`, { kind: "violence", note: "typed one" });
+  await call(`/api/content-reports/${id}/close`, { outcome: "removed", note: "typed two" });
+  await call(`/api/content-reports/${id}/reopen`, { note: "typed three" });
+  await call("/api/takedowns/restore", { kind: "event", id: EV, note: "typed four" });
+  const { changes } = (await call("/api/changes")).body.data as unknown as { changes: { what: string; by: string }[] };
+  assert.deepEqual(changes.map((l) => l.what).reverse(), [
+    `event ${EV} hidden: scam, report ${id}`, `report ${id}: "copies" ticked`, `report ${id} is now handled as violence`, `report ${id} closed: removed`,
+    `report ${id} opened again`, `event ${EV} put back`,
+  ]);
+  assert.ok(changes.every((l) => l.by === `desk:${ME}`));
+  await trail.tellOfChanges();
+  await trail.tellOfChanges();
+  assert.equal(mails.length, 1);
+  for (const l of changes) assert.ok(mails[0]!.text.includes(l.what), l.what);
+  assert.doesNotMatch(JSON.stringify(mails), /typed|secret words|reporter@/);
+});
+
+test("what changes nothing is not on the list", async () => {
+  const r = report("scam");
+  await preview();
+  await call("/api/me", {});
+  await call(`/api/content-reports/${r.id}`);
+  await call(`/api/content-reports/${r.id}/close`, { outcome: "nonsense" });
+  await call("/api/takedowns", { kind: "event", id: EV, report: r.id, reason: "scam", confirm: "stale" });
+  assert.deepEqual(trail.lastChanges(), []);
+});
+
+test("an email that did not go is tried again, also after a restart, and health says so", async () => {
+  trail._setDeskSenderForTest(async () => { throw new Error("no mail"); });
+  trail.noteChange("desk:me", "one", Date.now() - 31 * 60_000);
+  await trail.tellOfChanges();
+  assert.deepEqual(trail.deskTrailHealth(), { ok: false, unreadable: false, unsaved: false, untold: true });
+  trail._reloadTrailForTest();
+  trail._setDeskSenderForTest(async (m) => { mails.push(m); });
+  await trail.tellOfChanges();
+  assert.match(mails[0]!.text, /one/);
+  assert.equal(trail.deskTrailHealth().ok, true);
+  trail._reloadTrailForTest();
+  await trail.tellOfChanges();
+  assert.equal(mails.length, 1, "it is remembered as told");
+});
+
+test("a list that cannot be read is left alone, and the emails still go", async () => {
+  writeFileSync(TRAIL, "{broken");
+  trail._reloadTrailForTest();
+  trail.noteChange("desk:me", "two");
+  assert.equal(readFileSync(TRAIL, "utf-8"), "{broken");
+  assert.equal(trail.deskTrailHealth().unreadable, true);
+  await trail.tellOfChanges();
+  assert.match(mails[0]!.text, /two/);
+});
+
+test("old changes make room, one not emailed yet never does", () => {
+  const at = "2026-12-30T00:00:00.000Z", by = "desk:me";
+  writeFileSync(TRAIL, JSON.stringify({ v: 1, changes: Array.from({ length: 1_000 }, (_, i) => ({ at, by, what: `n${i}`, ...(i === 0 ? {} : { told: true }) })) }));
+  trail._reloadTrailForTest();
+  trail.noteChange(by, "new");
+  trail.noteChange(by, "newer");
+  const kept = trail.lastChanges(5_000).map((l) => l.what);
+  assert.deepEqual([kept[0], kept[1], kept.at(-1), kept.includes("n1"), kept.length], ["newer", "new", "n0", false, 1_001], "the one still owed its email is on top of the thousand");
+});
+
+test("a tick is kept with who and when, comes off again, and goes on a closed report too", async () => {
+  const r = report("scam");
+  const tick = (body: unknown) => call(`/api/content-reports/${r.id}/tick`, body);
+  assert.equal((await tick({ step: "copies", done: true })).status, 200);
+  reports._reloadForTest();
+  const first = reports.getReport(r.id)!.ticks!.copies!;
+  assert.equal(first.by, `desk:${ME}`);
+  await tick({ step: "copies", done: true });
+  assert.deepEqual(reports.getReport(r.id)!.ticks!.copies, first, "the first press stands");
+  reports.closeReport(r.id, "me", "removed");
+  assert.equal((await tick({ step: "reporter-told", done: true })).status, 200);
+  assert.equal((await tick({ step: "copies", done: false })).status, 200);
+  assert.deepEqual(Object.keys(reports.getReport(r.id)!.ticks!), ["reporter-told"]);
+  assert.equal((await tick({ step: "nonsense", done: true })).status, 400);
+  assert.equal((await tick({ step: "copies", done: "yes" })).status, 400);
+});
+
+test("the page: nothing is ever written as markup, and it asks for nothing from elsewhere", async () => {
+  const get = async (path: string) => { const r = await app.request(path, { headers }); return { type: r.headers.get("content-type"), csp: r.headers.get("content-security-policy"), text: await r.text() }; };
+  const [html, js, css] = [await get("/"), await get("/desk.js"), await get("/desk.css")];
+  assert.deepEqual([html.type, js.type, css.type], ["text/html; charset=UTF-8", "text/javascript; charset=utf-8", "text/css; charset=utf-8"]);
+  for (const r of [html, js, css]) assert.match(r.csp!, /^default-src 'none'/);
+  assert.doesNotMatch(js.text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|setHTML|DOMParser|createContextualFragment|\beval\b|new Function|srcdoc|localStorage|sessionStorage|indexedDB|"img"/);
+  assert.doesNotMatch(html.text, /<script(?! src="\/desk\.js" defer><\/script>)|<style|\sstyle=|\son\w+=|https?:|<img/);
+  assert.doesNotMatch(css.text, /url\(|@import/);
+});
+
+test("every kind, outcome and step the server knows has words on the page", async () => {
+  const js = readFileSync(new URL("../src/lib/desk/page/desk.js", import.meta.url), "utf-8");
+  const { data } = (await call("/api/words")).body as unknown as { data: { kinds: { id: string; label: string }[]; outcomes: string[]; reasons: string[] } };
+  assert.ok(data.reasons.every((r) => data.kinds.some((k) => k.id === r)));
+  const block = (name: string) => js.slice(js.indexOf(`const ${name} = {`), js.indexOf("\n};", js.indexOf(`const ${name} = {`)));
+  for (const o of data.outcomes) assert.match(block("OUTCOMES"), new RegExp(`(^|[\\s{,"])${o}"?:`), o);
+  for (const s of reports.FOLLOW_UPS) assert.match(block("STEPS"), new RegExp(`(^|[\\s{,"])${s}"?:`), s);
+});
