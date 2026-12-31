@@ -244,7 +244,7 @@
   {/if}
 {:else if router.surface === "creator"}
   {#await creatorAppPromise}
-    <div class="surface-loading">Loading your dashboard…</div>
+    <div class="surface-loading">Loading…</div>
   {:then Comp}
     {#if Comp}
       <Comp />

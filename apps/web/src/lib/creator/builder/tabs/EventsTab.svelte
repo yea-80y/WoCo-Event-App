@@ -88,8 +88,10 @@
 
   onMount(loadEvents);
 
-  async function signIn() {
-    if (await loginRequest.request({ context: "creator" })) await loadEvents();
+  async function signIn(): Promise<boolean> {
+    const ok = await loginRequest.request({ context: "creator" });
+    if (ok) await loadEvents();
+    return ok;
   }
 
   // ── URL import: stash to sessionStorage + navigate to the creator's new-event page ─
@@ -197,8 +199,7 @@
     <div class="header-text">
       <h2 class="tab-title">Site Events</h2>
       <p class="tab-desc">
-        Choose which of your events appear on this site. Toggle <span class="star-inline">★</span> to feature an event
-        in <code>featuredEvent</code> sections and <code>eventsGrid mode: featured</code>.
+        Choose which of your events show on this website. Press <span class="star-inline">★</span> on the ones to feature.
         {#if published}Changes go live on your site within a minute — no need to republish.{/if}
       </p>
     </div>
@@ -208,7 +209,7 @@
   </div>
 
   <!-- URL import: stashes preview + navigates to /creator/events/new -->
-  <ImportUrlPanel applyLabel="Create event from this →" onapply={createFromImport} />
+  <ImportUrlPanel applyLabel="Create event from this →" onapply={createFromImport} linkOnly={loadState === "unauth"} />
 
   {#if loadState === "loading"}
     <div class="state-box">
@@ -314,7 +315,8 @@
     </div>
   {/if}
 
-  <OutsideEvents {design} events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
+  <OutsideEvents {design} events={outsideEvents} own={myEvents.filter((e) => inSite.has(e.eventId))}
+    onsell={(e) => createFromImport({ name: e.title, description: "", startDate: e.starts, location: e.place ?? "", imageUrl: "" })} canRead={auth.isConnected} {signIn} {gateway} {addPhoto} onchange={onoutsidechange} />
 </div>
 
 <style>

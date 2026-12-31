@@ -3,12 +3,12 @@
   interface Props { about: "event" | "website" }
   let { about }: Props = $props();
 
-  const ask = $derived(`Read woco.eth.limo/ai.txt, then ${about === "event" ? "prepare my event" : "make my website"}.`);
+  const ask = $derived(`Read woco.eth.limo/ai.txt, then ${about === "event" ? "prepare my event" : "make my website"}. Ask me what you need first.`);
   let copied = $state(false);
 </script>
 
 <p>
-  To have Claude, ChatGPT or another AI {about === "event" ? "prepare" : "design"} it, tell it about your {about} and add: “{ask}”
+  To have Claude, ChatGPT or another AI {about === "event" ? "prepare" : "design"} it, tell it: “{ask}”
   <button type="button" onclick={() => void navigator.clipboard.writeText(ask).then(() => { copied = true; }, () => {})}>{copied ? "Copied" : "Copy"}</button>
 </p>
 

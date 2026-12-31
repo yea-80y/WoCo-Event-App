@@ -6,12 +6,14 @@
   interface Props {
     section: GallerySectionType;
     gatewayUrl: string;
+    /** In the builder: a gallery without photos shows, so they can be added. */
+    editing?: boolean;
   }
 
-  let { section, gatewayUrl }: Props = $props();
+  let { section, gatewayUrl, editing = false }: Props = $props();
 </script>
 
-{#if section.images.length > 0}
+{#if section.images.length > 0 || editing}
   <div class="gallery-wrap">
     <div class="inner">
       {#if section.title}
@@ -25,6 +27,8 @@
             loading="lazy"
             onerror={retrySameImageUrl}
           />
+        {:else}
+          <button type="button" class="empty" data-empty-gallery>Add photos</button>
         {/each}
       </div>
     </div>
@@ -53,6 +57,19 @@
     color: var(--text);
     margin: 0 0 1.25rem;
   }
+
+  .empty {
+    grid-column: 1 / -1;
+    min-height: 9rem;
+    color: var(--text);
+    font: inherit;
+    font-size: 0.875rem;
+    background: none;
+    border: 1.5px dashed currentColor;
+    opacity: 0.7;
+    cursor: pointer;
+  }
+  .empty:hover { opacity: 1; }
 
   img {
     width: 100%;

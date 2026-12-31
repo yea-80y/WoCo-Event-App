@@ -6,27 +6,32 @@
    * site's settings, so changes go online with Publish.
    */
   import { cleanText } from "@woco/shared/ai/link-text";
-  import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref, outsideStartsAt, type OutsideEvent } from "@woco/shared";
+  import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref, outsideStartsAt, outsideWhen, type OutsideEvent } from "@woco/shared";
   import { authPost } from "../../../api/client.js";
   import { retrySameImageUrl } from "../../../components/site/image-fallback.js";
   import { builderImageUrl } from "../held-photos.svelte.js";
   import { findEvents, type PageEvent, type PageEvents } from "../../reader/events-on-page.js";
   import { fetchOldPage, fetchOldPicture } from "../../reader/fetch-old.js";
   import { OldWebsiteError } from "../../reader/patient.js";
-  import { addressTyped, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../outside-list.js";
+  import { addressTyped, alsoOnWoco, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../outside-list.js";
   import FoundEvents from "./FoundEvents.svelte";
 
   interface Props {
     /** Which design is on screen: another may be open by the time a page is read. */
     design: number;
     events: OutsideEvent[];
+    /** The WoCo events on this website. */
+    own: readonly { title: string; startDate: string }[];
+    /** Opens WoCo's event form with what is known of this one. */
+    onsell: (e: OutsideEvent) => void;
     /** Signed in: our server reads pages for organisers only. */
     canRead: boolean;
+    signIn: () => Promise<boolean>;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
     onchange: (events: OutsideEvent[], begunOn: number) => void;
   }
-  let { design, events, canRead, gateway, addPhoto, onchange }: Props = $props();
+  let { design, events, own, onsell, canRead, signIn, gateway, addPhoto, onchange }: Props = $props();
 
   let address = $state("");
   let reading = $state(false);
@@ -57,8 +62,11 @@
   const patch = (i: number, change: Partial<OutsideEvent> | null) => { if (change) set(changeOutside(events, i, change)); };
 
   async function add() {
-    const typed = address.trim(), begunOn = design;
+    const typed = address.trim();
     if (!typed || reading || full) return;
+    // Refused, it is typed in by hand, below.
+    if (!canRead) await signIn();
+    const begunOn = design;
     const to = outsideHref(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`);
     note = "";
     found = null;
@@ -79,11 +87,7 @@
         const got = await findEvents(to.href, fetchOldPage, today(), Date.now());
         if (design !== begunOn) return;
         // Even one: it may be another event than the page pasted, which only its own page can say.
-        if (!got.single && got.events.length > 0) { found = { ...got, design }; return; }
-        if (got.events.length === 0 && got.unsure.length > 1) {
-          note = `${got.unsure.length} events on ${new URL(got.from).host.replace(/^www\./, "")} have dates that could each mean two days, as 05/02 does, so none was read. Paste each event's own page instead.`;
-          return;
-        }
+        if (!got.single && got.events.length + got.unsure.length > 0) { found = { ...got, design }; return; }
         off = got.events[0]?.off;
         read = got.events[0] ?? {};
       } catch (err) {
@@ -101,7 +105,7 @@
     address = "";
     note = title ? `${off ? `Its page says this event is ${off}. ` : ""}Check the name, date and time against the event's own page.`
       : canRead ? `No event could be read from ${to.host}. If this is one event's page, type its name and date.`
-      : "Sign in and WoCo reads the page for you, or a whole list at once. For now, type the name and date.";
+      : "You are not signed in, so WoCo did not read that page. Type the event's name and date, or remove it, sign in and try again.";
     if (title && picture) void bringPictures([{ title, starts, href, picture }], begunOn);
   }
 
@@ -189,10 +193,10 @@
   }
 </script>
 
-<section class="outside" aria-labelledby="outside-heading">
+<section class="outside" id="events-elsewhere" aria-labelledby="outside-heading">
   <h3 id="outside-heading">Events on other sites</h3>
   <p class="about">
-    Selling on Skiddle or somewhere else? Paste your current website's address and WoCo finds the events on it, or paste
+    Selling on Skiddle or somewhere else? {canRead ? "Paste" : "Sign in, then paste"} your current website's address and WoCo finds the events on it, or paste
     one event's page. They show beside your WoCo events, visitors go straight to the ticket seller, and each leaves your
     upcoming list once it has started.
   </p>
@@ -203,7 +207,7 @@
     <button class="press" type="submit" disabled={reading || full || !address.trim()}>{reading ? "Reading…" : "Find events"}</button>
   </form>
   {#if found?.design === design}
-    <FoundEvents {found} has={inList} room={OUTSIDE_EVENTS_MAX - events.length} onadd={addFound} oncancel={() => { found = null; }} />
+    <FoundEvents {found} today={today()} has={inList} room={OUTSIDE_EVENTS_MAX - events.length} onadd={addFound} oncancel={() => { found = null; }} />
   {/if}
   {#if full}<p class="said">A website can list {OUTSIDE_EVENTS_MAX} events from other sites. Remove one to add another.</p>
   {:else if note}<p class="said" role="status">{note}</p>{/if}
@@ -222,12 +226,14 @@
     <ul>
       {#each events as e, i (i)}
         {@const lacks = missing(e)}
+        {@const host = outsideHref(e.href)?.host}
+        {@const twice = !lacks && alsoOnWoco(e, own)}
         <li class:past={!lacks && over(e)}>
           <button type="button" class="head" aria-expanded={open === i} onclick={() => { open = open === i ? null : i; }}>
             <span class="name">{e.title.trim() || "New event"}</span>
             <span class="meta">
-              {e.starts.replace("T", " ") || "No date yet"} · {outsideHref(e.href)?.host ?? "no address"}
-              {#if lacks}<strong>Not shown: needs {lacks}</strong>{:else if over(e)}<strong>Over</strong>{:else if !e.imageRef}<span>No picture</span>{/if}
+              {e.starts ? outsideWhen(e.starts) : "No date yet"} · {host ?? "no address"}
+              {#if lacks}<strong>Not shown: needs {lacks}</strong>{:else if over(e)}<strong>Over</strong>{:else if twice}<strong>On WoCo too, so your website shows it twice</strong>{:else if !e.imageRef}<span>No picture</span>{/if}
             </span>
           </button>
           {#if open === i}
@@ -245,6 +251,10 @@
                 {#if e.imageRef}<button type="button" class="text" onclick={() => patch(i, { imageRef: undefined })}>Remove picture</button>{/if}
               </div>
               {#if photoError?.at === i}<p class="said" role="alert">{photoError.text}</p>{/if}
+              {#if twice}<p class="said">Your website lists this event from WoCo as well. If you sell it on WoCo now, remove this one.</p>
+              {:else if !lacks && !over(e)}
+                <p class="said">On sale at {host}. <button type="button" class="text" onclick={() => onsell(e)}>Sell it on WoCo instead</button> opens the event form with {e.starts.length > 10 ? "these details" : "its name and place"}. If some tickets are already sold there, offer only what is left.</p>
+              {/if}
               <button type="button" class="text" onclick={() => removeWhere((_e, at) => at === i)}>Remove this event</button>
             </div>
           {/if}
@@ -257,7 +267,7 @@
 </section>
 
 <style>
-  .outside { display: flex; flex-direction: column; gap: 0.75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); font-size: 0.875rem; }
+  .outside { display: flex; flex-direction: column; gap: 0.75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); font-size: 0.875rem; scroll-margin-top: var(--tab-bar, 0px); }
   h3 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--text); }
   p { margin: 0; line-height: 1.5; color: var(--text-secondary); }
   .add { display: flex; gap: 0.5rem; }

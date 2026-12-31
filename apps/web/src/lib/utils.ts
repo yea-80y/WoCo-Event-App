@@ -49,7 +49,7 @@ export async function compressImage(file: File, opts: CompressOptions = {}): Pro
       resolve(webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', quality));
     };
 
-    img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('Image load failed')); };
+    img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error('That file could not be opened as a picture. Use a JPG or PNG')); };
     img.src = objectUrl;
   });
 }

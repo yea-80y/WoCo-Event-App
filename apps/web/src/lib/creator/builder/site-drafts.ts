@@ -22,6 +22,8 @@ export interface SiteLinkOrigin {
   outside: string[];
   /** The list was put away; an address still to be agreed to brings it back. */
   hidden: boolean;
+  /** Which of the things only to look over (ToDo.check) the person has said are done. */
+  seen?: string[];
 }
 
 /** "" = signed out. */
@@ -45,7 +47,7 @@ function parse(raw: string | null): SiteDraft | null {
     if (!d?.site?.siteId || !Array.isArray(d.site.pages)) return null;
     const { link, ...rest } = d;
     const whole = !!link && Array.isArray(link.unread) && Array.isArray(link.outside);
-    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true } } : {}) };
+    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true, ...(Array.isArray(link.seen) ? { seen: link.seen } : {}) } } : {}) };
   } catch {
     return null;
   }
@@ -71,6 +73,18 @@ export function readDraft(owner: DraftOwner, siteId: string): SiteDraft | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Changes a website that is no longer on screen, where it is kept: with the first of these owners
+ * that has it. False: nothing was changed. One deleted since is not brought back.
+ */
+export function changeDraft(owners: readonly DraftOwner[], siteId: string, change: (site: Site) => boolean): boolean {
+  for (const owner of owners) {
+    const d = readDraft(owner, siteId);
+    if (d) return change(d.site) && saveDraft(owner, d.site, d.events, undefined, d.link);
+  }
+  return false;
 }
 
 export function dropDraft(owner: DraftOwner, siteId: string): void {

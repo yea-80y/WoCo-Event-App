@@ -43,6 +43,23 @@ export function findPart(site: Site, itemId: string) {
   return null;
 }
 
+/** Takes a part out of the page, and the column, row or section it leaves with nothing in it: an empty one would show as a gap. */
+export function leaveOut(site: Site, itemId: string): void {
+  for (const page of site.pages) for (const s of page.sections) {
+    if (s.type !== "layout") continue;
+    const row = s.rows.find((r) => r.columns.some((c) => c.items.some((i) => i.id === itemId)));
+    const col = row?.columns.find((c) => c.items.some((i) => i.id === itemId));
+    if (!row || !col) continue;
+    col.items = col.items.filter((i) => i.id !== itemId);
+    if (col.items.length > 0 || col.bg || col.bgImageRef) return;
+    row.columns = row.columns.filter((c) => c !== col);
+    if (row.columns.length > 0) return;
+    s.rows = s.rows.filter((r) => r !== row);
+    if (s.rows.length === 0 && !s.bgImageRef) page.sections = page.sections.filter((x) => x !== s);
+    return;
+  }
+}
+
 /** Makes the change in `site`; returns the id of a section it added. A section that has gone is left alone. */
 export function applySiteEdit(site: Site, edit: SiteEdit, newId: () => string): string | null {
   if (edit.op === "rows") {

@@ -43,9 +43,9 @@ export const linkOriginOf = (prepared: PreparedSite, site: Site): SiteLinkOrigin
   hidden: false,
 });
 
-function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string }> {
+function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string; page: string }> {
   for (const page of site.pages) for (const s of page.sections) {
-    if (s.type === "layout") for (const row of s.rows) for (const col of row.columns) for (const item of col.items) yield { item, section: s.id };
+    if (s.type === "layout") for (const row of s.rows) for (const col of row.columns) for (const item of col.items) yield { item, section: s.id, page: page.title };
   }
 }
 
@@ -99,35 +99,40 @@ export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLin
 }
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */
-export type Place = { tab: "brand" | "events" } | { section: string };
+export type Place = { tab: "brand" | "events"; elsewhere?: true } | { section: string; item?: string };
 /** `quote`: words of the design's own, shown apart from ours. */
-export interface ToDo { text: string; quote?: string; place: Place }
+export interface ToDo { text: string; quote?: string; place: Place; /** Nothing in the design shows it was seen to: the person says so. */ check?: string }
 
-export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] {
+/** A box on a page that waits for a photo, and the words that say which. */
+export interface PhotoBox { item: string; section: string; page: string; words: string }
+
+/** The pictures the design still waits for. */
+export function picturesLeft(site: Site): { logo: boolean; boxes: PhotoBox[] } {
+  return {
+    logo: !site.theme.logoSwarmRef,
+    boxes: [...partsOf(site)].flatMap(({ item, section, page }) => (item.kind === "image" && !item.ref ? [{ item: item.id, section, page, words: item.alt }] : [])),
+  };
+}
+
+export function leftToDo(site: Site, events: readonly SiteEventEntry[], seen: readonly string[] = []): ToDo[] {
   const todo: ToDo[] = [];
   if (!site.theme.brandName.trim()) todo.push({ text: "Give your website a name.", place: { tab: "brand" } });
   // On no page of the website, so looking through the pages does not show it.
   const description = site.theme.siteDescription?.trim();
-  if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" } });
+  if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" }, check: "about" });
   const parts = [...partsOf(site)];
-  const photos = parts.filter(({ item }) => item.kind === "image" && !item.ref);
-  if (photos.length > 0) {
-    todo.push({
-      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use.`,
-      place: { section: photos[0]!.section },
-    });
-  }
   for (const { item, section } of parts) {
     if (item.kind === "button" && !item.href) todo.push({ text: `Choose where the “${item.label}” button goes.`, place: { section } });
   }
   const sections = site.pages.flatMap((p) => p.sections);
+  for (const s of sections) if (s.type === "gallery" && s.images.length === 0) todo.push({ text: s.title ? `Add the photos for “${s.title}”.` : "Add the photos for your gallery.", place: { section: s.id } });
   const contact = sections.find((s) => s.type === "contactForm");
   // Only the first form's address is used (server, contactFormAddress).
   if (contact?.type === "contactForm" && !contact.emailTo.trim()) todo.push({ text: "Say which email address your contact form sends to.", place: { section: contact.id } });
   const elsewhere = outsideCards(site).length;
-  if (elsewhere > 0) todo.push({ text: `Check the date and address of ${elsewhere === 1 ? "the event" : `the ${elsewhere} events`} sold on other sites, and add ${elsewhere === 1 ? "its picture" : "their pictures"}.`, place: { tab: "events" } });
-  if (events.length === 0 && elsewhere === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show.", place: { tab: "events" } });
+  if (elsewhere > 0) todo.push({ text: `Check the date and address of ${elsewhere === 1 ? "the event" : `the ${elsewhere} events`} sold on other sites, and add ${elsewhere === 1 ? "its picture" : "their pictures"}. ${elsewhere === 1 ? "It can stay" : "They can stay"} on sale there, or be sold on WoCo instead.`, place: { tab: "events", elsewhere: true }, check: "elsewhere" });
+  if (events.length === 0 && elsewhere === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Add your events: WoCo reads them from your old website, or you pick ones made here. Any on sale somewhere else can stay there, or be sold on WoCo instead.", place: { tab: "events", elsewhere: true }, check: "events" });
   const hours = sections.find((s) => s.type === "openingHours");
-  if (hours) todo.push({ text: "Check your opening hours.", place: { section: hours.id } });
-  return todo;
+  if (hours) todo.push({ text: "Check your opening hours.", place: { section: hours.id }, check: "hours" });
+  return todo.filter((t) => !t.check || !seen.includes(t.check));
 }

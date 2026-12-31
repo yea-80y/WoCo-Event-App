@@ -32,7 +32,7 @@ export const EVENT_WAVES_EXAMPLE =
 
 export const EVENT_INSTRUCTIONS = `## Prepare an event
 
-You prepare the event. The person checks it, adds a photo and publishes it themselves. End your reply with one link they open.
+You need: its name, day and times, venue, each ticket with its price and number, and what to say about it. They add the photo in WoCo.
 
 The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29):
 - title (required, up to ${EVENT_LINK_LIMITS.title} characters)
@@ -40,9 +40,9 @@ The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined wi
 - description (optional, plain text, up to 1500 characters)
 - start and end: local time at the venue, YYYY-MM-DDTHH:MM. A night that finishes after midnight ends on the next day.
 - tz: the venue's time zone by place, for example Europe/London, never a short name like BST
-- venue, address, city, country: the address is the street and postcode, the country is two letters, for example GB. Look the address up if you can, and say in your reply which one you used, so they can tell you if it is wrong.
+- venue, address, city, country: the address is the street and postcode, the country is two letters, for example GB. Look the address up if you can, and say which one you used.
 - genre: the ones that fit, up to ${EVENT_GENRES_MAX}, joined with ~. From: ${GENRE_VOCAB.join(", ")}
-- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Standing~18~250. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If you were not told the price or the number, leave that part empty and keep both ~, for example ticket=Standard~~250 or ticket=Standard~18~
+- ticket: repeat once per ticket type, as name~price~quantity, for example ticket=Standing~18~250. Price is a plain number, ${MIN_TICKET_PRICE} or more: WoCo has no free tickets. If they do not know the price or the number yet, leave that part empty and keep both ~, for example ticket=Standard~~250 or ticket=Standard~18~
 - currency: ${listed(EVENT_LINK_CURRENCIES)}, one for the whole event
 
 Only if they asked for it, straight after the ticket it belongs to:
@@ -60,7 +60,7 @@ Only if they asked for it, what each buyer is asked (WoCo already asks for their
 Example:
 ${EVENT_LINK_EXAMPLE}
 
-Never invent a fact. If the person did not give a price, a date, a venue or a number of tickets, leave it out and say in one line what is missing. Tell them to check the date, times, address and prices before they publish.
+With the link, read back the date, times, address, tickets and prices, so they can see if one is wrong.
 `;
 
 /** The worked example, read back by the tests: an AI copies its shape. */
@@ -74,7 +74,7 @@ export const SITE_LINK_EXAMPLE =
 
 export const SITE_INSTRUCTIONS = `## Design a website
 
-You design the website. The person checks it, adds their photos and publishes it themselves. End your reply with one link they open.
+You need: what it is for, the pages and what each should say, and the look they like. They add the logo and photos in WoCo, so never ask for the files. Your plan is the pages, a line on each.
 
 The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29). ~ separates the parts of a value, so never use it in the words themselves.
 
@@ -87,43 +87,48 @@ First, once each:
 
 Then each page in turn, the home page first:
 - page=/address~Title, for example page=/~Home and page=/about~About. The menu is made from these.
-- block starts a new band across the page. Give the words that fit, for example block=accent~tall~center. Background: ${listed(SITE_LINK_BLOCK.background)}. Height: ${listed(SITE_LINK_BLOCK.height)}. Width: ${listed(SITE_LINK_BLOCK.width)}. And center.
-- row=column widths out of 12, for example row=7~5. What follows goes in the first column until col=1, which moves to the next one. row=12 goes back to one column.
+- block starts a new band across the page. One value, words joined with ~: block=accent~tall~narrow~center. Background: ${listed(SITE_LINK_BLOCK.background)}. Height: ${listed(SITE_LINK_BLOCK.height)}. Width: ${listed(SITE_LINK_BLOCK.width)}. Or center.
+- row=column widths out of 12, for example row=7~5. What follows goes in the first column until col=1 moves to the next. row=12 goes back to one.
 
 In a block or column:
 - heading=size~words. Size: ${listed(SITE_LINK_HEADINGS)}
 - text=words. **bold** and *italic* work, links do not.
-- photo=shape~what belongs there. Shape: ${listed(SITE_LINK_PHOTOS)}. The person adds the photo.
+- photo=shape~what belongs there. Shape: ${listed(SITE_LINK_PHOTOS)}.
 - button=label~/address of a page, or a full https:// address from the person or their website
 - ticker=words~words~words, big words moving past
 
 Across the page, each on its own:
-- events=title (a list of their events), contact=title (a contact form), hours=day~times (repeat for each line)
+- events=title (a list of their events), gallery=title (many photos together), contact=title (a contact form), hours=day~times (repeat for each line)
 
-Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
+Colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
 
 If they already have a website, and it is theirs:
-- Open every page in its menu first. Keep pages, words and order.
-- Take colours and fonts from its code or a screenshot. If you see neither, say so and ask for one.
+- Open every page in its menu first. Your plan lists them: ask what to change or drop. The rest you keep word for word.
+- Take colours and fonts from its code or a screenshot. If you see neither, ask for a screenshot; without one, choose.
 - What stays elsewhere, like a shop, is a button to its https:// address.
-- Events sold on other sites, such as Skiddle: put events= where they go, do not copy them. Tell them to paste their old address under Events with the link open: WoCo reads them, pictures too. If they find none: listing=name~YYYY-MM-DDTHH:MM~place~https:// address where it is sold, each to come, no time unless you see it there.
+- Events sold on other sites, such as Skiddle: ask which stay there and which they will sell on WoCo instead: an event link for each of those. For the rest put events= where they go. With the link open they sign in and paste their old website's address in "Events on other sites", under Events: WoCo reads them. If you were given just a few: listing=name~YYYY-MM-DDTHH:MM~place~https:// address where it is sold, each to come, no time unless you see it there.
 
-If they only like the style of somebody else's website:
-- Take its layout and feel, never its words, name or pictures.
-- Before you make the link, ask in one message for what the pages need: what each should say, which photos and logo they have, and whether they want the logo opening.
+If they only like the style of somebody else's website, take its layout and feel, never its words, name or pictures.
 
-End with the photos to have ready, by page and place.
+With the link, list the logo and photos to have ready, by page and place: the original files, not copies saved from a website.
 
 Example:
 ${SITE_LINK_EXAMPLE}
-
-Invent nothing: no made-up addresses, prices, dates, line-ups, quotes or opening hours. If the person did not say, leave it out and say in one line what is missing. Tell them to add their photos and check every page before they publish.
 `;
 
 /** The whole file. */
 export const AI_TXT = `# WoCo World Computer: for AI assistants
 
-WoCo is where people sell tickets to their events and run their websites. With this page you can prepare either for someone as a link. Nothing is published, paid for or signed by opening it.
+WoCo is where people sell tickets to their events and run their websites. You can prepare either for someone as a link. Opening it publishes, pays for and signs nothing: they check it and publish it themselves.
+
+## Get a clear picture, then build
+
+1. Read what they sent, and their website if they have one.
+2. Ask once: everything still missing in one short message, six questions at most, with your plan in it. If nothing is missing, ask nothing.
+3. Make it from what they answer, without asking again, and end with the link. Say what you chose or left out.
+
+Facts are theirs: never guess a price, date, address, line-up, quote or opening hour. Taste is yours: colours, layout, order.
+A change is a new link: it opens as a new one, without what they changed in the last.
 
 ${EVENT_INSTRUCTIONS}
 ${SITE_INSTRUCTIONS}

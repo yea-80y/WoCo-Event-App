@@ -35,8 +35,17 @@ export interface FoundEvent {
   holds?: true;
 }
 export type Off = "cancelled" | "postponed";
-/** A block that is an event's, with a day that has passed or could be two. */
-type Unread = { over: true } | { unsure: string };
+/** An event whose day the page does not settle, for the organiser to choose. */
+export interface UnsureEvent extends Omit<FoundEvent, "starts" | "yearless"> {
+  /** The days it could be, as far as the page offers any. */
+  days: string[];
+  /** `HH:MM`, whichever day it is. */
+  time?: string;
+  /** As written, where only which number is the month is in doubt: every date the page writes so is settled by one answer, the day first in `days`. */
+  order?: string;
+}
+/** A block that is an event's, with a day that has passed or could be another. */
+type Unread = { over: true } | { unsure: UnsureEvent };
 
 const NODES_MAX = 60_000;
 const TEXT_MAX = 1_500_000;
@@ -178,19 +187,21 @@ const STARTS_AT = /\b(?:doors?|starts?|starting|time|kick-?off|commences?|begins
 const ON_SALE = /\bsales?\b|book|box office|priority|presale/i;
 const ENDS = /\b(?:until|till?|ends?|finish(?:es)?|closes?|closing|curfew|last entry|posted|published|updated)[\s\w:]{0,8}$/i;
 /** In the same words, not in a badge beside them. */
-const ENDS_AFTER = /^[ ).,\-–]{0,4}(?:curfew|finish(?:es)?|ends?|close[sd]?|closing|on sale|sales?|last (?:entry|orders))\b/i;
+const ENDS_AFTER = /^[ ()]{0,3}(?:curfew|finish(?:es)?|ends?|close[sd]?|closing|on sale(?! now)|sales?|last (?:entry|orders))\b(?![\s:]*(?:at )?\d)/i;
 
 const SMALL = new Set("from on at opens open begins begin starts start am pm the".split(" "));
 /** Before a day these make it another one than the event's, over a line break as well: a label and its value. */
 const ANOTHER_DAY = new Set("sale sales booking bookings until till til posted published updated".split(" "));
 /** And these within one line only, for they are badges and names too: "Just added", "The End". */
-const ANOTHER_DAY_HERE = new Set("available to through thru end ends close closes announced added was originally previously".split(" "));
+const ANOTHER_DAY_HERE = new Set("available to through thru".split(" "));
+/** The same, or the last word of a name on the same line: "Howards End 9 Jan". */
+const PERHAPS_ANOTHER = new Set("end ends close closes announced added was originally previously".split(" "));
 const MOVED_WORDS = new Set("moved rescheduled postponed changed".split(" "));
 /** "Extra date added", "Just announced": a badge on the event's own day, not the day it was announced. */
 const NEWS = /^(?:(?:just|newly) (?:announced|added)|(?:date|show|night)s? added)$/;
 const MOVED = /\b(?:re-?scheduled|postponed|moved|new date)\b/i;
-/** "Tickets on sale 10am Friday" before a date, "now booking to", "moved from": looked at word by word, back from it. */
-function anotherDay(before: string): boolean {
+/** "Tickets on sale 10am Friday" before a date, "now booking to", "moved from": looked at word by word, back from it. Perhaps, where the word may as well end a name: "Howards End". */
+function anotherDay(before: string): boolean | "perhaps" {
   const all = before.toLowerCase().match(/\p{L}+|\p{Nd}+|\n/gu) ?? [];
   let k = all.length - 1, here = true, from = false;
   for (; k >= 0; k--) {
@@ -202,7 +213,7 @@ function anotherDay(before: string): boolean {
   const word = all[k] ?? "";
   if (ANOTHER_DAY.has(word)) return true;
   if (!here || (word === "to" && MOVED.test(before)) || NEWS.test(`${all[k - 1]} ${word}`)) return false;
-  return ANOTHER_DAY_HERE.has(word) || (from && MOVED_WORDS.has(word));
+  return (from && MOVED_WORDS.has(word)) || ANOTHER_DAY_HERE.has(word) || (PERHAPS_ANOTHER.has(word) && "perhaps");
 }
 function timeOf(page: Page, card: Part, day: string): string | undefined {
   const said = (t: WrittenTime, back: number): string => page.text.slice(Math.max(card.from, t.from - back), t.from);
@@ -235,7 +246,8 @@ function offIn(page: Page, parts: readonly Part[]): Off | undefined {
 function withoutDates(page: Page, part: { from: number; to: number }, buttons: readonly Part[] = []): string {
   let out = "", at = part.from;
   for (const d of [...within(page.dates, (x) => x.from, part.from, part.to), ...within(page.times, (x) => x.from, part.from, part.to), ...buttons].sort((a, b) => a.from - b.from)) {
-    if (d.from < at || ("unsure" in d && d.unsure)) continue;
+    // A number that may be the name's own stays in it.
+    if (d.from < at || ("unsure" in d && d.unsure && !d.order)) continue;
     out += page.text.slice(at, d.from);
     at = d.to;
   }
@@ -345,7 +357,8 @@ function readCard(page: Page, card: Part, today: string): FoundEvent | Unread | 
   const before = (d: WrittenDate, back: number): string => page.text.slice(Math.max(card.from, d.from - back), d.from);
   const all = written.filter((d) => !anotherDay(before(d, 60))), firm = all.filter((d) => !d.weak);
   const its = firm.length > 0 || exact.length > 0 ? firm : all;
-  const first = exact[0] ?? its[0];
+  const perhaps = exact.length + its.length > 0 ? [] : written.filter((d) => anotherDay(before(d, 60)) === "perhaps");
+  const first = exact[0] ?? its[0] ?? perhaps[0];
   // A "Nov 16" in the corner, and "November 16, 2027" beside the name.
   const said = first && "yearless" in first ? its.find((d) => !d.yearless && d.day.slice(5) === first.day.slice(5)) ?? first : first;
   if (!said) return null;
@@ -353,9 +366,10 @@ function readCard(page: Page, card: Part, today: string): FoundEvent | Unread | 
   if (!title) return null;
   // Moved, and it does not say which of the days is the old one.
   const moved = new Set([...exact, ...its].map((d) => d.day)).size > 1 && its.some((d) => MOVED.test(before(d, 40)));
-  if (moved || ("from" in said && (said.unsure || said.weak))) return { unsure: title };
+  const doubt = moved ? [...exact, ...its].map((d) => d.day) : "from" in said && said.weak ? said.days ?? [] : perhaps.length > 0 ? perhaps.map((d) => d.day) : "from" in said && said.unsure ? said.days ?? [] : null;
+  const days = doubt && [...new Set(doubt)].filter(Boolean).sort();
   // On now, or gone. The end of a run is not a day it starts.
-  if (said.day < today) return { over: true };
+  if (days ? days.length > 0 && days.every((d) => d < today) : said.day < today) return { over: true };
   const time = ("time" in said ? said.time : undefined) ?? timeOf(page, card, said.day);
   const off = offIn(page, parts);
   const place = parts.find((p) => (p.tag === "address" || /venue|location/.test(p.hint)) && p.to - p.from < 200 && !isLabel(words(page.text.slice(p.from, p.to)), false));
@@ -365,24 +379,24 @@ function readCard(page: Page, card: Part, today: string): FoundEvent | Unread | 
   const own = links.find((p) => p.from <= card.from || withoutDates(page, p).includes(title));
   const hrefs = (of: readonly Part[]): string[] => [...new Set(of.map((p) => attr(p.el, "href")))].slice(0, 16);
   const selling = links.filter((p) => p !== own && sells(page, p)), held = parts.filter((p) => heldLink(p).length > 0);
-  return {
+  const event = {
     title,
-    starts: time ? `${said.day}T${time}` : said.day,
     own: own ? [attr(own.el, "href")] : [],
     sellers: [...hrefs(selling), ...held.filter((p) => sells(page, p)).flatMap(heldLink)].slice(0, 16),
     links: [...hrefs(links), ...held.flatMap(heldLink)].slice(0, 24),
     ...(picture ? { picture } : {}),
     ...(placeName && placeName !== title && /\p{L}/u.test(placeName) ? { place: placeName } : {}),
     ...(off ? { off } : {}),
-    ...("yearless" in said && said.yearless ? { yearless: true } : {}),
   };
+  if (days) return { unsure: { ...event, days: "order" in said && said.order ? said.days! : days, ...(time ? { time } : {}), ...("order" in said && said.order ? { order: page.text.slice(said.from, said.to) } : {}) } };
+  return { ...event, starts: time ? `${said.day}T${time}` : said.day, ...("yearless" in said && said.yearless ? { yearless: true } : {}) };
 }
 
 const firstWord = (hint: string): string => hint.trim().split(/\s/, 1)[0] ?? "";
 
-/** Every event the page lists, how many of them have already begun, and the names of those whose day could be two. */
-export function eventsInCards(page: Page, today: string): { events: FoundEvent[]; over: number; unsure: string[] } {
-  const events: { at: number; event: FoundEvent }[] = [], unsure: string[] = [];
+/** Every event the page lists, how many of them have already begun, and those whose day the page does not settle. */
+export function eventsInCards(page: Page, today: string): { events: FoundEvent[]; over: number; unsure: UnsureEvent[] } {
+  const events: { at: number; event: FoundEvent }[] = [], unsure: UnsureEvent[] = [];
   const kinds = new Set<string>();
   let over = 0;
   const kind = (p: Part): string => `${p.tag}.${firstWord(p.hint)}`;
