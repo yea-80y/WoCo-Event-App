@@ -214,9 +214,9 @@ function offIn(page: Page, parts: readonly Part[]): Off | undefined {
 }
 
 /** `s` with its dates and times out: what is left of "Sat 30 Jan - Do Nothing" is the name. */
-function withoutDates(page: Page, part: { from: number; to: number }): string {
+function withoutDates(page: Page, part: { from: number; to: number }, buttons: readonly Part[] = []): string {
   let out = "", at = part.from;
-  for (const d of [...within(page.dates, (x) => x.from, part.from, part.to), ...within(page.times, (x) => x.from, part.from, part.to)].sort((a, b) => a.from - b.from)) {
+  for (const d of [...within(page.dates, (x) => x.from, part.from, part.to), ...within(page.times, (x) => x.from, part.from, part.to), ...buttons].sort((a, b) => a.from - b.from)) {
     if (d.from < at || ("unsure" in d && d.unsure)) continue;
     out += page.text.slice(at, d.from);
     at = d.to;
@@ -242,7 +242,7 @@ function nameIn(page: Page, parts: readonly Part[]): string {
     // Whole headings and whole links, not the pieces they are made of.
     const heading = /^h[1-6]$/.test(p.tag);
     if (!heading && p.tag !== "a" && !NAMEY.test(p.hint) && p.kids.some((k) => !INLINE.has(k.tag) && k.tag !== "br")) continue;
-    const said = withoutDates(page, p);
+    const said = withoutDates(page, p, heading ? [] : p.kids.filter((k) => k.tag === "a" && k.to - k.from < 40 && isLabel(words(page.text.slice(k.from, k.to)), true)));
     if (said.length < 2 || said.length > 200 || !/\p{L}/u.test(said) || isLabel(said, heading)) continue;
     const called = calledIn(page, p, parts[0]!);
     const score = (heading ? 40 - 4 * Number(p.tag[1]) : 0) + (NAMEY.test(called) ? 16 : 0) - (NOT_NAMEY.test(called) ? 26 : 0) + (p.tag === "a" || p.parent?.tag === "a" ? 10 : 0)

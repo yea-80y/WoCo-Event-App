@@ -46,18 +46,18 @@ test("a year left out is the one its weekday falls in, else the next there is", 
   assert.equal(days("20 Dec"), "2026-12-20", "just gone, not a year away");
   assert.equal(days("4 June"), "2027-06-04");
   assert.equal(days("Fri 5 Nov"), "2027-11-05", "eight weeks ago it was a Thursday");
-  assert.equal(days("Sat 4 Mar"), "2023-03-04", "an old list, not two years from now");
+  for (const day of [DAY, "2027-02-01"]) assert.equal(datesIn("Sat 4 Mar", { day })[0]!.day, "2023-03-04", "an old list, not next year's or the one after");
   assert.deepEqual(["9 Jan", "9 Jan 2027"].map((t) => datesIn(t, { day: DAY })[0]!.yearless), [true, undefined], "and it is said which were worked out");
 });
 
 test("two digits after a date are its year only where they can be nothing else", () => {
-  for (const text of ["10 Jan - 28 Jan", "10 Jan & 28 Jan", "10 Jan, 28 Jan", "10 Jan / 28 Jan"]) assert.equal(days(text), "2027-01-10, 2027-01-28", text);
+  for (const text of ["10 Jan 28 Jan", "10 Jan - 28 Jan", "10 Jan & 28 Jan", "10 Jan, 28 Jan", "10 Jan / 28 Jan"]) assert.equal(days(text), "2027-01-10, 2027-01-28", text);
   for (const text of ["Jan 22 - 28", "January 22-28, 2027"]) assert.equal(days(text), "2027-01-22", text);
   assert.equal(days("Jan 22 - 28, 2028"), "2028-01-22");
-  assert.equal(days("Sat 9 Jan\n28 Years Later"), "2027-01-09");
+  for (const text of ["Sat 9 Jan\n28 Years Later", "9 Jan\n28 Years Later"]) assert.equal(days(text), "2027-01-09");
   assert.equal(days(`Sat 9 Jan${EDGE} ${EDGE}28 Years Later`), "2027-01-09");
   assert.equal(days("9 Jan 28 Years Later"), "?", "or the 9th of January 2028, at Years Later");
-  assert.deepEqual(["30 Jan 27", "30 Jan 27 The Barn", "Fri 5th Mar 27 at 7pm", "30 Jan '28", "30 Jan 28"].map((t) => days(t)), ["2027-01-30", "2027-01-30", "2027-03-05", "2028-01-30", "2028-01-30"]);
+  assert.deepEqual(["30 Jan 27", "30 Jan 27 The Barn", "Fri 5th Mar 27 at 7pm", "30 Jan '28 The Barn", "30 Jan 28"].map((t) => days(t)), ["2027-01-30", "2027-01-30", "2027-03-05", "2028-01-30", "2028-01-30"]);
   assert.equal(days("Thursdays, 7 Jan - 25 Mar 2027"), "2027-01-07, 2027-03-25");
   assert.equal(days("5 Mar - 7 Mar 2028"), "2028-03-05, 2028-03-07", "the year is said once");
   assert.equal(days("30 Dec - 2 Jan 2028"), "2027-12-30, 2028-01-02");
@@ -70,6 +70,8 @@ test("a number that ends a name is not a day", () => {
   assert.equal(days(`S Club 7${EDGE} - 9 Jan 2027`), "2027-01-09", "the name is an element of its own");
   assert.equal(days("S Club 7, 9 Jan 2027"), "2027-01-09");
   assert.equal(days("From £8 - 20 Jan 2027"), "2027-01-20");
+  assert.equal(days("18+ March 5, 2027"), "2027-03-05");
+  for (const text of ["S Club 7\nMarch 2027", "Doors 19:30 January Blues Club"]) assert.equal(days(text), "", text);
   for (const text of ["S Club 7 - 9 Jan 2027", "Night 2 - 12 Feb 2027", "U-18 - 20 Jan 2027", "Maroon 5 January 9", "Jan 5 Feb 6"]) assert.equal(days(text), "?", text);
   assert.equal(days("Quiz Night 5 January 2027"), "2027-01-05", "with nothing else to be the day");
 });
@@ -80,6 +82,8 @@ test("a name's last word is not the date's first", () => {
   assert.equal(days("Ant & Dec\n20 February 2027"), "2027-02-20");
   assert.equal(days("Imelda May\n9 - 12 June 2027"), "2027-06-09 on, 2027-06-12");
   assert.equal(days("Imelda May\n12/06/2027", "en-GB"), "2027-06-12");
+  assert.equal(days("Imelda May\n12 tickets left"), "");
+  assert.equal(days("Jan 5\nFeb 6"), "2027-01-05, 2027-02-06");
   const text = "Empire of the Sun\n9 Jan";
   assert.deepEqual(datesIn(text, { day: DAY }).map((d) => [d.day, text.slice(d.from, d.to)]), [["2027-01-09", "9 Jan"]]);
   for (const tile of ["Sat\n9\nJan", "Jan\n9", `Sat${EDGE}9${EDGE}Jan`]) assert.equal(days(tile), "2027-01-09", "each in its own element");
@@ -92,6 +96,7 @@ test("a run begins on its first day", () => {
   assert.equal(days("30 - 2 Jan 2027"), "2026-12-30 on, 2027-01-02");
   assert.equal(days("31 - 2 Mar 2027"), "2027-03-02", "February has none");
   assert.equal(days("Tue 28 Sep 27 - Sat 02 Oct 27"), "2027-09-28, 2027-10-02");
+  assert.equal(days("Quiz Night 4th - 6th Feb 2027"), "2027-02-04 on, 2027-02-06");
   assert.equal(days("4 & 5 Feb 2027"), "2027-02-04 on, 2027-02-05");
   assert.equal(days("Thu 4, Fri 5 and Sat 6 Feb"), "2027-02-04 on, 2027-02-06");
   assert.equal(days("The Nutcracker, 4 to 13 Feb 2027"), "2027-02-04 on, 2027-02-13");

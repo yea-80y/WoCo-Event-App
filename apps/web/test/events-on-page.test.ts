@@ -38,7 +38,7 @@ test("a time counts beside the date or where it is called the start, never the h
   const time = (words: string) => read(`<div>${["Sat 23 Jan 27", "Sun 24 Jan 27"].map((d, i) => `<article><h3><a href="/e/${i}">Show ${"AB"[i]}</a></h3><p>${d}${words}</p></article>`).join("")}</div>`).events[0]!.starts;
   assert.equal(time("</p><p>Member priority booking begins Thu 10 December: online at 10am and by phone at 12 midday."), "2027-01-23");
   assert.equal(time("</p><p>On general sale from Thu 7 January at 10am"), "2027-01-23");
-  for (const other of ["Curfew 23:00", "Bar food served 17:00", "Booking starts 10:00", "Last entry time: 22:00"]) assert.equal(time(`</p><p>${other}`), "2027-01-23", other);
+  for (const other of ["Curfew 23:00", "Bar food served 17:00", "Booking starts 10am", "Last entry time: 22:00"]) assert.equal(time(`</p><p>${other}`), "2027-01-23", other);
   assert.equal(time(", 7.30pm</p><p>On sale 10am"), "2027-01-23T19:30");
   assert.equal(time("</p><p>A long night of songs.</p><p>Doors open: 18:00"), "2027-01-23T18:00");
   assert.equal(time(" – 25 January 2027, 8.30–3am"), "2027-01-23T20:30", "after the whole run");
@@ -82,6 +82,8 @@ test("a long past takes no room from what is coming", () => {
   const li = (name: string, date: string) => `<li><a href="/${name.replace(" ", "-")}">${name}</a> ${date}</li>`;
   const r = read(`<ul>${Array.from({ length: 401 }, (_, i) => li(`Old ${i}`, "30 Dec 2026")).join("")}${li("Night A", "8 Jan 2027")}${li("Night B", "9 Jan 2027")}</ul>`, { data: [JSON.stringify({ ...EVENT, startDate: "2026-12-30" })] });
   assert.deepEqual([r.events.map((e) => e.title), r.over], [["Night A", "Night B"], 402]);
+  const old = Array.from({ length: 450 }, (_, i) => ({ ...EVENT, name: `Old ${i}`, startDate: "2019-05-01" }));
+  assert.deepEqual(brief(read("<p>Loading</p>", { data: [JSON.stringify([...old, EVENT])] })), ["2027-01-08T19:00 The Long ’Set > mill.example/whats-on/long/"]);
 });
 
 test("months of their own, one of them with a single night", () => {
@@ -113,6 +115,11 @@ test("an afternoon and an evening are two, a banner and its place in the list ar
   assert.equal(read(`<ul>${row("19:00", "/panto")}${row("19:00", "https://t.example/2")}</ul>`).events.length, 1);
   const r = read(`<div>${row("", "/panto")}${row("19:00", "https://t.example/2")}</div>`);
   assert.deepEqual(brief(r), ["2027-01-09T19:00 Panto > t.example/2"]);
+  const both = `<ul>${row("14:00", "/panto")}${row("19:00", "/panto")}<li><a href="/quiz">Quiz</a> 10 Jan 2027</li></ul>`;
+  const data = ["19:00", "14:00"].map((t) => ({ "@type": "Event", name: "Panto", startDate: `2027-01-09T${t}`, image: `/${t.slice(0, 2)}.jpg` }));
+  assert.deepEqual(read(both, { data: [JSON.stringify(data)] }).events.map((e) => [e.starts.slice(11), e.picture]), [["14:00", "https://mill.example/14.jpg"], ["19:00", "https://mill.example/19.jpg"], ["", undefined]], "each with its own picture");
+  const said = read(`<ul><li><h3><a href="/panto">Panto</a></h3> Sat 9 Jan</li>${row("<b>Cancelled</b>", "/panto")}<li><a href="/quiz">Quiz</a> 10 Jan 2027</li></ul>`).events[0]!;
+  assert.deepEqual([said.yearless, said.off], [undefined, "cancelled"], "what either says holds for both");
 });
 
 test("one event's own page is that event, whatever it suggests underneath", () => {
@@ -142,22 +149,31 @@ test("addresses that differ after the question mark are two pages, and one box o
     assert.deepEqual(r.events.map((e) => [e.starts.slice(11), e.title, e.picture]), [["14:00", "Kids Show", "https://mill.example/K.jpg"], ["20:00", "Evening Gig With a Long Name", "https://mill.example/E.jpg"]]);
   }
   assert.equal(read(`<ul>${card("Folk (upstairs)", "8pm", "https://t.example/mill")}${card("Comedy (main room)", "8pm", "https://t.example/mill")}</ul>`).events.length, 2);
+  const named = (shown: string[], hrefs: string[], carried: string, url: string) => read(`<ul>${shown.map((n, i) => card(n, "8pm", hrefs[i]!)).join("")}</ul>`, { data: [JSON.stringify(data(carried, "20:00", url))] }).events.map((e) => [e.title, e.picture !== undefined]);
+  assert.deepEqual(named(["Kids Show", "Folk"], ["/event.php?id=1&utm_source=home", "/event.php?id=2"], "An Afternoon for Children", "/event.php?id=1"), [["An Afternoon for Children", true], ["Folk", false]], "one page, whatever each calls it");
+  assert.equal(named(["Kids Show", "Folk"], ["https://t.example/mill", "https://t.example/mill"], "An Afternoon for Children", "https://t.example/mill").length, 3, "which of the two it is, nobody can say");
+  assert.equal(read("<p>Loading</p>", { url: "https://mill.example/event.php", data: [JSON.stringify(data("Band C", "20:00", "/event.php?id=9"))] }).single, false, "another page's event");
   const list = `<ul>${card("Band A", "8pm", "/event.php?id=1")}${card("Band B", "9pm", "/event.php?id=2")}</ul>`;
   assert.equal(read(list, { url: "https://mill.example/event.php", data: [JSON.stringify(data("Band C", "20:00", "/event.php?id=9"))] }).events.length, 3, "one of them told in the list's data");
 });
 
 test("the seller is who the page says sells it, or where the whole list leads, never one artist's own site", () => {
   const list = (link: (i: number) => string) => brief(read(`<ul>${[0, 1, 2].map((i) => `<li><h3><a href="/e${i}">Night ${i}</a></h3> ${8 + i} Jan 2027 ${link(i)}</li>`).join("")}</ul>`)).map((s) => s.split("> ")[1]);
-  assert.deepEqual(list((i) => `<a href="https://artist${i}.example/">Artist website</a> <a href="https://t.example/${i}">Book now</a>`), ["t.example/0", "t.example/1", "t.example/2"]);
+  assert.deepEqual(list((i) => `<a href="https://artist${i}.example/">Artist website</a> <a href="https://t${i}.example/${i}">Book now</a>`), ["t0.example/0", "t1.example/1", "t2.example/2"]);
+  assert.deepEqual(list((i) => `<a href="https://www.instagram.com/p/${i}">Tickets</a>`), ["mill.example/e0", "mill.example/e1", "mill.example/e2"]);
   assert.deepEqual(list((i) => `<a href="https://artist${i}.example/">Artist website</a>`), ["mill.example/e0", "mill.example/e1", "mill.example/e2"]);
   assert.deepEqual(list((i) => `<a href="https://t.example/${i}">More</a>`), ["t.example/0", "t.example/1", "t.example/2"]);
 });
 
 test("a day that is not the event's is passed over, and one that could be is left out by name", () => {
-  const first = (words: string) => { const r = read(`<ul><li><h3><a href="/a">Night A</a></h3><p>${words}</p></li><li><h3><a href="/b">Night B</a></h3><p>Sat 9 Jan 2027</p></li><li><h3><a href="/c">Night C</a></h3><p>Sun 10 Jan 2027</p></li></ul>`); return r.unsure[0] ? "?" : r.events.find((e) => e.title === "Night A")?.starts ?? ""; };
+  const all = (words: string) => read(`<ul><li><h3><a href="/a">Night A</a></h3><p>${words}</p></li><li><h3><a href="/b">Night B</a></h3><p>Sat 9 Jan 2027</p></li><li><h3><a href="/c">Night C</a></h3><p>Sun 10 Jan 2027</p></li></ul>`);
+  const first = (words: string) => { const r = all(words); return r.unsure[0] ? "?" : r.events.find((e) => e.title === "Night A")?.starts ?? ""; };
   for (const words of ["Moved from Fri 15 Jan 2027 to Fri 19 Mar 2027", "Was 15 Jan 2027, now 19 Mar 2027", "Originally 15 Jan 2027. New date 19 Mar 2027", "Fri 19 Mar 2027</p><p>This show has been rescheduled from Fri 15 Jan 2027", "Postponed to 19 Mar 2027",
     "Tickets on sale 10am Friday 8 Jan</p><p>19 Mar 2027", "Announced 4 Jan 2027</p><p>19 Mar 2027", "Just added</p><p>19 Mar 2027", "On sale now 19 Mar 2027", "<time class=\"published\" datetime=\"2026-12-01\">1 Dec</time></p><p>19 Mar 2027",
     "19 Mar</p><p>March 19, 2027"]) assert.equal(first(words), "2027-03-19", words);
+  assert.equal(first("19 Mar</p><p>March 19, 2028"), "2028-03-19", "the one that says its year");
+  assert.equal(first("<time class=\"post-date\" datetime=\"2027-03-19\">19 Mar</time>"), "2027-03-19", "whatever it is called, nothing was posted then");
+  assert.equal(all("<b>Postponed to 19 Mar 2027</b>").events.at(-1)!.off, undefined, "it is on, then");
   assert.equal(first("15 Jan 2027 - postponed to 19 Mar 2027"), "?");
   assert.equal(first("S Club 7 - 9 Jan 2027"), "?");
   for (const words of ["Now booking to 15 Feb 2027", "Runs to 15 Feb 2027"]) assert.equal(first(words), "", words);
@@ -169,8 +185,9 @@ test("a day that is not the event's is passed over, and one that could be is lef
 
 test("a name keeps its last word, whatever the date beside it begins with", () => {
   const names = ["Imelda May", "Empire of the Sun", "Maroon 5", "28 Years Later"];
-  for (const li of [(n: string, d: string, i: number) => `<li><h3><a href="/e${i}">${n}</a></h3> <p>${d}</p></li>`, (n: string, d: string, i: number) => `<li><a href="/e${i}">${n}</a> <span>${d}</span></li>`, (n: string, d: string, i: number) => `<li><span>${d}</span> <a href="/e${i}">${n}</a></li>`])
+  for (const li of [(n: string, d: string, i: number) => `<li><span>${n}</span><span>${d}</span><a href="/e${i}">Tickets</a></li>`, (n: string, d: string, i: number) => `<li><h3><a href="/e${i}">${n}</a></h3> <p>${d}</p></li>`, (n: string, d: string, i: number) => `<li><a href="/e${i}">${n}</a> <span>${d}</span></li>`, (n: string, d: string, i: number) => `<li><span>${d}</span> <a href="/e${i}">${n}</a></li>`])
     assert.deepEqual(read(`<ul>${names.map((n, i) => li(n, `Sat ${9 + 7 * i} January`, i)).join("")}</ul>`).events.map((e) => `${e.starts} ${e.title}`), names.map((n, i) => `2027-01-${String(9 + 7 * i).padStart(2, "0")} ${n}`));
+  for (const li of ["<a href=\"/a\">Maroon 5 <b>January 9</b></a>", "<a href=\"/a\">Maroon 5</a><b>January 9</b>", "<a href=\"/a\">Maroon 5</a> January 9"]) assert.deepEqual(brief(read(`<ul><li>${li}</li><li><a href="/b">Quiz</a> <b>January 10</b></li></ul>`)), ["2027-01-09 Maroon 5 > mill.example/a", "2027-01-10 Quiz > mill.example/b"]);
 });
 
 test("one that is off says so, and a year that was worked out is known for it", () => {
@@ -183,6 +200,7 @@ test("midnight is a day without a time, and midnight in London is a day only whe
   const at = (startDate: unknown, more = {}) => brief(read("<p>Loading</p>", { data: [JSON.stringify([{ title: "Night", startDate, url: "/n", ...more }])] }))[0]?.split(" ")[0];
   assert.equal(at("2027-01-09T00:00:00"), "2027-01-09");
   assert.equal(at("2027-01-09T00:00:00+00:00"), "2027-01-09");
+  assert.equal(at("2027-01-09T00:00:00+01:00", { timeZone: "Europe/Paris" }), "2027-01-09");
   assert.equal(at("2027-07-09T00:00:00Z", { timeZone: "Europe/London" }), "2027-07-09", "not one in the morning");
   assert.equal(at("2027-01-09T00:00:00Z", { timeZone: "America/New_York" }), "2027-01-08T19:00");
   assert.equal(at(Date.parse("2027-07-09T19:30:00Z"), { timeZone: "Europe/London" }), "2027-07-09T20:30");
@@ -219,6 +237,9 @@ test("the events page is found from the front page, by the words a visitor looks
   const front = page("<p>Hello</p>", { url: "https://mill.example/", links });
   assert.equal(eventsPageOf(front), "https://mill.example/diary-2027/");
   const list = page(`<ul><li><a href="/a">Night A</a> 8 Jan 2027</li><li><a href="/b">Night B</a> 9 Jan 2027</li></ul>`, { url: "https://mill.example/diary-2027/" });
+  const lone = page("<p>Loading</p>", { url: list.url, data: [JSON.stringify({ ...EVENT, url: "/diary-2027/" })] });
+  const one = await findEvents(front.url, async (url) => (url === front.url ? front : lone), DAY, NOW);
+  assert.deepEqual([one.events.length, one.single], [1, false], "it was not the page asked for");
   const asked: string[] = [];
   const open = async (url: string) => { asked.push(url); if (url === front.url) return front; if (url === list.url) return list; throw new Error("no page"); };
   assert.equal((await findEvents(front.url, open, DAY, NOW)).events.length, 2);

@@ -116,9 +116,9 @@ const fallsOn = (y: number, m: number, d: number): number => new Date(utc(y, m, 
 function yearFor(m: number, d: number, weekday: number | undefined, today: number): number | null {
   const now = new Date(today).getUTCFullYear();
   const fits = (y: number): boolean => realDay(y, m, d) && (weekday === undefined || fallsOn(y, m, d) === weekday);
-  const ahead = (weekday === undefined ? 300 : 365) * DAY, back = weekday === undefined ? 65 * DAY : Infinity;
+  const ahead = (weekday === undefined ? 300 : 365) * DAY;
   for (const y of [now, now + 1]) if (fits(y) && utc(y, m, d) >= today && utc(y, m, d) < today + ahead) return y;
-  for (let y = now; y > now - 7; y--) if (fits(y) && utc(y, m, d) < today && utc(y, m, d) > today - back) return y;
+  for (let y = now; y > now - 7; y--) if (fits(y) && utc(y, m, d) < today) return y;
   return null;
 }
 
@@ -240,7 +240,7 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
     if (monthDay) {
       const d = words[on]!.number!, weekday = weekdayBefore(i);
       let last = after(on) - 1, tail = last;
-      while (isDay(tail + 1) && /^\s?[-–—&+,/]\s?$/.test(words[tail + 1]!.gap) && !isHour(tail + 1) && !months.has(said(after(tail + 1)))) tail = after(tail + 1) - 1;
+      while (isDay(tail + 1) && /^\s?[-–—&+,/]\s?$/.test(words[tail + 1]!.gap) && !isHour(tail + 1)) tail = after(tail + 1) - 1;
       // "January 22 - 28, 2027"
       let y = tail > last && said(tail + 1).length === 4 ? yearAt(tail + 1, m, d, weekday) : null;
       if (y !== null) last = tail + 1;
