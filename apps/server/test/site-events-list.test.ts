@@ -111,6 +111,17 @@ test("an event this server changes, or confirms on chain, drops the lists that s
   assert.deepEqual([reads(withA), reads(withB)], [3, 1]);
 });
 
+test("a save that names its event drops the lists that show it, and none of the organiser's others", async () => {
+  const o = organiser();
+  const [a, b] = [await event(o), await event(o)];
+  const [withA, withB] = [site(o, [a]), site(o, [b])];
+  await Promise.all([visit(withA), visit(withB)]);
+  assert.equal((await save(o, (await signed(o, a, { title: "New date" })).body)).status, 200);
+  assert.deepEqual((await visit(withA)).titles, ["New date"]);
+  await visit(withB);
+  assert.deepEqual([reads(withA), reads(withB)], [2, 1]);
+});
+
 test("a changed list is read again by itself, so the next visitor finds it ready", async () => {
   const o = organiser();
   const [a, b] = [await event(o), await event(o)];

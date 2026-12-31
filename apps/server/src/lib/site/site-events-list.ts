@@ -124,14 +124,16 @@ function dropSitesOf(account: string): void {
   ).forEach(rereads.soon);
 }
 
-onEventChanged((eventId) => {
+function dropSitesWith(eventId: string): void {
   const creator = getRecordedFeedSigner(eventId)?.creatorAddress.toLowerCase();
   lists.invalidateWhere(
     (list) => list.index.events.some((e) => e.eventId === eventId),
     (siteId) => !creator || ownedBy(siteId, creator),
   ).forEach(rereads.soon);
-});
-onOrganiserSaved(dropSitesOf);
+}
+
+onEventChanged(dropSitesWith);
+onOrganiserSaved((account, eventId) => (eventId ? dropSitesWith(eventId) : dropSitesOf(account)));
 onKeyRingGeneration(dropSitesOf);
 
 /** Reads every published website's list again, one at a time. What is kept is answered meanwhile. */
