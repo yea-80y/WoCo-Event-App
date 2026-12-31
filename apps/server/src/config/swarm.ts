@@ -56,6 +56,7 @@ export function normalizePk(pk: string, name = "FEED_PRIVATE_KEY"): `0x${string}
 
 let _bee: Bee | null = null;
 let _signer: PrivateKey | null = null;
+let _owner: ReturnType<ReturnType<PrivateKey["publicKey"]>["address"]> | null = null;
 let _indexerSigner: PrivateKey | null = null;
 let _campaignSigner: PrivateKey | null = null;
 
@@ -79,8 +80,9 @@ export function getPlatformSigner(): PrivateKey {
   return _signer;
 }
 
+/** Kept: bee-js takes 20 ms to work it out, and every read of a platform feed asks. */
 export function getPlatformOwner() {
-  return getPlatformSigner().publicKey().address();
+  return (_owner ??= getPlatformSigner().publicKey().address());
 }
 
 /** True when this deployment is configured to publish evidence reports at all. */
