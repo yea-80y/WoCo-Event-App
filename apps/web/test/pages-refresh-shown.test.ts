@@ -79,11 +79,13 @@ test("once pressed, 'not finished' is said, and stays said until it has ended", 
 });
 
 test("another account starts with nothing said", () => {
+  show(BEHIND);
   pageRefresh.again();
-  show(BEHIND, { kind: "later" });
+  show({ kind: "later" });
+  assert.deepEqual(shown(), [1, true, "later"]);
   pageRefresh.forget();
   assert.deepEqual([...shown(), pageRefresh.notice.length], [0, false, undefined, 0]);
-  show(BEHIND, { kind: "later" });
+  show({ kind: "later" });
   assert.equal(pageRefresh.slow, false, "nor does the last one's press count");
 });
 
