@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEventForOwner } from "../lib/event/service.js";
 import { decideSiteBind } from "../lib/domains/site-ownership.js";
 import { decideDomainContent } from "../lib/domains/deploy-record.js";
@@ -223,7 +223,7 @@ domains.post("/verify", requireAuth, async (c) => {
 /**
  * POST /api/domains/mine — list all domains for the authenticated user
  */
-domains.post("/mine", requireAuth, async (c) => {
+domains.post("/mine", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = c.get("parentAddress");
   const entries = await getDomainsForOwner(parentAddress);
   return c.json({ ok: true, data: entries.map((e) => ({ ...e, dns: DNS_TARGET })) });
@@ -280,7 +280,7 @@ domains.get("/resolve/:hostname", async (c) => {
  * POST /api/domains/remove — remove a custom domain
  * Body: { hostname }
  */
-domains.post("/remove", requireAuth, async (c) => {
+domains.post("/remove", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = c.get("parentAddress");
   const body = c.get("body") as Record<string, unknown>;
   const hostname = body.hostname;

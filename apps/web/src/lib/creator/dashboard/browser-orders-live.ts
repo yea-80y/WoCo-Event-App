@@ -16,6 +16,7 @@ import { startModuleWorker } from "@woco/shared/web/module-worker";
 import { authPost } from "../../api/client.js";
 import { buildEnv } from "../../build-env.js";
 import { WOCO_GATEWAY_URL } from "../../swarm/gateways.js";
+import { swarmFetch } from "../../swarm/own-node.js";
 import type { BrowserOrdersDeps, SlotRead } from "./browser-orders.js";
 import { BundleVerifier, type VerifierPort } from "./bundle-verifier.js";
 import bundleVerifyWorkerUrl from "./bundle-verify.worker.ts?worker&url";
@@ -157,7 +158,7 @@ async function slots(ledger: OrdersSeriesLedger, from: number, to: number): Prom
 export async function fetchOrderBox(root: string, gateway: string = gatewayBase()): Promise<FetchResult> {
   let resp: Response;
   try {
-    resp = await fetch(`${gateway}/bytes/${root}`, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
+    resp = await swarmFetch(`${gateway}/bytes/${root}`, { cache: "no-store", signal: AbortSignal.timeout(20_000) }, "after");
   } catch {
     return { kind: "unavailable" };
   }

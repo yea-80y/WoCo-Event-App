@@ -8,14 +8,14 @@
     placeholder: string;
     /** Text to search for when it changes - an imported or previously typed location. */
     seed?: string;
-    /** Show the seed but look it up only once the box is used: a link wrote it, and nobody has read it yet. */
-    waitForFocus?: boolean;
-    onpick: (r: PlaceResult) => void;
+    /** Show the seed but look it up only when asked to: a link wrote it, and nobody has read it yet. */
+    waitToBeAsked?: boolean;
+    onpick: (r: PlaceResult, searched: string) => void;
     /** Offered only once a search has ANSWERED: never for a slow or failed one. */
     onmanual?: (query: string) => void;
   }
 
-  let { kind, label, placeholder, seed = "", waitForFocus = false, onpick, onmanual }: Props = $props();
+  let { kind, label, placeholder, seed = "", waitToBeAsked = false, onpick, onmanual }: Props = $props();
 
   const listId = $props.id();
 
@@ -27,6 +27,7 @@
   let open = $state(false);
   let activeIndex = $state(-1);
   let searchSeq = 0;
+  let box: HTMLInputElement;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
@@ -34,7 +35,7 @@
     untrack(() => {
       if (s.length >= 3 && s !== query.trim()) {
         query = s;
-        if (!waitForFocus) void runSearch(s);
+        if (!waitToBeAsked) void runSearch(s);
       }
     });
   });
@@ -86,7 +87,7 @@
   function select(r: PlaceResult) {
     open = false;
     activeIndex = -1;
-    onpick(r);
+    onpick(r, answered?.query ?? "");
   }
 
   function manual() {
@@ -125,6 +126,7 @@
       <path d="M9.3 9.3L12.5 12.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
     </svg>
     <input
+      bind:this={box}
       type="text"
       role="combobox"
       aria-expanded={open}
@@ -139,7 +141,7 @@
         const q = query.trim();
         if (q.length < 3) return;
         if (results.length > 0) open = true;
-        else if (waitForFocus && !answered && !loading) void runSearch(q);
+        else if (waitToBeAsked && !answered && !loading) void runSearch(q);
       }}
       onblur={() => setTimeout(() => (open = false), 150)}
     />
@@ -174,6 +176,12 @@
     </ul>
   {/if}
 
+  {#if waitToBeAsked && !answered && !loading && query.trim() === seed.trim()}
+    <!-- Focusing the box looks it up as well, and a keyboard needs it to move through the answers. A tap does
+         not: a phone's own keyboard would cover them. -->
+    <button type="button" class="ask-btn" onclick={(e) => { if (e.detail === 0) box.focus(); else void runSearch(query.trim()); }}>Find it on the map</button>
+  {/if}
+
   {#if current?.status === "error"}
     <p class="search-note" role="status">
       Search isn't answering right now.
@@ -188,6 +196,11 @@
 </div>
 
 <style>
+  .ask-btn {
+    align-self: flex-start; padding: 0.5rem 0.875rem; border-radius: var(--radius-sm); background: var(--accent); color: var(--accent-ink);
+    font-size: 0.8125rem; font-weight: 600; cursor: pointer;
+  }
+
   .field {
     display: flex;
     flex-direction: column;

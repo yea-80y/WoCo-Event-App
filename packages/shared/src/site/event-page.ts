@@ -22,6 +22,8 @@ import {
   siteConfigScript,
   withDocumentTitle,
 } from "./render.js";
+import { EVENT_DETAILS_MARK, eventPageWordsHtml, parseEventPageDetails, type EventPageDetails, type EventPageShown } from "./event-page-details.js";
+import { APP_ROOT } from "./page-html.js";
 
 /** An event page's index document in the runtime (`apps/web/dist-site`). */
 export const EVENT_PAGE_INDEX_DOCUMENT = "site.html";
@@ -42,6 +44,8 @@ export interface EventPageHead {
   /** The tagline, else the description's opening (`eventMetaDescription`). */
   description?: string;
   ld?: EventLdFacts;
+  /** What the page shows before any script or server answers (event-page-details.ts). */
+  event?: EventPageDetails;
 }
 
 /** The `window.SITE_CONFIG` an event page carries. Key order is part of the bytes. */
@@ -61,13 +65,14 @@ export function eventPageDeployConfig(c: EventPageConfig): EventPageConfig {
  * A head a browser sends with its build, or null. Strict and non-normalising: a
  * title of 1-200 characters (whitespace is trimmed by the render, never here), an
  * image reference absent or 64 LOWERCASE hex and not all zero, a description absent
- * or 1-300 characters, facts absent or exactly `parseEventLdFacts`'s shape - and then
- * a title that is not blank, since a schema.org Event must have a name. Nothing else.
+ * or 1-300 characters, facts absent or exactly `parseEventLdFacts`'s shape, details absent
+ * or exactly `parseEventPageDetails`'s - and with either a title that is not blank, since a
+ * schema.org Event and a page must have a name. Nothing else.
  */
 export function parseEventPageHead(v: unknown): EventPageHead & { title: string } | null {
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (k !== "title" && k !== "imageHash" && k !== "description" && k !== "ld") return null;
+  for (const k of Object.keys(o)) if (k !== "title" && k !== "imageHash" && k !== "description" && k !== "ld" && k !== "event") return null;
   if (typeof o.title !== "string" || o.title.length < 1 || o.title.length > EVENT_PAGE_TITLE_MAX) return null;
   const head: EventPageHead & { title: string } = { title: o.title };
   if (o.imageHash !== undefined) {
@@ -83,18 +88,38 @@ export function parseEventPageHead(v: unknown): EventPageHead & { title: string 
     if (!ld || !o.title.trim()) return null;
     head.ld = ld;
   }
+  if (o.event !== undefined) {
+    const event = parseEventPageDetails(o.event);
+    if (!event || !o.title.trim()) return null;
+    head.event = event;
+  }
   return head;
 }
 
-function stripTrailingSlash(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
+/** A loop, not `/\/+$/`: some of these come from a request body, and on a long run of slashes with
+ *  anything after it that pattern's time grows with the square of the run. */
+export function stripTrailingSlash(raw: string): string {
+  const s = raw.trim();
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "/") end--;
+  return s.slice(0, end);
 }
+
+/** The event's own picture, or undefined when it has none. */
+export function eventImageUrl(event: EventPageHead | null, contentGatewayUrl: string): string | undefined {
+  const ref = event?.imageHash ?? "";
+  return /^[0-9a-f]{64}$/i.test(ref) && !/^0+$/.test(ref) ? `${stripTrailingSlash(contentGatewayUrl)}/bytes/${ref}` : undefined;
+}
+
+/** The template's own icon links, taken out before any organiser text goes in: that is never searched for one. */
+const withoutIcons = (template: string): string =>
+  template.replace(/(?<!\s)\s*<link\b[^>]*\brel=["']?(?:shortcut )?icon["']?[^>]*>/gi, "");
 
 /**
  * The title, icon + share tags baked into a single-event page. The event's own image
  * when it has one, WoCo's logo (bundled in dist-site) otherwise - the same rule
  * `deployHeadLines` (render.ts) applies to a site's logo. Any icon link the
- * template carries is dropped first, so the event's is the only one a browser
+ * template carries is dropped before (`withoutIcons`), so the event's is the only one a browser
  * or the iOS home screen can pick. The `<title>` is written here, not only by the
  * runtime, because crawlers that run no script read the HTML as served (#70), and
  * so is the canonical when the page is published under a WoCo name (`name`, the
@@ -113,10 +138,8 @@ export function withEventPageHead(
   contentGatewayUrl: string,
   name?: string,
 ): string {
-  const ref = event?.imageHash ?? "";
-  const hasImage = /^[0-9a-f]{64}$/i.test(ref) && !/^0+$/.test(ref);
-  const imageUrl = `${stripTrailingSlash(contentGatewayUrl)}/bytes/${ref}`;
-  const image = escapeHtmlAttribute(hasImage ? imageUrl : "./logo.png");
+  const imageUrl = eventImageUrl(event, contentGatewayUrl);
+  const image = escapeHtmlAttribute(imageUrl ?? "./logo.png");
   const share = image === "./logo.png" ? `${DEFAULT_APP_URL}/logo.png` : image;
   const rawTitle = event?.title?.trim() ?? "";
   const title = escapeHtmlAttribute(rawTitle);
@@ -127,7 +150,8 @@ export function withEventPageHead(
         name: rawTitle,
         description: rawDescription || undefined,
         url: canonicalPageUrl(name),
-        imageUrl: hasImage ? imageUrl : undefined,
+        imageUrl,
+        status: event.event?.cancelled ? "cancelled" : undefined,
       })
     : null;
   const lines = [
@@ -146,13 +170,26 @@ export function withEventPageHead(
     `  <meta name="twitter:image" content="${share}">`,
     ld ? `  <script type="application/ld+json" data-woco-seo="event">${jsonForInlineScript(ld)}</script>` : "",
   ].filter(Boolean).join("\n");
-  const stripped = html.replace(/\s*<link\b[^>]*\brel=["']?(?:shortcut )?icon["']?[^>]*>/gi, "");
-  return injectBeforeHeadClose(withDocumentTitle(stripped, title), lines);
+  return injectBeforeHeadClose(withDocumentTitle(html, title), lines);
 }
 
-/** An event page's HTML: the runtime's template, the config script, then the head. */
+/**
+ * An event page's HTML: the runtime's template, the config script, then the head. With details,
+ * and a runtime that takes them (`EVENT_DETAILS_MARK`), the event is in the page too, as words
+ * where the page will draw itself and as data in the config.
+ */
 export function renderEventPageHtml(input: { template: string; config: EventPageConfig; head: EventPageHead | null; name?: string }): string {
-  const withConfig = injectBeforeHeadClose(input.template, `  ${siteConfigScript(input.config)}`);
+  const { head } = input;
+  let template = withoutIcons(input.template);
+  let config: EventPageConfig & { eventPage?: EventPageShown } = input.config;
+  if (head?.event && template.includes(EVENT_DETAILS_MARK)) {
+    if (!template.includes(APP_ROOT)) throw new Error("site runtime: the template has nowhere for the page");
+    const shown: EventPageShown = { title: head.title?.trim() ?? "", ...(head.imageHash ? { imageHash: head.imageHash } : {}), ...head.event };
+    const words = eventPageWordsHtml(shown, eventImageUrl(head, config.contentGatewayUrl));
+    template = template.replace(APP_ROOT, () => `<div id="app">${words}</div>`);
+    config = { ...config, eventPage: shown };
+  }
+  const withConfig = injectBeforeHeadClose(template, `  ${siteConfigScript(config)}`);
   return withEventPageHead(withConfig, input.head, input.config.contentGatewayUrl, input.name);
 }
 

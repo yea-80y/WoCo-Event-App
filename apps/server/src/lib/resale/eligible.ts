@@ -16,7 +16,7 @@
  */
 
 import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
-import { resaleStopsAt, type EventFeed } from "@woco/shared";
+import { resaleStopsAt, type ContentVerdict, type EventFeed, type SeriesSummary } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import type { GateBinding } from "../gate/store.js";
 import type { TicketSale } from "../stripe/ticket-sales.js";
@@ -36,6 +36,8 @@ export interface EligibleDeps {
   isSaleVoid(sale: TicketSale): boolean;
   isOrderErased(sale: TicketSale): boolean;
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
+  /** Whether WoCo has taken the event down (`lib/takedown/gate.ts`). */
+  contentVerdict(eventId: string): ContentVerdict;
   /** Throws, or null, when it cannot be read FOR CERTAIN: an older version can say resale is off. */
   getEvent(eventId: string): Promise<EventFeed | null>;
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
@@ -84,6 +86,9 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const cancelled = deps.cancellationGate(eventId);
   if (cancelled === "cancelled") return no(409, "EVENT_CANCELLED", "This event is cancelled.");
   if (cancelled === "unknown") return later("this event");
+  // A 503 for both: the sweep closes a listing for good on any other refusal, and a takedown can be
+  // undone. A buyer who held in time has paid, so theirs is finished.
+  if (!held && deps.contentVerdict(eventId) !== "open") return no(503, "EVENT_REMOVED", "Tickets for this event can't be resold right now.");
 
   const event = await deps.getEvent(eventId).catch(() => null);
   if (!event) return later("this event");
@@ -106,7 +111,16 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   const closesAtMs = resaleStopsAt(event, endMs);
   if (!held && !(deps.now() < closesAtMs)) return no(409, "RESALE_CLOSED", "Resale has closed for this event.");
 
-  // Everything below is read with no await in between: the ticket cannot change under it.
+  const t = ticketNow(deps, series, eventId, slot);
+  if (!t.ok) return t;
+  return { ...t, eventId, seriesId, slot, event, seriesName: series.name, closesAtMs, endKnown: endMs !== null, ...(endMs !== null ? { endMs } : {}) };
+}
+
+type TicketNow = Pick<Resellable, "ok" | "sale" | "owner" | "unitPriceMinor" | "account">;
+
+/** What the records say of the ticket itself, whoever may buy it and when. Read with no await: it cannot change under the caller. */
+export function ticketNow(deps: EligibleDeps, series: SeriesSummary, eventId: string, slot: number): TicketNow | Refusal {
+  const { seriesId } = series;
   const sale = deps.saleHolding(eventId, seriesId, slot);
   const owner = deps.issuedOwner(eventId, seriesId, slot);
   if (!sale || !owner) return no(404, "NO_TICKET", "We can't find this ticket.");
@@ -126,26 +140,31 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   if (deps.ticketMoving(sale.sessionId, slot) || now - Date.parse(sale.recordedAt) < SETTLE_MS) {
     return no(503, "TOO_NEW", "This ticket is still being delivered. Try again in a few minutes.");
   }
-  if (deps.movesOfSale(sale.sessionId).some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
+  const moves = deps.movesOfSale(sale.sessionId);
+  if (moves.some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
     return no(409, "BOUGHT_RECENTLY", "This ticket was itself just resold. It can be put up again 24 hours after that.");
   }
   let inside: boolean;
   try {
-    inside = deps.isLetIn(eventId, seriesId, slot + 1, owner);
+    inside = [owner, ...replacedCodes(moves, slot)].some((code) => deps.isLetIn(eventId, seriesId, slot + 1, code));
   } catch {
     return later("this ticket");
   }
   if (inside) return no(409, "CHECKED_IN", "This ticket has already been used to get in.");
 
   const account = deps.bindingOf(eventId, seriesId, slot + 1)?.parentAddress.toLowerCase();
-  return { ok: true, eventId, seriesId, slot, event, seriesName: series.name, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}), closesAtMs, endKnown: endMs !== null, ...(endMs !== null ? { endMs } : {}) };
+  return { ok: true, sale, owner: owner.toLowerCase(), unitPriceMinor: unit, ...(account ? { account } : {}) };
 }
+
+/** Codes this ticket had before in the same order: somebody let in on one of them came with the order that holds it. */
+export const replacedCodes = (moves: TicketMove[], slot: number): string[] =>
+  moves.filter((m) => m.slot === slot && m.fromSession === m.toSession && m.state !== "aborted").map((m) => m.fromOwner);
 
 /** Resale is over for everybody but those who held a ticket in time: the sweep takes its listing down when they are done (winding.ts). */
 export const isOver = (code: string): boolean => code === "RESALE_OFF" || code === "RESALE_CLOSED";
 
 /** Whether `by` is the one who decides about this ticket. */
-export function maySell(t: Resellable, by: ListedBy): Refusal | null {
+export function maySell(t: Pick<Resellable, "account">, by: ListedBy): Refusal | null {
   if (by.kind === "account") return t.account === by.account.toLowerCase() ? null : no(403, "NOT_YOURS", "This ticket isn't saved to your account.");
   return t.account ? no(409, "SAVED_TO_ACCOUNT", "This ticket is saved to a WoCo account. Only that account can resell it.") : null;
 }
@@ -153,11 +172,22 @@ export function maySell(t: Resellable, by: ListedBy): Refusal | null {
 /** A listing's ticket as it may be sold now, or why not. The seller must still be the one who decides, and the ticket the same one. */
 export async function sellable(deps: EligibleDeps, l: ResaleListing, held = false): Promise<Resellable | Refusal> {
   const t = await resellable(deps, l.eventId, l.seriesId, l.slot, held);
-  if (!t.ok) return t;
+  return t.ok ? ofListing(t, l) ?? t : t;
+}
+
+/** Whether the ticket is still the one that was put up, by whoever may. */
+function ofListing(t: TicketNow, l: ResaleListing): Refusal | null {
   if (t.owner !== l.owner || t.sale.sessionId !== l.sessionId || t.unitPriceMinor !== l.unitPriceMinor) {
     return no(409, "TICKET_CHANGED", "This ticket has changed since it was put up.");
   }
-  return maySell(t, l.by) ?? t;
+  return maySell(t, l.by);
+}
+
+/** The half of `sellable` that waits for nothing: whether this one could be another buyer's, asked at the door. */
+export function sellableNow(deps: EligibleDeps, l: ResaleListing, series: SeriesSummary): boolean {
+  if (!deps.salesReadable()) return false;
+  const t = ticketNow(deps, series, l.eventId, l.slot);
+  return t.ok && !ofListing(t, l);
 }
 
 /** Why an open listing may not sell now, or null. */

@@ -239,6 +239,26 @@ test("a deploy's record is served, survives a restart, and malformed input is re
   assert.equal(store.nameTargetsHealth().ok, true);
 });
 
+test("a page's earlier builds are remembered, each once, across a restart: a takedown names them all", () => {
+  writeFileSync(FILE, "{}");
+  store.__resetNameTargetsForTest();
+  const [one, two] = ["1a".repeat(32), "2b".repeat(32)];
+  const publish = (latestRef: string) => assert.ok(store.recordNameTarget(MANIFEST, { kind: "event", id: "e", owner: OWNER, latestRef }));
+  const builds = () => store.allNameTargets().map((t) => [t.latestRef, t.past ?? []]);
+  publish(one);
+  assert.deepEqual(builds(), [[one, []]]);
+  publish(two);
+  store.__resetNameTargetsForTest();
+  publish(one);
+  publish(one);
+  assert.deepEqual(builds(), [[one, [two]]]);
+  publish(BUILT);
+  store.__resetNameTargetsForTest();
+  assert.deepEqual(builds(), [[BUILT, [two, one]]]);
+  writeFileSync(FILE, "{}");
+  store.__resetNameTargetsForTest();
+});
+
 test("F3: a feed counts as the caller's own only when this server's latest deploy behind it was theirs", () => {
   store.__resetNameTargetsForTest();
   assert.equal(store.recordNameTarget(MANIFEST, { kind: "site", id: "site-1", owner: OWNER, latestRef: BUILT }), true);

@@ -68,6 +68,7 @@ function world() {
     isSaleVoid: (s) => !!(s as unknown as { voided?: boolean }).voided,
     isOrderErased: () => false,
     cancellationGate: () => "open",
+    contentVerdict: () => "open",
     getEvent: async () => w.event,
     contractFor: () => ({ chainId: 1, address: "0x1", version: "ledger2" }) as never,
     eventEndMs: async () => Date.parse("2027-01-21T02:00:00Z"),
@@ -208,6 +209,17 @@ test("a ticket bought as a resale waits a day; one only given a new code does no
   assert.equal(await at({ fromSession: w.sale.sessionId }), "ok");
   assert.equal(await at({ slot: 1 }), "ok");
   assert.equal(await at({ state: "aborted" }), "ok");
+});
+
+test("somebody in on a code this order had before the last one: not for sale", async () => {
+  const { w, deps } = world();
+  const mv = (over: object) => [{ slot: SLOT, fromSession: w.sale.sessionId, toSession: w.sale.sessionId, fromOwner: "0xold", state: "delivered", createdAt: new Date(NOW).toISOString(), ...over }] as never;
+  deps.isLetIn = (_e, _s, _n, owner) => owner === "0xold";
+  const at = async (over: object) => { deps.movesOfSale = () => mv(over); return code(await E.resellable(deps, "e1", "s1", SLOT)); };
+  assert.equal(await at({}), "CHECKED_IN");
+  assert.equal(await at({ slot: 1 }), "ok");
+  assert.equal(await at({ state: "aborted" }), "ok");
+  assert.equal(await at({ fromSession: "cs_old", createdAt: new Date(NOW - 25 * HOUR).toISOString() }), "ok", "another order's holder, before");
 });
 
 test("a link: 15 minutes, this ticket only, unforgeable, and the two kinds never stand in for each other", async () => {

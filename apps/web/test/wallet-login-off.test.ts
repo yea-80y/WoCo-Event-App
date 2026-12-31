@@ -28,13 +28,10 @@ test("a stored wallet session is cleared, not restored", () => {
   assert.match(branch.slice(0, 400), /if \(!FEATURES\.walletLoginAllowed\) \{[^}]*await clearAllAuth\(\);\s*return;/);
 });
 
-test("no screen offers a wallet: sign-in, the event page, or a backup", () => {
+test("no screen offers a wallet: sign-in or a backup", () => {
   const modal = read("../src/lib/components/auth/LoginModal.svelte");
   assert.match(modal, /\{#if FEATURES\.walletLoginAllowed\}\s*<div class="wallet-door">/);
   assert.match(modal, /\{#if FEATURES\.walletLoginAllowed\}\s*<WalletLogin /);
-  const site = read("../src/SiteApp.svelte");
-  assert.match(site, /const signInHere = FEATURES\.walletLoginAllowed;/);
-  assert.match(site, /\{#if signInHere\}\s*<SiteLoginModal \/>/);
   const protect = read("../src/lib/components/recovery/AccountRecoverySetup.svelte");
   assert.match(protect, /\.\.\.\(FEATURES\.walletLoginAllowed\s*\? \[\{ id: "wallet" as const/);
 });

@@ -113,23 +113,15 @@ test("the primary button paints ink on the accent, not white", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 2. Both shells mount both consent surfaces
+// 2. The app mounts both consent surfaces
 // ---------------------------------------------------------------------------
 
-test("both app shells mount the signing dialog and the setup sheet", () => {
-  // SiteApp is the deployed-builder-site entry point — a separate bundle. A
-  // consent surface that exists only in App.svelte is absent exactly where an
-  // organiser's own site asks someone to sign (#194 was this defect).
-  for (const shell of ["App.svelte", "SiteApp.svelte"]) {
-    const src = read(shell);
-    for (const component of ["SigningConfirmDialog", "AccountSetupSheet"]) {
-      assert.match(
-        src,
-        new RegExp(`import ${component} from`),
-        `${shell} does not import ${component}`,
-      );
-      assert.match(src, new RegExp(`<${component}\\s*/>`), `${shell} does not mount ${component}`);
-    }
+test("the app mounts the signing dialog and the setup sheet", () => {
+  // Websites and event pages have neither: nobody signs there (test/signed-out.test.ts).
+  const src = read("App.svelte");
+  for (const component of ["SigningConfirmDialog", "AccountSetupSheet"]) {
+    assert.match(src, new RegExp(`import ${component} from`), `not imported: ${component}`);
+    assert.match(src, new RegExp(`<${component}\\s*/>`), `not mounted: ${component}`);
   }
 });
 

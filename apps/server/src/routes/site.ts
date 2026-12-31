@@ -1,20 +1,15 @@
 import { Hono } from "hono";
 import { Topic } from "@ethersphere/bee-js";
 import {
-  eventLdFacts,
-  eventMetaDescription,
   eventPageDeployConfig,
   eventPageFeedTopic,
   parseEventPageHead,
   validateLabel,
-  EVENT_DESCRIPTION_MAX,
-  EVENT_PAGE_TITLE_MAX,
-  type EventFeed,
   type EventPageConfig,
-  type EventPageHead,
 } from "@woco/shared";
 import { requireAuth } from "../middleware/auth.js";
 import { eventPageDeployGate, type PageDeployGate } from "../lib/event/page-deploy-gate.js";
+import { withCancellation } from "../lib/event/cancellations.js";
 import { getEvent } from "../lib/event/service.js";
 import {
   batchForDeploy,
@@ -45,6 +40,7 @@ import {
 } from "../lib/site/collection-publish.js";
 import { siteRuntimeReleases } from "../lib/site/runtime-release.js";
 import { isSafeIdParam, resolveDeployApiUrl } from "../lib/site/deploy-config.js";
+import { ledgersAreOurs, suggestedHead } from "../lib/site/event-head.js";
 
 /**
  * Single-event pages (#614, #617; built in the browser since #1032 slice 5).
@@ -72,38 +68,6 @@ const CONTENT_GATEWAY_URL = "https://gateway.woco-net.com";
 /** The config this server bakes into an event page. Never read from a request body. */
 function pageConfig(apiUrl: string, eventId: string, signer: string): EventPageConfig {
   return eventPageDeployConfig({ apiUrl, gatewayUrl: ETHERNA_URL, contentGatewayUrl: CONTENT_GATEWAY_URL, eventId, eventSigner: signer });
-}
-
-/**
- * The head this server suggests to the builder: the event's own title and image,
- * shaped to pass `parseEventPageHead`. Only a suggestion - a deploy is admitted
- * on the head the browser sends, never on a read of the event.
- *
- * With `facts` (#55: an app that renders them asks `?head=2`) it adds the event's
- * description and schema.org facts as final display values. Only then: an app from
- * before them passes the head through but renders without them, so every publish it
- * made would be refused. A head the parser would refuse is never suggested - an
- * event's odd data costs its page the extra tags, never its publish.
- */
-export function suggestedHead(event: EventFeed | null, facts = false): EventPageHead {
-  let title = (event?.title?.trim() || "Event").slice(0, EVENT_PAGE_TITLE_MAX);
-  // Never end on half of a surrogate pair (an emoji cut at the limit).
-  if (/[\uD800-\uDBFF]$/.test(title)) title = title.slice(0, -1);
-  const ref = (event?.imageHash ?? "").toLowerCase();
-  const base: EventPageHead = /^[0-9a-f]{64}$/.test(ref) && !/^0+$/.test(ref) ? { title, imageHash: ref } : { title };
-  if (!facts || !event) return base;
-  // The feed is the organiser's own signed data with no shape check on read, and fee
-  // arithmetic throws on an absurd price: any throw here means the plain head.
-  try {
-    const head: EventPageHead = { ...base };
-    const description = eventMetaDescription(event, EVENT_DESCRIPTION_MAX - 1);
-    if (description) head.description = description;
-    const ld = eventLdFacts(event);
-    if (ld) head.ld = ld;
-    return parseEventPageHead(head) ? head : base;
-  } catch {
-    return base;
-  }
 }
 
 /** The kit an event-page deploy builds against: the held release's `eventPage` line on Etherna. */
@@ -141,10 +105,10 @@ site.get("/:eventId/page-config", requireAuth, async (c) => {
   const apiUrl = resolveDeployApiUrl(c.req.query("apiUrl") ?? "");
   if (!apiUrl) return c.json({ ok: false, error: "PUBLIC_API_BASE is not configured on the server" }, 400);
   const gate = await pageGate(eventId, parentAddress);
-  if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
+  if (!gate.ok) return c.json({ ok: false, error: gate.error, ...(gate.code ? { code: gate.code } : {}) }, gate.status);
   // The event's title and image, best effort: a failed read suggests WoCo's logo.
   const event = await getEvent(eventId, gate.signer).catch(() => null);
-  const head = suggestedHead(event, c.req.query("head") === "2");
+  const head = suggestedHead(event && withCancellation(event), c.req.query("head") === "2", c.req.query("details") === "1");
   return c.json({ ok: true, data: { config: pageConfig(apiUrl, eventId, gate.signer), head } });
 });
 
@@ -205,7 +169,7 @@ site.post("/deploy", requireAuth, async (c) => {
     // owned by the key the event is read under (the ring's after a removal, else
     // the signer pinned at create) - never a request value.
     const gate = await pageGate(eventId, parentAddress);
-    if (!gate.ok) return c.json({ ok: false, error: gate.error }, gate.status);
+    if (!gate.ok) return c.json({ ok: false, error: gate.error, ...(gate.code ? { code: gate.code } : {}) }, gate.status);
 
     // The page feed's index is resolved before the upload and held through it
     // (below): one deploy of a page at a time (deploy-guard.ts).
@@ -221,6 +185,7 @@ site.post("/deploy", requireAuth, async (c) => {
     if (!received) return c.json({ ok: false, error: "Malformed page collection", code: "COLLECTION_MISMATCH" }, 400);
     const head = parseEventPageHead(body.head);
     if (!head) return c.json({ ok: false, error: "The page's title or image is missing or malformed", code: "COLLECTION_MISMATCH" }, 400);
+    if (!ledgersAreOurs(eventId, head)) return c.json({ ok: false, error: "The page names another place its tickets are sold - publish it again", code: "COLLECTION_MISMATCH" }, 409);
 
     // With the Etherna failover (#912): a batch the chain refuses still takes the
     // page (stamped on WoCo, moved back to this organiser's batch).

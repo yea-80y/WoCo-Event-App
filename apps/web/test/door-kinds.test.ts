@@ -104,7 +104,7 @@ test("several keys: one read each, by lowercase address", async () => {
 
 test("the live read is thorough, and from the family the record is written to", () => {
   const src = readFileSync(fileURLToPath(new URL("../src/lib/auth/door-kinds.ts", import.meta.url)), "utf8");
-  assert.match(src, /probeSoc\(owner, doorKindSocIdentifier\(\), \{ thorough: true, gatewayUrl: FEED_ROUTES\.recoveryPortability\.gatewayUrl \}\)/);
+  assert.match(src, /probeSoc\(owner, doorKindSocIdentifier\(\), \{ \.\.\.FEED_ROUTES\.recoveryPortability, thorough: true \}\)/);
 });
 
 test("a removal reads only the kinds that can change its answer - and gets the answer all of them would give", async () => {

@@ -33,7 +33,7 @@ import {
   resolveDeployUrls,
 } from "../src/lib/site/deploy-config.js";
 // Moved to shared with the rest of the event-page render (#1032 slice 5).
-import { withEventPageHead } from "@woco/shared";
+import { eventPageDeployConfig, renderEventPageHtml, withEventPageHead } from "@woco/shared";
 import { inOrder } from "./order.ts";
 
 const LINE_SEPARATOR = String.fromCharCode(0x2028);
@@ -313,6 +313,17 @@ test("an allowed origin carrying a path is refused", () =>
     assert.ok(isAllowedGatewayUrl("https://gateway.woco-net.com/"));
   }));
 
+test("a long run of slashes in a submitted URL is read quickly", () =>
+  withEnv({ ETHERNA_GATEWAY_URL: "", FRONTEND_URL: "", NODE_ENV: "production" }, () => {
+    // URL ignores extra slashes before the host, so this is an allowed origin and reaches the trim.
+    // A megabyte is well inside the request limit; the pattern used before took minutes on it.
+    const from = performance.now();
+    assert.ok(isAllowedGatewayUrl(`https:${"/".repeat(1024 * 1024)}gateway.woco-net.com`));
+    const ms = performance.now() - from;
+    assert.ok(ms < 10_000, `${ms.toFixed(0)} ms`);
+    assert.equal(canonicalOrigin(" https://woco.eth.limo/// "), "https://woco.eth.limo");
+  }));
+
 test("blob: and userinfo do not sneak past on a borrowed origin", () =>
   withEnv({ ETHERNA_GATEWAY_URL: "", FRONTEND_URL: "", NODE_ENV: "production" }, () => {
     // new URL("blob:https://gateway.woco-net.com/1").origin IS the allowed
@@ -423,9 +434,12 @@ test("both deploy routes bake the canonical origin, not the submitted form", () 
 test("an event page wears the event's image as its icon, WoCo's logo otherwise", () => {
   const html = `<html><head>\n    <link rel="icon" type="image/png" href="./logo.png" />\n    <title>Event</title>\n  </head></html>`;
   const ref = "ab".repeat(32);
-  const out = withEventPageHead(html, { title: `Gig "night" <b>`, imageHash: ref }, "https://gateway.woco-net.com/");
-  assert.ok(!out.includes(`href="./logo.png"`), "the template's WoCo icon is dropped, so the event's is the only one");
-  assert.equal(out.match(/rel="icon"/g)?.length, 1);
+  const head = { title: `Gig "night" <b>`, imageHash: ref };
+  const config = eventPageDeployConfig({ apiUrl: "https://api.test", gatewayUrl: "https://gateway.woco-net.com", contentGatewayUrl: "https://gateway.woco-net.com", eventId: "evt-1" });
+  const page = renderEventPageHtml({ template: html, config, head });
+  assert.ok(!page.includes(`href="./logo.png"`), "the template's WoCo icon is dropped, so the event's is the only one");
+  assert.equal(page.match(/rel="icon"/g)?.length, 1);
+  const out = withEventPageHead(html, head, "https://gateway.woco-net.com/");
   assert.match(out, new RegExp(`<link rel="apple-touch-icon" href="https://gateway.woco-net.com/bytes/${ref}">`));
   assert.match(out, new RegExp(`<meta property="og:image" content="https://gateway.woco-net.com/bytes/${ref}">`));
   assert.match(out, /og:title" content="Gig &quot;night&quot; &lt;b&gt;"/);

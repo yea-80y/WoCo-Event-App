@@ -42,6 +42,8 @@ const PAGE_RELEASE = JSON.parse(readFileSync(new URL("../../../packages/shared/t
 const PAGE_SIGNER = "0x" + "5e".repeat(20);
 /** eventIds the injected gate lets through; anything else is refused as the real gate would. */
 const PAGE_CREATORS = new Map<string, string>();
+/** Events pinned to a signer the test holds the key of. */
+const PAGE_SIGNERS = new Map<string, string>();
 
 enableFeature("walletLoginAllowed");
 
@@ -148,6 +150,7 @@ const bee: Server = createServer(async (req, res) => {
   if (req.method === "POST" && path.startsWith("/soc/")) return socPost(req, res);
   if (req.method === "POST" && path === "/bytes") return bytesPost(req, res, "bee");
   if (req.method === "POST" && path.startsWith("/feeds/")) return json(res, 201, { reference: "ee".repeat(32) });
+  if (req.method === "POST" && path === "/admin/whitelist") return json(res, 200, { ok: true }); // our gateway's list: a signed chunk is refused without it
   if (req.method === "GET" && path.startsWith("/chunks/")) {
     const addr = path.split("/")[2]!.toLowerCase();
     const stored = chunks.get(addr) ?? contents.get(addr);
@@ -223,7 +226,8 @@ before(async () => {
   await new Promise<void>((r) => etherna.listen(0, "127.0.0.1", r));
   const ethernaUrl = `http://127.0.0.1:${(etherna.address() as AddressInfo).port}`;
   process.env.BEE_URL = `http://127.0.0.1:${(bee.address() as AddressInfo).port}`;
-  process.env.PROXY_URL = DEAD;
+  process.env.PROXY_URL = process.env.BEE_URL;
+  process.env.UPLOAD_SECRET = "s";
   process.env.ETHERNA_ENABLED = "true";
   process.env.ETHERNA_API_KEY = "id.secret";
   process.env.ETHERNA_GATEWAY_URL = ethernaUrl;
@@ -272,11 +276,12 @@ before(async () => {
     const creator = PAGE_CREATORS.get(eventId);
     if (!creator) return { ok: false, status: 404, error: "Event not found" };
     if (creator !== parentAddress.toLowerCase()) return { ok: false, status: 403, error: "Only the event's creator can publish its page" };
-    return { ok: true, signer: PAGE_SIGNER };
+    return { ok: true, signer: PAGE_SIGNERS.get(eventId) ?? PAGE_SIGNER };
   });
   app = new Hono();
   app.route("/api/sites", sites.sitesRouter);
   app.route("/api/site", siteRoute);
+  app.route("/api/swarm", (await import("../src/routes/swarm.js")).swarmRoutes);
 });
 
 after(async () => {
@@ -689,6 +694,60 @@ test("event page: page-config names the server's own carrier; the browser's buil
   await settle();
 });
 
+/** The browser's own signing and what it sends the relay (`signAndUploadSoc`). */
+async function signAndSend(who: Wallet, signer: Wallet, identifier: Uint8Array, payload: Uint8Array): Promise<Reply> {
+  const { signSoc } = await import("../../web/src/lib/swarm/soc-sign.js");
+  return call(who, "/api/swarm/soc", { ...signSoc({ signerPrivKey: signer.privateKey, identifier, payload }), gatewayUrl: ETHERNA_URL });
+}
+/** Publishing's last step: the page's root node, signed into the page's feed. */
+const signPointer = (who: Wallet, signer: Wallet, topic: string, index: number, payload: Uint8Array) =>
+  signAndSend(who, signer, shared.beeFeedUpdateIdentifier(topic, index), payload);
+
+test("publishing to the end: the relay takes the pointer an event page's deploy asks for, and the feed shows that page", async () => {
+  const [who, signer, stranger] = [await organiser(), Wallet.createRandom(), await organiser()];
+  const eventId = eventOf(who);
+  PAGE_SIGNERS.set(eventId, signer.address);
+  const d = await pageDeployBody(who, eventId, { title: "Friday Gig" });
+  const topic = shared.eventPageFeedTopic(eventId);
+  const refused = (r: Reply, why: string) => {
+    assert.equal(r.status, 400, why);
+    assert.match(String(r.json.error), /would be served as a website/, why);
+  };
+  refused(await signPointer(who, signer, topic, 0, d.rootNode), "not before this server has built the page");
+  const ok = await call(who, "/api/site/deploy", d.body);
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const feed = ok.json.data!.pageFeed as { owner: string; nextIndex: number };
+  assert.equal(feed.owner, signer.address, "the feed is the event's own signer's");
+  assert.equal(ok.json.data!.feedManifestHash, feedManifestFor(signer.address, topic), "and the one the page's address names");
+  refused(await signPointer(stranger, signer, topic, feed.nextIndex, d.rootNode), "nor for another account");
+  const r = await signPointer(who, signer, topic, feed.nextIndex, d.rootNode);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(d.rootNode)]);
+  await settle();
+});
+
+test("publishing to the end: the relay takes the pointer a website's deploy asks for", async () => {
+  const [who, signer] = [await organiser(), Wallet.createRandom()];
+  const siteId = newSiteId(who);
+  // The owner's own signed settings, one chunk of them, then the server's pointer to their feed.
+  const settings = { ...siteFor(siteId), ownerAddress: who.address.toLowerCase(), pages: [] };
+  const signed = await signAndSend(who, signer, shared.contentFeedSocIdentifier(shared.siteConfigTopic(siteId)), new TextEncoder().encode(JSON.stringify(settings)));
+  assert.equal(signed.status, 200, JSON.stringify(signed.json));
+  const saved = await call(who, "/api/sites", { site: siteFor(siteId), events: [], siteFeedSigner: signer.address, gatewayUrl: ETHERNA_URL });
+  assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  const { body } = deployBody(who, siteId, ETHERNA_URL);
+  const ok = await call(who, `/api/sites/${siteId}/deploy`, { ...body, clientFeed: true });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  const feed = ok.json.data!.multisiteFeed as { nextIndex: number; rootChunkPayloadB64: string };
+  assert.ok(feed, "the owner is asked to sign the pointer");
+  const payload = Uint8Array.from(Buffer.from(feed.rootChunkPayloadB64, "base64"));
+  const topic = shared.multisiteFeedTopic(siteId);
+  const r = await signPointer(who, signer, topic, feed.nextIndex, payload);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.deepEqual(feedHistory(topic, signer.address.slice(2).toLowerCase()), [hex(payload)]);
+  await settle();
+});
+
 test("event page: an app without a browser build is told to update; a bad head is refused; nothing uploaded", async () => {
   const who = await organiser();
   const eventId = eventOf(who);
@@ -771,16 +830,11 @@ test("event page: page-config is a signed GET with a query string, and the serve
 });
 
 test("event page: the suggested head never ends on half of an emoji", async () => {
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const { EVENT_PAGE_TITLE_MAX, parseEventPageHead } = await import("@woco/shared");
-  // getEvent is unavailable here, so test the shaping through the shared parser's rule directly:
-  // a title cut at the limit inside a surrogate pair must still round-trip as text.
-  const title = "x".repeat(EVENT_PAGE_TITLE_MAX - 1) + "\u{1F389}";
-  let cut = title.slice(0, EVENT_PAGE_TITLE_MAX);
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  assert.equal(cut, "x".repeat(EVENT_PAGE_TITLE_MAX - 1));
-  assert.ok(parseEventPageHead({ title: cut }));
-  const src = readFileSync(new URL("../src/routes/site.ts", import.meta.url), "utf8");
-  assert.match(src, /if \(\/\[\\uD800-\\uDBFF\]\$\/\.test\(title\)\) title = title\.slice\(0, -1\);/, "the route drops a trailing high surrogate");
+  const { title } = suggestedHead(feedEvent({ title: "x".repeat(EVENT_PAGE_TITLE_MAX - 1) + "\u{1F389}" }));
+  assert.equal(title, "x".repeat(EVENT_PAGE_TITLE_MAX - 1));
+  assert.ok(parseEventPageHead({ title }));
 });
 
 test("event page: only the creator gets the page config or publishes the page", async () => {
@@ -813,7 +867,7 @@ function feedEvent(over: Record<string, unknown> = {}) {
 }
 
 test("event page: the suggested head adds the description and facts only for an app that asks (head=2, #55)", async () => {
-  const { suggestedHead } = await import("../src/routes/site.js");
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const { eventLdFacts, parseEventPageHead } = await import("@woco/shared");
   const ev = feedEvent();
   // An app from before #55 passes the head through and renders title + image only.
@@ -843,7 +897,7 @@ test("event page: the suggested head adds the description and facts only for an 
 });
 
 test("event page: a build with the facts is admitted; one that dropped or changed them is refused before any upload (#55)", async () => {
-  const { suggestedHead } = await import("../src/routes/site.js");
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
   const who = await organiser();
   const eventId = eventOf(who);
   const head = suggestedHead(feedEvent(), true);
@@ -860,6 +914,132 @@ test("event page: a build with the facts is admitted; one that dropped or change
   assert.deepEqual([altered.status, altered.json.code], [409, "COLLECTION_MISMATCH"]);
   const malformed = await call(who, "/api/site/deploy", { ...d.body, head: { ...head, ld: { ...head.ld!, startDate: "soon" } } });
   assert.deepEqual([malformed.status, malformed.json.code], [400, "COLLECTION_MISMATCH"]);
+  assert.equal(contents.size, before, "nothing stored");
+  const r = await call(who, "/api/site/deploy", d.body);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data!.contentHash, d.root);
+  await settle();
+});
+
+/** This server's own record of where a ticket type sells. */
+async function registered(eventId: string, seriesId: string, version: string, contract = "12".repeat(20)) {
+  const { recordOnChainEventId } = await import("../src/lib/event/onchain-registry.js");
+  const onChainEventId = `0x${Buffer.from(randomUUID().replaceAll("-", "")).toString("hex")}`;
+  recordOnChainEventId(eventId, seriesId, onChainEventId, { chainId: 42161, address: `0x${contract}`, version: version as never });
+  return { chainId: 42161, contract: `0x${contract}`, onChainEventId };
+}
+
+test("event page: the event itself goes in the suggested head only for an app that asks (details=1)", async () => {
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
+  const { parseEventPageHead, EVENT_PAGE_TITLE_MAX } = await import("@woco/shared");
+  const eventId = `evt-${randomUUID().slice(0, 12)}`;
+  const ledger = await registered(eventId, "s1", "ledger2");
+  const ev = feedEvent({ eventId });
+  assert.deepEqual(Object.keys(suggestedHead(ev, true)), ["title", "imageHash", "description", "ld"], "an app that does not ask is offered nothing new");
+  const head = suggestedHead(ev, true, true);
+  const { event, ...rest } = head;
+  assert.deepEqual(rest, suggestedHead(ev, true), "and the rest of the head is the same for one that does");
+  assert.equal(event!.when, "Saturday 1 August 2026, 20:00 - 00:00 BST");
+  assert.deepEqual(event!.series, [{ seriesId: "s1", name: "GA", price: "£12.50", supply: 10, ledger }]);
+  assert.deepEqual(parseEventPageHead(JSON.parse(JSON.stringify(head))), head, "what the server suggests, it admits");
+
+  assert.equal(suggestedHead(feedEvent({ eventId, cancelledAt: "2026-07-01T00:00:00.000Z" }), true, true).event!.cancelled, true);
+  // An event that does not fit costs its page the details, never the rest of the head.
+  for (const over of [{ title: "x".repeat(EVENT_PAGE_TITLE_MAX + 1) }, { description: "x".repeat(20_001) }, { startDate: "soon" }, { series: [{ seriesId: 7 }] }]) {
+    const odd = suggestedHead(feedEvent({ eventId, ...over }), true, true);
+    assert.equal(odd.event, undefined, Object.keys(over)[0]);
+    assert.ok(odd.title);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Websites with a page per event
+// ---------------------------------------------------------------------------
+
+test("website: a page is stored only for an event on the site's own list, or a cancelled one of its owner's", async () => {
+  const { suggestedHead } = await import("../src/lib/site/event-head.js");
+  const { recordEventFeedSigner } = await import("../src/lib/event/feed-signer-record.js");
+  const { recordCancellation } = await import("../src/lib/event/cancellations.js");
+  const sites = await import("../src/routes/sites.js");
+  const v1 = { version: 1, line: "site" as const, store: "etherna" as const, release: RELEASE.release, rootNode: RELEASE_ROOT_NODE, template: RELEASE.template };
+  const template = (RELEASE.template as string).replace("</title>", `</title>${shared.PAGE_PATHS_MARK}${shared.EVENT_PATHS_MARK}${shared.EVENT_FILES_MARK}`);
+  sites.__sitesDeployTestHooks.setRuntimeKit(async () => ({ ...v1, template }));
+
+  const [who, other] = [await organiser(), await organiser()];
+  const siteId = newSiteId(who);
+  const [listed, cancelled, elsewhere, theirs] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  for (const [id, by] of [[listed, who], [cancelled, who], [elsewhere, who], [theirs, other]] as const) recordEventFeedSigner(id, PAGE_SIGNER, by.address);
+  for (const id of [cancelled, theirs]) assert.ok(recordCancellation({ eventId: id, by: "0x0", feeReturned: false }));
+  const ledger = await registered(listed, "s1", "ledger2");
+  assert.equal((await publish(who, siteId, [{ eventId: listed }])).status, 200);
+
+  const copyOf = (eventId: string) => ({ eventId, head: suggestedHead(feedEvent({ eventId }), true, true) });
+  const deployWith = async (events: unknown[], change: Record<string, unknown> = {}) => {
+    const site = { ...siteFor(siteId), ownerAddress: who.address.toLowerCase(), eventNames: Object.fromEntries((events as { eventId: string }[]).map((e) => [e.eventId, "friday-gig"])) };
+    const siteEvents = { at: 1_790_000_000_000, events };
+    const built = buildSiteCollection({
+      site, urls: siteRenderUrls({ apiUrl: PUBLIC_BASE, gatewayUrl: ETHERNA_URL, wocoAppUrl: "https://woco.eth.limo" }), template, release: RELEASE.release, releaseRootNode: RELEASE_ROOT_NODE,
+      pagePaths: true, eventPaths: true, events: siteEvents as never,
+    });
+    const objects = built.objects.map((o) => Buffer.from(o.data).toString("base64"));
+    const r = await call(who, `/api/sites/${siteId}/deploy`, { apiUrl: PUBLIC_BASE, gatewayUrl: ETHERNA_URL, site, collection: { runtimeVersion: 1, objects }, pagePaths: true, eventPaths: true, siteEvents, ...change });
+    return { r, built };
+  };
+  const before = contents.size;
+  for (const [why, events] of [["an event the site does not list", [copyOf(elsewhere)]], ["somebody else's cancelled event", [copyOf(theirs)]], ["one good and one not", [copyOf(listed), copyOf(elsewhere)]]] as const) {
+    const { r } = await deployWith([...events]);
+    assert.deepEqual([r.status, r.json.error], [409, "The events on this website have changed - reload the page, then publish again."], why);
+  }
+  const copy = copyOf(listed);
+  assert.deepEqual(copy.head.event!.series[0]!.ledger, ledger);
+  const lie = { ...copy, head: { ...copy.head, event: { ...copy.head.event!, series: [{ ...copy.head.event!.series[0]!, ledger: { ...ledger, contract: `0x${"99".repeat(20)}` } }] } } };
+  assert.equal((await deployWith([lie])).r.status, 409, "tickets said to sell at another contract");
+  const other2 = { at: 1_790_000_000_000, events: [{ ...copy, head: { ...copy.head, title: "Other words" } }] };
+  assert.deepEqual([(await deployWith([copy], { siteEvents: other2 })).r.json.code, (await deployWith([copy], { siteEvents: undefined })).r.json.code], ["COLLECTION_MISMATCH", "COLLECTION_MISMATCH"], "built with other events than it says");
+  assert.equal((await deployWith([copy], { siteEvents: { events: [] } })).r.status, 400);
+  assert.equal(contents.size, before, "nothing stored");
+
+  const { r, built } = await deployWith([copy, copyOf(cancelled)]);
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data!.contentHash, built.root);
+  const { resolveMantarayPath } = await import("@woco/shared/swarm/mantaray");
+  for (const id of [listed, cancelled]) {
+    const data = await resolveMantarayPath(built.rootNode, `events/friday-gig-${id.slice(0, 8)}`, async (a) => contents.get(a)!.subarray(8));
+    assert.ok(contents.has(data), "its page is stored, for anyone to read");
+  }
+  sites.__sitesDeployTestHooks.setRuntimeKit(async (store) => ({ ...v1, store }));
+  await settle();
+});
+
+test("event page: a page may say only what this server recorded about where its tickets sell", async () => {
+  const { suggestedHead, registeredLedger, ledgersAreOurs } = await import("../src/lib/site/event-head.js");
+  const { recordOnChainEventId } = await import("../src/lib/event/onchain-registry.js");
+  const who = await organiser();
+  const eventId = eventOf(who);
+  const ours = await registered(eventId, "s1", "ledger2");
+  assert.deepEqual(registeredLedger(eventId, "s1"), ours);
+  await registered(eventId, "s2", "v2");
+  assert.equal(registeredLedger(eventId, "s2"), null, "a contract that counts its tickets another way");
+  recordOnChainEventId(eventId, "s3", `0x${"77".repeat(32)}`);
+  assert.equal(registeredLedger(eventId, "s3"), null, "a record that names no contract");
+  assert.equal(registeredLedger(eventId, "nobody"), null);
+
+  const head = suggestedHead(feedEvent({ eventId }), true, true);
+  const naming = (ledger: object | undefined, seriesId = "s1") => ({ ...head, event: { ...head.event!, series: [{ ...head.event!.series[0]!, seriesId, ledger }] } }) as typeof head;
+  assert.equal(ledgersAreOurs(eventId, head), true);
+  assert.equal(ledgersAreOurs(eventId, naming(undefined)), true, "leaving it out only costs the page a faster count");
+  assert.equal(ledgersAreOurs(eventId, { title: "Gig" }), true);
+  const d = await pageDeployBody(who, eventId, head);
+  const before = contents.size;
+  for (const [why, lie] of [
+    ["another contract", naming({ ...ours, contract: `0x${"99".repeat(20)}` })], ["another chain", naming({ ...ours, chainId: 1 })],
+    ["another event", naming({ ...ours, onChainEventId: `0x${"99".repeat(32)}` })], ["another ticket type", naming(ours, "s9")],
+  ] as const) {
+    assert.equal(ledgersAreOurs(eventId, lie), false, why);
+    const r = await call(who, "/api/site/deploy", { ...d.body, head: lie });
+    assert.deepEqual([r.status, r.json.code], [409, "COLLECTION_MISMATCH"], why);
+    assert.match(String(r.json.error), /another place its tickets are sold/, `${why}: refused for what it says, before it is built`);
+  }
   assert.equal(contents.size, before, "nothing stored");
   const r = await call(who, "/api/site/deploy", d.body);
   assert.equal(r.status, 200, JSON.stringify(r.json));

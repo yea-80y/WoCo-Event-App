@@ -428,11 +428,11 @@ test("cap (safe): records for keys off the account hold no slot - ten of them, a
   assert.equal((await capGrant(A, keys(1)[0], [lc(A), lc(B)])).ok, true);
 });
 
-test("cap (safe): eleven owners other than the new key = full, for EVERY signer - not ten per passkey", async () => {
-  const full = keys(11);
+test("cap (safe): twelve owners other than the new key = full, for EVERY signer - not ten per passkey", async () => {
+  const full = keys(12);
   assert.deepEqual(await capGrant(A, keys(1)[0], full), { ok: false, refusal: "cap-reached" });
   assert.deepEqual(await capGrant(B, keys(1)[0], full), { ok: false, refusal: "cap-reached" }, "a second signer with no records of its own");
-  // Ten others: room for the eleventh owner.
+  // Eleven others: room for the twelfth, which only a recovery's add reaches (the app stops every other sooner).
   assert.equal((await capGrant(A, keys(1)[0], full.slice(1))).ok, true);
   // The new key listed already (a re-grant): it is not an extra owner.
   assert.equal((await capGrant(A, full[0], full)).ok, true);
@@ -449,12 +449,12 @@ test("cap (kernel): without a list, the live records under this signer, as befor
 test("cap (safe): the route counts the owners of its fresh read", async () => {
   unlock();
   who = {};
-  // The first passkey and nine added: room for the tenth added.
-  const owners = [A, ...Array.from({ length: 9 }, () => Wallet.createRandom())];
+  // The first passkey and ten added: room for a twelfth way in.
+  const owners = [A, ...Array.from({ length: 10 }, () => Wallet.createRandom())];
   chain = () => dep(owners, 50);
   const r = await post("/api/auth/device-grants", await grantBody(A, B));
   assert.equal(r.status, 200, JSON.stringify(r.json));
-  // The first and ten added: full.
+  // Twelve: full.
   chain = () => dep([...owners, C], 51);
   const full = await post("/api/auth/device-grants", await grantBody(A, Wallet.createRandom(), 51));
   assert.equal(full.status, 409);

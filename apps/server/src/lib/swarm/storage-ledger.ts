@@ -1,7 +1,7 @@
 /**
  * Per-owner storage ledger — every stamped upload recorded as {ref, bytes, batch}.
  *
- * Two jobs, one file:
+ * Three jobs, one file:
  *  1. QUOTA — free-hosted deploys (shared platform Etherna batch) are capped per
  *     owner. The stamps endpoint can't do this: utilization is a per-bucket
  *     high-water mark, not bytes, and on a shared batch it attributes nothing.
@@ -9,6 +9,8 @@
  *     Swarm address (verified 2026-07-14), so this ref list is exactly what a
  *     future move to a user-owned batch/bee walks. You can only re-stamp what
  *     you can still read AND enumerate; this is the enumeration.
+ *  3. BUILT HERE - which pages this server built for whom (`builtPageOf`): the signed-chunk relay
+ *     takes the pointer of no other page. A lost file refuses them all until each is published again.
  *
  * File-backed JSON (same pattern as stripe-accounts.ts / tx-registry.ts) —
  * `.data/storage-ledger.json` MUST survive restarts.
@@ -25,7 +27,9 @@ export interface StoredUpload {
   /** Swarm root reference (hex, no 0x). Stewardship re-stamp walks from here. */
   ref: string;
   bytes: number;
-  /** What the bytes are, e.g. "site-deploy" — for capacity reporting by kind. */
+  /** What the bytes are, for capacity reporting by kind. "site-deploy" and "event-site-deploy" also
+   *  let the owner sign the page's pointer (`builtPageOf`), so record nothing under them that this
+   *  server did not build. */
   kind: string;
   batchId: string;
   target: "wocoBee" | "etherna";
@@ -110,6 +114,14 @@ export function getFreeHostedBytes(ownerAddress: string, opts: { excludeSite?: s
     if (siteId !== opts.excludeSite) sum += bytes;
   }
   return sum;
+}
+
+/**
+ * Whether `ref` is the root of a website or event page this server built, compared byte for byte
+ * and stored for `ownerAddress` (both deploy routes record it before they answer).
+ */
+export function builtPageOf(ownerAddress: string, ref: string): boolean {
+  return getUploads(ownerAddress).some((u) => u.ref === ref && (u.kind === "site-deploy" || u.kind === "event-site-deploy"));
 }
 
 /** The owner's full upload history — the migration manifest. */

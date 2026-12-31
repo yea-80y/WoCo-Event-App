@@ -26,7 +26,8 @@ import {
   type PaymentConfig,
 } from "@woco/shared";
 import { sealBoxJson, orderSealContext, type SealedBoxV2 } from "@woco/shared/crypto/sealed-box";
-import { cacheGet, cacheSet, TTL_7D, embedCacheKey } from "../cache.js";
+import { cacheDel, cacheGet, cacheSet, TTL_7D, embedCacheKey } from "../cache.js";
+import { EVENT_GONE, EVENT_REMOVED_TEXT } from "@woco/shared/takedown/verdict";
 import {
   MAX_QTY,
   seriesPayable,
@@ -189,7 +190,29 @@ export class WocoTickets extends HTMLElement {
     this.shadow = this.attachShadow({ mode: "open" });
   }
 
+  /** Runs out when the browser never left for Stripe: the buyer stopped it, or the host page does not let its frames leave. */
+  private leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  private static readonly LEAVE_MS = 15_000;
+
+  /** Unlock every panel a finished checkout left busy. */
+  private unlockPanels() {
+    clearTimeout(this.leaveTimer);
+    for (const [sid, st] of this.seriesStates) {
+      if (!st.busy) continue;
+      st.busy = false;
+      this.updateSeries(sid);
+      // Its hold was let go for Stripe. Seats are held from the map only.
+      if (st.buyOpen && !st.seated) this.requestHold(sid);
+    }
+  }
+
+  /** Back from Stripe can bring this page back exactly as it was left: still busy. */
+  private readonly onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) this.unlockPanels();
+  };
+
   connectedCallback() {
+    window.addEventListener("pageshow", this.onPageShow);
     this.render();
     if (!this.delegationSetup) {
       this.setupDelegation();
@@ -203,6 +226,8 @@ export class WocoTickets extends HTMLElement {
   disconnectedCallback() {
     // Holds are not released here, as in the main app: the ten minutes belong
     // to the buyer, and the server drops an abandoned hold at its expiry.
+    window.removeEventListener("pageshow", this.onPageShow);
+    clearTimeout(this.leaveTimer);
     this.stopHoldTimer();
     this.closeSeatmap();
   }
@@ -315,6 +340,11 @@ export class WocoTickets extends HTMLElement {
     // ------------------------------------------------------------------
     try {
       const resp = await this.api.get<EventData>(`/api/events/${this.eventId}`);
+      if (resp.code === EVENT_GONE) {
+        cacheDel(evKey);
+        this.renderError(EVENT_REMOVED_TEXT);
+        return;
+      }
       if (!resp.ok || !resp.data) {
         if (!cachedEvent) this.renderError("Event not found");
         return;
@@ -340,14 +370,13 @@ export class WocoTickets extends HTMLElement {
         }),
       );
 
-      // Merge fresh statuses — preserve any in-progress buyer state
+      // Fresh statuses go INTO the buyer's state, never a copy of it: a Pay on its way
+      // holds the same object, and would unlock and report to the one it was given.
       for (let i = 0; i < freshEvent.series.length; i++) {
         const sid = freshEvent.series[i].seriesId;
         const existing = this.seriesStates.get(sid);
-        this.seriesStates.set(sid, {
-          ...(existing ?? this.freshSeriesState()),
-          status: statuses[i],
-        });
+        if (existing) existing.status = statuses[i];
+        else this.seriesStates.set(sid, this.freshSeriesState(statuses[i]));
       }
 
       // Re-render silently — only if not mid-interaction
@@ -438,7 +467,7 @@ export class WocoTickets extends HTMLElement {
         ${descHtml}
         ${endedHtml}
         <div data-return-slot>${this.renderReturn()}</div>
-        ${seriesHtml}
+        <fieldset class="pay-lock"${this.paying() ? " disabled" : ""}>${seriesHtml}</fieldset>
         <div class="powered-by">Powered by WoCo</div>
       </div>
     `;
@@ -446,6 +475,8 @@ export class WocoTickets extends HTMLElement {
 
   /** Replace only the series card for the given seriesId — no full shadow DOM rebuild. */
   private updateSeries(seriesId: string) {
+    const lock = this.shadow.querySelector<HTMLFieldSetElement>(".pay-lock");
+    if (lock) lock.disabled = this.paying();
     const s = this.event?.series.find((s) => s.seriesId === seriesId);
     if (!s) return;
     const st = this.seriesStates.get(seriesId);
@@ -458,6 +489,11 @@ export class WocoTickets extends HTMLElement {
     tmp.innerHTML = this.renderSeries(s, st);
     const newEl = tmp.firstElementChild;
     if (newEl) existing.replaceWith(newEl);
+  }
+
+  /** Pay was pressed on some ticket type: until Stripe opens or the press comes to nothing, every ticket type is locked. */
+  private paying(): boolean {
+    return [...this.seriesStates.values()].some((st) => st.busy);
   }
 
   /** Attach delegated event listeners once on the shadow root — survive innerHTML resets. */
@@ -1219,7 +1255,7 @@ export class WocoTickets extends HTMLElement {
    */
   private async handleCheckout(seriesId: string, staleRetry = false) {
     const st = this.seriesStates.get(seriesId);
-    if (!st || st.busy || !this.api) return;
+    if (!st || this.paying() || !this.api) return;
 
     // An order form the organiser asked for, whose key is not verified yet: no
     // form is on screen and nothing could be sealed. Try once more; if the key
@@ -1253,15 +1289,15 @@ export class WocoTickets extends HTMLElement {
     }
     const email = verdict.email;
 
-    // The ref of the key the box is sealed to - declared with it (#186).
-    const sealedTo = this.orderKey ? this.orderKeyFor : null;
-    const encryptedOrder = await this.encryptOrderData(seriesId, st, email);
-
+    // From here every ticket type is locked (`paying`): the order is what was on screen at the press.
     st.busy = true;
     st.error = null;
     this.updateSeries(seriesId);
 
     try {
+      // The ref of the key the box is sealed to - declared with it (#186).
+      const sealedTo = this.orderKey ? this.orderKeyFor : null;
+      const encryptedOrder = await this.encryptOrderData(seriesId, st, email);
       // The panel's hold carries into checkout while it still covers this
       // quantity. Otherwise hold at the click, as before — see reserveOutcome
       // for why every failure short of "Insufficient seats" proceeds without one.
@@ -1316,8 +1352,9 @@ export class WocoTickets extends HTMLElement {
       const fresh = !resp.ok && !staleRetry && this.event ? staleOrderKeyRef(resp as Record<string, unknown>, sealedTo) : null;
       if (fresh && this.event) {
         this.event.encryptionKeyRef = fresh;
-        st.busy = false;
         if (await this.ensureOrderKey()) {
+          // Only now, with no wait before the retry locks again: another ticket type cannot be paid in between.
+          st.busy = false;
           await this.handleCheckout(seriesId, true);
           return;
         }
@@ -1370,6 +1407,8 @@ export class WocoTickets extends HTMLElement {
         window.location.href = url;
       }
       // Deliberately leave st.busy = true — we are navigating away.
+      clearTimeout(this.leaveTimer);
+      this.leaveTimer = setTimeout(() => this.unlockPanels(), WocoTickets.LEAVE_MS);
     } catch {
       st.error = "Network error";
       st.busy = false;

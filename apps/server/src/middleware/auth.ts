@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { verifyMessage } from "ethers";
 import { createHash } from "node:crypto";
-import { AuthErrorCode } from "@woco/shared";
+import { ACCOUNT_BLOCKED, ACCOUNT_BLOCKED_TEXT, AuthErrorCode } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import {
   verifyDelegation,
@@ -10,6 +10,7 @@ import {
 } from "../lib/auth/verify-delegation.js";
 import { takeOwnerReadBudget } from "../lib/auth/owner-read-budget.js";
 import { clientIp } from "../lib/http/client-ip.js";
+import { accountVerdict } from "../lib/takedown/gate.js";
 
 /**
  * Hono middleware that verifies session delegation on protected routes.
@@ -158,7 +159,7 @@ function rejectAuth(
  * `c.req.param()` behind it reads `string | undefined`. The factory keeps the
  * handler's `/:id` typed. Same function at runtime.
  */
-export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
+const signedIn = (evenIfBlocked: boolean) => createMiddleware<AppEnv>(async (c, next) => {
   const method = c.req.method.toUpperCase();
   const path = new URL(c.req.url).pathname + new URL(c.req.url).search;
 
@@ -273,6 +274,12 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
     return rejectAuth(c, "Nonce replay detected", 403, AuthErrorCode.SESSION_REPLAY);
   }
 
+  // Only on a certain yes. While the takedown list cannot be read nothing is shown or sold
+  // (lib/takedown/gate.ts), so a save let through here reaches nobody.
+  if (!evenIfBlocked && accountVerdict(result.parentAddress!) === "removed") {
+    return c.json({ ok: false, error: ACCOUNT_BLOCKED_TEXT, code: ACCOUNT_BLOCKED }, 403);
+  }
+
   // Make parent + session + parsed body available to downstream handlers
   c.set("parentAddress", result.parentAddress!);
   c.set("sessionAddress", result.sessionAddress!);
@@ -283,6 +290,16 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
 
   await next();
 });
+
+/** Signed in, and refused to an account WoCo has blocked: a new route is closed to it by default. */
+export const requireAuth = signedIn(false);
+
+/**
+ * Signed in, blocked or not. For three things only: keeping the account safe (its keys, passkeys,
+ * recovery, sessions), what is already the person's own (tickets, receipts, letting a name go), and
+ * whatever serves people who already paid. `test/takedown-account.test.ts` lists every use.
+ */
+export const requireAuthEvenIfBlocked = signedIn(true);
 
 /** SHA-256 hex digest of a UTF-8 string. */
 function sha256Hex(text: string): string {

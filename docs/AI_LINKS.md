@@ -1,7 +1,8 @@
 # AI by link
 
 A person asks their own AI (Claude, ChatGPT, any other) to prepare something on WoCo. The AI reads
-`https://woco.eth.limo/ai.txt`, writes what it prepared into a link and hands that back. The person opens the
+`https://woco.eth.limo/ai.txt` (the front page's text points to it, and `/llms.txt` is the same file), writes what it
+prepared into a link and hands that back. The person opens the
 link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
 no account for the AI.
 
@@ -20,6 +21,15 @@ https://woco.eth.limo/#/creator/events/new?title=...&start=2027-03-06T22:00&tz=E
 - `packages/shared/src/event/event-link.ts` is the one description of it. The form reads links with it, and
   `packages/shared/src/ai/instructions.ts` writes `ai.txt` from its limits (only the description is asked for shorter
   than it is read, because assistants run over). Anything else that lets an AI prepare an event reuses this file.
+- **A few fields repeat, and belong to what is written before them**: `includes`, `wave`, `saleopens` and
+  `salecloses` to a `ticket`, `required` to a question (`ask`, `choose`, `tick`). One that follows nothing is left out
+  and said.
+- **Waves**: one ticket sold in stages, early bird then standard. Each has its own price, number and dates, and is
+  published as a ticket type of its own, so 20 is the limit on both together. Until a wave gives a date of its own it
+  has its ticket's.
+- **Questions for buyers**: at most 10. The email WoCo always asks for is not repeated, and a question that `event/order-field-kinds.ts`
+  recognises as private, by its words or its answers, stays optional whatever the link says. That list is in English
+  and cannot know every wording, so the organiser confirms each question and sees which must be answered.
 
 ## The website link
 
@@ -35,6 +45,15 @@ https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block
   changed, whatever the link asked for.
 - Photos are empty boxes that say what belongs there. A contact form comes without its email address. There is no
   field for a map, an embed, a logo, code or styling.
+- **A website the person already has** can be remade: the assistant reads it, keeps its pages, words and order, and picks
+  the nearest colours and fonts. Tried in December 2026 on two live sites, a shop and a music venue. Assistants read a
+  page's words well but often cannot see its colours, so they are told to say they guessed and ask for a screenshot.
+  Photos, the logo and a shop's basket do not come across.
+- **`listing=name~date~place~address`** is an event sold on another site. It belongs to the whole website, not to a place on a
+  page, and shows in every events list beside its WoCo events (docs/SITE_BUILDER.md, "Events on other sites").
+- If the person only likes somebody else's website, the assistant takes its layout and feel, and asks for the words,
+  photos and movement each place needs before it makes the link.
+- **`opening=split`** turns on the builder's own logo opening. A movement is always one we made, chosen by name.
 - The same link always gives the same design, so it can be recognised when it is opened again.
 
 ## Nothing in a link is trusted
@@ -43,30 +62,33 @@ Whoever wrote it is unknown.
 
 - The length is checked first. Every field is then rebuilt from a known name and rule; anything else is ignored.
 - There is no field for payment, payout or fee settings.
-- Every address a website's buttons lead to outside the site is shown to the person, by where it really goes, and
+- Every address a website's buttons and events lead to outside the site is shown to the person, by where it really goes, and
   Publish waits until they agree to them.
 - What cannot be read is left blank and said, never guessed. A ticket type with no number stays blank, and one with
   a single number that could be its price or its count has both blank. Parts we do not read are named.
 - A time zone is a place (`Europe/London`). Short names are refused: a browser takes BST as Bangladesh.
 - Text is only ever shown as text.
 - Opening a link publishes, signs, pays and connects nothing, and sends its words nowhere: the venue is looked up
-  only once the organiser uses the place search.
+  only once the organiser presses "Find it on the map" or uses the search box.
 
 ## What the person does with an event
 
 1. **Opens it, signed in or not** (an account that cannot host yet is shown how first). The event form shows it
    filled in. `lib/creator/events/prepared-event.ts` turns the venue's clock into this device's, which the date
    boxes use.
-2. **Adds a photo and picks the venue** in the place search.
-3. **Confirms the list**: date, time zone, venue, ticket numbers, prices, refund terms. It is worked out from what
+2. **Adds a photo and picks the venue**: "Find it on the map" looks up the link's own words, and they tap the match.
+   Where the map has only the road or the town, the link's venue name and house number are kept
+   (`lib/creator/events/link-place.ts`); where it has nothing, the boxes for typing it in are already filled.
+3. **Confirms the list**: date, time zone, venue, ticket numbers, prices, when each is on sale, what buyers are asked,
+   refund terms. It is worked out from what
    publish will send, not from the link. The tick is for exactly what is shown: any change takes it away, and it
-   cannot be given while something is blank. Publishing stops if anything changed between the press and the sending.
+   cannot be given while something is blank or a sale would already be over. Publishing stops if anything changed between the press and the sending.
 4. **Publishes**, with the same rules as any event: signed in, Stripe verified.
 
 ## What the person does with a website
 
 1. **Opens it, signed in or not.** The builder shows the website, with a list of what only they can do: photos, the
-   contact form's email address, which events to show, opening hours to check. It also shows the description search
+   contact form's email address, which events to show, the dates of those on other sites, opening hours to check. It also shows the description search
    results will use, which is on no page. The list is worked out from the design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off.
 2. **Changes anything by hand**, on every page.
 3. **Publishes**, with the same rules as any website: signed in, Stripe verified.

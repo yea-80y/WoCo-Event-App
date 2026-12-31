@@ -1,7 +1,8 @@
 import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
-import { nodePolyfills } from 'vite-plugin-node-polyfills'
 import { noEnvObject } from './vite-plugins/no-env-object'
+import { signedOut } from './vite-plugins/signed-out'
+import { wordsFirst } from './vite-plugins/words-first'
 import { CHAIN_RPC_ENV_VAR, parseChainRpcOverride } from './src/lib/chain/rpc-override'
 
 /**
@@ -20,14 +21,11 @@ const config: UserConfig = {
   envDir: '.',
   envPrefix: 'VITE_',
   plugins: [
-    nodePolyfills({ globals: { Buffer: true, process: true } }),
+    signedOut(),
     svelte(),
     noEnvObject(),
+    wordsFirst(),
   ],
-  // Same as vite.config.ts: this bundle reaches the dashboard's order-opening worker
-  // (#965), and only an ES-module worker can split chunks - with the default 'iife'
-  // the build fails outright ("UMD and IIFE output formats are not supported").
-  worker: { format: 'es' },
   build: {
     outDir: 'dist-site',
     rollupOptions: {

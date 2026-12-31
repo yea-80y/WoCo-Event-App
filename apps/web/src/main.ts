@@ -8,6 +8,7 @@ import { mount } from 'svelte'
 import './app.css'
 import App from './App.svelte'
 import { auth } from './lib/auth/auth-store.svelte.js'
+import { startOwnNode } from './lib/swarm/own-node.js'
 
 // The email -> passkey upgrade (#746) is loaded from here, not by the store: the
 // deployed-site builds share the store, and their files are baked into every site.
@@ -17,9 +18,12 @@ auth.registerUpgradeFlow(() =>
 // The same for the automatic collection of signed-in ticket receipts (spec-receipt-note 5.1).
 auth.registerReceiptCollector(() => import('./lib/holding/collect-live.js'))
 
-const app = mount(App, {
-  target: document.getElementById('app')!,
-})
+startOwnNode()
+
+// The page holds a few words for readers that never run it; Svelte adds beside them.
+const target = document.getElementById('app')!
+target.replaceChildren()
+const app = mount(App, { target })
 
 // Dev-only console hook for verifying cross-device feed-signer determinism —
 // exposes only public addresses (never private keys). Not shipped to prod builds.

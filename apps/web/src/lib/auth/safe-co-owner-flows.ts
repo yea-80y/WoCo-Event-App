@@ -73,7 +73,7 @@ async function open(h: SafeCoOwnerHost): Promise<{ env: SafeAccountEnv; account:
  * then. `listedAt`: the block the key is known listed at - the op's, else the plan read's (Fable 5b4b-2 Q1 rule 1).
  * `added`: this call's op put the key on the list (it was off it in the plan read) - false for a key listed already,
  * whether or not the ring moved. Only such a key is certainly one no earlier answer reached (PR 3a sign-off change 3).
- * `opts.lastSlot`: the intent's (see `SafeIntent`) - an ordinary add never says it.
+ * `opts`: the intent's (see `SafeIntent`) - an ordinary add says neither.
  */
 export async function addCoOwnerWithRecord<T>(
   h: SafeCoOwnerHost,
@@ -81,7 +81,7 @@ export async function addCoOwnerWithRecord<T>(
   record: (plannedAt: number, secsLeft: () => number) => Promise<T>,
   ring?: SafeRingMove,
   revoke?: () => Promise<void>,
-  opts: { lastSlot?: true } = {},
+  opts: { lastSlot?: true; recovery?: true } = {},
 ): Promise<{ value: T; sent: boolean; added: boolean; listedAt: number }> {
   const { env, account, signer } = await open(h);
   const prepared = await prepareSafeOp(env, account, signer, { kind: "addOwner", key, ring, ...opts });

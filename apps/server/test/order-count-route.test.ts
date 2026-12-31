@@ -38,7 +38,7 @@ test("the count reads no slot, no order and no held order", () => {
 });
 
 test("the count is as private as the order list: signed in, and the event's own organiser", async () => {
-  assert.match(COUNT, /orders\.get\("\/:id\/orders\/count", requireAuth,/);
+  assert.match(COUNT, /orders\.get\("\/:id\/orders\/count", requireAuthEvenIfBlocked,/);
   assert.match(COUNT, /const event = await getEventForOwner\(eventId, parentAddress\);/);
   assert.match(COUNT, /if \(event\.creatorAddress\.toLowerCase\(\) !== parentAddress\.toLowerCase\(\)\) \{\s*return c\.json\(\{ ok: false, error: "Only the event organizer can view orders" \}, 403\);/);
   const resp = await app.request("/api/events/some-event/orders/count");

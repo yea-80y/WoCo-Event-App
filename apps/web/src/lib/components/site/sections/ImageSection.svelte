@@ -13,17 +13,19 @@
     section.ref ? siteImageUrl(gatewayUrl, section.ref) : ''
   );
 
+  /** Hidden, not removed: the visitor's own node may still give the picture (swarm/own-node-pictures.ts). */
   let loadFailed = $state(false);
 </script>
 
-{#if src && !loadFailed}
-  <div class="image-section" class:contained={section.layout === 'contained'}>
+{#if src}
+  <div class="image-section" class:contained={section.layout === 'contained'} hidden={loadFailed}>
     <figure class="figure">
       <img
         class="img"
         {src}
         alt={section.alt || ''}
         loading="lazy"
+        onload={() => { loadFailed = false; }}
         onerror={() => { loadFailed = true; }}
       />
       {#if section.caption}

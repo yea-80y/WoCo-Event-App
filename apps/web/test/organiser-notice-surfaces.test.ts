@@ -244,7 +244,7 @@ test("own-events is a new draft's answer only; a published notice keeps its own,
 test("the question builder pre-sets the sensitive flag, and a sensitive question cannot be required", () => {
   const ed = code(read("lib/creator/events/OrderFieldsEditor.svelte"));
   assert.match(ed, /oninput=\{\(\) => guessFlags\(i\)\}/);
-  assert.match(ed, /orderFieldKind\(f\.label\)/);
+  assert.match(ed, /orderFieldKind\(f\.label, /);
   // A manual choice sticks while the organiser keeps typing.
   assert.match(ed, /if \(!f \|\| manual\[f\.id\]\) return;/);
   assert.match(ed, /kind\.health \? \{ required: false \}/);

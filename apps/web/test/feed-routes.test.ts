@@ -185,8 +185,8 @@ test("every direct probe in the app names a gateway", () => {
     if (rel === "lib/swarm/probe-soc.ts") continue; // the primitive itself
     for (const args of callArgs(code(readFileSync(file, "utf8")), "probeSoc")) {
       seen++;
-      // Taken from a route, not merely present: `gatewayUrl: undefined` compiles.
-      if (!/gatewayUrl:\s*(?:\w+\.)*route\.gatewayUrl\b|gatewayUrl:\s*FEED_ROUTES\.\w+\.gatewayUrl\b/.test(args)) {
+      // The whole route: its gateway, and whether a visitor's own node may be asked at once.
+      if (!/\{\s*\.\.\.(?:(?:\w+\.)*route|FEED_ROUTES\.\w+),/.test(args) || /gatewayUrl:|own:/.test(args)) {
         offenders.push(`${rel}: probeSoc(${args.replace(/\s+/g, " ")})`);
       }
     }
@@ -237,6 +237,13 @@ test("only tests pick where a signed chunk goes: no app code passes a transport"
     "lib/auth/recovery-portability.ts", "lib/swarm/recovery-feed.ts", "lib/swarm/guardian-index-feed.ts",
     "lib/auth/safe-portability.ts",
   ]);
+  // A recovery (two doors PR 4) has nobody signed in, so its writes go through the code's own short session: the same
+  // relay, the same body with the route's gateway in it, another signature on the request. Nothing else may.
+  const recovery = "lib/auth/code-recover-live.ts";
+  assert.match(
+    code(readFileSync(join(SRC, recovery), "utf8")),
+    /const relay = async \(body: object\) => must\(await send\("\/api\/swarm\/soc", \{ \.\.\.body \}\), /,
+  );
   const offenders: string[] = [];
   let threaded = 0;
   for (const file of sourceFiles(SRC)) {
@@ -251,6 +258,7 @@ test("only tests pick where a signed chunk goes: no app code passes a transport"
           threaded += t.length;
           continue;
         }
+        if (rel === recovery && t.length === 1 && /^transport:\s*relay$/.test(t[0]!.trim())) continue;
         if (t.length) offenders.push(`${rel}: ${name}(${t.join(", ")})`);
       }
     }

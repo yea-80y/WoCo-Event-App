@@ -15,7 +15,7 @@
   import { isMarketingChanged, listKeeps, MARKETING_CURRENT_VERSION, marketingChoice, marketingWording as buildMarketingWording, shownMarketingMode } from "@woco/shared";
   import { buyerEmailConfirmed, buyerEmailMismatch, ORDER_EMAIL_FIELD_ID, orderFieldRequired, orderFormCollectsEmail, orderFormShown, resolveBuyerEmail } from "@woco/shared";
   import { cacheGet, cacheSet, cacheKey, TTL } from "../../cache/cache.js";
-  import { onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { buildOrderSnapshot as buildOrderSnapshotPure } from "./claim/helpers.js";
   import StripeSuccessCard from "./claim/StripeSuccessCard.svelte";
   import ReservationPill from "./claim/ReservationPill.svelte";
@@ -66,9 +66,11 @@
     hold?: SeatedHold;
     /** That hold can no longer be paid as it is (`isSeatHoldLost`): the seat map holds again. */
     onholdlost?: (message: string) => void;
+    /** Pay was pressed (true) or came to nothing (false): the page locks its ticket choice meanwhile. */
+    onpaying?: (paying: boolean) => void;
   }
 
-  let { eventId, seriesId, encryptionKeyRef, orderFields, apiUrl, payment, quantity = 1, eager = false, organiserName, oncancelled, hold, onholdlost }: Props = $props();
+  let { eventId, seriesId, encryptionKeyRef, orderFields, apiUrl, payment, quantity = 1, eager = false, organiserName, oncancelled, hold, onholdlost, onpaying }: Props = $props();
 
   /**
    * The organiser's order key, verified against `encryptionKeyRef`. The form only
@@ -263,6 +265,8 @@
   onMount(() => {
     const onPageShow = (e: PageTransitionEvent) => {
       if (e.persisted) {
+        clearTimeout(leaveTimer);
+        leaving = false;
         stripeLoading = false;
         error = null;
       }
@@ -374,7 +378,31 @@
   // svelte-ignore state_referenced_locally
   const STRIPE_FORM_KEY = `woco:stripe-form:${eventId}:${seriesId}`;
 
+  const QUANTITY_CHANGED = "You changed the number of tickets. Check the total, then try again.";
+
+  // The buyer has moved on: the panel's X, the one thing on a website page that is not
+  // locked, or another page removes this button. A Pay still waiting would otherwise
+  // carry on and take them to Stripe.
+  let gone = false;
+  onDestroy(() => {
+    gone = true;
+    clearTimeout(leaveTimer);
+    onpaying?.(false);
+  });
+
+  // From the press until Stripe's page opens, nothing about the order can be changed:
+  // this component's own fields (the fieldset below) and the page's ticket choice.
+  $effect(() => { onpaying?.(stripeLoading); });
+  // On the way to Stripe the lock stays: the browser can take seconds to leave.
+  // A buyer who stopped it from leaving gets the page back after this long.
+  const LEAVE_MS = 15_000;
+  let leaving = false;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
+
   async function handleStripeCheckout() {
+    // The number on screen at this click. The page locks its ticket count from here on
+    // (`onpaying`); it is checked below all the same, as this button cannot see that it did.
+    const clickedQuantity = quantity;
     intentToCheckout = true;
     // An order form the organiser asked for, whose key we could not verify: no
     // form can render and nothing could be sealed, so do not take the order (#642).
@@ -433,7 +461,7 @@
       // sealed below, asking nothing and bounded. Null = this sale goes on as before.
       const holdingPrep: Promise<HoldingRequestV1 | null> =
         linkAccount && FEATURES.holdingReceiptsAllowed
-          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(quantity)).catch(() => null)
+          ? import("../../holding/checkout-holding.js").then((m) => m.liveCheckoutHolding(clickedQuantity)).catch(() => null)
           : Promise.resolve(null);
 
       // Pre-upload encrypted order to Swarm BEFORE the Stripe redirect. Fast
@@ -492,6 +520,14 @@
 
       const holding = await holdingPrep;
 
+      if (gone) return;
+      // Never order a number the buyer did not press Pay on. Sending the old one is no
+      // answer either: its hold is already being swapped for the new number's.
+      if (quantity !== clickedQuantity) {
+        error = QUANTITY_CHANGED;
+        return;
+      }
+
       // Persist email + quantity so the success card can render after the
       // Stripe redirect even before the webhook has confirmed the claim.
       // `linked` tells the return screen whether the ticket goes into the
@@ -518,6 +554,9 @@
         marketing: marketingChoice(marketingMode, marketingTicked, showOrderForm ? "order-form" : "pay-panel", marketingWording),
         linkAccount,
       });
+      // The hold keeps its unused payment page, as when a buyer comes Back from Stripe:
+      // the server closes that page when they pay for this ticket type again.
+      if (gone) return;
       // Server has stamped reservationId into Stripe metadata; webhook
       // consumes it. Clear local state (incl. sessionStorage) so back-nav
       // doesn't show a phantom countdown for a hold that's about to be
@@ -528,6 +567,8 @@
       // replace() so the dead Stripe checkout URL doesn't sit in the back-button
       // history. After Stripe's cancel redirect lands the buyer back on the
       // event page, Back goes to the events list, not into a stale Stripe session.
+      leaving = true;
+      leaveTimer = setTimeout(() => { leaving = false; stripeLoading = false; }, LEAVE_MS);
       window.location.replace(url);
     } catch (err) {
       // Sealed to a key the organiser has since replaced (#186): take the key the
@@ -541,6 +582,12 @@
           orderKeyFor = err.current;
           orderKeyState = "ready";
           stripeLoading = false;
+          if (gone) return;
+          // The retry reads the number afresh, and nobody pressed Pay for a new one.
+          if (quantity !== clickedQuantity) {
+            error = QUANTITY_CHANGED;
+            return;
+          }
           await handleStripeCheckout();
           return;
         } catch (retryErr) {
@@ -564,12 +611,13 @@
       }
       error = err instanceof Error ? err.message : "Failed to start checkout";
     } finally {
-      stripeLoading = false;
+      if (!leaving) stripeLoading = false;
     }
   }
 </script>
 
 <div class="claim-area" class:held={!!hold}>
+  <fieldset class="pay-lock" disabled={stripeLoading}>
   <ReservationPill
     reservation={reservationHook.reservation}
     secsLeft={reservationHook.secsLeft}
@@ -650,9 +698,10 @@
          rail need a v2 mint path — see features.ts). -->
     <button class="claim-btn" disabled>Not currently available</button>
   {/if}
+  </fieldset>
 
   {#if error}
-    <p class="error">{error}</p>
+    <p class="error" role="alert">{error}</p>
   {/if}
 </div>
 
@@ -674,6 +723,12 @@
     flex-direction: column;
     align-items: flex-end;
     gap: 0.375rem;
+  }
+  /* Locks what is inside while Pay is on its way; no box of its own. */
+  .pay-lock { display: contents; }
+  .pay-lock:disabled :global(:is(input, textarea, select)) {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
   /* Paying a seat hold, inside the seat map's order panel: that panel's full width. */
   .claim-area.held { align-items: stretch; }

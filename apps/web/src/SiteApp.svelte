@@ -1,12 +1,7 @@
 <script lang="ts">
-  import { auth } from "./lib/auth/auth-store.svelte.js";
   import { onMount } from "svelte";
-  import SiteLoginModal from "./lib/components/site/SiteLoginModal.svelte";
-  import SigningConfirmDialog from "./lib/components/auth/SigningConfirmDialog.svelte";
-  import AccountSetupSheet from "./lib/components/auth/AccountSetupSheet.svelte";
   import EventPage from "./lib/components/site/EventPage.svelte";
   import OrganiserNotice from "./lib/legal/OrganiserNotice.svelte";
-  import { FEATURES } from "@woco/shared";
 
   // Runtime config (injected by deploy endpoint) takes priority over build-time env vars
   const EVENT_ID =
@@ -22,11 +17,6 @@
 
   let route = $state(parseRoute());
 
-  // An event page is checkout only for launch (owner, 2026-10-08): its one way in
-  // was a wallet, and wallet login is off (#186). Signing in here to check out with
-  // an account is later work.
-  const signInHere = FEATURES.walletLoginAllowed;
-
   // No organiser route: the organiser manages an event in the app
   // (`#/creator/events/{id}`). An event page is served on many origins, and the
   // organiser's powers (sealed orders, seat moves, the door list) stay off all of them.
@@ -39,9 +29,6 @@
   }
 
   onMount(() => {
-    // Only where signing in is offered: restoring a sign-in makes checkout send it, and a page
-    // served on many origins can find one there that the buyer never made.
-    if (signInHere) auth.init();
     window.addEventListener("hashchange", () => {
       route = parseRoute();
     });
@@ -65,11 +52,6 @@
   </section>
 </main>
 
-{#if signInHere}
-  <SiteLoginModal />
-{/if}
-<SigningConfirmDialog />
-<AccountSetupSheet />
 
 <style>
   main {

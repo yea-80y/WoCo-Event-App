@@ -1,6 +1,6 @@
 import { Hono, type Context, type Next } from "hono";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import type {
   ObjectCategory, ObjectDirectoryEntry, Hex0x, Hex64, SignedManifestV2, EditionV1Body,
 } from "@woco/shared";
@@ -49,7 +49,7 @@ const mintByIp = new SlidingWindowLimiter([MINT_BUDGET.perIp]);
 export const objectsRouter = new Hono<AppEnv>();
 
 /** GET /api/objects/mine — the caller's object directory (types + categories). */
-objectsRouter.get("/mine", requireAuth, async (c) => {
+objectsRouter.get("/mine", requireAuthEvenIfBlocked, async (c) => {
   const parentAddress = (c.get("parentAddress") as string).toLowerCase();
   try {
     const directory = await getCreatorObjectDirectory(parentAddress);

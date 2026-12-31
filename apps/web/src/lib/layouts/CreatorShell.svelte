@@ -67,6 +67,11 @@
 
 <main>
   <SessionEndedBanner />
+  {#if auth.passkeyMoved}
+    {#await import("../components/passkeys/PasskeyMovedBanner.svelte") then { default: PasskeyMovedBanner }}
+      <PasskeyMovedBanner />
+    {/await}
+  {/if}
   {#if auth.kind === "passkey" && auth.hasSession}
     {#await import("../components/passkeys/NewPasskeyBanner.svelte") then { default: NewPasskeyBanner }}
       <NewPasskeyBanner />

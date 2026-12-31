@@ -34,6 +34,7 @@ import {
   deployedState,
   harness,
   IP,
+  monthlyInMemory,
   K2,
   NOW_S,
   ORG_KEY,
@@ -259,7 +260,7 @@ test("rule 9: an extra module or a guard leaves only removals paid", async () =>
 
 // ── Rule 10: re-planned against the server's read ────────────────────────────
 
-test("rule 10: a stale removal prev, ring prev, a listed add, or an 11th owner never reaches the paymaster", async () => {
+test("rule 10: a stale removal prev, ring prev, a listed add, or a 13th owner never reaches the paymaster", async () => {
   const h = harness();
   // The client planned against [A2, A1]; the account now lists [A1, A2] (A2 is no longer the head).
   at(h, [A1, A2]);
@@ -274,13 +275,16 @@ test("rule 10: a stale removal prev, ring prev, a listed add, or an 11th owner n
   await refused(h.policy.sponsor(body(SHAPES.R!()), h.caller), "stale", "a first ring planned as a move");
   at(h, [A3, A2, A1]);
   await refused(h.policy.sponsor(body(planAddOwner([A2, A1], A3)), h.caller), "stale", "already an owner");
-  const ten = Array.from({ length: 9 }, (_, i) => `0x${(i + 0x100).toString(16).padStart(40, "0")}`);
-  at(h, [...ten, A1]);
-  const eleventh: SafeAccountCall[] = [{ fn: "addOwner", owner: A2 }];
-  await refused(h.policy.sponsor(body(eleventh), h.caller), "stale", "an 11th owner");
+  const twelve = [...Array.from({ length: 11 }, (_, i) => `0x${(i + 0x100).toString(16).padStart(40, "0")}`), A1];
+  at(h, twelve);
+  const another: SafeAccountCall[] = [{ fn: "addOwner", owner: A2 }];
+  await refused(h.policy.sponsor(body(another), h.caller), "stale", "a 13th owner");
   at(h, [A2]);
   await refused(h.policy.sponsor(body([{ fn: "removeOwner", prev: SAFE_SENTINEL, owner: A2 }]), { ...h.caller, delegationSigner: A2 }), "stale", "the last owner");
   assert.equal(h.bundler.sponsored.length, 0);
+  // The 11th and 12th are paid for: getting back into a full account (owner 12-30).
+  at(h, twelve.slice(1));
+  await h.policy.sponsor(body(another), h.caller);
 });
 
 test("rule 10: a first ring (prev none) is paid when the account has none", async () => {
@@ -380,12 +384,13 @@ test("rule 14: 6 an hour per account; removals have their own 6", async () => {
   await h.policy.sponsor(nthAdd(h, 100), h.caller);
 });
 
-test("rule 14: 20 a day per account", async () => {
+test("rule 14: 20 a day per account, also for changes that never land (they take no place in the month)", async () => {
   const h = harness();
   let n = 0;
   for (let hour = 0; hour < 4; hour++) {
     for (let i = 0; i < 5; i++) await h.policy.sponsor(nthAdd(h, n++), h.caller);
     h.clock.ms += 60 * 60_000 + 1;
+    await h.policy.sweep();
   }
   assert.equal(n, 20);
   await refused(h.policy.sponsor(nthAdd(h, n++), h.caller), "rate_limited");
@@ -589,7 +594,7 @@ test("rule 20: the cost cap, exactly; the env may only lower it", async () => {
 });
 
 function depsOf(h: Harness) {
-  return { chain: h.chain, bundler: h.bundler, isUnlocked: async () => true, noteSponsored: () => true, pins: PINS };
+  return { chain: h.chain, bundler: h.bundler, isUnlocked: async () => true, wasUnlocked: () => false, noteSponsored: () => true, monthly: monthlyInMemory(), pins: PINS };
 }
 
 test("rule 1: the fee is the server's; a fee answer with priority above max is refused", async () => {

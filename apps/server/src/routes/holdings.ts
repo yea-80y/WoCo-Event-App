@@ -27,7 +27,7 @@ import { FEATURES } from "@woco/shared";
 import { HOLDING_API_CODES } from "@woco/shared/holding/api-codes";
 import { checkErasePickup } from "@woco/shared/holding/pickup";
 import type { AppEnv } from "../types.js";
-import { requireAuth } from "../middleware/auth.js";
+import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { jsonBodyLimit } from "../lib/http/body-limit.js";
 import { clientIp } from "../lib/http/client-ip.js";
 import { errorClass } from "../lib/http/error-class.js";
@@ -172,7 +172,7 @@ export function holdingsRoutes(deps: HoldingsRouteDeps = liveDeps) {
     return c.json({ ok: true, data: { erased: true } });
   });
 
-  holdings.post("/mine", jsonBodyLimit(256), requireAuth, async (c) => {
+  holdings.post("/mine", jsonBodyLimit(256), requireAuthEvenIfBlocked, async (c) => {
     // The VERIFIED account, never a body value: these are the sales it bought signed in.
     const account = (c.get("parentAddress") as string).toLowerCase();
     if (!MINE_ACCOUNT.allow(account)) return c.json({ ok: false, error: "Too many requests - try again later" }, 429);

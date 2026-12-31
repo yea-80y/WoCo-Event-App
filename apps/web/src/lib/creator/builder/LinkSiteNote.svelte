@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * Stands over the builder while a design that came from a link has not been gone through.
-   * WoCo does not know who wrote the link, so an address its buttons lead to is agreed to here
+   * WoCo does not know who wrote the link, so an address it leads to is agreed to here
    * before the first Publish; the rest is a list of what only the person can fill in.
    */
-  import { addressOwner, type OutsideLink, type Place, type ToDo } from "./prepared-site.js";
+  import { linksByOwner, type OutsideLink, type Place, type ToDo } from "./prepared-site.js";
 
   interface Props {
     todo: ToDo[];
@@ -47,15 +47,20 @@
 
   {#if outside.length > 0}
     <div class="addresses" class:urge={urge > 0} bind:this={addresses}>
-      <h3>These buttons leave your website</h3>
+      <h3>These links leave your website</h3>
       <ul>
-        {#each outside as link}
-          <!-- Apart, in columns of their own: a label is the link's words and could say where it goes. -->
+        {#each linksByOwner(outside) as { owner, links } (owner)}
           <li>
-            <dl>
-              <dt>Button</dt><dd>{link.label}</dd>
-              <dt>Goes to</dt><dd><strong>{addressOwner(link.href) || link.href}</strong><span class="full">{link.href}</span></dd>
-            </dl>
+            <details open={links.length < 3}>
+              <summary><strong>{owner}</strong> <span class="count">{links.length === 1 ? "1 link" : `${links.length} links`}</span></summary>
+              {#each links as link}
+                <!-- Apart, in columns of their own: a name is the link's words and could say where it goes. -->
+                <dl>
+                  <dt>Named</dt><dd>{link.label}</dd>
+                  <dt>Goes to</dt><dd class="full">{link.href}</dd>
+                </dl>
+              {/each}
+            </details>
           </li>
         {/each}
       </ul>
@@ -84,14 +89,16 @@
   ul { margin: 0; padding: 0; list-style: none; width: 100%; }
   li { padding: 0.5rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
   .quote { display: block; margin: 0.25rem 0; padding-left: 0.625rem; border-left: 2px solid var(--border-hover); color: var(--text); quotes: none; }
-  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.125rem 0.75rem; margin: 0; }
+  summary { cursor: pointer; }
+  .count { color: var(--text-muted); }
+  dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.125rem 0.75rem; margin: 0.5rem 0 0; }
   dt { color: var(--text-muted); }
   dd { margin: 0; }
   .show, .hide { padding: 0; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
   .addresses { display: flex; flex-direction: column; align-items: flex-start; gap: 0.625rem; width: 100%; padding: 0.75rem; box-sizing: border-box; border: 1px solid var(--border); border-radius: var(--radius-sm); }
   .urge { border-color: var(--warning); }
   .addresses strong { color: var(--text); }
-  .full { display: block; font-size: 0.8125rem; color: var(--text-muted); }
+  .full { font-size: 0.8125rem; }
   .agree { padding: 0.5rem 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
   .warn { color: var(--warning); }
 </style>

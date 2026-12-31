@@ -13,6 +13,7 @@
  */
 
 import { WOCO_COMPANY_LINE, type MarketingBasis } from "@woco/shared";
+import { dropElement } from "../html/scan.js";
 
 export interface FooterContext {
   /** Organiser's brand name, as supplied — escaped here, never pre-escaped. */
@@ -87,7 +88,8 @@ export function withFooter(html: string, footer: string): string {
   return html.slice(0, m.index) + footer + html.slice(m.index);
 }
 
-const BLOCK_TAGS = /<\/?(?:p|div|br|tr|h[1-6]|li|table|blockquote|section|header|footer)\b[^>]*>/gi;
+// `[^<>]`, not `[^>]`: a tag stops at the next `<`, so a body of unclosed ones is not re-read from each.
+const BLOCK_TAGS = /<\/?(?:p|div|br|tr|h[1-6]|li|table|blockquote|section|header|footer)\b[^<>]*>/gi;
 
 /**
  * Best-effort text/plain alternative. HTML-only mail is scored down by every
@@ -95,10 +97,9 @@ const BLOCK_TAGS = /<\/?(?:p|div|br|tr|h[1-6]|li|table|blockquote|section|header
  * message is table stakes for bulk sending — a rough rendering beats none.
  */
 export function htmlToPlainText(html: string): string {
-  return html
-    .replace(/<(script|style|head)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+  return ["head", "script", "style"].reduce(dropElement, html)
     .replace(BLOCK_TAGS, "\n")
-    .replace(/<[^>]+>/g, "")
+    .replace(/<[^<>]+>/g, "")
     .replace(/&nbsp;/gi, " ")
     // Zero-width entities (preheader padding) have no text-part rendering —
     // decoded they'd be invisible clutter, undecoded they'd be literal "&zwnj;".

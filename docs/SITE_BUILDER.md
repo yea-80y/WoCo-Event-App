@@ -63,6 +63,36 @@ item (a product, say) is one variant there, one branch in `layout/LayoutSection.
 controls in `layout/edit-layer.ts`. `eachSiteImage` is the ONE list of where a site keeps images:
 Publish uploads from it and the server lists them on the gateway from it.
 
+**Events on other sites** (`Site.outsideEvents`, `site/outside-events.ts`): a venue can list what it sells on Skiddle or
+elsewhere, so its website can move before its ticket sales do. Each is a name, a date, a place, a picture and the https
+address a visitor goes to. They are drawn in the same lists by the same rules as WoCo events (a list of featured events shows WoCo's only), and are never one: no page
+of their own, no ticket, not in `site-events.json`, not in the directory. The entries are written by the browser and nothing
+checks them at save, so `outsideCards()` rebuilds every one each time it is shown. Their words are built without a clock,
+a time zone or `Intl`: the browser and the server each build the page and must agree to the byte. `starts` is the time at
+the venue as given; `at` is the moment it begins, worked out on the organiser's device, and only orders and hides it.
+They are not counted when a publish chooses which WoCo events get a page: a list with a limit may show only events sold
+elsewhere today, and the WoCo ones behind them are back when those are over.
+A server without this refuses to publish a website that uses it, so it goes: server, runtime release, app.
+
+**Finding them on a website somebody already has** (`apps/web/src/lib/creator/reader/`): an address is pasted in the Events tab,
+any page of the site will do, and the organiser ticks what to add. Nothing knows who made the website. `page-cards.ts` looks
+for the same block again and again with a date, a name and a link; `page-data.ts` reads what the page carries as data
+(schema.org or its own code's) by what it holds; `events-on-page.ts` joins the two by name, the page's visible words winning on
+the time, and prefers the address the page says sells it to the venue's own page. A list the page loads by script is not in the
+page, and is not found; nor is the second page of a long one.
+- What could be two things is never guessed. A date that may be two days ("05/02/2027" with nothing on the page to say which
+  way round, "Night 2 - 12 Feb") is left out and the event named; `lang="en-US"` decides nothing, since half the web says it.
+  A day the page has crossed out, and a number beside a name that begins as a month does ("18+", "Jan Akkerman"), count for
+  less than any other date in the block, and alone leave the event out by name. A time counts only beside the date or where it is called the start, else the event shows with its date alone.
+- One event is added straight away only from a page that is that event's own; anything else, even a single find, is shown to be
+  ticked, so another page's event never gets the address that was pasted. One the page calls cancelled or postponed is not ticked.
+- A browser may not read another site, so `POST /api/old-website/{page,picture}` fetches one page or picture for a signed-in
+  account (`routes/old-website.ts`): public addresses only (`fetchPublicPage`), limited per account, per internet address and at once (`/api/health` `oldWebsites`), nothing read,
+  kept or logged. It never tries to get round a site that turns it away.
+- The page is a stranger's: opened with `DOMParser`, which runs and loads nothing, and read in time that grows with its length.
+- Pictures are copied over after the events are added, like photos added by hand. The addresses of a venue's own old pages stop
+  working if its domain moves to the new website, so the organiser is told which events use them.
+
 `siteDescription` and the logo (`logoSwarmRef`, also the `og:image`) live on `theme`.
 `SITE_SCHEMA_VERSION = 1`.
 Templates are `pub-venue-v1`, `nightlife-v1`, `clean-modern-v1`
@@ -94,6 +124,8 @@ POST /api/sites/:id/deploy   (body carries the browser's build: `collection`)
     A slug that cannot be one plain level (`pagePath`) stays a `#/` page of the home file. An address with no
     file opens the site's home page, because the gateway answers it with the index document
   · `/events` is such a page when the request also says `eventPaths` and the template has the `woco-event` mark
+  · with `siteEvents` in the request and the `woco-event-file` mark in the template, each event is a file too, and the
+    lists say their events ("Events as files" below)
   · stores its build with /bytes (Etherna: the owner's own batch, else the
     shared platform batch as free hosting)
   · advances the per-site pointer feed (client-signed when the site is)
@@ -112,6 +144,28 @@ code alone, the first eight characters of the event id (`event-paths.ts`), and o
 list. After a `#`, `#/events/<id>` wins over the path: old links, seat maps and the way back from Stripe use it
 (`site-route.ts`).
 `/events` on a site with no such page is the first other page with an events grid.
+
+**Events as files.** A website is published with a copy of its events, so a visitor, a search engine and somebody on
+their own Bee node read them with no script and no server of ours.
+
+- The browser asks `POST /api/sites/event-copies` what each event says now, plans what to store (`planSiteEvents`,
+  `site-events.ts`) and sends the copies with its build. The server checks which events may be there (on the site's own
+  list, or a cancelled one of the owner's: its answer says `keep`) and where their tickets are said to sell, then rebuilds as for the rest.
+- An event gets a page only when a page of the site shows it. Its words are kept in `Site.eventNames` from the first
+  publish, so a new title moves nothing. Cancelled and past events keep their page and say so; one taken off the site or
+  deleted loses it, and so does one WoCo has taken down (answered as `gone`); until that next publish its words stay in the
+  site's files, and the takedown preview says so. One the server could not read for certain (`unread`) stops the publish:
+  going on would take its page down, or store the version before the organiser's last change.
+- The code in an address is for good, the words usually: they come from the builder's copy of the site, so a draft older
+  than the last publish, or an event taken off and put back, can get words from its present title. The old address still
+  opens the event by its code. Two events that share a code (1 in 4 billion) have no address while both are listed.
+- `events/<words>-<code>` holds the event as words, as schema.org facts and as data (`event-file.ts`);
+  `site-events.json` holds the lists' cards. All of it is what was true at publish: the site draws from it at once and
+  puts the live event in its place. A ticket is only ever chosen, held and paid for on the live event.
+- Limits: 200 events, 100 lists, 512 KB a file and 3 MB for the event files together. An event past the last one has no
+  file, and its address still opens it by script.
+- An older app or runtime release gets exactly the site it always did. The other way round does not work: this app, or
+  this runtime release with it, needs a server that knows `event-copies`. Server first, then the release, then the app.
 
 They are separate because they fail differently. Publishing is a data write and is cheap to
 retry; deploying uploads megabytes and touches the gateway. Splitting them means a failed deploy
@@ -356,6 +410,26 @@ with the head it rendered. The server checks the head's format only (`parseEvent
 is the organiser's own signed data, so it reads nothing of it to admit), rebuilds from its own config
 and stores only an identical build. The browser signs the page feed's update over the root node it
 built itself (the response no longer carries a root chunk). No build = 400 `CLIENT_BUILD_REQUIRED`.
+
+**The event is in its page** (`site/event-page-details.ts`), twice: as plain words where the page will
+draw itself, for a crawler and for a visitor while the script loads, and as data in `SITE_CONFIG`
+(`eventPage`) that the page draws from at once. An app that renders it asks `page-config?details=1`;
+the server projects the event to final display values (dates in UK time with the zone named, prices in
+words), so nothing two builds could work out differently runs in the render. Only a runtime release
+carrying `EVENT_DETAILS_MARK` gets it; on an older one the page is what it was. An event that does not
+fit the limits gets a page with its head only, never half an event.
+
+- The copy is what was true at publish. The page asks for the live event straight away and shows that
+  instead. **Nobody buys from the copy**: a ticket type chosen before the live event arrives is
+  remembered and opens when it does. If the server cannot be reached the event stays up and the buy
+  box says tickets cannot be loaded. It is taken down only when the server says the event was deleted
+  (404 with code `EVENT_GONE`), not on a plain "not found", which can be a read that did not get through.
+- Tickets left are read from the chain by the page itself (`getEvent` on the ledger), beside our
+  server's `claim-status`; the smaller number shows. Where each ticket type sells is in the page, and
+  the server refuses a page that names anything but its own registration record.
+- The stylesheet link sits below the page's root (`vite-plugins/words-first.ts`), so the words, which
+  bring their own few lines of style, do not wait for it. The script does (`site-main.ts`): Safari
+  would run it before the stylesheet is there.
 
 ---
 

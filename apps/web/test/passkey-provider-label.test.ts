@@ -23,7 +23,7 @@ test("a new passkey's record carries the manager that made it", () => {
   assert.match(create, /const aaguid = aaguidOf\(credential\);\s*return accountResult\(credential, await prfAfterCreate\(deps, credential, salt, aaguid, label\), null, aaguid\);/);
   assert.match(
     ACCOUNT,
-    /const meta: PasskeyCredentialMeta = \{ credentialId: r\.credentialId, rpId: PASSKEY_RP_ID, provider: passkeyProviderFromAaguid\(r\.aaguid\) \};/,
+    /const meta: PasskeyCredentialMeta = \{\s*credentialId: r\.credentialId,\s*rpId: PASSKEY_RP_ID,\s*provider: passkeyProviderFromAaguid\(r\.aaguid\),\s*key: material\.address\.toLowerCase\(\),\s*\};/,
   );
 });
 

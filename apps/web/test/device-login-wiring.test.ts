@@ -123,9 +123,9 @@ test("a restored passkey session knows whether it is a device", () => {
   assert.match(body(STORE, "async function _restoreCachedAuth("), /_deviceRole = \(await _boundKernelFor\(seedAddr\)\)\?\.role === "device";/);
 });
 
-test("the verdict sends exactly the session headers every other request sends", () => {
+test("a session held in memory (the verdict's, a recovery's) sends exactly the headers every other request sends", () => {
   const names = (src: string) => [...src.matchAll(/"(X-Session-[A-Za-z]+)"/g)].map((m) => m[1]).sort();
-  const verdict = names(read("../src/lib/auth/device-verdict.ts"));
+  const verdict = names(read("../src/lib/auth/session-headers.ts"));
   const client = names(read("../src/lib/api/client.ts"));
   assert.ok(verdict.length === 5, "five session headers");
   assert.deepEqual(verdict, [...new Set(client)].sort());

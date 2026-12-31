@@ -5,7 +5,7 @@
  */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, type LayoutItem, type Site, type SiteEventEntry } from "@woco/shared";
+import { outsideCards, outsideStartsAt, SITE_SCHEMA_VERSION, siteEventsIndexTopic, type LayoutItem, type Site, type SiteEventEntry } from "@woco/shared";
 import type { PreparedSite } from "@woco/shared/site/site-link";
 import type { SiteLinkOrigin } from "./site-drafts.js";
 
@@ -28,6 +28,7 @@ export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.
     theme: prepared.theme,
     nav: prepared.nav,
     pages: prepared.pages,
+    ...(prepared.outsideEvents ? { outsideEvents: prepared.outsideEvents.map((e) => ({ ...e, at: outsideStartsAt(e.starts) ?? undefined })) } : {}),
     contact: {},
     socials: {},
     eventsIndexTopic: siteEventsIndexTopic(siteId),
@@ -50,13 +51,14 @@ function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string }> 
 
 export interface OutsideLink { label: string; href: string }
 
-/** The buttons that leave the site, each once: a "Follow us" on every page is one thing to check. */
+/** The buttons and events that leave the site, each once: a "Follow us" on every page is one thing to check. */
 export function outsideLinks(site: Site): OutsideLink[] {
   const out: OutsideLink[] = [];
   for (const { item } of partsOf(site)) if (item.kind === "button" && item.href && !item.href.startsWith("#")) out.push({ label: item.label, href: item.href });
   for (const page of site.pages) for (const s of page.sections) {
     if (s.type === "hero" && s.ctaHref && !s.ctaHref.startsWith("#")) out.push({ label: s.ctaLabel ?? "", href: s.ctaHref });
   }
+  for (const e of outsideCards(site)) out.push({ label: e.title, href: e.href });
   return out.filter((l, i) => out.findIndex((o) => o.href === l.href && o.label === l.label) === i);
 }
 
@@ -70,6 +72,16 @@ export function addressOwner(href: string): string {
   }
 }
 
+/** The same links under whose address each is: a venue's seventeen events are three or four sites to know. */
+export function linksByOwner(links: readonly OutsideLink[]): { owner: string; links: OutsideLink[] }[] {
+  const owners = new Map<string, OutsideLink[]>();
+  for (const l of links) {
+    const owner = addressOwner(l.href) || l.href;
+    owners.set(owner, [...(owners.get(owner) ?? []), l]);
+  }
+  return [...owners].map(([owner, of]) => ({ owner, links: of }));
+}
+
 /**
  * The buttons that still lead somewhere the link chose and nobody has agreed to. Told by whose
  * address it is, not by the whole of it, which editing on the page may write another way.
@@ -78,6 +90,12 @@ export function linksToAgree(site: Site, origin: SiteLinkOrigin | null): Outside
   if (!origin || origin.outside.length === 0) return [];
   const asked = new Set(origin.outside.map(addressOwner));
   return outsideLinks(site).filter((l) => asked.has(addressOwner(l.href)));
+}
+
+/** What is still asked about once `shown` is agreed to: a site that was not in front of the person is one they have not agreed to. */
+export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLink[]): string[] {
+  const agreed = new Set(shown.map((l) => addressOwner(l.href)));
+  return origin.outside.filter((href) => !agreed.has(addressOwner(href)));
 }
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */
@@ -95,7 +113,7 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] 
   const photos = parts.filter(({ item }) => item.kind === "image" && !item.ref);
   if (photos.length > 0) {
     todo.push({
-      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use: an empty box shows no picture, but its words can still turn up in search results.`,
+      text: `Add your ${photos.length === 1 ? "photo" : `${photos.length} photos`}. Each box on the page says what belongs there. Take out any you don't use.`,
       place: { section: photos[0]!.section },
     });
   }
@@ -106,7 +124,9 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] 
   const contact = sections.find((s) => s.type === "contactForm");
   // Only the first form's address is used (server, contactFormAddress).
   if (contact?.type === "contactForm" && !contact.emailTo.trim()) todo.push({ text: "Say which email address your contact form sends to.", place: { section: contact.id } });
-  if (events.length === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show.", place: { tab: "events" } });
+  const elsewhere = outsideCards(site).length;
+  if (elsewhere > 0) todo.push({ text: `Check the date and address of ${elsewhere === 1 ? "the event" : `the ${elsewhere} events`} sold on other sites, and add ${elsewhere === 1 ? "its picture" : "their pictures"}.`, place: { tab: "events" } });
+  if (events.length === 0 && elsewhere === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show.", place: { tab: "events" } });
   const hours = sections.find((s) => s.type === "openingHours");
   if (hours) todo.push({ text: "Check your opening hours.", place: { section: hours.id } });
   return todo;

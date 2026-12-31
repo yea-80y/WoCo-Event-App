@@ -40,6 +40,7 @@ export function isOwnPublicApiUrl(url: string): boolean {
  * - Empty/missing input → server's PUBLIC_API_BASE (or undefined if unset).
  * - Private / loopback / .local hostname → server's PUBLIC_API_BASE.
  * - Non-https scheme → server's PUBLIC_API_BASE.
+ * - This server's own address, with any path or query → its PUBLIC_API_BASE.
  * - Otherwise → trimmed, trailing-slash-stripped input.
  */
 export function sanitisePublicApiUrl(raw: string | undefined | null): string | undefined {
@@ -57,6 +58,7 @@ export function sanitisePublicApiUrl(raw: string | undefined | null): string | u
 
   if (parsed.protocol !== "https:") return publicBase;
   if (isPrivateHost(parsed.hostname)) return publicBase;
+  if (isOwnPublicApiUrl(trimmed)) return publicBase;
 
   return trimmed;
 }

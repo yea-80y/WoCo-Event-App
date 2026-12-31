@@ -29,8 +29,13 @@ import {
 import { isEthernaGatewayUrl, isWocoGatewayUrl, WOCO_GATEWAY_URL } from "../swarm/feed-routes.js";
 import { isSiteRuntimeFileType, SITE_RUNTIME_INDEX_DOCUMENT, type SiteRuntimeRoot, type SiteRuntimeStore } from "./runtime-release.js";
 import { renderSiteHtml, siteConfigJs, sitePwaManifest } from "./render.js";
-import { EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "./page-paths.js";
+import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK, SITE_EVENT_LISTS_MAX, SITE_HTML_MAX_BYTES } from "./page-paths.js";
 import { renderPageHtml, sitePages, SITE_CONFIG_FILE } from "./page-html.js";
+import { renderEventFileHtml } from "./event-file.js";
+import { eventAddresses } from "./event-paths.js";
+import { siteNavHtml } from "./page-words.js";
+import { cardAbout, eventsShown, isEventList, SITE_EVENTS_FILE } from "./events-grid.js";
+import { cardsOf, type SiteEventCopies } from "./site-events.js";
 import { eventPagePwaManifest, renderEventPageHtml, type EventPageConfig, type EventPageHead } from "./event-page.js";
 import type { Site } from "./types.js";
 
@@ -38,11 +43,12 @@ export const SITE_INDEX_DOCUMENT = SITE_RUNTIME_INDEX_DOCUMENT.site;
 /** Both per-site files start with "m", so they hang off one "m" edge, as bee lays them out. */
 const SITE_FILES_EDGE = "m";
 const HTML_TYPE = "text/html; charset=utf-8";
-const MANIFEST_TYPE = "application/json";
-/** One intermediate chunk: the most a `/bytes` tree here may span (bytes-tree.ts). */
-export const SITE_HTML_MAX_BYTES = 128 * 4096;
+const JSON_TYPE = "application/json";
+export { SITE_HTML_MAX_BYTES };
 /** A site's own files together: its menu is in every page, so 100 pages could each repeat a huge one. */
 export const SITE_FILES_MAX_BYTES = 3 * SITE_HTML_MAX_BYTES;
+/** Its events' files together, beside those. One is about 10 KB, and 60 KB with the longest description. */
+export const SITE_EVENT_FILES_MAX_BYTES = 6 * SITE_HTML_MAX_BYTES;
 
 /** One stored object, written with `/bytes` and addressed by its plain (redundancy 0) tree root. */
 export interface SiteCollectionObject {
@@ -172,6 +178,8 @@ export function buildSiteCollection(input: {
   pagePaths?: boolean;
   /** The same for `/events`, which older apps and releases keep as a `#/` page. */
   eventPaths?: boolean;
+  /** The site's events: its lists say them, and each has a file, when the release can draw one. */
+  events?: SiteEventCopies;
 }): SiteCollection {
   if (input.pagePaths && input.template.includes(PAGE_PATHS_MARK)) return buildSiteWithPages(input);
   const kept = releaseForks(input.release, input.releaseRootNode, SITE_INDEX_DOCUMENT, [SITE_INDEX_DOCUMENT, "manifest.json"]);
@@ -189,7 +197,7 @@ export function buildSiteCollection(input: {
   const valueType = MANTARAY_TYPE_VALUE | MANTARAY_TYPE_METADATA;
   const filesNode = storedObject(
     encodeMantarayNode(null, [
-      encodeMantarayFork({ type: valueType, prefix: "anifest.json", ref: manifestLeaf.address, metadata: { "Content-Type": MANIFEST_TYPE, Filename: "manifest.json" } }),
+      encodeMantarayFork({ type: valueType, prefix: "anifest.json", ref: manifestLeaf.address, metadata: { "Content-Type": JSON_TYPE, Filename: "manifest.json" } }),
       encodeMantarayFork({ type: valueType, prefix: "ulti-site.html", ref: htmlLeaf.address, metadata: { "Content-Type": HTML_TYPE, Filename: SITE_INDEX_DOCUMENT } }),
     ]),
   );
@@ -211,6 +219,9 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   const enc = new TextEncoder();
   const config = siteDeployConfig(site, urls);
   const files: [name: string, type: string, data: Uint8Array][] = [];
+  const eventPaths = input.eventPaths === true && template.includes(EVENT_PATHS_MARK);
+  const copies = eventPaths && template.includes(EVENT_FILES_MARK) ? input.events : undefined;
+  const cards = copies ? cardsOf(copies) : [];
   let total = 0;
   const add = (name: string, type: string, body: string) => {
     const data = enc.encode(body);
@@ -220,11 +231,21 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   };
   // The whole site first: one too large is refused before any page of it is rendered.
   add(SITE_CONFIG_FILE, "text/javascript; charset=utf-8", siteConfigJs(config));
-  add("manifest.json", MANIFEST_TYPE, JSON.stringify(sitePwaManifest(site)));
-  const eventPaths = input.eventPaths === true && template.includes(EVENT_PATHS_MARK);
-  for (const { path, page } of sitePages(site, eventPaths)) {
-    add(path || SITE_INDEX_DOCUMENT, HTML_TYPE, renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page, eventPaths }));
+  add("manifest.json", JSON_TYPE, JSON.stringify(sitePwaManifest(site)));
+  const when = new Map(copies?.events.map((e) => [e.eventId, e.head.event.when]));
+  const events = copies && { at: copies.at, cards: cards.map((c) => ({ ...c, when: when.get(c.eventId)! })) };
+  if (copies) {
+    const lists = (site.pages ?? []).reduce((n, p) => n + (p?.sections ?? []).filter(isEventList).length, 0);
+    if (lists > SITE_EVENT_LISTS_MAX) throw new Error("site has too many lists of events to publish");
+    const featured = new Set<string>();
+    const shown = eventsShown(site, cards, copies.at, featured);
+    const about = new Map(copies.events.map((e) => [e.eventId, featured.has(e.eventId) ? cardAbout(e.head.event.description) : undefined]));
+    add(SITE_EVENTS_FILE, JSON_TYPE, JSON.stringify(cards.filter((c) => shown.has(c.eventId)).map((c) => ({ ...c, about: about.get(c.eventId) }))));
   }
+  for (const { path, page } of sitePages(site, eventPaths)) {
+    add(path || SITE_INDEX_DOCUMENT, HTML_TYPE, renderPageHtml({ template, config, site, gatewayUrl: urls.gatewayUrl, path, page, eventPaths, events }));
+  }
+  files.push(...eventFiles(input, copies));
 
   const objects = new Map<string, SiteCollectionObject>(); // two pages alike are one object
   const keep = (data: Uint8Array): string => {
@@ -245,6 +266,28 @@ function buildSiteWithPages(input: Parameters<typeof buildSiteCollection>[0]): S
   const root = storedObject(rootNode);
   objects.delete(root.address);
   return { root: root.address, rootNode, objects: [...objects.values(), root] };
+}
+
+/**
+ * A file for each event with an address, the latest first. One that does not fit any more has
+ * none: its address still opens it, drawn by script from the home page as before event files.
+ */
+function eventFiles({ site, urls, template }: Parameters<typeof buildSiteCollection>[0], copies: SiteEventCopies | undefined): [string, string, Uint8Array][] {
+  const out: [string, string, Uint8Array][] = [];
+  const eventAt = eventAddresses(site.eventNames);
+  const nav = siteNavHtml(site);
+  let left = SITE_EVENT_FILES_MAX_BYTES;
+  const latestFirst = [...(copies?.events ?? [])].sort((a, b) => Date.parse(b.head.event.startDate) - Date.parse(a.head.event.startDate));
+  for (const event of latestFirst) {
+    const path = eventAt.get(event.eventId);
+    if (!path) continue;
+    const html = renderEventFileHtml({ template, site, gatewayUrl: urls.gatewayUrl, contentGatewayUrl: urls.contentGatewayUrl ?? urls.gatewayUrl, path, event, nav });
+    const data = new TextEncoder().encode(html);
+    if (data.length > SITE_HTML_MAX_BYTES || data.length > left) continue;
+    left -= data.length;
+    out.push([path, HTML_TYPE, data]);
+  }
+  return out;
 }
 
 /**
@@ -276,7 +319,7 @@ export function buildEventPageCollection(input: {
   const valueType = MANTARAY_TYPE_VALUE | MANTARAY_TYPE_METADATA;
   const rootNode = encodeMantarayNode(null, [
     ...kept,
-    encodeMantarayFork({ type: valueType, prefix: "manifest.json", ref: manifestLeaf.address, metadata: { "Content-Type": MANIFEST_TYPE, Filename: "manifest.json" } }),
+    encodeMantarayFork({ type: valueType, prefix: "manifest.json", ref: manifestLeaf.address, metadata: { "Content-Type": JSON_TYPE, Filename: "manifest.json" } }),
     encodeMantarayFork({ type: valueType, prefix: index, ref: htmlLeaf.address, metadata: { "Content-Type": HTML_TYPE, Filename: index } }),
   ]);
   if (rootNode.length > 4096) throw new Error("site runtime: root node does not fit one chunk");

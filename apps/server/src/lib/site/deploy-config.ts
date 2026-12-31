@@ -13,7 +13,7 @@
  * patching a published site, only deploying a new one.
  */
 
-import { ETHERNA_GATEWAY_URL, WOCO_GATEWAY_URL } from "@woco/shared";
+import { ETHERNA_GATEWAY_URL, stripTrailingSlash, WOCO_GATEWAY_URL } from "@woco/shared";
 
 /** Where the WoCo app lives when the operator has not said otherwise. */
 const DEFAULT_APP_URL = "https://woco.eth.limo";
@@ -41,11 +41,6 @@ export {
  */
 export function isSafeIdParam(raw: string): boolean {
   return /^[0-9a-zA-Z_-]{8,100}$/.test(raw);
-}
-
-
-function stripTrailingSlash(raw: string): string {
-  return raw.trim().replace(/\/+$/, "");
 }
 
 /**

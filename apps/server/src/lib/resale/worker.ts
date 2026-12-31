@@ -17,6 +17,7 @@ import type { CheckinRecord } from "@woco/shared";
 import { errorClass } from "../http/error-class.js";
 import { CHARGEBACK_STATUSES } from "../stripe/dispute-status.js";
 import type { TicketMove } from "../ticket-move/store.js";
+import { replacedCodes } from "./eligible.js";
 import type { ResaleMark, ResaleRefund } from "./refund-mark.js";
 import { dueResales, getResale, openResales, updateResale, type Resale, type Side } from "./resales.js";
 
@@ -33,6 +34,8 @@ export interface WorkerDeps {
   isBeingFulfilled(sessionId: string): boolean;
   /** The ticket move made for this resale, called off or not. Throws when moves cannot be read. */
   moveOf(r: Resale): TicketMove | null;
+  /** Every move that brought a ticket to this sale. Throws when moves cannot be read. */
+  movesOfSale(sessionId: string): TicketMove[];
   /** Whether the seller's sale record says this ticket went to the buyer's sale. */
   soldOn(r: Resale): boolean;
   /** The buyer's new code lets nobody in. False when that did not reach disk. */
@@ -87,8 +90,9 @@ function stepTicket(r: Resale, deps: WorkerDeps): Resale {
   // Whose code was let in says who it was. A record that does not say: the new code is sent only
   // after the move is seen to land, so anyone let in before that was the seller. An admission whose
   // time cannot be read counts as before: the seller is not paid on it.
+  const theirs = [move.fromOwner, ...replacedCodes(deps.movesOfSale(r.seller.sessionId), r.slot)];
   const landed = Date.parse(move.movedAt ?? move.updatedAt);
-  if (deps.checkins(r).some((c) => (c.owner ? c.owner === move.fromOwner : !(Date.parse(c.at) > landed)))) {
+  if (deps.checkins(r).some((c) => (c.owner ? theirs.includes(c.owner) : !(Date.parse(c.at) > landed)))) {
     // First: the money goes back on a ticket that no longer works, never on one that does.
     if (!deps.takeBack(r)) return note(r, "the buyer's ticket could not be taken back", deps);
     console.warn(`[resale] ${r.id}: the seller was let in before the ticket moved - the buyer is refunded, not the seller`);

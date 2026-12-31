@@ -64,6 +64,9 @@ interface SafeAccountRecord {
   /** The sponsorship webhook paid for an op from this account (Phase 4): it is deployed,
    *  or about to be. On an unreadable chain it is refused rather than given the fallback. */
   sponsored?: true;
+  /** One of those ops was paid for while the account was UNLOCKED. Kept when it locks again (its ticket was
+   *  replaced or sold on): WoCo still pays to let its owner back in and take a lost key off (owner 12-30). */
+  unlockedOnce?: true;
 }
 
 interface StoreState {
@@ -264,11 +267,13 @@ export function safeKeyExcludedAnywhere(account: string, key: string): boolean {
  * account only the outage fallback (Fable, Phase 2 consult answer 5). It calls
  * `noteSafeAccountSponsored` in safe-signer.ts, which also ends a cached "no code"
  * confirmation; never this directly.
+ *
+ * `unlocked`: the account was unlocked when WoCo paid. Never cleared, so an op paid while locked leaves it.
  */
-export function markSafeAccountSponsored(account: string): boolean {
+export function markSafeAccountSponsored(account: string, opts: { unlocked: boolean }): boolean {
   load();
   const existing = current(account);
-  if (existing?.sponsored) return true;
+  if (existing?.sponsored && (existing.unlockedOnce || !opts.unlocked)) return true;
   const key = recordKey(account);
   const before = state.accounts[key];
   state.accounts[key] = {
@@ -276,6 +281,7 @@ export function markSafeAccountSponsored(account: string): boolean {
     chainId: SAFE_ACCOUNT_CHAIN_ID,
     firstSeen: existing?.firstSeen ?? new Date().toISOString(),
     sponsored: true,
+    ...(opts.unlocked ? { unlockedOnce: true as const } : {}),
   };
   reindex();
   if (persist()) return true;
@@ -291,6 +297,16 @@ export function markSafeAccountSponsored(account: string): boolean {
 export function isSafeAccountSponsored(account: string): boolean {
   load();
   return current(account)?.sponsored === true;
+}
+
+/**
+ * Has WoCo paid for a change to this account while it was unlocked? The server's own mark, never "it has a key ring":
+ * anyone can set a ring with their own ETH, and would then have every later change paid for. Lost with the file, an
+ * account that has locked again is refused until it is unlocked; an unlocked one is unaffected.
+ */
+export function safeAccountUnlockedOnce(account: string): boolean {
+  load();
+  return current(account)?.unlockedOnce === true;
 }
 
 /** Test seam: drops the in-memory map and reloads on next access. */

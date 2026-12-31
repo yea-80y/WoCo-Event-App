@@ -6,6 +6,7 @@
  * Lazy: loads the ring parser (the lattice code comes with it).
  */
 import { WOCO_GATEWAY_URL } from "../swarm/gateways.js";
+import { swarmFetch } from "../swarm/own-node.js";
 
 /**
  * The longest a whole ring read may take (every chunk of it). Sign-in, the doors read and an email sign-in's key
@@ -23,7 +24,7 @@ export async function fetchKeyRing(ref: string, timeoutMs: number = RING_READ_TI
   const bytes = await readBytesTree(
     ref,
     async (address) => {
-      const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${address}`, { signal });
+      const res = await swarmFetch(`${WOCO_GATEWAY_URL}/chunks/${address}`, { signal });
       if (!res.ok) throw new Error(`gateway HTTP ${res.status} for ring chunk ${address}`);
       return new Uint8Array(await res.arrayBuffer());
     },
