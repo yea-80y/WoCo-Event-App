@@ -26,7 +26,7 @@ const cards = (...outsideEvents: unknown[]) => outsideCards({ outsideEvents: out
 test("one is shown as it was given: its day in words, and whose address it is", () => {
   assert.deepEqual(cards(GIG), [{
     outside: 0, title: "Courtney Hadwin", startDate: "2027-01-29T19:30:00.000Z", when: "Fri, 29 Jan 2027 · 19:30", location: "The Black Prince",
-    href: "https://www.skiddle.com/e/43017875", host: "skiddle.com", imageHash: PIC,
+    href: "https://www.skiddle.com/e/43017875", host: "skiddle.com",
   }]);
   assert.equal(cards({ ...GIG, starts: "2028-02-29" })[0]!.when, "Tue, 29 Feb 2028");
 });
@@ -62,7 +62,7 @@ test("settings of any shape are read, and one bad entry takes nothing else with 
   for (const all of [undefined, null, "x", 5, {}, { length: 9 }]) assert.deepEqual(outsideCards({ outsideEvents: all as never }), []);
   const some = cards(null, 5, "x", [], {}, { ...GIG, title: 5 }, { ...GIG, title: "\u200b " }, { ...GIG, place: {}, at: {}, imageRef: "../x", featured: "yes" }, GIG, GIG);
   assert.deepEqual(some.map((c) => c.outside), [7, 8, 9], "each its own place, though two are the same");
-  assert.deepEqual([some[0]!.location, some[0]!.imageHash, some[0]!.featured, some[0]!.startDate], [undefined, undefined, undefined, "2027-01-29T23:59:59.000Z"]);
+  assert.deepEqual([some[0]!.location, some[0]!.featured, some[0]!.startDate], [undefined, undefined, "2027-01-29T23:59:59.000Z"]);
   assert.equal(cards(...Array(OUTSIDE_EVENTS_MAX + 20).fill(GIG)).length, OUTSIDE_EVENTS_MAX);
   assert.equal(cards({ ...GIG, title: "T".repeat(999), place: "P".repeat(999) })[0]!.title.length, OUTSIDE_EVENT_LIMITS.title);
   const began = performance.now();

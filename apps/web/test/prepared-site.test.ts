@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import type { LayoutSection, Site } from "@woco/shared";
 import { SITE_LINK_EXAMPLE } from "@woco/shared/ai/instructions";
 import { SITE_LINK_LIMITS, readSiteLink, type PreparedSite } from "@woco/shared/site/site-link";
-import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
+import { isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksByOwner, linksToAgree, outsideLinks, siteFromLink } from "../src/lib/creator/builder/prepared-site.js";
 import { cleanRows } from "../src/lib/components/site/layout/clean-rows.js";
 
 const read = (query: string): PreparedSite => {
@@ -57,6 +57,13 @@ test("events sold on other sites are agreed to like buttons, and get the moment 
   assert.equal(linksToAgree(site, linkOriginOf(read(query), site)).length, 2);
   assert.deepEqual(texts(query), ["Check the date and address of the 2 events sold on other sites, and add their pictures."]);
   assert.ok(!JSON.stringify(read(query)).includes("\"at\""), "the same link is the same design in every time zone");
+});
+
+test("addresses to agree to are told by whose they are, and none is left out", () => {
+  const link = (label: string, href: string) => ({ label, href });
+  const all = [link("A", "https://www.skiddle.com/e/1"), link("skiddle.com", "https://skiddle.example/"), link("B", "https://www.skiddle.com/e/2"), link("Mail", "mailto:hi@pub.example"), link("Odd", "nonsense")];
+  assert.deepEqual(linksByOwner(all).map((g) => [g.owner, g.links.length]), [["www.skiddle.com", 2], ["skiddle.example", 1], ["hi@pub.example", 1], ["nonsense", 1]]);
+  assert.deepEqual(linksByOwner(all).flatMap((g) => g.links).sort((a, b) => all.indexOf(a) - all.indexOf(b)), all);
 });
 
 test("each thing only the person can do is listed until it is done", () => {

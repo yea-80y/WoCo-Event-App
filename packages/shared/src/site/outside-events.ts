@@ -8,13 +8,12 @@
  * the two must agree to the byte: nothing here may depend on a clock, a time zone or a language.
  */
 import { cleanText } from "../ai/link-text.js";
-import { safeSwarmRef } from "./safe-href.js";
 import type { OutsideEvent, Site } from "./types.js";
 
 export const OUTSIDE_EVENTS_MAX = 100;
 export const OUTSIDE_EVENT_LIMITS = { title: 160, place: 160, href: 500 } as const;
 
-/** One of them as a list shows it. */
+/** One of them as a list shows it. Its picture is drawn from the site's settings, like the site's other photos. */
 export interface OutsideCard {
   /** Its place in the list: two entries may be the same in every word. */
   outside: number;
@@ -25,7 +24,6 @@ export interface OutsideCard {
   href: string;
   /** Whose address it is, from the address itself: "skiddle.com". */
   host: string;
-  imageHash?: string;
   featured?: true;
 }
 
@@ -82,7 +80,6 @@ function outsideCard(e: OutsideEvent | null | undefined, outside: number): Outsi
   if (!to || !starts || !title) return null;
   const at = typeof e!.at === "string" && e!.at.length <= 24 ? Date.parse(e!.at) : Number.NaN;
   const location = words(e!.place, OUTSIDE_EVENT_LIMITS.place);
-  const imageHash = safeSwarmRef(e!.imageRef);
   return {
     outside,
     title,
@@ -91,7 +88,6 @@ function outsideCard(e: OutsideEvent | null | undefined, outside: number): Outsi
     when: whenWords(starts),
     ...(location ? { location } : {}),
     ...to,
-    ...(imageHash ? { imageHash } : {}),
     ...(e!.featured === true ? { featured: true as const } : {}),
   };
 }

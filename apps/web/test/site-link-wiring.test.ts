@@ -121,7 +121,8 @@ test("deleting a draft never writes over a list that was not read", () => {
 
 test("the note keeps a link's words apart from WoCo's own", () => {
   const note = code("src/lib/creator/builder/LinkSiteNote.svelte");
-  assert.match(note, /<dt>Button<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd><strong>\{addressOwner\(link\.href\) \|\| link\.href\}<\/strong>/);
+  assert.match(note, /<summary><strong>\{owner\}<\/strong> <span class="count">/, "whose address it is, from the address, never beside the link's words");
+  assert.match(note, /<dt>Named<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd class="full">\{link\.href\}<\/dd>/);
   assert.match(note, /\{#if item\.quote\}<q class="quote">\{item\.quote\}<\/q>\{\/if\}/);
 });
 

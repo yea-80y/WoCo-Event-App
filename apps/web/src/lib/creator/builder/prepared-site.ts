@@ -72,6 +72,16 @@ export function addressOwner(href: string): string {
   }
 }
 
+/** The same links under whose address each is: a venue's seventeen events are three or four sites to know. */
+export function linksByOwner(links: readonly OutsideLink[]): { owner: string; links: OutsideLink[] }[] {
+  const owners = new Map<string, OutsideLink[]>();
+  for (const l of links) {
+    const owner = addressOwner(l.href) || l.href;
+    owners.set(owner, [...(owners.get(owner) ?? []), l]);
+  }
+  return [...owners].map(([owner, of]) => ({ owner, links: of }));
+}
+
 /**
  * The buttons that still lead somewhere the link chose and nobody has agreed to. Told by whose
  * address it is, not by the whole of it, which editing on the page may write another way.

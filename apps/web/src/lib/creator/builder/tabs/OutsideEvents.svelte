@@ -8,6 +8,7 @@
   import { cleanText } from "@woco/shared/ai/link-text";
   import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref, outsideStartsAt, type OutsideEvent } from "@woco/shared";
   import { authPost } from "../../../api/client.js";
+  import { retrySameImageUrl } from "../../../components/site/image-fallback.js";
   import { builderImageUrl } from "../held-photos.svelte.js";
 
   interface Props {
@@ -128,7 +129,7 @@
               <label>Place<input class="box" type="text" maxlength={OUTSIDE_EVENT_LIMITS.place} value={e.place ?? ""} oninput={(ev) => patch(i, { place: ev.currentTarget.value || undefined })} /></label>
               <label>Address of its page<input class="box" type="text" inputmode="url" maxlength={OUTSIDE_EVENT_LIMITS.href} value={e.href} onchange={(ev) => patch(i, { href: ev.currentTarget.value.trim() })} /></label>
               <div class="picture">
-                {#if e.imageRef}<img src={builderImageUrl(gateway, e.imageRef)} alt="" />{/if}
+                {#if e.imageRef}<img src={builderImageUrl(gateway, e.imageRef)} alt="" onerror={retrySameImageUrl} />{/if}
                 <label class="press">{e.imageRef ? "Change picture" : "Add a picture"}<input class="visually-hidden" type="file" accept="image/*" onchange={(ev) => pick(i, ev)} /></label>
                 {#if e.imageRef}<button type="button" class="text" onclick={() => patch(i, { imageRef: undefined })}>Remove picture</button>{/if}
               </div>

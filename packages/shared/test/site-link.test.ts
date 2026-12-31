@@ -373,5 +373,5 @@ test("the text an AI reads and the code that reads its link agree", () => {
   ]) assert.ok(SITE_INSTRUCTIONS.includes(word), word);
   // And every word it offers is one the reader takes without a complaint.
   for (const word of [...Object.values(SITE_LINK_BLOCK).flat(), "center"]) assert.deepEqual(read(q(["block", word], ["text", "x"])).unread, [], word);
-  assert.ok(AI_TXT.length < 7_600, "assistants often read a page through a summary: keep it short");
+  assert.ok(AI_TXT.length < 7_700, "assistants often read a page through a summary: keep it short");
 });

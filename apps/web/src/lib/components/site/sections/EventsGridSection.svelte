@@ -1,18 +1,20 @@
 <script lang="ts">
   import { cardPrice, eventCard, listCards, outsideCards, type EventCard, type EventFeed, type EventsGridSection, type Site } from '@woco/shared';
   import { onMount } from 'svelte';
-  import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
+  import { firstImageUrl, retrySameImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
   import { drawCards } from '../site-cards.js';
+  import { safeImageUrl } from '../site-image-url.svelte.js';
   import { siteLink } from '../site-links.js';
 
   interface Props {
     section: EventsGridSection;
     site: Site;
     apiUrl: string;
+    gatewayUrl: string;
   }
 
-  let { section, site, apiUrl }: Props = $props();
+  let { section, site, apiUrl, gatewayUrl }: Props = $props();
 
   let own = $state.raw<EventCard[] | null>(null);
   let failed = $state(false);
@@ -92,18 +94,20 @@
     {:else}
       <div class="events-grid">
         {#each events as ev ('outside' in ev ? ev.outside : ev.eventId)}
-          {@const storedOn = 'outside' in ev ? undefined : ev.storedOn}
-          {@const imgUrl = firstImageUrl(ev.imageHash, undefined, storedOn)}
+          <!-- The picture of one sold elsewhere is a photo of this site's, stored and previewed as those are. -->
+          {@const imgUrl = 'outside' in ev ? safeImageUrl(gatewayUrl, site.outsideEvents?.[ev.outside]?.imageRef) : firstImageUrl(ev.imageHash, undefined, ev.storedOn)}
           <article class="event-card">
             <div class="card-image" class:has-img={!!imgUrl}>
-              {#if imgUrl}
+              {#if imgUrl && 'outside' in ev}
+                <img src={imgUrl} alt={ev.title} loading="lazy" onerror={retrySameImageUrl} />
+              {:else if imgUrl && !('outside' in ev)}
                 <img
                   src={imgUrl}
                   alt={ev.title}
                   loading="lazy"
                   data-image-gateway-index="0"
-                  use:imageHeadStart={{ imageHash: ev.imageHash, storedOn }}
-                  onerror={(e) => useNextImageUrl(e, ev.imageHash, undefined, storedOn)}
+                  use:imageHeadStart={{ imageHash: ev.imageHash, storedOn: ev.storedOn }}
+                  onerror={(e) => useNextImageUrl(e, ev.imageHash, undefined, ev.storedOn)}
                 />
               {:else}
                 <div class="card-image-fallback" aria-hidden="true"></div>
