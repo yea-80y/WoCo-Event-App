@@ -277,7 +277,7 @@ test("a block's look is read with spaces between its words as well", () => {
 
 test("events sold on other sites belong to the whole site, wherever in the link they stand", () => {
   const list: [string, string] = ["events", "Coming up"];
-  const s = read(q(["listing", "Quiz~2027-01-05T20:00~The Bar~https://pub.example/quiz"], ["page", "/~Home"], list, ["text", "x"], ["listing", "Gig ~ 2027-01-29 ~ https://www.skiddle.com/e/1"]));
+  const s = read(q(["listing", "Quiz~2027-01-05T20:00~The Bar~https://pub.example/quiz"], ["page", "/~Home"], list, ["text", "x"], ["listing", "Gig ~ 2027-01-29 ~ HTTPS://WWW.Skiddle.com/e/1"]));
   assert.deepEqual(s.outsideEvents, [
     { title: "Quiz", starts: "2027-01-05T20:00", place: "The Bar", href: "https://pub.example/quiz" },
     { title: "Gig", starts: "2027-01-29", href: "https://www.skiddle.com/e/1" },

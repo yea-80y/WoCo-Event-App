@@ -50,7 +50,7 @@ test("a day that does not exist, or an address that is not a plain https one, is
     assert.equal(isOutsideStart(starts), false, String(starts));
     assert.equal(cards({ ...GIG, starts }).length, 0, String(starts));
   }
-  for (const href of ["", "skiddle.com/e/1", "http://skiddle.com/e/1", "javascript:alert(1)", "data:text/html,x", "https://skiddle.com@evil.example/", "https://a:b@evil.example/", `https://a.example/${"x".repeat(OUTSIDE_EVENT_LIMITS.href)}`, `https://a.example/${"\u00e9".repeat(200)}`, 5, null, {}]) {
+  for (const href of ["", "skiddle.com/e/1", "http://skiddle.com/e/1", "javascript:alert(1)", "data:text/html,x", "https://skiddle.com@evil.example/", "https://a:b@evil.example/", `https://a.example/${"x".repeat(OUTSIDE_EVENT_LIMITS.href)}`, `https://a.example/${"\u00e9".repeat(200)}`, `${" ".repeat(OUTSIDE_EVENT_LIMITS.href)}https://a.example/`, 5, null, {}]) {
     assert.equal(outsideHref(href), null, String(href).slice(0, 60));
     assert.equal(cards({ ...GIG, href }).length, 0, String(href).slice(0, 60));
   }
@@ -65,6 +65,7 @@ test("settings of any shape are read, and one bad entry takes nothing else with 
   assert.deepEqual([some[0]!.location, some[0]!.featured, some[0]!.startDate], [undefined, undefined, "2027-01-29T23:59:59.000Z"]);
   assert.equal(cards(...Array(OUTSIDE_EVENTS_MAX + 20).fill(GIG)).length, OUTSIDE_EVENTS_MAX);
   assert.equal(cards({ ...GIG, title: "T".repeat(999), place: "P".repeat(999) })[0]!.title.length, OUTSIDE_EVENT_LIMITS.title);
+  assert.equal(cards({ ...GIG, title: `${"\u200b".repeat(OUTSIDE_EVENT_LIMITS.title * 4)}late` }).length, 0, "nothing past the limit is even read");
   const began = performance.now();
   cards(...Array(OUTSIDE_EVENTS_MAX).fill({ ...GIG, title: "\u200b".repeat(200_000), place: " ".repeat(200_000) }));
   assert.ok(performance.now() - began < 1000);
