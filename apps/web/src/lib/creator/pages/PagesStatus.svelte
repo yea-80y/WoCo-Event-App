@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * One line over the organiser pages while their published pages are brought up to date, and a
+   * One line on the organiser pages while their published pages are brought up to date, and a
    * button when that needs the organiser. Visitors see the live event all along; this is about what
    * a search engine or a shared link's preview reads.
    */
@@ -50,17 +50,26 @@
 {/if}
 
 <style>
+  /* Over the page, above the tab bar: whoever presses Save is at the foot of a long form, and
+     nothing they are working on may move under their hand. */
   .pages {
+    position: fixed;
+    z-index: 90;
+    left: 50%;
+    bottom: calc(4.75rem + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: min(40rem, calc(100vw - 2rem));
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 0.75rem;
-    margin-top: 0.75rem;
     padding: 0.625rem 1rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-hover);
     border-radius: var(--radius-md);
-    background: var(--bg-surface);
+    background: var(--bg-elevated);
+    box-shadow: 0 20px 48px -20px rgba(0, 0, 0, 0.7);
     color: var(--text-secondary);
     font-size: 0.875rem;
   }
