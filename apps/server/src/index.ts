@@ -65,6 +65,7 @@ import { broadcastJobs } from "./routes/broadcast-jobs.js";
 import { domains } from "./routes/domains.js";
 import { stripeRoutes } from "./routes/stripe.js";
 import { sitesRouter } from "./routes/sites.js";
+import { oldWebsiteRoutes } from "./routes/old-website.js";
 import { shopsRouter } from "./routes/shops.js";
 import { objectsRouter } from "./routes/objects.js";
 import { issuerRouter } from "./routes/issuer.js";
@@ -1086,6 +1087,7 @@ app.route("/api/ops", ops);
 
 // Multi-page site builder: config + events index CRUD
 app.route("/api/sites", sitesRouter);
+app.route("/api/old-website", oldWebsiteRoutes());
 
 // Shop: catalog + order CRUD
 app.route("/api/shops", shopsRouter);
