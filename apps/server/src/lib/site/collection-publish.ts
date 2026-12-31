@@ -15,14 +15,16 @@ import {
   buildEventPageCollection,
   buildSiteCollection,
   sameSiteObjects,
+  SITE_EVENT_FILES_MAX_BYTES,
+  SITE_FILES_MAX_BYTES,
   SITE_HTML_MAX_BYTES,
   type SiteCollection,
   type SiteRenderUrls,
 } from "@woco/shared/site/collection";
 import { mantarayNodeAddress, resolveMantarayPath } from "@woco/shared/swarm/mantaray";
 import { bytesTreeRoot } from "@woco/shared/swarm/bytes-tree";
-import { SITE_PAGES_MAX, SITE_RUNTIME_INDEX_DOCUMENT } from "@woco/shared";
-import type { EventPageConfig, EventPageHead, Site, SiteRuntimeLine, SiteRuntimeRelease, SiteRuntimeRoot, SiteRuntimeStore } from "@woco/shared";
+import { SITE_EVENTS_MAX, SITE_PAGES_MAX, SITE_RUNTIME_INDEX_DOCUMENT } from "@woco/shared";
+import type { EventPageConfig, EventPageHead, Site, SiteEventCopies, SiteRuntimeLine, SiteRuntimeRelease, SiteRuntimeRoot, SiteRuntimeStore } from "@woco/shared";
 import type { Context } from "hono";
 import { BEE_URL } from "../../config/swarm.js";
 import { siteRuntimeReleases } from "./runtime-release.js";
@@ -51,10 +53,10 @@ export interface SiteRuntimeKit {
 const NODE_MAX_BYTES = 4096;
 const TEMPLATE_MAX_BYTES = 64 * 1024;
 const READ_TIMEOUT_MS = 20_000;
-/** What a deploy body can make us decode: per page its HTML and leaf, and the nodes between them. */
-export const CLIENT_COLLECTION_MAX_OBJECTS = 16 + 4 * SITE_PAGES_MAX;
-/** The home page and the config file each hold the whole site; the other pages only their own words. */
-export const CLIENT_COLLECTION_MAX_BYTES = 4 * SITE_HTML_MAX_BYTES;
+/** What a deploy body can make us decode: per page or event its HTML and leaf, and the nodes between them. */
+export const CLIENT_COLLECTION_MAX_OBJECTS = 16 + 4 * (SITE_PAGES_MAX + SITE_EVENTS_MAX);
+/** Everything a build may hold, and the small nodes that join it up. */
+export const CLIENT_COLLECTION_MAX_BYTES = SITE_FILES_MAX_BYTES + SITE_EVENT_FILES_MAX_BYTES + SITE_HTML_MAX_BYTES;
 
 export function storeForTarget(target: "etherna" | "wocoBee"): SiteRuntimeStore {
   return target === "etherna" ? "etherna" : "woco";
@@ -227,11 +229,13 @@ export function admitClientCollection(input: {
   pagePaths?: boolean;
   /** The same for `/events`. */
   eventPaths?: boolean;
+  /** The events it built pages for, checked by the caller (site-event-copies.ts). */
+  events?: SiteEventCopies;
 }): CollectionVerdict {
   return admitBuild({
     kit: input.kit,
     received: input.received,
-    build: () => buildSiteCollection({ pagePaths: input.pagePaths, eventPaths: input.eventPaths, site: input.site, urls: input.urls, template: input.kit.template, release: input.kit.release, releaseRootNode: input.kit.rootNode }),
+    build: () => buildSiteCollection({ pagePaths: input.pagePaths, eventPaths: input.eventPaths, events: input.events, site: input.site, urls: input.urls, template: input.kit.template, release: input.kit.release, releaseRootNode: input.kit.rootNode }),
   });
 }
 

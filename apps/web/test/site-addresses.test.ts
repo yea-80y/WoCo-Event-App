@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { checkoutReturn } from "../src/lib/api/checkout-return.js";
 import { checkoutRedirectUrls } from "../../server/src/lib/stripe/checkout-urls.js";
-import { eventCodeAtAddress, eventsPageSlug, isSiteAddress, pageUrl, siteLink, siteRoot, slugAtAddress } from "../src/lib/components/site/site-links.js";
+import { eventCanonical, eventCodeAtAddress, eventFile, eventsPageSlug, isSiteAddress, pageUrl, siteLink, siteRoot, slugAtAddress } from "../src/lib/components/site/site-links.js";
 
 const ID = "1a2b3c4d-0000-4000-8000-000000000001";
 const GATEWAY = `https://gateway.woco-net.com/bzz/${"ab".repeat(32)}/`;
@@ -81,6 +81,24 @@ test("links lead to the same place from every address of the site", () => {
   }
   at(`https://gateway.woco-net.com/bzz/${"ab".repeat(32)}/about`);
   assert.ok(!isSiteAddress(`https://gateway.woco-net.com/bzz/${"cd".repeat(32)}/about`), "another site on the same gateway");
+});
+
+test("an event with a page of its own is linked by its address, in the preview and on older sites by its id", () => {
+  const TWIN = "1a2b3c4d-ffff-4000-8000-000000000003", OTHER = "9f8e7d6c-0000-4000-8000-000000000002";
+  const named = (eventNames: object) => ({ site: { ...SITE, subEnsLabel: "acme", eventNames } });
+  for (const root of ROOTS) {
+    at(`${root}events/summer-party-1a2b3c4d`, named({ [ID]: "summer-party" }));
+    assert.equal(siteLink(`#/events/${ID}`), `${root}events/summer-party-1a2b3c4d`);
+    assert.equal(siteLink(`#/events/${ID}?stripe=success`), `${root}#/events/${ID}?stripe=success`, "one that says more stays as it is");
+    assert.equal(siteLink(`#/events/${ID}/seats/s1`), `${root}#/events/${ID}/seats/s1`);
+    assert.equal(siteLink(`#/events/${OTHER}`), `${root}#/events/${OTHER}`, "an event that was never published with an address");
+    assert.equal(eventCanonical(ID), "https://acme.woco.eth.limo/events/summer-party-1a2b3c4d");
+    assert.equal(eventCanonical(OTHER), undefined);
+  }
+  at(ROOTS[0]!, named({ [ID]: "summer-party", [TWIN]: "winter-party" }));
+  assert.equal(eventFile(ID), null, "two events with one code: neither has an address");
+  at(`${GATEWAY}multi-site.html`, { ...named({ [ID]: "summer-party" }), published: false });
+  assert.equal(siteLink(`#/events/${ID}`), `#/events/${ID}`);
 });
 
 test("the builder's preview keeps its `#/` links", () => {

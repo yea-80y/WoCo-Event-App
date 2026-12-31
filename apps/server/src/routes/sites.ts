@@ -66,6 +66,8 @@ import {
   siteEventsIndexTopic,
   multisiteFeedTopic,
   SITE_SCHEMA_VERSION,
+  SITE_EVENTS_MAX,
+  parseSiteEventCopies,
   validateLabel,
 } from "@woco/shared";
 import type { Site, SitePointer, SiteEventsIndex, SiteEventEntry, SiteDirectoryEntry, ContactFormSection, EventFeed, EventDirectoryEntry, Hex0x } from "@woco/shared";
@@ -80,6 +82,8 @@ import { clientIp } from "../lib/http/client-ip.js";
 import { companyFooterHtml } from "../lib/email/company-footer.js";
 import { readSiteEventsList, siteEventsChanged } from "../lib/site/site-events-list.js";
 import { freshWrittenEventsIndex, readEventsIndexForWrite, rememberWrittenEventsIndex, withEventsIndexLock } from "../lib/site/events-index.js";
+import { siteEventAnswers, siteEventsRefusal } from "../lib/site/site-event-copies.js";
+import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { SWARM_CHUNK_MAX_BYTES, readCapped } from "../lib/http/read-capped.js";
 
 const sitesRouter = new Hono();
@@ -668,6 +672,30 @@ sitesRouter.get("/:id", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
+// POST /api/sites/event-copies — what each of these events says now, for the
+// organiser's browser to build a website's event pages and lists from (auth).
+// Public details of any event, as GET /api/events/:id gives: no ownership rule. Only a
+// publish needs them, so only an organiser who may publish asks, and not without end:
+// one request can be 200 reads from Swarm.
+// ---------------------------------------------------------------------------
+const eventCopiesLimiter = new SlidingWindowLimiter([{ limit: 20, windowMs: 60_000 }, { limit: 200, windowMs: 3_600_000 }]);
+
+sitesRouter.post("/event-copies", requireAuth, async (c) => {
+  const parentAddress = (c.get("parentAddress") as string).toLowerCase();
+  const refusal = await websiteStorageRefusal(parentAddress);
+  if (refusal) return c.json(refusal, 403);
+  const body = await c.req.json().catch(() => null) as { eventIds?: unknown } | null;
+  const ids = body?.eventIds;
+  if (!Array.isArray(ids) || ids.length > SITE_EVENTS_MAX || !ids.every((id) => typeof id === "string" && isSafeIdParam(id))) {
+    return c.json({ ok: false, error: "eventIds is malformed" }, 400);
+  }
+  if (!eventCopiesLimiter.allow(parentAddress)) return c.json({ ok: false, error: "Too many tries - wait a minute, then try again" }, 429);
+  const answers = await siteEventAnswers([...new Set(ids as string[])], parentAddress);
+  // This clock, not the browser's, says which events are still to come.
+  return c.json({ ok: true, data: { at: Date.now(), answers } });
+});
+
+// ---------------------------------------------------------------------------
 // GET /api/sites/:id/events — read events index (public)
 // ---------------------------------------------------------------------------
 
@@ -952,7 +980,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
   let holdAfterMs = 0;
 
   try {
-    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean };
+    const body = await c.req.json() as { apiUrl: string; gatewayUrl?: string; wocoAppUrl?: string; site?: Site; clientFeed?: boolean; collection?: unknown; pagePaths?: boolean; eventPaths?: boolean; siteEvents?: unknown };
     if (!body.apiUrl) return c.json({ ok: false, error: "apiUrl required" }, 400);
 
     // All three are free-form in the request body and all three are load-bearing
@@ -1002,12 +1030,16 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     if (!received || !body.site || body.site.siteId !== siteId) {
       return c.json({ ok: false, error: "Malformed site collection", code: "COLLECTION_MISMATCH" }, 400);
     }
+    const events = body.siteEvents === undefined ? undefined : parseSiteEventCopies(body.siteEvents);
+    if (events === null) return c.json({ ok: false, error: "Malformed site events", code: "COLLECTION_MISMATCH" }, 400);
     // The label is the site's canonical address (#70) and the name checked after
     // the upload: a name, or none - as the event-page deploy requires (site.ts).
     const label: unknown = body.site.subEnsLabel;
     if (label !== undefined && (typeof label !== "string" || validateLabel(label))) {
       return c.json({ ok: false, error: "subEnsLabel is not a valid name" }, 400);
     }
+    const eventsRefused = events && await siteEventsRefusal(siteId, parentAddress, events);
+    if (eventsRefused) return c.json({ ok: false, error: eventsRefused.error }, eventsRefused.status);
     // The server stamps the owner; the browser rendered with the same stamp.
     const site: Site = { ...body.site, ownerAddress: parentAddress };
 
@@ -1044,7 +1076,7 @@ sitesRouter.post("/:id/deploy", requireAuth, async (c) => {
     // ITS build, only when the browser's is byte-identical (lib/site/collection-publish.ts).
     const kit = await runtimeKitFor(storeForTarget(target));
     if (!kit) return c.json({ ok: false, error: "The site runtime is unavailable right now", code: "RUNTIME_RELEASE_UNAVAILABLE" }, 503);
-    const verdict = admitClientCollection({ kit, site, urls: renderUrls, received, pagePaths: body.pagePaths === true, eventPaths: body.eventPaths === true });
+    const verdict = admitClientCollection({ kit, site, urls: renderUrls, received, pagePaths: body.pagePaths === true, eventPaths: body.eventPaths === true, events });
     if (!verdict.ok) {
       console.warn(`[sites/deploy] browser-built site refused for ${siteId}: ${verdict.code} (${verdict.error})`);
       return c.json({ ok: false, error: verdict.error, code: verdict.code }, 409);

@@ -330,6 +330,11 @@ export interface Site {
    * the on-chain contenthash after each Swarm upload.
    */
   subEnsLabel?: string;
+  /**
+   * The events with an address of their own on this site, and the words in each (`event-paths.ts`).
+   * Set when the site is published; an event keeps its words for good.
+   */
+  eventNames?: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------

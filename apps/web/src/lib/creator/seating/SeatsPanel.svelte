@@ -131,6 +131,7 @@
         { seatLedgerSource },
         { loadSeatMap },
         { WOCO_GATEWAY_URL },
+        { swarmFetch },
         { auth },
         seatState,
         data,
@@ -141,6 +142,7 @@
         import("../../seating/seat-map-source.js"),
         import("@woco/seatmap/load"),
         import("../../swarm/gateways.js"),
+        import("../../swarm/own-node.js"),
         import("../../auth/auth-store.svelte.js"),
         import("./seat-state.js"),
         import("./organiser-seat-data.js"),
@@ -158,7 +160,7 @@
       const r = await loadSeatMap(
         { eventId: event.eventId, seriesId: s.seriesId, onChainEventId: s.onChainEventId, swarmManifestRef: s.swarmManifestRef, seating: s.seating },
         {
-          fetch: (input, init) => fetch(input, init), gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
+          fetch: swarmFetch, gatewayUrl: WOCO_GATEWAY_URL, rpcUrls: src.rpcUrls, apiUrl,
           chainId: src.ledger.chainId, ledger: src.ledger.address,
           organiserState: async (bp) => {
             const raw = await seatState.readStoredSeatState(io, signer, event, s.seriesId);

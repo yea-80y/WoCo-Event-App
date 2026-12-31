@@ -94,6 +94,7 @@ const LIBS: Record<string, "asks" | string> = {
   "lib/resale/winding.ts": "takes a ticket off sale once nobody paying needs it",
   "lib/seating/seat-state-gate.ts": "which seats are free; the hold itself asks",
   "lib/site/service.ts": "the read itself",
+  "lib/site/site-event-copies.ts": "asks",
   "lib/site/site-events-list.ts": "a kept list, filtered per answer (withoutHidden)",
   "lib/stripe/fulfilment.ts": "a payment that got through is fulfilled, whatever has happened since",
   "lib/stripe/payout-release.ts": "asks",

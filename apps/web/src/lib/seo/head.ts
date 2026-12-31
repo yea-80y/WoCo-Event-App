@@ -64,6 +64,19 @@ export function setMetaDescription(text: string | null): void {
   if (el.content !== text) el.content = text;
 }
 
+/** Asks search engines not to list what is on screen now, or takes that back. */
+export function setNoIndex(on: boolean): void {
+  const h = head();
+  const existing = h?.querySelector<HTMLMetaElement>(`meta[name="robots"][${SEO_ATTR}]`);
+  if (!on) return void existing?.remove();
+  if (!h || existing) return;
+  const el = document.createElement("meta");
+  el.name = "robots";
+  el.content = "noindex";
+  el.setAttribute(SEO_ATTR, "1");
+  h.appendChild(el);
+}
+
 /** Set <link rel="canonical">. Defaults to the current URL without its fragment. */
 export function setCanonical(url?: string | null): void {
   const h = head();

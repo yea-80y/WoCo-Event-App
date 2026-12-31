@@ -6,6 +6,7 @@
     <title>Site</title>
     <meta name="woco-page" content="">
     <meta name="woco-event" content="">
+    <meta name="woco-event-file" content="">
     <script>
       // Opened deeper than the site's root: its files are linked from there (site-links.ts, siteRoot).
       (function () {
@@ -20,6 +21,14 @@
     </script>
   </head>
   <body>
+    <script>
+      // The site's background from the start: the stylesheet comes after the page (words-first.ts).
+      try {
+        var bg = SITE_CONFIG.site.theme.palette.bg, look = document.documentElement.style;
+        look.setProperty("--bg", bg);
+        look.backgroundColor = bg;
+      } catch (e) {}
+    </script>
     <div id="app"></div>
     <script type="module" src="/src/multi-site-main.ts"></script>
   </body>

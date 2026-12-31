@@ -1,133 +1,44 @@
-<script module lang="ts">
-  /** Module-scoped so multiple grids on one page get distinct JSON-LD ids. */
-  let gridInstance = 0;
-</script>
-
 <script lang="ts">
-  import type { EventsGridSection as EventsGridSectionType, Site, EventFeed, SiteEventEntry } from '@woco/shared';
-  import type { SiteEventsFull } from '../../../api/sites.js';
-  import { onMount, onDestroy } from 'svelte';
-  import { cacheGet, cacheSet, cacheKey, TTL } from '../../../cache/cache.js';
-  import { headlinePriceRange } from '@woco/shared';
+  import { cardPrice, eventCard, eventsOnGrid, type EventCard, type EventFeed, type EventsGridSection, type Site } from '@woco/shared';
+  import { onMount } from 'svelte';
   import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
+  import { drawCards } from '../site-cards.js';
   import { siteLink } from '../site-links.js';
-  import { buildEventJsonLd } from '@woco/shared';
-  import { setJsonLd } from '../../../seo/head.js';
 
   interface Props {
-    section: EventsGridSectionType;
+    section: EventsGridSection;
     site: Site;
     apiUrl: string;
   }
 
   let { section, site, apiUrl }: Props = $props();
 
-  type LoadState = 'loading' | 'ready' | 'empty' | 'error';
+  let events = $state.raw<EventCard[]>([]);
+  let loadState = $state<'loading' | 'ready' | 'empty' | 'error'>('loading');
 
-  let loadState = $state<LoadState>('loading');
-  let events = $state<EventFeed[]>([]);
-
-  function applyFilters(data: SiteEventsFull): EventFeed[] {
-    const now = Date.now();
-    const featuredSet = new Set(data.index.events.filter((e) => e.featured).map((e) => e.eventId));
-    const orderedIds = data.index.events.map((e) => e.eventId);
-
-    let out = [...data.events];
-
-    if (section.mode === 'featured') {
-      out = out.filter((ev) => featuredSet.has(ev.eventId));
-    }
-
-    if (section.mode === 'upcoming') {
-      out = out.filter((ev) => new Date(ev.startDate).getTime() > now);
-      out.sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime());
-    } else {
-      const sortMode = section.sortMode ?? "date";
-      if (section.mode === 'featured' || sortMode === "manual") {
-        out.sort((a, b) => orderedIds.indexOf(a.eventId) - orderedIds.indexOf(b.eventId));
-      } else {
-        const now = Date.now();
-        out.sort((a, b) => {
-          const ta = new Date(a.startDate).getTime();
-          const tb = new Date(b.startDate).getTime();
-          const af = !isNaN(ta) && ta > now;
-          const bf = !isNaN(tb) && tb > now;
-          if (af && !bf) return -1;
-          if (!af && bf) return 1;
-          if (isNaN(ta) && isNaN(tb)) return 0;
-          if (isNaN(ta)) return 1;
-          if (isNaN(tb)) return -1;
-          return af ? ta - tb : tb - ta;
-        });
-      }
-    }
-
-    if (section.max && section.max > 0) {
-      out = out.slice(0, section.max);
-    }
-
-    return out;
+  function draw(cards: EventCard[]): void {
+    events = eventsOnGrid(section, cards, Date.now());
+    loadState = events.length === 0 ? 'empty' : 'ready';
   }
 
-  async function fetchFull(): Promise<SiteEventsFull> {
-    // Builder preview: events index not yet on Swarm — fetch each event individually
-    // using the injected previewEvents list as the index.
-    if (window.SITE_CONFIG?.previewEvents) {
-      const entries: SiteEventEntry[] = window.SITE_CONFIG.previewEvents;
-      const results = await Promise.allSettled(
-        entries.map((e) =>
-          fetch(`${apiUrl}/api/events/${e.eventId}`)
-            .then((r) => r.json()) as Promise<{ ok: boolean; data?: EventFeed }>
-        )
-      );
-      const evs: EventFeed[] = results
-        .filter((r): r is PromiseFulfilledResult<{ ok: boolean; data?: EventFeed }> =>
-          r.status === 'fulfilled' && r.value.ok && !!r.value.data)
-        .map((r) => r.value.data!);
-      return {
-        index: { siteId: site.siteId, events: entries, updatedAt: 0, schemaVersion: 1 },
-        events: evs,
-      };
-    }
-
-    // Deployed mode: single bundled request (N+1 → 1).
-    const resp = await fetch(`${apiUrl}/api/sites/${site.siteId}/events-full`);
-    const json = await resp.json() as { ok: boolean; data?: SiteEventsFull };
-    if (!json.ok || !json.data) throw new Error('the events could not be read');
-    return json.data;
+  /** The builder's preview: its events are not on the site yet, so each is read by itself, never from a kept list. */
+  async function drawPreview(entries: { eventId: string; featured?: boolean }[]): Promise<void> {
+    const cards = await Promise.all(entries.map(async (e) => {
+      try {
+        const json = (await (await fetch(`${apiUrl}/api/events/${e.eventId}`)).json()) as { ok: boolean; data?: EventFeed };
+        return json.ok && json.data ? eventCard(json.data, e.featured) : null;
+      } catch {
+        return null;
+      }
+    }));
+    draw(cards.filter((c) => c !== null));
   }
 
   onMount(async () => {
-    const isPreview = !!window.SITE_CONFIG?.previewEvents;
-    const ck = cacheKey.siteEvents(site.siteId);
-
-    // Skip cache in preview mode — builder state changes frequently.
-    if (!isPreview) {
-      const cached = cacheGet<SiteEventsFull>(ck);
-      if (cached && cached.events.length >= 0) {
-        events = applyFilters(cached);
-        loadState = events.length === 0 ? 'empty' : 'ready';
-
-        // Always revalidate silently in background.
-        fetchFull().then((fresh) => {
-          cacheSet(ck, fresh, TTL.SITE_EVENTS);
-          events = applyFilters(fresh);
-          if (loadState !== 'error') loadState = events.length === 0 ? 'empty' : 'ready';
-        }).catch(() => {});
-        return;
-      }
-    }
-
-    // No cache or preview — blocking fetch.
-    try {
-      const data = await fetchFull();
-      if (!isPreview) cacheSet(ck, data, TTL.SITE_EVENTS);
-      events = applyFilters(data);
-      loadState = events.length === 0 ? 'empty' : 'ready';
-    } catch {
-      loadState = 'error';
-    }
+    const preview = window.SITE_CONFIG?.previewEvents;
+    if (preview) return void drawPreview(preview);
+    if (!(await drawCards(site.siteId, apiUrl, draw))) loadState = 'error';
   });
 
   function formatDate(iso: string): string {
@@ -154,48 +65,6 @@
       return '';
     }
   }
-
-  function priceLabel(ev: EventFeed): string {
-    if (!ev.series?.length) return '';
-    const range = headlinePriceRange(ev.series);
-    if (!range) return 'Free';
-    return range.min.amount === range.max.amount ? range.min.label : `From ${range.min.label}`;
-  }
-
-  function gatewayImageUrl(imageHash: string | undefined, storedOn?: string): string | undefined {
-    return firstImageUrl(imageHash, undefined, storedOn);
-  }
-
-  // ── SEO (#55) ────────────────────────────────────────────────────────────────
-  // A listing page describes many events, so the correct shape is an ItemList of
-  // Events rather than repeated top-level Event blocks. Instance-scoped id: a page
-  // may hold more than one grid, and they must not overwrite each other.
-  const jsonLdId = `events-grid-${gridInstance++}`;
-
-  $effect(() => {
-    if (loadState !== 'ready' || events.length === 0) {
-      setJsonLd(jsonLdId, null);
-      return;
-    }
-
-    const items = events
-      .map((ev, i) => {
-        const item = buildEventJsonLd(ev, {
-          url: new URL(siteLink(`#/events/${ev.eventId}`), window.location.href).href,
-          imageUrl: gatewayImageUrl(ev.imageHash, ev.gatewayUrl),
-          organiserName: site.theme?.brandName,
-        });
-        return item ? { '@type': 'ListItem', position: i + 1, item } : null;
-      })
-      .filter((x): x is { '@type': string; position: number; item: Record<string, unknown> } => x !== null);
-
-    setJsonLd(
-      jsonLdId,
-      items.length ? { '@context': 'https://schema.org', '@type': 'ItemList', itemListElement: items } : null,
-    );
-  });
-
-  onDestroy(() => setJsonLd(jsonLdId, null));
 </script>
 
 <section class="events-grid-section">
@@ -221,7 +90,7 @@
     {:else}
       <div class="events-grid">
         {#each events as ev (ev.eventId)}
-          {@const imgUrl = gatewayImageUrl(ev.imageHash, ev.gatewayUrl)}
+          {@const imgUrl = firstImageUrl(ev.imageHash, undefined, ev.storedOn)}
           <article class="event-card">
             <div class="card-image" class:has-img={!!imgUrl}>
               {#if imgUrl}
@@ -230,8 +99,8 @@
                   alt={ev.title}
                   loading="lazy"
                   data-image-gateway-index="0"
-                  use:imageHeadStart={{ imageHash: ev.imageHash, storedOn: ev.gatewayUrl }}
-                  onerror={(e) => useNextImageUrl(e, ev.imageHash, undefined, ev.gatewayUrl)}
+                  use:imageHeadStart={{ imageHash: ev.imageHash, storedOn: ev.storedOn }}
+                  onerror={(e) => useNextImageUrl(e, ev.imageHash, undefined, ev.storedOn)}
                 />
               {:else}
                 <div class="card-image-fallback" aria-hidden="true"></div>
@@ -247,7 +116,7 @@
               {/if}
             </div>
             <div class="card-footer">
-              <span class="card-price">{priceLabel(ev)}</span>
+              <span class="card-price">{cardPrice(ev.price, 'Free')}</span>
               <a
                 class="card-cta"
                 href={siteLink('#/events/' + ev.eventId)}

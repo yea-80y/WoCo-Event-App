@@ -190,7 +190,13 @@ function siteTitleEsc(site: Site): string {
 }
 
 /** What one page says about itself in its head, where it differs from the site's own. */
-export interface PageHead { title: string; description: string; path: string }
+export interface PageHead {
+  title: string;
+  description: string;
+  path: string;
+  /** A picture of its own for shared links, instead of the site's logo. */
+  imageUrl?: string;
+}
 
 /** The SEO + PWA head tags baked into a deployed site. Every interpolation is escaped. */
 export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead): string {
@@ -202,6 +208,7 @@ export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead)
   const thumbnailUrl = escapeHtmlAttribute(
     logoRef && !/^0+$/.test(logoRef) ? `${gatewayUrl}/bytes/${logoRef}` : "./logo.png",
   );
+  const shareUrl = page?.imageUrl ? escapeHtmlAttribute(page.imageUrl) : thumbnailUrl;
   const themeColorEsc = escapeHtmlAttribute(site.theme.palette.accent ?? "");
 
   return [
@@ -213,11 +220,11 @@ export function deployHeadLines(site: Site, gatewayUrl: string, page?: PageHead)
     `  <meta property="og:type" content="website">`,
     `  <meta property="og:title" content="${brandNameEsc}">`,
     desc ? `  <meta property="og:description" content="${descEsc}">` : "",
-    thumbnailUrl ? `  <meta property="og:image" content="${thumbnailUrl}">` : "",
-    `  <meta name="twitter:card" content="${thumbnailUrl ? "summary_large_image" : "summary"}">`,
+    shareUrl ? `  <meta property="og:image" content="${shareUrl}">` : "",
+    `  <meta name="twitter:card" content="${shareUrl ? "summary_large_image" : "summary"}">`,
     `  <meta name="twitter:title" content="${brandNameEsc}">`,
     desc ? `  <meta name="twitter:description" content="${descEsc}">` : "",
-    thumbnailUrl ? `  <meta name="twitter:image" content="${thumbnailUrl}">` : "",
+    shareUrl ? `  <meta name="twitter:image" content="${shareUrl}">` : "",
   ].filter(Boolean).join("\n");
 }
 

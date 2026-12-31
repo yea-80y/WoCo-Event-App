@@ -15,7 +15,8 @@
 import { countProbe, countGatewayMissStatus } from "./probe-stats.js";
 import { isOurGateDenial } from "./gate-denial.js";
 import { verifyServedSoc } from "./soc-verify.js";
-import { WOCO_GATEWAY_URL } from "./gateways.js";
+import { fromEitherNode } from "./own-node.js";
+import type { FeedRoute } from "./gateways.js";
 import { calculateSocAddress, splitStoredSoc, type SocReadOutcome } from "@woco/shared";
 import { get } from "../api/http.js";
 
@@ -49,7 +50,7 @@ type GatewayRead =
  * big for one chunk writes each page as its own SOC (`writeContentFeed`), and the
  * server read path already required it (soc-read.ts).
  */
-async function readFromGateway(owner: string, identifier: Uint8Array): Promise<GatewayRead> {
+async function readFromGateway(owner: string, identifier: Uint8Array, nodeUrl: string, signal?: AbortSignal): Promise<GatewayRead> {
   // The bee-js reader threw on a malformed owner, so the probe asked the server,
   // which refuses it (400) and the probe answered `unavailable`. Same here: never
   // throw out of the probe, and never probe an address built from bad hex.
@@ -59,7 +60,8 @@ async function readFromGateway(owner: string, identifier: Uint8Array): Promise<G
   try {
     const address = bytesToHex(calculateSocAddress(identifier, hexToBytes(owner)));
     // The Accept bee-js sent, so the gateway sees the same request it always has.
-    const res = await fetch(`${WOCO_GATEWAY_URL}/chunks/${address}`, {
+    const res = await fetch(`${nodeUrl}/chunks/${address}`, {
+      signal,
       headers: { accept: "application/json, text/plain, */*" },
     });
     if (!res.ok) {
@@ -126,13 +128,17 @@ async function readFromGateway(owner: string, identifier: Uint8Array): Promise<G
 export async function probeSoc(
   ownerAddress: string,
   identifier: Uint8Array,
-  opts: { thorough?: boolean; gatewayUrl?: string } = {},
+  opts: { thorough?: boolean; gatewayUrl?: string; own?: FeedRoute["own"] } = {},
 ): Promise<SocReadOutcome> {
   if (identifier.length !== 32) throw new Error("SOC identifier must be 32 bytes");
   const owner = (ownerAddress.startsWith("0x") ? ownerAddress.slice(2) : ownerAddress).toLowerCase();
 
   // 1. Gateway-first: self-verifying SOC read straight from our Bee gateway.
-  const gateway = await readFromGateway(owner, identifier);
+  const gateway = await fromEitherNode(
+    (nodeUrl, signal) => readFromGateway(owner, identifier, nodeUrl, signal),
+    (r) => (r.kind === "found" ? "found" : r.status === 404 || r.status === 403 ? "none" : "unsure"),
+    { own: opts.own },
+  );
   if (gateway.kind === "found") {
     countProbe("gatewayHit");
     return { status: "found", bytes: gateway.payload };

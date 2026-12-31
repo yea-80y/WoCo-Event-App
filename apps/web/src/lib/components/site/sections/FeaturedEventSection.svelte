@@ -1,74 +1,54 @@
-<script module lang="ts">
-  /** Module-scoped so multiple featured sections get distinct JSON-LD ids. */
-  let featuredInstance = 0;
-</script>
-
 <script lang="ts">
-  import type { FeaturedEventSection as FeaturedEventSectionType, EventFeed } from '@woco/shared';
-  import { onMount, onDestroy } from 'svelte';
-  import { cacheGet, cacheSet, cacheKey, TTL } from '../../../cache/cache.js';
+  import { cardPrice, eventCard, type EventCard, type EventFeed, type FeaturedEventSection } from '@woco/shared';
+  import { onMount } from 'svelte';
+  import { cacheDel, cacheGet, cacheSet, cacheKey, TTL } from '../../../cache/cache.js';
   import { firstImageUrl, useNextImageUrl } from '../image-fallback.js';
   import { imageHeadStart } from '../image-head-start.js';
+  import { publishedCards } from '../site-cards.js';
   import { siteLink } from '../site-links.js';
-  import { buildEventJsonLd, headlinePriceRange } from '@woco/shared';
-  import { setJsonLd } from '../../../seo/head.js';
 
   interface Props {
-    section: FeaturedEventSectionType;
+    section: FeaturedEventSection;
     apiUrl: string;
     gatewayUrl: string;
   }
 
   let { section, apiUrl, gatewayUrl }: Props = $props();
 
-  type LoadState = 'loading' | 'ready' | 'error' | 'notfound';
-  let loadState = $state<LoadState>('loading');
-  let event = $state<EventFeed | null>(null);
+  let event = $state.raw<EventCard | null>(null);
+  /** Why there is no event to show. */
+  let notice = $state('');
 
-  // ── SEO (#55) ────────────────────────────────────────────────────────────────
-  // A single highlighted event, so a top-level Event block is correct here — but
-  // it points at the event's own page, not this one, to avoid two pages claiming
-  // the same event.
-  const jsonLdId = `featured-event-${featuredInstance++}`;
+  function draw(ev: EventFeed): void {
+    event = ev.cancelledAt ? null : eventCard(ev);
+    notice = ev.cancelledAt ? `${ev.title} has been cancelled.` : '';
+  }
 
-  $effect(() => {
-    if (!event) { setJsonLd(jsonLdId, null); return; }
-    setJsonLd(
-      jsonLdId,
-      buildEventJsonLd(event, {
-        url: new URL(siteLink(`#/events/${event.eventId}`), window.location.href).href,
-        imageUrl: firstImageUrl(event.imageHash, gatewayUrl, event.gatewayUrl),
-        organiserName: (typeof window !== 'undefined' && window.SITE_CONFIG?.site?.theme?.brandName) || undefined,
-      }),
-    );
-  });
-
-  onDestroy(() => setJsonLd(jsonLdId, null));
-
+  /** As in the lists (site-cards.ts): the kept event, else the one published with the site, then the live one. */
   onMount(async () => {
     const ck = cacheKey.event(section.eventId);
-    const cached = cacheGet<EventFeed>(ck);
-
-    if (cached) {
-      event = cached;
-      loadState = 'ready';
-      // Revalidate silently in background.
-      fetch(`${apiUrl}/api/events/${section.eventId}`)
-        .then((r) => r.json() as Promise<{ ok: boolean; data?: EventFeed }>)
-        .then((json) => { if (json.ok && json.data) { cacheSet(ck, json.data, TTL.EVENT); event = json.data; } })
-        .catch(() => {});
-      return;
-    }
-
+    const kept = cacheGet<EventFeed>(ck);
+    let live = false;
+    if (kept) draw(kept);
+    const first = kept || window.SITE_CONFIG?.previewEvents ? null : publishedCards().then((cards) => {
+      if (!live) event = cards?.find((c) => c.eventId === section.eventId) ?? null;
+    });
     try {
       const resp = await fetch(`${apiUrl}/api/events/${section.eventId}`);
-      const json = await resp.json() as { ok: boolean; data?: EventFeed };
-      if (!json.ok || !json.data) { loadState = 'notfound'; return; }
-      cacheSet(ck, json.data, TTL.EVENT);
-      event = json.data;
-      loadState = 'ready';
+      const json = (await resp.json()) as { ok: boolean; data?: EventFeed; code?: string };
+      if (json.ok && json.data) {
+        live = true;
+        cacheSet(ck, json.data, TTL.EVENT);
+        draw(json.data);
+      } else if (json.code === 'EVENT_GONE') {
+        live = true;
+        cacheDel(ck);
+        event = null;
+        notice = 'Featured event not found.';
+      } else throw new Error('not read');
     } catch {
-      loadState = 'error';
+      await first;
+      if (!event && !notice) notice = 'Could not load event.';
     }
   });
 
@@ -92,24 +72,13 @@
       }).format(new Date(iso));
     } catch { return ''; }
   }
-
-  function priceLabel(ev: EventFeed): string {
-    if (!ev.series?.length) return '';
-    const range = headlinePriceRange(ev.series);
-    if (!range) return 'Free entry';
-    return range.min.amount === range.max.amount ? range.min.label : `From ${range.min.label}`;
-  }
-
-  function imageUrl(ev: EventFeed): string | undefined {
-    return firstImageUrl(ev.imageHash, gatewayUrl, ev.gatewayUrl);
-  }
 </script>
 
 <section class="featured-section">
   {#if section.title}
     <h2 class="section-heading">{section.title}</h2>
   {/if}
-  {#if loadState === 'loading'}
+  {#if !event && !notice}
     <div class="skeleton">
       <div class="skeleton-img"></div>
       <div class="skeleton-body">
@@ -119,15 +88,13 @@
       </div>
     </div>
 
-  {:else if loadState === 'error' || loadState === 'notfound'}
+  {:else if !event}
     <div class="inner">
-      <p class="notice">
-        {loadState === 'notfound' ? 'Featured event not found.' : 'Could not load event.'}
-      </p>
+      <p class="notice">{notice}</p>
     </div>
 
-  {:else if event}
-    {@const img = imageUrl(event)}
+  {:else}
+    {@const img = firstImageUrl(event.imageHash, gatewayUrl, event.storedOn)}
     <div class="featured-card" class:has-image={!!img}>
       {#if img}
         <div class="featured-image-wrap">
@@ -136,8 +103,8 @@
             src={img}
             alt={event.title}
             data-image-gateway-index="0"
-            use:imageHeadStart={{ imageHash: event.imageHash, preferredGateway: gatewayUrl, storedOn: event.gatewayUrl }}
-            onerror={(e) => useNextImageUrl(e, event?.imageHash, gatewayUrl, event?.gatewayUrl)}
+            use:imageHeadStart={{ imageHash: event.imageHash, preferredGateway: gatewayUrl, storedOn: event.storedOn }}
+            onerror={(e) => useNextImageUrl(e, event?.imageHash, gatewayUrl, event?.storedOn)}
           />
           <div class="image-overlay" aria-hidden="true"></div>
         </div>
@@ -153,8 +120,8 @@
 
         <h2 class="featured-title">{event.title}</h2>
 
-        {#if event.description}
-          <p class="featured-desc">{event.description}</p>
+        {#if event.about}
+          <p class="featured-desc">{event.about}</p>
         {/if}
 
         <div class="featured-footer">
@@ -162,7 +129,7 @@
             <span class="featured-location">📍 {event.location}</span>
           {/if}
           <div class="featured-actions">
-            <span class="featured-price">{priceLabel(event)}</span>
+            <span class="featured-price">{cardPrice(event.price, 'Free entry')}</span>
             <a
               class="featured-cta"
               href={siteLink('#/events/' + event.eventId)}

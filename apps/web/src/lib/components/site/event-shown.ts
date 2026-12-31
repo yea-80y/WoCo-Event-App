@@ -3,7 +3,8 @@
  * published with (`site/event-page-details.ts`). Display only. A ticket is chosen, held and
  * paid for on the live event alone, so nothing here carries what a purchase needs.
  */
-import { headlinePrice, headlinePriceLine, type EventFeed, type EventPageLedger, type EventPageShown } from "@woco/shared";
+import { eventInFile, headlinePrice, headlinePriceLine, type EventFeed, type EventPageLedger, type EventPageShown } from "@woco/shared";
+import { eventFile, pageUrl } from "./site-links.js";
 
 export interface ShownSeries {
   seriesId: string;
@@ -35,8 +36,23 @@ export interface ShownEvent {
 
 /** The copy this page was published with, or null: not an event page, one from before, or another event. */
 export function publishedEvent(eventId: string): EventPageShown | null {
-  const config = typeof window !== "undefined" ? window.SITE_CONFIG : undefined;
-  return config?.eventPage && config.eventId === eventId ? config.eventPage : null;
+  if (typeof window === "undefined") return null;
+  const config = window.SITE_CONFIG;
+  if (config?.eventPage) return config.eventId === eventId ? config.eventPage : null;
+  const data = document.getElementById("woco-event-data");
+  return data && eventInFile(data.outerHTML, eventId);
+}
+
+/** The copy in the event's own file, for a visitor who came to it from another page of the site. */
+export async function publishedEventFile(eventId: string): Promise<EventPageShown | null> {
+  const file = eventFile(eventId);
+  if (file === null) return null;
+  try {
+    const resp = await fetch(pageUrl(file), { signal: AbortSignal.timeout(15_000) });
+    return resp.ok ? eventInFile(await resp.text(), eventId) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function shownFromPage(p: EventPageShown): ShownEvent {
