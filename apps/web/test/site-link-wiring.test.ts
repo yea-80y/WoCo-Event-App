@@ -61,7 +61,7 @@ test("addresses that came with a link stop Publish until they are agreed to", ()
   const begins = publish.indexOf("publishState = 'publishing';");
   assert.ok(again > publish.lastIndexOf("await ", begins) && again < begins, "and once more when nothing is left to wait for");
   assert.match(builder, /\{#if fromLink && \(!fromLink\.hidden \|\| outsideToCheck\.length > 0\)\}/);
-  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = \[\]; \}\}/);
+  assert.match(builder, /onagree=\{\(\) => \{ if \(fromLink\) fromLink\.outside = afterAgreeing\(fromLink, outsideToCheck\); \}\}/, "agreed to is what was shown, no more");
   assert.match(code("src/lib/creator/builder/LinkSiteNote.svelte"), /\{#if outside\.length === 0\}<button type="button" class="hide"/, "the list cannot be put away with them open");
 });
 
@@ -122,7 +122,8 @@ test("deleting a draft never writes over a list that was not read", () => {
 
 test("the note keeps a link's words apart from WoCo's own", () => {
   const note = code("src/lib/creator/builder/LinkSiteNote.svelte");
-  assert.match(note, /<dt>Button<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd><strong>\{addressOwner\(link\.href\) \|\| link\.href\}<\/strong>/);
+  assert.match(note, /<summary><strong>\{owner\}<\/strong> <span class="count">/, "whose address it is, from the address, never beside the link's words");
+  assert.match(note, /<dt>Named<\/dt><dd>\{link\.label\}<\/dd>\s*<dt>Goes to<\/dt><dd class="full">\{link\.href\}<\/dd>/);
   assert.match(note, /\{#if item\.quote\}<q class="quote">\{item\.quote\}<\/q>\{\/if\}/);
 });
 
