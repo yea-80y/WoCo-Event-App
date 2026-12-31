@@ -3,7 +3,7 @@
  * hold - a name and a coming start - whatever the website calls them.
  */
 import { decodeHtmlEntities } from "@woco/shared/html/entities";
-import { clockIn, EVENTS_READ_MAX, machineDate, type FoundEvent } from "./page-cards.js";
+import { EVENTS_READ_MAX, machineDate, type FoundEvent, type Off } from "./page-cards.js";
 
 type Json = Record<string, unknown>;
 const NODES_MAX = 400_000;
@@ -13,16 +13,18 @@ const isJson = (v: unknown): v is Json => typeof v === "object" && v !== null &&
 const text = (v: unknown, max: number): string => (typeof v === "string" ? decodeHtmlEntities(v.slice(0, max * 4)).replace(/<[^<>]{0,300}>/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "");
 
 const STARTS = /start|begin|date|when/i;
-const NOT_STARTS = /end|finish|publi|creat|modif|updat|added|sale|expir|formatted|until|deadline|valid|birth|upload|door/i;
+const NOT_STARTS = /end|finish|publi|creat|modif|updat|added|sale|expir|formatted|until|deadline|valid|birth|upload|door|announc|booking|availab|releas|post/i;
 const PICTURE = /image|picture|photo|poster|thumbnail|artwork|banner/i;
 const LINK = /url|link|href|website|external|ticket|registration|offer|booking/i;
+/** An address under one of these is where it is sold. Under any other name it may be a sound clip, an artist's page, a promoter's. */
+const SELLS = /offer|ticket|booking|registration|external|purchase|buy/i;
 
 /** Seconds, milliseconds or written out; only a moment that is still to come, and not a lifetime away. */
 function startOf(v: unknown, zone: string | undefined, now: number): { day: string; time?: string } | null {
   if (typeof v !== "number" && typeof v !== "string") return null;
   const at = typeof v === "number" ? (v > 1e11 ? v : v * 1000) : Date.parse(v.trim().slice(0, 10));
   if (!(at > now - 400 * DAY && at < now + 1100 * DAY)) return null;
-  return typeof v === "number" ? clockIn(at, zone) : machineDate(v, zone);
+  return machineDate(typeof v === "number" ? new Date(at).toISOString() : v, zone);
 }
 
 const nameOf = (o: Json): unknown => o.title ?? o.name ?? o.headline ?? o.eventName;
@@ -34,19 +36,29 @@ function seek<T>(o: Json, find: (key: string, value: unknown) => T | null, depth
   return null;
 }
 
-function linksOf(o: Json): string[] {
-  const out: string[] = [];
-  const add = (v: string) => { if (/^https?:\/\/|^\/[^/]/i.test(v) && v.length < 2_000 && !/\.(?:jpe?g|png|gif|webp|avif|svg|css|js)(?:$|\?)/i.test(v)) out.push(v); };
-  const walk = (v: unknown, key: string, depth: number) => {
-    if (out.length >= 12) return;
-    if (typeof v === "string") { if (LINK.test(key) && !PICTURE.test(key) && !/@id|sameas/i.test(key)) add(v); return; }
+function linksOf(o: Json): Pick<FoundEvent, "own" | "sellers" | "links"> {
+  const own: string[] = [], sellers: string[] = [], links: string[] = [];
+  const add = (out: string[], v: string) => { if (out.length < 12 && !out.includes(v) && /^https?:\/\/|^\/[^/]/i.test(v) && v.length < 2_000 && !/\.(?:jpe?g|png|gif|webp|avif|svg|css|js)(?:$|\?)/i.test(v)) out.push(v); };
+  const walk = (v: unknown, key: string, sold: boolean, depth: number) => {
+    if (typeof v === "string") { if (LINK.test(key) && !PICTURE.test(key) && !/@id|sameas/i.test(key)) add(sold ? sellers : links, v); return; }
     if (depth === 0 || v === null || typeof v !== "object") return;
-    for (const [k, x] of Object.entries(v)) if (!/location|venue|organi[sz]er|performer|address/i.test(k)) walk(x, Array.isArray(v) ? key : k, depth - 1);
+    for (const [k, x] of Object.entries(v)) if (!/location|venue|organi[sz]er|performer|artist|address/i.test(k)) walk(x, Array.isArray(v) ? key : k, sold || SELLS.test(k), depth - 1);
   };
   // Its own page is its own "url", not one further in.
-  for (const k of ["url", "link", "href", "permalink"]) if (typeof o[k] === "string") add(o[k]);
-  walk(o, "", 5);
-  return [...new Set(out)];
+  for (const k of ["url", "link", "href", "permalink"]) if (typeof o[k] === "string") add(own, o[k]);
+  walk(o, "", false, 5);
+  return { own, sellers, links };
+}
+
+function offIn(o: Json): Off | undefined {
+  for (const [k, v] of Object.entries(o)) {
+    if (v === true && /cancell?ed$/i.test(k)) return "cancelled";
+    if (typeof v === "string" && /status/i.test(k)) {
+      if (/cancell?ed/i.test(v.slice(0, 100))) return "cancelled";
+      if (/postponed/i.test(v.slice(0, 100))) return "postponed";
+    }
+  }
+  return undefined;
 }
 
 function pictureIn(v: unknown, depth: number): string {
@@ -65,16 +77,18 @@ function eventIn(o: Json, now: number): FoundEvent | null {
   const zone = seek(o, (k, v) => (/time_?zone/i.test(k) && typeof v === "string" && /^[A-Za-z_]+\/[A-Za-z_/+-]{2,40}$/.test(v) ? v : null), 3) ?? undefined;
   const starts = seek(o, (k, v) => (STARTS.test(k) && !NOT_STARTS.test(k) ? startOf(v, zone, now) : null), 2);
   if (!starts) return null;
-  const links = linksOf(o);
+  const off = offIn(o);
   const picture = seek(o, (k, v) => (PICTURE.test(k) ? pictureIn(v, 2) || null : null), 0);
   const where = o.location ?? o.venue ?? o.place;
   const place = text(isJson(where) ? where.name ?? where.title : where, 160);
   return {
     title,
     starts: starts.time ? `${starts.day}T${starts.time}` : starts.day,
-    links,
+    ...linksOf(o),
     ...(picture ? { picture: decodeHtmlEntities(picture) } : {}),
     ...(place ? { place } : {}),
+    ...(off ? { off } : {}),
+    ...(/festival/i.test(type) || "subEvent" in o ? { holds: true } : {}),
   };
 }
 

@@ -1,7 +1,8 @@
 /**
  * The events on somebody's old website, found by their shape: every page here is laid out another
  * way, and none says who made it.
- * MUTATION: take any time on the block for the start, drop an event whose link is broken, let the
+ * MUTATION: let one address make two events one, take any address in the data for the seller's, show a
+ * cancelled one like the rest, take any time on the block for the start, drop an event whose link is broken, let the
  * data's time win over the page's words, count what is over, follow a share button - each fails here.
  */
 import assert from "node:assert/strict";
@@ -41,6 +42,8 @@ test("a time counts beside the date or where it is called the start, never the h
   assert.equal(time(", 7.30pm</p><p>On sale 10am"), "2027-01-23T19:30");
   assert.equal(time("</p><p>A long night of songs.</p><p>Doors open: 18:00"), "2027-01-23T18:00");
   assert.equal(time(" – 25 January 2027, 8.30–3am"), "2027-01-23T20:30", "after the whole run");
+  for (const other of [" (11pm curfew)", " · 10pm finish", " - 6pm on sale", ", closing time 11pm", ", 2pm & 7.30pm", ", 7:30"]) assert.equal(time(other), "2027-01-23", other);
+  assert.equal(time(", <b>7pm</b> <b>On sale</b>"), "2027-01-23T19:00", "a badge beside it");
 });
 
 test("a name may begin with a button's word, and a button is never the name", () => {
@@ -113,10 +116,83 @@ test("an afternoon and an evening are two, a banner and its place in the list ar
 });
 
 test("one event's own page is that event, whatever it suggests underneath", () => {
-  const more = `<ul><li><a href="/x">Other A</a> 9 Jan 2027</li><li><a href="/y">Other B</a> 10 Jan 2027</li></ul>`;
-  const r = read(more, { data: [JSON.stringify(EVENT)], url: "https://mill.example/whats-on/long?ref=1" });
-  assert.equal(r.single, true);
-  assert.deepEqual(r.events.map((e) => e.title), ["The Long ’Set"]);
+  const more = `<ul><li><a href="/x">Other A</a> 9 Jan 2027</li><li><a href="/y">Other B</a> 10 Jan 2027</li></ul>`, url = "https://mill.example/whats-on/long?ref=1";
+  const r = read(`<h1>The Long ’Set</h1>${more}`, { data: [JSON.stringify(EVENT)], url });
+  assert.deepEqual([r.single, brief(r)], [true, ["2027-01-08T19:00 The Long ’Set > mill.example/whats-on/long/"]]);
+  assert.equal(read(`<h1>What’s on</h1>${more}`, { data: [JSON.stringify(EVENT)], url }).events.length, 3, "a list, and one of them put first");
+  const season = { ...EVENT, "@type": "Festival" };
+  assert.equal(read(`<h1>The Long ’Set</h1>${more}`, { data: [JSON.stringify(season)], url }).events.length, 3, "a season, and what is in it");
+  const { url: _, ...unsaid } = EVENT;
+  assert.equal(read("<p>Loading</p>", { data: [JSON.stringify(unsaid)], url }).single, true, "one event, and nothing else here");
+});
+
+test("an event's page that tells it three times is still that event, and a sound clip is not its seller", () => {
+  const url = "https://seller.example/e/long/77/", name = "The Long Set", startDate = "2027-01-08T19:00:00";
+  const own = { event: { name, link: url, date: "2027-01-08", startDate, artists: [{ name: "Long", clipUrl: "https://clips.example/mp3/1" }], brands: [{ name: "Promoter", link: "https://promoter.example/" }] }, schema: { event: { "@type": "MusicEvent", name, url, startDate } } };
+  const schema = { "@type": "MusicEvent", name, url, startDate: `${startDate}+00:00`, offers: [{ "@type": "Offer", url }], image: "https://img.example/1.jpg" };
+  const r = read("<h1>The Long Set</h1>", { url, data: [JSON.stringify(schema), JSON.stringify(own)] });
+  assert.deepEqual([r.single, brief(r), r.events[0]!.picture], [true, ["2027-01-08T19:00 The Long Set > seller.example/e/long/77/"], "https://img.example/1.jpg"]);
+});
+
+test("addresses that differ after the question mark are two pages, and one box office is not one event", () => {
+  const card = (name: string, time: string, href: string) => `<li><h3>${name}</h3><p>Sat 9 Jan 2027, ${time}</p><a href="${href}">Book</a></li>`;
+  const data = (name: string, time: string, url: string) => ({ "@type": "Event", name, startDate: `2027-01-09T${time}`, url, image: `/${name[0]}.jpg` });
+  for (const at of [["/event.php?id=1", "/event.php?id=2"], ["https://t.example/mill", "https://t.example/mill"]]) {
+    const r = read(`<ul>${card("Kids Show", "2pm", at[0]!)}${card("Evening Gig With a Long Name", "8pm", at[1]!)}</ul>`, { data: [JSON.stringify([data("Evening Gig With a Long Name", "20:00", at[1]!), data("Kids Show", "14:00", at[0]!)])] });
+    assert.deepEqual(r.events.map((e) => [e.starts.slice(11), e.title, e.picture]), [["14:00", "Kids Show", "https://mill.example/K.jpg"], ["20:00", "Evening Gig With a Long Name", "https://mill.example/E.jpg"]]);
+  }
+  assert.equal(read(`<ul>${card("Folk (upstairs)", "8pm", "https://t.example/mill")}${card("Comedy (main room)", "8pm", "https://t.example/mill")}</ul>`).events.length, 2);
+  const list = `<ul>${card("Band A", "8pm", "/event.php?id=1")}${card("Band B", "9pm", "/event.php?id=2")}</ul>`;
+  assert.equal(read(list, { url: "https://mill.example/event.php", data: [JSON.stringify(data("Band C", "20:00", "/event.php?id=9"))] }).events.length, 3, "one of them told in the list's data");
+});
+
+test("the seller is who the page says sells it, or where the whole list leads, never one artist's own site", () => {
+  const list = (link: (i: number) => string) => brief(read(`<ul>${[0, 1, 2].map((i) => `<li><h3><a href="/e${i}">Night ${i}</a></h3> ${8 + i} Jan 2027 ${link(i)}</li>`).join("")}</ul>`)).map((s) => s.split("> ")[1]);
+  assert.deepEqual(list((i) => `<a href="https://artist${i}.example/">Artist website</a> <a href="https://t.example/${i}">Book now</a>`), ["t.example/0", "t.example/1", "t.example/2"]);
+  assert.deepEqual(list((i) => `<a href="https://artist${i}.example/">Artist website</a>`), ["mill.example/e0", "mill.example/e1", "mill.example/e2"]);
+  assert.deepEqual(list((i) => `<a href="https://t.example/${i}">More</a>`), ["t.example/0", "t.example/1", "t.example/2"]);
+});
+
+test("a day that is not the event's is passed over, and one that could be is left out by name", () => {
+  const first = (words: string) => { const r = read(`<ul><li><h3><a href="/a">Night A</a></h3><p>${words}</p></li><li><h3><a href="/b">Night B</a></h3><p>Sat 9 Jan 2027</p></li><li><h3><a href="/c">Night C</a></h3><p>Sun 10 Jan 2027</p></li></ul>`); return r.unsure[0] ? "?" : r.events.find((e) => e.title === "Night A")?.starts ?? ""; };
+  for (const words of ["Moved from Fri 15 Jan 2027 to Fri 19 Mar 2027", "Was 15 Jan 2027, now 19 Mar 2027", "Originally 15 Jan 2027. New date 19 Mar 2027", "Fri 19 Mar 2027</p><p>This show has been rescheduled from Fri 15 Jan 2027", "Postponed to 19 Mar 2027",
+    "Tickets on sale 10am Friday 8 Jan</p><p>19 Mar 2027", "Announced 4 Jan 2027</p><p>19 Mar 2027", "Just added</p><p>19 Mar 2027", "On sale now 19 Mar 2027", "<time class=\"published\" datetime=\"2026-12-01\">1 Dec</time></p><p>19 Mar 2027",
+    "19 Mar</p><p>March 19, 2027"]) assert.equal(first(words), "2027-03-19", words);
+  assert.equal(first("15 Jan 2027 - postponed to 19 Mar 2027"), "?");
+  assert.equal(first("S Club 7 - 9 Jan 2027"), "?");
+  for (const words of ["Now booking to 15 Feb 2027", "Runs to 15 Feb 2027"]) assert.equal(first(words), "", words);
+  const r = read(`<ul><li><h3><a href="/a">Night A</a></h3><p>05/02/2027</p></li><li><h3><a href="/b">Night B</a></h3><p>06/02/2027</p></li></ul>`, { lang: "en-US" });
+  assert.deepEqual([r.events.length, r.unsure], [0, ["Night A", "Night B"]]);
+  const told = read(`<ul><li><h3><a href="/a">Night A</a></h3><p>05/02/2027</p></li><li><h3><a href="/b">Night B</a></h3><p>06/02/2027</p></li></ul>`, { data: [JSON.stringify({ "@type": "Event", name: "Night A", startDate: "2027-02-05" })] });
+  assert.deepEqual([told.events.map((e) => e.starts), told.unsure], [["2027-02-05"], ["Night B"]], "unless its data says");
+});
+
+test("a name keeps its last word, whatever the date beside it begins with", () => {
+  const names = ["Imelda May", "Empire of the Sun", "Maroon 5", "28 Years Later"];
+  for (const li of [(n: string, d: string, i: number) => `<li><h3><a href="/e${i}">${n}</a></h3> <p>${d}</p></li>`, (n: string, d: string, i: number) => `<li><a href="/e${i}">${n}</a> <span>${d}</span></li>`, (n: string, d: string, i: number) => `<li><span>${d}</span> <a href="/e${i}">${n}</a></li>`])
+    assert.deepEqual(read(`<ul>${names.map((n, i) => li(n, `Sat ${9 + 7 * i} January`, i)).join("")}</ul>`).events.map((e) => `${e.starts} ${e.title}`), names.map((n, i) => `2027-01-${String(9 + 7 * i).padStart(2, "0")} ${n}`));
+});
+
+test("one that is off says so, and a year that was worked out is known for it", () => {
+  const li = (i: number, words: string) => `<li><h3><a href="/e${i}">Night ${i}</a></h3><p>Sat ${9 + 7 * i} Jan</p>${words}</li>`;
+  const r = read(`<ul>${li(0, "<b>Cancelled</b>")}${li(1, "<b>POSTPONED</b>")}${li(2, "<p>Tickets are refunded in full if the event is cancelled by the venue for any reason at all.</p>")}</ul>`, { data: [JSON.stringify([{ "@type": "Event", name: "Night 2", startDate: "2027-01-23" }, { ...EVENT, eventStatus: "https://schema.org/EventCancelled" }])] });
+  assert.deepEqual(r.events.map((e) => [e.title, e.off, e.yearless]), [["The Long ’Set", "cancelled", undefined], ["Night 0", "cancelled", true], ["Night 1", "postponed", true], ["Night 2", undefined, undefined]]);
+});
+
+test("midnight is a day without a time, and midnight in London is a day only where it is one", () => {
+  const at = (startDate: unknown, more = {}) => brief(read("<p>Loading</p>", { data: [JSON.stringify([{ title: "Night", startDate, url: "/n", ...more }])] }))[0]?.split(" ")[0];
+  assert.equal(at("2027-01-09T00:00:00"), "2027-01-09");
+  assert.equal(at("2027-01-09T00:00:00+00:00"), "2027-01-09");
+  assert.equal(at("2027-07-09T00:00:00Z", { timeZone: "Europe/London" }), "2027-07-09", "not one in the morning");
+  assert.equal(at("2027-01-09T00:00:00Z", { timeZone: "America/New_York" }), "2027-01-08T19:00");
+  assert.equal(at(Date.parse("2027-07-09T19:30:00Z"), { timeZone: "Europe/London" }), "2027-07-09T20:30");
+});
+
+test("what a page calls the start of its links is not where it is", async () => {
+  const list = page(`<ul><li><a href="a">Night A</a> 8 Jan 2027</li><li><a href="b">Night B</a> 9 Jan 2027</li></ul>`, { base: "https://mill.example/gigs/" });
+  const asked: string[] = [];
+  const got = await findEvents(list.url, async (url) => { asked.push(url); return list; }, DAY, NOW);
+  assert.deepEqual([asked, brief(got)], [[list.url], ["2027-01-08 Night A > mill.example/gigs/a", "2027-01-09 Night B > mill.example/gigs/b"]]);
 });
 
 test("a list whose events all name the list as their page is still a list", () => {
@@ -162,6 +238,8 @@ test("a hostile page costs what its size does", () => {
       data: JSON.stringify(Array.from({ length: 500 * n }, (_, i) => ({ name: `Night z${i}`, startDate: "2027-01-08", url: `/z${i}` }))),
     }),
     "empty links under many blocks": (n) => ({ html: `${"<div>".repeat(500)}8 Jan 2027 ${'<a href="/x"></a>'.repeat(5_000 * n)}${"</div>".repeat(500)}` }),
+    "one long picture address": (n) => ({ html: `<ul>${many(2, (i) => `<li><a href="/x${i}">Night ${i}</a> 8 Jan 2027 <img src="${"blank".repeat(8_000 * n)}"></li>`)}</ul>` }),
+    "a long set of pictures inside many boxes": (n) => ({ html: `<ul>${"<div>".repeat(60 * n)}<p><a href="/x">Night</a> 8 Jan 2027 <img srcset="${"a".repeat(8_000)}"></p>${"</div>".repeat(60 * n)}<li><a href="/y">Quiz</a> 9 Jan 2027</li></ul>` }),
     "moments long gone": (n) => ({ html: "", data: JSON.stringify(Array.from({ length: 10_000 * n }, () => ({ name: "ab", date: 1, start: "1999-01-01T00:00:00Z" }))) }),
   };
   for (const [name, make] of Object.entries(pages)) {
