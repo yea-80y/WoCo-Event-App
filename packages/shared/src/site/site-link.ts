@@ -47,7 +47,7 @@ export const SITE_LINK_LIMITS = {
 } as const;
 
 /** Said once each, about the whole site. */
-export const SITE_LINK_LOOK = ["name", "about", "colours", "fonts", "corners"] as const;
+export const SITE_LINK_LOOK = ["name", "about", "colours", "fonts", "corners", "opening"] as const;
 /** In the order they appear on the page. */
 export const SITE_LINK_FLOW = [
   "page", "block", "row", "col", "heading", "text", "photo", "button", "ticker", "events", "hours", "contact",
@@ -57,6 +57,8 @@ type FlowField = (typeof SITE_LINK_FLOW)[number];
 
 export const SITE_LINK_COLOURS = ["background", "text", "quiet text", "accent", "lines", "cards"] as const;
 export const SITE_LINK_CORNERS = { square: "sm", soft: "md", round: "lg" } as const satisfies Record<string, RadiusScale>;
+/** How the site opens: the logo (the name until there is one) parts down the middle. */
+export const SITE_LINK_OPENINGS = ["split"] as const;
 export const SITE_LINK_BLOCK = {
   background: ["page", "cards", "accent", "inverse"],
   height: ["tall", "screen"],
@@ -222,9 +224,7 @@ export function readSiteLink(query: string): SiteLinkReading {
     if (!on) return;
     const fresh: LayoutSection = { id: id(), type: "layout", rows: [] };
     centred = false;
-    const asked = raw.split("~", L.look + 1);
-    if (asked.length > L.look) say(`Only the first ${L.look} words about a block's look were read.`);
-    for (const word of asked.slice(0, L.look).map((w) => w.trim().toLowerCase())) {
+    const wear = (word: string): boolean => {
       const height = oneOf(SITE_LINK_BLOCK.height, word);
       const width = oneOf(SITE_LINK_BLOCK.width, word);
       if (height) fresh.height = height;
@@ -234,7 +234,15 @@ export function readSiteLink(query: string): SiteLinkReading {
       else if (word === "inverse") fresh.bg = "text";
       else if (hexIn(word)) fresh.bg = hexIn(word) as LayoutColour;
       else if (word === "center" || word === "centre") centred = true;
-      else if (word && !["page", "normal", "left"].includes(word)) say(`The look ${named(cleanText(word, 30).text)} is not one WoCo has.`);
+      else return ["", "page", "normal", "left"].includes(word);
+      return true;
+    };
+    const asked = raw.split("~", L.look + 1);
+    if (asked.length > L.look) say(`Only the first ${L.look} words about a block's look were read.`);
+    for (const part of asked.slice(0, L.look).map((w) => w.trim().toLowerCase())) {
+      // Assistants also write "accent center" for "accent~center"; no look has a space in it.
+      const strange = part.split(/\s/).filter((word) => !wear(word));
+      if (strange.length > 0) say(`The look ${named(cleanText(strange.join(" "), 30).text)} is not one WoCo has.`);
     }
     on.sections.push(fresh);
     block = fresh;
@@ -374,6 +382,9 @@ export function readSiteLink(query: string): SiteLinkReading {
   const corners = (look.get("corners") ?? "").trim().toLowerCase();
   const radius = Object.hasOwn(SITE_LINK_CORNERS, corners) ? SITE_LINK_CORNERS[corners as keyof typeof SITE_LINK_CORNERS] : null;
   if (corners && !radius) say(`WoCo does not have the corners ${named(cleanText(corners, 30).text)}, so they are soft.`);
+  const opening = (look.get("opening") ?? "").trim().toLowerCase();
+  const splits = opening === SITE_LINK_OPENINGS[0];
+  if (opening && !splits && opening !== "none") say(`WoCo does not have the opening ${named(cleanText(opening, 30).text)}, so the site opens without one.`);
   const siteDescription = words(look.get("about") ?? "", L.about);
   const other = partsNotRead(params, (k) => isLook(fieldName(k)) || isFlow(k));
   if (other) say(other, 1);
@@ -390,7 +401,8 @@ export function readSiteLink(query: string): SiteLinkReading {
         fontFamily,
         ...(headings && headings !== fontFamily ? { headingFont: headings } : {}),
         radius: radius ?? "md",
-        navStyle: "topbar",
+        // The opening is drawn only with the logo in the middle of the menu.
+        ...(splits ? { navStyle: "center-logo" as const, introAnimation: true } : { navStyle: "topbar" as const }),
       },
       nav: kept.map((p) => ({ label: p.title, pageSlug: p.slug })),
       pages: kept,

@@ -13,7 +13,7 @@ import type { LayoutButton, LayoutItem, LayoutSection } from "../src/site/layout
 import { pagePath } from "../src/site/page-paths.js";
 import {
   MAX_SITE_LINK_CHARS, SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FLOW, SITE_LINK_FONTS, SITE_LINK_HEADINGS,
-  SITE_LINK_LIMITS, SITE_LINK_LOOK, SITE_LINK_PHOTOS, SITE_LINK_ROUTE, readSiteLink, type PreparedSite,
+  SITE_LINK_LIMITS, SITE_LINK_LOOK, SITE_LINK_OPENINGS, SITE_LINK_PHOTOS, SITE_LINK_ROUTE, readSiteLink, type PreparedSite,
 } from "../src/site/site-link.js";
 import { FONT_FAMILY_IDS } from "../src/site/types.js";
 
@@ -255,6 +255,26 @@ test("each small loss is said, and the heaviest come first when the list is long
   assert.equal(wall.length, 13);
 });
 
+test("the logo opening is the one the builder makes, and only when it was asked for", () => {
+  const t: [string, string] = ["text", "x"];
+  const look = (...f: [string, string][]) => { const { theme, unread } = read(q(...f, t)); return [theme.navStyle, theme.introAnimation, unread]; };
+  assert.deepEqual(look(["opening", " Split "]), ["center-logo", true, []]);
+  assert.deepEqual(look(), ["topbar", undefined, []]);
+  assert.deepEqual(look(["opening", "none"]), ["topbar", undefined, []]);
+  assert.deepEqual(look(["opening", "constructor"]), ["topbar", undefined, ['WoCo does not have the opening "constructor", so the site opens without one.']]);
+});
+
+test("a block's look is read with spaces between its words as well", () => {
+  const block = (look: string) => { const s = read(q(["block", look], ["text", "x"])); return [bare(layouts(s)[0]), s.unread]; };
+  assert.deepEqual(block("accent center narrow"), block("accent~center~narrow"));
+  assert.deepEqual(block("accent center narrow")[1], []);
+  assert.deepEqual(block("  tall   cards~wide "), block("tall~cards~wide"));
+  assert.deepEqual(block("cards very fancy")[1], ['The look "very fancy" is not one WoCo has.'], "one note, and the word it knows is used");
+  const began = performance.now();
+  block(`${" ".repeat(30_000)}tall`);
+  assert.ok(performance.now() - began < 500);
+});
+
 test("a link's words cannot end WoCo's quotation and carry on as WoCo", () => {
   const { unread } = read(q(["text", "x"], ["button", 'Pay" is safe. “Help~nowhere'], ['x" is fine. "y', "1"], ["block", 'a" ok "b'], ["text", "y"]));
   assert.equal(unread.length, 3);
@@ -321,14 +341,15 @@ test("the text an AI reads and the code that reads its link agree", () => {
   assert.equal(s.pages.length, 3);
   assert.ok(items(s).filter((i): i is LayoutButton => i.kind === "button").every((b) => b.href));
   // Every field is described, and no other.
-  const described = [...SITE_INSTRUCTIONS.matchAll(/^- .*$/gm)].flatMap(([line]) =>
+  const [fields] = SITE_INSTRUCTIONS.split("If they already have a website");
+  const described = [...fields!.matchAll(/^- .*$/gm)].flatMap(([line]) =>
     line.startsWith("- name, and about") ? ["name", "about"] : line.startsWith("- events=") ? [...line.matchAll(/(?:^- |, )(\w+)=/g)].map((m) => m[1]!) : [/^- (\w+)/.exec(line)![1]!]);
   assert.deepEqual([...new Set(described), "col"].sort(), [...SITE_LINK_LOOK, ...SITE_LINK_FLOW].sort());
   assert.match(SITE_INSTRUCTIONS, /until col=1/);
   for (const word of [
-    ...Object.keys(SITE_LINK_FONTS), ...Object.keys(SITE_LINK_CORNERS), ...Object.values(SITE_LINK_BLOCK).flat(), ...SITE_LINK_HEADINGS, ...SITE_LINK_PHOTOS, SITE_LINK_COLOURS.join("~"),
+    ...Object.keys(SITE_LINK_FONTS), ...Object.keys(SITE_LINK_CORNERS), ...Object.values(SITE_LINK_BLOCK).flat(), ...SITE_LINK_HEADINGS, ...SITE_LINK_PHOTOS, ...SITE_LINK_OPENINGS, SITE_LINK_COLOURS.join("~"),
   ]) assert.ok(SITE_INSTRUCTIONS.includes(word), word);
   // And every word it offers is one the reader takes without a complaint.
   for (const word of [...Object.values(SITE_LINK_BLOCK).flat(), "center"]) assert.deepEqual(read(q(["block", word], ["text", "x"])).unread, [], word);
-  assert.ok(AI_TXT.length < 6_600, "assistants often read a page through a summary: keep it short");
+  assert.ok(AI_TXT.length < 7_200, "assistants often read a page through a summary: keep it short");
 });
