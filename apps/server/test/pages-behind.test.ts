@@ -308,7 +308,7 @@ test("only the asker's own pages, by their last publish, and never one WoCo took
   const [o, other] = [organiser(), organiser()];
   const mine = await gig(o);
   const theirs = await gig(other);
-  const [site, down, old] = [await publish(o, [mine]), await publish(o, [mine]), await publish(o, [mine])];
+  const [site, down, old, moved] = [await publish(o, [mine]), await publish(o, [mine]), await publish(o, [mine]), await publish(o, [mine])];
   const stale = "w1:00";
   const store = await import("../src/lib/takedown/store.js");
   assert.ok(store.recordTakedown({ kind: "site", id: down.id, reason: "scam", by: "op" }).ok);
@@ -316,6 +316,7 @@ test("only the asker's own pages, by their last publish, and never one WoCo took
     { ...site, words: stale, at: "2026-12-01T00:00:00.000Z" }, site, // the same website, published again under new keys
     { ...down, words: stale },
     { ...old, words: undefined }, // published before words were kept
+    { ...moved, words: stale, at: "2026-12-01T00:00:00.000Z" }, { ...moved, words: undefined }, // nor does its older record speak for it
     { ...(await publish(other, [theirs])), words: stale },
   ]);
   assert.deepEqual(await behind(o), NONE);
