@@ -103,21 +103,21 @@ Across the page, each on its own:
 Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
 
 If they already have a website, and it is theirs:
-- Open every page in its menu first. Keep its pages, words and order.
-- Take its colours and fonts from its code or a screenshot. If you can see neither, say you guessed them and ask for a screenshot.
-- What stays on another site, such as a shop, is a button to its full https:// address.
-- Events sold on other sites, such as Skiddle: listing=name~YYYY-MM-DDTHH:MM~place~https:// address of its page on the site that sells it, once for each still to come. Give the local time only if you can see it there, else the date alone. They show where events= stands.
+- Open every page in its menu first. Keep pages, words and order.
+- Take colours and fonts from its code or a screenshot. If you can see neither, say you guessed and ask for one.
+- What stays elsewhere, such as a shop, is a button to its full https:// address.
+- Events sold on other sites, such as Skiddle: put events= where they go, do not copy them. WoCo reads them, pictures too, once they paste this website's address under Events. If it finds none: listing=name~YYYY-MM-DDTHH:MM~place~https:// address where it is sold, each to come, no time unless you see it there.
 
 If they only like the style of somebody else's website:
 - Take its layout and feel, never its words, name or pictures.
 - Before you make the link, ask in one message for what the pages need: what each should say, which photos and logo they have, and whether they want the logo opening.
 
-Either way, end with the photos to have ready, by page and place.
+End with the photos to have ready, by page and place.
 
 Example:
 ${SITE_LINK_EXAMPLE}
 
-Never invent a fact: no made-up addresses, prices, dates, line-ups, quotes or opening hours. If the person did not say, leave it out and say in one line what is missing. Tell them to add their photos and check every page before they publish.
+Invent nothing: no made-up addresses, prices, dates, line-ups, quotes or opening hours. If the person did not say, leave it out and say in one line what is missing. Tell them to add their photos and check every page before they publish.
 `;
 
 /** The whole file. */
