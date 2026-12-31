@@ -302,6 +302,7 @@ test("an email that did not go is tried again, also after a restart, and health 
 test("a list that cannot be read is left alone, and the emails still go", async () => {
   writeFileSync(TRAIL, "{broken");
   trail._reloadTrailForTest();
+  assert.equal(trail.deskTrailHealth().ok, false, "said before anything new happens");
   trail.noteChange("desk:me", "two");
   assert.equal(readFileSync(TRAIL, "utf-8"), "{broken");
   assert.equal(trail.deskTrailHealth().unreadable, true);
@@ -330,6 +331,7 @@ test("a tick is kept with who and when, comes off again, and goes on a closed re
   assert.deepEqual(reports.getReport(r.id)!.ticks!.copies, first, "the first press stands");
   reports.closeReport(r.id, "me", "removed");
   assert.equal((await tick({ step: "reporter-told", done: true })).status, 200);
+  assert.deepEqual(Object.keys(reports.getReport(r.id)!.ticks!).sort(), ["copies", "reporter-told"]);
   assert.equal((await tick({ step: "copies", done: false })).status, 200);
   assert.deepEqual(Object.keys(reports.getReport(r.id)!.ticks!), ["reporter-told"]);
   assert.equal((await tick({ step: "nonsense", done: true })).status, 400);
