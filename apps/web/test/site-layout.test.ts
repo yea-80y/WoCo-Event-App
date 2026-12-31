@@ -9,7 +9,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { FONT_FAMILY_IDS, copyLayout, eachSiteImage, type LayoutSection, type Section, type Site } from "@woco/shared";
 import { css, inkOn } from "../src/lib/components/site/layout/draw.js";
-import { applySiteEdit, findPart, starterLayout } from "../src/lib/components/site/layout/site-edit.js";
+import { applySiteEdit, findPart, leaveOut, starterLayout } from "../src/lib/components/site/layout/site-edit.js";
 import { History } from "../src/lib/creator/builder/history.js";
 
 const block = (id: string) => starterLayout(id);
@@ -68,6 +68,25 @@ test("a drag changes the blocks it names and nothing else", () => {
   assert.deepEqual((s.pages[0].sections[0] as LayoutSection).rows, []);
   assert.deepEqual(s.pages[0].sections[1], { id: "text", type: "richText", markdown: "x" });
   assert.equal(JSON.stringify(s.pages[0].sections[2]), before);
+});
+
+test("a photo box left out takes away what it leaves empty, and nothing else", () => {
+  const col = (id: string, items: object[], more = {}) => ({ id, items, ...more }), photo = (id: string) => ({ id, kind: "image", ref: "", alt: "", shape: "wide" }), words = { id: "w", kind: "text", text: "T" };
+  const s = site({ id: "a", type: "layout", rows: [
+    { id: "r1", columns: [col("c1", [photo("p1")]), col("c2", [words, photo("p2")])] }, { id: "r2", columns: [col("c3", [photo("p3")])] }, { id: "r3", columns: [col("c4", [photo("p4")], { bg: "accent" })] },
+  ] } as never, { id: "b", type: "layout", rows: [{ id: "r4", columns: [col("c5", [photo("p5")])] }] } as never);
+  const left = () => s.pages[0].sections.map((x) => (x as LayoutSection).rows.map((r) => r.columns.map((c) => [c.id, ...c.items.map((i) => i.id)].join())));
+  leaveOut(s, "p1");
+  assert.deepEqual(left()[0], [["c2,w,p2"], ["c3,p3"], ["c4,p4"]], "the words take the whole row");
+  leaveOut(s, "p2");
+  leaveOut(s, "p3");
+  leaveOut(s, "p4");
+  assert.deepEqual(left()[0], [["c2,w"], ["c4"]], "an empty row goes; a coloured column is part of the design");
+  leaveOut(s, "p5");
+  assert.deepEqual(ids(s), ["a"], "so does a section with nothing left in it");
+  const same = JSON.stringify(s);
+  leaveOut(s, "gone");
+  assert.equal(JSON.stringify(s), same);
 });
 
 test("sections reorder on their own page; one the preview did not know of is kept, last", () => {

@@ -6,7 +6,7 @@
    * site's settings, so changes go online with Publish.
    */
   import { cleanText } from "@woco/shared/ai/link-text";
-  import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref, outsideStartsAt, type OutsideEvent } from "@woco/shared";
+  import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideHref, outsideStartsAt, outsideWhen, type OutsideEvent } from "@woco/shared";
   import { authPost } from "../../../api/client.js";
   import { retrySameImageUrl } from "../../../components/site/image-fallback.js";
   import { builderImageUrl } from "../held-photos.svelte.js";
@@ -189,7 +189,7 @@
   }
 </script>
 
-<section class="outside" aria-labelledby="outside-heading">
+<section class="outside" id="events-elsewhere" aria-labelledby="outside-heading">
   <h3 id="outside-heading">Events on other sites</h3>
   <p class="about">
     Selling on Skiddle or somewhere else? Paste your current website's address and WoCo finds the events on it, or paste
@@ -228,7 +228,7 @@
           <button type="button" class="head" aria-expanded={open === i} onclick={() => { open = open === i ? null : i; }}>
             <span class="name">{e.title.trim() || "New event"}</span>
             <span class="meta">
-              {e.starts.replace("T", " ") || "No date yet"} · {host ?? "no address"}
+              {e.starts ? outsideWhen(e.starts) : "No date yet"} · {host ?? "no address"}
               {#if lacks}<strong>Not shown: needs {lacks}</strong>{:else if over(e)}<strong>Over</strong>{:else if twice}<strong>On WoCo too, so your website shows it twice</strong>{:else if !e.imageRef}<span>No picture</span>{/if}
             </span>
           </button>
@@ -263,7 +263,7 @@
 </section>
 
 <style>
-  .outside { display: flex; flex-direction: column; gap: 0.75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); font-size: 0.875rem; }
+  .outside { display: flex; flex-direction: column; gap: 0.75rem; padding-top: 1.25rem; border-top: 1px solid var(--border); font-size: 0.875rem; scroll-margin-top: var(--tab-bar, 0px); }
   h3 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--text); }
   p { margin: 0; line-height: 1.5; color: var(--text-secondary); }
   .add { display: flex; gap: 0.5rem; }

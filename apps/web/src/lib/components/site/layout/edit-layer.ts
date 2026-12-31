@@ -526,7 +526,8 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
     if (section) { // links and forms in a page being edited do nothing; its settings open instead
       e.preventDefault();
       e.stopPropagation();
-      send({ op: "open", id: section });
+      // An empty gallery is filled in its settings, which a phone's preview covers.
+      send({ op: "open", id: section, ...(t.closest("[data-empty-gallery]") ? { show: true } : {}) });
     }
   }, true);
   document.addEventListener("dblclick", (e) => {

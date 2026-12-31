@@ -20,7 +20,7 @@
   import LinkSiteNote from './LinkSiteNote.svelte';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
-  import { applySiteEdit, findPart, type SiteEdit } from '../../components/site/layout/site-edit.js';
+  import { applySiteEdit, findPart, leaveOut, type SiteEdit } from '../../components/site/layout/site-edit.js';
   import { addSiteLogo, addSitePhoto } from './add-photo.js';
   import { History } from './history.js';
   import { isOwnPreview, openPreviewTab, previewOrigin } from './preview-windows.js';
@@ -287,6 +287,9 @@
   const outsideToCheck = $derived(linksToAgree(site, fromLink));
   let addressesUrged = $state(0);
   const linkToDo = $derived(fromLink ? leftToDo(site, siteEvents) : []);
+  const linkPictures = $derived(picturesLeft(site));
+  const linkLeft = $derived(!fromLink || (fromLink.hidden && outsideToCheck.length === 0) ? 0
+    : linkToDo.length + linkPictures.boxes.length + (linkPictures.logo ? 1 : 0) + (outsideToCheck.length > 0 ? 1 : 0));
   /** The website `owner` published from a link. The id is noted before the first save, which may yet fail. */
   function publishedFrom(owner: string, linkId: string): string | null {
     const made = siteMadeFrom(owner, linkId);
@@ -355,12 +358,22 @@
     if (auth.isConnected && auth.parent) void loadMySites(auth.parent.toLowerCase());
   }
 
-  function showPlace(place: Place) {
-    if ('tab' in place) tab = place.tab;
-    else {
+  async function showPlace(place: Place) {
+    if ('section' in place) {
       tab = 'pages';
       openSection = { id: place.section };
+      return;
     }
+    tab = place.tab;
+    await tick();
+    // The list stands above the tab, so on a small screen a change of tab alone shows nothing.
+    document.getElementById(place.elsewhere ? 'events-elsewhere' : 'builder-tab')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  async function showLeft() {
+    mobilePreviewOpen = false;
+    await tick();
+    document.getElementById('link-note')?.scrollIntoView({ block: 'start' });
   }
 
   /** Signed in with a link's design on screen, untouched: the account's own copy of that link takes its place. */
@@ -1266,7 +1279,7 @@
 
 <svelte:window onkeydown={onUndoKey} onstorage={onOtherTab} />
 
-<div class="builder" class:canvas-collapsed={canvasCollapsed}>
+<div class="builder" class:canvas-collapsed={canvasCollapsed} style:--tab-bar={`${tabBarH}px`}>
   {#if !auth.ready}
     <!-- Auth restoring from IndexedDB — avoid flashing the sign-in screen -->
     <div class="auth-loading" aria-label="Loading…"></div>
@@ -1401,13 +1414,14 @@
     {#if fromLink && (!fromLink.hidden || outsideToCheck.length > 0)}
       <LinkSiteNote
         todo={linkToDo}
-        pictures={picturesLeft(site)}
+        pictures={linkPictures}
         outside={outsideToCheck}
         unread={fromLink.unread}
         madeBefore={!!madeBefore}
         urge={addressesUrged}
         onshow={showPlace}
         onpicture={putPicture}
+        onleaveout={(box) => { leaveOut(site, box); showNow(); }}
         onagree={() => { if (fromLink) fromLink.outside = afterAgreeing(fromLink, outsideToCheck); }}
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
         onhide={() => { if (fromLink) fromLink.hidden = true; }}
@@ -1462,7 +1476,7 @@
     {/if}
 
     <!-- Tab content -->
-    <div class="tab-content">
+    <div class="tab-content" id="builder-tab">
       {#if tab === 'template'}
         <div class="from-ai rail"><SiteLinkBox /></div>
         <TemplateTab
@@ -1566,6 +1580,8 @@
     onedit={onSiteEdit}
     page={openPage}
     onclose={() => (mobilePreviewOpen = false)}
+    left={linkLeft}
+    onleft={showLeft}
     onopenfull={openPreview}
   />
 {/if}
@@ -2001,6 +2017,8 @@
     font-size: 0.8125rem;
     color: #ef4444;
   }
+
+  #builder-tab { scroll-margin-top: var(--tab-bar); }
 
   /* Tab content — a named container so tabs (PagesTab) can adapt to the rail's
      width, not the viewport's. */

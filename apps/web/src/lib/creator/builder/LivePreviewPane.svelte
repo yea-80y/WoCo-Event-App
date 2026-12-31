@@ -21,12 +21,15 @@
     /** Fullscreen overlay (small screens) instead of a docked panel. */
     overlay?: boolean;
     onclose?: () => void;
+    /** Things the design still waits for; the overlay hides the list of them. */
+    left?: number;
+    onleft?: () => void;
     /** Open the full-tab preview (existing openPreview flow). */
     onopenfull?: () => void;
     /** Collapse the docked pane (desktop split view only). */
     onminimize?: () => void;
   }
-  let { data, photos = {}, onedit, page, overlay = false, onclose, onopenfull, onminimize }: Props = $props();
+  let { data, photos = {}, onedit, page, overlay = false, onclose, left = 0, onleft, onopenfull, onminimize }: Props = $props();
 
   let iframeEl = $state<HTMLIFrameElement | undefined>();
   let loaded = $state(false);
@@ -122,6 +125,7 @@
   </div>
 
   <div class="stage" bind:clientWidth={stageW} bind:clientHeight={stageH}>
+    {#if !ready}<p class="wait" role="status">Loading your website…</p>{/if}
     {#if overlay}
       <iframe
         class="frame frame-fill"
@@ -143,6 +147,13 @@
       </div>
     {/if}
   </div>
+
+  {#if overlay && left > 0 && onleft}
+    <div class="left">
+      <span>{left === 1 ? '1 thing' : `${left} things`} to add or check</span>
+      <button type="button" onclick={onleft}>See the list</button>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -273,6 +284,41 @@
     background-color: #080807;
     background-image: radial-gradient(rgba(242, 235, 224, 0.05) 1px, transparent 1px);
     background-size: 22px 22px;
+  }
+
+  .stage { position: relative; }
+  .wait {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+
+  .left {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-shrink: 0;
+    padding: 0.625rem 0.875rem calc(0.625rem + env(safe-area-inset-bottom));
+    font-size: 0.875rem;
+    color: var(--text);
+    background: var(--bg-elevated);
+    border-top: 1px solid var(--border-hover);
+  }
+  .left button {
+    flex: none;
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--accent-ink);
+    background: var(--accent);
+    border-radius: var(--radius-sm);
   }
 
   .overlay .stage {

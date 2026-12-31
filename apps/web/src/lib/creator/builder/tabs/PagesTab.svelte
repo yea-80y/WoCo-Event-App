@@ -580,6 +580,8 @@
 
   /* ── Section card ── */
   .section-card {
+    /* Clear of the builder's own bar above and the app's below. */
+    scroll-margin-block: calc(var(--tab-bar, 0px) + 0.5rem) 5rem;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     overflow: hidden;

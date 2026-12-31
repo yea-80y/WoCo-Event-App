@@ -99,7 +99,7 @@ export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLin
 }
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */
-export type Place = { tab: "brand" | "events" } | { section: string };
+export type Place = { tab: "brand" | "events"; elsewhere?: true } | { section: string };
 /** `quote`: words of the design's own, shown apart from ours. */
 export interface ToDo { text: string; quote?: string; place: Place }
 
@@ -130,7 +130,7 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[]): ToDo[] 
   // Only the first form's address is used (server, contactFormAddress).
   if (contact?.type === "contactForm" && !contact.emailTo.trim()) todo.push({ text: "Say which email address your contact form sends to.", place: { section: contact.id } });
   const elsewhere = outsideCards(site).length;
-  if (elsewhere > 0) todo.push({ text: `Check the date and address of ${elsewhere === 1 ? "the event" : `the ${elsewhere} events`} sold on other sites, and add ${elsewhere === 1 ? "its picture" : "their pictures"}. ${elsewhere === 1 ? "It can stay" : "They can stay"} on sale there, or be sold on WoCo instead.`, place: { tab: "events" } });
+  if (elsewhere > 0) todo.push({ text: `Check the date and address of ${elsewhere === 1 ? "the event" : `the ${elsewhere} events`} sold on other sites, and add ${elsewhere === 1 ? "its picture" : "their pictures"}. ${elsewhere === 1 ? "It can stay" : "They can stay"} on sale there, or be sold on WoCo instead.`, place: { tab: "events", elsewhere: true } });
   if (events.length === 0 && elsewhere === 0 && sections.some((s) => s.type === "eventsGrid")) todo.push({ text: "Pick the events to show. Any on sale somewhere else already can stay there and be listed here, or be sold on WoCo instead.", place: { tab: "events" } });
   const hours = sections.find((s) => s.type === "openingHours");
   if (hours) todo.push({ text: "Check your opening hours.", place: { section: hours.id } });

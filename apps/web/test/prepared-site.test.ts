@@ -120,6 +120,8 @@ test("each picture still to come is asked for by its own words and page, and goe
   site.pages[0]!.sections.push({ id: "g", type: "gallery", images: [{ ref: "held:3", alt: "" }] });
   assert.ok(!leftToDo(site, []).some((t) => /gallery/.test(t.text)), "nor is a gallery with a photo in it asked about");
   assert.deepEqual([picturesLeft(site).logo, picturesLeft(site).boxes.map((b) => b.words)], [false, ["The bar", ""]]);
+  const sold = design("name=A&events=Soon&listing=B~2099-01-08T19:30~C~https://tickets.example/1");
+  assert.deepEqual(leftToDo(sold, []).map((t) => t.place), [{ tab: "events", elsewhere: true }], "events sold elsewhere are shown, not the list above them");
 });
 
 test("every button that leaves the site is named once, and pages of the site are not", () => {

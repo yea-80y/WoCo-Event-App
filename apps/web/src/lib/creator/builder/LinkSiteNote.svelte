@@ -19,11 +19,12 @@
     onshow: (place: Place) => void;
     /** Puts a picture in its box, or as the logo; throws words to show. */
     onpicture: (box: string | "logo", file: File) => Promise<void>;
+    onleaveout: (box: string) => void;
     onagree: () => void;
     onopenmade: () => void;
     onhide: () => void;
   }
-  let { todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onagree, onopenmade, onhide }: Props = $props();
+  let { todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onleaveout, onagree, onopenmade, onhide }: Props = $props();
 
   const wanted = $derived([
     ...(pictures.logo ? [{ id: "logo", words: "Your logo", page: "", section: "" }] : []),
@@ -46,7 +47,7 @@
   $effect(() => { if (urge > 0) addresses?.scrollIntoView({ block: "center", behavior: "smooth" }); });
 </script>
 
-<section class="note" aria-labelledby="link-note-heading">
+<section class="note" id="link-note" aria-labelledby="link-note-heading">
   <h2 id="link-note-heading">This design came from a link</h2>
   <p>Look through every page and change anything you like. Nothing is online until you press Publish.</p>
 
@@ -64,14 +65,20 @@
       <ul>
         {#each wanted as box (box.id)}
           <li class="picture">
-            <span class="box">{box.words}{#if box.page}<span class="count">{box.page}</span>{/if}</span>
-            {#if box.section}<button type="button" class="show" onclick={() => onshow({ section: box.section })}>Show me</button>{/if}
+            <div class="box">
+              {box.words}{#if box.page}<span class="count">{box.page}</span>{/if}
+              {#if box.section}
+                <div class="choices">
+                  <button type="button" class="show" onclick={() => onshow({ section: box.section })}>Show me</button>
+                  <button type="button" class="show" aria-label="Leave out {box.words}" onclick={() => onleaveout(box.id)}>Leave out</button>
+                </div>
+              {/if}
+            </div>
             <label class="add" class:busy={adding[box.id]}>{adding[box.id] ? "Adding…" : "Add"}<input class="visually-hidden" type="file" accept="image/*" aria-label="Add {box.words}" disabled={adding[box.id]} onchange={(e) => picked(box.id, e)} /></label>
             {#if refused[box.id]}<p class="warn" role="alert">{refused[box.id]}</p>{/if}
           </li>
         {/each}
       </ul>
-      {#if pictures.boxes.length > 0}<p>Take out any box you don't use.</p>{/if}
     </div>
   {/if}
 
@@ -117,7 +124,7 @@
 
 <style>
   .note {
-    display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; margin: 1rem 1.25rem 0; padding: 1rem;
+    display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; margin: 1rem 1.25rem 0; padding: 1rem; scroll-margin-top: calc(var(--tab-bar, 0px) + 0.5rem);
     border: 1px solid var(--border-hover); border-radius: var(--radius-md); background: var(--bg-surface);
     font-size: 0.875rem; line-height: 1.5; color: var(--text-secondary);
   }
@@ -137,6 +144,7 @@
   .picture { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.875rem; }
   .picture .warn { flex-basis: 100%; }
   .box { flex: 1; min-width: 0; color: var(--text); }
+  .choices { display: flex; gap: 1rem; margin-top: 0.125rem; }
   .box .count { margin-left: 0.5rem; font-size: 0.8125rem; }
   .add { position: relative; flex: none; padding: 0.375rem 0.75rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); cursor: pointer; }
   .add:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
