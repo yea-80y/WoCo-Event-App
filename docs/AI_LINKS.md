@@ -6,7 +6,10 @@ prepared into a link and hands that back. The person opens the
 link, checks and edits it, and publishes with their own passkey. There is no AI on our side, no connector and
 no account for the AI.
 
-The file covers two jobs: an event and a website.
+The file covers two jobs: an event and a website. It opens with how to go about either (owner, 31 December 2026): read
+what the person sent, ask for all that is missing in one short message with the plan in it, then make the link. Facts are
+asked for and never guessed; matters of taste are suggested. For events already on sale somewhere else it asks which stay
+there and which move to WoCo.
 
 ## The event link
 
@@ -89,7 +92,7 @@ Whoever wrote it is unknown.
 
 1. **Opens it, signed in or not.** The builder shows the website, with a list of what only they can do: photos, the
    contact form's email address, which events to show, the dates of those on other sites, opening hours to check. It also shows the description search
-   results will use, which is on no page. The list is worked out from the design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off.
+   results will use, which is on no page. The list is worked out from the design as it stands (`lib/creator/builder/prepared-site.ts`), so doing something takes it off. The logo and each empty photo box stand on their own, with a button that puts the picture straight in.
 2. **Changes anything by hand**, on every page.
 3. **Publishes**, with the same rules as any website: signed in, Stripe verified.
 
