@@ -185,8 +185,8 @@ test("every direct probe in the app names a gateway", () => {
     if (rel === "lib/swarm/probe-soc.ts") continue; // the primitive itself
     for (const args of callArgs(code(readFileSync(file, "utf8")), "probeSoc")) {
       seen++;
-      // Taken from a route, not merely present: `gatewayUrl: undefined` compiles.
-      if (!/gatewayUrl:\s*(?:\w+\.)*route\.gatewayUrl\b|gatewayUrl:\s*FEED_ROUTES\.\w+\.gatewayUrl\b/.test(args)) {
+      // The whole route: its gateway, and whether a visitor's own node may be asked at once.
+      if (!/\{\s*\.\.\.(?:(?:\w+\.)*route|FEED_ROUTES\.\w+),/.test(args) || /gatewayUrl:|own:/.test(args)) {
         offenders.push(`${rel}: probeSoc(${args.replace(/\s+/g, " ")})`);
       }
     }

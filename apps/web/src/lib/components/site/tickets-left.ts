@@ -40,8 +40,12 @@ export async function leftOnChain(
   return left;
 }
 
-/** The smaller of the two answers; null while neither has come. */
-export function ticketsLeft(status: SeriesClaimStatus | null, onChain: number | undefined): number | null {
+/**
+ * The smaller of the two answers; null while neither has come. `askedOf` is the onchain event the
+ * page's own copy names: where the server counted on another, tickets sell there now, so its answer stands.
+ */
+export function ticketsLeft(status: SeriesClaimStatus | null, onChain: number | undefined, askedOf?: string): number | null {
   if (!status) return onChain ?? null;
-  return onChain === undefined ? status.available : Math.min(status.available, onChain);
+  const moved = !!askedOf && !!status.onChainEventId && status.onChainEventId !== askedOf;
+  return onChain === undefined || moved ? status.available : Math.min(status.available, onChain);
 }

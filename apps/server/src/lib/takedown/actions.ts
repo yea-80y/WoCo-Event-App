@@ -299,6 +299,8 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   const signer = deps.signerOf(id);
   const pictures = pictureRefs([event?.imageHash], notes);
   if (!event) notes.push("The event could not be read, so its picture is not listed here and stays up. Preview it again later.");
+  const onSites = deps.builds().filter((b) => b.kind === "site" && b.owner === owner).map((b) => b.id).sort();
+  notes.push(`A website that lists it keeps its words in its own files until that website is published again, and this leaves them up.${onSites.length > 0 ? ` Its organiser's: ${onSites.join(", ")}.` : ""} If that cannot wait, take the website down too.`);
   return done({
     found: !!event || !!owner,
     ...(text(event?.title) ? { title: text(event?.title) } : {}),

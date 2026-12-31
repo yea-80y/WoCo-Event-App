@@ -305,8 +305,8 @@ export async function portabilityEnvelopeExists(args: {
     // the healer would agree, and the account would stay pinned to the wrong
     // Kernel with the repair path silently confirming the damage.
     const probe = await probeSoc(keys.socOwnerAddress, versionedSocIdentifier(base, 0), {
+      ...FEED_ROUTES.recoveryPortability,
       thorough: true,
-      gatewayUrl: FEED_ROUTES.recoveryPortability.gatewayUrl,
     });
     if (probe.status === "found") return { status: "present" };
     if (probe.status === "absent") return { status: "absent" };

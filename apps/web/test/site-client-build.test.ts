@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildClientEventPageCollection, buildClientSiteCollection } from "../src/lib/api/site-collection.js";
+import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "@woco/shared";
 import { rebuildForNewRuntime, storedSomethingElse } from "../src/lib/api/site-deploy-verdict.js";
 import { buildEventPageCollection, buildSiteCollection, siteRenderUrls } from "@woco/shared/site/collection";
 
@@ -48,6 +49,21 @@ test("builds on the kit of the store the gateway lands on, with the owner the se
   assert.equal(built.root, server.root);
   assert.deepEqual(built.body.objects, server.objects.map((o) => Buffer.from(o.data).toString("base64")));
   assert.equal(built.body.runtimeVersion, 1);
+});
+
+test("a site's events are built into it exactly as the server builds them, and into nothing on an older release", async () => {
+  const id = "1a2b3c4d-0000-4000-8000-000000000001";
+  const head = { title: "Gig", event: { startDate: "2027-01-01T19:00:00.000Z", when: "Friday", series: [] } };
+  const events = { at: 1_790_000_000_000, events: [{ eventId: id, head }] };
+  const paged = { ...(site as object), theme: { brandName: "Acme", palette: { accent: "#f36", bg: "#111" } }, eventNames: { [id]: "gig" }, pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "all" }] }] } as never;
+  const template = fx.template.replace("</title>", `</title>${PAGE_PATHS_MARK}${EVENT_PATHS_MARK}${EVENT_FILES_MARK}`);
+  for (const t of [template, fx.template]) {
+    serve(() => ({ ok: true, data: { ...kit, template: t } }));
+    const built = await builtOk({ ...input, site: paged, events } as never);
+    const server = buildSiteCollection({ site: built.site, urls: siteRenderUrls(input), template: t, release: fx.release, releaseRootNode: Buffer.from(fx.rootNode, "hex"), pagePaths: true, eventPaths: true, events });
+    assert.equal(built.root, server.root);
+    assert.equal(built.body.objects.some((o) => Buffer.from(o, "base64").includes("<h1>Gig</h1>")), t === template);
+  }
 });
 
 test("an Etherna deploy asks for the Etherna kit", async () => {

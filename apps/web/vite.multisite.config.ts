@@ -2,6 +2,7 @@ import { defineConfig, loadEnv, type UserConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { noEnvObject } from './vite-plugins/no-env-object'
 import { signedOut } from './vite-plugins/signed-out'
+import { wordsFirst } from './vite-plugins/words-first'
 import { CHAIN_RPC_ENV_VAR, parseChainRpcOverride } from './src/lib/chain/rpc-override'
 
 /**
@@ -25,6 +26,7 @@ const config: UserConfig = {
     signedOut(),
     svelte(),
     noEnvObject(),
+    wordsFirst(),
   ],
   server: {
     port: 5174,

@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { eventsPageSlug, hasPageAddresses, siteLink } from './lib/components/site/site-links.js';
-  import { clickedAddress, eventFound, hashRoute, leaveEvent, openAddress, readRoute, type Route } from './lib/components/site/site-route.js';
+  import { eventCanonical, eventsPageSlug, hasPageAddresses, pageFile, siteLink } from './lib/components/site/site-links.js';
+  import { clickedAddress, eventFound, leaveEvent, openAddress, readRoute, type Route } from './lib/components/site/site-route.js';
   import EventAtAddress from './lib/components/site/EventAtAddress.svelte';
   import { onMount } from 'svelte';
   import type { Site, SiteRuntimeConfig, NavStyleId } from '@woco/shared';
@@ -69,13 +69,19 @@
     return siteImageUrl(gatewayUrl, ref) || null;
   }
 
-  let route      = $state<Route>({ type: 'page', slug: '/' });
+  // Read before anything is drawn: else the home page is, with its pictures and requests, on the way to every other address.
+  // svelte-ignore state_referenced_locally
+  let route      = $state<Route>(site ? readRoute(site.siteId) : { type: 'page', slug: '/' });
   let menuOpen   = $state(false);
   let logoFailed = $state(false);
   let showIntro  = $state(false);
   let configReady = $state(false);
   /** WoCo has taken this website down. Every address it was published at keeps its own copy, so it asks. */
   let removed = $state(false);
+
+  /** The page this one was loaded as, and what its file says of itself: more than this script can, its events too. */
+  const openedAt = document.querySelector<HTMLMetaElement>('meta[name="woco-page"]')?.content;
+  const openedAs = document.querySelector<HTMLMetaElement>('meta[name="description"]')?.content;
 
   function show(next: Route | null): void {
     if (!next) return;
@@ -150,7 +156,8 @@
     configReady = true;
     window.SITE_CONFIG = config!;
     route = readRoute(site!.siteId);
-    const intro = navStyle === 'center-logo' && (site?.theme?.introAnimation !== false);
+    // Not over an event somebody was sent to: they came for that.
+    const intro = navStyle === 'center-logo' && (site?.theme?.introAnimation !== false) && route.type === 'page';
     applyTheme(); // must run before showIntro so CSS vars are set before the intro renders
     showIntro = intro;
     if (intro) setTimeout(() => { showIntro = false; }, 2400);
@@ -178,7 +185,7 @@
       history.back();
     } else {
       history.replaceState(history.state, '', new URL(`#/events/${eventId}`, window.location.href).href);
-      route = hashRoute();
+      route = readRoute(site!.siteId);
     }
   }
 
@@ -285,7 +292,8 @@
       // published HTML already carries the brand name for crawlers that run no script.
       const brand = site.theme.brandName;
       setTitle(page.slug === '/' || !page.title ? brand : page.title, brand);
-      const desc = page.metaDescription || (page.slug === '/' ? site.theme.siteDescription : '') || pageExcerpt(site, page);
+      const desc = page.metaDescription || (page.slug === '/' ? site.theme.siteDescription : '') ||
+        (`/${pageFile(page.slug)}` === openedAt ? openedAs : '') || pageExcerpt(site, page);
       let metaDesc = document.querySelector<HTMLMetaElement>('meta[name="description"]');
       if (!metaDesc) {
         metaDesc = document.createElement('meta');
@@ -487,6 +495,7 @@
         <EventPage
           eventId={route.eventId}
           {apiUrl}
+          pageUrl={eventCanonical(route.eventId)}
           onback={() => show(leaveEvent(site!.siteId))}
           seats={route.seats}
           onseats={(seriesId) => openSeats(route.type === 'event' ? route.eventId : '', seriesId)}

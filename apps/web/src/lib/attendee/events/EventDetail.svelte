@@ -115,6 +115,12 @@
   );
   let ticketQty = $state<Record<string, number>>({});
   let now = $state(Date.now());
+  /** The ticket type whose Pay was pressed: every ticket choice stays as it is until Stripe opens or the press comes to nothing. */
+  let payingSeries = $state<string | null>(null);
+  function setPaying(seriesId: string, paying: boolean) {
+    if (paying) payingSeries = seriesId;
+    else if (payingSeries === seriesId) payingSeries = null;
+  }
   let clockTimer: ReturnType<typeof setInterval>;
 
   const BEE_GATEWAY = import.meta.env.VITE_GATEWAY_URL || "https://gateway.woco-net.com";
@@ -367,6 +373,7 @@
         </p>
       </div>
     {:else}
+      <fieldset class="pay-lock" disabled={payingSeries !== null}>
       <div class="series-list">
         {#each event.series as s}
           {@const isPaid = !!(s.payment && parseFloat(s.payment.price) > 0)}
@@ -436,6 +443,7 @@
                       onholdlost={lost}
                       organiserName={creatorProfile?.displayName || undefined}
                       oncancelled={() => (serverSaysCancelled = true)}
+                      onpaying={(p) => setPaying(s.seriesId, p)}
                     />
                   {/snippet}
                 </SeatedSeries>
@@ -451,11 +459,13 @@
                 quantity={ticketQty[s.seriesId] ?? 1}
                 organiserName={creatorProfile?.displayName || undefined}
                 oncancelled={() => (serverSaysCancelled = true)}
+                onpaying={(p) => setPaying(s.seriesId, p)}
               />
             {/if}
           </div>
         {/each}
       </div>
+      </fieldset>
     {/if}
 
     <div class="actions-cta">
@@ -803,6 +813,13 @@
     cursor: pointer;
     font-family: inherit;
     min-width: 3.5rem;
+  }
+
+  /* Locks the ticket choice while Pay is on its way; no box of its own. */
+  .pay-lock { display: contents; }
+  .pay-lock:disabled .series-qty select {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .series-qty select:focus {

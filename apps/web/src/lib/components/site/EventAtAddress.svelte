@@ -1,6 +1,7 @@
 <script lang="ts">
   /** Shown while an event's address is matched to the event, and when the site has no such event. */
   import { onMount } from "svelte";
+  import { setNoIndex } from "../../seo/head.js";
   import { findEvent } from "./event-at-address.js";
 
   let { code, siteId, apiUrl, eventsHref, onfound }: {
@@ -22,7 +23,12 @@
       view = "failed";
     }
   }
-  onMount(look);
+  onMount(() => {
+    void look();
+    return () => setNoIndex(false);
+  });
+  // An address with no event is no page: a search engine that ran this script would list it otherwise.
+  $effect(() => setNoIndex(view === "none"));
 </script>
 
 <main class="event-lookup" aria-live="polite">

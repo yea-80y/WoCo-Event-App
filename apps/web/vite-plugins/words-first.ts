@@ -7,7 +7,7 @@ const APP_ROOT = '<div id="app"></div>'
  * Puts the stylesheet links after the place the page draws itself. In the head they hold back
  * everything, and a published event page has its event there as plain words with a look of their
  * own (`@woco/shared/site/event-page-details`): below them, those show at once. The page's script
- * waits for the stylesheet itself (`site-main.ts`), so the page is never drawn without it.
+ * waits for the stylesheet itself (`site/styled.ts`), so the page is never drawn without it.
  */
 export function wordsFirst(): Plugin {
   return {

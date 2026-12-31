@@ -1,4 +1,4 @@
-import { eventCodeAt, pagePath, pagesWithPaths, type Site } from "@woco/shared";
+import { canonicalPageUrl, eventAddresses, eventCodeAt, pagePath, pagesWithPaths, type Site } from "@woco/shared";
 
 /**
  * Links between a published site's pages. A site published with a file per page names the one it
@@ -40,12 +40,28 @@ export function pageFile(slug: string): string | null {
   return path === "" || pagesWithPaths(site() ?? { pages: [] }).some((p) => p.path === path) ? path : null;
 }
 
+/** The address of an event of this site, or null when it has none. Found once: every link of a list asks. */
+export function eventFile(eventId: string): string | null {
+  const names = hasPageAddresses() ? site()?.eventNames : undefined;
+  if (!names) return null;
+  if (events?.names !== names) events = { names, at: eventAddresses(names) };
+  return events.at.get(eventId) ?? null;
+}
+let events: { names: NonNullable<Site["eventNames"]>; at: ReadonlyMap<string, string> } | undefined;
+
+/** What an event's page calls its own address, as at publish: null for none, undefined when it is no page. */
+export function eventCanonical(eventId: string): string | null | undefined {
+  const file = eventFile(eventId);
+  return file === null ? undefined : (canonicalPageUrl(site()?.subEnsLabel, file) ?? null);
+}
+
 export const pageUrl = (file: string): string => siteRoot() + file;
 
 /** A stored link as this site should show it. */
 export function siteLink(href: string): string {
   if (!href.startsWith("#/") || !hasPageAddresses()) return href;
-  return pageUrl(pageFile(href.slice(1)) ?? href);
+  const event = /^#\/events\/([^/?]+)$/.exec(href);
+  return pageUrl((event ? eventFile(event[1]!) : pageFile(href.slice(1))) ?? href);
 }
 
 /** Whether a full address is one this site draws itself, without loading a page again. */

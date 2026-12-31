@@ -715,7 +715,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     Losing it fails CLOSED: unlisted events stop selling until re-created; listed ones fall back
     to the directory. The server cannot rebuild it (creators are not enumerable); an operator can
     restore one organiser's records, best effort, from their creator index
-    `woco/event/creator/{address}`. Unreadable = `/api/health` `eventFeedSigners` alarm)
+    `woco/event/creator/{address}`. A website's publish reads it too: with no record, a cancelled
+    event's page goes at the next publish. Unreadable = `/api/health` `eventFeedSigners` alarm)
   keyring-high-water.json (#186 — per account, the highest key-ring generation this server has seen.
     A chain read below it PAUSES that organiser's sales (never serves the remembered ring: rings are
     unsigned), so a lagging replica after a restart cannot hand back an older generation's keys.

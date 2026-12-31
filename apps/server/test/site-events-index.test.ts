@@ -293,3 +293,20 @@ test("remove builds on what was just written; removing an absent event writes no
   assert.equal(again.status, 200);
   assert.deepEqual(writes, [], "nothing to remove, nothing written");
 });
+
+test("a website is not published with pages for its events while its own list of them cannot be read", async () => {
+  const { siteEventsRefusal } = await import("../src/lib/site/site-event-copies.js");
+  const eventId = randomUUID();
+  const copies = { at: 1, events: [{ eventId, head: { title: "Gig", event: { startDate: "2027-01-01T19:00:00.000Z", when: "Friday", series: [] } } }] };
+  chunkReads500 = true;
+  try {
+    for (const how of ["error", "lookup-failed"] as const) {
+      const siteId = `unread-${randomUUID()}`;
+      feeds.set(hex(shared.siteEventsIndexTopic(siteId)), how);
+      assert.equal((await siteEventsRefusal(siteId, "0x" + "ab".repeat(20), copies))?.status, 503, how);
+    }
+  } finally {
+    chunkReads500 = false;
+  }
+  assert.equal((await siteEventsRefusal(`new-${randomUUID()}`, "0x" + "ab".repeat(20), copies))?.status, 409, "none listed is not the same");
+});

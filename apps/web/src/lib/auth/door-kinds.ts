@@ -34,7 +34,7 @@ export interface DoorKindIo {
 
 const liveIo: DoorKindIo = {
   // The recovery family's store: the record goes where the code's own envelope goes, and the passkey record already does.
-  probe: (owner) => probeSoc(owner, doorKindSocIdentifier(), { thorough: true, gatewayUrl: FEED_ROUTES.recoveryPortability.gatewayUrl }),
+  probe: (owner) => probeSoc(owner, doorKindSocIdentifier(), { ...FEED_ROUTES.recoveryPortability, thorough: true }),
   now: () => Date.now(),
   timeoutMs: DOOR_KIND_READ_MS,
 };
