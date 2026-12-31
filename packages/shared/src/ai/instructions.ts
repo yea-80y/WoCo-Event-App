@@ -12,7 +12,8 @@ import { EVENT_LINK_CURRENCIES, EVENT_LINK_LIMITS, EVENT_LINK_ROUTE } from "../e
 import { EVENT_GENRES_MAX, GENRE_VOCAB } from "../event/tags.js";
 import { MIN_TICKET_PRICE } from "../features.js";
 import {
-  SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_PHOTOS, SITE_LINK_ROUTE,
+  SITE_LINK_BLOCK, SITE_LINK_COLOURS, SITE_LINK_CORNERS, SITE_LINK_FONTS, SITE_LINK_HEADINGS, SITE_LINK_LIMITS, SITE_LINK_OPENINGS, SITE_LINK_PHOTOS,
+  SITE_LINK_ROUTE,
 } from "../site/site-link.js";
 
 export const APP_URL = "https://woco.eth.limo";
@@ -82,6 +83,7 @@ First, once each:
 - colours=${SITE_LINK_COLOURS.join("~")}, each a 6-digit hex without the #
 - fonts=headings~reading text, from: ${Object.keys(SITE_LINK_FONTS).join(", ")}
 - corners: ${listed(Object.keys(SITE_LINK_CORNERS))}
+- opening=${SITE_LINK_OPENINGS[0]}, only if they want it: their logo parts down the middle as the site opens
 
 Then each page in turn, the home page first:
 - page=/address~Title, for example page=/~Home and page=/about~About. The menu is made from these.
@@ -92,13 +94,19 @@ In a block or column:
 - heading=size~words. Size: ${listed(SITE_LINK_HEADINGS)}
 - text=words. **bold** and *italic* work, links do not.
 - photo=shape~what belongs there. Shape: ${listed(SITE_LINK_PHOTOS)}. The person adds the photo.
-- button=label~/address of a page, or a full https:// address the person gave you
+- button=label~/address of a page, or a full https:// address from the person or their website
 - ticker=words~words~words, big words moving past
 
 Across the page, each on its own:
 - events=title (their events on sale), contact=title (a contact form), hours=day~times (repeat for each line)
 
 Design it for this person, not from a template: colours and fonts that fit them, a first screen that says who they are, bands that differ, short text. 2 to 4 pages, up to ${SITE_LINK_LIMITS.pages}.
+
+If they already have a website, and it is theirs:
+- Open every page in its menu first. Keep its pages, words and order.
+- Take its colours and fonts from its code or a screenshot. If you can see neither, say you guessed them and ask for a screenshot.
+- What stays on another site, such as a shop, is a button to its full https:// address.
+- Events sold on other sites: a row for each, with its name, its date and a button to its own page there. events= shows only events on WoCo.
 
 Example:
 ${SITE_LINK_EXAMPLE}
