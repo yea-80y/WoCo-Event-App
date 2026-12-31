@@ -92,7 +92,7 @@ export function linksToAgree(site: Site, origin: SiteLinkOrigin | null): Outside
   return outsideLinks(site).filter((l) => asked.has(addressOwner(l.href)));
 }
 
-/** What is still asked about once `shown` is agreed to: an address that was not in front of the person is one they have not seen. */
+/** What is still asked about once `shown` is agreed to: a site that was not in front of the person is one they have not agreed to. */
 export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLink[]): string[] {
   const agreed = new Set(shown.map((l) => addressOwner(l.href)));
   return origin.outside.filter((href) => !agreed.has(addressOwner(href)));

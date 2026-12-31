@@ -20,13 +20,13 @@ import { resolveMantarayPath } from "../src/swarm/mantaray.js";
 
 const NOW = Date.parse("2027-01-10T12:00:00.000Z");
 const PIC = "ef".repeat(32);
-const GIG: OutsideEvent = { title: "Courtney Hadwin", starts: "2027-01-29T19:30", at: "2027-01-29T19:30:00.000Z", place: "The Black Prince", href: "https://www.skiddle.com/e/43017875", imageRef: PIC };
+const GIG: OutsideEvent = { title: "Friday Live", starts: "2027-01-29T19:30", at: "2027-01-29T19:30:00.000Z", place: "The Old Mill", href: "https://www.skiddle.com/e/10000001", imageRef: PIC };
 const cards = (...outsideEvents: unknown[]) => outsideCards({ outsideEvents: outsideEvents as OutsideEvent[] });
 
 test("one is shown as it was given: its day in words, and whose address it is", () => {
   assert.deepEqual(cards(GIG), [{
-    outside: 0, title: "Courtney Hadwin", startDate: "2027-01-29T19:30:00.000Z", when: "Fri, 29 Jan 2027 · 19:30", location: "The Black Prince",
-    href: "https://www.skiddle.com/e/43017875", host: "skiddle.com",
+    outside: 0, title: "Friday Live", startDate: "2027-01-29T19:30:00.000Z", when: "Fri, 29 Jan 2027 · 19:30", location: "The Old Mill",
+    href: "https://www.skiddle.com/e/10000001", host: "skiddle.com",
   }]);
   assert.equal(cards({ ...GIG, starts: "2028-02-29" })[0]!.when, "Tue, 29 Feb 2028");
 });
@@ -87,8 +87,8 @@ test("a list holds both kinds by its one rule: soonest first, begun ones gone, n
   const outside = cards(GIG, { ...GIG, title: "Over", starts: "2027-01-02", at: undefined }, { ...GIG, title: "Star", starts: "2027-03-01", at: undefined });
   const mine = [own(1, "2027-02-10"), own(2, "2027-01-20")];
   const on = (grid: Parameters<typeof listCards>[0]) => listCards(grid, mine, outside, NOW).map((c) => c.title);
-  assert.deepEqual(on({ mode: "upcoming" }), ["Own 2", "Courtney Hadwin", "Own 1", "Star"]);
-  assert.deepEqual(on({ mode: "upcoming", max: 2 }), ["Own 2", "Courtney Hadwin"]);
+  assert.deepEqual(on({ mode: "upcoming" }), ["Own 2", "Friday Live", "Own 1", "Star"]);
+  assert.deepEqual(on({ mode: "upcoming", max: 2 }), ["Own 2", "Friday Live"]);
   assert.equal(on({ mode: "all" }).at(-1), "Over");
   const site = { pages: [{ slug: "/", title: "", sections: [{ id: "g", type: "eventsGrid", mode: "upcoming", max: 2 }] }], outsideEvents: [GIG, GIG, GIG] } as unknown as Site;
   assert.deepEqual([...eventsShown(site, mine, NOW)].sort(), ["e1", "e2"], "one of ours they push off the list keeps its page: it is back once they are over");
@@ -122,7 +122,7 @@ const build = (outsideEvents?: unknown, events: unknown = { at: NOW, events: [] 
 test("the published page says them and leads to them, for whoever runs no script", async () => {
   const c = build([GIG, { ...GIG, title: `<img src=x onerror=alert(1)>"'`, place: "</main><script>x</script>", href: `https://a.example/?q="><script>` }]);
   const html = await c.open("events");
-  assert.match(html, /<h2>Coming up<\/h2><h3><a href="https:\/\/www\.skiddle\.com\/e\/43017875">Courtney Hadwin<\/a><\/h3><p>Fri, 29 Jan 2027 · 19:30 - The Black Prince<\/p>/);
+  assert.match(html, /<h2>Coming up<\/h2><h3><a href="https:\/\/www\.skiddle\.com\/e\/10000001">Friday Live<\/a><\/h3><p>Fri, 29 Jan 2027 · 19:30 - The Old Mill<\/p>/);
   const main = html.slice(html.indexOf("<main>"), html.indexOf("</main>") + 7);
   assert.ok(!main.includes("<img") && !main.includes("<script") && main.includes("&lt;img src=x"), main);
   assert.equal(await c.open("site-events.json"), "[]", "never among the site's own events");

@@ -235,7 +235,10 @@
   });
 
   /** Put a site on screen as the one being worked on. */
+  /** Which design is on screen, for work that ends later. Not its id: the first Publish gives it another. */
+  let design = $state(0);
   function show(next: Site, events: SiteEventEntry[], origin: SiteLinkOrigin | null = null) {
+    design++;
     site = next;
     siteEvents = events;
     fromLink = origin;
@@ -541,10 +544,10 @@
     }
     if (edit.op === 'photo') {
       if (!(edit.file instanceof File)) return;
-      const forSite = site.siteId;
+      const begunOn = design;
       try {
         const ref = await addSitePhoto(edit.file, { canUpload: stripeVerified === true, gatewayUrl });
-        const part = site.siteId === forSite ? findPart(site, edit.item) : null;
+        const part = design === begunOn ? findPart(site, edit.item) : null;
         if (part?.kind !== 'image') return;
         part.ref = ref;
         part.alt ||= edit.file.name.replace(/\.[^.]+$/, '').slice(0, 160);
@@ -1469,7 +1472,8 @@
           published={!!feedHash || publishState === 'done'}
           onsiteeventschange={(ev) => siteEvents = ev}
           outsideEvents={site.outsideEvents ?? []}
-          onoutsidechange={(ev, forSite) => { if (site.siteId === forSite) site.outsideEvents = ev.length > 0 ? ev : undefined; }}
+          {design}
+          onoutsidechange={(ev, begunOn) => { if (design === begunOn) site.outsideEvents = ev.length > 0 ? ev : undefined; }}
           gateway={gatewayUrl}
           addPhoto={(file) => addSitePhoto(file, { canUpload: stripeVerified === true, gatewayUrl })}
         />

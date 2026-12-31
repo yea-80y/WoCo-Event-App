@@ -13,24 +13,28 @@
   import { addressTyped, anotherDate, changeOutside, dayTyped, putPicture, timeTyped } from "../outside-list.js";
 
   interface Props {
-    siteId: string;
+    /** Which design is on screen: another may be open by the time a page is read. */
+    design: number;
     events: OutsideEvent[];
     /** Signed in: our server reads pages for organisers only. */
     canRead: boolean;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
-    /** `forSite`: the one it was begun on; another may be open by the time a page is read. */
-    onchange: (events: OutsideEvent[], forSite: string) => void;
+    onchange: (events: OutsideEvent[], begunOn: number) => void;
   }
-  let { siteId, events, canRead, gateway, addPhoto, onchange }: Props = $props();
+  let { design, events, canRead, gateway, addPhoto, onchange }: Props = $props();
 
   let address = $state("");
   let reading = $state(false);
   let note = $state("");
   let open = $state<number | null>(null);
   let photoError = $state<{ at: number; text: string } | null>(null);
-  /** The list before the last removal. The builder's own undo is for the pages. */
-  let before = $state.raw<{ siteId: string; events: OutsideEvent[] } | null>(null);
+  /**
+   * The list before the last removal, while what is on screen is still what that left: another tab
+   * may have changed it since. The builder's own undo is for the pages.
+   */
+  let before = $state.raw<{ design: number; events: OutsideEvent[]; left: string } | null>(null);
+  const canPutBack = $derived(before !== null && before.design === design && before.left === JSON.stringify(events));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   const full = $derived(events.length >= OUTSIDE_EVENTS_MAX);
@@ -39,14 +43,14 @@
   const missing = (e: OutsideEvent): string =>
     [!e.title.trim() && "a name", !isOutsideStart(e.starts) && "a date", !outsideHref(e.href) && "an https:// address"].filter(Boolean).join(", ");
 
-  function set(next: OutsideEvent[], forSite = siteId) {
+  function set(next: OutsideEvent[], begunOn = design) {
     before = null;
-    onchange(next, forSite);
+    onchange(next, begunOn);
   }
   const patch = (i: number, change: Partial<OutsideEvent> | null) => { if (change) set(changeOutside(events, i, change)); };
 
   async function add() {
-    const typed = address.trim(), forSite = siteId;
+    const typed = address.trim(), begunOn = design;
     if (!typed || reading || full) return;
     const to = outsideHref(/^[a-z][a-z0-9+.-]*:/i.test(typed) ? typed : `https://${typed}`);
     note = "";
@@ -76,17 +80,17 @@
     const place = starts ? words(read.location, OUTSIDE_EVENT_LIMITS.place) : "";
     // Read again: the list may have changed while the page was being fetched.
     open = events.length;
-    set([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href: to.href }], forSite);
+    set([...events, { title, starts, ...(starts ? { at: outsideStartsAt(starts) ?? undefined } : {}), ...(place ? { place } : {}), href: to.href }], begunOn);
     address = "";
     note = title ? "Check the name, date and time against the event's own page." : `Nothing could be read from ${to.host}, so type the name and date.`;
   }
 
   function removeWhere(gone: (e: OutsideEvent, i: number) => boolean) {
-    const was = { siteId, events };
+    const was = events, left = events.filter((e, i) => !gone(e, i));
     open = null;
     note = "";
-    set(events.filter((e, i) => !gone(e, i)));
-    before = was;
+    set(left);
+    before = { design, events: was, left: JSON.stringify(left) };
   }
 
   async function pick(i: number, e: Event) {
@@ -95,10 +99,10 @@
     input.value = "";
     if (!file) return;
     photoError = null;
-    const { href } = events[i]!, forSite = siteId;
+    const { href } = events[i]!, begunOn = design;
     try {
       const imageRef = await addPhoto(file);
-      set(putPicture(events, i, href, imageRef), forSite);
+      set(putPicture(events, i, href, imageRef), begunOn);
     } catch (err) {
       photoError = { at: i, text: err instanceof Error && err.message ? err.message : "That picture could not be added." };
     }
@@ -119,7 +123,7 @@
   </form>
   {#if full}<p class="said">A website can list {OUTSIDE_EVENTS_MAX} events from other sites. Remove one to add another.</p>
   {:else if note}<p class="said" role="status">{note}</p>{/if}
-  {#if before?.siteId === siteId}
+  {#if canPutBack}
     <p class="said" role="status">Removed. <button type="button" class="text" onclick={() => set(before!.events)}>Put back</button></p>
   {/if}
 

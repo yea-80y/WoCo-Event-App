@@ -65,7 +65,7 @@ Publish uploads from it and the server lists them on the gateway from it.
 
 **Events on other sites** (`Site.outsideEvents`, `site/outside-events.ts`): a venue can list what it sells on Skiddle or
 elsewhere, so its website can move before its ticket sales do. Each is a name, a date, a place, a picture and the https
-address a visitor goes to. They are drawn in the same lists by the same rules as WoCo events, and are never one: no page
+address a visitor goes to. They are drawn in the same lists by the same rules as WoCo events (a list of featured events shows WoCo's only), and are never one: no page
 of their own, no ticket, not in `site-events.json`, not in the directory. The entries are written by the browser and nothing
 checks them at save, so `outsideCards()` rebuilds every one each time it is shown. Their words are built without a clock,
 a time zone or `Intl`: the browser and the server each build the page and must agree to the byte. `starts` is the time at

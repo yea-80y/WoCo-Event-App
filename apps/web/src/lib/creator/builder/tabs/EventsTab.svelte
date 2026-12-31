@@ -18,12 +18,13 @@
     published: boolean;
     onsiteeventschange: (events: SiteEventEntry[]) => void;
     outsideEvents: OutsideEvent[];
-    onoutsidechange: (events: OutsideEvent[], forSite: string) => void;
+    design: number;
+    onoutsidechange: (events: OutsideEvent[], begunOn: number) => void;
     gateway: string;
     addPhoto: (file: File) => Promise<string>;
   }
 
-  let { siteId, siteEvents, published, onsiteeventschange, outsideEvents, onoutsidechange, gateway, addPhoto }: Props = $props();
+  let { siteId, siteEvents, published, onsiteeventschange, outsideEvents, design, onoutsidechange, gateway, addPhoto }: Props = $props();
 
   type LoadState = "loading" | "ready" | "unauth" | "error";
 
@@ -313,7 +314,7 @@
     </div>
   {/if}
 
-  <OutsideEvents {siteId} events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
+  <OutsideEvents {design} events={outsideEvents} canRead={auth.isConnected} {gateway} {addPhoto} onchange={onoutsidechange} />
 </div>
 
 <style>
