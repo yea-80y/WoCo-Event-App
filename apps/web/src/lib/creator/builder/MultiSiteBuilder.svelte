@@ -132,7 +132,7 @@
   onDestroy(() => publishAbort?.abort());
   /** Left, or taken off the screen by a sign-in that cannot organise yet: nothing goes out from here any more. */
   let gone = false;
-  onDestroy(() => { keepLinkDesign(); gone = true; });
+  onDestroy(() => { keepUnsaved(); gone = true; });
   /** What the last deploy did with this site's sub-ENS name. The name update is
    *  fire-and-forget on the server, so a skip used to leave no trace anywhere
    *  the organiser could see it (#484). */
@@ -573,8 +573,7 @@
         if (landed) showNow();
         return landed;
       }
-      const landed = changeDraft(was.owner ? [was.owner] : [draftOwner, ''], was.siteId, put,
-        design === was.design ? { site: $state.snapshot(site) as Site, events: $state.snapshot(siteEvents), ...(fromLink ? { link: $state.snapshot(fromLink) } : {}) } : undefined);
+      const landed = changeDraft(was.owner ? [was.owner] : [draftOwner, ''], was.siteId, put);
       draftsVersion++;
       return landed;
     };
@@ -1262,16 +1261,16 @@
     tab = 'brand';
   }
 
-  /** A design from a link is theirs once they have opened it, changed or not, however they leave it. */
-  function keepLinkDesign() {
-    if (screen === 'builder' && fromLink && savedAs) {
+  /** A design from a link is theirs once they have opened it, changed or not, however they leave it; and one a picture is still coming to has to be kept for it. */
+  function keepUnsaved() {
+    if (screen === 'builder' && savedAs && (fromLink || photosComing() > 0)) {
       draftUnsaved = !saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink));
     }
   }
 
   function goToMySites() {
     if (publishPressed) return;
-    keepLinkDesign();
+    keepUnsaved();
     leaveLink();
     // Refresh the card of a site WoCo holds; an unpublished one is listed from its draft.
     if (mySites.some((r) => r.siteId === site.siteId)) {

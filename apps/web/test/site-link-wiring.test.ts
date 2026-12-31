@@ -134,8 +134,9 @@ test("a day chosen for a found event is one to come, and not in the list already
 
 test("a design from a link is kept however its screen is left, and Publish waits for pictures", () => {
   const src = builder;
-  assert.match(src, /onDestroy\(\(\) => \{ keepLinkDesign\(\); gone = true; \}\);/);
-  assert.match(src, /function goToMySites\(\) \{\s*if \(publishPressed\) return;\s*keepLinkDesign\(\);/);
+  assert.match(src, /onDestroy\(\(\) => \{ keepUnsaved\(\); gone = true; \}\);/);
+  assert.match(src, /function goToMySites\(\) \{\s*if \(publishPressed\) return;\s*keepUnsaved\(\);/);
+  assert.match(body("keepUnsaved"), /savedAs && \(fromLink \|\| photosComing\(\) > 0\)/);
   assert.match(src, /async function handlePublish\(\) \{[^}]*?if \(photosComing\(\) > 0\) return showPublishError/);
   assert.match(src, /edit\.item === 'logo'\) return;/, "the page, which is not trusted, cannot set the logo");
 });

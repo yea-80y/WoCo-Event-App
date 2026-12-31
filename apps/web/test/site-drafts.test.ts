@@ -150,9 +150,9 @@ test("a picture ready after its website left the screen goes into that one, wher
   assert.equal(readDraft("", "three")!.site.theme.logoSwarmRef, "held:1", "it stays with whoever has it");
   assert.equal(readDraft(A, "three"), null);
   assert.equal(changeDraft([A], "one", () => false), false, "its place is gone: nothing is written");
-  assert.equal(changeDraft([A], "gone", logo), false);
-  assert.equal(changeDraft([A], "two", logo, { site: named("two", "Never kept"), events: [] }), true, "one opened and left unchanged had no draft yet");
-  assert.equal(readDraft(A, "two")!.site.theme.logoSwarmRef, "held:1");
+  dropDraft(A, "one");
+  assert.equal(changeDraft([A, ""], "one", logo), false);
+  assert.equal(readDraft(A, "one"), null, "deleted meanwhile, it stays deleted");
 });
 
 test("which website a link became is remembered per account, and is not a draft", () => {

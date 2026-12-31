@@ -76,13 +76,15 @@ export function readDraft(owner: DraftOwner, siteId: string): SiteDraft | null {
 }
 
 /**
- * Changes a website that is no longer on screen, where it is kept. Its first owner here that has it
- * is the one; `else` is what it was, for one that had no draft yet. False: nothing was changed.
+ * Changes a website that is no longer on screen, where it is kept: with the first of these owners
+ * that has it. False: nothing was changed. One deleted since is not brought back.
  */
-export function changeDraft(owners: readonly DraftOwner[], siteId: string, change: (site: Site) => boolean, or?: Pick<SiteDraft, "site" | "events" | "link">): boolean {
-  const kept = owners.map((owner) => ({ owner, d: readDraft(owner, siteId) })).find((x) => x.d);
-  const d = kept?.d ?? or;
-  return !!d && change(d.site) && saveDraft(kept?.owner ?? owners[0]!, d.site, d.events, undefined, d.link);
+export function changeDraft(owners: readonly DraftOwner[], siteId: string, change: (site: Site) => boolean): boolean {
+  for (const owner of owners) {
+    const d = readDraft(owner, siteId);
+    if (d) return change(d.site) && saveDraft(owner, d.site, d.events, undefined, d.link);
+  }
+  return false;
 }
 
 export function dropDraft(owner: DraftOwner, siteId: string): void {
