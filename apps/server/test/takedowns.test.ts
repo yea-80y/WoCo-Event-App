@@ -577,6 +577,14 @@ describe("taking it down", () => {
     assert.ok((await actions.previewTakedown("site", "s2-site-one", torn.deps))!.notes.some((n) => /published pages cannot be read/.test(n)));
   });
 
+  test("the preview of an event says its words stay in a website's files, and names its organiser's websites only", async () => {
+    const said = async (over = {}) => (await actions.previewTakedown("event", EVENT, world(over).deps))!.notes.filter((n) => /until that website is published again/.test(n));
+    const [theirs] = await said();
+    assert.match(theirs ?? "", /s2-site-one/);
+    const [elsewhere] = await said({ builds: () => [{ kind: "site", id: "s2-theirs", owner: "0x" + "77".repeat(20), latestRef: SITE_PAGE, manifest: SITE_FEED }] });
+    assert.ok(elsewhere && !elsewhere.includes("s2-theirs"));
+  });
+
   test("the row says where to find what was judged, also when the picture was left up", async () => {
     const { deps } = world();
     assert.ok((await press(deps, { picture: "leave" })).ok);
