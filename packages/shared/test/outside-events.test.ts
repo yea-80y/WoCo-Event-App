@@ -13,7 +13,7 @@ import { hexToBytes } from "@noble/hashes/utils.js";
 import { buildSiteCollection, SITE_INDEX_DOCUMENT } from "../src/site/collection.js";
 import { eventsShown, listCards, type EventCard } from "../src/site/events-grid.js";
 import { eachSiteImage } from "../src/site/layout.js";
-import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideCards, outsideHref, outsideStartsAt } from "../src/site/outside-events.js";
+import { isOutsideStart, OUTSIDE_EVENT_LIMITS, OUTSIDE_EVENTS_MAX, outsideCards, outsideHref, outsideStartsAt, outsideWhen } from "../src/site/outside-events.js";
 import { EVENT_FILES_MARK, EVENT_PATHS_MARK, PAGE_PATHS_MARK } from "../src/site/page-paths.js";
 import type { OutsideEvent, Page, Site } from "../src/site/types.js";
 import { resolveMantarayPath } from "../src/swarm/mantaray.js";
@@ -29,6 +29,11 @@ test("one is shown as it was given: its day in words, and whose address it is", 
     href: "https://www.skiddle.com/e/10000001", host: "skiddle.com",
   }]);
   assert.equal(cards({ ...GIG, starts: "2028-02-29" })[0]!.when, "Tue, 29 Feb 2028");
+});
+
+test("a start on its own reads as it will in the list", () => {
+  for (const starts of [GIG.starts, "2028-02-29"]) assert.equal(outsideWhen(starts), cards({ ...GIG, starts })[0]!.when);
+  for (const none of ["", "2027-02-31", "soon"]) assert.equal(outsideWhen(none), "");
 });
 
 test("the words and the order never depend on where the page is built", () => {

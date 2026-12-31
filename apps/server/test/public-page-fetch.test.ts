@@ -133,7 +133,8 @@ test("an unknown name and an internal one read the same", async () => {
 test("a redirect is followed, and checked like the first address", async () => {
   const { d } = deps({ "site.example": ["127.0.0.1"], "internal.example": ["127.0.0.2"] });
   serve((req, res) => (req.url === "/old" ? redirectTo("/new")(req, res) : html(req, res)));
-  assert.equal(Buffer.from((await fetchPublicPage(site("/old"), REQUEST, d)).body).toString(), PAGE);
+  const moved = await fetchPublicPage(site("/old"), REQUEST, d);
+  assert.deepEqual([Buffer.from(moved.body).toString(), moved.url], [PAGE, site("/new").href], "and it says where it ended");
   assert.deepEqual(hits, ["/old", "/new"]);
 
   for (const to of [`http://127.0.0.2:${port}/`, `http://internal.example:${port}/`, "file:///etc/passwd", "http://[/"]) {
@@ -162,9 +163,9 @@ test("a compressed page is unpacked, and the limit counts what it unpacks to", a
 test("only a successful page of the wanted type has a body", async () => {
   const { d } = deps({ "site.example": ["127.0.0.1"] });
   serve((_, res) => { res.writeHead(404, { "content-type": "text/html" }).end(PAGE); });
-  assert.deepEqual(await fetchPublicPage(site(), REQUEST, d), { status: 404, contentType: "text/html", body: new Uint8Array(0) });
+  assert.deepEqual(await fetchPublicPage(site(), REQUEST, d), { url: site().href, status: 404, contentType: "text/html", body: new Uint8Array(0) });
   serve((_, res) => { res.writeHead(200, { "content-type": "application/json" }).end("{}"); });
-  assert.deepEqual(await fetchPublicPage(site(), REQUEST, d), { status: 200, contentType: "application/json", body: new Uint8Array(0) });
+  assert.deepEqual(await fetchPublicPage(site(), REQUEST, d), { url: site().href, status: 200, contentType: "application/json", body: new Uint8Array(0) });
 });
 
 test("an answer that is not a page ends the import, whatever shape it has", { timeout: 5000 }, async () => {

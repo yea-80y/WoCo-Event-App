@@ -45,6 +45,9 @@ function whenWords({ day, time }: { day: Date; time?: string }): string {
   return time ? `${date} · ${time}` : date;
 }
 
+/** The same words for a start on its own, before it is in any list. */
+export const outsideWhen = (starts: string): string => { const read = readStarts(starts); return read ? whenWords(read) : ""; };
+
 /**
  * The moment a list counts it as begun, worked out once, on the organiser's device, whose time
  * zone is taken for the venue's. With no time given it is on until its day is over.
