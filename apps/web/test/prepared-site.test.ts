@@ -84,13 +84,13 @@ test("each thing only the person can do is listed until it is done", () => {
   assert.deepEqual(texts("name=A&page=Home&gallery=Inside%20the%20mill&gallery="), ["Add the photos for “Inside the mill”.", "Add the photos for your gallery."]);
   assert.match(texts("name=A&page=Home&button=Book%20now")[0]!, /“Book now”/);
   assert.match(texts("name=A&page=Home&contact=Say%20hello")[0]!, /email address/);
-  assert.match(texts("name=A&page=Home&events=What%27s%20on")[0]!, /^Pick the events to show\. .*on sale somewhere else.*WoCo instead\.$/);
+  assert.match(texts("name=A&page=Home&events=What%27s%20on")[0]!, /^Add your events: .*old website.*on sale somewhere else.*WoCo instead\.$/);
   assert.match(texts("name=A&page=Home&hours=Mon~9-5")[0]!, /opening hours/);
 });
 
 test("the words that are on no page are shown: how search results describe the website", () => {
   const about = leftToDo(design("name=A&about=Best%20in%20town&heading=x"), []);
-  assert.deepEqual(about, [{ text: "Check how search results and shared links describe your website:", quote: "Best in town", place: { tab: "brand" } }]);
+  assert.deepEqual(about, [{ text: "Check how search results and shared links describe your website:", quote: "Best in town", place: { tab: "brand" }, check: "about" }]);
   assert.deepEqual(leftToDo(design("name=A&heading=x"), []), []);
 });
 
@@ -99,12 +99,20 @@ test("filling it in takes it off, and Show me leads to the right section", () =>
   const visit = site.pages[1]!;
   const before = leftToDo(site, []);
   const sectionOf = (type: string) => visit.sections.find((s) => s.type === type)!.id;
-  assert.deepEqual(before.map((t) => t.place), [{ section: sectionOf("contactForm") }, { tab: "events" }]);
+  assert.deepEqual(before.map((t) => t.place), [{ section: sectionOf("contactForm") }, { tab: "events", elsewhere: true }]);
   for (const s of visit.sections) {
     if (s.type === "contactForm") s.emailTo = "hello@example.com";
     if (s.type === "layout") for (const r of s.rows) for (const c of r.columns) for (const i of c.items) if (i.kind === "image") i.ref = "a".repeat(64);
   }
   assert.deepEqual(leftToDo(site, [{} as never]), []);
+});
+
+test("what the design cannot show was seen to is crossed off by the person, and only that", () => {
+  const site = design("name=A&about=Best%20in%20town&page=Home&events=Soon&hours=Mon~9-5&contact=Hi&listing=B~2099-01-08T19:30~C~https://tickets.example/1");
+  const checks = leftToDo(site, []).map((t) => t.check);
+  assert.deepEqual(checks, ["about", undefined, "elsewhere", "hours"]);
+  assert.deepEqual(leftToDo(design("name=A&events=Soon"), []).map((t) => t.check), ["events"]);
+  assert.deepEqual(leftToDo(site, [], ["about", "hours", "elsewhere"]).map((t) => t.place), [{ section: site.pages[0]!.sections.find((s) => s.type === "contactForm")!.id }], "an address still missing cannot be waved through");
 });
 
 test("each picture still to come is asked for by its own words and page, and goes from the list once it is there", () => {

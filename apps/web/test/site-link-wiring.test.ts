@@ -119,6 +119,27 @@ test("deleting a draft never writes over a list that was not read", () => {
   assert.match(body("handleDeleteDraft"), /if \(mySites\.some\(\(r\) => r\.siteId === rec\.siteId\)\) \{\s*mySites = [^\n]*\s*saveMySites\(auth\.parent, mySites\);\s*\}/);
 });
 
+test("Show me brings a picture's own box into view, on its page and beside or over the builder", () => {
+  assert.match(body("showPlace"), /if \(page\) \{\s*openSection = \{ id: place\.section, pageOnly: true \};\s*toShow = \{ page, item: place\.item! \};\s*if \(canvasWide\) canvasCollapsed = false;\s*else mobilePreviewOpen = true;/);
+  assert.equal(builder.split("show={toShow}").length, 3, "both previews are told");
+  const layer = code("src/lib/components/site/layout/edit-layer.ts");
+  assert.match(layer, /if \(typeof v\.item === "string"\) seek = v\.item;\s*find\(\);/);
+  assert.match(layer, /!lifting\) \{ find\(\); refresh\(\); \}/, "and looked for again until its page is drawn");
+});
+
+test("a day chosen for a found event is one to come, and not in the list already", () => {
+  const found = code("src/lib/creator/builder/tabs/FoundEvents.svelte");
+  assert.match(found, /one = day && day >= today \? settled\(e, day\) : null; return one && !has\(one\) \? \[one\] : \[\];/);
+});
+
+test("a design from a link is kept however its screen is left, and Publish waits for pictures", () => {
+  const src = builder;
+  assert.match(src, /onDestroy\(\(\) => \{ keepLinkDesign\(\); gone = true; \}\);/);
+  assert.match(src, /function goToMySites\(\) \{\s*if \(publishPressed\) return;\s*keepLinkDesign\(\);/);
+  assert.match(src, /async function handlePublish\(\) \{[^}]*?if \(photosComing\(\) > 0\) return showPublishError/);
+  assert.match(src, /edit\.item === 'logo'\) return;/, "the page, which is not trusted, cannot set the logo");
+});
+
 test("the note keeps a link's words apart from WoCo's own", () => {
   const note = code("src/lib/creator/builder/LinkSiteNote.svelte");
   assert.match(note, /<summary><strong>\{owner\}<\/strong> <span class="count">/, "whose address it is, from the address, never beside the link's words");

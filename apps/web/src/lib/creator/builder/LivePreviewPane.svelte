@@ -18,6 +18,9 @@
     onedit?: (edit: SiteEdit, say: (text: string) => void) => void;
     /** The page open in the editor; the preview goes to it. */
     page?: string;
+    /** A part to bring into view and mark, once. */
+    show?: { page: string; item: string } | null;
+    onshown?: () => void;
     /** Fullscreen overlay (small screens) instead of a docked panel. */
     overlay?: boolean;
     onclose?: () => void;
@@ -29,7 +32,7 @@
     /** Collapse the docked pane (desktop split view only). */
     onminimize?: () => void;
   }
-  let { data, photos = {}, onedit, page, overlay = false, onclose, left = 0, onleft, onopenfull, onminimize }: Props = $props();
+  let { data, photos = {}, onedit, page, show = null, onshown, overlay = false, onclose, left = 0, onleft, onopenfull, onminimize }: Props = $props();
 
   let iframeEl = $state<HTMLIFrameElement | undefined>();
   let loaded = $state(false);
@@ -62,6 +65,13 @@
   });
   $effect(() => { if (ready) post({ type: 'woco-edit-view', scale: overlay ? 1 : scale }); });
   $effect(() => { if (ready && page) post({ type: 'woco-edit-view', page }); });
+  $effect(() => {
+    if (!ready || !show) return;
+    post({ type: 'woco-edit-view', ...show });
+    onshown?.();
+  });
+  let pane = $state<HTMLElement | undefined>();
+  onMount(() => { if (overlay) pane?.focus(); });
 
   // Push the latest snapshot whenever it changes, once the iframe is ready.
   $effect(() => {
@@ -70,7 +80,10 @@
   });
 </script>
 
-<div class="preview-pane" class:overlay>
+<svelte:window onkeydown={(e) => { if (overlay && e.key === 'Escape') onclose?.(); }} />
+
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<div class="preview-pane" class:overlay bind:this={pane} role={overlay ? 'dialog' : undefined} aria-modal={overlay || undefined} aria-label={overlay ? 'Your website' : undefined} tabindex={overlay ? -1 : undefined}>
   <div class="pane-bar">
     <span class="live-tag">
       <span class="live-dot" aria-hidden="true"></span>
@@ -165,6 +178,7 @@
     background: #080807;
   }
 
+  .preview-pane:focus { outline: none; }
   .preview-pane.overlay {
     position: fixed;
     inset: 0;

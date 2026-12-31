@@ -7,7 +7,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { newSiteFromTemplate, type Site } from "@woco/shared";
 import { siteEventsIndexTopic } from "@woco/shared";
-import { allDraftText, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
+import { allDraftText, changeDraft, claimDeviceDrafts, draftChange, dropDraft, listDrafts, readDraft, rememberMadeFrom, saveDraft, siteMadeFrom } from "../src/lib/creator/builder/site-drafts.js";
 
 /** "new": what is there can be written over, nothing more fits. */
 let full: boolean | "new" = false;
@@ -132,6 +132,27 @@ test("a draft keeps what its link still has to be checked for, and only a whole 
     items.set("woco:site-design:0xaaaa:l", JSON.stringify({ site: site("l"), events: [], updatedAt: 1, link }));
     assert.equal("link" in readDraft(A, "l")!, false, JSON.stringify(link));
   }
+});
+
+test("a picture ready after its website left the screen goes into that one, where it is kept", () => {
+  const A = "0x" + "a".repeat(40), named = (id: string, name: string): Site => { const s = newSiteFromTemplate({ siteId: id, ownerAddress: "0x0", templateId: "pub-venue-v1", idGen: () => id }); s.theme.brandName = name; return s; };
+  const logo = (on: Site) => { on.theme.logoSwarmRef = "held:1"; return true; };
+  saveDraft("", named("one", "Mine"), [], 1, { unread: [], outside: [], hidden: false, seen: ["about"] });
+  assert.equal(changeDraft([""], "one", logo), true);
+  assert.deepEqual([readDraft("", "one")!.site.theme.logoSwarmRef, readDraft("", "one")!.site.theme.brandName, readDraft("", "one")!.link!.seen], ["held:1", "Mine", ["about"]], "and the rest of it stays");
+  claimDeviceDrafts(A);
+  saveDraft("", named("other", "Other"), []);
+  assert.equal(changeDraft([A, ""], "one", (on) => { on.theme.brandName = "Claimed"; return true; }), true);
+  assert.equal(readDraft(A, "one")!.site.theme.brandName, "Claimed", "signed in meanwhile, it is the account's");
+  assert.equal(readDraft("", "one"), null);
+  saveDraft("", named("three", "Signed out"), []);
+  assert.equal(changeDraft([A, ""], "three", logo), true);
+  assert.equal(readDraft("", "three")!.site.theme.logoSwarmRef, "held:1", "it stays with whoever has it");
+  assert.equal(readDraft(A, "three"), null);
+  assert.equal(changeDraft([A], "one", () => false), false, "its place is gone: nothing is written");
+  assert.equal(changeDraft([A], "gone", logo), false);
+  assert.equal(changeDraft([A], "two", logo, { site: named("two", "Never kept"), events: [] }), true, "one opened and left unchanged had no draft yet");
+  assert.equal(readDraft(A, "two")!.site.theme.logoSwarmRef, "held:1");
 });
 
 test("which website a link became is remembered per account, and is not a draft", () => {

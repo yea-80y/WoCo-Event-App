@@ -30,7 +30,7 @@
     section: Section;
     onpatch: (patch: Record<string, unknown>) => void;
     /** What puts a photo in this gallery, even once another section or design is on screen. */
-    galleryAdder: () => (ref: string) => void;
+    galleryAdder: () => (ref: string) => boolean;
     gatewayUrl?: string;
     /** Upload a photo as it is added; otherwise it waits on this device for Publish. */
     canUpload?: boolean;
@@ -89,7 +89,7 @@
     galleryUploadError = '';
     for (const [i, file] of files.entries()) {
       galleryLeft = files.length - i;
-      try { put(await addPhoto(file)); }
+      try { if (!put(await addPhoto(file))) throw new Error('not added, add it again'); }
       catch (err) { failed.push(`${file.name}: ${err instanceof Error && err.message ? err.message : 'could not be added'}`); }
     }
     galleryUploadError = failed.join('. ');

@@ -96,8 +96,12 @@ Whoever wrote it is unknown.
 2. **Changes anything by hand**, on every page.
 3. **Publishes**, with the same rules as any website: signed in, Stripe verified.
 
-A link never replaces a design. It is kept in the browser once the person changes it or goes back to their list
-(`lib/creator/builder/site-drafts.ts`); until then nothing is stored. The same link opens the same design again
+The list crosses a thing off when the design shows it was done; what the design cannot show, like hours to check, the
+person marks as done.
+
+A link never replaces a design. It is kept in the browser once the person changes it or leaves the builder in any way
+(`lib/creator/builder/site-drafts.ts`); until then nothing is stored. A picture still being made ready goes into the
+website it was picked for, on screen or not, and Publish waits for it. The same link opens the same design again
 with its edits. If it was already published, the person chooses between that website and a second one.
 
 If links do not work where they are, they can paste one, or the AI's whole message, into the box on the events or

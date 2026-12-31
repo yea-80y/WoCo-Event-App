@@ -602,17 +602,28 @@ export function startEditLayer(send: (edit: SiteEdit) => void): { redrawn: () =>
   }
   /** On a narrow page the controls sit along the bottom, clear of what they change. */
   const sheet = () => innerWidth <= 640;
-  function view(v: { scale?: number; page?: string }): void {
+  let seek = ""; // a part to show, once the page it is on is drawn
+  function find(): void {
+    const node = seek ? byData("item", seek) : null;
+    if (!node) return;
+    node.scrollIntoView({ block: "center" });
+    const id = seek;
+    seek = "";
+    select(id);
+  }
+  function view(v: { scale?: number; page?: string; item?: string }): void {
     if (v.scale) k = 1 / v.scale;
     ui.style.setProperty("--k", String(k));
     ui.style.setProperty("--room", `${(innerWidth - 16) / k}px`);
     if (v.page && v.page !== slugNow()) { over = ""; select(""); location.hash = v.page; }
+    if (typeof v.item === "string") seek = v.item;
+    find();
     refresh();
   }
   line.hidden = outline.hidden = bar.hidden = tab.hidden = note.hidden = true;
   addEventListener("scroll", refresh, { passive: true });
   addEventListener("resize", refresh);
-  setInterval(() => { if (!drag && !typing && !resizing && !lifting) refresh(); }, 400);
+  setInterval(() => { if (!drag && !typing && !resizing && !lifting) { find(); refresh(); } }, 400);
   document.body.classList.add("wle-on");
   view({});
   return {

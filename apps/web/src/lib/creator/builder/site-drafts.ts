@@ -22,6 +22,8 @@ export interface SiteLinkOrigin {
   outside: string[];
   /** The list was put away; an address still to be agreed to brings it back. */
   hidden: boolean;
+  /** Which of the things only to look over (ToDo.check) the person has said are done. */
+  seen?: string[];
 }
 
 /** "" = signed out. */
@@ -45,7 +47,7 @@ function parse(raw: string | null): SiteDraft | null {
     if (!d?.site?.siteId || !Array.isArray(d.site.pages)) return null;
     const { link, ...rest } = d;
     const whole = !!link && Array.isArray(link.unread) && Array.isArray(link.outside);
-    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true } } : {}) };
+    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true, ...(Array.isArray(link.seen) ? { seen: link.seen } : {}) } } : {}) };
   } catch {
     return null;
   }
@@ -71,6 +73,16 @@ export function readDraft(owner: DraftOwner, siteId: string): SiteDraft | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Changes a website that is no longer on screen, where it is kept. Its first owner here that has it
+ * is the one; `else` is what it was, for one that had no draft yet. False: nothing was changed.
+ */
+export function changeDraft(owners: readonly DraftOwner[], siteId: string, change: (site: Site) => boolean, or?: Pick<SiteDraft, "site" | "events" | "link">): boolean {
+  const kept = owners.map((owner) => ({ owner, d: readDraft(owner, siteId) })).find((x) => x.d);
+  const d = kept?.d ?? or;
+  return !!d && change(d.site) && saveDraft(kept?.owner ?? owners[0]!, d.site, d.events, undefined, d.link);
 }
 
 export function dropDraft(owner: DraftOwner, siteId: string): void {

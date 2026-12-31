@@ -14,11 +14,13 @@
     canUpload?: boolean;
     /** The page shown here, by address. */
     page?: string;
-    /** A section picked on the preview: its settings open. */
-    open?: { id: string } | null;
+    /** A section picked on the preview: its settings open, or only the page it is on. */
+    open?: { id: string; pageOnly?: boolean } | null;
+    /** What puts a photo in a gallery, wherever that is by the time the photo is ready. */
+    galleryAdder: (id: string) => (ref: string) => boolean;
   }
 
-  let { site = $bindable(), gatewayUrl, canUpload = false, page = $bindable(), open = null }: Props = $props();
+  let { site = $bindable(), gatewayUrl, canUpload = false, page = $bindable(), open = null, galleryAdder }: Props = $props();
 
   // ── State ─────────────────────────────────────────────────────────────────────
   let selectedPageIdx = $state(0);
@@ -36,6 +38,7 @@
       const at = site.pages.findIndex((p) => p.sections.some((s) => s.id === id));
       if (at < 0) return;
       selectedPageIdx = at;
+      if (open?.pageOnly) return;
       expandedSectionId = id;
       void tick().then(() => document.getElementById(`section-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
     });
@@ -129,12 +132,6 @@
   function patchSection(i: number, patch: Record<string, unknown>) {
     Object.assign(site.pages[pi].sections[i], patch);
   }
-  /** A photo takes a while to be made ready: it goes to the gallery it was picked for, wherever that is by then. */
-  function addToGallery(on: Site, id: string, ref: string) {
-    const s = on.pages.flatMap((p) => p.sections).find((x) => x.id === id);
-    if (s?.type === "gallery") s.images = [...s.images, { ref, alt: "" }];
-  }
-
   function toggleExpand(id: string) {
     expandedSectionId = expandedSectionId === id ? null : id;
   }
@@ -350,7 +347,7 @@
                 <SectionEditor
                   section={sec}
                   onpatch={(patch) => patchSection(i, patch)}
-                  galleryAdder={() => { const on = site, id = sec.id; return (ref) => addToGallery(on, id, ref); }}
+                  galleryAdder={() => galleryAdder(sec.id)}
                   {gatewayUrl}
                   {canUpload}
                 />

@@ -4,6 +4,7 @@
    * WoCo does not know who wrote the link, so an address it leads to is agreed to here
    * before the first Publish; the rest is a list of what only the person can fill in.
    */
+  import { tick } from "svelte";
   import { linksByOwner, type OutsideLink, type PhotoBox, type Place, type ToDo } from "./prepared-site.js";
 
   interface Props {
@@ -19,12 +20,16 @@
     onshow: (place: Place) => void;
     /** Puts a picture in its box, or as the logo; throws words to show. */
     onpicture: (box: string | "logo", file: File) => Promise<void>;
-    onleaveout: (box: string) => void;
+    onleaveout: (box: string, words: string) => void;
+    /** The one just left out, while it can still be put back. */
+    leftOut: string | null;
+    onputback: () => void;
+    onseen: (check: string) => void;
     onagree: () => void;
     onopenmade: () => void;
     onhide: () => void;
   }
-  let { todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onleaveout, onagree, onopenmade, onhide }: Props = $props();
+  let { todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onleaveout, leftOut, onputback, onseen, onagree, onopenmade, onhide }: Props = $props();
 
   const wanted = $derived([
     ...(pictures.logo ? [{ id: "logo", words: "Your logo", page: "", section: "" }] : []),
@@ -41,14 +46,22 @@
     try { await onpicture(id, file); }
     catch (err) { refused[id] = err instanceof Error && err.message ? err.message : "That picture could not be added."; }
     finally { delete adding[id]; }
+    void keepPlace();
   }
+  /** What was pressed goes with its row: a keyboard or a screen reader carries on from the heading. */
+  let heading = $state<HTMLElement | undefined>();
+  async function keepPlace() {
+    await tick();
+    if (document.activeElement === document.body) heading?.focus({ preventScroll: true });
+  }
+  const done = $derived(wanted.length + todo.length + outside.length === 0);
 
   let addresses = $state<HTMLElement | undefined>();
   $effect(() => { if (urge > 0) addresses?.scrollIntoView({ block: "start", behavior: "smooth" }); });
 </script>
 
 <section class="note" id="link-note" aria-labelledby="link-note-heading">
-  <h2 id="link-note-heading">This design came from a link</h2>
+  <h2 id="link-note-heading" tabindex="-1" bind:this={heading}>This design came from a link</h2>
   <p>Look through every page and change anything you like. Nothing is online until you press Publish.</p>
 
   {#if madeBefore}
@@ -69,8 +82,8 @@
               {box.words}{#if box.page}<span class="count">{box.page}</span>{/if}
               {#if box.section}
                 <div class="choices">
-                  <button type="button" class="show" onclick={() => onshow({ section: box.section })}>Show me</button>
-                  <button type="button" class="show" aria-label="Leave out {box.words}" onclick={() => onleaveout(box.id)}>Leave out</button>
+                  <button type="button" class="show" onclick={() => onshow({ section: box.section, item: box.id })}>Show me</button>
+                  <button type="button" class="show" aria-label="Leave out {box.words}" onclick={() => { onleaveout(box.id, box.words); void keepPlace(); }}>Leave out</button>
                 </div>
               {/if}
             </div>
@@ -82,10 +95,14 @@
     </div>
   {/if}
 
+  {#if leftOut !== null}
+    <p role="status">Left out: {leftOut}. <button type="button" class="show" onclick={() => { onputback(); void keepPlace(); }}>Put it back</button></p>
+  {/if}
+
   {#if todo.length > 0}
     <ul>
       {#each todo as item}
-        <li><span>{item.text}{#if item.quote}<q class="quote">{item.quote}</q>{/if}</span> <button type="button" class="show" onclick={() => onshow(item.place)}>Show me</button></li>
+        <li><span>{item.text}{#if item.quote}<q class="quote">{item.quote}</q>{/if}</span> <button type="button" class="show" onclick={() => onshow(item.place)}>Show me</button>{#if item.check}{@const check = item.check}<button type="button" class="show done" onclick={() => { onseen(check); void keepPlace(); }}>Done</button>{/if}</li>
       {/each}
     </ul>
   {/if}
@@ -110,7 +127,7 @@
           </li>
         {/each}
       </ul>
-      <button type="button" class="agree" onclick={onagree}>These are right</button>
+      <button type="button" class="agree" onclick={() => { onagree(); void keepPlace(); }}>These are right</button>
     </div>
   {/if}
 
@@ -119,9 +136,11 @@
     <ul>{#each unread as said}<li>{said}</li>{/each}</ul>
   {/if}
 
+  {#if done}<p role="status"><strong>That's everything.</strong> Press Publish when you are ready.</p>{/if}
   {#if outside.length === 0}<button type="button" class="hide" onclick={onhide}>Hide this</button>{/if}
 </section>
 
+<!-- (pointer: coarse) below: a thumb needs 44px, and the room is taken from around the words, so nothing moves. -->
 <style>
   .note {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.75rem; margin: 1rem 1.25rem 0; padding: 1rem; scroll-margin-top: calc(var(--tab-bar, 0px) + 0.5rem);
@@ -140,11 +159,14 @@
   dt { color: var(--text-muted); }
   dd { margin: 0; }
   .show, .hide { padding: 0; font-size: inherit; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+  .done { margin-left: 1rem; }
+  h2:focus { outline: none; }
+  strong { color: var(--text); }
   .pictures { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; }
   .picture { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.875rem; }
   .picture .warn { flex-basis: 100%; }
   .box { flex: 1; min-width: 0; color: var(--text); }
-  .choices { display: flex; gap: 1rem; margin-top: 0.125rem; }
+  .choices { display: flex; gap: 1.25rem; margin-top: 0.125rem; }
   .box .count { margin-left: 0.5rem; font-size: 0.8125rem; }
   .add { position: relative; flex: none; padding: 0.375rem 0.75rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); cursor: pointer; }
   .add:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -156,4 +178,10 @@
   .full { font-size: 0.8125rem; }
   .agree { padding: 0.5rem 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
   .warn { color: var(--warning); }
+  @media (pointer: coarse) {
+    .show, .hide { padding: 0.8125rem 0.5rem; margin: -0.8125rem -0.5rem; }
+    .done { margin-left: 0.5rem; }
+    .add { padding-block: 0.8125rem; }
+    .agree { min-height: 2.75rem; }
+  }
 </style>
