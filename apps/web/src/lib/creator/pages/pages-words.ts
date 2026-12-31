@@ -21,9 +21,9 @@ export function lineWords(status: RefreshStatus | null, otherwise = ""): string 
   return status.kind === "updating" ? `Updating your ${what}…` : `Your ${what} ${are} updated.`;
 }
 
-/** Why, in the server's own words, and of which page. */
-export const reasons = (pages: readonly StuckPage[]): string[] =>
-  pages.flatMap(({ name, why }) => (why?.error ? [name ? `${name}: ${why.error}` : why.error] : []));
+/** Why, in the server's own words, and of which page (`named: false` on that page's own card, which says it already). */
+export const reasons = (pages: readonly StuckPage[], named = true): string[] =>
+  pages.flatMap(({ name, why }) => (why?.error ? [named && name ? `${name}: ${why.error}` : why.error] : []));
 
 /** Refusals that pressing again does not end: something has to be done on the page's own screen first. */
 const NEEDS_ITS_SCREEN = new Set(["STRIPE_VERIFICATION_REQUIRED", "BATCH_PURCHASE_REQUIRED", "FREE_HOSTING_QUOTA_EXCEEDED"]);

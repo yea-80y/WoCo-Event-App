@@ -173,7 +173,7 @@
               {#if old}
                 <div class="card-stuck">
                   <p>{STILL_OLD}.</p>
-                  <UpdatePages pages={[old]} />
+                  <UpdatePages pages={[old]} named={false} />
                 </div>
               {/if}
 
@@ -536,7 +536,7 @@
     font-size: 0.8125rem;
     color: var(--text-secondary);
   }
-  .card-stuck p { margin: 0; }
+  .card-stuck > p { margin: 0; }
 
   .card-url {
     display: flex;

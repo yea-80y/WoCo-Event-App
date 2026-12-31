@@ -683,8 +683,7 @@
     publishError = err instanceof Error ? err.message : 'Publish failed';
     publishState = 'error';
     setTimeout(() => {
-      // Only auto-clear if still showing this same error — don't clobber
-      // a subsequent publish the user already started.
+      // The button only: the reason stays to be read. And never a publish started since.
       if (publishState === 'error') publishState = 'idle';
     }, 5000);
   }
@@ -749,6 +748,7 @@
 
   async function handlePublish() {
     if (publishState === 'publishing' || subEnsPointing || publishArming) return;
+    publishError = '';
     if (outsideToCheck.length > 0) {
       addressesUrged++;
       return;
@@ -809,7 +809,6 @@
 
     const publisher = draftOwner;
     publishState = 'publishing';
-    publishError = '';
     publishWaitNote = '';
     publishAbort?.abort();
     const abort = new AbortController();
@@ -1077,6 +1076,7 @@
     deployedUrl = '';
     feedHash = '';
     publishState = 'idle';
+    publishError = '';
     subEnsNotice = null;
     subEnsPointer = null;
     subEnsPointerNote = null;
@@ -1117,6 +1117,7 @@
   async function handleOpenSite(rec: MySiteRecord) {
     openError = '';
     publishState = 'idle';
+    publishError = '';
     const draft = readDraft(draftOwner, rec.siteId);
     // Never published: this device's copy is all there is.
     if (draft && !siteIsLive(rec, false)) return enterBuilder(rec, draft.site, draft.events, draft.link);
@@ -1440,8 +1441,8 @@
       <div class="publish-wait-note" role="status">{publishWaitNote}</div>
     {/if}
 
-    {#if publishState === 'error' && publishError}
-      <div class="publish-error-bar">
+    {#if publishState !== 'publishing' && publishError}
+      <div class="publish-error-bar" role="alert">
         <span>Publish failed: {publishError}</span>
       </div>
     {/if}

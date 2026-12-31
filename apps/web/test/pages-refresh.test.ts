@@ -183,6 +183,7 @@ test("a reason names its page, and one that only the page's own screen can end l
     reasons([{ ...site(), name: "The Fox", why }, { ...event(), why: { error: "No" } }, { ...site("s2-b"), why: {} }, site("s2-c")]),
     ["The Fox: Verify first", "No"],
   );
+  assert.deepEqual(reasons([{ ...site(), name: "The Fox", why }], false), ["Verify first"], "on its own card");
   assert.equal(screenFor([]), null);
   assert.equal(screenFor([{ ...site(), why: { error: "x" } }]), null);
   assert.equal(screenFor([{ ...site(), why }, site("s2-b")]), null, "the button still helps the other one");

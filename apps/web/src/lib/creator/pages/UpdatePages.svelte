@@ -9,9 +9,11 @@
 
   interface Props {
     pages: StuckPage[];
+    /** Off on a page's own card. */
+    named?: boolean;
     onended?: (outcome: RefreshStatus | null) => void;
   }
-  let { pages, onended }: Props = $props();
+  let { pages, named = true, onended }: Props = $props();
 
   let working = $state(false);
   let refused = $state("");
@@ -37,7 +39,7 @@
 </script>
 
 {#if !working}
-  {#each refused ? [refused] : reasons(pages) as why, i (i)}
+  {#each refused ? [refused] : reasons(pages, named) as why, i (i)}
     <p class="why">{why}</p>
   {/each}
 {/if}
@@ -48,5 +50,5 @@
 {/if}
 
 <style>
-  .why { flex-basis: 100%; margin: 0; color: var(--text); overflow-wrap: anywhere; }
+  .why { flex-basis: 100%; margin: 0 0 0.25rem;color: var(--text); overflow-wrap: anywhere; }
 </style>
