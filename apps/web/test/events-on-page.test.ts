@@ -14,6 +14,8 @@ const page = (html: string, o: Partial<FetchedPage> = {}): FetchedPage => ({ bod
 const read = (html: string, o: Partial<FetchedPage> = {}) => eventsOnPage(page(html, o), { day: DAY, lang: o.lang }, NOW);
 const brief = (r: ReturnType<typeof read>) => r.events.map((e) => `${e.starts} ${e.title} > ${e.href.replace("https://", "")}`);
 
+const EVENT = { "@type": "MusicEvent", name: "The Long &#8217;Set", startDate: "2027-01-08T19:00:00+00:00", url: "https://mill.example/whats-on/long/", image: ["https://mill.example/long.png"], location: { name: "The Old Mill", url: "https://elsewhere.example/" } };
+
 test("a list of blocks, each with a date, a name and a link", () => {
   const card = (name: string, date: string, slug: string) => `<li class="event"><div class="thumb"><a href="/whats-on/${slug}/"><img src="/img/${slug}.jpg" alt="${name}"></a></div>
     <h4><a href="/whats-on/${slug}/">${name}</a></h4><h6><span>${date}</span> / <span>Doors: 19:30</span> / <span>£18 Adv.</span></h6><p><a href="/whats-on/${slug}/">More Details &amp; Tickets</a></p></li>`;
@@ -35,7 +37,7 @@ test("a time counts beside the date or where it is called the start, never the h
   const time = (words: string) => read(`<div>${["Sat 23 Jan 27", "Sun 24 Jan 27"].map((d, i) => `<article><h3><a href="/e/${i}">Show ${"AB"[i]}</a></h3><p>${d}${words}</p></article>`).join("")}</div>`).events[0]!.starts;
   assert.equal(time("</p><p>Member priority booking begins Thu 10 December: online at 10am and by phone at 12 midday."), "2027-01-23");
   assert.equal(time("</p><p>On general sale from Thu 7 January at 10am"), "2027-01-23");
-  assert.equal(time("</p><p>Curfew 23:00"), "2027-01-23");
+  for (const other of ["Curfew 23:00", "Bar food served 17:00", "Booking starts 10:00", "Last entry time: 22:00"]) assert.equal(time(`</p><p>${other}`), "2027-01-23", other);
   assert.equal(time(", 7.30pm</p><p>On sale 10am"), "2027-01-23T19:30");
   assert.equal(time("</p><p>A long night of songs.</p><p>Doors open: 18:00"), "2027-01-23T18:00");
   assert.equal(time(" – 25 January 2027, 8.30–3am"), "2027-01-23T20:30", "after the whole run");
@@ -49,13 +51,41 @@ test("a name may begin with a button's word, and a button is never the name", ()
   assert.deepEqual(read(`<ul>${poster}</ul>`).events.map((e) => e.title), ["Night A", "Night B"]);
 });
 
+test("what stands beside an event is not taken for it", () => {
+  const two = (block: (i: number) => string, o: Partial<FetchedPage> = {}) => brief(read(`<ul>${[0, 1].map((i) => `<li>${block(i)}</li>`).join("")}</ul>`, o));
+  const day = (i: number) => `${8 + i} Jan 2027`;
+  assert.deepEqual(two((i) => `<p>On sale from Mon 4 Jan 2027</p><p><a href="/e${i}">Night ${i}</a></p><p>${day(i)}</p>`), ["2027-01-08 Night 0 > mill.example/e0", "2027-01-09 Night 1 > mill.example/e1"], "the day tickets go on sale");
+  assert.deepEqual(two((i) => `<p class="venue"><a href="/barn">The Barn</a></p><p><a href="/e${i}">Night ${i}</a></p>${day(i)}`).map((s) => s.slice(11, 18)), ["Night 0", "Night 1"], "where it is");
+  assert.deepEqual(two((i) => `<a href="http://bookings@mail.example">Night ${i}</a> ${day(i)} <a href="/e${i}">More</a>`), ["2027-01-08 Night 0 > mill.example/e0", "2027-01-09 Night 1 > mill.example/e1"], "an email address typed where a link goes");
+  assert.deepEqual(two((i) => `<a href="http://tickets.example/${i}">Night ${i}</a> ${day(i)}`), ["2027-01-08 Night 0 > tickets.example/0", "2027-01-09 Night 1 > tickets.example/1"], "an address from before https");
+  assert.deepEqual(two((i) => `<b>Night ${i}</b> ${day(i)} <a href="#">Top</a>`), [], "nowhere to go");
+  assert.deepEqual(two((i) => `<a href="/e${i}"><img src="/p.jpg" alt="${day(i)}"></a> ${day(i)}`), [], "a picture that only says the day");
+  const pictures = read(`<ul>${[0, 1].map((i) => `<li><img src="/img/placeholder.png"><img src="/real${i}.jpg"><a href="/e${i}">Night ${i}</a> ${day(i)}</li>`).join("")}</ul>`).events.map((e) => e.picture);
+  assert.deepEqual(pictures, ["https://mill.example/real0.jpg", "https://mill.example/real1.jpg"]);
+  assert.deepEqual(brief(read(`<footer><ul>${[0, 1].map((i) => `<li><a href="/e${i}">Night ${i}</a> ${day(i)}</li>`).join("")}</ul></footer>`)), [], "the foot of every page");
+});
+
+test("one event told in two blocks is one", () => {
+  const event = (n: number) => `<li><div><a href="/e${n}">Night ${n}</a> ${8 + n} Jan 2027</div><div><a href="/e${n}">With guests</a> ${8 + n} Jan 2027, doors 19:00</div></li>`;
+  assert.deepEqual(brief(read(`<ul>${event(0)}${event(1)}</ul>`)), ["2027-01-08T19:00 Night 0 > mill.example/e0", "2027-01-09T19:00 Night 1 > mill.example/e1"]);
+});
+
+test("a list that sells everything on one page is a list", () => {
+  const li = (name: string, date: string) => `<li><b class="title">${name}</b> ${date} <a href="https://t.example/mill">Book</a></li>`;
+  assert.deepEqual(brief(read(`<ul>${li("Quiz", "8 Jan 2027")}${li("Quiz", "15 Jan 2027")}</ul>`)), ["2027-01-08 Quiz > t.example/mill", "2027-01-15 Quiz > t.example/mill"]);
+});
+
+test("a long past takes no room from what is coming", () => {
+  const li = (name: string, date: string) => `<li><a href="/${name.replace(" ", "-")}">${name}</a> ${date}</li>`;
+  const r = read(`<ul>${Array.from({ length: 401 }, (_, i) => li(`Old ${i}`, "30 Dec 2026")).join("")}${li("Night A", "8 Jan 2027")}${li("Night B", "9 Jan 2027")}</ul>`, { data: [JSON.stringify({ ...EVENT, startDate: "2026-12-30" })] });
+  assert.deepEqual([r.events.map((e) => e.title), r.over], [["Night A", "Night B"], 402]);
+});
+
 test("months of their own, one of them with a single night", () => {
   const li = (n: number, d: string) => `<li class="gig"><a href="/g/${n}">Night ${"ABCD"[n]}</a> ${d}</li>`;
   const r = read(`<section><h2>January</h2><ul>${li(0, "Fri 8 Jan")}${li(1, "Sat 9 Jan")}</ul></section><section><h2>February</h2><ul>${li(2, "Fri 5 Feb")}</ul></section>`);
   assert.deepEqual(r.events.map((e) => e.title), ["Night A", "Night B", "Night C"]);
 });
-
-const EVENT = { "@type": "MusicEvent", name: "The Long &#8217;Set", startDate: "2027-01-08T19:00:00+00:00", url: "https://mill.example/whats-on/long/", image: ["https://mill.example/long.png"], location: { name: "The Old Mill", url: "https://elsewhere.example/" } };
 
 test("the page's own data is read, and the page's words win where the two differ", () => {
   const html = `<ul><li><a href="/whats-on/long">The Long 'Set</a> Fri 8 Jan 2027, doors 19:30</li><li><a href="/whats-on/quiz">Quiz</a> Sat 9 Jan 2027</li></ul>`;
@@ -67,15 +97,17 @@ test("the page's own data is read, and the page's words win where the two differ
 test("data that is not made for search engines, with its own clock and the seller deep inside", () => {
   const events = [
     { title: "Courtyard Sessions", scheduling: { config: { startDate: "2027-07-02T18:30:00.000Z", timeZoneId: "Europe/London", endDate: "2027-07-02T22:00:00.000Z" } }, mainImage: { url: "https://cdn.example/a.jpg" }, slug: "a", created: "2027-01-01T00:00:00Z", registration: { external: { registration: "https://tickets.example/a" } } },
-    { title: "Shake", scheduling: { config: { startDate: "2027-07-03T18:30:00.000Z", timeZoneId: "Europe/London" } }, registration: { external: { registration: "http://shake@mail.example" } } },
+    { title: "News of the day", publishDate: "2027-01-05", url: "/news" },
+    { title: "Shake", scheduling: { config: { startDate: "2027-07-03T18:30:00.000Z", timeZoneId: "Asia/Tokyo" } }, registration: { external: { registration: "http://shake@mail.example" } } },
   ];
   const r = read("<p>Loading</p>", { data: [JSON.stringify({ a: { b: [{ events }] } })] });
-  assert.deepEqual(brief(r), ["2027-07-02T19:30 Courtyard Sessions > tickets.example/a", "2027-07-03T19:30 Shake > "], "one with a broken address is kept, to be given another");
+  assert.deepEqual(brief(r), ["2027-07-02T19:30 Courtyard Sessions > tickets.example/a", "2027-07-04T03:30 Shake > "], "one with a broken address is kept, to be given another");
 });
 
 test("an afternoon and an evening are two, a banner and its place in the list are one", () => {
   const row = (t: string, href: string) => `<li><h3><a href="${href}">Panto</a></h3> Sat 9 Jan 2027 ${t}</li>`;
   assert.equal(read(`<ul>${row("14:00", "https://t.example/1")}${row("19:00", "https://t.example/2")}</ul>`).events.length, 2);
+  assert.equal(read(`<ul>${row("19:00", "/panto")}${row("19:00", "https://t.example/2")}</ul>`).events.length, 1);
   const r = read(`<div>${row("", "/panto")}${row("19:00", "https://t.example/2")}</div>`);
   assert.deepEqual(brief(r), ["2027-01-09T19:00 Panto > t.example/2"]);
 });
@@ -87,12 +119,27 @@ test("one event's own page is that event, whatever it suggests underneath", () =
   assert.deepEqual(r.events.map((e) => e.title), ["The Long ’Set"]);
 });
 
+test("a list whose events all name the list as their page is still a list", () => {
+  const url = "https://mill.example/whats-on";
+  const list = [{ ...EVENT, url }, { ...EVENT, name: "Quiz", startDate: "2027-01-09", url }];
+  const r = read("<p>Loading</p>", { data: [JSON.stringify(list)] });
+  assert.deepEqual([r.single, r.events.map((e) => e.title)], [false, ["The Long ’Set", "Quiz"]]);
+  const front = read("<p>Loading</p>", { data: [JSON.stringify({ ...EVENT, url: "https://mill.example/" })], url: "https://mill.example/" });
+  assert.equal(front.single, false, "and a front page is never one event's");
+});
+
+test("what only holds an event is not one", () => {
+  const gig = { title: "Gig", startDate: "2027-01-08" };
+  const r = read("", { data: [JSON.stringify({ name: "The Old Mill", next: gig, more: { items: { a: { ...gig, title: "Other" } } } }), JSON.stringify({ "@type": "MusicVenue", name: "The Mill", startDate: "2027-01-08" })] });
+  assert.deepEqual(r.events.map((e) => e.title), ["Gig", "Other"]);
+});
+
 test("a page with no events has none", () => {
   for (const html of ["<h1>About</h1><p>Open since 4 May 1987. <a href='/x'>Read more</a></p>".replaceAll("'", '"'), "<ul><li><a href=\"/a\">News A</a> 3 Dec 2026</li><li><a href=\"/b\">News B</a> 1 Dec 2026</li></ul>", ""]) assert.equal(read(html).events.length, 0);
 });
 
 test("the events page is found from the front page, by the words a visitor looks for", async () => {
-  const links = [["Home", "/"], ["Our story", "/about"], ["What’s On", "/diary-2027/"], ["Shop", "https://shop.example/events"]].map(([text, href]) => ({ text: text!, href: href! }));
+  const links = [["Home", "/"], ["Shop", "https://shop.example/events"], ["Our story", "/about"], ["What’s On", "/diary-2027/"]].map(([text, href]) => ({ text: text!, href: href! }));
   const front = page("<p>Hello</p>", { url: "https://mill.example/", links });
   assert.equal(eventsPageOf(front), "https://mill.example/diary-2027/");
   const list = page(`<ul><li><a href="/a">Night A</a> 8 Jan 2027</li><li><a href="/b">Night B</a> 9 Jan 2027</li></ul>`, { url: "https://mill.example/diary-2027/" });
@@ -107,10 +154,23 @@ test("the events page is found from the front page, by the words a visitor looks
 });
 
 test("a hostile page costs what its size does", () => {
-  const at = performance.now();
-  read(`<div>${`<div class="a"><a href="/x">Night</a> 8 Jan 2027 `.repeat(400)}${"</div>".repeat(400)}</div>`);
-  read(`<ul>${'<li><a href="/x">8 Jan 2027</a></li>'.repeat(8_000)}</ul>`);
-  read(`<p>${"<a href=\"/x\"></a>".repeat(20_000)}8 Jan 2027</p>`);
-  read(`${"<div>".repeat(500)}8 Jan 2027 ${"<a href=\"/x\"></a>".repeat(20_000)}${"</div>".repeat(500)}`);
-  assert.ok(performance.now() - at < 5_000, `${Math.round(performance.now() - at)} ms`);
+  const many = (n: number, one: (i: number) => string): string => Array.from({ length: n }, (_, i) => one(i)).join("");
+  const pages: Record<string, (n: number) => { html: string; data?: string }> = {
+    "dates without names": (n) => ({ html: `<ul>${many(1_000 * n, () => '<li><a href="/x">8 Jan 2027</a></li>')}</ul>` }),
+    "one day, many events, twice over": (n) => ({
+      html: `<ul>${many(500 * n, (i) => `<li><a href="/x${i}">Night ${i}</a> 8 Jan 2027</li>`)}</ul>`,
+      data: JSON.stringify(Array.from({ length: 500 * n }, (_, i) => ({ name: `Night z${i}`, startDate: "2027-01-08", url: `/z${i}` }))),
+    }),
+    "empty links under many blocks": (n) => ({ html: `${"<div>".repeat(500)}8 Jan 2027 ${'<a href="/x"></a>'.repeat(5_000 * n)}${"</div>".repeat(500)}` }),
+    "moments long gone": (n) => ({ html: "", data: JSON.stringify(Array.from({ length: 10_000 * n }, () => ({ name: "ab", date: 1, start: "1999-01-01T00:00:00Z" }))) }),
+  };
+  for (const [name, make] of Object.entries(pages)) {
+    const cost = (n: number): number => {
+      const { html, data } = make(n), given = page(html, { data: data ? [data] : [] });
+      return Math.min(...[1, 2, 3].map(() => { const at = performance.now(); eventsOnPage(given, { day: DAY }, NOW); return performance.now() - at; }));
+    };
+    cost(1);
+    const [small, large] = [cost(1), cost(6)];
+    assert.ok(large < 18 * Math.max(small, 4), `${name}: six times the page took ${Math.round(large)} ms, one ${Math.round(small)} ms`);
+  }
 });

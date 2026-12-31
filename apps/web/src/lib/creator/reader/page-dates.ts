@@ -172,13 +172,13 @@ export function datesIn(text: string, today: Today): WrittenDate[] {
   }
 }
 
-/** "19:30", "7.30pm", "7pm", "20h30". A bare "19.50" is as likely a price, so it is not a time. */
+/** "19:30", "7.30pm", "7pm", "20h30", "20 Uhr". A bare "19.50" is as likely a price, so it is not a time. */
 export function timesIn(text: string): WrittenTime[] {
   const out: WrittenTime[] = [];
-  for (const m of text.matchAll(/(?<![\d.:,£$€])(\d{1,2})(?:([:.h])(\d{2})|(h)\b)?(?![\d:])(\s?[ap]\.?m\b)?/gi)) {
-    const [whole, h, sep, min, bare, half] = m;
+  for (const m of text.matchAll(/(?<![\d.:,£$€])(\d{1,2})(?:([:.h])(\d{2})|(h)\b)?(?![\d:])(?:(\s?[ap]\.?m\b)|(\s?uhr\b))?/gi)) {
+    const [whole, h, sep, min, bare, half, uhr] = m;
     // "2h" is how long it lasts, "20h" when it starts.
-    if (!half && sep !== ":" && !(h!.length === 2 && (bare || /h/i.test(sep ?? "")))) continue;
+    if (!half && !uhr && sep !== ":" && !(h!.length === 2 && (bare || /h/i.test(sep ?? "")))) continue;
     let hour = Number(h);
     if (half) {
       if (hour < 1 || hour > 12) continue;

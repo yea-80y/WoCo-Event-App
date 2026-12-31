@@ -3,7 +3,7 @@
  * hold - a name and a coming start - whatever the website calls them.
  */
 import { decodeHtmlEntities } from "@woco/shared/html/entities";
-import { clockIn, machineDate, type FoundEvent } from "./page-cards.js";
+import { clockIn, EVENTS_READ_MAX, machineDate, type FoundEvent } from "./page-cards.js";
 
 type Json = Record<string, unknown>;
 const NODES_MAX = 400_000;
@@ -20,16 +20,17 @@ const LINK = /url|link|href|website|external|ticket|registration|offer|booking/i
 /** Seconds, milliseconds or written out; only a moment that is still to come, and not a lifetime away. */
 function startOf(v: unknown, zone: string | undefined, now: number): { day: string; time?: string } | null {
   if (typeof v !== "number" && typeof v !== "string") return null;
-  const at = typeof v === "number" ? clockIn(v > 1e11 ? v : v * 1000, zone) : machineDate(v, zone);
-  if (!at) return null;
-  const day = Date.parse(`${at.day}T00:00:00Z`);
-  return day > now - 400 * DAY && day < now + 1100 * DAY ? at : null;
+  const at = typeof v === "number" ? (v > 1e11 ? v : v * 1000) : Date.parse(v.trim().slice(0, 10));
+  if (!(at > now - 400 * DAY && at < now + 1100 * DAY)) return null;
+  return typeof v === "number" ? clockIn(at, zone) : machineDate(v, zone);
 }
 
-/** The first answer in \`o\`, itself before what it holds: a start is often one or two levels down. */
+const nameOf = (o: Json): unknown => o.title ?? o.name ?? o.headline ?? o.eventName;
+
+/** The first answer in `o`, itself before what it holds: a start is often one or two levels down. What has a name of its own answers for itself. */
 function seek<T>(o: Json, find: (key: string, value: unknown) => T | null, depth: number): T | null {
   for (const [k, v] of Object.entries(o)) { const hit = find(k, v); if (hit !== null) return hit; }
-  if (depth > 0) for (const v of Object.values(o)) if (isJson(v)) { const hit = seek(v, find, depth - 1); if (hit !== null) return hit; }
+  if (depth > 0) for (const v of Object.values(o)) if (isJson(v) && typeof nameOf(v) !== "string") { const hit = seek(v, find, depth - 1); if (hit !== null) return hit; }
   return null;
 }
 
@@ -57,7 +58,7 @@ function pictureIn(v: unknown, depth: number): string {
 }
 
 function eventIn(o: Json, now: number): FoundEvent | null {
-  const title = text(o.title ?? o.name ?? o.headline ?? o.eventName, 200);
+  const title = text(nameOf(o), 200);
   if (title.length < 2) return null;
   const type = [o["@type"]].flat().filter((t) => typeof t === "string").join(" ");
   if (type && !/event|festival/i.test(type)) return null;
@@ -82,7 +83,7 @@ export function eventsInData(blocks: readonly string[], now: number): FoundEvent
   const out: FoundEvent[] = [];
   let nodes = 0;
   const walk = (v: unknown, depth: number): void => {
-    if (typeof v !== "object" || v === null || depth > 40 || nodes++ > NODES_MAX || out.length >= 400) return;
+    if (typeof v !== "object" || v === null || depth > 40 || nodes++ > NODES_MAX || out.length >= EVENTS_READ_MAX) return;
     const event = isJson(v) ? eventIn(v, now) : null;
     if (event) { out.push(event); return; }
     for (const x of Array.isArray(v) ? v : Object.values(v)) walk(x, depth + 1);

@@ -27,6 +27,8 @@ export interface FoundEvent {
 
 const NODES_MAX = 60_000;
 const TEXT_MAX = 1_500_000;
+/** Four times what a website's list may hold. */
+export const EVENTS_READ_MAX = 400;
 /** More than one event is told in: such a block holds a whole page. */
 const CARD_TEXT_MAX = 12_000;
 const CARD_PARTS_MAX = 1_500;
@@ -49,11 +51,21 @@ export function machineDate(raw: string, zone?: string): { day: string; time?: s
   return { day: `${m[1]}-${m[2]}-${m[3]}`, ...(m[4] && Number(m[4]) < 24 ? { time: `${m[4]}:${m[5]}` } : {}) };
 }
 
+/** Making one costs more than a hundred uses of it, and a page may hold a hundred thousand moments. */
+const clocks = new Map<string, Intl.DateTimeFormat>();
+function clockFor(timeZone: string | undefined): Intl.DateTimeFormat {
+  const known = clocks.get(timeZone ?? "");
+  if (known) return known;
+  const made = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  clocks.set(timeZone ?? "", made);
+  return made;
+}
+
 /** What the clock on the wall says there at that moment; without a zone, on this device. */
 export function clockIn(at: number, zone?: string): { day: string; time: string } | null {
   if (Number.isNaN(at) || Math.abs(at) > 8e15) return null;
   const read = (timeZone: string | undefined) => {
-    const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(at).map((x) => [x.type, x.value]));
+    const p = Object.fromEntries(clockFor(timeZone).formatToParts(at).map((x) => [x.type, x.value]));
     return { day: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
   };
   try { return read(zone); } catch { return read(undefined); }
@@ -146,6 +158,14 @@ function withoutDates(page: Page, part: { from: number; to: number }): string {
   return lines.reduce((a, b) => (a ? `${a}${/[\p{L}\p{N})]$/u.test(a) ? "," : ""} ${b}` : b), "").replace(/^[\s\-–—|:,.@•·/]+|[\s\-–—|:,•·/]+$/g, "");
 }
 
+/** What it is called, by itself and by whatever is wrapped round it and nothing else. */
+function calledIn(page: Page, part: Part, card: Part): string {
+  const said = page.text.slice(part.from, part.to).trim();
+  let hint = part.hint;
+  for (let up = part.parent; up && up !== card && up.to - up.from < said.length + 12 && page.text.slice(up.from, up.to).trim() === said; up = up.parent) hint += ` ${up.hint}`;
+  return hint;
+}
+
 function nameIn(page: Page, parts: readonly Part[]): string {
   let best = "", most = 0;
   let order = 0;
@@ -156,7 +176,8 @@ function nameIn(page: Page, parts: readonly Part[]): string {
     if (!heading && p.tag !== "a" && !NAMEY.test(p.hint) && p.kids.some((k) => !INLINE.has(k.tag) && k.tag !== "br")) continue;
     const said = withoutDates(page, p);
     if (said.length < 2 || said.length > 200 || !/\p{L}/u.test(said) || isLabel(said, heading)) continue;
-    const score = (heading ? 40 - 4 * Number(p.tag[1]) : 0) + (NAMEY.test(p.hint) ? 16 : 0) - (NOT_NAMEY.test(p.hint) ? 26 : 0) + (p.tag === "a" || p.parent?.tag === "a" ? 10 : 0)
+    const called = calledIn(page, p, parts[0]!);
+    const score = (heading ? 40 - 4 * Number(p.tag[1]) : 0) + (NAMEY.test(called) ? 16 : 0) - (NOT_NAMEY.test(called) ? 26 : 0) + (p.tag === "a" || p.parent?.tag === "a" ? 10 : 0)
       + (said.length > 120 ? -14 : 0) - Math.min(order++, 12);
     if (!best || score > most) [best, most] = [said, score];
   }
@@ -256,8 +277,8 @@ export function eventsInCards(page: Page, today: string): { events: FoundEvent[]
     }
     const read = new Map(loose.map((p) => [p, readCard(page, p, today)]));
     const alike = loose.filter((p) => read.get(p) && loose.some((o) => o !== p && o.tag === p.tag && read.get(o)));
-    // Two blocks that go to one page are one event told in two parts.
-    const own = new Set(alike.map((p) => { const r = read.get(p); return r && r !== "over" ? r.links[0] : p; }));
+    // Two blocks that go to one page on one day are one event told in two parts. A page for each day is one box office.
+    const own = new Set(alike.map((p) => { const r = read.get(p); return r && r !== "over" ? `${r.starts.slice(0, 10)} ${r.links[0]}` : p; }));
     if (alike.length >= 2 && own.size >= 2) {
       for (const p of alike) { kinds.add(kind(p)); take(p, read.get(p)!); }
       held = true;
@@ -267,7 +288,7 @@ export function eventsInCards(page: Page, today: string): { events: FoundEvent[]
     return held;
   };
   const alone: Part[] = [];
-  const take = (p: Part, r: FoundEvent | "over") => { if (r === "over") over++; else events.push({ at: p.from, event: r }); };
+  const take = (p: Part, r: FoundEvent | "over") => { if (r === "over") over++; else if (events.length < EVENTS_READ_MAX) events.push({ at: p.from, event: r }); };
   lists(page.root);
   // A month with one event in it holds no list, but its one block is of the kind the others are.
   for (const p of alone) for (const q of inside(page, p)) if (kinds.has(kind(q)) && first(q.hint)) { const r = readCard(page, q, today); if (r) { take(q, r); break; } }

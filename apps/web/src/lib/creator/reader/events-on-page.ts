@@ -48,10 +48,11 @@ function resolve(raw: string, base: string): URL | null {
   }
 }
 
-const sameName = (a: string, b: string): boolean => {
-  const [x, y] = [a, b].map((s) => s.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "").slice(0, 80)) as [string, string];
-  return x === y || (Math.min(x.length, y.length) >= 6 && (x.startsWith(y) || y.startsWith(x)));
-};
+/** Worked out once for each: every event is held against every other. */
+function once(work: (s: string) => string): (s: string) => string {
+  const done = new Map<string, string>();
+  return (s) => { let v = done.get(s); if (v === undefined) done.set(s, (v = work(s))); return v; };
+}
 
 /** One of what is shown and what is carried: the page's words are what the venue tells people, so its time is theirs. */
 const join = (shown: FoundEvent, carried: FoundEvent): FoundEvent => ({
@@ -78,11 +79,17 @@ export function eventsOnPage(page: FetchedPage, today: Today, now: number): Page
   const shown = eventsInCards(readPage(page.body, today), today.day);
   const carried = eventsInData(page.data, now);
   const day = (e: { starts: string }): string => e.starts.slice(0, 10);
-  const path = (l: string): string => resolve(l, page.url)?.href.replace(/[?#].*$/, "").replace(/\/$/, "") ?? "";
+  const path = once((l) => resolve(l, page.url)?.href.replace(/[?#].*$/, "").replace(/\/$/, "") ?? "");
+  const letters = once((s) => s.normalize("NFKD").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "").slice(0, 80));
+  const sameName = (a: string, b: string): boolean => {
+    const x = letters(a), y = letters(b);
+    return x === y || (Math.min(x.length, y.length) >= 6 && (x.startsWith(y) || y.startsWith(x)));
+  };
 
-  // The page of one event, whatever else it suggests underneath.
+  // The page of one event, whatever else it suggests underneath. Where several name this page, it is the list they are on.
   const here = path(page.url);
-  const self = carried.find((e) => e.links.some((l) => path(l) === here));
+  const naming = new URL(page.url).pathname === "/" ? [] : carried.filter((e) => e.links.some((l) => path(l) === here));
+  const self = naming.length === 1 ? naming[0] : undefined;
   const all: FoundEvent[] = self ? [self] : [];
   if (!self) {
     const left = new Set(carried);
@@ -94,6 +101,7 @@ export function eventsOnPage(page: FetchedPage, today: Today, now: number): Page
     all.push(...left);
   }
 
+  const at = new URL(page.url).hostname, away = (x: PageEvent) => x.host !== "" && !sameSite(x.host, at);
   const out: PageEvent[] = [];
   let over = self ? 0 : shown.over;
   for (const found of all) {
@@ -101,7 +109,6 @@ export function eventsOnPage(page: FetchedPage, today: Today, now: number): Page
     const e = tidy(found, page.url);
     if (!e) continue;
     // Shown twice, in a banner and in the list, or carried twice. An afternoon and an evening show are two.
-    const at = new URL(page.url).hostname, away = (x: PageEvent) => x.host !== "" && !sameSite(x.host, at);
     const twin = out.find((o) => day(o) === day(e) && !(o.starts.length > 10 && e.starts.length > 10 && o.starts !== e.starts)
       && ((o.href === e.href && (away(e) || sameName(o.title, e.title))) || (sameName(o.title, e.title) && !(away(o) && away(e)))));
     if (!twin) { out.push(e); continue; }

@@ -11,7 +11,8 @@
   import { retrySameImageUrl } from "../../../components/site/image-fallback.js";
   import { builderImageUrl } from "../held-photos.svelte.js";
   import { findEvents, type PageEvent, type PageEvents } from "../../reader/events-on-page.js";
-  import { fetchOldPage, fetchOldPicture, OldWebsiteError } from "../../reader/fetch-old.js";
+  import { fetchOldPage, fetchOldPicture } from "../../reader/fetch-old.js";
+  import { OldWebsiteError } from "../../reader/patient.js";
   import { addressTyped, anotherDate, changeOutside, dayTyped, putFoundPicture, putPicture, timeTyped } from "../outside-list.js";
   import FoundEvents from "./FoundEvents.svelte";
 
@@ -138,7 +139,7 @@
     const next = async (): Promise<void> => {
       for (let e = left.shift(); e && design === begunOn; e = left.shift()) {
         try {
-          if (!got.has(e.picture!)) got.set(e.picture!, fetchOldPicture(e.picture!).then(addPhoto));
+          if (!got.has(e.picture!)) got.set(e.picture!, fetchOldPicture(e.picture!, () => design === begunOn).then(addPhoto));
           const imageRef = await got.get(e.picture!)!;
           // The list as it is now: others have landed in it while this one was on its way.
           onchange(putFoundPicture(events, e, imageRef), begunOn);

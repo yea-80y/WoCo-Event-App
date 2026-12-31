@@ -17,6 +17,7 @@ test("a date reads the same however it is written, and whatever the page's own E
   for (const lang of [undefined, "en", "en-GB"]) for (const text of same) assert.equal(days(text, lang), "2027-09-11", `${text} (${lang})`);
   assert.equal(days("09/11/2027", "en-US"), "2027-09-11");
   assert.equal(days("29/01/2027", "en-US"), "2027-01-29", "no month 29");
+  assert.equal(days("01/29/2027"), "2027-01-29", "nor here");
 });
 
 test("other languages, by the page's own", () => {
@@ -38,6 +39,7 @@ test("a run begins on its first day", () => {
   assert.equal(days("Sun 07 - Sun 07 Feb 27"), "2027-02-07 on, 2027-02-07");
   assert.equal(days("28 – 3 Mar 2027"), "2027-02-28 on, 2027-03-03");
   assert.equal(days("30 - 2 Jan 2027"), "2026-12-30 on, 2027-01-02");
+  assert.equal(days("31 - 2 Mar 2027"), "2027-03-02", "February has none");
   assert.equal(days("Tue 28 Sep 27 - Sat 02 Oct 27"), "2027-09-28, 2027-10-02");
 });
 
@@ -51,6 +53,7 @@ test("times, and a price that is none", () => {
   assert.equal(times("7.30pm, 7pm, 7:00 PM, 3.30 p.m."), "19:30, 19:00, 19:00, 15:30");
   assert.equal(times("12am 12pm"), "00:00, 12:00");
   assert.equal(times("20h et 20h30, durée 2h"), "20:00, 20:30");
+  assert.equal(times("20 Uhr, Einlass 19.30 Uhr"), "20:00, 19:30");
   assert.equal(times("8.30–3am"), "20:30, 03:00");
   assert.equal(times("7-11pm, 10 - 2pm, 12-3pm"), "19:00, 23:00, 10:00, 14:00, 12:00, 15:00");
   for (const text of ["£19.50", "19.50", "25:00", "1,230 am", "£5"]) assert.equal(times(text), "", text);
