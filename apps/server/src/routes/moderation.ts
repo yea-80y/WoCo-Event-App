@@ -24,6 +24,9 @@ function field(body: Body, name: string, max: number): string {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 }
 
+/** Never shortened: a check that read the whole of it and an action that read a part would be about two things. */
+const idIn = (body: Body): string => (typeof body?.id === "string" && body.id.trim().length <= 100 ? body.id.trim() : "");
+
 /** A command says who is deciding in its body: whoever holds the master token could be anyone. */
 export const namedInBody = (_c: Context, body: Body): string => field(body, "by", 100);
 
@@ -208,7 +211,7 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
   routes.post("/takedowns", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Body;
     const kind = takedownKind(body?.kind);
-    const [id, reason, confirm, report] = [field(body, "id", 100), field(body, "reason", 40), field(body, "confirm", 20), field(body, "report", 20)];
+    const [id, reason, confirm, report] = [idIn(body), field(body, "reason", 40), field(body, "confirm", 20), field(body, "report", 20)];
     const by = who(c, body);
     if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
     if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
@@ -228,9 +231,9 @@ export function moderationRoutes<E extends Env>(who: Who<E>, did: (by: string, w
     const [by, note] = [who(c, body), field(body, "note", 2_000)];
     if (!kind) return c.json({ ok: false, error: KINDS_TEXT }, 400);
     if (!by || !note) return c.json({ ok: false, error: "`by` and `note` are required — who decided this, and why?" }, 400);
-    const done = await putBack(kind, field(body, "id", 100), by, note, takedownDeps, stillHidden);
+    const done = await putBack(kind, idIn(body), by, note, takedownDeps, stillHidden);
     if (!done.ok) return c.json({ ok: false, error: done.error }, done.status);
-    did(by, `${kind} ${canonicalId(kind, field(body, "id", 100))} put back`);
+    did(by, `${kind} ${canonicalId(kind, idIn(body))} put back`);
     return c.json({ ok: true, data: { stillRefused: done.stillRefused, stillHidden: done.stillHidden } });
   });
 

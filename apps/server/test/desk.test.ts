@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
-import type { ContentReportInput } from "@woco/shared";
+import { ownedSiteId, type ContentReportInput } from "@woco/shared";
 import type { OutboundEmail } from "../src/lib/email/types.js";
 import type { TakedownDeps } from "../src/lib/takedown/actions.js";
 
@@ -30,6 +30,7 @@ const rules = await import("../src/lib/desk/rules.js");
 const reports = await import("../src/lib/report/store.js");
 const takedowns = await import("../src/lib/takedown/store.js");
 const moderation = await import("../src/routes/moderation.js");
+const signers = await import("../src/lib/event/feed-signer-record.js");
 
 const AUD = "a".repeat(64), ME = "me@example.com", HOST = "desk.example.com";
 const config = deskConfig({ DESK_HOST: HOST, DESK_ACCESS_TEAM: "team", DESK_ACCESS_AUD: AUD, DESK_PEOPLE: ME }).config!;
@@ -46,7 +47,9 @@ async function call(path: string, body?: unknown): Promise<{ status: number; bod
 }
 
 const ORG = "0x" + "ab".repeat(20);
-const EV = "3f2b1c9e-1111-4222-8333-444455556666";
+const EV = "3f2b1c9e-1111-4222-8333-444455556666", EV2 = "3f2b1c9e-1111-4222-8333-777788889999";
+const SITE = ownedSiteId(ORG, "0a1b2c3d4e5f");
+signers.recordEventFeedSigner(EV, "0x" + "cd".repeat(20), ORG);
 const fake = {
   event: async () => ({ title: "A night out", creator: ORG }), creatorOf: () => ORG, signerOf: () => undefined, site: async () => null, stored: () => [],
   creatorEvents: async () => [{ eventId: EV, title: "A night out" }], isListed: () => true, isCancelled: () => false, ticketsSold: () => 2,
@@ -57,21 +60,24 @@ const fake = {
 
 const report = (reason: string, more: Partial<ContentReportInput> = {}) =>
   reports.addReport({ target: { kind: "event", id: EV }, reason, details: "secret words", email: "reporter@example.org", ...more } as ContentReportInput)!;
+const target = (kind: "event" | "site" | "profile", id: string) => ({ target: { kind, id } }) as Partial<ContentReportInput>;
 const preview = async (id = EV, kind = "event") => (await call("/api/takedowns/preview", { kind, id })).body.data as unknown as { confirm: string };
-const hide = async (reportId: string, reason = "scam", id = EV) =>
-  call("/api/takedowns", { kind: "event", id, report: reportId, reason, confirm: (await preview(id)).confirm });
+const hide = async (reportId: string, reason = "scam", id = EV, kind = "event") =>
+  call("/api/takedowns", { kind, id, report: reportId, reason, confirm: (await preview(id, kind)).confirm });
+const putBack = async (id = EV, kind = "event") => (await call("/api/takedowns/restore", { kind, id, note: "x" })).status;
 
-function startAgain(): void {
-  for (const f of ["takedowns", "content-reports", "nca-reports", "desk-trail.json"]) rmSync(join(DATA, f), { recursive: true, force: true });
+/** `clean` false: only what a restart forgets. */
+function startAgain(clean = true): void {
+  if (clean) for (const f of ["takedowns", "content-reports", "nca-reports", "desk-trail.json"]) rmSync(join(DATA, f), { recursive: true, force: true });
   takedowns._reloadForTest();
   reports._reloadForTest();
+  rules._resetDeskLimitsForTest();
 }
 
 let mails: OutboundEmail[] = [];
 beforeEach(() => {
   startAgain();
   trail._reloadTrailForTest();
-  rules._resetDeskLimitsForTest();
   mails = [];
   trail._setDeskSenderForTest(async (m) => { mails.push(m); });
   moderation._setTakedownDepsForTest(fake);
@@ -139,7 +145,9 @@ test("hiding starts from a report, and only whole things: never a file, never fi
   const r = report("scam"), { confirm } = await preview();
   const ask = { kind: "event", id: EV, report: r.id, reason: "scam", confirm };
   assert.equal((await call("/api/takedowns", { ...ask, report: undefined })).status, 400);
-  assert.equal((await call("/api/takedowns", { ...ask, report: "NOSUCHREF2" })).status, 404);
+  assert.equal((await call("/api/takedowns", { ...ask, report: "NOSUCHREF2" })).status, 400);
+  assert.equal((await call("/api/takedowns", { ...ask, report: report("scam", target("event", EV2)).id })).status, 400, "a report about something else");
+  assert.equal((await call("/api/takedowns", { ...ask, report: report("scam", target("profile", ORG)).id })).status, 400, "a report about its maker is not about it");
   assert.equal((await call("/api/takedowns", { ...ask, refs: ["ab".repeat(32)] })).status, 400);
   assert.equal((await call("/api/takedowns", { ...ask, kind: "ref", id: "ab".repeat(32) })).status, 400);
   assert.equal((await call("/api/takedowns/preview", { kind: "ref", id: "ab".repeat(32) })).status, 400);
@@ -166,11 +174,60 @@ test("about a child or a private image: never put back from the desk, however it
   for (const [what, make] of cases) {
     await make();
     assert.equal((await call("/api/takedowns/restore", { kind: "event", id: EV, note: "x" })).status, 403, what);
-    // An address is one account in any case, and so is an id with space around it.
-    assert.equal((await call("/api/takedowns/restore", { kind: "event", id: ` ${EV} `, note: "x" })).status, 403, `${what}, spelled otherwise`);
+    assert.equal(await putBack(` ${EV} `), 403, `${what}, with space around it`);
+    assert.equal(await putBack(EV + " ".repeat(64) + "x"), 400, `${what}, too long to be an id`);
     assert.ok(takedowns.getTakedown("event", EV), what);
     startAgain();
   }
+});
+
+test("a worse reason given later counts, and the first decision still stands", async () => {
+  await hide(report("scam").id);
+  assert.equal((await hide(report("violence").id, "child-abuse")).status, 200);
+  assert.equal(takedowns.getTakedown("event", EV)!.reason, "scam");
+  startAgain(false);
+  assert.equal(await putBack(), 403);
+});
+
+test("an account: what it made counts as about it, for hiding it and for never putting it back", async () => {
+  for (const [what, about] of [["its event", target("event", EV)], ["its website", target("site", SITE)], ["itself, in capitals", target("profile", ORG.toUpperCase().replace("0X", "0x"))]] as const) {
+    startAgain();
+    const r = report("scam", about);
+    assert.equal((await hide(r.id, "scam", ORG, "account")).status, 200, what);
+    assert.equal(await putBack(ORG, "account"), 200, what);
+    await hide(r.id, "scam", ORG, "account");
+    report("intimate", { ...about, reporter: "other" });
+    assert.equal(await putBack(ORG, "account"), 403, `${what}, reported as a private image`);
+  }
+  startAgain();
+  for (const about of [target("event", EV2), target("site", ownedSiteId("0x" + "99".repeat(20), "0a1b2c3d4e5f")), target("profile", "0x" + "99".repeat(20)), { target: { kind: "other" as const }, link: "https://x.example" }]) {
+    assert.equal((await hide(report("scam", about).id, "scam", ORG, "account")).status, 400, JSON.stringify(about));
+  }
+  // Somebody else's worst kind does not hold this one down.
+  await hide(report("scam", target("profile", ORG)).id, "scam", ORG, "account");
+  report("child-abuse", target("event", EV2));
+  assert.equal(await putBack(ORG, "account"), 200);
+});
+
+test("the report behind it is gone, or one cannot be read: a command", async () => {
+  await hide(report("scam").id);
+  rmSync(join(DATA, "content-reports"), { recursive: true });
+  reports._reloadForTest();
+  assert.equal(await putBack(), 403, "gone");
+  startAgain();
+  await hide(report("scam").id);
+  writeFileSync(join(DATA, "content-reports", "ABCDEFGH23.json"), "{broken");
+  reports._reloadForTest();
+  assert.equal(await putBack(), 403, "another one unreadable");
+});
+
+test("reports opened are counted, the list is not, and running into the limit is emailed once", async () => {
+  const r = report("scam");
+  for (let i = 0; i < rules.READS_AN_HOUR; i++) assert.equal((await call(`/api/content-reports/${r.id}`)).status, 200);
+  for (let i = 0; i < 3; i++) assert.equal((await call(`/api/content-reports/${r.id}`)).status, 429);
+  assert.equal((await call("/api/content-reports/queue")).status, 200);
+  assert.deepEqual(trail.lastChanges().map((l) => l.by), [`desk:${ME}`]);
+  assert.match(trail.lastChanges()[0]!.what, /reports were opened within an hour/);
 });
 
 test("so many in an hour, refused ones counted: a stolen sign-in cannot empty the place", async () => {

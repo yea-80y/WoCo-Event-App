@@ -236,7 +236,7 @@ test("the ops routes: look, take down, put back - and nothing without the token,
       assert.equal((await post("/api/ops/takedowns/preview", { kind: "event", id: EV, refs }, auth)).status, 400, JSON.stringify(refs).slice(0, 40));
     }
     const good = { kind: "event", id: EV, by: "op", reason: "scam", picture: "down", confirm: data.confirm };
-    for (const [bad, status] of [[{ ...good, by: "" }, 400], [{ ...good, confirm: "00000000" }, 409], [{ ...good, kind: "thing" }, 400], [{ ...good, report: "ABCDEFGH23" }, 404], [{ ...good, refs: "x" }, 400], [{ ...good, picture: undefined }, 400]] as const) {
+    for (const [bad, status] of [[{ ...good, by: "" }, 400], [{ ...good, confirm: "00000000" }, 409], [{ ...good, kind: "thing" }, 400], [{ ...good, id: EV + " ".repeat(64) + "x" }, 400], [{ ...good, report: "ABCDEFGH23" }, 404], [{ ...good, refs: "x" }, 400], [{ ...good, picture: undefined }, 400]] as const) {
       assert.equal((await post("/api/ops/takedowns", bad, auth)).status, status, JSON.stringify(bad));
     }
     assert.equal(store.listTakedowns().length, 0);

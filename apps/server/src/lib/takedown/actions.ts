@@ -210,7 +210,7 @@ function pictureRefs(signed: unknown[], notes: string[]): string[] {
     if (!plain) odd.push(String(typeof x === "string" ? x : JSON.stringify(x)).slice(0, 100));
   }
   if (odd.length > 0) {
-    notes.push(`${odd.length} of its pictures ${odd.length === 1 ? "is" : "are"} not written as a plain address, so what the page shows may not be listed here: look at the page, and name the file in \`refs\`. ${odd.slice(0, 3).map((x) => JSON.stringify(x)).join(", ")}`);
+    notes.push(`${odd.length} of its pictures ${odd.length === 1 ? "is" : "are"} not written as a plain address, so what the page shows may not be listed here: look at the page, and take any other file down by itself. ${odd.slice(0, 3).map((x) => JSON.stringify(x)).join(", ")}`);
   }
   return refs;
 }
@@ -223,7 +223,7 @@ function notInDesign(stored: string[], shows: string[], notes: string[]): FileCh
   if (more.length > MAX_STORED_PICTURES) notes.push(`${more.length - MAX_STORED_PICTURES} older pictures its account stored are not listed.`);
   return more.slice(0, MAX_STORED_PICTURES).map((ref) => ({
     ref, notInDesign: true as const,
-    warning: "Its account stored this for a website, and it is not in this one's saved design. If the page shows it, name it in `refs`: \"down\" does not take it",
+    warning: "Its account stored this for a website, and it is not in this one's saved design. Hiding its pictures does not take this one: if the page shows it, take the file down by itself",
   }));
 }
 
@@ -276,7 +276,7 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
     });
     const owner = builds[0]?.owner ?? site?.owner.toLowerCase();
     const pictures = pictureRefs(site?.pictures ?? [], notes);
-    if (site) notes.push("Its pictures are listed from its saved design. The published page may be older, or show one from elsewhere: look at the page, and name any other in `refs`.");
+    if (site) notes.push("Its pictures are listed from its saved design. The published page may be older, or show one from elsewhere: look at the page, and take any other file down by itself.");
     return done({
       found: builds.length > 0 || !!site,
       ...(text(site?.name) ? { title: text(site?.name) } : {}),
@@ -291,7 +291,7 @@ export async function previewTakedown(kind: TakedownKind, rawId: string, deps: T
   if (kind === "account") {
     const events = await eventsOf(id);
     const sites = builds.filter((b) => b.kind === "site").map((b) => b.id).sort();
-    notes.push("Its pictures stay on our gateway: take down the event or website that shows one, or name the file in `refs`.");
+    notes.push("Its pictures stay on our gateway: take down the event or website that shows one, or the file by itself.");
     return done({ found: events.length > 0 || sites.length > 0, owner: id, events, sites, money: deps.accountMoney(id), refs: pagesFor(id) });
   }
   const event = await inTime(deps.event(id)).catch(() => null);

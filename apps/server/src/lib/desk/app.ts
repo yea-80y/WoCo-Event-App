@@ -12,7 +12,7 @@ import { moderationRoutes } from "../../routes/moderation.js";
 import { HANDLED_KINDS, REPORT_OUTCOMES } from "../report/store.js";
 import { TAKEDOWN_REASONS } from "../takedown/actions.js";
 import { deskGuard, type DeskConfig, type DeskEnv } from "./access.js";
-import { hideAtDesk, lookAtDesk, putBackAtDesk } from "./rules.js";
+import { hideAtDesk, lookAtDesk, putBackAtDesk, readAtDesk } from "./rules.js";
 import { lastChanges, noteChange } from "./trail.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -51,6 +51,7 @@ export function deskApp(config: DeskConfig, keys: JWTVerifyGetKey): Hono<DeskEnv
   desk.get("/api/changes", (c) => c.json({ ok: true, data: { changes: lastChanges() } }));
 
   // Each of these comes first and only refuses; what it lets on is the same as for a command.
+  desk.get("/api/content-reports/:id", readAtDesk);
   desk.post("/api/takedowns/preview", lookAtDesk);
   desk.post("/api/takedowns", hideAtDesk);
   desk.post("/api/takedowns/restore", putBackAtDesk);
