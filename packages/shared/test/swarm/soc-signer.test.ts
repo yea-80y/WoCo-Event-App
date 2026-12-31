@@ -1,6 +1,6 @@
 /**
  * Who signed a stored SOC (`swarm/soc-signer.ts`) is what bee-js says, for a sound signature and a
- * damaged one alike; only bytes that Bee itself refuses are refused earlier.
+ * damaged one alike. Where bee-js and Bee differ, on the last byte, it is what Bee says.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -72,9 +72,22 @@ test("bytes that are no signature name nobody, and never throw", () => {
   for (const bad of [new Uint8Array(0), s.signature.subarray(0, 64), concatBytes(s.signature, v), concatBytes(zero, sPart, v), concatBytes(r, zero, v), concatBytes(max, sPart, v), concatBytes(r, max, v), concatBytes(r, order, v), new Uint8Array(65)]) {
     assert.equal(socSigner(s.identifier, s.cac, bad), null, bytesToHex(bad));
   }
-  for (const last of [0, 1, 2, 26, 29, 30, 31, 255]) assert.equal(socSigner(s.identifier, s.cac, withV(s.signature, last)), null, `last byte ${last}`);
+});
 
-  // 29 and 30 are for a point past the curve's order: such a signature does recover to somebody, and is not one of Ethereum's two forms.
+test("the last byte is Bee's: 27 to 34, of which the upper four are the lower four again", () => {
+  for (const seed of ["owl", "elk", "ant", "bee"]) {
+    const s = signed(seed);
+    const by = (last: number) => socSigner(s.identifier, s.cac, withV(s.signature, last));
+    const theirs = s.signature[64]!;
+    assert.equal(by(theirs + 4), s.owner, "the same signature, as somebody else may have stored it");
+    for (let last = 0; last < 256; last++) {
+      if (last !== theirs && last !== theirs + 4) assert.notEqual(by(last), s.owner, `${last}`);
+      if (last < 27 || last > 34) assert.equal(by(last), null, `${last}`);
+    }
+  }
+
+  // 29 and 30 are for a point past the curve's order, which next to no signature has.
+  const s = signed("owl");
   const past = Array.from({ length: 40 }, (_, k) => BigInt(k + 1)).find((k) => {
     try {
       return secp256k1.Point.fromBytes(concatBytes(Uint8Array.of(2), be32(N + k)));
@@ -82,9 +95,9 @@ test("bytes that are no signature name nobody, and never throw", () => {
       return false;
     }
   })!;
-  const odd = concatBytes(be32(past), sPart);
-  assert.ok(secp256k1.Signature.fromBytes(concatBytes(Uint8Array.of(2), odd), "recovered").recoverPublicKey(bytes("any")));
-  for (const last of [29, 30]) assert.equal(socSigner(s.identifier, s.cac, concatBytes(odd, Uint8Array.of(last))), null, `past the order, ${last}`);
+  const by = (last: number) => socSigner(s.identifier, s.cac, concatBytes(be32(past), s.signature.subarray(32, 64), Uint8Array.of(last)));
+  assert.equal(new Set([27, 28, 29, 30].map(by)).size, 4, "four points, four signers");
+  for (const last of [27, 28, 29, 30]) assert.equal(by(last + 4), by(last));
 });
 
 test("every read of a signed chunk asks here, not bee-js", () => {
