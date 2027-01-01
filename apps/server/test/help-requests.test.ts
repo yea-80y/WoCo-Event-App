@@ -97,6 +97,22 @@ test("mail is down: saved, owner-only, thanked, red after half an hour, and sent
   assert.deepEqual(waiting(), []);
 });
 
+test("one that can never be sent holds nobody else up", async () => {
+  box._setHelpSenderForTest(async (m) => { if (m.text!.includes("poison")) throw new Error("refused"); mails.push(m); });
+  for (let i = 0; i < 61; i++) assert.ok(box.addHelpRequest({ phone: "07700 900123", words: "poison" }, null, Date.now() - 1000));
+  assert.ok(box.addHelpRequest({ phone: "07700 900124" }, null));
+  await box.retryHelpRequests();
+  await box.retryHelpRequests();
+  assert.equal(mails.length, 1);
+  assert.equal(waiting().length, 61);
+  box._setHelpSenderForTest(async () => {});
+  await box.retryHelpRequests();
+  await box.retryHelpRequests();
+  box._setHelpSenderForTest(async () => {});
+  await box.retryHelpRequests();
+  assert.equal(waiting().length, 0);
+});
+
 test("one that could not be saved is not thanked, and is told where to write", async () => {
   app = new Hono().route("/api/help", routes.helpRoutes({ save: () => null }));
   const res = await ask(good);
@@ -163,19 +179,37 @@ test("a website that did not get here is said, and somebody else's is not taken 
   assert.equal((await post(`/api/help/website/${theirs}/1`, { box: "AAAA" })).status, 403);
 });
 
-test("one whose request never came goes after a day, one that was asked about after thirty", async () => {
+test("one whose request never came goes after two hours, one that was asked about after thirty days", async () => {
   const left = await bring(newSecret()), asked = newSecret();
   const id = await bring(asked);
   const key = store.takeForHelp(id)!;
   const now = Date.now();
-  store.sweepSent(now + DAY + 1);
+  assert.ok(store.isStarted(left));
+  // Starting another is enough to clear it away.
+  store.putPiece("e".repeat(32), 1, "AAAA", "0xcc", now + store.HELP_UNASKED_MS + 1000);
+  assert.ok(!store.isStarted(left));
   assert.equal(store.takeForHelp(left), null);
   assert.ok(store.sentInfo(id, now + 30 * DAY - 1000, key));
   assert.equal(store.sentInfo(id, now + 30 * DAY + 1000, key), null);
   assert.equal(store.takeForHelp(id, now + 31 * DAY), null);
 });
 
-test("one visitor cannot fill the room, all of them together leave room for the senders, and bad pieces are refused", async () => {
+test("one visitor starts three websites a day, and one network six", async () => {
+  const start = (ip: string) => post(`/api/help/website/${keys.sentSiteKeys(newSecret()).id}/1`, { box: "AAAA" }, ip).then((r) => r.status);
+  for (const want of [200, 200, 200, 429]) assert.equal(await start("203.0.113.20"), want);
+  const at = (i: number) => `2001:db8:5:${i.toString(16)}::1`;
+  const got: number[] = [];
+  for (let i = 1; i <= 7; i++) got.push(await start(at(i)));
+  assert.deepEqual(got, [200, 200, 200, 200, 200, 200, 429]);
+  // What they already started still goes through.
+  const { id } = keys.sentSiteKeys(newSecret());
+  assert.equal((await post(`/api/help/website/${id}/1`, { box: "AAAA" }, "203.0.113.21")).status, 200);
+  for (let i = 0; i < 2; i++) await start("203.0.113.21");
+  assert.equal(await start("203.0.113.21"), 429);
+  assert.equal((await post(`/api/help/website/${id}/0`, { box: "AAAA" }, "203.0.113.21")).status, 200);
+});
+
+test("pieces are limited too, all of them together leave room for the senders, and bad pieces are refused", async () => {
   const { id } = keys.sentSiteKeys(newSecret());
   assert.equal((await post(`/api/help/website/${id}/81`, { box: "AAAA" })).status, 404);
   assert.equal((await post(`/api/help/website/nope/1`, { box: "AAAA" })).status, 404);

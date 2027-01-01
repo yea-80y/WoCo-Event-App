@@ -24,6 +24,8 @@ const DAY = 24 * 60 * 60_000;
 export const SENT_KEPT_MS = SENT_SITE_DAYS * DAY;
 /** One not finished by then never will be. */
 export const SENT_UNFINISHED_MS = DAY;
+/** The request goes straight after the website. Short, because anybody can start one. */
+export const HELP_UNASKED_MS = 2 * 60 * 60_000;
 
 /** Sealed bytes as base64, which is what the disk holds. */
 const asStored = (bytes: number): number => Math.ceil(bytes / 3) * 4;
@@ -57,7 +59,7 @@ const sizeOf = (r: Row): number => [...r.pieces.values()].reduce((a, b) => a + b
 const finished = (r: Row): boolean => r.pieces.has(0);
 /** Somebody can open it. */
 const there = (r: Row): boolean => finished(r) && (r.owner !== ASKED_FOR_HELP || r.key !== undefined);
-const over = (r: Row, now: number): boolean => now - r.createdAt >= (there(r) ? SENT_KEPT_MS : SENT_UNFINISHED_MS);
+const over = (r: Row, now: number): boolean => now - r.createdAt >= (there(r) ? SENT_KEPT_MS : r.owner === ASKED_FOR_HELP ? HELP_UNASKED_MS : SENT_UNFINISHED_MS);
 
 function ensureLoaded(): void {
   if (loaded) return;
@@ -88,6 +90,12 @@ function ensureLoaded(): void {
   }
 }
 
+/** Some of it is here. */
+export function isStarted(id: string): boolean {
+  ensureLoaded();
+  return rows.has(id);
+}
+
 export type PutPiece = "ok" | "exists" | "not-yours" | "finished" | "too-many" | "too-big" | "full" | "not-saved";
 
 export function putPiece(id: string, n: number, box: string, owner: string, now = Date.now()): PutPiece {
@@ -99,6 +107,8 @@ export function putPiece(id: string, n: number, box: string, owner: string, now 
   if (row?.pieces.has(n)) return "exists";
   if (row && finished(row)) return "finished";
 
+  // What has run out does not stand in the way of a new one.
+  if (!row) sweepSent(now);
   const all = [...rows.values()];
   const own = all.filter((r) => r.owner === owner);
   const most = owner === ASKED_FOR_HELP ? HELP : EACH;

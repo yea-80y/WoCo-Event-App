@@ -30,6 +30,10 @@ test("a line stays one line, and only what is known goes on", () => {
   assert.deepEqual(r, { phone: "07700 900123", name: "Sam Email: other@example.test", when: "now Phone: 1", words: "one\ntwo" });
 });
 
+test("nothing in it could stop the email being sent", () => {
+  assert.deepEqual(ok({ phone: "07700 900123", name: "Sam\u0000\ud83d", words: "a\u0007b\r\nc\td \ude00 \u{1f600}" }), { name: "Sam", phone: "07700 900123", words: "ab\nc\td  \u{1f600}" });
+});
+
 test("their website goes along by its secret, or is said to be missing", () => {
   assert.equal(ok({ phone: "07700 900123", design: SECRET, designMissed: true }).design, SECRET);
   assert.ok(!("designMissed" in ok({ phone: "07700 900123", design: SECRET, designMissed: true })));

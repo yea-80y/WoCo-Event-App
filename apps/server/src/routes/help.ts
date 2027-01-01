@@ -16,7 +16,7 @@ import { clientIp } from "../lib/http/client-ip.js";
 import { SlidingWindowLimiter } from "../lib/http/rate-limit.js";
 import { plainAddressOrNull } from "../lib/email/plain-address.js";
 import { addHelpRequest, mailHelpRequest } from "../lib/help/outbox.js";
-import { ASKED_FOR_HELP, PIECE_MAX_CHARS, putPiece, takeForHelp } from "../lib/sent-site/store.js";
+import { ASKED_FOR_HELP, isStarted, PIECE_MAX_CHARS, putPiece, takeForHelp } from "../lib/sent-site/store.js";
 import { isBox, pieceOf, REFUSED } from "./sent-sites.js";
 
 const DAY = 24 * 60 * 60_000;
@@ -24,9 +24,12 @@ const DAY = 24 * 60 * 60_000;
 const REQUESTS = [{ limit: 5, windowMs: 60 * 60_000 }, { limit: 10, windowMs: DAY }];
 /** A website is 81 pieces at most. */
 const PIECES = [{ limit: 200, windowMs: DAY }];
+/** Everybody who asks shares one room (`lib/sent-site/store.ts`), so nobody gets much of it. */
+const WEBSITES = [{ limit: 3, windowMs: DAY }];
 /** One IPv6 customer can hold a /48, which is 65,536 visitors to the limits above. */
 const WIDE_REQUESTS = [{ limit: 40, windowMs: DAY }];
-const WIDE_PIECES = [{ limit: 600, windowMs: DAY }];
+const WIDE_PIECES = [{ limit: 400, windowMs: DAY }];
+const WIDE_WEBSITES = [{ limit: 6, windowMs: DAY }];
 const network = (ip: string): string | null => (ip.endsWith("::/64") ? `${ip.split(":").slice(0, 3).join(":")}::/48` : null);
 
 function limiter(each: typeof PIECES, wide: typeof PIECES): (ip: string) => boolean {
@@ -45,11 +48,13 @@ const BY_EMAIL = `Please email ${SUPPORT_EMAIL} instead.`;
 export function helpRoutes({ save = addHelpRequest, mail = mailHelpRequest } = {}): Hono<AppEnv> {
   const mayAsk = limiter(REQUESTS, WIDE_REQUESTS);
   const maySend = limiter(PIECES, WIDE_PIECES);
+  const mayStart = limiter(WEBSITES, WIDE_WEBSITES);
+  const TOO_MANY = { ok: false, error: "Too many at once. Please try again tomorrow." };
   const help = new Hono<AppEnv>();
 
   help.post("/website/:id/:n", async (c, next) => {
     // Before the body: these are megabytes from anybody.
-    if (!maySend(clientIp(c))) return c.json({ ok: false, error: "Too many at once. Please try again tomorrow." }, 429);
+    if (!maySend(clientIp(c))) return c.json(TOO_MANY, 429);
     await next();
   }, jsonBodyLimit(PIECE_MAX_CHARS + 1024), async (c) => {
     const { id, n: asked } = c.req.param();
@@ -57,6 +62,7 @@ export function helpRoutes({ save = addHelpRequest, mail = mailHelpRequest } = {
     if (n === null) return c.json({ ok: false, error: "Not found" }, 404);
     const box = ((await c.req.json().catch(() => null)) as { box?: unknown } | null)?.box;
     if (!isBox(box)) return c.json({ ok: false, error: "Malformed piece" }, 400);
+    if (!isStarted(id) && !mayStart(clientIp(c))) return c.json(TOO_MANY, 429);
     const put = putPiece(id, n, box, ASKED_FOR_HELP);
     if (put !== "ok") {
       const { status, ...said } = REFUSED[put];

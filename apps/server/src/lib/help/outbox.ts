@@ -133,6 +133,9 @@ let send = live;
 const MAILS = [{ limit: 60, windowMs: 60 * 60_000 }];
 let mails = new SlidingWindowLimiter(MAILS, 1);
 const sending = new Set<string>();
+/** Id -> how often it could not be sent. */
+const failed = new Map<string, number>();
+const TRIED_AT_ONCE = 60;
 
 /** Never throws: it is on disk already. */
 export async function mailHelpRequest(r: WaitingHelp): Promise<boolean> {
@@ -142,12 +145,14 @@ export async function mailHelpRequest(r: WaitingHelp): Promise<boolean> {
     await send(buildHelpEmail(r));
     mails.record("all");
   } catch (err) {
+    failed.set(r.id, (failed.get(r.id) ?? 0) + 1);
     console.error(`[${TAG}] one is saved but could not be emailed; it will be tried again:`, redactAddresses(err instanceof Error ? err.message : String(err)));
     return false;
   } finally {
     sending.delete(r.id);
   }
   rows.delete(r.id);
+  failed.delete(r.id);
   try {
     rmSync(join(DIR, `${r.id}.json`), { force: true });
   } catch (err) {
@@ -157,9 +162,12 @@ export async function mailHelpRequest(r: WaitingHelp): Promise<boolean> {
   return true;
 }
 
+/** The ones that failed least go first, so one that never can be sent holds nobody else up. */
 export async function retryHelpRequests(): Promise<void> {
   ensureLoaded();
-  for (const r of [...rows.values()].sort((a, b) => a.createdAt - b.createdAt)) if (!(await mailHelpRequest(r))) return;
+  const tries = (r: WaitingHelp): number => failed.get(r.id) ?? 0;
+  const next = [...rows.values()].sort((a, b) => tries(a) - tries(b) || a.createdAt - b.createdAt).slice(0, TRIED_AT_ONCE);
+  for (const r of next) await mailHelpRequest(r);
 }
 
 /** Counts only: the page is public. */
@@ -176,6 +184,7 @@ export function _setHelpSenderForTest(fn: Send | null): void {
 /** Tests only: read the folder again as a restart would. */
 export function _reloadHelpForTest(): void {
   rows.clear();
+  failed.clear();
   unreadable = 0;
   dirUnreadable = false;
   loaded = false;

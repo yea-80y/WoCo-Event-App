@@ -31,7 +31,8 @@ const PHONE_RE = /^[0-9+()./ -]+$/;
 /** The shortest national numbers, and the longest there is (E.164). */
 const DIGITS = { min: 7, max: 15 };
 
-const text = (x: unknown): string => (typeof x === "string" ? x.trim() : "");
+/** Without what no mail provider takes: control characters, and halves of a character cut in two. */
+const text = (x: unknown): string => (typeof x === "string" ? x.replace(/\r\n?/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cs}]/gu, "").trim() : "");
 /** A line of its own in the email, so it cannot start another. */
 const oneLine = (x: unknown): string => text(x).replace(/[\s\p{Cc}\u2028\u2029]+/gu, " ").trim();
 
