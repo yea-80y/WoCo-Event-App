@@ -24,6 +24,10 @@ export interface SiteLinkOrigin {
   hidden: boolean;
   /** Which of the things only to look over (ToDo.check) the person has said are done. */
   seen?: string[];
+  /** Somebody sent the whole website, pictures included; else an AI wrote the design. */
+  sent?: true;
+  /** It stands in the place of a website that is online: the id it had as a design of its own. */
+  inPlace?: string;
 }
 
 /** "" = signed out. */
@@ -47,7 +51,7 @@ function parse(raw: string | null): SiteDraft | null {
     if (!d?.site?.siteId || !Array.isArray(d.site.pages)) return null;
     const { link, ...rest } = d;
     const whole = !!link && Array.isArray(link.unread) && Array.isArray(link.outside);
-    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true, ...(Array.isArray(link.seen) ? { seen: link.seen } : {}) } } : {}) };
+    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true, ...(Array.isArray(link.seen) ? { seen: link.seen } : {}), ...(link.sent === true ? { sent: true as const } : {}), ...(typeof link.inPlace === "string" ? { inPlace: link.inPlace } : {}) } } : {}) };
   } catch {
     return null;
   }

@@ -38,9 +38,10 @@ function toDataUrl(blob: Blob): Promise<string> {
 }
 
 /** Keeps a photo on this device and returns the reference to put in the site. */
-export async function holdPhoto(dataUrl: string): Promise<string> {
+export const holdPhoto = async (dataUrl: string): Promise<string> => holdBlob(toBlob(dataUrl));
+
+export async function holdBlob(blob: Blob): Promise<string> {
   const ref = `${PREFIX}${crypto.randomUUID()}`;
-  const blob = toBlob(dataUrl);
   try {
     await store("readwrite", (s) => s.put(blob, ref));
   } catch {
@@ -63,6 +64,9 @@ export async function loadHeldPhotos(site: Site): Promise<void> {
     if (blob) show(ref, blob);
   }));
 }
+
+/** A photo of this site kept here, once `loadHeldPhotos` has read it back. */
+export const heldPhoto = (ref: string): Blob | undefined => blobs.get(ref);
 
 /** Where to draw an image from in the builder: the held copy, or its stored one. */
 export const builderImageUrl = (gatewayUrl: string, ref: string): string =>

@@ -16,8 +16,10 @@ export const isLinkSiteId = (siteId: string): boolean => siteId.startsWith(LINK_
 /** The same link always means the same design, however it was written out or decorated on the way. */
 export function linkSiteId(prepared: PreparedSite): string {
   const { unread: _, ...said } = prepared;
-  return `${LINK_ID}${bytesToHex(sha256(utf8ToBytes(JSON.stringify(said)))).slice(0, 24)}`;
+  return linkSiteIdOf(JSON.stringify(said));
 }
+/** The id of a design from whatever tells one link from another. */
+export const linkSiteIdOf = (said: string): string => `${LINK_ID}${bytesToHex(sha256(utf8ToBytes(said))).slice(0, 24)}`;
 
 export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.now()): Site {
   return {
@@ -37,10 +39,11 @@ export function siteFromLink(prepared: PreparedSite, siteId: string, now = Date.
   };
 }
 
-export const linkOriginOf = (prepared: PreparedSite, site: Site): SiteLinkOrigin => ({
-  unread: prepared.unread,
+export const linkOriginOf = (from: { unread: string[]; sent?: true }, site: Site): SiteLinkOrigin => ({
+  unread: from.unread,
   outside: [...new Set(outsideLinks(site).map((l) => l.href))],
   hidden: false,
+  ...(from.sent ? { sent: true as const } : {}),
 });
 
 function* partsOf(site: Site): Generator<{ item: LayoutItem; section: string; page: string }> {
