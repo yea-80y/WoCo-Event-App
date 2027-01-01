@@ -111,7 +111,8 @@ export function buildHelpEmail({ createdAt, request: r, key }: WaitingHelp): Out
     "Never ask for a passkey, a code or a card number.",
     "",
     "What they wrote (not checked, links included):",
-    r.words ?? "(nothing more)",
+    // Marked line by line: what they wrote cannot pass for one of ours.
+    ...(r.words ?? "(nothing more)").split("\n").map((l) => `> ${l}`),
   ];
   const text = lines.join("\n");
   return {
@@ -119,7 +120,7 @@ export function buildHelpEmail({ createdAt, request: r, key }: WaitingHelp): Out
     to: [SUPPORT_EMAIL],
     ...(r.email ? { replyTo: [r.email] } : {}),
     subject: `Needs a hand: reply by ${due}`,
-    // Plain text in a <pre>: nothing a stranger typed becomes a link or an image in our inbox.
+    // Plain text in a <pre>: nothing a stranger typed is read as markup. A mail program may still link an address in it.
     html: `<pre style="font:14px/1.5 system-ui,sans-serif;white-space:pre-wrap">${esc(text)}</pre>${companyFooterHtml("#6b6a63")}`,
     text: `${text}\n${companyFooterText()}`,
   };

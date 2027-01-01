@@ -143,6 +143,24 @@ test("turned off by who sent it, or by us from the link, and by nobody else", as
   assert.equal((await off({ by: "test", link })).status, 404);
 });
 
+test("the room everybody who asks for help shares says when it is filling, and we can clear it", async () => {
+  const clear = (body: unknown) => app.request("/api/ops/sent-sites/clear-help", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const mine = newId(), now = Date.now();
+  await post(alice, mine, 0);
+  for (let i = 0; i < 80; i++) {
+    if (i === 79) assert.deepEqual([store.sentSitesHealth(now).ok, store.sentSitesHealth(now).help.full], [true, false]);
+    const id = newId(), at = now - (i < 30 ? 3 * DAY : 0);
+    assert.equal(store.putPiece(id, 0, "AAAA", store.ASKED_FOR_HELP, at), "ok");
+    assert.ok(store.takeForHelp(id, at), "its message came, or it is gone in two hours");
+  }
+  assert.deepEqual([store.sentSitesHealth(now).ok, store.sentSitesHealth(now).help], [false, { live: 80, megabytes: 0, full: true }]);
+  for (const bad of [{ olderThanDays: 1 }, { by: "test" }, { by: "test", olderThanDays: -1 }, { by: "test", olderThanDays: "all" }]) assert.equal((await clear(bad)).status, 400, JSON.stringify(bad));
+  assert.equal(((await (await clear({ by: "test", olderThanDays: 2 })).json()) as { data: { deleted: number } }).data.deleted, 30);
+  assert.deepEqual([store.sentSitesHealth(now).ok, store.sentSitesHealth(now).help.live], [true, 50]);
+  assert.equal(((await (await clear({ by: "test", olderThanDays: 0 })).json()) as { data: { deleted: number } }).data.deleted, 50);
+  assert.equal((await get(mine, 0)).status, 200, "a website sent to somebody is not ours to clear");
+});
+
 test("a blocked account's links stop", async () => {
   const id = newId(), carol = Wallet.createRandom() as unknown as Wallet;
   await post(carol, id, 0);

@@ -69,6 +69,7 @@ test("no account: emailed to us with everything needed to answer, and nothing le
   assert.ok(!m.html!.includes("<b>") && m.html!.includes("&lt;b&gt;My logo"));
   assert.ok(!/Sam|0123|sam@/.test(m.subject));
   assert.match(m.text!, /have not sent a website along/);
+  assert.match(m.text!, /\n> <b>My logo<\/b>\n> is wrong/, "each line of theirs is marked, so none passes for ours");
   assert.deepEqual(waiting(), []);
 });
 

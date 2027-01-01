@@ -50,7 +50,7 @@ import { liveTakedownDeps, stillHidden } from "../lib/takedown/actions-live.js";
 import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.js";
 import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
 import { closeReport, contentReportsHealth, getReport, listReports, REPORT_OUTCOMES, type ReportOutcome } from "../lib/report/store.js";
-import { removeSent } from "../lib/sent-site/store.js";
+import { clearHelp, removeSent, sentSitesHealth } from "../lib/sent-site/store.js";
 import { sentSecretIn, sentSiteKeys } from "@woco/shared/site/sent-site-keys";
 import {
   listPendingRefunds,
@@ -829,6 +829,24 @@ ops.post("/sent-sites/turn-off", async (c) => {
   if (done === "missing") return c.json({ ok: false, error: "No sent website under that link: it has run out or was turned off" }, 404);
   console.warn(`[ops] sent website ${id} turned off by ${by}`);
   return c.json({ ok: true, data: { id } });
+});
+
+/**
+ * POST /api/ops/sent-sites/clear-help   { by, olderThanDays }
+ *
+ * Deletes the websites that came with a request for help and are at least that many days old (0: all
+ * of them). Everybody who asks shares one room, so somebody can fill it: `/api/health` `sentSites.help`.
+ * Whoever asked keeps their own copy, and their message is in our inbox.
+ */
+ops.post("/sent-sites/clear-help", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; olderThanDays?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  const days = body?.olderThanDays;
+  if (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > 30) return c.json({ ok: false, error: "`olderThanDays` is a whole number from 0 (all of them) to 30" }, 400);
+  const deleted = clearHelp(days * 24 * 60 * 60_000);
+  console.warn(`[ops] ${deleted} websites sent for help, ${days} days old or more, deleted by ${by}`);
+  return c.json({ ok: true, data: { deleted, help: sentSitesHealth().help } });
 });
 
 /** GET /api/ops/content-reports[?state=open|closed] - reports and complaints, newest first. Holds reporters' addresses. */

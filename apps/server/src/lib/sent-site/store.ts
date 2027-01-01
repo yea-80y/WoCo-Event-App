@@ -192,15 +192,25 @@ export function sweepSent(now = Date.now()): number {
   return [...rows].filter(([id, r]) => over(r, now) && drop(id)).length;
 }
 
-/** Red = the folder or one of them cannot be read, one is still here two days past its time, or the room is four fifths gone. */
+/** Makes room for people who ask for help, when somebody has filled it. Returns how many went. */
+export function clearHelp(olderThanMs: number, now = Date.now()): number {
+  ensureLoaded();
+  return [...rows].filter(([id, r]) => r.owner === ASKED_FOR_HELP && now - r.createdAt >= olderThanMs && drop(id)).length;
+}
+
+/** Red = the folder or one of them cannot be read, one is still here two days past its time, or the room, or the part of it for help, is four fifths gone. */
 export function sentSitesHealth(now = Date.now()) {
   ensureLoaded();
   const bytes = [...rows.values()].reduce((a, r) => a + sizeOf(r), 0);
   const late = [...rows.values()].filter((r) => over(r, now - 2 * DAY)).length;
+  const asked = [...rows.values()].filter((r) => r.owner === ASKED_FOR_HELP);
+  const helpBytes = asked.reduce((a, r) => a + sizeOf(r), 0);
+  const helpFull = asked.length >= HELP.sites * 0.8 || helpBytes >= HELP.bytes * 0.8;
   return {
-    ok: !dirUnreadable && unreadable === 0 && late === 0 && bytes < ALL_BYTES * 0.8,
+    ok: !dirUnreadable && unreadable === 0 && late === 0 && bytes < ALL_BYTES * 0.8 && !helpFull,
     live: rows.size,
     megabytes: Math.round(bytes / 1024 / 1024),
+    help: { live: asked.length, megabytes: Math.round(helpBytes / 1024 / 1024), full: helpFull },
     late,
     unreadable: dirUnreadable ? "all" : unreadable,
   };

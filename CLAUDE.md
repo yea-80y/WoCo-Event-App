@@ -799,7 +799,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     an erased signed-in file as unreadable (alarm, fails closed))
   no-backup/sent-sites/ (finished websites on their way to somebody, and ones sent along with a request for help: sealed in the
     sender's browser, kept 30 days. Losing it only stops links already sent. Unreadable = never overwritten, `/api/health`
-    `sentSites` alarm, also when the room (2 GB) is four fifths gone. Turn one off: `/api/ops/sent-sites/turn-off` with its link)
+    `sentSites` alarm, also when the room (2 GB) is four fifths gone, or the part people asking for help share (`help.full`: clear
+    old ones with `/api/ops/sent-sites/clear-help`). Turn one off: `/api/ops/sent-sites/turn-off` with its link)
   no-backup/help-requests/ ("Need a hand?" requests not yet emailed to us, fsynced, deleted once the email has left. Losing one =
     somebody was promised an answer and nobody knows. Unreadable = never overwritten, `/api/health` `helpRequests` alarm, also
     when one could not be emailed for 30 min)
