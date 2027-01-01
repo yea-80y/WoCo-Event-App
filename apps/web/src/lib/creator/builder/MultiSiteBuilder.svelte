@@ -20,6 +20,7 @@
   import LinkSiteNote from './LinkSiteNote.svelte';
   import NotOnlineNote from './NotOnlineNote.svelte';
   import SendSite from './SendSite.svelte';
+  import NeedHand from './NeedHand.svelte';
   import SentOpening from './SentOpening.svelte';
   import TakePlace from './TakePlace.svelte';
   import { asOwnDesign, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from './site-copies.js';
@@ -362,8 +363,9 @@
   /** Counted up when another thing is opened: what comes for an earlier one is let go. */
   let arrival = 0;
 
-  function openSentLink(secret: string) {
+  function openSentLink(asked: string) {
     if (!mayOpenOver()) return;
+    const [secret = '', key] = asked.split('-');
     openError = '';
     madeFromLink = null;
     let id: string;
@@ -374,19 +376,19 @@
       screen = 'my-sites';
       return;
     }
-    const another = () => { leaveLink(); void fetchSent(secret, uid()); };
-    if (!openOwnCopy(id, another)) void fetchSent(secret, id, another);
+    const another = () => { leaveLink(); void fetchSent(secret, uid(), undefined, key); };
+    if (!openOwnCopy(id, another)) void fetchSent(secret, id, another, key);
   }
 
   /** Publishes, signs and sends nothing: it ends as a design on this device. */
-  async function fetchSent(secret: string, id: string, another?: () => void) {
+  async function fetchSent(secret: string, id: string, another?: () => void, key?: string) {
     const turn = ++arrival;
     const wanted = () => !gone && turn === arrival;
     arriving = { done: 0, of: 0, problem: '' };
     screen = 'my-sites';
     try {
       const { openNow } = await import('./sent-live.js');
-      const { design: came, partial } = await openNow(secret, (done, of) => { if (wanted()) arriving = { done, of, problem: '' }; });
+      const { design: came, partial } = await openNow(secret, (done, of) => { if (wanted()) arriving = { done, of, problem: '' }; }, key);
       if (!wanted()) return;
       arriving = null;
       // Whoever signed in while it came may have a copy of their own.
@@ -1393,6 +1395,7 @@
     if (auth.parent) await loadMySites(auth.parent.toLowerCase());
   }
 
+  let needHand = $state(false);
   let sending = $state(false);
   let sendNote = $state('');
   async function pressSend() {
@@ -1553,6 +1556,12 @@
       error={openError}
     />
     <div class="from-ai"><SiteLinkBox /></div>
+    <div class="from-ai">
+      <div class="aside-row">
+        <p>Rather have some help? We'll build it with you, free.</p>
+        <button type="button" onclick={() => { needHand = true; }}>Need a hand?</button>
+      </div>
+    </div>
 
   {:else}
     <!-- Builder header -->
@@ -1810,10 +1819,16 @@
       {/if}
     </div>
 
-    <div class="send-row">
+    <div class="rail-end">
+    <div class="aside-row">
+      <p>Stuck, or short of time? We'll help you finish it, free.</p>
+      <button type="button" onclick={() => { needHand = true; }}>Need a hand?</button>
+    </div>
+    <div class="aside-row">
       <p>Made this for someone else? Send it to them, and they publish it from their own account.</p>
       <button type="button" onclick={pressSend}>Send to someone</button>
       {#if sendNote}<p role="status">{sendNote}</p>{/if}
+    </div>
     </div>
     </div>
 
@@ -1859,6 +1874,10 @@
   />
 {/if}
 
+{#if needHand}
+  <NeedHand take={screen === 'builder' ? () => $state.snapshot(site) as Site : undefined} onclose={() => { needHand = false; }} />
+{/if}
+
 {#if sending}
   <SendSite take={() => $state.snapshot(site) as Site} account={gateAccount} onclose={() => { sending = false; }} />
 {/if}
@@ -1899,12 +1918,13 @@
   .made-before p { margin: 0 auto 0 0; }
   .made-before button { padding: 0.5rem 0.875rem; font-size: 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
 
-  .send-row {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 1rem; margin: 1.5rem 1.25rem 2rem; padding-top: 1rem;
+  .rail-end { margin: 1.5rem 1.25rem 2rem; }
+  .aside-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 1rem; padding: 1rem 0;
     border-top: 1px solid var(--border); font-size: 0.875rem; line-height: 1.5; color: var(--text-secondary);
   }
-  .send-row p { flex: 1 1 15rem; margin: 0; }
-  .send-row button { min-height: 2.75rem; padding: 0 1rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
+  .aside-row p { flex: 1 1 15rem; margin: 0; }
+  .aside-row button { min-height: 2.75rem; padding: 0 1rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
 
   .from-ai { width: 100%; max-width: 960px; margin: 0 auto; padding: 1rem 1.5rem; box-sizing: border-box; }
   .from-ai.rail { padding: 0 0 1.25rem; }

@@ -50,7 +50,7 @@ test("the person's own copy of a link wins over the link", () => {
   assert.match(own, /if \(live && readDraft\(draftOwner, live\)\) \{\s*openMadeSite\(live\);/, "unpublished changes to the website it became, as that website");
   const open = body("openLink"), sent = body("openSentLink"), came = body("fetchSent");
   assert.ok(open.indexOf("if (openOwnCopy(id,") > 0 && open.indexOf("if (openOwnCopy(id,") < open.indexOf("siteFromLink("));
-  assert.match(sent, /if \(!openOwnCopy\(id, another\)\) void fetchSent\(secret, id, another\);/);
+  assert.match(sent, /if \(!openOwnCopy\(id, another\)\) void fetchSent\(secret, id, another, key\);/);
   assert.match(came, /if \(!wanted\(\)\) return;\s*arriving = null;\s*if \(another && openOwnCopy\(id, another\)\) return;/, "and again once it is here: somebody may have signed in");
   for (const src of [open, sent]) assert.match(src, /^[^\n]*\n\s*if \(!mayOpenOver\(\)\) return;/, "work nothing else holds is asked about first");
   assert.match(builder, /const mayOpenOver = \(\) => screen !== 'builder' \|\| !draftUnsaved \|\| confirm\(/);
@@ -191,6 +191,22 @@ test("the account's list is read before a published website is added to it", () 
   const load = body("loadMySites");
   assert.match(load, /if \(!ok && listFor === addr\) listFor = '';/, "a declined signature is not an empty list");
   assert.ok(!load.slice(load.indexOf("// A list") + 1, load.indexOf("mySites = swr.cached")).replace(/^[\s\S]*?if \(!ok \|\| _prevAddr !== addr\) return;/, "").includes("await "), "what this device holds is there at once");
+});
+
+test("asking for a hand: what was written goes whatever becomes of the website, and a website goes only when ticked", () => {
+  const form = code("src/lib/creator/builder/NeedHand.svelte");
+  assert.match(form, /const wanted = !!site && along;\s*if \(wanted && !gone\) gone = await sendAlong\(\);\s*const design = wanted \? gone : "";/);
+  assert.match(form, /\}\)\(\)\.catch\(\(\) => ""\);/, "a website that cannot be sent never stops the message");
+  assert.match(form, /e\.target === e\.currentTarget && !typed/, "a tap beside the form does not throw away what they typed");
+  assert.match(builder, /<NeedHand take=\{screen === 'builder' \? \(\) => \$state\.snapshot\(site\) as Site : undefined\}/);
+  const live = code("src/lib/creator/builder/sent-live.ts");
+  assert.match(live, /sendToUs = [^\n]*send: sendHelpPiece, drop: async \(\) => \{\}/, "nobody is signed in there, so nothing that needs an account is asked");
+});
+
+test("the key that opens a website sent for help travels from our link to the request, and is not the secret", () => {
+  assert.match(body("openSentLink"), /const \[secret = '', key\] = asked\.split\('-'\);/);
+  assert.equal(builder.match(/void fetchSent\(secret, (?:uid\(\), undefined|id, another), key\);/g)?.length, 2);
+  assert.match(body("fetchSent"), /openNow\(secret, [^\n]*, key\);/);
 });
 
 test("both paste boxes read a link through the shared reader and follow it as an address", () => {

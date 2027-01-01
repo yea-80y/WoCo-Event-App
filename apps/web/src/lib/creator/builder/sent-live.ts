@@ -1,4 +1,5 @@
 import type { Site } from "@woco/shared";
+import { sendHelpPiece } from "../../api/help.js";
 import { fetchPiece, sendPiece, turnOffSent } from "../../api/sent-sites.js";
 import { ETHERNA_GATEWAY_URL, WOCO_GATEWAY_URL } from "../../swarm/gateways.js";
 import { swarmFetch } from "../../swarm/own-node.js";
@@ -18,4 +19,7 @@ const live: SentCarrier = {
 
 type Said = (done: number, of: number) => void;
 export const sendNow = (site: Site, said: Said) => sendSite(site, live, said);
-export const openNow = (secret: string, said: Said) => openSent(secret, live, said);
+/** With a request for help (`NeedHand.svelte`), signed in or not. One whose request never comes is deleted there. */
+export const sendToUs = (site: Site, said: Said) => sendSite(site, { ...live, send: sendHelpPiece, drop: async () => {} }, said);
+/** `key`: only on the link in our own inbox, for one that came with a request for help. */
+export const openNow = (secret: string, said: Said, key = "") => openSent(secret, { ...live, fetch: (id, n) => fetchPiece(id, n, key) }, said);

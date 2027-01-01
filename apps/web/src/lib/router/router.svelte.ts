@@ -138,8 +138,8 @@ function matchRoute(pathWithQuery: string): Match {
   if (path === "/creator/sites") return { route: "build", params: {}, surface: "creator" };
   // With fields, a website designed in a link; kept in the address bar like an event's.
   if (path === "/creator/sites/new") return { route: "build", params: query.includes("=") ? { link: query } : {}, surface: "creator" };
-  // A finished website somebody sent: the secret that opens it.
-  const sentMatch = path.match(/^\/creator\/sites\/sent\/([0-9a-f]{1,80})$/);
+  // A finished website somebody sent: the secret that opens it, and the key of one sent to us for help.
+  const sentMatch = path.match(/^\/creator\/sites\/sent\/([0-9a-f]{1,80}(?:-[0-9a-f]{32})?)$/);
   if (sentMatch) return { route: "build", params: { sent: sentMatch[1] }, surface: "creator" };
   if (path === "/creator/objects") return { route: "creator-objects", params: {}, surface: "creator" };
   if (path === "/creator/payouts") return { route: "payouts", params: {}, surface: "creator" };
