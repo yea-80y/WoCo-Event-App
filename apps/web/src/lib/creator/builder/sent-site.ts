@@ -5,6 +5,7 @@
 import { eachSiteImage, type ApiResponse, type Site } from "@woco/shared";
 import { readSentSite, SENT_SITE_DAYS, SENT_SITE_LIMITS, SENT_SITE_ROUTE, sentPhoto, type SentDesign, type SentSite } from "@woco/shared/site/sent-site";
 import { sentSiteKeys } from "@woco/shared/site/sent-site-keys";
+import { buildEnv } from "../../build-env.js";
 import { heldPhoto, holdBlob, isHeld, loadHeldPhotos } from "./held-photos.svelte.js";
 
 /** What reaches the network (`sent-live.ts`). */
@@ -105,7 +106,7 @@ export async function sendSite(site: Site, carrier: SentCarrier, said: Said = ()
       said(++done, refs.length);
     });
     const until = (await send(0, design)) ?? Date.now() + SENT_SITE_DAYS * 24 * 60 * 60_000;
-    const app = (import.meta.env?.VITE_APP_URL as string | undefined) ?? "https://woco.eth.limo";
+    const app = buildEnv(() => import.meta.env.VITE_APP_URL as string | undefined) ?? "https://woco.eth.limo";
     return { link: `${app}/#${SENT_SITE_ROUTE}/${secret}`, id, until };
   } catch (err) {
     if (total > 0) void carrier.drop(id).catch(() => undefined);

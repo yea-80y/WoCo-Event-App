@@ -143,6 +143,10 @@ test("what cannot be sent says why, and leaves nothing behind", async () => {
   await assert.rejects(sendSite(site, full.it), /can't take more/);
   assert.equal(full.dropped.length, 1);
 
+  const empty = carrier();
+  await assert.rejects(sendSite({ ...site, pages: [] }, empty.it), refused(/can't be sent: it has no home page/));
+  assert.deepEqual(empty.order, []);
+
   const away = carrier({ stored: async () => { throw new Error("HTTP 500"); } });
   await assert.rejects(sendSite(site, away.it), refused(/could not be read just now/));
 

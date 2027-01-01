@@ -6,6 +6,7 @@
   import { untrack } from "svelte";
   import { SUPPORT_EMAIL, type Site } from "@woco/shared";
   import { HELP_MAX, HELP_REPLY_HOURS, parseHelpRequest } from "@woco/shared/help/help-request";
+  import { sentSecretIn } from "@woco/shared/site/sent-site-keys";
   import { askForHelp } from "../../api/help.js";
   import { routeHref } from "../../router/router.svelte.js";
 
@@ -38,7 +39,7 @@
     progress = { done: 0, of: 0 };
     const waited = new Promise<string>((r) => { goWithout = () => r(""); });
     const going = (async () => {
-      const [{ sendToUs }, { sentSecretIn }] = await Promise.all([import("./sent-live.js"), import("@woco/shared/site/sent-site-keys")]);
+      const { sendToUs } = await import("./sent-live.js");
       const { link } = await sendToUs(site, (done, of) => { if (progress) progress = { done, of }; });
       return sentSecretIn(link) ?? "";
     })().catch(() => "");
