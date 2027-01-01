@@ -13,7 +13,7 @@ import type { TicketSale } from "../stripe/ticket-sales.js";
 import { cardUse } from "./card-limit.js";
 import { confirmEmail, listedEmail, type ResaleEmail, type ResaleEmailInput } from "./emails.js";
 import { CorrectedAddressMissing } from "../ticket-hold/contact.js";
-import { isOver, listingRefusal, maySell, no, resellable, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
+import { isOver, listingRefusal, maySell, no, resellable, stoppedForGood, type EligibleDeps, type Refusal, type Resellable } from "./eligible.js";
 import type { ListingFate } from "./resales.js";
 import type { ListedBy, NewListing, ResaleListing } from "./store.js";
 import { LIST_TTL_MS, mintResaleToken, readResaleToken } from "./token.js";
@@ -205,7 +205,7 @@ async function withCard(deps: ListDeps, eventId: string, seriesId: string, slot:
 
 /** No await between the last check and the record: `t` is still true when the listing is made. */
 function put(deps: ListDeps, t: Resellable, by: ListedBy, sellerCard?: string): ResaleListing | Refusal {
-  const who = maySell(t, by);
+  const who = maySell(t, by) ?? stoppedForGood(deps, t.eventId);
   if (who) return who;
   const already = deps.listingFor(t.eventId, t.seriesId, t.slot);
   const busy = already && taken(deps, already);

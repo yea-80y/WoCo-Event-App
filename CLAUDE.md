@@ -819,6 +819,10 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
+  resale-stops/ (one file per event whose resale has stopped for good: the organiser pressed stop, or a door phone that may work with no
+    signal was given its last list. Losing one lets resale open again while that phone would still let a seller in. Unreadable = never
+    overwritten, and for the event in the file's NAME: nothing new is put up or sold on, its door phones ask the server for every ticket;
+    `/api/health` `resaleStops` alarms)
   takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
     Losing one puts it back up. A file unreadable = what it names stays down, and while it is an account's, every event with no
     feed-signer record is neither shown nor sold; the folder unreadable = events are neither shown nor sold, websites and

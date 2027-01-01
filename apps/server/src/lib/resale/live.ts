@@ -26,6 +26,7 @@ import { closeStaleListings, type ListDeps } from "./list.js";
 import { CARD_LIMIT, cardTag } from "./card-limit.js";
 import { dropCardTags, fateOfListing, resalesReadable, soldForCard } from "./resales.js";
 import { trimToStock } from "./trim.js";
+import { resaleStopped } from "./stops.js";
 import { closeListing, getListing, listingFor, listingsReadable, liveListings, newestListing, openListing, openListings, pruneListings, setWinding } from "./store.js";
 import { settleWinding } from "./winding.js";
 
@@ -38,6 +39,7 @@ export const liveListDeps: ListDeps = {
   isOrderErased: (sale) => !!sale.orderRef && isOrderErased(sale.orderRef),
   cancellationGate,
   contentVerdict: eventVerdict,
+  resaleStopped,
   getEvent: getSettledEvent,
   contractFor: registrationContractFor,
   eventEndMs: chainEventEndMsAt,

@@ -59,7 +59,7 @@ function world() {
     account: undefined as string | undefined,
     mail: [] as Array<{ to: string; subject: string; html: string; text: string }>,
     links: [] as string[],
-    card: `card-${run}`, cardReads: 0, cardDown: false, whileCard: null as null | (() => void),
+    stopped: false as boolean | null, card: `card-${run}`, cardReads: 0, cardDown: false, whileCard: null as null | (() => void),
   };
   const deps: Deps = {
     salesReadable: () => true,
@@ -69,6 +69,7 @@ function world() {
     isOrderErased: () => false,
     cancellationGate: () => "open",
     contentVerdict: () => "open",
+    resaleStopped: () => w.stopped,
     getEvent: async () => w.event,
     contractFor: () => ({ chainId: 1, address: "0x1", version: "ledger2" }) as never,
     eventEndMs: async () => Date.parse("2027-01-21T02:00:00Z"),
@@ -511,6 +512,31 @@ test("with a listing file unreadable, a ticket is never said to be down when it 
   // Nor is one put up, or the one there is replaced.
   assert.equal(code(await L.listFromAccount(blind, ALICE, AT)), "UNREADABLE");
   assert.equal(open(), null);
+});
+
+test("resale has stopped for good, or nobody can say: nothing goes up, and what is up is over", async () => {
+  const { w, deps } = world();
+  w.account = ALICE;
+  for (const [stopped, want] of [[true, "RESALE_CLOSED"], [null, "UNREADABLE"]] as const) {
+    w.stopped = stopped;
+    assert.equal(code(await L.listFromAccount(deps, ALICE, AT)), want);
+    assert.equal(code(await E.resellable(deps, "e1", "s1", SLOT, true)), "ok", "a buyer who held it in time still gets it");
+    // A door list goes out between the look and the record.
+    let asked = 0;
+    const late = { ...deps, resaleStopped: () => (asked++ === 0 ? false : stopped) };
+    assert.deepEqual([code(await L.listFromAccount(late, ALICE, AT)), asked, open()], [want, 2, null]);
+  }
+  w.stopped = false;
+  assert.ok((await L.listFromAccount(deps, ALICE, AT)).ok);
+  const l = open()!;
+  w.stopped = true;
+  await L.closeStaleListings(deps);
+  await L.closeStaleListings(deps);
+  assert.equal(store.getListing(l.id)!.winding?.why, "RESALE_CLOSED");
+  // Its seller wants it back up.
+  let asked = 0;
+  assert.equal(code(await L.listFromAccount({ ...deps, resaleStopped: () => asked++ > 0 }, ALICE, AT)), "RESALE_CLOSED");
+  assert.ok(store.getListing(l.id)!.winding);
 });
 
 test("the sweep reads each event once, ends listings nobody can check for ever, and forgets old closed ones", async () => {

@@ -95,6 +95,12 @@ function save(m: TicketMove): boolean {
   return name !== null && writeJsonAtomic(join(DIR, name), m, TAG);
 }
 
+/** False while a move on disk that could be of this event's ticket cannot be read. */
+export function movesReadable(eventId: string): boolean {
+  ensureLoaded();
+  return !damage.touches({ eventId });
+}
+
 export type NewMove = Pick<
   TicketMove,
   "eventId" | "seriesId" | "onChainEventId" | "contract" | "slot" | "fromOwner" | "toOwner" | "fromSession" | "toSession"
@@ -106,8 +112,7 @@ export type NewMove = Pick<
  * row did not reach disk.
  */
 export function createMove(input: NewMove, now = Date.now()): TicketMove | null {
-  ensureLoaded();
-  if (damage.touches({ eventId: input.eventId })) return null;
+  if (!movesReadable(input.eventId)) return null;
   const key = slotKey(input.contract, input.onChainEventId, input.slot);
   for (const m of rows.values()) {
     if (isOpen(m) && slotKey(m.contract, m.onChainEventId, m.slot) === key) return null;
@@ -185,8 +190,7 @@ export function liveMoves(): TicketMove[] {
 
 /** The move made for a resale: the one that stands, else the last one called off. Throws while a row of its event cannot be read. */
 export function moveOfResale(resale: { id: string; eventId: string }): TicketMove | null {
-  ensureLoaded();
-  if (damage.touches({ eventId: resale.eventId })) throw new Error("ticket moves cannot be read");
+  if (!movesReadable(resale.eventId)) throw new Error("ticket moves cannot be read");
   const all = [...rows.values()].filter((m) => m.resaleId === resale.id);
   const m = all.find((x) => x.state !== "aborted") ?? all.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   return m ? { ...m } : null;

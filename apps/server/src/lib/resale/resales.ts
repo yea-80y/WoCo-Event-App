@@ -234,6 +234,12 @@ export function isBeingBought(at: { eventId: string; seriesId: string; slot: num
   return false;
 }
 
+/** Every ticket a paid order has that has not changed hands yet. */
+export function beingBought(): Array<{ eventId: string; seriesId: string; slot: number }> {
+  ensureLoaded();
+  return [...rows.values()].filter((r) => r.state === "claimed" || r.state === "moving").map(({ eventId, seriesId, slot }) => ({ eventId, seriesId, slot }));
+}
+
 /** Nobody has this listing's ticket or is being given it. False when the rows cannot be read. */
 export function isClaimable(listingId: string, at: { eventId: string; seriesId: string; slot: number }): boolean {
   return fateOfListing({ id: listingId, eventId: at.eventId })?.kind === "free" && !isBeingBought(at);

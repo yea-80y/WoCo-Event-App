@@ -347,6 +347,16 @@ picks a door mode when issuing the pass, and a pass without one is `several`:
   lost response is the same attempt and reads `admitted`, not its own duplicate. The retry must
   come from the same device: claimIds reach every scanner on the pass, so one alone is replayable.
 
+**A ticket that can be sold on is never let in from the phone's list alone.** Behind `FEATURES.resaleAllowed`. A `single`
+phone is the one door that decides by itself, so its pack says which tickets it may not decide (`askFor`, pack version 3;
+`lib/resale/door-list.ts`): `"all"` while a ticket of that event can still be put up for resale, then only the ones still
+changing hands. For those the phone asks the server, as a `several` door does, and with no signal it says "couldn't confirm".
+Before the server gives the second kind of list it records that the event's resale has stopped for good
+(`.data/resale-stops/`, never undone): a phone holding that list may never connect again. It can from the organiser's closing
+time, from a day before the start when resale is off, or from "stop resale" (`POST /api/events/:id/resale/stop`). Anyone
+already paying still gets their ticket; it is one of those named. Anything the server cannot read is `"all"`. Events whose
+tickets cannot be resold (allocated seats, ledger version 3) get the pack as it was.
+
 A check-in set that exists but cannot be read fails closed (every claim refused), because reading
 it as empty would admit everyone again. `/sync` still merges records, and a conflict (one ticket
 recorded by two devices) is now a defect to investigate, not an expected outcome.

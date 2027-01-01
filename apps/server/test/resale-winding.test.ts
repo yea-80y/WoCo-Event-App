@@ -89,6 +89,7 @@ const supply = await import("../src/lib/chain/sale-supply.js");
 const accounts = await import("../src/lib/stripe/accounts.js");
 const sales = await import("../src/lib/stripe/ticket-sales.js");
 const listings = await import("../src/lib/resale/store.js");
+const stops = await import("../src/lib/resale/stops.js");
 const { askUnanswered, consume, endPaid, getReservation, heldBefore, holdFilled, holdsOnReturns, isHeld, markPaid, releasePayingHold } = await import("../src/lib/event/reservation-store.js");
 const resales = await import("../src/lib/resale/resales.js");
 const L = await import("../src/lib/resale/list.js");
@@ -565,6 +566,20 @@ test("switched off and on again: what was coming down for that is up again; what
   prime(id, {}, {});
   await sweep();
   assert.deepEqual([state(a), state(b)], ["open", "coming down"]);
+});
+
+test("resale is stopped for good while somebody is paying and somebody else holds one: both get theirs, and nobody new does", async (t) => {
+  await clock(t);
+  const id = liveEvent(), a = up(id), b = up(id), c = up(id);
+  const paying = (await page(id, await hold(id)))!, held = await hold(id);
+  assert.equal(stops.stopResale(id, "organiser"), true);
+  assert.equal(await refused(id), true);
+  await sweep(); await sweep();
+  const then = (await page(id, held))!;
+  assert.deepEqual([await pay(paying), await pay(then), moved.length], [0, 0, 2]);
+  await sweep();
+  assert.deepEqual([a, b, c].filter((l) => state(l) === "RESALE_CLOSED").length, 1, "and the third never sells");
+  assert.equal(await refused(id), true);
 });
 
 test("its seller takes it down while the sweep is looking: that is why it comes down, and resale opening again does not put it back", async (t) => {
