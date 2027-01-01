@@ -127,8 +127,8 @@ test("a draft keeps which events it saw online, through a sign-in, a rename and 
   assert.deepEqual(readDraft("", "on")!.online, ["e1", "e2"]);
   claimDeviceDrafts(A);
   assert.deepEqual(readDraft(A, "on")!.online, ["e1", "e2"]);
-  changeDraft(A, "on", (d) => { d.site.theme.brandName = "B"; });
-  assert.deepEqual(readDraft(A, "on")!.online, ["e1", "e2"]);
+  assert.equal(changeDraft([A], "on", (on) => { on.theme.brandName = "B"; return true; }), true);
+  assert.deepEqual([readDraft(A, "on")!.site.theme.brandName, readDraft(A, "on")!.online], ["B", ["e1", "e2"]]);
   items.set("woco:site-design:0xaaaa:on", JSON.stringify({ site: site("on"), events: [], updatedAt: 1, online: "x" }));
   assert.equal("online" in readDraft(A, "on")!, false);
 });
