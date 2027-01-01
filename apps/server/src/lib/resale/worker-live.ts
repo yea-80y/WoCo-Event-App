@@ -17,7 +17,7 @@ import { runResales, type WorkerDeps } from "./worker.js";
 
 export const liveWorkerDeps: WorkerDeps = {
   isBeingFulfilled,
-  moveOf: (r) => moveOfResale(r.id),
+  moveOf: moveOfResale,
   movesOfSale,
   soldOn: (r) => {
     if (!isPersisting()) throw new Error("the sale record cannot be read");

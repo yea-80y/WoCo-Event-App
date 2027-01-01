@@ -36,9 +36,9 @@ export function liveUnfinishedSalesHealth() {
   return isPersisting() ? h : { ...h, ok: false };
 }
 
-function resoldParts(sessionId: string) {
+function resoldParts({ sessionId, eventId }: TicketSale) {
   try {
-    return resalesOfBuyer(sessionId).map((r) => ({ id: r.id, slot: r.slot, state: r.state, unwindMinor: r.unwindMinor }));
+    return resalesOfBuyer(sessionId, eventId).map((r) => ({ id: r.id, slot: r.slot, state: r.state, unwindMinor: r.unwindMinor }));
   } catch {
     return null;
   }
@@ -50,7 +50,7 @@ export async function listUnfinishedSales() {
   return Promise.all(
     sales.map(async (s) => {
       // Null = could not be read: the mint cannot be judged without it.
-      const resold = resoldParts(s.sessionId);
+      const resold = resoldParts(s);
       const record = paidOrder(s.sessionId);
       const v = resold ? await mintVerdict(s, record, readMint, resold) : ({ kind: "unknown", why: "resales could not be read" } as const);
       return {
@@ -82,7 +82,7 @@ export async function refundedNow(sale: TicketSale): Promise<number> {
   for await (const r of getStripe().refunds.list({ payment_intent: sale.paymentIntentId, limit: 100 }, { stripeAccount: sale.connectedAccountId })) {
     all.push(r);
   }
-  const kinds = resaleRefunds(all, resaleOfRefund);
+  const kinds = resaleRefunds(all, (id) => resaleOfRefund(id, sale.connectedAccountId));
   return all.reduce((n, r, i) => (r.status === "failed" || r.status === "canceled" || kinds[i] === "unwind" ? n : n + r.amount), 0);
 }
 
@@ -92,7 +92,7 @@ export const redeliverSale = (sessionId: string, by: string): Promise<Redelivery
     beingFulfilled: isBeingFulfilled,
     paidOrder,
     readMint,
-    resold: resalesOfBuyer,
+    resold: (sale) => resalesOfBuyer(sale.sessionId, sale.eventId),
     refundedNow,
     buyerEmail: (sale) => buyerEmailNow(sale.sessionId, sale.connectedAccountId),
     recordSlots: (sale, slots, { mint }) =>

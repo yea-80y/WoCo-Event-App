@@ -808,13 +808,14 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   resale-listings/ (one file per ticket put up for resale, fsynced. An offer, never a hold: the seller's ticket works until it
     sells. `matched` = a paid order has it: only that order ends it. `winding` = coming down, up only for buyers
     who held before. Losing one takes that ticket off sale without its
-    seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms, also when a
-    `matched` one has no `resales/` record (lost: it stays off sale).
+    seller knowing. Unreadable = never overwritten, and no ticket of its event (in the file's NAME, `lib/util/scoped-files.ts`) can be
+    listed; `/api/health` `resaleListings` alarms, also when a `matched` one has no `resales/` record (lost: it stays off sale).
     Closed ones are deleted after 90 days)
   resales/ (one file per ticket a paid order took from a listing, fsynced: who has it, and which side is still owed a
-    refund. Losing an open one leaves a seller or a buyer unpaid with nobody knowing. Unreadable = never overwritten, no
-    ticket sells on, a seller of a listed ticket hears "scan again" at the door, payouts and cancelled events' refunds wait; `/api/health` `resales` alarms, also when one needs an
-    operator (`/api/ops/resales`). `PAYMENT_QUOTE_SECRET` signs the mark on these refunds in Stripe: do not rotate it
+    refund. Losing an open one leaves a seller or a buyer unpaid with nobody knowing. Unreadable = never overwritten, and for the
+    event and Stripe account in the file's NAME only: no ticket sells on, a seller of a listed one hears "scan again" at the door, that
+    event's cancellation refunds and that organiser's payouts wait. A file renamed by hand stops everybody's. `/api/health` `resales` alarms,
+    also when one needs an operator (`/api/ops/resales`). `PAYMENT_QUOTE_SECRET` signs the mark on these refunds in Stripe: do not rotate it
     while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
@@ -831,8 +832,8 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     resale, `/api/health` `gateBindings` alarms)
   ticket-moves/ (one file per ticket given a new code (a replacement, later a resale), fsynced. While a move is
     open its file holds the ONLY copy of the new ticket, and the address it goes to; both leave the file once it
-    is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket
-    can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old
+    is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket of its
+    event (in the file's name) can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old
     backup: each step reads the chain and the erasure record first; a restored open row may send its ticket twice.
     The door refuses a ticket's old code while its move is open; a replacement not on the chain in 5 min is called off)
   checkins/ (who has been let in, one file per event, each record with the code it was for. Losing it lets everybody in a second

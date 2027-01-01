@@ -130,7 +130,7 @@ function world(o: Opts = {}) {
     mayMove: rows.mayMove, isLetIn: () => false, moveMade: rows.moveMade, now: () => clock, sleep: async (ms) => { clock += ms; },
   };
   const workerDeps: WorkerDeps = {
-    isBeingFulfilled: (s) => running.has(s), moveOf: (r) => moves.moveOfResale(r.id), movesOfSale: moves.movesOfSale, checkins: () => [], takeBack: () => true,
+    isBeingFulfilled: (s) => running.has(s), moveOf: moves.moveOfResale, movesOfSale: moves.movesOfSale, checkins: () => [], takeBack: () => true,
     soldOn: (r) => sales.getSale(r.seller.sessionId)?.released?.[String(r.slot)]?.toSession === r.buyer.sessionId,
     charge: async (pi) => ({ id: pi, amount: w.charges.get(pi)!.amount, disputed: false }), refunds: async (c) => w.charges.get(c)!.refunds, disputes: async () => [],
     refund: async (p) => refund(p.paymentIntentId, p.amount, { kind: p.kind, resaleId: p.resaleId, verified: true }), refunded: async () => {}, now: () => clock,
@@ -240,7 +240,7 @@ function world(o: Opts = {}) {
   const refunded = (s: string) => w.charges.get(`pi_${s}`)!.refunds.reduce((a, r) => a + r.amount, 0);
   /** The rule, for everybody in it. */
   const check = (what: string) => {
-    const all = [...w.orders.flatMap((x) => x.emailed), ...w.moved], everyRow = w.orders.flatMap((x) => rows.resalesOfBuyer(x.session));
+    const all = [...w.orders.flatMap((x) => x.emailed), ...w.moved], everyRow = w.orders.flatMap((x) => rows.resalesOfBuyer(x.session, eventId));
     assert.equal(new Set(all).size, all.length, `${what}: one ticket twice`);
     for (const x of w.orders) checkOrder(x, what);
     for (const r of everyRow) assert.ok(["dropped", "paid", "unwound"].includes(r.state), `${what}: a row left ${r.state}`);
@@ -275,7 +275,7 @@ test("one of two was there: that one is theirs, the other's share goes back, and
   const out = await w.run();
   assert.deepEqual([out.issued, out.resold, isAnEnd(out, false)], [0, 1, true]);
   assert.deepEqual([w.minted, w.stored.length, w.consents, w.orderRefunds], [[], 1, 1, [positionShare(4101, 2, 1)]]);
-  assert.equal(rows.resalesOfBuyer(w.buyer)[0]!.sellerCard, "card0", "the sale counts against the seller's card");
+  assert.equal(rows.resalesOfBuyer(w.buyer, undefined)[0]!.sellerCard, "card0", "the sale counts against the seller's card");
   await w.finish();
   w.check("one of two");
   assert.deepEqual([w.moved, w.refunded(w.sellers[0]!.session)], [[0], 2000]);
@@ -458,7 +458,7 @@ test("cancelled before anything: no listing is touched", async () => {
   const w = world();
   w.cancelled = true;
   await w.run();
-  assert.deepEqual([rows.resalesOfBuyer(w.buyer), w.orderRefunds], [[], ["full"]]);
+  assert.deepEqual([rows.resalesOfBuyer(w.buyer, undefined), w.orderRefunds], [[], ["full"]]);
 });
 
 test("the server stops while a ticket is being checked: the order gives it up at once", async () => {
@@ -528,7 +528,7 @@ test("the server dies at any step: the records finish what was begun, and the op
       assert.equal(sale.fulfilling, true, `${what}: nobody is told`);
       const r = await redeliver(w.buyer, "op", {
         getSale: sales.getSale, beingFulfilled: () => false, paidOrder: paid.paidOrder, readMint: async () => (w.minted.length ? { kind: "minted", slots: w.minted.flat() } : { kind: "not-minted" }),
-        resold: (s) => rows.resalesOfBuyer(s).map((x) => ({ slot: x.slot, state: x.state, unwindMinor: x.unwindMinor })), refundedNow: async () => own(), buyerEmail: async () => "b@example.com",
+        resold: (s) => rows.resalesOfBuyer(s.sessionId, s.eventId).map((x) => ({ slot: x.slot, state: x.state, unwindMinor: x.unwindMinor })), refundedNow: async () => own(), buyerEmail: async () => "b@example.com",
         recordSlots: (s, slots, { mint }) => sales.recordSaleSlots(s.sessionId, mint.onChainEventId, KEY, slots),
         replaceOrder: async (_s, _to, _by, only) => { const slots = only ?? w.minted.flat(); order.emailed.push(...slots); return { ok: true, data: { tickets: slots.length, pending: 0, notSent: 0, notStarted: 0, sentTo: "" } as never }; },
         finished: () => true,
@@ -537,7 +537,7 @@ test("the server dies at any step: the records finish what was begun, and the op
       saw[r.ok ? "ok" : r.code] = (saw[r.ok ? "ok" : r.code] ?? 0) + 1;
       // The operator does as told.
       if (!r.ok && r.code === "NOTHING_MINTED") w.refund(`pi_${w.buyer}`, amount ? Number(amount) : order.total);
-      if (!r.ok && r.code === "REFUND_BEGUN" && own() === 0) w.refund(`pi_${w.buyer}`, order.total - rows.resalesOfBuyer(w.buyer).filter((x) => x.state !== "dropped").reduce((a, x) => a + x.unwindMinor, 0));
+      if (!r.ok && r.code === "REFUND_BEGUN" && own() === 0) w.refund(`pi_${w.buyer}`, order.total - rows.resalesOfBuyer(w.buyer, undefined).filter((x) => x.state !== "dropped").reduce((a, x) => a + x.unwindMinor, 0));
       w.check(`${what}, told ${r.ok ? "ok" : r.code}`);
     }
   }
@@ -573,7 +573,7 @@ test("not taken: unstamped, switched off, another price, account, contract or ev
     const w = world(o);
     change?.(w);
     const out = await w.run();
-    assert.deepEqual([rows.resalesOfBuyer(w.buyer).length, out.resold, listings.getListing(w.sellers[0]!.listing)!.state], [0, undefined, "open"], what);
+    assert.deepEqual([rows.resalesOfBuyer(w.buyer, undefined).length, out.resold, listings.getListing(w.sellers[0]!.listing)!.state], [0, undefined, "open"], what);
   }
 });
 
@@ -692,7 +692,7 @@ test("anything failing anywhere, with the worker looking in at every step: every
     const out = await w.run();
     await w.finish();
     w.check(`case ${i}`);
-    for (const key of [out.resold ? "resold" : "", out.refund.kind, w.moved.length ? "moved" : "", rows.resalesOfBuyer(w.buyer).some((r) => r.state === "unwound") ? "unwound" : "", rows.resalesOfBuyer(w.buyer).some((r) => r.state === "dropped") ? "dropped" : ""]) if (key) seen[key] = (seen[key] ?? 0) + 1;
+    for (const key of [out.resold ? "resold" : "", out.refund.kind, w.moved.length ? "moved" : "", rows.resalesOfBuyer(w.buyer, undefined).some((r) => r.state === "unwound") ? "unwound" : "", rows.resalesOfBuyer(w.buyer, undefined).some((r) => r.state === "dropped") ? "dropped" : ""]) if (key) seen[key] = (seen[key] ?? 0) + 1;
   }
   for (const key of ["resold", "moved", "unwound", "dropped", "created", "queued-cancellation"]) assert.ok((seen[key] ?? 0) >= 5, `${key} hardly happened: ${JSON.stringify(seen)}`);
 });

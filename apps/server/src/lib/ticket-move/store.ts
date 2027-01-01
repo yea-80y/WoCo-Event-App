@@ -2,7 +2,7 @@
  * Ticket moves: the durable record of pointing one sold ticket at a new key (ledger2
  * `reissue`), so a restart anywhere in between is resumed and never forgotten.
  *
- *   .data/ticket-moves/{id}.json - one file per move, fsynced.
+ *   .data/ticket-moves/{eventId}.{id}.json - one file per move, fsynced.
  *
  * A move kills the old QR and brings a new one to life. The new key signs its ticket
  * BEFORE anything is sent and is then discarded, so from the moment the chain accepts
@@ -10,19 +10,18 @@
  * to be sent to, are dropped once the ticket is delivered or the move is called off.
  *
  * MUST SURVIVE RESTARTS. Losing an open row can leave a ticket nobody can show: the old
- * QR dead, the new one gone. A file that will not parse is never overwritten; it blocks
- * nothing else, and `/api/health` `ticketMoves` alarms.
+ * QR dead, the new one gone. A file that will not parse is never overwritten; until it is
+ * restored no ticket of its event can be moved, and `/api/health` `ticketMoves` alarms.
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { Damage, loadScoped, scopedName } from "../util/scoped-files.js";
 import type { EventContractTarget } from "../chain/event-contract.js";
 
 const DIR = join(process.cwd(), ".data", "ticket-moves");
 const TAG = "ticket-moves";
-const FILE_RE = /^[0-9a-f-]{36}\.json$/;
 
 /** `moving`: the chain may or may not have it. `moved`: it has. Then `delivered`, or `aborted` (it never will). */
 export type MoveState = "moving" | "moved" | "delivered" | "aborted";
@@ -66,8 +65,7 @@ export interface TicketMove {
 }
 
 const rows = new Map<string, TicketMove>();
-const unreadable = new Set<string>();
-let dirUnreadable = false;
+const damage = new Damage();
 let loaded = false;
 
 export const isOpen = (m: Pick<TicketMove, "state">) => m.state === "moving" || m.state === "moved";
@@ -77,7 +75,7 @@ const slotKey = (c: EventContractTarget, eventId: string, slot: number) =>
 function isMove(x: unknown, id: string): x is TicketMove {
   const m = x as Partial<TicketMove> | null;
   return (
-    !!m && m.v === 1 && m.id === id && Number.isSafeInteger(m.slot) && typeof m.onChainEventId === "string" &&
+    !!m && m.v === 1 && m.id === id && typeof m.eventId === "string" && Number.isSafeInteger(m.slot) && typeof m.onChainEventId === "string" &&
     typeof m.contract?.address === "string" && typeof m.fromOwner === "string" && typeof m.toOwner === "string" &&
     typeof m.fromSession === "string" && typeof m.toSession === "string" && Array.isArray(m.txs) &&
     ["moving", "moved", "delivered", "aborted"].includes(m.state as string)
@@ -87,30 +85,14 @@ function isMove(x: unknown, id: string): x is TicketMove {
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
-  if (!existsSync(DIR)) return;
-  let names: string[];
-  try {
-    names = readdirSync(DIR).filter((n) => FILE_RE.test(n));
-  } catch (err) {
-    dirUnreadable = true;
-    console.error(`[ticket-moves] ${DIR} cannot be listed - no ticket can be moved until it is restored:`, err);
-    return;
-  }
-  for (const name of names) {
-    const id = name.slice(0, -5);
-    try {
-      const m = JSON.parse(readFileSync(join(DIR, name), "utf-8")) as unknown;
-      if (!isMove(m, id)) throw new Error("unrecognised shape");
-      rows.set(id, m);
-    } catch (err) {
-      unreadable.add(id);
-      console.error(`[ticket-moves] ${name} is unreadable and left untouched:`, err);
-    }
-  }
+  loadScoped({ dir: DIR, tag: TAG, rows, damage, read: (x, id) => (isMove(x, id) ? x : null), aboutOf });
 }
 
+const aboutOf = (m: Pick<TicketMove, "eventId">) => ({ eventId: m.eventId });
+
 function save(m: TicketMove): boolean {
-  return writeJsonAtomic(join(DIR, `${m.id}.json`), m, TAG);
+  const name = scopedName(m.id, aboutOf(m));
+  return name !== null && writeJsonAtomic(join(DIR, name), m, TAG);
 }
 
 export type NewMove = Pick<
@@ -120,12 +102,12 @@ export type NewMove = Pick<
 
 /**
  * Record a move before anything is sent. Null when it must not start: the slot already
- * has an open move, a file of the store cannot be read (it could be that slot's), or the
+ * has an open move, a file of its event cannot be read (it could be that slot's), or the
  * row did not reach disk.
  */
 export function createMove(input: NewMove, now = Date.now()): TicketMove | null {
   ensureLoaded();
-  if (dirUnreadable || unreadable.size > 0) return null;
+  if (damage.touches({ eventId: input.eventId })) return null;
   const key = slotKey(input.contract, input.onChainEventId, input.slot);
   for (const m of rows.values()) {
     if (isOpen(m) && slotKey(m.contract, m.onChainEventId, m.slot) === key) return null;
@@ -201,11 +183,11 @@ export function liveMoves(): TicketMove[] {
   return [...rows.values()].filter((m) => m.state !== "aborted").map((m) => ({ ...m }));
 }
 
-/** The move made for a resale: the one that stands, else the last one called off. Throws while a row cannot be read. */
-export function moveOfResale(resaleId: string): TicketMove | null {
+/** The move made for a resale: the one that stands, else the last one called off. Throws while a row of its event cannot be read. */
+export function moveOfResale(resale: { id: string; eventId: string }): TicketMove | null {
   ensureLoaded();
-  if (dirUnreadable || unreadable.size > 0) throw new Error("ticket moves cannot be read");
-  const all = [...rows.values()].filter((m) => m.resaleId === resaleId);
+  if (damage.touches({ eventId: resale.eventId })) throw new Error("ticket moves cannot be read");
+  const all = [...rows.values()].filter((m) => m.resaleId === resale.id);
   const m = all.find((x) => x.state !== "aborted") ?? all.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   return m ? { ...m } : null;
 }
@@ -238,13 +220,12 @@ export const STUCK_MS = 10 * 60_000;
 export function ticketMovesHealth(now = Date.now()) {
   const open = openMoves();
   const stuck = open.filter((m) => now - Date.parse(m.createdAt) >= STUCK_MS).length;
-  return { ok: !dirUnreadable && unreadable.size === 0 && stuck === 0, open: open.length, stuck, unreadable: unreadable.size, dirUnreadable };
+  return { ok: !damage.touches() && stuck === 0, open: open.length, stuck, unreadable: damage.files, dirUnreadable: damage.dir };
 }
 
 /** Tests only: forget memory, as a restart would. */
 export function __restartForTests(): void {
   rows.clear();
-  unreadable.clear();
-  dirUnreadable = false;
+  damage.clear();
   loaded = false;
 }

@@ -192,7 +192,7 @@ export interface PayoutGateway {
    */
   resaleReserve?(stripeAccountId: string, currency: string): number | null;
   /** True when a resale refund was made on this sale since `sinceIso`, or that cannot be read: a sum fixed then is stale. */
-  resaleRefundedSince?(sessionId: string, sinceIso: string): boolean;
+  resaleRefundedSince?(sessionId: string, sinceIso: string, stripeAccountId: string): boolean;
   /**
    * True when the event is cancelled, or the cancellation record cannot be read
    * (#644). Per EVENT, unlike `cancellationHold`, which lifts once a sale's
@@ -820,7 +820,7 @@ async function settlePendingIntent(
       return false;
     }
     // The same for a resale refund already made: the balance no longer shows it as owed.
-    if (intent.sessionIds.some((id) => gateway.resaleRefundedSince?.(id, intent.createdAt))) {
+    if (intent.sessionIds.some((id) => gateway.resaleRefundedSince?.(id, intent.createdAt, intent.stripeAccountId))) {
       outcome.deferred.push(...intent.sessionIds);
       console.warn(`[payout-release] Intent ${intent.idempotencyKey} not replayed: a resale refund was made on one of its sales since`);
       return false;

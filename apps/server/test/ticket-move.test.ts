@@ -28,6 +28,7 @@ const request = (over: Partial<MoveRequest> = {}): MoveRequest => ({
   eventId: "ev", seriesId: "se", onChainEventId: EV, contract: CONTRACT, slot: nextSlot++, expectedOwner: SELLER,
   fromSession: "cs_seller", toSession: "cs_buyer", ...over,
 });
+const ofResale = (id: string, eventId = "ev") => store.moveOfResale({ id, eventId });
 const files = () => readdirSync(join(process.cwd(), ".data", "ticket-moves"));
 
 const SPONSOR = "0x" + "5f".repeat(20);
@@ -116,14 +117,14 @@ test("the new ticket verifies against the new owner, goes out once, and its QR l
   assert.equal(signer.toLowerCase(), w.owner);
   assert.equal(Number(edition), m.slot + 1);
   assert.ok(w.calls.indexOf("settle") < w.calls.indexOf("deliver"), "records move before the email");
-  const disk = readFileSync(join(process.cwd(), ".data", "ticket-moves", `${m.id}.json`), "utf-8");
+  const disk = readFileSync(join(process.cwd(), ".data", "ticket-moves", `ev.${m.id}.json`), "utf-8");
   assert.ok(!disk.includes("woco://t/"), "a delivered ticket's QR is not kept");
 });
 
 test("the row, its QR and each transaction are on disk before the broadcast, owner-only", async () => {
   const { deps } = world();
   const m = await begin(deps);
-  const path = join(process.cwd(), ".data", "ticket-moves", `${m.id}.json`);
+  const path = join(process.cwd(), ".data", "ticket-moves", `ev.${m.id}.json`);
   assert.ok(JSON.parse(readFileSync(path, "utf-8")).qr);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   const send = deps.send;
@@ -261,10 +262,10 @@ test("a resale past its deadline is called off once nothing signed can land, and
   const m = await begin(late.deps, { resaleId: "r1", notAfter });
   late.tick(1000);
   assert.deepEqual(await startMove(request({ slot: m.slot + 1, resaleId: "r9", notAfter }), late.deps), { ok: false, reason: "too-late" });
-  assert.equal(store.moveOfResale("r9"), null, "and none is begun after it");
+  assert.equal(ofResale("r9"), null, "and none is begun after it");
   assert.equal((await stepMove(m.id, late.deps))!.state, "aborted");
   assert.equal(late.w.sends, 0, "nothing is sent after it");
-  assert.equal(store.moveOfResale("r1")!.id, m.id);
+  assert.equal(ofResale("r1")!.id, m.id);
 
   const { w, deps, tick } = world({ send: ["never-lands"] });
   const open = await begin(deps, { resaleId: "r2", notAfter: new Date(deps.now() + RESEND_AFTER_MS).toISOString() });
@@ -280,10 +281,10 @@ test("a resale's move is found by its resale: the one that stands, before one ca
   const off = world({ send: [{ refuse: "AlreadyCancelled" }] });
   const a = await begin(off.deps, { resaleId: "r3" });
   await stepMove(a.id, off.deps);
-  assert.equal(store.moveOfResale("r3")!.state, "aborted");
+  assert.equal(ofResale("r3")!.state, "aborted");
   const b = await begin(world().deps, { resaleId: "r3", slot: a.slot });
-  assert.equal(store.moveOfResale("r3")!.id, b.id);
-  assert.equal(store.moveOfResale("none"), null);
+  assert.equal(ofResale("r3")!.id, b.id);
+  assert.equal(ofResale("none"), null);
 });
 
 test("a row restored from before the erasure: the record decides, and an unreadable record sends nothing", async () => {
@@ -395,15 +396,17 @@ test("a transaction that cannot be written down is never broadcast", async () =>
   assert.equal(w.owner, SELLER);
 });
 
-test("an unreadable row is left alone, stops new moves and alarms", async () => {
+test("an unreadable row is left alone, stops its own event's new moves and alarms", async () => {
   const { deps } = world();
   mkdirSync(join(process.cwd(), ".data", "ticket-moves"), { recursive: true });
-  const bad = join(process.cwd(), ".data", "ticket-moves", "00000000-0000-4000-8000-000000000000.json");
+  const bad = join(process.cwd(), ".data", "ticket-moves", "ev.00000000-0000-4000-8000-000000000000.json");
   writeFileSync(bad, "{ torn");
   store.__restartForTests();
   assert.deepEqual(await startMove(request(), deps), { ok: false, reason: "busy" });
   assert.equal(store.ticketMovesHealth().ok, false);
   assert.equal(readFileSync(bad, "utf-8"), "{ torn");
-  assert.ok(files().includes("00000000-0000-4000-8000-000000000000.json"));
-  assert.throws(() => store.moveOfResale("r1"), /cannot be read/);
+  assert.ok(files().includes("ev.00000000-0000-4000-8000-000000000000.json"));
+  assert.throws(() => ofResale("r1"), /cannot be read/);
+  assert.ok((await startMove(request({ eventId: "another" }), world().deps)).ok);
+  assert.equal(ofResale("r1", "another")?.resaleId, "r1", "found by its id, wherever it can be looked for");
 });

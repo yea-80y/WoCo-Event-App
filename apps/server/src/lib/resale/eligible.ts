@@ -8,6 +8,7 @@
  * money goes back to the card that paid.
  *
  * WHEN. Any time, sold out or not, until the organiser's closing time (@woco/shared event/resale.ts).
+ * One that was itself bought as a resale too: resales.ts sells it again only once that sale has settled.
  *
  * PRICE. What the seller paid for the ticket. Prices are locked once published, so that is
  * the ticket type's price now; if the organiser's signed event ever says otherwise, no.
@@ -23,10 +24,6 @@ import type { TicketSale } from "../stripe/ticket-sales.js";
 import type { TicketMove } from "../ticket-move/store.js";
 import { SETTLE_MS } from "../ticket-move/settle-time.js";
 import type { ListedBy, ResaleListing } from "./store.js";
-
-const HOUR_MS = 60 * 60_000;
-/** A ticket that was itself bought as a resale waits this long: buying and relisting in circles spends the shared mint cap. */
-export const RELIST_AFTER_MS = 24 * HOUR_MS;
 
 export interface EligibleDeps {
   /** Every record this reads: sales, erasures, the accounts tickets are saved to. */
@@ -141,9 +138,6 @@ export function ticketNow(deps: EligibleDeps, series: SeriesSummary, eventId: st
     return no(503, "TOO_NEW", "This ticket is still being delivered. Try again in a few minutes.");
   }
   const moves = deps.movesOfSale(sale.sessionId);
-  if (moves.some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
-    return no(409, "BOUGHT_RECENTLY", "This ticket was itself just resold. It can be put up again 24 hours after that.");
-  }
   let inside: boolean;
   try {
     inside = [owner, ...replacedCodes(moves, slot)].some((code) => deps.isLetIn(eventId, seriesId, slot + 1, code));

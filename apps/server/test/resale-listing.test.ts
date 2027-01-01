@@ -76,6 +76,8 @@ function world() {
     bindingOf: () => (w.account ? ({ parentAddress: w.account }) as never : undefined),
     ticketMoving: () => false,
     fateOfListing: () => ({ kind: "free" }),
+    resalesReadable: () => true,
+    cardLimit: null,
     movesOfSale: () => [],
     now: () => w.now,
     ticketSigner: (t) => { try { return verifyMessage(buildTicketCanonicalMessage(t), t.sig).toLowerCase(); } catch { return null; } },
@@ -200,15 +202,10 @@ test("every reason a ticket cannot be resold, and what could not be checked is n
   assert.ok((await E.resellable(deps, "e1", "s1", SLOT)).ok, "a settled dispute, someone else at the door, one second to go");
 });
 
-test("a ticket bought as a resale waits a day; one only given a new code does not", async () => {
+test("a ticket bought as a resale a minute ago can go straight back up", async () => {
   const { w, deps } = world();
-  const mv = (over: object) => [{ slot: SLOT, fromSession: "cs_old", toSession: w.sale.sessionId, state: "delivered", createdAt: new Date(NOW - 23 * HOUR).toISOString(), ...over }] as never;
-  const at = async (over: object) => { deps.movesOfSale = () => mv(over); return code(await E.resellable(deps, "e1", "s1", SLOT)); };
-  assert.equal(await at({}), "BOUGHT_RECENTLY");
-  assert.equal(await at({ createdAt: new Date(NOW - 24 * HOUR).toISOString() }), "ok");
-  assert.equal(await at({ fromSession: w.sale.sessionId }), "ok");
-  assert.equal(await at({ slot: 1 }), "ok");
-  assert.equal(await at({ state: "aborted" }), "ok");
+  deps.movesOfSale = () => [{ slot: SLOT, fromSession: "cs_old", toSession: w.sale.sessionId, state: "delivered", createdAt: new Date(NOW - 60_000).toISOString() }] as never;
+  assert.equal(code(await E.resellable(deps, "e1", "s1", SLOT)), "ok");
 });
 
 test("somebody in on a code this order had before the last one: not for sale", async () => {
@@ -318,14 +315,17 @@ test("the store: survives a restart, oldest first, and an unreadable file stops 
   });
   chmodSync(dir(), 0o700);
   assert.deepEqual(store.openListings().map((l) => l.id), [a.id, b.id], "what did not reach disk did not happen");
-  const bad = join(dir(), `${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}.json`);
+  const badId = `${"0".repeat(8)}-0000-4000-8000-${"0".repeat(12)}`, bad = join(dir(), `e1.${badId}.json`);
   writeFileSync(bad, "{");
   store.__restartForTests();
   await quiet(() => assert.equal(store.openListing({ ...base, slot: 3 }, NOW), null));
+  const elsewhere = store.openListing({ ...base, eventId: "e2", slot: 3 }, NOW)!;
+  assert.ok(elsewhere, "another event's tickets still go up");
+  assert.ok(store.closeListing(elsewhere.id, "WITHDRAWN"));
   assert.deepEqual([store.resaleListingsHealth().ok, store.resaleListingsHealth().unreadable], [false, 1]);
   assert.ok(store.closeListing(a.id, "WITHDRAWN"), "one can still be taken down");
   assert.equal(readFileSync(bad, "utf-8"), "{");
-  writeFileSync(bad, JSON.stringify({ ...b, id: bad.slice(-41, -5), state: "closed" }));
+  writeFileSync(bad, JSON.stringify({ ...b, id: badId, state: "closed" }));
   store.__restartForTests();
   assert.ok(store.listingsReadable());
   for (const f of readdirSync(dir())) assert.doesNotMatch(readFileSync(join(dir(), f), "utf-8"), /@/, "no email address on disk");
@@ -473,7 +473,7 @@ test("a ticket being bought: not taken down, not listed again, not swept, and re
   w.account = ALICE;
   await L.listFromAccount(deps, ALICE, AT);
   const l = open()!;
-  const file = join(dir(), `${l.id}.json`);
+  const file = join(dir(), `e1.${l.id}.json`);
   writeFileSync(file, JSON.stringify({ ...l, state: "matched", matchedBy: { sessionId: "cs_buyer", at: "t" } }));
   store.__restartForTests();
   assert.ok(store.listingsReadable());
@@ -527,7 +527,7 @@ test("the sweep reads each event once, ends listings nobody can check for ever, 
   w.now += 1;
   await L.closeStaleListings(blind);
   assert.equal(store.getListing(a.id), null);
-  assert.equal(existsSync(join(dir(), `${a.id}.json`)), false);
+  assert.equal(existsSync(join(dir(), `e1.${a.id}.json`)), false);
 });
 
 test("signed in: the account in the signed request decides, never one in the body", async () => {
@@ -576,6 +576,8 @@ test("signed in: the account in the signed request decides, never one in the bod
   assert.equal((await as(alice, "POST", "/list", JSON.stringify({ ...AT, edition: "5" }))).status, 400);
 });
 
+/** The limit switched on, as a law might have it. */
+const limited = () => { const r = world(); r.deps.cardLimit = 10; return r; };
 /** Another ticket the same card has up. */
 const upBy = (sellerCard: string, slot: number) => store.openListing({ eventId: "e9", seriesId: "s1", slot, owner: KEY, sessionId: "cs_o", unitPriceMinor: 2500, currency: "gbp", by: { kind: "payer" }, sellerCard }, NOW)!;
 /** And one it has sold. */
@@ -584,21 +586,39 @@ function sold(sellerCard: string, slot: number, at = NOW) {
   return rows.claimResale({ listingId: randomUUID(), eventId: "e9", seriesId: "s2", slot, seller: p("s"), buyer: p("b"), currency: "gbp", refundMinor: 2500, unwindMinor: 2600, sellerCard }, at)!;
 }
 
-test("one card: ten tickets up or sold, and the next is refused, and told why", async () => {
+test("no limit: an eleventh goes up like the first, no card is read and no tag is kept", async () => {
+  assert.equal(C.CARD_LIMIT, null);
   const { w, deps } = world();
+  await L.requestListing(deps, await qrOf());
+  for (let i = 0; i < 10; i++) upBy(w.card, i);
+  for (let i = 0; i < 10; i++) sold(w.card, 50_000 + i);
+  assert.equal(code(await L.followLink(deps, w.links[0])), "ok");
+  assert.deepEqual([w.cardReads, "sellerCard" in open()!], [0, false]);
+});
+
+test("who bought whose ticket cannot be read: nothing goes up, limit or not", async () => {
+  for (const { w, deps } of [world(), limited()]) {
+    await L.requestListing(deps, await qrOf());
+    deps.resalesReadable = (e) => e !== "e1";
+    assert.deepEqual([code(await L.followLink(deps, w.links[0])), open()], ["UNREADABLE", null]);
+  }
+});
+
+test("the limit on: ten tickets of one card up or sold, and the next is refused, and told why", async () => {
+  const { w, deps } = limited();
   await L.requestListing(deps, await qrOf());
   for (let i = 0; i < 5; i++) upBy(w.card, i);
   for (let i = 0; i < 5; i++) sold(w.card, run * 100 + i);
   const r = await L.followLink(deps, w.links[0]);
   assert.deepEqual([code(r), open()], ["CARD_LIMIT", null]);
-  assert.match((r as { error: string }).error, /10 tickets .* 30 days/);
+  assert.match((r as { error: string }).error, /10 tickets .* one event/);
   store.closeListing(store.listingFor("e9", "s1", 0)!.id, "WITHDRAWN", NOW);
   assert.equal(code(await L.followLink(deps, w.links[0])), "ok", "one down, one up");
   assert.equal(open()!.sellerCard, w.card);
 });
 
-test("another card's tickets do not count, nor sales from before the window or that never paid the seller", async () => {
-  const { w, deps } = world();
+test("another card's tickets do not count, nor a sale that never paid the seller", async () => {
+  const { w, deps } = limited();
   await L.requestListing(deps, await qrOf());
   for (let i = 0; i < 9; i++) upBy(w.card, i);
   for (let i = 9; i < 20; i++) upBy("somebody-else", i);
@@ -607,7 +627,7 @@ test("another card's tickets do not count, nor sales from before the window or t
 });
 
 test("the holder of a ticket somebody else paid for is not told about that card", async () => {
-  const { w, deps } = world();
+  const { w, deps } = limited();
   w.account = ALICE;
   for (let i = 0; i < 10; i++) upBy(w.card, i);
   const r = await L.listFromAccount(deps, ALICE, { eventId: "e1", seriesId: "s1", edition: SLOT + 1 });
@@ -615,7 +635,7 @@ test("the holder of a ticket somebody else paid for is not told about that card"
 });
 
 test("Stripe down, or the ticket changed while it was asked: nothing goes up", async () => {
-  const { w, deps } = world();
+  const { w, deps } = limited();
   await L.requestListing(deps, await qrOf());
   w.cardDown = true;
   assert.equal(code(await quiet(() => L.followLink(deps, w.links[0]))), "UNREADABLE");
@@ -626,37 +646,37 @@ test("Stripe down, or the ticket changed while it was asked: nothing goes up", a
 });
 
 test("sales that cannot be read: nothing goes up on this card's word", async () => {
-  const { w, deps } = world();
+  const { w, deps } = limited();
   await L.requestListing(deps, await qrOf());
   deps.soldForCard = () => null;
   assert.equal(code(await L.followLink(deps, w.links[0])), "UNREADABLE");
 });
 
-test("the tag goes when it stops counting: from a listing as it closes, from a sale 30 days after the refund", () => {
+test("the tag goes when it stops counting: from a listing as it closes, from a sale once its event is long over", () => {
   const l = upBy("t1", 50);
   store.matchListing(l.id, "cs_x", NOW);
   store.endMatch(l.id, null, NOW);
   assert.equal(store.getListing(l.id)!.sellerCard, "t1", "back up: still counts");
   store.closeListing(l.id, "WITHDRAWN", NOW);
   assert.equal("sellerCard" in store.getListing(l.id)!, false);
-  assert.equal(readFileSync(join(dir(), `${l.id}.json`), "utf-8").includes("t1"), false);
+  assert.equal(readFileSync(join(dir(), `e9.${l.id}.json`), "utf-8").includes("t1"), false);
 
   const r = sold("t2", 9_001), DAYS = 24 * HOUR;
-  assert.equal(rows.soldForCard("t2", NOW + 90 * DAYS)!.length, 1, "being bought: counts however long it takes");
-  rows.dropCardTags(NOW + 90 * DAYS);
-  assert.equal(rows.soldForCard("t2", NOW)!.length, 1);
+  assert.equal(rows.soldForCard("t2", "e9", NOW + 900 * DAYS)!.length, 1, "being bought: counts however long it takes");
+  rows.dropCardTags(NOW + 900 * DAYS);
+  assert.equal(rows.soldForCard("t2", "e9", NOW)!.length, 1);
   rows.dropResale(r.id);
-  assert.equal(rows.soldForCard("t2", NOW)!.length, 0);
+  assert.equal(rows.soldForCard("t2", "e9", NOW)!.length, 0);
   assert.equal(rows.dropCardTags(NOW), 1);
   assert.equal(rows.getResale(r.id)!.sellerCard, undefined);
 });
 
-test("a tag says nothing about the card, and is another one at another organiser", () => {
-  const a = C.cardTag("acct_1", { fingerprint: "Xt5EWLLDS7FJjR1c" });
+test("a tag says nothing about the card, and is another one at another event", () => {
+  const a = C.cardTag("e1", { fingerprint: "Xt5EWLLDS7FJjR1c" });
   assert.match(a, /^[0-9a-f]{64}$/);
-  assert.equal(a, C.cardTag("acct_1", { fingerprint: "Xt5EWLLDS7FJjR1c" }));
-  assert.notEqual(a, C.cardTag("acct_2", { fingerprint: "Xt5EWLLDS7FJjR1c" }));
-  assert.notEqual(C.cardTag("acct_1", { paymentIntentId: "pi_1" }), C.cardTag("acct_1", { paymentIntentId: "pi_2" }));
+  assert.equal(a, C.cardTag("e1", { fingerprint: "Xt5EWLLDS7FJjR1c" }));
+  assert.notEqual(a, C.cardTag("e2", { fingerprint: "Xt5EWLLDS7FJjR1c" }));
+  assert.notEqual(C.cardTag("e1", { paymentIntentId: "pi_1" }), C.cardTag("e1", { paymentIntentId: "pi_2" }));
 });
 
 test("a ticket being bought is one ticket, though the listing and the sale both name the card", () => {
@@ -664,14 +684,14 @@ test("a ticket being bought is one ticket, though the listing and the sale both 
   assert.equal(C.cardUse("t", [{ id: "a", sellerCard: "t" }], [], "a"), 0, "the one being replaced");
 });
 
-test("a sale the seller was paid for counts for 30 days, and keeps its tag no longer", () => {
+test("a sale the seller was paid for counts for the window, and keeps its tag no longer", () => {
   const r = sold("t3", 9_002), DAYS = 24 * HOUR;
   rows.updateResale(r.id, { state: "moving", moveId: "m1" }, NOW);
   rows.updateResale(r.id, { state: "owed" }, NOW);
   rows.updateResale(r.id, { state: "paid", refund: { id: "re_1", to: "seller", amount: 2500, status: "succeeded", at: new Date(NOW).toISOString() } }, NOW);
-  assert.equal(rows.soldForCard("t3", NOW + 29 * DAYS)!.length, 1);
-  assert.equal(rows.dropCardTags(NOW + 29 * DAYS), 0);
-  assert.equal(rows.soldForCard("t3", NOW + 31 * DAYS)!.length, 0);
-  assert.equal(rows.dropCardTags(NOW + 31 * DAYS), 1);
+  assert.equal(rows.soldForCard("t3", "e9", NOW + 399 * DAYS)!.length, 1);
+  assert.equal(rows.dropCardTags(NOW + 399 * DAYS), 0);
+  assert.equal(rows.soldForCard("t3", "e9", NOW + 401 * DAYS)!.length, 0);
+  assert.equal(rows.dropCardTags(NOW + 401 * DAYS), 1);
   assert.equal(rows.getResale(r.id)!.sellerCard, undefined);
 });

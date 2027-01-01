@@ -32,12 +32,12 @@ export function wantedFor(event: EventFeed, series: SeriesSummary, onChainEventI
   return { eventId: event.eventId, seriesId: series.seriesId, onChainEventId, contract, account, unitPriceMinor, currency: series.payment.currency, newBuyers: now < resaleStopsAt(event, lastKnownChainEndMs(contract, onChainEventId) ?? null) };
 }
 
-/** Whether every record a listing rests on can be read. While one cannot, how many are for sale is unknown, not none. */
-export const resaleReadable = (): boolean => listingsReadable() && resalesReadable() && isPersisting();
+/** Whether every record this event's listings rest on can be read. While one cannot, how many are for sale is unknown, not none. */
+export const resaleReadable = (eventId: string): boolean => listingsReadable(eventId) && resalesReadable({ eventId }) && isPersisting();
 
 /** The listings an order may be given, in the order they sell. None while any record they rest on cannot be read. */
 export function returnsFor(w: Wanted): ResaleListing[] {
-  if (!resaleReadable()) return [];
+  if (!resaleReadable(w.eventId)) return [];
   const free = claimableNow();
   return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && free(l.id, l));
 }
@@ -85,7 +85,7 @@ export type Of = [event: EventFeed, series: SeriesSummary, onChainEventId: strin
 
 function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number, only: (l: ResaleListing) => boolean = () => true): number | null {
   try {
-    if (!resaleReadable()) return null;
+    if (!resaleReadable(event.eventId)) return null;
     const w = wantedFor(event, series, onChainEventId, contract);
     if (!w) return 0;
     const all = returnsFor(w).filter(only), fresh = forNewBuyers(w, all), rest = all.filter((l) => !fresh.includes(l));

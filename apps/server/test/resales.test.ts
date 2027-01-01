@@ -234,7 +234,7 @@ test("the mark taken off a refund we recorded changes nothing", async () => {
   w.tick(DAY);
   await runResales(deps);
   assert.deepEqual([got(r.id).state, w.asked.length], ["paid", 1]);
-  assert.deepEqual(store.resaleOfRefund("re_1"), { kind: "seller", resaleId: r.id });
+  assert.deepEqual(store.resaleOfRefund("re_1", "acct_1"), { kind: "seller", resaleId: r.id });
   pay.refunds.length = 0;
   w.tick(DAY);
   await runResales(deps);
@@ -325,11 +325,11 @@ test("whether a sale had resale money refunded since a time: that side's sale on
   const { deps, r } = await owedTo("seller");
   await stepResale(r.id, deps);
   const at = got(r.id).refund!.at;
-  const since = (id: string, ms: number) => store.resaleRefundedSince(id, new Date(Date.parse(at) + ms).toISOString());
+  const since = (id: string, ms: number, account = "acct_1") => store.resaleRefundedSince(id, new Date(Date.parse(at) + ms).toISOString(), account);
   assert.deepEqual([since(r.seller.sessionId, -1), since(r.seller.sessionId, 0), since(r.seller.sessionId, 1), since(r.buyer.sessionId, -1)], [true, true, false, false]);
-  writeFileSync(join(DIR, "00000000-0000-4000-8000-000000000001.json"), "{");
+  writeFileSync(join(DIR, "ev2.acct_1.00000000-0000-4000-8000-000000000001.json"), "{");
   store.__restartForTests();
-  assert.equal(since("cs_any", 1), true);
+  assert.deepEqual([since("cs_any", 1), since("cs_any", 1, "acct_2")], [true, false]);
 });
 
 test("an open chargeback is waited out, quietly; lost, the bank has paid and we do not", async () => {
@@ -393,7 +393,7 @@ test("a refund an operator made in Stripe is recorded as this resale's", async (
     store.updateResale(r.id, { state: "manual", owes: side });
     assert.equal(store.decideManual(r.id, { by: "op", reason: "by hand", refundId: `re_hand_${side}` }), "ok");
     store.__restartForTests();
-    assert.deepEqual(store.resaleOfRefund(`re_hand_${side}`), { kind, resaleId: r.id });
+    assert.deepEqual(store.resaleOfRefund(`re_hand_${side}`, "acct_1"), { kind, resaleId: r.id });
     assert.equal(store.openResales(T0 + 90 * DAY).some((x) => x.id === r.id), false);
   }
 });
@@ -428,7 +428,7 @@ test("what a payout must leave: the buyer's share until it is known who is owed,
 
 test("a cancelled event's refund waits only for the side that is not settled", () => {
   const r = claim();
-  const held = () => [store.resaleHoldsRefund(r.seller.sessionId), store.resaleHoldsRefund(r.buyer.sessionId)];
+  const held = () => [store.resaleHoldsRefund(r.seller.sessionId, "ev"), store.resaleHoldsRefund(r.buyer.sessionId, "ev")];
   assert.deepEqual(held(), [true, true]);
   store.updateResale(r.id, { state: "moving", moveId: "m" });
   assert.deepEqual(held(), [true, true]);
@@ -438,7 +438,7 @@ test("a cancelled event's refund waits only for the side that is not settled", (
   assert.deepEqual(held(), [false, false]);
   const b = claim();
   store.updateResale(b.id, { state: "buyer-owed" });
-  assert.deepEqual([store.resaleHoldsRefund(b.seller.sessionId), store.resaleHoldsRefund(b.buyer.sessionId)], [false, true]);
+  assert.deepEqual([store.resaleHoldsRefund(b.seller.sessionId, "ev"), store.resaleHoldsRefund(b.buyer.sessionId, "ev")], [false, true]);
 });
 
 test("once one side is owed, the other can never come to be", () => {
@@ -593,25 +593,25 @@ test("nothing is settled on a record that cannot be read", () => {
   const i = input();
   const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
   listings.matchListing(l.id, "cs_x");
-  const bad = join(DIR, "00000000-0000-4000-8000-000000000002.json");
+  const bad = join(DIR, "ev.acct_1.00000000-0000-4000-8000-000000000002.json");
   writeFileSync(bad, "{");
   store.__restartForTests();
-  assert.deepEqual([settleListings(), store.fateOfListing(l.id), listings.getListing(l.id)!.state], [0, null, "matched"]);
-  assert.throws(() => store.resalesOfBuyer("cs_x"));
+  assert.deepEqual([settleListings(), store.fateOfListing(l), listings.getListing(l.id)!.state], [0, null, "matched"]);
+  assert.throws(() => store.resalesOfBuyer("cs_x", "ev"));
   rmSync(bad);
   store.__restartForTests();
   // The moves decide whether a refunded buyer's ticket is the seller's again.
   const r = store.claimResale({ ...i, listingId: l.id, buyer: { ...i.buyer, sessionId: "cs_x" } }, T0)!;
   store.updateResale(r.id, { state: "buyer-owed" });
-  const badMove = join(process.cwd(), ".data", "ticket-moves", "00000000-0000-4000-8000-000000000003.json");
+  const badMove = join(process.cwd(), ".data", "ticket-moves", "ev.00000000-0000-4000-8000-000000000003.json");
   writeFileSync(badMove, "{");
   moves.__restartForTests();
-  assert.deepEqual([settleListings(), store.fateOfListing(l.id), listings.getListing(l.id)!.state, store.mayMove(r.id)], [0, null, "matched", false]);
+  assert.deepEqual([settleListings(), store.fateOfListing(l), listings.getListing(l.id)!.state, store.mayMove(r.id)], [0, null, "matched", false]);
   assert.deepEqual([l.id, "another"].map((id) => store.claimableNow()(id, { ...i, slot: 9_999 })), [false, true], "not known is not free, and holds back no other");
   rmSync(badMove);
   moves.__restartForTests();
   assert.equal(settleListings(), 1);
-  assert.deepEqual(store.resalesOfBuyer("cs_x").map((x) => x.id), [r.id]);
+  assert.deepEqual(store.resalesOfBuyer("cs_x", "ev").map((x) => x.id), [r.id]);
 });
 
 test("a claim that does not reach disk is no claim; a step that does not is not taken", () => {
@@ -627,19 +627,58 @@ test("a claim that does not reach disk is no claim; a step that does not is not 
 });
 
 test("an unreadable row is kept, sells nothing, holds payouts and refunds, and alarms", async () => {
-  const bad = join(DIR, "00000000-0000-4000-8000-000000000000.json");
+  const bad = join(DIR, "ev.acct_1.00000000-0000-4000-8000-000000000000.json");
   writeFileSync(bad, "{ torn");
   store.__restartForTests();
   assert.equal(store.claimResale(input(), T0), null);
   assert.equal(store.resaleReserve("acct_1"), null);
-  assert.equal(store.resaleHoldsRefund("cs_any"), true);
-  assert.throws(() => store.resaleOfRefund("re_1"));
+  assert.equal(store.resaleHoldsRefund("cs_any", "ev"), true);
+  assert.throws(() => store.resaleOfRefund("re_1", "acct_1"));
   assert.deepEqual([store.resalesHealth(T0).ok, store.resalesHealth(T0).unreadable], [false, 1]);
   assert.equal(readFileSync(bad, "utf-8"), "{ torn");
   rmSync(bad);
   store.__restartForTests();
   const { createdAt: _gone, ...edited } = claim();
-  writeFileSync(join(DIR, `${edited.id}.json`), JSON.stringify(edited));
+  writeFileSync(join(DIR, `ev.acct_1.${edited.id}.json`), JSON.stringify(edited));
   store.__restartForTests();
   assert.equal(store.resalesHealth(T0).unreadable, 1, "a row edited by hand is caught at the door, not in every pass");
+});
+
+test("one damaged row stops its own event and its own organiser's money, and nobody else's", () => {
+  const mine = claim(), i = input();
+  const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
+  /** Event `ev`, account `acct_1`: [can sell, a fate is known, this buyer's rows are known, a cancelled event's refund waits, refunds are known, a payout may be worked out]. */
+  const state = () => {
+    const known = (f: () => unknown): boolean => { try { return f() !== null; } catch { return false; } };
+    return [
+      store.claimableNow()(l.id, i) && store.isClaimable(l.id, i), store.fateOfListing(l) !== null && store.listingFates()(l) !== null,
+      known(() => store.resalesOfBuyer(mine.buyer.sessionId, "ev")), store.resaleHoldsRefund("cs_nobody", "ev"),
+      known(() => store.resaleOfRefund("re_1", "acct_1")), store.resaleReserve("acct_1") !== null,
+    ];
+  };
+  const fine = [true, true, true, false, true, true], id = "00000000-0000-4000-8000-000000000004";
+  for (const [name, text, want] of [
+    [`other.acct_2.${id}.json`, "{", fine],
+    [`other.acct_1.${id}.json`, "{", [true, true, true, false, false, false]],
+    [`ev.acct_2.${id}.json`, "{", [false, false, false, true, true, true]],
+    [`ev.acct_1.${id}.json`, "{", [false, false, false, true, false, false]],
+    // Nobody can say what these are about.
+    [`${id}.json`, "{", [false, false, false, true, false, false]],
+    [`other.acct_2.${id}.json`, JSON.stringify({ ...mine, id }), [false, false, false, true, false, false]],
+  ] as const) {
+    writeFileSync(join(DIR, name), text);
+    store.__restartForTests();
+    assert.deepEqual([state(), store.resalesHealth(T0).ok, store.resalesHealth(T0).unreadable], [want, false, 1], `${name} ${text.slice(0, 9)}`);
+    assert.equal(readFileSync(join(DIR, name), "utf-8"), text, "left alone");
+    rmSync(join(DIR, name));
+    store.__restartForTests();
+    assert.deepEqual(state(), fine, "put right");
+  }
+  assert.throws(() => { writeFileSync(join(DIR, `other.acct_2.${id}.json`), "{"); store.__restartForTests(); store.resalesOfBuyer("cs_x", undefined); }, /cannot be read/, "a sale that names no event: any row could be its");
+});
+
+test("a resale that no file name could place is not made", () => {
+  assert.equal(store.claimResale(input({ eventId: "../ev" }), T0), null);
+  assert.equal(store.claimResale(input({ eventId: "ev.x" }), T0), null);
+  assert.deepEqual(readdirSync(DIR), []);
 });
