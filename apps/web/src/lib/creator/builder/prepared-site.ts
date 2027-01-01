@@ -123,7 +123,7 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[], seen: re
   // On no page of the website, so looking through the pages does not show it.
   const description = site.theme.siteDescription?.trim();
   if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" }, check: "about" });
-  const unlisted = site.pages.filter((p) => p.slug !== "/" && !site.nav.some((n) => n.pageSlug === p.slug));
+  const unlisted = site.pages.filter((p) => p.slug !== "/" && !site.nav.some((n) => n.pageSlug === p.slug && n.label.trim()));
   if (unlisted.length > 0) todo.push({ text: `Look at the ${unlisted.length === 1 ? "page that is" : "pages that are"} not in your menu:`, quote: unlisted.map((p) => p.title || p.slug).join(", "), place: { tab: "pages" }, check: "unlisted" });
   const parts = [...partsOf(site)];
   for (const { item, section } of parts) {

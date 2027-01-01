@@ -113,6 +113,8 @@ test("a page no menu leads to is named, or a sender could put one there unseen",
   site.nav = site.nav.filter((n) => n.pageSlug !== "/visit");
   assert.deepEqual(leftToDo(site, []), [{ text: "Look at the page that is not in your menu:", quote: "Visit", place: { tab: "pages" }, check: "unlisted" }]);
   assert.deepEqual(leftToDo(site, [], ["unlisted"]), []);
+  site.nav.push({ label: " ", pageSlug: "/visit" });
+  assert.equal(leftToDo(site, []).length, 1, "nor one whose name in the menu is blank");
 });
 
 test("what the design cannot show was seen to is crossed off by the person, and only that", () => {

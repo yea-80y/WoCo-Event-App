@@ -34,6 +34,10 @@ test("nothing in it could stop the email being sent", () => {
   assert.deepEqual(ok({ phone: "07700 900123", name: "Sam\u0000\ud83d", words: "a\u0007b\r\nc\td \ude00 \u{1f600}" }), { name: "Sam", phone: "07700 900123", words: "ab\nc\td  \u{1f600}" });
 });
 
+test("no line of theirs starts without our seeing it, and none is written backwards", () => {
+  assert.deepEqual(ok({ phone: "07700 900123", name: "Sam\u202ekcart", words: "a\u2028b\u2029c\rd\u0085e \u2066f\u2069" }), { name: "Samkcart", phone: "07700 900123", words: "a\nb\nc\nde f" });
+});
+
 test("their website goes along by its secret, or is said to be missing", () => {
   assert.equal(ok({ phone: "07700 900123", design: SECRET, designMissed: true }).design, SECRET);
   assert.ok(!("designMissed" in ok({ phone: "07700 900123", design: SECRET, designMissed: true })));
