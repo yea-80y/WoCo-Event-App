@@ -1,5 +1,6 @@
 /** One design in the place of another: somebody else's as one's own, or a new one for a website that is online. */
 import { SITE_SCHEMA_VERSION, siteEventsIndexTopic, type Site, type SiteEventEntry } from "@woco/shared";
+import { OUTSIDE_EVENTS_MAX } from "@woco/shared/site/outside-events";
 import type { SentDesign } from "@woco/shared/site/sent-site";
 import { sentSiteKeys } from "@woco/shared/site/sent-site-keys";
 import { linkSiteIdOf } from "./prepared-site.js";
@@ -26,16 +27,18 @@ export function siteFromSent(design: SentDesign, siteId: string, now = Date.now(
 
 /**
  * A new design for a website the person already has online. Everything that makes it that website
- * stays: its address, its WoCo events and their addresses, how to reach them. Where the new
- * design says nothing, the old one is kept: the logo, the events sold elsewhere, where the
- * contact form writes to.
+ * stays: its address, its events wherever they are sold, how to reach them. Where the new design
+ * says nothing, the old one is kept: the logo, the description, where the contact form writes to.
  */
 export function inPlaceOf(live: Site, design: Site, now = Date.now()): Site {
   const { siteId, ownerAddress, eventsIndexTopic, createdAt, subEnsLabel, eventNames, contact, socials } = live;
   const next = copy({ ...design, siteId, ownerAddress, eventsIndexTopic, createdAt, contact, socials, subEnsLabel, eventNames, updatedAt: now });
   if (!next.theme.brandName.trim()) next.theme.brandName = live.theme.brandName;
   if (!next.theme.logoSwarmRef && live.theme.logoSwarmRef) next.theme.logoSwarmRef = live.theme.logoSwarmRef;
-  if (!next.outsideEvents?.length && live.outsideEvents?.length) next.outsideEvents = copy(live.outsideEvents);
+  if (!next.theme.siteDescription?.trim() && live.theme.siteDescription) next.theme.siteDescription = live.theme.siteDescription;
+  const own = live.outsideEvents ?? [];
+  const outside = [...own, ...(design.outsideEvents ?? []).filter((e) => !own.some((o) => o.href === e.href))].slice(0, OUTSIDE_EVENTS_MAX);
+  if (outside.length > 0) next.outsideEvents = copy(outside);
   const forms = (s: Site) => s.pages.flatMap((p) => p.sections).filter((x) => x.type === "contactForm");
   const to = forms(live).find((f) => f.emailTo.trim())?.emailTo;
   if (to) for (const form of forms(next)) form.emailTo ||= to;
@@ -48,6 +51,12 @@ export function asOwnDesign(site: Site, siteId: string): Site {
   return { ...design, siteId, ownerAddress: "0x0", eventsIndexTopic: siteEventsIndexTopic(siteId) };
 }
 
-/** Events put on the website since a design kept here was last changed: publishing it must not take them off again. */
-export const eventsAddedSince = (mine: readonly SiteEventEntry[], online: readonly SiteEventEntry[], since: number): SiteEventEntry[] =>
-  online.filter((e) => e.addedAt > since && !mine.some((m) => m.eventId === e.eventId));
+export const eventIds = (events: readonly SiteEventEntry[]): string[] => events.map((e) => e.eventId);
+
+/**
+ * Events on the website that this design never held: publishing it must not take them off. `seen`:
+ * the ids that were online when it last looked, so one the person took off here stays off. Ids and
+ * not times, because another device may have another clock.
+ */
+export const eventsAddedSince = (mine: readonly SiteEventEntry[], online: readonly SiteEventEntry[], seen: readonly string[]): SiteEventEntry[] =>
+  online.filter((e) => !seen.includes(e.eventId) && !mine.some((m) => m.eventId === e.eventId));

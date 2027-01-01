@@ -77,10 +77,25 @@ test("what the new design does say wins, and a website without a name on WoCo ge
   const next = inPlaceOf(live, design);
   assert.equal(next.theme.logoSwarmRef, "held:1");
   assert.equal(next.outsideEvents![0]!.title, "New");
+  assert.equal(next.theme.siteDescription, design.theme.siteDescription);
   assert.ok(!("subEnsLabel" in next) && !("eventNames" in next));
   assert.ok(next.pages.flatMap((p) => p.sections).some((s) => s.type === "contactForm" && s.emailTo === "new@example.test"));
   design.theme.brandName = " ";
   assert.equal(inPlaceOf(live, design).theme.brandName, "Old");
+});
+
+test("the website's own events sold elsewhere and its description outlast a new look", () => {
+  const live = make("s2-live", "Old"), design = make("link-1", "New");
+  const e = (n: string, title = n) => ({ title, starts: "2027-03-01T20:00", href: `https://tickets.example/${n}` });
+  live.outsideEvents = [e("1"), e("2")];
+  design.outsideEvents = [e("2", "the sender's words for it"), e("3")];
+  live.theme.siteDescription = "A pub by the river";
+  design.theme.siteDescription = " ";
+  const next = inPlaceOf(live, design);
+  assert.deepEqual(next.outsideEvents, [e("1"), e("2"), e("3")]);
+  assert.equal(next.theme.siteDescription, "A pub by the river");
+  live.outsideEvents = Array.from({ length: 100 }, (_, i) => e(`x${i}`));
+  assert.deepEqual(inPlaceOf(live, design).outsideEvents, live.outsideEvents, "no more than a website holds, and its own first");
 });
 
 test("a copy kept apart cannot take the name of the website it came from", () => {
@@ -93,10 +108,12 @@ test("a copy kept apart cannot take the name of the website it came from", () =>
 });
 
 test("events added to the website since come back, and ones taken off here stay off", () => {
+  // The times say nothing: another device put "new" on, and its clock is slow.
   const e = (eventId: string, addedAt: number): SiteEventEntry => ({ eventId, addedAt });
-  const mine = [e("a", 10)], online = [e("a", 10), e("taken-off", 20), e("new", 200)];
-  assert.deepEqual(eventsAddedSince(mine, online, 100), [e("new", 200)]);
-  assert.deepEqual(eventsAddedSince([...mine, e("new", 200)], online, 100), []);
+  const mine = [e("a", 10)], online = [e("a", 10), e("taken-off", 200), e("new", 20)];
+  assert.deepEqual(eventsAddedSince(mine, online, ["a", "taken-off"]), [e("new", 20)]);
+  assert.deepEqual(eventsAddedSince([...mine, e("new", 20)], online, ["a", "taken-off"]), []);
+  assert.deepEqual(eventsAddedSince(mine, online, []), online.slice(1), "a draft that never looked takes nothing off");
 });
 
 test("the links made here are remembered per account and website while they work", () => {

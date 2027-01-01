@@ -7,6 +7,7 @@
   import type { Site } from "@woco/shared";
   import { SENT_SITE_DAYS } from "@woco/shared/site/sent-site";
   import { turnOffSent } from "../../api/sent-sites.js";
+  import { modal } from "./modal.js";
   import { forgetSent, rememberSent, sentLinks, type SentLink } from "./sent-links.js";
 
   interface Props {
@@ -69,7 +70,7 @@
       if (!res.ok) throw new Error(res.error);
       forgetSent(owner, site.siteId, l.id);
       links = links.filter((x) => x.id !== l.id);
-      note = "That link is off. Nobody can open it any more.";
+      note = "That link is off. Somebody who has opened it already keeps their copy.";
     } catch (err) {
       problem = err instanceof Error && err.message ? err.message : "The link could not be turned off. Please try again.";
     } finally {
@@ -77,15 +78,12 @@
     }
   }
 
-  function modal(node: HTMLDialogElement) {
-    node.showModal();
-    return { destroy: () => node.close() };
-  }
   /** Closing half way would leave a link nobody has. */
-  const close = () => { if (!progress) onclose(); };
+  const busy = () => progress !== null;
+  const close = () => { if (!busy()) onclose(); };
 </script>
 
-<dialog class="sheet" use:modal aria-labelledby="send-heading" oncancel={(e) => { e.preventDefault(); close(); }} onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
+<dialog class="sheet" use:modal={{ busy, leave: onclose }} aria-labelledby="send-heading" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="inner">
     <header>
       <h2 id="send-heading">Send {name} to someone</h2>

@@ -107,6 +107,14 @@ test("filling it in takes it off, and Show me leads to the right section", () =>
   assert.deepEqual(leftToDo(site, [{} as never]), []);
 });
 
+test("a page no menu leads to is named, or a sender could put one there unseen", () => {
+  const site = design("name=A&page=/~Home&text=x&page=/visit~Visit&text=y");
+  assert.deepEqual(leftToDo(site, []), []);
+  site.nav = site.nav.filter((n) => n.pageSlug !== "/visit");
+  assert.deepEqual(leftToDo(site, []), [{ text: "Look at the page that is not in your menu:", quote: "Visit", place: { tab: "pages" }, check: "unlisted" }]);
+  assert.deepEqual(leftToDo(site, [], ["unlisted"]), []);
+});
+
 test("what the design cannot show was seen to is crossed off by the person, and only that", () => {
   const site = design("name=A&about=Best%20in%20town&page=Home&events=Soon&hours=Mon~9-5&contact=Hi&listing=B~2099-01-08T19:30~C~https://tickets.example/1");
   const checks = leftToDo(site, []).map((t) => t.check);

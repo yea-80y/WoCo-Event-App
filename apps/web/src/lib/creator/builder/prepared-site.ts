@@ -102,7 +102,7 @@ export function afterAgreeing(origin: SiteLinkOrigin, shown: readonly OutsideLin
 }
 
 /** Where in the builder something is seen to: a tab, or one section's settings. */
-export type Place = { tab: "brand" | "events"; elsewhere?: true } | { section: string; item?: string };
+export type Place = { tab: "brand" | "events" | "pages"; elsewhere?: true } | { section: string; item?: string };
 /** `quote`: words of the design's own, shown apart from ours. */
 export interface ToDo { text: string; quote?: string; place: Place; /** Nothing in the design shows it was seen to: the person says so. */ check?: string }
 
@@ -123,6 +123,8 @@ export function leftToDo(site: Site, events: readonly SiteEventEntry[], seen: re
   // On no page of the website, so looking through the pages does not show it.
   const description = site.theme.siteDescription?.trim();
   if (description) todo.push({ text: "Check how search results and shared links describe your website:", quote: description, place: { tab: "brand" }, check: "about" });
+  const unlisted = site.pages.filter((p) => p.slug !== "/" && !site.nav.some((n) => n.pageSlug === p.slug));
+  if (unlisted.length > 0) todo.push({ text: `Look at the ${unlisted.length === 1 ? "page that is" : "pages that are"} not in your menu:`, quote: unlisted.map((p) => p.title || p.slug).join(", "), place: { tab: "pages" }, check: "unlisted" });
   const parts = [...partsOf(site)];
   for (const { item, section } of parts) {
     if (item.kind === "button" && !item.href) todo.push({ text: `Choose where the “${item.label}” button goes.`, place: { section } });

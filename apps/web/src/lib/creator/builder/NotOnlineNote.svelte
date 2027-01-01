@@ -12,7 +12,7 @@
   let { replaced, kept, busy, problem, onback }: Props = $props();
 </script>
 
-<section class="note" aria-label="Not online yet">
+<section class="note" id="not-online" tabindex="-1" aria-label="Not online yet">
   <p>
     <strong>{replaced ? "This is a new design for your website." : "These changes are not online yet."}</strong>
     {replaced ? "People still see the old one until you press Publish." : "You made them on this device. Publish puts them online."}

@@ -13,6 +13,8 @@ export interface SiteDraft {
   updatedAt: number;
   /** Set while a design that came from a link still has its list to go through. */
   link?: SiteLinkOrigin;
+  /** Ids of the events last seen on the website as it is online: another one there was put on since. */
+  online?: string[];
 }
 
 /** What a design filled in from a link remembers of it. */
@@ -49,9 +51,9 @@ function parse(raw: string | null): SiteDraft | null {
   try {
     const d = JSON.parse(raw) as SiteDraft;
     if (!d?.site?.siteId || !Array.isArray(d.site.pages)) return null;
-    const { link, ...rest } = d;
+    const { link, online, ...rest } = d;
     const whole = !!link && Array.isArray(link.unread) && Array.isArray(link.outside);
-    return { ...rest, events: d.events ?? [], ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true, ...(Array.isArray(link.seen) ? { seen: link.seen } : {}), ...(link.sent === true ? { sent: true as const } : {}), ...(typeof link.inPlace === "string" ? { inPlace: link.inPlace } : {}) } } : {}) };
+    return { ...rest, events: d.events ?? [], ...(Array.isArray(online) ? { online } : {}), ...(whole ? { link: { unread: link.unread, outside: link.outside, hidden: link.hidden === true, ...(Array.isArray(link.seen) ? { seen: link.seen } : {}), ...(link.sent === true ? { sent: true as const } : {}), ...(typeof link.inPlace === "string" ? { inPlace: link.inPlace } : {}) } } : {}) };
   } catch {
     return null;
   }
@@ -62,9 +64,9 @@ function keys(prefix: string): string[] {
 }
 
 /** False when the browser refused it: the person must be told, nothing else holds their work. */
-export function saveDraft(owner: DraftOwner, site: Site, events: SiteEventEntry[], now = Date.now(), link?: SiteLinkOrigin | null): boolean {
+export function saveDraft(owner: DraftOwner, site: Site, events: SiteEventEntry[], now = Date.now(), link?: SiteLinkOrigin | null, online?: readonly string[]): boolean {
   try {
-    localStorage.setItem(keyFor(owner, site.siteId), JSON.stringify({ site, events, updatedAt: now, ...(link ? { link } : {}) } satisfies SiteDraft));
+    localStorage.setItem(keyFor(owner, site.siteId), JSON.stringify({ site, events, updatedAt: now, ...(link ? { link } : {}), ...(online?.length ? { online: [...online] } : {}) } satisfies SiteDraft));
     return true;
   } catch {
     return false;
@@ -86,7 +88,7 @@ export function readDraft(owner: DraftOwner, siteId: string): SiteDraft | null {
 export function changeDraft(owners: readonly DraftOwner[], siteId: string, change: (site: Site) => boolean): boolean {
   for (const owner of owners) {
     const d = readDraft(owner, siteId);
-    if (d) return change(d.site) && saveDraft(owner, d.site, d.events, undefined, d.link);
+    if (d) return change(d.site) && saveDraft(owner, d.site, d.events, undefined, d.link, d.online);
   }
   return false;
 }
@@ -119,18 +121,26 @@ export function claimDeviceDrafts(owner: DraftOwner): void {
     const own = readDraft(owner, d.site.siteId);
     if (own) {
       const siteId = crypto.randomUUID();
-      if (!saveDraft(owner, { ...own.site, siteId, eventsIndexTopic: siteEventsIndexTopic(siteId) }, own.events, own.updatedAt, own.link)) continue;
+      if (!saveDraft(owner, { ...own.site, siteId, eventsIndexTopic: siteEventsIndexTopic(siteId) }, own.events, own.updatedAt, own.link, own.online)) continue;
     }
-    if (saveDraft(owner, d.site, d.events, d.updatedAt, d.link)) dropDraft("", d.site.siteId);
+    if (saveDraft(owner, d.site, d.events, d.updatedAt, d.link, d.online)) dropDraft("", d.site.siteId);
   }
 }
 
-/** Remembers which of this account's websites a link became, so opening it again finds that one. */
+/** Remembers which of this account's websites a link became, or stands in the place of, so opening it again finds that one. */
 export function rememberMadeFrom(owner: DraftOwner, linkId: string, siteId: string): void {
   try {
     localStorage.setItem(`${MADE_PREFIX}${scope(owner)}:${linkId}`, siteId);
   } catch {
     // Storage refused: the link opens as a new design again, and the live site is untouched.
+  }
+}
+
+export function forgetMadeFrom(owner: DraftOwner, linkId: string): void {
+  try {
+    localStorage.removeItem(`${MADE_PREFIX}${scope(owner)}:${linkId}`);
+  } catch {
+    // Storage refused: the link leads to the website still, where the design stood.
   }
 }
 

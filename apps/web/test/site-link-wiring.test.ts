@@ -47,7 +47,7 @@ test("the person's own copy of a link wins over the link", () => {
   const own = body("openOwnCopy");
   const kept = own.indexOf("if (kept) {");
   assert.ok(kept > 0 && kept < own.indexOf("if (!live) return false;"));
-  assert.match(own, /if \(live && readDraft\(draftOwner, live\)\) \{\s*openMadeSite\(live\);/, "unpublished changes to the website it became, as that website");
+  assert.match(own, /if \(made && worked && \(live \|\| worked\.link\?\.inPlace\)\) \{\s*openMadeSite\(made\);/, "unpublished changes to the website it became, or stands in, as that website");
   const open = body("openLink"), sent = body("openSentLink"), came = body("fetchSent");
   assert.ok(open.indexOf("if (openOwnCopy(id,") > 0 && open.indexOf("if (openOwnCopy(id,") < open.indexOf("siteFromLink("));
   assert.match(sent, /if \(!openOwnCopy\(id, another\)\) void fetchSent\(secret, id, another, key\);/);
@@ -62,7 +62,7 @@ test("a sent website is a design on this device and nothing more, kept as soon a
   assert.deepEqual(at("#/creator/sites/sent/abc").params, { sent: "abc" }, "a cut one still opens the builder, which says so");
   const came = body("fetchSent");
   assert.doesNotMatch(came, /ensure[A-Z]|authPost|publishSite|deploySite|handlePublish|loginRequest/);
-  assert.match(came, /openDesign\(fresh, \[\], origin\);\s*draftUnsaved = !saveDraft\(draftOwner, fresh, \[\], undefined, origin\);/);
+  assert.match(came, /openDesign\(fresh, \[\], origin\);\s*draftUnsaved = !keepDraft\(\);/);
   assert.match(body("leaveLink"), /arriving = null;\s*arrival\+\+;/, "one the person has left does not take the screen later");
 });
 
@@ -70,11 +70,15 @@ test("changes never published are what opens, beside the website that is online"
   const open = body("handleOpenSite");
   const draft = open.indexOf("if (draft) {");
   assert.ok(draft > 0 && draft < open.indexOf("cacheKey.siteConfig(rec.siteId)"));
-  assert.match(open, /notOnline = \{ since: draft\.updatedAt, kept: '' \};\s*void addNewerEvents\(draft\.updatedAt\);/);
+  assert.match(open, /enterBuilder\(rec, draft\.site, draft\.events, draft\.link, draft\.online \?\? \[\]\);\s*if \([^\n]*\|\| draft\.link\?\.inPlace\) \{\s*notOnline = \{ kept: '' \};\s*void addNewerEvents\(\);/);
   const publish = body("handlePublish");
-  const checked = publish.indexOf("if (notOnline && !(await newerEvents)");
+  const checked = publish.indexOf("if ((notOnline || isOnline(site.siteId)) && !(await addNewerEvents())) {");
   assert.ok(checked > publish.indexOf("const publishSequence") && checked < publish.indexOf("const sent = {"), "the events put on it since are in before it goes out");
+  // What a draft has not seen online it must be able to tell from what the person took off.
+  assert.match(builder, /const keepDraft = \(\) => saveDraft\([^\n]*, onlineEvents\);/);
+  assert.equal(builder.split("onlineEvents);").length, 5, "the autosave, keepDraft, the background refresh and the comparison");
   const back = body("backToOnline");
+  assert.match(back, /dropDraft\(draftOwner, id\);\s*if \(stoodIn\) forgetMadeFrom\(draftOwner, stoodIn\);/, "the link leads to the design again, not to the website it has left");
   assert.ok(back.indexOf("backProblem = 'Your website could not be read") < back.indexOf("dropDraft(draftOwner, id);"), "nothing is deleted until the other is here");
   assert.ok(back.indexOf("asOwnDesign(") < back.indexOf("dropDraft(draftOwner, id);"));
 });
@@ -84,7 +88,21 @@ test("a sent design takes the place of a website whole, or not at all", () => {
   assert.match(take, /if \(!siteRes\.ok \|\| !siteRes\.data \|\| !eventsRes\.ok \|\| !eventsRes\.data\) throw /);
   const apart = take.indexOf("asOwnDesign(earlier.site, id)"), over = take.indexOf("saveDraft(owner, next,"), gone = take.indexOf("dropDraft(owner, was);");
   assert.ok(apart > 0 && apart < over && over < gone, "earlier changes first, then the new design, and only then the old copy goes");
+  assert.ok(take.indexOf("rememberMadeFrom(owner, was, rec.siteId);") > over && take.indexOf("rememberMadeFrom(") < gone, "the link leads to the work from then on, not only once it is published");
+  assert.match(take, /const id = stood && stood !== was && !readDraft\(owner, stood\) \? stood : crypto\.randomUUID\(\);/, "another design that stood there can be used again");
   assert.doesNotMatch(take, /publishSite|deploySite|handlePublish/);
+});
+
+test("a sent design never becomes a second website unasked", () => {
+  const publish = body("handlePublish");
+  const known = publish.indexOf("if (asksWhichWebsite()) return;");
+  assert.ok(known > 0 && !publish.slice(0, known).includes("await "), "where the list is known, before the passkey sheet");
+  const list = publish.search(/if \(mayBeForAnother\(\)\) \{\s*await list;\s*if \(gone \|\| site\.siteId !== pressedSite \|\| asksWhichWebsite\(\)\) return;\s*if \(listRead !== gateAccount\) return showPublishError\(/);
+  assert.ok(list > publish.indexOf("await auth.ensureSession()") && list < publish.indexOf("publishState = 'publishing';"), "and otherwise once it is read, or not at all");
+  assert.match(body("asksWhichWebsite"), /if \(!mayBeForAnother\(\) \|\| onlineSites\.length === 0\) return false;/);
+  assert.match(builder, /const mayBeForAnother = \(\) => fromLink\?\.sent === true && isLinkSiteId\(site\.siteId\) && secondAgreed !== design;/);
+  assert.match(builder, /\{#if fromLink\?\.sent && isLinkSiteId\(site\.siteId\)\}/, "putting the note away does not put the question away");
+  assert.match(builder, /onsecond=\{\(\) => \{ secondAgreed = design; void pressPublish\(\); \}\}/);
 });
 
 test("addresses that came with a link stop Publish until they are agreed to", () => {
@@ -124,7 +142,7 @@ test("what goes online is one copy, looked at again after every wait of the publ
   const checks = publish.slice(publish.indexOf("const stillThatSite = () => {"), publish.indexOf("const publishSequence"));
   assert.match(checks, /if \(gone \|\| site\.siteId !== goingOut\) throw /);
   assert.match(checks, /if \(outsideToCheck\.length === 0\) return;[\s\S]*throw /);
-  assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*if \(notOnline && [^{]*\{\s*throw [^\n]*\s*\}\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
+  assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*if \(\(notOnline \|\| [^{]*\{\s*throw [^\n]*\s*\}\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
   assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const read = feedSigner \? await [^\n]*readSiteEvents\(sent\.site, sent\.events\) : null;\s*if \(read && !read\.ok\) throw [^\n]*\s*stillThatSite\(\);\s*if \(read\?\.data\) sent\.site\.eventNames = site\.eventNames = read\.data\.names;\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
   assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site, events: read\?\.data\?\.copies,/);
   assert.equal(sequence.split("$state.snapshot(site)").length, 2, "one copy");
@@ -186,9 +204,9 @@ test("the note keeps a link's words apart from WoCo's own", () => {
 
 test("the account's list is read before a published website is added to it", () => {
   const publish = body("handlePublish");
-  const read = publish.indexOf("if (auth.parent) void loadMySites(auth.parent.toLowerCase());");
+  const read = publish.indexOf("const list = auth.parent ? loadMySites(auth.parent.toLowerCase()) : null;");
   assert.ok(read > publish.indexOf("await auth.ensureSession()") && read < publish.indexOf("publishState = 'publishing';"));
-  const load = body("loadMySites");
+  const load = body("fetchMySites");
   assert.match(load, /if \(!ok && listFor === addr\) listFor = '';/, "a declined signature is not an empty list");
   assert.ok(!load.slice(load.indexOf("// A list") + 1, load.indexOf("mySites = swr.cached")).replace(/^[\s\S]*?if \(!ok \|\| _prevAddr !== addr\) return;/, "").includes("await "), "what this device holds is there at once");
 });
@@ -198,9 +216,18 @@ test("asking for a hand: what was written goes whatever becomes of the website, 
   assert.match(form, /const wanted = !!site && along;\s*if \(wanted && !gone\) gone = await sendAlong\(\);\s*const design = wanted \? gone : "";/);
   assert.match(form, /\}\)\(\)\.catch\(\(\) => ""\);/, "a website that cannot be sent never stops the message");
   assert.match(form, /e\.target === e\.currentTarget && !typed/, "a tap beside the form does not throw away what they typed");
-  assert.match(builder, /<NeedHand take=\{screen === 'builder' \? \(\) => \$state\.snapshot\(site\) as Site : undefined\}/);
+  assert.match(builder, /let handFields = \$state\(noFields\(\)\);/);
+  assert.match(builder, /openedLink = '';\s*handFields = noFields\(\);/, "another account never sees what was typed");
+  assert.match(builder, /<NeedHand bind:fields=\{handFields\} take=\{screen === 'builder' \? \(\) => \$state\.snapshot\(site\) as Site : undefined\}/);
   const live = code("src/lib/creator/builder/sent-live.ts");
   assert.match(live, /sendToUs = [^\n]*send: sendHelpPiece, drop: async \(\) => \{\}/, "nobody is signed in there, so nothing that needs an account is asked");
+});
+
+test("the dialogs hold while something is on its way, and give the keyboard back", () => {
+  for (const [f, busy] of [["SendSite", "busy"], ["NeedHand", "busy: () => busy"]] as const) assert.ok(code(`src/lib/creator/builder/${f}.svelte`).includes(`use:modal={{ ${busy}, leave: onclose }}`), f);
+  const modal = code("src/lib/creator/builder/modal.ts");
+  assert.match(modal, /const closed = \(\) => \{ if \(busy\(\)\) node\.showModal\(\); else leave\(\); \};/, "the browser closes one on a second Escape without asking");
+  assert.match(modal, /from\.focus\(/);
 });
 
 test("links that were sent move with the website when it gets its lasting id", () => {
