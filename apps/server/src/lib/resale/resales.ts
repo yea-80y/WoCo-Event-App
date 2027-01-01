@@ -261,7 +261,6 @@ export function claimableNow(): typeof isClaimable {
  * the ticket, a row cannot be read, the amounts make no sense, or it did not reach disk.
  */
 export function claimResale(input: NewResale, now = Date.now()): Resale | null {
-  if (!resalesReadable({ eventId: input.eventId })) return null;
   const { refundMinor, unwindMinor } = input;
   // Never more back to the seller than the buyer paid for it.
   if (!Number.isSafeInteger(refundMinor) || !Number.isSafeInteger(unwindMinor) || refundMinor <= 0 || unwindMinor < refundMinor) return null;

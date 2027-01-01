@@ -508,6 +508,9 @@ test("with a listing file unreadable, a ticket is never said to be down when it 
   assert.equal(code(await L.withdrawFromAccount(blind, ALICE, AT)), "UNREADABLE");
   assert.equal(code(await L.followLink(blind, T.mintResaleToken({ act: "withdraw", listingId: "gone" }))), "UNREADABLE");
   assert.ok((await L.withdrawFromAccount(deps, ALICE, AT)).ok);
+  // Nor is one put up, or the one there is replaced.
+  assert.equal(code(await L.listFromAccount(blind, ALICE, AT)), "UNREADABLE");
+  assert.equal(open(), null);
 });
 
 test("the sweep reads each event once, ends listings nobody can check for ever, and forgets old closed ones", async () => {

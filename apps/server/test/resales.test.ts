@@ -596,7 +596,14 @@ test("nothing is settled on a record that cannot be read", () => {
   const bad = join(DIR, "ev.acct_1.00000000-0000-4000-8000-000000000002.json");
   writeFileSync(bad, "{");
   store.__restartForTests();
-  assert.deepEqual([settleListings(), store.fateOfListing(l), listings.getListing(l.id)!.state], [0, null, "matched"]);
+  const said: string[] = [], log = console.error;
+  console.error = (m: string) => void said.push(m);
+  try {
+    assert.deepEqual([settleListings(), store.fateOfListing(l), listings.getListing(l.id)!.state], [0, null, "matched"]);
+  } finally {
+    console.error = log;
+  }
+  assert.deepEqual(said.filter((m) => m.includes("no record of that resale")), [], "not known is not lost");
   assert.throws(() => store.resalesOfBuyer("cs_x", "ev"));
   rmSync(bad);
   store.__restartForTests();
@@ -647,24 +654,24 @@ test("an unreadable row is kept, sells nothing, holds payouts and refunds, and a
 test("one damaged row stops its own event and its own organiser's money, and nobody else's", () => {
   const mine = claim(), i = input();
   const l = listings.openListing({ eventId: "ev", seriesId: "s", slot: i.slot, owner: "0xa", sessionId: "cs_s", unitPriceMinor: 2000, currency: "gbp", by: { kind: "payer" } }, T0)!;
-  /** Event `ev`, account `acct_1`: [can sell, a fate is known, this buyer's rows are known, a cancelled event's refund waits, refunds are known, a payout may be worked out]. */
+  /** Event `ev`, account `acct_1`: [can sell (two ways of asking), a fate is known (two ways), this buyer's rows are known, a cancelled event's refund waits, refunds are known, a payout may be worked out]. */
   const state = () => {
     const known = (f: () => unknown): boolean => { try { return f() !== null; } catch { return false; } };
     return [
-      store.claimableNow()(l.id, i) && store.isClaimable(l.id, i), store.fateOfListing(l) !== null && store.listingFates()(l) !== null,
+      store.claimableNow()(l.id, i), store.isClaimable(l.id, i), store.fateOfListing(l) !== null, store.listingFates()(l) !== null,
       known(() => store.resalesOfBuyer(mine.buyer.sessionId, "ev")), store.resaleHoldsRefund("cs_nobody", "ev"),
       known(() => store.resaleOfRefund("re_1", "acct_1")), store.resaleReserve("acct_1") !== null,
     ];
   };
-  const fine = [true, true, true, false, true, true], id = "00000000-0000-4000-8000-000000000004";
+  const fine = [true, true, true, true, true, false, true, true], id = "00000000-0000-4000-8000-000000000004";
   for (const [name, text, want] of [
     [`other.acct_2.${id}.json`, "{", fine],
-    [`other.acct_1.${id}.json`, "{", [true, true, true, false, false, false]],
-    [`ev.acct_2.${id}.json`, "{", [false, false, false, true, true, true]],
-    [`ev.acct_1.${id}.json`, "{", [false, false, false, true, false, false]],
+    [`other.acct_1.${id}.json`, "{", [true, true, true, true, true, false, false, false]],
+    [`ev.acct_2.${id}.json`, "{", [false, false, false, false, false, true, true, true]],
+    [`ev.acct_1.${id}.json`, "{", [false, false, false, false, false, true, false, false]],
     // Nobody can say what these are about.
-    [`${id}.json`, "{", [false, false, false, true, false, false]],
-    [`other.acct_2.${id}.json`, JSON.stringify({ ...mine, id }), [false, false, false, true, false, false]],
+    [`${id}.json`, "{", [false, false, false, false, false, true, false, false]],
+    [`other.acct_2.${id}.json`, JSON.stringify({ ...mine, id }), [false, false, false, false, false, true, false, false]],
   ] as const) {
     writeFileSync(join(DIR, name), text);
     store.__restartForTests();
