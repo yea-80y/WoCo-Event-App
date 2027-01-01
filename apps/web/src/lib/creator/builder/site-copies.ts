@@ -51,6 +51,12 @@ export function asOwnDesign(site: Site, siteId: string): Site {
   return { ...design, siteId, ownerAddress: "0x0", eventsIndexTopic: siteEventsIndexTopic(siteId) };
 }
 
+/** Changes to a website that were kept apart (`asOwnDesign`), on that website again: all of them, under what makes it that website. */
+export function backOnto(live: Site, own: Site, now = Date.now()): Site {
+  const { siteId, ownerAddress, eventsIndexTopic, subEnsLabel, eventNames } = live;
+  return copy({ ...own, siteId, ownerAddress, eventsIndexTopic, subEnsLabel, eventNames, updatedAt: now });
+}
+
 export const eventIds = (events: readonly SiteEventEntry[]): string[] => events.map((e) => e.eventId);
 
 /**

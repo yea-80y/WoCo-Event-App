@@ -4,6 +4,7 @@
   import type { Site, SiteDeploySubEns, SiteEventEntry, TemplateId } from "@woco/shared";
   import { multisiteFeedTopic, newSiteFromTemplate, siteConfigTopic, siteEventsIndexTopic, subEnsName, FEATURES } from "@woco/shared";
   import { siteIdForSave, siteIsLive } from "./owned-site-id.js";
+  import { isOwnedSiteIdShape } from '@woco/shared';
   import { logFeedToManifest } from "../../manifest/feed-log.js";
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { publishSite, deploySite, loadSite, getSiteEvents, uploadSiteImage, type DeploySiteResult } from "../../api/sites.js";
@@ -24,7 +25,7 @@
   import { moveSent } from './sent-links.js';
   import SentOpening from './SentOpening.svelte';
   import TakePlace from './TakePlace.svelte';
-  import { asOwnDesign, eventIds, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from './site-copies.js';
+  import { asOwnDesign, backOnto, eventIds, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from './site-copies.js';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
   import { applySiteEdit, findPart, leaveOut, type SiteEdit } from '../../components/site/layout/site-edit.js';
@@ -290,6 +291,7 @@
   function handleDeleteDraft(rec: MySiteRecord) {
     if (!confirm(`Delete “${rec.brandName}”? It is only on this device, so it can't be brought back.`)) return;
     dropDraft(draftOwner, rec.siteId);
+    if (!isLinkSiteId(rec.siteId)) forgetMadeFrom(draftOwner, rec.siteId);
     // Only a list that holds it: one not read yet is empty, and would be saved over the real one.
     if (mySites.some((r) => r.siteId === rec.siteId)) {
       mySites = mySites.filter((r) => r.siteId !== rec.siteId);
@@ -858,6 +860,7 @@
     // The draft moves to its real id: written first, so it is never in neither place.
     if (keepDraft()) dropDraft(draftOwner, placeholder);
     if (isLinkSiteId(placeholder)) rememberMadeFrom(draftOwner, placeholder, id);
+    else forgetMadeFrom(draftOwner, placeholder);
     moveSent(auth.parent, placeholder, id);
     // The draft's card on My Sites, if it has one, is under the placeholder.
     if (mySites.some((r) => r.siteId === placeholder)) {
@@ -882,14 +885,22 @@
     return false;
   }
 
-  /** Somebody sent this design, and where it goes has not been said: a website of its own, or one they have. */
+  /** The website these changes were made to, before another design took its place and they were kept apart. */
+  const madeTo = $derived.by(() => {
+    void draftsVersion;
+    return isLinkSiteId(site.siteId) ? null : siteMadeFrom(gateAccount, site.siteId);
+  });
+  /** Somebody sent this design, or it was kept apart, and where it goes has not been said: a website of its own, or one they have. */
+  const unplaced = $derived(!fromLink?.inPlace && !isOwnedSiteIdShape(site.siteId) && (fromLink?.sent === true || madeTo !== null));
   let secondAgreed = -1;
-  const mayBeForAnother = () => fromLink?.sent === true && isLinkSiteId(site.siteId) && secondAgreed !== design;
+  const mayBeForAnother = () => unplaced && secondAgreed !== design;
   const onlineSites = $derived(mySites.filter((r) => siteIsLive(r, false)));
+  /** The websites it can go on: somebody's own changes only on the one they were made to. */
+  const placesForIt = $derived(fromLink?.sent ? onlineSites : onlineSites.filter((r) => r.siteId === madeTo));
   let whichAsked = $state(0);
   /** Publishing makes a second website, and a new look is mostly for the first: asked once, before anything else. */
   function asksWhichWebsite(): boolean {
-    if (!mayBeForAnother() || onlineSites.length === 0) return false;
+    if (!mayBeForAnother() || placesForIt.length === 0) return false;
     mobilePreviewOpen = false;
     whichAsked++;
     return true;
@@ -1407,33 +1418,41 @@
     }
   }
 
-  /** The sent design on screen becomes the new look of a website that is online. Nothing there changes until Publish. */
+  /** The design on screen becomes the new look of a website that is online, or its changes go back on it. Nothing there changes until Publish. */
   async function takePlaceOf(rec: MySiteRecord) {
     const was = site.siteId;
     const owner = draftOwner;
-    if (publishPressed || !fromLink?.sent || !isLinkSiteId(was)) return;
+    if (publishPressed || !unplaced) return;
+    const sentOne = fromLink?.sent === true;
     const [siteRes, eventsRes] = await Promise.all([loadSite(rec.siteId), getSiteEvents(rec.siteId)]);
     if (gone || publishPressed || site.siteId !== was || draftOwner !== owner) return;
     // Both, or neither: published without its events, the website would lose them.
     if (!siteRes.ok || !siteRes.data || !eventsRes.ok || !eventsRes.data) throw new Error(`“${rec.brandName}” could not be read just now. Please try again in a moment.`);
     const earlier = readDraft(owner, rec.siteId);
-    const next = inPlaceOf(siteRes.data, $state.snapshot(site) as Site);
-    const origin: SiteLinkOrigin = { ...$state.snapshot(fromLink)!, inPlace: was };
+    const now = $state.snapshot(site) as Site;
+    const next = sentOne ? inPlaceOf(siteRes.data, now) : backOnto(siteRes.data, now);
+    const origin: SiteLinkOrigin | null = sentOne ? { ...$state.snapshot(fromLink)!, inPlace: was } : $state.snapshot(fromLink);
+    // Their own changes come with the events they had put on or taken off.
+    const online = eventsRes.data.events;
+    const events = sentOne ? online : [...$state.snapshot(siteEvents) as SiteEventEntry[], ...eventsAddedSince(siteEvents, online, onlineEvents)];
+    const seen = sentOne ? eventIds(online) : [...new Set([...onlineEvents, ...eventIds(online)])];
     const full = () => new Error('Your browser is out of space, so this could not be done. Free up some space and try again.');
     // Changes to it that never went online are kept apart, or this would be written over them.
     // Another design that stood here is its own link's again, and can be put on a website once more.
     const stood = earlier?.link?.inPlace;
     if (earlier) {
       const id = stood && stood !== was && !readDraft(owner, stood) ? stood : crypto.randomUUID();
-      if (!saveDraft(owner, asOwnDesign(earlier.site, id), stood ? [] : earlier.events, earlier.updatedAt, earlier.link && { ...earlier.link, inPlace: undefined })) throw full();
+      if (!saveDraft(owner, asOwnDesign(earlier.site, id), stood ? [] : earlier.events, earlier.updatedAt, earlier.link && { ...earlier.link, inPlace: undefined }, stood ? [] : earlier.online)) throw full();
+      if (!stood) rememberMadeFrom(owner, id, rec.siteId);
     }
-    if (!saveDraft(owner, next, eventsRes.data.events, undefined, origin, eventIds(eventsRes.data.events))) throw full();
+    if (!saveDraft(owner, next, events, undefined, origin, seen)) throw full();
     if (stood) forgetMadeFrom(owner, stood);
     // At once, not at Publish: the link opened again tomorrow leads to the work done here.
-    rememberMadeFrom(owner, was, rec.siteId);
+    if (sentOne) rememberMadeFrom(owner, was, rec.siteId);
+    else forgetMadeFrom(owner, was);
     dropDraft(owner, was);
-    enterBuilder(rec, next, eventsRes.data.events, origin);
-    notOnline = { kept: earlier ? 'Changes you had made to your website and not published are in “Your websites”, as a design of their own.' : '' };
+    enterBuilder(rec, next, events, origin, seen);
+    notOnline = { kept: !earlier ? '' : stood ? 'The design that was here is in “Your websites”, if you want it later.' : 'Changes you had made to your website and not published are in “Your websites”. Open them there to put them back.' };
     backProblem = '';
     tab = 'pages';
     draftsVersion++;
@@ -1748,10 +1767,11 @@
       <div class="subens-notice" role="status"><span>This is your website as it is online. The new design is in “Your websites”, if you want it later.</span></div>
     {/if}
 
-    {#if fromLink?.sent && isLinkSiteId(site.siteId)}
+    {#if unplaced}
       {#key gateAccount}
         <TakePlace
-          sites={onlineSites}
+          sites={placesForIt}
+          own={!fromLink?.sent}
           unsaved={(r) => { void draftsVersion; return readDraft(gateAccount, r.siteId) !== null; }}
           urge={whichAsked}
           onsecond={() => { secondAgreed = design; void pressPublish(); }}

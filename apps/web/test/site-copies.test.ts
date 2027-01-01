@@ -10,7 +10,7 @@ import { newSiteFromTemplate, siteEventsIndexTopic, type Site, type SiteEventEnt
 import { SENT_SITE_ROUTE } from "@woco/shared/site/sent-site";
 import { sentSecretIn, sentSiteKeys } from "@woco/shared/site/sent-site-keys";
 import { isLinkSiteId } from "../src/lib/creator/builder/prepared-site.js";
-import { asOwnDesign, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from "../src/lib/creator/builder/site-copies.js";
+import { asOwnDesign, backOnto, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from "../src/lib/creator/builder/site-copies.js";
 import { forgetSent, moveSent, rememberSent, sentLinks } from "../src/lib/creator/builder/sent-links.js";
 
 const items = new Map<string, string>();
@@ -105,6 +105,21 @@ test("a copy kept apart cannot take the name of the website it came from", () =>
   assert.deepEqual([own.siteId, own.ownerAddress, own.eventsIndexTopic], ["new-id", "0x0", siteEventsIndexTopic("new-id")]);
   assert.ok(!("subEnsLabel" in own) && !("eventNames" in own));
   assert.equal(live.subEnsLabel, "mypub");
+});
+
+test("changes kept apart go back on their website whole, and nothing it has since is lost", () => {
+  const live = make("s2-live", "Mine");
+  Object.assign(live, { subEnsLabel: "mypub", eventNames: { e1: "quiz" }, contact: { email: "old@example.test" } });
+  const changed = JSON.parse(JSON.stringify(live)) as Site;
+  changed.theme.brandName = "Mine and Grill";
+  changed.contact = { email: "new@example.test" } as Site["contact"];
+  changed.outsideEvents = [];
+  const apart = asOwnDesign(changed, "new-id");
+  Object.assign(live, { subEnsLabel: "newname", eventNames: { e1: "quiz", e2: "band" } });
+  const back = backOnto(live, apart, 9);
+  assert.deepEqual(back, { ...changed, subEnsLabel: "newname", eventNames: { e1: "quiz", e2: "band" }, updatedAt: 9 });
+  delete live.subEnsLabel;
+  assert.ok(!("subEnsLabel" in backOnto(live, { ...apart, subEnsLabel: "stolen" })), "and never under a name the website does not have");
 });
 
 test("events added to the website since come back, and ones taken off here stay off", () => {

@@ -262,6 +262,7 @@ becomes a design on that device, photos included, and that person publishes it f
 - **Opening publishes nothing.** Somebody with a website online can put the design in its place: it keeps its address and
   events and takes the design's look, name and pages, and people see the old ones until Publish (`site-copies.ts`).
   From then on the link leads to that website's draft. Publish asks which it is for before it makes a second website.
+  Changes to that website that were not online are kept apart as a design, which can be put back on it.
 
 **Need a hand?** (`NeedHand.svelte`, `routes/help.ts`) asks us for help, signed in or not, with a phone number or an email
 address, and can send the website along the same way. Nobody can open that one until the request arrives, and then only

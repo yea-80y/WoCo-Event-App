@@ -1,11 +1,13 @@
 <script lang="ts">
-  /** For a design somebody was sent: it can become the new look of a website they already have. */
+  /** For a design somebody was sent, which can become the new look of a website they already have, and for changes of their own kept apart from one. */
   import { tick } from "svelte";
   import type { MySiteRecord } from "./types.js";
 
   interface Props {
     /** Their websites that are online. */
     sites: MySiteRecord[];
+    /** Changes of their own, and `sites` is the website they were made to. */
+    own: boolean;
     /** Swarm hash -> the WoCo name pointed at it. */
     nameOf: (rec: MySiteRecord) => string | null;
     /** Their list was read; until then `sites` says nothing. */
@@ -21,7 +23,7 @@
     /** Throws words to show. */
     onpick: (rec: MySiteRecord) => Promise<void>;
   }
-  let { sites, nameOf, listed, unsaved, urge, onsecond, onlist, onpick }: Props = $props();
+  let { sites, own, nameOf, listed, unsaved, urge, onsecond, onlist, onpick }: Props = $props();
 
   let asked = $state(false);
   let busy = $state("");
@@ -46,19 +48,19 @@
   }
 </script>
 
-{#if !(listed && sites.length === 0 && !asked)}
+{#if own ? sites.length > 0 : !(listed && sites.length === 0 && !asked)}
   <section class="note" class:urge={urge > 0} aria-labelledby="place-heading">
-    <h2 id="place-heading" tabindex="-1" bind:this={heading}>{urge > 0 ? "Which website is this design for?" : "Already have a website on WoCo?"}</h2>
-    {#if (asked && listed) || (urge > 0 && sites.length > 0)}
+    <h2 id="place-heading" tabindex="-1" bind:this={heading}>{own ? "These are changes you made to your website" : urge > 0 ? "Which website is this design for?" : "Already have a website on WoCo?"}</h2>
+    {#if own || (asked && listed) || (urge > 0 && sites.length > 0)}
       {#if sites.length === 0}
         <p>This account has no website online. Publish this one as your first.</p>
       {:else}
-        <p>{urge > 0 ? `You already have ${sites.length === 1 ? "a website" : "websites"} online. To give ${sites.length === 1 ? "it" : "one of them"} this design, choose it here.` : "Choose the one this design is for."} It keeps its address and its events. Its look, name and pages change when you press Publish, and people see the old ones until then.</p>
+        <p>{own ? "They were kept here when another design took its place, and they are not online. Put them back, and people see them once you press Publish." : `${urge > 0 ? `You already have ${sites.length === 1 ? "a website" : "websites"} online. To give ${sites.length === 1 ? "it" : "one of them"} this design, choose it here.` : "Choose the one this design is for."} It keeps its address and its events. Its look, name and pages change when you press Publish, and people see the old ones until then.`}</p>
         <ul>
           {#each sites as rec (rec.siteId)}
             <li>
-              <span>{rec.brandName}{#if nameOf(rec)}<span class="address">{nameOf(rec)}</span>{/if}{#if unsaved(rec)}<span class="address">You have changes to it that are not online. They will be kept as a separate design.</span>{/if}</span>
-              <button type="button" disabled={!!busy} onclick={() => pick(rec)}>{busy === rec.siteId ? "One moment…" : "Use it here"}</button>
+              <span>{rec.brandName}{#if nameOf(rec)}<span class="address">{nameOf(rec)}</span>{/if}{#if unsaved(rec)}<span class="address">{own ? "The design waiting there now will be kept too, as a separate design." : "You have changes to it that are not online. They will be kept as a separate design, and you can put them back later."}</span>{/if}</span>
+              <button type="button" disabled={!!busy} onclick={() => pick(rec)}>{busy === rec.siteId ? "One moment…" : own ? "Put them back" : "Use it here"}</button>
             </li>
           {/each}
         </ul>

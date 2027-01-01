@@ -87,11 +87,19 @@ test("changes never published are what opens, beside the website that is online"
 test("a sent design takes the place of a website whole, or not at all", () => {
   const take = body("takePlaceOf");
   assert.match(take, /if \(!siteRes\.ok \|\| !siteRes\.data \|\| !eventsRes\.ok \|\| !eventsRes\.data\) throw /);
-  const apart = take.indexOf("asOwnDesign(earlier.site, id)"), over = take.indexOf("saveDraft(owner, next,"), gone = take.indexOf("dropDraft(owner, was);");
+  const apart = take.indexOf("asOwnDesign(earlier.site, id)"), over = take.indexOf("saveDraft(owner, next, events, undefined, origin, seen)"), gone = take.indexOf("dropDraft(owner, was);");
   assert.ok(apart > 0 && apart < over && over < gone, "earlier changes first, then the new design, and only then the old copy goes");
-  assert.ok(take.indexOf("rememberMadeFrom(owner, was, rec.siteId);") > over && take.indexOf("rememberMadeFrom(") < gone, "the link leads to the work from then on, not only once it is published");
+  assert.ok(take.indexOf("if (sentOne) rememberMadeFrom(owner, was, rec.siteId);") > over && take.indexOf("if (sentOne) rememberMadeFrom(") < gone, "the link leads to the work from then on, not only once it is published");
   assert.match(take, /const id = stood && stood !== was && !readDraft\(owner, stood\) \? stood : crypto\.randomUUID\(\);/, "another design that stood there can be used again");
   assert.doesNotMatch(take, /publishSite|deploySite|handlePublish/);
+  // Changes kept apart know their website, and go back on it as they were.
+  assert.match(take, /earlier\.events, earlier\.updatedAt, [^\n]*earlier\.online\)\) throw full\(\);\s*if \(!stood\) rememberMadeFrom\(owner, id, rec\.siteId\);/);
+  assert.match(take, /const next = sentOne \? inPlaceOf\(siteRes\.data, now\) : backOnto\(siteRes\.data, now\);/);
+  assert.match(take, /const events = sentOne \? online : \[\.\.\.[^\n]*\.\.\.eventsAddedSince\(siteEvents, online, onlineEvents\)\];/, "with the events put on the website since");
+  assert.match(take, /const seen = sentOne \? eventIds\(online\) : \[\.\.\.new Set\(\[\.\.\.onlineEvents, \.\.\.eventIds\(online\)\]\)\];/);
+  assert.match(take, /else forgetMadeFrom\(owner, was\);/);
+  assert.match(body("handleDeleteDraft"), /if \(!isLinkSiteId\(rec\.siteId\)\) forgetMadeFrom\(draftOwner, rec\.siteId\);/);
+  assert.match(body("adoptOwnedSiteId"), /if \(isLinkSiteId\(placeholder\)\) rememberMadeFrom\(draftOwner, placeholder, id\);\s*else forgetMadeFrom\(draftOwner, placeholder\);/);
 });
 
 test("a sent design never becomes a second website unasked", () => {
@@ -100,9 +108,11 @@ test("a sent design never becomes a second website unasked", () => {
   assert.ok(known > 0 && !publish.slice(0, known).includes("await "), "where the list is known, before the passkey sheet");
   const list = publish.search(/if \(mayBeForAnother\(\)\) \{\s*await list;\s*if \(gone \|\| site\.siteId !== pressedSite \|\| asksWhichWebsite\(\)\) return;\s*if \(listRead !== gateAccount\) return showPublishError\(/);
   assert.ok(list > publish.indexOf("await auth.ensureSession()") && list < publish.indexOf("publishState = 'publishing';"), "and otherwise once it is read, or not at all");
-  assert.match(body("asksWhichWebsite"), /if \(!mayBeForAnother\(\) \|\| onlineSites\.length === 0\) return false;/);
-  assert.match(builder, /const mayBeForAnother = \(\) => fromLink\?\.sent === true && isLinkSiteId\(site\.siteId\) && secondAgreed !== design;/);
-  assert.match(builder, /\{#if fromLink\?\.sent && isLinkSiteId\(site\.siteId\)\}/, "putting the note away does not put the question away");
+  assert.match(body("asksWhichWebsite"), /if \(!mayBeForAnother\(\) \|\| placesForIt\.length === 0\) return false;/);
+  assert.match(builder, /const unplaced = \$derived\(!fromLink\?\.inPlace && !isOwnedSiteIdShape\(site\.siteId\) && \(fromLink\?\.sent === true \|\| madeTo !== null\)\);/, "a copy of one kept apart under another id too");
+  assert.match(builder, /const mayBeForAnother = \(\) => unplaced && secondAgreed !== design;/);
+  assert.match(builder, /const placesForIt = \$derived\(fromLink\?\.sent \? onlineSites : onlineSites\.filter\(\(r\) => r\.siteId === madeTo\)\);/, "somebody's own changes only on the website they were made to");
+  assert.match(builder, /\{#if unplaced\}/, "putting the note away does not put the question away");
   assert.match(body("show"), /whichAsked = 0;/, "the next design does not open with the question already asked");
   assert.match(builder, /onsecond=\{\(\) => \{ secondAgreed = design; void pressPublish\(\); \}\}/);
 });

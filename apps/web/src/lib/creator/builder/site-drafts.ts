@@ -127,7 +127,10 @@ export function claimDeviceDrafts(owner: DraftOwner): void {
   }
 }
 
-/** Remembers which of this account's websites a link became, or stands in the place of, so opening it again finds that one. */
+/**
+ * Remembers which of this account's websites a link became, or stands in the place of, so opening it
+ * again finds that one. Under the id of changes kept apart: the website they were made to.
+ */
 export function rememberMadeFrom(owner: DraftOwner, linkId: string, siteId: string): void {
   try {
     localStorage.setItem(`${MADE_PREFIX}${scope(owner)}:${linkId}`, siteId);
