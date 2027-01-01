@@ -8,6 +8,8 @@
   import { linksByOwner, type OutsideLink, type PhotoBox, type Place, type ToDo } from "./prepared-site.js";
 
   interface Props {
+    /** A person sent the whole website; else the design was written in the link. */
+    sent: boolean;
     todo: ToDo[];
     pictures: { logo: boolean; boxes: PhotoBox[] };
     /** Addresses from the link that nobody has agreed to yet. */
@@ -29,7 +31,7 @@
     onopenmade: () => void;
     onhide: () => void;
   }
-  let { todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onleaveout, leftOut, onputback, onseen, onagree, onopenmade, onhide }: Props = $props();
+  let { sent, todo, pictures, outside, unread, madeBefore, urge, onshow, onpicture, onleaveout, leftOut, onputback, onseen, onagree, onopenmade, onhide }: Props = $props();
 
   const wanted = $derived([
     ...(pictures.logo ? [{ id: "logo", words: "Your logo", page: "", section: "" }] : []),
@@ -61,8 +63,9 @@
 </script>
 
 <section class="note" id="link-note" aria-labelledby="link-note-heading">
-  <h2 id="link-note-heading" tabindex="-1" bind:this={heading}>This design came from a link</h2>
+  <h2 id="link-note-heading" tabindex="-1" bind:this={heading}>{sent ? "Someone sent you this website" : "This design came from a link"}</h2>
   <p>Look through every page and change anything you like. Nothing is online until you press Publish.</p>
+  {#if sent}<p>Not expecting it, or something in it is wrong? <a href="#/report" target="_blank" rel="noopener">Report it</a>, with the link you were sent.</p>{/if}
 
   {#if madeBefore}
     <p class="warn">
@@ -150,6 +153,7 @@
   h2 { margin: 0; font-size: 1rem; font-weight: 700; color: var(--text); }
   h3 { margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--text); }
   p { margin: 0; }
+  a { color: var(--accent-text); }
   ul { margin: 0; padding: 0; list-style: none; width: 100%; }
   li { padding: 0.5rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
   .quote { display: block; margin: 0.25rem 0; padding-left: 0.625rem; border-left: 2px solid var(--border-hover); color: var(--text); quotes: none; }

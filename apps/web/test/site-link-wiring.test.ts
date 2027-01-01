@@ -33,23 +33,58 @@ test("a website link opens the builder with its fields untouched", () => {
   const query = SITE_LINK_EXAMPLE.slice(SITE_LINK_EXAMPLE.indexOf("?") + 1);
   assert.deepEqual(at(SITE_LINK_EXAMPLE.slice(SITE_LINK_EXAMPLE.indexOf("#"))), { route: "build", params: { link: query }, surface: "creator" });
   for (const bare of [`#${SITE_LINK_ROUTE}`, `#${SITE_LINK_ROUTE}?`, "#/creator/sites"]) assert.deepEqual(at(bare), { route: "build", params: {}, surface: "creator" }, bare);
-  assert.match(code("src/CreatorApp.svelte"), /<MultiSiteBuilder link=\{router\.params\.link\} \/>/);
+  assert.match(code("src/CreatorApp.svelte"), /<MultiSiteBuilder link=\{router\.params\.link\} sent=\{router\.params\.sent\} \/>/);
 });
 
 test("opening a link signs, sends and publishes nothing", () => {
-  for (const name of ["openLink", "openDesign", "clearPublished", "show", "makeAnother", "takeOwnCopy"]) {
+  for (const name of ["openLink", "openSentLink", "openOwnCopy", "openDesign", "clearPublished", "show", "makeAnother", "takeOwnCopy"]) {
     assert.doesNotMatch(body(name), /ensure[A-Z]|authPost|publishSite|deploySite|fetch\(|handlePublish|saveDraft\(|await /, name);
   }
-  assert.match(builder, /if \(untrack\(\(\) => !link \|\| auth\.hasSession\)\) void untrack\(\(\) => loadMySites\(addr\)\);/, "the list, which may ask for a signature, waits");
+  assert.match(builder, /if \(untrack\(\(\) => !asked \|\| auth\.hasSession\)\) void untrack\(\(\) => loadMySites\(addr\)\);/, "the list, which may ask for a signature, waits");
 });
 
 test("the person's own copy of a link wins over the link", () => {
-  const open = body("openLink");
-  const kept = open.indexOf("if (kept) return openDesign(kept.site");
-  assert.ok(kept > 0 && kept < open.indexOf("if (live)") && open.indexOf("if (live)") < open.indexOf("siteFromLink("));
-  const asks = open.indexOf("if (screen === 'builder' && draftUnsaved && !confirm(");
-  assert.ok(asks > 0 && asks < open.indexOf("readSiteLink("), "work nothing else holds is asked about first");
-  assert.ok(builder.indexOf("if (asked) openLink(asked);") > builder.indexOf("claimDeviceDrafts(addr)"), "the account's step, which clears the screen, comes first");
+  const own = body("openOwnCopy");
+  const kept = own.indexOf("if (kept) {");
+  assert.ok(kept > 0 && kept < own.indexOf("if (!live) return false;"));
+  assert.match(own, /if \(live && readDraft\(draftOwner, live\)\) \{\s*openMadeSite\(live\);/, "unpublished changes to the website it became, as that website");
+  const open = body("openLink"), sent = body("openSentLink"), came = body("fetchSent");
+  assert.ok(open.indexOf("if (openOwnCopy(id,") > 0 && open.indexOf("if (openOwnCopy(id,") < open.indexOf("siteFromLink("));
+  assert.match(sent, /if \(!openOwnCopy\(id, another\)\) void fetchSent\(secret, id, another\);/);
+  assert.match(came, /if \(!wanted\(\)\) return;\s*arriving = null;\s*if \(another && openOwnCopy\(id, another\)\) return;/, "and again once it is here: somebody may have signed in");
+  for (const src of [open, sent]) assert.match(src, /^[^\n]*\n\s*if \(!mayOpenOver\(\)\) return;/, "work nothing else holds is asked about first");
+  assert.match(builder, /const mayOpenOver = \(\) => screen !== 'builder' \|\| !draftUnsaved \|\| confirm\(/);
+  assert.ok(builder.indexOf("else if (now) openLink(now);") > builder.indexOf("claimDeviceDrafts(addr)"), "the account's step, which clears the screen, comes first");
+});
+
+test("a sent website is a design on this device and nothing more, kept as soon as it is here", () => {
+  assert.deepEqual(at("#/creator/sites/sent/" + "ab".repeat(32)), { route: "build", params: { sent: "ab".repeat(32) }, surface: "creator" });
+  assert.deepEqual(at("#/creator/sites/sent/abc").params, { sent: "abc" }, "a cut one still opens the builder, which says so");
+  const came = body("fetchSent");
+  assert.doesNotMatch(came, /ensure[A-Z]|authPost|publishSite|deploySite|handlePublish|loginRequest/);
+  assert.match(came, /openDesign\(fresh, \[\], origin\);\s*draftUnsaved = !saveDraft\(draftOwner, fresh, \[\], undefined, origin\);/);
+  assert.match(body("leaveLink"), /arriving = null;\s*arrival\+\+;/, "one the person has left does not take the screen later");
+});
+
+test("changes never published are what opens, beside the website that is online", () => {
+  const open = body("handleOpenSite");
+  const draft = open.indexOf("if (draft) {");
+  assert.ok(draft > 0 && draft < open.indexOf("cacheKey.siteConfig(rec.siteId)"));
+  assert.match(open, /notOnline = \{ since: draft\.updatedAt, kept: '' \};\s*void addNewerEvents\(draft\.updatedAt\);/);
+  const publish = body("handlePublish");
+  const checked = publish.indexOf("if (notOnline && !(await newerEvents)");
+  assert.ok(checked > publish.indexOf("const publishSequence") && checked < publish.indexOf("const sent = {"), "the events put on it since are in before it goes out");
+  const back = body("backToOnline");
+  assert.ok(back.indexOf("backProblem = 'Your website could not be read") < back.indexOf("dropDraft(draftOwner, id);"), "nothing is deleted until the other is here");
+  assert.ok(back.indexOf("asOwnDesign(") < back.indexOf("dropDraft(draftOwner, id);"));
+});
+
+test("a sent design takes the place of a website whole, or not at all", () => {
+  const take = body("takePlaceOf");
+  assert.match(take, /if \(!siteRes\.ok \|\| !siteRes\.data \|\| !eventsRes\.ok \|\| !eventsRes\.data\) throw /);
+  const apart = take.indexOf("asOwnDesign(earlier.site, id)"), over = take.indexOf("saveDraft(owner, next,"), gone = take.indexOf("dropDraft(owner, was);");
+  assert.ok(apart > 0 && apart < over && over < gone, "earlier changes first, then the new design, and only then the old copy goes");
+  assert.doesNotMatch(take, /publishSite|deploySite|handlePublish/);
 });
 
 test("addresses that came with a link stop Publish until they are agreed to", () => {
@@ -89,7 +124,7 @@ test("what goes online is one copy, looked at again after every wait of the publ
   const checks = publish.slice(publish.indexOf("const stillThatSite = () => {"), publish.indexOf("const publishSequence"));
   assert.match(checks, /if \(gone \|\| site\.siteId !== goingOut\) throw /);
   assert.match(checks, /if \(outsideToCheck\.length === 0\) return;[\s\S]*throw /);
-  assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
+  assert.match(sequence, /await auth\.ensureOrganiserUnlock\(\);\s*if \(notOnline && [^{]*\{\s*throw [^\n]*\s*\}\s*stillThatSite\(\);\s*adoptOwnedSiteId\(\);\s*goingOut = site\.siteId;/, "an id is taken for the pressed site only");
   assert.match(sequence, /await auth\.getContentFeedSigner\(\);\s*stillThatSite\(\);\s*const sent = \{[^\n]*\};\s*const read = feedSigner \? await [^\n]*readSiteEvents\(sent\.site, sent\.events\) : null;\s*if \(read && !read\.ok\) throw [^\n]*\s*stillThatSite\(\);\s*if \(read\?\.data\) sent\.site\.eventNames = site\.eventNames = read\.data\.names;\s*const feedRes = await publishSite\(sent\.site, sent\.events,/);
   assert.match(sequence, /await deploySite\(sent\.site\.siteId, \{[^\n]*site: sent\.site, events: read\?\.data\?\.copies,/);
   assert.equal(sequence.split("$state.snapshot(site)").length, 2, "one copy");
@@ -100,9 +135,10 @@ test("what goes online is one copy, looked at again after every wait of the publ
 });
 
 test("a website counts as made from a link only once it was published", () => {
-  assert.match(body("publishedFrom"), /return made && siteIsLive\(/);
+  assert.match(body("publishedFrom"), /return made && isOnline\(made\) \? made : null;/);
+  assert.match(builder, /const isOnline = \(siteId: string\) => siteIsLive\(/);
   assert.match(builder, /const madeBefore = \$derived\.by\(\(\) => \{\s*void draftsVersion;\s*return isLinkSiteId\(site\.siteId\) \? publishedFrom\(gateAccount, site\.siteId\) : null;/);
-  assert.match(body("openLink"), /const live = publishedFrom\(draftOwner, id\);\s*if \(live\) \{/);
+  assert.match(body("openOwnCopy"), /const live = publishedFrom\(draftOwner, id\);/);
   const publish = body("handlePublish");
   const asked = publish.search(/const knewOfFirst = madeBefore;\s*draftsVersion\+\+;\s*if \(madeBefore && !knewOfFirst\) \{\s*showPublishError\(new Error\(MADE_BEFORE\)\);\s*return;/);
   assert.ok(asked > 0 && !publish.slice(0, asked).includes("await "), "read afresh at the press: another tab may have published it");

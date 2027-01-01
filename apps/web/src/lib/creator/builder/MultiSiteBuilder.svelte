@@ -18,6 +18,11 @@
   import { readSiteLink, type PreparedSite } from '@woco/shared/site/site-link';
   import { afterAgreeing, isLinkSiteId, leftToDo, linkOriginOf, linkSiteId, linksToAgree, picturesLeft, siteFromLink, type Place } from './prepared-site.js';
   import LinkSiteNote from './LinkSiteNote.svelte';
+  import NotOnlineNote from './NotOnlineNote.svelte';
+  import SendSite from './SendSite.svelte';
+  import SentOpening from './SentOpening.svelte';
+  import TakePlace from './TakePlace.svelte';
+  import { asOwnDesign, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from './site-copies.js';
   import SiteLinkBox from './SiteLinkBox.svelte';
   import { replaceRoute } from '../../router/router.svelte.js';
   import { applySiteEdit, findPart, leaveOut, type SiteEdit } from '../../components/site/layout/site-edit.js';
@@ -49,8 +54,12 @@
   interface Props {
     /** The fields of a website link that was opened (`@woco/shared/site/site-link`). */
     link?: string;
+    /** The secret of a finished website somebody sent (`@woco/shared/site/sent-site`). */
+    sent?: string;
   }
-  let { link }: Props = $props();
+  let { link, sent }: Props = $props();
+  /** What the address asks to have opened, if anything. */
+  const asked = $derived(link ?? (sent ? `sent:${sent}` : ''));
 
   // ── Helpers ───────────────────────────────────────────────────────────────────
   function uid(): string {
@@ -224,6 +233,8 @@
   let draftsVersion = $state(0);
   /** What the design on screen still carries from the link it came in, if it did. */
   let fromLink = $state<SiteLinkOrigin | null>(null);
+  /** What is on screen is not what is online, and came from this device: last changed at `since`. `kept`: what became of earlier changes. */
+  let notOnline = $state<{ since: number; kept: string } | null>(null);
   const draftText = () => JSON.stringify([$state.snapshot(site), $state.snapshot(siteEvents), $state.snapshot(fromLink)]);
 
   $effect(() => {
@@ -242,6 +253,7 @@
     site = next;
     siteEvents = events;
     fromLink = origin;
+    notOnline = null;
     addressesUrged = 0;
     // The same link has the same id in every account, so the id alone does not tell designs apart.
     historyOf = '';
@@ -293,10 +305,11 @@
   const linkPictures = $derived(picturesLeft(site));
   const linkLeft = $derived(!fromLink || (fromLink.hidden && outsideToCheck.length === 0) ? 0
     : linkToDo.length + linkPictures.boxes.length + (linkPictures.logo ? 1 : 0) + (outsideToCheck.length > 0 ? 1 : 0));
+  const isOnline = (siteId: string) => siteIsLive(mySites.find((r) => r.siteId === siteId), localStorage.getItem(`woco:site-content-hash:${siteId}`) !== null);
   /** The website `owner` published from a link. The id is noted before the first save, which may yet fail. */
   function publishedFrom(owner: string, linkId: string): string | null {
     const made = siteMadeFrom(owner, linkId);
-    return made && siteIsLive(mySites.find((r) => r.siteId === made), localStorage.getItem(`woco:site-content-hash:${made}`) !== null) ? made : null;
+    return made && isOnline(made) ? made : null;
   }
   /** The website this account already made from the link on screen. */
   const madeBefore = $derived.by(() => {
@@ -305,10 +318,31 @@
   });
   const MADE_BEFORE = 'you already made a website from this link. Open that one, or press Publish again to make a second.';
   /** A link opened again after it was published: the choice stands over My Sites. */
-  let madeFromLink = $state<{ siteId: string; prepared: PreparedSite } | null>(null);
+  let madeFromLink = $state<{ siteId: string; another: () => void } | null>(null);
+  /** Work nothing else holds is asked about before another design takes the screen. */
+  const mayOpenOver = () => screen !== 'builder' || !draftUnsaved || confirm(`Your latest changes to “${site.theme.brandName || 'your website'}” aren't saved on this device. Open the link and lose them?`);
+
+  /** The person's own copy of what a link holds wins over the link, edits and all. */
+  function openOwnCopy(id: string, another: () => void): boolean {
+    const live = publishedFrom(draftOwner, id);
+    const made = siteMadeFrom(draftOwner, id);
+    if (live && readDraft(draftOwner, live)) {
+      openMadeSite(live);
+      return true;
+    }
+    const kept = (made && readDraft(draftOwner, made)) || readDraft(draftOwner, id);
+    if (kept) {
+      openDesign(kept.site, kept.events, kept.link ?? null);
+      return true;
+    }
+    if (!live) return false;
+    madeFromLink = { siteId: live, another };
+    screen = 'my-sites';
+    return true;
+  }
 
   function openLink(query: string) {
-    if (screen === 'builder' && draftUnsaved && !confirm(`Your latest changes to “${site.theme.brandName || 'your website'}” aren't saved on this device. Open the link and lose them?`)) return;
+    if (!mayOpenOver()) return;
     const reading = readSiteLink(query);
     openError = 'refused' in reading ? reading.refused : '';
     madeFromLink = null;
@@ -318,18 +352,53 @@
     }
     const prepared = reading.site;
     const id = linkSiteId(prepared);
-    const made = siteMadeFrom(draftOwner, id);
-    // The person's own copy of this link wins over the link, edits and all.
-    const kept = (made && readDraft(draftOwner, made)) || readDraft(draftOwner, id);
-    if (kept) return openDesign(kept.site, kept.events, kept.link ?? null);
-    const live = publishedFrom(draftOwner, id);
-    if (live) {
-      madeFromLink = { siteId: live, prepared };
+    if (openOwnCopy(id, () => makeAnother(prepared))) return;
+    const fresh = siteFromLink(prepared, id);
+    openDesign(fresh, [], linkOriginOf(prepared, fresh));
+  }
+
+  /** A website somebody sent, on its way here or not come. */
+  let arriving = $state<{ done: number; of: number; problem: string; final?: boolean } | null>(null);
+  /** Counted up when another thing is opened: what comes for an earlier one is let go. */
+  let arrival = 0;
+
+  function openSentLink(secret: string) {
+    if (!mayOpenOver()) return;
+    openError = '';
+    madeFromLink = null;
+    let id: string;
+    try {
+      id = sentDesignId(secret);
+    } catch {
+      arriving = { done: 0, of: 0, problem: 'This link is not whole. Ask the person who sent it to send it again.', final: true };
       screen = 'my-sites';
       return;
     }
-    const fresh = siteFromLink(prepared, id);
-    openDesign(fresh, [], linkOriginOf(prepared, fresh));
+    const another = () => { leaveLink(); void fetchSent(secret, uid()); };
+    if (!openOwnCopy(id, another)) void fetchSent(secret, id, another);
+  }
+
+  /** Publishes, signs and sends nothing: it ends as a design on this device. */
+  async function fetchSent(secret: string, id: string, another?: () => void) {
+    const turn = ++arrival;
+    const wanted = () => !gone && turn === arrival;
+    arriving = { done: 0, of: 0, problem: '' };
+    screen = 'my-sites';
+    try {
+      const { openNow } = await import('./sent-live.js');
+      const { design: came, partial } = await openNow(secret, (done, of) => { if (wanted()) arriving = { done, of, problem: '' }; });
+      if (!wanted()) return;
+      arriving = null;
+      // Whoever signed in while it came may have a copy of their own.
+      if (another && openOwnCopy(id, another)) return;
+      const fresh = siteFromSent(came, id);
+      const origin = linkOriginOf({ unread: partial ? ['Some parts could not be used here, so they were left out. Look through every page.'] : [], sent: true }, fresh);
+      openDesign(fresh, [], origin);
+      // At once, unlike a design written in a link: only one that is kept here keeps its photos.
+      draftUnsaved = !saveDraft(draftOwner, fresh, [], undefined, origin);
+    } catch (err) {
+      if (wanted()) arriving = { done: 0, of: 0, problem: err instanceof Error && err.message ? err.message : 'The website could not be opened. Please try again.', final: (err as { final?: boolean } | null)?.final === true };
+    }
   }
 
   function openDesign(next: Site, events: SiteEventEntry[], origin: SiteLinkOrigin | null) {
@@ -357,7 +426,9 @@
   /** The person has moved on from the link: a reload must not bring it back over what they do next. */
   function leaveLink() {
     madeFromLink = null;
-    if (link && link === openedLink) replaceRoute('/creator/sites');
+    arriving = null;
+    arrival++;
+    if (asked && asked === openedLink) replaceRoute('/creator/sites');
     if (auth.isConnected && auth.parent) void loadMySites(auth.parent.toLowerCase());
   }
 
@@ -405,7 +476,10 @@
     draftsVersion++;
     if (change !== 'this' || screen !== 'builder' || publishPressed || draftUnsaved) return;
     const newer = readDraft(draftOwner, site.siteId);
-    if (newer) show(newer.site, newer.events, newer.link ?? null);
+    const still = notOnline;
+    if (!newer) return;
+    show(newer.site, newer.events, newer.link ?? null);
+    notOnline = still;
   }
 
   // React to identity changes. We track `auth.parent` (not just isConnected) so
@@ -434,20 +508,23 @@
     if (!addr) return;
     // Reading the list may ask for a signature, which opening a link never does: it waits
     // until the person leaves the link.
-    if (untrack(() => !link || auth.hasSession)) void untrack(() => loadMySites(addr));
+    if (untrack(() => !asked || auth.hasSession)) void untrack(() => loadMySites(addr));
   });
 
-  /** `link` as last opened: whatever has been done since is never poured over. */
+  /** `asked` as last opened: whatever has been done since is never poured over. */
   let openedLink = '';
   // Stays below the account's effect, which clears the screen: a link opens under the account it is for.
   $effect(() => {
     if (!auth.ready || publishPressed) return;
     void _prevAddr;
-    const asked = link ?? '';
+    const now = asked;
     untrack(() => {
-      if (asked === openedLink) return;
-      openedLink = asked;
-      if (asked) openLink(asked);
+      if (now === openedLink) return;
+      openedLink = now;
+      arriving = null;
+      arrival++;
+      if (sent && now) openSentLink(sent);
+      else if (now) openLink(now);
     });
   });
 
@@ -482,6 +559,7 @@
     const apiSites = (await swr.refresh()).data;
     if (_prevAddr !== addr) return;
     if (!apiSites) return;
+    listRead = addr;
     const apiIds = new Set(apiSites.map((s) => s.siteId));
     const localOnly = mySites.filter((s) => !apiIds.has(s.siteId));
     mySites = [...apiSites, ...localOnly];
@@ -891,6 +969,9 @@
      * the right modal) and retry. */
     const publishSequence = async () => {
       await auth.ensureOrganiserUnlock();
+      if (notOnline && !(await newerEvents) && !(await addNewerEvents(notOnline.since))) {
+        throw new Error('the events on your website could not be read just now. Try again in a moment.');
+      }
       stillThatSite();
       adoptOwnedSiteId();
       goingOut = site.siteId;
@@ -994,6 +1075,9 @@
       cacheSet(cacheKey.siteEventsIndex(sent.site.siteId), sent.events, TTL.SITE_CONFIG);
       // WoCo holds it now: the copy here is no longer the only one. Changes made while it went
       // out stay a draft, with their list to go through.
+      // The link leads to this website from now on.
+      if (fromLink?.inPlace) rememberMadeFrom(draftOwner, fromLink.inPlace, sent.site.siteId);
+      notOnline = null;
       if (JSON.stringify([$state.snapshot(site), $state.snapshot(siteEvents)]) === JSON.stringify([sent.site, sent.events])) {
         fromLink = null;
         savedAs = draftText();
@@ -1158,14 +1242,21 @@
   async function handleOpenSite(rec: MySiteRecord) {
     openError = '';
     publishState = 'idle';
+    // What was changed here and never published is nowhere else.
     const draft = readDraft(draftOwner, rec.siteId);
-    // Never published: this device's copy is all there is.
-    if (draft && !siteIsLive(rec, false)) return enterBuilder(rec, draft.site, draft.events, draft.link);
-    const cachedSite = cacheGet<Site>(cacheKey.siteConfig(rec.siteId)) ?? draft?.site;
+    if (draft) {
+      enterBuilder(rec, draft.site, draft.events, draft.link);
+      if (siteIsLive(rec, false) || isOnline(rec.siteId)) {
+        notOnline = { since: draft.updatedAt, kept: '' };
+        void addNewerEvents(draft.updatedAt);
+      }
+      return;
+    }
+    const cachedSite = cacheGet<Site>(cacheKey.siteConfig(rec.siteId));
 
     if (cachedSite) {
       const cachedEvents =
-        cacheGet<SiteEventEntry[]>(cacheKey.siteEventsIndex(rec.siteId)) ?? draft?.events ?? [];
+        cacheGet<SiteEventEntry[]>(cacheKey.siteEventsIndex(rec.siteId)) ?? [];
       enterBuilder(rec, cachedSite, cachedEvents);
       const openedSite = JSON.stringify($state.snapshot(site));
       const openedEvents = JSON.stringify($state.snapshot(siteEvents));
@@ -1218,6 +1309,105 @@
     } finally {
       openingId = undefined;
     }
+  }
+
+  /** Events put on a website since this device's copy of it was changed: that copy, published, would take them off. */
+  let newerEvents: Promise<boolean> = Promise.resolve(true);
+  let eventsReadFor = 0;
+  function addNewerEvents(since: number): Promise<boolean> {
+    const id = site.siteId;
+    const reading = ++eventsReadFor;
+    newerEvents = getSiteEvents(id).then((res) => {
+      if (!res.ok || !res.data) return false;
+      if (reading !== eventsReadFor || site.siteId !== id) return true;
+      const more = eventsAddedSince($state.snapshot(siteEvents) as SiteEventEntry[], res.data.events, since);
+      if (more.length > 0) siteEvents = [...siteEvents, ...more];
+      return true;
+    }, () => false);
+    return newerEvents;
+  }
+
+  let goingBack = $state(false);
+  let backProblem = $state('');
+  /** What is online takes the screen again. A design that stood in its place goes back to being one of its own. */
+  async function backToOnline() {
+    const id = site.siteId;
+    const stoodIn = fromLink?.inPlace;
+    if (publishPressed || goingBack || !notOnline) return;
+    if (!stoodIn && !confirm(`Go back to “${site.theme.brandName || 'your website'}” as it is online? The changes you made on this device are deleted.`)) return;
+    goingBack = true;
+    backProblem = '';
+    try {
+      const [siteRes, eventsRes] = await Promise.all([loadSite(id), getSiteEvents(id)]);
+      if (gone || site.siteId !== id || publishPressed) return;
+      if (!siteRes.ok || !siteRes.data || !eventsRes.ok || !eventsRes.data) {
+        backProblem = 'Your website could not be read just now. Please try again in a moment.';
+        return;
+      }
+      if (stoodIn && !saveDraft(draftOwner, asOwnDesign($state.snapshot(site) as Site, stoodIn), [], undefined, { ...$state.snapshot(fromLink)!, inPlace: undefined })) {
+        backProblem = 'Your browser is out of space, so the new design could not be kept. Free up some space and try again.';
+        return;
+      }
+      dropDraft(draftOwner, id);
+      cacheSet(cacheKey.siteConfig(id), siteRes.data, TTL.SITE_CONFIG);
+      cacheSet(cacheKey.siteEventsIndex(id), eventsRes.data.events, TTL.SITE_CONFIG);
+      show(siteRes.data, eventsRes.data.events);
+      draftsVersion++;
+    } finally {
+      goingBack = false;
+    }
+  }
+
+  /** The sent design on screen becomes the new look of a website that is online. Nothing there changes until Publish. */
+  async function takePlaceOf(rec: MySiteRecord) {
+    const was = site.siteId;
+    const owner = draftOwner;
+    if (publishPressed || !fromLink?.sent || !isLinkSiteId(was)) return;
+    const [siteRes, eventsRes] = await Promise.all([loadSite(rec.siteId), getSiteEvents(rec.siteId)]);
+    if (gone || publishPressed || site.siteId !== was || draftOwner !== owner) return;
+    // Both, or neither: published without its events, the website would lose them.
+    if (!siteRes.ok || !siteRes.data || !eventsRes.ok || !eventsRes.data) throw new Error(`“${rec.brandName}” could not be read just now. Please try again in a moment.`);
+    const earlier = readDraft(owner, rec.siteId);
+    const next = inPlaceOf(siteRes.data, $state.snapshot(site) as Site);
+    const origin: SiteLinkOrigin = { ...$state.snapshot(fromLink)!, inPlace: was };
+    const full = () => new Error('Your browser is out of space, so this could not be done. Free up some space and try again.');
+    // Changes to it that never went online are kept apart, or this would be written over them.
+    if (earlier) {
+      const id = crypto.randomUUID();
+      if (!saveDraft(owner, asOwnDesign(earlier.site, id), earlier.events, earlier.updatedAt, earlier.link)) throw full();
+    }
+    if (!saveDraft(owner, next, eventsRes.data.events, undefined, origin)) throw full();
+    dropDraft(owner, was);
+    enterBuilder(rec, next, eventsRes.data.events, origin);
+    newerEvents = Promise.resolve(true);
+    notOnline = { since: Date.now(), kept: earlier ? 'Changes you had made to your website and not published are in “Your websites”, as a design of their own.' : '' };
+    backProblem = '';
+    tab = 'pages';
+    draftsVersion++;
+  }
+
+  let listRead = $state('');
+  async function listForPlace() {
+    if (!auth.isConnected && !(await loginRequest.request())) return;
+    await tick();
+    if (auth.parent) await loadMySites(auth.parent.toLowerCase());
+  }
+
+  let sending = $state(false);
+  let sendNote = $state('');
+  async function pressSend() {
+    sendNote = '';
+    if (publishPressed) return;
+    if (photosComing() > 0) {
+      sendNote = 'A photo is still being added. Try again in a moment.';
+      return;
+    }
+    if (!auth.isConnected && !(await loginRequest.request())) return;
+    if (!auth.hasSession && !(await auth.ensureSession())) return;
+    await tick();
+    if (gone || screen !== 'builder') return;
+    if (stripeVerified !== true && !(await stripeLetsPublish())) return;
+    sending = true;
   }
 
   /** Start a brand-new site — open template picker so user chooses style first. */
@@ -1331,7 +1521,7 @@
     <div class="auth-loading" aria-label="Loading…"></div>
 
   {:else}
-  {#if stripeVerified !== true}
+  {#if stripeVerified !== true && !arriving}
     {#key gateAccount}
       <BuilderStripeGate account={gateAccount} onverdict={recordStripeVerdict} />
     {/key}
@@ -1340,13 +1530,15 @@
     <div class="draft-unsaved" role="alert">Your browser is out of space, so your latest changes aren't saved on this device. Free up some space, or publish before you close this page.</div>
   {/if}
 
-  {#if screen === 'my-sites'}
+  {#if screen === 'my-sites' && arriving}
+    <SentOpening progress={arriving} problem={arriving.problem} final={arriving.final === true} onretry={() => { if (sent) openSentLink(sent); }} onleave={leaveLink} />
+  {:else if screen === 'my-sites'}
     {#if madeFromLink}
       {@const again = madeFromLink}
       <div class="made-before" role="status">
         <p>You already made a website from this link.</p>
         <button onclick={() => openMadeSite(again.siteId)}>Open it</button>
-        <button onclick={() => makeAnother(again.prepared)}>Make another from the link</button>
+        <button onclick={again.another}>Make another from the link</button>
       </div>
     {/if}
     <MySitesScreen
@@ -1457,8 +1649,13 @@
       </div>
     {/if}
 
+    {#if notOnline}
+      <NotOnlineNote replaced={!!fromLink?.inPlace} kept={notOnline.kept} busy={goingBack} problem={backProblem} onback={backToOnline} />
+    {/if}
+
     {#if fromLink && (!fromLink.hidden || outsideToCheck.length > 0)}
       <LinkSiteNote
+        sent={fromLink.sent === true}
         todo={linkToDo}
         pictures={linkPictures}
         outside={outsideToCheck}
@@ -1480,6 +1677,18 @@
         onopenmade={() => { if (madeBefore) openMadeSite(madeBefore); }}
         onhide={() => { if (fromLink) fromLink.hidden = true; }}
       />
+    {/if}
+
+    {#if fromLink?.sent && !fromLink.hidden && isLinkSiteId(site.siteId)}
+      {#key gateAccount}
+        <TakePlace
+          sites={mySites.filter((r) => siteIsLive(r, false))}
+          nameOf={(r) => { const label = siteNames[(r.feedHash ?? '').toLowerCase()]; return label ? subEnsName(label) : null; }}
+          listed={gateAccount !== '' && listRead === gateAccount}
+          onlist={listForPlace}
+          onpick={takePlaceOf}
+        />
+      {/key}
     {/if}
 
     {#if noticePrompt && publishState !== 'publishing'}
@@ -1600,6 +1809,12 @@
         </DomainTab>
       {/if}
     </div>
+
+    <div class="send-row">
+      <p>Made this for someone else? Send it to them, and they publish it from their own account.</p>
+      <button type="button" onclick={pressSend}>Send to someone</button>
+      {#if sendNote}<p role="status">{sendNote}</p>{/if}
+    </div>
     </div>
 
     {#if canvasWide && !canvasCollapsed}
@@ -1644,6 +1859,10 @@
   />
 {/if}
 
+{#if sending}
+  <SendSite take={() => $state.snapshot(site) as Site} account={gateAccount} onclose={() => { sending = false; }} />
+{/if}
+
 <PurchaseBatchModal
   open={purchaseOpen}
   onclose={handlePurchaseClose}
@@ -1652,7 +1871,7 @@
 
 <StripeConnectModal
   bind:open={stripeModalOpen}
-  reason={tab === 'domain' ? undefined : "Publishing a website needs a verified Stripe account. Your design is saved on this device."}
+  reason={tab === 'domain' ? undefined : "Publishing or sending a website needs a verified Stripe account. Your design is saved on this device."}
   onconnected={() => { stripeConnected = true; stripeModalOpen = false; recordStripeVerdict(gateAccount, true); }}
   onclose={() => { stripeModalOpen = false; }}
 />
@@ -1679,6 +1898,13 @@
   }
   .made-before p { margin: 0 auto 0 0; }
   .made-before button { padding: 0.5rem 0.875rem; font-size: 0.875rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
+
+  .send-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem 1rem; margin: 1.5rem 1.25rem 2rem; padding-top: 1rem;
+    border-top: 1px solid var(--border); font-size: 0.875rem; line-height: 1.5; color: var(--text-secondary);
+  }
+  .send-row p { flex: 1 1 15rem; margin: 0; }
+  .send-row button { min-height: 2.75rem; padding: 0 1rem; font-weight: 600; color: var(--text); border: 1px solid var(--border-hover); border-radius: var(--radius-sm); }
 
   .from-ai { width: 100%; max-width: 960px; margin: 0 auto; padding: 1rem 1.5rem; box-sizing: border-box; }
   .from-ai.rail { padding: 0 0 1.25rem; }
