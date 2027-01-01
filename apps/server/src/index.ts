@@ -68,6 +68,8 @@ import { sitesRouter } from "./routes/sites.js";
 import { oldWebsiteRoutes, oldWebsitesHealth } from "./routes/old-website.js";
 import { sentSiteRoutes } from "./routes/sent-sites.js";
 import { sentSitesHealth, sweepSent } from "./lib/sent-site/store.js";
+import { helpRoutes } from "./routes/help.js";
+import { helpRequestsHealth, retryHelpRequests } from "./lib/help/outbox.js";
 import { shopsRouter } from "./routes/shops.js";
 import { objectsRouter } from "./routes/objects.js";
 import { issuerRouter } from "./routes/issuer.js";
@@ -464,6 +466,9 @@ function healthReport() {
     // Finished websites sent to somebody as a link (lib/sent-site). Alarms: one cannot be read, one past its
     // time was not deleted, or the room for them is nearly gone.
     sentSites: sentSitesHealth(),
+    // Requests for a hand with a website (lib/help). Alarm: one could not be emailed to us for half an
+    // hour, or cannot be read: the form promised an answer within a day.
+    helpRequests: helpRequestsHealth(),
     // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed),
     // or one marked as being bought whose resale record is lost.
     resaleListings: listingsHealth(),
@@ -1153,6 +1158,9 @@ app.route("/api/privacy-notice", privacyNotice);
 
 // "Report this": illegal content and complaints (unauthenticated)
 app.route("/api/reports", reportsRoutes());
+
+// "Need a hand?" with a website (unauthenticated)
+app.route("/api/help", helpRoutes());
 app.route("/api/verdict", verdictRoute);
 
 // Passkey-account recovery escrow (sealed identity-seed bundle) — see
@@ -1218,6 +1226,8 @@ setTimeout(sweepConsents, 5 * 60_000).unref();
 setInterval(sweepConsents, 24 * 60 * 60 * 1000).unref();
 setTimeout(() => void retryUnsentReports(), 30_000).unref();
 setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
+setTimeout(() => void retryHelpRequests(), 40_000).unref();
+setInterval(() => void retryHelpRequests(), 5 * 60_000).unref();
 setTimeout(sweepClosedReports, 9 * 60_000).unref();
 setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
 setTimeout(sweepSent, 10 * 60_000).unref();

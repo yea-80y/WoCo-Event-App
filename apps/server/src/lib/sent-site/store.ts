@@ -6,10 +6,13 @@
  *
  * Every piece is sealed in the sender's browser under a key this server never sees. Losing them
  * stops links that were sent and nothing else, so they are written without waiting for the disk.
+ * One that came with a request for help (`lib/help`) has no account behind it: nobody can read it
+ * until the request arrives, and then only with the key that goes to our own inbox.
  * They stay out of the backup: what has run out is then gone everywhere. A file that cannot be read
  * is never written over, and its link says it has run out.
  */
 
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isSentPiece, SEALED_EXTRA_BYTES, SENT_SITE_DAYS, SENT_SITE_ID_RE, SENT_SITE_LIMITS } from "@woco/shared/site/sent-site";
@@ -26,14 +29,19 @@ export const SENT_UNFINISHED_MS = DAY;
 const asStored = (bytes: number): number => Math.ceil(bytes / 3) * 4;
 export const PIECE_MAX_CHARS = asStored(SENT_SITE_LIMITS.photoBytes + SEALED_EXTRA_BYTES);
 const SITE_MAX = asStored(SENT_SITE_LIMITS.bytes);
-/** Of one account. */
+/** Who sent the ones that came with a request for help: no account address looks like this. */
+export const ASKED_FOR_HELP = "help";
+/** Of one account, and of everybody who asked for help together. */
 const EACH = { sites: 20, bytes: asStored(200 * 1024 * 1024) };
+const HELP = { sites: 100, bytes: asStored(500 * 1024 * 1024) };
 /** Of everybody: the disk also holds the sales. */
 const ALL_BYTES = asStored(2 * 1024 * 1024 * 1024);
 
 interface Row {
   owner: string;
   createdAt: number;
+  /** Opens one that came with a request for help. */
+  key?: string;
   /** Piece -> its size as stored. */
   pieces: Map<number, number>;
 }
@@ -47,7 +55,9 @@ const folder = (id: string): string => join(DIR, id);
 const sizeOf = (r: Row): number => [...r.pieces.values()].reduce((a, b) => a + b, 0);
 /** The design goes last: with it there, all of it is. */
 const finished = (r: Row): boolean => r.pieces.has(0);
-const over = (r: Row, now: number): boolean => now - r.createdAt >= (finished(r) ? SENT_KEPT_MS : SENT_UNFINISHED_MS);
+/** Somebody can open it. */
+const there = (r: Row): boolean => finished(r) && (r.owner !== ASKED_FOR_HELP || r.key !== undefined);
+const over = (r: Row, now: number): boolean => now - r.createdAt >= (there(r) ? SENT_KEPT_MS : SENT_UNFINISHED_MS);
 
 function ensureLoaded(): void {
   if (loaded) return;
@@ -63,14 +73,14 @@ function ensureLoaded(): void {
   }
   for (const id of ids) {
     try {
-      const said = JSON.parse(readFileSync(join(folder(id), "sent.json"), "utf-8")) as { v?: unknown; owner?: unknown; createdAt?: unknown };
-      if (said.v !== 1 || typeof said.owner !== "string" || typeof said.createdAt !== "number") throw new Error("unrecognised shape");
+      const said = JSON.parse(readFileSync(join(folder(id), "sent.json"), "utf-8")) as { v?: unknown; owner?: unknown; createdAt?: unknown; key?: unknown };
+      if (said.v !== 1 || typeof said.owner !== "string" || typeof said.createdAt !== "number" || (said.key !== undefined && typeof said.key !== "string")) throw new Error("unrecognised shape");
       const pieces = new Map<number, number>();
       for (const name of readdirSync(folder(id))) {
         const n = /^(\d{1,3})\.json$/.exec(name);
         if (n && isSentPiece(Number(n[1]))) pieces.set(Number(n[1]), statSync(join(folder(id), name)).size);
       }
-      rows.set(id, { owner: said.owner, createdAt: said.createdAt, pieces });
+      rows.set(id, { owner: said.owner, createdAt: said.createdAt, pieces, ...(said.key !== undefined ? { key: said.key } : {}) });
     } catch (err) {
       unreadable++;
       console.error(`[${TAG}] ${id} is unreadable and left untouched:`, err instanceof Error ? err.message : err);
@@ -91,10 +101,11 @@ export function putPiece(id: string, n: number, box: string, owner: string, now 
 
   const all = [...rows.values()];
   const own = all.filter((r) => r.owner === owner);
-  if (!row && own.length >= EACH.sites) return "too-many";
+  const most = owner === ASKED_FOR_HELP ? HELP : EACH;
+  if (!row && own.length >= most.sites) return "too-many";
   if ((row ? sizeOf(row) : 0) + box.length > SITE_MAX) return "too-big";
   const total = (list: Row[]): number => list.reduce((a, r) => a + sizeOf(r), 0);
-  if (total(own) + box.length > EACH.bytes) return "too-many";
+  if (total(own) + box.length > most.bytes) return "too-many";
   if (total(all) + box.length > ALL_BYTES) return "full";
 
   if (!row) {
@@ -109,18 +120,34 @@ export function putPiece(id: string, n: number, box: string, owner: string, now 
   return "ok";
 }
 
-export interface SentInfo { owner: string; until: number }
-
-/** Null: never there, not finished, or past its time. */
-export function sentInfo(id: string, now = Date.now()): SentInfo | null {
+/** The request it came with has arrived. Returns the key that opens it, the same one each time; null when it is not all here. */
+export function takeForHelp(id: string, now = Date.now()): string | null {
   ensureLoaded();
   const row = rows.get(id);
-  return row && finished(row) && !over(row, now) ? { owner: row.owner, until: row.createdAt + SENT_KEPT_MS } : null;
+  if (!row || row.owner !== ASKED_FOR_HELP || !finished(row) || over(row, now)) return null;
+  if (row.key) return row.key;
+  const key = randomBytes(16).toString("hex");
+  if (!writeJsonAtomic(join(folder(id), "sent.json"), { v: 1, owner: row.owner, createdAt: row.createdAt, key }, TAG, { durable: false })) return null;
+  row.key = key;
+  return key;
+}
+
+const same = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+export interface SentInfo { owner: string; until: number }
+
+/** Null: never there, not finished, past its time, or only for whoever has its key. */
+export function sentInfo(id: string, now = Date.now(), key = ""): SentInfo | null {
+  ensureLoaded();
+  const row = rows.get(id);
+  if (!row || !there(row) || over(row, now)) return null;
+  if (row.key !== undefined && !same(row.key, key)) return null;
+  return { owner: row.owner, until: row.createdAt + SENT_KEPT_MS };
 }
 
 /** One piece as it is stored, `{"box":"…"}`, which goes out as it is. */
-export function readPiece(id: string, n: number, now = Date.now()): string | null {
-  if (!sentInfo(id, now) || !rows.get(id)!.pieces.has(n)) return null;
+export function readPiece(id: string, n: number, now = Date.now(), key = ""): string | null {
+  if (!sentInfo(id, now, key) || !rows.get(id)!.pieces.has(n)) return null;
   try {
     return readFileSync(join(folder(id), `${n}.json`), "utf-8");
   } catch (err) {

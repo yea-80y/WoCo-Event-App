@@ -102,6 +102,13 @@ const CASES: Array<{ store: string; drive: () => Promise<unknown> | unknown }> =
     },
   },
   {
+    store: "help/outbox",
+    drive: async () => {
+      const m = await import("../src/lib/help/outbox.js");
+      assert.ok(m.addHelpRequest({ phone: "07700 900123" }, null));
+    },
+  },
+  {
     store: "takedown/store",
     drive: async () => {
       const m = await import("../src/lib/takedown/store.js");
