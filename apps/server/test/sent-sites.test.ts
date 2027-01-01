@@ -6,7 +6,7 @@
  */
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -149,6 +149,20 @@ test("a blocked account's links stop", async () => {
   assert.equal((await get(id, 0)).status, 200);
   takedowns.recordTakedown({ kind: "account", id: carol.address.toLowerCase(), reason: "other", by: "test" });
   assert.equal((await get(id, 0)).status, 410);
+});
+
+test("a link waits, and is not called over, while nobody can say whether its sender is blocked", async () => {
+  const id = newId(), folderOf = join(process.cwd(), ".data", "takedowns");
+  await post(alice, id, 0);
+  renameSync(folderOf, `${folderOf}-aside`);
+  writeFileSync(folderOf, "not a folder");
+  takedowns._reloadForTest();
+  const got = await get(id, 0);
+  assert.deepEqual([got.status, got.code, got.data], [503, undefined, undefined]);
+  renameSync(folderOf, `${folderOf}-broken`);
+  renameSync(`${folderOf}-aside`, folderOf);
+  takedowns._reloadForTest();
+  assert.equal((await get(id, 0)).status, 200);
 });
 
 test("it runs out after thirty days, and one never finished after a day", () => {

@@ -64,9 +64,11 @@ export function sentSiteRoutes({ refusal = refuseUnlessVerifiedOrganiser } = {})
     const { id, n: asked } = c.req.param();
     const n = piece(id, asked);
     const sent = n === null ? null : sentInfo(id);
-    // A blocked account's links stop with it.
-    const stored = sent && accountVerdict(sent.owner) !== "removed" ? readPiece(id, n!) : null;
     c.header("Cache-Control", "no-store");
+    // A blocked account's links stop with it, and wait while we cannot say whether it is one.
+    const sender = sent ? accountVerdict(sent.owner) : "removed";
+    if (sender === "unknown") return c.json({ ok: false, error: "This website can't be opened just now. Please try again in a few minutes." }, 503);
+    const stored = sender === "open" ? readPiece(id, n!) : null;
     if (!stored) return c.json({ ok: false, error: "This link has run out, or was turned off.", code: "SENT_GONE" }, 410);
     return c.body(`{"ok":true,"data":${stored}}`, 200, { "Content-Type": "application/json" });
   });
