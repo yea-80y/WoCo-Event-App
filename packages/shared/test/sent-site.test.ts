@@ -125,6 +125,12 @@ test("a picture is one of those that came with it", () => {
   assert.deepEqual(withoutIds(firstOf(onePage({ type: "image", ref: "photo:9", alt: "the bar", layout: "full" }))), { type: "image", ref: "", alt: "the bar", layout: "full" });
 });
 
+test("an address written to be misread is left out, and the page it belongs to stays", () => {
+  const to = (href: string) => (firstOf(onePage({ type: "hero", heading: "x", ctaLabel: "Go", ctaHref: href })) as { ctaHref?: string }).ctaHref;
+  for (const bad of ["https://woco.eth.limo@evil.example/", "http://a:b@evil.example/x", "HTTPS://a@evil.example"]) assert.ok(!to(bad), bad);
+  for (const good of ["https://social.example/@thepub", "https://x.example/?q=a@b.example", "mailto:hi@pub.example", "#/visit"]) assert.equal(to(good), good);
+});
+
 test("no two parts share an id, whatever they came with", () => {
   const same = { id: "x", type: "layout", rows: [{ id: "x", columns: [{ id: "x", width: 1, items: [{ id: "x", kind: "line" }, { id: "x", kind: "line" }] }] }] };
   const ids: string[] = [];
@@ -135,7 +141,7 @@ test("no two parts share an id, whatever they came with", () => {
 
 test("pages: one of each address, a home page, and a menu that only leads to them", () => {
   const p = (slug: unknown) => ({ slug, title: "T", sections: [] });
-  const got = read(sent({ pages: [p("/"), p("/a"), p("/a"), p("//evil.example"), p("/b c"), p(7)], nav: [{ label: "A", pageSlug: "/a" }, { label: "No", pageSlug: "/gone" }] }));
+  const got = read(sent({ pages: [p("/"), p("/a"), p("/a"), p("//evil.example"), p("/b c"), p("no-slash"), p(7)], nav: [{ label: "A", pageSlug: "/a" }, { label: "No", pageSlug: "/gone" }] }));
   assert.deepEqual(got.design.pages.map((x) => x.slug), ["/", "/a"]);
   assert.deepEqual(got.design.nav, [{ label: "A", pageSlug: "/a" }]);
   assert.equal(got.partial, true);

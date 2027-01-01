@@ -36,7 +36,7 @@ const text = (x: unknown): string => (typeof x === "string" ? x.replace(/\r\n?/g
 /** A line of its own in the email, so it cannot start another. */
 const oneLine = (x: unknown): string => text(x).replace(/[\s\p{Cc}\u2028\u2029]+/gu, " ").trim();
 
-/** The one check for the form and the server, so neither accepts what the other refuses. */
+/** The check for the form and the server alike. The server holds the email address to the mailer's own rule as well. */
 export function parseHelpRequest(body: unknown): ParsedHelp {
   const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
   const long = (["name", "phone", "email", "when", "words"] as const).find((k) => typeof b[k] === "string" && (b[k] as string).length > HELP_MAX[k] * 2);

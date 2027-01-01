@@ -141,8 +141,9 @@ export async function openSent(secret: string, carrier: SentCarrier, said: Said 
     return bytes;
   };
   const text = new TextDecoder().decode(await piece(0));
-  let raw: unknown;
-  try { raw = JSON.parse(text); } catch { raw = null; }
+  let raw: unknown = null;
+  // Held to the sender's own limit: a longer one would take the room every design on this device shares.
+  if (text.length <= SENT_SITE_LIMITS.designChars) try { raw = JSON.parse(text); } catch { /* not whole */ }
   const read = readSentSite(raw);
   if (!read) throw new SentSiteError(BROKEN, true);
 

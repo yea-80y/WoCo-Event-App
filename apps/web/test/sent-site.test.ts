@@ -194,6 +194,16 @@ test("what a stranger seals in is rebuilt, and a file that is no picture is left
   for (const b of [svg, new Uint8Array(4), new TextEncoder().encode("<!doctype html><html></html>")]) assert.equal(pictureTypeOf(b), null);
 });
 
+test("a design longer than anybody can send is not read", async () => {
+  const secret = "ef".repeat(32), { id, key } = sentSiteKeys(secret), c = carrier(), site = await website();
+  const small = { v: 1, photos: 0, templateId: "x", theme: site.theme, nav: [], pages: [{ slug: "/", title: "Home", sections: [] }] };
+  const put = async (raw: unknown) => { c.pieces.clear(); await c.it.send(id, 0, await sealPiece(key, 0, new TextEncoder().encode(JSON.stringify(raw)))); };
+  await put(small);
+  assert.ok((await openSent(secret, c.it)).design);
+  await put({ ...small, more: "x".repeat(SENT_SITE_LIMITS.designChars) });
+  await assert.rejects(openSent(secret, c.it), refused(/not whole/, true));
+});
+
 test("no photo is kept until all have come, and a full browser says so", async () => {
   const c = carrier(), sent = await sendSite(await website(), c.it), secret = sentSecretIn(sent.link)!;
   photos.clear();

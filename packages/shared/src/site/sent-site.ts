@@ -120,7 +120,8 @@ export function readSentSite(raw: unknown): SentSite | null {
   const address: Read<string> = (v) => {
     if (v === "") return "";
     const href = typeof v === "string" && v.length <= LINK_MAX ? safeHref(v) : null;
-    return href && href.length <= LINK_MAX ? href : (lose() ?? "");
+    // https://a-name-they-know@another-site is written to be misread.
+    return href && href.length <= LINK_MAX && !/^https?:\/\/[^/?#]*@/.test(href) ? href : (lose() ?? "");
   };
   const colour: Read<string> = (v) => {
     if (typeof v !== "string" || v.length > 60) return undefined;
@@ -188,7 +189,7 @@ export function readSentSite(raw: unknown): SentSite | null {
 
   const slugs = new Set<string>();
   const slug: Read<string> = (v) => {
-    if (typeof v !== "string" || (pagePath(v) === null && !/^\/[\w~.%-]{1,120}$/.test(v)) || slugs.has(v)) return undefined;
+    if (typeof v !== "string" || !v.startsWith("/") || (pagePath(v) === null && !/^\/[\w~.%-]{1,120}$/.test(v)) || slugs.has(v)) return undefined;
     slugs.add(v);
     return v;
   };
