@@ -50,6 +50,8 @@ import { liveTakedownDeps, stillHidden } from "../lib/takedown/actions-live.js";
 import { gatewayDenyHealth, gatewayExtras } from "../lib/takedown/gateway-deny.js";
 import { canonicalId, listTakedowns, TAKEDOWN_KINDS, takedownsHealth, type TakedownKind } from "../lib/takedown/store.js";
 import { closeReport, contentReportsHealth, getReport, listReports, REPORT_OUTCOMES, type ReportOutcome } from "../lib/report/store.js";
+import { removeSent } from "../lib/sent-site/store.js";
+import { sentSecretIn, sentSiteKeys } from "@woco/shared/site/sent-site-keys";
 import {
   listPendingRefunds,
   resolvePendingRefund,
@@ -807,6 +809,26 @@ ops.post("/events/:id/unlist", async (c) => {
   directoryRebuild.schedule(eventId);
   console.warn(`[ops] event ${eventId} unlisted by ${by}${unknown ? " (listing incomplete: recorded ahead of the restore)" : ""}`);
   return c.json({ ok: true, data: { eventId, wasListed, ...(unknown ? { recorded: true } : {}) } });
+});
+
+/**
+ * POST /api/ops/sent-sites/turn-off   { by, link }
+ *
+ * Ends the link of a website sent to somebody (lib/sent-site). What was sent is sealed, so there is
+ * nothing to look at here: the link is how a person who got one says which.
+ */
+ops.post("/sent-sites/turn-off", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; link?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  const secret = sentSecretIn(opsText(body?.link, 2_000));
+  if (!secret) return c.json({ ok: false, error: "`link` is the whole link the person was sent" }, 400);
+  const { id } = sentSiteKeys(secret);
+  const done = removeSent(id, null);
+  if (done === "not-saved") return c.json({ ok: false, error: "Not deleted: the link still works" }, 503);
+  if (done === "missing") return c.json({ ok: false, error: "No sent website under that link: it has run out or was turned off" }, 404);
+  console.warn(`[ops] sent website ${id} turned off by ${by}`);
+  return c.json({ ok: true, data: { id } });
 });
 
 /** GET /api/ops/content-reports[?state=open|closed] - reports and complaints, newest first. Holds reporters' addresses. */

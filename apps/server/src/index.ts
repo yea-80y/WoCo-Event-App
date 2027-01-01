@@ -66,6 +66,8 @@ import { domains } from "./routes/domains.js";
 import { stripeRoutes } from "./routes/stripe.js";
 import { sitesRouter } from "./routes/sites.js";
 import { oldWebsiteRoutes, oldWebsitesHealth } from "./routes/old-website.js";
+import { sentSiteRoutes } from "./routes/sent-sites.js";
+import { sentSitesHealth, sweepSent } from "./lib/sent-site/store.js";
 import { shopsRouter } from "./routes/shops.js";
 import { objectsRouter } from "./routes/objects.js";
 import { issuerRouter } from "./routes/issuer.js";
@@ -459,6 +461,9 @@ function healthReport() {
     gateBindings: gateBindingsHealth(),
     // Reading organisers' old websites. No alarm: `turnedAway` climbing means every place is being held.
     oldWebsites: oldWebsitesHealth(),
+    // Finished websites sent to somebody as a link (lib/sent-site). Alarms: one cannot be read, one past its
+    // time was not deleted, or the room for them is nearly gone.
+    sentSites: sentSitesHealth(),
     // Tickets put up for resale. Alarm: a listing present but unreadable (no ticket can be listed),
     // or one marked as being bought whose resale record is lost.
     resaleListings: listingsHealth(),
@@ -1090,6 +1095,7 @@ app.route("/api/ops", ops);
 // Multi-page site builder: config + events index CRUD
 app.route("/api/sites", sitesRouter);
 app.route("/api/old-website", oldWebsiteRoutes());
+app.route("/api/sent-sites", sentSiteRoutes());
 
 // Shop: catalog + order CRUD
 app.route("/api/shops", shopsRouter);
@@ -1214,6 +1220,8 @@ setTimeout(() => void retryUnsentReports(), 30_000).unref();
 setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
 setTimeout(sweepClosedReports, 9 * 60_000).unref();
 setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
+setTimeout(sweepSent, 10 * 60_000).unref();
+setInterval(sweepSent, 6 * 60 * 60 * 1000).unref();
 startTakedowns();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();
