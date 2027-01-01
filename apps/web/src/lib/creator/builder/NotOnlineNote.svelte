@@ -23,6 +23,7 @@
 </section>
 
 <style>
+  .note:focus { outline: none; }
   .note {
     display: flex; flex-direction: column; align-items: flex-start; gap: 0.5rem; margin: 1rem 1.25rem 0; padding: 0.875rem 1rem;
     border: 1px solid var(--border-hover); border-radius: var(--radius-md); background: var(--bg-surface);

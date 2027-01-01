@@ -141,6 +141,7 @@
   .inner { padding: 1.25rem; font-size: 0.9375rem; line-height: 1.5; }
   header { display: flex; align-items: flex-start; gap: 1rem; }
   h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.125rem; font-weight: 700; }
+  h2:focus { outline: none; }
   p { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
   .small { font-size: 0.8125rem; color: var(--text-muted); }
   .small a { color: var(--accent-text); }

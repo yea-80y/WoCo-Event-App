@@ -79,6 +79,7 @@
   }
   .urge { border-color: var(--accent); }
   h2 { margin: 0; font-size: 0.9375rem; font-weight: 700; color: var(--text); }
+  h2:focus { outline: none; }
   p { margin: 0; }
   ul { width: 100%; margin: 0; padding: 0; list-style: none; }
   li span { flex: 1 1 12rem; min-width: 0; }
