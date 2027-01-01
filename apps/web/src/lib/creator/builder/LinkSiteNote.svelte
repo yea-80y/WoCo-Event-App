@@ -5,6 +5,7 @@
    * before the first Publish; the rest is a list of what only the person can fill in.
    */
   import { tick } from "svelte";
+  import { routeHref } from "../../router/router.svelte.js";
   import { linksByOwner, type OutsideLink, type PhotoBox, type Place, type ToDo } from "./prepared-site.js";
 
   interface Props {
@@ -65,7 +66,7 @@
 <section class="note" id="link-note" aria-labelledby="link-note-heading">
   <h2 id="link-note-heading" tabindex="-1" bind:this={heading}>{sent ? "Someone sent you this website" : "This design came from a link"}</h2>
   <p>Look through every page and change anything you like. Nothing is online until you press Publish.</p>
-  {#if sent}<p>Not expecting it, or something in it is wrong? <a href="#/report" target="_blank" rel="noopener">Report it</a>, with the link you were sent.</p>{/if}
+  {#if sent}<p>Not expecting it, or something in it is wrong? <a href={routeHref("/report")} target="_blank" rel="noopener">Report it</a>, with the link you were sent.</p>{/if}
 
   {#if madeBefore}
     <p class="warn">

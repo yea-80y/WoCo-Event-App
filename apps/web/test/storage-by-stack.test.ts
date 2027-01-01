@@ -95,6 +95,7 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:site-preview": ["neutral", "the builder's preview"],
   "woco:site-design:": ["neutral", "the builder; + account + site id"],
   "woco:site-from-link:": ["neutral", "the builder; + account + link id"],
+  "woco:sent-links:": ["neutral", "the builder; + account + site id"],
   "woco:site-content-hash:": ["neutral", "+ site id"],
   "woco:site-feed-hash": ["neutral", "the builder"],
   "woco:site-name-follows:": ["neutral", "+ site id"],

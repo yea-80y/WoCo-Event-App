@@ -21,6 +21,7 @@
   import NotOnlineNote from './NotOnlineNote.svelte';
   import SendSite from './SendSite.svelte';
   import NeedHand from './NeedHand.svelte';
+  import { moveSent } from './sent-links.js';
   import SentOpening from './SentOpening.svelte';
   import TakePlace from './TakePlace.svelte';
   import { asOwnDesign, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from './site-copies.js';
@@ -838,6 +839,7 @@
     // The draft moves to its real id: written first, so it is never in neither place.
     if (saveDraft(draftOwner, $state.snapshot(site) as Site, $state.snapshot(siteEvents), undefined, $state.snapshot(fromLink))) dropDraft(draftOwner, placeholder);
     if (isLinkSiteId(placeholder)) rememberMadeFrom(draftOwner, placeholder, id);
+    moveSent(auth.parent, placeholder, id);
     // The draft's card on My Sites, if it has one, is under the placeholder.
     if (mySites.some((r) => r.siteId === placeholder)) {
       mySites = mySites.filter((r) => r.siteId !== placeholder);

@@ -203,6 +203,10 @@ test("asking for a hand: what was written goes whatever becomes of the website, 
   assert.match(live, /sendToUs = [^\n]*send: sendHelpPiece, drop: async \(\) => \{\}/, "nobody is signed in there, so nothing that needs an account is asked");
 });
 
+test("links that were sent move with the website when it gets its lasting id", () => {
+  assert.match(body("adoptOwnedSiteId"), /moveSent\(auth\.parent, placeholder, id\);/);
+});
+
 test("the key that opens a website sent for help travels from our link to the request, and is not the secret", () => {
   assert.match(body("openSentLink"), /const \[secret = '', key\] = asked\.split\('-'\);/);
   assert.equal(builder.match(/void fetchSent\(secret, (?:uid\(\), undefined|id, another), key\);/g)?.length, 2);

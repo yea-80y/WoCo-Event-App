@@ -11,7 +11,7 @@ import { SENT_SITE_ROUTE } from "@woco/shared/site/sent-site";
 import { sentSecretIn, sentSiteKeys } from "@woco/shared/site/sent-site-keys";
 import { isLinkSiteId } from "../src/lib/creator/builder/prepared-site.js";
 import { asOwnDesign, eventsAddedSince, inPlaceOf, sentDesignId, siteFromSent } from "../src/lib/creator/builder/site-copies.js";
-import { forgetSent, rememberSent, sentLinks } from "../src/lib/creator/builder/sent-links.js";
+import { forgetSent, moveSent, rememberSent, sentLinks } from "../src/lib/creator/builder/sent-links.js";
 
 const items = new Map<string, string>();
 let full = false;
@@ -106,6 +106,10 @@ test("the links made here are remembered per account and website while they work
   assert.deepEqual(sentLinks("0xa", "s1").map((l) => l.id), ["b", "a"]);
   assert.deepEqual(sentLinks("0xa", "s1", now + 6_000).map((l) => l.id), ["a"]);
   assert.deepEqual([sentLinks("0xb", "s1"), sentLinks("0xa", "s2")], [[], []]);
+  // Published, it has another id, and its links can still be turned off.
+  moveSent("0xA", "s1", "s9");
+  assert.deepEqual([sentLinks("0xa", "s1"), sentLinks("0xa", "s9").map((l) => l.id)], [[], ["b", "a"]]);
+  moveSent("0xA", "s9", "s1");
   forgetSent("0xa", "s1", "b");
   assert.deepEqual(sentLinks("0xa", "s1").map((l) => l.id), ["a"]);
   full = true;

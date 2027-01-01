@@ -29,4 +29,10 @@ function write(owner: string, siteId: string, links: SentLink[]): boolean {
 /** False: this browser will not remember it, so the person has to copy it now. */
 export const rememberSent = (owner: string, siteId: string, made: SentLink): boolean => write(owner, siteId, [made, ...sentLinks(owner, siteId)]);
 
+/** The website got its lasting id: what was sent of it can still be turned off. */
+export function moveSent(owner: string, from: string, to: string): void {
+  const links = sentLinks(owner, from);
+  if (links.length > 0 && write(owner, to, [...links, ...sentLinks(owner, to)])) write(owner, from, []);
+}
+
 export const forgetSent = (owner: string, siteId: string, id: string): boolean => write(owner, siteId, sentLinks(owner, siteId).filter((l) => l.id !== id));

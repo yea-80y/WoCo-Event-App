@@ -24,7 +24,7 @@ const GATE = read("BuilderStripeGate.svelte");
 test("the notice stands beside the builder, never instead of it", () => {
   assert.match(
     BUILDER,
-    /\{#if stripeVerified !== true\}\s*\{#key gateAccount\}\s*<BuilderStripeGate account=\{gateAccount\} onverdict=\{recordStripeVerdict\} \/>\s*\{\/key\}\s*\{\/if\}/,
+    /\{#if stripeVerified !== true && !arriving\}\s*\{#key gateAccount\}\s*<BuilderStripeGate account=\{gateAccount\} onverdict=\{recordStripeVerdict\} \/>\s*\{\/key\}\s*\{\/if\}/,
   );
   assert.doesNotMatch(BUILDER, /\{:else if stripeVerified/);
 });
