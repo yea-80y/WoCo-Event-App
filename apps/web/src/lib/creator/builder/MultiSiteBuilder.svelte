@@ -263,6 +263,7 @@
     fromLink = origin;
     notOnline = null;
     addressesUrged = 0;
+    whichAsked = 0;
     // The same link has the same id in every account, so the id alone does not tell designs apart.
     historyOf = '';
     canUndo = canRedo = false;
@@ -1388,7 +1389,9 @@
         backProblem = 'Your website could not be read just now. Please try again in a moment.';
         return;
       }
-      if (stoodIn && !saveDraft(draftOwner, asOwnDesign($state.snapshot(site) as Site, stoodIn), [], undefined, { ...$state.snapshot(fromLink)!, inPlace: undefined })) {
+      // The link opened again while signed out may have left another copy under its id, with work in it.
+      const apart = stoodIn && readDraft(draftOwner, stoodIn) ? crypto.randomUUID() : stoodIn;
+      if (apart && !saveDraft(draftOwner, asOwnDesign($state.snapshot(site) as Site, apart), [], undefined, { ...$state.snapshot(fromLink)!, inPlace: undefined })) {
         backProblem = 'Your browser is out of space, so the new design could not be kept. Free up some space and try again.';
         return;
       }

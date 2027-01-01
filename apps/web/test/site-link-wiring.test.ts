@@ -78,6 +78,7 @@ test("changes never published are what opens, beside the website that is online"
   assert.match(builder, /const keepDraft = \(\) => saveDraft\([^\n]*, onlineEvents\);/);
   assert.equal(builder.split("onlineEvents);").length, 5, "the autosave, keepDraft, the background refresh and the comparison");
   const back = body("backToOnline");
+  assert.match(back, /const apart = stoodIn && readDraft\(draftOwner, stoodIn\) \? crypto\.randomUUID\(\) : stoodIn;\s*if \(apart && !saveDraft\(draftOwner, asOwnDesign\([^\n]*, apart\), \[\],/, "never over another copy the link left");
   assert.match(back, /dropDraft\(draftOwner, id\);\s*if \(stoodIn\) forgetMadeFrom\(draftOwner, stoodIn\);/, "the link leads to the design again, not to the website it has left");
   assert.ok(back.indexOf("backProblem = 'Your website could not be read") < back.indexOf("dropDraft(draftOwner, id);"), "nothing is deleted until the other is here");
   assert.ok(back.indexOf("asOwnDesign(") < back.indexOf("dropDraft(draftOwner, id);"));
@@ -102,6 +103,7 @@ test("a sent design never becomes a second website unasked", () => {
   assert.match(body("asksWhichWebsite"), /if \(!mayBeForAnother\(\) \|\| onlineSites\.length === 0\) return false;/);
   assert.match(builder, /const mayBeForAnother = \(\) => fromLink\?\.sent === true && isLinkSiteId\(site\.siteId\) && secondAgreed !== design;/);
   assert.match(builder, /\{#if fromLink\?\.sent && isLinkSiteId\(site\.siteId\)\}/, "putting the note away does not put the question away");
+  assert.match(body("show"), /whichAsked = 0;/, "the next design does not open with the question already asked");
   assert.match(builder, /onsecond=\{\(\) => \{ secondAgreed = design; void pressPublish\(\); \}\}/);
 });
 
