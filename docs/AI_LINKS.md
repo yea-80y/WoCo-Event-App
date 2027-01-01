@@ -120,5 +120,9 @@ Add a section to `ai/instructions.ts` and a reader beside the thing it makes, on
 `ai/link-text.ts`; teach `ai/prepared-link.ts` its address so the paste boxes know it. Keep the file short: assistants often
 read a page through a summary.
 
+`woco.eth.limo/passkey.txt` (`ai/passkey-help.ts`) is what an AI reads when somebody is stuck making a passkey or signing
+in: the steps for each kind of device, and what never to advise. A WoCo account is made from its passkey, so the usual
+"delete it and start again" loses the account. It is a page of its own to keep `ai.txt` short.
+
 `ai.txt` is written by the app's own build (`apps/web/vite-plugins/ai-txt.ts`). It is not in `public/`, which is
 copied into every organiser's website too.

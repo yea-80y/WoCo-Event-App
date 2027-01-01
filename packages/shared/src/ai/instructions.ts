@@ -18,6 +18,9 @@ import {
 
 export const APP_URL = "https://woco.eth.limo";
 
+/** What to read when somebody is stuck on their passkey (`passkey-help.ts`). */
+export const PASSKEY_HELP_URL = `${APP_URL}/passkey.txt`;
+
 const listed = (words: readonly string[]) => `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`;
 
 /** The worked example, read back by the tests: an AI copies its shape. */
@@ -134,5 +137,7 @@ ${EVENT_INSTRUCTIONS}
 ${SITE_INSTRUCTIONS}
 ## What you cannot do
 
-You cannot publish anything, set up payments or buy tickets for someone. To find events, send them to ${APP_URL}/#/discover
+You cannot publish anything, sign in, set up payments or buy tickets for someone. To find events, send them to ${APP_URL}/#/discover
+
+They publish with a passkey. If they get stuck making one or signing in, read ${PASSKEY_HELP_URL} first: the usual advice can lose them their account.
 `;
