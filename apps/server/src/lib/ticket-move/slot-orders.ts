@@ -5,12 +5,14 @@
  */
 
 import { contractKey } from "../chain/event-contract.js";
-import { getSale, movedSlots } from "../stripe/ticket-sales.js";
-import { openMoves } from "./store.js";
+import { getSale, issuedSlots, movedSlots } from "../stripe/ticket-sales.js";
+import { movesReadable, openMoves } from "./store.js";
 
 /** Read it AFTER the slots: a move that lands between the two is then open or on record here. */
-export function slotOrders(onChainEventId: string, contract: string): Map<number, { owner: string; root: string | null }> {
-  const id = onChainEventId.toLowerCase(), key = contract.toLowerCase(), out = movedSlots(id, key);
+export function slotOrders(onChainEventId: string, contract: string, eventId: string): Map<number, { owner: string; root: string | null }> {
+  const id = onChainEventId.toLowerCase(), key = contract.toLowerCase();
+  // A move that cannot be read could be of any ticket: then each order goes with the code on record for it, and no other.
+  const out = movesReadable(eventId) ? movedSlots(id, key) : issuedSlots(id, key);
   for (const m of openMoves()) {
     if (m.fromSession === m.toSession || out.has(m.slot) || m.onChainEventId.toLowerCase() !== id || contractKey(m.contract).toLowerCase() !== key) continue;
     out.set(m.slot, { owner: m.fromOwner.toLowerCase(), root: getSale(m.fromSession)?.orderRef ?? null });

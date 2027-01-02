@@ -32,7 +32,7 @@ export interface OrdersStatusDeps {
   registration(eventId: string, seriesId: string): EventContractTarget | undefined;
   paidTimes(onChainEventId: string, contract: string): Map<number, string>;
   refunds(onChainEventId: string, contract: string): Map<number, SlotRefundState>;
-  moved(onChainEventId: string, contract: string): Map<number, { owner: string; root: string | null }>;
+  moved(onChainEventId: string, contract: string, eventId: string): Map<number, { owner: string; root: string | null }>;
   contacts(onChainEventId: string, contract: string): Map<number, OrderContact>;
   orders(): Array<{ root: string; record: OrderRecord }>;
   record(root: string): OrderRecord | null;
@@ -97,7 +97,7 @@ export function ordersStatus(
       version: contract.version,
       onChainEventId: s.onChainEventId.toLowerCase(),
     };
-    const moved = deps.moved(s.onChainEventId, key);
+    const moved = deps.moved(s.onChainEventId, key, event.eventId);
     for (const { root } of moved.values()) if (root) movedRoots.push(root);
     // Erased means erased: a corrected address is no exception.
     const contact = [...deps.contacts(s.onChainEventId, key)].filter(([, c]) => !deps.erasureStarted(c.root));

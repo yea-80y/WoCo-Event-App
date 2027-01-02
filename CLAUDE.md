@@ -839,7 +839,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket of its
     event (in the file's name) can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old
     backup: each step reads the chain and the erasure record first; a restored open row may send its ticket twice.
-    The door refuses a ticket's old code while its move is open; a replacement not on the chain in 5 min is called off)
+    The door refuses a ticket's old code while its move is open; a replacement not on the chain in 5 min is called off.
+    The same for `resale-listings/` and `resales/`: files are named `{event}[.{account}].{id}.json` since 2027-01. One named by its id
+    alone (an older build's) is damage nobody can place: no ticket of ANY event can be moved, so check all three are empty before the
+    deploy. ROLLBACK: an older build skips the new names without a word - the old codes of open moves work again and their new
+    tickets are never sent: finish the open ones first)
   checkins/ (who has been let in, one file per event, each record with the code it was for. Losing it lets everybody in a second
     time. Unreadable = that event's door answers 503, never overwritten. ROLLBACK: a build before 2026-12-30 keeps one record per
     ticket and phone and counts old codes again. Deploy the server BEFORE a scanner that records codes)

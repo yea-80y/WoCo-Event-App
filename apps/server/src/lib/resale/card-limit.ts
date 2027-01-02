@@ -1,7 +1,8 @@
 /**
  * How many tickets for one event one card may have resold. OFF (owner, 2027-01-01): whoever has a
- * ticket may resell it, and it costs the organiser nothing, since the next buyer pays the booking
- * fee (@woco/shared `resalePayment`). Kept for a law that would cap it per person and event.
+ * ticket may resell it, and the next buyer pays the booking fee (@woco/shared `resalePayment`), so
+ * it costs the organiser nothing they did not accept on the first sale: a low percent fee can fall
+ * short of the card fees on each. Kept for a law that would cap it per person and event.
  *
  * While it is off no card is read and no tag is kept. On, the card is known by a keyed tag of
  * Stripe's fingerprint for it, never the fingerprint, and its tag at another event is another tag.

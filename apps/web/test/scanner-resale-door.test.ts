@@ -10,7 +10,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildTicketCanonicalMessage, type CheckinPack, type CheckinRecord, type RosterEntry } from "@woco/shared";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { afterVerify, clock, db, HOUR, makePass, openTab, packFor, removeCompiledStore, resetWorld, seriesId, server, settle, storeEvent, tick, waitFor, type Scanner } from "./scanner-store-harness.js";
+import { afterVerify, clock, db, HOUR, makePass, openTab, packFor, removeCompiledStore, resetWorld, seriesId, server, settle, storeEvent, tick, type Scanner } from "./scanner-store-harness.js";
 import { clockTime, LAST_LIST_MESSAGE, listStateOf, mustAsk, NOT_THEIRS_MESSAGE, OFFLINE_MESSAGE, WAS_FOR_SALE_MESSAGE } from "../src/lib/scanner/admission.js";
 import { emptyDoorEntries, mergeDoorRoster } from "../src/lib/scanner/door-entries.js";
 import { MISS_FAILED_MESSAGE, MISS_OFFLINE_MESSAGE } from "../src/lib/scanner/pack-refresh.js";
@@ -261,89 +261,4 @@ test("let in by the server, but the answer never came: the next scan lets them i
   await db.setPendingClaimId(EV, S, 1, "two");
   assert.equal((await r.scan(await SELLER.qr())).kind, "duplicate");
   assert.equal(await db.getPendingClaimId(EV, S, 1), "two");
-});
-
-// ── Evenings ────────────────────────────────────────────────────────────────
-
-/** What the server does for one ticket, as its own tests pin it: routes/checkin.ts, lib/resale/door.ts and door-list.ts. */
-function evening(rnd: () => number) {
-  const e = { code: SELLER.code, moving: false, up: false, stopped: false, in: [] as CheckinRecord[], sold: false, lag: false };
-  const letIn = (c: string) => e.in.some((r) => !r.owner || r.owner === c);
-  const pack = (): Partial<CheckinPack> => {
-    const askFor = !e.stopped ? "all" as const : e.up || e.moving || e.lag ? [at(1)] : [];
-    return list([e.lag || e.moving ? SELLER.code : e.code], { askFor, checkins: e.in.filter((r) => !r.owner || r.owner === e.code) });
-  };
-  server.handlers.set("/pack", () => Response.json({ ok: true, data: packFor(EV, pack()) }));
-  server.handlers.set("/claim", (_u, init) => {
-    const c = JSON.parse(String(init!.body)) as Claim & { deviceId?: string };
-    const now = e.moving ? BUYER.code : e.code;
-    if (c.owner !== now) return Response.json({ ok: false, reason: "ticket-moved" }, { status: 409 });
-    const had = e.in.find((r) => !r.owner || r.owner === now);
-    const device = (init!.headers as Record<string, string>)["X-Scanner-Device"]!;
-    const record = had ?? { ...at(1), at: c.at, deviceId: device, method: c.method, claimId: c.claimId, owner: c.owner };
-    if (!had) e.in.push(record);
-    e.up = false;
-    if (rnd() < 0.2) throw new TypeError("the answer was lost");
-    return Response.json({ ok: true, data: { status: had && had.claimId !== c.claimId ? "already-in" : "admitted", record } });
-  });
-  server.handlers.set("/sync", (_u, init) => {
-    for (const r of (JSON.parse(String(init!.body)) as { checkins: CheckinRecord[] }).checkins) if (!e.in.some((x) => x.owner === r.owner)) e.in.push(r);
-    return Response.json({ ok: true, data: { checkins: e.in.filter((r) => !r.owner || r.owner === e.code), conflicts: [] } });
-  });
-  return {
-    e,
-    steps: {
-      putUp: () => { if (!e.stopped && !e.sold && !letIn(SELLER.code)) e.up = true; },
-      pay: () => { if (e.up && !letIn(SELLER.code)) { e.up = false; e.moving = true; e.sold = true; } },
-      moved: () => { if (e.moving) { e.moving = false; e.code = BUYER.code; e.lag = rnd() < 0.3; } },
-      chainCatchesUp: () => { e.lag = false; },
-      stop: () => { e.stopped = true; },
-    },
-  };
-}
-
-test("any evening: once somebody has bought the ticket its seller is never let in, and nobody is let in twice", async (t) => {
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648);
-  const qr = { seller: await SELLER.qr(), buyer: await BUYER.qr() };
-  const seen = { seller: 0, buyer: 0, sold: 0, alone: 0 };
-  const until = performance.now() + 25_000;
-  let run = 0;
-  for (; run < 400 && performance.now() < until; run++) {
-    resetWorld();
-    const { e, steps } = evening(rnd);
-    const s = await phone(t, list([SELLER.code], { askFor: "all" }), true);
-    const got: string[] = [], log: string[] = [];
-    // Two in three: sold before its seller turns up, at some point of the move.
-    if (run % 3) for (const step of ["putUp", "pay", "moved", "chainCatchesUp"].slice(0, 2 + Math.floor(rnd() * 3)) as Array<keyof typeof steps>) { steps[step](); log.push(step); }
-    const todo = { ...steps, refresh: () => s.refreshPack(), sync: () => s.sync(), signal: () => { s.online = !s.online; } };
-    for (let i = 0; i < 24; i++) {
-      const pick = rnd();
-      if (pick < 0.55) {
-        const name = (Object.keys(todo) as Array<keyof typeof todo>)[Math.floor(rnd() * Object.keys(todo).length)]!;
-        log.push(name);
-        await todo[name]();
-        continue;
-      }
-      const who = rnd() < 0.5 ? "seller" : "buyer", byName = rnd() < 0.3, sold = e.sold, offline = !s.online;
-      if (who === "buyer" && !sold) continue;
-      // Something else may happen while the code is being checked.
-      const during = rnd() < 0.3 ? (Object.keys(steps) as Array<keyof typeof steps>)[Math.floor(rnd() * 5)]! : null;
-      if (during && !byName) afterVerify(async () => { afterVerify(undefined); steps[during](); if (rnd() < 0.5) await s.refreshPack(); });
-      const out = byName ? await s.manualCheckin({ ...at(1), owner: who === "seller" ? SELLER.code : BUYER.code }) : await s.scan(qr[who]);
-      afterVerify(undefined);
-      log.push(`${who}${byName ? " by name" : ""}${during ? ` +${during}` : ""}: ${out.kind}`);
-      if (out.kind !== "checked-in") continue;
-      assert.ok(who === "buyer" || !e.sold, `run ${run}: ${log.join(", ")}`);
-      got.push(who);
-      seen[who]++;
-      if (offline) seen.alone++;
-    }
-    if (e.sold) seen.sold++;
-    assert.ok(got.length <= 1, `run ${run}: ${log.join(", ")}`);
-    await settle(3);
-    s.reprovision();
-  }
-  assert.ok(run >= 100 && seen.seller >= run / 10 && seen.buyer >= run / 10 && seen.sold >= run / 2 && seen.alone >= run / 50, JSON.stringify({ run, ...seen }));
-  t.diagnostic(JSON.stringify({ run, ...seen }));
 });

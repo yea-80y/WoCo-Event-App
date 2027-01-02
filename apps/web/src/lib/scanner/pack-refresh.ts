@@ -21,6 +21,10 @@ export const RETURN_REFRESH_MS = 15_000;
  * chain read has not caught up with: the guest scans again moments later.
  */
 export const MISS_RECHECK_MS = 5_000;
+/** How long a scan waits for a newer pack. Its download goes on, for the next scan: a slow phone still gets its list. */
+export const PACK_WAIT_MS = 4_000;
+/** And when a download with no answer is given up, so that another can start. Long: a large event on a weak signal is slow, not dead. */
+export const PACK_TIMEOUT_MS = 60_000;
 
 export const MISS_OFFLINE_MESSAGE =
   "This ticket may have been bought after this scanner last updated - scan again when connected";
@@ -40,6 +44,17 @@ export const NOT_FOUND_BOUND_MS = 20_000;
 /** The ticket a newer pack might know about, or null when no pack could change this verdict. */
 export function ticketNewerThanPack(v: VerifyVerdict): TicketQr | null {
   return v.status === "invalid" && v.code !== undefined && v.ticket ? v.ticket : null;
+}
+
+/** Undefined = `p` is still going after this long. It is not stopped. */
+export async function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), Math.max(0, ms)); });
+  try {
+    return await Promise.race([p, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export type MissStep =
@@ -91,7 +106,7 @@ export function shouldAutoRefresh(i: AutoRefreshInput): boolean {
 export type RecheckResult =
   | { kind: "refreshed" }
   | { kind: "settled" }
-  /** The newer pack could not be fetched (and the pass is not dead). */
+  /** The newer pack could not be fetched, or not within PACK_WAIT_MS (and the pass is not dead). */
   | { kind: "failed" }
   | { kind: "cant-confirm"; message: string };
 

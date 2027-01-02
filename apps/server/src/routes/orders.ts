@@ -159,7 +159,7 @@ orders.get("/:id/orders", requireAuthEvenIfBlocked, async (c) => {
             }),
         );
 
-        const moved = slotOrders(onChainEventId, contractKey(contract));
+        const moved = slotOrders(onChainEventId, contractKey(contract), eventId);
 
         // Download encrypted order blobs from Swarm with bounded concurrency.
         // Each blob is a v2 sealed box (X-Wing, #642) — only the organiser can

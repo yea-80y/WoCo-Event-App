@@ -37,7 +37,10 @@ import {
   MISS_RECHECK_MS,
   onPackMiss,
   resolveMiss,
+  within,
   PACK_REFRESH_MS,
+  PACK_TIMEOUT_MS,
+  PACK_WAIT_MS,
   RETURN_REFRESH_MS,
   shouldAutoRefresh,
   ticketNewerThanPack,
@@ -448,7 +451,7 @@ class ScannerStore {
         key: db.ticketKey(missing.seriesId, missing.edition),
         firstSeen: this.notFoundSince,
         now: Date.now,
-        recheck: () => this.recheckMissing(missing.seriesId, missing.edition),
+        recheck: () => this.recheckMissing(missing.seriesId, missing.edition, pack),
         reverify: () => verifyTicket(raw, (by = this.pack ?? pack)),
         packAsOf: () => this.packAsOf,
         mayHaveMoved: mustAsk(pack, missing, Date.now()) !== null,
@@ -585,10 +588,10 @@ class ScannerStore {
     }
   }
 
-  /** Re-download the pack (new sales, refunds, refreshed roster). One download at a time. */
-  async refreshPack(): Promise<boolean> {
+  /** Re-download the pack (new sales, refunds, refreshed roster). One download at a time. `forTicket`: the one it is fetched because of. */
+  async refreshPack(forTicket?: string): Promise<boolean> {
     if (this.refreshing) return this.refreshing;
-    const job = this.downloadPack();
+    const job = this.downloadPack(forTicket);
     this.refreshing = job;
     try {
       return await job;
@@ -791,7 +794,7 @@ class ScannerStore {
     this.otherUnsynced = unsyncedElsewhere(await db.getAllPendingKeys(), this.pass?.eventId ?? null);
   }
 
-  private async downloadPack(): Promise<boolean> {
+  private async downloadPack(forTicket?: string): Promise<boolean> {
     const pass = this.pass;
     if (!pass || !this.online || this.passDead) return false;
     try {
@@ -802,6 +805,11 @@ class ScannerStore {
       await this.absorbPack(pack);
       this.lastRefreshAt = Date.now();
       this.packAsOf = requestedAt;
+      if (forTicket) {
+        const now = Date.now();
+        for (const [k, at] of this.rechecked) if (now - at >= MISS_RECHECK_MS) this.rechecked.delete(k);
+        this.rechecked.set(forTicket, now);
+      }
       return true;
     } catch (err) {
       if (err instanceof PackError && err.failure.kind === "dead") {
@@ -908,11 +916,12 @@ class ScannerStore {
 
 
   /**
-   * A ticket the pack does not know: fetch a pack made after this scan and look
-   * again. A download that was already running may predate the sale, so it is
-   * waited out and a new one started.
+   * A ticket the pack (`seen`) does not know: fetch a pack made after this scan and
+   * look again. A download that was already running may predate the sale, so it is
+   * waited out and a new one started - unless it was fetched for this very ticket, by
+   * a scan that had stopped waiting for it.
    */
-  private async recheckMissing(seriesId: string, edition: number): Promise<RecheckResult> {
+  private async recheckMissing(seriesId: string, edition: number, seen: CheckinPack): Promise<RecheckResult> {
     const key = db.ticketKey(seriesId, edition);
     const now = Date.now();
     const step = onPackMiss({
@@ -922,15 +931,16 @@ class ScannerStore {
       lastRecheckAt: this.rechecked.get(key),
       now,
     });
+    // That pack landed while the code was being checked against the one before it.
+    if (step.kind === "settled" && this.pack !== seen) return { kind: "refreshed" };
     if (step.kind !== "refresh") return step;
 
     this.lookingUp = true;
     try {
-      while (this.refreshing) await this.refreshing;
-      if (!(await this.refreshPack())) return this.passDead ? { kind: "cant-confirm", message: this.passDead } : { kind: "failed" };
-      for (const [k, at] of this.rechecked) if (now - at >= MISS_RECHECK_MS) this.rechecked.delete(k);
-      this.rechecked.set(key, Date.now());
-      return { kind: "refreshed" };
+      const left = () => now + PACK_WAIT_MS - Date.now();
+      while (this.refreshing) if ((await within(this.refreshing, left())) === undefined) return { kind: "failed" };
+      if ((this.rechecked.get(key) ?? 0) >= now || (await within(this.refreshPack(key), left()))) return { kind: "refreshed" };
+      return this.passDead ? { kind: "cant-confirm", message: this.passDead } : { kind: "failed" };
     } finally {
       this.lookingUp = false;
     }
@@ -1054,6 +1064,7 @@ class ScannerStore {
     try {
       resp = await fetch(`${API_BASE}/api/checkin/${encodeURIComponent(eventId)}/pack`, {
         headers: { "X-Door-Pass": token, [SCANNER_DEVICE_HEADER]: this.deviceId, [SCANNER_PACK_HEADER]: String(CHECKIN_PACK_VERSION) },
+        signal: AbortSignal.timeout(PACK_TIMEOUT_MS),
       });
     } catch {
       throw new PackError({ kind: "error", message: NO_CONNECTION_MESSAGE });

@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,7 +24,7 @@ function sale(sessionId: string, slots: number[], orderRef: string): void {
 const move = (slot: number, over: Record<string, unknown> = {}) => moves.createMove({
   eventId: "ev", seriesId: "s", onChainEventId: EV, contract: LEDGER, slot, fromOwner: SELLER, toOwner: BUYER, fromSession: "cs_1", toSession: "cs_2", qr: "q", ...over,
 } as never)!;
-const seen = (id = EV, key = KEY) => Object.fromEntries(slotOrders(id, key));
+const seen = (id = EV, key = KEY) => Object.fromEntries(slotOrders(id, key, "ev"));
 
 test("a ticket on its way to a buyer: the seller's order only while the ledger has the seller's code", () => {
   sale("cs_1", [4, 5, 6], ref("aa"));
@@ -57,9 +57,28 @@ test("one that will never land is its seller's again, whatever code they have", 
   assert.equal(seen()[7], undefined);
 });
 
+test("a move that cannot be read: each order goes with the code on record for its ticket, and with no other", () => {
+  assert.deepEqual(Object.keys(seen()).sort(), ["4"]);
+  sales.recordSaleStub({ sessionId: "cs_old", paymentIntentId: "pi_old", connectedAccountId: "acct_1", eventId: "ev", seriesId: "s", quantity: 1, amountTotal: 1000, currency: "GBP" });
+  sales.recordSaleSlots("cs_old", EV, KEY, [8], ref("ee"));
+  const m = move(7, { fromSession: "cs_7" }), file = `.data/ticket-moves/ev.${m.id}.json`, whole = readFileSync(file);
+  writeFileSync(file, "{");
+  moves.__restartForTests();
+  assert.deepEqual(seen(), {
+    4: { owner: NEXT, root: ref("cc") }, 5: { owner: SELLER, root: ref("aa") }, 6: { owner: SELLER, root: ref("aa") },
+    7: { owner: SELLER, root: ref("dd") }, 8: { owner: "", root: ref("ee") },
+  }, "the one being sold is still its seller's, under the seller's code only; a code not on record shows nobody");
+  assert.deepEqual(Object.keys(Object.fromEntries(slotOrders("0x" + "ef".repeat(32), KEY, "ev"))), [], "none of another event's");
+  assert.deepEqual(Object.keys(Object.fromEntries(slotOrders(EV, KEY, "another"))), ["4"], "an event whose moves can all be read goes by them");
+  writeFileSync(file, whole);
+  moves.__restartForTests();
+  assert.deepEqual(Object.keys(seen()).sort(), ["4", "7"]);
+});
+
 test("the full read asks whose each order is after it has read the slots", () => {
   const src = readFileSync(new URL("routes/orders.ts", here), "utf8");
   const slots = src.indexOf("const slotResults = await"), who = src.indexOf("const moved = slotOrders("), used = src.indexOf("moved.get(slot)");
   assert.ok(slots > 0 && slots < who && who < used);
   assert.match(readFileSync(new URL("lib/event/orders-status.ts", here), "utf8"), /^ {2}moved: slotOrders,$/m);
+  assert.match(src, /slotOrders\(onChainEventId, contractKey\(contract\), eventId\)/);
 });
