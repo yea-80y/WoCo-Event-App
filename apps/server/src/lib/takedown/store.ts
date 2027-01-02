@@ -53,6 +53,8 @@ export interface TakedownRow {
   note?: string;
   /** The report it answers, when there is one. */
   report?: string;
+  /** What later presses said it was for, where that differs: the first decision stands, and a worse one is not lost. */
+  also?: Array<{ reason: string; report?: string }>;
   by: string;
   at: string;
   /** Swarm addresses our gateway must not serve while this row stands. */
@@ -114,6 +116,7 @@ function isRow(x: unknown, name: string): x is TakedownRow {
     !!r && r.v === 1 && TAKEDOWN_KINDS.includes(r.kind as TakedownKind) && typeof r.id === "string" &&
     nameOf(r.kind as TakedownKind, r.id) === name && typeof r.reason === "string" && typeof r.by === "string" && isDate(r.at) &&
     Array.isArray(r.refs) && r.refs.every((h) => typeof h === "string" && REF_RE.test(h)) &&
+    (r.also === undefined || (Array.isArray(r.also) && r.also.every((a) => typeof a?.reason === "string"))) &&
     (r.events === undefined || (Array.isArray(r.events) && r.events.every((e) => typeof e === "string" && ID_RE.test(e)))) &&
     (r.sessions === undefined || (typeof r.sessions?.done === "boolean" && isDate(r.sessions.at)))
   );
@@ -238,8 +241,8 @@ export type RecordResult =
   | { ok: false; why: "bad-id" | "unreadable" | "folder" | "not-saved" };
 
 /**
- * Take something down. A second call keeps who decided it and why, and only adds the addresses and
- * events the first did not know: a repeat repairs, it never rewrites the decision.
+ * Take something down. A second call keeps who decided it and why, and only adds the addresses, events
+ * and reasons the first did not know: a repeat repairs, it never rewrites the decision.
  */
 export function recordTakedown(input: TakedownInput, now = Date.now()): RecordResult {
   ensureLoaded();
@@ -259,7 +262,9 @@ export function recordTakedown(input: TakedownInput, now = Date.now()): RecordRe
   const about: TakedownAbout = { ...found, ...(left.length > 0 ? { picturesLeft: left } : {}) };
   if (existing) {
     const { about: _before, ...kept } = existing;
-    const grown: TakedownRow = { ...kept, refs, ...(events.length > 0 ? { events } : {}), ...(Object.keys(about).length > 0 ? { about } : {}) };
+    const said = { reason: input.reason, ...(input.report ? { report: input.report } : {}) };
+    const known = [{ reason: existing.reason, report: existing.report }, ...(existing.also ?? [])].some((a) => a.reason === said.reason && (!said.report || a.report === said.report));
+    const grown: TakedownRow = { ...kept, ...(known ? {} : { also: [...(existing.also ?? []), said] }), refs, ...(events.length > 0 ? { events } : {}), ...(Object.keys(about).length > 0 ? { about } : {}) };
     if (isDeepStrictEqual(grown, existing)) return { ok: true, created: false, row: structuredClone(existing) };
     return save(name, grown) ? { ok: true, created: false, row: structuredClone(grown) } : { ok: false, why: "not-saved" };
   }
