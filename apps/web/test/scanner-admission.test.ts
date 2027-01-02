@@ -6,19 +6,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { CheckinRecord } from "@woco/shared";
-import { admit, doorModeOf, OFFLINE_MESSAGE, withConfirmed, type AdmitInput } from "../src/lib/scanner/admission.js";
+import { admit, doorModeOf, mustAsk, OFFLINE_MESSAGE, withConfirmed, type AdmitInput } from "../src/lib/scanner/admission.js";
 import type { ClaimAnswer } from "../src/lib/scanner/claim.js";
 
 const HOLDER: CheckinRecord = { seriesId: "ser-1", edition: 7, at: "2026-09-26T20:00:00.000Z", deviceId: "otherdevice01", method: "scan" };
 
+const askBy = (doorMode: "single" | "several") => mustAsk({ doorMode }, HOLDER, Date.now());
+const SEVERAL = askBy("several"), SINGLE = askBy("single");
+
 function input(over: Partial<AdmitInput> = {}): AdmitInput & { calls: { mark: number; claim: number } } {
   const calls = { mark: 0, claim: 0 };
   return {
-    mode: "several",
+    ask: SEVERAL,
     passDead: null,
     online: true,
     claimInFlight: false,
     known: undefined,
+    unanswered: async () => false,
     markLocally: async () => { calls.mark++; return null; },
     claimAtServer: async (): Promise<ClaimAnswer> => { calls.claim++; return { kind: "admitted", record: HOLDER }; },
     ...over,
@@ -68,6 +72,13 @@ test("several: a ticket this device already knows is in is not asked about again
   assert.equal(i.calls.claim, 0);
 });
 
+test("in by this phone's own claim, whose answer never came: let in now, once", async () => {
+  const lost = { ...HOLDER, claimId: "c1" };
+  let left = 1;
+  const i = input({ known: lost, unanswered: async (r) => r === lost && left-- > 0 });
+  assert.deepEqual([(await admit(i)).kind, (await admit(i)).kind, i.calls.claim, i.calls.mark], ["admitted", "already-in", 0, 0]);
+});
+
 test("several: a second claim while one is in flight is refused, not sent", async () => {
   const i = input({ claimInFlight: true });
   assert.equal((await admit(i)).kind, "cant-confirm");
@@ -75,18 +86,18 @@ test("several: a second claim while one is in flight is refused, not sent", asyn
 });
 
 test("single: admits with no signal, from this device's own set", async () => {
-  const i = input({ mode: "single", online: false });
+  const i = input({ ask: SINGLE, online: false });
   assert.equal((await admit(i)).kind, "admitted");
   assert.equal(i.calls.mark, 1);
   assert.equal(i.calls.claim, 0, "the only door never needs to ask");
 
-  const again = input({ mode: "single", online: false, markLocally: async () => HOLDER });
+  const again = input({ ask: SINGLE, online: false, markLocally: async () => HOLDER });
   assert.deepEqual(await admit(again), { kind: "already-in", record: HOLDER });
 });
 
 test("a dead pass admits nothing, in either mode", async () => {
   for (const mode of ["single", "several"] as const) {
-    const i = input({ mode, passDead: "Door pass revoked" });
+    const i = input({ ask: askBy(mode), passDead: "Door pass revoked" });
     assert.deepEqual(await admit(i), { kind: "cant-confirm", message: "Door pass revoked" });
     assert.equal(i.calls.mark + i.calls.claim, 0, `${mode}: nothing consumed or claimed`);
   }

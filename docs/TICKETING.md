@@ -295,7 +295,7 @@ no pass and cannot choose who later buyers are sealed to, and a jti is never reu
 removal moves the account to a new secret, and the server revokes passes from the older generation.
 
 **Door entries - the live attendee list.** After the ticket email, fulfilment seals each issued
-ticket's email and Stripe card name (`woco/door-entry/v1`, AAD = event, jti, series, edition) to the
+ticket's email, Stripe card name and code (`woco/door-entry/v1`, AAD = event, jti, series, edition) to the
 current, unexpired pass's door key and appends it to `.data/checkin-door-entries/` (`lib/checkin/
 door-entries.ts`); scanners poll `/entries` after a cursor. No order answers (the server cannot read
 them). An erased order deletes its sealed lines and logs a final removal that also hides the ticket's
@@ -346,6 +346,24 @@ picks a door mode when issuing the pass, and a pass without one is `several`:
   admitted. A scan attempt carries a `claimId` kept until an answer arrives, so a retry after a
   lost response is the same attempt and reads `admitted`, not its own duplicate. The retry must
   come from the same device: claimIds reach every scanner on the pass, so one alone is replayable.
+
+**A ticket that can be sold on is never let in from the phone's list alone.** Behind `FEATURES.resaleAllowed`. A `single`
+phone is the one door that decides by itself, so its pack says which tickets it may not decide (`askFor`, pack version 3;
+`lib/resale/door-list.ts`): `"all"` while a ticket of that event can still be put up for resale, then only the ones still
+changing hands. For those the phone asks the server, as a `several` door does, and with no signal it says "couldn't confirm".
+Before the server gives the second kind of list it records that the event's resale has stopped for good
+(`.data/resale-stops/`, never undone): a phone holding that list may never connect again. It can from the organiser's closing
+time, from a day before the start when resale is off, or from "stop resale" (`POST /api/events/:id/resale/stop`). Anyone
+already paying still gets their ticket; it is one of those named. Anything the server cannot read is `"all"`. Events whose
+tickets cannot be resold (allocated seats, ledger version 3) get the pack as it was.
+
+On the phone (`lib/scanner/admission.ts` `mustAsk`) a scan is decided by the list its code was checked against, never by one that
+landed meanwhile. A code that is not the ticket's gets one fresh list before it is refused: it may be the new holder's. Names
+follow the ticket too: each entry of the organiser's list and each door entry carries the code the ticket had when it was that
+person's (`RosterEntry.owner`). Once the ticket has another code the name leaves the list, and a check-in by name is asked for
+under that person's code, so nobody gets in by name on a ticket they have sold. The organiser's list pairs the two correctly
+because the orders are read through `lib/ticket-move/slot-orders.ts`: while a ticket is on its way to a buyer, the seller's order is
+theirs only as long as the ledger still has their code.
 
 A check-in set that exists but cannot be read fails closed (every claim refused), because reading
 it as empty would admit everyone again. `/sync` still merges records, and a conflict (one ticket

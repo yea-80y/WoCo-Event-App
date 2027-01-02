@@ -1,7 +1,7 @@
 /**
  * Tickets put up for resale.
  *
- *   .data/resale-listings/{id}.json - one file per listing, fsynced.
+ *   .data/resale-listings/{eventId}.{id}.json - one file per listing, fsynced.
  *
  * A listing is an offer, not a hold: the seller keeps a working ticket until a buyer has
  * paid and the ticket has moved. It names the ticket's address at the time, so one whose
@@ -10,18 +10,18 @@
  * Whether somebody is buying it is for resales.ts to say; `matched` only follows (settle-listings.ts).
  *
  * MUST SURVIVE RESTARTS: losing one takes a ticket off sale without its seller knowing. A
- * file that will not parse is never overwritten; no ticket can be listed until it is
- * restored (it could be that ticket's), and `/api/health` `resaleListings` alarms.
+ * file that will not parse is never overwritten; no ticket of its event can be listed until it
+ * is restored (it could be that ticket's), and `/api/health` `resaleListings` alarms.
  */
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeJsonAtomic } from "../marketing/persist.js";
+import { Damage, loadScoped, scopedName } from "../util/scoped-files.js";
 
 const DIR = join(process.cwd(), ".data", "resale-listings");
 const TAG = "resale-listings";
-const FILE_RE = /^[0-9a-f-]{36}\.json$/;
 
 /** Who put it up: the account the ticket is saved to, or the payer through the purchase inbox. */
 export type ListedBy = { kind: "account"; account: string } | { kind: "payer" };
@@ -57,8 +57,7 @@ export interface ResaleListing {
 }
 
 const rows = new Map<string, ResaleListing>();
-const unreadable = new Set<string>();
-let dirUnreadable = false;
+const damage = new Damage();
 let loaded = false;
 
 const sameTicket = (l: Pick<ResaleListing, "eventId" | "seriesId" | "slot">, eventId: string, seriesId: string, slot: number) =>
@@ -79,41 +78,28 @@ function isListing(x: unknown, id: string): x is ResaleListing {
 function ensureLoaded(): void {
   if (loaded) return;
   loaded = true;
-  if (!existsSync(DIR)) return;
-  let names: string[];
-  try {
-    names = readdirSync(DIR).filter((n) => FILE_RE.test(n));
-  } catch (err) {
-    dirUnreadable = true;
-    console.error(`[resale-listings] ${DIR} cannot be listed - nothing can be put up for resale until it is restored:`, err);
-    return;
-  }
-  for (const name of names) {
-    const id = name.slice(0, -5);
-    try {
-      const l = JSON.parse(readFileSync(join(DIR, name), "utf-8")) as unknown;
-      if (!isListing(l, id)) throw new Error("unrecognised shape");
-      rows.set(id, l);
-    } catch (err) {
-      unreadable.add(id);
-      console.error(`[resale-listings] ${name} is unreadable and left untouched:`, err);
-    }
-  }
+  loadScoped({ dir: DIR, tag: TAG, rows, damage, read: (x, id) => (isListing(x, id) ? x : null), aboutOf });
 }
 
-const save = (l: ResaleListing): boolean => writeJsonAtomic(join(DIR, `${l.id}.json`), l, TAG);
+const aboutOf = (l: Pick<ResaleListing, "eventId">) => ({ eventId: l.eventId });
+const fileOf = (l: ResaleListing): string | null => scopedName(l.id, aboutOf(l));
 
-/** False while a listing on disk cannot be read: it could be about any ticket. */
-export function listingsReadable(): boolean {
+function save(l: ResaleListing): boolean {
+  const name = fileOf(l);
+  return name !== null && writeJsonAtomic(join(DIR, name), l, TAG);
+}
+
+/** False while a listing on disk that could be about a ticket of this event cannot be read. Without an event: any listing. */
+export function listingsReadable(eventId?: string): boolean {
   ensureLoaded();
-  return !dirUnreadable && unreadable.size === 0;
+  return !damage.touches({ eventId });
 }
 
 export type NewListing = Pick<ResaleListing, "eventId" | "seriesId" | "slot" | "owner" | "sessionId" | "unitPriceMinor" | "currency" | "by" | "sellerCard">;
 
 /** Put a ticket up. The one already open for it is returned instead of a second. Null when it could not be recorded. */
 export function openListing(input: NewListing, now = Date.now()): ResaleListing | null {
-  if (!listingsReadable()) return null;
+  if (!listingsReadable(input.eventId)) return null;
   const already = listingFor(input.eventId, input.seriesId, input.slot);
   if (already) return already;
   const at = new Date(now).toISOString();
@@ -223,7 +209,7 @@ export function pruneListings(now = Date.now()): number {
   for (const l of [...rows.values()]) {
     if (l.state !== "closed" || now - Date.parse(l.updatedAt) < KEEP_CLOSED_MS) continue;
     try {
-      rmSync(join(DIR, `${l.id}.json`), { force: true });
+      rmSync(join(DIR, fileOf(l)!), { force: true });
     } catch (err) {
       console.error(`[resale-listings] ${l.id} could not be deleted:`, (err as Error).name);
       continue;
@@ -261,13 +247,12 @@ export function liveListings(): ResaleListing[] {
 
 export function resaleListingsHealth() {
   const open = openListings().length;
-  return { ok: listingsReadable(), open, unreadable: unreadable.size, dirUnreadable };
+  return { ok: listingsReadable(), open, unreadable: damage.files, dirUnreadable: damage.dir };
 }
 
 /** Tests only: forget memory, as a restart would. */
 export function __restartForTests(): void {
   rows.clear();
-  unreadable.clear();
-  dirUnreadable = false;
+  damage.clear();
   loaded = false;
 }

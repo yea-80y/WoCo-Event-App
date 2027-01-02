@@ -8,6 +8,7 @@
  * money goes back to the card that paid.
  *
  * WHEN. Any time, sold out or not, until the organiser's closing time (@woco/shared event/resale.ts).
+ * One that was itself bought as a resale too: resales.ts sells it again only once that sale has settled.
  *
  * PRICE. What the seller paid for the ticket. Prices are locked once published, so that is
  * the ticket type's price now; if the organiser's signed event ever says otherwise, no.
@@ -24,10 +25,6 @@ import type { TicketMove } from "../ticket-move/store.js";
 import { SETTLE_MS } from "../ticket-move/settle-time.js";
 import type { ListedBy, ResaleListing } from "./store.js";
 
-const HOUR_MS = 60 * 60_000;
-/** A ticket that was itself bought as a resale waits this long: buying and relisting in circles spends the shared mint cap. */
-export const RELIST_AFTER_MS = 24 * HOUR_MS;
-
 export interface EligibleDeps {
   /** Every record this reads: sales, erasures, the accounts tickets are saved to. */
   salesReadable(): boolean;
@@ -38,6 +35,8 @@ export interface EligibleDeps {
   cancellationGate(eventId: string): "open" | "cancelled" | "unknown";
   /** Whether WoCo has taken the event down (`lib/takedown/gate.ts`). */
   contentVerdict(eventId: string): ContentVerdict;
+  /** Whether the event's resale has stopped for good (stops.ts). Null = cannot be read. */
+  resaleStopped(eventId: string): boolean | null;
   /** Throws, or null, when it cannot be read FOR CERTAIN: an older version can say resale is off. */
   getEvent(eventId: string): Promise<EventFeed | null>;
   contractFor(eventId: string, seriesId: string): EventContractTarget | undefined;
@@ -78,6 +77,16 @@ export interface Resellable {
   endMs?: number;
 }
 
+/** A seat that comes back is one particular seat, and selling that needs its own hold. */
+export const resellableKind = (series: Pick<SeriesSummary, "seating">, contract: EventContractTarget): boolean =>
+  !series.seating && ledgerTraits(contract.version).replacedBy === "sponsor";
+
+/** Resale is over for this event and cannot open again, or nobody can say. Nothing that waits may come between asking and putting a ticket up. */
+export function stoppedForGood(deps: Pick<EligibleDeps, "resaleStopped">, eventId: string): Refusal | null {
+  const stopped = deps.resaleStopped(eventId);
+  return stopped === null ? later("this event") : stopped ? no(409, "RESALE_CLOSED", "Resale has closed for this event.") : null;
+}
+
 const later = (what: string) => no(503, "UNREADABLE", `Can't check ${what} right now. Try again shortly.`);
 
 /** `held`: for a buyer who held it in time. That resale has closed or been switched off since is then no matter, and `closesAtMs` may be past or NaN. */
@@ -97,8 +106,7 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
   if (!series) return no(404, "NO_TICKET", "We can't find this ticket.");
   const contract = deps.contractFor(eventId, seriesId);
   if (!contract) return later("this ticket");
-  // A returned seat is a particular seat; selling one needs its own hold.
-  if (series.seating || ledgerTraits(contract.version).replacedBy !== "sponsor") return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
+  if (!resellableKind(series, contract)) return no(409, "NOT_RESELLABLE", "Tickets of this type can't be resold.");
 
   const found = deps.saleHolding(eventId, seriesId, slot);
   if (!found?.onChainEventId) return no(404, "NO_TICKET", "We can't find this ticket.");
@@ -109,6 +117,8 @@ export async function resellable(deps: EligibleDeps, eventId: string, seriesId: 
     return later("this event");
   }
   const closesAtMs = resaleStopsAt(event, endMs);
+  const over = held ? null : stoppedForGood(deps, eventId);
+  if (over) return over;
   if (!held && !(deps.now() < closesAtMs)) return no(409, "RESALE_CLOSED", "Resale has closed for this event.");
 
   const t = ticketNow(deps, series, eventId, slot);
@@ -141,9 +151,6 @@ export function ticketNow(deps: EligibleDeps, series: SeriesSummary, eventId: st
     return no(503, "TOO_NEW", "This ticket is still being delivered. Try again in a few minutes.");
   }
   const moves = deps.movesOfSale(sale.sessionId);
-  if (moves.some((m) => m.slot === slot && m.fromSession !== m.toSession && m.state !== "aborted" && now - Date.parse(m.createdAt) < RELIST_AFTER_MS)) {
-    return no(409, "BOUGHT_RECENTLY", "This ticket was itself just resold. It can be put up again 24 hours after that.");
-  }
   let inside: boolean;
   try {
     inside = [owner, ...replacedCodes(moves, slot)].some((code) => deps.isLetIn(eventId, seriesId, slot + 1, code));

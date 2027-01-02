@@ -32,7 +32,7 @@ import { MAILABLE_EMAIL_RE, ticketQrNamesEdition, type EventFeed, type SitePalet
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import type { EmailFailure, FailureRecipient } from "../email/failure-ledger.js";
 import type { EventKeys } from "../keyring/event-keys.js";
-import { liveSlots, type TicketSale } from "../stripe/ticket-sales.js";
+import { liveSlots, ownerIn, type TicketSale } from "../stripe/ticket-sales.js";
 import type { TicketEmailOpts } from "../../routes/tickets.js";
 import { SlidingWindowLimiter } from "../http/rate-limit.js";
 import { errorClass } from "../http/error-class.js";
@@ -87,7 +87,7 @@ export interface ResendDeps {
   recordResend(sessionId: string, entry: NonNullable<TicketSale["resends"]>[number]): boolean;
   markResendAccepted(sessionId: string, at: string): boolean;
   resolveTicketFailure(id: string, by: string, sentTo: FailureRecipient): boolean;
-  replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
+  replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number; owner?: string }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   recordAttendeeEmail(eventId: string, emailHash: string, at: string): void;
   /** Later messages about the order go to this address too. Never throws. */
   correctContact(sessionId: string, email: string): Promise<void>;
@@ -378,6 +378,11 @@ async function sendAndRecord(
 ): Promise<{ ok: true; data: { sentTo: string; resendsLeft: number } } | Refusal> {
   const { eventId, sessionId, key, to, toHash, buyerName, tickets, seats, ev, sale, row, hold } = a;
   const at = new Date(deps.now()).toISOString();
+  // Read before anything is waited for: by the time the email is out, one of these may be somebody else's.
+  const forDoor = tickets.map((t) => {
+    const owner = ownerIn(sale, t.edition - 1);
+    return { seriesId: hold.seriesId, edition: t.edition, ...(owner ? { owner } : {}) };
+  });
   // Recorded before the send, so a crash mid-send still leaves the attempt; a cap that
   // lived only in memory would reset on restart.
   if (!deps.recordResend(sessionId, { at, toHash, by: key, accepted: false })) {
@@ -429,7 +434,7 @@ async function sendAndRecord(
     deps.resolveTicketFailure(other.id, key, { hash: toHash, address: to });
   }
   try {
-    await deps.replaceDoorEntries(eventId, tickets.map((t) => ({ seriesId: hold.seriesId, edition: t.edition })), {
+    await deps.replaceDoorEntries(eventId, forDoor, {
       email: to,
       ...(buyerName ? { buyerName } : {}),
     });

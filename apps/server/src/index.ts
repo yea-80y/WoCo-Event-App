@@ -28,6 +28,7 @@ import { resaleRoutes } from "./routes/resale.js";
 import { sweepResaleListings } from "./lib/resale/live.js";
 import { listingsHealth } from "./lib/resale/settle-listings.js";
 import { resalesHealth } from "./lib/resale/resales.js";
+import { resaleStopsHealth } from "./lib/resale/stops.js";
 import { resumeResales } from "./lib/resale/worker-live.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
 import { startUndeliveredNotices } from "./lib/ticket-hold/organiser-notice-live.js";
@@ -476,6 +477,9 @@ function healthReport() {
     // somebody owed a refund for an hour, one Stripe has held for three days (the organiser's balance
     // is short), one that needs an operator, or a row present but unreadable (payouts wait).
     resales: resalesHealth(),
+    // Events whose resale has stopped for good (lib/resale/stops.ts). Alarm: one present but unreadable
+    // (that event's door phones need a signal for every ticket, and nothing new is put up or sold on).
+    resaleStops: resaleStopsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
