@@ -1,12 +1,13 @@
 /** One report as the person deciding needs it: what was sent, how long is left, and what we know of the page it names. */
 
-import { getRecordedFeedSigner } from "../event/feed-signer-record.js";
+import { feedSignerRecordHealth, getRecordedFeedSigner } from "../event/feed-signer-record.js";
+import { getListingSeed, listingStateHealth } from "../event/listing-state.js";
 import { siteOwnerRefusal } from "../site/site-owner-rule.js";
 import { allNameTargets } from "../sub-ens/name-targets.js";
-import { canonicalId, getTakedown, listTakedowns, type TakedownKind, type TakedownRow } from "../takedown/store.js";
+import { canonicalId, getTakedown, listTakedowns, recordTakedown, takedownsHealth, type TakedownKind, type TakedownRow } from "../takedown/store.js";
 import { allNcaRecords, ncaRecord, type NcaRecord } from "./nca-record.js";
 import { targetLink } from "./notify.js";
-import { contentReportsHealth, dueAt, getReport, kindOf, listReports, rankOf, worstRankOf, type StoredReport } from "./store.js";
+import { contentReportsHealth, dueAt, getReport, kindOf, listReports, rankOf, worstKindOf, worstRankOf, type StoredReport } from "./store.js";
 
 const CONTENT_GATEWAY_URL = "https://gateway.woco-net.com";
 /** The law's own limit for a private sexual image (s.10(3A)), from when the report arrived. */
@@ -33,32 +34,61 @@ export function concerns(t: StoredReport["target"], kind: TakedownKind, id: stri
   return named?.kind === "event" && (getRecordedFeedSigner(named.id)?.creatorAddress === id || !!getTakedown(kind, id)?.events?.includes(named.id));
 }
 
+/**
+ * Also by the maker its listing names, as `eventVerdict` does for an event with no record of its own. A listing
+ * from elsewhere can name anyone: a reason to say it is hidden or to keep it so, never to let somebody hide it.
+ */
+function mayConcern(t: StoredReport["target"], kind: TakedownKind, id: string): boolean {
+  if (concerns(t, kind, id)) return true;
+  const named = kind === "account" ? takedownOf(t) : null;
+  if (named?.kind !== "event" || getRecordedFeedSigner(named.id)) return false;
+  return canonicalId("account", getListingSeed(named.id)?.creatorAddress ?? "") === id;
+}
+
 /** What hides the page a report names: a takedown of its own, or of the account that made it. Asked for many reports at once. */
 export function hiddenBy(): (t: StoredReport["target"]) => TakedownRow | null {
   const accounts = listTakedowns().filter((r) => r.kind === "account");
   return (t) => {
     const named = takedownOf(t);
-    return named && (getTakedown(named.kind, named.id) ?? accounts.find((r) => concerns(t, "account", r.id)) ?? null);
+    return named && (getTakedown(named.kind, named.id) ?? accounts.find((r) => mayConcern(t, "account", r.id)) ?? null);
   };
 }
+
+/** False: a record of who made which event cannot be read, so "not this account's" would be a guess. */
+const makersKnown = (): boolean => feedSignerRecordHealth().ok && listingStateHealth().ok;
 
 /** A child or a private image: rank 0 and 1. */
 const isWorst = (rank: number): boolean => rank < 2;
 
 /**
  * Not to be put back from the desk: taken down as one of the two worst, or ever reported as one. Also when a
- * report that could say so is gone or cannot be read. Everything is read once, for as many rows as are asked about.
+ * report that could say so is gone or cannot be read, or nobody can tell which events an account made.
+ * Everything is read once, for as many rows as are asked about.
  */
 export function onlyByCommand(): (row: TakedownRow) => boolean {
   const agency = allNcaRecords();
   const cannotTell = !agency || contentReportsHealth().unreadable !== 0;
+  const noMaker = !makersKnown();
   const worst = [...listReports().filter((r) => isWorst(worstRankOf(r))), ...(agency ?? [])];
   return (row) => {
     const said = [{ reason: row.reason, report: row.report }, ...(row.also ?? [])];
-    if (cannotTell || said.some((s) => isWorst(rankOf(s.reason)))) return true;
+    if (cannotTell || (row.kind === "account" && noMaker) || said.some((s) => isWorst(rankOf(s.reason)))) return true;
     const answers = said.flatMap((s) => (s.report ? [getReport(s.report)] : []));
-    return answers.some((r) => !r || isWorst(worstRankOf(r))) || worst.some((r) => concerns(r.target, row.kind, row.id));
+    return answers.some((r) => !r || isWorst(worstRankOf(r))) || worst.some((r) => mayConcern(r.target, row.kind, row.id));
   };
+}
+
+/**
+ * Asked before a closed report is deleted on time. One of the two worst leaves its kind, and nothing else of it, on
+ * what it was about and is still hidden. False: that cannot be told or was not saved, so the report stays for now.
+ */
+export function leaveItsMark(r: StoredReport): boolean {
+  const reason = worstKindOf(r);
+  if (!isWorst(rankOf(reason))) return true;
+  if (takedownsHealth().unreadable !== 0 || !makersKnown()) return false;
+  return listTakedowns()
+    .filter((t) => mayConcern(r.target, t.kind, t.id))
+    .every((t) => recordTakedown({ kind: t.kind, id: t.id, reason, by: t.by }).ok);
 }
 
 export interface OpenedReport {

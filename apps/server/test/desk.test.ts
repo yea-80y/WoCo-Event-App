@@ -33,6 +33,8 @@ const moderation = await import("../src/routes/moderation.js");
 const nca = await import("../src/lib/report/nca-record.js");
 const names = await import("../src/lib/sub-ens/name-targets.js");
 const signers = await import("../src/lib/event/feed-signer-record.js");
+const listing = await import("../src/lib/event/listing-state.js");
+const opened = await import("../src/lib/report/opened.js");
 
 const AUD = "a".repeat(64), ME = "me@example.com", HOST = "desk.example.com";
 const config = deskConfig({ DESK_HOST: HOST, DESK_ACCESS_TEAM: "team", DESK_ACCESS_AUD: AUD, DESK_PEOPLE: ME }).config!;
@@ -74,6 +76,12 @@ function startAgain(clean = true): void {
   takedowns._reloadForTest();
   reports._reloadForTest();
   rules._resetDeskLimitsForTest();
+}
+
+/** Both its files: a change made before the first directory is built goes to the second. */
+function forgetListings(): void {
+  for (const f of ["event-listing-state.json", "event-listing-state.pending.json"]) rmSync(join(DATA, f), { force: true });
+  listing.__resetListingStateForTest();
 }
 
 let mails: OutboundEmail[] = [];
@@ -217,6 +225,106 @@ test("an account: what it made counts as about it, for hiding it and for never p
   await hide(report("scam", target("profile", ORG)).id, "scam", ORG, "account");
   report("child-abuse", target("event", EV2));
   assert.equal(await putBack(ORG, "account"), 200);
+});
+
+test("an event whose maker only its listing names: a reason to keep the account down, never to hide it", async () => {
+  const listed = (eventId: string, creatorAddress: string) => listing.setListed(eventId, true, { eventId, creatorAddress } as never);
+  try {
+    listed(EV2, ORG.toUpperCase().replace("0X", "0x"));
+    assert.equal((await hide(report("scam", target("event", EV2)).id, "scam", ORG, "account")).status, 400, "a listing can name anyone");
+    const own = report("scam", target("profile", ORG));
+    await hide(own.id, "scam", ORG, "account");
+    assert.equal(await putBack(ORG, "account"), 200, "a scam alone does not");
+    await hide(own.id, "scam", ORG, "account");
+    const worst = report("intimate", target("event", EV2));
+    const { down } = (await call(`/api/content-reports/${worst.id}`)).body.data as unknown as { down: { own: boolean; id: string } | null };
+    assert.deepEqual([down?.own, down?.id], [false, ORG], "hidden with its account");
+    assert.equal(await putBack(ORG, "account"), 403);
+    // Our own record of who made it comes before what a listing says.
+    startAgain();
+    const another = "0x" + "99".repeat(20);
+    listed(EV, another);
+    takedowns.recordTakedown({ kind: "account", id: another, reason: "scam", by: "a command" });
+    report("intimate");
+    assert.equal(await putBack(another, "account"), 200);
+  } finally {
+    forgetListings();
+  }
+});
+
+test("who made which event cannot be read: an account needs a command, an event does not", async () => {
+  const file = join(DATA, "event-feed-signers.json"), whole = readFileSync(file, "utf-8");
+  for (const [what, damaged] of [["the file", "{broken"], ["one record", JSON.stringify({ ...JSON.parse(whole), [EV2]: "?" })]] as const) {
+    startAgain();
+    await hide(report("scam", target("profile", ORG)).id, "scam", ORG, "account");
+    await hide(report("scam").id);
+    try {
+      writeFileSync(file, damaged);
+      signers.__resetFeedSignerRecordForTest();
+      assert.equal(signers.feedSignerRecordHealth().ok, false, what);
+      assert.equal(await putBack(ORG, "account"), 403, what);
+      assert.equal(await putBack(), 200, what);
+    } finally {
+      writeFileSync(file, whole);
+      signers.__resetFeedSignerRecordForTest();
+    }
+    assert.equal(await putBack(ORG, "account"), 200, `${what}, mended`);
+  }
+  startAgain();
+  await hide(report("scam", target("profile", ORG)).id, "scam", ORG, "account");
+  try {
+    writeFileSync(join(DATA, "event-listing-state.json"), "{broken");
+    listing.__resetListingStateForTest();
+    assert.equal(await putBack(ORG, "account"), 403, "the listings");
+  } finally {
+    forgetListings();
+  }
+});
+
+test("a report deleted on time leaves its kind on what is still hidden, and nothing else of it", async () => {
+  const later = Date.now() + reports.CLOSED_RETENTION_MS + 60_000;
+  const closed = (r: { id: string }) => { assert.equal(reports.closeReport(r.id, "me", "nothing-found").ok, true); return r.id; };
+  const sweep = () => reports.sweepClosedReports(opened.leaveItsMark, later);
+  for (const [id, kind, about] of [[EV, "event", target("event", EV)], [ORG, "account", target("event", EV)], [ORG, "account", target("profile", ORG)]] as const) {
+    startAgain();
+    await hide(report("scam", about).id, "scam", id, kind);
+    const other = closed(report("scam", about)), elsewhere = closed(report("intimate", target("event", EV2)));
+    // Said to be one of the two worst, and made something less afterwards.
+    const worst = report("intimate", about);
+    assert.equal(reports.handleReportAs(worst.id, "me", "scam", "not one").ok, true);
+    closed(worst);
+    const before = takedowns.getTakedown(kind, id)!;
+    assert.equal(sweep(), 3);
+    for (const gone of [other, elsewhere, worst.id]) assert.equal(reports.getReport(gone), null);
+    takedowns._reloadForTest();
+    assert.deepEqual(takedowns.getTakedown(kind, id), { ...before, also: [{ reason: "intimate" }] });
+    assert.equal(await putBack(id, kind), 403, `${kind}, a year on`);
+  }
+});
+
+test("a report whose kind cannot be left anywhere is kept until it can", async () => {
+  await hide(report("scam").id);
+  const worst = report("intimate"), plain = report("scam", target("event", EV2));
+  for (const r of [worst, plain]) reports.closeReport(r.id, "me", "nothing-found");
+  const sweep = () => reports.sweepClosedReports(opened.leaveItsMark, Date.now() + reports.CLOSED_RETENTION_MS + 60_000);
+  const damaged = join(DATA, "takedowns", `event-${"0".repeat(64)}.json`);
+  writeFileSync(damaged, "{broken");
+  takedowns._reloadForTest();
+  assert.equal(sweep(), 1, "one that is not about the worst goes on time");
+  assert.ok(reports.getReport(worst.id));
+  rmSync(damaged);
+  takedowns._reloadForTest();
+  const file = join(DATA, "event-feed-signers.json"), whole = readFileSync(file, "utf-8");
+  try {
+    writeFileSync(file, "{broken");
+    signers.__resetFeedSignerRecordForTest();
+    assert.equal(sweep(), 0);
+  } finally {
+    writeFileSync(file, whole);
+    signers.__resetFeedSignerRecordForTest();
+  }
+  assert.equal(sweep(), 1);
+  assert.equal(await putBack(), 403);
 });
 
 test("the report behind it is gone, or one cannot be read: a command", async () => {

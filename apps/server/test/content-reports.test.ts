@@ -278,9 +278,16 @@ describe("nothing waits unseen", () => {
     const closed = store.addReport(good as never, now - 800 * DAY)!;
     const open = store.addReport(good as never, now - 800 * DAY)!;
     store.closeReport(closed.id, "me", "nothing-found", "", now - store.CLOSED_RETENTION_MS + 1_000);
-    store.sweepClosedReports(now);
+    const asked: string[] = [];
+    const may = (answer: boolean) => (r: { id: string }) => { asked.push(r.id); return answer; };
+    store.sweepClosedReports(may(true), now);
     assert.ok(store.getReport(closed.id));
-    store.sweepClosedReports(now + 1_000);
+    assert.deepEqual(asked, [], "nothing is asked before its time");
+    assert.equal(store.sweepClosedReports(may(false), now + 1_000), 0);
+    assert.ok(store.getReport(closed.id), "kept while it may not go");
+    assert.ok(files().includes(`${closed.id}.json`));
+    assert.equal(store.sweepClosedReports(may(true), now + 1_000), 1);
+    assert.deepEqual(asked, [closed.id, closed.id]);
     assert.equal(store.getReport(closed.id), null);
     assert.ok(!files().includes(`${closed.id}.json`));
     assert.ok(store.getReport(open.id));
@@ -292,7 +299,7 @@ describe("nothing waits unseen", () => {
     store._reloadForTest();
     assert.deepEqual([store.contentReportsHealth().ok, store.contentReportsHealth().unreadable], [false, 1]);
     assert.ok(store.addReport(good as never));
-    store.sweepClosedReports(Date.now() + 900 * DAY);
+    store.sweepClosedReports(() => true, Date.now() + 900 * DAY);
     assert.equal(readFileSync(path, "utf-8"), "{\"v\":1,");
   });
 

@@ -240,13 +240,17 @@ export function tickReport(id: string, step: FollowUp, done: boolean, by: string
   return save(next) ? { ok: true, report: { ...next } } : { ok: false, why: "not-saved" };
 }
 
-/** Deletes closed reports past their period. Returns how many went. */
-export function sweepClosedReports(now = Date.now()): number {
+/** Deletes closed reports past their period, each only once `mayGo` says so. Returns how many went. */
+export function sweepClosedReports(mayGo: (r: StoredReport) => boolean, now = Date.now()): number {
   ensureLoaded();
   let gone = 0;
   for (const [id, r] of rows) {
     if (r.state !== "closed" || now - Date.parse(r.closedAt!) < CLOSED_RETENTION_MS) continue;
     try {
+      if (!mayGo(r)) {
+        console.error(`[content-reports] ${id} is past its period but is kept: what it says could not be noted on what is hidden`);
+        continue;
+      }
       rmSync(join(DIR, `${id}.json`), { force: true });
       rows.delete(id);
       gone++;
@@ -260,8 +264,9 @@ export function sweepClosedReports(now = Date.now()): number {
 export const kindOf = (r: StoredReport): string => r.handledAs ?? r.reason;
 
 /** The worst it was ever said to be, by the reporter or by us: what has to be answered before it may close. */
-export const worstRankOf = (r: StoredReport): number =>
-  Math.min(...[r.reason, kindOf(r), ...(r.regraded ?? []).flatMap((s) => [s.from, s.to])].map(rankOf));
+export const worstKindOf = (r: StoredReport): string =>
+  [r.reason, kindOf(r), ...(r.regraded ?? []).flatMap((s) => [s.from, s.to])].reduce((a, b) => (rankOf(b) < rankOf(a) ? b : a));
+export const worstRankOf = (r: StoredReport): number => rankOf(worstKindOf(r));
 
 /** An id a later build retired is treated as urgent rather than as nothing. */
 const hoursFor = (kind: string): number => HANDLED_KINDS.find((k) => k.id === kind)?.dueHours ?? 24;

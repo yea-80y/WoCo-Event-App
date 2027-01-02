@@ -46,6 +46,7 @@ import { accountHealthSections } from "./lib/health/account-sections.js";
 import { reportsRoutes } from "./routes/reports.js";
 import { verdictRoute } from "./routes/verdict.js";
 import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
+import { leaveItsMark } from "./lib/report/opened.js";
 import { ncaRecordsHealth, sweepNcaRecords } from "./lib/report/nca-record.js";
 import { deskConfig, deskHealth, deskKeys } from "./lib/desk/access.js";
 import { deskApp } from "./lib/desk/app.js";
@@ -1235,8 +1236,8 @@ setTimeout(sweepConsents, 5 * 60_000).unref();
 setInterval(sweepConsents, 24 * 60 * 60 * 1000).unref();
 setTimeout(() => void retryUnsentReports(), 30_000).unref();
 setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
-setTimeout(sweepClosedReports, 9 * 60_000).unref();
-setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
+setTimeout(() => sweepClosedReports(leaveItsMark), 9 * 60_000).unref();
+setInterval(() => sweepClosedReports(leaveItsMark), 24 * 60 * 60 * 1000).unref();
 setInterval(sweepNcaRecords, 24 * 60 * 60 * 1000).unref();
 startTakedowns();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
