@@ -663,6 +663,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     something illegal nobody looks at, and for a private sexual image a missed 48-hour legal limit. Unreadable = never overwritten,
     `/api/health` `contentReports` alarms; also red when one waits past its time (24 h, 7 days for the rest) or was not emailed to us.
     Decide with `/api/ops/content-reports`. Closed ones are deleted after 12 months)
+  nca-reports/ (per report about a child: the National Crime Agency's number for ours, or why none was sent. Kept 5 years, long after the
+    report itself. Written before that report may close. Losing it loses what the law has us keep. Unreadable = never overwritten,
+    that report cannot be closed, `/api/health` `ncaReports` alarms)
+  desk-trail.json (the last thousand changes made at the safety desk (`lib/desk/`), each emailed to support@ within a minute: the only sign
+    of a stolen sign-in. Losing it loses the list, never a decision. Unreadable = never overwritten, the emails still go, `/api/health` `desk` alarms)
   event-listing-state.json (#37 global-directory overlay) — if lost or unreadable the listing is
   incomplete, and the builder restores a row for each event of the last snapshot that has none
   (directory-snapshot.ts) rather than publishing a directory without them; that only recovers

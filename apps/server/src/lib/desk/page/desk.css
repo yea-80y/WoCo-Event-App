@@ -1,0 +1,54 @@
+:root {
+  --bg: #0b0b09; --raised: #1a1914; --line: #35332a; --text: #f2ebe0; --soft: #b5ac9d;
+  --go: #c7f23a; --go-ink: #0b0b09; --bad: #ff7a52; --soon: #ffb020;
+}
+* { box-sizing: border-box; }
+html { color-scheme: dark; -webkit-text-size-adjust: 100%; }
+body { margin: 0 auto; max-width: 42rem; padding: 0 1rem 5rem; background: var(--bg); color: var(--text); font: 1.0625rem/1.5 "Space Grotesk", system-ui, sans-serif; }
+header { display: flex; justify-content: space-between; align-items: center; margin: 0 -1rem; padding: .5rem 1rem; border-bottom: 1px solid var(--line); }
+header a { color: var(--soft); padding: .75rem 0; }
+#home { font-weight: 700; font-size: 1.125rem; background: none; border: 0; color: var(--text); padding: .75rem 0; width: auto; }
+h1 { font-size: 1.625rem; line-height: 1.2; margin: 1.5rem 0 .5rem; }
+h2 { font-size: 1.125rem; margin: 2.25rem 0 .5rem; }
+p { margin: .5rem 0; }
+a { color: var(--go); }
+:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+.quiet { color: var(--soft); }
+.late { color: var(--bad); font-weight: 600; }
+.soon { color: var(--soon); }
+.id { font: .8125rem/1.4 ui-monospace, Menlo, monospace; color: var(--soft); overflow-wrap: anywhere; user-select: all; }
+/* What a stranger wrote always stands apart from what we say. */
+.theirs { max-height: 24rem; overflow: auto; margin: .5rem 0; padding: .5rem 0 .5rem .875rem; border-left: 3px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+button, .button { display: block; width: 100%; min-height: 3rem; padding: .75rem 1rem; margin: .625rem 0; font: inherit; font-weight: 600; text-align: center; text-decoration: none; color: var(--text); background: var(--raised); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+button.go { background: var(--go); border-color: var(--go); color: var(--go-ink); }
+button.hide { background: var(--bad); border-color: var(--bad); color: #0b0b09; }
+button[disabled] { opacity: .55; cursor: progress; }
+button.plain { background: none; border: 0; color: var(--go); width: auto; padding: .5rem 0; margin: 0; text-align: left; font-weight: 500; }
+
+.rows { list-style: none; margin: 1rem 0; padding: 0; border-top: 1px solid var(--line); }
+.rows > li { border-bottom: 1px solid var(--line); }
+.rows button { background: none; border: 0; border-radius: 0; margin: 0; padding: .875rem 0; text-align: left; font-weight: 400; }
+.rows strong { display: block; }
+.rows .worst strong { color: var(--bad); }
+
+.rules { margin: 1rem 0; padding: .875rem 1rem; border: 2px solid var(--bad); border-radius: 4px; }
+.rules ul { margin: .5rem 0; padding-left: 1.25rem; }
+.rules li { margin: .375rem 0; }
+
+label, legend { display: block; margin: 1rem 0 .375rem; font-weight: 600; }
+fieldset { border: 0; margin: 0; padding: 0; }
+input, select, textarea { width: 100%; min-height: 3rem; padding: .625rem .75rem; font: inherit; color: var(--text); background: #100f0c; border: 1px solid #5d5a4d; border-radius: 4px; }
+textarea { min-height: 5.5rem; resize: vertical; }
+label.pick { display: flex; gap: .75rem; align-items: flex-start; font-weight: 400; margin: .25rem 0; padding: .5rem 0; }
+label.pick input { width: 1.5rem; min-height: 1.5rem; height: 1.5rem; flex: none; margin: 0; accent-color: var(--go); }
+details { margin: 1rem 0; border-top: 1px solid var(--line); }
+summary { padding: .875rem 0; font-weight: 600; cursor: pointer; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: .75rem 0; }
+dt { color: var(--soft); }
+dd { margin: 0; overflow-wrap: anywhere; }
+
+#say:empty { display: none; }
+#say { position: sticky; top: 0; z-index: 1; margin: 0 -1rem; padding: .875rem 1rem; background: var(--raised); border-bottom: 1px solid var(--line); }
+#say.wrong { border-bottom: 3px solid var(--bad); }
+#say.done { border-bottom: 3px solid var(--go); }
