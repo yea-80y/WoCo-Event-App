@@ -13,6 +13,8 @@ export interface CheckinStatus {
   checkedIn: number;
   bySeries: Record<string, number>;
   lastCheckinAt: string | null;
+  /** Whether resale has stopped for good. Null = WoCo can't say now. Absent: none of the event's tickets can be resold. */
+  resaleStopped?: boolean | null;
 }
 
 /** Step 1 of issuing a pass: a nonce sealed to the account's order key. */
@@ -47,4 +49,10 @@ export async function getCheckinStatus(eventId: string): Promise<CheckinStatus> 
   const resp = await authGet<CheckinStatus>(`/api/events/${eventId}/checkin-status`);
   if (!resp.ok || !resp.data) throw new Error(resp.error ?? "Failed to load check-in status");
   return resp.data;
+}
+
+/** For good: there is no way to open it again. */
+export async function stopResaleNow(eventId: string): Promise<void> {
+  const resp = await authPost(`/api/events/${eventId}/resale/stop`, {});
+  if (!resp.ok) throw new Error(resp.error ?? "Resale couldn't be stopped. Try again shortly.");
 }

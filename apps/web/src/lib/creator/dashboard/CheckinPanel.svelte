@@ -22,6 +22,7 @@
   import { issueDoorPass, pushCheckinRoster, getCheckinStatus, requestDoorPassChallenge, type CheckinStatus } from "../../api/checkin.js";
   import { issueDoorPassWithProof } from "./door-pass-issue.js";
   import { buildRosterEntries } from "./door-roster.js";
+  import StopResale from "./StopResale.svelte";
   import { shortfall, type ListGate } from "./list-completeness.js";
   import { DOOR_PASS_FORMAT, parseStoredDoorPass, storedPassStale, type StoredDoorPass } from "./door-pass-stored.js";
   import { encryptRoster } from "../../scanner/roster-crypto.js";
@@ -376,6 +377,10 @@
 
   {#if workError}
     <p class="error">{workError}</p>
+  {/if}
+
+  {#if status?.resaleStopped !== undefined}
+    <StopResale {eventId} {event} stopped={status.resaleStopped} onstopped={() => { if (status) status = { ...status, resaleStopped: true }; void refreshStatus(); }} />
   {/if}
 </div>
 
