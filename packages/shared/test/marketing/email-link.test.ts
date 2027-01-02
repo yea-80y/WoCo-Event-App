@@ -5,7 +5,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { EMAIL_HELP_URL, AI_TXT } from "../../src/ai/instructions.js";
+import { EMAIL_HELP_URL, PASSKEY_HELP_URL, AI_TXT } from "../../src/ai/instructions.js";
+import { SUPPORT_EMAIL } from "../../src/legal/contact.js";
 import { EMAIL_LINK_EXAMPLE, EMAIL_TXT } from "../../src/ai/email-instructions.js";
 import { preparedLinkIn } from "../../src/ai/prepared-link.js";
 import { EMAIL_LINK_FIELDS, EMAIL_LINK_LIMITS, EMAIL_LINK_ROUTE, MAX_EMAIL_LINK_CHARS, readEmailLink, type PreparedEmail } from "../../src/marketing/email-link.js";
@@ -71,6 +72,7 @@ test("the page an AI reads and the code that reads its link agree", () => {
   assert.match(EMAIL_TXT, /Opening it sends nothing/);
   assert.match(EMAIL_TXT, /with \( \) \+ as %28 %29 %2B/, "a bare + is read as a space: 18+ lost its plus");
   assert.match(EMAIL_TXT, /They press Send themselves, once they are verified with Stripe/);
+  assert.ok(EMAIL_TXT.includes(PASSKEY_HELP_URL) && EMAIL_TXT.includes(SUPPORT_EMAIL), "an AI on this job may read no other page");
   assert.match(EMAIL_TXT, /Never ask for a customer list/);
   assert.match(EMAIL_TXT, /It goes to everyone on their list who has not unsubscribed/);
   assert.equal(EMAIL_HELP_URL, "https://woco.eth.limo/email.txt");

@@ -3,8 +3,9 @@
  * `woco.eth.limo/email.txt`. A page of its own because `ai.txt` has to stay short. The limits come from the
  * code that reads the link, so the two cannot disagree.
  */
+import { SUPPORT_EMAIL } from "../legal/contact.js";
 import { EMAIL_LINK_LIMITS, EMAIL_LINK_ROUTE } from "../marketing/email-link.js";
-import { APP_URL } from "./instructions.js";
+import { APP_URL, PASSKEY_HELP_URL } from "./instructions.js";
 
 /** The worked example, read back by the tests: an AI copies its shape. */
 export const EMAIL_LINK_EXAMPLE =
@@ -39,6 +40,10 @@ What you cannot do:
 - Add a picture. The only one is the event's own.
 - See or add contacts. Never ask for a customer list: they import it in WoCo themselves, under Audience.
 - Tell ticket holders that an event is cancelled or has changed. That goes from the event's own page in WoCo, under Broadcast, and reaches people who unsubscribed too.
+
+If they get stuck:
+- Making a passkey or signing in: read ${PASSKEY_HELP_URL} first. The usual advice can lose them their account.
+- Anything else, or they would rather have a person: ${SUPPORT_EMAIL}
 
 Example:
 ${EMAIL_LINK_EXAMPLE}
