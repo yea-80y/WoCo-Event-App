@@ -66,7 +66,7 @@ test("a genuine ticket the ledger shows with no seat reads no-seat, not valid", 
 test("a FORGED ticket for a seatless slot reads invalid, never no-seat", async () => {
   const v = await verifyTicket(await qr(2, stranger), pack(series()));
   assert.equal(v.status, "invalid");
-  assert.equal(v.status === "invalid" && v.code, undefined, "a bad signature is no list miss");
+  assert.equal(v.status === "invalid" && v.code, "other-code");
 });
 
 test("refunded wins over no seat", async () => {

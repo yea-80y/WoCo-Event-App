@@ -21,13 +21,13 @@ import { db, makePass, openTab, removeCompiledStore, resetWorld, storeEvent } fr
 
 test.after(removeCompiledStore);
 
-const ALLOWED = ["edition", "email", "name", "seriesId", "seriesName"];
+const ALLOWED = ["edition", "email", "name", "owner", "seriesId", "seriesName"];
 const ANSWERS = { "Full name": "Ada Lovelace", Dietary: "vegan, no nuts", "Access needs": "step-free entry", "T-shirt": "M" };
 const keysOf = (e: object) => Object.keys(e).sort();
 
 test("the dashboard's door list carries exactly the ticket, ticket type, name and email - no other answer", () => {
   const orders = [
-    { seriesId: "ser-1", seriesName: "Feed name", edition: 1 },
+    { seriesId: "ser-1", seriesName: "Feed name", edition: 1, claimerAddress: "0xAB" },
     { seriesId: "ser-1", seriesName: "Feed name", edition: 2 },
     { seriesId: "ser-2", seriesName: "Late", edition: 1 },
   ];
@@ -36,7 +36,7 @@ test("the dashboard's door list carries exactly the ticket, ticket type, name an
     [2, { fields: { Dietary: "vegan" } }],
   ]);
   const roster = buildRosterEntries(orders, decrypted, new Map([["ser-1", "General"]]));
-  assert.deepEqual(roster[0], { seriesId: "ser-1", seriesName: "General", edition: 1, name: "Ada Lovelace", email: "ada@example.com" });
+  assert.deepEqual(roster[0], { seriesId: "ser-1", seriesName: "General", edition: 1, name: "Ada Lovelace", email: "ada@example.com", owner: "0xab" });
   assert.deepEqual(keysOf(roster[0]), ALLOWED, "exactly these keys");
   assert.deepEqual(keysOf(roster[1]), ["edition", "seriesId", "seriesName"], "no order data: the ticket only");
   assert.deepEqual(roster[2], { seriesId: "ser-2", seriesName: "Late", edition: 1 }, "no name question: no name, and no answer either");
@@ -46,7 +46,7 @@ test("the dashboard's door list carries exactly the ticket, ticket type, name an
 
 test("both sides of the roster encryption keep only the door's keys", async () => {
   const secret = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
-  const withAnswers = [{ seriesId: "ser-1", seriesName: "General", edition: 1, name: "Ada", email: "ada@example.com", fields: ANSWERS, source: "sale" }];
+  const withAnswers = [{ seriesId: "ser-1", seriesName: "General", edition: 1, name: "Ada", email: "ada@example.com", owner: "0xAB", fields: ANSWERS, source: "sale" }];
 
   // A dashboard sending extra keys: dropped before encryption - read here with
   // WebCrypto directly, not decryptRoster, which would drop them again.
@@ -65,7 +65,7 @@ test("both sides of the roster encryption keep only the door's keys", async () =
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(withAnswers))));
   const old = await decryptRoster({ iv: Buffer.from(iv).toString("base64"), ciphertext: Buffer.from(ct).toString("base64"), updatedAt: "x" }, secret);
-  assert.deepEqual(old, [{ seriesId: "ser-1", seriesName: "General", edition: 1, name: "Ada", email: "ada@example.com" }]);
+  assert.deepEqual(old, [{ seriesId: "ser-1", seriesName: "General", edition: 1, name: "Ada", email: "ada@example.com", owner: "0xab" }]);
 
   assert.deepEqual(pickRosterEntries([{ seriesId: "s", edition: "1" }, null, "x", { seriesId: "s", edition: 2 }]), [{ seriesId: "s", seriesName: "", edition: 2 }]);
   assert.deepEqual(pickRosterEntries({ not: "a list" }), []);

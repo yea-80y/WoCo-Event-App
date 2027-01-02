@@ -22,7 +22,8 @@ test("done, still going and not started are each said as what they are", () => {
 
 test("it says the old tickets stop working before the button, and asks who is there first", () => {
   const c = src("ReplaceTicket");
-  assert.ok(c.indexOf("The old tickets stop working at the door") < c.indexOf('class="send-btn"'));
+  assert.ok(c.indexOf("The old tickets stop working at the door.") < c.indexOf('class="send-btn"'));
+  assert.ok(c.includes("A scanner with no signal can still accept them until it reconnects."), "true of a door pass for one phone");
   assert.ok(c.indexOf("await auth.ensureOrganiserUnlock();") < c.indexOf("await replaceTickets("));
 });
 

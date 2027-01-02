@@ -7,6 +7,7 @@
  *                             with the order-key proof
  *   POST /:id/checkin-roster  store AES-GCM roster ciphertext (key never sent)
  *   GET  /:id/checkin-status  live counts for the dashboard
+ *   POST /:id/resale/stop     stop resale for good, so a door phone can work with no signal
  *
  * Door-pass-authed via X-Door-Pass header (mounted under /api/checkin):
  *   GET  /:eventId/pack       offline verification pack for scanner devices
@@ -27,6 +28,7 @@
 import { Hono, type Context } from "hono";
 import {
   CHECKIN_PACK_VERSION,
+  FEATURES,
   SCANNER_DEVICE_HEADER,
   SCANNER_OUTDATED_REASON,
   SCANNER_PACK_HEADER,
@@ -46,6 +48,10 @@ import type { AppEnv } from "../types.js";
 import { isTicketVoid, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
 import { letInAtDoor } from "../lib/resale/door.js";
 import { codeNow, liveDoorDeps } from "../lib/resale/door-live.js";
+import { doorList } from "../lib/resale/door-list.js";
+import { liveDoorListDeps } from "../lib/resale/door-list-live.js";
+import { resellableKind } from "../lib/resale/eligible.js";
+import { stopResale } from "../lib/resale/stops.js";
 import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -237,6 +243,15 @@ checkinOrganiser.get("/:id/checkin-status", requireAuthEvenIfBlocked, async (c) 
   });
 });
 
+/** There is no way back (lib/resale/stops.ts). Whoever is already paying for a ticket still gets it. */
+checkinOrganiser.post("/:id/resale/stop", requireAuthEvenIfBlocked, async (c) => {
+  if (!FEATURES.resaleAllowed) return c.json({ ok: false, error: "Resale isn't available", code: "RESALE_OFF" }, 404);
+  const { eventId, error } = await loadOwnedEvent(c, c.req.param("id"));
+  if (error) return error;
+  if (!stopResale(eventId, "organiser")) return c.json({ ok: false, error: "Resale couldn't be stopped. Try again shortly." }, 503);
+  return c.json({ ok: true, data: { stopped: true } });
+});
+
 // ---------------------------------------------------------------------------
 // Scanner endpoints (door-pass auth) — mounted under /api/checkin
 // ---------------------------------------------------------------------------
@@ -365,19 +380,29 @@ checkin.get("/:eventId/pack", async (c) => {
     const packVersion = scannerPackVersion(c);
     // A scanner that reads no seats is refused before any chain read when the record
     // already says seated, and after them when the ledger does (pack-series.ts).
-    const outdatedForSeats = () => c.json({ ok: false, error: OUTDATED, reason: SCANNER_OUTDATED_REASON }, 400);
-    if (packVersion < 2 && event.series.some((s) => registrationSeatingFor(eventId, s.seriesId))) return outdatedForSeats();
+    const tooOld = () => c.json({ ok: false, error: OUTDATED, reason: SCANNER_OUTDATED_REASON }, 400);
+    if (packVersion < 2 && event.series.some((s) => registrationSeatingFor(eventId, s.seriesId))) return tooOld();
+    // One that does not know `askFor` would let a ticket's seller in after it was sold.
+    const resells = FEATURES.resaleAllowed && event.series.some((s) => {
+      const contract = registrationContractFor(eventId, s.seriesId);
+      return !contract || resellableKind(s, contract);
+    });
+    if (packVersion < 3 && resells) return tooOld();
 
-    const series: CheckinSeries[] = [];
-    for (const s of event.series) series.push(await packSeries(eventId, s, packSeriesDeps));
-    if (packVersion < 2 && series.some((s) => s.seated)) return outdatedForSeats();
+    const readCodes = async (): Promise<CheckinSeries[]> => {
+      const series: CheckinSeries[] = [];
+      for (const s of event.series) series.push(await packSeries(eventId, s, packSeriesDeps));
+      return series;
+    };
+    const list = resells && auth.mode === "single" ? await doorList(eventId, readCodes, liveDoorListDeps) : { series: await readCodes() };
+    if (packVersion < 2 && list.series.some((s) => s.seated)) return tooOld();
 
     const pack: CheckinPack = {
-      v: packVersion >= 2 ? CHECKIN_PACK_VERSION : 1,
+      v: Math.min(packVersion, CHECKIN_PACK_VERSION) as CheckinPack["v"],
       eventId,
       eventTitle: event.title,
       eventDate: event.startDate,
-      series,
+      ...list,
       roster: readRoster(eventId) ?? undefined,
       checkins: ofEventSeries(eventId, countedCheckins(eventId, reissuedOwners(eventId, ticketKey))),
       doorMode: auth.mode,

@@ -220,14 +220,16 @@ test("only a listing an order would be given counts", async () => {
 test("the resale records cannot be read: the organiser's own tickets still sell, and none of the others", async () => {
   chain = async () => ({ event: { totalSupply: 50n, nextSlot: 49n }, cancelled: false });
   for (const d of ["resales", "resale-listings"]) {
-    const id = liveEvent();
+    const id = liveEvent(), another = liveEvent(), file = `${id}.${d === "resales" ? "acct_1." : ""}00000000-0000-4000-8000-00000000000f.json`;
     up(id);
-    assert.equal(await available(id), 1);
+    up(another);
+    assert.deepEqual([await available(id), await available(another)], [1, 1]);
     mkdirSync(join(process.cwd(), ".data", d), { recursive: true });
-    writeFileSync(join(process.cwd(), ".data", d, "00000000-0000-4000-8000-00000000000f.json"), "{ torn");
+    writeFileSync(join(process.cwd(), ".data", d, file), "{ torn");
     for (const x of [rows, listings]) x.__restartForTests();
     assert.deepEqual([await available(id), (await claimStatus(id)).json.data.available, (await reserve(id)).status, (await reserve(id, 1, false)).status], [0, 1, 503, 200], d);
-    rmSync(join(process.cwd(), ".data", d, "00000000-0000-4000-8000-00000000000f.json"));
+    assert.deepEqual([await available(another), (await reserve(another)).status], [1, 200], `${d}: another event is none the wiser`);
+    rmSync(join(process.cwd(), ".data", d, file));
     for (const x of [rows, listings]) x.__restartForTests();
   }
 });

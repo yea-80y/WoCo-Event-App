@@ -10,7 +10,6 @@
  * or the seller's event to be read again is checked at checkout and before the ticket moves.
  */
 
-import { ledgerTraits } from "@woco/shared/ticket/ledger-traits";
 import { FEATURES, resaleStopsAt, type EventFeed, type SeriesSummary } from "@woco/shared";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { lastKnownChainEndMs } from "../event/end-date-guard.js";
@@ -19,25 +18,28 @@ import { seriesSaleMessage, type SeriesSaleVerdict } from "../event/series-windo
 import { errorClass } from "../http/error-class.js";
 import { getStripeAccount } from "../stripe/accounts.js";
 import { getSale, isPersisting } from "../stripe/ticket-sales.js";
+import { resellableKind } from "./eligible.js";
 import { fits, forNewBuyers, goneFrom, type Wanted } from "./fits.js";
 import { claimableNow, resalesReadable } from "./resales.js";
+import { resaleStopped } from "./stops.js";
 import { listingsReadable, openListingsOf, type ResaleListing } from "./store.js";
 
 /** What an order for this ticket type would ask for, or null where its tickets cannot be resold at all. `newBuyers`: resale is open now, by the event's onchain end where that has been read. */
 export function wantedFor(event: EventFeed, series: SeriesSummary, onChainEventId: string, contract: EventContractTarget, now = Date.now()): (Wanted & { newBuyers: boolean }) | null {
-  if (!FEATURES.resaleAllowed || series.seating || ledgerTraits(contract.version).replacedBy !== "sponsor" || !series.payment) return null;
+  if (!FEATURES.resaleAllowed || !resellableKind(series, contract) || !series.payment) return null;
   const account = getStripeAccount(event.creatorAddress)?.stripeAccountId;
   const unitPriceMinor = Math.round(Number(series.payment.price) * 100);
   if (!account || !(unitPriceMinor > 0)) return null;
-  return { eventId: event.eventId, seriesId: series.seriesId, onChainEventId, contract, account, unitPriceMinor, currency: series.payment.currency, newBuyers: now < resaleStopsAt(event, lastKnownChainEndMs(contract, onChainEventId) ?? null) };
+  const newBuyers = resaleStopped(event.eventId) === false && now < resaleStopsAt(event, lastKnownChainEndMs(contract, onChainEventId) ?? null);
+  return { eventId: event.eventId, seriesId: series.seriesId, onChainEventId, contract, account, unitPriceMinor, currency: series.payment.currency, newBuyers };
 }
 
-/** Whether every record a listing rests on can be read. While one cannot, how many are for sale is unknown, not none. */
-export const resaleReadable = (): boolean => listingsReadable() && resalesReadable() && isPersisting();
+/** Whether every record this event's listings rest on can be read. While one cannot, how many are for sale is unknown, not none. */
+export const resaleReadable = (eventId: string): boolean => listingsReadable(eventId) && resalesReadable({ eventId }) && isPersisting();
 
 /** The listings an order may be given, in the order they sell. None while any record they rest on cannot be read. */
 export function returnsFor(w: Wanted): ResaleListing[] {
-  if (!resaleReadable()) return [];
+  if (!resaleReadable(w.eventId)) return [];
   const free = claimableNow();
   return openListingsOf(w.eventId, w.seriesId).filter((l) => fits(l, w, getSale(l.sessionId)) && free(l.id, l));
 }
@@ -85,7 +87,7 @@ export type Of = [event: EventFeed, series: SeriesSummary, onChainEventId: strin
 
 function counted([event, series, onChainEventId, contract]: Of, heldBefore: (l: ResaleListing) => number, only: (l: ResaleListing) => boolean = () => true): number | null {
   try {
-    if (!resaleReadable()) return null;
+    if (!resaleReadable(event.eventId)) return null;
     const w = wantedFor(event, series, onChainEventId, contract);
     if (!w) return 0;
     const all = returnsFor(w).filter(only), fresh = forNewBuyers(w, all), rest = all.filter((l) => !fresh.includes(l));

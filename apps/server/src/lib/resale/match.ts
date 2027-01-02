@@ -62,7 +62,7 @@ export interface MatchDeps {
   isLetIn(l: ResaleListing): boolean;
   dropResale(id: string, closeAs?: string): boolean;
   /** Every row of this order. Throws when they cannot be read. */
-  resalesOfBuyer(sessionId: string): Resale[];
+  resalesOfBuyer(sessionId: string, eventId: string): Resale[];
   settleListings(): void;
   /** Its hold is live. */
   holdLive(o: PaidOrder): boolean;
@@ -319,7 +319,7 @@ export function claimForOrder(o: PaidOrder, deps: MatchDeps, filled: (tickets: n
     giveUp,
     kept() {
       try {
-        return deps.resalesOfBuyer(o.sessionId).filter((r) => r.state !== "dropped").map((r) => positions.get(r.id)!).sort((a, b) => a - b);
+        return deps.resalesOfBuyer(o.sessionId, o.eventId).filter((r) => r.state !== "dropped").map((r) => positions.get(r.id)!).sort((a, b) => a - b);
       } catch (err) {
         console.error(`[resale] ${o.sessionId}: rows unreadable, going by what this order did:`, err);
         return units.filter((u) => !given.has(u.row.id)).map((u) => u.position).sort((a, b) => a - b);
