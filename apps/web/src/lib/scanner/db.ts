@@ -584,7 +584,7 @@ export const getAllPendingKeys = () =>
 export async function checkAndMark(eventId: string, record: CheckinRecord): Promise<CheckinRecord | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const t = db.transaction(["checkins", "pending"], "readwrite");
+    const t = db.transaction(["checkins", "pending", "claims"], "readwrite");
     const store = t.objectStore("checkins");
     const [lower, upper] = ticketKeyBounds(eventId, record.seriesId, record.edition);
     const getReq = store.getAll(IDBKeyRange.bound(lower, upper, false, true)) as IDBRequest<CheckinRecord[]>;
@@ -597,6 +597,8 @@ export async function checkAndMark(eventId: string, record: CheckinRecord): Prom
       const key = recordKey(eventId, record);
       store.put(record, key);
       t.objectStore("pending").put(record, key);
+      // A claim the server never answered is answered here: left behind, it would let them in once more.
+      t.objectStore("claims").delete(storeKey(eventId, record.seriesId, record.edition));
       t.oncomplete = () => resolve(null);
     };
     t.onerror = () => reject(t.error);
@@ -617,6 +619,23 @@ export const setPendingClaimId = (eventId: string, seriesId: string, edition: nu
 
 export const clearPendingClaimId = (eventId: string, seriesId: string, edition: number) =>
   tx("claims", "readwrite", (s) => s.delete(storeKey(eventId, seriesId, edition))).then(() => undefined);
+
+/** Clear the ticket's pending claim if it is this one. One transaction, so it is true for one caller only. */
+export async function takePendingClaimId(eventId: string, seriesId: string, edition: number, claimId: string): Promise<boolean> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction("claims", "readwrite");
+    const store = t.objectStore("claims"), key = storeKey(eventId, seriesId, edition);
+    const req = store.get(key) as IDBRequest<string | undefined>;
+    let taken = false;
+    req.onsuccess = () => {
+      taken = req.result === claimId;
+      if (taken) store.delete(key);
+    };
+    t.oncomplete = () => resolve(taken);
+    t.onerror = () => reject(t.error);
+  });
+}
 
 /**
  * Fold an event's server set in (server records win only where we have none),

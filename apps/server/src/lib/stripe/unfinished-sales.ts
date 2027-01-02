@@ -107,7 +107,7 @@ export interface RedeliverDeps {
   paidOrder(sessionId: string): OrderOnRecord;
   readMint: ReadMint;
   /** The tickets this order took from resale listings. Throws when unread. */
-  resold(sessionId: string): ResoldPart[];
+  resold(sale: TicketSale): ResoldPart[];
   /** Minor units Stripe has refunded or is refunding on this sale's payment, our own for a resold ticket that never came left out. Throws when unread. */
   refundedNow(sale: TicketSale): Promise<number>;
   buyerEmail(sale: TicketSale): Promise<string | null>;
@@ -153,7 +153,7 @@ async function redeliverOnce(sessionId: string, by: string, deps: RedeliverDeps)
 
   let resold: ResoldPart[];
   try {
-    resold = deps.resold(sessionId);
+    resold = deps.resold(sale);
   } catch {
     return no(503, "RESALES_UNREAD", "Which of these tickets were resold ones could not be read");
   }

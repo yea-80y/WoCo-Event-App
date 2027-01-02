@@ -169,5 +169,12 @@ export const ACCEPTED_COVER_FEE_RATES: readonly { stripeBp: number; stripeFixedM
   COVER_FEE_RATES,
 ];
 
+/**
+ * A resold ticket's buyer pays the booking fee, also where the organiser pays it on their own
+ * sales (owner, 2027-01-01): card and platform fees are charged on both sales, and nobody should
+ * pay them twice for one seat. A setting, because a law may cap what a resale may be charged.
+ */
+export const RESALE_BUYER_PAYS_FEE: boolean = true;
+
 /** Stripe's standard UK consumer-card rate - the organiser-facing payout estimate. */
 export const STRIPE_UK_STANDARD_CARD = { bp: 150, fixedMinor: 20 } as const;

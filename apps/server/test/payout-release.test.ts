@@ -506,7 +506,7 @@ test("a payout cut short is not retried once a resale refund was made on one of 
     await release.runReleaseSweep(gateway, at("2026-02-05T01:00:00.000Z"));
     assert.equal(payouts.some((x) => x.idempotencyKey === "woco-payout-refunded"), !refunded);
     assert.equal(!intents.getIntent(ACCT, "gbp"), !refunded, "waits to be abandoned, and its sales read afresh");
-    assert.deepEqual(asked[0], ["cs_a", "2026-02-05T00:00:00.000Z"]);
+    assert.deepEqual(asked[0], ["cs_a", "2026-02-05T00:00:00.000Z", ACCT]);
   }
   assert.equal(typeof release.liveGateway.resaleRefundedSince, "function");
 });

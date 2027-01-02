@@ -12,17 +12,17 @@
  */
 
 import { listingFates } from "./resales.js";
-import { closeListing, endMatch, listingsReadable, liveListings, matchListing, resaleListingsHealth } from "./store.js";
+import { closeListing, endMatch, liveListings, matchListing, resaleListingsHealth } from "./store.js";
 
 const reported = new Set<string>();
 
-/** Returns how many listings changed. Nothing changes while any of the records cannot be read. */
+/** Returns how many listings changed. None does while a record of its event cannot be read. */
 export function settleListings(now = Date.now()): number {
-  const fates = listingsReadable() ? listingFates() : null;
-  if (!fates) return 0;
+  const fateOf = listingFates();
   let changed = 0;
   for (const l of liveListings()) {
-    const f = fates.get(l.id);
+    const f = fateOf(l);
+    if (f === null) continue;
     if (!f) {
       if (l.state === "matched" && !reported.has(l.id)) {
         reported.add(l.id);
@@ -43,8 +43,8 @@ export function settleListings(now = Date.now()): number {
 /** With the listings whose resale record is lost: nothing here can end those, and their seller cannot take them down. */
 export function listingsHealth() {
   const h = resaleListingsHealth();
-  const fates = listingFates();
+  const fateOf = listingFates();
   // Unreadable rows raise their own alarm (`resales`).
-  const lost = fates ? liveListings().filter((l) => l.state === "matched" && !fates.has(l.id)).length : 0;
+  const lost = liveListings().filter((l) => l.state === "matched" && fateOf(l) === undefined).length;
   return { ...h, ok: h.ok && lost === 0, lost };
 }

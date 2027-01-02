@@ -83,6 +83,6 @@ test("a valid ticket names the address that signed it, which is what the door se
   assert.equal(v.status === "valid" && v.owner, burners[0].address.toLowerCase());
   const store = readFileSync(new URL("../src/lib/scanner/store.svelte.ts", import.meta.url), "utf8");
   // From the QR, never from the list again: the list may have been refreshed since the check.
-  assert.match(store, /this\.admitTicket\(ticket\.seriesId, ticket\.edition, "scan", verdict\.owner\)/);
+  assert.match(store, /this\.admitTicket\(by, ticket\.seriesId, ticket\.edition, "scan", verdict\.owner\)/);
   assert.match(store, /at: new Date\(\)\.toISOString\(\), \.\.\.\(owner \? \{ owner \} : \{\}\) \}/);
 });
