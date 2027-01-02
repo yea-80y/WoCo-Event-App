@@ -27,7 +27,7 @@ const holder = () => {
     qr: async (edition = 1) => `woco://t/${EV}/${S}/${edition}/${await key.signMessage({ message: buildTicketCanonicalMessage({ onChainEventId: ONCHAIN, seriesId: S, edition }) })}`,
   };
 };
-const [SELLER, BUYER] = [holder(), holder()];
+const [SELLER, BUYER] = [holder(), holder()], NEXT = "0x" + "cc".repeat(20);
 const list = (owners: Array<string | null>, over: Partial<CheckinPack> = {}): Partial<CheckinPack> =>
   ({ v: 3, series: [{ seriesId: S, name: "General", totalSupply: 10, onChainEventId: ONCHAIN, slotOwners: owners }], ...over });
 const at = (edition: number) => ({ seriesId: S, edition });
@@ -173,6 +173,10 @@ test("sold on: the seller's name is gone, and a tap on it lets nobody in", async
   assert.deepEqual(names({ 1: SELLER.code, 2: "0x02", 3: "0xaa", 4: "0xcc" }), ["Sam", "Nobody's code", "Ada", "Cy"]);
   assert.deepEqual(names({ 1: BUYER.code, 3: "0xaa", 4: "0xdd" }), ["Nobody's code", "Ada", "Bo"]);
   assert.deepEqual(names({ 1: "0x03" }), ["Nobody's code", "Ada", "Cy"], "sold on twice, and the last buyer's name has not come");
+  // The organiser's list was made while the ticket was on its way: no name, and the buyer's code.
+  const blank = (owner: string) => mergeDoorRoster([{ ...at(1), seriesName: "General", owner }], state, () => BUYER.code).map((r) => r.name);
+  assert.deepEqual([blank(BUYER.code), blank(SELLER.code)], [["Bo"], ["Bo"]]);
+  assert.equal(mergeDoorRoster([{ ...at(1), seriesName: "General", owner: NEXT }], state, () => NEXT).length, 1, "a ticket with no name from either is still listed");
 
   for (const pack of [{ askFor: [] }, { askFor: "all" }, { doorMode: "several" }] as Array<Partial<CheckinPack>>) {
     resetWorld();

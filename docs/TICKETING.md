@@ -361,7 +361,9 @@ On the phone (`lib/scanner/admission.ts` `mustAsk`) a scan is decided by the lis
 landed meanwhile. A code that is not the ticket's gets one fresh list before it is refused: it may be the new holder's. Names
 follow the ticket too: each entry of the organiser's list and each door entry carries the code the ticket had when it was that
 person's (`RosterEntry.owner`). Once the ticket has another code the name leaves the list, and a check-in by name is asked for
-under that person's code, so nobody gets in by name on a ticket they have sold.
+under that person's code, so nobody gets in by name on a ticket they have sold. The organiser's list pairs the two correctly
+because the orders are read through `lib/ticket-move/slot-orders.ts`: while a ticket is on its way to a buyer, the seller's order is
+theirs only as long as the ledger still has their code.
 
 A check-in set that exists but cannot be read fails closed (every claim refused), because reading
 it as empty would admit everyone again. `/sync` still merges records, and a conflict (one ticket

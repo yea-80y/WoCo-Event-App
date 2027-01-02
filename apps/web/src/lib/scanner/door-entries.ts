@@ -136,7 +136,8 @@ export function shouldFetchMore(page: DoorEntriesPage, since: number): boolean {
  */
 export function mergeDoorRoster(roster: RosterEntry[], state: DoorEntriesState, codeNow: (t: TicketRef) => string | undefined): RosterEntry[] {
   const theirs = (r: RosterEntry) => !r.owner || (codeNow(r) ?? r.owner) === r.owner;
-  const out = roster.filter((r) => !state.tombstones.has(doorTicketKey(r)) && theirs(r));
+  const sold = (r: RosterEntry) => { const e = state.entries.get(doorTicketKey(r)); return !!e && theirs(e); };
+  const out = roster.filter((r) => !state.tombstones.has(doorTicketKey(r)) && theirs(r) && (r.name || r.email || !sold(r)));
   const have = new Set(out.map(doorTicketKey));
   for (const [key, entry] of state.entries) if (!have.has(key) && theirs(entry)) out.push(entry);
   return out;

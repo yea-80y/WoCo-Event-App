@@ -15,10 +15,11 @@ import type { OrderContact, OrdersSeriesLedger, OrdersStatus } from "@woco/share
 import type { SealedBoxV2 } from "@woco/shared/crypto/sealed-box-shape";
 import { contractKey, type EventContractTarget } from "../chain/event-contract.js";
 import { registrationContractFor } from "./onchain-registry.js";
-import { movedSlots, slotContacts, slotPaidTimes, slotRefundStates, type SlotRefundState } from "../stripe/ticket-sales.js";
+import { slotContacts, slotPaidTimes, slotRefundStates, type SlotRefundState } from "../stripe/ticket-sales.js";
 import { getOrderRecord, listOrders, type OrderRecord } from "../attendee-batch/ledger.js";
 import { paidUnstored } from "../attendee-batch/held-orders.js";
 import { erasureStarted } from "../attendee-batch/order-gateway.js";
+import { slotOrders } from "../ticket-move/slot-orders.js";
 
 export interface StatusSeries {
   seriesId: string;
@@ -44,7 +45,7 @@ const liveDeps: OrdersStatusDeps = {
   registration: registrationContractFor,
   paidTimes: slotPaidTimes,
   refunds: slotRefundStates,
-  moved: movedSlots,
+  moved: slotOrders,
   contacts: slotContacts,
   orders: listOrders,
   record: getOrderRecord,

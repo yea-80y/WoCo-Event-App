@@ -12,7 +12,8 @@ import { getHeldOrder } from "../lib/attendee-batch/held-orders.js";
 import { getOnChainEventAt, getSlotDataAt } from "../lib/chain/event-contract.js";
 import { registrationContractFor } from "../lib/event/onchain-registry.js";
 import { contractKey } from "../lib/chain/event-contract.js";
-import { moveCount, movedSlots, slotContacts, slotPaidTimes, slotRefundStates } from "../lib/stripe/ticket-sales.js";
+import { moveCount, slotContacts, slotPaidTimes, slotRefundStates } from "../lib/stripe/ticket-sales.js";
+import { slotOrders } from "../lib/ticket-move/slot-orders.js";
 import { mapWithConcurrency, SLOT_READ_CONCURRENCY } from "../lib/util/concurrency.js";
 import { MAX_STATUS_ROOTS, ordersStatus, parseStatusRoots } from "../lib/event/orders-status.js";
 
@@ -141,7 +142,6 @@ orders.get("/:id/orders", requireAuthEvenIfBlocked, async (c) => {
         const { contract, onChainEventId, slotCount } = sold;
         const refunds = slotRefundStates(onChainEventId, contractKey(contract));
         const paidTimes = slotPaidTimes(onChainEventId, contractKey(contract));
-        const moved = movedSlots(onChainEventId, contractKey(contract));
         const contacts = slotContacts(onChainEventId, contractKey(contract));
 
         // Slot reads are public view calls, but they are still one RPC round trip
@@ -158,6 +158,8 @@ orders.get("/:id/orders", requireAuthEvenIfBlocked, async (c) => {
               return null;
             }),
         );
+
+        const moved = slotOrders(onChainEventId, contractKey(contract));
 
         // Download encrypted order blobs from Swarm with bounded concurrency.
         // Each blob is a v2 sealed box (X-Wing, #642) — only the organiser can
