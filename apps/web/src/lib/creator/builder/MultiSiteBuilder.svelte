@@ -1473,6 +1473,8 @@
   let handFields = $state(noFields());
   let sending = $state(false);
   let sendNote = $state('');
+  /** An AI's design, not yet on a website: the AI's own link opens it for anybody. */
+  const aiLinkOpensIt = $derived(!!fromLink && !fromLink.sent && !fromLink.inPlace);
   async function pressSend() {
     sendNote = '';
     if (publishPressed) return;
@@ -1908,7 +1910,13 @@
       <button type="button" onclick={() => { needHand = true; }}>Need a hand?</button>
     </div>
     <div class="aside-row">
-      <p>Made this for someone else? Send it to them, and they publish it from their own account.</p>
+      <p>
+        Made this for someone else?
+        {#if aiLinkOpensIt}Pass on the link your AI gave you: it opens this design for them, without your photos and changes. To include those, send it from here.
+        {:else}Send it to them, and they publish it from their own account.{/if}
+        <!-- Said before the press: it is a long way to go through sign-up only to find out. -->
+        {#if !auth.isConnected || stripeVerified === false}Sending from here needs a verified Stripe account.{/if}
+      </p>
       <button type="button" onclick={pressSend}>Send to someone</button>
       {#if sendNote}<p role="status">{sendNote}</p>{/if}
     </div>

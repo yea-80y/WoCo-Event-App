@@ -59,6 +59,12 @@ https://woco.eth.limo/#/creator/sites/new?name=...&colours=...&page=/~Home&block
 - **`opening=split`** turns on the builder's own logo opening. A movement is always one we made, chosen by name.
 - The same link always gives the same design, so it can be recognised when it is opened again.
 
+## For someone else, or stuck
+
+`ai.txt` ends with what an AI says when the page is for somebody else (its own link is all they pass on; "Send to someone" takes photos
+and changes too, for a sender verified with Stripe), when a person is wanted ("Need a hand?", their phone number typed there and never
+in a link), and when a passkey is the trouble (`/passkey.txt`). The builder says the same before the button is pressed.
+
 ## Nothing in a link is trusted
 
 Whoever wrote it is unknown.
