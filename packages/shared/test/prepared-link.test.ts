@@ -50,7 +50,8 @@ test("of two links in one message, the first is opened", () => {
 test("a hostile paste takes no time", () => {
   for (const [before, after] of [["http(", ")"], ["](", "]("], [" http", " http"], ["&name", " &name"], [" ", " ("]] as const) {
     const pasted = ` ${before.repeat(200_000)}#${SITE_LINK_ROUTE}?${after.repeat(200_000)}`;
-    const quickest = Math.min(...[1, 2, 3].map(() => { const t = performance.now(); preparedLinkIn(pasted); return performance.now() - t; }));
+    // Processor time: on a busy machine the clock counts everybody else's work too.
+    const quickest = Math.min(...[1, 2, 3].map(() => { const t = process.cpuUsage(); preparedLinkIn(pasted); return process.cpuUsage(t).user / 1000; }));
     assert.ok(quickest < 200, `${after}: ${quickest.toFixed(0)} ms`);
   }
 });

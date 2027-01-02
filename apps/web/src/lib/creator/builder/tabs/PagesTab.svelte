@@ -395,13 +395,13 @@
      viewport OR the builder's side rail next to the live canvas. */
   @media (max-width: 767px) {
     .pages-tab {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr); /* a long page title must not widen the screen */
     }
   }
 
   @container builder-rail (max-width: 767px) {
     .pages-tab {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr); /* a long page title must not widen the screen */
     }
   }
 

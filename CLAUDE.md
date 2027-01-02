@@ -804,6 +804,13 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     lists unstored boxes under `receipts`, and `.../orders/:root/burn` deletes the file whole (refused while
     the attendee ledger is unreadable or has lost a stored box's slots). ROLLBACK: a build before 2b reads
     an erased signed-in file as unreadable (alarm, fails closed))
+  no-backup/sent-sites/ (finished websites on their way to somebody, and ones sent along with a request for help: sealed in the
+    sender's browser, kept 30 days. Losing it only stops links already sent. Unreadable = never overwritten, `/api/health`
+    `sentSites` alarm, also when the room (2 GB) is four fifths gone, or the part people asking for help share (`help.full`: clear
+    old ones with `/api/ops/sent-sites/clear-help`). Turn one off: `/api/ops/sent-sites/turn-off` with its link)
+  no-backup/help-requests/ ("Need a hand?" requests not yet emailed to us, fsynced, deleted once the email has left. Losing one =
+    somebody was promised an answer and nobody knows. Unreadable = never overwritten, `/api/health` `helpRequests` alarm, also
+    when one could not be emailed for 30 min)
   no-backup/ledger3-mint-seeds/ (ledger version 3 - per paid order, the random value its ticket keys are made from until they are
     delivered. NEVER in a backup or copied off the server: with the env secret it makes a live door code. Losing an open one leaves
     those tickets to be replaced by their organiser. Unreadable, or made under another secret = never overwritten, `/api/health`

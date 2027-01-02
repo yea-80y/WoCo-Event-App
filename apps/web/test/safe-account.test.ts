@@ -463,6 +463,36 @@ test("outcome rule: when no read answers, the op is UNKNOWN, never failed", asyn
   assert.equal(addRecordCanGo(e, S2.address), false);
 });
 
+test("outcome rule: a malformed answer after the send is asked for again, and is never a refusal", async () => {
+  // `bad`: how many reads after the send answer with something that is no account.
+  const sendWith = async (bad: number, error: () => Error) => {
+    const c = chainWith();
+    const env = c.env({ pollMs: 1 });
+    const p = await op(await prepareSafeOp(env, c.account, signer(K1, c), { kind: "addOwner", key: S2.address }));
+    const read = env.readState;
+    let left = bad;
+    let reads = 0;
+    env.readState = async (...a) => {
+      reads++;
+      if (left-- > 0) throw error();
+      return read(...a);
+    };
+    const result = await quiet(() => p.send()).catch((x) => x);
+    assert.ok(c.sim.owners.includes(S2.address), "the change landed");
+    return { result, reads };
+  };
+  const shape = () => new SafeShapeError("the answer is larger than any account state");
+  const once = await sendWith(1, shape);
+  assert.ok(once.result.state.owners.includes(S2.address), "one bad answer costs a second read, not the result");
+  for (const error of [shape, () => new Error("rpc down")]) {
+    const { result, reads } = await sendWith(Infinity, error);
+    assert.ok(result instanceof SafeOpUnknownError, String(result));
+    assert.match(result.detail, /read-back: ./);
+    assert.equal(reads, 5, "a few times, then said");
+    assert.doesNotMatch(result.message, /nothing was changed/i);
+  }
+});
+
 test("the device floor rises only to a block a chain read reached: a transport's block cannot lock reads out", async () => {
   const c = chainWith();
   const env = c.env({ pollMs: 1 });

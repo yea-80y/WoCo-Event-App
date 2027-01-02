@@ -45,6 +45,8 @@ import {
   type EmailFailure,
 } from "../lib/email/failure-ledger.js";
 import { forgetRetries } from "../lib/email/retry-queue.js";
+import { clearHelp, removeSent, sentSitesHealth } from "../lib/sent-site/store.js";
+import { sentSecretIn, sentSiteKeys } from "@woco/shared/site/sent-site-keys";
 import { commandOnlyRoutes, moderationRoutes, namedInBody } from "./moderation.js";
 import {
   listPendingRefunds,
@@ -803,6 +805,44 @@ ops.post("/events/:id/unlist", async (c) => {
   directoryRebuild.schedule(eventId);
   console.warn(`[ops] event ${eventId} unlisted by ${by}${unknown ? " (listing incomplete: recorded ahead of the restore)" : ""}`);
   return c.json({ ok: true, data: { eventId, wasListed, ...(unknown ? { recorded: true } : {}) } });
+});
+
+/**
+ * POST /api/ops/sent-sites/turn-off   { by, link }
+ *
+ * Ends the link of a website sent to somebody (lib/sent-site). What was sent is sealed, so there is
+ * nothing to look at here: the link is how a person who got one says which.
+ */
+ops.post("/sent-sites/turn-off", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; link?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  const secret = sentSecretIn(opsText(body?.link, 2_000));
+  if (!secret) return c.json({ ok: false, error: "`link` is the whole link the person was sent" }, 400);
+  const { id } = sentSiteKeys(secret);
+  const done = removeSent(id, null);
+  if (done === "not-saved") return c.json({ ok: false, error: "Not deleted: the link still works" }, 503);
+  if (done === "missing") return c.json({ ok: false, error: "No sent website under that link: it has run out or was turned off" }, 404);
+  console.warn(`[ops] sent website ${id} turned off by ${by}`);
+  return c.json({ ok: true, data: { id } });
+});
+
+/**
+ * POST /api/ops/sent-sites/clear-help   { by, olderThanDays }
+ *
+ * Deletes the websites that came with a request for help and are at least that many days old (0: all
+ * of them). Everybody who asks shares one room, so somebody can fill it: `/api/health` `sentSites.help`.
+ * Whoever asked keeps their own copy, and their message is in our inbox.
+ */
+ops.post("/sent-sites/clear-help", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { by?: unknown; olderThanDays?: unknown } | null;
+  const by = opsText(body?.by, 100);
+  if (!by) return c.json({ ok: false, error: "`by` is required — who decided this?" }, 400);
+  const days = body?.olderThanDays;
+  if (typeof days !== "number" || !Number.isInteger(days) || days < 0 || days > 30) return c.json({ ok: false, error: "`olderThanDays` is a whole number from 0 (all of them) to 30" }, 400);
+  const deleted = clearHelp(days * 24 * 60 * 60_000);
+  console.warn(`[ops] ${deleted} websites sent for help, ${days} days old or more, deleted by ${by}`);
+  return c.json({ ok: true, data: { deleted, help: sentSitesHealth().help } });
 });
 
 /** Reports and takedowns (`moderation.ts`): `/content-reports…` and `/takedowns…`. Each decision names its `by`. */

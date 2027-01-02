@@ -220,7 +220,7 @@
       {/key}
     {/if}
   {:else if router.route === "build"}
-    <MultiSiteBuilder link={router.params.link} />
+    <MultiSiteBuilder link={router.params.link} sent={router.params.sent} />
   {:else if router.route === "my-shops"}
     <LazyRoute loader={loadMyShopsScreen} />
   {:else if router.route === "shop-editor"}
