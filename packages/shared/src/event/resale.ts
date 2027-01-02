@@ -21,12 +21,40 @@ export const RESALE_OFF_FINAL_MIN = -24 * 60;
 /** A hold, one payment page and its grace. Tied to the server's own times by apps/server/test/resale-times.test.ts. */
 export const RESALE_TAIL_MIN = 50;
 
+/** Resale of one event as its organiser is told it (checkin-status). */
+export interface EventResaleState {
+  /** For good. Null = not known now. */
+  stopped: boolean | null;
+  /** Tickets up for resale that a new buyer may still have. Null = not known now. */
+  listed: number | null;
+  /** Tickets somebody is paying for now: those sales finish whatever the organiser does. */
+  buying: number;
+  /** The organiser's own tickets, by name, that have to go before anybody new can buy a resold one. Null = not known, or resale is off or over. */
+  waitsFor: string[] | null;
+}
+
+/**
+ * What a new event starts with in the editor (owner, 2026-12-24: on). The editor reads it and nothing else does: an event
+ * always states its own setting, so changing this never touches one already published. Null = off.
+ */
+export const RESALE_NEW_EVENT: ResaleSetting | null = { stopsMinutesAfterStart: RESALE_STOP_DEFAULT_MIN };
+
+/** Null = none, or not one: the ticket type stands alone. */
+export const readTierId = (v: unknown): string | null => (typeof v === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(v) ? v : null);
+
+/** A ticket sold in waves is a ticket type for each. All of them, `one` included. */
+export function wavesOf<S extends { tierId?: string }>(series: readonly S[], one: S): S[] {
+  const id = readTierId(one.tierId);
+  return id ? series.filter((s) => readTierId(s.tierId) === id) : [one];
+}
+
 const MIN_MS = 60_000;
 
 /** The organiser's setting, or null for one that is not usable: resale is then closed. */
 export function readResaleSetting(v: unknown): ResaleSetting | null {
-  const m = v && typeof v === "object" ? (v as Partial<ResaleSetting>).stopsMinutesAfterStart : undefined;
-  return Number.isSafeInteger(m) && m! >= RESALE_STOP_EARLIEST_MIN ? { stopsMinutesAfterStart: m! } : null;
+  const s = v && typeof v === "object" ? (v as Partial<ResaleSetting>) : {}, m = s.stopsMinutesAfterStart;
+  if (!Number.isSafeInteger(m) || m! < RESALE_STOP_EARLIEST_MIN) return null;
+  return { stopsMinutesAfterStart: m!, ...(s.beforeSoldOut === true ? { beforeSoldOut: true as const } : {}) };
 }
 
 /** STOP, in epoch ms. NaN = never open: no usable setting or date. `chainEndMs`: the event's fixed onchain end, where it was read. */

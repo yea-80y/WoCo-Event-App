@@ -1,6 +1,6 @@
 <script lang="ts">
   import { feedRouteFor } from "../../swarm/gateways.js";
-  import type { OrderField, ClaimMode, EventFeed, EventGeo, EventTag } from "@woco/shared";
+  import type { OrderField, ClaimMode, EventFeed, EventGeo, EventTag, ResaleSetting } from "@woco/shared";
   import { buildIssuerBindingMessage, eventHasPlace, EVENT_PLACE_REQUIRED, FEATURES, signPersonalMessage, ticketPriceMeetsMinimum } from "@woco/shared";
   import type { ContentFeedSigner } from "../../swarm/content-feed.js";
   import { auth } from "../../auth/auth-store.svelte.js";
@@ -17,6 +17,7 @@
   import { ownNoticeStatus, type OwnNoticeStatus } from "../../legal/own-notice-status.js";
   import NoticeConfirmPrompt from "../privacy/NoticeConfirmPrompt.svelte";
   import { localInputToIso, saleWindowError } from "./date.js";
+  import { resaleOffered } from "./resale-settings.js";
 
   interface SeriesDraft {
     seriesId: string;
@@ -24,6 +25,7 @@
     description: string;
     totalSupply: number;
     wave?: string;
+    tierId?: string;
     saleStart?: string;
     saleEnd?: string;
     payment?: import("@woco/shared").PaymentConfig;
@@ -42,6 +44,8 @@
     location: string;
     geo?: EventGeo;
     tags?: EventTag[];
+    /** Null = people can't resell their tickets. */
+    resale: ResaleSetting | null;
     imageDataUrl: string | null;
     series: SeriesDraft[];
     orderFields?: OrderField[];
@@ -58,7 +62,7 @@
   }
 
   let {
-    title, tagline, description, startDate, endDate, location, geo, tags,
+    title, tagline, description, startDate, endDate, location, geo, tags, resale,
     imageDataUrl, series, orderFields, claimMode,
     disabled = false, disabledReason,
     apiUrl, skipAutoList = false, label, gatewayUrl,
@@ -175,7 +179,7 @@
 
   /** Everything the event is made from, as the form stands now. */
   const asItStands = () => JSON.stringify([
-    title, tagline, description, startDate, endDate, location, geo, tags, series, orderFields, claimMode, imageDataUrl,
+    title, tagline, description, startDate, endDate, location, geo, tags, resale, series, orderFields, claimMode, imageDataUrl,
   ]);
 
   async function handlePublish() {
@@ -312,6 +316,7 @@
             title, ...(tagline ? { tagline } : {}), description, startDate: startDateIso, endDate: endDateIso, location,
             ...(geo ? { geo } : {}),
             ...(tags?.length ? { tags } : {}),
+            ...(resale && resaleOffered(series) ? { resale } : {}),
           },
           series: series.map((s, i) => ({
             seriesId: s.seriesId,
@@ -326,6 +331,7 @@
               ? { editionCommon: manifests[i]!.editionCommon, seating: { bands: s.seating.bands } }
               : { editionBodies: manifests[i]!.editionBodies }),
             ...(s.wave ? { wave: s.wave } : {}),
+            ...(s.tierId ? { tierId: s.tierId } : {}),
             ...(s.saleStart ? { saleStart: saleBound(s.saleStart) } : {}),
             ...(s.saleEnd ? { saleEnd: saleBound(s.saleEnd) } : {}),
             ...(s.payment ? { payment: s.payment } : {}),

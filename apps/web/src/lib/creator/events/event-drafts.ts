@@ -6,7 +6,7 @@
  * out goes to the account that signs in next. (The website builder's `site-drafts.ts` keeps
  * the same promises for websites.)
  */
-import type { ClaimMode, EventGeo, EventTag, OrderField } from "@woco/shared";
+import type { ClaimMode, EventGeo, EventTag, OrderField, ResaleSetting } from "@woco/shared";
 import type { Admission, SeatedDraft } from "../seating/seated-draft.js";
 import type { TierGroup, WaveItem } from "./ticket-tiers.js";
 import { photoStore } from "../builder/photo-store.js";
@@ -30,6 +30,8 @@ export interface EventFormState {
   admission: Admission;
   seated: SeatedDraft;
   standingToo: boolean;
+  /** Null = off. Missing from a draft kept before there was a choice. */
+  resale?: ResaleSetting | null;
 }
 
 /** Where a link said the event is. The organiser still picks the real place. */

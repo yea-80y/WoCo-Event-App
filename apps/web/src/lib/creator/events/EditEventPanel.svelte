@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { EventFeed, EventGeo, EventTag } from "@woco/shared";
-  import { eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
+  import { eventHasPlace, EVENT_PLACE_REQUIRED, FEATURES, readResaleSetting, type EventResaleState, type ResaleSetting } from "@woco/shared";
   import type { ContentFeedSigner } from "../../swarm/content-feed.js";
   import { updateEventMeta, deleteEvent } from "../../api/events.js";
+  import { getCheckinStatus } from "../../api/checkin.js";
   import { auth } from "../../auth/auth-store.svelte.js";
   import ImageUpload from "./ImageUpload.svelte";
   import LocationPicker from "./LocationPicker.svelte";
@@ -11,6 +12,8 @@
   import CancelEventPanel from "./CancelEventPanel.svelte";
   import TicketNumbersPanel from "./TicketNumbersPanel.svelte";
   import ChangeSavingStatus from "./ChangeSavingStatus.svelte";
+  import ResaleSettings from "./ResaleSettings.svelte";
+  import { sameResale, switchOffText, waitingText } from "./resale-settings.js";
   import PagesLine from "../pages/PagesLine.svelte";
   import { pageRefresh } from "../pages/page-refresh.svelte.js";
   import { toLocalInput } from "./date.js";
@@ -52,6 +55,21 @@
   let imageDataUrl = $state<string | null>(
     initial.imageHash ? `${BEE_GATEWAY}/bytes/${initial.imageHash}` : null,
   );
+
+  let resale = $state<ResaleSetting | null>(readResaleSetting(initial.resale));
+  /** Undefined = not read yet, or none of this event's tickets can be resold: nothing is offered. Null = could not be read. */
+  let resaleState = $state<EventResaleState | null | undefined>(undefined);
+  const switchingOff = $derived(!resale && !!readResaleSetting(event.resale));
+  /** Off is taken whatever else the server can say of resale, so it is offered while nothing else is. */
+  let offAnyway = $state(false);
+  // Read again when it is switched off, so what the organiser is told about buyers is of that moment.
+  $effect(() => {
+    void switchingOff;
+    if (!FEATURES.resaleAllowed || event.cancelledAt) return;
+    let live = true;
+    getCheckinStatus(event.eventId).then((s) => { if (live) resaleState = s.resale; }, () => { if (live) resaleState ??= null; });
+    return () => { live = false; };
+  });
 
   let saving = $state(false);
   let error = $state<string | null>(null);
@@ -148,7 +166,7 @@
   function buildUpdates() {
     const updates: Pick<
       import("@woco/shared").UpdateEventMetaRequest,
-      "title" | "tagline" | "description" | "startDate" | "endDate" | "location" | "geo" | "tags" | "subEnsLabel"
+      "title" | "tagline" | "description" | "startDate" | "endDate" | "location" | "geo" | "tags" | "subEnsLabel" | "resale"
     > = {};
     if (title.trim() !== event.title) updates.title = title.trim();
     if (tagline.trim() !== (event.tagline ?? "")) updates.tagline = tagline.trim();
@@ -163,6 +181,8 @@
     // Clear-only: the route refuses a string here, because SETTING a name needs
     // the on-chain ownership proof that only stamp-event performs.
     if (removeName && event.subEnsLabel) updates.subEnsLabel = null;
+    if (resaleState?.stopped === false && !sameResale(resale, event.resale)) updates.resale = resale;
+    else if (offAnyway && resaleState !== undefined && typeof resaleState?.stopped !== "boolean") updates.resale = null;
     return updates;
   }
 
@@ -299,6 +319,24 @@
 
   <LocationPicker bind:geo bind:location />
   <GenreTagPicker bind:tags />
+
+  {#if resaleState?.stopped === false}
+    <div>
+      <ResaleSettings bind:resale {startDate} {endDate} />
+      {#if switchingOff}<p class="resale-note" role="status">{switchOffText(resaleState)}</p>
+      {:else if resale && !resale.beforeSoldOut && waitingText(resaleState.waitsFor)}<p class="resale-note">{waitingText(resaleState.waitsFor)}</p>{/if}
+    </div>
+  {:else if resaleState !== undefined}
+    <p class="resale-note">
+      {resaleState?.stopped ? "Ticket resale has closed for good for this event." : "We can't check ticket resale for this event right now. Try again shortly."}
+    </p>
+    {#if !resaleState?.stopped && readResaleSetting(event.resale)}
+      <label class="name-toggle">
+        <input type="checkbox" bind:checked={offAnyway} />
+        <span>Switch ticket resale off</span>
+      </label>
+    {/if}
+  {/if}
 
   {#if event.subEnsLabel}
     <!-- Removing the name is the ORGANISER's call and only theirs — the platform
@@ -472,6 +510,13 @@
     font-size: 0.8rem;
     color: var(--text-muted);
     line-height: 1.45;
+  }
+
+  .resale-note {
+    margin: 0.5rem 0 0;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+    line-height: 1.5;
   }
 
   .danger-zone {

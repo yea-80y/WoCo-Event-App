@@ -5,11 +5,13 @@ import { errorClass } from "../http/error-class.js";
 import type { CheckoutDeps } from "./checkout.js";
 import { sellable } from "./eligible.js";
 import { liveListDeps } from "./live.js";
+import { openToNewBuyers } from "./opening.js";
 import { fateOfListing } from "./resales.js";
 import { resaleReadable, returnsFor } from "./stock.js";
 import { getListing } from "./store.js";
 
 export const liveCheckoutDeps: CheckoutDeps = {
+  openToNewBuyers: (eventId, seriesId) => openToNewBuyers(eventId, seriesId),
   returnsFor: (w) => {
     try {
       return resaleReadable(w.eventId) ? returnsFor(w) : null;

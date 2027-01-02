@@ -90,6 +90,7 @@ const LIBS: Record<string, "asks" | string> = {
   "lib/resale/eligible.ts": "asks, through `contentVerdict`, unless the buyer held it in time",
   "lib/resale/list.ts": "through eligible.ts",
   "lib/resale/match.ts": "a paid order finishes; nothing new can be held (reserve asks)",
+  "lib/resale/opening.ts": "whether the organiser's own are gone: the page and reserve ask first",
   "lib/resale/trim.ts": "only lowers what is up for resale",
   "lib/resale/winding.ts": "takes a ticket off sale once nobody paying needs it",
   "lib/seating/seat-state-gate.ts": "which seats are free; the hold itself asks",

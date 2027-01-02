@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { readTierId } from "@woco/shared";
 import { newTier, newWave, seriesFromTiers, wavesAlike, type TierGroup, type WaveItem } from "../src/lib/creator/events/ticket-tiers.js";
 
 const tier = (waves: Partial<WaveItem>[], change: Partial<TierGroup> = {}): TierGroup =>
@@ -19,6 +20,13 @@ test("each wave is sold at its own price, with its own number and dates", () => 
     ["a", "General — Early Bird", "Early Bird", "12.50", 100, undefined, "2027-01-31T23:59", "Entry"],
     ["b", "General — Standard", "Standard", "18", 250, "2027-02-01T00:00", undefined, "Entry"],
   ]);
+});
+
+test("the waves of one ticket say they are one, and another ticket's do not", () => {
+  const [a, b] = [tier([{ label: "Early" }, { label: "Late" }]), tier([{}])];
+  assert.deepEqual(seriesFromTiers([a, b], null).map((s) => s.tierId), [a.id, a.id, b.id]);
+  assert.ok(a.id !== b.id && readTierId(a.id) && readTierId(b.id), "an id the server takes");
+  assert.match(readFileSync("src/lib/creator/events/PublishButton.svelte", "utf8"), /\.\.\.\(s\.tierId \? \{ tierId: s\.tierId \} : \{\}\),/, "and publish sends it");
 });
 
 test("a wave with no price has none: it never takes another wave's", () => {

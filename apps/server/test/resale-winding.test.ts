@@ -176,7 +176,8 @@ function prime(eventId: string, over: Record<string, unknown>, type: Record<stri
       seriesId: SERIES, name: "GA", description: "", totalSupply: 50, onChainEventId: onChainIdOf(eventId), swarmManifestRef: "02".repeat(32), manifestRef: DIGEST,
       payment: { price: "10", currency: "GBP", stripeEnabled: true }, ...type,
     }],
-    resale: { stopsMinutesAfterStart: -60 }, ...over,
+    // Started before the organiser sold out: what is asked here is who keeps a ticket, with both kinds on sale at once.
+    resale: { stopsMinutesAfterStart: -60, beforeSoldOut: true }, ...over,
   } as unknown as EventFeed);
 }
 
@@ -795,7 +796,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
   const seeds = Number(process.env.WINDING_SEEDS ?? 60), first = Number(process.env.WINDING_FIRST ?? 1);
   assert.ok(seeds <= 300, "the clock runs on from seed to seed: past this the order storage has expired, and nothing is sold");
   record.recordEventFeedSigner(SHARED, "0x" + "f0".repeat(20) as `0x${string}`, CREATOR, KEY);
-  let paid = 0, wound = 0, refusals = 0, late = 0, plain = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0, gone = 0;
+  let paid = 0, wound = 0, refusals = 0, late = 0, plain = 0, slowNews = 0, windingSold = 0, veryLate = 0, letGo = 0, gone = 0, opened = 0, shutOut = 0;
   let due: Array<{ g: Page; at: number; paidAt: number }> = [];
   onMove = (slot, g) => {
     const l = listings.listingFor(g.eventId, SERIES, slot);
@@ -816,6 +817,10 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     const rnd = (n: number) => ((x = Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9 >>> 0) >>> 4) % n;
     mock.timers.setTime(T0 + (seed - first) * 120 * MIN);
     chain.sold = BigInt(48 + rnd(3));
+    // Every other event waits for the organiser to sell out, and they add tickets half-way, then sell out again.
+    const waits = seed % 2 === 1;
+    const organiserHas = (n: number) => { chain.sold = BigInt(50 - n); supply.__resetSaleSupplyForTests(); };
+    if (waits) chain.sold = 50n;
     supply.__resetSaleSupplyForTests();
     sent = []; shut = []; paidAlready = []; moved = []; said = []; due = [];
     const id = SHARED;
@@ -825,7 +830,7 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     const stops = 20 + rnd(60);
     let isOver = false;
     const startDate = new Date(Date.now() + (stops + 60) * MIN).toISOString();
-    const setting = (on: boolean) => prime(id, on ? { startDate } : { resale: undefined }, {});
+    const setting = (on: boolean) => prime(id, on ? { startDate, ...(waits ? { resale: { stopsMinutesAfterStart: -60 } } : {}) } : { resale: undefined }, {});
     setting(true);
     const stopAt = Date.now() + stops * MIN, trail: string[] = [], holds: Array<{ id: string; q: number; resale: boolean }> = [], pages: Page[] = [], asked = new Map<string, number>();
     const say = (s: string) => trail.push(`${Math.round((Date.now() - stopAt) / MIN)}:${s}`);
@@ -850,15 +855,21 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     };
     for (let step = 0; step < 26; step++) {
       await news();
+      if (waits && step === 9) { organiserHas(2); say("more added"); }
+      const wanted = holds.some((h) => !h.resale && isHeld(h.id)) || due.some((d) => ordinary(d.g));
+      if (waits && step >= 15 && chain.sold !== 50n && !wanted) { organiserHas(0); say("sold out again"); }
       const what = rnd(10);
       const shutNow = isOver || Date.now() >= stopAt;
       if (what <= 1) {
         const q = 1 + rnd(2), resale = rnd(3) > 0, r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: q, ...(resale ? { resale } : {}) });
         say(`hold ${resale ? "resale" : "own"} ${q} ${r.status}`);
+        if (r.status !== 200 && resale && waits && chain.sold !== 50n && !shutNow) shutOut++;
         if (r.status === 200) {
           holds.push({ id: (r.json.data ?? r.json).reservationId, q, resale });
           givenAt.set(holds.at(-1)!.id, Date.now());
           assert.ok(!resale || !shutNow, `seed ${seed}: held a resale one after resale stopped: ${trail}`);
+          assert.ok(!resale || !waits || chain.sold === 50n, `seed ${seed}: held a resale one while the organiser had their own: ${trail}`);
+          if (resale && waits) opened++;
           const taken = holds.reduce((n, h) => n + (h.resale === resale && isHeld(h.id) ? h.q : 0), 0), stock = resale ? ups.filter((l) => ["open", "coming down"].includes(state(l)!)).length : 50 - Number(chain.sold);
           assert.ok(taken <= stock, `seed ${seed}: ${taken} held of ${stock}: ${trail}`);
         }
@@ -914,8 +925,8 @@ test("any order of events: a page begun in time, and paid while Stripe lets it b
     await askUnanswered(async () => "expired", { eventId: id, seriesId: SERIES });
     assert.equal(holdsOnReturns(id, SERIES).seats, 0, `seed ${seed}`);
   }
-  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, plain, slowNews, windingSold, veryLate, letGo, gone, codes }));
-  assert.ok(seeds < 60 || first !== 1 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 3 && gone > 3), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused`);
+  if (process.env.WINDING_TELL) console.log(JSON.stringify({ paid, wound, refusals, late, plain, slowNews, windingSold, veryLate, letGo, gone, opened, shutOut, codes }));
+  assert.ok(seeds < 60 || first !== 1 || (paid > 15 && wound > 5 && refusals > 3 && slowNews > 5 && windingSold > 3 && veryLate > 0 && letGo > 3 && late > 5 && plain > 3 && gone > 3 && opened > 5 && shutOut > 5), `it did happen: ${paid} paid, ${wound} coming down, ${refusals} refused, ${opened} once sold out, ${shutOut} not`);
 });
 
 test("the first buyer has one that is coming down: the next, who may only have the other, gets their payment page too", async (t) => {

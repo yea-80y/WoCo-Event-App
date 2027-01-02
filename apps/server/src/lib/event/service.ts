@@ -3,7 +3,7 @@ import type {
   OrderField, ClaimMode, SeriesManifestBlob,
   SignedManifestV2, EditionV1Body,
 } from "@woco/shared";
-import { verifyManifestV2, buildEditionTree, manifestV2Digest, bytesToHex0x, eventContentTopic, FEATURES, orderKeyRef, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
+import { verifyManifestV2, buildEditionTree, manifestV2Digest, bytesToHex0x, eventContentTopic, FEATURES, orderKeyRef, eventHasPlace, EVENT_PLACE_REQUIRED, type ResaleSetting } from "@woco/shared";
 import { uploadToBytes } from "../swarm/bytes.js";
 import { batchForDeploy, ETHERNA_URL, isEthernaGateway, isWocoGateway, PlatformBatchUnavailable, type BatchSelection } from "../etherna/batch-router.js";
 import { routeSave } from "../etherna/failover.js";
@@ -131,6 +131,8 @@ export async function createEventV2(opts: {
   tags?: import("@woco/shared").EventTag[];
   /** Structured location — stamped into the signed EventFeed (creator-signed truth). */
   geo?: import("@woco/shared").EventGeo;
+  /** Whether ticket holders may resell, read through `readResaleSetting`. */
+  resale?: ResaleSetting;
   creatorAddress: Hex0x;
   /** The creator's VERIFIED v2 issuing address (PoP-checked by the route via
    *  `verifyAndPinIssuerBinding` before this runs) — stamped into the feed as
@@ -145,6 +147,7 @@ export async function createEventV2(opts: {
     signedManifest: SignedManifestV2;
     editionBodies: EditionV1Body[];
     wave?: string;
+    tierId?: string;
     saleStart?: string;
     saleEnd?: string;
     payment?: import("@woco/shared").PaymentConfig;
@@ -169,7 +172,7 @@ export async function createEventV2(opts: {
   onProgress?: (p: CreateProgress) => void;
 }): Promise<EventFeed> {
   const {
-    eventId, title, tagline, description, startDate, endDate, location, tags, geo,
+    eventId, title, tagline, description, startDate, endDate, location, tags, geo, resale,
     creatorAddress, issuer, imageData, series,
     encryptionPublicKey, orderFields, claimMode, skipAutoList, creatorFeedSigner, gatewayUrl, onProgress,
   } = opts;
@@ -281,6 +284,7 @@ export async function createEventV2(opts: {
         swarmManifestRef,
         manifestRef: manifestDigestHex,
         ...(s.wave ? { wave: s.wave } : {}),
+        ...(s.tierId ? { tierId: s.tierId } : {}),
         ...(s.saleStart ? { saleStart: s.saleStart } : {}),
         ...(s.saleEnd ? { saleEnd: s.saleEnd } : {}),
         ...(s.payment ? { payment: s.payment } : {}),
@@ -303,6 +307,7 @@ export async function createEventV2(opts: {
     location,
     ...(tags?.length ? { tags } : {}),
     ...(geo ? { geo } : {}),
+    ...(resale ? { resale } : {}),
     creatorAddress,
     ...(issuer ? { issuer } : {}),
     series: seriesSummaries,
@@ -577,6 +582,8 @@ export interface EventMetaUpdates {
    * make the event claim LESS.
    */
   subEnsLabel?: null;
+  /** `null` switches ticket resale off. */
+  resale?: ResaleSetting | null;
 }
 
 /**
@@ -700,6 +707,10 @@ export async function updateEventMetadata(opts: {
   if (updates.subEnsLabel !== undefined) {
     // Typed `null`-only, so this branch cannot set. See EventMetaUpdates.
     delete updated.subEnsLabel;
+  }
+  if (updates.resale !== undefined) {
+    if (updates.resale) updated.resale = updates.resale;
+    else delete updated.resale;
   }
 
   // The MERGED feed, so an event made before places were required gains one on its

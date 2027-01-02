@@ -170,9 +170,10 @@ export const ACCEPTED_COVER_FEE_RATES: readonly { stripeBp: number; stripeFixedM
 ];
 
 /**
- * A resold ticket's buyer pays the booking fee, also where the organiser pays it on their own
- * sales (owner, 2027-01-01): card and platform fees are charged on both sales, and nobody should
- * pay them twice for one seat. A setting, because a law may cap what a resale may be charged.
+ * A resold ticket's buyer pays a booking fee that covers the second sale's card and platform fees,
+ * also where the organiser pays them on their own sales or charges less (owner, 2027-01-01 and
+ * 2027-01-02): a resale never costs the organiser. A setting, because a law may cap what a resale
+ * may be charged.
  */
 export const RESALE_BUYER_PAYS_FEE: boolean = true;
 

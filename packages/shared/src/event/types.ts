@@ -388,7 +388,11 @@ export interface EventFeed {
   /** Taken down by WoCo. Set on the answer to its organiser, never stored in the feed. */
   removed?: true;
   /** The organiser lets ticket holders resell. Absent = no resale. Read only through event/resale.ts. */
-  resale?: { stopsMinutesAfterStart: number };
+  resale?: {
+    stopsMinutesAfterStart: number;
+    /** Also while the organiser still has tickets of that type to sell. Absent = once those are gone. */
+    beforeSoldOut?: true;
+  };
 }
 
 /** Ticket series summary (stored within event feed) */
@@ -400,6 +404,8 @@ export interface SeriesSummary {
   price: number;
   /** Sales phase label e.g. "Early Bird", "General Release" */
   wave?: string;
+  /** The ticket it is a wave of: the same on each. Read through `wavesOf`. */
+  tierId?: string;
   /** ISO datetime when this series opens for claims (server-enforced) */
   saleStart?: string;
   /** ISO datetime when this series closes for claims (server-enforced) */
@@ -485,6 +491,8 @@ export interface CreateEventV3Request {
     /** Structured location (country/city/venue/lat-lng) — stamped into the signed
      *  EventFeed. Populate via a client-side open geocoder at create time. */
     geo?: EventGeo;
+    /** Absent = no resale. */
+    resale?: EventFeed["resale"];
   };
   series: Array<{
     seriesId: string;
@@ -502,6 +510,7 @@ export interface CreateEventV3Request {
     /** Seated series only: band prices (see `SeriesSeating`). */
     seating?: SeriesSeating;
     wave?: string;
+    tierId?: string;
     saleStart?: string;
     saleEnd?: string;
     payment?: PaymentConfig;
@@ -576,6 +585,8 @@ export interface UpdateEventMetaRequest {
    *  on-chain that the caller owns the label. Organiser-only, like every other
    *  field here; the platform never removes a name from an event. */
   subEnsLabel?: null;
+  /** Ticket resale. `null` switches it off; whoever is already paying for a ticket still gets it. Absent = unchanged. */
+  resale?: EventFeed["resale"] | null;
   /** The event's storage gateway — routes the replacement-image stamp to the same
    *  batch the event content lives on (Etherna user batch vs WoCo). */
   gatewayUrl?: string;

@@ -87,6 +87,11 @@
       </dd>
     {/if}
 
+    {#if facts.resale}
+      <dt>Resale</dt>
+      <dd>{facts.resale}</dd>
+    {/if}
+
     <dt>Refunds</dt>
     <dd>If you cancel the event, every buyer is refunded in full. Any other refund is your decision. Refunds come out of your takings, and WoCo's fee is not returned.</dd>
   </dl>
@@ -94,7 +99,7 @@
   {#if !complete}<p class="warn">Fill in what is marked above, then you can confirm it.</p>{/if}
   <label class="confirm">
     <input type="checkbox" checked={confirmed} disabled={!complete} onchange={(e) => onconfirm(e.currentTarget.checked)} />
-    <span>I have checked the date, time, venue, ticket numbers, prices, sale dates, refunds{facts.questions.length > 0 ? " and what buyers are asked" : ""}, and they are right.</span>
+    <span>I have checked the date, time, venue, ticket numbers, prices, sale dates, {facts.resale ? "resale, " : ""}refunds{facts.questions.length > 0 ? " and what buyers are asked" : ""}, and they are right.</span>
   </label>
 </section>
 

@@ -7,6 +7,7 @@ import type { EventFeed, SeriesSummary } from "@woco/shared";
 import { SUPPLY_UNKNOWN } from "@woco/shared/event/reservation";
 import type { EventContractTarget } from "../chain/event-contract.js";
 import { noteHoldRefused, readSaleSupply, STALE_LIMIT_MS } from "../chain/sale-supply.js";
+import { openToNewBuyers } from "../resale/opening.js";
 import { resaleReadable, returnsInStock } from "../resale/stock.js";
 import { expireCheckoutSession } from "../stripe/checkout-session-expire.js";
 import { noteChainCancelled } from "./ledger2-sale-status.js";
@@ -23,7 +24,7 @@ export const NETWORK_AT_LIMIT =
 export const clientKeyOf = (v: unknown): string | undefined =>
   typeof v === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : undefined;
 
-export function holdTickets(a: {
+export async function holdTickets(a: {
   /** The REQUEST's ids, which every other step of the sale is keyed on: a feed can mislabel its own (#426). */
   eventId: string;
   seriesId: string;
@@ -39,6 +40,10 @@ export function holdTickets(a: {
   ip?: string;
 }): Promise<ReserveResult | ReserveError> {
   const { eventId, seriesId, event, series, contract, onChainEventId } = a;
+  // Before the lock. A buyer who has a hold gets it back whatever this says: nothing below is asked for them.
+  const open = a.pool === "own" || (await openToNewBuyers(eventId, seriesId));
+  // Asking for another number gives the hold up first: not while the answer would be no, or they end with nothing.
+  if (open !== true && a.replaceReservationId) return open === null ? { ok: false, error: "SupplyUnknown" } : { ok: false, error: "InsufficientSeats", available: 0, physicalAvailable: 0 };
   // How many seats one network may hold unpaid at THIS event (#223), sized from the declared
   // supply, with this series at no more than the live supply the read below sees (a ledger2 cut).
   const seatCap = seatCapForReserve(event.series, seriesId);
@@ -59,7 +64,8 @@ export function holdTickets(a: {
       return 0;
     }
     if (a.pool === "own") return supply.available;
-    return resaleReadable(eventId) ? () => returnsInStock(event, series, onChainEventId, contract) : null;
+    if (open === null || !resaleReadable(eventId)) return null;
+    return open ? () => returnsInStock(event, series, onChainEventId, contract) : 0;
   };
   return reserve(eventId, seriesId, a.quantity, available, seatCap.cap, a.replaceReservationId, a.clientKey, a.ip, {
     pool: a.pool,

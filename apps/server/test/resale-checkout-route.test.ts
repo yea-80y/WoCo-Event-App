@@ -16,7 +16,7 @@ import type { Bee } from "@ethersphere/bee-js";
 import { buildEditionTree, bytesToHex0x, issuingAddress, manifestV2Digest, signManifestV2, type EventFeed, type ManifestV2Body } from "@woco/shared";
 
 const CHAIN = 42161, LEDGER2 = "0x" + "2e".repeat(20), SERIES = "series-0001";
-const EVENTS = Array.from({ length: 40 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
+const EVENTS = Array.from({ length: 60 }, (_, i) => `e0000000-0000-4000-8000-0000000009${(0x10 + i).toString(16)}`);
 const onChainIdOf = (eventId: string) => "0x" + eventId.slice(-2).repeat(32);
 const ISSUER_KEY = new Uint8Array(32).fill(7), issuer = issuingAddress(ISSUER_KEY);
 const body: ManifestV2Body = {
@@ -255,9 +255,12 @@ test("without a hold: given one there and then, and refused while somebody holds
   assert.deepEqual([r.status, /Other buyers are holding/.test(r.json.error), sent.length], [409, true, 1]);
 });
 
+/** Resale started before the organiser had sold out. */
+const EARLY = { resale: { stopsMinutesAfterStart: -60, beforeSoldOut: true } };
+
 test("the organiser still has tickets: a resale order is stamped and held to its times, one for their own says nothing of it", async () => {
   chain.sold = 40n;
-  const id = liveEvent();
+  const id = liveEvent(EARLY);
   up(id);
   const held = await hold(id);
   assert.equal((await checkout(id, held)).status, 200);
@@ -268,9 +271,53 @@ test("the organiser still has tickets: a resale order is stamped and held to its
   assert.doesNotMatch(JSON.stringify(sent[1]), /resale|request_three_d_secure/i);
 });
 
+test("the organiser adds tickets while somebody is buying a resold one: theirs still sells, and nobody new may begin", async () => {
+  const id = liveEvent();
+  up(id);
+  up(id);
+  const held = await hold(id);
+  chain.sold = 40n;
+  supply.__resetSaleSupplyForTests();
+  const late = await post("/api/stripe/create-checkout", { eventId: id, seriesId: SERIES, claimerEmail: "late@example.com", quantity: 1, resale: true });
+  assert.deepEqual([late.status, sent.length], [409, 0], "one who comes with no hold is new");
+  assert.equal((await checkout(id, held)).status, 200);
+});
+
+test("ten minutes on, with the organiser's tickets on sale again: no second payment page, and the first still sells", async (t) => {
+  const id = liveEvent();
+  up(id);
+  const held = await hold(id);
+  assert.equal((await checkout(id, held)).status, 200);
+  chain.sold = 40n;
+  supply.__resetSaleSupplyForTests();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 11 * 60_000 });
+  prime(id, {}, {}); // what was read of the event is older than it is kept
+  const again = await checkout(id, held);
+  assert.deepEqual([again.status, sent.length], [409, 1], JSON.stringify(again.json));
+  assert.match(again.json.error, /haven't been charged/);
+  assert.deepEqual([shut, isHeld(held)], [[], true], "the page they have is left alone");
+});
+
+test("another number while the organiser has tickets again, or that is not known: a no that leaves the hold they have", async () => {
+  for (const [what, status] of [["tickets added", 409], ["no answer", 503]] as const) {
+    chain.sold = 50n;
+    supply.__resetSaleSupplyForTests();
+    const id = liveEvent();
+    up(id);
+    up(id);
+    const held = await hold(id);
+    if (what === "tickets added") chain.sold = 40n;
+    supply.__resetSaleSupplyForTests();
+    if (what === "no answer") supply.__setSaleSupplyReaderForTests(async () => { throw new Error("rpc"); });
+    const r = await post(`/api/events/${id}/series/${SERIES}/reserve`, { quantity: 2, resale: true, replaceReservationId: held });
+    supply.__setSaleSupplyReaderForTests(null);
+    assert.deepEqual([r.status, isHeld(held)], [status, true], what);
+  }
+});
+
 test("the hold is of one kind and the request of the other: hold again, either way round", async () => {
   chain.sold = 40n;
-  const id = liveEvent();
+  const id = liveEvent(EARLY);
   up(id);
   for (const resale of [true, false]) {
     const r = await checkout(id, await hold(id, 1, undefined, undefined, resale), 1, !resale);
@@ -333,6 +380,7 @@ test("resold: the buyer pays the booking fee where the organiser pays it on thei
   for (const [what, payment, orig, again] of [
     ["the organiser pays the fees", price, 1000, 1069],
     ["their own %", { ...price, feePassedToCustomer: true, buyerFeePercent: 10 }, 1100, 1100],
+    ["their own %, too low to cover a second sale", { ...price, feePassedToCustomer: true, buyerFeePercent: 4.5 }, 1045, 1069],
     ["the fees covered", { ...price, feePassedToCustomer: true, coverFees: COVER_FEE_RATES }, 1069, 1069],
   ] as const) {
     chain.sold = 40n;
@@ -353,6 +401,14 @@ const letGo = (eventId: string, reservationId: string) => post(`/api/events/${ev
 const lasts = (id: string) => (Date.parse(getReservation(id)!.expiresAt) - Date.now()) / 60_000;
 const settled = async (done: () => boolean) => { for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
 const last = () => `cs_new_${made}`;
+
+test("resold, two at once: the booking fee is the order's, and the higher of the two is taken on the order", async () => {
+  const id = liveEvent({}, { payment: { price: "10", currency: "GBP", stripeEnabled: true, feePassedToCustomer: true, buyerFeePercent: 6 } });
+  up(id);
+  up(id);
+  assert.equal((await checkout(id, await hold(id, 2), 2)).status, 200);
+  assert.deepEqual(sent.map(total), [2120], "not twice what one ticket pays (1069)");
+});
 
 test("the hold lasts as long as the payment page, and ends with it", async (t) => {
   const id = liveEvent();
@@ -519,7 +575,7 @@ test("not on sale yet, an unreadable date, a holders-only ticket, or resale off:
 
 test("the ticket put up goes while the chain is read: refused, not charged", async () => {
   chain.sold = 40n;
-  const id = liveEvent(), l = up(id), held = await hold(id);
+  const id = liveEvent(EARLY), l = up(id), held = await hold(id);
   chain.onEvent = () => void listings.closeListing(l.id, "WITHDRAWN");
   const r = await checkout(id, held);
   assert.deepEqual([r.status, sent.length], [409, 0]);

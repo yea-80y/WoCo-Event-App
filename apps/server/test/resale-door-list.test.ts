@@ -318,6 +318,12 @@ test("a scanner from before this is told to update, before anything is stopped",
   }
 });
 
+const status = async (id: string) => {
+  const r = await signedRequest(app, HOST, ORG, "GET", `/api/events/${id}/checkin-status`);
+  assert.equal(r.status, 200);
+  return ((await r.json()) as { data: { checkedIn: number; resale?: { stopped: boolean | null; listed: number | null; buying: number } } }).data;
+};
+
 test("with resale switched off for WoCo the list is the one there was before it", async () => {
   flag(false);
   const id = live(SOON);
@@ -327,8 +333,67 @@ test("with resale switched off for WoCo the list is the one there was before it"
     assert.deepEqual([status, p?.v, Object.keys(p!).sort()], [200, v, ["checkins", "doorMode", "eventDate", "eventId", "eventTitle", "generatedAt", "series", "v"]]);
   }
   assert.equal(stops.resaleStopped(id), false);
+  assert.equal("resale" in (await status(id)), false, "the dashboard is told nothing of it");
   assert.equal((await signedRequest(app, HOST, ORG, "POST", `/api/events/${id}/resale/stop`, {})).status, 404);
   assert.equal(stops.resaleStopped(id), false);
+});
+
+test("the organiser is told how many are up and how many are being paid for now", async () => {
+  const { reserve, release } = await import("../src/lib/event/reservation-store.js");
+  const id = live(), other = live();
+  assert.deepEqual((await status(id)).resale, { stopped: false, waitsFor: [], listed: 0, buying: 0 });
+  put(id, 1);
+  put(id, 2);
+  listings.setWinding(put(id, 3).id, "WITHDRAWN");
+  put(other, 4);
+  const hold = async (pool: "own" | "resale", n: number) => {
+    const r = await reserve(id, "s", n, async () => 9, 10, undefined, undefined, undefined, { pool, expireSession: async () => "expired" });
+    assert.ok(r.ok, JSON.stringify(r));
+    return r.reservation.id;
+  };
+  await hold("own", 4);
+  const theirs = await hold("resale", 2);
+  assert.deepEqual((await status(id)).resale, { stopped: false, waitsFor: [], listed: 2, buying: 2 }, "one coming down is not up, and the organiser's own sales are not resale");
+  release(theirs);
+  assert.equal((await status(id)).resale?.buying, 0);
+  const file = join(DATA, "resale-listings", `${id}.0f8fad5b-d9cb-469f-a165-70867728950e.json`);
+  writeFileSync(file, "{");
+  listings.__restartForTests();
+  assert.deepEqual(await quiet(async () => [(await status(id)).resale?.listed, (await status(other)).resale?.listed]), [null, 1], "not known is said, for this event only");
+  rmSync(file);
+  listings.__restartForTests();
+});
+
+test("the organiser is told which of their own tickets resale waits for, while it can still open", async () => {
+  const supply = await import("../src/lib/chain/sale-supply.js");
+  const left: Record<string, bigint | null> = { early: 0n, standard: 4n, vip: 2n };
+  supply.__setSaleSupplyReaderForTests(async (_c: unknown, id: string) => {
+    const n = left[["early", "standard", "vip"][Number(id.slice(-1))]!]!;
+    if (n === null) throw new Error("rpc");
+    return { event: { totalSupply: 10n, nextSlot: 10n - n }, cancelled: false };
+  });
+  const types = ["early", "standard", "vip"].map((seriesId) => ({ seriesId, name: seriesId, totalSupply: 10, tierId: seriesId === "vip" ? "t2" : "t1", payment: { price: "10", currency: "GBP", stripeEnabled: true } }));
+  const made = (over: Record<string, unknown> = {}) => {
+    const id = live(over, types);
+    types.forEach((t, i) => registry.recordOnChainEventId(id, t.seriesId, `0x${n.toString(16).padStart(63, "0")}${i}`, { version: "ledger2", address: `0x${"2e".repeat(20)}`, chainId: 42161 } as never));
+    return id;
+  };
+  const waits = async (id: string) => { supply.__resetSaleSupplyForTests(); return (await status(id)).resale?.waitsFor; };
+  const id = made();
+  assert.deepEqual(await waits(id), ["standard", "vip"], "each once, though two types wait for it");
+  Object.assign(left, { standard: 0n, vip: 0n });
+  assert.deepEqual(await waits(made()), []);
+  left.vip = null;
+  assert.deepEqual(await quiet(() => waits(made())), null, "not known is not none");
+  left.standard = 1n;
+  assert.deepEqual(await quiet(() => waits(made())), ["standard"], "what is known is said");
+  left.vip = 2n;
+  for (const over of [{ resale: undefined }, SOON]) assert.equal(await waits(made(over)), null, "off, or over: it waits for nothing");
+  assert.deepEqual(await waits(made({ resale: { stopsMinutesAfterStart: -60, beforeSoldOut: true } })), []);
+  const ended = made();
+  assert.ok(stops.stopResale(ended, "organiser"));
+  assert.equal(await waits(ended), null);
+  supply.__setSaleSupplyReaderForTests(null);
 });
 
 test("Stop resale now: the organiser only, for good, and the next list is the last", async () => {
@@ -337,10 +402,21 @@ test("Stop resale now: the organiser only, for good, and the next list is the la
   assert.equal((await app.request(`/api/events/${id}/resale/stop`, { method: "POST" })).status, 401);
   assert.deepEqual(await asked(id), ["all", true]);
   for (const e of [id, off]) {
+    assert.equal((await status(e)).resale?.stopped, false);
     const r = await signedRequest(app, HOST, ORG, "POST", `/api/events/${e}/resale/stop`, {});
     assert.deepEqual([r.status, await r.json()], [200, { ok: true, data: { stopped: true } }]);
+    assert.equal((await status(e)).resale?.stopped, true);
     assert.deepEqual(await asked(e), [[], false]);
   }
+  const seats = live({}, [{ seriesId: "seated", name: "Stalls", totalSupply: 9, seating: { planRef: "ab".repeat(32) } }]);
+  registry.recordOnChainEventId(seats, "seated", "0x" + "73".repeat(32), LEDGER2, { planDigest: "0x" + "ab".repeat(32) });
+  assert.equal("resale" in (await status(seats)), false, "none of its tickets can be resold: nothing to stop");
+  const hurt = live(), file = join(DIR, `${hurt}.0f8fad5b-d9cb-469f-a165-70867728950e.json`);
+  writeFileSync(file, "{");
+  stops.__restartForTests();
+  assert.deepEqual(await quiet(async () => [(await status(hurt)).resale?.stopped, (await status(id)).resale?.stopped]), [null, true], "not known is said, never read as no");
+  rmSync(file);
+  stops.__restartForTests();
   mkdirSync(DIR, { recursive: true });
   chmodSync(DIR, 0o500);
   const unsaved = live();

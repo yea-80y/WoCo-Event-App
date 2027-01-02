@@ -43,6 +43,9 @@ import {
   type CheckinUploadAck,
   type DoorMode,
   type EncryptedRoster,
+  type EventFeed,
+  type EventResaleState,
+  resaleStopsAt,
 } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { isTicketVoid, reissuedOwners, saleHolding } from "../lib/stripe/ticket-sales.js";
@@ -51,7 +54,10 @@ import { codeNow, liveDoorDeps } from "../lib/resale/door-live.js";
 import { doorList } from "../lib/resale/door-list.js";
 import { liveDoorListDeps } from "../lib/resale/door-list-live.js";
 import { resellableKind } from "../lib/resale/eligible.js";
-import { stopResale } from "../lib/resale/stops.js";
+import { waitsFor } from "../lib/resale/opening.js";
+import { resaleStopped, stopResale } from "../lib/resale/stops.js";
+import { listingsReadable, openListingsOf } from "../lib/resale/store.js";
+import { heldFor } from "../lib/event/reservation-store.js";
 import { requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { getEvent, getEventForOwner, getEventBySigner } from "../lib/event/service.js";
 import { eventKeys } from "../lib/keyring/event-keys.js";
@@ -239,9 +245,32 @@ checkinOrganiser.get("/:id/checkin-status", requireAuthEvenIfBlocked, async (c) 
   }
   return c.json({
     ok: true,
-    data: { checkedIn: uniqueTickets.size, bySeries, lastCheckinAt: checkins.at(-1)?.at ?? null },
+    data: {
+      checkedIn: uniqueTickets.size, bySeries, lastCheckinAt: checkins.at(-1)?.at ?? null,
+      ...(canResell(eventId, event) ? { resale: await resaleNow(eventId, event) } : {}),
+    },
   });
 });
+
+/** Whether any of the event's tickets could ever be resold. Nothing to stop where none could, and its door phones always work alone. */
+const canResell = (eventId: string, event: Pick<EventFeed, "series">): boolean => FEATURES.resaleAllowed && event.series.some((s) => {
+  const contract = registrationContractFor(eventId, s.seriesId);
+  return !contract || resellableKind(s, contract);
+});
+
+/** What an organiser is told before they switch resale off or stop it. Null = not known now. */
+const resaleNow = async (eventId: string, event: EventFeed): Promise<EventResaleState> => {
+  const ids = event.series.map((s) => s.seriesId), stopped = resaleStopped(eventId);
+  const on = stopped === false && Date.now() < resaleStopsAt(event, null);
+  const waits = on ? await Promise.all(event.series.filter((s) => !s.seating && !s.gate).map((s) => waitsFor(event, s.seriesId, Infinity).catch(() => null))) : [];
+  const names = [...new Set(waits.flatMap((w) => w ?? []))];
+  return {
+    stopped,
+    waitsFor: !on || (names.length === 0 && waits.includes(null)) ? null : names,
+    listed: listingsReadable(eventId) ? ids.reduce((n, id) => n + openListingsOf(eventId, id).filter((l) => !l.winding).length, 0) : null,
+    buying: ids.reduce((n, id) => n + heldFor(eventId, id, "resale"), 0),
+  };
+};
 
 /** There is no way back (lib/resale/stops.ts). Whoever is already paying for a ticket still gets it. */
 checkinOrganiser.post("/:id/resale/stop", requireAuthEvenIfBlocked, async (c) => {
@@ -383,10 +412,7 @@ checkin.get("/:eventId/pack", async (c) => {
     const tooOld = () => c.json({ ok: false, error: OUTDATED, reason: SCANNER_OUTDATED_REASON }, 400);
     if (packVersion < 2 && event.series.some((s) => registrationSeatingFor(eventId, s.seriesId))) return tooOld();
     // One that does not know `askFor` would let a ticket's seller in after it was sold.
-    const resells = FEATURES.resaleAllowed && event.series.some((s) => {
-      const contract = registrationContractFor(eventId, s.seriesId);
-      return !contract || resellableKind(s, contract);
-    });
+    const resells = canResell(eventId, event);
     if (packVersion < 3 && resells) return tooOld();
 
     const readCodes = async (): Promise<CheckinSeries[]> => {

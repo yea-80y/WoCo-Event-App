@@ -1,7 +1,7 @@
 /** Organiser-side check-in API — door pass issue, roster push, live status. */
 
 import { authPost, authGet } from "./client.js";
-import type { DoorMode, DoorPassChallenge, DoorPassIssueRequest, EncryptedRoster } from "@woco/shared";
+import type { DoorMode, DoorPassChallenge, DoorPassIssueRequest, EncryptedRoster, EventResaleState } from "@woco/shared";
 
 export interface DoorPassIssueResult {
   token: string;
@@ -13,6 +13,8 @@ export interface CheckinStatus {
   checkedIn: number;
   bySeries: Record<string, number>;
   lastCheckinAt: string | null;
+  /** Absent: none of the event's tickets can be resold. */
+  resale?: EventResaleState;
 }
 
 /** Step 1 of issuing a pass: a nonce sealed to the account's order key. */
@@ -47,4 +49,10 @@ export async function getCheckinStatus(eventId: string): Promise<CheckinStatus> 
   const resp = await authGet<CheckinStatus>(`/api/events/${eventId}/checkin-status`);
   if (!resp.ok || !resp.data) throw new Error(resp.error ?? "Failed to load check-in status");
   return resp.data;
+}
+
+/** For good: there is no way to open it again. */
+export async function stopResaleNow(eventId: string): Promise<void> {
+  const resp = await authPost(`/api/events/${eventId}/resale/stop`, {});
+  if (!resp.ok) throw new Error(resp.error ?? "Resale couldn't be stopped. Try again shortly.");
 }

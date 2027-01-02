@@ -104,6 +104,7 @@ export interface TicketSeries {
   description: string;
   totalSupply: number;
   wave?: string;
+  tierId?: string;
   saleStart?: string;
   saleEnd?: string;
   payment?: PaymentConfig;
@@ -131,6 +132,8 @@ export function seriesFromTiers(tiers: readonly TierGroup[], recipient: string |
       description: tier.description.trim(),
       totalSupply: wave.totalSupply ?? 0,
       ...(label ? { wave: label } : {}),
+      // Resale of a sold-out wave waits for the others.
+      tierId: tier.id,
       ...(wave.saleStart ? { saleStart: wave.saleStart } : {}),
       ...(wave.saleEnd ? { saleEnd: wave.saleEnd } : {}),
       ...(tier.gate ? { gate: tier.gate } : {}),

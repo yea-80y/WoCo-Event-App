@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { OrderField, ClaimMode, PaymentConfig, EventGeo, EventTag } from "@woco/shared";
-  import { FEATURES, ORDER_EMAIL_FIELD_ID } from "@woco/shared";
+  import { FEATURES, ORDER_EMAIL_FIELD_ID, type ResaleSetting } from "@woco/shared";
   import ImageUpload from "./ImageUpload.svelte";
   import TicketSeriesEditor from "./TicketSeriesEditor.svelte";
   import OrderFieldsEditor from "./OrderFieldsEditor.svelte";
+  import ResaleSettings from "./ResaleSettings.svelte";
   import LocationPicker from "./LocationPicker.svelte";
   import GenreTagPicker from "./GenreTagPicker.svelte";
   import type { LinkPlace } from "./event-drafts.js";
@@ -49,6 +50,8 @@
     seated?: SeatedDraft;
     /** On the seated route, also sell standing or unreserved tickets. */
     standingToo?: boolean;
+    /** Null = people can't resell their tickets. */
+    resale: ResaleSetting | null;
   }
 
   let {
@@ -72,6 +75,7 @@
     linkPlace,
     geo = $bindable(undefined),
     tags = $bindable([]),
+    resale = $bindable(),
   }: Props = $props();
 
   const EMAIL_FIELD_ID = ORDER_EMAIL_FIELD_ID;
@@ -152,6 +156,10 @@
   {/if}
 {:else}
   <TicketSeriesEditor bind:series bind:cryptoRecipientMissing bind:tiers {startDate} {endDate} />
+{/if}
+
+{#if FEATURES.resaleAllowed && (admission !== "seated" || standingToo)}
+  <ResaleSettings bind:resale {startDate} {endDate} />
 {/if}
 
 {#if FEATURES.cryptoPaymentsAllowed}

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { streamText } from "hono/streaming";
 import type { Hex0x, CreateEventV3Request, UpdateEventMetaRequest, EventDirectoryEntry } from "@woco/shared";
 import { isValidXWingPublicKey } from "@woco/shared/crypto/xwing";
-import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_GONE, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED } from "@woco/shared";
+import { FEATURES, BUYER_FEE_FLOOR_PCT, COVER_FEE_RATES, EVENT_GONE, EVENT_TEXT_LIMITS, MIN_TICKET_PRICE, ticketPriceMeetsMinimum, geoWithinSizeLimit, eventHasPlace, EVENT_PLACE_REQUIRED, readResaleSetting, readTierId } from "@woco/shared";
 import type { AppEnv } from "../types.js";
 import { requireAuth, requireAuthEvenIfBlocked } from "../middleware/auth.js";
 import { cancellationGate, withCancellation } from "../lib/event/cancellations.js";
@@ -48,6 +48,7 @@ import { saleBoundsRefusal } from "../lib/event/series-window.js";
 import { END_DATE_PAST_SALES_CLOSE } from "../lib/event/end-date-guard.js";
 import { servesAsPage } from "../lib/swarm/page-shaped.js";
 import { refuseUnlessVerifiedOrganiser } from "../lib/stripe/verification.js";
+import { resaleStopped } from "../lib/resale/stops.js";
 const events = new Hono<AppEnv>();
 
 // ---------------------------------------------------------------------------
@@ -261,6 +262,9 @@ events.post("/", requireAuth, async (c) => {
     }
   }
   if (!eventHasPlace(ev.geo)) return c.json({ ok: false, error: EVENT_PLACE_REQUIRED }, 400);
+  const resale = ev.resale === undefined ? undefined : readResaleSetting(ev.resale);
+  if (resale === null) return c.json({ ok: false, error: RESALE_SETTING_INVALID }, 400);
+  if (resale && !FEATURES.resaleAllowed) return c.json({ ok: false, error: RESALE_NOT_AVAILABLE }, 400);
   // Shape-check every series id BEFORE any message interpolates one. The id is
   // browser-invented and lands verbatim in feed topic strings whose last segment
   // is the page suffix, so a "/" in it addresses another series' page (#197).
@@ -278,6 +282,9 @@ events.post("/", requireAuth, async (c) => {
       return c.json({ ok: false, error: `Duplicate seriesId in this event: ${s.seriesId}` }, 400);
     }
     seenSeriesIds.add(s.seriesId);
+    if (s.tierId !== undefined && !readTierId(s.tierId)) {
+      return c.json({ ok: false, error: `Series ${s.seriesId}: tierId must be 1-64 letters, digits, hyphens or underscores` }, 400);
+    }
     const boundsRefusal = saleBoundsRefusal(s);
     if (boundsRefusal) {
       return c.json({ ok: false, error: `Series ${s.seriesId}: ${boundsRefusal}` }, 400);
@@ -484,6 +491,7 @@ events.post("/", requireAuth, async (c) => {
         location: ev.location || "",
         ...(ev.tags?.length ? { tags: ev.tags } : {}),
         ...(ev.geo ? { geo: ev.geo } : {}),
+        ...(resale ? { resale } : {}),
         creatorAddress: parentAddress.toLowerCase() as Hex0x,
         issuer: body.issuerBinding.issuer,
         imageData,
@@ -528,6 +536,8 @@ events.post("/", requireAuth, async (c) => {
 // on-chain anchored, never editable here. Phase B (client-owned feed): the server
 // patches the platform directory entries and returns the merged feed for the
 // client to re-sign — it never writes the client's SOC.
+const RESALE_SETTING_INVALID = "resale must say when it stops, in whole minutes from the event's start, at most 7 days before";
+const RESALE_NOT_AVAILABLE = "Ticket resale isn't available yet";
 const MAX_EVENT_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_UPLOAD_FAILED = "Image upload failed";
 
@@ -641,6 +651,19 @@ events.post("/:id/update-meta", requireAuth, async (c) => {
       return c.json({ ok: false, error: "use stamp-event to set a name" }, 400);
     }
     updates.subEnsLabel = null;
+  }
+
+  if (body.resale !== undefined) {
+    const setting = body.resale === null ? null : readResaleSetting(body.resale);
+    if (body.resale !== null && !setting) return c.json({ ok: false, error: RESALE_SETTING_INVALID }, 400);
+    if (setting) {
+      if (!FEATURES.resaleAllowed) return c.json({ ok: false, error: RESALE_NOT_AVAILABLE }, 400);
+      // A door phone may already hold its last list: nobody is told resale is on when it can never open.
+      const stopped = resaleStopped(eventId);
+      if (stopped === null) return c.json({ ok: false, error: "We can't check resale for this event right now. Try again shortly." }, 503);
+      if (stopped) return c.json({ ok: false, error: "Resale has closed for good for this event, so it can't be changed." }, 409);
+    }
+    updates.resale = setting;
   }
 
   if (Object.keys(updates).length === 0 && !storeImage) {

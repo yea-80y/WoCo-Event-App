@@ -1154,7 +1154,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
       return c.json({ ok: false, error: "We couldn't check the last tickets just now. Please try again in a moment." }, 503);
     }
     if (plan.kind === "sold-out") {
-      return c.json({ ok: false, error: plan.over ? "Resale has closed for these tickets. You haven't been charged." : "Sold out" }, 409);
+      return c.json({ ok: false, error: plan.over ? "Resale isn't open for these tickets now. You haven't been charged." : "Sold out" }, 409);
     }
   } else if (onChain && Number(onChain.totalSupply) - Number(onChain.nextSlot) < quantity) {
     // Not what others hold: this buyer's hold was given with those counted, and a mint in flight would count twice.
@@ -1213,7 +1213,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
         sessionAmount: seatedLines.amounts.totalMinor,
         subtotalAmount: seatedLines.amounts.subtotalMinor,
       }
-    : computeCardFees(resale ? resalePayment(series.payment) : series.payment, priceFloat, quantity);
+    : computeCardFees(resale ? resalePayment(series.payment, Math.round(priceFloat * 100), quantity) : series.payment, priceFloat, quantity);
 
   // Find the organiser's connected account
   const organiserRecord = getStripeAccount(event.creatorAddress.toLowerCase());
