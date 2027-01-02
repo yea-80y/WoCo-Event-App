@@ -24,6 +24,7 @@
   import CheckinPanel from "./CheckinPanel.svelte";
   import EditEventPanel from "../events/EditEventPanel.svelte";
   import CancellationStatus from "./CancellationStatus.svelte";
+  import { pageRefresh } from "../pages/page-refresh.svelte.js";
   import UndeliveredTickets from "./UndeliveredTickets.svelte";
   import ReplaceTicket from "./ReplaceTicket.svelte";
   import { cancellationNoticeTemplate } from "./cancellation-notice.js";
@@ -189,6 +190,7 @@
 
   /** #644: cancelled, but the organiser's own page feed could not be re-signed from here. */
   let cancelPageNotUpdated = $state(false);
+  let cancelledJustNow = $state(false);
 
   /**
    * Re-sign the organiser's page feed with the cancellation. Pressing cancel on
@@ -1170,6 +1172,7 @@
         pageNotUpdated={cancelPageNotUpdated}
         onupdatepage={updateCancelledPage}
         onnotify={openCancellationNotice}
+        justNow={cancelledJustNow}
       />
     {/if}
 
@@ -1244,12 +1247,12 @@
           // doesn't flash the pre-edit event.
           cacheSet(cacheKey.event(eventId), feed, TTL.EVENT);
         }}
-        ondeleted={() => {
-          cacheDel(cacheKey.event(eventId));
-          navigate("/creator/events");
-        }}
+        ondeleted={() => cacheDel(cacheKey.event(eventId))}
+        onleave={() => navigate("/creator/events")}
         oncancelled={(feed, feedUpdated) => {
           event = feed;
+          cancelledJustNow = true;
+          void pageRefresh.now();
           cancelPageNotUpdated = !feedUpdated;
           cacheSet(cacheKey.event(eventId), feed, TTL.EVENT);
           openCancellationNotice();

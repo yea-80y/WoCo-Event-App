@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const SRC = fileURLToPath(new URL("../src", import.meta.url));
 const READS = /\b(getEvent|getEventOnce|getEventForDisplayMemo|readEventDetails|getEventForOwner|getSettledEvent|listEvents|getCreatorEvents|readSiteEventsList|resolveOwnEventLocally|eventKeys|cancellationGate|readSiteConfig|resolveSiteConfig|resolveSiteConfigOrNull|resolveSiteEventSigner|getSiteTheme|getCreatorSites|readCreatorEvents|getEventsSnapshot|getEventBySigner|getEventForOwnerRead|readSale|resolveSeriesPayment)\(/;
-const ASKS = /\b(eventRefusal|eventVerdict|siteVerdict|siteRefusal|listRefusal|accountVerdict|withoutHidden|pageGate)\(|filter\(showable\)/;
+const ASKS = /\b(eventRefusal|eventVerdict|siteVerdict|siteRefusal|listRefusal|accountVerdict|buildVerdict|withoutHidden|pageGate)\(|filter\(showable\)/;
 
 const HOLDER = "somebody who paid: their ticket, their entry, their refund";
 const OWN = "the organiser's own screen: it shows the mark, and they can put it right and appeal";
@@ -64,7 +64,6 @@ const ROUTES: Record<string, "asks" | string> = {
   "routes/sites.ts (top)": "helpers: each route below asks for itself",
   "routes/sites.ts GET /mine": "asks, and marks it: the organiser's own list",
   "routes/sites.ts GET /:id": "asks",
-  "routes/sites.ts GET /:id/events": "asks",
   "routes/sites.ts GET /:id/events-full": "asks",
   "routes/sites.ts POST /": "asks",
   "routes/sites.ts POST /:id/deploy": "asks",
@@ -94,6 +93,7 @@ const LIBS: Record<string, "asks" | string> = {
   "lib/resale/trim.ts": "only lowers what is up for resale",
   "lib/resale/winding.ts": "takes a ticket off sale once nobody paying needs it",
   "lib/seating/seat-state-gate.ts": "which seats are free; the hold itself asks",
+  "lib/site/pages-behind.ts": "asks",
   "lib/site/service.ts": "the read itself",
   "lib/site/site-event-copies.ts": "asks",
   "lib/site/site-events-list.ts": "a kept list, filtered per answer (withoutHidden)",

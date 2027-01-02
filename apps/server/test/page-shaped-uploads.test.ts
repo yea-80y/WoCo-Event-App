@@ -293,6 +293,38 @@ test("the SOC relay takes the root of a page this server built for the same acco
   assert.match((await post("/api/swarm/bytes", { dataB64: b64(root) }, owner)).error, A_PAGE);
 });
 
+test("a page's update is taken for the build it was last handed out for, however late the other's signature", async () => {
+  const { recordUpload } = await import("../src/lib/swarm/storage-ledger.js");
+  const { mantarayNodeAddress } = await import("@woco/shared/swarm/mantaray");
+  const { beeFeedUpdateIdentifier } = await import("@woco/shared");
+  const { beginDeploy, updateAddress, updateTaken } = await import("../src/lib/site/deploy-guard.js");
+  const who = await verifiedAccount();
+  const [older, newer] = [siteRoot(), v01Root()];
+  for (const root of [older, newer]) recordUpload(who.parent, { ref: mantarayNodeAddress(root), bytes: 1, kind: "site-deploy", batchId: "aa".repeat(32), target: "etherna" });
+  const owner = "0x" + "11".repeat(20);
+  const at = (index: number) => ({ owner, topic: "late", index });
+  const handOut = (root: Uint8Array, key: string) =>
+    beginDeploy(key)!({ ...at(3), build: { manifest: "ab".repeat(32), latestRef: mantarayNodeAddress(root), words: "", dest: "etherna" } });
+  const sign = (root: Uint8Array, index = 3) => {
+    const span = Buffer.alloc(8);
+    span.writeUInt32LE(root.length, 0);
+    return post("/api/swarm/soc", { owner, identifier: Buffer.from(beeFeedUpdateIdentifier("late", index)).toString("hex"), signature: "33".repeat(65), span: span.toString("hex"), payload: Buffer.from(root).toString("hex") }, who);
+  };
+  /** Past this check, and stopped later on the made-up signature. */
+  const taken = async (r: ReturnType<typeof sign>) => assert.match((await r).error, /signature/i);
+  const SINCE = { status: 409, error: "This page was published again meanwhile, in another tab or on another device, so this version did not go out. Publish again to put it online." };
+
+  handOut(older, "late:1");
+  await taken(sign(older));
+  handOut(newer, "late:2");
+  assert.deepEqual(await sign(older), SINCE, "before the newer one is signed");
+  await taken(sign(newer));
+  assert.ok(updateTaken(updateAddress(at(3))));
+  assert.deepEqual(await sign(older), SINCE, "and after it is stored");
+  await taken(sign(newer)); // sent once more
+  await taken(sign(older, 4)); // nothing was handed out there: as after a restart
+});
+
 test("a page this server built does not carry a chunk that reads as a page as a whole", async () => {
   const { recordUpload } = await import("../src/lib/swarm/storage-ledger.js");
   const { mantarayNodeAddress } = await import("@woco/shared/swarm/mantaray");

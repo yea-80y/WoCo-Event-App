@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Site, SiteEventAnswer } from "@woco/shared";
-import { readSiteEvents } from "../src/lib/api/site-events.js";
+import { readSiteEvents, withPublishedNames } from "../src/lib/api/site-events.js";
 
 const [A, B] = ["1a2b3c40-0000-4000-8000-000000000001", "1a2b3c41-0000-4000-8000-000000000001"];
 const NOW = Date.parse("2027-01-10T12:00:00.000Z");
@@ -27,6 +27,21 @@ test("one event that could not be read stops the publish, by name: going on woul
   assert.match(read.error!, /"summer-party".*nothing was published - try again/);
   assert.match((await readSiteEvents(site, events, says({ eventId: A, head: head("x") }, { eventId: B, unread: true }))).error!, /one of this website's events/, "never published, it has no words yet");
   assert.equal((await readSiteEvents(site, events, says({ eventId: B, head: head("Quiz") }))).ok, true, "one that can have no page stops nothing");
+});
+
+test("an address given by a publish this copy never saw is kept, words and all", async () => {
+  const published = (eventNames?: Record<string, string>) => async () => ({ status: "found", scanClean: true, version: 3, value: { ...site, theme: "older", eventNames } }) as never;
+  const merged = await withPublishedNames({ ...site, eventNames: { [A]: "old-words", x: "mine" } }, "0x1", published({ [A]: "summer-party", [B]: "quiz" }));
+  assert.deepEqual(merged, { ...site, eventNames: { [A]: "summer-party", [B]: "quiz", x: "mine" } }, "the published words win, and nothing else of that publish is taken");
+  assert.deepEqual((await withPublishedNames(site, "0x1", published(undefined))).eventNames, site.eventNames);
+  assert.equal(await withPublishedNames(site, "0x1", async () => ({ status: "absent" }) as never), site, "nothing published under this key: nothing to keep");
+});
+
+test("addresses that could not be read for certain stop the publish: an event would change its address in silence", async () => {
+  const found = { status: "found", version: 3, value: { ...site, eventNames: { [B]: "quiz" } } };
+  for (const read of [{ status: "unavailable", reason: "timeout" }, { ...found, scanClean: false }]) {
+    await assert.rejects(withPublishedNames(site, "0x1", async () => read as never), /Could not check the addresses.*nothing was published - try again/);
+  }
 });
 
 test("a refusal is passed on as it is; a gateway's error page is not", async () => {
