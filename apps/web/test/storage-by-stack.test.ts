@@ -36,6 +36,8 @@ const CLASSES: Readonly<Record<string, [StorageClass, string]>> = {
   "woco:audience-sync:": ["parent", "+ parent"],
   "woco:audience-sync-status:": ["parent", "+ parent"],
   "woco:auth:passkey-meta:": ["parent", "+ parent"],
+  "woco:email-draft:": ["parent", "+ parent + draft id"],
+  "woco:email-sent:": ["parent", "+ parent + draft id"],
   "woco:holding:collect:": ["parent", "+ parent (web lock name)"],
   "woco:holding:collected:": ["parent", "+ parent"],
   "woco:holding:save:": ["parent", "+ owner (web lock name)"],
