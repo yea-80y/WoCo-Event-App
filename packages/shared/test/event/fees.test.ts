@@ -201,16 +201,33 @@ test("cover mode headline and receipt: fee included and labelled without a perce
 });
 
 test("a resold ticket's buyer pays the booking fee: the organiser's own, or the one that covers this sale's fees", () => {
-  const absorbed = payment({ feePassedToCustomer: false }), pct = payment({ feePassedToCustomer: true, buyerFeePercent: 7 }), cover = payment({ feePassedToCustomer: true, coverFees: { stripeBp: 100, stripeFixedMinor: 1, radarMinor: 0 } });
+  const absorbed = payment({ feePassedToCustomer: false }), pct = payment({ feePassedToCustomer: true, buyerFeePercent: 7 }), low = payment({ feePassedToCustomer: true, buyerFeePercent: 4.5 }), cover = payment({ feePassedToCustomer: true, coverFees: { stripeBp: 100, stripeFixedMinor: 1, radarMinor: 0 } });
   for (const p of [absorbed, payment(), payment({ coverFees: { stripeBp: 1, stripeFixedMinor: 1, radarMinor: 0 } })]) {
-    const a = cardOrderAmounts(resalePayment(p), 1000, 2);
+    const r = resalePayment(p, 1000, 2), a = cardOrderAmounts(r, 1000, 2);
     assert.deepEqual([a.mode, a.subtotalMinor, a.bookingFeeMinor], ["cover", 2000, coverFeeMinor(2000, COVER_FEE_RATES)]);
-    // Two sales of one seat leave the organiser no less than one.
-    assert.ok(acceptedCoverFeeRates(resalePayment(p).coverFees), "checkout takes the rates it is priced with");
+    assert.ok(acceptedCoverFeeRates(r.coverFees), "checkout takes the rates it is priced with");
   }
-  assert.deepEqual([resalePayment(pct), resalePayment(cover)], [pct, cover]);
+  assert.equal(resalePayment(pct, 1000, 2), pct, "theirs covers it: theirs");
+  assert.deepEqual(resalePayment(cover, 1000, 2).coverFees, COVER_FEE_RATES, "rates from before a rise, that would fall short");
+  assert.equal(resalePayment(low, 1000, 1).coverFees, COVER_FEE_RATES);
+  assert.equal(cardOrderAmounts(resalePayment(low, 1000, 1), 1000, 1).totalMinor, 1069, "not 1045");
   assert.equal(absorbed.feePassedToCustomer, false, "the organiser's own sales keep their setting");
-  assert.equal(headlinePrice(resalePayment(absorbed))!.feeLabel !== null, true, "the page names the fee");
+  assert.equal(headlinePrice(resalePayment(absorbed, 1000, 1))!.feeLabel !== null, true, "the page names the fee");
+});
+
+test("a resale never costs the organiser, whatever they charge, on any UK-list card, and never charges less than their own fee", () => {
+  const settings = [{ feePassedToCustomer: false }, { feePassedToCustomer: true, coverFees: COVER_FEE_RATES }, ...[4.5, 5, 6, 7.5, 10, 25].map((buyerFeePercent) => ({ feePassedToCustomer: true, buyerFeePercent }))];
+  let own = 0, raised = 0;
+  for (const p of settings) for (let unit = 50; unit <= 30_000; unit += 83) for (const qty of [1, 2, 3, 7, 10]) {
+    const r = resalePayment(p, unit, qty), a = cardOrderAmounts(r, unit, qty), first = cardOrderAmounts(p, unit, qty);
+    for (const bp of [150, 190, 250, COVER_FEE_RATES.stripeBp]) {
+      const left = a.totalMinor - Math.round((a.totalMinor * bp) / 10_000) - COVER_FEE_RATES.stripeFixedMinor - platformFeeMinor(a.subtotalMinor);
+      assert.ok(left >= a.subtotalMinor, `${JSON.stringify(p)} ${unit} x ${qty} at ${bp}: ${left} of ${a.subtotalMinor} given back`);
+    }
+    assert.ok(a.bookingFeeMinor >= first.bookingFeeMinor);
+    if (r === p) own++; else { raised++; assert.equal(a.bookingFeeMinor, coverFeeMinor(a.subtotalMinor, COVER_FEE_RATES), "and no more than it takes"); }
+  }
+  assert.ok(own > 1000 && raised > 1000, `${own} ${raised}`);
 });
 
 test("cover rates only count with the booking fee on, and only accepted sets are accepted", () => {

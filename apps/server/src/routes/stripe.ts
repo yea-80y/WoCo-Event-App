@@ -1213,7 +1213,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
         sessionAmount: seatedLines.amounts.totalMinor,
         subtotalAmount: seatedLines.amounts.subtotalMinor,
       }
-    : computeCardFees(resale ? resalePayment(series.payment) : series.payment, priceFloat, quantity);
+    : computeCardFees(resale ? resalePayment(series.payment, Math.round(priceFloat * 100), quantity) : series.payment, priceFloat, quantity);
 
   // Find the organiser's connected account
   const organiserRecord = getStripeAccount(event.creatorAddress.toLowerCase());

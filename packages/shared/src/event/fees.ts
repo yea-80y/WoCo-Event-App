@@ -104,11 +104,15 @@ export function coverFeeMinor(subtotalMinor: number, rates: CoverFeeRates): numb
 }
 
 /**
- * How a resold ticket is priced, for checkout and every page that shows it: the organiser's own
- * booking fee, or, where they charge none, the one that covers this second sale's fees.
+ * How an order of resold tickets is priced, for checkout and every page that shows it: the
+ * organiser's own booking fee, or the one that covers this second sale's fees where theirs is
+ * lower or none. The seller gets the whole ticket price back, so a lower one would be the
+ * organiser's loss at every resale.
  */
-export function resalePayment<T extends FeeSettings>(payment: T): T {
-  if (!RESALE_BUYER_PAYS_FEE || payment.feePassedToCustomer === true) return payment;
+export function resalePayment<T extends FeeSettings>(payment: T, unitMinor: number, quantity: number): T {
+  if (!RESALE_BUYER_PAYS_FEE) return payment;
+  const own = cardOrderAmounts(payment, unitMinor, quantity);
+  if (own.bookingFeeMinor >= coverFeeMinor(own.subtotalMinor, COVER_FEE_RATES)) return payment;
   return { ...payment, feePassedToCustomer: true, coverFees: COVER_FEE_RATES };
 }
 

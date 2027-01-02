@@ -333,6 +333,7 @@ test("resold: the buyer pays the booking fee where the organiser pays it on thei
   for (const [what, payment, orig, again] of [
     ["the organiser pays the fees", price, 1000, 1069],
     ["their own %", { ...price, feePassedToCustomer: true, buyerFeePercent: 10 }, 1100, 1100],
+    ["their own %, too low to cover a second sale", { ...price, feePassedToCustomer: true, buyerFeePercent: 4.5 }, 1045, 1069],
     ["the fees covered", { ...price, feePassedToCustomer: true, coverFees: COVER_FEE_RATES }, 1069, 1069],
   ] as const) {
     chain.sold = 40n;
