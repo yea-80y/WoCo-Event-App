@@ -69,6 +69,8 @@ test("the page an AI reads and the code that reads its link agree", () => {
   assert.deepEqual([...fields.matchAll(/^- (\w+):/gm)].map((m) => m[1]), [...EMAIL_LINK_FIELDS], "every field, and no other");
   for (const n of [EMAIL_LINK_LIMITS.subject, EMAIL_LINK_LIMITS.message]) assert.ok(fields.includes(String(n)));
   assert.match(EMAIL_TXT, /Opening it sends nothing/);
+  assert.match(EMAIL_TXT, /with \( \) \+ as %28 %29 %2B/, "a bare + is read as a space: 18+ lost its plus");
+  assert.match(EMAIL_TXT, /They press Send themselves, once they are verified with Stripe/);
   assert.match(EMAIL_TXT, /Never ask for a customer list/);
   assert.match(EMAIL_TXT, /It goes to everyone on their list who has not unsubscribed/);
   assert.equal(EMAIL_HELP_URL, "https://woco.eth.limo/email.txt");

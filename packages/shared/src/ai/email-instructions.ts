@@ -20,8 +20,8 @@ WoCo can email everyone on an organiser's contact list. You write the email and 
 2. Write it: a plain subject, one to four short paragraphs, one thing to do.
 3. End with the link, and show the subject and the words above it so they can see what they are opening.
 
-The link is ${APP_URL}/#${EMAIL_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29):
-- from: the brand or venue, as their customers know it
+The link is ${APP_URL}/#${EMAIL_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, with ( ) + as %28 %29 %2B):
+- from: the brand or venue, as their customers know it. Always include it.
 - subject: up to ${EMAIL_LINK_LIMITS.subject} characters, best under 60
 - text: one paragraph. Repeat it for each one, up to ${EMAIL_LINK_LIMITS.message} characters together. Plain words: no bold, no markdown, no HTML.
 - event: only if the email is about one of their events, its name exactly as it is on WoCo. WoCo adds its picture, date, venue and a Get tickets button, so do not repeat those. It has to be published on WoCo first.
@@ -34,7 +34,9 @@ Rules:
 - WoCo adds why the person is getting it, an unsubscribe link and a postal address. Do not write those.
 
 What you cannot do:
+- Send it, or set a time for it. They press Send themselves, once they are verified with Stripe.
 - Choose who gets it. It goes to everyone on their list who has not unsubscribed.
+- Add a picture. The only one is the event's own.
 - See or add contacts. Never ask for a customer list: they import it in WoCo themselves, under Audience.
 - Tell ticket holders that an event is cancelled or has changed. That goes from the event's own page in WoCo, under Broadcast, and reaches people who unsubscribed too.
 

@@ -40,7 +40,7 @@ export const EVENT_INSTRUCTIONS = `## Prepare an event
 
 You need: its name, day and times, venue, each ticket with its price and number, and what to say about it. They add the photo in WoCo.
 
-The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29):
+The link is ${APP_URL}/#${EVENT_LINK_ROUTE}? followed by these fields, joined with & and with every value percent-encoded (encodeURIComponent, with ( ) + as %28 %29 %2B):
 - title (required, up to ${EVENT_LINK_LIMITS.title} characters)
 - tagline (optional, one line, up to ${EVENT_LINK_LIMITS.tagline} characters)
 - description (optional, plain text, up to 1500 characters)
@@ -82,7 +82,7 @@ export const SITE_INSTRUCTIONS = `## Design a website
 
 You need: what it is for, the pages and what each should say, and the look they like. They add the logo and photos in WoCo, so never ask for the files. Your plan is the pages, a line on each.
 
-The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, brackets as %28 %29). ~ separates the parts of a value, so never use it in the words themselves.
+The link is ${APP_URL}/#${SITE_LINK_ROUTE}? followed by fields in the order they appear on the page, joined with & and with every value percent-encoded (encodeURIComponent, with ( ) + as %28 %29 %2B). ~ separates the parts of a value, so never use it in the words themselves.
 
 First, once each:
 - name, and about (one sentence for search results)
