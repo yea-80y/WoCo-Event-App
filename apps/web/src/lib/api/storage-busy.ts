@@ -11,6 +11,12 @@
 import type { ApiResponse } from "@woco/shared";
 
 export const STORAGE_BUSY_CODE = "STORAGE_BUSY";
+/**
+ * The page was published moments ago, perhaps by this app itself (creator/pages): the server keeps
+ * it to that publish until its pointer is in (10 s at most, `deploy-guard.ts`). Worth the same one retry.
+ */
+export const DEPLOY_IN_PROGRESS_CODE = "DEPLOY_IN_PROGRESS";
+const DEPLOY_IN_PROGRESS_WAIT_MS = 11_000;
 
 /** Used when the refusal carries no usable wait. */
 const DEFAULT_WAIT_MS = 65_000;
@@ -26,12 +32,13 @@ export interface StorageBusyRetryOptions {
 }
 
 export function isStorageBusy(resp: { ok: boolean; code?: string }): boolean {
-  return !resp.ok && resp.code === STORAGE_BUSY_CODE;
+  return !resp.ok && (resp.code === STORAGE_BUSY_CODE || resp.code === DEPLOY_IN_PROGRESS_CODE);
 }
 
 /** The refusal's `retryAfterMs`, bounded; the default when absent or unusable. */
 export function storageBusyWaitMs(resp: unknown): number {
-  const v = (resp as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+  const { retryAfterMs: v, code } = (resp ?? {}) as { retryAfterMs?: unknown; code?: unknown };
+  if (code === DEPLOY_IN_PROGRESS_CODE) return DEPLOY_IN_PROGRESS_WAIT_MS;
   if (typeof v !== "number" || !Number.isFinite(v)) return DEFAULT_WAIT_MS;
   return Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, v));
 }

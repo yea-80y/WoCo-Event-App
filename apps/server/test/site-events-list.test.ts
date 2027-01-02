@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
-  HOUR, MIN, chunks, event, faulty, feeds, indexOf, indexTopic, list, organiser, passkeyRemoved, publishedPages, reads, save, saved, service, shared, signed, site, until, visit, withoutSwarm, world,
+  HOUR, MIN, chunks, event, faulty, feeds, indexOf, indexTopic, list, organiser, passkeyRemoved, publishedPages, reads, rereads, save, saved, service, shared, signed, site, until, visit, withoutSwarm, world,
 } from "./helpers/kept-pages.js";
 
 test("a copy older than 5 minutes is answered at once and read again behind; after a day the visitor waits", async () => {
@@ -111,12 +111,23 @@ test("an event this server changes, or confirms on chain, drops the lists that s
   assert.deepEqual([reads(withA), reads(withB)], [3, 1]);
 });
 
+test("a save that names its event drops the lists that show it, and none of the organiser's others", async () => {
+  const o = organiser();
+  const [a, b] = [await event(o), await event(o)];
+  const [withA, withB] = [site(o, [a]), site(o, [b])];
+  await Promise.all([visit(withA), visit(withB)]);
+  assert.equal((await save(o, (await signed(o, a, { title: "New date" })).body)).status, 200);
+  assert.deepEqual((await visit(withA)).titles, ["New date"]);
+  await visit(withB);
+  assert.deepEqual([reads(withA), reads(withB)], [2, 1]);
+});
+
 test("a changed list is read again by itself, so the next visitor finds it ready", async () => {
   const o = organiser();
   const [a, b] = [await event(o), await event(o)];
   const siteId = site(o, [a]);
   await visit(siteId);
-  list.__siteEventsListTestHooks.setRereadAfterMs(5);
+  rereads.setWaits(5);
   feeds.set(indexTopic(siteId), indexOf(siteId, o, [a, b]));
   list.siteEventsChanged(siteId);
   await until(() => reads(siteId) === 2, "a read no visitor asked for");
@@ -164,6 +175,56 @@ test("an event that cannot be read is left out, but never out of a whole list st
     await new Promise((r) => setTimeout(r, 50));
     assert.equal((await visit(siteId)).titles?.length, 2, "the whole list stays, also once that read has ended");
   }
+});
+
+test("a save's own read that misses an event is made again until it is whole: no visitor waits for that", async () => {
+  const o = organiser();
+  const [a, b] = [await event(o), await event(o)];
+  const siteId = site(o, [a, b]);
+  await visit(siteId);
+  rereads.setWaits(5, [60]);
+  const broken = [...chunks].find(([, raw]) => Buffer.from(raw).includes(b))![0];
+  faulty.add(broken);
+  saved.organiserSaved(o.account.address.toLowerCase());
+  await until(() => reads(siteId) >= 3, "read again although nobody asked");
+  assert.equal((await withoutSwarm(() => visit(siteId))).titles?.length, 1, "what there is meanwhile");
+  faulty.clear();
+  await until(async () => (await withoutSwarm(() => visit(siteId))).titles?.length === 2, "whole, with no visitor waiting");
+  const done = reads(siteId);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(reads(siteId), done, "and then left alone");
+});
+
+test("a published website whose list is not found is not looked for by every visitor, and never loses one it had", async () => {
+  const o = organiser();
+  const [empty, full] = [site(o, []), site(o, [await event(o)])];
+  await publishedPages([empty, full].map((id) => ({ kind: "site", id, o, at: "2026-12-01T00:00:00.000Z" })));
+  await visit(full);
+  for (const siteId of [empty, full]) feeds.delete(indexTopic(siteId));
+  await visit(empty);
+  assert.deepEqual((await withoutSwarm(() => visit(empty))).listed, []);
+
+  world.ahead = 6 * MIN;
+  const before = reads(full);
+  await visit(full);
+  await until(() => reads(full) === before + 1, "the read behind it");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await withoutSwarm(() => visit(full))).titles?.length, 1);
+});
+
+test("a published website's list that cannot be read is tried again by itself, a made-up one's is not", async () => {
+  const o = organiser();
+  const [siteId, madeUp] = [site(o, [await event(o)]), shared.newOwnedSiteId(o.account.address)];
+  await publishedPages([{ kind: "site", id: siteId, o, at: "2026-12-01T00:00:00.000Z" }]);
+  const page = feeds.get(indexTopic(siteId))!;
+  for (const id of [siteId, madeUp]) feeds.set(indexTopic(id), "error");
+  rereads.setWaits(5, [30]);
+  for (const id of [siteId, madeUp]) assert.equal((await visit(id)).status, 503);
+  const asked = reads(madeUp);
+  await until(() => reads(siteId) > asked + 1, "tried again");
+  feeds.set(indexTopic(siteId), page);
+  await until(async () => (await withoutSwarm(() => visit(siteId)).catch(() => null))?.titles?.length === 1, "ready again");
+  assert.equal(reads(madeUp), asked);
 });
 
 test("a deleted event is not a missing one: the list without it is kept as whole", async () => {

@@ -247,6 +247,8 @@ If the £2 does apply, add ~$24/yr and the total becomes ~$38/yr — enough to m
 
 **Buyer pays fees** (`coverFees`): one order-level "Booking fee" line, the smallest that leaves the organiser at least the ticket subtotal at `COVER_FEE_RATES` (shared `features.ts`: the dearest UK-list card, 3.15% + 20p, Radar 0p) plus our 1.5% (`coverFeeMinor`). Stripe rounds to the nearest penny, half up (checked against sandbox balance transactions 2026-10-19). Each series stores the rates it was published with; checkout recomputes from that copy and refuses sets not in `ACCEPTED_COVER_FEE_RATES`, so a rate change (e.g. Radar to 8p) never makes a published page advertise one price and charge another - keep the old set in the accepted list when changing. Any surplus on cheaper cards stays with the organiser (direct charges).
 
+**Resold tickets** (owner, 2027-01-01; resale is off, `resaleAllowed`): the buyer of a resold ticket always pays a booking fee. Where the organiser set one it is theirs, on both sales; with **You pay fees** it is the "Buyer pays fees" amount, so the second sale's card and platform fees never fall on the organiser (`resalePayment`, switch `RESALE_BUYER_PAYS_FEE`). A low percent fee that falls short of the fees on the first sale falls short by as much on the resale. The seller is refunded the ticket price, never the booking fee they paid. Our fee is taken on both sales.
+
 Either way, **price on value not cost** — §7's anchors (Mailchimp $900/yr at 10k contacts, Squarespace £144/yr) set the price, not our margin floor.
 
 ### Payout timing is a RISK CONTROL, not a feature — LAUNCH BLOCKER

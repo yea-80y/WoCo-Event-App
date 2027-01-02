@@ -9,6 +9,7 @@
   import RosterScreen from "./lib/scanner/RosterScreen.svelte";
   import ProvisionScreen from "./lib/scanner/ProvisionScreen.svelte";
   import BootFailed from "./lib/scanner/BootFailed.svelte";
+  import { clockTime } from "./lib/scanner/admission.js";
 
   let tab = $state<"scan" | "roster">("scan");
   let refreshing = $state(false);
@@ -80,6 +81,17 @@
         {scanner.passDead}. This phone has stopped checking people in - ask the organiser for a new door pass.
         <button class="banner-action" onclick={() => scanner.reprovision()}>Scan new door pass</button>
       </div>
+    {:else if scanner.listState?.kind === "until"}
+      <!-- Said while there is still a connection: afterwards it is too late to act on. -->
+      <div class="banner" class:dead={!scanner.online} class:note={scanner.online}>
+        {#if scanner.online}
+          The final ticket list is ready from {clockTime(scanner.listState.from, scanner.now)}. Until this phone has it, WoCo checks each ticket, so keep it connected. After that it works with no signal.
+        {:else}
+          Offline - check-in is paused. WoCo has to confirm each ticket until the final list is ready, from {clockTime(scanner.listState.from, scanner.now)}. Get this phone back online.
+        {/if}
+      </div>
+    {:else if !scanner.online && (scanner.listState?.kind === "due" || scanner.listState?.kind === "unknown")}
+      <div class="banner dead">Offline - check-in is paused. Connect this phone once to get the final ticket list. After that it works with no signal.</div>
     {:else if !scanner.online && scanner.doorMode === "single"}
       <div class="banner offline">Offline - this is the only scanner on this pass, so it keeps checking people in and syncs when back online.</div>
     {:else if !scanner.online}
@@ -194,6 +206,10 @@
     padding: 0.5rem 0.85rem;
     font-size: 0.8125rem;
     line-height: 1.4;
+  }
+  .banner.note {
+    background: var(--bg-input);
+    color: var(--text-secondary);
   }
   .banner.offline {
     background: var(--warning-subtle);

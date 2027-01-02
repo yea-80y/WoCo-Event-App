@@ -24,11 +24,10 @@
  * on Etherna). The read shape works identically on both stores.
  */
 
-import { Signature } from "@ethersphere/bee-js";
+import { socSigner } from "@woco/shared/swarm/soc-signer";
 import {
   calculateCacAddress,
   calculateSocAddress,
-  socSignDigest,
   encodeSpan,
   readVersionedContentFeed,
   type VersionedFeedRead,
@@ -192,18 +191,14 @@ export async function uploadSignedSoc(
   // Re-derive the CAC address and verify the signature recovers to `owner` over
   // concat(identifier, cacAddress). This is the gate: a mismatched owner/payload
   // is rejected before any postage is spent.
-  const cacAddress = calculateCacAddress(span, payload);
-  const digest = socSignDigest(identifier, cacAddress);
-  let recovered: string;
-  try {
-    recovered = new Signature(signature).recoverPublicKey(digest).address().toHex().toLowerCase();
-  } catch {
+  const signer = socSigner(identifier, calculateCacAddress(span, payload), signature);
+  if (signer === null) {
     const err = new Error("SOC signature is malformed") as Error & { status: number };
     err.status = 400;
     throw err;
   }
   const ownerHex = bytesToHex(owner).toLowerCase();
-  if (recovered.replace(/^0x/, "") !== ownerHex) {
+  if (signer !== ownerHex) {
     const err = new Error("SOC signature does not match owner") as Error & { status: number };
     err.status = 400;
     throw err;

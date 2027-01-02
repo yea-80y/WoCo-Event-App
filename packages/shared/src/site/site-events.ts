@@ -16,6 +16,10 @@ import type { Site, SiteEventEntry } from "./types.js";
 /** Most events one publish can give a page. A site's list holds about 124 (one 4 KB page). */
 export const SITE_EVENTS_MAX = 200;
 
+/** The events a publish asks about: those on the site's list, then those with an address from an earlier publish. */
+export const siteEventIds = (site: Pick<Site, "eventNames">, events: readonly Pick<SiteEventEntry, "eventId">[]): string[] =>
+  [...new Set([...events.map((e) => e.eventId), ...Object.keys(site.eventNames ?? {})])].slice(0, SITE_EVENTS_MAX);
+
 export interface SiteEventCopy {
   eventId: string;
   featured?: true;
@@ -71,6 +75,26 @@ export type SiteEventAnswer =
   | { eventId: string; head: SiteEventCopy["head"]; keep?: true }
   | { eventId: string; gone: true }
   | { eventId: string; unread: true };
+
+/** One published page, a website or a single event's, whose files no longer say what its events say. */
+export interface PageBehind {
+  kind: "site" | "event";
+  /** Its site id or event id. */
+  id: string;
+  /** What its organiser calls it. */
+  name?: string;
+  /** The WoCo name the organiser put on the event, which its page is published with. */
+  label?: string;
+  /** A mark of what a publish now would store: one that asks for the same again was published for nothing. */
+  wants: string;
+}
+
+/** An organiser's (`GET /api/sites/mine/behind`). */
+export interface PagesBehind {
+  pages: PageBehind[];
+  /** Something could not be read just now, so a page may be behind that is not named. */
+  unsure: boolean;
+}
 
 /**
  * What a publish of `site` stores of its events: those a page shows, and those with an address from

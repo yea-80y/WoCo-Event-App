@@ -3,9 +3,12 @@
   import { subEnsWebUrl } from '@woco/shared';
   import { routeHref } from '../../router/router.svelte.js';
   import { reportPath } from '../../report/report-link.js';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { getSiteRuntimeVersion } from '../../api/sites.js';
   import { runtimeUpdateAvailable } from './runtime-update.js';
+  import { pageRefresh } from '../pages/page-refresh.svelte.js';
+  import { STILL_OLD } from '../pages/pages-words.js';
+  import UpdatePages from '../pages/UpdatePages.svelte';
 
   interface Props {
     sites: MySiteRecord[];
@@ -39,6 +42,11 @@
   onMount(() => {
     void getSiteRuntimeVersion().then((v) => { latestRuntime = v; });
   });
+
+  /** Websites that could not be brought up to date by themselves: their cards say so, and the notice above need not. */
+  const stuck = $derived(new Map(pageRefresh.stuck.map((p) => [p.id, p])));
+  const allHere = $derived(stuck.size > 0 && sites.filter((s) => stuck.has(s.siteId)).length === stuck.size);
+  $effect(() => (allHere ? untrack(pageRefresh.line) : undefined));
 
   let showAdvanced = $state(false);
   let advancedId = $state('');
@@ -127,6 +135,7 @@
         {#each sites as rec (rec.siteId)}
           {@const img = logoUrl(rec)}
           {@const isLoading = loadingId === rec.siteId}
+          {@const old = stuck.get(rec.siteId)}
           <article class="card" style="--site-accent: {rec.accentColor};">
             <!-- Card banner -->
             <div class="card-banner">
@@ -156,9 +165,16 @@
               {#if rec.removed}
                 <p class="card-meta">WoCo took this website down. Think that's wrong? <a href={routeHref(reportPath("site", rec.siteId))}>Tell us</a>.</p>
               {:else if rec.publishedAt}
-                <p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>
+                {#if !old}<p class="card-meta">Published {timeAgo(rec.publishedAt)}</p>{/if}
               {:else}
                 <p class="card-meta">Not yet published - saved on this device only</p>
+              {/if}
+
+              {#if old}
+                <div class="card-stuck">
+                  <p>{STILL_OLD}.</p>
+                  <UpdatePages pages={[old]} />
+                </div>
               {/if}
 
               {#if runtimeUpdateAvailable(rec, latestRuntime)}
@@ -511,6 +527,16 @@
     font-weight: 600;
     margin: 0;
   }
+
+  .card-stuck {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.8125rem;
+    color: var(--text-secondary);
+  }
+  .card-stuck > p { margin: 0; }
 
   .card-url {
     display: flex;

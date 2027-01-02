@@ -719,7 +719,7 @@ test("live I/O: every removal write is paced - feeds, events, websites' and page
   const vw = readFileSync(new URL("../src/lib/swarm/verified-write.ts", import.meta.url), "utf8");
   assert.match(vw, /\.\.\.\(args\.paceWhenBusy \? \{ paceWhenBusy: true \} : \{\}\),\n\s+transport: args\.transport,\n\s+\}\);\n\s+return verifyLanded/);
   const sites = readFileSync(new URL("../src/lib/api/sites.ts", import.meta.url), "utf8");
-  assert.equal((sites.match(/\.\.\.\(paced \? \{ paceWhenBusy: true \} : \{\}\)|\.\.\.\(opts\.paced \? \{ paceWhenBusy: true \} : \{\}\)/g) ?? []).length, 2, "deploySite and deployEventPage pace their feed update");
+  assert.equal((sites.match(/\.\.\.\((?:paced \|\| background|opts\.paced \|\| opts\.background) \? \{ paceWhenBusy: true \} : \{\}\)/g) ?? []).length, 2, "deploySite and deployEventPage pace their feed update");
   // And the moves ask for it (behaviour above: paced=true).
   assert.match(LIVE, /wocoAppUrl: io\.appUrl, site, events: read\.data\.copies, parentAddress: parent, paced: true \}/);
 });

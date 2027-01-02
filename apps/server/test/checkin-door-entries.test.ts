@@ -276,6 +276,16 @@ test("a sale is sealed per ticket, and only the door key opens it", async () => 
   assert.doesNotMatch(readFileSync(file(ev), "utf8"), /a@example\.com|A Buyer/, "nothing readable at rest");
 });
 
+test("a line says which code the ticket had when it was this person's, and a later one the new code", async () => {
+  const ev = newEvent(), pass = await issue(ev), at = { seriesId: SERIES, edition: 1 }, [was, is] = ["0x" + "A1".repeat(20), "0x" + "B2".repeat(20)];
+  const first = async () => open(ev, pass, entries.readDoorEntriesPage(ev, pass.jti, 0).log[0]!);
+  await entries.sealDoorEntries(ev, [{ ...at, owner: was }], { email: "a@example.com" });
+  assert.deepEqual(await first(), { v: 1, ...at, email: "a@example.com", owner: was.toLowerCase() });
+  await entries.replaceDoorEntries(ev, [{ ...at, owner: is }], { email: "b@example.com" });
+  assert.deepEqual(await first(), { v: 1, ...at, email: "b@example.com", owner: is.toLowerCase() });
+  assert.doesNotMatch(readFileSync(file(ev), "utf8"), new RegExp(is, "i"), "sealed with the rest");
+});
+
 test("sealing is idempotent per ticket", async () => {
   const ev = newEvent();
   const pass = await issue(ev);

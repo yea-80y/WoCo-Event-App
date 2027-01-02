@@ -906,7 +906,8 @@ async function awaitNonce(env: SafeAccountEnv, transport: SafeOpTransport, op: S
 /**
  * Read at or above `minBlock`, a few times. The device floor (#510) rises to `minBlock` only
  * once a chain read has reached it: a transport's block alone could otherwise lock every later
- * read out.
+ * read out. The op is out by now, so no failure here says what became of it: a malformed answer is
+ * asked for again like a missing one, and ends UNKNOWN, never as a refusal ("nothing was changed").
  */
 async function readBack(env: SafeAccountEnv, account: string, minBlock: number): Promise<SafeAccountState> {
   for (let i = 0; ; i++) {
@@ -915,7 +916,7 @@ async function readBack(env: SafeAccountEnv, account: string, minBlock: number):
       env.marks.raiseFloor(account, minBlock);
       return s;
     } catch (e) {
-      if (i >= 4 || !(e instanceof SafeReadError)) throw e instanceof SafeReadError ? new SafeOpUnknownError(`read-back: ${e.detail}`) : e;
+      if (i >= 4) throw new SafeOpUnknownError(`read-back: ${(e as { detail?: string }).detail ?? String(e)}`);
       await env.sleep(env.pollMs ?? 4_000);
     }
   }

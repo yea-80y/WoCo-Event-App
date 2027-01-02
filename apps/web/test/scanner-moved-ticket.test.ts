@@ -21,14 +21,14 @@ test("single phone, no signal: the old holder, then the new one, each once, and 
   await storeEvent(makePass(EV, "jti0000000000001"), list(OLD));
   const s = await openTab(t);
   assert.equal(await s.openEvent(EV), true);
-  assert.equal((await s.manualCheckin(S, 1)).kind, "checked-in");
-  assert.equal((await s.manualCheckin(S, 1)).kind, "duplicate");
+  assert.equal((await s.manualCheckin({ seriesId: S, edition: 1, owner: OLD })).kind, "checked-in");
+  assert.equal((await s.manualCheckin({ seriesId: S, edition: 1, owner: OLD })).kind, "duplicate");
 
   server.handlers.set("/pack", () => Response.json({ ok: true, data: packFor(EV, list(NEW.toUpperCase().replace("0X", "0x"))) }));
   assert.equal(await s.refreshPack(), true);
   assert.equal(s.isCheckedIn(S, 1), undefined, "the list screen offers the new holder");
-  assert.equal((await s.manualCheckin(S, 1)).kind, "checked-in");
-  assert.equal((await s.manualCheckin(S, 1)).kind, "duplicate");
+  assert.equal((await s.manualCheckin({ seriesId: S, edition: 1, owner: NEW })).kind, "checked-in");
+  assert.equal((await s.manualCheckin({ seriesId: S, edition: 1, owner: NEW })).kind, "duplicate");
   assert.equal(s.checkedInCount, 1, "one ticket");
   assert.deepEqual((await db.getPending(EV)).map((r) => r.owner).sort(), [OLD, NEW]);
 
@@ -40,7 +40,7 @@ test("single phone, no signal: the old holder, then the new one, each once, and 
   await s.sync();
   assert.deepEqual(sent.map((r) => r.owner).sort(), [OLD, NEW]);
   await waitFor(async () => (await db.getPending(EV)).length === 0);
-  assert.equal((await s.manualCheckin(S, 1)).kind, "duplicate");
+  assert.equal((await s.manualCheckin({ seriesId: S, edition: 1, owner: NEW })).kind, "duplicate");
 });
 
 test("a server that has not heard of the new code yet cannot make the phone forget who it let in", async () => {

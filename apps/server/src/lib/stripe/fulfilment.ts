@@ -378,7 +378,7 @@ export interface FulfilmentDeps {
    */
   sealDoorEntries(
     eventId: string,
-    tickets: Array<{ seriesId: string; edition: number }>,
+    tickets: Array<{ seriesId: string; edition: number; owner: string }>,
     who: { email?: string; buyerName?: string },
   ): Promise<unknown>;
   recordUndeliveredTicket(input: {
@@ -1621,7 +1621,7 @@ export async function fulfilPaidSession(
     try {
       await deps.sealDoorEntries(
         eventId,
-        claimedResults.map((r) => ({ seriesId, edition: r.edition })),
+        claimedResults.map((r) => ({ seriesId, edition: r.edition, owner: r.owner })),
         { ...(claimerEmail ? { email: claimerEmail } : {}), ...(buyerName ? { buyerName } : {}) },
       );
     } catch (err) {
@@ -1769,7 +1769,7 @@ interface SeatedMint {
 }
 
 /** One minted ticket, as the ticket email gets it. `seat`: the seat it was issued in. */
-type ClaimedTicket = { edition: number; qrContent: string; seatLabel?: string; seat?: TicketSeat };
+type ClaimedTicket = { edition: number; owner: string; qrContent: string; seatLabel?: string; seat?: TicketSeat };
 
 /**
  * The one order box every ticket of the order names: the buyer's own, or the minimal one made
@@ -1950,6 +1950,7 @@ async function mintV2(a: MintV2Args): Promise<{ accountClaimBound: boolean; unre
     const pinned = a.seated?.labels.get(seatsForBurners[i]) ?? null;
     claimedResults.push({
       edition,
+      owner: burners[i].address,
       qrContent,
       ...(pinned?.label ? { seatLabel: pinned.label } : {}),
       ...(pinned?.ticketSeat ? { seat: pinned.ticketSeat } : {}),

@@ -34,6 +34,7 @@ import { getEvent } from "../lib/event/service.js";
 import type { EventFeed } from "@woco/shared";
 import {
   acceptedCoverFeeRates,
+  resalePayment,
   listKeeps,
   MARKETING_CURRENT_VERSION,
   MARKETING_MODE_CHANGED,
@@ -1212,7 +1213,7 @@ async function createCheckout(c: Context<AppEnv>, made: MadeHold): Promise<Respo
         sessionAmount: seatedLines.amounts.totalMinor,
         subtotalAmount: seatedLines.amounts.subtotalMinor,
       }
-    : computeCardFees(series.payment, priceFloat, quantity);
+    : computeCardFees(resale ? resalePayment(series.payment) : series.payment, priceFloat, quantity);
 
   // Find the organiser's connected account
   const organiserRecord = getStripeAccount(event.creatorAddress.toLowerCase());

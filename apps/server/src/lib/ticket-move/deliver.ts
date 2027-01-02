@@ -28,7 +28,7 @@ export interface DeliverDeps {
   recordUndelivered(m: TicketMove, to: string, title: string, err: unknown): void;
   /** Close the failed emails this ticket's arrival remedies (`remediedRows`). */
   resolveFailures(m: TicketMove, to: string): void;
-  replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
+  replaceDoorEntries(eventId: string, tickets: Array<{ seriesId: string; edition: number; owner: string }>, who: { email?: string; buyerName?: string }): Promise<unknown>;
   /** Save the ticket to the account it was bought with. Whether it is saved there now; never throws. */
   saveToAccount(m: TicketMove): boolean;
   recordAttendeeEmail(eventId: string, email: string): void;
@@ -71,7 +71,7 @@ export async function deliverMove(m: TicketMove, deps: DeliverDeps): Promise<Del
   const held = ref !== null && (await deps.holdMovedTicket({
     sessionId: m.toSession, eventId: m.eventId, seriesId: m.seriesId, orderKeyRef: ref, ticket: { edition, qrContent: m.qr },
   }));
-  await deps.replaceDoorEntries(m.eventId, [{ seriesId: m.seriesId, edition }], { email, ...(buyerName ? { buyerName } : {}) });
+  await deps.replaceDoorEntries(m.eventId, [{ seriesId: m.seriesId, edition, owner: m.toOwner }], { email, ...(buyerName ? { buyerName } : {}) });
 
   // The page is display only; the seat is not: a seated ticket never goes out with a wrong or missing one.
   const ev = await deps.getEvent(m.eventId).catch(() => null);

@@ -43,7 +43,7 @@
   async function manualCheckin(r: RosterEntry): Promise<void> {
     let message: string | null = null;
     try {
-      const result = await scanner.manualCheckin(r.seriesId, r.edition);
+      const result = await scanner.manualCheckin(r);
       if (result.kind === "cant-confirm") message = `Not checked in - ${result.message}`;
       else if (result.kind === "refunded") message = "Not checked in - this ticket was refunded";
       else if (result.kind === "no-seat") message = "Not checked in - this ticket has no seat. Ask the organiser to seat it";

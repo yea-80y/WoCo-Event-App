@@ -28,6 +28,7 @@ import { resaleRoutes } from "./routes/resale.js";
 import { sweepResaleListings } from "./lib/resale/live.js";
 import { listingsHealth } from "./lib/resale/settle-listings.js";
 import { resalesHealth } from "./lib/resale/resales.js";
+import { resaleStopsHealth } from "./lib/resale/stops.js";
 import { resumeResales } from "./lib/resale/worker-live.js";
 import { undeliveredRoutes, undeliveredSummaryRoutes } from "./routes/undelivered.js";
 import { startUndeliveredNotices } from "./lib/ticket-hold/organiser-notice-live.js";
@@ -45,6 +46,11 @@ import { accountHealthSections } from "./lib/health/account-sections.js";
 import { reportsRoutes } from "./routes/reports.js";
 import { verdictRoute } from "./routes/verdict.js";
 import { contentReportsHealth, sweepClosedReports } from "./lib/report/store.js";
+import { leaveItsMark } from "./lib/report/opened.js";
+import { ncaRecordsHealth, sweepNcaRecords } from "./lib/report/nca-record.js";
+import { deskConfig, deskHealth, deskKeys } from "./lib/desk/access.js";
+import { deskApp } from "./lib/desk/app.js";
+import { deskTrailHealth, tellOfChanges } from "./lib/desk/trail.js";
 import { eventRefusal } from "./lib/takedown/gate.js";
 import { takedownsHealth } from "./lib/takedown/store.js";
 import { gatewayDenyHealth } from "./lib/takedown/gateway-deny.js";
@@ -476,6 +482,9 @@ function healthReport() {
     // somebody owed a refund for an hour, one Stripe has held for three days (the organiser's balance
     // is short), one that needs an operator, or a row present but unreadable (payouts wait).
     resales: resalesHealth(),
+    // Events whose resale has stopped for good (lib/resale/stops.ts). Alarm: one present but unreadable
+    // (that event's door phones need a signal for every ticket, and nothing new is put up or sold on).
+    resaleStops: resaleStopsHealth(),
     // Seat holds (docs/SEATING.md). Alarms: a hold directory or a seated hold file
     // present but unreadable (seated sales paused), seated holds running out by time
     // with no checkout.session.expired seen (the webhook endpoint is not sent that
@@ -509,6 +518,8 @@ function healthReport() {
     // Reports of illegal content and complaints. Red = one waits past its time, its email to us never
     // left, the store is filling up, or it cannot be read. Counts only: what is reported is never public.
     contentReports: contentReportsHealth(),
+    ncaReports: ncaRecordsHealth(),
+    desk: ((h, trail) => ({ ...h, ok: h.ok && trail.ok, trail }))(deskHealth(), deskTrailHealth()),
     // What WoCo has taken down. Red = a record cannot be read (what it names stays down; the whole
     // folder unreadable = events are neither shown nor sold), or a follow-up step keeps failing.
     // `down` is how many, never what: after restoring `.data` from a backup, compare it.
@@ -1207,6 +1218,19 @@ const port = Number(process.env.PORT) || 3001;
 console.log(`WoCo server listening on :${port}`);
 const server = serve({ fetch: app.fetch, port });
 
+// The safety desk, on its own port and only when it is set up (lib/desk/app.ts). In production the container's port is
+// published to the host alone, and only Cloudflare's tunnel is pointed at it.
+{
+  const { config, problem } = deskConfig();
+  if (problem) console.error(`[desk] not started: ${problem}`);
+  if (config) {
+    const deskPort = Number(process.env.DESK_PORT) || 3002;
+    serve({ fetch: deskApp(config, deskKeys(config)).fetch, port: deskPort });
+    console.log(`[desk] listening on :${deskPort}`);
+    setInterval(() => void tellOfChanges(), 60_000).unref();
+  }
+}
+
 // #546: follow the attendee batch's chain TTL. A top-up extends it and the price
 // oracle moves it; checkout refuses an hour before the recorded expiry.
 const refreshAttendeeTtl = () =>
@@ -1228,10 +1252,11 @@ setTimeout(() => void retryUnsentReports(), 30_000).unref();
 setInterval(() => void retryUnsentReports(), 5 * 60_000).unref();
 setTimeout(() => void retryHelpRequests(), 40_000).unref();
 setInterval(() => void retryHelpRequests(), 5 * 60_000).unref();
-setTimeout(sweepClosedReports, 9 * 60_000).unref();
-setInterval(sweepClosedReports, 24 * 60 * 60 * 1000).unref();
 setTimeout(sweepSent, 10 * 60_000).unref();
 setInterval(sweepSent, 6 * 60 * 60 * 1000).unref();
+setTimeout(() => sweepClosedReports(leaveItsMark), 9 * 60_000).unref();
+setInterval(() => sweepClosedReports(leaveItsMark), 24 * 60 * 60 * 1000).unref();
+setInterval(sweepNcaRecords, 24 * 60 * 60 * 1000).unref();
 startTakedowns();
 // #983: the organiser hears when a ticket for their event bounced, not only WoCo.
 startUndeliveredNotices();

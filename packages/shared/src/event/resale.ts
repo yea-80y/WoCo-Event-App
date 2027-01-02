@@ -16,6 +16,8 @@ export const RESALE_STOP_DEFAULT_MIN = -60;
 export const RESALE_STOP_EARLIEST_MIN = -7 * 24 * 60;
 /** The ledger moves no ticket once an event ends, and FINAL must fall before that. */
 export const RESALE_STOP_BEFORE_END_MIN = 60;
+/** With resale off a door list can be the last one from this long before the start: a phone set up on the day works with no signal. */
+export const RESALE_OFF_FINAL_MIN = -24 * 60;
 /** A hold, one payment page and its grace. Tied to the server's own times by apps/server/test/resale-times.test.ts. */
 export const RESALE_TAIL_MIN = 50;
 
@@ -34,6 +36,15 @@ export function resaleStopsAt(event: Pick<EventFeed, "startDate" | "endDate" | "
   const start = Date.parse(event.startDate);
   const ends = [event.endDate ? Date.parse(event.endDate) : start, ...(chainEndMs === null ? [] : [chainEndMs])];
   return Math.min(start + s.stopsMinutesAfterStart * MIN_MS, ...ends.map((e) => e - RESALE_STOP_BEFORE_END_MIN * MIN_MS));
+}
+
+/**
+ * From when a door phone's list can be one that no resale changes any more, in epoch ms. NaN = already: resale can never
+ * open. The server still stops resale for good before it gives one out. The onchain end is left out: it only makes STOP
+ * earlier, and a phone that waits for the later time asks the server meanwhile.
+ */
+export function doorListFinalAt(event: Pick<EventFeed, "startDate" | "endDate" | "resale">): number {
+  return readResaleSetting(event.resale) ? resaleStopsAt(event, null) : Date.parse(event.startDate) + RESALE_OFF_FINAL_MIN * MIN_MS;
 }
 
 /** FINAL, for a STOP. */

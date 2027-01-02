@@ -663,6 +663,11 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     something illegal nobody looks at, and for a private sexual image a missed 48-hour legal limit. Unreadable = never overwritten,
     `/api/health` `contentReports` alarms; also red when one waits past its time (24 h, 7 days for the rest) or was not emailed to us.
     Decide with `/api/ops/content-reports`. Closed ones are deleted after 12 months)
+  nca-reports/ (per report about a child: the National Crime Agency's number for ours, or why none was sent. Kept 5 years, long after the
+    report itself. Written before that report may close. Losing it loses what the law has us keep. Unreadable = never overwritten,
+    that report cannot be closed, `/api/health` `ncaReports` alarms)
+  desk-trail.json (the last thousand changes made at the safety desk (`lib/desk/`), each emailed to support@ within a minute: the only sign
+    of a stolen sign-in. Losing it loses the list, never a decision. Unreadable = never overwritten, the emails still go, `/api/health` `desk` alarms)
   event-listing-state.json (#37 global-directory overlay) — if lost or unreadable the listing is
   incomplete, and the builder restores a row for each event of the last snapshot that has none
   (directory-snapshot.ts) rather than publishing a directory without them; that only recovers
@@ -731,7 +736,9 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     event-page name, or a custom domain, may show - the CCIP gateway's WoCo-built rule never signs the holder's
     pointer, and a domain never serves a hash from its bind request (`lib/domains/deploy-record.ts`). Losing it
     fails SAFE: every such name shows the app and every custom domain shows nothing until republished.
-    Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm)
+    Unreadable = never overwritten, same, `/api/health` `nameTargets` alarm. `words` = a mark of what the page's files
+    say of its events, which tells the organiser app what to publish again (`lib/site/pages-behind.ts`): lost, that
+    page waits for a publish by hand. A build from before it drops `words` on its next write)
   domains.json (custom domains; also who last held each disconnected name and the open TXT-proof claims. Losing
     it disconnects every domain AND forgets the holders: a record left pointing here could then be claimed by
     any verified organiser without the proof (`lib/domains/proof.ts`). Restore it before anyone reconnects.
@@ -815,16 +822,21 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
   resale-listings/ (one file per ticket put up for resale, fsynced. An offer, never a hold: the seller's ticket works until it
     sells. `matched` = a paid order has it: only that order ends it. `winding` = coming down, up only for buyers
     who held before. Losing one takes that ticket off sale without its
-    seller knowing. Unreadable = never overwritten and no ticket can be listed; `/api/health` `resaleListings` alarms, also when a
-    `matched` one has no `resales/` record (lost: it stays off sale).
+    seller knowing. Unreadable = never overwritten, and no ticket of its event (in the file's NAME, `lib/util/scoped-files.ts`) can be
+    listed; `/api/health` `resaleListings` alarms, also when a `matched` one has no `resales/` record (lost: it stays off sale).
     Closed ones are deleted after 90 days)
   resales/ (one file per ticket a paid order took from a listing, fsynced: who has it, and which side is still owed a
-    refund. Losing an open one leaves a seller or a buyer unpaid with nobody knowing. Unreadable = never overwritten, no
-    ticket sells on, a seller of a listed ticket hears "scan again" at the door, payouts and cancelled events' refunds wait; `/api/health` `resales` alarms, also when one needs an
-    operator (`/api/ops/resales`). `PAYMENT_QUOTE_SECRET` signs the mark on these refunds in Stripe: do not rotate it
+    refund. Losing an open one leaves a seller or a buyer unpaid with nobody knowing. Unreadable = never overwritten, and for the
+    event and Stripe account in the file's NAME only: no ticket sells on, a seller of a listed one hears "scan again" at the door, that
+    event's cancellation refunds and that organiser's payouts wait. A file renamed by hand stops everybody's. `/api/health` `resales` alarms,
+    also when one needs an operator (`/api/ops/resales`). `PAYMENT_QUOTE_SECRET` signs the mark on these refunds in Stripe: do not rotate it
     while any is under 60 days old, or losing this directory as well voids tickets their holders paid for.
     ROLLBACK with a row open: an older build pays nobody, keeps nothing back from payouts and does not alarm. Finish
     the open ones first, or roll forward soon)
+  resale-stops/ (one file per event whose resale has stopped for good: the organiser pressed stop, or a door phone that may work with no
+    signal was given its last list. Losing one lets resale open again while that phone would still let a seller in. Unreadable = never
+    overwritten, and for the event in the file's NAME: nothing new is put up or sold on, its door phones ask the server for every ticket;
+    `/api/health` `resaleStops` alarms)
   takedowns/ (what WoCo has taken down: one file per event, website, account or file, fsynced; `restored/` keeps what was put back.
     Losing one puts it back up. A file unreadable = what it names stays down, and while it is an account's, every event with no
     feed-signer record is neither shown nor sold; the folder unreadable = events are neither shown nor sold, websites and
@@ -838,10 +850,14 @@ deploying then is acceptable (the organiser's resume is one press and exact), ju
     resale, `/api/health` `gateBindings` alarms)
   ticket-moves/ (one file per ticket given a new code (a replacement, later a resale), fsynced. While a move is
     open its file holds the ONLY copy of the new ticket, and the address it goes to; both leave the file once it
-    is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket
-    can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old
+    is delivered. Losing an open one leaves a ticket nobody can show. Unreadable = never overwritten and no ticket of its
+    event (in the file's name) can be moved; `/api/health` `ticketMoves` alarms, also when a move is open 10 min. Restoring an old
     backup: each step reads the chain and the erasure record first; a restored open row may send its ticket twice.
-    The door refuses a ticket's old code while its move is open; a replacement not on the chain in 5 min is called off)
+    The door refuses a ticket's old code while its move is open; a replacement not on the chain in 5 min is called off.
+    The same for `resale-listings/` and `resales/`: files are named `{event}[.{account}].{id}.json` since 2027-01. One named by its id
+    alone (an older build's) is damage nobody can place: no ticket of ANY event can be moved, so check all three are empty before the
+    deploy. ROLLBACK: an older build skips the new names without a word - the old codes of open moves work again and their new
+    tickets are never sent: finish the open ones first)
   checkins/ (who has been let in, one file per event, each record with the code it was for. Losing it lets everybody in a second
     time. Unreadable = that event's door answers 503, never overwritten. ROLLBACK: a build before 2026-12-30 keeps one record per
     ticket and phone and counts old codes again. Deploy the server BEFORE a scanner that records codes)
